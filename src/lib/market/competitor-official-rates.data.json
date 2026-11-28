@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor (be.dip.id) pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-11-27T16:59:12.673Z",
+  "observedAt": "2026-11-28T16:37:20.667Z",
   "checkInWeekday": "2026-12-01",
-  "checkInWeekend": "2026-11-28",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-27 23:55 WIB)",
+  "checkInWeekend": "2026-12-05",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-28 23:34 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -27,9 +27,9 @@
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
-            "checkIn": "2026-11-28",
-            "checkOut": "2026-11-29",
-            "price": 1000000,
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 1100000,
             "breakfastIncluded": true,
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
@@ -55,9 +55,9 @@
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
-            "checkIn": "2026-11-28",
-            "checkOut": "2026-11-29",
-            "price": 1023500,
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 1600000,
             "breakfastIncluded": true,
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
@@ -83,9 +83,9 @@
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
-            "checkIn": "2026-11-28",
-            "checkOut": "2026-11-29",
-            "price": 1500000,
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 2000000,
             "breakfastIncluded": true,
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
@@ -111,9 +111,9 @@
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
-            "checkIn": "2026-11-28",
-            "checkOut": "2026-11-29",
-            "price": 1600000,
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 2200000,
             "breakfastIncluded": true,
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
