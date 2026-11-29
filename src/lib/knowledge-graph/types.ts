@@ -1,4 +1,5 @@
 import type { InternalOutletSignalsMap } from "../analytics/internal-signals-types";
+import type { OutletKey } from "../market/outlet-filters";
 
 /**
  * Bentuk data graf pengetahuan terpadu lintas seluruh modul aplikasi Sanghyang Analytics.
@@ -69,6 +70,7 @@ export const NODE_KINDS = [
   "kamar",
   "promo-sanghyang",
   "event-sanghyang",
+  "dampak-promo",
   "pesaing",
   "acuan",
   "dikeluarkan",
@@ -93,6 +95,7 @@ export const DATA_KINDS: readonly NodeKind[] = [
   "kamar",
   "promo-sanghyang",
   "event-sanghyang",
+  "dampak-promo",
   "pesaing",
   "acuan",
   "dikeluarkan",
@@ -114,6 +117,7 @@ export const NODE_KIND_LABEL: Record<NodeKind, string> = {
   kamar: "Tipe Kamar Resmi",
   "promo-sanghyang": "Promo Sanghyang",
   "event-sanghyang": "Event Sanghyang",
+  "dampak-promo": "Dampak Promo & Event",
   pesaing: "Kompetitor Inti",
   acuan: "Kompetitor Acuan",
   dikeluarkan: "Dikeluarkan",
@@ -131,6 +135,46 @@ export const NODE_KIND_LABEL: Record<NodeKind, string> = {
   sumber: "Platform Sumber",
   kawasan: "Kawasan",
 };
+
+/** Status hasil pengukuran dampak promo/event media sosial terhadap penjualan kasir VHP (bebas rupiah). */
+export type OutletPromoImpactEffectState =
+  | "dinilai"
+  | "sementara"
+  | "baru-terjual"
+  | "belum-terjual"
+  | "menunggu"
+  | "tanpa-pembanding"
+  | "menu-tidak-cocok";
+
+/** Sinyal pengaruh promo atau event media sosial/situs resmi terhadap kasir VHP tanpa nominal rupiah. */
+export interface OutletPromoImpactSignal {
+  id: string;
+  outletKey: OutletKey;
+  outletLabel: string;
+  revenueOutlet: string;
+  entryKind: "promo" | "event";
+  title: string;
+  source: string;
+  origin: "postingan" | "situs";
+  url: string | null;
+  periodFrom: string;
+  periodTo: string;
+  periodText: string;
+  lifecycle: "aktif" | "berakhir" | "akan-datang";
+  comparisonFrom: string;
+  comparisonTo: string;
+  comparisonLabel: string;
+  effectState: OutletPromoImpactEffectState;
+  direction: "naik" | "turun" | "sama" | null;
+  changePct: number | null;
+  unitLabel: "porsi" | "malam" | null;
+  activeDailyAvgQty: number | null;
+  beforeDailyAvgQty: number | null;
+  matchedSharePct: number | null;
+  matchedMenus: string[];
+  dataUntil: string | null;
+  verdictSummary: string;
+}
 
 export interface GraphSource {
   label: string;
@@ -201,4 +245,6 @@ export interface KnowledgeGraph {
   moduleSummary?: KnowledgeGraphModuleSummary[];
   /** Sinyal operasional VHP terabstraksi per outlet (tanpa nominal rupiah). */
   internalSignals?: InternalOutletSignalsMap | null;
+  /** Sinyal pengaruh promo & event media sosial/situs resmi terhadap penjualan VHP (tanpa nominal rupiah). */
+  outletPromoSignals?: OutletPromoImpactSignal[] | null;
 }

@@ -1,0 +1,40 @@
+import "server-only";
+import { revalidatePath } from "next/cache";
+import { clearKnowledgeGraphGroundingMemo } from "../knowledge-graph/ai-grounding";
+import { clearOutletPromoMetaMemo } from "../marketing/outlet-promo-audit-data";
+import { invalidateTags, isOutsideNextCacheScopeError } from "./cached";
+import { INVALIDATION_GROUPS } from "./tags";
+
+function runRevalidatePaths(): void {
+  try {
+    revalidatePath("/marketing");
+    revalidatePath("/knowledge-graph");
+  } catch (error) {
+    if (isOutsideNextCacheScopeError(error)) {
+      // ZERO-FALLBACK: pemanggilan dari CLI atau unit test di luar server Next.js tidak memiliki static generation store.
+      return;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Menginvalidasi seluruh tag cache dan rute Server Component yang dipengaruhi "Perbarui Semua Data":
+ * Insight Pasar, Audit Promo Outlet (Meta IG & VHP), Media Sosial, Knowledge Graph, dan memo grounding AI.
+ */
+export function invalidateMarketRefreshCaches(propertyId?: string): void {
+  invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation(propertyId));
+  runRevalidatePaths();
+  clearKnowledgeGraphGroundingMemo();
+  clearOutletPromoMetaMemo();
+}
+
+/**
+ * Menginvalidasi tag cache dan rute Server Component setelah mutasi Media Sosial atau sinkronisasi Ekstensi Chrome.
+ */
+export function invalidateMarketingSosmedCaches(propertyId?: string): void {
+  invalidateTags(INVALIDATION_GROUPS.forMarketingSosmedMutation(propertyId));
+  runRevalidatePaths();
+  clearKnowledgeGraphGroundingMemo();
+  clearOutletPromoMetaMemo();
+}

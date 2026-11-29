@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { CACHE_TAGS, INVALIDATION_GROUPS } from "./tags";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -30,6 +31,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
     "src/lib/market/market-size.ts",
     "src/lib/market/gallery-outlets.ts",
     "src/lib/market/fnb-compare-data.ts",
+    "src/lib/marketing/outlet-promo-audit-data.ts",
   ];
 
   it("melarang pemanggilan cookies(), headers(), atau createClient() sesi di dalam modul kueri ter-cache", () => {
@@ -63,12 +65,73 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
 
     for (const { file, expectedGroup } of mutationModules) {
       const code = readSrc(file);
-      expect(code, `${file} wajib memanggil invalidateTags`).toContain("invalidateTags(");
-      expect(code, `${file} wajib memakai kelompok invalidasi ${expectedGroup}`).toContain(expectedGroup);
+      const usesDirectInvalidate = code.includes("invalidateTags(") && code.includes(expectedGroup);
+      const usesMarketHelper =
+        expectedGroup === "forMarketRefreshMutation" && code.includes("invalidateMarketRefreshCaches(");
+      const usesSosmedHelper =
+        expectedGroup === "forMarketingSosmedMutation" && code.includes("invalidateMarketingSosmedCaches(");
+      expect(
+        usesDirectInvalidate || usesMarketHelper || usesSosmedHelper,
+        `${file} wajib memanggil invalidateTags(${expectedGroup}) atau helper invalidasi terpusat`,
+      ).toBe(true);
     }
 
     const cachedHelper = readSrc("src/lib/cache/cached.ts");
     expect(cachedHelper).toContain("revalidateTag(tag, { expire: 0 })");
+  });
+
+  it("mengunci invalidasi penuh Perbarui Semua Data untuk Audit Promo Outlet dan Knowledge Graph", () => {
+    const propId = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
+    const marketTags = INVALIDATION_GROUPS.forMarketRefreshMutation(propId);
+    for (const required of [
+      CACHE_TAGS.marketingSosmed,
+      CACHE_TAGS.outletPromoMetaIg,
+      CACHE_TAGS.marketIntelligence,
+      CACHE_TAGS.marketSummary,
+      CACHE_TAGS.knowledgeGraph,
+      CACHE_TAGS.internalSignals,
+      CACHE_TAGS.vhpMeetings(propId),
+      CACHE_TAGS.vhpSales(propId),
+      CACHE_TAGS.vhpDashboard(propId),
+      CACHE_TAGS.socialPromos(propId),
+    ]) {
+      expect(marketTags, `forMarketRefreshMutation wajib menyertakan tag ${required}`).toContain(required);
+    }
+    expect(CACHE_TAGS.outletPromoMetaIg).toBe("mi-outlet-promo-meta-ig");
+
+    const invalidationModule = readSrc("src/lib/cache/invalidation.ts");
+    expect(invalidationModule).toContain("invalidateTags(");
+    expect(invalidationModule).toContain("forMarketRefreshMutation");
+    expect(invalidationModule).toContain("forMarketingSosmedMutation");
+    expect(invalidationModule).toContain('revalidatePath("/marketing")');
+    expect(invalidationModule).toContain('revalidatePath("/knowledge-graph")');
+    expect(invalidationModule).toContain("clearKnowledgeGraphGroundingMemo");
+    expect(invalidationModule).toContain("clearOutletPromoMetaMemo");
+
+    const kgBuildModule = readSrc("src/lib/knowledge-graph/build.ts");
+    expect(kgBuildModule).toContain("loadOutletPromoSignalsForGraph(null, promoFrom, promoTo, { client })");
+
+    for (const file of [
+      "src/app/api/market-intelligence/refresh/route.ts",
+      "src/app/api/admin/scraping/route.ts",
+      "src/lib/market/full-refresh.ts",
+    ]) {
+      expect(readSrc(file), `${file} wajib memanggil invalidateMarketRefreshCaches`).toContain(
+        "invalidateMarketRefreshCaches(",
+      );
+    }
+
+    const updateAllClient = readSrc("src/components/marketing/sn-update-all.tsx");
+    expect(updateAllClient).toContain("useRouter");
+    expect(updateAllClient).toContain("router.refresh");
+
+    const insightClient = readSrc("src/components/marketing/insight-pasar-view.tsx");
+    expect(insightClient).toContain("router.refresh");
+
+    const mediaSosialClient = readSrc("src/components/marketing/media-sosial-view.tsx");
+    expect(mediaSosialClient).toContain("useRouter");
+    expect(mediaSosialClient).toContain("router.refresh");
+    expect(mediaSosialClient).toContain("REFRESH_CHANNEL");
   });
 
   it("melarang Cache-Control public atau s-maxage pada seluruh endpoint API privat yang dioptimasi", () => {

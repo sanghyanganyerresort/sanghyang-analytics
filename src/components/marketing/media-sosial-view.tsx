@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { CheckCircle2, ExternalLink, HelpCircle, ImageOff, Lightbulb, Loader2, Plus, RefreshCw, X } from "lucide-react";
 import { SkeuoCard, StatusPill } from "@/components/skeuo/ui";
 import { rangeText } from "@/lib/format-date";
@@ -33,9 +34,11 @@ import {
   type SnSocialPost,
 } from "@/lib/marketing/market-intelligence-types";
 import type { PromoAuditItem } from "@/lib/marketing/social-promo";
+import { REFRESH_CHANNEL, isRefreshEnded } from "@/lib/marketing/refresh-follow";
 import { cn } from "@/lib/utils";
 import { SnExtensionPanel, useSocialExtensionSync, type UseSocialExtensionSyncResult } from "./sn-extension-panel";
 import { SocialPromoAuditView } from "./social-promo-audit";
+import type { OutletPromoAuditData } from "@/lib/marketing/outlet-promo-audit";
 
 const VERDICT_OPTIONS = [
   { key: "all", label: "Semua status efektivitas" },
@@ -368,11 +371,14 @@ export function MediaSosialView({
   endDate,
   activeOutlet,
   promoAudit,
+  outletPromo,
 }: {
   startDate: string;
   endDate: string;
   activeOutlet: OutletChoice;
   promoAudit: MediaSosialPromoAudit;
+  /** Revenue harian per outlet dengan penanda promo (Audit Promo Outlet), dimuat di server untuk periode dan outlet ini. */
+  outletPromo: OutletPromoAuditData;
 }) {
   const [posts, setPosts] = useState<SnSocialPost[]>([]);
   const [accounts, setAccounts] = useState<SnOfficialSocialAccount[]>([]);
@@ -401,8 +407,22 @@ export function MediaSosialView({
   const [formShares, setFormShares] = useState("");
   const [formWa, setFormWa] = useState("");
 
-  const reloadPosts = useCallback(() => setReloadTick((t) => t + 1), []);
+  const router = useRouter();
+  const reloadPosts = useCallback(() => {
+    setReloadTick((t) => t + 1);
+    router.refresh?.();
+  }, [router]);
   const extSync = useSocialExtensionSync(reloadPosts);
+
+  // Menyegarkan Media Sosial dan Server Component Audit Promo Outlet otomatis saat "Perbarui Semua Data" selesai.
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(REFRESH_CHANNEL);
+    channel.onmessage = (message: MessageEvent<unknown>) => {
+      if (isRefreshEnded(message.data)) reloadPosts();
+    };
+    return () => channel.close();
+  }, [reloadPosts]);
 
   useEffect(() => {
     let live = true;
@@ -888,6 +908,7 @@ export function MediaSosialView({
         audits={promoAudit.audits}
         problem={promoAudit.problem}
         dataUntil={promoAudit.dataUntil}
+        outletPromo={outletPromo}
         startDate={startDate}
         endDate={endDate}
         outlet={activeOutlet}

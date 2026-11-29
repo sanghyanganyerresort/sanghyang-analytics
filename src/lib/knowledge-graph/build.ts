@@ -13,7 +13,8 @@ import { HOTEL_PACKAGE_NAME, RATE_BATCH_WINDOW_MS } from "../market/collect-rate
 import { galleryPhotosOf, isShownPhoto } from "../market/competitor-gallery";
 import { loadHolisticEvaluation } from "../market/compset-audit";
 import type { DayRange } from "../market/date-range";
-import { promoInRange, promoRangeWhere, rangeLabel, wibDay } from "../market/date-range";
+import { presetRange, promoInRange, promoRangeWhere, rangeLabel, wibDay } from "../market/date-range";
+import { loadOutletPromoSignalsForGraph } from "../marketing/outlet-promo-audit-data";
 import { formatAreaSqm, loadDynamicHotelRoomTypes, type HotelRoomTypesProfile } from "../market/hotel-room-types";
 import { loadResortMarketSize, type ResortMarketSize } from "../market/market-size";
 import { latestCapturePerPost, OFFICIAL_SOCIAL_ACCOUNTS, parseStoredSocialPost, type SocialPromoPostRecord } from "../market/marketing-sosmed";
@@ -43,7 +44,7 @@ import officialMenuData from "../market/official-menu.data.json";
 import competitorMenuData from "../market/competitor-menu.data.json";
 import socialData from "../market/marketing-sosmed.data.json";
 import { assembleGraph, type GraphInput, type HolisticScoreInput, type RateInput } from "./assemble";
-import type { KnowledgeGraph } from "./types";
+import type { KnowledgeGraph, OutletPromoImpactSignal } from "./types";
 
 const DAY_MS = 86_400_000;
 const NEWS_WINDOW_DAYS = 30;
@@ -89,15 +90,21 @@ export interface BuildKnowledgeGraphOptions {
   client?: PrismaClient;
   marketSize?: ResortMarketSize;
   internalSignals?: InternalOutletSignalsMap | null;
+  outletPromoSignals?: OutletPromoImpactSignal[] | null;
   roomTypesMap?: Map<string, HotelRoomTypesProfile>;
   specsMap?: Map<string, PlaceSpecs>;
   dynamicMenusMap?: Map<string, DynamicCompetitorMenuRecord>;
+  /** Lewati Next.js Data Cache (dipakai saat penyegaran penuh membangun ulang graf langsung dari DB terbaru). */
+  bypassCache?: boolean;
 }
 
 export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: BuildKnowledgeGraphOptions): Promise<GraphInput> {
   const client = options?.client ?? db;
   const range = isDayRange(rangeOrNow) ? rangeOrNow : null;
   const now = range ? range.to : rangeOrNow instanceof Date ? rangeOrNow : new Date();
+  const promoWindow = range ?? presetRange("30d", now);
+  const promoFrom = wibDay(promoWindow.from);
+  const promoTo = wibDay(promoWindow.to);
 
   const [
     competitors,
@@ -107,6 +114,7 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     articles,
     marketSize,
     rawInternalSignals,
+    outletPromoSignals,
     goals,
     monthlySnapshots,
     rates,
@@ -213,6 +221,9 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     options?.internalSignals !== undefined
       ? Promise.resolve(options.internalSignals)
       : loadInternalOutletSignals({ client, asOf: range?.to ?? null }),
+    options?.outletPromoSignals !== undefined
+      ? Promise.resolve(options.outletPromoSignals ?? [])
+      : loadOutletPromoSignalsForGraph(null, promoFrom, promoTo, { client }),
     client.marketingGoal.findMany({ orderBy: [{ outletKey: "asc" }, { month: "desc" }], distinct: ["outletKey"] }),
     client.outletMonthlySnapshot.findMany({ orderBy: [{ outletKey: "asc" }, { month: "desc" }], distinct: ["outletKey"] }),
     loadLatestRates(client),
@@ -453,11 +464,17 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
       capturedAt: s.capturedAt,
     })),
     holisticScores,
+    outletPromoSignals,
   };
 }
 
 export async function buildKnowledgeGraph(rangeOrNow?: DayRange | Date, options?: BuildKnowledgeGraphOptions): Promise<KnowledgeGraph> {
-  if (options?.client || options?.internalSignals !== undefined) {
+  if (
+    options?.bypassCache ||
+    options?.client ||
+    options?.internalSignals !== undefined ||
+    options?.outletPromoSignals !== undefined
+  ) {
     return assembleGraph(await loadGraphInput(rangeOrNow, options));
   }
   const range = isDayRange(rangeOrNow) ? rangeOrNow : null;
@@ -472,6 +489,7 @@ export async function buildKnowledgeGraph(rangeOrNow?: DayRange | Date, options?
         CACHE_TAGS.internalSignals,
         CACHE_TAGS.marketCompetitors,
         CACHE_TAGS.marketingSosmed,
+        CACHE_TAGS.outletPromoMetaIg,
         CACHE_TAGS.marketingGoals,
       ],
       revalidate: CACHE_TTL.marketIntelligence,

@@ -38,13 +38,20 @@ const pct = (now: number, before: number) => (before > 0 ? ((now - before) / bef
  * hotel), or per Monday–Sunday week cut at the period for more than 62 days. A month in progress runs
  * to its last day, so the days still to come are visible as empty.
  */
-export function chartPoints(charts: RevenueCharts, start: string, end: string, outlet: string | null): { unit: "hari" | "minggu"; points: ChartPoint[]; lastIndex: number } {
+export function chartPoints(
+  charts: RevenueCharts,
+  start: string,
+  end: string,
+  outlet: string | null,
+  opts?: { extendRunningMonth?: boolean },
+): { unit: "hari" | "minggu"; points: ChartPoint[]; lastIndex: number } {
   const byDay = new Map(charts.days.map((d) => [d.date, outlet ? (d.outlets[outlet] ?? 0) : Object.values(d.outlets).reduce((s, v) => s + v, 0)]));
   const length = Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000) + 1;
   const points: ChartPoint[] = [];
   let unit: "hari" | "minggu" = "hari";
   if (length <= MAX_DAYS) {
-    const running = start.endsWith("-01") && start.slice(0, 7) === end.slice(0, 7) && (charts.lastDay === null || end >= charts.lastDay);
+    const allowExtend = opts?.extendRunningMonth ?? true;
+    const running = allowExtend && start.endsWith("-01") && start.slice(0, 7) === end.slice(0, 7) && (charts.lastDay === null || end >= charts.lastDay);
     const last = running ? monthEnd(end) : end;
     for (let d = start; d <= last; d = addDays(d, 1)) {
       const value = d <= end ? (byDay.get(d) ?? null) : null;

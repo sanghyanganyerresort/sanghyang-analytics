@@ -166,7 +166,10 @@ export function InsightPasarView({
   const [showAllNews, setShowAllNews] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
-  const reloadData = useCallback(() => setReloadTick((t) => t + 1), []);
+  const reloadData = useCallback(() => {
+    setReloadTick((t) => t + 1);
+    router.refresh?.();
+  }, [router]);
   const extSync = useSocialExtensionSync(reloadData);
 
   const queryKey = isCustomRange

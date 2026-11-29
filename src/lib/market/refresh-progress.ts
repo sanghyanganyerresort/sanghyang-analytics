@@ -52,12 +52,14 @@ export type RefreshStepKey = (typeof ALL_REFRESH_STEPS)[number]["key"];
 interface Store {
   state: RefreshState | null;
   events: EventEmitter;
+  /** Penanda selesai lokal yang belum dibilas lewat Route Handler aktif (revalidateTag/revalidatePath Next.js 16). */
+  pendingRevalidationFor: string | null;
 }
 
 const holder = globalThis as unknown as { __sanghyangRefresh?: Store };
 
 function store(): Store {
-  holder.__sanghyangRefresh ??= { state: null, events: new EventEmitter() };
+  holder.__sanghyangRefresh ??= { state: null, events: new EventEmitter(), pendingRevalidationFor: null };
   return holder.__sanghyangRefresh;
 }
 
@@ -109,6 +111,7 @@ export function endRefresh(failed: boolean) {
   const s = store();
   if (!s.state) return;
   s.state.finishedAt = new Date().toISOString();
+  s.pendingRevalidationFor = s.state.finishedAt;
   for (const step of s.state.steps) {
     if (step.status === "menunggu" || step.status === "berjalan") {
       step.status = "gagal";
@@ -117,6 +120,17 @@ export function endRefresh(failed: boolean) {
   }
   s.state.failed = failed || s.state.steps.some((step) => step.status === "gagal");
   s.events.emit("update", snapshot(s.state));
+}
+
+/**
+ * Mengembalikan true sekali setelah pembaruan lokal selesai agar Route Handler aktif membilas Next.js Data Cache
+ * dan Route Cache (next/cache di dalam after() bisa berjalan sesudah respons awal dikirim).
+ */
+export function consumePendingRefreshRevalidation(): boolean {
+  const s = store();
+  if (!s.pendingRevalidationFor) return false;
+  s.pendingRevalidationFor = null;
+  return true;
 }
 
 /** Berlangganan perubahan progres; kembalikan fungsi untuk berhenti berlangganan. */

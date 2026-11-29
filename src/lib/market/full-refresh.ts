@@ -41,6 +41,11 @@ import { WITH_BREAKFAST_PACKAGE, WITHOUT_BREAKFAST_PACKAGE } from "./rate-basis"
 import { presetRange } from "./date-range";
 import { refreshOutletAnalysesFromGraph, type RefreshedOutletAnalysis } from "../knowledge-graph/refresh-analyses";
 import { latestOutletActions } from "../ai/market-analyst";
+import { invalidateTags } from "../cache/cached";
+import { invalidateMarketRefreshCaches } from "../cache/invalidation";
+import { clearOutletPromoMetaMemo } from "../marketing/outlet-promo-audit-data";
+import { CACHE_TAGS } from "../cache/tags";
+import { getMetaConfig, loadAllInstagramPosts, META_RECENT_POSTS_PER_ACCOUNT } from "../marketing/meta-instagram";
 import {
   buildRoomRateData,
   crawlRoomRates,
@@ -105,10 +110,15 @@ export function graphAnalysesOutcome(results: RefreshedOutletAnalysis[]): StepOu
     .filter((r) => r.origin === "deterministic")
     .map((r) => (r.failure ? `${r.outletKey} (${r.failure})` : r.outletKey));
   const fresh = results.filter((r) => r.origin === "live").length;
+  const totalPromoImpacts = results.reduce((sum, r) => sum + (r.promoImpactCount ?? 0), 0);
+  const auditNote =
+    totalPromoImpacts > 0
+      ? ` Audit Promo Outlet disegarkan (${totalPromoImpacts} sinyal dampak promo/event media sosial terhubung ke kasir VHP).`
+      : "";
   if (results.length > 0 && fallbackOutlets.length === 0) {
     return {
       status: "berhasil",
-      detail: `Kesimpulan ${results.length} outlet disusun dari Knowledge Graph (${fresh} baru, ${results.length - fresh} dari simpanan).`,
+      detail: `Kesimpulan ${results.length} outlet disusun dari Knowledge Graph (${fresh} baru, ${results.length - fresh} dari simpanan).${auditNote}`,
       issue: null,
     };
   }
@@ -116,10 +126,10 @@ export function graphAnalysesOutcome(results: RefreshedOutletAnalysis[]): StepOu
   return fromModel.length > 0
     ? {
         status: "sebagian",
-        detail: `Kesimpulan ${fromModel.length} dari ${results.length} outlet disusun dari Knowledge Graph; outlet lain memakai susunan otomatis dari data yang sama.`,
+        detail: `Kesimpulan ${fromModel.length} dari ${results.length} outlet disusun dari Knowledge Graph; outlet lain memakai susunan otomatis dari data yang sama.${auditNote}`,
         issue,
       }
-    : { status: "gagal", detail: "Kesimpulan dari Knowledge Graph tidak dapat disusun lewat model; halaman memakai susunan otomatis dari data.", issue };
+    : { status: "gagal", detail: `Kesimpulan dari Knowledge Graph tidak dapat disusun lewat model; halaman memakai susunan otomatis dari data.${auditNote}`, issue };
 }
 const ROOM_RATES_JSON_PATH = path.resolve(process.cwd(), "src/lib/market/resort-room-rates.data.json");
 
@@ -624,11 +634,28 @@ export async function runFullRefresh(
         await socialTracker.recordError({ stage: "extract", message: `Gagal membaca isi postingan: ${failure}` });
       }
     }
+    // Invalidasi cache snapshot Meta IG & Media Sosial untuk Audit Promo Outlet dan uji kesegaran token Meta bila terpasang.
+    invalidateTags([CACHE_TAGS.marketingSosmed, CACHE_TAGS.outletPromoMetaIg]);
+    clearOutletPromoMetaMemo();
+    let metaAuditNote: string | null = null;
+    if (getMetaConfig().token) {
+      try {
+        const metaFresh = await loadAllInstagramPosts(process.env, { fresh: true, limit: META_RECENT_POSTS_PER_ACCOUNT });
+        if (metaFresh.posts.length > 0) {
+          metaAuditNote = `Audit Promo Outlet (Meta IG): ${metaFresh.posts.length} postingan terbaru dari ${metaFresh.accounts.length} akun resmi disegarkan${metaFresh.problem ? ` (${metaFresh.problem})` : ""}.`;
+        } else if (metaFresh.problem) {
+          metaAuditNote = `Audit Promo Outlet (Meta IG): ${metaFresh.problem}`;
+        }
+      } catch (metaErr) {
+        metaAuditNote = `Audit Promo Outlet (Meta IG) belum terbaca (${messageOf(metaErr).slice(0, 120)}).`;
+      }
+    }
     const base = socialStepOutcome(social);
-    const outcome: StepOutcome =
+    const withRead =
       readFailures.length && base.status === "berhasil"
-        ? { status: "sebagian", detail: `${base.detail} Isi ${readFailures.length} postingan belum terbaca.`, issue: `isi ${readFailures.length} postingan belum terbaca` }
+        ? { status: "sebagian" as const, detail: `${base.detail} Isi ${readFailures.length} postingan belum terbaca.`, issue: `isi ${readFailures.length} postingan belum terbaca` }
         : base;
+    const outcome: StepOutcome = metaAuditNote ? { ...withRead, detail: `${withRead.detail} ${metaAuditNote}` } : withRead;
     await closeTracker(socialTracker, outcome, social.skippedReason);
     finish("sosmed", outcome);
   } catch (error) {
@@ -664,8 +691,10 @@ export async function runFullRefresh(
     const site = await scrapeWebsitePromos();
     let saved = site.saved;
     let ownFailure: string | null = null;
+    let ownSiteSummary: { offers: number; created: number; updated: number; expired: number } | null = null;
     try {
       const own = await scrapeOwnOffers();
+      ownSiteSummary = own;
       const ownTeam = await importTeamPromos();
       saved += own.created + ownTeam.created;
       console.log(`[nightly] promo Sanghyang: ${own.offers} penawaran situs, ${ownTeam.items} butir tim marketing.`);
@@ -685,6 +714,7 @@ export async function runFullRefresh(
       typesError = messageOf(error);
       console.error("[nightly] kategori promosi gagal:", error);
     }
+    invalidateTags([CACHE_TAGS.marketingSosmed, CACHE_TAGS.outletPromoMetaIg]);
     websiteTracker.addFound(site.sites);
     websiteTracker.addSaved(saved + site.updated);
     for (const failure of site.failures) await websiteTracker.recordError({ stage: "fetch", message: failure });
@@ -693,6 +723,12 @@ export async function runFullRefresh(
     if (typesError) await websiteTracker.recordError({ stage: "extract", message: `Kategori promosi: ${typesError}` });
     if (ownFailure) await websiteTracker.recordError({ stage: "fetch", message: `Sanghyang: ${ownFailure}` });
     let outcome = websiteOutcome({ sites: site.sites, saved, updated: site.updated, events: kinds.events, kindFailures: kinds.failures.length, siteFailures: site.failures, ownFailure });
+    if (ownSiteSummary) {
+      outcome = {
+        ...outcome,
+        detail: `${outcome.detail} Penawaran situs Sanghyang (Audit Promo Outlet): ${ownSiteSummary.offers} diperiksa (${ownSiteSummary.created} baru, ${ownSiteSummary.updated} diperbarui, ${ownSiteSummary.expired} berakhir).`,
+      };
+    }
     if (types && types.checked > 0) {
       outcome = { ...outcome, detail: `${outcome.detail} ${types.checked} kategori promosi ditandai${describePromotionTypes(types)}.` };
     }
@@ -839,7 +875,8 @@ export async function runFullRefresh(
     console.error("[nightly] langkah kesimpulan sebelumnya tidak terbaca:", error);
   }
 
-  // Invalidasi cache narasi analisis (`kg-narrative:*`) agar Head-to-Head, Audit Pembanding, Knowledge Graph, dan Laporan Insight Pasar PDF selalu segar.
+  // Invalidasi cache narasi analisis (`kg-narrative:*`) dan seluruh Data Cache / memo grounding SEBELUM membangun ulang
+  // Knowledge Graph, supaya langkah analisis_graf, Audit Promo Outlet, dan laporan PDF membaca data hasil pembaruan terbaru.
   try {
     const invalidated = await invalidateStaleNarrativeCache();
     console.log(`[nightly] cache narasi dibersihkan: ${invalidated} baris.`);
@@ -847,6 +884,7 @@ export async function runFullRefresh(
     issues.push(`pembersihan cache narasi gagal (${messageOf(error)})`);
     console.error("[nightly] pembersihan cache narasi gagal:", error);
   }
+  invalidateMarketRefreshCaches();
 
   // 13. Kesimpulan per outlet dari Knowledge Graph lewat model di .env untuk periode bawaan Insight Pasar (30 hari).
   // Berjalan sesudah cache narasi lama dibersihkan, supaya hasil model yang baru tidak ikut terhapus; Insight Pasar dan
@@ -858,9 +896,18 @@ export async function runFullRefresh(
     } else if (!hasExtractionKey) {
       finish("analisis_graf", skippedOutcome("Kunci layanan model belum tersedia, jadi halaman memakai susunan otomatis dari Knowledge Graph."));
     } else {
-      // Selalu disusun ulang (skipCache): pemilik 27 Nov 2026 meminta rekomendasi berubah setiap Perbarui Semua Data,
-      // walaupun data graf belum berubah. Enam panggilan AI per pembaruan masih jauh di bawah kuota harian.
-      finish("analisis_graf", graphAnalysesOutcome(await refreshOutletAnalysesFromGraph(presetRange("30d", new Date()), undefined, { skipCache: true, previousActionsByOutlet })));
+      // Selalu disusun ulang (skipCache + bypassGraphCache): pemilik 27 Nov 2026 meminta rekomendasi berubah setiap Perbarui
+      // Semua Data dengan sinyal Knowledge Graph dan Audit Promo Outlet terbaru.
+      finish(
+        "analisis_graf",
+        graphAnalysesOutcome(
+          await refreshOutletAnalysesFromGraph(presetRange("30d", new Date()), undefined, {
+            skipCache: true,
+            bypassGraphCache: true,
+            previousActionsByOutlet,
+          }),
+        ),
+      );
     }
   } catch (error) {
     finish("analisis_graf", crashedOutcome("Kesimpulan dari Knowledge Graph tidak dapat disusun.", error));
@@ -876,6 +923,8 @@ export async function runFullRefresh(
     issues.push(`pencatatan heartbeat gagal (${messageOf(error)})`);
     console.error("[nightly] pencatatan heartbeat gagal:", error);
   }
+
+  invalidateMarketRefreshCaches();
 
   console.log(`[nightly] ringkasan: ${describeCounts(countVerdicts(steps))}`);
   return { failed: heartbeatFailed || refreshFailed(steps), issues, steps, outletsRefreshed: [...OUTLET_KEYS] };

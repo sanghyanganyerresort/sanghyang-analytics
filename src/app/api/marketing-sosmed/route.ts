@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { invalidateTags, withCache } from "@/lib/cache/cached";
-import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
+import { withCache } from "@/lib/cache/cached";
+import { invalidateMarketingSosmedCaches } from "@/lib/cache/invalidation";
+import { CACHE_TAGS, CACHE_TTL, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import { getMetaConfig, loadAllInstagramPosts, META_RECENT_POSTS_PER_ACCOUNT } from "@/lib/marketing/meta-instagram";
@@ -361,7 +362,7 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
       audit,
     };
 
-    invalidateTags(INVALIDATION_GROUPS.forMarketingSosmedMutation());
+    invalidateMarketingSosmedCaches();
 
     return NextResponse.json({
       success: true,

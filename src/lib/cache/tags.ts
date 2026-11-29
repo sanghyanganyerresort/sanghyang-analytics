@@ -25,6 +25,7 @@ export const CACHE_TAGS = {
 
   // Market Intelligence, Knowledge Graph, Media Sosial, dan Jembatan Sinyal Internal
   internalSignals: "mi:internal-signals",
+  marketIntelligence: "mi:market-intelligence",
   marketSummary: "mi:summary",
   marketCompetitors: "mi:competitors",
   marketEvidence: "mi:evidence",
@@ -35,6 +36,7 @@ export const CACHE_TAGS = {
   marketSize: "mi:market-size",
   knowledgeGraph: "mi:knowledge-graph",
   marketingSosmed: "mi:marketing-sosmed",
+  outletPromoMetaIg: "mi-outlet-promo-meta-ig",
   fnbCompare: "mi:fnb-compare",
   marketingGoals: "mi:goals",
 } as const;
@@ -136,25 +138,46 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.knowledgeGraph,
   ],
 
-  forMarketingSosmedMutation: (): readonly string[] => [
-    CACHE_TAGS.marketingSosmed,
-    CACHE_TAGS.marketSummary,
-    CACHE_TAGS.knowledgeGraph,
-  ],
+  forMarketingSosmedMutation: (propertyId?: string): readonly string[] => {
+    const pid = propertyId?.trim() || process.env.MARKETING_PROPERTY_ID?.trim() || "";
+    return [
+      CACHE_TAGS.marketingSosmed,
+      CACHE_TAGS.outletPromoMetaIg,
+      CACHE_TAGS.internalSignals,
+      CACHE_TAGS.marketSummary,
+      CACHE_TAGS.knowledgeGraph,
+      ...(pid ? [CACHE_TAGS.socialPromos(pid)] : []),
+    ];
+  },
 
-  forMarketRefreshMutation: (): readonly string[] => [
-    CACHE_TAGS.marketSummary,
-    CACHE_TAGS.marketCompetitors,
-    CACHE_TAGS.marketEvidence,
-    CACHE_TAGS.marketOtaDirectory,
-    CACHE_TAGS.marketSpecs,
-    CACHE_TAGS.marketRoomTypes,
-    CACHE_TAGS.marketMenus,
-    CACHE_TAGS.marketSize,
-    CACHE_TAGS.knowledgeGraph,
-    CACHE_TAGS.marketingSosmed,
-    CACHE_TAGS.fnbCompare,
-  ],
+  forMarketRefreshMutation: (propertyId?: string): readonly string[] => {
+    const pid = propertyId?.trim() || process.env.MARKETING_PROPERTY_ID?.trim() || "";
+    return [
+      CACHE_TAGS.marketIntelligence,
+      CACHE_TAGS.marketSummary,
+      CACHE_TAGS.marketCompetitors,
+      CACHE_TAGS.marketEvidence,
+      CACHE_TAGS.marketOtaDirectory,
+      CACHE_TAGS.marketSpecs,
+      CACHE_TAGS.marketRoomTypes,
+      CACHE_TAGS.marketMenus,
+      CACHE_TAGS.marketSize,
+      CACHE_TAGS.knowledgeGraph,
+      CACHE_TAGS.internalSignals,
+      CACHE_TAGS.marketingSosmed,
+      CACHE_TAGS.outletPromoMetaIg,
+      CACHE_TAGS.marketingGoals,
+      CACHE_TAGS.fnbCompare,
+      ...(pid
+        ? [
+            CACHE_TAGS.vhpMeetings(pid),
+            CACHE_TAGS.vhpSales(pid),
+            CACHE_TAGS.vhpDashboard(pid),
+            CACHE_TAGS.socialPromos(pid),
+          ]
+        : []),
+    ];
+  },
 
   forGoalsMutation: (): readonly string[] => [
     CACHE_TAGS.marketingGoals,

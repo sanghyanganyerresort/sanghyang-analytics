@@ -14,7 +14,9 @@ import {
   type AppModuleKey,
   type GraphLinkFactor,
   type KnowledgeGraph,
+  type OutletPromoImpactSignal,
 } from "./types";
+import { OWN_TEAM_SOURCE } from "../market/own-promos";
 
 export interface CitationItem {
   label: string;
@@ -56,6 +58,8 @@ export interface SanghyangOutletProfile {
   strategyNotes: string[];
   revenueNote: string | null;
   internalSignals: InternalOutletSignals | null;
+  /** Sinyal pengaruh promo & event media sosial/situs resmi terhadap kasir VHP (100% bebas rupiah). */
+  promoImpactSignals: OutletPromoImpactSignal[];
 }
 
 export interface CompetitorContextProfile {
@@ -162,6 +166,9 @@ function extractProfileForOutlet(graph: KnowledgeGraph, key: string): SanghyangO
   const roomNodes = graph.nodes.filter((n) => n.kind === "kamar" && (linkedIds.has(n.id) || n.outlets.includes(key)));
   const strategyNodes = graph.nodes.filter((n) => n.kind === "strategi" && (linkedIds.has(n.id) || n.outlets.includes(key)));
   const internalSignals = graph.internalSignals?.[key as OutletKey] ?? null;
+  const promoImpactSignals = (graph.outletPromoSignals ?? []).filter(
+    (s) => s.outletKey === key && s.source !== OWN_TEAM_SOURCE,
+  );
 
   let menuItemCount = 0;
   const sampleMenuItems: string[] = [];
@@ -213,6 +220,7 @@ function extractProfileForOutlet(graph: KnowledgeGraph, key: string): SanghyangO
     strategyNotes: strategyNodes.flatMap((sn) => [sn.label, ...sn.detail.slice(0, 2)]),
     revenueNote: kinerjaNode?.label ?? null,
     internalSignals,
+    promoImpactSignals,
   };
 }
 
@@ -407,6 +415,20 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
   // yang hasilnya bergantung pada collation (Postgres lokal dan Supabase berbeda); tanpa itu sidik jari narasi yang sama
   // berbeda antara localhost dan produksi.
   const titlesInOrder = (titles: string[]) => [...titles].sort((a, b) => a.localeCompare(b, "id"));
+  const impactDigest = (items: readonly OutletPromoImpactSignal[]) =>
+    [...items]
+      .sort((a, b) => a.id.localeCompare(b.id, "id") || a.periodFrom.localeCompare(b.periodFrom))
+      .map((s) => ({
+        id: s.id,
+        entryKind: s.entryKind,
+        title: s.title,
+        effectState: s.effectState,
+        direction: s.direction,
+        changePct: s.changePct,
+        matchedSharePct: s.matchedSharePct,
+        comparisonFrom: s.comparisonFrom,
+        comparisonTo: s.comparisonTo,
+      }));
   const hashPayload = {
     outletKey,
     rangeLabel,
@@ -416,6 +438,9 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
     internalSignals: isAll
       ? sanghyangProfiles.map((p) => ({ outletKey: p.outletKey, signals: p.internalSignals }))
       : (primaryProfile?.internalSignals ?? null),
+    promoImpactSignals: isAll
+      ? sanghyangProfiles.map((p) => ({ outletKey: p.outletKey, signals: impactDigest(p.promoImpactSignals) }))
+      : impactDigest(primaryProfile?.promoImpactSignals ?? []),
     competitors: competitors.map((c) => ({
       name: c.name,
       role: c.role,

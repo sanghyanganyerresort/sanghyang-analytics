@@ -422,3 +422,114 @@ test("Temuan 8: model yang gagal dipanggil atau jawabannya tidak terbaca dilapor
     await db.marketInsight.deleteMany({ where: { fingerprint } });
   }
 });
+
+test("prompt rekomendasi AI dan susunan deterministik memanfaatkan pengaruh promo & event media sosial terhadap kasir VHP (bebas rupiah & em dash)", async () => {
+  const range = parseDayRange("2026-11-01", "2026-11-19");
+  assert.ok(range && range !== "invalid");
+  const graph = await buildKnowledgeGraph(range);
+  const baseCtx = buildOutletKnowledgeContext(graph, "sunset-grill", `Uji Promo Impact ${rangeLabel(range)}`);
+  assert.ok(baseCtx.sanghyang);
+
+  const enrichedCtx = {
+    ...baseCtx,
+    sanghyang: {
+      ...baseCtx.sanghyang,
+      promoImpactSignals: [
+        {
+          id: "sig-lift",
+          outletKey: "sunset-grill" as const,
+          outletLabel: "Sunset Grill",
+          revenueOutlet: "Sunset Grill",
+          entryKind: "promo" as const,
+          title: "Sunset Grill Combo 20%",
+          source: "Instagram (Meta)",
+          origin: "postingan" as const,
+          url: "https://instagram.com/p/LIFT/",
+          periodFrom: "2026-11-05",
+          periodTo: "2026-11-15",
+          periodText: "5–15 Nov 2026",
+          lifecycle: "berakhir" as const,
+          comparisonFrom: "2026-10-13",
+          comparisonTo: "2026-10-31",
+          comparisonLabel: "13–31 Okt 2026",
+          effectState: "dinilai" as const,
+          direction: "naik" as const,
+          changePct: 31.2,
+          unitLabel: "porsi" as const,
+          activeDailyAvgQty: 4.1,
+          beforeDailyAvgQty: 3.1,
+          matchedSharePct: 18.5,
+          matchedMenus: ["GRILL COMBO"],
+          dataUntil: "2026-11-19",
+          verdictSummary: "Naik 31,2% dibanding 13–31 Okt 2026.",
+        },
+        {
+          id: "sig-zero",
+          outletKey: "sunset-grill" as const,
+          outletLabel: "Sunset Grill",
+          revenueOutlet: "Sunset Grill",
+          entryKind: "promo" as const,
+          title: "Mocktail Siang Promo",
+          source: "Instagram (Meta)",
+          origin: "postingan" as const,
+          url: "https://instagram.com/p/ZERO/",
+          periodFrom: "2026-11-01",
+          periodTo: "2026-11-10",
+          periodText: "1–10 Nov 2026",
+          lifecycle: "berakhir" as const,
+          comparisonFrom: "2026-10-13",
+          comparisonTo: "2026-10-31",
+          comparisonLabel: "13–31 Okt 2026",
+          effectState: "belum-terjual" as const,
+          direction: null,
+          changePct: null,
+          unitLabel: "porsi" as const,
+          activeDailyAvgQty: 0,
+          beforeDailyAvgQty: 0,
+          matchedSharePct: 0,
+          matchedMenus: ["MOCKTAIL SIANG"],
+          dataUntil: "2026-11-19",
+          verdictSummary: "0 porsi terjual.",
+        },
+      ],
+    },
+  };
+
+  // 1. Deterministik memanfaatkan bukti promoImpactSignals tanpa rupiah dan tanpa em dash
+  const det = buildDeterministicAnalysis(enrichedCtx, "test-promo-impact-det");
+  const promoRec = det.periodRecommendations.find((r) => r.factor === "promo");
+  const sosmedRec = det.periodRecommendations.find((r) => r.factor === "sosmed");
+  assert.ok(promoRec && sosmedRec);
+  assert.match(`${promoRec.finding} ${promoRec.action}`, /Sunset Grill Combo 20%|31,2%|0 terjual|Mocktail Siang Promo/i);
+  assert.match(det.headToHeadNarrative.teramati.join(" "), /Sunset Grill Combo 20%|31,2%/i);
+  assert.doesNotMatch(JSON.stringify(det), /—/, "keluaran deterministik bebas em dash");
+  assert.doesNotMatch(`${promoRec.finding} ${promoRec.action} ${sosmedRec.finding} ${sosmedRec.action}`, /\bRp\b|Rp\s?\d/i);
+
+  // 2. Prompt ke model memuat instruksi eksplisit & data promoImpactSignals
+  const prompts: string[] = [];
+  let createdFp: string | null = null;
+  try {
+    const res = await synthesizeOutletAnalysis(enrichedCtx, {
+      skipCache: true,
+      generate: async (prompt) => {
+        prompts.push(prompt);
+        return JSON.stringify({
+          headToHeadNarrative: {
+            summary: "Ringkasan uji pengaruh promo Sunset Grill.",
+            teramati: ["Promo Sunset Grill Combo 20% menaikkan porsi 31,2%.", "Mocktail Siang Promo belum mencatat konversi."],
+            disimpulkan: ["Konten promo hidangan utama mengonversi lebih baik daripada minuman siang."],
+            implikasi: ["Perluas pola paket hidangan utama dan evaluasi ulang promo tanpa konversi."],
+          },
+        });
+      },
+    });
+    createdFp = res.fingerprint;
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /Pengaruh Promo & Event Media Sosial terhadap Penjualan/i);
+    assert.match(prompts[0], /Sunset Grill Combo 20%/);
+    assert.match(prompts[0], /Mocktail Siang Promo/);
+    assert.match(prompts[0], /konversi 0|belum-terjual|penurunan %/i);
+  } finally {
+    if (createdFp) await db.marketInsight.deleteMany({ where: { fingerprint: createdFp } });
+  }
+});

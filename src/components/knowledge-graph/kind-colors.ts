@@ -17,6 +17,7 @@ export const KIND_TOKEN: Record<NodeKind, string> = {
   kamar: SANGHYANG,
   "promo-sanghyang": SANGHYANG,
   "event-sanghyang": SANGHYANG,
+  "dampak-promo": SANGHYANG,
   operasional: SANGHYANG,
   strategi: SANGHYANG,
   pesaing: COMPETITOR,
@@ -37,7 +38,7 @@ export const KIND_TOKEN: Record<NodeKind, string> = {
 
 /** What each colour means, in the order of the legend under the map. */
 export const COLOR_GROUPS: readonly { token: string; label: string }[] = [
-  { token: SANGHYANG, label: "Milik Sanghyang: outlet, kamar, promo, event, sinyal VHP, strategi" },
+  { token: SANGHYANG, label: "Milik Sanghyang: outlet, kamar, promo, event, dampak promo, sinyal VHP, strategi" },
   { token: COMPETITOR, label: "Kompetitor beserta promo dan event-nya" },
   { token: PRODUCT, label: "Menu, fasilitas, galeri, dan media sosial" },
   { token: MARKET, label: "Ulasan tamu, berita, tarif, kawasan, dan sumber data" },

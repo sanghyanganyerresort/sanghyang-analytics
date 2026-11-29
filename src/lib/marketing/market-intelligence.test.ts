@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { isAuthorizedCronRequest, timingSafeSecretMatch } from "@/lib/auth/cron-secret";
 import { requireMarketingApiAccess } from "@/lib/marketing/api-auth";
-import { buildMarketingFilterParams } from "@/components/marketing/marketing-filter-bar";
+import { buildMarketingFilterParams, hasUnappliedDateRange } from "@/components/marketing/marketing-filter-bar";
 import { SocialPromoAuditView } from "@/components/marketing/social-promo-audit";
 import { SocialPostGridCard } from "@/components/marketing/media-sosial-view";
 import crawled from "@/lib/market/marketing-sosmed.data.json";
@@ -1779,6 +1779,7 @@ describe("SocialPromoAuditView di tab Media Sosial dan MarketingFilterBar", () =
         endDate: "2026-11-24",
         outlet: "sunset-grill",
         outletLabel: "Sunset Grill",
+        outletPromo: { panels: [], dataUntil: null, problem: null },
         ...props,
       }),
     );
@@ -1869,6 +1870,20 @@ describe("SocialPromoAuditView di tab Media Sosial dan MarketingFilterBar", () =
       range: null,
     });
     expect(legacySosmed.toString()).toBe("bagian=sosmed");
+
+    // Tab Media Sosial membawa startDate/endDate ke tab outlet terpilih.
+    const mediaDbcRange = buildMarketingFilterParams({
+      section: "media-sosial",
+      view: "dragon-beach-club",
+      range: { startDate: "2026-11-01", endDate: "2026-11-25" },
+    });
+    expect(mediaDbcRange.toString()).toBe(
+      "bagian=media-sosial&lihat=dragon-beach-club&startDate=2026-11-01&endDate=2026-11-25",
+    );
+
+    // Perubahan tanggal di input yang belum diterapkan harus terdeteksi agar tidak membingungkan pemilik.
+    expect(hasUnappliedDateRange("2026-11-01", "2026-11-25", "2026-11-01", "2026-11-29")).toBe(true);
+    expect(hasUnappliedDateRange("2026-11-01", "2026-11-25", "2026-11-01", "2026-11-25")).toBe(false);
   });
 });
 

@@ -2,8 +2,10 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../../src/lib/db";
 import { buildKnowledgeGraph } from "../../src/lib/knowledge-graph/build";
+import { assembleGraph, type GraphInput } from "../../src/lib/knowledge-graph/assemble";
 import { buildOutletKnowledgeContext } from "../../src/lib/knowledge-graph/context";
-import { APP_MODULES, DATA_KINDS, type GraphLink, type GraphLinkFactor } from "../../src/lib/knowledge-graph/types";
+import { APP_MODULES, DATA_KINDS, NODE_KINDS, NODE_KIND_LABEL, type GraphLink, type GraphLinkFactor, type OutletPromoImpactSignal } from "../../src/lib/knowledge-graph/types";
+import { OWN_TEAM_SOURCE } from "../../src/lib/market/own-promos";
 import { synthesizeOutletAnalysis } from "../../src/lib/ai/market-analyst";
 import { loadCompsetAudit } from "../../src/lib/market/compset-audit";
 import { loadResortMarketSize } from "../../src/lib/market/market-size";
@@ -393,4 +395,244 @@ test("rincian VRP di graf: menu, segmen tamu, dan tipe kamar terjual tersambung 
   assert.ok(toCatalog.length > 0, "tipe kamar terjual VHP bertemu tipe kamar resmi");
   for (const l of toCatalog) assert.ok(ids.has(l.target) && /^terjual [\d,]+% malam kamar$/.test(l.label), l.label);
   assert.ok(!ops.some((n) => /Rp\s?\d/.test(`${n.label} ${n.detail.join(" ")}`)), "tanpa nominal rupiah (ADR-014)");
+});
+
+test("simpul dampak promo & event media sosial terhadap kasir VHP: terstruktur lintas 4 modul, bebas Rp, bebas em dash, tanpa OWN_TEAM_SOURCE, dan deterministik", () => {
+  assert.ok((NODE_KINDS as readonly string[]).includes("dampak-promo"), "NODE_KINDS wajib memuat jenis dampak-promo");
+  assert.ok((DATA_KINDS as readonly string[]).includes("dampak-promo"), "DATA_KINDS wajib memuat jenis dampak-promo");
+  assert.ok(NODE_KIND_LABEL["dampak-promo"].length > 0);
+
+  const signals: OutletPromoImpactSignal[] = [
+    {
+      id: "meta:sg-1:0",
+      outletKey: "sunset-grill",
+      outletLabel: "Sunset Grill",
+      revenueOutlet: "Sunset Grill",
+      entryKind: "promo",
+      title: "Paket Grill Sunset Rp 199.000 — Diskon 20%",
+      source: "Instagram (Meta)",
+      origin: "postingan",
+      url: "https://www.instagram.com/sunsetgrillsanghyang/p/TESTSG1/",
+      periodFrom: "2026-11-10",
+      periodTo: "2026-11-20",
+      periodText: "10–20 Nov 2026",
+      lifecycle: "berakhir",
+      comparisonFrom: "2026-10-03",
+      comparisonTo: "2026-10-31",
+      comparisonLabel: "3–31 Okt 2026 (29 hari)",
+      effectState: "dinilai",
+      direction: "naik",
+      changePct: 28.4,
+      unitLabel: "porsi",
+      activeDailyAvgQty: 4.5,
+      beforeDailyAvgQty: 3.5,
+      matchedSharePct: 14.2,
+      matchedMenus: ["GRILL PLATTER", "SEAFOOD SKEWER"],
+      dataUntil: "2026-11-24",
+      verdictSummary: "Naik 28,4% dibanding pembanding 3–31 Okt 2026 (laju 4,5 porsi/hari vs 3,5 porsi/hari).",
+    },
+    {
+      id: "meta:dbc-evt-1",
+      outletKey: "dragon-beach-club",
+      outletLabel: "Dragon Beach Club",
+      revenueOutlet: "d'Bar Karaoke & DBC",
+      entryKind: "event",
+      title: "Live DJ Friday Night",
+      source: "Instagram (Meta)",
+      origin: "postingan",
+      url: "https://www.instagram.com/dragonbeachclub/reel/TESTDBC1/",
+      periodFrom: "2026-11-14",
+      periodTo: "2026-11-14",
+      periodText: "14 Nov 2026",
+      lifecycle: "berakhir",
+      comparisonFrom: "2026-10-03",
+      comparisonTo: "2026-10-31",
+      comparisonLabel: "3–31 Okt 2026 (hari sama: Jumat)",
+      effectState: "dinilai",
+      direction: "turun",
+      changePct: -12.5,
+      unitLabel: null,
+      activeDailyAvgQty: null,
+      beforeDailyAvgQty: null,
+      matchedSharePct: null,
+      matchedMenus: [],
+      dataUntil: "2026-11-24",
+      verdictSummary: "Turun 12,5% dibanding rata-rata hari Jumat pada 3–31 Okt 2026.",
+    },
+    {
+      id: "site:dspa-zero",
+      outletKey: "dspa",
+      outletLabel: "D'Spa & Hot Spring",
+      revenueOutlet: "d'Spa",
+      entryKind: "promo",
+      title: "Hot Spring Weekday Bundle",
+      source: "Situs resmi Sanghyang (penawaran)",
+      origin: "situs",
+      url: "https://sanghyang.com/offers",
+      periodFrom: "2026-11-01",
+      periodTo: "2026-11-24",
+      periodText: "1–24 Nov 2026",
+      lifecycle: "aktif",
+      comparisonFrom: "2026-10-03",
+      comparisonTo: "2026-10-31",
+      comparisonLabel: "3–31 Okt 2026 (29 hari)",
+      effectState: "belum-terjual",
+      direction: null,
+      changePct: null,
+      unitLabel: "porsi",
+      activeDailyAvgQty: 0,
+      beforeDailyAvgQty: 0,
+      matchedSharePct: 0,
+      matchedMenus: ["HOT SPRING BUNDLE"],
+      dataUntil: "2026-11-24",
+      verdictSummary: "Belum ada porsi terjual (0 porsi/hari) pada periode berjalan maupun pembanding.",
+    },
+    {
+      id: "team-must-ignore",
+      outletKey: "sunset-grill",
+      outletLabel: "Sunset Grill",
+      revenueOutlet: "Sunset Grill",
+      entryKind: "promo",
+      title: "Program internal tim yang harus diabaikan",
+      source: OWN_TEAM_SOURCE,
+      origin: "situs",
+      url: null,
+      periodFrom: "2026-11-01",
+      periodTo: "2026-11-24",
+      periodText: "1–24 Nov 2026",
+      lifecycle: "aktif",
+      comparisonFrom: "2026-10-03",
+      comparisonTo: "2026-10-31",
+      comparisonLabel: "3–31 Okt 2026",
+      effectState: "dinilai",
+      direction: "naik",
+      changePct: 50,
+      unitLabel: "porsi",
+      activeDailyAvgQty: 5,
+      beforeDailyAvgQty: 2,
+      matchedSharePct: 20,
+      matchedMenus: ["TEST"],
+      dataUntil: "2026-11-24",
+      verdictSummary: "Harus disaring.",
+    },
+  ];
+
+  const baseInput: GraphInput = {
+    now: new Date("2026-11-25T05:00:00Z"),
+    range: { from: "2026-11-01", to: "2026-11-29", label: "1 Nov 2026 – 29 Nov 2026" },
+    ownOutlets: [
+      { outletKey: "sunset-grill", competitorName: "Sunset Grill Sanghyang", label: "Sunset Grill" },
+      { outletKey: "dragon-beach-club", competitorName: "Dragon Beach Club", label: "Dragon Beach Club" },
+      { outletKey: "dspa", competitorName: "D'Spa & Hot Spring Aquamedic", label: "D'Spa & Hot Spring" },
+    ],
+    competitors: [
+      {
+        id: "own-sg",
+        name: "Sunset Grill Sanghyang",
+        category: "resto",
+        outlets: ["sunset-grill"],
+        placeId: "sg",
+        roadKm: 0,
+        starRating: null,
+        rating: 4.6,
+        reviewCount: 120,
+        ratingSource: "Google Maps",
+        ratingSourceUrl: "https://maps.google.com/?cid=1",
+        websiteUrl: "https://sanghyang.com/",
+        mapsUrl: "https://maps.google.com/?cid=1",
+        compsetRole: "inti",
+        active: true,
+        retiredReason: null,
+        observedAt: new Date("2026-11-24T00:00:00Z"),
+        parentId: null,
+        parentMapsUrl: null,
+      },
+    ],
+    promos: [
+      {
+        id: "own-promo-sg-1",
+        competitorId: "own-sg",
+        title: "Paket Grill Sunset Diskon 20%",
+        category: "F&B & Kuliner",
+        discount: 20,
+        source: "Instagram",
+        sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/TESTSG1/",
+        capturedAt: new Date("2026-11-10T05:00:00Z"),
+        startsAt: new Date("2026-11-10T00:00:00Z"),
+        endsAt: new Date("2026-11-30T23:59:59Z"),
+        kind: "promo",
+        status: "active",
+        competitor: { active: true, name: "Sunset Grill Sanghyang" },
+      },
+    ],
+    reviews: [],
+    articles: [],
+    tpk: null,
+    marketSize: {
+      daysPerMonth: 30,
+      tpk: null,
+      marketCapMonthly: null,
+      sanghyang: { actual: null, estimatedShare: null },
+      rows: [],
+    } as unknown as GraphInput["marketSize"],
+    ratesCapturedAt: "2026-11-24",
+    rates: [],
+    socialAccounts: [
+      { platform: "instagram", label: "@sunsetgrillsanghyang", url: "https://instagram.com/sunsetgrillsanghyang/", owner: "Sunset Grill", outlets: ["sunset-grill"] },
+    ],
+    socialPosts: [],
+    outletPromoSignals: signals,
+  };
+
+  const graph = assembleGraph(baseInput);
+  const impactNodes = graph.nodes.filter((n) => n.kind === "dampak-promo");
+  assert.equal(impactNodes.length, 3, "hanya 3 sinyal valid (OWN_TEAM_SOURCE wajib dibuang)");
+
+  for (const n of impactNodes) {
+    assert.ok(n.sources.length > 0, `${n.id} wajib punya sumber`);
+    for (const mod of ["marketing-sosmed", "market-intelligence", "omset-strategi", "operasional"] as const) {
+      assert.ok(n.modules?.includes(mod), `${n.id} wajib masuk modul ${mod}`);
+    }
+    const text = `${n.label} ${n.detail.join(" ")} ${n.sources.map((s) => s.label).join(" ")}`;
+    assert.doesNotMatch(text, /\bRp\b|Rp\s?\d/i, `${n.id} dilarang memuat string Rp atau nominal rupiah: ${text}`);
+    assert.doesNotMatch(text, /—/, `${n.id} dilarang memuat em dash`);
+  }
+
+  const sgNode = impactNodes.find((n) => n.outlets.includes("sunset-grill"));
+  assert.ok(sgNode, "simpul dampak promo Sunset Grill wajib terbentuk");
+  assert.ok(graph.links.some((l) => l.source === "outlet:sunset-grill" && l.target === sgNode.id), "tersambung ke outlet:sunset-grill");
+  assert.ok(graph.links.some((l) => l.source === "promo:own-promo-sg-1" && l.target === sgNode.id), "tersambung ke simpul promo-sanghyang terkait");
+  assert.ok(graph.links.some((l) => l.source === "sosmed:outlet:sunset-grill" && l.target === sgNode.id), "tersambung ke simpul media sosial outlet");
+
+  // Context memuat promoImpactSignals bebas Rp dan mengubah digestHash
+  const ctxWith = buildOutletKnowledgeContext(graph, "sunset-grill", "1 Nov 2026 – 29 Nov 2026");
+  assert.equal(ctxWith.sanghyang?.promoImpactSignals.length, 1);
+  assert.doesNotMatch(JSON.stringify(ctxWith.sanghyang?.promoImpactSignals), /\bRp\b|Rp\s?\d|—/i);
+
+  const graphWithout = assembleGraph({ ...baseInput, outletPromoSignals: [] });
+  const ctxWithout = buildOutletKnowledgeContext(graphWithout, "sunset-grill", "1 Nov 2026 – 29 Nov 2026");
+  assert.notEqual(ctxWith.digestHash, ctxWithout.digestHash, "digestHash wajib berubah saat sinyal dampak promo berubah");
+
+  // Urutan deterministik walau array dibalik
+  const graphReversed = assembleGraph({ ...baseInput, outletPromoSignals: [...signals].reverse() });
+  assert.deepEqual(graphReversed, graph, "assembleGraph wajib deterministik terhadap urutan outletPromoSignals");
+});
+
+test("buildKnowledgeGraph DB lokal memuat simpul dampak promo & event media sosial nyata terhadap kasir VHP dengan 0 Rp dan 0 em dash", async () => {
+  const range = parseDayRange("2026-11-01", "2026-11-29");
+  assert.ok(range && range !== "invalid");
+  const graph = await buildKnowledgeGraph(range, { bypassCache: true });
+  const impactNodes = graph.nodes.filter((n) => n.kind === "dampak-promo");
+  assert.ok(impactNodes.length > 0, "DB lokal wajib menghasilkan minimal 1 simpul dampak-promo dari Audit Promo Outlet");
+  for (const n of impactNodes) {
+    assert.ok(n.sources.length > 0, `${n.id} wajib punya sumber`);
+    assert.ok(n.outlets.length > 0, `${n.id} wajib terikat ke outlet`);
+    assert.ok(graph.links.some((l) => l.target === n.id && l.source === `outlet:${n.outlets[0]}`), `${n.id} tersambung ke outlet`);
+    const text = `${n.label} ${n.detail.join(" ")} ${n.sources.map((s) => s.label).join(" ")}`;
+    assert.doesNotMatch(text, /\bRp\b|Rp\s?\d/i, `${n.id} dilarang memuat Rp`);
+    assert.doesNotMatch(text, /—/, `${n.id} dilarang memuat em dash`);
+  }
+  const signalsJson = JSON.stringify(graph.outletPromoSignals ?? []);
+  assert.doesNotMatch(signalsJson, /\bRp\b|Rp\s?\d/i, "outletPromoSignals di graf dilarang memuat Rp");
+  assert.doesNotMatch(signalsJson, /—/, "outletPromoSignals di graf dilarang memuat em dash");
 });

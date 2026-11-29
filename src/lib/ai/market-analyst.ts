@@ -232,6 +232,14 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
   const menu = sig?.menuHealth ?? null;
   const promoAudit = sig?.promoAudit ?? null;
   const acquisition = sig?.acquisition ?? null;
+  const promoImpacts = ctx.sanghyang?.promoImpactSignals ?? [];
+  const liftedImpacts = promoImpacts
+    .filter((p) => (p.changePct !== null && p.changePct > 0) || p.effectState === "baru-terjual")
+    .sort((a, b) => (b.changePct ?? 0) - (a.changePct ?? 0));
+  const weakImpacts = promoImpacts
+    .filter((p) => (p.changePct !== null && p.changePct < 0) || p.effectState === "belum-terjual")
+    .sort((a, b) => (a.changePct ?? -100) - (b.changePct ?? -100));
+  const waitingImpacts = promoImpacts.filter((p) => p.effectState === "menunggu");
 
   // 1. Head-to-Head Narrative
   const summary = cleanText(
@@ -277,6 +285,27 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
     internalTeramati.push(
       cleanText(
         `Audit promo terhadap kasir VHP mencatat ${promoAudit.naikCount} promo NAIK dan ${promoAudit.tidakNaikCount} promo TIDAK_NAIK dari ${promoAudit.totalAudited} promo teraudit.`,
+      ),
+    );
+  }
+  if (promoImpacts.length > 0) {
+    const topLift = liftedImpacts[0];
+    const topWeak = weakImpacts[0];
+    const liftNote = topLift
+      ? topLift.changePct !== null
+        ? `${topLift.entryKind === "event" ? "event" : "promo"} "${topLift.title}" naik +${fmtPctId(topLift.changePct)}${topLift.matchedSharePct !== null ? ` (porsi omset promo ${fmtPctId(topLift.matchedSharePct)})` : ""}`
+        : `${topLift.entryKind === "event" ? "event" : "promo"} "${topLift.title}" mencatat konversi baru terjual`
+      : null;
+    const weakNote = topWeak
+      ? topWeak.effectState === "belum-terjual"
+        ? `"${topWeak.title}" mencatat 0 terjual`
+        : `"${topWeak.title}" turun ${fmtPctId(Math.abs(topWeak.changePct ?? 0))}`
+      : null;
+    const waitNote = waitingImpacts.length > 0 ? `${waitingImpacts.length} item menunggu data kasir VHP` : null;
+    const parts = [liftNote, weakNote, waitNote].filter(Boolean);
+    internalTeramati.push(
+      cleanText(
+        `Pengaruh promo dan event media sosial terhadap penjualan VHP memetakan ${promoImpacts.length} kampanye${parts.length ? `: ${parts.join("; ")}` : ""}.`,
       ),
     );
   }
@@ -329,15 +358,32 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
   const defaultEvidence = ctx.citations.slice(0, 2).map((c) => c.label);
   if (!defaultEvidence.length) defaultEvidence.push("Situs resmi sanghyang.com");
 
-  const sosmedFinding = acquisition
+  const topLiftImpact = liftedImpacts[0] ?? null;
+  const topWeakImpact = weakImpacts[0] ?? null;
+
+  const sosmedFinding = topLiftImpact || topWeakImpact
     ? cleanText(
-        `Pencatatan akuisisi mencatat ${acquisition.waClosingCount} closing WhatsApp${acquisition.waClosingRatePct !== null ? ` (${fmtPctId(acquisition.waClosingRatePct)} closing rate)` : ""} pada periode ${ctx.rangeLabel}.`,
+        `Pengaruh konten promo dan event media sosial terhadap kasir VHP pada periode ${ctx.rangeLabel} mencatat ${liftedImpacts.length} kampanye naik atau baru terjual dan ${weakImpacts.length} kampanye turun atau 0 terjual${topLiftImpact ? ` (terbaik: "${topLiftImpact.title}"${topLiftImpact.changePct !== null ? ` +${fmtPctId(topLiftImpact.changePct)}` : ""})` : ""}.`,
       )
-    : stay && stay.directVsOtaRatio !== null
+    : acquisition
       ? cleanText(
-          `Rasio tamu langsung (FIT + Walk-In) terhadap OTA berada di ${stay.directVsOtaRatio.toLocaleString("id-ID")}x pada periode ${ctx.rangeLabel}, sehingga konten sosial perlu diarahkan ke reservasi langsung.`,
+          `Pencatatan akuisisi mencatat ${acquisition.waClosingCount} closing WhatsApp${acquisition.waClosingRatePct !== null ? ` (${fmtPctId(acquisition.waClosingRatePct)} closing rate)` : ""} pada periode ${ctx.rangeLabel}.`,
         )
-      : cleanText(`Kinerja media sosial pada periode ${ctx.rangeLabel} membutuhkan penguatan konten visual berkala untuk menjaring pengunjung baru.`);
+      : stay && stay.directVsOtaRatio !== null
+        ? cleanText(
+            `Rasio tamu langsung (FIT + Walk-In) terhadap OTA berada di ${stay.directVsOtaRatio.toLocaleString("id-ID")}x pada periode ${ctx.rangeLabel}, sehingga konten sosial perlu diarahkan ke reservasi langsung.`,
+          )
+        : cleanText(`Kinerja media sosial pada periode ${ctx.rangeLabel} membutuhkan penguatan konten visual berkala untuk menjaring pengunjung baru.`);
+
+  const sosmedAction = topLiftImpact
+    ? cleanText(
+        `Tiru format konten dan jadwal tayang dari "${topLiftImpact.title}" yang terbukti menggerakkan penjualan VHP${topWeakImpact ? `, dan rombak pesan atau ajakan reservasi pada "${topWeakImpact.title}" yang belum mengonversi` : ""}.`,
+      )
+    : topWeakImpact
+      ? cleanText(
+          `Evaluasi ulang sudut visual, waktu unggah, dan ajakan WhatsApp untuk konten "${topWeakImpact.title}" yang mencatat ${topWeakImpact.effectState === "belum-terjual" ? "0 terjual" : `penurunan ${fmtPctId(Math.abs(topWeakImpact.changePct ?? 0))}`} di kasir VHP.`,
+        )
+      : cleanText(`Rilis 3 video pendek mingguan yang menampilkan suasana asli dan fasilitas unggulan dengan tautan reservasi resmi.`);
 
   const hargaFinding = stay && stay.occPct !== null
     ? cleanText(
@@ -359,17 +405,33 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
         )
       : cleanText(`Pertahankan batas harga bersih kamar dan menu di atas persentil P25 pasar, fokuskan insentif pada paket bundle bernilai tambah.`);
 
-  const promoFinding = promoAudit && promoAudit.totalAudited > 0
+  const promoFinding = promoImpacts.length > 0
     ? cleanText(
-        `Audit promo kasir VHP mencatat ${promoAudit.naikCount} promo NAIK dan ${promoAudit.tidakNaikCount} TIDAK_NAIK di tengah ${ctx.summaryStats.promoCount} promosi kawasan pada periode ${ctx.rangeLabel}.`,
+        `Audit Promo Outlet terhadap kasir VHP mencatat ${liftedImpacts.length} promo atau event naik/baru terjual dan ${weakImpacts.length} turun/0 terjual${topLiftImpact ? ` ("${topLiftImpact.title}"${topLiftImpact.changePct !== null ? ` +${fmtPctId(topLiftImpact.changePct)}` : ""})` : ""}${topWeakImpact ? `; perlu evaluasi "${topWeakImpact.title}" (${topWeakImpact.effectState === "belum-terjual" ? "0 terjual" : `${fmtPctId(topWeakImpact.changePct ?? 0)}`})` : ""} pada periode ${ctx.rangeLabel}.`,
       )
-    : cleanText(`Tercatat ${ctx.summaryStats.promoCount} penawaran promosi berjalan di koridor Anyer sepanjang periode ${ctx.rangeLabel}.`);
+    : promoAudit && promoAudit.totalAudited > 0
+      ? cleanText(
+          `Audit promo kasir VHP mencatat ${promoAudit.naikCount} promo NAIK dan ${promoAudit.tidakNaikCount} TIDAK_NAIK di tengah ${ctx.summaryStats.promoCount} promosi kawasan pada periode ${ctx.rangeLabel}.`,
+        )
+      : cleanText(`Tercatat ${ctx.summaryStats.promoCount} penawaran promosi berjalan di koridor Anyer sepanjang periode ${ctx.rangeLabel}.`);
 
-  const promoAction = promoAudit && promoAudit.topLifts.length > 0
+  const promoAction = topLiftImpact && topWeakImpact
     ? cleanText(
-        `Ulangi pola penawaran yang terbukti NAIK (${promoAudit.topLifts[0].keyword}) dan hentikan mekanisme promo yang tidak mengangkat porsi.`,
+        `Ulangi pola penawaran "${topLiftImpact.title}" yang terbukti menaikkan penjualan VHP dan evaluasi ulang atau hentikan "${topWeakImpact.title}" yang ${topWeakImpact.effectState === "belum-terjual" ? "mencatat konversi 0 terjual" : "mengalami penurunan penjualan"}.`,
       )
-    : cleanText(`Susun penawaran eksklusif untuk tamu berulang yang menggabungkan fasilitas utama dengan pengalaman bersantap.`);
+    : topLiftImpact
+      ? cleanText(
+          `Perluas jadwal dan variasi paket dari pola "${topLiftImpact.title}" yang terbukti menaikkan penjualan kasir VHP tanpa melanggar lantai harga P25.`,
+        )
+      : topWeakImpact
+        ? cleanText(
+            `Evaluasi ulang struktur penawaran, menu sasaran, dan syarat "${topWeakImpact.title}" karena ${topWeakImpact.effectState === "belum-terjual" ? "mencatat 0 terjual" : "menurunkan penjualan"} pada kasir VHP.`,
+          )
+        : promoAudit && promoAudit.topLifts.length > 0
+          ? cleanText(
+              `Ulangi pola penawaran yang terbukti NAIK (${promoAudit.topLifts[0].keyword}) dan hentikan mekanisme promo yang tidak mengangkat porsi.`,
+            )
+          : cleanText(`Susun penawaran eksklusif untuk tamu berulang yang menggabungkan fasilitas utama dengan pengalaman bersantap.`);
 
   const periodRecommendations: PeriodRecommendation[] = [
     {
@@ -378,10 +440,10 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
       horizon: "30-hari",
       priority: "tinggi",
       finding: sosmedFinding,
-      action: cleanText(`Rilis 3 video pendek mingguan yang menampilkan suasana asli dan fasilitas unggulan dengan tautan reservasi resmi.`),
-      metricToWatch: "Jumlah tayangan video, pesan reservasi baru, dan rasio tamu langsung vs OTA",
+      action: sosmedAction,
+      metricToWatch: "Perubahan % penjualan VHP terkait konten sosmed, tayangan video, dan pesan reservasi baru",
       evidenceSources: ctx.sanghyang?.social.accounts.length
-        ? [ctx.sanghyang.social.accounts[0], ...(stay || acquisition ? ["Operasional VHP"] : [])]
+        ? [ctx.sanghyang.social.accounts[0], ...(stay || acquisition || promoImpacts.length > 0 ? ["Audit Promo kasir VHP"] : [])]
         : ["Instagram resmi", "TikTok resmi"],
     },
     {
@@ -411,8 +473,12 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
       priority: "sedang",
       finding: promoFinding,
       action: promoAction,
-      metricToWatch: "Rasio promo NAIK terhadap kasir VHP dan utilisasi paket promo",
-      evidenceSources: ["Postingan promosi resmi", "Halaman penawaran sanghyang.com", ...(promoAudit ? ["Audit Promo VHP"] : [])],
+      metricToWatch: "Perubahan % penjualan kasir VHP, porsi % omset promo, dan rasio konversi promo/event",
+      evidenceSources: [
+        "Postingan promosi resmi",
+        "Halaman penawaran sanghyang.com",
+        ...(promoAudit || promoImpacts.length > 0 ? ["Audit Promo kasir VHP"] : []),
+      ],
     },
     {
       factor: "reputasi",
@@ -590,12 +656,14 @@ export async function synthesizeOutletAnalysis(ctx: OutletKnowledgeContext, opts
 Tugasmu: menghasilkan sintesis pasar komprehensif untuk outlet "${ctx.sanghyang?.label ?? ctx.outletKey}" pada periode "${ctx.rangeLabel}".
 
 ATURAN WAJIB:
-0. Tulis dalam Bahasa Indonesia baku yang wajar seperti catatan staf: tanpa em dash (—), tanpa panah, tanpa pujian kosong.
+0. Tulis dalam Bahasa Indonesia baku yang wajar seperti catatan staf: tanpa em dash, tanpa panah, tanpa pujian kosong.
 1. DILARANG KERAS menyebut nama model atau mesin AI (Gemini, Flash-Lite, Claude, OpenAI, ChatGPT, LLM, dll.).
 2. DILARANG membuat klaim fasilitas palsu seperti onsen 24 jam, belerang, sulfur, pantai pasir putih karang, dsb.
-3. DILARANG KERAS menyebut atau mengarang nominal rupiah omset, pendapatan, atau target bulanan internal Sanghyang. Sinyal operasional VHP hanya boleh dinyatakan dalam persentase (capaian target %, pertumbuhan MoM %, kontribusi %, okupansi OCC %, segmen %, porsi menu %, rasio audit promo), arah, peringkat, dan nama menu.
-4. Seluruh fakta harus berpijak pada data konteks berikut:
+3. DILARANG KERAS menyebut atau mengarang nominal rupiah omset, pendapatan, atau target bulanan internal Sanghyang. Sinyal operasional VHP hanya boleh dinyatakan dalam persentase (capaian target %, pertumbuhan MoM %, kontribusi %, okupansi OCC %, segmen %, porsi menu %, perubahan % dan porsi % promo/event terhadap penjualan VHP, laju porsi/hari), arah, peringkat, dan nama menu.
+4. Wajib memanfaatkan bukti Pengaruh Promo & Event Media Sosial terhadap Penjualan VHP dari Knowledge Graph pada narasi dan rekomendasi (terutama faktor "sosmed" dan "promo"): tiru atau perluas pola promo/event media sosial yang terbukti menaikkan % penjualan atau berstatus baru terjual, evaluasi ulang atau hentikan promo dengan konversi 0 (belum-terjual) atau penurunan %, dan pantau promo/event berstatus menunggu setelah data kasir VHP masuk.
+5. Seluruh fakta harus berpijak pada data konteks berikut:
 - Profil Sanghyang (termasuk sinyal operasional VHP terabstraksi tanpa rupiah): ${JSON.stringify(ctx.sanghyang)}
+- Pengaruh Promo & Event Media Sosial terhadap Penjualan VHP (bebas rupiah): ${JSON.stringify(ctx.sanghyang?.promoImpactSignals ?? [])}
 - Pembanding Inti: ${JSON.stringify(ctx.competitors.slice(0, 5))}
 - Indikator Makro: ${JSON.stringify(ctx.macro)}
 

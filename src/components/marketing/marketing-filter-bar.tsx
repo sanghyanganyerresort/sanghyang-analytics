@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CalendarRange, RotateCcw } from "lucide-react";
 import { Bars } from "@/components/ui/bars";
 import { fmtDateShort } from "@/lib/marketing/market-intelligence-types";
+import { cn } from "@/lib/utils";
 
 const FIELD =
   "h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-100";
@@ -44,6 +45,16 @@ export function buildMarketingFilterParams({
   return params;
 }
 
+/** true bila nilai input tanggal diubah dan belum ditekan Terapkan. */
+export function hasUnappliedDateRange(
+  draftStart: string,
+  draftEnd: string,
+  activeStart: string,
+  activeEnd: string,
+): boolean {
+  return draftStart !== activeStart || draftEnd !== activeEnd;
+}
+
 /**
  * Filter periode global halaman Marketing (gaya selaras DashboardFilterBar).
  * Membaca parameter URL aktif (`bagian`, `lihat`, `outlet`) agar pilihan tab dan outlet
@@ -72,6 +83,7 @@ export function MarketingFilterBar({
   const [startDate, setStartDate] = useState(activeStartDate);
   const [endDate, setEndDate] = useState(activeEndDate);
   const [error, setError] = useState<string | null>(null);
+  const isDirty = hasUnappliedDateRange(startDate, endDate, activeStartDate, activeEndDate);
 
   const buildBaseParams = (range?: { startDate: string; endDate: string } | null) =>
     buildMarketingFilterParams({
@@ -137,7 +149,10 @@ export function MarketingFilterBar({
         <button
           type="submit"
           disabled={pending}
-          className="skeuo-pill-dark inline-flex h-11 min-w-28 items-center justify-center gap-2 rounded-full px-5 text-base font-semibold hover:brightness-125 disabled:opacity-70"
+          className={cn(
+            "skeuo-pill-dark inline-flex h-11 min-w-28 items-center justify-center gap-2 rounded-full px-5 text-base font-semibold hover:brightness-125 disabled:opacity-70",
+            isDirty && "ring-2 ring-amber-400 ring-offset-1",
+          )}
         >
           {pending ? <Bars className="h-4 w-4" /> : null}
           {pending ? "Memuat…" : "Terapkan"}
@@ -155,7 +170,11 @@ export function MarketingFilterBar({
       </form>
 
       <div className="text-xs font-medium text-navy-600">
-        {isCustomRange ? (
+        {isDirty ? (
+          <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 font-semibold text-amber-950">
+            Perubahan tanggal belum diterapkan · tekan Terapkan
+          </span>
+        ) : isCustomRange ? (
           <span className="inline-flex items-center rounded-full border border-navy-200 bg-cream-100 px-3 py-1 font-semibold text-navy-900">
             Filter aktif: {fmtDateShort(activeStartDate)} – {fmtDateShort(activeEndDate)}
           </span>

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { invalidateTags } from "@/lib/cache/cached";
-import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { invalidateMarketingSosmedCaches } from "@/lib/cache/invalidation";
 import { ProductionWriteBlockedError } from "@/lib/db";
 import {
   BrowserSyncConflictError,
@@ -71,7 +70,7 @@ export function createBrowserSyncHandlers(checkAccess?: MarketingApiAccessGuard)
         const { allowedHandles } = await buildSocialSyncTargets();
         const validated = sanitizeBrowserSyncPayload(rawBody, allowedHandles);
         const saved = await persistBrowserSyncBatch(validated);
-        invalidateTags(INVALIDATION_GROUPS.forMarketingSosmedMutation());
+        invalidateMarketingSosmedCaches();
         return NextResponse.json({
           success: true,
           ...saved,

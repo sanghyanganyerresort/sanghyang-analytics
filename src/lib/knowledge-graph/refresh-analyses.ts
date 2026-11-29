@@ -23,6 +23,8 @@ export interface RefreshedOutletAnalysis {
   fingerprint: string;
   /** Alasan outlet ini memakai susunan otomatis karena galat model atau galat simpan; null bila tidak ada galat. */
   failure: string | null;
+  /** Jumlah sinyal dampak promo & event media sosial terhadap kasir VHP yang masuk graf outlet ini. */
+  promoImpactCount?: number;
 }
 
 export async function refreshOutletAnalysesFromGraph(
@@ -31,26 +33,30 @@ export async function refreshOutletAnalysesFromGraph(
   opts?: Pick<SynthesizeOptions, "generate" | "skipCache"> & {
     /** Langkah kesimpulan sebelumnya per outlet, dibaca sebelum cache narasi dibersihkan (latestOutletActions). */
     previousActionsByOutlet?: Partial<Record<OutletKey, string[]>>;
+    /** Lewati cache Data Cache graf supaya penyegaran penuh selalu membaca data terbaru dari DB dan Meta IG. */
+    bypassGraphCache?: boolean;
   },
 ): Promise<RefreshedOutletAnalysis[]> {
-  const { previousActionsByOutlet, ...synthesizeOpts } = opts ?? {};
-  const graph = await buildKnowledgeGraph(range);
+  const { previousActionsByOutlet, bypassGraphCache, ...synthesizeOpts } = opts ?? {};
+  const graph = await buildKnowledgeGraph(range, bypassGraphCache ? { bypassCache: true } : undefined);
   const label = rangeLabel(range);
   const results: RefreshedOutletAnalysis[] = [];
   // Berurutan, bukan paralel: kuota model dibatasi per menit.
   for (const outletKey of outlets) {
+    const ctx = buildOutletKnowledgeContext(graph, outletKey, label);
+    const promoImpactCount = ctx.sanghyang?.promoImpactSignals.length ?? 0;
     try {
-      const analysis = await synthesizeOutletAnalysis(buildOutletKnowledgeContext(graph, outletKey, label), {
+      const analysis = await synthesizeOutletAnalysis(ctx, {
         ...synthesizeOpts,
         previousActions: previousActionsByOutlet ? (previousActionsByOutlet[outletKey] ?? []) : undefined,
       });
-      results.push({ outletKey, origin: analysis.origin, fingerprint: analysis.fingerprint, failure: null });
+      results.push({ outletKey, origin: analysis.origin, fingerprint: analysis.fingerprint, failure: null, promoImpactCount });
     } catch (error) {
       if (!(error instanceof OutletAnalysisError)) throw error;
       // ZERO-FALLBACK: satu outlet yang gagal tidak menghentikan outlet lain. Outlet ini tetap tampil dengan susunan
       // otomatis, dan hasilnya membawa alasan galat supaya langkah analisis_graf melapor gagal atau sebagian, bukan berhasil.
       console.error(`[analisis_graf] ${outletKey}: ${error.message}`, error.cause ?? "");
-      results.push({ outletKey, origin: "deterministic", fingerprint: error.fingerprint, failure: error.message });
+      results.push({ outletKey, origin: "deterministic", fingerprint: error.fingerprint, failure: error.message, promoImpactCount });
     }
   }
   return results;

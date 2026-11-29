@@ -310,6 +310,108 @@ test("C3 gambar 2: dokumentasi rombongan Sanghyang adalah event; unggahan suasan
   assert.equal(classifyPromoOrEvent(dbRow("[REELS] NASI GORENG KECOMBRANG")), null, "resep masakan rumahan bukan promo");
 });
 
+test("takarir diskon persen diikuti tanda baca atau simbol (+ Free Cocktail) tetap diklasifikasi sebagai promo", () => {
+  const dbcMember = {
+    title: "[FEED] Rayakan malam dengan pilihan terbaik",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description: JSON.stringify({
+      caption:
+        "Rayakan malam dengan pilihan terbaik 🥂🐉\nAll item Disc 20% + Free Cocktail untuk Martell, Chivas Regal danMacallan.\n\n✨ Valid for members\n🗓 Periode 21–30 November 2026\nKhusus 21+. Please drink responsibly.\n\n#DragonBeachClub #MemberPromo #sanghyangresort",
+    }),
+    source: "Instagram",
+    sourceUrl: "https://www.instagram.com/p/DgKgACjEmV5/",
+    kind: null,
+  };
+  assert.equal(classifyPromoOrEvent(dbcMember), "promo");
+
+  const kidsEvent = {
+    title: "[REELS] Keseruan minggu pagi ini di Kids Event Color Splash",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description: JSON.stringify({
+      caption: "Keseruan minggu pagi ini di Kids Event Color Splash. semua info dan promo cek web di bio yaa",
+    }),
+    source: "Instagram",
+    sourceUrl: "https://www.instagram.com/reel/DgCQRTwvRtB/",
+    kind: null,
+  };
+  assert.equal(classifyPromoOrEvent(kidsEvent), "event");
+
+  const discJockey = {
+    title: "[REELS] Malam seru bersama Disc Jockey",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description: JSON.stringify({ caption: "Malam seru bersama Disc Jockey di pantai Anyer" }),
+    source: "Instagram",
+    sourceUrl: "https://www.instagram.com/reel/DiscJockey01/",
+    kind: null,
+  };
+  assert.notEqual(classifyPromoOrEvent(discJockey), "promo");
+});
+
+test("klasifikasi event terjadwal (Rainy party, @dj_..., END OF SUMMER Beats by, Donor Darah) dan tolak resep recook dirumah", () => {
+  const rainyPartyMeta = {
+    title: "Rainy party at dragon beach club",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description:
+      "Rainy party at dragon beach club\nHujannya diluar kok pipinya yang basahh\n\nFriday, 27 November 2026\n21.00 - Topple\n@dragonbeachclub\n\n#hotelanyer #clubhouse",
+    source: "Instagram",
+    kind: null,
+  };
+  assert.equal(classifyPromoOrEvent(rainyPartyMeta), "event");
+
+  const rainyPartyDj = {
+    title: "Rainy party with @dj_bebyjulia0",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description: "Rainy party with @dj_bebyjulia0\nFriday, 27 November 2026\n@dragonbeachclub",
+    source: "Instagram",
+    kind: null,
+  };
+  assert.equal(classifyPromoOrEvent(rainyPartyDj), "event");
+
+  const endOfSummer = {
+    title: "[FEED] Closing out the season with good vibrations and heavy rotation!",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description: JSON.stringify({
+      caption:
+        "Closing out the season with good vibrations and heavy rotation!\n\nEND OF SUMMER: A-SIDE\nFree entry, good music, golden hour views, and ultimate beats\n\nDate: 13 November\nLocation: Sunset Grill Sanghyang\nTime: 16.30 till WET\nFREE ENTRY!\n\nBeats by:\nRAPZ • KIBOO! • IQBL",
+    }),
+    source: "Instagram",
+    kind: null,
+  };
+  assert.equal(classifyPromoOrEvent(endOfSummer), "event");
+
+  const donorDarah = {
+    title: "Give Blood, Give Hope",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description:
+      "Give Blood, Give Hope\nSanghyang Indah Spa Resort bersama Palang Merah Indonesia mengajak Anda untuk berpartisipasi dalam kegiatan Donor Darah.\n📅 Saturday, 17 October 2026\n09.00 – 12.00 WIB\nSebagai bentuk apresiasi, setiap pendonor berkesempatan mendapatkan special offer diskon kamar hingga 40%.",
+    source: "Instagram",
+    kind: null,
+  };
+  assert.equal(classifyPromoOrEvent(donorDarah), "event");
+
+  const pepesRecipe = {
+    title: "[REELS] Pepes Ikan ala Mpok Vonny",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description: JSON.stringify({
+      caption: "Pepes Ikan ala Mpok Vonny✨🐟\n\nRe-cook dirumah yaaa Sanghyang Folls😉\nBahan - Bahan :\n- Ikan Segar\n#reseproemahan",
+    }),
+    source: "Instagram",
+    kind: "event",
+  };
+  assert.equal(classifyPromoOrEvent(pepesRecipe), null);
+
+  const cookingTimeRecipe = {
+    title: "[REELS] Sanghyang Cooking Time ~ Ayam Cah Jamur",
+    category: OWN_SOCIAL_POST_CATEGORY,
+    description: JSON.stringify({
+      caption: "Sanghyang Cooking Time ~ Ayam Cah Jamur ✨\n\nAyo recook dirumah teman-teman Sanghyang\n#resepmasakanrumah",
+    }),
+    source: "Instagram",
+    kind: "event",
+  };
+  assert.equal(classifyPromoOrEvent(cookingTimeRecipe), null);
+});
+
 test("A4: promo Sanghyang dipetakan ke outlet baris sumbernya (sama dengan laporan PDF), bukan ditebak seperti promo kompetitor", () => {
   const own = promoFixture.summary.ownPromos;
   const titles = (outlet: string) => ownPromosForOutlet(own, outlet).map((p) => p.title);

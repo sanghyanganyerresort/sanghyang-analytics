@@ -10,6 +10,7 @@ import { legacyMarketingHref } from "@/lib/marketing/marketing-nav";
 import { OUTLET_TABS, type OutletChoice } from "@/lib/marketing/market-intelligence-types";
 import { PageHeader, SkeuoCard } from "@/components/skeuo/ui";
 import { adsBalanceData, loadPromoAuditsCached, marketingAccess } from "@/lib/marketing/web";
+import { loadOutletPromoAudit } from "@/lib/marketing/outlet-promo-audit-data";
 import { dayLabel } from "@/lib/marketing/ads-report";
 import { addDays } from "@/lib/marketing/metrics";
 import { cn } from "@/lib/utils";
@@ -179,7 +180,9 @@ export default async function MarketingPage({
           : undefined;
 
   const me = section === "media-sosial" ? await currentUser() : null;
-  const promo = me?.propertyId ? await loadPromoAuditsCached(me.propertyId) : { audits: [], problem: null, dataUntil: null };
+  const [promo, outletPromo] = me?.propertyId
+    ? await Promise.all([loadPromoAuditsCached(me.propertyId), loadOutletPromoAudit(me.propertyId, startDate, endDate, mediaSosialView)])
+    : [{ audits: [], problem: null, dataUntil: null }, { panels: [], dataUntil: null, problem: null }];
 
   const sectionHref = (target: Section) => {
     if (target === "insight-pasar" || target === "strategy") {
@@ -196,7 +199,7 @@ export default async function MarketingPage({
       <PageHeader title="Marketing" subtitle="Iklan, media sosial, insight pasar, dan strategi pemasaran Sanghyang" />
 
       <MarketingFilterBar
-        key={`${startDate}|${endDate}|${hasValidRange ? "1" : "0"}`}
+        key={`${section}|${activeSubView ?? ""}|${startDate}|${endDate}|${hasValidRange ? "1" : "0"}`}
         section={section}
         view={activeSubView}
         outlet={validOutlet}
@@ -252,7 +255,7 @@ export default async function MarketingPage({
             href={(id) => buildMarketingHref({ bagian: "media-sosial", lihat: id }, rangeState)}
             small
           />
-          <MediaSosialView startDate={startDate} endDate={endDate} activeOutlet={mediaSosialView} promoAudit={promo} />
+          <MediaSosialView startDate={startDate} endDate={endDate} activeOutlet={mediaSosialView} promoAudit={promo} outletPromo={outletPromo} />
         </div>
       )}
 

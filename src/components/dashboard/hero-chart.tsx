@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { chartPoints, type ChartPoint, direction, dotStep, gridLines, monthName } from "@/lib/dashboard/day-series";
 import type { RevenueCharts } from "@/lib/dashboard/revenue-trend";
 import { formatPct, formatRp, formatRpShort } from "@/lib/format-currency";
@@ -70,8 +70,38 @@ function Legend({ unit, shape, step }: { unit: "hari" | "minggu"; shape: Shape; 
   );
 }
 
-/** Columns of bars or dots; pointing at (or focusing) one writes its date and exact amount above the chart. */
-function Columns({ points, unit, lastIndex, shape }: { points: ChartPoint[]; unit: "hari" | "minggu"; lastIndex: number; shape: "batang" | "titik" }) {
+/** Columns covered by a span, e.g. the days a promo runs: shaded on the chart with a line at each edge. */
+export interface ColumnShade {
+  from: number;
+  to: number;
+}
+
+/**
+ * Columns of bars or dots; pointing at (or focusing) one writes its date and exact amount above the chart. The optional
+ * parts are for Marketing's Audit Promo Outlet: a shaded span, the line shown while no column is pointed at, extra words
+ * per column, and rows under the axis that line up with the columns.
+ */
+export function DailyColumns({
+  points,
+  unit,
+  lastIndex,
+  shape,
+  shade = null,
+  headline = null,
+  dayNote,
+  below,
+  label,
+}: {
+  points: ChartPoint[];
+  unit: "hari" | "minggu";
+  lastIndex: number;
+  shape: "batang" | "titik";
+  shade?: ColumnShade | null;
+  headline?: string | null;
+  dayNote?: (index: number) => string | null;
+  below?: ReactNode;
+  label?: string;
+}) {
   const [active, setActive] = useState<number | null>(null);
   const max = Math.max(0, ...points.map((p) => p.value ?? 0));
   const step = dotStep(max);
@@ -83,10 +113,14 @@ function Columns({ points, unit, lastIndex, shape }: { points: ChartPoint[]; uni
   const open = lastIndex >= 0 && lastIndex < points.length - 1;
   // Bars use 86% of the height, so the amounts above the highest ones stay inside.
   const height = (v: number) => (max > 0 ? (Math.max(v, 0) / max) * 86 : 0);
+  const line = (i: number) => {
+    const note = dayNote?.(i);
+    return note ? `${detail(points[i])} · ${note}` : detail(points[i]);
+  };
   return (
-    <figure aria-label={`Revenue per ${unit}`}>
+    <figure aria-label={label ?? `Revenue per ${unit}`}>
       <p className="min-h-6 text-base font-semibold text-navy-900" aria-live="polite">
-        {points[shown] ? detail(points[shown]) : "Belum ada data"}
+        {active === null && headline ? headline : !points[shown] ? "Belum ada data" : active === null ? detail(points[shown]) : line(shown)}
       </p>
       <div className="mt-2 flex">
         {shape === "batang" && (
@@ -102,6 +136,13 @@ function Columns({ points, unit, lastIndex, shape }: { points: ChartPoint[]; uni
           <div className="relative h-64 border-b border-cream-400">
             {shape === "batang" && gridLines(max).map((g) => <span key={g} aria-hidden className="absolute inset-x-0 border-t border-cream-300" style={{ bottom: `${height(g)}%` }} />)}
             {open && <Marker at={((lastIndex + 1) / points.length) * 100} label={`Data s.d. ${points[lastIndex].short}`} />}
+            {shade && shade.to >= shade.from && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute inset-y-0 border-x-2 border-dashed border-navy-900 bg-lemon/30"
+                style={{ left: `${(shade.from / points.length) * 100}%`, width: `${((shade.to - shade.from + 1) / points.length) * 100}%` }}
+              />
+            )}
             <div className="relative flex h-full items-end">
               {points.map((p, i) => {
                 const color = COLOR[direction(p.changePct)];
@@ -139,6 +180,13 @@ function Columns({ points, unit, lastIndex, shape }: { points: ChartPoint[]; uni
         </div>
       </div>
       <Legend unit={unit} shape={shape} step={step} />
+      {below && (
+        // Lined up with the columns: the space of the rupiah labels on the left stays empty.
+        <div className="flex">
+          {shape === "batang" && <div aria-hidden className="hidden w-16 shrink-0 sm:block" />}
+          <div className="min-w-0 flex-1">{below}</div>
+        </div>
+      )}
     </figure>
   );
 }
@@ -246,7 +294,7 @@ export function HeroChart({ charts, start, end, outlets }: { charts: RevenueChar
           ))}
         </div>
       </div>
-      {shape === "outlet" ? <OutletLines charts={charts} start={start} end={end} outlets={outlets} /> : <Columns {...all} shape={shape} />}
+      {shape === "outlet" ? <OutletLines charts={charts} start={start} end={end} outlets={outlets} /> : <DailyColumns {...all} shape={shape} />}
     </div>
   );
 }

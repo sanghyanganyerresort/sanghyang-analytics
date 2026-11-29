@@ -25,6 +25,22 @@ describe("chartPoints: the bars, dots and lines of the main card (owner, 24 Nov:
     expect(chartPoints(charts(run(53, "2026-10-01", () => 5)), "2026-10-01", "2026-10-22", null).points).toHaveLength(22);
   });
 
+  it("extendRunningMonth: false menjaga sumbu presisi sampai tanggal akhir yang dipilih (mis. 1-25 Nov = 25 batang, bukan 30)", () => {
+    const r = chartPoints(
+      charts(run(24, "2026-11-01", (i) => i + 1), "2026-11-24"),
+      "2026-11-01",
+      "2026-11-25",
+      null,
+      { extendRunningMonth: false },
+    );
+    expect(r.unit).toBe("hari");
+    expect(r.points).toHaveLength(25);
+    expect(r.points[0].start).toBe("2026-11-01");
+    expect(r.points.at(-1)?.end).toBe("2026-11-25");
+    expect(r.points[24].value).toBeNull();
+    expect(r.lastIndex).toBe(23);
+  });
+
   it("a day is compared with the same weekday a week earlier, also when that lies before the period", () => {
     const r = chartPoints(charts(run(14, "2026-11-01", (i) => (i < 7 ? 99 : 199))), "2026-11-08", "2026-11-14", null);
     expect(r.points[0].changePct).toBeCloseTo(100);

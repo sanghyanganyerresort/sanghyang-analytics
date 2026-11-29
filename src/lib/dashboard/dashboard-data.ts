@@ -368,7 +368,8 @@ async function allDays(supabase: AdminSupabaseClient, propertyId: string, year: 
   }
 }
 
-const getRevenueDays = cache(async (propertyId: string, year: string): Promise<DayRow[]> =>
+/** Revenue per day and journal outlet for one year; also read by Marketing's Audit Promo Outlet (same cache entry). */
+export const getRevenueDays = cache(async (propertyId: string, year: string): Promise<DayRow[]> =>
   withPropertySupabaseCache({
     propertyId,
     keyParts: ["revenue-by-day", year],

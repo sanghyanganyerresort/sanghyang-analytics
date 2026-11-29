@@ -35,7 +35,7 @@ const OWN_OFFICIAL_SITE_SOURCE = "Situs resmi Sanghyang (penawaran)";
 const APP_OR_TECH_ANNOUNCEMENT =
   /\b(chatgpt|openai|no\s+sliders|no\s+dropdowns|install\s+and\s+try|download\s+(?:the|our)\s+app|integrasi\s+(?:ai|chatgpt|openai)|booking\s+kamar\s+otomatis)\b/i;
 const HOME_RECIPE_POST =
-  /\b(buat\s+sendiri\s+di\s+rumah|resep\s+(?:berikut|masakan)|#resepmasakan|bahan-bahan\s*:)/i;
+  /(?:\b(?:buat\s+sendiri\s+di\s+rumah|re-?cook\s+di\s*rumah|resep\s+(?:berikut|masakan)|bahan\s*-\s*bahan\s*:)|#resep(?:masakan|roemahan|rumahan)\w*)/i;
 const JOB_OR_GREETING_POST =
   /\b(dibutuhkan\s+segera|lowongan\s+kerja|selamat\s+(?:hari|tahun\s+baru|datang,\s*tahun\s+baru|menunaikan|idul)|hari\s+kelahiran\s+pancasila)\b/i;
 const VIRAL_OR_AMBIANCE_ONLY =
@@ -45,7 +45,7 @@ const COMMERCIAL_PACKAGE_TITLE =
   /\b(meeting\s*&\s*outing\s*package|new\s*year\s*package|christmas\s*package|year[\s-]*end\s*(?:special|staycation)|early\s*bird|flash\s*sale|late\s*night\s*sale|day\s*use|stay\s*more|book\s*early|buy\s+\d+\s+get\s+\d+|bundling\s+promo|special\s+promo|promo\s+diskon)\b/i;
 
 const EVENT_STRONG_SIGNAL =
-  /\b(live\s*music|guest\s*dj|special\s*guest\s*dj|\bf?dj\s+[a-z0-9_]+|event\s*dj|night\s*party|friday\s*night|saturday\s*night|halloween|viva\s*la\s*fiesta|new\s*year[’']?s\s*eve|feast\s*&\s*folly|mermaid|fire\s*dance|tari\s*api|yoga|fun\s*games|cooking\s*class|marshmallow\s*time|gala\s*dinner|pesta\s*kembang\s*api|festival|konser|pertunjukan|meet\s*(?:&|and)\s*greet)\b/i;
+  /(?:(?:^|[\s(])@f?dj[a-z0-9_]+|\b(?:live\s*music|guest\s*dj|special\s*guest\s*dj|f?dj[\s_]+[a-z0-9_]+|event\s*dj|kids\s+event|(?:night|rainy|beach|pool|foam|sunset|black|white|neon|summer|weekend|club)\s*party|party\s+(?:at|with)\s+@?[a-z0-9_]+|friday\s*night|saturday\s*night|halloween|viva\s*la\s*fiesta|new\s*year[’']?s\s*eve|feast\s*&\s*folly|mermaid|fire\s*dance|tari\s*api|yoga|fun\s*games|cooking\s*class|marshmallow\s*time|gala\s*dinner|pesta\s*kembang\s*api|festival|konser|pertunjukan|beats\s+by(?=\s*:)|donor\s+darah|meet\s*(?:&|and)\s*greet)\b)/i;
 
 const EVENT_GATHERING_SIGNAL =
   /\b(family\s*gathering|corporate\s*outing|team\s*building|building\s*stronger\s*teams|lunch\s*group|welcome\s+(?:pt|cv|tim|rombongan|keluarga)\b|telah\s+mempercayakan\s+momen\s+kebersamaan|keseruan\s+hari\s+ini\s+bersama\s+keluarga|#gathering\w*|#familygathering\w*|#nightparty\b|#fridayparty\b|#djperfome\b)\b/i;
@@ -58,10 +58,10 @@ const EVENT_GATHERING_SIGNAL =
 const OWN_GROUP_MEAL_SIGNAL = /\b(?:eat|dine)\s+together\b|\bmakan\s+bersama\b/i;
 
 const PRICE_OR_DISCOUNT_TEXT =
-  /(?:\b(?:rp\.?|idr)\s*\d[\d.,]*|\b\d{1,2}\s*%\s*(?:off|diskon|discount)?\b|\b\d{2,4}\s*k(?:\+\+|\b))/i;
+  /(?:\b(?:rp\.?|idr)\s*\d[\d.,]*|\b\d{1,2}\s*%(?:\s*(?:off|diskon|discount)\b)?|\b\d{2,4}\s*k(?:\+\+|\b))/i;
 
 const PROMO_OFFER_KEYWORDS =
-  /\b(promo|diskon|discount|special\s*offer|exclusive\s*(?:weekend\s*)?offer|best\s*deal|best\s*price|flash\s*sale|late\s*night\s*sale|early\s*bird|book\s*early|save\s*more|hemat|ramah\s*(?:di\s*)?kantong|free\s+(?:ice\s*tea|afternoon\s*tea|flow|drink|access|voucher|entry|ticket)|gratis|buy\s+\d+\s+get\s+\d+|beli\s+\d+\s+gratis\s+\d+|bundling|voucher|giveaway|reward\s*points|poin\s*reward|kode\s*promo|promo\s*code|loyalitas|loyalty|j\s*club|explorer\s*passport|paket|package|midweek\s*full\s*reset|coastal\s*escape|day\s*use|room\s*for\s*the\s*day|afternoon\s*tea|high\s*tea|floating\s*breakfast|candlelight\s*dinner|romantic\s*dinner|bonfire\s*dinner|cabana\s*feast|sizzling\s*grill|prosperity\s*cruise|60\s*seconds\s*to\s*tokyo)\b/i;
+  /\b(promo|diskon|discount|disc\.?\s*(?:up\s+to\s+|hingga\s+|s\/?d\.?\s*)?\d|special\s*offer|exclusive\s*(?:weekend\s*)?offer|best\s*deal|best\s*price|flash\s*sale|late\s*night\s*sale|early\s*bird|book\s*early|save\s*more|hemat|ramah\s*(?:di\s*)?kantong|free\s+(?:ice\s*tea|afternoon\s*tea|flow|drink|cocktail|mocktail|access|voucher|entry|ticket)|gratis|buy\s+\d+\s+(?:get\s+\d+|disc(?:ount)?)|beli\s+\d+\s+gratis\s+\d+|bundling|voucher|giveaway|reward\s*points|poin\s*reward|kode\s*promo|promo\s*code|loyalitas|loyalty|j\s*club|explorer\s*passport|paket|package|midweek\s*full\s*reset|coastal\s*escape|day\s*use|room\s*for\s*the\s*day|afternoon\s*tea|high\s*tea|floating\s*breakfast|candlelight\s*dinner|romantic\s*dinner|bonfire\s*dinner|cabana\s*feast|sizzling\s*grill|prosperity\s*cruise|60\s*seconds\s*to\s*tokyo)\b/i;
 
 const RAW_COMPETITOR_TITLE_PROMO =
   /\b(promo|diskon|discount|%|voucher|bundling|paket|package|gratis|free|buy\s+\d+\s+get|beli\s+\d+\s+gratis|flash\s*sale|early\s*bird|special\s*offer|giveaway)\b/i;

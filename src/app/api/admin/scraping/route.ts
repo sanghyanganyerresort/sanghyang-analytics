@@ -1,13 +1,19 @@
 import type { ScrapeRun, ScrapeRunStatus, Source } from "@/lib/db-types";
-import { invalidateTags } from "@/lib/cache/cached";
-import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { invalidateMarketRefreshCaches } from "@/lib/cache/invalidation";
 import { NewsRunInProgressError, runNewsNow } from "@/lib/market/run-news";
 import { ensureSourceForJob, listRecentRuns } from "@/lib/market/scrape-log";
 import { getEnabledSources } from "@/lib/market/source-registry";
 import { after } from "next/server";
 import { createGithubActions, WorkflowDispatchRefused, type GithubActions } from "@/lib/market/github-actions";
 import type { FullRefreshResult } from "@/lib/market/full-refresh";
-import { beginRefresh, currentRefresh, endRefresh, isRefreshRunning, storeReporter } from "@/lib/market/refresh-progress";
+import {
+  beginRefresh,
+  consumePendingRefreshRevalidation,
+  currentRefresh,
+  endRefresh,
+  isRefreshRunning,
+  storeReporter,
+} from "@/lib/market/refresh-progress";
 import type { StepRecord } from "@/lib/market/refresh-outcome";
 import { HOTEL_PACKAGE_NAME, RATE_BATCH_WINDOW_MS } from "@/lib/market/collect-rates";
 import { ProductionWriteBlockedError } from "@/lib/db";
@@ -148,6 +154,10 @@ export function createAdminScrapingHandlers({
           )
         : { configured: false, latest: null, error: null };
 
+      if (consumePendingRefreshRevalidation()) {
+        invalidateMarketRefreshCaches();
+      }
+
       return Response.json({
         sources: (await sources()).map(publicSource),
         runs: (await runs()).map(publicRun),
@@ -205,8 +215,9 @@ export function createAdminScrapingHandlers({
           (error: unknown) => Object.assign(state, { failed: true, issues: [(error as Error).message] }),
         ).finally(() => {
           state.finishedAt = new Date().toISOString();
+          // Invalidasi cache berjalan sebelum endRefresh agar klien SSE tidak membaca data basi saat selesai.
+          invalidateMarketRefreshCaches();
           endRefresh(state.failed === true);
-          invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation());
         });
         try {
           after(() => task);
@@ -225,7 +236,7 @@ export function createAdminScrapingHandlers({
       if (job === "rates") {
         try {
           const rates = await collectHotelRates();
-          invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation());
+          invalidateMarketRefreshCaches();
           return Response.json({ job: "rates", status: "success", rates }, { status: 200 });
         } catch (error) {
           console.error("Rates scraping error:", error);
@@ -237,7 +248,7 @@ export function createAdminScrapingHandlers({
         try {
           const { scrapeNewGoogleReviews } = await import("@/lib/market/scrape-new-reviews");
           const stats = await scrapeNewGoogleReviews();
-          invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation());
+          invalidateMarketRefreshCaches();
           return Response.json({ job: "reviews", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Reviews scraping error:", error);
@@ -249,7 +260,7 @@ export function createAdminScrapingHandlers({
         try {
           const { scrapeSocialBuzz } = await import("@/lib/market/scrape-social-buzz");
           const stats = await scrapeSocialBuzz();
-          invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation());
+          invalidateMarketRefreshCaches();
           return Response.json({ job: "social", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Social scraping error:", error);
@@ -261,7 +272,7 @@ export function createAdminScrapingHandlers({
         try {
           const { scrapeWebsitePromos } = await import("@/lib/market/website-promos");
           const stats = await scrapeWebsitePromos();
-          invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation());
+          invalidateMarketRefreshCaches();
           return Response.json({ job, status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Website promos scraping error:", error);
@@ -273,7 +284,7 @@ export function createAdminScrapingHandlers({
         try {
           const { refreshOwnOutletRatings } = await import("@/lib/market/outlet-ratings");
           const stats = await refreshOwnOutletRatings();
-          invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation());
+          invalidateMarketRefreshCaches();
           return Response.json({ job: "ratings", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Ratings scraping error:", error);
@@ -288,7 +299,7 @@ export function createAdminScrapingHandlers({
           await collectHotelRates().catch((err) => {
             console.error("Background hotel rates crawl failed:", err);
           });
-          invalidateTags(INVALIDATION_GROUPS.forMarketRefreshMutation());
+          invalidateMarketRefreshCaches();
           return newsRes;
         })();
 

@@ -5,14 +5,17 @@
  * (buildOutletKnowledgeContext) untuk 30 hari terakhir: data pasar dan sinyal operasional VHP dalam persen, arah, porsi,
  * dan peringkat, tanpa nominal omset rupiah (ADR-014).
  */
+import { humanizeDashes } from "../humanize-text";
 import { presetRange, rangeLabel } from "../market/date-range";
 import { buildKnowledgeGraph } from "./build";
 import { buildOutletKnowledgeContext, type OutletKnowledgeContext } from "./context";
+import type { OutletPromoImpactSignal } from "./types";
 
 const OWN_OUTLETS = ["resort", "sunset-grill", "dragon-beach-club", "dbistro", "dbar", "dspa"] as const;
-/** Kompetitor, promo, dan menu per outlet yang ikut dikirim; cukup untuk latar belakang tanpa membengkakkan tiap permintaan. */
+/** Kompetitor, promo, dampak promo sosmed, dan menu per outlet yang ikut dikirim; cukup untuk latar belakang tanpa membengkakkan tiap permintaan. */
 const MAX_COMPETITORS = 5;
 const MAX_PROMOS = 3;
+const MAX_PROMO_IMPACTS = 5;
 const MAX_MENUS = 5;
 /**
  * Satu proses (job malam, skrip, atau instans server) membangun ringkasan paling sering sekali per 10 menit; job malam
@@ -21,7 +24,63 @@ const MAX_MENUS = 5;
 const MEMO_MS = 10 * 60 * 1000;
 
 const pct = (n: number | null | undefined) => (typeof n === "number" && Number.isFinite(n) ? `${n.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%` : null);
+const qty = (n: number | null | undefined) =>
+  typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("id-ID", { maximumFractionDigits: n > 0 && n < 1 ? 2 : 1 }) : null;
 const joinParts = (parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join("; ");
+
+function cleanGroundingText(raw: string): string {
+  return humanizeDashes(
+    raw
+      .replace(/(?:Rp\.?|IDR)\s*[\d.,]+(?:\s*(?:miliar|milyar|juta|jt|ribu|rb|k|m)\b)?(?:\s*(?:nett|net|\+\+|\+))?/gi, "")
+      .replace(/\bRp\.?\b/gi, ""),
+  )
+    .replace(/\(\s*[,;·-]?\s*\)/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function formatImpactStatus(s: OutletPromoImpactSignal): string {
+  if (s.changePct !== null && s.direction) {
+    if (s.direction === "sama") return "sama 0%";
+    const signed = `${s.changePct > 0 ? "+" : ""}${pct(s.changePct)}`;
+    return `${s.direction} ${signed}`;
+  }
+  switch (s.effectState) {
+    case "baru-terjual":
+      return "baru terjual";
+    case "belum-terjual":
+      return "0 terjual";
+    case "menunggu":
+      return "menunggu data VHP";
+    case "tanpa-pembanding":
+      return "tanpa pembanding";
+    case "menu-tidak-cocok":
+      return "menu belum cocok";
+    default:
+      return s.effectState;
+  }
+}
+
+function promoImpactLine(ctx: OutletKnowledgeContext): string | null {
+  const p = ctx.sanghyang;
+  if (!p || !p.promoImpactSignals.length) return null;
+  const items = p.promoImpactSignals.slice(0, MAX_PROMO_IMPACTS).map((s) => {
+    const tag = s.entryKind === "event" ? "Event" : "Promo";
+    const unit = s.unitLabel ?? "porsi";
+    const details = joinParts([
+      formatImpactStatus(s),
+      s.matchedSharePct !== null && `porsi omset promo ${pct(s.matchedSharePct)}`,
+      s.entryKind === "promo" &&
+        s.activeDailyAvgQty !== null &&
+        `laju ${qty(s.activeDailyAvgQty)} ${unit}/hari${s.beforeDailyAvgQty !== null ? ` vs ${qty(s.beforeDailyAvgQty)} ${unit}/hari` : ""}`,
+      s.matchedMenus.length > 0 && `menu cocok: ${s.matchedMenus.slice(0, 3).join(", ")}`,
+      `periode ${s.periodFrom} s.d. ${s.periodTo}`,
+      s.comparisonLabel ? `pembanding ${s.comparisonLabel}` : `pembanding ${s.comparisonFrom} s.d. ${s.comparisonTo}`,
+    ]);
+    return cleanGroundingText(`[${tag}] ${s.title} (${details})`);
+  });
+  return `- ${cleanGroundingText(p.label)}: ${items.join("; ")}`;
+}
 
 function outletLine(ctx: OutletKnowledgeContext): string | null {
   const p = ctx.sanghyang;
@@ -67,15 +126,21 @@ function competitorLine(ctx: OutletKnowledgeContext): string | null {
 export function formatKnowledgeGraphGrounding(contexts: OutletKnowledgeContext[], builtAtWib: string): string {
   const first = contexts[0];
   const macro = first?.macro;
+  const promoImpactLines = contexts.map(promoImpactLine).filter((l): l is string => l !== null);
   const lines = [
     `KONTEKS KNOWLEDGE GRAPH SANGHYANG (periode ${first?.rangeLabel ?? "belum ada data"}; dibangun ${builtAtWib} WIB).`,
     "Pakai sebagai latar belakang tentang Sanghyang Indah Spa Resort, enam unit bisnisnya, kompetitor, dan pasar Anyer–Carita. " +
       "Bila tugas meminta isi dari teks, halaman, atau gambar sumber, jawaban tetap hanya berisi hal yang tertulis di sumber itu; " +
       "jangan memindahkan fakta dari konteks ini ke jawaban. Konteks ini tidak memuat nominal omset rupiah Sanghyang.",
-    "Untuk teks yang kamu tulis sendiri (bukan kutipan sumber): Bahasa Indonesia baku yang wajar seperti catatan staf, tanpa em dash (—), tanpa panah, tanpa pujian kosong, dan tanpa menyebut nama mesin AI.",
+    "Untuk teks yang kamu tulis sendiri (bukan kutipan sumber): Bahasa Indonesia baku yang wajar seperti catatan staf, tanpa em dash, tanpa panah, tanpa pujian kosong, dan tanpa menyebut nama mesin AI.",
     "",
     "Unit bisnis Sanghyang:",
     ...contexts.map(outletLine).filter((l): l is string => l !== null),
+    "",
+    "Pengaruh Promo & Event Media Sosial terhadap Penjualan (kasir VHP, tanpa nominal rupiah):",
+    ...(promoImpactLines.length > 0
+      ? promoImpactLines
+      : ["- Belum ada sinyal pengaruh promo atau event media sosial terhadap penjualan VHP pada periode ini."]),
     "",
     "Kompetitor inti per unit bisnis:",
     ...contexts.map(competitorLine).filter((l): l is string => l !== null),
@@ -85,6 +150,11 @@ export function formatKnowledgeGraphGrounding(contexts: OutletKnowledgeContext[]
 }
 
 let memo: { at: number; day: string; text: Promise<string> } | null = null;
+
+/** Mengosongkan memo ringkasan Knowledge Graph di memori proses setelah pembaruan data atau mutasi media sosial. */
+export function clearKnowledgeGraphGroundingMemo(): void {
+  memo = null;
+}
 
 /** Ringkasan graf 30 hari terakhir untuk dikirim ke AI; galat membangun graf dilempar, tidak diganti teks kosong. */
 export function knowledgeGraphGrounding(now: Date = new Date()): Promise<string> {

@@ -2,8 +2,9 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { db, ProductionWriteBlockedError } from "../../src/lib/db";
 import { createAdminScrapingHandlers } from "../../src/app/api/admin/scraping/route";
+import { createRefreshHandlers } from "../../src/app/api/market-intelligence/refresh/route";
 import { createGithubActions } from "../../src/lib/market/github-actions";
-import { isRefreshRunning } from "../../src/lib/market/refresh-progress";
+import { beginRefresh, endRefresh, isRefreshRunning } from "../../src/lib/market/refresh-progress";
 
 after(() => db.$disconnect());
 
@@ -64,4 +65,26 @@ test("Perbarui Semua Data di basis data yang menolak tulis berhenti di awal deng
     assert.match(body.error, /menolak penulisan/);
     assert.equal(isRefreshRunning(), false, "tidak ada progres palsu yang tertinggal");
   });
+});
+
+test("GET /api/market-intelligence/refresh membilas cache sekali setelah pembaruan lokal selesai dan saat ?revalidate=1", async () => {
+  const { GET } = createRefreshHandlers({ checkAccess: async () => null });
+  beginRefresh("lokal");
+  endRefresh(false);
+
+  const first = await GET(new Request("http://127.0.0.1:3001/api/market-intelligence/refresh"));
+  assert.equal(first.status, 200);
+  const firstBody = (await first.json()) as { revalidated: boolean; scope: string };
+  assert.equal(firstBody.scope, "all-outlets");
+  assert.equal(firstBody.revalidated, true, "pembacaan pertama pasca-selesai wajib memicu invalidasi cache");
+
+  const second = await GET(new Request("http://127.0.0.1:3001/api/market-intelligence/refresh"));
+  assert.equal(second.status, 200);
+  const secondBody = (await second.json()) as { revalidated: boolean };
+  assert.equal(secondBody.revalidated, false, "pembacaan berikutnya tanpa pembaruan baru tidak menginvalidasi berulang");
+
+  const forced = await GET(new Request("http://127.0.0.1:3001/api/market-intelligence/refresh?revalidate=1"));
+  assert.equal(forced.status, 200);
+  const forcedBody = (await forced.json()) as { revalidated: boolean };
+  assert.equal(forcedBody.revalidated, true, "parameter ?revalidate=1 memaksa bilas cache di Route Handler aktif");
 });

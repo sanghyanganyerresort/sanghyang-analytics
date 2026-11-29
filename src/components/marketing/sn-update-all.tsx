@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -272,14 +273,27 @@ export function RefreshProgressPanel({
  * pembaruan lokal SSE (13 langkah), dan pemicu otomatis sinkronisasi Ekstensi Chrome bila terpasang.
  */
 export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
+  const router = useRouter();
   const [info, setInfo] = useState<PanelInfo | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
-  const { progress, link, follow } = useRefreshProgress(PROGRESS_URL, onFinished);
-  const extSync = useSocialExtensionSync(onFinished);
+  const handleFinished = useCallback(() => {
+    onFinished();
+    router.refresh?.();
+  }, [onFinished, router]);
+  const handleServerRefreshFinished = useCallback(() => {
+    // Pastikan Next.js membilas revalidateTag & revalidatePath lewat Route Handler aktif sebelum Server Component dimuat ulang.
+    void fetch("/api/market-intelligence/refresh?revalidate=1", { cache: "no-store" })
+      .catch(() => undefined)
+      .finally(() => {
+        handleFinished();
+      });
+  }, [handleFinished]);
+  const { progress, link, follow } = useRefreshProgress(PROGRESS_URL, handleServerRefreshFinished);
+  const extSync = useSocialExtensionSync(handleFinished);
   const showProgressPanel =
     (panelOpen && Boolean(progress || extSync.state)) || extSync.state?.status === "needs_human_action";
 
@@ -364,7 +378,7 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
           <p className="font-semibold text-navy-900">Perbarui semua data (6 outlet) sekarang?</p>
           <p className="mt-1.5 text-xs leading-relaxed text-navy-600">
             {info?.manualRunAvailable
-              ? "Komputer lokal ini akan memperbarui seluruh 6 outlet (Kamar & Resort, Sunset Grill, Dragon Beach Club, D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring) ke PostgreSQL lokal: berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, klasifikasi kompetitor holistik, serta rating outlet."
+              ? "Komputer lokal ini akan memperbarui seluruh 6 outlet (Kamar & Resort, Sunset Grill, Dragon Beach Club, D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring) ke PostgreSQL lokal: berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, Audit Promo Outlet, klasifikasi kompetitor holistik, rating outlet, serta Knowledge Graph dan rekomendasi."
               : "Server akan menjalankan pembaruan menyeluruh lintas 6 outlet yang sama dengan jadwal malam."}
           </p>
 

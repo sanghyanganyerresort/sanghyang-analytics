@@ -7,6 +7,7 @@
  * Relasi ke simpul yang tidak ada langsung dilempar sebagai galat.
  */
 import type { InternalOutletSignalsMap } from "../analytics/internal-signals-types";
+import { humanizeDashes } from "../humanize-text";
 import { parseCompsetRole } from "../market/compset";
 import { HOLISTIC_SCORE_THRESHOLDS } from "../market/competitor-holistic-matcher";
 import type { ResortMarketSize } from "../market/market-size";
@@ -26,6 +27,7 @@ import {
   type KnowledgeGraph,
   type KnowledgeGraphModuleSummary,
   type NodeKind,
+  type OutletPromoImpactSignal,
 } from "./types";
 
 export interface CompetitorInput {
@@ -226,6 +228,8 @@ export interface GraphInput {
   monthlySnapshots?: MonthlySnapshotInput[];
   /** Skor & faktor holistik per pasangan (competitorId, outletKey). */
   holisticScores?: HolisticScoreInput[];
+  /** Sinyal pengaruh promo & event media sosial/situs resmi terhadap penjualan kasir VHP (bebas rupiah). */
+  outletPromoSignals?: OutletPromoImpactSignal[];
 }
 
 const GENERIC_WORDS = new Set(["hotel", "resort", "villas", "villa", "beach", "anyer", "carita", "banten", "family", "suites", "place", "convention", "spa"]);
@@ -283,6 +287,39 @@ function sanitizeVisibleText(raw: string): string {
     .replace(/\(\s*,?\s*\)/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+/**
+ * Membersihkan teks sinyal dampak promo/event agar 100% bebas nominal rupiah ("Rp"/"IDR"),
+ * bebas em dash, dan bebas nama mesin AI (ADR-014).
+ */
+function sanitizePromoImpactText(raw: string): string {
+  if (!raw) return "";
+  const noRp = raw
+    .replace(/(?:Rp\.?|IDR)\s*[\d.,]+(?:\s*(?:miliar|milyar|juta|jt|ribu|rb|k|m)\b)?(?:\s*(?:nett|net|\+\+|\+))?/gi, "")
+    .replace(/\bRp\.?\b/gi, "");
+  return humanizeDashes(sanitizeVisibleText(noRp))
+    .replace(/\(\s*[,;·-]?\s*\)/g, "")
+    .replace(/\s+([,.;:])/g, "$1")
+    .replace(/[,;]\s*([,.;:])/g, "$1")
+    .replace(/^[\s,;·:-]+|[\s,;·-]+$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function sanitizeOutletPromoSignal(s: OutletPromoImpactSignal): OutletPromoImpactSignal {
+  const defaultTitle = s.entryKind === "event" ? "Event media sosial" : "Promo media sosial";
+  return {
+    ...s,
+    outletLabel: sanitizePromoImpactText(s.outletLabel) || s.outletKey,
+    revenueOutlet: sanitizePromoImpactText(s.revenueOutlet) || s.outletKey,
+    title: sanitizePromoImpactText(s.title) || defaultTitle,
+    source: sanitizePromoImpactText(s.source) || (s.origin === "situs" ? "Situs resmi Sanghyang" : "Media sosial Sanghyang"),
+    periodText: sanitizePromoImpactText(s.periodText),
+    comparisonLabel: sanitizePromoImpactText(s.comparisonLabel),
+    matchedMenus: s.matchedMenus.map((m) => sanitizePromoImpactText(m)).filter(Boolean),
+    verdictSummary: sanitizePromoImpactText(s.verdictSummary),
+  };
 }
 
 type RatingFields = Pick<CompetitorInput, "rating" | "reviewCount" | "ratingSource" | "ratingSourceUrl" | "mapsUrl" | "parentMapsUrl">;
@@ -344,6 +381,16 @@ function inStableOrder(input: GraphInput): GraphInput {
           newestFirst(a.observedAt, b.observedAt) ||
           byText(a.sourceUrl, b.sourceUrl) ||
           byText(JSON.stringify(a.value), JSON.stringify(b.value)),
+      ),
+    outletPromoSignals:
+      input.outletPromoSignals &&
+      [...input.outletPromoSignals].sort(
+        (a, b) =>
+          byText(a.outletKey, b.outletKey) ||
+          byText(b.periodFrom, a.periodFrom) ||
+          byText(a.entryKind, b.entryKind) ||
+          byText(a.title, b.title) ||
+          byText(a.id, b.id),
       ),
   };
 }
@@ -1609,17 +1656,219 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     }
   }
 
+  // 14. Simpul Pengaruh Promo & Event Media Sosial / Situs Resmi terhadap Penjualan Kasir VHP (100% bebas rupiah)
+  const PROMO_IMPACT_MODULES: AppModuleKey[] = [
+    "marketing-sosmed",
+    "market-intelligence",
+    "omset-strategi",
+    "operasional",
+  ];
+  const ownLabelByKey = new Map(input.ownOutlets.map((o) => [o.outletKey, o.label]));
+  const fmtImpactPct = (v: number) => `${v.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%`;
+  const fmtImpactQty = (v: number) => v.toLocaleString("id-ID", { maximumFractionDigits: v > 0 && v < 1 ? 2 : 1 });
+  const lifecycleLabel = (lc: OutletPromoImpactSignal["lifecycle"]) =>
+    lc === "aktif" ? "Aktif" : lc === "akan-datang" ? "Akan datang" : "Berakhir";
+  const effectStateText = (state: OutletPromoImpactSignal["effectState"]) => {
+    switch (state) {
+      case "dinilai":
+        return "terukur";
+      case "sementara":
+        return "sementara";
+      case "baru-terjual":
+        return "baru terjual";
+      case "belum-terjual":
+        return "0 terjual";
+      case "menunggu":
+        return "menunggu data VHP";
+      case "tanpa-pembanding":
+        return "tanpa pembanding";
+      case "menu-tidak-cocok":
+        return "menu belum cocok";
+    }
+  };
+  const clipImpactTitle = (text: string) => (text.length > 68 ? `${text.slice(0, 67).trimEnd()}…` : text);
+
+  const cleanedPromoSignals: OutletPromoImpactSignal[] = [];
+  if (input.outletPromoSignals?.length) {
+    const ownPromoNodesByOutlet = new Map<string, GraphNode[]>();
+    for (const n of nodes.values()) {
+      if (n.kind === "promo-sanghyang" || n.kind === "event-sanghyang") {
+        for (const oKey of n.outlets) {
+          ownPromoNodesByOutlet.set(oKey, [...(ownPromoNodesByOutlet.get(oKey) ?? []), n]);
+        }
+      }
+    }
+
+    for (const rawSig of input.outletPromoSignals) {
+      if (rawSig.source === OWN_TEAM_SOURCE) continue;
+      const outletId = `outlet:${rawSig.outletKey}`;
+      if (!nodes.has(outletId)) continue;
+
+      const s = sanitizeOutletPromoSignal(rawSig);
+      cleanedPromoSignals.push(s);
+
+      const ownLabel = ownLabelByKey.get(s.outletKey) ?? s.outletLabel;
+      const kindWord = s.entryKind === "event" ? "Event" : "Promo";
+      const badge =
+        s.changePct !== null
+          ? `${s.changePct > 0 ? "+" : ""}${fmtImpactPct(s.changePct)}`
+          : effectStateText(s.effectState);
+
+      const baseSlug = slug(s.id || `${s.periodFrom}-${s.title}`).slice(0, 60) || "item";
+      let nodeId = `dampak-promo:${s.outletKey}:${baseSlug}`;
+      for (let suffix = 2; nodes.has(nodeId); suffix++) {
+        nodeId = `dampak-promo:${s.outletKey}:${baseSlug}-${suffix}`;
+      }
+
+      const directionText =
+        s.changePct !== null && s.direction
+          ? s.direction === "sama"
+            ? `Sama (${fmtImpactPct(0)}) pada kasir VHP ${s.revenueOutlet}`
+            : `${s.direction === "naik" ? "Naik" : "Turun"} ${fmtImpactPct(Math.abs(s.changePct))} (${s.changePct >= 0 ? "+" : ""}${fmtImpactPct(s.changePct)}) pada kasir VHP ${s.revenueOutlet}`
+          : `Status ${effectStateText(s.effectState)} pada kasir VHP ${s.revenueOutlet}`;
+
+      const unit = s.unitLabel ?? "porsi";
+      const details: string[] = [
+        `Jenis: ${s.entryKind === "event" ? "Event media sosial" : s.origin === "situs" ? "Promo situs resmi" : "Promo media sosial"} (${lifecycleLabel(s.lifecycle)})`,
+        `Periode ${s.entryKind}: ${s.periodFrom} s.d. ${s.periodTo}${s.periodText ? ` (${s.periodText})` : ""}`,
+        `Periode pembanding: ${s.comparisonLabel || `${s.comparisonFrom} s.d. ${s.comparisonTo}`}`,
+        `Pengaruh ke penjualan VHP: ${directionText}`,
+      ];
+      if (s.entryKind === "promo" && s.activeDailyAvgQty !== null) {
+        const beforeText =
+          s.beforeDailyAvgQty !== null ? ` dibanding ${fmtImpactQty(s.beforeDailyAvgQty)} ${unit}/hari pada pembanding` : "";
+        details.push(`Laju harian menu promo: ${fmtImpactQty(s.activeDailyAvgQty)} ${unit}/hari${beforeText}`);
+      }
+      if (s.matchedSharePct !== null) {
+        details.push(`Porsi omset terkait promo terhadap outlet: ${fmtImpactPct(s.matchedSharePct)}`);
+      }
+      if (s.matchedMenus.length > 0) {
+        const sample = s.matchedMenus.slice(0, 6).join(", ");
+        details.push(`Menu kasir VHP cocok: ${sample}${s.matchedMenus.length > 6 ? ` (+${s.matchedMenus.length - 6} lainnya)` : ""}`);
+      }
+      if (s.verdictSummary) {
+        details.push(`Ringkasan audit: ${s.verdictSummary}`);
+      }
+      if (s.dataUntil) {
+        details.push(`Data kasir VHP s.d. ${s.dataUntil} (tanpa nominal rupiah)`);
+      }
+
+      const magnitudeScore =
+        s.changePct !== null
+          ? clampScore(55 + Math.min(45, Math.abs(s.changePct) * 0.6))
+          : s.effectState === "baru-terjual"
+            ? 74
+            : s.effectState === "belum-terjual"
+              ? 64
+              : 48;
+      const shareScore = s.matchedSharePct !== null ? clampScore(40 + Math.min(60, s.matchedSharePct * 1.5)) : 50;
+      const edgeWeight = clampScore(magnitudeScore * 0.7 + shareScore * 0.3);
+      const nodeWeight = Number((2.6 + (edgeWeight / 100) * 2.4).toFixed(2));
+
+      add({
+        id: nodeId,
+        kind: "dampak-promo",
+        label: `Dampak ${kindWord} ${ownLabel}: ${clipImpactTitle(s.title)} (${badge})`,
+        detail: details,
+        sources: [
+          { label: s.source, url: s.url },
+          { label: s.dataUntil ? `Audit Promo kasir VHP s.d. ${s.dataUntil}` : "Audit Promo kasir VHP", url: null },
+        ],
+        observedAt: s.dataUntil ? `${s.dataUntil}T00:00:00.000Z` : `${s.periodFrom}T00:00:00.000Z`,
+        outlets: [s.outletKey],
+        weight: nodeWeight,
+        modules: PROMO_IMPACT_MODULES,
+        href: `/marketing?bagian=media-sosial&lihat=${s.outletKey}`,
+      });
+
+      const relLabel =
+        s.changePct !== null && s.direction
+          ? `dampak ${s.entryKind} ${s.direction} (${s.changePct >= 0 ? "+" : ""}${fmtImpactPct(s.changePct)})`
+          : `dampak ${s.entryKind} (${effectStateText(s.effectState)})`;
+
+      link(outletId, nodeId, relLabel, {
+        weight: edgeWeight,
+        factors: [
+          { key: "perubahan_penjualan", label: "Perubahan penjualan VHP (%)", score: magnitudeScore, weight: 0.7 },
+          { key: "porsi_promo", label: "Porsi omset terkait promo (%)", score: shareScore, weight: 0.3 },
+        ],
+        modules: PROMO_IMPACT_MODULES,
+      });
+
+      const ownPromoNodes = ownPromoNodesByOutlet.get(s.outletKey) ?? [];
+      const cleanTitleFold = fold(s.title);
+      const matchedPromoNode = ownPromoNodes.find((n) => {
+        if (s.url && n.sources.some((src) => src.url === s.url)) return true;
+        const nFold = fold(n.label);
+        const probe = cleanTitleFold.slice(0, 28);
+        return probe.length >= 8 && (nFold.includes(probe) || cleanTitleFold.includes(nFold.slice(0, 28)));
+      });
+      if (matchedPromoNode) {
+        link(matchedPromoNode.id, nodeId, "pengaruh ke penjualan VHP", {
+          weight: edgeWeight,
+          modules: PROMO_IMPACT_MODULES,
+        });
+      }
+
+      const sosmedNodeId = `sosmed:${outletId}`;
+      if (s.origin === "postingan" && nodes.has(sosmedNodeId)) {
+        link(sosmedNodeId, nodeId, "konversi konten sosmed ke VHP", {
+          weight: clampScore(edgeWeight * 0.9),
+          modules: ["marketing-sosmed", "operasional"],
+        });
+      }
+
+      const kinerjaNodeId = `operasional:kinerja:${s.outletKey}`;
+      if (nodes.has(kinerjaNodeId)) {
+        link(nodeId, kinerjaNodeId, "terukur pada kinerja VHP", {
+          weight: 80,
+          modules: ["operasional", "omset-strategi", "marketing-sosmed"],
+        });
+      } else {
+        link(nodeId, platform("Operasional VHP", ["operasional", "omset-strategi", "dashboard"]), "diukur dari kasir VHP", {
+          weight: 80,
+          modules: ["operasional", "marketing-sosmed"],
+        });
+      }
+
+      const viaInstagram = /instagram/i.test(s.source);
+      const viaTikTok = /tiktok/i.test(s.source);
+      const viaFacebook = /facebook/i.test(s.source);
+      const campaignPlatformLabel = viaInstagram
+        ? "Instagram"
+        : viaTikTok
+          ? "TikTok"
+          : viaFacebook
+            ? "Facebook"
+            : "Situs resmi Sanghyang";
+      link(nodeId, platform(campaignPlatformLabel, ["marketing-sosmed", "market-intelligence"]), "sumber kampanye", {
+        weight: 70,
+        modules: ["marketing-sosmed", "market-intelligence"],
+      });
+    }
+  }
+
   // Sanitasi akhir seluruh teks yang tampil ke pengguna: 0 mesin AI, 0 Crawl4AI/Playwright, 0 registri, 0 pesaing
   for (const n of nodes.values()) {
-    n.label = sanitizeVisibleText(n.label);
-    n.detail = n.detail.map((d) => sanitizeVisibleText(d)).filter(Boolean);
-    n.sources = n.sources.map((s) => ({
-      ...s,
-      label: sanitizeVisibleText(s.label) || "Sumber data",
-    }));
+    if (n.kind === "dampak-promo") {
+      n.label = sanitizePromoImpactText(n.label);
+      n.detail = n.detail.map((d) => sanitizePromoImpactText(d)).filter(Boolean);
+      n.sources = n.sources.map((s) => ({
+        ...s,
+        label: sanitizePromoImpactText(s.label) || "Sumber data",
+      }));
+    } else {
+      n.label = sanitizeVisibleText(n.label);
+      n.detail = n.detail.map((d) => sanitizeVisibleText(d)).filter(Boolean);
+      n.sources = n.sources.map((s) => ({
+        ...s,
+        label: sanitizeVisibleText(s.label) || "Sumber data",
+      }));
+    }
   }
   for (const l of links) {
-    l.label = sanitizeVisibleText(l.label);
+    const touchesPromoImpact = nodes.get(l.source)?.kind === "dampak-promo" || nodes.get(l.target)?.kind === "dampak-promo";
+    l.label = touchesPromoImpact ? sanitizePromoImpactText(l.label) : sanitizeVisibleText(l.label);
   }
 
   // Ringkasan keterhubungan lintas modul aplikasi
@@ -1653,5 +1902,6 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     links,
     moduleSummary,
     internalSignals: input.internalSignals ?? null,
+    outletPromoSignals: cleanedPromoSignals,
   };
 }
