@@ -27,6 +27,8 @@ import { getNights } from "./occupancy-query";
 import { revenueByRoomType, type RoomTypeRevenue } from "./room-types";
 import { getDbarSplit, getDivisionBudgets, getMenuRules, getRoomRevenue, getRoomSettings } from "./settings-query";
 import type { DbarSplit } from "./dbar-split";
+import { loadDashboardRevenueForecast } from "@/lib/forecast/pipeline";
+import type { RevenueForecastPayload } from "@/lib/forecast/types";
 import {
   calculateDmlPurchases,
   calculateHkLocationUsage,
@@ -93,6 +95,8 @@ export interface UnifiedDashboardData {
   occupancy: { nights: Night[]; previous: Night[]; range: { start: string; end: string }; previousRange: { start: string; end: string }; recent: Night[] } | null;
   /** Dead and slow menus since 1 January, over the last 90 days of data. */
   menuActivity: (ReturnType<typeof classifyMenus> & { lastDay: string }) | null;
+  /** Prediksi revenue harian multi-faktor (historis fitted + proyeksi maks 14 hari ke depan); null bila belum tersedia. */
+  revenueForecast: RevenueForecastPayload | null;
 }
 
 const EMPTY = {
@@ -121,6 +125,7 @@ const EMPTY = {
   roomSegments: null,
   occupancy: null,
   menuActivity: null,
+  revenueForecast: null,
 } satisfies Omit<UnifiedDashboardData, "query">;
 
 /** Runs a read and records its error message instead of turning it into an empty result. */
@@ -197,7 +202,11 @@ export async function getUnifiedDashboardData(params: {
 
   const { period_start, period_end } = meetingData.meeting;
   const foNames = raw.data.outlets.map((o) => o.outlet_name);
-  const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy] = await Promise.all([
+  const latestDataUntil = raw.allMeetings.reduce<string | null>(
+    (max, m) => (max === null || m.period_end > max ? m.period_end : max),
+    null,
+  );
+  const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast] = await Promise.all([
     sheets,
     attempt("Revenue bulan berjalan", errors, () => monthToDateRevenue(propertyId, raw.allMeetings, period_end, () => 1)),
     attempt("Grafik revenue", errors, () => loadRevenueCharts(propertyId, foNames, period_start, period_end, ratio)),
@@ -222,6 +231,7 @@ export async function getUnifiedDashboardData(params: {
       ]);
       return { nights, previous, range: { start: period_start, end: period_end }, previousRange, recent };
     }),
+    attempt("Prediksi revenue", errors, () => loadDashboardRevenueForecast(propertyId, latestDataUntil)),
   ]);
   const previousRevenue = revenueCharts ? previousRevenueFrom(revenueCharts, period_start, period_end) : null;
   const menuActivity = menuRows ? { ...classifyMenus(menuRows.rows, menuRows.lastDay, menuRows.rules), lastDay: menuRows.lastDay } : null;
@@ -279,6 +289,7 @@ export async function getUnifiedDashboardData(params: {
     roomSegments,
     occupancy,
     menuActivity,
+    revenueForecast,
     inventory,
     reminders: dataReminders({
       today: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }),

@@ -38,3 +38,19 @@ export function invalidateMarketingSosmedCaches(propertyId?: string): void {
   clearKnowledgeGraphGroundingMemo();
   clearOutletPromoMetaMemo();
 }
+
+/**
+ * Menginvalidasi tag cache prediksi revenue dan rute Dasbor `/` setelah pelatihan model baru selesai.
+ */
+export function invalidateForecastCaches(propertyId: string): void {
+  invalidateTags(INVALIDATION_GROUPS.forForecastMutation(propertyId));
+  try {
+    revalidatePath("/");
+  } catch (error) {
+    if (isOutsideNextCacheScopeError(error)) {
+      // ZERO-FALLBACK: pemanggilan dari CLI atau unit test di luar server Next.js tidak memiliki static generation store.
+      return;
+    }
+    throw error;
+  }
+}

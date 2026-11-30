@@ -32,6 +32,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
     "src/lib/market/gallery-outlets.ts",
     "src/lib/market/fnb-compare-data.ts",
     "src/lib/marketing/outlet-promo-audit-data.ts",
+    "src/lib/forecast/pipeline.ts",
   ];
 
   it("melarang pemanggilan cookies(), headers(), atau createClient() sesi di dalam modul kueri ter-cache", () => {
@@ -58,6 +59,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       { file: "src/app/api/market-intelligence/insights/route.ts", expectedGroup: "forMarketItemOrInsightMutation" },
       { file: "src/app/api/market-intelligence/route.ts", expectedGroup: "forMarketItemOrInsightMutation" },
       { file: "src/app/api/cron/sync-sheets/route.ts", expectedGroup: "forSheetsMutation" },
+      { file: "src/app/api/cron/train-forecast/route.ts", expectedGroup: "forForecastMutation" },
       { file: "src/app/api/cron/scrape/route.ts", expectedGroup: "forMarketRefreshMutation" },
       { file: "src/app/api/admin/scraping/route.ts", expectedGroup: "forMarketRefreshMutation" },
       { file: "src/app/api/competitors/route.ts", expectedGroup: "forMarketRefreshMutation" },
@@ -70,8 +72,10 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
         expectedGroup === "forMarketRefreshMutation" && code.includes("invalidateMarketRefreshCaches(");
       const usesSosmedHelper =
         expectedGroup === "forMarketingSosmedMutation" && code.includes("invalidateMarketingSosmedCaches(");
+      const usesForecastHelper =
+        expectedGroup === "forForecastMutation" && code.includes("invalidateForecastCaches(");
       expect(
-        usesDirectInvalidate || usesMarketHelper || usesSosmedHelper,
+        usesDirectInvalidate || usesMarketHelper || usesSosmedHelper || usesForecastHelper,
         `${file} wajib memanggil invalidateTags(${expectedGroup}) atau helper invalidasi terpusat`,
       ).toBe(true);
     }
@@ -146,6 +150,8 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       "src/app/api/market-intelligence/insights/route.ts",
       "src/app/api/market-intelligence/route.ts",
       "src/app/api/competitors/route.ts",
+      "src/app/api/cron/train-forecast/route.ts",
+      "src/app/api/cron/sync-sheets/route.ts",
     ];
     for (const rel of apiRoutes) {
       const code = readSrc(rel);

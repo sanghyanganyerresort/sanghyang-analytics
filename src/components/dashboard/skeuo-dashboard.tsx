@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { DataTable } from "@/components/ui/data-table";
 import { chartPoints, direction, outletDrops } from "@/lib/dashboard/day-series";
 import type { RevenueCharts } from "@/lib/dashboard/revenue-trend";
+import type { RevenueForecastPayload } from "@/lib/forecast/types";
 import { HeroChart, MiniBars } from "./hero-chart";
 import { OccupancyTable } from "./occupancy-table";
 import { OutletMenus, OutletReportButton, SlowMenus } from "./outlet-menus";
@@ -75,6 +76,7 @@ export interface SkeuoDashboardProps {
   /** d'Bar Karaoke & DBC split for the period. */
   dbarSplit?: DbarSplit | null;
   revenueCharts?: RevenueCharts | null;
+  revenueForecast?: RevenueForecastPayload | null;
   previousRevenue?: { start: string; end: string; outlets: Record<string, number> } | null;
   roomSegments?: { segment: string; revenue: number; roomNights: number; lodging: number }[] | null;
   /** Rooms sold per night, with the same dates of the month before. */
@@ -175,7 +177,17 @@ function ChangeChip({ pct, solid }: { pct: number | null; solid?: boolean }) {
 
 const changeOf = (now: number, before: number | undefined) => (before !== undefined && before > 0 ? ((now - before) / before) * 100 : null);
 
-function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
+function forecastForOutlet(payload: RevenueForecastPayload | null | undefined, name: string) {
+  if (!payload) return null;
+  if (payload.outletsByDay[name]) return payload.outletsByDay[name];
+  for (const [key, series] of Object.entries(payload.outletsByDay)) {
+    if (sameOutlet(key, name)) return series;
+  }
+  return null;
+}
+
+function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, revenueForecast = null, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
+  const [showForecast, setShowForecast] = useState(true);
   const { meeting, range } = data;
   const { period_start: from, period_end: to } = meeting;
   const dmlValue = dmlSheetsUsed.length ? dmlTotalAmount : null;
@@ -224,7 +236,19 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
               </div>
             </dl>
           </div>
-          {revenueCharts ? <HeroChart charts={revenueCharts} start={from} end={to} outlets={names} /> : <p className="py-10 text-center text-base text-navy-600">Grafik belum bisa dibaca.</p>}
+          {revenueCharts ? (
+            <HeroChart
+              charts={revenueCharts}
+              start={from}
+              end={to}
+              outlets={names}
+              forecast={revenueForecast}
+              showForecast={showForecast}
+              onToggleForecast={() => setShowForecast((v) => !v)}
+            />
+          ) : (
+            <p className="py-10 text-center text-base text-navy-600">Grafik belum bisa dibaca.</p>
+          )}
         </div>
         {versus && (
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-cream-300 pt-4">
@@ -262,6 +286,7 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
           <p className="text-sm text-navy-600">
             {rangeText(from, to)}
             {versus && `, dibanding ${versus}`}
+            {revenueForecast && showForecast && <span className="hidden sm:inline"> · garis ungu = prediksi (maks 14 hr)</span>}
           </p>
           <ul className="mt-2">
             {names.map((name) => {
@@ -271,7 +296,20 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
                 <li key={name} className="border-t border-cream-300">
                   <button type="button" onClick={() => onOutlet(name)} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 text-left hover:bg-white/60 sm:grid-cols-[minmax(0,1fr)_9rem_6.5rem_8.5rem] lg:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_7rem_9rem] lg:gap-x-6">
                     <span className="truncate text-base font-semibold text-navy-900">{name}</span>
-                    <span className="hidden sm:block">{revenueCharts && known && <MiniBars charts={revenueCharts} start={from} end={to} outlet={name} />}</span>
+                    <span className="hidden sm:block">
+                      {revenueCharts && known && (
+                        <MiniBars
+                          charts={revenueCharts}
+                          start={from}
+                          end={to}
+                          outlet={name}
+                          forecast={forecastForOutlet(revenueForecast, name)}
+                          dataUntil={revenueForecast?.dataUntil ?? null}
+                          horizonDays={revenueForecast?.horizonDays}
+                          showForecast={showForecast}
+                        />
+                      )}
+                    </span>
                     <span className="text-right text-base tabular-nums text-navy-900">{known ? formatRpShort(o.revenue_amount) : "Belum ada data"}</span>
                     <span className="max-sm:col-span-2 sm:text-right">{known && <ChangeChip pct={previousRevenue ? changeOf(o.revenue_amount, previousRevenue.outlets[name] ?? 0) : null} />}</span>
                   </button>

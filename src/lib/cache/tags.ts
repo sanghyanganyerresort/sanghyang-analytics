@@ -13,6 +13,7 @@ export const CACHE_TAGS = {
   vhpDashboard: (propertyId: string) => `vhp:dashboard:${propertyId}`,
   vhpOccupancy: (propertyId: string) => `vhp:occupancy:${propertyId}`,
   vhpResortReport: (propertyId: string) => `vhp:resort-report:${propertyId}`,
+  revenueForecast: (propertyId: string) => `vhp:forecast:${propertyId}`,
   sheets: (propertyId: string) => `sheets:${propertyId}`,
   settingsTargets: (propertyId: string) => `settings:targets:${propertyId}`,
   settingsBudgets: (propertyId: string) => `settings:budgets:${propertyId}`,
@@ -44,6 +45,7 @@ export const CACHE_TAGS = {
 /** Durasi revalidate Next.js Data Cache (detik). Mutasi selalu memanggil invalidateTags({ expire: 0 }). */
 export const CACHE_TTL = {
   vhp: 300,
+  revenueForecast: 3600,
   sheets: 300,
   settings: 600,
   marketingAds: 600,
@@ -71,6 +73,7 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.vhpDashboard(propertyId),
     CACHE_TAGS.vhpOccupancy(propertyId),
     CACHE_TAGS.vhpResortReport(propertyId),
+    CACHE_TAGS.revenueForecast(propertyId),
     CACHE_TAGS.socialPromos(propertyId),
     CACHE_TAGS.waBookings(propertyId),
     CACHE_TAGS.marketingAds(propertyId),
@@ -78,6 +81,11 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.marketSize,
     CACHE_TAGS.marketSummary,
     CACHE_TAGS.knowledgeGraph,
+  ],
+
+  forForecastMutation: (propertyId: string): readonly string[] => [
+    CACHE_TAGS.revenueForecast(propertyId),
+    CACHE_TAGS.vhpDashboard(propertyId),
   ],
 
   forSheetsMutation: (propertyId: string): readonly string[] => [
@@ -113,6 +121,7 @@ export const INVALIDATION_GROUPS = {
 
   forSocialPromoMutation: (propertyId: string): readonly string[] => [
     CACHE_TAGS.socialPromos(propertyId),
+    CACHE_TAGS.revenueForecast(propertyId),
     CACHE_TAGS.internalSignals,
     CACHE_TAGS.marketSummary,
     CACHE_TAGS.knowledgeGraph,
@@ -146,7 +155,7 @@ export const INVALIDATION_GROUPS = {
       CACHE_TAGS.internalSignals,
       CACHE_TAGS.marketSummary,
       CACHE_TAGS.knowledgeGraph,
-      ...(pid ? [CACHE_TAGS.socialPromos(pid)] : []),
+      ...(pid ? [CACHE_TAGS.socialPromos(pid), CACHE_TAGS.revenueForecast(pid)] : []),
     ];
   },
 
@@ -173,6 +182,7 @@ export const INVALIDATION_GROUPS = {
             CACHE_TAGS.vhpMeetings(pid),
             CACHE_TAGS.vhpSales(pid),
             CACHE_TAGS.vhpDashboard(pid),
+            CACHE_TAGS.revenueForecast(pid),
             CACHE_TAGS.socialPromos(pid),
           ]
         : []),

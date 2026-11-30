@@ -39,14 +39,16 @@ const dashboardQueryState = vi.hoisted(() => ({
   mode: "day" as "day" | "range" | "month",
   startDate: "2026-11-01",
   endDate: "2026-11-25",
+  data: null as Record<string, unknown> | null,
+  revenueForecast: null as Record<string, unknown> | null,
 }));
 
 vi.mock("@/lib/dashboard/dashboard-data", () => ({
   getUnifiedDashboardData: async () => ({
     query: {
       allMeetings: [{ id: "m1" }],
-      data: null,
-      matchedCount: 0,
+      data: dashboardQueryState.data,
+      matchedCount: dashboardQueryState.data ? 1 : 0,
       mode: dashboardQueryState.mode,
       selectedMeetingId: "m1",
       startDate: dashboardQueryState.startDate,
@@ -54,11 +56,33 @@ vi.mock("@/lib/dashboard/dashboard-data", () => ({
       month: "2026-11",
     },
     sourceErrors: [],
+    hkLedger: null,
+    hkLocations: [],
+    hkUnpricedEntries: 0,
+    hkSyncedAt: null,
+    dmlPurchases: [],
+    dmlTotalAmount: 0,
+    dmlSheetsUsed: [],
+    revenueMerged: [],
+    monthToDate: null,
+    outletTargets: [],
+    divisionBudgets: [],
+    roomTypes: null,
+    dbarSplit: null,
+    revenueCharts: null,
+    revenueForecast: dashboardQueryState.revenueForecast,
+    previousRevenue: null,
+    roomSegments: null,
+    occupancy: null,
+    menuActivity: null,
+    inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
+    reminders: null,
   }),
 }));
 
 import DashboardPage from "./page";
 import { DashboardFilterBar } from "@/components/dashboard-filter-bar";
+import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { dashboardFilterKey, normalizeDashboardRange } from "@/lib/dashboard/filter-range";
 
 function findElements(
@@ -83,6 +107,8 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     hookState.slots = [];
     hookState.cursor = 0;
     hookState.pushed = [];
+    dashboardQueryState.data = null;
+    dashboardQueryState.revenueForecast = null;
   });
 
   it("assigns a distinct key on DashboardFilterBar when active mode or date range changes (Reset)", async () => {
@@ -144,5 +170,66 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     [startInput, endInput] = findElements(tree, (el) => el.type === "input");
     expect(startInput.props.value).toBe("2026-11-10");
     expect(endInput.props.value).toBe("2026-11-20");
+  });
+
+  it("meneruskan revenueForecast dari getUnifiedDashboardData ke SkeuoDashboard", async () => {
+    dashboardQueryState.mode = "range";
+    dashboardQueryState.startDate = "2026-11-01";
+    dashboardQueryState.endDate = "2026-12-12";
+    dashboardQueryState.data = {
+      meeting: {
+        id: "m1",
+        meeting_date: "2026-11-29",
+        period_start: "2026-11-01",
+        period_end: "2026-12-12",
+        total_revenue: 100_000_000,
+        total_purchase: 25_000_000,
+        total_inventory: 0,
+        inventory_filename: "(Belum diunggah)",
+      },
+      outlets: [
+        {
+          outlet_name: "Front Office",
+          revenue_amount: 60_000_000,
+          revenue_available: true,
+          revenue_share_pct: 60,
+        },
+      ],
+      suppliers: [],
+      purchaseGroups: [],
+      outletItems: [],
+      previous: null,
+    };
+    const mockForecast = {
+      version: 1,
+      propertyId: "prop-1",
+      dataUntil: "2026-11-29",
+      horizonDays: 14,
+      forecastFrom: "2026-11-30",
+      forecastTo: "2026-12-13",
+      trainedAt: "2026-11-29T18:05:00.000Z",
+      winnerModelId: "stacking_ensemble",
+      winnerModel: "Kombinasi Multi-Faktor",
+      overallWapePct: 28.6,
+      overallMae: 10_000_000,
+      leaderboard: [],
+      totalByDay: {
+        "2026-12-01": { predicted: 20_000_000, low: 15_000_000, high: 25_000_000, isFuture: true, drivers: ["promo aktif"] },
+      },
+      outletsByDay: {
+        "Front Office": {
+          "2026-12-01": { predicted: 12_000_000, low: 9_000_000, high: 15_000_000, isFuture: true, drivers: ["promo aktif"] },
+        },
+      },
+      outletMeta: {},
+    };
+    dashboardQueryState.revenueForecast = mockForecast;
+
+    const tree = await DashboardPage({
+      searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-12-12" }),
+    });
+    const [dashboard] = findElements(tree, (el) => el.type === SkeuoDashboard);
+    expect(dashboard).toBeDefined();
+    expect(dashboard.props.revenueForecast).toBe(mockForecast);
   });
 });

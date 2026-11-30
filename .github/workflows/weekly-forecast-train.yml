@@ -1,0 +1,70 @@
+name: Weekly revenue forecast training
+
+on:
+  schedule:
+    # Cadangan Senin 01:30 WIB (Minggu 18:30 UTC), 30 menit setelah Vercel Cron /api/cron/sync-sheets (01:00 WIB).
+    # Pada run terjadwal, skrip memeriksa kesegaran artefak (--if-stale) agar tidak menimpa hasil Vercel Cron yang memuat sinyal Google Ads.
+    - cron: "30 18 * * 0"
+  workflow_dispatch:
+
+# Tanpa izin bawaan; job hanya membaca kode dan menulis artefak model ke private Supabase Storage.
+permissions: {}
+
+concurrency:
+  group: weekly-forecast-train
+  cancel-in-progress: false
+
+jobs:
+  train-forecast:
+    name: Latih ulang model prediksi revenue 14 hari
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      # Secret hanya dipasang pada langkah pelatihan, tidak pada langkah instalasi dependensi.
+      # Artefak model (mengandung proyeksi omset privat) disimpan ke private Supabase Storage bucket,
+      # TIDAK PERNAH di-commit ke repositori publik.
+      - name: Train and persist revenue forecast model
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_STORAGE_BUCKET: ${{ secrets.SUPABASE_STORAGE_BUCKET }}
+          SHEETS_PROPERTY_ID: ${{ secrets.SHEETS_PROPERTY_ID }}
+          MARKETING_PROPERTY_ID: ${{ secrets.MARKETING_PROPERTY_ID }}
+          GOOGLE_OAUTH_CLIENT_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
+          GOOGLE_ADS_REFRESH_TOKEN: ${{ secrets.GOOGLE_ADS_REFRESH_TOKEN }}
+          GOOGLE_ADS_CUSTOMER_ID: ${{ secrets.GOOGLE_ADS_CUSTOMER_ID }}
+          GOOGLE_ADS_LOGIN_CUSTOMER_ID: ${{ secrets.GOOGLE_ADS_LOGIN_CUSTOMER_ID }}
+          GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+          GA4_CREDENTIALS_JSON: ${{ secrets.GA4_CREDENTIALS_JSON }}
+          GA4_PROPERTY_ID: ${{ secrets.GA4_PROPERTY_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          NODE_OPTIONS: --conditions=react-server
+        shell: bash
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            npx tsx scripts/ops/train-revenue-forecast.ts --if-stale
+          else
+            npx tsx scripts/ops/train-revenue-forecast.ts
+          fi
