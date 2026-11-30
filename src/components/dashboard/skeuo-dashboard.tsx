@@ -22,10 +22,10 @@ import { formatDateID } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import { DataTable } from "@/components/ui/data-table";
 import { chartPoints, direction, outletDrops } from "@/lib/dashboard/day-series";
-import type { GrossMarginData } from "@/lib/dashboard/gross-margin";
+import type { PurchaseCharts } from "@/lib/dashboard/purchase-trend";
 import type { RevenueCharts } from "@/lib/dashboard/revenue-trend";
 import type { RevenueForecastPayload } from "@/lib/forecast/types";
-import { GrossMarginCard } from "./gross-margin-card";
+import { PurchaseDivisionDetail, PurchaseTrend } from "./purchase-charts";
 import { forecastHorizonLabel, HeroChart, MiniBars } from "./hero-chart";
 import { OccupancyTable } from "./occupancy-table";
 import { OutletMenus, OutletReportButton, SlowMenus } from "./outlet-menus";
@@ -79,7 +79,7 @@ export interface SkeuoDashboardProps {
   dbarSplit?: DbarSplit | null;
   revenueCharts?: RevenueCharts | null;
   revenueForecast?: RevenueForecastPayload | null;
-  grossMargin?: GrossMarginData | null;
+  purchaseCharts?: PurchaseCharts | null;
   previousRevenue?: { start: string; end: string; outlets: Record<string, number> } | null;
   roomSegments?: { segment: string; revenue: number; roomNights: number; lodging: number }[] | null;
   /** Rooms sold per night, with the same dates of the month before. */
@@ -189,7 +189,7 @@ function forecastForOutlet(payload: RevenueForecastPayload | null | undefined, n
   return null;
 }
 
-function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, revenueForecast = null, grossMargin = null, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
+function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, revenueForecast = null, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
   const [showForecast, setShowForecast] = useState(true);
   const { meeting, range } = data;
   const { period_start: from, period_end: to } = meeting;
@@ -329,8 +329,6 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
         <Figure icon={Package} label="Stok inventory" value={inventory.stockTotal === null ? "—" : formatRp(inventory.stockTotal)} />
         <Figure icon={PackageMinus} label="Pemakaian inventory" value={inventory.usageTotal === null ? "—" : formatRp(inventory.usageTotal)} />
       </div>
-
-      {grossMargin && <GrossMarginCard data={grossMargin} />}
 
       <OutletTargets monthToDate={monthToDate} targets={outletTargets ?? mergeTargets([])} />
     </div>
@@ -619,14 +617,14 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
         ))}
       </div>
       {rows.length > 0 && (
-        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+        <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-3">
           {[
-            { label: "Jenis barang", value: qty(rows.length) },
-            { label: "Nilai pembelian", value: formatRp(total) },
-            { label: `Rata-rata / hari (${days} hari)`, value: formatRp(Math.round(total / days)) },
+            { label: "Jenis barang", value: qty(rows.length), span: "" },
+            { label: "Nilai pembelian", value: formatRp(total), span: "order-first col-span-2 sm:order-none sm:col-span-1" },
+            { label: `Rata-rata / hari (${days} hari)`, value: formatRp(Math.round(total / days)), span: "" },
           ].map((s) => (
-            <div key={s.label} className="skeuo-inset rounded-xl px-2 py-2">
-              <p className="text-lg font-bold tabular-nums text-navy-900">{s.value}</p>
+            <div key={s.label} className={cn("skeuo-inset min-w-0 rounded-xl px-2 py-2", s.span)}>
+              <p className="text-base font-bold tabular-nums text-navy-900 sm:text-lg">{s.value}</p>
               <p className="text-xs text-navy-500">{s.label}</p>
             </div>
           ))}
@@ -704,6 +702,8 @@ function DivisionBudgetCard({ budgets, monthToDate }: { budgets: DivisionBudget[
 function PurchaseTab(props: SkeuoDashboardProps) {
   return (
     <div className="space-y-4">
+      {props.purchaseCharts && <PurchaseTrend charts={props.purchaseCharts} />}
+      <PurchaseDivisionDetail data={props.data} purchaseCharts={props.purchaseCharts ?? null} />
       <DivisionBudgetCard budgets={props.divisionBudgets ?? []} monthToDate={props.monthToDate} />
       <PurchaseMain {...props} />
     </div>

@@ -16,8 +16,8 @@ import { nettRatios, samePeriodLastMonth, type NettRatio, type NettSource } from
 import { classifyMenus, menuBaseline, windowStart, type MenuActivity } from "./menu-activity";
 import { computeRange, type RangeMeeting } from "./range-data";
 import { INVENTORY_DEPARTMENTS } from "./inventory-departments";
-import { dataReminders, uploadCoverage, type DataReminders } from "./data-status";
-import { aggregatePurchaseDays, buildGrossMarginData, type GrossMarginData, type PurchaseDayRow } from "./gross-margin";
+import { dataReminders, type DataReminders } from "./data-status";
+import { buildPurchaseCharts, type PurchaseCharts } from "./purchase-trend";
 import { hkLedger, type HkLedger } from "./hk-ledger";
 import { mergeTargets, type OutletTarget } from "./outlet-targets";
 import { getOutletTargets } from "./outlet-targets-query";
@@ -98,8 +98,8 @@ export interface UnifiedDashboardData {
   menuActivity: (ReturnType<typeof classifyMenus> & { lastDay: string }) | null;
   /** Prediksi revenue harian multi-faktor (historis fitted + proyeksi maks 14 hari ke depan); null bila belum tersedia. */
   revenueForecast: RevenueForecastPayload | null;
-  /** Gross Operating Margin (Revenue - Purchase VHP) harian/mingguan beserta pembanding MoM dan F&B Gross Margin. */
-  grossMargin: GrossMarginData | null;
+  /** Tren belanja per bulan, per minggu, dan rincian supplier per divisi untuk tab Purchase. */
+  purchaseCharts: PurchaseCharts | null;
 }
 
 const EMPTY = {
@@ -129,7 +129,7 @@ const EMPTY = {
   occupancy: null,
   menuActivity: null,
   revenueForecast: null,
-  grossMargin: null,
+  purchaseCharts: null,
 } satisfies Omit<UnifiedDashboardData, "query">;
 
 /** Runs a read and records its error message instead of turning it into an empty result. */
@@ -210,11 +210,11 @@ export async function getUnifiedDashboardData(params: {
     (max, m) => (max === null || m.period_end > max ? m.period_end : max),
     null,
   );
-  const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, purchaseDays, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast] = await Promise.all([
+  const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, purchaseCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast] = await Promise.all([
     sheets,
     attempt("Revenue bulan berjalan", errors, () => monthToDateRevenue(propertyId, raw.allMeetings, period_end, () => 1)),
     attempt("Grafik revenue", errors, () => loadRevenueCharts(propertyId, foNames, period_start, period_end, ratio)),
-    attempt("Purchase harian", errors, () => loadPurchaseDaysForRange(propertyId, period_start, period_end, raw.allMeetings)),
+    attempt("Grafik purchase", errors, () => loadPurchaseCharts(propertyId, period_start, period_end)),
     attempt("Revenue kamar per segmen", errors, () => loadRoomSegments(propertyId, period_start, period_end, ratio)),
     attempt("Menu tidak laku", errors, () => loadMenuActivity(propertyId, foNames, period_end)),
     attempt("Target outlet", errors, () => getOutletTargets(propertyId)),
@@ -239,24 +239,6 @@ export async function getUnifiedDashboardData(params: {
     attempt("Prediksi revenue", errors, () => loadDashboardRevenueForecast(propertyId, latestDataUntil)),
   ]);
   const previousRevenue = revenueCharts ? previousRevenueFrom(revenueCharts, period_start, period_end) : null;
-  const purchaseCoverage = meetingData.range?.purchaseCoverage ?? uploadCoverage(raw.allMeetings).purchase;
-  const grossMargin =
-    revenueCharts !== null && purchaseDays !== null
-      ? buildGrossMarginData({
-          start: period_start,
-          end: period_end,
-          totalRevenue: meetingData.range?.revenueSource === "none" ? null : meetingData.meeting.total_revenue,
-          totalPurchase: meetingData.meeting.total_purchase,
-          revenueDays: revenueCharts.days,
-          revenueLastDay: revenueCharts.lastDay,
-          purchaseDays,
-          purchaseCoverage,
-          previousRevenue,
-          outlets: meetingData.outlets,
-          missingOutlets: meetingData.range?.missingOutlets,
-          purchaseGroups: meetingData.purchaseGroups,
-        })
-      : null;
   const menuActivity = menuRows ? { ...classifyMenus(menuRows.rows, menuRows.lastDay, menuRows.rules), lastDay: menuRows.lastDay } : null;
 
   const items = hkItems ?? [];
@@ -313,7 +295,7 @@ export async function getUnifiedDashboardData(params: {
     occupancy,
     menuActivity,
     revenueForecast,
-    grossMargin,
+    purchaseCharts,
     inventory,
     reminders: dataReminders({
       today: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }),
@@ -414,7 +396,7 @@ export const getRevenueDays = cache(async (propertyId: string, year: string): Pr
   }),
 );
 
-type PurchaseLineRaw = { receive_date: string; amount: unknown; art_no: string | null };
+type PurchaseLineRaw = { receive_date: string; art_no: string | null; supplier_name: string | null; amount: unknown };
 
 const PURCHASE_PAGE = 1000;
 
@@ -431,7 +413,7 @@ async function allPurchaseLines(
   const fetchPage = (from: number, to: number) =>
     supabase
       .from("weekly_purchase_lines")
-      .select("receive_date, amount, art_no", { count: "exact" })
+      .select("receive_date, art_no, supplier_name, amount", { count: "exact" })
       .eq("property_id", propertyId)
       .gte("receive_date", fromDate)
       .lte("receive_date", toDate)
@@ -468,47 +450,36 @@ async function allPurchaseLines(
 }
 
 /**
- * Aggregated daily VHP purchase totals for one calendar year (stored aggregated to stay compact in Next.js Data Cache).
+ * Purchase charts for the selected year (monthly/daily trend by VHP division) and period-scoped
+ * suppliers per division. Aggregated inside the cache query to keep Next.js Data Cache entries compact.
  */
-export const getPurchaseDays = cache(async (propertyId: string, year: string): Promise<PurchaseDayRow[]> =>
+export const loadPurchaseCharts = cache(async (propertyId: string, periodStart: string, periodEnd: string): Promise<PurchaseCharts> =>
   withPropertySupabaseCache({
     propertyId,
-    keyParts: ["purchase-by-day", year],
+    keyParts: ["purchase-charts", periodStart, periodEnd],
     tags: [CACHE_TAGS.vhpSales(propertyId), CACHE_TAGS.vhpMeetings(propertyId), CACHE_TAGS.vhpDashboard(propertyId)],
     revalidate: CACHE_TTL.vhp,
     query: async (supabase) => {
-      const rows = await allPurchaseLines(supabase, propertyId, `${year}-01-01`, `${year}-12-31`);
-      return aggregatePurchaseDays(rows);
+      const year = periodEnd.slice(0, 4);
+      const yearStart = `${year}-01-01`;
+      const yearEnd = `${year}-12-31`;
+      const fromDate = periodStart < yearStart ? periodStart : yearStart;
+      const toDate = periodEnd > yearEnd ? periodEnd : yearEnd;
+      const rows = await allPurchaseLines(supabase, propertyId, fromDate, toDate);
+      return buildPurchaseCharts({
+        lines: rows.map((r) => ({
+          receive_date: r.receive_date,
+          art_no: r.art_no,
+          supplier_name: r.supplier_name,
+          amount: Number(r.amount ?? 0),
+        })),
+        year,
+        periodStart,
+        periodEnd,
+      });
     },
   }),
 );
-
-/** Loads daily purchase series for the selected year(s) plus prior year when MoM or 7-day comparison crosses Jan 1. */
-async function loadPurchaseDaysForRange(
-  propertyId: string,
-  periodStart: string,
-  periodEnd: string,
-  meetings: RangeMeeting[],
-): Promise<PurchaseDayRow[]> {
-  const prev = samePeriodLastMonth(periodStart, periodEnd);
-  const weekBefore = new Date(Date.parse(`${periodStart}T00:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10);
-  const startYear = Number(periodStart.slice(0, 4));
-  const endYear = Number(periodEnd.slice(0, 4));
-  const years = new Set<string>();
-  for (let y = startYear; y <= endYear; y += 1) years.add(String(y));
-
-  const earliestMeetingYear = meetings.reduce<string | null>(
-    (min, m) => (min === null || m.period_start.slice(0, 4) < min ? m.period_start.slice(0, 4) : min),
-    null,
-  );
-  for (const extra of [prev.start.slice(0, 4), weekBefore.slice(0, 4)]) {
-    if (earliestMeetingYear && extra >= earliestMeetingYear) years.add(extra);
-  }
-
-  const orderedYears = [...years].sort();
-  const chunks = await Promise.all(orderedYears.map((y) => getPurchaseDays(propertyId, y)));
-  return chunks.flat().sort((a, b) => a.date.localeCompare(b.date));
-}
 
 const getRevenueCategories = cache(async (propertyId: string, periodStart: string, periodEnd: string): Promise<CategoryRow[]> =>
   withPropertySupabaseCache({

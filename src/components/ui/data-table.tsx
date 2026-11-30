@@ -168,7 +168,7 @@ export function DataTable<T>({
         </table>
       </div>
       {pages > 1 && (
-        <div className="mt-3 flex items-center justify-between gap-3 text-sm text-navy-600">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-navy-600 sm:gap-3">
           <span className="tabular-nums">
             {current * pageSize + 1}–
             {Math.min(sorted.length, (current + 1) * pageSize)} dari{" "}

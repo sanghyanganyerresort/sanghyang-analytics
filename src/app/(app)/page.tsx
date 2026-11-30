@@ -129,7 +129,7 @@ export default async function DashboardPage({
       dbarSplit={d.dbarSplit}
       revenueCharts={d.revenueCharts}
       revenueForecast={d.revenueForecast}
-      grossMargin={d.grossMargin}
+      purchaseCharts={d.purchaseCharts}
       previousRevenue={d.previousRevenue}
       roomSegments={d.roomSegments}
       occupancy={d.occupancy}
