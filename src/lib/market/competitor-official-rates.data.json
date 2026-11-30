@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor (be.dip.id) pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-11-30T04:45:54.445Z",
+  "observedAt": "2026-11-30T16:58:14.547Z",
   "checkInWeekday": "2026-12-01",
   "checkInWeekend": "2026-12-05",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-30 11:42 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-30 23:54 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
