@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor (be.dip.id) pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-11-29T16:37:00.003Z",
+  "observedAt": "2026-11-30T04:45:54.445Z",
   "checkInWeekday": "2026-12-01",
   "checkInWeekend": "2026-12-05",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-29 23:33 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-30 11:42 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -17,13 +17,13 @@
           "weekday": {
             "checkIn": "2026-12-01",
             "checkOut": "2026-12-02",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
+            "price": 1900000,
+            "breakfastIncluded": true,
+            "ratePlan": "ROOM BREAKFAST",
+            "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Engine be.dip.id gagal dibaca: fetch failed",
+            "roomsLeft": 4,
+            "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
@@ -45,13 +45,13 @@
           "weekday": {
             "checkIn": "2026-12-01",
             "checkOut": "2026-12-02",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
+            "price": 2050000,
+            "breakfastIncluded": true,
+            "ratePlan": "ROOM BREAKFAST",
+            "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Engine be.dip.id gagal dibaca: fetch failed",
+            "roomsLeft": 4,
+            "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
@@ -73,13 +73,13 @@
           "weekday": {
             "checkIn": "2026-12-01",
             "checkOut": "2026-12-02",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
+            "price": 2400000,
+            "breakfastIncluded": true,
+            "ratePlan": "ROOM BREAKFAST",
+            "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Engine be.dip.id gagal dibaca: fetch failed",
+            "roomsLeft": 4,
+            "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
@@ -101,13 +101,13 @@
           "weekday": {
             "checkIn": "2026-12-01",
             "checkOut": "2026-12-02",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
+            "price": 2700000,
+            "breakfastIncluded": true,
+            "ratePlan": "ROOM BREAKFAST",
+            "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Engine be.dip.id gagal dibaca: fetch failed",
+            "roomsLeft": 4,
+            "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           },
           "weekend": {
