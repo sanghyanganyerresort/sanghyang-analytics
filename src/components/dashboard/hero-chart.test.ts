@@ -33,6 +33,8 @@ import {
   HeroChart,
   MiniBars,
   axisLabels,
+  forecastHorizonLabel,
+  mobileAxisKeep,
   resolveSeriesForecast,
   smoothSvgPath,
 } from "./hero-chart";
@@ -117,11 +119,13 @@ function makeCharts(daysCount = 29, start = "2026-11-01"): RevenueCharts {
 
 function makeForecastPayload(opts?: {
   dataUntil?: string;
+  horizonDays?: number;
   futurePredicted?: number;
   futureHigh?: number;
   includeOverflowDays?: boolean;
 }): RevenueForecastPayload {
   const dataUntil = opts?.dataUntil ?? "2026-11-29";
+  const horizonDays = opts?.horizonDays ?? 14;
   const futurePredicted = opts?.futurePredicted ?? 28_500_000;
   const futureHigh = opts?.futureHigh ?? 35_400_000;
   const totalByDay: Record<string, ForecastDayPoint> = {};
@@ -138,8 +142,8 @@ function makeForecastPayload(opts?: {
     bistroByDay[d] = { predicted: pred - Math.round(pred * 0.6), low: Math.round(pred * 0.35), high: Math.round(pred * 0.45), isFuture: false, drivers: [] };
   }
 
-  // Masa depan 1..14 hari (30 Nov .. 13 Des) dan opsional kebocoran hari +15..+18 untuk menguji hard cap UI
-  const futureLimit = opts?.includeOverflowDays ? 18 : 14;
+  // Masa depan 1..horizonDays dan opsional kebocoran +4 hari untuk menguji hard cap UI
+  const futureLimit = opts?.includeOverflowDays ? horizonDays + 4 : horizonDays;
   for (let h = 1; h <= futureLimit; h += 1) {
     const d = addDays(dataUntil, h);
     const drivers =
@@ -172,12 +176,12 @@ function makeForecastPayload(opts?: {
   }
 
   return {
-    version: 1,
+    version: 2,
     propertyId: "prop-1",
     dataUntil,
-    horizonDays: 14,
+    horizonDays,
     forecastFrom: addDays(dataUntil, 1),
-    forecastTo: addDays(dataUntil, 14),
+    forecastTo: addDays(dataUntil, horizonDays),
     trainedAt: "2026-11-29T18:05:00.000Z",
     winnerModelId: "huber_robust",
     winnerModel: "Regresi Robust Multi-Faktor",
@@ -236,6 +240,96 @@ describe("axisLabels: mencegah label tanggal sumbu X saling menumpuk pada transi
       const minRequired = nonEmpty[k].idx >= points.length - 2 ? 8 : 6;
       expect(gap).toBeGreaterThanOrEqual(minRequired);
     }
+  });
+
+  it("menampilkan 12 bulan bersih pada rentang 1 tahun (1 Jan - 31 Des) di desktop dan merenggangkan label secara merata di ponsel", () => {
+    const c = makeCharts(333, "2026-01-01");
+    const { points, unit } = chartPoints(c, "2026-01-01", "2026-12-31", null);
+    expect(unit).toBe("minggu");
+
+    const labels = axisLabels(points, unit);
+    const nonEmpty = labels.map((text, idx) => ({ text, idx })).filter((x) => x.text !== "");
+    expect(nonEmpty.map((x) => x.text)).toEqual(["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]);
+    for (let k = 1; k < nonEmpty.length; k += 1) {
+      expect(nonEmpty[k].idx - nonEmpty[k - 1].idx).toBeGreaterThanOrEqual(3);
+    }
+
+    const mobile = [...mobileAxisKeep(points, labels, unit, false)].sort((a, b) => a - b);
+    expect(mobile.length).toBeGreaterThanOrEqual(3);
+    expect(mobile.length).toBeLessThanOrEqual(5);
+    expect(labels[mobile[0]]).toBe("Jan");
+    expect(labels[mobile.at(-1)!]).toBe("Des");
+    for (let k = 1; k < mobile.length; k += 1) {
+      expect(mobile[k] - mobile[k - 1]).toBeGreaterThanOrEqual(14);
+    }
+  });
+
+  it("mendukung unit bulan tanpa tumpang tindih pada 12 bulan desktop dan ponsel", () => {
+    const months = Array.from({ length: 12 }, (_, m) => {
+      const mm = String(m + 1).padStart(2, "0");
+      return { start: `2026-${mm}-01`, short: ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"][m] };
+    });
+    const labels = axisLabels(months, "bulan");
+    expect(labels).toEqual(["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]);
+    const mobile = [...mobileAxisKeep(months, labels, "bulan", false)].sort((a, b) => a - b);
+    expect(mobile.length).toBeLessThanOrEqual(4);
+    for (let k = 1; k < mobile.length; k += 1) {
+      expect(mobile[k] - mobile[k - 1]).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe("forecastHorizonLabel: label horizon dinamis tanpa angka 14 hardcoded", () => {
+  beforeEach(resetHooks);
+
+  it("memformat horizon dinamis (maks 30 hr, maks 21 hr) pada legenda DailyColumns dan keterangan OutletLines", () => {
+    expect(forecastHorizonLabel(30)).toBe("maks 30 hr");
+    expect(forecastHorizonLabel(21)).toBe("maks 21 hr");
+
+    const c = makeCharts(29);
+    const basePayload = makeForecastPayload();
+    const payload30: RevenueForecastPayload = {
+      ...basePayload,
+      horizonDays: 30,
+      forecastTo: addDays(basePayload.dataUntil, 30),
+    };
+    const series = chartPoints(c, "2026-11-01", "2026-12-31", null);
+    const tree = renderExpanded(DailyColumns, {
+      ...series,
+      shape: "batang",
+      forecast: payload30.totalByDay,
+      forecastMeta: {
+        dataUntil: payload30.dataUntil,
+        horizonDays: payload30.horizonDays,
+        winnerModel: payload30.winnerModel,
+        wapePct: payload30.overallWapePct,
+        trainedAt: payload30.trainedAt,
+      },
+    });
+    const txt = textContent(tree);
+    expect(txt).toContain("prediksi (maks 30 hr)");
+    expect(txt).not.toContain("maks 14 hr");
+
+    resetHooks();
+    let heroTree = renderExpanded(HeroChart, {
+      charts: c,
+      start: "2026-11-01",
+      end: "2026-12-31",
+      outlets: ["Front Office", "d'Bistro"],
+      forecast: payload30,
+    });
+    const outletBtn = findElements(heroTree, (el) => el.type === "button" && textContent(el) === "Outlet")[0];
+    (outletBtn.props.onClick as () => void)();
+    heroTree = renderExpanded(HeroChart, {
+      charts: c,
+      start: "2026-11-01",
+      end: "2026-12-31",
+      outlets: ["Front Office", "d'Bistro"],
+      forecast: payload30,
+    });
+    const outletTxt = textContent(heroTree);
+    expect(outletTxt).toContain("prediksi maksimal 30 hari tiap outlet");
+    expect(outletTxt).not.toContain("maksimal 14 hari");
   });
 });
 
@@ -320,6 +414,13 @@ describe("DailyColumns: backward compatibility OutletPromoAudit dan overlay pred
     // Titik prediksi masa depan berhenti tepat di 14 titik (30 Nov .. 13 Des)
     const futureDots = findElements(tree, (el) => el.props["data-forecast-dot"] === "future");
     expect(futureDots).toHaveLength(14);
+
+    // Pill Data s.d. diletakkan di jalur atas (-top-7) di atas area plot (mt-8) agar tidak menimpa label puncak batang
+    const markerPill = findElements(tree, (el) => el.props["data-marker-pill"] === "above")[0];
+    expect(markerPill).toBeDefined();
+    expect(String(markerPill.props.className)).toContain("-top-7");
+    const plotRow = findElements(tree, (el) => el.type === "div" && String(el.props.className ?? "").includes("mt-8"))[0];
+    expect(plotRow).toBeDefined();
 
     // SVG mengandung path kurva historis, kurva masa depan #4F46E5, dan pita ketidakpastian
     const paths = findElements(tree, (el) => el.type === "path");
@@ -493,5 +594,58 @@ describe("MiniBars: overlay garis prediksi ungu & perluasan sumbu proporsional p
     expect(weekWithFuture).toBeGreaterThan(-1);
     expect(resolved[weekWithFuture]?.isFuture).toBe(true);
     expect(resolved[weekWithFuture]?.predicted).toBeGreaterThan(0);
+  });
+
+  it("mendukung horizon penuh 30 hari pada DailyColumns (30 titik padat), MiniBars (59 slot gap-px), dan rentang 1 tahun mingguan", () => {
+    const c = makeCharts(29);
+    const payload30 = makeForecastPayload({ horizonDays: 30, includeOverflowDays: true });
+
+    // 1. Batas keras tepat 30 hari pada 1 Nov - 31 Des (30 Nov .. 29 Des; 30 Des & 31 Des kosong)
+    const series61 = chartPoints(c, "2026-11-01", "2026-12-31", null);
+    const resolved30 = resolveSeriesForecast(series61.points, "hari", payload30.totalByDay, payload30.dataUntil, payload30.horizonDays);
+    expect(resolved30.filter((r) => r?.isFuture)).toHaveLength(30);
+    expect(resolved30[series61.points.findIndex((p) => p.start === "2026-12-29")]?.isFuture).toBe(true);
+    expect(resolved30[series61.points.findIndex((p) => p.start === "2026-12-30")]).toBeNull();
+
+    // 2. DailyColumns merender tepat 30 titik masa depan dengan ukuran padat (h-1.5 w-1.5) dan label dinamis maks 30 hr
+    const dcTree = renderExpanded(DailyColumns, {
+      ...series61,
+      shape: "batang",
+      forecast: payload30.totalByDay,
+      forecastMeta: {
+        dataUntil: payload30.dataUntil,
+        horizonDays: payload30.horizonDays,
+        winnerModel: payload30.winnerModel,
+        wapePct: payload30.overallWapePct,
+        trainedAt: payload30.trainedAt,
+      },
+    });
+    const futureDots = findElements(dcTree, (el) => el.props["data-forecast-dot"] === "future");
+    expect(futureDots).toHaveLength(30);
+    expect(String(futureDots[0].props.className)).toContain("h-1.5 w-1.5");
+    expect(textContent(dcTree)).toContain("prediksi (maks 30 hr)");
+
+    // 3. MiniBars merender 29 aktual + 30 masa depan = 59 slot dengan jarak padat gap-px
+    resetHooks();
+    const miniTree = renderExpanded(MiniBars, {
+      charts: c,
+      start: "2026-11-01",
+      end: "2026-12-31",
+      outlet: "Front Office",
+      forecast: payload30.outletsByDay["Front Office"],
+      dataUntil: payload30.dataUntil,
+      horizonDays: payload30.horizonDays,
+    });
+    const slots = findElements(miniTree, (el) => el.props["data-minibar-slot"] !== undefined);
+    expect(slots).toHaveLength(59);
+    const container = findElements(miniTree, (el) => el.type === "span" && String(el.props.className ?? "").includes("gap-px"));
+    expect(container.length).toBeGreaterThanOrEqual(1);
+
+    // 4. Rentang 1 tahun (1 Jan - 31 Des, mingguan): 5 pekan masa depan teragregasi bersih hingga 29 Des
+    const yearCharts = makeCharts(333, "2026-01-01");
+    const yearSeries = chartPoints(yearCharts, "2026-01-01", "2026-12-31", null);
+    expect(yearSeries.unit).toBe("minggu");
+    const yearResolved = resolveSeriesForecast(yearSeries.points, yearSeries.unit, payload30.totalByDay, payload30.dataUntil, payload30.horizonDays);
+    expect(yearResolved.filter((r) => r?.isFuture)).toHaveLength(5);
   });
 });

@@ -46,6 +46,7 @@ export function createCronTrainForecastHandler(deps: CronTrainForecastDeps = {})
       return NextResponse.json(
         {
           ok: true,
+          version: artifact.version,
           propertyId,
           dataUntil: artifact.dataUntil,
           forecastFrom: artifact.payload.forecastFrom,

@@ -17,12 +17,22 @@ import {
 } from "./feature-builder";
 import {
   ALL_BASE_MODEL_IDS,
+  buildExpandingCvCutoffs,
   computeForecastMetrics,
   evaluateAndFitOutletModels,
+  isTunedBetterThanBase,
   predictOutletHorizon,
+  selectGuardedModelVariant,
+  TUNABLE_MODEL_IDS,
 } from "./models";
 import { isProductionStorageWriteAllowed, trainRevenueForecast } from "./pipeline";
-import { FORECAST_HORIZON_MAX_DAYS, FORECAST_OUTLETS, type ForecastDatasetInput } from "./types";
+import {
+  FORECAST_ARTIFACT_VERSION,
+  FORECAST_HORIZON_MAX_DAYS,
+  FORECAST_MODEL_LABELS,
+  FORECAST_OUTLETS,
+  type ForecastDatasetInput,
+} from "./types";
 
 describe("calendar-features (kalender resort Indonesia 2026-2027)", () => {
   it("menghitung aritmetika tanggal ISO UTC secara akurat lintas bulan dan tahun", () => {
@@ -194,8 +204,8 @@ describe("feature-builder (klasifikasi berita, anti-leakage, dan lag rekursif)",
       ],
     };
 
-    const exoBase = buildDailyExogenousSeries(baseDataset, "2026-11-22", "2026-12-13");
-    const exoMutated = buildDailyExogenousSeries(mutatedFutureDataset, "2026-11-22", "2026-12-13");
+    const exoBase = buildDailyExogenousSeries(baseDataset, "2026-11-22", "2026-12-29");
+    const exoMutated = buildDailyExogenousSeries(mutatedFutureDataset, "2026-11-22", "2026-12-29");
 
     const revHistory = new Map<string, number>([
       ["2026-11-22", 20_000_000],
@@ -226,7 +236,7 @@ describe("feature-builder (klasifikasi berita, anti-leakage, dan lag rekursif)",
     expect(fBase.values.length).toBe(FEATURE_NAMES.length);
     expect(fBase.values).toEqual(fMutated.values);
 
-    // Event terjadwal 5 Des terbaca pada fitur dan berita 27 Nov meluruh wajar (positif pada 30 Nov, makin kecil di 5 Des)
+    // Event terjadwal 5 Des terbaca pada fitur dan berita 27 Nov meluruh eksponensial mulus hingga 30 hari tanpa bocor
     const idxEvent = FEATURE_NAMES.indexOf("has_scheduled_event");
     const idxDisaster14 = FEATURE_NAMES.indexOf("news_disaster_risk_14d");
     expect(fBase.values[idxEvent]).toBe(1);
@@ -239,8 +249,26 @@ describe("feature-builder (klasifikasi berita, anti-leakage, dan lag rekursif)",
       totalSeries: totalHistory,
       exogenous: exoBase,
     });
+    const fDec18 = buildFeatureVectorForDate({
+      outlet: "d'Bar Karaoke & DBC",
+      date: "2026-12-18",
+      dataUntil: "2026-11-29",
+      outletSeries: revHistory,
+      totalSeries: totalHistory,
+      exogenous: exoBase,
+    });
+    const fDec18Mutated = buildFeatureVectorForDate({
+      outlet: "d'Bar Karaoke & DBC",
+      date: "2026-12-18",
+      dataUntil: "2026-11-29",
+      outletSeries: revHistory,
+      totalSeries: totalHistory,
+      exogenous: exoMutated,
+    });
+    expect(fDec18.values).toEqual(fDec18Mutated.values);
     expect(fNov30.values[idxDisaster14]).toBeGreaterThan(fBase.values[idxDisaster14]);
-    expect(fBase.values[idxDisaster14]).toBeGreaterThan(0);
+    expect(fBase.values[idxDisaster14]).toBeGreaterThan(fDec18.values[idxDisaster14]);
+    expect(fDec18.values[idxDisaster14]).toBeGreaterThan(0);
   });
 });
 
@@ -404,8 +432,8 @@ function buildSyntheticResortDataset(opts?: {
   }
 
   if (opts?.mutateFutureActuals) {
-    // Sisipkan baris masa depan (Desember) pada SEMUA sumber teramati yang HARUS diabaikan 100%!
-    for (let h = 1; h <= 14; h++) {
+    // Sisipkan baris masa depan (seluruh 30 hari Desember) pada SEMUA sumber teramati yang HARUS diabaikan 100%!
+    for (let h = 1; h <= 30; h++) {
       const fd = addIsoDays(dataUntil, h);
       dailyRevenue.push({
         date: fd,
@@ -423,16 +451,22 @@ function buildSyntheticResortDataset(opts?: {
       adsDaily.push({ date: fd, cost: 99_000_000, clicks: 99_000, contacts: 9999 });
       reviewsDaily.push({ date: fd, ownReviewCount: 99, ownAvgRating: 1.0, ownPositiveShare: 0 });
     }
-    newsArticles.push({
-      publishedDate: "2026-12-02",
-      title: "Erupsi Dahsyat Gunung Anak Krakatau Picu Tsunami Anyer",
-    });
+    newsArticles.push(
+      {
+        publishedDate: "2026-12-02",
+        title: "Erupsi Dahsyat Gunung Anak Krakatau Picu Tsunami Anyer",
+      },
+      {
+        publishedDate: "2026-12-20",
+        title: "Gelombang Tinggi Selat Sunda Tutup Akses Pantai Anyer",
+      },
+    );
   }
 
   return {
     propertyId: "prop-test",
     dataUntil,
-    horizonDays: 14,
+    horizonDays: 30,
     dailyRevenue,
     occupancy,
     promosAndEvents,
@@ -450,11 +484,111 @@ function buildSyntheticResortDataset(opts?: {
   };
 }
 
-describe("models (6 kandidat model Pure-TS, expanding-window CV h=1..14, sensitivitas faktor)", () => {
+/**
+ * Dataset interaksi non-linier XOR/ambang deterministik di mana pohon keputusan (GBDT)
+ * secara alami mengungguli model linear dan univariat tanpa manipulasi seleksi model.
+ */
+function buildNonlinearGbdtDominantDataset(opts?: {
+  addDecEvent?: boolean;
+  addNovKrakatauShock?: boolean;
+}): ForecastDatasetInput {
+  const start = "2026-01-01";
+  const dataUntil = "2026-11-29";
+  const totalDays = diffIsoDays(start, dataUntil);
+  const dailyRevenue: ForecastDatasetInput["dailyRevenue"] = [];
+  const occupancy: ForecastDatasetInput["occupancy"] = [];
+  const promosAndEvents: ForecastDatasetInput["promosAndEvents"] = [];
+  const adsDaily: ForecastDatasetInput["adsDaily"] = [];
+  const socialDaily: ForecastDatasetInput["socialDaily"] = [];
+  const competitorDaily: ForecastDatasetInput["competitorDaily"] = [];
+  const reviewsDaily: ForecastDatasetInput["reviewsDaily"] = [];
+  const newsArticles: ForecastDatasetInput["newsArticles"] = [
+    {
+      publishedDate: "2026-10-03",
+      title: "Erupsi Gunung Anak Krakatau Picu Abu Vulkanik ke Wilayah Anyer",
+    },
+  ];
+
+  // Dua kondisi interaksi: hari pekan (Sabtu/Minggu) x rezim okupansi lag-7 & minggu gajian
+  // membentuk pola XOR (non-aditif) yang tidak bisa dipisahkan garis lurus tetapi mudah bagi pohon kedalaman 2-3.
+  for (let i = 0; i <= totalDays; i++) {
+    const d = addIsoDays(start, i);
+    const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
+    const dom = Number(d.slice(8, 10));
+    const isSatSun = dow === 0 || dow === 6;
+    const isPayday = dom >= 25 || dom <= 3;
+    const isFirstHalf = dom <= 15;
+    const xorHigh = (isSatSun && isPayday) || (!isSatSun && !isPayday && isFirstHalf);
+    const xorLow = (isSatSun && !isPayday && !isFirstHalf) || (!isSatSun && isPayday);
+
+    // Sinyal interaksi ekstrem tetapi stabil & deterministik untuk seluruh outlet
+    const mult = xorHigh ? 3.2 : xorLow ? 0.38 : 1.0;
+    const isKrakShock = d >= "2026-10-03" && d <= "2026-10-08";
+    const shockMult = isKrakShock ? 0.7 : 1.0;
+
+    const fo = Math.round(14_000_000 * mult * shockMult);
+    const dbc = Math.round(8_000_000 * mult * shockMult);
+    const sg = Math.round(5_000_000 * mult * shockMult);
+    const bistro = Math.round(4_500_000 * mult * shockMult);
+    const spa = Math.round(1_200_000 * mult * shockMult);
+    // Outlet kecil dengan pola musiman sederhana (menguji bahwa winnerModel tingkat properti tetap GBDT meski antar-outlet heterogen)
+    const souv = isSatSun ? Math.round(900_000 * shockMult) : 0;
+
+    dailyRevenue.push({
+      date: d,
+      outlets: {
+        "Front Office": fo,
+        "d'Bar Karaoke & DBC": dbc,
+        "Sunset Grill": sg,
+        "d'Bistro": bistro,
+        "d'Spa": spa,
+        "Souvenir Shop & SR": souv,
+      },
+    });
+    const rooms = Math.min(61, Math.max(4, Math.round(22 * mult * shockMult)));
+    occupancy.push({ date: d, rooms, lodging: Math.round(fo * 0.8), pkg: Math.round(fo * 0.2) });
+    adsDaily.push({ date: d, cost: 250_000, clicks: 80, contacts: 4 });
+    socialDaily.push({ date: d, outlet: "d'Bar Karaoke & DBC", postCount: 1, engagement: 150 });
+    competitorDaily.push({ date: d, activePromoCount: 4, avgRate: 1_100_000 });
+    if (i % 5 === 0) reviewsDaily.push({ date: d, ownReviewCount: 2, ownAvgRating: 4.6, ownPositiveShare: 0.9 });
+  }
+
+  if (opts?.addDecEvent) {
+    promosAndEvents.push({
+      id: "ev-gbdt-dec",
+      outlet: "Front Office",
+      entryKind: "event",
+      title: "Gala Akhir Tahun",
+      start: "2026-12-05",
+      end: "2026-12-05",
+      discountPct: null,
+    });
+  }
+  if (opts?.addNovKrakatauShock) {
+    newsArticles.push({
+      publishedDate: "2026-11-29",
+      title: "Erupsi Gunung Anak Krakatau Status Siaga, Abu Vulkanik ke Anyer",
+    });
+  }
+
+  return {
+    propertyId: "prop-gbdt-test",
+    dataUntil,
+    horizonDays: 30,
+    dailyRevenue,
+    occupancy,
+    promosAndEvents,
+    adsDaily,
+    socialDaily,
+    competitorDaily,
+    reviewsDaily,
+    newsArticles,
+    tpkMonthly: [{ period: "2026-03-01", valuePct: 47.14 }],
+  };
+}
+
+describe("models (6 kandidat model Pure-TS, expanding-window CV h=1..30, guard base vs tuned, adaptivitas GBDT)", () => {
   it("menghitung metrik WAPE, MAE, RMSE, dan sMAPE secara persis", () => {
-    // actual = [100, 200], pred = [110, 180]
-    // abs err = [10, 20], sum abs err = 30, sum actual = 300 -> WAPE = 10%
-    // MAE = 15, MSE = (100 + 400)/2 = 250 -> RMSE = sqrt(250) ~= 15.8114
     const m = computeForecastMetrics([100, 200], [110, 180]);
     expect(m.wapePct).toBeCloseTo(10, 2);
     expect(m.mae).toBeCloseTo(15, 2);
@@ -463,28 +597,124 @@ describe("models (6 kandidat model Pure-TS, expanding-window CV h=1..14, sensiti
     expect(m.smapePct).toBeLessThan(11);
   });
 
-  it("melatih seluruh 6 model dengan expanding-window CV h=1..14 secara deterministik dan memilih pemenang WAPE terendah", () => {
+  it("membangun 5-6 fold expanding-window CV bulanan untuk horizon 30 hari dengan minimal 120 hari latih", () => {
+    const cutoffs = buildExpandingCvCutoffs("2026-01-01", "2026-11-29", 30);
+    expect(cutoffs.length).toBeGreaterThanOrEqual(5);
+    expect(cutoffs.length).toBeLessThanOrEqual(6);
+    expect(cutoffs[cutoffs.length - 1]).toBe("2026-10-30");
+    for (const c of cutoffs) {
+      expect(diffIsoDays("2026-01-01", c)).toBeGreaterThanOrEqual(120);
+      expect(addIsoDays(c, 30) <= "2026-11-29").toBe(true);
+    }
+  });
+
+  it("menegakkan Guard Base vs Tuned: jika error tuned >= error base pada CV, wajib menolak tuned dan memakai base", () => {
+    const actuals = [100, 200, 150, 250];
+    const basePreds = [110, 190, 155, 240]; // abs err = 10+10+5+10 = 35 -> WAPE 5.0%
+    const worseTunedPreds = [130, 160, 180, 210]; // abs err = 30+40+30+40 = 140 -> WAPE 20.0%
+    const equalTunedPreds = [...basePreds];
+    const betterTunedPreds = [102, 198, 152, 248]; // abs err = 8 -> WAPE 1.14%
+
+    const baseM = computeForecastMetrics(actuals, basePreds);
+    const worseM = computeForecastMetrics(actuals, worseTunedPreds);
+    const equalM = computeForecastMetrics(actuals, equalTunedPreds);
+    const betterM = computeForecastMetrics(actuals, betterTunedPreds);
+
+    expect(isTunedBetterThanBase(baseM, worseM)).toBe(false);
+    expect(isTunedBetterThanBase(baseM, equalM)).toBe(false);
+    expect(isTunedBetterThanBase(baseM, betterM)).toBe(true);
+
+    // Tie-break MAE saat WAPE identik
+    expect(
+      isTunedBetterThanBase(
+        { wapePct: 12.5, mae: 1000, rmse: 1200, smapePct: 12 },
+        { wapePct: 12.5, mae: 1000, rmse: 1250, smapePct: 12 },
+      ),
+    ).toBe(false);
+    expect(
+      isTunedBetterThanBase(
+        { wapePct: 12.5, mae: 1000, rmse: 1200, smapePct: 12 },
+        { wapePct: 12.5, mae: 950, rmse: 1250, smapePct: 12 },
+      ),
+    ).toBe(true);
+
+    const rejected = selectGuardedModelVariant({
+      modelId: "gbdt",
+      actuals,
+      basePreds,
+      tunedPreds: worseTunedPreds,
+      baseParams: { maxDepth: 3, nTrees: 34, learningRate: 0.075, lambdaL2: 5 },
+      tunedParams: { maxDepth: 2, nTrees: 46, learningRate: 0.055, lambdaL2: 12 },
+    });
+    expect(rejected.selectedVariant).toBe("base");
+    expect(rejected.selectedPreds).toEqual(basePreds);
+    expect(rejected.audit.baseWapePct).toBe(baseM.wapePct);
+    expect(rejected.audit.tunedWapePct).toBe(worseM.wapePct);
+    expect(rejected.audit.chosenParams).toEqual({ maxDepth: 3, nTrees: 34, learningRate: 0.075, lambdaL2: 5 });
+
+    const accepted = selectGuardedModelVariant({
+      modelId: "gbdt",
+      actuals,
+      basePreds,
+      tunedPreds: betterTunedPreds,
+      baseParams: { maxDepth: 3, nTrees: 34, learningRate: 0.075, lambdaL2: 5 },
+      tunedParams: { maxDepth: 2, nTrees: 46, learningRate: 0.055, lambdaL2: 12 },
+    });
+    expect(accepted.selectedVariant).toBe("tuned");
+    expect(accepted.selectedPreds).toEqual(betterTunedPreds);
+    expect(accepted.audit.chosenParams).toEqual({ maxDepth: 2, nTrees: 46, learningRate: 0.055, lambdaL2: 12 });
+  });
+
+  it("melatih seluruh 6 model dengan expanding-window CV h=1..30 secara deterministik, menegakkan audit tuning, dan memilih pemenang WAPE terendah", () => {
     const ds = buildSyntheticResortDataset();
     const fitA = evaluateAndFitOutletModels({
       outlet: "Front Office",
       dataset: ds,
-      horizonDays: 14,
+      horizonDays: 30,
     });
     const fitB = evaluateAndFitOutletModels({
       outlet: "Front Office",
       dataset: ds,
-      horizonDays: 14,
+      horizonDays: 30,
     });
 
     expect(ALL_BASE_MODEL_IDS.length).toBe(5);
+    expect(TUNABLE_MODEL_IDS.length).toBe(5);
     expect(fitA.cvMetrics.length).toBe(6);
     expect(fitA.winnerModelId).toBe(fitB.winnerModelId);
     expect(fitA.winnerMetrics.wapePct).toBeLessThan(25);
     expect(Number.isFinite(fitA.winnerMetrics.mae)).toBe(true);
+    expect(fitA.horizonBands.length).toBe(30);
 
-    const futureA = predictOutletHorizon(fitA, ds, 14);
-    const futureB = predictOutletHorizon(fitB, ds, 14);
-    expect(Object.keys(futureA).length).toBe(14);
+    // Pita ketidakpastian h=1..30 melebar halus tanpa menurun atau meledak
+    for (let h = 1; h < fitA.horizonBands.length; h++) {
+      expect(fitA.horizonBands[h]).toBeGreaterThanOrEqual(fitA.horizonBands[h - 1]);
+      expect(fitA.horizonBands[h]).toBeLessThan(0.75);
+    }
+
+    // Pastikan setiap model tunable pada tuningAudit mematuhi guard anti-degradasi mutlak
+    // dan metrik CV model tidak pernah lebih buruk dari varian base-nya.
+    for (const mId of TUNABLE_MODEL_IDS) {
+      const audit = fitA.tuningAudit[mId];
+      expect(audit).toBeDefined();
+      if (audit.selectedVariant === "tuned") {
+        expect(audit.tunedWapePct).toBeLessThanOrEqual(audit.baseWapePct);
+      }
+      if (audit.tunedWapePct > audit.baseWapePct) {
+        expect(audit.selectedVariant).toBe("base");
+      }
+      if (mId !== "hybrid_ets_huber") {
+        const cvRow = fitA.cvMetrics.find((row) => row.modelId === mId)!;
+        expect(cvRow.wapePct).toBeLessThanOrEqual(audit.baseWapePct);
+        expect(cvRow.wapePct).toBe(
+          audit.selectedVariant === "tuned" ? audit.tunedWapePct : audit.baseWapePct,
+        );
+      }
+    }
+
+    const futureA = predictOutletHorizon(fitA, ds, 30);
+    const futureB = predictOutletHorizon(fitB, ds, 30);
+    expect(Object.keys(futureA).length).toBe(30);
     expect(futureA).toEqual(futureB);
 
     // Sabtu (5 Des) harus lebih tinggi daripada hari kerja biasa (Selasa 8 Des)
@@ -498,59 +728,112 @@ describe("models (6 kandidat model Pure-TS, expanding-window CV h=1..14, sensiti
     }
   });
 
-  it("bereaksi positif pada promo/event terjadwal Desember dan bereaksi negatif pada shock berita bencana Krakatau", () => {
+  it("adaptif 100%: memilih GBDT (Pohon Keputusan Bertingkat) sebagai pemenang saat GBDT meraih CV WAPE terendah pada pola interaksi non-linier", () => {
+    const nlDs = buildNonlinearGbdtDominantDataset();
+    const fitFo = evaluateAndFitOutletModels({
+      outlet: "Front Office",
+      dataset: nlDs,
+      horizonDays: 30,
+    });
+    const gbdtMetric = fitFo.cvMetrics.find((m) => m.modelId === "gbdt")!;
+    const ridgeMetric = fitFo.cvMetrics.find((m) => m.modelId === "log_ridge")!;
+    const etsMetric = fitFo.cvMetrics.find((m) => m.modelId === "damped_ets")!;
+
+    expect(gbdtMetric.wapePct).toBeLessThan(ridgeMetric.wapePct);
+    expect(gbdtMetric.wapePct).toBeLessThan(etsMetric.wapePct);
+    expect(fitFo.winnerModelId).toBe("gbdt");
+
+    // Tingkat properti penuh: winnerModel & leaderboard[0] harus otomatis GBDT tanpa hardcode!
+    const artifact = trainRevenueForecast(nlDs);
+    expect(artifact.payload.leaderboard[0].modelId).toBe("gbdt");
+    expect(artifact.payload.winnerModelId).toBe("gbdt");
+    expect(artifact.payload.winnerModel).toBe(FORECAST_MODEL_LABELS.gbdt);
+    expect(artifact.payload.outletMeta["Front Office"].winnerModelId).toBe("gbdt");
+
+    // Tetap responsif kausal (event naik, shock Krakatau turun) saat GBDT sedang menang!
+    const basePred = predictOutletHorizon(fitFo, nlDs, 30);
+    const eventPred = predictOutletHorizon(fitFo, buildNonlinearGbdtDominantDataset({ addDecEvent: true }), 30);
+    const shockPred = predictOutletHorizon(fitFo, buildNonlinearGbdtDominantDataset({ addNovKrakatauShock: true }), 30);
+    expect(eventPred["2026-12-05"].predicted).toBeGreaterThan(basePred["2026-12-05"].predicted);
+    expect(shockPred["2026-11-30"].predicted).toBeLessThan(basePred["2026-11-30"].predicted);
+  });
+
+  it("bereaksi positif pada promo/event terjadwal Desember dan bereaksi negatif pada shock berita bencana Krakatau (horizon 30 hari)", () => {
     const baseDs = buildSyntheticResortDataset();
     const eventDs = buildSyntheticResortDataset({ addDecEvent: true });
     const promoDs = buildSyntheticResortDataset({ addDecPromo: true });
     const shockDs = buildSyntheticResortDataset({ addNovKrakatauShock: true });
 
     // 1. Sensitivitas event terjadwal pada d'Bar Karaoke & DBC (5 Des 2026)
-    const dbcBaseFit = evaluateAndFitOutletModels({ outlet: "d'Bar Karaoke & DBC", dataset: baseDs, horizonDays: 14 });
-    const dbcBasePred = predictOutletHorizon(dbcBaseFit, baseDs, 14);
-    const dbcEventPred = predictOutletHorizon(dbcBaseFit, eventDs, 14);
+    const dbcBaseFit = evaluateAndFitOutletModels({ outlet: "d'Bar Karaoke & DBC", dataset: baseDs, horizonDays: 30 });
+    const dbcBasePred = predictOutletHorizon(dbcBaseFit, baseDs, 30);
+    const dbcEventPred = predictOutletHorizon(dbcBaseFit, eventDs, 30);
     expect(dbcEventPred["2026-12-05"].predicted).toBeGreaterThan(dbcBasePred["2026-12-05"].predicted);
     expect(dbcEventPred["2026-12-05"].drivers).toContain("event terjadwal");
 
     // 2. Sensitivitas promo terjadwal pada Sunset Grill (5 Des 2026)
-    const sgBaseFit = evaluateAndFitOutletModels({ outlet: "Sunset Grill", dataset: baseDs, horizonDays: 14 });
-    const sgBasePred = predictOutletHorizon(sgBaseFit, baseDs, 14);
-    const sgPromoPred = predictOutletHorizon(sgBaseFit, promoDs, 14);
+    const sgBaseFit = evaluateAndFitOutletModels({ outlet: "Sunset Grill", dataset: baseDs, horizonDays: 30 });
+    const sgBasePred = predictOutletHorizon(sgBaseFit, baseDs, 30);
+    const sgPromoPred = predictOutletHorizon(sgBaseFit, promoDs, 30);
     expect(sgPromoPred["2026-12-05"].predicted).toBeGreaterThan(sgBasePred["2026-12-05"].predicted);
     expect(sgPromoPred["2026-12-05"].drivers).toContain("promo aktif");
 
-    // 3. Sensitivitas shock berita bencana Gunung Anak Krakatau pada Front Office (30 Nov - 2 Des 2026)
-    const foBaseFit = evaluateAndFitOutletModels({ outlet: "Front Office", dataset: baseDs, horizonDays: 14 });
-    const foBasePred = predictOutletHorizon(foBaseFit, baseDs, 14);
-    const foShockPred = predictOutletHorizon(foBaseFit, shockDs, 14);
+    // 3. Sensitivitas shock berita bencana Gunung Anak Krakatau pada Front Office (30 Nov 2026)
+    const foBaseFit = evaluateAndFitOutletModels({ outlet: "Front Office", dataset: baseDs, horizonDays: 30 });
+    const foBasePred = predictOutletHorizon(foBaseFit, baseDs, 30);
+    const foShockPred = predictOutletHorizon(foBaseFit, shockDs, 30);
     expect(foShockPred["2026-11-30"].predicted).toBeLessThan(foBasePred["2026-11-30"].predicted);
     expect(foShockPred["2026-11-30"].drivers).toContain("risiko berita bencana");
   });
 });
 
-describe("pipeline (rekonsiliasi bottom-up, batas 14 hari, anti-leakage penuh, performa < 5 dtk, guard storage)", () => {
-  it("menegakkan batas keras <= 14 hari, rekonsiliasi sum(outlet) === total, 0 nama AI / em dash, dan selesai < 5 detik", () => {
+describe("pipeline (horizon 30 hari, rekonsiliasi bottom-up Rp 0, audit tuning, anti-leakage 30 hari, guard storage)", () => {
+  it("menegakkan batas keras <= 30 hari (artefak v2), rekonsiliasi sum(outlet) === total selisih Rp 0, audit tuning, 0 nama AI / em dash, dan selesai < 15 detik", () => {
     const ds = buildSyntheticResortDataset({ addDecEvent: true, addDecPromo: true });
-    // Minta 30 hari untuk membuktikan hard cap tetap memotong tepat di 14 hari!
+    // Minta 45 hari untuk membuktikan hard cap tetap memotong tepat di 30 hari!
     const t0 = performance.now();
-    const artifact = trainRevenueForecast({ ...ds, horizonDays: 30 });
+    const artifact = trainRevenueForecast({ ...ds, horizonDays: 45 });
     const elapsedMs = performance.now() - t0;
 
-    expect(elapsedMs).toBeLessThan(5000);
-    const { payload } = artifact;
-    expect(payload.horizonDays).toBe(FORECAST_HORIZON_MAX_DAYS);
+    expect(elapsedMs).toBeLessThan(15_000);
+    expect(FORECAST_HORIZON_MAX_DAYS).toBe(30);
+    expect(FORECAST_ARTIFACT_VERSION).toBe(2);
+    expect(artifact.version).toBe(2);
+
+    const { payload, diagnostics } = artifact;
+    expect(payload.version).toBe(2);
+    expect(payload.horizonDays).toBe(30);
     expect(payload.dataUntil).toBe("2026-11-29");
     expect(payload.forecastFrom).toBe("2026-11-30");
-    expect(payload.forecastTo).toBe("2026-12-13");
+    expect(payload.forecastTo).toBe("2026-12-29");
+    expect(payload.winnerModelId).toBe(payload.leaderboard[0].modelId);
 
     const futureDates = Object.entries(payload.totalByDay)
       .filter(([, p]) => p.isFuture)
       .map(([d]) => d)
       .sort();
-    expect(futureDates.length).toBe(14);
+    expect(futureDates.length).toBe(30);
     expect(futureDates[0]).toBe("2026-11-30");
-    expect(futureDates[futureDates.length - 1]).toBe("2026-12-13");
+    expect(futureDates[futureDates.length - 1]).toBe("2026-12-29");
 
-    // Verifikasi rekonsiliasi bottom-up sum(outlet) === total pada SETIAP hari (historis & masa depan).
+    // Verifikasi audit base vs tuned lengkap untuk 6 outlet x 5 model tunable, 0 degradasi!
+    expect(diagnostics.tuningAudit).toBeDefined();
+    for (const outlet of FORECAST_OUTLETS) {
+      const outletAudit = diagnostics.tuningAudit[outlet];
+      expect(outletAudit, `missing tuningAudit for ${outlet}`).toBeDefined();
+      for (const mId of TUNABLE_MODEL_IDS) {
+        const entry = outletAudit[mId];
+        expect(entry, `missing tuningAudit[${outlet}][${mId}]`).toBeDefined();
+        if (entry.tunedWapePct > entry.baseWapePct) {
+          expect(entry.selectedVariant).toBe("base");
+        }
+        if (entry.selectedVariant === "tuned") {
+          expect(entry.tunedWapePct).toBeLessThanOrEqual(entry.baseWapePct);
+        }
+      }
+    }
+
+    // Verifikasi rekonsiliasi bottom-up sum(outlet) === total selisih Rp 0 pada SETIAP hari (historis & 30 hari masa depan).
     for (const [date, totalPt] of Object.entries(payload.totalByDay)) {
       let outletSum = 0;
       for (const outlet of FORECAST_OUTLETS) {
@@ -563,7 +846,7 @@ describe("pipeline (rekonsiliasi bottom-up, batas 14 hari, anti-leakage penuh, p
         expect(pt.high).toBeGreaterThanOrEqual(pt.predicted);
         outletSum += pt.predicted;
       }
-      expect(Math.abs(outletSum - totalPt.predicted)).toBeLessThanOrEqual(1);
+      expect(outletSum).toBe(totalPt.predicted);
       expect(totalPt.low).toBeGreaterThanOrEqual(0);
       expect(totalPt.low).toBeLessThanOrEqual(totalPt.predicted);
       expect(totalPt.high).toBeGreaterThanOrEqual(totalPt.predicted);
@@ -580,20 +863,21 @@ describe("pipeline (rekonsiliasi bottom-up, batas 14 hari, anti-leakage penuh, p
     expect(allTexts).not.toContain("—");
   });
 
-  it("membuktikan 0% kebocoran data Desember: mengubah aktual Desember menghasilkan prediksi identik bit-per-bit", () => {
+  it("membuktikan 0% kebocoran data Desember (30 hari penuh): mengubah aktual & berita Desember menghasilkan prediksi identik bit-per-bit", () => {
     const clean = trainRevenueForecast(buildSyntheticResortDataset());
     const mutated = trainRevenueForecast(buildSyntheticResortDataset({ mutateFutureActuals: true }));
 
     expect(mutated.payload.totalByDay).toEqual(clean.payload.totalByDay);
     expect(mutated.payload.outletsByDay).toEqual(clean.payload.outletsByDay);
     expect(mutated.payload.overallWapePct).toBe(clean.payload.overallWapePct);
+    expect(mutated.payload.leaderboard).toEqual(clean.payload.leaderboard);
+    expect(mutated.diagnostics.tuningAudit).toEqual(clean.diagnostics.tuningAudit);
   });
 
-  it("membuktikan pipeline penuh bereaksi terhadap promo, event, dan shock berita Anak Krakatau di Desember", () => {
+  it("membuktikan pipeline penuh bereaksi positif terhadap event dan promo terjadwal Desember", () => {
     const base = trainRevenueForecast(buildSyntheticResortDataset()).payload;
     const withEvent = trainRevenueForecast(buildSyntheticResortDataset({ addDecEvent: true })).payload;
     const withPromo = trainRevenueForecast(buildSyntheticResortDataset({ addDecPromo: true })).payload;
-    const withShock = trainRevenueForecast(buildSyntheticResortDataset({ addNovKrakatauShock: true })).payload;
 
     expect(withEvent.outletsByDay["d'Bar Karaoke & DBC"]["2026-12-05"].predicted).toBeGreaterThan(
       base.outletsByDay["d'Bar Karaoke & DBC"]["2026-12-05"].predicted,
@@ -603,6 +887,11 @@ describe("pipeline (rekonsiliasi bottom-up, batas 14 hari, anti-leakage penuh, p
     expect(withPromo.outletsByDay["Sunset Grill"]["2026-12-05"].predicted).toBeGreaterThan(
       base.outletsByDay["Sunset Grill"]["2026-12-05"].predicted,
     );
+  });
+
+  it("membuktikan pipeline penuh bereaksi negatif terhadap shock berita bencana Anak Krakatau", () => {
+    const base = trainRevenueForecast(buildSyntheticResortDataset()).payload;
+    const withShock = trainRevenueForecast(buildSyntheticResortDataset({ addNovKrakatauShock: true })).payload;
 
     expect(withShock.outletsByDay["Front Office"]["2026-11-30"].predicted).toBeLessThan(
       base.outletsByDay["Front Office"]["2026-11-30"].predicted,

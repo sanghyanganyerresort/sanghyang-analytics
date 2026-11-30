@@ -16,7 +16,7 @@ const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
  * Vercel Cron (vercel.json, "0 18 * * 0" UTC = Senin 01:00 WIB) memanggil endpoint ini
  * dengan `Authorization: Bearer $CRON_SECRET` (diverifikasi dengan timingSafeEqual).
  *
- * Menjalankan sinkronisasi Google Sheets DAN pelatihan ulang model prediksi revenue 14 hari
+ * Menjalankan sinkronisasi Google Sheets DAN pelatihan ulang model prediksi revenue 30 hari (1 bulan)
  * secara terisolasi agar kegagalan satu tahap tidak memblokir tahap lain secara diam-diam,
  * sementara status keduanya dilaporkan jujur dalam respons JSON.
  */
@@ -50,9 +50,11 @@ export async function GET(request: NextRequest) {
 
   let forecast: {
     ok: boolean;
+    version?: number;
     dataUntil?: string;
     forecastFrom?: string;
     forecastTo?: string;
+    horizonDays?: number;
     winnerModel?: string;
     overallWapePct?: number;
     persistedTarget?: string;
@@ -64,9 +66,11 @@ export async function GET(request: NextRequest) {
     invalidateForecastCaches(propertyId);
     forecast = {
       ok: true,
+      version: artifact.version,
       dataUntil: artifact.dataUntil,
       forecastFrom: artifact.payload.forecastFrom,
       forecastTo: artifact.payload.forecastTo,
+      horizonDays: artifact.payload.horizonDays,
       winnerModel: artifact.payload.winnerModel,
       overallWapePct: artifact.payload.overallWapePct,
       persistedTarget: persisted.target,

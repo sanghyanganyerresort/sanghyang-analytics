@@ -1,19 +1,20 @@
 /**
- * Mesin pemodelan & validasi silang Pure-TypeScript untuk prediksi revenue harian multi-faktor.
+ * Mesin pemodelan & validasi silang Pure-TypeScript untuk prediksi revenue harian multi-faktor
+ * berhorizon hingga 30 hari (1 bulan) dengan guard anti-degradasi hyperparameter (base vs tuned)
+ * dan seleksi model 100% adaptif.
  *
- * Selaras hasil benchmark empiris pada data nyata 333 hari Sanghyang (1 Jan s.d. 29 Nov 2026):
- * - Transformasi scale-stable `z = log1p(y / S)` (`S = max(250_000, 0.35 * median(y_pos))`, `smear = 1.0`)
+ * Prinsip inti:
+ * - Transformasi scale-stable `z = log1p(y / S)` (`S = max(250_000, 0.35 * median(y_pos))`)
  *   dan z-score clip `[-3.5, +3.5]` agar stabil pada outlet padat maupun outlet dengan hari Rp 0.
- * - Causal Sign Guard (Projected Coordinate Descent) pada seluruh 58 fitur mencegah pembalikan tanda kausal
- *   (berita bencana/Krakatau <= 0, berita pariwisata positif >= 0, promo & event >= 0).
- * - Kandidat model:
- *   1. `seasonal_naive`    - Baseline median hari pekan 6 minggu terakhir.
- *   2. `damped_ets`        - Holt-Winters musiman 7 hari bertren teredam (`phi=0.85`) di ruang `log1p(y/S)`.
- *   3. `log_ridge`         - Regresi Ridge L2 multi-faktor (58 fitur, sign-guarded, `alpha` grid 25..200).
- *   4. `huber_robust`      - Regresi Robust Huber IRLS + L2 (58 fitur, sign-guarded, tahan lonjakan Banquet/Sabtu).
- *   5. `gbdt`              - Gradient Boosted Decision Trees histogram 16-bin (58 fitur, kedalaman 3).
- *   6. `stacking_ensemble` - Kombinasi konveks berbobot optimal (termasuk lapisan Hybrid ETS + Residual Huber)
- *                            berdasarkan WAPE out-of-fold walk-forward CV `h=1..14`.
+ * - Causal Sign Guard (Projected Coordinate Descent pada model linear & kendala monotonik pada GBDT)
+ *   mencegah pembalikan arah kausal (berita bencana/Krakatau <= 0, berita positif/promo/event >= 0).
+ * - Guard Base vs Tuned: setiap keluarga model tunable (`damped_ets`, `log_ridge`, `huber_robust`,
+ *   `gbdt`, `hybrid_ets_huber`) dievaluasi BOTH varian `base` dan `tuned` (pemilihan hyperparameter
+ *   `tuned` strictly di dalam fold latih `<= cutoff`, 0% kebocoran) pada expanding-window CV h=1..30.
+ *   Bila error CV `tuned` >= `base`, hasil tuning DITOLAK otomatis dan varian `base` dipakai.
+ * - Seleksi 100% adaptif: seluruh 6 kandidat model (`seasonal_naive`, `damped_ets`, `log_ridge`,
+ *   `huber_robust`, `gbdt`, `stacking_ensemble` dengan evaluasi Leave-One-Fold-Out jujur) dinilai
+ *   adil; pemenang dipilih murni berdasarkan CV WAPE terendah (tie-break MAE, lalu RMSE).
  */
 
 import { addIsoDays, diffIsoDays, listIsoDays } from "./calendar-features";
@@ -33,6 +34,8 @@ import {
   type ForecastModelId,
   type ForecastOutletName,
   type ModelCvMetrics,
+  type ModelTuningAuditEntry,
+  type TunableModelId,
 } from "./types";
 
 export const ALL_BASE_MODEL_IDS = [
@@ -45,13 +48,126 @@ export const ALL_BASE_MODEL_IDS = [
 
 export type BaseModelId = (typeof ALL_BASE_MODEL_IDS)[number];
 
+/** Lima keluarga model yang memiliki hyperparameter dan melalui guard anti-degradasi base vs tuned. */
+export const TUNABLE_MODEL_IDS: readonly TunableModelId[] = [
+  "damped_ets",
+  "log_ridge",
+  "huber_robust",
+  "gbdt",
+  "hybrid_ets_huber",
+] as const;
+
 /** Learner internal untuk stacking, termasuk lapisan Hybrid ETS + Residual Multi-Faktor Huber. */
 const STACK_COMPONENT_IDS = [...ALL_BASE_MODEL_IDS, "hybrid_ets_huber"] as const;
 type StackComponentId = (typeof STACK_COMPONENT_IDS)[number];
 
+/* ----------------------------- Konfigurasi Base Kanonis & Ruang Grid Tuning ----------------------------- */
+
+export interface EtsHyperparams {
+  alpha: number;
+  beta: number;
+  gamma: number;
+  phi: number;
+}
+
+export interface RidgeHyperparams {
+  alpha: number;
+}
+
+export interface HuberHyperparams {
+  alpha: number;
+  deltaMult: number;
+}
+
+export interface HybridHyperparams {
+  alpha: number;
+}
+
+export interface GbdtHyperparams {
+  maxDepth: number;
+  nTrees: number;
+  learningRate: number;
+  lambdaL2: number;
+  minLeafSamples: number;
+}
+
+export const BASE_ETS_CONFIG: Readonly<EtsHyperparams> = {
+  alpha: 0.1,
+  beta: 0.015,
+  gamma: 0.12,
+  phi: 0.85,
+};
+
+export const TUNED_ETS_GRID: readonly EtsHyperparams[] = [
+  { alpha: 0.06, beta: 0.01, gamma: 0.08, phi: 0.8 },
+  { alpha: 0.1, beta: 0.015, gamma: 0.12, phi: 0.85 },
+  { alpha: 0.14, beta: 0.02, gamma: 0.16, phi: 0.85 },
+  { alpha: 0.08, beta: 0.01, gamma: 0.18, phi: 0.78 },
+  { alpha: 0.18, beta: 0.02, gamma: 0.1, phi: 0.88 },
+];
+
+export const BASE_RIDGE_CONFIG: Readonly<RidgeHyperparams> = { alpha: 50 };
+
+export const TUNED_RIDGE_GRID: readonly RidgeHyperparams[] = [
+  { alpha: 20 },
+  { alpha: 50 },
+  { alpha: 100 },
+  { alpha: 180 },
+  { alpha: 300 },
+];
+
+export const BASE_HUBER_CONFIG: Readonly<HuberHyperparams> = {
+  alpha: 45,
+  deltaMult: 1.25,
+};
+
+export const TUNED_HUBER_GRID: readonly HuberHyperparams[] = [
+  { alpha: 30, deltaMult: 1.25 },
+  { alpha: 45, deltaMult: 1.25 },
+  { alpha: 90, deltaMult: 1.25 },
+  { alpha: 160, deltaMult: 1.25 },
+  { alpha: 90, deltaMult: 1.0 },
+];
+
+export const BASE_HYBRID_CONFIG: Readonly<HybridHyperparams> = { alpha: 75 };
+
+export const TUNED_HYBRID_GRID: readonly HybridHyperparams[] = [
+  { alpha: 45 },
+  { alpha: 75 },
+  { alpha: 140 },
+  { alpha: 240 },
+];
+
+export const BASE_GBDT_CONFIG: Readonly<GbdtHyperparams> = {
+  maxDepth: 3,
+  nTrees: 34,
+  learningRate: 0.075,
+  lambdaL2: 5,
+  minLeafSamples: 7,
+};
+
+export const TUNED_GBDT_MAX_DEPTHS = [2, 3] as const;
+export const TUNED_GBDT_N_TREES = [24, 34, 46] as const;
+export const TUNED_GBDT_LEARNING_RATES = [0.055, 0.075] as const;
+export const TUNED_GBDT_LAMBDA_L2S = [5, 12] as const;
+
+export const TUNED_GBDT_GRID: readonly GbdtHyperparams[] = (() => {
+  const grid: GbdtHyperparams[] = [];
+  for (const maxDepth of TUNED_GBDT_MAX_DEPTHS) {
+    for (const learningRate of TUNED_GBDT_LEARNING_RATES) {
+      for (const lambdaL2 of TUNED_GBDT_LAMBDA_L2S) {
+        for (const nTrees of TUNED_GBDT_N_TREES) {
+          grid.push({ maxDepth, nTrees, learningRate, lambdaL2, minLeafSamples: 7 });
+        }
+      }
+    }
+  }
+  return grid;
+})();
+
 /**
- * Batas tanda kausal per indeks fitur pada Projected Coordinate Descent:
- * `-1` memaksa bobot `<= 0` (risiko berita bencana/Krakatau), `+1` memaksa `>= 0` (promo/event/berita positif),
+ * Batas tanda kausal per indeks fitur (ditegakkan di Projected Coordinate Descent & split monotonik GBDT):
+ * `-1` memaksa efek `<= 0` (risiko berita bencana/Krakatau), `+1` memaksa `>= 0` (promo/event/berita positif),
  * `0` bebas dipelajari dari data.
  */
 const CAUSAL_SIGN_CONSTRAINTS: Int8Array = (() => {
@@ -78,21 +194,37 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function median(values: number[]): number {
+function median(values: readonly number[]): number {
   if (values.length === 0) return 0;
-  const s = [...values].sort((a, b) => a - b);
+  const s = Float64Array.from(values).sort();
   const m = Math.floor(s.length / 2);
-  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) * 0.5;
 }
 
-function quantile(values: number[], q: number): number {
+function medianFloat64(values: Float64Array): number {
+  const n = values.length;
+  if (n === 0) return 0;
+  const s = Float64Array.from(values).sort();
+  const m = n >> 1;
+  return (n & 1) === 1 ? s[m] : (s[m - 1] + s[m]) * 0.5;
+}
+
+function quantile(values: readonly number[], q: number): number {
   if (values.length === 0) return 0;
-  const s = [...values].sort((a, b) => a - b);
+  const s = Float64Array.from(values).sort();
   const pos = clamp(q, 0, 1) * (s.length - 1);
   const lo = Math.floor(pos);
   const hi = Math.ceil(pos);
   if (lo === hi) return s[lo];
   return s[lo] + (s[hi] - s[lo]) * (pos - lo);
+}
+
+function toParamRecord(obj: object): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+  }
+  return out;
 }
 
 /** Menghitung WAPE (%), MAE, RMSE, dan sMAPE (%) secara eksak. */
@@ -126,6 +258,60 @@ export function computeForecastMetrics(actuals: readonly number[], preds: readon
     mae: Number(mae.toFixed(2)),
     rmse: Number(rmse.toFixed(2)),
     smapePct: Number(smapePct.toFixed(2)),
+  };
+}
+
+/**
+ * Guard Anti-Degradasi Mutlak untuk hyperparameter tuning:
+ * mengembalikan true HANYA bila varian `tuned` secara ketat lebih baik daripada `base`
+ * menurut CV WAPE (tie-break MAE, lalu RMSE). Bila sama atau lebih buruk, tolak `tuned`!
+ */
+export function isTunedBetterThanBase(
+  baseMetrics: ForecastMetricsSummary,
+  tunedMetrics: ForecastMetricsSummary,
+): boolean {
+  if (tunedMetrics.wapePct < baseMetrics.wapePct) return true;
+  if (tunedMetrics.wapePct > baseMetrics.wapePct) return false;
+  if (tunedMetrics.mae < baseMetrics.mae) return true;
+  if (tunedMetrics.mae > baseMetrics.mae) return false;
+  return tunedMetrics.rmse < baseMetrics.rmse;
+}
+
+/**
+ * Membandingkan prediksi OOF `base` vs `tuned` pada data aktual CV yang sama,
+ * memilih varian terbaik tanpa pernah menerima degradasi error, dan menghasilkan jejak audit.
+ */
+export function selectGuardedModelVariant(params: {
+  modelId: TunableModelId;
+  actuals: readonly number[];
+  basePreds: readonly number[];
+  tunedPreds: readonly number[];
+  baseParams: Record<string, number>;
+  tunedParams: Record<string, number>;
+}): {
+  selectedVariant: "base" | "tuned";
+  selectedPreds: number[];
+  audit: ModelTuningAuditEntry;
+} {
+  const baseM = computeForecastMetrics(params.actuals, params.basePreds);
+  const tunedM = computeForecastMetrics(params.actuals, params.tunedPreds);
+  const acceptTuned = params.actuals.length > 0 && isTunedBetterThanBase(baseM, tunedM);
+  const selectedVariant: "base" | "tuned" = acceptTuned ? "tuned" : "base";
+
+  return {
+    selectedVariant,
+    selectedPreds: acceptTuned ? [...params.tunedPreds] : [...params.basePreds],
+    audit: {
+      modelId: params.modelId,
+      baseWapePct: baseM.wapePct,
+      tunedWapePct: tunedM.wapePct,
+      baseMae: Math.round(baseM.mae),
+      tunedMae: Math.round(tunedM.mae),
+      baseRmse: Math.round(baseM.rmse),
+      tunedRmse: Math.round(tunedM.rmse),
+      selectedVariant,
+      chosenParams: acceptTuned ? { ...params.tunedParams } : { ...params.baseParams },
+    },
   };
 }
 
@@ -175,37 +361,38 @@ function fitStandardizer(X: readonly number[][]): Standardizer {
   }
   for (let j = 0; j < p; j++) {
     const s = Math.sqrt(varAcc[j] / n);
-    // Ambang sd < 1e-4 -> 1.0 (temuan #112) mencegah ledakan z-score pada fitur nyaris konstan.
+    // Ambang sd < 1e-4 -> 1.0 mencegah ledakan z-score pada fitur nyaris konstan.
     stds[j] = s >= 1e-4 ? s : 1;
   }
   return { means, stds };
 }
 
-function transformStandardized(row: readonly number[], std: Standardizer): number[] {
-  const out = new Array<number>(row.length);
+function transformStandardized(row: readonly number[], std: Standardizer): Float64Array {
+  const out = new Float64Array(row.length);
   for (let j = 0; j < row.length; j++) {
     out[j] = std.stds[j] >= 1e-4 ? clamp((row[j] - std.means[j]) / std.stds[j], -3.5, 3.5) : 0;
   }
   return out;
 }
 
-/**
- * Menyelesaikan masalah kuadratik konveks `(Z^T W Z + alpha * I) beta = Z^T W y` dengan
- * Projected Coordinate Descent yang menegakkan Causal Sign Guard (`CAUSAL_SIGN_CONSTRAINTS`).
- * Karena matriks positif definit ketat (`A_jj >= alpha >= 25`), konvergensi ke optimum global terjamin.
- */
-function solveSignConstrainedRidgeCore(
-  Z: readonly number[][],
+interface NormalEquations {
+  dim: number;
+  A0: Float64Array[];
+  b0: Float64Array;
+}
+
+/** Pra-hitung matriks normal `(Z^T W Z, Z^T W y)` sekali agar pencarian grid `alpha` berjalan 10x lebih cepat. */
+function assembleNormalEquations(
+  Z: readonly ArrayLike<number>[],
   yTarget: readonly number[],
   sampleWeights: readonly number[],
-  alpha: number,
-  initialBeta?: Float64Array,
-): { intercept: number; weights: number[] } {
+): NormalEquations {
   const n = Z.length;
   const p = Z[0]?.length ?? 0;
   const dim = p + 1;
-  const A: Float64Array[] = Array.from({ length: dim }, () => new Float64Array(dim));
-  const b = new Float64Array(dim);
+  const A0: Float64Array[] = Array.from({ length: dim }, () => new Float64Array(dim));
+  const b0 = new Float64Array(dim);
+  const A0Row0 = A0[0];
 
   for (let i = 0; i < n; i++) {
     const w = sampleWeights[i];
@@ -213,16 +400,16 @@ function solveSignConstrainedRidgeCore(
     const row = Z[i];
     const yi = yTarget[i];
 
-    A[0][0] += w;
-    b[0] += w * yi;
+    A0Row0[0] += w;
+    b0[0] += w * yi;
     for (let j = 0; j < p; j++) {
       const rj = row[j];
       if (rj === 0) continue;
       const wj = w * rj;
-      A[0][j + 1] += wj;
-      A[j + 1][0] += wj;
-      b[j + 1] += wj * yi;
-      const aj = A[j + 1];
+      A0Row0[j + 1] += wj;
+      A0[j + 1][0] += wj;
+      b0[j + 1] += wj * yi;
+      const aj = A0[j + 1];
       for (let k = j; k < p; k++) {
         aj[k + 1] += wj * row[k];
       }
@@ -230,30 +417,45 @@ function solveSignConstrainedRidgeCore(
   }
 
   for (let j = 0; j < p; j++) {
+    const aj = A0[j + 1];
     for (let k = j + 1; k < p; k++) {
-      A[k + 1][j + 1] = A[j + 1][k + 1];
+      A0[k + 1][j + 1] = aj[k + 1];
     }
-    A[j + 1][j + 1] += alpha;
   }
-  A[0][0] += 1e-6;
 
+  return { dim, A0, b0 };
+}
+
+/**
+ * Menyelesaikan `(A0 + alpha * I_p) beta = b0` dengan Projected Coordinate Descent
+ * yang menegakkan Causal Sign Guard (`CAUSAL_SIGN_CONSTRAINTS`).
+ */
+function solveSignConstrainedRidgeFromNormal(
+  normal: NormalEquations,
+  alpha: number,
+  initialBeta?: Float64Array,
+): { intercept: number; weights: number[]; beta: Float64Array } {
+  const { dim, A0, b0 } = normal;
+  const p = dim - 1;
   const beta = initialBeta && initialBeta.length === dim ? Float64Array.from(initialBeta) : new Float64Array(dim);
-  if (!initialBeta && A[0][0] > 0) {
-    beta[0] = b[0] / A[0][0];
+  const diag0 = A0[0][0] + 1e-6;
+  if (!initialBeta && diag0 > 0) {
+    beta[0] = b0[0] / diag0;
   }
 
-  // Projected Coordinate Descent (maks 40 sweep, berhenti cepat saat perubahan < 1e-5).
-  for (let sweep = 0; sweep < 40; sweep++) {
+  for (let sweep = 0; sweep < 28; sweep++) {
     let maxDelta = 0;
     for (let j = 0; j < dim; j++) {
-      const aj = A[j];
-      const diag = aj[j];
+      const aj = A0[j];
+      const ajj = aj[j];
+      const reg = j === 0 ? 1e-6 : alpha;
+      const diag = ajj + reg;
       if (diag <= 1e-12) continue;
-      let dot = 0;
+      let dot = -ajj * beta[j];
       for (let k = 0; k < dim; k++) {
-        if (k !== j) dot += aj[k] * beta[k];
+        dot += aj[k] * beta[k];
       }
-      let next = (b[j] - dot) / diag;
+      let next = (b0[j] - dot) / diag;
       if (j > 0) {
         const sign = CAUSAL_SIGN_CONSTRAINTS[j - 1];
         if (sign > 0 && next < 0) next = 0;
@@ -264,12 +466,23 @@ function solveSignConstrainedRidgeCore(
       if (delta > maxDelta) maxDelta = delta;
       beta[j] = next;
     }
-    if (maxDelta < 1e-5) break;
+    if (maxDelta < 1e-4) break;
   }
 
   const weights = new Array<number>(p);
   for (let j = 0; j < p; j++) weights[j] = beta[j + 1];
-  return { intercept: beta[0], weights };
+  return { intercept: beta[0], weights, beta };
+}
+
+function solveSignConstrainedRidgeCore(
+  Z: readonly ArrayLike<number>[],
+  yTarget: readonly number[],
+  sampleWeights: readonly number[],
+  alpha: number,
+  initialBeta?: Float64Array,
+): { intercept: number; weights: number[]; beta: Float64Array } {
+  const normal = assembleNormalEquations(Z, yTarget, sampleWeights);
+  return solveSignConstrainedRidgeFromNormal(normal, alpha, initialBeta);
 }
 
 export interface LinearModelState {
@@ -280,7 +493,10 @@ export interface LinearModelState {
   maxZ: number;
 }
 
-function predictLinearLog(model: Pick<LinearModelState, "standardizer" | "intercept" | "weights">, x: readonly number[]): number {
+function predictLinearLog(
+  model: Pick<LinearModelState, "standardizer" | "intercept" | "weights">,
+  x: readonly number[],
+): number {
   let sum = model.intercept;
   const { means, stds } = model.standardizer;
   for (let j = 0; j < model.weights.length; j++) {
@@ -290,151 +506,87 @@ function predictLinearLog(model: Pick<LinearModelState, "standardizer" | "interc
   return sum;
 }
 
-function fitLogRidge(
+/** Konteks matriks fitur terstandarisasi yang dihitung sekali per fold dan dipakai ulang lintas learner linear. */
+interface FoldLinearContext {
+  standardizer: Standardizer;
+  Z: Float64Array[];
+  yLog: number[];
+  normalFull: NormalEquations;
+  hasInnerSplit: boolean;
+  split: number;
+  Ztr: Float64Array[];
+  yLogTr: number[];
+  wTr: number[];
+  Zva: Float64Array[];
+  yva: number[];
+  normalTr: NormalEquations | null;
+}
+
+function prepareFoldLinearContext(
   X: readonly number[][],
   y: readonly number[],
   logScale: number,
-  maxZ: number,
   recencyWeights: readonly number[],
-): LinearModelState {
+): FoldLinearContext {
   const standardizer = fitStandardizer(X);
   const Z = X.map((row) => transformStandardized(row, standardizer));
   const yLog = y.map((v) => toLogTarget(v, logScale));
+  const normalFull = assembleNormalEquations(Z, yLog, recencyWeights);
 
-  // Grid alpha [25, 50, 120, 200] mencakup FO/d'Bistro (~50) sekaligus Sunset Grill/DBC (~120-200) (#112).
-  const alphas = [25, 50, 120, 200];
-  let bestAlpha = 50;
-
-  if (Z.length >= 60) {
-    const valSize = Math.min(21, Math.floor(Z.length * 0.2));
-    const split = Z.length - valSize;
-    const Ztr = Z.slice(0, split);
-    const ytr = yLog.slice(0, split);
-    const wtr = recencyWeights.slice(0, split);
-    const Zva = Z.slice(split);
-    const yva = y.slice(split);
-
-    let bestErr = Infinity;
-    for (const alpha of alphas) {
-      const core = solveSignConstrainedRidgeCore(Ztr, ytr, wtr, alpha);
-      let absErr = 0;
-      for (let i = 0; i < Zva.length; i++) {
-        let zHat = core.intercept;
-        for (let j = 0; j < core.weights.length; j++) zHat += core.weights[j] * Zva[i][j];
-        absErr += Math.abs(yva[i] - fromLogTarget(zHat, logScale, maxZ));
-      }
-      if (absErr < bestErr) {
-        bestErr = absErr;
-        bestAlpha = alpha;
-      }
-    }
+  const hasInnerSplit = X.length >= 60;
+  if (!hasInnerSplit) {
+    return {
+      standardizer,
+      Z,
+      yLog,
+      normalFull,
+      hasInnerSplit: false,
+      split: X.length,
+      Ztr: [],
+      yLogTr: [],
+      wTr: [],
+      Zva: [],
+      yva: [],
+      normalTr: null,
+    };
   }
 
-  const finalCore = solveSignConstrainedRidgeCore(Z, yLog, recencyWeights, bestAlpha);
+  // Validasi dalam kronologis murni (maks 30 hari ekor fold latih, standardizer hanya dari [0..split)).
+  const valSize = Math.min(30, Math.floor(X.length * 0.2));
+  const split = X.length - valSize;
+  const stdTr = fitStandardizer(X.slice(0, split));
+  const Ztr = X.slice(0, split).map((row) => transformStandardized(row, stdTr));
+  const yLogTr = yLog.slice(0, split);
+  const wTr = recencyWeights.slice(0, split);
+  const Zva = X.slice(split).map((row) => transformStandardized(row, stdTr));
+  const yva = y.slice(split);
+  const normalTr = assembleNormalEquations(Ztr, yLogTr, wTr);
+
   return {
     standardizer,
-    intercept: finalCore.intercept,
-    weights: finalCore.weights,
-    logScale,
-    maxZ,
+    Z,
+    yLog,
+    normalFull,
+    hasInnerSplit: true,
+    split,
+    Ztr,
+    yLogTr,
+    wTr,
+    Zva,
+    yva,
+    normalTr,
   };
 }
 
-function fitHuberOnTarget(
-  Z: readonly number[][],
-  yTarget: readonly number[],
-  recencyWeights: readonly number[],
-  alpha: number,
-  iterations = 7,
-): { intercept: number; weights: number[] } {
-  let weights = [...recencyWeights];
-  let core = solveSignConstrainedRidgeCore(Z, yTarget, weights, alpha);
-  const absRes = new Array<number>(Z.length);
-
-  for (let iter = 0; iter < iterations; iter++) {
-    for (let i = 0; i < Z.length; i++) {
-      let zHat = core.intercept;
-      for (let j = 0; j < core.weights.length; j++) zHat += core.weights[j] * Z[i][j];
-      absRes[i] = Math.abs(yTarget[i] - zHat);
-    }
-    const mad = Math.max(0.06, median(absRes) * 1.4826);
-    const delta = 1.25 * mad;
-
-    weights = recencyWeights.map((rw, i) => {
-      const r = absRes[i];
-      return rw * (r <= delta ? 1 : delta / r);
-    });
-    const warm = Float64Array.from([core.intercept, ...core.weights]);
-    core = solveSignConstrainedRidgeCore(Z, yTarget, weights, alpha, warm);
-  }
-  return core;
-}
-
-function fitHuberRobust(
-  X: readonly number[][],
-  y: readonly number[],
+function fitLogRidgeWithConfig(
+  ctx: FoldLinearContext,
   logScale: number,
   maxZ: number,
-  recencyWeights: readonly number[],
+  cfg: RidgeHyperparams,
 ): LinearModelState {
-  const standardizer = fitStandardizer(X);
-  const Z = X.map((row) => transformStandardized(row, standardizer));
-  const yLog = y.map((v) => toLogTarget(v, logScale));
-
-  const alphas = [45, 120];
-  let bestAlpha = 45;
-  if (Z.length >= 60) {
-    const valSize = Math.min(21, Math.floor(Z.length * 0.2));
-    const split = Z.length - valSize;
-    const Ztr = Z.slice(0, split);
-    const ytr = yLog.slice(0, split);
-    const wtr = recencyWeights.slice(0, split);
-    const Zva = Z.slice(split);
-    const yva = y.slice(split);
-    let bestErr = Infinity;
-    for (const alpha of alphas) {
-      const core = fitHuberOnTarget(Ztr, ytr, wtr, alpha, 5);
-      let absErr = 0;
-      for (let i = 0; i < Zva.length; i++) {
-        let zHat = core.intercept;
-        for (let j = 0; j < core.weights.length; j++) zHat += core.weights[j] * Zva[i][j];
-        absErr += Math.abs(yva[i] - fromLogTarget(zHat, logScale, maxZ));
-      }
-      if (absErr < bestErr) {
-        bestErr = absErr;
-        bestAlpha = alpha;
-      }
-    }
-  }
-
-  const finalCore = fitHuberOnTarget(Z, yLog, recencyWeights, bestAlpha, 7);
+  const core = solveSignConstrainedRidgeFromNormal(ctx.normalFull, cfg.alpha);
   return {
-    standardizer,
-    intercept: finalCore.intercept,
-    weights: finalCore.weights,
-    logScale,
-    maxZ,
-  };
-}
-
-/**
- * Lapisan Residual Multi-Faktor Huber di atas baseline `damped_ets` (temuan #112:
- * Hybrid ETS + Huber mencapai 31,63% WAPE total & #1 Front Office ~29-30%).
- */
-function fitHybridResidualHuber(
-  X: readonly number[][],
-  yLog: readonly number[],
-  etsOneStepLog: readonly number[],
-  logScale: number,
-  maxZ: number,
-  recencyWeights: readonly number[],
-): LinearModelState {
-  const standardizer = fitStandardizer(X);
-  const Z = X.map((row) => transformStandardized(row, standardizer));
-  const residuals = yLog.map((yl, i) => clamp(yl - etsOneStepLog[i], -1.8, 1.8));
-  const core = fitHuberOnTarget(Z, residuals, recencyWeights, 75, 6);
-  return {
-    standardizer,
+    standardizer: ctx.standardizer,
     intercept: core.intercept,
     weights: core.weights,
     logScale,
@@ -442,7 +594,204 @@ function fitHybridResidualHuber(
   };
 }
 
-/* ----------------------------- Histogram GBDT (Pure TS) ----------------------------- */
+function fitLogRidgeTuned(
+  ctx: FoldLinearContext,
+  logScale: number,
+  maxZ: number,
+): { state: LinearModelState; params: RidgeHyperparams } {
+  let bestCfg: RidgeHyperparams = { ...BASE_RIDGE_CONFIG };
+
+  if (ctx.hasInnerSplit && ctx.normalTr) {
+    let bestErr = Infinity;
+    let warm: Float64Array | undefined;
+    for (const cfg of TUNED_RIDGE_GRID) {
+      const core = solveSignConstrainedRidgeFromNormal(ctx.normalTr, cfg.alpha, warm);
+      warm = core.beta;
+      let absErr = 0;
+      for (let i = 0; i < ctx.Zva.length; i++) {
+        let zHat = core.intercept;
+        const zRow = ctx.Zva[i];
+        for (let j = 0; j < core.weights.length; j++) zHat += core.weights[j] * zRow[j];
+        absErr += Math.abs(ctx.yva[i] - fromLogTarget(zHat, logScale, maxZ));
+      }
+      if (absErr < bestErr) {
+        bestErr = absErr;
+        bestCfg = cfg;
+      }
+    }
+  }
+
+  return {
+    state: fitLogRidgeWithConfig(ctx, logScale, maxZ, bestCfg),
+    params: { ...bestCfg },
+  };
+}
+
+function fitHuberOnTarget(
+  Z: readonly ArrayLike<number>[],
+  yTarget: readonly number[],
+  recencyWeights: readonly number[],
+  alpha: number,
+  iterations = 6,
+  deltaMult = 1.25,
+  initialBeta?: Float64Array,
+  initialNormal?: NormalEquations,
+): { intercept: number; weights: number[]; beta: Float64Array } {
+  const n = Z.length;
+  let core = initialNormal
+    ? solveSignConstrainedRidgeFromNormal(initialNormal, alpha, initialBeta)
+    : solveSignConstrainedRidgeCore(Z, yTarget, recencyWeights, alpha, initialBeta);
+  const absRes = new Float64Array(n);
+  const prevW = Float64Array.from(recencyWeights);
+  const nextW = new Array<number>(n);
+
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let i = 0; i < n; i++) {
+      let zHat = core.intercept;
+      const row = Z[i];
+      for (let j = 0; j < core.weights.length; j++) zHat += core.weights[j] * row[j];
+      absRes[i] = Math.abs(yTarget[i] - zHat);
+    }
+    const mad = Math.max(0.06, medianFloat64(absRes) * 1.4826);
+    const delta = deltaMult * mad;
+
+    let maxWDelta = 0;
+    for (let i = 0; i < n; i++) {
+      const r = absRes[i];
+      const nw = recencyWeights[i] * (r <= delta ? 1 : delta / r);
+      const d = Math.abs(nw - prevW[i]);
+      if (d > maxWDelta) maxWDelta = d;
+      prevW[i] = nw;
+      nextW[i] = nw;
+    }
+    if (iter > 0 && maxWDelta < 2e-3) break;
+    core = solveSignConstrainedRidgeCore(Z, yTarget, nextW, alpha, core.beta);
+  }
+  return core;
+}
+
+function fitHuberRobustWithConfig(
+  ctx: FoldLinearContext,
+  logScale: number,
+  maxZ: number,
+  recencyWeights: readonly number[],
+  cfg: HuberHyperparams,
+): LinearModelState {
+  const core = fitHuberOnTarget(ctx.Z, ctx.yLog, recencyWeights, cfg.alpha, 6, cfg.deltaMult, undefined, ctx.normalFull);
+  return {
+    standardizer: ctx.standardizer,
+    intercept: core.intercept,
+    weights: core.weights,
+    logScale,
+    maxZ,
+  };
+}
+
+function fitHuberRobustTuned(
+  ctx: FoldLinearContext,
+  logScale: number,
+  maxZ: number,
+  recencyWeights: readonly number[],
+): { state: LinearModelState; params: HuberHyperparams } {
+  let bestCfg: HuberHyperparams = { ...BASE_HUBER_CONFIG };
+
+  if (ctx.hasInnerSplit) {
+    let bestErr = Infinity;
+    let warm: Float64Array | undefined;
+    for (const cfg of TUNED_HUBER_GRID) {
+      const core = fitHuberOnTarget(
+        ctx.Ztr,
+        ctx.yLogTr,
+        ctx.wTr,
+        cfg.alpha,
+        3,
+        cfg.deltaMult,
+        warm,
+        ctx.normalTr ?? undefined,
+      );
+      warm = core.beta;
+      let absErr = 0;
+      for (let i = 0; i < ctx.Zva.length; i++) {
+        let zHat = core.intercept;
+        const zRow = ctx.Zva[i];
+        for (let j = 0; j < core.weights.length; j++) zHat += core.weights[j] * zRow[j];
+        absErr += Math.abs(ctx.yva[i] - fromLogTarget(zHat, logScale, maxZ));
+      }
+      if (absErr < bestErr) {
+        bestErr = absErr;
+        bestCfg = cfg;
+      }
+    }
+  }
+
+  return {
+    state: fitHuberRobustWithConfig(ctx, logScale, maxZ, recencyWeights, bestCfg),
+    params: { ...bestCfg },
+  };
+}
+
+/** Lapisan Residual Multi-Faktor Huber di atas baseline `damped_ets`. */
+function fitHybridResidualHuberWithConfig(
+  ctx: FoldLinearContext,
+  etsOneStepLog: readonly number[],
+  logScale: number,
+  maxZ: number,
+  recencyWeights: readonly number[],
+  cfg: HybridHyperparams,
+): LinearModelState {
+  const residuals = ctx.yLog.map((yl, i) => clamp(yl - etsOneStepLog[i], -1.8, 1.8));
+  const core = fitHuberOnTarget(ctx.Z, residuals, recencyWeights, cfg.alpha, 5, 1.25);
+  return {
+    standardizer: ctx.standardizer,
+    intercept: core.intercept,
+    weights: core.weights,
+    logScale,
+    maxZ,
+  };
+}
+
+function fitHybridResidualHuberTuned(
+  ctx: FoldLinearContext,
+  etsOneStepLog: readonly number[],
+  logScale: number,
+  maxZ: number,
+  recencyWeights: readonly number[],
+): { state: LinearModelState; params: HybridHyperparams } {
+  let bestCfg: HybridHyperparams = { ...BASE_HYBRID_CONFIG };
+
+  if (ctx.hasInnerSplit) {
+    const residuals = ctx.yLog.map((yl, i) => clamp(yl - etsOneStepLog[i], -1.8, 1.8));
+    const resTr = residuals.slice(0, ctx.split);
+    const etsValLog = etsOneStepLog.slice(ctx.split);
+    const resNormalTr = assembleNormalEquations(ctx.Ztr, resTr, ctx.wTr);
+    let bestErr = Infinity;
+    let warm: Float64Array | undefined;
+
+    for (const cfg of TUNED_HYBRID_GRID) {
+      const core = fitHuberOnTarget(ctx.Ztr, resTr, ctx.wTr, cfg.alpha, 3, 1.25, warm, resNormalTr);
+      warm = core.beta;
+      let absErr = 0;
+      for (let i = 0; i < ctx.Zva.length; i++) {
+        let zRes = core.intercept;
+        const zRow = ctx.Zva[i];
+        for (let j = 0; j < core.weights.length; j++) zRes += core.weights[j] * zRow[j];
+        const zTot = etsValLog[i] + clamp(zRes, -1.1, 1.1);
+        absErr += Math.abs(ctx.yva[i] - fromLogTarget(zTot, logScale, maxZ));
+      }
+      if (absErr < bestErr) {
+        bestErr = absErr;
+        bestCfg = cfg;
+      }
+    }
+  }
+
+  return {
+    state: fitHybridResidualHuberWithConfig(ctx, etsOneStepLog, logScale, maxZ, recencyWeights, bestCfg),
+    params: { ...bestCfg },
+  };
+}
+
+/* ----------------------------- Histogram GBDT Teroptimasi (Pure TS + Kendala Monotonik) ----------------------------- */
 
 interface TreeNode {
   leafValue?: number;
@@ -458,6 +807,81 @@ export interface GbdtModelState {
   trees: TreeNode[];
   logScale: number;
   maxZ: number;
+}
+
+interface PrebinnedMatrix {
+  n: number;
+  p: number;
+  binThresholds: number[][];
+  binnedX: Uint8Array[];
+  activeFeatures: Int32Array;
+  activeBinCounts: Int32Array;
+  activeBinOffsets: Int32Array;
+  totalHistSlots: number;
+}
+
+const GBDT_NUM_BINS = 16;
+
+function prebinFeatures(X: readonly number[][]): PrebinnedMatrix {
+  const n = X.length;
+  const p = X[0]?.length ?? 0;
+  const binThresholds: number[][] = new Array(p);
+  const binnedX: Uint8Array[] = new Array(p);
+  const activeList: number[] = [];
+  const binCounts: number[] = [];
+  const binOffsets: number[] = [];
+  let totalHistSlots = 0;
+
+  for (let j = 0; j < p; j++) {
+    const col = new Float64Array(n);
+    for (let i = 0; i < n; i++) col[i] = X[i][j];
+    const sorted = Float64Array.from(col).sort();
+    const minVal = sorted[0] ?? 0;
+    const maxVal = sorted[n - 1] ?? 0;
+
+    const thresholds: number[] = [];
+    if (n > 0 && maxVal > minVal + 1e-12) {
+      for (let b = 1; b < GBDT_NUM_BINS; b++) {
+        const v = sorted[Math.floor((b * (n - 1)) / GBDT_NUM_BINS)];
+        if (v >= maxVal - 1e-12) continue;
+        if (thresholds.length === 0 || v > thresholds[thresholds.length - 1] + 1e-12) {
+          thresholds.push(v);
+        }
+      }
+      if (thresholds.length === 0) {
+        thresholds.push(minVal);
+      }
+    }
+
+    binThresholds[j] = thresholds;
+    const bCol = new Uint8Array(n);
+    const tLen = thresholds.length;
+    if (tLen > 0) {
+      activeList.push(j);
+      const nb = tLen + 1;
+      binCounts.push(nb);
+      binOffsets.push(totalHistSlots);
+      totalHistSlots += nb;
+      for (let i = 0; i < n; i++) {
+        const val = col[i];
+        let idx = 0;
+        while (idx < tLen && val > thresholds[idx]) idx++;
+        bCol[i] = idx;
+      }
+    }
+    binnedX[j] = bCol;
+  }
+
+  return {
+    n,
+    p,
+    binThresholds,
+    binnedX,
+    activeFeatures: Int32Array.from(activeList),
+    activeBinCounts: Int32Array.from(binCounts),
+    activeBinOffsets: Int32Array.from(binOffsets),
+    totalHistSlots,
+  };
 }
 
 function predictTree(node: TreeNode, x: readonly number[]): number {
@@ -477,16 +901,258 @@ function predictGbdtLog(model: GbdtModelState, x: readonly number[]): number {
   return sum;
 }
 
-function fitGbdt(
-  X: readonly number[][],
-  y: readonly number[],
-  logScale: number,
-  maxZ: number,
-  recencyWeights: readonly number[],
-): GbdtModelState {
-  const n = X.length;
-  const p = X[0]?.length ?? 0;
-  const yLog = y.map((v) => toLogTarget(v, logScale));
+/** Buffer pra-alokasi yang dipakai ulang di seluruh pohon & kedalaman (0 alokasi per simpul + histogram subtraction). */
+interface GbdtTreeBuildContext {
+  binned: PrebinnedMatrix;
+  grad: Float64Array;
+  hess: Float64Array;
+  pred: Float64Array;
+  learningRate: number;
+  maxDepth: number;
+  minLeafSamples: number;
+  lambdaL2: number;
+  nodeG: Float64Array;
+  nodeH: Float64Array;
+  leftPool: Int32Array[];
+  rightPool: Int32Array[];
+  histGPool: Float64Array[];
+  histHPool: Float64Array[];
+  histCPool: Int32Array[];
+}
+
+function fillHistogramsForNode(
+  ctx: GbdtTreeBuildContext,
+  indices: Int32Array,
+  len: number,
+  isRoot: boolean,
+  outG: Float64Array,
+  outH: Float64Array,
+  outC: Int32Array,
+): void {
+  const { binned, grad, hess, nodeG, nodeH } = ctx;
+  const { activeFeatures, activeBinOffsets, binnedX, totalHistSlots } = binned;
+  outG.fill(0, 0, totalHistSlots);
+  outH.fill(0, 0, totalHistSlots);
+  outC.fill(0, 0, totalHistSlots);
+
+  const nActive = activeFeatures.length;
+  if (isRoot) {
+    for (let aj = 0; aj < nActive; aj++) {
+      const bCol = binnedX[activeFeatures[aj]];
+      const off = activeBinOffsets[aj];
+      for (let i = 0; i < len; i++) {
+        const slot = off + bCol[i];
+        outG[slot] += grad[i];
+        outH[slot] += hess[i];
+        outC[slot] += 1;
+      }
+    }
+    return;
+  }
+
+  for (let k = 0; k < len; k++) {
+    const i = indices[k];
+    nodeG[k] = grad[i];
+    nodeH[k] = hess[i];
+  }
+  for (let aj = 0; aj < nActive; aj++) {
+    const bCol = binnedX[activeFeatures[aj]];
+    const off = activeBinOffsets[aj];
+    for (let k = 0; k < len; k++) {
+      const slot = off + bCol[indices[k]];
+      outG[slot] += nodeG[k];
+      outH[slot] += nodeH[k];
+      outC[slot] += 1;
+    }
+  }
+}
+
+function buildGbdtNode(
+  ctx: GbdtTreeBuildContext,
+  indices: Int32Array,
+  len: number,
+  depth: number,
+  loBound: number,
+  hiBound: number,
+  totalG: number,
+  totalH: number,
+  parentHistG: Float64Array | null,
+  parentHistH: Float64Array | null,
+  parentHistC: Int32Array | null,
+): TreeNode {
+  const { binned, pred, learningRate, maxDepth, minLeafSamples, lambdaL2 } = ctx;
+  const clampedLo = Math.max(-1.2, loBound);
+  const clampedHi = Math.min(1.2, hiBound);
+  const leafValue = clamp(-totalG / (totalH + lambdaL2), clampedLo, clampedHi);
+
+  if (depth >= maxDepth || len < minLeafSamples * 2) {
+    const step = learningRate * leafValue;
+    for (let k = 0; k < len; k++) pred[indices[k]] += step;
+    return { leafValue };
+  }
+
+  let histG: Float64Array;
+  let histH: Float64Array;
+  let histC: Int32Array;
+  if (parentHistG && parentHistH && parentHistC) {
+    histG = parentHistG;
+    histH = parentHistH;
+    histC = parentHistC;
+  } else {
+    histG = ctx.histGPool[depth * 2];
+    histH = ctx.histHPool[depth * 2];
+    histC = ctx.histCPool[depth * 2];
+    fillHistogramsForNode(ctx, indices, len, depth === 0, histG, histH, histC);
+  }
+
+  const { activeFeatures, activeBinCounts, activeBinOffsets, binThresholds, binnedX, totalHistSlots } = binned;
+  const nActive = activeFeatures.length;
+  const parentScore = (totalG * totalG) / (totalH + lambdaL2);
+  let bestGain = 1e-5;
+  let bestFeat = -1;
+  let bestBin = -1;
+  let bestLeftVal = leafValue;
+  let bestRightVal = leafValue;
+  let bestLeftG = 0;
+  let bestLeftH = 0;
+
+  for (let aj = 0; aj < nActive; aj++) {
+    const j = activeFeatures[aj];
+    const nBins = activeBinCounts[aj];
+    const off = activeBinOffsets[aj];
+    const causalSign = CAUSAL_SIGN_CONSTRAINTS[j];
+    let leftG = 0;
+    let leftH = 0;
+    let leftC = 0;
+
+    for (let b = 0; b < nBins - 1; b++) {
+      const slot = off + b;
+      leftG += histG[slot];
+      leftH += histH[slot];
+      leftC += histC[slot];
+      const rightC = len - leftC;
+      if (leftC < minLeafSamples || rightC < minLeafSamples) continue;
+      const rightG = totalG - leftG;
+      const rightH = totalH - leftH;
+
+      const lVal = clamp(-leftG / (leftH + lambdaL2), clampedLo, clampedHi);
+      const rVal = clamp(-rightG / (rightH + lambdaL2), clampedLo, clampedHi);
+      if (causalSign > 0 && rVal < lVal) continue;
+      if (causalSign < 0 && rVal > lVal) continue;
+
+      const gain =
+        (leftG * leftG) / (leftH + lambdaL2) +
+        (rightG * rightG) / (rightH + lambdaL2) -
+        parentScore;
+      if (gain > bestGain) {
+        bestGain = gain;
+        bestFeat = j;
+        bestBin = b;
+        bestLeftVal = lVal;
+        bestRightVal = rVal;
+        bestLeftG = leftG;
+        bestLeftH = leftH;
+      }
+    }
+  }
+
+  if (bestFeat < 0) {
+    const step = learningRate * leafValue;
+    for (let k = 0; k < len; k++) pred[indices[k]] += step;
+    return { leafValue };
+  }
+
+  const leftIdx = ctx.leftPool[depth];
+  const rightIdx = ctx.rightPool[depth];
+  let leftLen = 0;
+  let rightLen = 0;
+  const bCol = binnedX[bestFeat];
+  for (let k = 0; k < len; k++) {
+    const i = indices[k];
+    if (bCol[i] <= bestBin) leftIdx[leftLen++] = i;
+    else rightIdx[rightLen++] = i;
+  }
+
+  const chosenSign = CAUSAL_SIGN_CONSTRAINTS[bestFeat];
+  const mid = 0.5 * (bestLeftVal + bestRightVal);
+  let leftLo = loBound;
+  let leftHi = hiBound;
+  let rightLo = loBound;
+  let rightHi = hiBound;
+  if (chosenSign > 0) {
+    leftHi = Math.min(hiBound, mid);
+    rightLo = Math.max(loBound, mid);
+  } else if (chosenSign < 0) {
+    leftLo = Math.max(loBound, mid);
+    rightHi = Math.min(hiBound, mid);
+  }
+
+  const rightG = totalG - bestLeftG;
+  const rightH = totalH - bestLeftH;
+  const nextDepth = depth + 1;
+
+  // Histogram Subtraction: bangun histogram hanya untuk anak terkecil, anak terbesar = induk - terkecil!
+  let leftNode: TreeNode;
+  let rightNode: TreeNode;
+  if (nextDepth < maxDepth && leftLen >= minLeafSamples * 2 && rightLen >= minLeafSamples * 2) {
+    const smallG = ctx.histGPool[nextDepth * 2];
+    const smallH = ctx.histHPool[nextDepth * 2];
+    const smallC = ctx.histCPool[nextDepth * 2];
+    const largeG = ctx.histGPool[nextDepth * 2 + 1];
+    const largeH = ctx.histHPool[nextDepth * 2 + 1];
+    const largeC = ctx.histCPool[nextDepth * 2 + 1];
+
+    if (leftLen <= rightLen) {
+      fillHistogramsForNode(ctx, leftIdx, leftLen, false, smallG, smallH, smallC);
+      for (let s = 0; s < totalHistSlots; s++) {
+        largeG[s] = histG[s] - smallG[s];
+        largeH[s] = histH[s] - smallH[s];
+        largeC[s] = histC[s] - smallC[s];
+      }
+      leftNode = buildGbdtNode(ctx, leftIdx, leftLen, nextDepth, leftLo, leftHi, bestLeftG, bestLeftH, smallG, smallH, smallC);
+      rightNode = buildGbdtNode(ctx, rightIdx, rightLen, nextDepth, rightLo, rightHi, rightG, rightH, largeG, largeH, largeC);
+    } else {
+      fillHistogramsForNode(ctx, rightIdx, rightLen, false, smallG, smallH, smallC);
+      for (let s = 0; s < totalHistSlots; s++) {
+        largeG[s] = histG[s] - smallG[s];
+        largeH[s] = histH[s] - smallH[s];
+        largeC[s] = histC[s] - smallC[s];
+      }
+      leftNode = buildGbdtNode(ctx, leftIdx, leftLen, nextDepth, leftLo, leftHi, bestLeftG, bestLeftH, largeG, largeH, largeC);
+      rightNode = buildGbdtNode(ctx, rightIdx, rightLen, nextDepth, rightLo, rightHi, rightG, rightH, smallG, smallH, smallC);
+    }
+  } else {
+    leftNode = buildGbdtNode(ctx, leftIdx, leftLen, nextDepth, leftLo, leftHi, bestLeftG, bestLeftH, null, null, null);
+    rightNode = buildGbdtNode(ctx, rightIdx, rightLen, nextDepth, rightLo, rightHi, rightG, rightH, null, null, null);
+  }
+
+  return {
+    featureIdx: bestFeat,
+    threshold: binThresholds[bestFeat][bestBin],
+    left: leftNode,
+    right: rightNode,
+  };
+}
+
+/**
+ * Melatih Histogram GBDT dengan Huber loss, histogram subtraction LightGBM, kendala split monotonik
+ * pada 8 fitur kausal, serta opsi evaluasi checkpoint `nTrees` dalam satu lintasan.
+ */
+function fitGbdtFromBinned(params: {
+  binned: PrebinnedMatrix;
+  yLog: readonly number[];
+  logScale: number;
+  maxZ: number;
+  recencyWeights: readonly number[];
+  cfg: GbdtHyperparams;
+  validation?: {
+    Xva: readonly number[][];
+    yva: readonly number[];
+    checkpoints: readonly number[];
+  };
+}): { state: GbdtModelState; checkpointErrors?: Map<number, number> } {
+  const { binned, yLog, logScale, maxZ, recencyWeights, cfg, validation } = params;
+  const { n, p, activeFeatures, totalHistSlots } = binned;
 
   let wSum = 0;
   let ywSum = 0;
@@ -496,155 +1162,162 @@ function fitGbdt(
   }
   const baseScore = wSum > 0 ? ywSum / wSum : 0;
 
-  if (n < 20 || p === 0) {
-    return { baseScore, learningRate: 0.075, trees: [], logScale, maxZ };
-  }
-
-  const NUM_BINS = 16;
-  const binThresholds: number[][] = new Array(p);
-  const binnedX: Uint8Array[] = new Array(p);
-
-  for (let j = 0; j < p; j++) {
-    const col = new Array<number>(n);
-    for (let i = 0; i < n; i++) col[i] = X[i][j];
-    const sorted = [...col].sort((a, b) => a - b);
-    const thresholds: number[] = [];
-    for (let b = 1; b < NUM_BINS; b++) {
-      const v = sorted[Math.floor((b * (n - 1)) / NUM_BINS)];
-      if (thresholds.length === 0 || v > thresholds[thresholds.length - 1] + 1e-12) {
-        thresholds.push(v);
-      }
-    }
-    binThresholds[j] = thresholds;
-    const bCol = new Uint8Array(n);
-    const tLen = thresholds.length;
-    for (let i = 0; i < n; i++) {
-      const val = col[i];
-      let idx = 0;
-      while (idx < tLen && val > thresholds[idx]) idx++;
-      bCol[i] = idx;
-    }
-    binnedX[j] = bCol;
+  if (n < 20 || p === 0 || activeFeatures.length === 0) {
+    return {
+      state: { baseScore, learningRate: cfg.learningRate, trees: [], logScale, maxZ },
+    };
   }
 
   const pred = new Float64Array(n).fill(baseScore);
   const grad = new Float64Array(n);
   const hess = new Float64Array(n);
   const trees: TreeNode[] = [];
-  const learningRate = 0.075;
-  const nTrees = 34;
-  const maxDepth = 3;
-  const minLeafSamples = 7;
-  const lambdaL2 = 5.0;
-  const allIndices = Array.from({ length: n }, (_, i) => i);
+  const { learningRate, nTrees, maxDepth, minLeafSamples, lambdaL2 } = cfg;
+  const allIndices = Int32Array.from({ length: n }, (_, i) => i);
 
-  const histG = new Float64Array(NUM_BINS + 1);
-  const histH = new Float64Array(NUM_BINS + 1);
-  const histC = new Int32Array(NUM_BINS + 1);
-
-  const buildNode = (indices: number[], depth: number): TreeNode => {
-    let totalG = 0;
-    let totalH = 0;
-    for (let k = 0; k < indices.length; k++) {
-      const i = indices[k];
-      totalG += grad[i];
-      totalH += hess[i];
-    }
-    const leafValue = clamp(-totalG / (totalH + lambdaL2), -1.2, 1.2);
-    if (depth >= maxDepth || indices.length < minLeafSamples * 2) {
-      return { leafValue };
-    }
-
-    const parentScore = (totalG * totalG) / (totalH + lambdaL2);
-    let bestGain = 1e-5;
-    let bestFeat = -1;
-    let bestBin = -1;
-
-    for (let j = 0; j < p; j++) {
-      const thresholds = binThresholds[j];
-      const nBins = thresholds.length + 1;
-      if (nBins <= 1) continue;
-
-      histG.fill(0, 0, nBins);
-      histH.fill(0, 0, nBins);
-      histC.fill(0, 0, nBins);
-      const bCol = binnedX[j];
-
-      for (let k = 0; k < indices.length; k++) {
-        const i = indices[k];
-        const b = bCol[i];
-        histG[b] += grad[i];
-        histH[b] += hess[i];
-        histC[b] += 1;
-      }
-
-      let leftG = 0;
-      let leftH = 0;
-      let leftC = 0;
-      for (let b = 0; b < nBins - 1; b++) {
-        leftG += histG[b];
-        leftH += histH[b];
-        leftC += histC[b];
-        const rightC = indices.length - leftC;
-        if (leftC < minLeafSamples || rightC < minLeafSamples) continue;
-        const rightG = totalG - leftG;
-        const rightH = totalH - leftH;
-        const gain =
-          (leftG * leftG) / (leftH + lambdaL2) +
-          (rightG * rightG) / (rightH + lambdaL2) -
-          parentScore;
-        if (gain > bestGain) {
-          bestGain = gain;
-          bestFeat = j;
-          bestBin = b;
-        }
-      }
-    }
-
-    if (bestFeat < 0) return { leafValue };
-
-    const leftIdx: number[] = [];
-    const rightIdx: number[] = [];
-    const bCol = binnedX[bestFeat];
-    for (let k = 0; k < indices.length; k++) {
-      const i = indices[k];
-      if (bCol[i] <= bestBin) leftIdx.push(i);
-      else rightIdx.push(i);
-    }
-
-    return {
-      featureIdx: bestFeat,
-      threshold: binThresholds[bestFeat][bestBin],
-      left: buildNode(leftIdx, depth + 1),
-      right: buildNode(rightIdx, depth + 1),
-    };
+  const depthSlots = Math.max(1, maxDepth) + 1;
+  const ctx: GbdtTreeBuildContext = {
+    binned,
+    grad,
+    hess,
+    pred,
+    learningRate,
+    maxDepth,
+    minLeafSamples,
+    lambdaL2,
+    nodeG: new Float64Array(n),
+    nodeH: new Float64Array(n),
+    leftPool: Array.from({ length: depthSlots }, () => new Int32Array(n)),
+    rightPool: Array.from({ length: depthSlots }, () => new Int32Array(n)),
+    histGPool: Array.from({ length: depthSlots * 2 }, () => new Float64Array(totalHistSlots)),
+    histHPool: Array.from({ length: depthSlots * 2 }, () => new Float64Array(totalHistSlots)),
+    histCPool: Array.from({ length: depthSlots * 2 }, () => new Int32Array(totalHistSlots)),
   };
 
-  for (let t = 0; t < nTrees; t++) {
-    const absR = new Array<number>(n);
-    for (let i = 0; i < n; i++) absR[i] = Math.abs(pred[i] - yLog[i]);
-    const delta = Math.max(0.1, 1.35 * median(absR) * 1.4826);
+  const valPred = validation ? new Float64Array(validation.Xva.length).fill(baseScore) : null;
+  const checkpointSet = validation ? new Set(validation.checkpoints) : null;
+  const checkpointErrors = validation ? new Map<number, number>() : undefined;
+  const absR = new Float64Array(n);
 
+  for (let t = 0; t < nTrees; t++) {
+    for (let i = 0; i < n; i++) absR[i] = Math.abs(pred[i] - yLog[i]);
+    const delta = Math.max(0.1, 1.35 * medianFloat64(absR) * 1.4826);
+
+    let rootG = 0;
+    let rootH = 0;
     for (let i = 0; i < n; i++) {
       const diff = pred[i] - yLog[i];
       const w = recencyWeights[i];
       if (Math.abs(diff) <= delta) {
-        grad[i] = w * diff;
+        const gi = w * diff;
+        grad[i] = gi;
         hess[i] = w;
+        rootG += gi;
+        rootH += w;
       } else {
-        grad[i] = w * delta * Math.sign(diff);
-        hess[i] = w * 0.25;
+        const gi = w * delta * Math.sign(diff);
+        const hi = w * 0.25;
+        grad[i] = gi;
+        hess[i] = hi;
+        rootG += gi;
+        rootH += hi;
       }
     }
 
-    const tree = buildNode(allIndices, 0);
+    const tree = buildGbdtNode(ctx, allIndices, n, 0, -1.2, 1.2, rootG, rootH, null, null, null);
     trees.push(tree);
-    for (let i = 0; i < n; i++) {
-      pred[i] += learningRate * predictTree(tree, X[i]);
+
+    if (validation && valPred && checkpointSet && checkpointErrors) {
+      for (let i = 0; i < validation.Xva.length; i++) {
+        valPred[i] += learningRate * predictTree(tree, validation.Xva[i]);
+      }
+      const count = t + 1;
+      if (checkpointSet.has(count)) {
+        let absErr = 0;
+        for (let i = 0; i < validation.yva.length; i++) {
+          absErr += Math.abs(validation.yva[i] - fromLogTarget(valPred[i], logScale, maxZ));
+        }
+        checkpointErrors.set(count, absErr);
+      }
     }
   }
 
-  return { baseScore, learningRate, trees, logScale, maxZ };
+  return {
+    state: { baseScore, learningRate, trees, logScale, maxZ },
+    checkpointErrors,
+  };
+}
+
+function fitGbdtWithConfig(
+  binnedFull: PrebinnedMatrix,
+  yLog: readonly number[],
+  logScale: number,
+  maxZ: number,
+  recencyWeights: readonly number[],
+  cfg: GbdtHyperparams,
+): GbdtModelState {
+  return fitGbdtFromBinned({
+    binned: binnedFull,
+    yLog,
+    logScale,
+    maxZ,
+    recencyWeights,
+    cfg,
+  }).state;
+}
+
+function fitGbdtTuned(
+  X: readonly number[][],
+  y: readonly number[],
+  yLog: readonly number[],
+  binnedFull: PrebinnedMatrix,
+  logScale: number,
+  maxZ: number,
+  recencyWeights: readonly number[],
+): { state: GbdtModelState; params: GbdtHyperparams } {
+  let bestCfg: GbdtHyperparams = { ...BASE_GBDT_CONFIG };
+
+  if (X.length >= 60) {
+    const valSize = Math.min(30, Math.floor(X.length * 0.2));
+    const split = X.length - valSize;
+    const Xtr = X.slice(0, split);
+    const yLogTr = yLog.slice(0, split);
+    const wTr = recencyWeights.slice(0, split);
+    const Xva = X.slice(split);
+    const yva = y.slice(split);
+    const binnedTr = prebinFeatures(Xtr);
+    const maxTrees = TUNED_GBDT_N_TREES[TUNED_GBDT_N_TREES.length - 1];
+
+    let bestErr = Infinity;
+    for (const maxDepth of TUNED_GBDT_MAX_DEPTHS) {
+      for (const learningRate of TUNED_GBDT_LEARNING_RATES) {
+        for (const lambdaL2 of TUNED_GBDT_LAMBDA_L2S) {
+          const { checkpointErrors } = fitGbdtFromBinned({
+            binned: binnedTr,
+            yLog: yLogTr,
+            logScale,
+            maxZ,
+            recencyWeights: wTr,
+            cfg: { maxDepth, nTrees: maxTrees, learningRate, lambdaL2, minLeafSamples: 7 },
+            validation: { Xva, yva, checkpoints: TUNED_GBDT_N_TREES },
+          });
+          if (!checkpointErrors) continue;
+          for (const nTrees of TUNED_GBDT_N_TREES) {
+            const err = checkpointErrors.get(nTrees);
+            if (err !== undefined && err < bestErr) {
+              bestErr = err;
+              bestCfg = { maxDepth, nTrees, learningRate, lambdaL2, minLeafSamples: 7 };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    state: fitGbdtWithConfig(binnedFull, yLog, logScale, maxZ, recencyWeights, bestCfg),
+    params: { ...bestCfg },
+  };
 }
 
 /* ----------------------------- Univariate Seasonal Models ----------------------------- */
@@ -664,11 +1337,12 @@ export interface DampedEtsState {
   fittedLogs: number[];
 }
 
-function fitDampedEts(
+function fitDampedEtsWithConfig(
   dates: readonly string[],
   y: readonly number[],
   logScale: number,
   maxZ: number,
+  cfg: EtsHyperparams,
 ): DampedEtsState {
   const yLog = y.map((v) => toLogTarget(v, logScale));
   const lastDate = dates[dates.length - 1] ?? "2026-01-01";
@@ -689,58 +1363,38 @@ function fitDampedEts(
     initSeasonals[d] = dowCnts[d] > 0 ? dowSums[d] / dowCnts[d] - initLevel : 0;
   }
 
-  const candidates: Array<{ alpha: number; beta: number; gamma: number; phi: number }> = [
-    { alpha: 0.1, beta: 0.015, gamma: 0.12, phi: 0.85 },
-    { alpha: 0.14, beta: 0.02, gamma: 0.16, phi: 0.85 },
-    { alpha: 0.06, beta: 0.01, gamma: 0.08, phi: 0.8 },
-  ];
+  let level = initLevel;
+  let trend = 0;
+  const seasonals = [...initSeasonals];
+  const fittedLogs = new Array<number>(dates.length);
 
-  let bestState: DampedEtsState | null = null;
-  let bestErr = Infinity;
-
-  for (const cfg of candidates) {
-    let level = initLevel;
-    let trend = 0;
-    const seasonals = [...initSeasonals];
-    const fittedLogs = new Array<number>(dates.length);
-    let absErr = 0;
-
-    for (let i = 0; i < dates.length; i++) {
-      const dow = new Date(`${dates[i]}T00:00:00Z`).getUTCDay();
-      const zHat = level + cfg.phi * trend + seasonals[dow];
-      fittedLogs[i] = zHat;
-      if (i >= 21) {
-        absErr += Math.abs(y[i] - fromLogTarget(zHat, logScale, maxZ));
-      }
-      const prevLevel = level;
-      level = cfg.alpha * (yLog[i] - seasonals[dow]) + (1 - cfg.alpha) * (prevLevel + cfg.phi * trend);
-      trend = cfg.beta * (level - prevLevel) + (1 - cfg.beta) * cfg.phi * trend;
-      seasonals[dow] = cfg.gamma * (yLog[i] - level) + (1 - cfg.gamma) * seasonals[dow];
-      // Jaga rata-rata musiman 7 hari tetap 0 agar level dan musiman tidak saling bergeser.
-      const sMean = (seasonals[0] + seasonals[1] + seasonals[2] + seasonals[3] + seasonals[4] + seasonals[5] + seasonals[6]) / 7;
-      for (let k = 0; k < 7; k++) seasonals[k] -= sMean;
-      level += sMean;
-    }
-
-    if (absErr < bestErr) {
-      bestErr = absErr;
-      bestState = {
-        level,
-        trend,
-        phi: cfg.phi,
-        seasonals,
-        alpha: cfg.alpha,
-        beta: cfg.beta,
-        gamma: cfg.gamma,
-        logScale,
-        maxZ,
-        lastDate,
-        fittedLogs,
-      };
-    }
+  for (let i = 0; i < dates.length; i++) {
+    const dow = new Date(`${dates[i]}T00:00:00Z`).getUTCDay();
+    const zHat = level + cfg.phi * trend + seasonals[dow];
+    fittedLogs[i] = zHat;
+    const prevLevel = level;
+    level = cfg.alpha * (yLog[i] - seasonals[dow]) + (1 - cfg.alpha) * (prevLevel + cfg.phi * trend);
+    trend = cfg.beta * (level - prevLevel) + (1 - cfg.beta) * cfg.phi * trend;
+    seasonals[dow] = cfg.gamma * (yLog[i] - level) + (1 - cfg.gamma) * seasonals[dow];
+    const sMean =
+      (seasonals[0] + seasonals[1] + seasonals[2] + seasonals[3] + seasonals[4] + seasonals[5] + seasonals[6]) / 7;
+    for (let k = 0; k < 7; k++) seasonals[k] -= sMean;
+    level += sMean;
   }
 
-  return bestState!;
+  return {
+    level,
+    trend,
+    phi: cfg.phi,
+    seasonals,
+    alpha: cfg.alpha,
+    beta: cfg.beta,
+    gamma: cfg.gamma,
+    logScale,
+    maxZ,
+    lastDate,
+    fittedLogs,
+  };
 }
 
 function predictDampedEtsLogForDate(state: DampedEtsState, date: string, dayIndex?: number): number {
@@ -756,6 +1410,41 @@ function predictDampedEtsLogForDate(state: DampedEtsState, date: string, dayInde
   return state.level + dampedSum * state.trend + state.seasonals[dow];
 }
 
+function fitDampedEtsTuned(
+  dates: readonly string[],
+  y: readonly number[],
+  logScale: number,
+  maxZ: number,
+): { state: DampedEtsState; params: EtsHyperparams } {
+  let bestCfg: EtsHyperparams = { ...BASE_ETS_CONFIG };
+
+  if (dates.length >= 60) {
+    const valSize = Math.min(30, Math.floor(dates.length * 0.2));
+    const split = dates.length - valSize;
+    const trDates = dates.slice(0, split);
+    const trY = y.slice(0, split);
+    let bestErr = Infinity;
+
+    for (const cfg of TUNED_ETS_GRID) {
+      const candidate = fitDampedEtsWithConfig(trDates, trY, logScale, maxZ, cfg);
+      let absErr = 0;
+      for (let i = split; i < dates.length; i++) {
+        const zHat = predictDampedEtsLogForDate(candidate, dates[i]);
+        absErr += Math.abs(y[i] - fromLogTarget(zHat, logScale, maxZ));
+      }
+      if (absErr < bestErr) {
+        bestErr = absErr;
+        bestCfg = cfg;
+      }
+    }
+  }
+
+  return {
+    state: fitDampedEtsWithConfig(dates, y, logScale, maxZ, bestCfg),
+    params: { ...bestCfg },
+  };
+}
+
 /* ----------------------------- Causal Shock Elasticity (Empiris, Anti-Inversi) ----------------------------- */
 
 export interface CausalShockProfile {
@@ -769,7 +1458,7 @@ export interface CausalShockProfile {
 
 /**
  * Mengestimasi elastisitas kausal tambahan STRICTLY dari fold training `<= cutoff`
- * untuk melindungi kasus ketika sinyal promo/event/bencana aktif dan bobot model univariat dominan.
+ * untuk melindungi respons promo/event/bencana sekalipun model univariat sedang menang.
  */
 function estimateCausalShockProfile(
   X: readonly number[][],
@@ -844,8 +1533,8 @@ function estimateCausalShockProfile(
 }
 
 /**
- * Penjaga respons kausal ringan agar event terjadwal, promo aktif, dan shock berita bencana Krakatau
- * selalu memengaruhi prediksi ke arah yang tepat sekalipun komponen univariat sedang dominan.
+ * Penjaga respons kausal agar event terjadwal, promo aktif, dan shock berita bencana Krakatau
+ * selalu memengaruhi prediksi ke arah yang tepat terlepas dari model mana yang sedang menang.
  */
 function applyCausalShockGuard(
   basePrediction: number,
@@ -861,7 +1550,6 @@ function applyCausalShockGuard(
   const dis14 = featureValues[FEATURE_INDEX.news_disaster_risk_14d];
   const tourPos = featureValues[FEATURE_INDEX.news_tourism_positive_7d];
 
-  // Skala koreksi proporsional: kuat saat model univariat (1.0), halus saat multi-faktor sudah belajar (0.35).
   const scaleFactor = clamp(0.35 + 0.65 * univariateShare, 0.35, 1.0);
   let logDelta = 0;
 
@@ -889,18 +1577,12 @@ function applyCausalShockGuard(
   return Math.max(0, basePrediction * Math.exp(logDelta));
 }
 
-/* ----------------------------- Stacking Weights Optimization ----------------------------- */
-
-const MULTI_FACTOR_COMPONENTS = new Set<StackComponentId>([
-  "log_ridge",
-  "huber_robust",
-  "gbdt",
-  "hybrid_ets_huber",
-]);
+/* ----------------------------- Stacking Weights Optimization (Bebas & Jujur) ----------------------------- */
 
 /**
- * Mencari bobot konveks optimal (`sum w = 1, w >= 0`) pada seluruh komponen termasuk `hybrid_ets_huber`
- * yang meminimalkan WAPE out-of-fold sambil menjaga porsi multi-faktor minimal >= 40% (#112).
+ * Mencari bobot konveks optimal (`sum w = 1, w >= 0`) pada seluruh komponen stacking
+ * yang meminimalkan WAPE out-of-fold. Dievaluasi Leave-One-Fold-Out agar tidak mencuri kemenangan
+ * lewat overfitting in-sample terhadap prediksi OOF.
  */
 function optimizeStackingWeights(
   actuals: readonly number[],
@@ -918,14 +1600,6 @@ function optimizeStackingWeights(
   };
   if (n === 0) return defaultWeights;
 
-  const isMultiFactor = STACK_COMPONENT_IDS.map((id) => MULTI_FACTOR_COMPONENTS.has(id));
-  const multiFactorShare = (w: readonly number[]) => {
-    let s = 0;
-    for (let i = 0; i < k; i++) if (isMultiFactor[i]) s += w[i];
-    return s;
-  };
-  const MIN_MF_SHARE = 0.4;
-
   const evalWape = (w: readonly number[]): number => {
     let err = 0;
     let sumY = 0;
@@ -941,19 +1615,16 @@ function optimizeStackingWeights(
   let bestW = STACK_COMPONENT_IDS.map((id) => defaultWeights[id]);
   let bestLoss = evalWape(bestW);
 
-  // Uji titik awal murni dari tiap model multi-faktor & campuran ETS+Hybrid (rekomendasi #112).
   const seeds: number[][] = [
     [0, 0.15, 0.2, 0.3, 0, 0.35],
     [0, 0.5, 0, 0, 0, 0.5],
     ...STACK_COMPONENT_IDS.map((_, idx) => {
-      if (!isMultiFactor[idx]) return [0, 0.4, 0, 0, 0, 0.6];
       const u = new Array<number>(k).fill(0);
       u[idx] = 1;
       return u;
     }),
   ];
   for (const cand of seeds) {
-    if (multiFactorShare(cand) + 1e-9 < MIN_MF_SHARE) continue;
     const loss = evalWape(cand);
     if (loss < bestLoss) {
       bestLoss = loss;
@@ -973,7 +1644,6 @@ function optimizeStackingWeights(
           cand[b] = Math.max(0, cand[b] - step);
           const s = cand.reduce((acc, v) => acc + v, 0);
           for (let j = 0; j < k; j++) cand[j] /= s;
-          if (multiFactorShare(cand) + 1e-9 < MIN_MF_SHARE) continue;
           const loss = evalWape(cand);
           if (loss + 1e-6 < bestLoss) {
             bestLoss = loss;
@@ -990,6 +1660,66 @@ function optimizeStackingWeights(
   ) as Record<StackComponentId, number>;
 }
 
+/**
+ * Mengevaluasi `stacking_ensemble` secara Leave-One-Fold-Out (LOFO):
+ * bobot stacking untuk memprediksi fold `f` hanya dipelajari dari fold `j !== f`,
+ * sehingga model tunggal (mis. GBDT) tidak pernah dikalahkan oleh overfitting in-sample meta-learner.
+ */
+function evaluateStackingOutOfFold(
+  actuals: readonly number[],
+  foldIds: readonly number[],
+  foldCount: number,
+  oofByComp: Record<StackComponentId, number[]>,
+): { oofStacking: number[]; finalWeights: Record<StackComponentId, number> } {
+  const finalWeights = optimizeStackingWeights(actuals, oofByComp);
+  const n = actuals.length;
+  if (n === 0) return { oofStacking: [], finalWeights };
+
+  if (foldCount < 2) {
+    const oofStacking = actuals.map((_, i) =>
+      STACK_COMPONENT_IDS.reduce((s, m) => s + finalWeights[m] * oofByComp[m][i], 0),
+    );
+    return { oofStacking, finalWeights };
+  }
+
+  const oofStacking = new Array<number>(n).fill(0);
+  for (let heldOutFold = 0; heldOutFold < foldCount; heldOutFold++) {
+    const trainActuals: number[] = [];
+    const trainByComp: Record<StackComponentId, number[]> = {
+      seasonal_naive: [],
+      damped_ets: [],
+      log_ridge: [],
+      huber_robust: [],
+      gbdt: [],
+      hybrid_ets_huber: [],
+    };
+    const testIdx: number[] = [];
+
+    for (let i = 0; i < n; i++) {
+      if (foldIds[i] === heldOutFold) {
+        testIdx.push(i);
+      } else {
+        trainActuals.push(actuals[i]);
+        for (const compId of STACK_COMPONENT_IDS) {
+          trainByComp[compId].push(oofByComp[compId][i]);
+        }
+      }
+    }
+
+    const wFold =
+      trainActuals.length > 0 ? optimizeStackingWeights(trainActuals, trainByComp) : finalWeights;
+    for (const i of testIdx) {
+      let pred = 0;
+      for (const compId of STACK_COMPONENT_IDS) {
+        pred += wFold[compId] * oofByComp[compId][i];
+      }
+      oofStacking[i] = pred;
+    }
+  }
+
+  return { oofStacking, finalWeights };
+}
+
 /* ----------------------------- Training, Expanding-Window CV & Recursive Rollout ----------------------------- */
 
 interface FittedBaseSuite {
@@ -998,6 +1728,8 @@ interface FittedBaseSuite {
   outletFallbackMean: number;
   totalFallbackMean: number;
   ets: DampedEtsState;
+  /** Baseline ETS kanonis yang menjadi tumpuan konsisten bagi lapisan `hybrid_ets_huber`. */
+  etsForHybrid: DampedEtsState;
   ridge: LinearModelState;
   huber: LinearModelState;
   hybridResidual: LinearModelState;
@@ -1016,12 +1748,14 @@ export interface OutletFittedModel {
   suite: FittedBaseSuite;
   /** Kurva fitted historis (in-sample / walk-forward) untuk visualisasi garis ungu di Jan..dataUntil. */
   historicalFitted: Record<string, ForecastDayPoint>;
-  /** Pita ketidakpastian relatif per horizon h=1..14 hasil kalibrasi residual CV. */
+  /** Pita ketidakpastian relatif per horizon h=1..30 hasil kalibrasi residual CV. */
   horizonBands: number[];
   cvFoldsCount: number;
   /** Prediksi out-of-fold per model untuk rekonsiliasi metrik CV tingkat properti secara jujur. */
   oofActuals: number[];
   oofByModel: Record<ForecastModelId, number[]>;
+  /** Audit lengkap perbandingan base vs tuned pada CV untuk seluruh 5 keluarga model tunable. */
+  tuningAudit: Record<TunableModelId, ModelTuningAuditEntry>;
 }
 
 function extractRevenueMaps(dataset: ForecastDatasetInput, outlet: ForecastOutletName, cutoffDate: string) {
@@ -1051,7 +1785,22 @@ function extractRevenueMaps(dataset: ForecastDatasetInput, outlet: ForecastOutle
   return { startDate, allDates, outletMap, totalMap };
 }
 
-function fitSuiteUpToCutoff(params: {
+interface PreparedFoldData {
+  yAll: number[];
+  outletFallbackMean: number;
+  totalFallbackMean: number;
+  logScale: number;
+  maxZ: number;
+  etsBase: DampedEtsState;
+  X: number[][];
+  y: number[];
+  etsTrainLog: number[];
+  recencyWeights: number[];
+  linearCtx: FoldLinearContext;
+  binnedFull: PrebinnedMatrix;
+}
+
+function prepareFoldTrainingData(params: {
   outlet: ForecastOutletName;
   cutoffDate: string;
   startDate: string;
@@ -1059,7 +1808,7 @@ function fitSuiteUpToCutoff(params: {
   outletMap: Map<string, number>;
   totalMap: Map<string, number>;
   exogenous: DailyExogenousSeries;
-}): FittedBaseSuite {
+}): PreparedFoldData {
   const { outlet, cutoffDate, startDate, allDates, outletMap, totalMap, exogenous } = params;
   const yAll = allDates.map((d) => outletMap.get(d) ?? 0);
   const totAll = allDates.map((d) => totalMap.get(d) ?? 0);
@@ -1074,11 +1823,10 @@ function fitSuiteUpToCutoff(params: {
   const outletIndexed = createIndexedHistory(startDate, allDates.length, outletMap, cutoffDate);
   const totalIndexed = createIndexedHistory(startDate, allDates.length, totalMap, cutoffDate);
 
-  const ets = fitDampedEts(allDates, yAll, logScale, maxZ);
+  const etsBase = fitDampedEtsWithConfig(allDates, yAll, logScale, maxZ, BASE_ETS_CONFIG);
 
   const X: number[][] = [];
   const y: number[] = [];
-  const yLogTrain: number[] = [];
   const etsTrainLog: number[] = [];
   const recencyWeights: number[] = [];
 
@@ -1094,32 +1842,217 @@ function fitSuiteUpToCutoff(params: {
       exogenous,
       outletFallbackMean,
       totalFallbackMean,
+      skipDrivers: true,
     });
     X.push(fv.values);
     y.push(yAll[i]);
-    yLogTrain.push(toLogTarget(yAll[i], logScale));
-    etsTrainLog.push(ets.fittedLogs[i]);
+    etsTrainLog.push(etsBase.fittedLogs[i]);
     const ageDays = allDates.length - 1 - i;
     recencyWeights.push(Math.exp(-0.0018 * ageDays));
   }
 
-  const ridge = fitLogRidge(X, y, logScale, maxZ, recencyWeights);
-  const huber = fitHuberRobust(X, y, logScale, maxZ, recencyWeights);
-  const hybridResidual = fitHybridResidualHuber(X, yLogTrain, etsTrainLog, logScale, maxZ, recencyWeights);
-  const gbdt = fitGbdt(X, y, logScale, maxZ, recencyWeights);
-  const shock = estimateCausalShockProfile(X, y, logScale, huber);
+  const linearCtx = prepareFoldLinearContext(X, y, logScale, recencyWeights);
+  const binnedFull = prebinFeatures(X);
 
   return {
+    yAll,
+    outletFallbackMean,
+    totalFallbackMean,
+    logScale,
+    maxZ,
+    etsBase,
+    X,
+    y,
+    etsTrainLog,
+    recencyWeights,
+    linearCtx,
+    binnedFull,
+  };
+}
+
+/** Melatih BOTH suite `base` kanonis DAN suite `tuned` (inner-CV <= cutoff) dengan berbagi prapemrosesan fitur. */
+function fitBaseAndTunedSuitesForFold(params: {
+  outlet: ForecastOutletName;
+  cutoffDate: string;
+  startDate: string;
+  allDates: readonly string[];
+  outletMap: Map<string, number>;
+  totalMap: Map<string, number>;
+  exogenous: DailyExogenousSeries;
+}): {
+  baseSuite: FittedBaseSuite;
+  tunedSuite: FittedBaseSuite;
+  tunedParams: Record<TunableModelId, Record<string, number>>;
+} {
+  const prep = prepareFoldTrainingData(params);
+  const {
+    yAll,
+    outletFallbackMean,
+    totalFallbackMean,
+    logScale,
+    maxZ,
+    etsBase,
+    X,
+    y,
+    etsTrainLog,
+    recencyWeights,
+    linearCtx,
+    binnedFull,
+  } = prep;
+
+  const ridgeBase = fitLogRidgeWithConfig(linearCtx, logScale, maxZ, BASE_RIDGE_CONFIG);
+  const huberBase = fitHuberRobustWithConfig(linearCtx, logScale, maxZ, recencyWeights, BASE_HUBER_CONFIG);
+  const hybridBase = fitHybridResidualHuberWithConfig(
+    linearCtx,
+    etsTrainLog,
+    logScale,
+    maxZ,
+    recencyWeights,
+    BASE_HYBRID_CONFIG,
+  );
+  const gbdtBase = fitGbdtWithConfig(binnedFull, linearCtx.yLog, logScale, maxZ, recencyWeights, BASE_GBDT_CONFIG);
+  const shockBase = estimateCausalShockProfile(X, y, logScale, huberBase);
+
+  const etsTunedRes = fitDampedEtsTuned(params.allDates, yAll, logScale, maxZ);
+  const ridgeTunedRes = fitLogRidgeTuned(linearCtx, logScale, maxZ);
+  const huberTunedRes = fitHuberRobustTuned(linearCtx, logScale, maxZ, recencyWeights);
+  const hybridTunedRes = fitHybridResidualHuberTuned(linearCtx, etsTrainLog, logScale, maxZ, recencyWeights);
+  const gbdtTunedRes = fitGbdtTuned(X, y, linearCtx.yLog, binnedFull, logScale, maxZ, recencyWeights);
+  const shockTuned = estimateCausalShockProfile(X, y, logScale, huberTunedRes.state);
+
+  const baseSuite: FittedBaseSuite = {
     logScale,
     maxZ,
     outletFallbackMean,
     totalFallbackMean,
-    ets,
-    ridge,
-    huber,
-    hybridResidual,
-    gbdt,
-    shock,
+    ets: etsBase,
+    etsForHybrid: etsBase,
+    ridge: ridgeBase,
+    huber: huberBase,
+    hybridResidual: hybridBase,
+    gbdt: gbdtBase,
+    shock: shockBase,
+  };
+
+  const tunedSuite: FittedBaseSuite = {
+    logScale,
+    maxZ,
+    outletFallbackMean,
+    totalFallbackMean,
+    ets: etsTunedRes.state,
+    etsForHybrid: etsBase,
+    ridge: ridgeTunedRes.state,
+    huber: huberTunedRes.state,
+    hybridResidual: hybridTunedRes.state,
+    gbdt: gbdtTunedRes.state,
+    shock: shockTuned,
+  };
+
+  return {
+    baseSuite,
+    tunedSuite,
+    tunedParams: {
+      damped_ets: toParamRecord(etsTunedRes.params),
+      log_ridge: toParamRecord(ridgeTunedRes.params),
+      huber_robust: toParamRecord(huberTunedRes.params),
+      gbdt: toParamRecord(gbdtTunedRes.params),
+      hybrid_ets_huber: toParamRecord(hybridTunedRes.params),
+    },
+  };
+}
+
+/** Melatih suite final `<= dataUntil` tepat mengikuti keputusan guard `selectedVariants` untuk tiap keluarga model. */
+function fitFinalGuardedSuite(params: {
+  outlet: ForecastOutletName;
+  cutoffDate: string;
+  startDate: string;
+  allDates: readonly string[];
+  outletMap: Map<string, number>;
+  totalMap: Map<string, number>;
+  exogenous: DailyExogenousSeries;
+  selectedVariants: Record<TunableModelId, "base" | "tuned">;
+}): { suite: FittedBaseSuite; chosenParams: Record<TunableModelId, Record<string, number>> } {
+  const prep = prepareFoldTrainingData(params);
+  const {
+    yAll,
+    outletFallbackMean,
+    totalFallbackMean,
+    logScale,
+    maxZ,
+    etsBase,
+    X,
+    y,
+    etsTrainLog,
+    recencyWeights,
+    linearCtx,
+    binnedFull,
+  } = prep;
+  const sel = params.selectedVariants;
+
+  const etsChosen =
+    sel.damped_ets === "tuned"
+      ? fitDampedEtsTuned(params.allDates, yAll, logScale, maxZ)
+      : { state: etsBase, params: { ...BASE_ETS_CONFIG } };
+
+  const ridgeChosen =
+    sel.log_ridge === "tuned"
+      ? fitLogRidgeTuned(linearCtx, logScale, maxZ)
+      : { state: fitLogRidgeWithConfig(linearCtx, logScale, maxZ, BASE_RIDGE_CONFIG), params: { ...BASE_RIDGE_CONFIG } };
+
+  const huberChosen =
+    sel.huber_robust === "tuned"
+      ? fitHuberRobustTuned(linearCtx, logScale, maxZ, recencyWeights)
+      : {
+          state: fitHuberRobustWithConfig(linearCtx, logScale, maxZ, recencyWeights, BASE_HUBER_CONFIG),
+          params: { ...BASE_HUBER_CONFIG },
+        };
+
+  const hybridChosen =
+    sel.hybrid_ets_huber === "tuned"
+      ? fitHybridResidualHuberTuned(linearCtx, etsTrainLog, logScale, maxZ, recencyWeights)
+      : {
+          state: fitHybridResidualHuberWithConfig(
+            linearCtx,
+            etsTrainLog,
+            logScale,
+            maxZ,
+            recencyWeights,
+            BASE_HYBRID_CONFIG,
+          ),
+          params: { ...BASE_HYBRID_CONFIG },
+        };
+
+  const gbdtChosen =
+    sel.gbdt === "tuned"
+      ? fitGbdtTuned(X, y, linearCtx.yLog, binnedFull, logScale, maxZ, recencyWeights)
+      : {
+          state: fitGbdtWithConfig(binnedFull, linearCtx.yLog, logScale, maxZ, recencyWeights, BASE_GBDT_CONFIG),
+          params: { ...BASE_GBDT_CONFIG },
+        };
+
+  const shock = estimateCausalShockProfile(X, y, logScale, huberChosen.state);
+
+  return {
+    suite: {
+      logScale,
+      maxZ,
+      outletFallbackMean,
+      totalFallbackMean,
+      ets: etsChosen.state,
+      etsForHybrid: etsBase,
+      ridge: ridgeChosen.state,
+      huber: huberChosen.state,
+      hybridResidual: hybridChosen.state,
+      gbdt: gbdtChosen.state,
+      shock,
+    },
+    chosenParams: {
+      damped_ets: toParamRecord(etsChosen.params),
+      log_ridge: toParamRecord(ridgeChosen.params),
+      huber_robust: toParamRecord(huberChosen.params),
+      gbdt: toParamRecord(gbdtChosen.params),
+      hybrid_ets_huber: toParamRecord(hybridChosen.params),
+    },
   };
 }
 
@@ -1148,7 +2081,7 @@ function predictSingleStepComponent(
     const z = predictDampedEtsLogForDate(suite.ets, date, dayIndex);
     raw = fromLogTarget(z, suite.ets.logScale, suite.ets.maxZ);
   } else if (compId === "hybrid_ets_huber") {
-    const zBase = predictDampedEtsLogForDate(suite.ets, date, dayIndex);
+    const zBase = predictDampedEtsLogForDate(suite.etsForHybrid, date, dayIndex);
     const zRes = clamp(predictLinearLog(suite.hybridResidual, featureValues), -1.1, 1.1);
     raw = fromLogTarget(zBase + zRes, suite.logScale, suite.maxZ);
   } else if (compId === "log_ridge") {
@@ -1165,9 +2098,9 @@ function predictSingleStepComponent(
 }
 
 /**
- * Rollout rekursif murni `h = 1..horizonDays` untuk satu learner dari `cutoffDate`.
+ * Rollout rekursif murni `h = 1..horizonDays` (hingga 30 langkah) untuk satu learner dari `cutoffDate`.
  * TIDAK PERNAH membaca nilai aktual untuk tanggal `> cutoffDate`: setiap prediksi `t` ditulis
- * ke salinan array lokal untuk menjadi lag `t + 1..t + 14`!
+ * ke salinan array lokal untuk menjadi lag `t + 1..t + 30`.
  */
 function rolloutRecursiveComponent(params: {
   compId: StackComponentId;
@@ -1202,6 +2135,7 @@ function rolloutRecursiveComponent(params: {
       exogenous,
       outletFallbackMean: suite.outletFallbackMean,
       totalFallbackMean: suite.totalFallbackMean,
+      skipDrivers: true,
     });
     const rawPred = predictSingleStepComponent(compId, suite, d, fv.values, workOutlet, idx);
     const finalPred = applyGuard
@@ -1218,9 +2152,9 @@ function rolloutRecursiveComponent(params: {
 }
 
 /**
- * Menentukan hingga 6 tanggal cutoff expanding-window CV secara dinamis dari rentang data aktual:
- * memakai akhir bulan historis (minimal setelah 50% deret / >= 120 hari latih) ditambah cutoff terbaru
- * `dataUntil - horizonDays`, sehingga mencakup rezim musiman bulanan sekaligus periode terbaru.
+ * Menentukan 5-6 tanggal cutoff expanding-window CV bulanan secara dinamis dari rentang data aktual:
+ * menjaga minimal >= 120 hari latih per fold (saat rentang mencukupi) dan selalu menyertakan cutoff
+ * terbaru `dataUntil - horizonDays` tanpa kebocoran masa depan.
  */
 export function buildExpandingCvCutoffs(startDate: string, dataUntil: string, horizonDays: number): string[] {
   const totalSpan = diffIsoDays(startDate, dataUntil);
@@ -1229,9 +2163,13 @@ export function buildExpandingCvCutoffs(startDate: string, dataUntil: string, ho
     return diffIsoDays(startDate, single) >= 28 ? [single] : [];
   }
   const maxCutoff = addIsoDays(dataUntil, -horizonDays);
-  const minCutoff = addIsoDays(startDate, Math.max(120, Math.floor(totalSpan * 0.5)));
+  const minTrainDays =
+    totalSpan >= 120 + horizonDays
+      ? Math.max(120, Math.floor(totalSpan * 0.42))
+      : Math.max(60, Math.floor(totalSpan * 0.5));
+  const rawMinCutoff = addIsoDays(startDate, minTrainDays);
+  const minCutoff = rawMinCutoff <= maxCutoff ? rawMinCutoff : maxCutoff;
 
-  // Kumpulkan akhir bulan kalender di antara [minCutoff, maxCutoff - 10 hari] + selalu sertakan maxCutoff.
   const monthEnds: string[] = [];
   let cursorY = Number(minCutoff.slice(0, 4));
   let cursorM = Number(minCutoff.slice(5, 7));
@@ -1251,34 +2189,72 @@ export function buildExpandingCvCutoffs(startDate: string, dataUntil: string, ho
   const cutoffs = [...recentMonthEnds, maxCutoff];
   if (cutoffs.length >= 2) return cutoffs;
 
-  // Fallback dinamis untuk rentang menengah (60..140 hari).
   const span = diffIsoDays(minCutoff, maxCutoff);
   if (span <= 0) return [maxCutoff];
   return [minCutoff, maxCutoff];
 }
 
+/**
+ * Kalibrasi pita ketidakpastian h=1..30 dari kuantil 72% residual OOS per horizon,
+ * dihaluskan dengan jendela 3-titik lalu dibuat melebar monoton secara halus tanpa lonjakan mendadak.
+ */
 function calibrateHorizonBands(horizonResiduals: readonly number[][], horizonDays: number): number[] {
   const raw: number[] = [];
   for (let h = 0; h < horizonDays; h++) {
     const errs = horizonResiduals[h] ?? [];
-    // Profil error horizon h=1..14 (~21-35% h1..11, ~38-39% h13..14) dikalibrasi dari kuantil 72% residual OOS.
-    const q72 = errs.length >= 3 ? quantile(errs, 0.72) : 0.22 + h * 0.012;
-    raw.push(clamp(q72, 0.14, 0.6));
+    const q72 = errs.length >= 3 ? quantile(errs, 0.72) : 0.22 + h * 0.01;
+    raw.push(clamp(q72, 0.14, 0.65));
   }
+
+  const smoothed = raw.map((_, h) => {
+    const lo = Math.max(0, h - 1);
+    const hi = Math.min(raw.length - 1, h + 1);
+    let sum = 0;
+    for (let k = lo; k <= hi; k++) sum += raw[k];
+    return sum / (hi - lo + 1);
+  });
+
   const mono: number[] = [];
-  let running = raw[0] ?? 0.18;
-  for (let h = 0; h < raw.length; h++) {
-    running = Math.max(running, raw[h]);
+  let running = smoothed[0] ?? 0.18;
+  for (let h = 0; h < smoothed.length; h++) {
+    if (h > 0) {
+      running = Math.min(0.68, Math.max(running + 0.002, smoothed[h]));
+    } else {
+      running = Math.min(0.68, smoothed[h]);
+    }
     mono.push(Number(running.toFixed(3)));
   }
   return mono;
 }
 
 /**
+ * Urutan komparator adil untuk seleksi model adaptif:
+ * CV WAPE terendah -> MAE terendah -> RMSE terendah -> model tunggal didahulukan daripada stacking saat seri.
+ */
+export function compareModelMetrics(
+  a: Pick<ModelCvMetrics, "modelId" | "wapePct" | "mae" | "rmse">,
+  b: Pick<ModelCvMetrics, "modelId" | "wapePct" | "mae" | "rmse">,
+): number {
+  if (a.wapePct !== b.wapePct) return a.wapePct - b.wapePct;
+  if (a.mae !== b.mae) return a.mae - b.mae;
+  if (a.rmse !== b.rmse) return a.rmse - b.rmse;
+  if (a.modelId === "stacking_ensemble" && b.modelId !== "stacking_ensemble") return 1;
+  if (b.modelId === "stacking_ensemble" && a.modelId !== "stacking_ensemble") return -1;
+  return 0;
+}
+
+const BASE_PARAMS_BY_MODEL: Record<TunableModelId, Record<string, number>> = {
+  damped_ets: toParamRecord(BASE_ETS_CONFIG),
+  log_ridge: toParamRecord(BASE_RIDGE_CONFIG),
+  huber_robust: toParamRecord(BASE_HUBER_CONFIG),
+  gbdt: toParamRecord(BASE_GBDT_CONFIG),
+  hybrid_ets_huber: toParamRecord(BASE_HYBRID_CONFIG),
+};
+
+/**
  * Mengevaluasi seluruh 6 kandidat model untuk satu outlet menggunakan expanding-window walk-forward CV
- * `h=1..horizonDays` (murni rekursif, 0 kebocoran data), memilih model terbaik (mengutamakan model
- * multi-faktor/stacking saat setara agar respons promo/event/berita aktif), lalu melatih model final
- * pada seluruh data `<= dataUntil`.
+ * `h=1..horizonDays` (murni rekursif, 0% kebocoran), menegakkan Guard Base vs Tuned pada seluruh
+ * 5 keluarga model tunable, lalu memilih pemenang 100% adaptif berdasarkan CV WAPE terendah.
  */
 export function evaluateAndFitOutletModels(params: {
   outlet: ForecastOutletName;
@@ -1298,22 +2274,36 @@ export function evaluateAndFitOutletModels(params: {
 
   const oofActuals: number[] = [];
   const oofHorizons: number[] = [];
-  const oofByComp: Record<StackComponentId, number[]> = {
-    seasonal_naive: [],
+  const oofFoldIds: number[] = [];
+  const oofSeasonalNaive: number[] = [];
+
+  const oofBase: Record<TunableModelId, number[]> = {
     damped_ets: [],
     log_ridge: [],
     huber_robust: [],
     gbdt: [],
     hybrid_ets_huber: [],
   };
+  const oofTuned: Record<TunableModelId, number[]> = {
+    damped_ets: [],
+    log_ridge: [],
+    huber_robust: [],
+    gbdt: [],
+    hybrid_ets_huber: [],
+  };
+  let lastFoldTunedParams: Record<TunableModelId, Record<string, number>> = {
+    ...BASE_PARAMS_BY_MODEL,
+  };
 
-  for (const cutoff of cutoffs) {
+  for (let foldIdx = 0; foldIdx < cutoffs.length; foldIdx++) {
+    const cutoff = cutoffs[foldIdx];
     const foldEnd = addIsoDays(cutoff, horizonDays);
     const foldExo =
       params.precomputedFoldExogenous?.get(cutoff) ??
       buildDailyExogenousSeries({ ...dataset, dataUntil: cutoff }, startDate, foldEnd);
     const foldDates = listIsoDays(startDate, cutoff);
-    const foldSuite = fitSuiteUpToCutoff({
+
+    const { baseSuite, tunedSuite, tunedParams } = fitBaseAndTunedSuitesForFold({
       outlet,
       cutoffDate: cutoff,
       startDate,
@@ -1322,23 +2312,48 @@ export function evaluateAndFitOutletModels(params: {
       totalMap,
       exogenous: foldExo,
     });
+    lastFoldTunedParams = tunedParams;
 
-    const rollouts = {} as Record<StackComponentId, Array<{ date: string; predicted: number }>>;
-    for (const compId of STACK_COMPONENT_IDS) {
-      // Evaluasi murni baseline seasonal_naive & damped_ets tanpa guard agar leaderboard jujur;
-      // model multi-faktor & hybrid sudah mencakup seluruh 58 fitur + sign guard.
-      const isBaselineOnly = compId === "seasonal_naive" || compId === "damped_ets";
-      rollouts[compId] = rolloutRecursiveComponent({
-        compId,
+    const naiveRoll = rolloutRecursiveComponent({
+      compId: "seasonal_naive",
+      outlet,
+      startDate,
+      cutoffDate: cutoff,
+      horizonDays,
+      suite: baseSuite,
+      baseOutletMap: outletMap,
+      baseTotalMap: totalMap,
+      exogenous: foldExo,
+      applyGuard: false,
+    });
+
+    const baseRolls = {} as Record<TunableModelId, Array<{ date: string; predicted: number }>>;
+    const tunedRolls = {} as Record<TunableModelId, Array<{ date: string; predicted: number }>>;
+    for (const mId of TUNABLE_MODEL_IDS) {
+      const applyGuard = mId !== "damped_ets";
+      baseRolls[mId] = rolloutRecursiveComponent({
+        compId: mId,
         outlet,
         startDate,
         cutoffDate: cutoff,
         horizonDays,
-        suite: foldSuite,
+        suite: baseSuite,
         baseOutletMap: outletMap,
         baseTotalMap: totalMap,
         exogenous: foldExo,
-        applyGuard: !isBaselineOnly,
+        applyGuard,
+      });
+      tunedRolls[mId] = rolloutRecursiveComponent({
+        compId: mId,
+        outlet,
+        startDate,
+        cutoffDate: cutoff,
+        horizonDays,
+        suite: tunedSuite,
+        baseOutletMap: outletMap,
+        baseTotalMap: totalMap,
+        exogenous: foldExo,
+        applyGuard,
       });
     }
 
@@ -1347,23 +2362,55 @@ export function evaluateAndFitOutletModels(params: {
       const actual = outletMap.get(targetDate) ?? 0;
       oofActuals.push(actual);
       oofHorizons.push(h);
-      for (const compId of STACK_COMPONENT_IDS) {
-        oofByComp[compId].push(rollouts[compId][h]?.predicted ?? 0);
+      oofFoldIds.push(foldIdx);
+      oofSeasonalNaive.push(naiveRoll[h]?.predicted ?? 0);
+      for (const mId of TUNABLE_MODEL_IDS) {
+        oofBase[mId].push(baseRolls[mId][h]?.predicted ?? 0);
+        oofTuned[mId].push(tunedRolls[mId][h]?.predicted ?? 0);
       }
     }
   }
 
-  const stackingWeights = optimizeStackingWeights(oofActuals, oofByComp);
-  const oofStacking = oofActuals.map((_, i) =>
-    STACK_COMPONENT_IDS.reduce((s, m) => s + stackingWeights[m] * oofByComp[m][i], 0),
+  // Terapkan Guard Anti-Degradasi Base vs Tuned per keluarga model pada seluruh OOF CV.
+  const selectedVariants = {} as Record<TunableModelId, "base" | "tuned">;
+  const tuningAudit = {} as Record<TunableModelId, ModelTuningAuditEntry>;
+  const guardedOofByComp: Record<StackComponentId, number[]> = {
+    seasonal_naive: oofSeasonalNaive,
+    damped_ets: [],
+    log_ridge: [],
+    huber_robust: [],
+    gbdt: [],
+    hybrid_ets_huber: [],
+  };
+
+  for (const mId of TUNABLE_MODEL_IDS) {
+    const guarded = selectGuardedModelVariant({
+      modelId: mId,
+      actuals: oofActuals,
+      basePreds: oofBase[mId],
+      tunedPreds: oofTuned[mId],
+      baseParams: BASE_PARAMS_BY_MODEL[mId],
+      tunedParams: lastFoldTunedParams[mId],
+    });
+    selectedVariants[mId] = guarded.selectedVariant;
+    guardedOofByComp[mId] = guarded.selectedPreds;
+    tuningAudit[mId] = guarded.audit;
+  }
+
+  // Evaluasi stacking secara Leave-One-Fold-Out jujur pada komponen yang sudah lolos guard.
+  const { oofStacking, finalWeights: stackingWeights } = evaluateStackingOutOfFold(
+    oofActuals,
+    oofFoldIds,
+    cutoffs.length,
+    guardedOofByComp,
   );
 
   const allOof: Record<ForecastModelId, number[]> = {
-    seasonal_naive: oofByComp.seasonal_naive,
-    damped_ets: oofByComp.damped_ets,
-    log_ridge: oofByComp.log_ridge,
-    huber_robust: oofByComp.huber_robust,
-    gbdt: oofByComp.gbdt,
+    seasonal_naive: guardedOofByComp.seasonal_naive,
+    damped_ets: guardedOofByComp.damped_ets,
+    log_ridge: guardedOofByComp.log_ridge,
+    huber_robust: guardedOofByComp.huber_robust,
+    gbdt: guardedOofByComp.gbdt,
     stacking_ensemble: oofStacking,
   };
 
@@ -1381,26 +2428,15 @@ export function evaluateAndFitOutletModels(params: {
     return { modelId, ...m, horizonRelResiduals };
   });
 
-  // Pilih pemenang dengan WAPE terendah; bila model multi-faktor/stacking berjarak <= 1,5 poin dari baseline
-  // univariat, pilih model multi-faktor agar prediksi tetap peka terhadap promo, event, & berita bencana (#112).
-  const sortedMetrics = [...cvMetrics].sort(
-    (a, b) => a.wapePct - b.wapePct || a.mae - b.mae || a.rmse - b.rmse,
-  );
-  const bestOverall = sortedMetrics[0];
-  const bestMultiFactor = sortedMetrics.find(
-    (m) => m.modelId !== "seasonal_naive" && m.modelId !== "damped_ets",
-  );
-  const winnerMetrics =
-    (bestOverall.modelId === "seasonal_naive" || bestOverall.modelId === "damped_ets") &&
-    bestMultiFactor &&
-    bestMultiFactor.wapePct <= bestOverall.wapePct + 1.5
-      ? bestMultiFactor
-      : bestOverall;
+  // Seleksi model 100% adaptif berdasarkan CV WAPE terendah (tie-break MAE, RMSE, lalu model tunggal).
+  const sortedMetrics = [...cvMetrics].sort(compareModelMetrics);
+  const winnerMetrics = sortedMetrics[0];
   const winnerModelId = winnerMetrics.modelId;
 
+  // Latih suite final <= dataUntil sesuai varian pemenang guard (base vs tuned) dan catat parameter finalnya.
   const forecastEnd = addIsoDays(dataUntil, horizonDays);
   const fullExo = params.precomputedFullExogenous ?? buildDailyExogenousSeries(dataset, startDate, forecastEnd);
-  const finalSuite = fitSuiteUpToCutoff({
+  const { suite: finalSuite, chosenParams: finalChosenParams } = fitFinalGuardedSuite({
     outlet,
     cutoffDate: dataUntil,
     startDate,
@@ -1408,7 +2444,15 @@ export function evaluateAndFitOutletModels(params: {
     outletMap,
     totalMap,
     exogenous: fullExo,
+    selectedVariants,
   });
+
+  for (const mId of TUNABLE_MODEL_IDS) {
+    tuningAudit[mId] = {
+      ...tuningAudit[mId],
+      chosenParams: finalChosenParams[mId],
+    };
+  }
 
   const histBand = winnerMetrics.horizonRelResiduals[0] ?? 0.2;
   const historicalFitted: Record<string, ForecastDayPoint> = {};
@@ -1466,11 +2510,12 @@ export function evaluateAndFitOutletModels(params: {
     cvFoldsCount: cutoffs.length,
     oofActuals,
     oofByModel: allOof,
+    tuningAudit,
   };
 }
 
 /**
- * Inferensi rekursif masa depan `1..horizonDays` (HARD CAP 14 hari) memakai model yang sudah dilatih.
+ * Inferensi rekursif masa depan `1..horizonDays` (HARD CAP 30 hari / 1 bulan) memakai model pemenang adaptif.
  * Sensitif langsung terhadap jadwal promo/event terbaru dan berita risiko bencana terkini (`<= dataUntil`).
  */
 export function predictOutletHorizon(
@@ -1529,7 +2574,7 @@ export function predictOutletHorizon(
     }
 
     const rounded = Math.max(0, Math.round(pred));
-    const band = fitted.horizonBands[h - 1] ?? fitted.horizonBands.at(-1) ?? 0.28;
+    const band = fitted.horizonBands[h - 1] ?? fitted.horizonBands.at(-1) ?? 0.32;
     out[d] = {
       predicted: rounded,
       low: Math.max(0, Math.round(rounded * (1 - band))),

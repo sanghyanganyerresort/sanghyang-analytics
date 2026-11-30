@@ -1,11 +1,11 @@
 /**
- * Skrip CLI pelatihan mingguan model prediksi revenue 14 hari (Senin 01:00 WIB / manual).
+ * Skrip CLI pelatihan mingguan model prediksi revenue 30 hari / 1 bulan (Senin 01:00 WIB / manual).
  *
  * Keamanan & nol kebocoran:
  * - Di lingkungan lokal, artefak hanya ditulis ke `data/forecast-cache/<propertyId>.json` (terabaikan git).
  * - Di CI / Vercel, artefak ditulis ke bucket privat `SOURCE_BUCKET` di Supabase Storage.
  * - Log standar & ringkasan GitHub Actions HANYA mencetak persentase WAPE, model pemenang,
- *   cakupan tanggal, dan durasi (TIDAK PERNAH mencetak nominal omset Rupiah ke log publik).
+ *   audit base vs tuned (WAPE%), cakupan tanggal, dan durasi (TIDAK PERNAH mencetak nominal omset Rupiah ke log publik).
  *
  * Penggunaan lokal:
  *   NODE_OPTIONS=--conditions=react-server node --env-file-if-exists=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/train-revenue-forecast.ts
@@ -49,7 +49,7 @@ async function main() {
       console.log(msg);
       const summaryPath = process.env.GITHUB_STEP_SUMMARY?.trim();
       if (summaryPath) {
-        appendFileSync(summaryPath, `### Pelatihan Model Prediksi Revenue 14 Hari\n\n- ${msg}\n`, "utf8");
+        appendFileSync(summaryPath, `### Pelatihan Model Prediksi Revenue ${existing.payload.horizonDays} Hari\n\n- ${msg}\n`, "utf8");
       }
       return;
     }
@@ -60,6 +60,7 @@ async function main() {
 
   console.log("Pelatihan model prediksi revenue selesai.");
   console.log(`- Properti         : ${propertyId}`);
+  console.log(`- Versi artefak    : v${artifact.version}`);
   console.log(`- Data aktual s.d. : ${payload.dataUntil} (${diagnostics.sampleDays} hari)`);
   console.log(`- Horizon prediksi : ${payload.forecastFrom} s.d. ${payload.forecastTo} (${payload.horizonDays} hari)`);
   console.log(`- Model pemenang   : ${payload.winnerModel} (CV WAPE ${payload.overallWapePct.toFixed(2)}%, ${diagnostics.cvFolds} fold)`);
@@ -73,12 +74,20 @@ async function main() {
   for (const [outlet, meta] of Object.entries(payload.outletMeta)) {
     console.log(`  * ${outlet}: ${meta.winnerModel} (WAPE ${meta.wapePct.toFixed(2)}%)`);
   }
+  console.log("- Audit Guard Base vs Tuned (WAPE%):");
+  for (const [outlet, auditByModel] of Object.entries(diagnostics.tuningAudit)) {
+    const parts = Object.entries(auditByModel).map(
+      ([mId, a]) => `${mId}: base ${a.baseWapePct.toFixed(2)}% vs tuned ${a.tunedWapePct.toFixed(2)}% -> ${a.selectedVariant}`,
+    );
+    console.log(`  * ${outlet}: ${parts.join(" | ")}`);
+  }
 
   const summaryPath = process.env.GITHUB_STEP_SUMMARY?.trim();
   if (summaryPath) {
     const lines = [
-      "### Pelatihan Model Prediksi Revenue 14 Hari",
+      `### Pelatihan Model Prediksi Revenue ${payload.horizonDays} Hari`,
       "",
+      `- **Versi artefak**: v${artifact.version}`,
       `- **Data aktual s.d.**: ${payload.dataUntil} (${diagnostics.sampleDays} hari)`,
       `- **Horizon proyeksi**: ${payload.forecastFrom} s.d. ${payload.forecastTo} (${payload.horizonDays} hari)`,
       `- **Model pemenang**: ${payload.winnerModel} (WAPE ${payload.overallWapePct.toFixed(2)}%, ${diagnostics.cvFolds} fold CV)`,

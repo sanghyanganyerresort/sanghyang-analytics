@@ -22,9 +22,11 @@ import { formatDateID } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import { DataTable } from "@/components/ui/data-table";
 import { chartPoints, direction, outletDrops } from "@/lib/dashboard/day-series";
+import type { GrossMarginData } from "@/lib/dashboard/gross-margin";
 import type { RevenueCharts } from "@/lib/dashboard/revenue-trend";
 import type { RevenueForecastPayload } from "@/lib/forecast/types";
-import { HeroChart, MiniBars } from "./hero-chart";
+import { GrossMarginCard } from "./gross-margin-card";
+import { forecastHorizonLabel, HeroChart, MiniBars } from "./hero-chart";
 import { OccupancyTable } from "./occupancy-table";
 import { OutletMenus, OutletReportButton, SlowMenus } from "./outlet-menus";
 import { CategoryBars, DbarSplitBars, PartHead, RevenueTrend, RoomSegmentsTable, RoomTypesTable, rangeText, type MenuActivityData } from "./revenue-charts";
@@ -77,6 +79,7 @@ export interface SkeuoDashboardProps {
   dbarSplit?: DbarSplit | null;
   revenueCharts?: RevenueCharts | null;
   revenueForecast?: RevenueForecastPayload | null;
+  grossMargin?: GrossMarginData | null;
   previousRevenue?: { start: string; end: string; outlets: Record<string, number> } | null;
   roomSegments?: { segment: string; revenue: number; roomNights: number; lodging: number }[] | null;
   /** Rooms sold per night, with the same dates of the month before. */
@@ -186,7 +189,7 @@ function forecastForOutlet(payload: RevenueForecastPayload | null | undefined, n
   return null;
 }
 
-function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, revenueForecast = null, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
+function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, revenueForecast = null, grossMargin = null, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
   const [showForecast, setShowForecast] = useState(true);
   const { meeting, range } = data;
   const { period_start: from, period_end: to } = meeting;
@@ -286,7 +289,7 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
           <p className="text-sm text-navy-600">
             {rangeText(from, to)}
             {versus && `, dibanding ${versus}`}
-            {revenueForecast && showForecast && <span className="hidden sm:inline"> · garis ungu = prediksi (maks 14 hr)</span>}
+            {revenueForecast && showForecast && <span className="hidden sm:inline"> · garis ungu = prediksi ({forecastHorizonLabel(revenueForecast.horizonDays)})</span>}
           </p>
           <ul className="mt-2">
             {names.map((name) => {
@@ -326,6 +329,8 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
         <Figure icon={Package} label="Stok inventory" value={inventory.stockTotal === null ? "—" : formatRp(inventory.stockTotal)} />
         <Figure icon={PackageMinus} label="Pemakaian inventory" value={inventory.usageTotal === null ? "—" : formatRp(inventory.usageTotal)} />
       </div>
+
+      {grossMargin && <GrossMarginCard data={grossMargin} />}
 
       <OutletTargets monthToDate={monthToDate} targets={outletTargets ?? mergeTargets([])} />
     </div>

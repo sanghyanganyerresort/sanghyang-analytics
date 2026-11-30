@@ -33,6 +33,7 @@ import { addIsoDays, listIsoDays } from "./calendar-features";
 import { buildDailyExogenousSeries, FEATURE_NAMES } from "./feature-builder";
 import {
   buildExpandingCvCutoffs,
+  compareModelMetrics,
   computeForecastMetrics,
   evaluateAndFitOutletModels,
   predictOutletHorizon,
@@ -56,6 +57,7 @@ import {
   type ForecastModelId,
   type ForecastOutletMeta,
   type ForecastOutletName,
+  type ModelTuningAuditEntry,
   type MonthlyTpkInput,
   type PromoEventSignalInput,
   type RevenueForecastPayload,
@@ -135,10 +137,10 @@ function mergePropertyDrivers(outletPoints: readonly ForecastDayPoint[], isFutur
 }
 
 /**
- * Melatih seluruh 6 kandidat model dengan expanding-window walk-forward CV (`h = 1..14`)
- * untuk keenam outlet kanonis, memilih model WAPE terendah per outlet, melakukan prediksi
- * rekursif masa depan maks 14 hari (0% kebocoran data), lalu merekonsiliasi bottom-up
- * agar `sum(outlet) === total` pada setiap tanggal.
+ * Melatih seluruh 6 kandidat model dengan expanding-window walk-forward CV (`h = 1..30`)
+ * untuk keenam outlet kanonis, menegakkan guard base vs tuned per keluarga model, memilih
+ * model WAPE terendah secara adaptif per outlet, melakukan prediksi rekursif masa depan
+ * maks 30 hari (0% kebocoran data), lalu merekonsiliasi bottom-up agar `sum(outlet) === total`.
  */
 export function trainRevenueForecast(dataset: ForecastDatasetInput): TrainedForecastArtifact {
   const t0 = performance.now();
@@ -174,6 +176,7 @@ export function trainRevenueForecast(dataset: ForecastDatasetInput): TrainedFore
   const fittedByOutlet = {} as Record<ForecastOutletName, OutletFittedModel>;
   const outletsByDay: Record<string, Record<string, ForecastDayPoint>> = {};
   const outletMeta: Record<string, ForecastOutletMeta> = {};
+  const tuningAudit: Record<string, Record<string, ModelTuningAuditEntry>> = {};
 
   for (const outlet of FORECAST_OUTLETS) {
     const fitted = evaluateAndFitOutletModels({
@@ -184,6 +187,7 @@ export function trainRevenueForecast(dataset: ForecastDatasetInput): TrainedFore
       precomputedFoldExogenous: foldExogenous,
     });
     fittedByOutlet[outlet] = fitted;
+    tuningAudit[outlet] = fitted.tuningAudit;
 
     const futurePts = predictOutletHorizon(fitted, safeDataset, horizonDays, fullExogenous);
     const mergedOutletDays: Record<string, ForecastDayPoint> = {
@@ -192,13 +196,16 @@ export function trainRevenueForecast(dataset: ForecastDatasetInput): TrainedFore
     };
     outletsByDay[outlet] = mergedOutletDays;
 
-    const forecast14dTotal = Object.values(futurePts).reduce((s, p) => s + p.predicted, 0);
+    const sortedFuture = Object.entries(futurePts).sort(([a], [b]) => a.localeCompare(b));
+    const forecast14dTotal = sortedFuture.slice(0, 14).reduce((s, [, p]) => s + p.predicted, 0);
+    const forecastHorizonTotal = sortedFuture.reduce((s, [, p]) => s + p.predicted, 0);
     outletMeta[outlet] = {
       winnerModelId: fitted.winnerModelId,
       winnerModel: FORECAST_MODEL_LABELS[fitted.winnerModelId],
       wapePct: fitted.winnerMetrics.wapePct,
       mae: Math.round(fitted.winnerMetrics.mae),
       forecast14dTotal,
+      forecastHorizonTotal,
     };
   }
 
@@ -293,14 +300,12 @@ export function trainRevenueForecast(dataset: ForecastDatasetInput): TrainedFore
         smapePct: m.smapePct,
       };
     })
-    .sort((a, b) => a.wapePct - b.wapePct || a.mae - b.mae);
+    .sort(compareModelMetrics);
 
   const selectedTotalMetrics = computeForecastMetrics(totalOofActuals, totalOofSelected);
-  const usesPerOutletMix =
-    new Set(FORECAST_OUTLETS.map((o) => fittedByOutlet[o].winnerModelId)).size > 1;
-  const winnerModelId: ForecastModelId = usesPerOutletMix
-    ? "stacking_ensemble"
-    : fittedByOutlet[FORECAST_OUTLETS[0]].winnerModelId;
+  // Pemenang tingkat properti diturunkan langsung dari peringkat #1 leaderboard CV bottom-up (tanpa hardcode).
+  const winnerModelId: ForecastModelId =
+    leaderboard[0]?.modelId ?? fittedByOutlet[FORECAST_OUTLETS[0]].winnerModelId;
   // Laporkan metrik CV out-of-sample jujur milik rekonsiliasi bottom-up yang benar-benar dipakai.
   const overallWapePct = selectedTotalMetrics.wapePct;
   const overallMae = Math.round(selectedTotalMetrics.mae);
@@ -337,6 +342,7 @@ export function trainRevenueForecast(dataset: ForecastDatasetInput): TrainedFore
       trainingDurationMs: Math.round(performance.now() - t0),
       featureCount: FEATURE_NAMES.length,
       ...fullExogenous.coverage,
+      tuningAudit,
     },
   };
 }
@@ -910,6 +916,7 @@ export async function loadForecastDatasetForProperty(
 function isValidArtifact(raw: unknown, propertyId: string): raw is TrainedForecastArtifact {
   if (!raw || typeof raw !== "object") return false;
   const obj = raw as Partial<TrainedForecastArtifact>;
+  const horizonDays = obj.payload?.horizonDays ?? 0;
   return (
     obj.version === FORECAST_ARTIFACT_VERSION &&
     obj.propertyId === propertyId &&
@@ -917,7 +924,8 @@ function isValidArtifact(raw: unknown, propertyId: string): raw is TrainedForeca
     typeof obj.trainedAt === "string" &&
     Boolean(obj.payload?.totalByDay) &&
     Boolean(obj.payload?.outletsByDay) &&
-    (obj.payload?.horizonDays ?? 99) <= FORECAST_HORIZON_MAX_DAYS
+    horizonDays >= 1 &&
+    horizonDays <= FORECAST_HORIZON_MAX_DAYS
   );
 }
 
@@ -1011,7 +1019,7 @@ export const loadDashboardRevenueForecast = cache(
   async (propertyId: string, currentDataUntil?: string | null): Promise<RevenueForecastPayload | null> =>
     withPropertySupabaseCache({
       propertyId,
-      keyParts: ["revenue-forecast-v1", currentDataUntil ?? "latest"],
+      keyParts: [`revenue-forecast-v${FORECAST_ARTIFACT_VERSION}`, currentDataUntil ?? "latest"],
       tags: [CACHE_TAGS.revenueForecast(propertyId), CACHE_TAGS.vhpSales(propertyId)],
       revalidate: CACHE_TTL.revenueForecast,
       query: async (supabase) => {

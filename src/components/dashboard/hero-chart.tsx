@@ -57,21 +57,43 @@ function detailWithForecast(p: ChartPoint, fp: ForecastDayPoint | null, what = "
   return detail(p, what);
 }
 
+export type AxisUnit = "hari" | "minggu" | "bulan";
+
+export function forecastHorizonDays(horizonDays?: number | null): number {
+  return typeof horizonDays === "number" && Number.isFinite(horizonDays) && horizonDays > 0
+    ? Math.floor(horizonDays)
+    : FORECAST_HORIZON_MAX_DAYS;
+}
+
+/** Label ringkas horizon prediksi (dinamis mengikuti payload/konstanta, tanpa angka statis). */
+export function forecastHorizonLabel(horizonDays?: number | null): string {
+  return `maks ${forecastHorizonDays(horizonDays)} hr`;
+}
+
 /**
  * Label sumbu X bebas tumpang tindih: memprioritaskan tanggal 1 tiap bulan (mis. 1 Des)
  * dan menyaring label kelipatan 5 (seperti 30 Nov) bila terlalu dekat dengan label lain.
  */
-export function axisLabels(points: ChartPoint[], unit: "hari" | "minggu"): string[] {
+export function axisLabels(points: Pick<ChartPoint, "start" | "short">[], unit: AxisUnit): string[] {
   const n = points.length;
   const out = Array<string>(n).fill("");
   if (n === 0) return out;
 
+  if (unit === "bulan") {
+    if (n <= 12) return points.map((p) => p.short);
+    const step = Math.ceil(n / 12);
+    for (let i = 0; i < n; i += step) out[i] = points[i].short;
+    return out;
+  }
+
   if (unit === "minggu") {
+    const minWeekGap = n > 60 ? Math.max(3, Math.ceil(n / 12)) : 2;
     let last = -99;
     for (let i = 0; i < n; i += 1) {
       const changed = i === 0 || points[i].start.slice(0, 7) !== points[i - 1].start.slice(0, 7);
       if (!changed) continue;
-      if (i - last < 2) {
+      const need = n > 40 && i >= n - 2 ? minWeekGap + 2 : minWeekGap;
+      if (i - last < need) {
         // Awal rentang hanya potongan akhir bulan sebelumnya: pindahkan label ke bulan baru yang dominan.
         if (last === 0) out[0] = "";
         else continue;
@@ -116,8 +138,39 @@ export function axisLabels(points: ChartPoint[], unit: "hari" | "minggu"): strin
 }
 
 /**
+ * Memilih indeks label sumbu X yang tetap tampil pada layar ponsel (390px) agar selalu berjarak aman
+ * tanpa tumpang tindih pada rentang 1 bulan, 2 bulan, maupun 1 tahun penuh.
+ */
+export function mobileAxisKeep(
+  points: Pick<ChartPoint, "start" | "short">[],
+  labels: string[],
+  unit: AxisUnit,
+  sparse = false,
+): Set<number> {
+  const nonEmpty = labels.map((text, i) => ({ text, i })).filter((x) => x.text !== "");
+  if (nonEmpty.length <= 5 && !sparse) return new Set(nonEmpty.map((x) => x.i));
+
+  const n = points.length;
+  const divisor = sparse ? 3 : 4;
+  const minMobileGap = unit === "bulan" ? Math.max(2, Math.ceil(n / divisor)) : Math.max(6, Math.ceil(n / divisor));
+  const kept: number[] = [];
+
+  if (unit === "hari") {
+    // Utamakan awal bulan di ponsel, lalu label pertama dan sisa yang cukup jauh.
+    for (const item of nonEmpty) {
+      const day = Number(points[item.i].start.slice(8, 10));
+      if (day === 1 && kept.every((k) => Math.abs(item.i - k) >= minMobileGap)) kept.push(item.i);
+    }
+  }
+  for (const item of nonEmpty) {
+    if (!kept.includes(item.i) && kept.every((k) => Math.abs(item.i - k) >= minMobileGap)) kept.push(item.i);
+  }
+  return new Set(kept);
+}
+
+/**
  * Memetakan prediksi harian ke tiap kolom grafik (hari atau agregasi minggu) dengan batas keras
- * maksimal `horizonDays` (<= 14 hari) sesudah `dataUntil` agar garis tidak pernah melampaui batas.
+ * maksimal `horizonDays` (<= FORECAST_HORIZON_MAX_DAYS) sesudah `dataUntil` agar garis tidak melampaui batas.
  */
 export function resolveSeriesForecast(
   points: ChartPoint[],
@@ -274,12 +327,19 @@ function formatTrainedLabel(trainedAt?: string): string | null {
   return formatDateTimeWIB(trainedAt);
 }
 
-function Marker({ at, label }: { at: number; label: string }) {
+function Marker({ at, label, above = false }: { at: number; label: string; above?: boolean }) {
   const left = `${at}%`;
   return (
     <div aria-hidden className="pointer-events-none absolute inset-y-0 z-10" style={{ left }}>
-      <div className="absolute inset-y-0 left-0 w-px bg-navy-900" />
-      <span className={cn("absolute top-0 flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full bg-navy-900 px-2.5 text-xs font-semibold text-white", at > 70 ? "right-0 translate-x-px" : "-left-px")}>
+      <div className={cn("absolute left-0 w-px bg-navy-900", above ? "-top-1 bottom-0" : "inset-y-0")} />
+      <span
+        data-marker-pill={above ? "above" : "inline"}
+        className={cn(
+          "absolute flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full bg-navy-900 px-2.5 text-xs font-semibold text-white",
+          above ? "-top-7" : "top-0",
+          at > 55 ? "right-0 translate-x-px" : "-left-px",
+        )}
+      >
         <span className="h-2 w-2 rounded-full bg-lemon" />
         {label}
       </span>
@@ -330,7 +390,7 @@ function Legend({
         {hasForecast && (
           <span className="inline-flex items-center gap-1.5 font-medium text-indigo-800">
             <span className="inline-block h-0.5 w-4 rounded-full" style={{ background: FORECAST_COLOR }} />
-            prediksi (maks 14 hr)
+            prediksi ({forecastHorizonLabel(forecastMeta?.horizonDays)})
           </span>
         )}
         {shape === "titik" && <span>1 titik = Rp {formatRpShort(step)}</span>}
@@ -350,7 +410,7 @@ export interface ColumnShade {
 
 /**
  * Columns of bars or dots; pointing at (or focusing) one writes its date and exact amount above the chart. The optional
- * parts are for Marketing's Audit Promo Outlet (shade, headline, dayNote, below) and Dashboard's 14-day revenue
+ * parts are for Marketing's Audit Promo Outlet (shade, headline, dayNote, below) and Dashboard's multi-day revenue
  * forecast overlay (forecast, forecastMeta).
  */
 export function DailyColumns({
@@ -396,9 +456,18 @@ export function DailyColumns({
   }, [points, hasForecast, resolved]);
 
   const step = dotStep(max);
+  const topMinGap = points.length > 35 ? 4 : 2;
   const top = useMemo(
-    () => new Set(points.map((p, i) => ({ i, v: p.value ?? 0 })).sort((a, b) => b.v - a.v).slice(0, 3).filter((x, k, all) => x.v > 0 && all.slice(0, k).every((y) => Math.abs(y.i - x.i) > 1)).map((x) => x.i)),
-    [points],
+    () =>
+      new Set(
+        points
+          .map((p, i) => ({ i, v: p.value ?? 0 }))
+          .sort((a, b) => b.v - a.v)
+          .slice(0, 3)
+          .filter((x, k, all) => x.v > 0 && all.slice(0, k).every((y) => Math.abs(y.i - x.i) >= topMinGap))
+          .map((x) => x.i),
+      ),
+    [points, topMinGap],
   );
   const defaultShown = lastIndex >= 0 ? lastIndex : hasForecast ? resolved.findIndex((f) => f !== null) : -1;
   const shown = active ?? defaultShown;
@@ -461,7 +530,7 @@ export function DailyColumns({
       <p className="min-h-6 text-base font-semibold text-navy-900" aria-live="polite">
         {active === null && headline ? headline : !points[shown] ? "Belum ada data" : active === null ? detailWithForecast(points[shown], resolved[shown]) : line(shown)}
       </p>
-      <div className="mt-2 flex">
+      <div className={cn("flex", open ? "mt-8" : "mt-2")}>
         {shape === "batang" && (
           <div aria-hidden className="relative hidden h-64 w-16 shrink-0 sm:block">
             {gridLines(max).map((g) => (
@@ -474,7 +543,7 @@ export function DailyColumns({
         <div className="min-w-0 flex-1">
           <div className="relative h-64 border-b border-cream-400">
             {shape === "batang" && gridLines(max).map((g) => <span key={g} aria-hidden className="absolute inset-x-0 border-t border-cream-300" style={{ bottom: `${height(g)}%` }} />)}
-            {open && <Marker at={((lastIndex + 1) / points.length) * 100} label={`Data s.d. ${points[lastIndex].short}`} />}
+            {open && <Marker at={((lastIndex + 1) / points.length) * 100} label={`Data s.d. ${points[lastIndex].short}`} above />}
             {shade && shade.to >= shade.from && (
               <span
                 aria-hidden
@@ -558,6 +627,7 @@ export function DailyColumns({
                 </svg>
                 {overlay.futureEntries.map(({ index, item }) => {
                   const isActive = active === index;
+                  const compactDot = overlay.futureEntries.length > 16;
                   return (
                     <span
                       key={`dot-${points[index].start}`}
@@ -565,7 +635,7 @@ export function DailyColumns({
                       data-forecast-dot="future"
                       className={cn(
                         "pointer-events-none absolute z-[6] -translate-x-1/2 translate-y-1/2 rounded-full border border-white",
-                        isActive ? "h-3 w-3 border-2 shadow-sm" : "h-2 w-2",
+                        isActive ? "h-3 w-3 border-2 shadow-sm" : compactDot ? "h-1.5 w-1.5" : "h-2 w-2",
                       )}
                       style={{
                         left: `${((index + 0.5) / points.length) * 100}%`,
@@ -590,7 +660,7 @@ export function DailyColumns({
               </>
             )}
           </div>
-          <Axis points={points} unit={unit} />
+          <ChartAxis points={points} unit={unit} />
         </div>
       </div>
       <Legend unit={unit} shape={shape} step={step} hasForecast={hasForecast} forecastMeta={forecastMeta} />
@@ -605,23 +675,18 @@ export function DailyColumns({
   );
 }
 
-function Axis({ points, unit, sparse }: { points: ChartPoint[]; unit: "hari" | "minggu"; /** fewer names on a phone, where this chart is narrow */ sparse?: boolean }) {
+export function ChartAxis({
+  points,
+  unit,
+  sparse,
+}: {
+  points: Pick<ChartPoint, "start" | "short">[];
+  unit: AxisUnit;
+  /** fewer names on a phone, where this chart is narrow */
+  sparse?: boolean;
+}) {
   const labels = useMemo(() => axisLabels(points, unit), [points, unit]);
-  const mobileKeep = useMemo(() => {
-    const nonEmpty = labels.map((text, i) => ({ text, i })).filter((x) => x.text !== "");
-    if (nonEmpty.length <= 5 && !sparse) return new Set(nonEmpty.map((x) => x.i));
-    const minMobileGap = Math.max(6, Math.ceil(points.length / 4));
-    const kept: number[] = [];
-    // Utamakan awal bulan di ponsel, lalu label pertama dan sisa yang cukup jauh.
-    for (const item of nonEmpty) {
-      const day = Number(points[item.i].start.slice(8, 10));
-      if (day === 1 && kept.every((k) => Math.abs(item.i - k) >= minMobileGap)) kept.push(item.i);
-    }
-    for (const item of nonEmpty) {
-      if (!kept.includes(item.i) && kept.every((k) => Math.abs(item.i - k) >= minMobileGap)) kept.push(item.i);
-    }
-    return new Set(kept);
-  }, [labels, points, sparse]);
+  const mobileKeep = useMemo(() => mobileAxisKeep(points, labels, unit, sparse), [labels, points, unit, sparse]);
 
   return (
     <div aria-hidden className="mt-2 flex">
@@ -798,12 +863,12 @@ function OutletLines({
           );
         })}
         <div className="mr-[6.75rem] sm:ml-[10.75rem]">
-          <Axis points={first.points} unit={first.unit} sparse />
+          <ChartAxis points={first.points} unit={first.unit} sparse />
         </div>
       </div>
       <p className="mt-2 text-sm text-navy-600">
         Bulatan hijau = tertinggi (tanggal dan angkanya di kanan). Tinggi garis hanya untuk naik-turun outlet itu sendiri, jangan dibandingkan antar outlet.
-        {hasForecast && " Garis putus-putus ungu = prediksi maksimal 14 hari tiap outlet."}
+        {hasForecast && ` Garis putus-putus ungu = prediksi maksimal ${forecastHorizonDays(forecast?.horizonDays)} hari tiap outlet.`}
       </p>
     </figure>
   );
@@ -891,7 +956,7 @@ export function HeroChart({
 
 /**
  * Mini bars of one outlet in the list, the same days as the main chart, coloured like it (dark green up, red
- * down against the same weekday a week earlier) with an optional purple forecast curve extending up to 14 days.
+ * down against the same weekday a week earlier) with an optional purple forecast curve extending up to horizonDays.
  */
 export function MiniBars({
   charts,
@@ -984,7 +1049,7 @@ export function MiniBars({
 
   return (
     <span
-      className="relative flex h-9 w-full min-w-0 items-end gap-[2px]"
+      className={cn("relative flex h-9 w-full min-w-0 items-end", slots.length > 35 ? "gap-px" : "gap-[2px]")}
       style={slots.length > 0 ? { maxWidth: slots.length * 14 } : undefined}
       onMouseLeave={() => setActive(null)}
     >

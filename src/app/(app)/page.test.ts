@@ -41,6 +41,7 @@ const dashboardQueryState = vi.hoisted(() => ({
   endDate: "2026-11-25",
   data: null as Record<string, unknown> | null,
   revenueForecast: null as Record<string, unknown> | null,
+  grossMargin: null as Record<string, unknown> | null,
 }));
 
 vi.mock("@/lib/dashboard/dashboard-data", () => ({
@@ -71,6 +72,7 @@ vi.mock("@/lib/dashboard/dashboard-data", () => ({
     dbarSplit: null,
     revenueCharts: null,
     revenueForecast: dashboardQueryState.revenueForecast,
+    grossMargin: dashboardQueryState.grossMargin,
     previousRevenue: null,
     roomSegments: null,
     occupancy: null,
@@ -109,6 +111,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     hookState.pushed = [];
     dashboardQueryState.data = null;
     dashboardQueryState.revenueForecast = null;
+    dashboardQueryState.grossMargin = null;
   });
 
   it("assigns a distinct key on DashboardFilterBar when active mode or date range changes (Reset)", async () => {
@@ -201,12 +204,12 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
     const mockForecast = {
-      version: 1,
+      version: 2,
       propertyId: "prop-1",
       dataUntil: "2026-11-29",
-      horizonDays: 14,
+      horizonDays: 30,
       forecastFrom: "2026-11-30",
-      forecastTo: "2026-12-13",
+      forecastTo: "2026-12-29",
       trainedAt: "2026-11-29T18:05:00.000Z",
       winnerModelId: "stacking_ensemble",
       winnerModel: "Kombinasi Multi-Faktor",
@@ -224,6 +227,34 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       outletMeta: {},
     };
     dashboardQueryState.revenueForecast = mockForecast;
+    const mockGrossMargin = {
+      start: "2026-11-01",
+      end: "2026-12-12",
+      totalGrossMargin: 75_000_000,
+      marginPct: 75,
+      totalRevenue: 100_000_000,
+      totalPurchase: 25_000_000,
+      purchaseRatioPct: 25,
+      previousGrossMargin: null,
+      previousMarginPct: null,
+      previousRevenue: null,
+      previousPurchase: null,
+      previousRange: null,
+      previousRangeLabel: null,
+      changePct: null,
+      avgPerDay: 2_586_207,
+      activeDays: 29,
+      bestPoint: null,
+      lowestPoint: null,
+      purchaseCovered: true,
+      dataUntil: "2026-11-29",
+      fnbGrossMargin: null,
+      unit: "hari",
+      points: [],
+      lastIndex: -1,
+      purchaseDays: [],
+    };
+    dashboardQueryState.grossMargin = mockGrossMargin;
 
     const tree = await DashboardPage({
       searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-12-12" }),
@@ -231,5 +262,6 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     const [dashboard] = findElements(tree, (el) => el.type === SkeuoDashboard);
     expect(dashboard).toBeDefined();
     expect(dashboard.props.revenueForecast).toBe(mockForecast);
+    expect(dashboard.props.grossMargin).toBe(mockGrossMargin);
   });
 });

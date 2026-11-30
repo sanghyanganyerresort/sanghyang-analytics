@@ -4,10 +4,10 @@
  * dapat mengimpor tipe dan konstanta ini secara aman.
  */
 
-export const FORECAST_ARTIFACT_VERSION = 1;
+export const FORECAST_ARTIFACT_VERSION = 2;
 
-/** Batas keras horizon prediksi ke depan: maksimal 14 hari sejak `dataUntil`. */
-export const FORECAST_HORIZON_MAX_DAYS = 14;
+/** Batas keras horizon prediksi ke depan: maksimal 30 hari (1 bulan) sejak `dataUntil`. */
+export const FORECAST_HORIZON_MAX_DAYS = 30;
 
 /** Enam outlet kanonis dasbor setelah penggabungan Room Service dan Banquet ke d'Bistro. */
 export const FORECAST_OUTLETS = [
@@ -29,6 +29,27 @@ export type ForecastModelId =
   | "gbdt"
   | "stacking_ensemble";
 
+/** Keluarga model yang memiliki hyperparameter dan wajib melalui guard anti-degradasi base vs tuned. */
+export type TunableModelId =
+  | "damped_ets"
+  | "log_ridge"
+  | "huber_robust"
+  | "gbdt"
+  | "hybrid_ets_huber";
+
+/** Jejak audit CV out-of-sample untuk perbandingan varian base vs tuned pada satu model. */
+export interface ModelTuningAuditEntry {
+  modelId: TunableModelId;
+  baseWapePct: number;
+  tunedWapePct: number;
+  baseMae: number;
+  tunedMae: number;
+  baseRmse: number;
+  tunedRmse: number;
+  selectedVariant: "base" | "tuned";
+  chosenParams: Record<string, number>;
+}
+
 /** Label Bahasa Indonesia baku untuk tampilan UI tanpa menyebut nama mesin AI. */
 export const FORECAST_MODEL_LABELS: Record<ForecastModelId, string> = {
   seasonal_naive: "Baseline Hari Pekan",
@@ -47,7 +68,7 @@ export interface ForecastDayPoint {
   low: number;
   /** Batas atas pita ketidakpastian (Rupiah, >= predicted). */
   high: number;
-  /** true untuk tanggal setelah `dataUntil` (maks 14 hari), false untuk kurva historis fitted. */
+  /** true untuk tanggal setelah `dataUntil` (maks 30 hari), false untuk kurva historis fitted. */
   isFuture: boolean;
   /** Faktor pendorong utama yang aktif pada tanggal tersebut (bahasa awam, tanpa em dash). */
   drivers: string[];
@@ -67,7 +88,10 @@ export interface ForecastOutletMeta {
   winnerModel: string;
   wapePct: number;
   mae: number;
+  /** Proyeksi kumulatif 14 hari pertama (dipertahankan demi kompatibilitas komponen eksisting). */
   forecast14dTotal: number;
+  /** Proyeksi kumulatif seluruh horizon aktif (mis. 30 hari / 1 bulan). */
+  forecastHorizonTotal?: number;
 }
 
 /**
@@ -79,15 +103,15 @@ export interface RevenueForecastPayload {
   propertyId: string;
   /** Tanggal terakhir data kasir VHP aktual (YYYY-MM-DD, WIB). */
   dataUntil: string;
-  /** Jumlah hari prediksi masa depan yang dihasilkan (1..14, selalu <= FORECAST_HORIZON_MAX_DAYS). */
+  /** Jumlah hari prediksi masa depan yang dihasilkan (1..30, selalu <= FORECAST_HORIZON_MAX_DAYS). */
   horizonDays: number;
   /** Tanggal awal prediksi masa depan (`addDays(dataUntil, 1)`). */
   forecastFrom: string;
-  /** Tanggal akhir prediksi masa depan (maks `addDays(dataUntil, 14)`). */
+  /** Tanggal akhir prediksi masa depan (maks `addDays(dataUntil, 30)`). */
   forecastTo: string;
   /** Waktu pelatihan terakhir dalam format ISO-8601 UTC. */
   trainedAt: string;
-  /** ID algoritma pemenang tingkat properti. */
+  /** ID algoritma pemenang tingkat properti (diturunkan adaptif dari leaderboard CV). */
   winnerModelId: ForecastModelId;
   /** Label manusiawi pemenang tingkat properti (Bahasa Indonesia baku). */
   winnerModel: string;
@@ -97,11 +121,11 @@ export interface RevenueForecastPayload {
   overallMae: number;
   /** Peringkat seluruh kandidat model pada cross-validation expanding-window. */
   leaderboard: ForecastLeaderboardEntry[];
-  /** Prediksi harian tingkat total properti (Jan..dataUntil fitted + dataUntil+1..+14 future). */
+  /** Prediksi harian tingkat total properti (Jan..dataUntil fitted + dataUntil+1..+30 future). */
   totalByDay: Record<string, ForecastDayPoint>;
   /** Prediksi harian per outlet kanonis, ter-rekonsiliasi sehingga sum(outlet) === total. */
   outletsByDay: Record<string, Record<string, ForecastDayPoint>>;
-  /** Ringkasan model pemenang, akurasi CV, dan total proyeksi 14 hari per outlet. */
+  /** Ringkasan model pemenang, akurasi CV, dan total proyeksi per outlet. */
   outletMeta: Record<string, ForecastOutletMeta>;
 }
 
@@ -202,7 +226,7 @@ export interface ModelCvMetrics {
   mae: number;
   rmse: number;
   smapePct: number;
-  /** Residual absolut relatif per horizon h=1..14 untuk kalibrasi pita ketidakpastian (low..high). */
+  /** Residual absolut relatif per horizon h=1..30 untuk kalibrasi pita ketidakpastian (low..high). */
   horizonRelResiduals: number[];
 }
 
@@ -214,7 +238,7 @@ export interface TrainedForecastArtifact {
   trainedAt: string;
   featureNames: string[];
   payload: RevenueForecastPayload;
-  /** Ringkasan metrik sinyal terakhir (tanpa membocorkan data mentah sensitif) untuk diagnostik cepat. */
+  /** Ringkasan metrik sinyal terakhir & audit guard base vs tuned untuk diagnostik transparan. */
   diagnostics: {
     sampleDays: number;
     cvFolds: number;
@@ -227,5 +251,7 @@ export interface TrainedForecastArtifact {
     hasCompetitorData: boolean;
     hasReviewData: boolean;
     hasTpkData: boolean;
+    /** Jejak jujur hasil evaluasi CV base vs tuned per outlet dan per keluarga model tunable. */
+    tuningAudit: Record<string, Record<string, ModelTuningAuditEntry>>;
   };
 }

@@ -131,9 +131,9 @@ const DISASTER_HAZARD_RE =
 const TOURISM_POSITIVE_RE =
   /\b(festival|event|konser|pagelaran|wisata\s*bahari|pesona\s*pantai|staycation|liburan|promosi\s*wisata|ramai\s*dikunjungi|media\s*drive|calender\s*of\s*event|calendar\s*of\s*event|nataru|tahun\s*baru|natal|destinasi\s*wisata|wisatawan\s*kunjungi|kuliner\s*anyer)\b/i;
 
-// Pra-hitung bobot peluruhan eksponensial berita (setengah-umur 3,5 hari dan 7 hari).
+// Pra-hitung bobot peluruhan eksponensial berita (setengah-umur 3,5 hari jangka pendek dan 7 hari meluruh halus hingga 30 hari).
 const DECAY_7 = Float64Array.from({ length: 8 }, (_, age) => Math.exp((-Math.LN2 * age) / 3.5));
-const DECAY_14 = Float64Array.from({ length: 15 }, (_, age) => Math.exp((-Math.LN2 * age) / 7.0));
+const DECAY_30 = Float64Array.from({ length: 31 }, (_, age) => Math.exp((-Math.LN2 * age) / 7.0));
 
 export interface ClassifiedNewsArticle {
   publishedDate: string;
@@ -271,6 +271,58 @@ function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** Median cepat tanpa alokasi array untuk 0..4 sampel lag hari pekan yang sama. */
+function medianUpTo4(
+  a: number | undefined,
+  b: number | undefined,
+  c: number | undefined,
+  d: number | undefined,
+  fallback: number,
+): number {
+  let n = 0;
+  let v0 = 0;
+  let v1 = 0;
+  let v2 = 0;
+  let v3 = 0;
+  if (a !== undefined && Number.isFinite(a)) {
+    v0 = a;
+    n = 1;
+  }
+  if (b !== undefined && Number.isFinite(b)) {
+    if (n === 0) v0 = b;
+    else v1 = b;
+    n++;
+  }
+  if (c !== undefined && Number.isFinite(c)) {
+    if (n === 0) v0 = c;
+    else if (n === 1) v1 = c;
+    else v2 = c;
+    n++;
+  }
+  if (d !== undefined && Number.isFinite(d)) {
+    if (n === 0) v0 = d;
+    else if (n === 1) v1 = d;
+    else if (n === 2) v2 = d;
+    else v3 = d;
+    n++;
+  }
+  if (n === 0) return fallback;
+  if (n === 1) return v0;
+  if (n === 2) return (v0 + v1) * 0.5;
+  if (n === 3) {
+    if (v0 > v1) { const t = v0; v0 = v1; v1 = t; }
+    if (v1 > v2) { const t = v1; v1 = v2; v2 = t; }
+    if (v0 > v1) { const t = v0; v0 = v1; v1 = t; }
+    return v1;
+  }
+  // Sorting network 4 elemen (5 perbandingan).
+  if (v0 > v1) { const t = v0; v0 = v1; v1 = t; }
+  if (v2 > v3) { const t = v2; v2 = v3; v3 = t; }
+  if (v0 > v2) { const t = v0; v0 = v2; v2 = t; }
+  if (v1 > v3) { const t = v1; v1 = v3; v3 = t; }
+  return (v1 + v2) * 0.5;
 }
 
 function buildPrefixSum(arr: Float64Array): Float64Array {
@@ -425,7 +477,7 @@ export function buildDailyExogenousSeries(
     FORECAST_OUTLETS.map((o) => [o, buildPrefixSum(socialEngByOutlet[o])]),
   ) as Record<ForecastOutletName, Float64Array>;
 
-  // Median okupansi per hari pekan (28 hari terakhir <= dataUntil) untuk fallback lag-7 saat h=8..14.
+  // Median okupansi per hari pekan (28 hari terakhir <= dataUntil) untuk fallback lag-7 saat h=8..30.
   const recentDowOcc: number[][] = Array.from({ length: 7 }, () => []);
   for (let k = 0; k < 28; k++) {
     const idx = dataUntilIdx - k;
@@ -500,16 +552,16 @@ export function buildDailyExogenousSeries(
     }
     if (bpsTpkPct === 0 && tpkSorted.length > 0) bpsTpkPct = tpkSorted[0].valuePct / 100;
 
-    // Berita lokal Anyer-Banten (peluruhan eksponensial, 100% hanya terbit <= newsCapIdx!).
+    // Berita lokal Anyer-Banten (peluruhan eksponensial mulus hingga 30 hari, 100% hanya terbit <= newsCapIdx!).
     let disaster7 = 0;
     let disaster14 = 0;
     let positive7 = 0;
     let volume7 = 0;
-    for (let age = 0; age <= 14; age++) {
+    for (let age = 0; age <= 30; age++) {
       const pIdx = i - age;
       if (pIdx < 0 || pIdx > newsCapIdx) continue;
       if (newsDis[pIdx] > 0) {
-        disaster14 += newsDis[pIdx] * DECAY_14[age];
+        disaster14 += newsDis[pIdx] * DECAY_30[age];
         if (age <= 7) disaster7 += newsDis[pIdx] * DECAY_7[age];
       }
       if (age <= 7) {
@@ -680,6 +732,7 @@ export function buildFeatureVectorForDate(params: {
   exogenous: DailyExogenousSeries;
   outletFallbackMean?: number;
   totalFallbackMean?: number;
+  skipDrivers?: boolean;
 }): FeatureVectorResult {
   const { outlet, date, exogenous } = params;
   const exo = exogenous.byDate.get(date);
@@ -692,6 +745,7 @@ export function buildFeatureVectorForDate(params: {
   let lag14: number | undefined;
   let lag21: number | undefined;
   let lag28: number | undefined;
+  let sameDowMed: number;
   let logRoll7: number;
   let logRoll14: number;
   let logRoll28: number;
@@ -712,8 +766,7 @@ export function buildFeatureVectorForDate(params: {
     lag14 = readLag(oH, 14);
     lag21 = readLag(oH, 21);
     lag28 = readLag(oH, 28);
-    const sameDowSamples = [lag7, lag14, lag21, lag28].filter((v): v is number => v !== undefined);
-    const sameDowMed = sameDowSamples.length > 0 ? median(sameDowSamples) : fallback;
+    sameDowMed = medianUpTo4(lag7, lag14, lag21, lag28, fallback);
     logRoll7 = rollingMeanLogIndexed(oH, idx, 7, sameDowMed);
     logRoll14 = rollingMeanLogIndexed(oH, idx, 14, sameDowMed);
     logRoll28 = rollingMeanLogIndexed(oH, idx, 28, sameDowMed);
@@ -728,8 +781,7 @@ export function buildFeatureVectorForDate(params: {
     lag14 = oMap.get(addIsoDays(date, -14));
     lag21 = oMap.get(addIsoDays(date, -21));
     lag28 = oMap.get(addIsoDays(date, -28));
-    const sameDowSamples = [lag7, lag14, lag21, lag28].filter((v): v is number => v !== undefined && Number.isFinite(v));
-    const sameDowMed = sameDowSamples.length > 0 ? median(sameDowSamples) : fallback;
+    sameDowMed = medianUpTo4(lag7, lag14, lag21, lag28, fallback);
     logRoll7 = rollingMeanLogMap(oMap, date, 7, sameDowMed);
     logRoll14 = rollingMeanLogMap(oMap, date, 14, sameDowMed);
     logRoll28 = rollingMeanLogMap(oMap, date, 28, sameDowMed);
@@ -737,9 +789,6 @@ export function buildFeatureVectorForDate(params: {
     totalLag7 = tMap.get(addIsoDays(date, -7)) ?? totalFallback;
     logTotalRoll14 = rollingMeanLogMap(tMap, date, 14, totalFallback);
   }
-
-  const sameDowSamples = [lag7, lag14, lag21, lag28].filter((v): v is number => v !== undefined && Number.isFinite(v));
-  const sameDowMed = sameDowSamples.length > 0 ? median(sameDowSamples) : fallback;
 
   const logLag1 = Math.log1p(Math.max(0, lag1 ?? sameDowMed));
   const logLag7 = Math.log1p(Math.max(0, lag7 ?? sameDowMed));
@@ -813,6 +862,10 @@ export function buildFeatureVectorForDate(params: {
     exo?.newsRelevantVolume7d ?? 0,
   ];
 
+  if (params.skipDrivers) {
+    return { values, drivers: [] };
+  }
+
   const drivers: string[] = [];
   if (promo.hasScheduledEvent > 0) {
     drivers.push("event terjadwal");
@@ -820,7 +873,11 @@ export function buildFeatureVectorForDate(params: {
   if (promo.hasActivePromo > 0) {
     drivers.push("promo aktif");
   }
-  if ((exo?.newsDisasterRisk7d ?? 0) >= 0.35 || (exo?.newsDisasterRisk14d ?? 0) >= 0.45) {
+  const daysPastDataUntil = date > params.dataUntil ? diffIsoDays(params.dataUntil, date) : 0;
+  if (
+    (exo?.newsDisasterRisk7d ?? 0) >= 0.35 ||
+    ((exo?.newsDisasterRisk14d ?? 0) >= 0.45 && daysPastDataUntil <= 14)
+  ) {
     drivers.push("risiko berita bencana");
   } else if ((exo?.newsTourismPositive7d ?? 0) >= 0.5) {
     drivers.push("berita wisata positif");
