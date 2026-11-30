@@ -157,3 +157,23 @@ test("event bertanggal tanpa tanggal selesai berakhir di hari itu; tanggal terca
   assert.equal(eventDatesFor(posted, answers.get("x")!), null, "tanggal acara di luar jendela wajar ditolak");
   assert.equal(eventDatesFor({ ...posted, endsAt: new Date("2026-11-01T00:00:00Z") }, answers.get("nye")!), null, "tanggal selesai yang sudah ada tidak ditimpa");
 });
+
+test("egress guard: PENDING_KIND_WHERE mengecualikan Postingan Sosmed Tayang, Postingan Sosmed Baru, dan bukan-promo agar tidak memindai ribuan JSON sosmed", async () => {
+  const { PENDING_KIND_WHERE } = await import("../../src/lib/market/promo-kind");
+  const { NOT_PROMO_CATEGORY, OWN_SOCIAL_POST_CATEGORY, RAW_COMPETITOR_SOCIAL_CATEGORY } = await import("../../src/lib/market/promo-radar");
+  const { db } = await import("../../src/lib/db");
+  const excluded = (PENDING_KIND_WHERE.category as { notIn: readonly string[] }).notIn;
+  assert.ok(excluded.includes(NOT_PROMO_CATEGORY), "bukan-promo dikecualikan");
+  assert.ok(excluded.includes(RAW_COMPETITOR_SOCIAL_CATEGORY), "Postingan Sosmed Baru dikecualikan");
+  assert.ok(excluded.includes(OWN_SOCIAL_POST_CATEGORY), "Postingan Sosmed Tayang dikecualikan");
+  assert.equal(PENDING_KIND_WHERE.kind, null);
+  try {
+    const pendingCount = await db.competitorPromotion.count({ where: PENDING_KIND_WHERE });
+    const ownSocialNullCount = await db.competitorPromotion.count({
+      where: { kind: null, category: OWN_SOCIAL_POST_CATEGORY },
+    });
+    assert.ok(pendingCount < ownSocialNullCount, `antrean kind (${pendingCount}) tidak lagi menarik ribuan Postingan Sosmed Tayang (${ownSocialNullCount})`);
+  } finally {
+    await db.$disconnect();
+  }
+});

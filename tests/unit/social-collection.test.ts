@@ -183,3 +183,73 @@ test("oEmbed TikTok membedakan /video/ vs /photo/ (termasuk handle bertanda hubu
     );
   }
 });
+
+test("countSocialTargets memakai agregasi SQL (< 1 KB) dan 100% identik dengan hitungan JS di PG lokal (termasuk JSON rusak)", async () => {
+  const { db } = await import("../../src/lib/db");
+  const { accountKeyFromPost, countSocialTargets } = await import("../../src/lib/market/social-sources");
+  const { OWN_SOCIAL_POST_CATEGORY } = await import("../../src/lib/market/promo-radar");
+  const { SOCIAL_POST_CATEGORY } = await import("../../src/lib/market/outlet-filters");
+
+  const comp = await db.competitor.findFirst({ where: { active: true }, select: { id: true } });
+  assert.ok(comp);
+  const edgeUrl = `https://www.instagram.com/edge_uji_sosmed/p/EdgeAgg${Date.now()}/`;
+  try {
+    await db.competitorPromotion.create({
+      data: {
+        competitorId: comp.id,
+        title: "Uji agregasi JSON rusak",
+        category: OWN_SOCIAL_POST_CATEGORY,
+        description: "{tidak-valid-json",
+        startsAt: new Date("2026-11-01T08:00:00.000Z"),
+        source: "Instagram",
+        sourceUrl: edgeUrl,
+        capturedAt: new Date("2026-11-20T08:00:00.000Z"),
+        status: "new",
+        version: 1,
+      },
+    });
+
+    // Pastikan countSocialTargets TIDAK memanggil competitorPromotion.findMany
+    let findManyCalled = 0;
+    const origFindMany = db.competitorPromotion.findMany.bind(db.competitorPromotion);
+    (db.competitorPromotion as unknown as { findMany: typeof db.competitorPromotion.findMany }).findMany = ((...args: Parameters<typeof db.competitorPromotion.findMany>) => {
+      findManyCalled++;
+      return origFindMany(...args);
+    }) as typeof db.competitorPromotion.findMany;
+
+    let sqlResult: Awaited<ReturnType<typeof countSocialTargets>>;
+    try {
+      sqlResult = await countSocialTargets();
+    } finally {
+      (db.competitorPromotion as unknown as { findMany: typeof db.competitorPromotion.findMany }).findMany = origFindMany;
+    }
+    assert.equal(findManyCalled, 0, "countSocialTargets wajib memakai agregasi SQL, bukan findMany 13rb baris");
+
+    const rows = await db.competitorPromotion.findMany({
+      where: {
+        category: { in: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] },
+        source: { in: ["Instagram", "TikTok"] },
+      },
+      select: { source: true, competitorId: true, sourceUrl: true, capturedAt: true, description: true },
+    });
+    let expectedIg = 0;
+    let expectedTt = 0;
+    let latestMs = 0;
+    const accounts = new Set<string>();
+    for (const r of rows) {
+      if (r.source === "Instagram") expectedIg++;
+      else if (r.source === "TikTok") expectedTt++;
+      accounts.add(accountKeyFromPost(r));
+      const ts = r.capturedAt.getTime();
+      if (Number.isFinite(ts) && ts > latestMs) latestMs = ts;
+    }
+
+    assert.equal(sqlResult.extensionSync?.instagramPosts, expectedIg);
+    assert.equal(sqlResult.extensionSync?.tiktokPosts, expectedTt);
+    assert.equal(sqlResult.extensionSync?.totalPosts, expectedIg + expectedTt);
+    assert.equal(sqlResult.extensionSync?.trackedAccounts, accounts.size);
+  } finally {
+    await db.competitorPromotion.deleteMany({ where: { sourceUrl: edgeUrl } });
+    await db.$disconnect();
+  }
+});

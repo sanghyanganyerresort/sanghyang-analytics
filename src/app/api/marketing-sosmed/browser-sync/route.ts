@@ -1,17 +1,80 @@
 import { NextRequest, NextResponse } from "next/server";
+import { withCache } from "@/lib/cache/cached";
 import { invalidateMarketingSosmedCaches } from "@/lib/cache/invalidation";
+import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { ProductionWriteBlockedError } from "@/lib/db";
 import {
   BrowserSyncConflictError,
   BrowserSyncValidationError,
   buildSocialSyncTargets,
+  loadAllowedSocialHandles,
   persistBrowserSyncBatch,
   sanitizeBrowserSyncPayload,
 } from "@/lib/market/browser-social-sync";
+import { loadExtensionManifestInfo } from "@/lib/market/extension-zip";
 import { getJobStatusSummary } from "@/lib/market/scrape-log";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 export const dynamic = "force-dynamic";
+
+/** Batas 2 MB per entri Next.js Data Cache: 15.000 URL (~0,9 MB) agar tetap aman bahkan bila arsip bertambah berkali lipat. */
+const KNOWN_URLS_CHUNK_SIZE = 15_000;
+const BROWSER_SYNC_CACHE_VERSION = "targets-v1";
+
+function browserSyncCacheTags(): readonly string[] {
+  const pid = process.env.MARKETING_PROPERTY_ID?.trim() || "";
+  return [
+    CACHE_TAGS.marketingSosmed,
+    CACHE_TAGS.marketCompetitors,
+    ...(pid ? [CACHE_TAGS.socialPromos(pid)] : []),
+  ];
+}
+
+async function loadCachedSocialSyncTargets() {
+  const tags = browserSyncCacheTags();
+  let freshPromise: ReturnType<typeof buildSocialSyncTargets> | null = null;
+  const getFresh = () => (freshPromise ??= buildSocialSyncTargets());
+
+  const meta = await withCache(
+    async () => {
+      const full = await getFresh();
+      return {
+        targets: full.targets,
+        allowedHandles: full.allowedHandles,
+        extensionId: full.extensionId,
+        extensionVersion: full.extensionVersion,
+        knownChunkCount: Math.ceil(full.knownPostUrls.length / KNOWN_URLS_CHUNK_SIZE),
+      };
+    },
+    ["mi-browser-sync-targets-meta", BROWSER_SYNC_CACHE_VERSION],
+    { tags, revalidate: CACHE_TTL.marketingSosmed },
+  );
+
+  const knownChunks =
+    meta.knownChunkCount === 0
+      ? []
+      : await Promise.all(
+          Array.from({ length: meta.knownChunkCount }, (_, idx) =>
+            withCache(
+              async () =>
+                (await getFresh()).knownPostUrls.slice(
+                  idx * KNOWN_URLS_CHUNK_SIZE,
+                  (idx + 1) * KNOWN_URLS_CHUNK_SIZE,
+                ),
+              ["mi-browser-sync-known-chunk", BROWSER_SYNC_CACHE_VERSION, String(idx)],
+              { tags, revalidate: CACHE_TTL.marketingSosmed },
+            ),
+          ),
+        );
+
+  return {
+    targets: meta.targets,
+    allowedHandles: meta.allowedHandles,
+    knownPostUrls: knownChunks.flat(),
+    extensionId: meta.extensionId,
+    extensionVersion: meta.extensionVersion,
+  };
+}
 
 /**
  * Verifikasi origin dinamis (Zero Hardcode): hanya menerima permintaan same-origin
@@ -29,14 +92,34 @@ function isSameOriginAllowed(request: NextRequest): boolean {
   return true;
 }
 
-export function createBrowserSyncHandlers(checkAccess?: MarketingApiAccessGuard) {
+export interface BrowserSyncHandlerDeps {
+  invalidateCaches?: () => void;
+}
+
+export function createBrowserSyncHandlers(
+  checkAccess?: MarketingApiAccessGuard,
+  deps?: BrowserSyncHandlerDeps,
+) {
   return {
-    async GET() {
+    async GET(request?: NextRequest) {
       const refused = await requireMarketingApiAccess(checkAccess);
       if (refused) return refused;
 
       try {
-        const [targetInfo, socialJob] = await Promise.all([buildSocialSyncTargets(), getJobStatusSummary("social")]);
+        // Mode ringan (?lite=1 atau ?metaOnly=1) dipakai saat deteksi awal ekstensi di halaman Marketing: 0 kueri DB / 0 egress.
+        const sp = request?.nextUrl?.searchParams;
+        if (sp?.get("lite") === "1" || sp?.get("metaOnly") === "1") {
+          const { manifest, extensionId } = loadExtensionManifestInfo();
+          return NextResponse.json({
+            extensionId,
+            extensionVersion: manifest.version,
+          });
+        }
+
+        const [targetInfo, socialJob] = await Promise.all([
+          loadCachedSocialSyncTargets(),
+          getJobStatusSummary("social"),
+        ]);
         return NextResponse.json({
           targets: targetInfo.targets,
           allowedHandles: targetInfo.allowedHandles,
@@ -67,10 +150,17 @@ export function createBrowserSyncHandlers(checkAccess?: MarketingApiAccessGuard)
       }
 
       try {
-        const { allowedHandles } = await buildSocialSyncTargets();
+        const allowedHandles = await loadAllowedSocialHandles();
         const validated = sanitizeBrowserSyncPayload(rawBody, allowedHandles);
         const saved = await persistBrowserSyncBatch(validated);
-        invalidateMarketingSosmedCaches();
+        // Invalidasi cache hanya saat sinkronisasi selesai atau terjeda tantangan; jangan memecah cache 400x di batch tengah.
+        if (validated.finalizeRun || validated.pausedChallenge !== null) {
+          if (deps?.invalidateCaches) {
+            deps.invalidateCaches();
+          } else {
+            invalidateMarketingSosmedCaches();
+          }
+        }
         return NextResponse.json({
           success: true,
           ...saved,

@@ -128,6 +128,12 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
         const offerPages = [...new Set(home.links.filter((l) => OFFER_LINK.test(`${l.href} ${l.text}`)).map((l) => l.href))].slice(0, MAX_OFFER_PAGES);
         const today = new Date();
         const pagesToRead = offerPages.length ? offerPages : [home.url];
+        // Muat daftar penawaran situs tersimpan sekali per kompetitor (menghindari N+1 findMany per promo).
+        const known = await db.competitorPromotion.findMany({
+          where: { competitorId: c.id, source: WEBSITE_SOURCE },
+          select: { id: true, title: true, version: true, status: true, details: true, terms: true, startsAt: true, endsAt: true, price: true },
+          orderBy: { capturedAt: "desc" },
+        });
         for (const url of pagesToRead) {
           if (!(await isCrawlAllowed(url))) continue;
           const text = url === home.url ? home.text : (await readOfficialPage(page, url, pageOptions)).text;
@@ -148,14 +154,13 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
               sourceUrl: url,
               capturedAt: today,
             };
-            const known = await db.competitorPromotion.findMany({
-              where: { competitorId: c.id, source: WEBSITE_SOURCE },
-              select: { id: true, title: true, version: true, status: true, details: true, terms: true, startsAt: true, endsAt: true, price: true },
-              orderBy: { capturedAt: "desc" },
-            });
             const same = known.find((k) => sameOffer(k.title, p.title));
             if (!same) {
-              await db.competitorPromotion.create({ data: { ...data, competitorId: c.id, title: p.title, source: WEBSITE_SOURCE, status: PromotionStatus.new } });
+              const created = await db.competitorPromotion.create({
+                data: { ...data, competitorId: c.id, title: p.title, source: WEBSITE_SOURCE, status: PromotionStatus.new },
+                select: { id: true, title: true, version: true, status: true, details: true, terms: true, startsAt: true, endsAt: true, price: true },
+              });
+              known.unshift(created);
               result.saved++;
               continue;
             }
@@ -168,11 +173,19 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
               (days.startsAt !== null && same.startsAt.getTime() !== days.startsAt.getTime()) ||
               (same.endsAt?.getTime() ?? null) !== (data.endsAt?.getTime() ?? null) ||
               (same.price === null ? null : Number(same.price)) !== p.price;
+            const nextStatus = changed ? PromotionStatus.changed : same.status;
             const moved = await db.competitorPromotion.updateMany({
               where: { id: same.id, version: same.version },
-              data: { ...data, status: changed ? PromotionStatus.changed : same.status, version: { increment: 1 } },
+              data: { ...data, status: nextStatus, version: { increment: 1 } },
             });
             if (moved.count !== 1) throw new Error(`konflik versi saat memperbarui promo "${same.title}"`);
+            same.version += 1;
+            same.status = nextStatus;
+            same.details = data.details;
+            same.terms = data.terms;
+            same.startsAt = data.startsAt;
+            same.endsAt = data.endsAt;
+            same.price = data.price;
             result.updated++;
           }
         }

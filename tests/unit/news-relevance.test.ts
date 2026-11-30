@@ -182,3 +182,29 @@ test("ringkasan dan alasan pembacaan berita tanpa em dash: jawaban yang memakai 
     assert.equal(dashed.get(id)?.alasan, reading.alasan);
   }
 });
+
+test("egress guard: loadCandidateNews membatasi halaman kueri dan berhenti begitu kandidat cukup", async () => {
+  const { loadCandidateNews } = await import("../../src/lib/market/news-relevance");
+  const calls: Array<{ skip?: number; take?: number }> = [];
+  const fakeClient = {
+    marketItem: {
+      findMany: async (args: { skip?: number; take?: number }) => {
+        calls.push({ skip: args.skip, take: args.take });
+        return Array.from({ length: args.take ?? 0 }, (_, idx) => ({
+          id: `item-${(args.skip ?? 0) + idx}`,
+          version: 1,
+          description: "Wisata pantai Anyer dan hotel resort Banten ramai pengunjung akhir pekan",
+          article: {
+            title: `Berita Hotel Resort Anyer ${(args.skip ?? 0) + idx} - Banten News`,
+            publishedAt: new Date("2026-11-28T05:00:00Z"),
+            publisherUrl: "https://example.com",
+          },
+        }));
+      },
+    },
+  };
+  const out = await loadCandidateNews(10, new Date("2026-11-30T05:00:00Z"), fakeClient as never);
+  assert.equal(out.length, 10, "berhenti tepat pada batas limit");
+  assert.equal(calls.length, 1, "cukup 1 halaman kueri saat kandidat sudah terpenuhi");
+  assert.ok((calls[0].take ?? 0) <= 100 && (calls[0].take ?? 0) > 0, "kueri selalu memakai take terbatas");
+});

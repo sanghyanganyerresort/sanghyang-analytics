@@ -896,7 +896,7 @@ describe("refresh-follow SSE dan status pembaruan", () => {
       }),
     ).toBe("Memindai daftar postingan profil (420 / 1.739) · +120 tersimpan dari feed · halaman berikutnya masih ada");
 
-    expect(EXTENSION_SYNC_BATCH_LIMIT).toBe(15);
+    expect(EXTENSION_SYNC_BATCH_LIMIT).toBe(25);
 
     // Progres persen mulus bahkan untuk sinkron 1 akun (tidak macet di 0% saat sedang mengambil detail)
     expect(

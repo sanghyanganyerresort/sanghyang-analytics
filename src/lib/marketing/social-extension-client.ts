@@ -240,19 +240,64 @@ function publish(patch: Partial<SharedSyncSnapshot>) {
   managePolling();
 }
 
-async function fetchServerMeta(): Promise<ExtensionMeta | null> {
+let identityInFlight: Promise<ExtensionMeta | null> | null = null;
+let fullMetaInFlight: Promise<ExtensionMeta | null> | null = null;
+
+/**
+ * Mengambil identitas versi & ID ekstensi saja (`?lite=1`, 0 kueri DB) untuk deteksi awal saat halaman dibuka,
+ * sehingga membuka tab Media Sosial atau Insight Pasar tidak menarik puluhan ribu URL postingan dari DB.
+ */
+async function fetchExtensionIdentity(): Promise<ExtensionMeta | null> {
+  if (identityInFlight) return identityInFlight;
+  const req = (async () => {
+    try {
+      const res = await fetch("/api/marketing-sosmed/browser-sync?lite=1", { cache: "no-store" });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { extensionId?: string; extensionVersion?: string };
+      if (!json.extensionId || !json.extensionVersion) return null;
+      const merged: ExtensionMeta = {
+        extensionId: json.extensionId,
+        extensionVersion: json.extensionVersion,
+        targets: snapshot.meta?.targets ?? [],
+        allowedHandles: snapshot.meta?.allowedHandles ?? [],
+        ...(snapshot.meta?.knownPostUrls ? { knownPostUrls: snapshot.meta.knownPostUrls } : {}),
+      };
+      snapshot.meta = merged;
+      return merged;
+    } catch {
+      return null;
+    }
+  })();
+  identityInFlight = req;
   try {
-    const res = await fetch("/api/marketing-sosmed/browser-sync", { cache: "no-store" });
-    if (!res.ok) return null;
-    const json = (await res.json()) as ExtensionMeta;
-    snapshot.meta = json;
-    return json;
-  } catch {
-    return null;
+    return await req;
+  } finally {
+    if (identityInFlight === req) identityInFlight = null;
   }
 }
 
-export const EXTENSION_SYNC_BATCH_LIMIT = 15;
+async function fetchServerMeta(): Promise<ExtensionMeta | null> {
+  if (fullMetaInFlight) return fullMetaInFlight;
+  const req = (async () => {
+    try {
+      const res = await fetch("/api/marketing-sosmed/browser-sync", { cache: "no-store" });
+      if (!res.ok) return null;
+      const json = (await res.json()) as ExtensionMeta;
+      snapshot.meta = json;
+      return json;
+    } catch {
+      return null;
+    }
+  })();
+  fullMetaInFlight = req;
+  try {
+    return await req;
+  } finally {
+    if (fullMetaInFlight === req) fullMetaInFlight = null;
+  }
+}
+
+export const EXTENSION_SYNC_BATCH_LIMIT = 25;
 
 async function flushPendingBatches(extensionId: string) {
   if (flushing) return;
@@ -408,7 +453,7 @@ function managePolling() {
 
 async function detectOnce(forceReloadMeta = false): Promise<boolean> {
   try {
-    const m = forceReloadMeta || !snapshot.meta ? await fetchServerMeta() : snapshot.meta;
+    const m = forceReloadMeta || !snapshot.meta?.extensionId ? await fetchExtensionIdentity() : snapshot.meta;
     if (!m?.extensionId) {
       publish({ checking: false, extensionInstalled: false });
       return false;

@@ -15,7 +15,7 @@ import { instagramShortcodeFromUrl } from "@/lib/market/instagram-url";
 import { outletForInstagramAccount } from "@/lib/market/marketing-sosmed";
 import { OWN_OUTLETS } from "@/lib/market/outlet-ratings";
 import { OWN_SITE_SOURCE, OWN_TEAM_SOURCE } from "@/lib/market/own-promos";
-import { classifyPromoOrEvent, extractPromoPlainText, isArchivedPromoSource, OWN_SOCIAL_POST_CATEGORY } from "@/lib/market/promo-radar";
+import { classifyPromoOrEvent, extractPromoPlainText, isArchivedPromoSource, NOT_PROMO_CATEGORY, OWN_SOCIAL_POST_CATEGORY } from "@/lib/market/promo-radar";
 import { loadAllInstagramPosts, META_RECENT_POSTS_PER_ACCOUNT, type InstagramMediaItem } from "./meta-instagram";
 import {
   buildOutletPromoPanels,
@@ -292,7 +292,9 @@ async function loadOwnPromoRows(
     client.competitorPromotion.findMany({
       where: {
         competitor: { name: { in: [...outletByName.keys()] } },
+        category: { not: NOT_PROMO_CATEGORY },
         source: { not: OWN_TEAM_SOURCE },
+        NOT: [{ source: { contains: "(versi lama" } }, { source: { contains: "(duplikat" } }],
         // Postingan sosmed historis (2021–2025) memiliki createdAt baru saat di-scrape, jadi filter createdAt hanya
         // berlaku bagi kartu situs resmi (OWN_SITE_SOURCE) yang rentang terlihatnya memakai firstSeen/lastSeen.
         OR: [

@@ -636,3 +636,16 @@ test("buildKnowledgeGraph DB lokal memuat simpul dampak promo & event media sosi
   assert.doesNotMatch(signalsJson, /\bRp\b|Rp\s?\d/i, "outletPromoSignals di graf dilarang memuat Rp");
   assert.doesNotMatch(signalsJson, /—/, "outletPromoSignals di graf dilarang memuat em dash");
 });
+
+test("egress guard: buildGraphPromoWhere memakai recency startsAt/endsAt (bukan capturedAt) dan menyingkirkan arsip sosmed lawas", async () => {
+  const { buildGraphPromoWhere } = await import("../../src/lib/knowledge-graph/build");
+  const now = new Date();
+  const whereNoRange = buildGraphPromoWhere(null, now);
+  const serialized = JSON.stringify(whereNoRange);
+  assert.doesNotMatch(serialized, /"capturedAt"/, "tanpa range tidak boleh menyaring capturedAt yang menarik seluruh riwayat sosmed 2014-2025");
+  const [filteredCount, totalCount] = await Promise.all([
+    db.competitorPromotion.count({ where: whereNoRange }),
+    db.competitorPromotion.count(),
+  ]);
+  assert.ok(filteredCount < totalCount * 0.25, `kueri promo graf tanpa range (${filteredCount}) wajib jauh lebih kecil dari total tabel (${totalCount})`);
+});

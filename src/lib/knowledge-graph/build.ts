@@ -4,7 +4,7 @@
  * dan laporan PDF. Jendela waktu: promo/event <= 90 hari, berita kawasan 30 hari, ulasan aktif seluruhnya,
  * tarif Google Hotels + status sarapan, tipe kamar resmi, target & potret bulanan, galeri, serta media sosial.
  */
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { attachTpkGap, loadInternalOutletSignals, type InternalOutletSignalsMap } from "../analytics/internal-signals";
 import { withCache } from "../cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "../cache/tags";
@@ -17,8 +17,7 @@ import { presetRange, promoInRange, promoRangeWhere, rangeLabel, wibDay } from "
 import { loadOutletPromoSignalsForGraph } from "../marketing/outlet-promo-audit-data";
 import { formatAreaSqm, loadDynamicHotelRoomTypes, type HotelRoomTypesProfile } from "../market/hotel-room-types";
 import { loadResortMarketSize, type ResortMarketSize } from "../market/market-size";
-import { latestCapturePerPost, OFFICIAL_SOCIAL_ACCOUNTS, parseStoredSocialPost, type SocialPromoPostRecord } from "../market/marketing-sosmed";
-import { latestFollowersByAccount } from "../market/marketing-sosmed-outlets";
+import { CRAWLED_FOLLOWERS, followerKey, OFFICIAL_SOCIAL_ACCOUNTS } from "../market/marketing-sosmed";
 import { GUEST_REVIEWS_ONLY, isOutletKey } from "../market/outlet-filters";
 import { OWN_OUTLETS } from "../market/outlet-ratings";
 import { OWN_TEAM_SOURCE } from "../market/own-promos";
@@ -31,6 +30,7 @@ import {
   NOT_PROMO_CATEGORY,
   OWN_SOCIAL_POST_CATEGORY,
   PROMO_MAX_AGE_DAYS,
+  RAW_COMPETITOR_SOCIAL_CATEGORY,
 } from "../market/promo-radar";
 import {
   breakfastComparison,
@@ -86,6 +86,149 @@ async function loadLatestRates(client: PrismaClient): Promise<RateInput[]> {
   ];
 }
 
+/**
+ * Filter Prisma hemat egress untuk kueri promo Knowledge Graph:
+ * - Hanya kompetitor aktif, bukan kategori bukan-promo, bukan catatan internal tim, dan bukan tangkapan arsip lama.
+ * - Tanpa rentang (`range = null`), menyaring menurut tanggal efektif promo (`endsAt` / `startsAt` <= 90 hari)
+ *   ditambah kartu situs resmi aktif tanpa tanggal, bukan `capturedAt` (yang menarik seluruh riwayat sosmed 2014–2025).
+ * - Dengan rentang, memadukan `promoRangeWhere(range)` dengan batas 90 hari untuk baris media sosial agar selaras
+ *   `isPromoWithinRecencyWindow(p, now, PROMO_MAX_AGE_DAYS)`.
+ */
+export function buildGraphPromoWhere(range: DayRange | null, now: Date): Prisma.CompetitorPromotionWhereInput {
+  const recencyCutoff = new Date(now.getTime() - PROMO_MAX_AGE_DAYS * DAY_MS);
+  const baseFilter: Prisma.CompetitorPromotionWhereInput = {
+    category: { not: NOT_PROMO_CATEGORY },
+    source: { not: OWN_TEAM_SOURCE },
+    competitor: { active: true },
+    NOT: [{ source: { contains: "(versi lama" } }, { source: { contains: "(duplikat" } }],
+  };
+  if (range) {
+    return {
+      AND: [
+        baseFilter,
+        promoRangeWhere(range),
+        {
+          OR: [
+            { category: { notIn: [OWN_SOCIAL_POST_CATEGORY, RAW_COMPETITOR_SOCIAL_CATEGORY] } },
+            { endsAt: { gte: recencyCutoff } },
+            { endsAt: null, startsAt: { gte: recencyCutoff } },
+          ],
+        },
+      ],
+    };
+  }
+  return {
+    AND: [
+      baseFilter,
+      {
+        OR: [
+          { endsAt: { gte: recencyCutoff } },
+          { endsAt: null, startsAt: { gte: new Date(recencyCutoff.getTime() - DAY_MS) } },
+          {
+            endsAt: null,
+            status: { not: "expired" },
+            category: { notIn: [OWN_SOCIAL_POST_CATEGORY, RAW_COMPETITOR_SOCIAL_CATEGORY] },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+interface OwnSocialAccountRollupRow {
+  platform: string;
+  account: string;
+  post_count: number;
+  total_likes: number;
+  latest_starts_at: Date | null;
+  latest_followers: number | null;
+}
+
+/**
+ * Agregasi ringan media sosial akun resmi Sanghyang langsung di PostgreSQL (~2 KB menggantikan transfer ~9–10 MB JSON
+ * caption & audit). Menghitung jumlah postingan unik per `sourceUrl` (tangkapan terbaru), total suka, tanggal tayang
+ * terbaru, dan angka pengikut terbaru per pasangan (platform, akun).
+ */
+async function loadOwnSocialGraphRollup(
+  client: PrismaClient,
+  baseUrls: readonly string[],
+): Promise<{ rollup: OwnSocialAccountRollupRow[]; matchedBaseUrls: Set<string> }> {
+  const [rollup, matchedRows] = await Promise.all([
+    client.$queryRaw<OwnSocialAccountRollupRow[]>`
+      WITH latest AS (
+        SELECT DISTINCT ON ("sourceUrl")
+          "id",
+          "sourceUrl",
+          "source",
+          "startsAt",
+          "capturedAt",
+          CASE
+            WHEN left(btrim(coalesce("description", '')), 1) = '{'
+             AND right(btrim(coalesce("description", '')), 1) = '}'
+             AND pg_input_is_valid(btrim("description"), 'jsonb')
+            THEN btrim("description")::jsonb
+            ELSE NULL
+          END AS meta
+        FROM "CompetitorPromotion"
+        WHERE "category" = ${OWN_SOCIAL_POST_CATEGORY}
+          AND "sourceUrl" IS NOT NULL
+        ORDER BY "sourceUrl", "capturedAt" DESC, "id" DESC
+      ),
+      norm AS (
+        SELECT
+          "id",
+          "startsAt",
+          "capturedAt",
+          CASE
+            WHEN lower(coalesce(nullif(meta ->> 'platform', ''), "source")) LIKE '%tiktok%' THEN 'tiktok'
+            WHEN lower(coalesce(nullif(meta ->> 'platform', ''), "source")) LIKE '%facebook%' THEN 'facebook'
+            ELSE 'instagram'
+          END AS platform,
+          nullif(lower(btrim(regexp_replace(coalesce(meta ->> 'account', ''), '^@', ''))), '') AS meta_account,
+          CASE
+            WHEN lower(coalesce((regexp_match("sourceUrl", '(?:instagram\.com|tiktok\.com)/@?([^/?#]+)'))[1], '')) IN ('', 'p', 'reel', 'reels', 'tv')
+            THEN ''
+            ELSE lower(coalesce((regexp_match("sourceUrl", '(?:instagram\.com|tiktok\.com)/@?([^/?#]+)'))[1], ''))
+          END AS url_handle,
+          CASE
+            WHEN jsonb_typeof(meta -> 'metrics' -> 'likes') = 'number'
+            THEN (meta -> 'metrics' ->> 'likes')::double precision
+            ELSE NULL
+          END AS likes,
+          CASE
+            WHEN jsonb_typeof(meta -> 'followers') = 'number'
+            THEN (meta ->> 'followers')::double precision
+            ELSE NULL
+          END AS followers
+        FROM latest
+      )
+      SELECT
+        platform,
+        coalesce(meta_account, url_handle, '') AS account,
+        count(*)::int AS post_count,
+        coalesce(sum(likes), 0)::double precision AS total_likes,
+        max("startsAt") AS latest_starts_at,
+        (array_agg(followers ORDER BY "capturedAt" DESC, "id" DESC)
+          FILTER (WHERE meta_account IS NOT NULL AND followers IS NOT NULL))[1] AS latest_followers
+      FROM norm
+      GROUP BY platform, coalesce(meta_account, url_handle, '')
+      ORDER BY platform, account
+    `,
+    baseUrls.length
+      ? client.$queryRaw<{ url: string }[]>`
+          SELECT DISTINCT "sourceUrl" AS url
+          FROM "CompetitorPromotion"
+          WHERE "category" = ${OWN_SOCIAL_POST_CATEGORY}
+            AND "sourceUrl" = ANY(${[...baseUrls]}::text[])
+        `
+      : Promise.resolve([]),
+  ]);
+  return {
+    rollup,
+    matchedBaseUrls: new Set(matchedRows.map((r) => r.url)),
+  };
+}
+
 export interface BuildKnowledgeGraphOptions {
   client?: PrismaClient;
   marketSize?: ResortMarketSize;
@@ -105,11 +248,14 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
   const promoWindow = range ?? presetRange("30d", now);
   const promoFrom = wibDay(promoWindow.from);
   const promoTo = wibDay(promoWindow.to);
+  const basePosts =
+    (socialData.posts as { account: string; url: string; postedAt: string; postType: string; caption: string; likes: number | null; platform?: string }[]) ??
+    [];
 
   const [
     competitors,
     promos,
-    ownSocialDbPosts,
+    ownSocialSummary,
     reviews,
     articles,
     marketSize,
@@ -154,13 +300,7 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
       },
     }),
     client.competitorPromotion.findMany({
-      where: {
-        category: { not: NOT_PROMO_CATEGORY },
-        source: { not: OWN_TEAM_SOURCE },
-        ...(range
-          ? promoRangeWhere(range)
-          : { capturedAt: { gte: new Date(now.getTime() - PROMO_MAX_AGE_DAYS * DAY_MS) } }),
-      },
+      where: buildGraphPromoWhere(range, now),
       select: {
         id: true,
         competitorId: true,
@@ -182,21 +322,11 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
         competitor: { select: { active: true, name: true } },
       },
     }),
-    // Semua postingan akun resmi: angka pengikut terbaru per akun bisa berada di postingan lama yang ikut disinkron ulang.
-    client.competitorPromotion.findMany({
-      where: { category: OWN_SOCIAL_POST_CATEGORY },
-      select: {
-        id: true,
-        title: true,
-        description: true,
-        source: true,
-        sourceUrl: true,
-        startsAt: true,
-        createdAt: true,
-        capturedAt: true,
-      },
-      orderBy: { startsAt: "desc" },
-    }),
+    // Agregasi ringan akun resmi di SQL (~4 KB menggantikan ribuan baris JSON caption & audit ~9-10 MB).
+    loadOwnSocialGraphRollup(
+      client,
+      basePosts.map((p) => p.url),
+    ),
     // Periode mengikuti tanggal ulasan, sama dengan Insight Pasar; tanggal tangkap hanya kapan crawler membacanya.
     client.competitorReview.findMany({
       where: {
@@ -355,34 +485,43 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     }
   }
 
-  // Postingan akun resmi: hasil sinkron ekstensi dan isian tim di DB lebih baru daripada crawl 10 Nov, jadi DB didahulukan
-  // dan crawl hanya mengisi tautan yang belum ada di DB.
-  const storedOwnPosts = latestCapturePerPost(ownSocialDbPosts)
-    .map(parseStoredSocialPost)
-    .filter((p): p is SocialPromoPostRecord => p !== null);
-  const storedUrls = new Set(storedOwnPosts.map((p) => p.postUrl));
-  const handleFromUrl = (url: string) => {
-    const seg = new URL(url).pathname.split("/").filter(Boolean)[0] ?? "";
-    return seg && !["p", "reel", "reels", "tv"].includes(seg) ? seg.replace(/^@/, "") : "";
-  };
-  const basePosts = (socialData.posts as { account: string; url: string; postedAt: string; postType: string; caption: string; likes: number | null; platform?: string }[]) ?? [];
-  const mergedSocialPosts = [
-    ...storedOwnPosts.map((p) => ({
-      account: p.account ?? handleFromUrl(p.postUrl),
-      url: p.postUrl,
-      postedAt: p.postedAt,
-      postType: p.postType,
-      caption: p.caption,
-      likes: p.metrics?.likes ?? null,
-      platform: p.platform,
-    })),
-    ...basePosts.filter((p) => !storedUrls.has(p.url)),
-  ];
-  const socialFollowers = Object.fromEntries(
-    Object.entries(latestFollowersByAccount(storedOwnPosts)).flatMap(([key, count]) =>
-      typeof count === "number" ? [[key, { followers: count }]] : [],
-    ),
-  );
+  // Postingan akun resmi: hasil agregasi SQL untuk data sinkron ekstensi dan isian tim didahulukan,
+  // lalu arsip crawl 10 Nov hanya melengkapi tautan yang belum tercatat di DB.
+  const storedUrls = ownSocialSummary.matchedBaseUrls;
+  const rolledUpPosts: NonNullable<GraphInput["socialPosts"]> = [];
+  const syncedFollowers = new Map<string, number>();
+  for (const row of ownSocialSummary.rollup) {
+    const platform = row.platform === "tiktok" ? "tiktok" : row.platform === "facebook" ? "facebook" : "instagram";
+    if (row.account && row.latest_followers !== null && Number.isFinite(Number(row.latest_followers))) {
+      syncedFollowers.set(followerKey(platform, row.account.toLowerCase()), Number(row.latest_followers));
+    }
+    const postCount = Number(row.post_count ?? 0);
+    if (postCount <= 0) continue;
+    const postedAt = row.latest_starts_at ? wibDay(new Date(row.latest_starts_at)) : "";
+    const totalLikes = Number(row.total_likes ?? 0);
+    const postType = platform === "tiktok" ? "tiktok_video" : "reels";
+    for (let i = 0; i < postCount; i++) {
+      rolledUpPosts.push({
+        account: row.account,
+        url: `rollup:${platform}:${row.account}:${i}`,
+        postedAt,
+        postType,
+        caption: "",
+        likes: i === 0 && totalLikes > 0 ? totalLikes : null,
+        platform,
+      });
+    }
+  }
+  const mergedSocialPosts = [...rolledUpPosts, ...basePosts.filter((p) => !storedUrls.has(p.url))];
+  const socialFollowers: Record<string, { followers: number }> = {};
+  for (const acc of OFFICIAL_SOCIAL_ACCOUNTS) {
+    if (acc.platform !== "instagram" && acc.platform !== "tiktok") continue;
+    const handle = acc.label.replace(/^@/, "");
+    const key = followerKey(acc.platform, handle);
+    const lookupKey = followerKey(acc.platform, handle.toLowerCase());
+    const count = syncedFollowers.get(lookupKey) ?? CRAWLED_FOLLOWERS[key] ?? null;
+    if (typeof count === "number") socialFollowers[key] = { followers: count };
+  }
 
   return {
     now,

@@ -8,7 +8,15 @@
 import type { Prisma } from "@prisma/client";
 import { stripLoneSurrogates, truncateText } from "../text/safe-truncate";
 import { PROMO_ANALYST } from "./promo-extractor";
-import { classifyPromoOrEvent, extractPromoPlainText, NOT_PROMO_CATEGORY, type PromoOrEventInput } from "./promo-radar";
+import {
+  classifyPromoOrEvent,
+  extractPromoPlainText,
+  NOT_PROMO_CATEGORY,
+  OWN_SOCIAL_POST_CATEGORY,
+  PROMO_MAX_AGE_DAYS,
+  RAW_COMPETITOR_SOCIAL_CATEGORY,
+  type PromoOrEventInput,
+} from "./promo-radar";
 import { isPromotionType, PROMOTION_TYPE_INFO, PROMOTION_TYPES, type PromotionTypeKey } from "./promo-type";
 
 /** Baris per permintaan AI; satu permintaan untuk banyak baris menghemat kuota harian. */
@@ -125,40 +133,65 @@ const PENDING_SELECT = {
 } as const;
 /** Baris tertunda per kueri saat mencari kandidat. */
 const PENDING_PAGE_SIZE = 200;
+const DAY_MS = 86_400_000;
+
+/**
+ * Saringan SQL antrean kategori promosi selaras dengan aturan tampilan web dan PDF (`PROMO_MAX_AGE_DAYS = 90` hari):
+ * hanya membaca promo yang masih berpeluang tampil (tanggal berlaku/tayang <= 90 hari atau kartu situs resmi aktif
+ * tanpa tanggal tertulis), bukan belasan ribu arsip unggahan sosmed lawas (2014–2025) yang tak pernah tampil.
+ */
+export function pendingTypeWhere(ownTeamSource: string, now = new Date()): Prisma.CompetitorPromotionWhereInput {
+  const recencyCutoff = new Date(now.getTime() - PROMO_MAX_AGE_DAYS * DAY_MS);
+  return {
+    promotionType: null,
+    category: { not: NOT_PROMO_CATEGORY },
+    // Catatan internal tim marketing, tangkapan arsip lama, dan promo kompetitor nonaktif tidak tampil di web maupun PDF.
+    source: { not: ownTeamSource },
+    competitor: { active: true },
+    NOT: [{ source: { contains: "(versi lama" } }, { source: { contains: "(duplikat" } }],
+    OR: [
+      { endsAt: { gte: recencyCutoff } },
+      { endsAt: null, startsAt: { gte: recencyCutoff } },
+      {
+        endsAt: null,
+        status: { not: "expired" },
+        category: { notIn: [OWN_SOCIAL_POST_CATEGORY, RAW_COMPETITOR_SOCIAL_CATEGORY] },
+      },
+    ],
+  };
+}
 
 /**
  * Baris tanpa kategori promosi yang tampil sebagai promo, tangkapan terbaru dulu, paling banyak `limit` per putaran.
- * Event dan unggahan umum tidak pernah mendapat kategori, jadi antreannya terus bertambah; antrean dibaca per halaman dan
- * berhenti begitu kandidatnya cukup. Penyaring kandidat (isTypeCandidate) membaca teks, jadi tidak bisa dipindah ke SQL:
- * `take` langsung pada kueri bisa terisi baris bukan kandidat dan melewatkan kandidat di halaman berikutnya.
+ * Event dan unggahan umum tidak pernah mendapat kategori, jadi antreannya dibatasi pada jendela tampil 90 hari + kartu
+ * situs resmi aktif dan dibaca per halaman sampai kandidat cukup atau batas pemindaian (`maxScanned`) tercapai.
  */
 export async function pendingTypeCandidates(
   limit = MAX_PER_RUN,
   pageSize = PENDING_PAGE_SIZE,
   client?: Pick<Prisma.TransactionClient, "competitorPromotion">,
+  options?: { now?: Date; maxScanned?: number },
 ) {
   const db = client ?? (await import("../db")).db;
   const { OWN_TEAM_SOURCE } = await import("./own-promos");
   type PendingRow = Prisma.CompetitorPromotionGetPayload<{ select: typeof PENDING_SELECT }>;
+  const where = pendingTypeWhere(OWN_TEAM_SOURCE, options?.now ?? new Date());
+  const maxScanned = options?.maxScanned ?? Math.max(limit * 10, 1_500);
   const rows: PendingRow[] = [];
   let scanned = 0;
-  for (let cursor: string | null = null; rows.length < limit; ) {
+  for (let cursor: string | null = null; rows.length < limit && scanned < maxScanned; ) {
+    const remainingBudget = maxScanned - scanned;
+    const take = Math.min(pageSize, remainingBudget);
     const page: PendingRow[] = await db.competitorPromotion.findMany({
-      where: {
-        promotionType: null,
-        category: { not: NOT_PROMO_CATEGORY },
-        // Catatan internal tim marketing dan promo kompetitor yang sudah dikeluarkan tidak tampil di web maupun PDF.
-        source: { not: OWN_TEAM_SOURCE },
-        competitor: { active: true },
-      },
+      where,
       select: PENDING_SELECT,
       orderBy: [{ capturedAt: "desc" }, { id: "asc" }],
-      take: pageSize,
+      take,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
     scanned += page.length;
     rows.push(...page.filter(isTypeCandidate).slice(0, limit - rows.length));
-    if (page.length < pageSize) break;
+    if (page.length < take) break;
     cursor = page[page.length - 1].id;
   }
   return { rows, scanned };

@@ -5605,3 +5605,281 @@ test("domain produksi analytics.sanghyang.com boleh memanggil ekstensi (manifest
   assert.match(read("popup.js"), /https:\/\/analytics\.sanghyang\.com/);
   assert.equal(manifest.version, "1.2.0");
 });
+
+test("optimasi egress Shared Pooler: POST tanpa scan CompetitorPromotion, invalidasi hanya di akhir/jeda, GET ?lite=1 0 kueri, dan paritas 100% SQL knownPostUrls", async () => {
+  const { createBrowserSyncHandlers } = await import("../../src/app/api/marketing-sosmed/browser-sync/route");
+  const {
+    buildSocialSyncTargets,
+    clearAllowedSocialHandlesCache,
+    instagramShortcodeFromUrl,
+    isCompleteKnownSocialPost,
+    loadAllowedSocialHandles,
+    loadCompleteKnownSocialPostUrls,
+  } = await import("../../src/lib/market/browser-social-sync");
+  const { OWN_SOCIAL_POST_CATEGORY } = await import("../../src/lib/market/promo-radar");
+  const { SOCIAL_POST_CATEGORY } = await import("../../src/lib/market/outlet-filters");
+
+  // 1. loadAllowedSocialHandles cocok 100% dengan allowedHandles dari buildSocialSyncTargets & cache TTL 60s
+  clearAllowedSocialHandlesCache();
+  let competitorFindCalls = 0;
+  const origCompFindMany = db.competitor.findMany.bind(db.competitor);
+  const origPromoFindMany = db.competitorPromotion.findMany.bind(db.competitorPromotion);
+  const origQueryRaw = db.$queryRaw.bind(db);
+
+  (db.competitor as unknown as { findMany: typeof db.competitor.findMany }).findMany = ((...args: Parameters<typeof db.competitor.findMany>) => {
+    competitorFindCalls++;
+    return origCompFindMany(...args);
+  }) as typeof db.competitor.findMany;
+
+  let handlesFirst: string[] = [];
+  let handlesCached: string[] = [];
+  try {
+    handlesFirst = await loadAllowedSocialHandles();
+    handlesCached = await loadAllowedSocialHandles();
+  } finally {
+    (db.competitor as unknown as { findMany: typeof db.competitor.findMany }).findMany = origCompFindMany;
+  }
+  assert.equal(competitorFindCalls, 1, "loadAllowedSocialHandles kedua dalam TTL 60 detik tidak boleh memanggil DB lagi");
+  assert.deepEqual(handlesCached, handlesFirst);
+
+  const fullTargets = await buildSocialSyncTargets();
+  assert.deepEqual(
+    [...handlesFirst].sort(),
+    [...fullTargets.allowedHandles].sort(),
+    "allowedHandles ringan harus 100% identik dengan buildSocialSyncTargets().allowedHandles",
+  );
+
+  // 2. GET ?lite=1 dan ?metaOnly=1 melakukan 0 kueri DB
+  let liteDbCalls = 0;
+  const countDb = () => {
+    liteDbCalls++;
+  };
+  (db.competitor as unknown as { findMany: typeof db.competitor.findMany }).findMany = ((...args: Parameters<typeof db.competitor.findMany>) => {
+    countDb();
+    return origCompFindMany(...args);
+  }) as typeof db.competitor.findMany;
+  (db.competitorPromotion as unknown as { findMany: typeof db.competitorPromotion.findMany }).findMany = ((...args: Parameters<typeof db.competitorPromotion.findMany>) => {
+    countDb();
+    return origPromoFindMany(...args);
+  }) as typeof db.competitorPromotion.findMany;
+  (db as unknown as { $queryRaw: typeof db.$queryRaw }).$queryRaw = ((...args: Parameters<typeof db.$queryRaw>) => {
+    countDb();
+    return origQueryRaw(...args);
+  }) as typeof db.$queryRaw;
+
+  try {
+    const { GET } = createBrowserSyncHandlers(async () => null);
+    const liteRes = await GET(new NextRequest("http://localhost:3001/api/marketing-sosmed/browser-sync?lite=1"));
+    assert.equal(liteRes.status, 200);
+    const liteJson = await liteRes.json();
+    assert.match(liteJson.extensionId, /^[a-p]{32}$/);
+    assert.equal(liteJson.extensionVersion, fullTargets.extensionVersion);
+    assert.equal(liteJson.knownPostUrls, undefined, "?lite=1 tidak boleh mengirim knownPostUrls");
+
+    const metaOnlyRes = await GET(new NextRequest("http://localhost:3001/api/marketing-sosmed/browser-sync?metaOnly=1"));
+    assert.equal(metaOnlyRes.status, 200);
+    assert.equal(liteDbCalls, 0, "GET ?lite=1 dan ?metaOnly=1 wajib 0 kueri DB / 0 egress Shared Pooler");
+  } finally {
+    (db.competitor as unknown as { findMany: typeof db.competitor.findMany }).findMany = origCompFindMany;
+    (db.competitorPromotion as unknown as { findMany: typeof db.competitorPromotion.findMany }).findMany = origPromoFindMany;
+    (db as unknown as { $queryRaw: typeof db.$queryRaw }).$queryRaw = origQueryRaw;
+  }
+
+  // 3. POST tidak memanggil competitorPromotion.findMany penuh, tidak menginvalidasi pada batch tengah, wajib invalidasi di akhir/jeda
+  let invalidationCalls = 0;
+  let fullPromoScanCalls = 0;
+  const { POST } = createBrowserSyncHandlers(async () => null, {
+    invalidateCaches: () => {
+      invalidationCalls++;
+    },
+  });
+
+  (db.competitorPromotion as unknown as { findMany: typeof db.competitorPromotion.findMany }).findMany = ((...args: Parameters<typeof db.competitorPromotion.findMany>) => {
+    const arg0 = args[0] as { where?: { category?: { in?: unknown } } } | undefined;
+    if (arg0?.where?.category && typeof arg0.where.category === "object" && "in" in arg0.where.category) {
+      fullPromoScanCalls++;
+    }
+    return origPromoFindMany(...args);
+  }) as typeof db.competitorPromotion.findMany;
+
+  const createdRunIds: string[] = [];
+  try {
+    // Batch tengah 1 (syncRunId null, finalizeRun false) -> 0 invalidasi, 0 full scan
+    const mid1 = await POST(
+      new NextRequest("http://localhost:3001/api/marketing-sosmed/browser-sync", {
+        method: "POST",
+        headers: { origin: "http://localhost:3001", "content-type": "application/json" },
+        body: JSON.stringify({ syncRunId: null, finalizeRun: false, posts: [] }),
+      }),
+    );
+    assert.equal(mid1.status, 200);
+    const jMid1 = await mid1.json();
+    createdRunIds.push(jMid1.syncRunId);
+    assert.equal(invalidationCalls, 0, "Batch awal dengan finalizeRun=false tidak boleh menginvalidasi cache");
+    assert.equal(fullPromoScanCalls, 0, "POST tidak boleh menarik seluruh tabel CompetitorPromotion");
+
+    // Batch tengah 2 (syncRunId terisi, finalizeRun false) -> tetap 0 invalidasi
+    const mid2 = await POST(
+      new NextRequest("http://localhost:3001/api/marketing-sosmed/browser-sync", {
+        method: "POST",
+        headers: { origin: "http://localhost:3001", "content-type": "application/json" },
+        body: JSON.stringify({ syncRunId: jMid1.syncRunId, finalizeRun: false, posts: [] }),
+      }),
+    );
+    assert.equal(mid2.status, 200);
+    assert.equal(invalidationCalls, 0, "Batch tengah (finalizeRun=false) tidak boleh menginvalidasi cache");
+
+    // Batch terakhir (finalizeRun true) -> WAJIB invalidasi (count -> 1)
+    const fin = await POST(
+      new NextRequest("http://localhost:3001/api/marketing-sosmed/browser-sync", {
+        method: "POST",
+        headers: { origin: "http://localhost:3001", "content-type": "application/json" },
+        body: JSON.stringify({ syncRunId: jMid1.syncRunId, finalizeRun: true, posts: [] }),
+      }),
+    );
+    assert.equal(fin.status, 200);
+    assert.equal(invalidationCalls, 1, "Batch akhir (finalizeRun=true) wajib memanggil invalidateMarketingSosmedCaches()");
+
+    // Batch jeda tantangan (finalizeRun false, pausedChallenge != null) -> WAJIB invalidasi (count -> 2)
+    const paused = await POST(
+      new NextRequest("http://localhost:3001/api/marketing-sosmed/browser-sync", {
+        method: "POST",
+        headers: { origin: "http://localhost:3001", "content-type": "application/json" },
+        body: JSON.stringify({
+          syncRunId: null,
+          finalizeRun: false,
+          posts: [],
+          pausedChallenge: { platform: "tiktok", reason: "Captcha uji", url: "https://www.tiktok.com/@sanghyangsparesort" },
+        }),
+      }),
+    );
+    assert.equal(paused.status, 200);
+    const jPaused = await paused.json();
+    createdRunIds.push(jPaused.syncRunId);
+    assert.equal(invalidationCalls, 2, "Batch dengan pausedChallenge wajib menginvalidasi cache");
+    assert.equal(fullPromoScanCalls, 0, "Seluruh POST batch wajib 0 full scan CompetitorPromotion");
+  } finally {
+    (db.competitorPromotion as unknown as { findMany: typeof db.competitorPromotion.findMany }).findMany = origPromoFindMany;
+    if (createdRunIds.length > 0) {
+      await db.scrapeError.deleteMany({ where: { runId: { in: createdRunIds } } });
+      await db.scrapeRun.deleteMany({ where: { id: { in: createdRunIds } } });
+    }
+  }
+
+  // 4. Paritas 100% SQL loadCompleteKnownSocialPostUrls vs JS isCompleteKnownSocialPost pada DB lokal nyata + kasus tepi JSON rusak
+  const ownComp = await db.competitor.findFirst({ where: { active: true }, select: { id: true } });
+  assert.ok(ownComp);
+  const edgeTs = Date.now();
+  const malformedUrl = `https://www.instagram.com/sanghyangresort/p/EdgeMalformed${edgeTs}/`;
+  const shadowedCode = `EdgeShadow${edgeTs}`;
+  const shadowedOlderUrl = `https://www.instagram.com/p/${shadowedCode}/`;
+  const shadowedNewerUrl = `https://www.instagram.com/sanghyangresort/p/${shadowedCode}/`;
+  const ttPhotoUrl = `https://www.tiktok.com/@sanghyangsparesort/photo/75553586743827${String(edgeTs).slice(-5)}`;
+  const ttVideoNoViewsUrl = `https://www.tiktok.com/@sanghyangsparesort/video/75553586743828${String(edgeTs).slice(-5)}`;
+
+  try {
+    await db.competitorPromotion.createMany({
+      data: [
+        {
+          competitorId: ownComp.id,
+          title: "Uji JSON rusak",
+          category: OWN_SOCIAL_POST_CATEGORY,
+          description: "{json-rusak-tanpa-penutup",
+          startsAt: new Date("2026-10-01T08:00:00.000Z"),
+          source: "Instagram",
+          sourceUrl: malformedUrl,
+          capturedAt: new Date("2026-11-20T08:00:00.000Z"),
+          status: "new",
+          version: 1,
+        },
+        {
+          competitorId: ownComp.id,
+          title: "Uji older complete",
+          category: OWN_SOCIAL_POST_CATEGORY,
+          description: JSON.stringify({ caption: "Lengkap lama", metrics: { likes: 10 } }),
+          startsAt: new Date("2026-10-01T08:00:00.000Z"),
+          source: "Instagram",
+          sourceUrl: shadowedOlderUrl,
+          capturedAt: new Date("2026-11-19T08:00:00.000Z"),
+          status: "new",
+          version: 1,
+        },
+        {
+          competitorId: ownComp.id,
+          title: "Uji newer incomplete",
+          category: OWN_SOCIAL_POST_CATEGORY,
+          description: JSON.stringify({ caption: "Terbaru tanpa tanggal", postDateWritten: false, metrics: { likes: 12 } }),
+          startsAt: new Date("2026-10-01T08:00:00.000Z"),
+          source: "Instagram",
+          sourceUrl: shadowedNewerUrl,
+          capturedAt: new Date("2026-11-21T08:00:00.000Z"),
+          status: "changed",
+          version: 2,
+        },
+        {
+          competitorId: ownComp.id,
+          title: "Uji TikTok photo tanpa caption",
+          category: OWN_SOCIAL_POST_CATEGORY,
+          description: JSON.stringify({ caption: "", postType: "carousel", metrics: { likes: 5 } }),
+          startsAt: new Date("2026-10-02T08:00:00.000Z"),
+          source: "TikTok",
+          sourceUrl: ttPhotoUrl,
+          capturedAt: new Date("2026-11-20T08:00:00.000Z"),
+          status: "new",
+          version: 1,
+        },
+        {
+          competitorId: ownComp.id,
+          title: "Uji TikTok video tanpa views",
+          category: OWN_SOCIAL_POST_CATEGORY,
+          description: JSON.stringify({ caption: "Video tanpa views", postType: "tiktok_video", metrics: { likes: 9, views: null } }),
+          startsAt: new Date("2026-10-02T08:00:00.000Z"),
+          source: "TikTok",
+          sourceUrl: ttVideoNoViewsUrl,
+          capturedAt: new Date("2026-11-20T08:00:00.000Z"),
+          status: "new",
+          version: 1,
+        },
+      ],
+    });
+
+    const nowMs = Date.now();
+    const [sqlKnownList, allSocialRows] = await Promise.all([
+      loadCompleteKnownSocialPostUrls(nowMs),
+      db.competitorPromotion.findMany({
+        where: {
+          category: { in: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] },
+          sourceUrl: { not: null },
+        },
+        select: { sourceUrl: true, description: true, source: true, startsAt: true, capturedAt: true, imageUrl: true },
+        orderBy: { capturedAt: "desc" },
+      }),
+    ]);
+
+    const seenKeys = new Set<string>();
+    const jsKnown = new Set<string>();
+    for (const row of allSocialRows) {
+      if (!row.sourceUrl) continue;
+      const key = instagramShortcodeFromUrl(row.sourceUrl) ?? row.sourceUrl;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      if (isCompleteKnownSocialPost(row, nowMs)) jsKnown.add(row.sourceUrl);
+    }
+
+    const sqlKnown = new Set(sqlKnownList);
+    assert.equal(sqlKnown.has(malformedUrl), false, "JSON rusak tidak boleh melempar error atau masuk knownPostUrls");
+    assert.equal(sqlKnown.has(shadowedOlderUrl), false, "baris lebih baru yang belum lengkap harus menahan baris lama ber-shortcode sama");
+    assert.equal(sqlKnown.has(shadowedNewerUrl), false, "postDateWritten=false tidak boleh masuk knownPostUrls");
+    assert.equal(sqlKnown.has(ttPhotoUrl), true, "TikTok photo dengan likes tanpa caption harus masuk knownPostUrls");
+    assert.equal(sqlKnown.has(ttVideoNoViewsUrl), false, "TikTok video tanpa views tidak boleh masuk knownPostUrls");
+    assert.deepEqual(
+      [...sqlKnown].sort(),
+      [...jsKnown].sort(),
+      "SQL loadCompleteKnownSocialPostUrls harus 100% cocok dengan JS isCompleteKnownSocialPost di seluruh baris PG lokal",
+    );
+  } finally {
+    await db.competitorPromotion.deleteMany({
+      where: { sourceUrl: { in: [malformedUrl, shadowedOlderUrl, shadowedNewerUrl, ttPhotoUrl, ttVideoNoViewsUrl] } },
+    });
+  }
+});

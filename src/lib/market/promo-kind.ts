@@ -6,11 +6,12 @@
  * sumbernya tidak tersimpan. Dipanggil di langkah "situs" pada penyegaran, jadi berjalan untuk tombol "Perbarui Semua
  * Data" dan jadwal malam.
  */
+import type { Prisma } from "@prisma/client";
 import { stripLoneSurrogates, truncateText } from "../text/safe-truncate";
 import { wibDay } from "./date-range";
 import { SOCIAL_POST_CATEGORY } from "./outlet-filters";
 import { isPlausiblePromoDay, KIND_RULES, OUR_VERSION_MARKER, parseIsoDay, PROMO_ANALYST, PROMO_KINDS, promoDayRange, type PromoKind } from "./promo-extractor";
-import { NOT_PROMO_CATEGORY } from "./promo-radar";
+import { NOT_PROMO_CATEGORY, OWN_SOCIAL_POST_CATEGORY } from "./promo-radar";
 
 /** Baris per permintaan AI; satu permintaan untuk banyak baris menghemat kuota harian. */
 const BATCH_SIZE = 25;
@@ -90,11 +91,23 @@ export function eventDatesFor(
   return { startsAt: days.startsAt!, endsAt: days.endsAt! };
 }
 
+/**
+ * Filter baris terstruktur yang belum punya `kind`: mengecualikan unggahan mentah sosmed kompetitor, unggahan akun
+ * resmi Sanghyang (`Postingan Sosmed Tayang` sudah diklasifikasi deterministik di promo-radar), baris bukan-promo,
+ * tangkapan arsip versi lama, dan kompetitor nonaktif agar tidak menarik ribuan JSON sosmed atau memboroskan kuota AI.
+ */
+export const PENDING_KIND_WHERE = {
+  kind: null,
+  category: { notIn: [NOT_PROMO_CATEGORY, SOCIAL_POST_CATEGORY, OWN_SOCIAL_POST_CATEGORY] },
+  competitor: { active: true },
+  NOT: [{ source: { contains: "(versi lama" } }, { source: { contains: "(duplikat" } }],
+} satisfies Prisma.CompetitorPromotionWhereInput;
+
 export async function classifyPromotionKinds(limit = MAX_PER_RUN): Promise<{ checked: number; promos: number; events: number; failures: string[] }> {
   const { db } = await import("../db");
   const { generateWithRetry } = await import("../gemini");
   const rows = await db.competitorPromotion.findMany({
-    where: { kind: null, category: { notIn: [NOT_PROMO_CATEGORY, SOCIAL_POST_CATEGORY] } },
+    where: PENDING_KIND_WHERE,
     select: { id: true, title: true, category: true, description: true, startsAt: true, endsAt: true, version: true, competitor: { select: { name: true } } },
     orderBy: { capturedAt: "desc" },
     take: limit,

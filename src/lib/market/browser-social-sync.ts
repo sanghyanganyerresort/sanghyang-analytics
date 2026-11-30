@@ -295,6 +295,195 @@ export function canonicalizeProfileUrl(rawUrl: string): string {
   }
 }
 
+const ALLOWED_HANDLES_TTL_MS = 60_000;
+let allowedHandlesCache: { handles: string[]; expiresAt: number } | null = null;
+let allowedHandlesInFlight: Promise<string[]> | null = null;
+
+export function clearAllowedSocialHandlesCache(): void {
+  allowedHandlesCache = null;
+  allowedHandlesInFlight = null;
+}
+
+function collectAllowedHandlesFromCompetitors(
+  rows: ReadonlyArray<{ placeId: string | null; instagramUrl: string | null; tiktokUrl: string | null }>,
+): string[] {
+  const handleSet = new Set<string>();
+  const registerHandle = (h: string | null) => {
+    if (h) handleSet.add(h.replace(/^@/, "").toLowerCase());
+  };
+
+  for (const acc of OFFICIAL_SOCIAL_ACCOUNTS as OfficialSocialAccount[]) {
+    if (acc.platform !== "instagram" && acc.platform !== "tiktok") continue;
+    registerHandle(acc.label);
+  }
+
+  for (const r of rows) {
+    if (r.placeId && OWN_PLACE_IDS.has(r.placeId)) continue;
+    for (const [platform, rawUrl] of [
+      ["instagram", r.instagramUrl],
+      ["tiktok", r.tiktokUrl],
+    ] as const) {
+      if (!rawUrl) continue;
+      const canonicalUrl = canonicalizeProfileUrl(rawUrl);
+      registerHandle(profileHandleFromUrl(canonicalUrl, platform));
+    }
+  }
+
+  return [...handleSet];
+}
+
+/**
+ * Memuat daftar handle resmi + kompetitor aktif untuk whitelist sanitasi PII komentar di POST browser-sync.
+ * Hanya menarik 3 kolom kecil dari tabel `Competitor` (~26 baris, < 4 KB) dengan cache in-memory 60 detik
+ * dan singleflight agar ratusan batch sinkronisasi berturut-turut tidak menarik tabel `CompetitorPromotion`.
+ */
+export async function loadAllowedSocialHandles(options?: { bypassCache?: boolean }): Promise<string[]> {
+  const now = Date.now();
+  if (!options?.bypassCache && allowedHandlesCache && allowedHandlesCache.expiresAt > now) {
+    return allowedHandlesCache.handles;
+  }
+  if (!options?.bypassCache && allowedHandlesInFlight) {
+    return allowedHandlesInFlight;
+  }
+
+  const loader = (async () => {
+    const rows = await db.competitor.findMany({
+      where: { active: true },
+      select: { placeId: true, instagramUrl: true, tiktokUrl: true },
+    });
+    const handles = collectAllowedHandlesFromCompetitors(rows);
+    allowedHandlesCache = { handles, expiresAt: Date.now() + ALLOWED_HANDLES_TTL_MS };
+    return handles;
+  })();
+
+  if (!options?.bypassCache) {
+    allowedHandlesInFlight = loader;
+  }
+  try {
+    return await loader;
+  } finally {
+    if (allowedHandlesInFlight === loader) {
+      allowedHandlesInFlight = null;
+    }
+  }
+}
+
+/**
+ * Mengevaluasi kelengkapan postingan (`isCompleteKnownSocialPost`) langsung di dalam PostgreSQL
+ * dan hanya mengembalikan kolom `"sourceUrl"` (tanpa menarik puluhan MB kolom `description` JSON ke Node).
+ */
+export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promise<string[]> {
+  if (typeof db.$queryRaw !== "function") {
+    // Kompatibilitas mock unit test parsial tanpa `$queryRaw`.
+    const existingSocialRows = await db.competitorPromotion.findMany({
+      where: {
+        category: { in: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] },
+        sourceUrl: { not: null },
+      },
+      select: { sourceUrl: true, description: true, source: true, startsAt: true, capturedAt: true, imageUrl: true },
+      orderBy: { capturedAt: "desc" },
+    });
+    const seenSocialKeys = new Set<string>();
+    const knownUrlSet = new Set<string>();
+    for (const row of existingSocialRows) {
+      if (!row.sourceUrl) continue;
+      const dedupKey = instagramShortcodeFromUrl(row.sourceUrl) ?? row.sourceUrl;
+      if (seenSocialKeys.has(dedupKey)) continue;
+      seenSocialKeys.add(dedupKey);
+      if (isCompleteKnownSocialPost(row, nowMs)) {
+        knownUrlSet.add(row.sourceUrl);
+      }
+    }
+    return [...knownUrlSet];
+  }
+
+  const minSocialDate = new Date(MIN_SOCIAL_EPOCH_MS);
+  const minTikTokDate = new Date(MIN_TIKTOK_EPOCH_MS);
+  const maxFutureDate = new Date(nowMs + FUTURE_SKEW_MS);
+  const fallbackDeltaSec = FALLBACK_START_DELTA_MS / 1000;
+  const reservedPaths = [...IG_RESERVED_PATHS];
+
+  const rows = await db.$queryRaw<Array<{ sourceUrl: string }>>`
+    SELECT "sourceUrl"
+    FROM (
+      SELECT DISTINCT ON (dedup_key)
+        "sourceUrl",
+        "capturedAt",
+        CASE
+          WHEN description IS NOT NULL
+            AND left(btrim(description, E' \\t\\r\\n'), 1) = '{'
+            AND pg_input_is_valid(description, 'jsonb')
+          THEN (
+            CASE
+              WHEN jsonb_typeof(description::jsonb) <> 'object' THEN FALSE
+              WHEN ((description::jsonb)->'postDateWritten') = 'false'::jsonb THEN FALSE
+              WHEN "startsAt" > ${maxFutureDate} THEN FALSE
+              WHEN (source = 'TikTok' OR strpos("sourceUrl", 'tiktok.com/') > 0) AND "startsAt" < ${minTikTokDate} THEN FALSE
+              WHEN NOT (source = 'TikTok' OR strpos("sourceUrl", 'tiktok.com/') > 0) AND "startsAt" < ${minSocialDate} THEN FALSE
+              WHEN "capturedAt" IS NOT NULL AND abs(extract(epoch FROM ("startsAt" - "capturedAt"))) < ${fallbackDeltaSec} THEN FALSE
+              WHEN NOT (source = 'TikTok' OR strpos("sourceUrl", 'tiktok.com/') > 0)
+                OR strpos("sourceUrl", '/photo/') > 0
+                OR ((description::jsonb)->'postType') = '"carousel"'::jsonb
+              THEN (
+                (jsonb_typeof((description::jsonb)->'caption') = 'string' AND ((description::jsonb)->>'caption') ~ '\\S')
+                OR jsonb_typeof((description::jsonb)->'metrics'->'views') = 'number'
+                OR jsonb_typeof((description::jsonb)->'metrics'->'likes') = 'number'
+                OR jsonb_typeof((description::jsonb)->'metrics'->'comments') = 'number'
+                OR jsonb_typeof((description::jsonb)->'metrics'->'shares') = 'number'
+                OR ("imageUrl" IS NOT NULL AND left(btrim("imageUrl", E' \\t\\r\\n'), 8) = 'https://')
+              )
+              ELSE (
+                (jsonb_typeof((description::jsonb)->'caption') = 'string' AND ((description::jsonb)->>'caption') ~ '\\S')
+                AND jsonb_typeof((description::jsonb)->'metrics'->'views') = 'number'
+              )
+            END
+          )
+          ELSE FALSE
+        END AS "isComplete"
+      FROM (
+        SELECT
+          "sourceUrl",
+          description,
+          source,
+          "startsAt",
+          "capturedAt",
+          "imageUrl",
+          COALESCE(
+            CASE
+              WHEN "sourceUrl" ~* '^https?://(?:www\\.|m\\.)?instagram\\.com/(?:([A-Za-z0-9._]{1,30})/)?(?:p|reels?)/([A-Za-z0-9_-]+)/?(?:[?#].*)?$'
+                AND NOT (
+                  COALESCE(
+                    lower((regexp_match("sourceUrl", '^https?://(?:www\\.|m\\.)?instagram\\.com/(?:([A-Za-z0-9._]{1,30})/)?(?:p|reels?)/([A-Za-z0-9_-]+)/?(?:[?#].*)?$', 'i'))[1]),
+                    ''
+                  ) = ANY(${reservedPaths}::text[])
+                )
+              THEN (regexp_match("sourceUrl", '^https?://(?:www\\.|m\\.)?instagram\\.com/(?:([A-Za-z0-9._]{1,30})/)?(?:p|reels?)/([A-Za-z0-9_-]+)/?(?:[?#].*)?$', 'i'))[2]
+              ELSE NULL
+            END,
+            "sourceUrl"
+          ) AS dedup_key
+        FROM "CompetitorPromotion"
+        WHERE category IN (${OWN_SOCIAL_POST_CATEGORY}, ${SOCIAL_POST_CATEGORY})
+          AND "sourceUrl" IS NOT NULL
+      ) AS base
+      ORDER BY dedup_key, "capturedAt" DESC
+    ) AS latest
+    WHERE "isComplete" = TRUE
+    ORDER BY "capturedAt" DESC
+  `;
+
+  const seenSocialKeys = new Set<string>();
+  const knownUrlSet = new Set<string>();
+  for (const row of rows) {
+    if (!row.sourceUrl) continue;
+    const dedupKey = instagramShortcodeFromUrl(row.sourceUrl) ?? row.sourceUrl;
+    if (seenSocialKeys.has(dedupKey)) continue;
+    seenSocialKeys.add(dedupKey);
+    knownUrlSet.add(row.sourceUrl);
+  }
+  return [...knownUrlSet];
+}
+
 export async function buildSocialSyncTargets(): Promise<{
   targets: BrowserSyncTarget[];
   allowedHandles: string[];
@@ -303,36 +492,14 @@ export async function buildSocialSyncTargets(): Promise<{
   extensionVersion: string;
 }> {
   const { manifest, extensionId } = loadExtensionManifestInfo();
-  const [rows, existingSocialRows] = await Promise.all([
+  const [rows, knownPostUrls] = await Promise.all([
     db.competitor.findMany({
       where: { active: true },
       select: { id: true, name: true, placeId: true, outlets: true, instagramUrl: true, tiktokUrl: true },
       orderBy: [{ compsetRole: "asc" }, { name: "asc" }],
     }),
-    db.competitorPromotion.findMany({
-      where: {
-        category: { in: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] },
-        sourceUrl: { not: null },
-      },
-      select: { sourceUrl: true, description: true, source: true, startsAt: true, capturedAt: true, imageUrl: true },
-      orderBy: { capturedAt: "desc" },
-    }),
+    loadCompleteKnownSocialPostUrls(),
   ]);
-
-  // Daftar URL postingan yang sudah tersimpan lengkap di DB lokal (punya caption, tanggal tayang sah, dan untuk
-  // Reels/TikTok sudah punya views) dipakai ekstensi untuk melewati postingan lama (>12) saat sinkron ulang.
-  const nowMs = Date.now();
-  const seenSocialKeys = new Set<string>();
-  const knownUrlSet = new Set<string>();
-  for (const row of existingSocialRows) {
-    if (!row.sourceUrl) continue;
-    const dedupKey = instagramShortcodeFromUrl(row.sourceUrl) ?? row.sourceUrl;
-    if (seenSocialKeys.has(dedupKey)) continue;
-    seenSocialKeys.add(dedupKey);
-    if (isCompleteKnownSocialPost(row, nowMs)) {
-      knownUrlSet.add(row.sourceUrl);
-    }
-  }
 
   const ownIdByPlace = new Map<string, string>();
   for (const r of rows) {
@@ -401,10 +568,13 @@ export async function buildSocialSyncTargets(): Promise<{
   const queueRank = (t: BrowserSyncTarget) => (t.targetType === "own" ? 0 : 2) + (t.platform === "instagram" ? 0 : 1);
   targets.sort((a, b) => queueRank(a) - queueRank(b));
 
+  const allowedHandles = [...handleSet];
+  allowedHandlesCache = { handles: allowedHandles, expiresAt: Date.now() + ALLOWED_HANDLES_TTL_MS };
+
   return {
     targets,
-    allowedHandles: [...handleSet],
-    knownPostUrls: [...knownUrlSet],
+    allowedHandles,
+    knownPostUrls,
     extensionId,
     extensionVersion: manifest.version,
   };
@@ -633,11 +803,27 @@ type SocialDbClient = typeof db | Prisma.TransactionClient;
 
 const SOCIAL_SYNC_LOCK_NAMESPACE = 20261125;
 
+const EXISTING_SOCIAL_PROMOTION_SELECT = {
+  id: true,
+  sourceUrl: true,
+  description: true,
+  startsAt: true,
+  source: true,
+  category: true,
+  kind: true,
+  imageUrl: true,
+  version: true,
+} as const;
+
 async function resolveCompetitorIdForOutlet(
   outletKey: OutletKey,
   client: SocialDbClient = db,
+  ownIdByPlace?: ReadonlyMap<string, string>,
 ): Promise<string | null> {
   const placeId = OUTLET_PLACE_IDS[outletKey];
+  if (ownIdByPlace) {
+    return ownIdByPlace.get(placeId) ?? ownIdByPlace.get(OUTLET_PLACE_IDS.resort) ?? null;
+  }
   const row = await client.competitor.findFirst({
     where: { placeId, active: true },
     select: { id: true },
@@ -672,6 +858,7 @@ export async function findExistingSocialPromotion(
     return client.competitorPromotion.findFirst({
       where: { ...baseWhere, sourceUrl: params.sourceUrl },
       orderBy: [{ capturedAt: "desc" }, { version: "desc" }],
+      select: EXISTING_SOCIAL_PROMOTION_SELECT,
     });
   }
 
@@ -687,6 +874,7 @@ export async function findExistingSocialPromotion(
       ],
     },
     orderBy: [{ capturedAt: "desc" }, { version: "desc" }],
+    select: EXISTING_SOCIAL_PROMOTION_SELECT,
   });
 
   const matched = candidates.filter(
@@ -799,7 +987,18 @@ function mergeOwnPostIdentity(
 async function resolveActiveRun(syncRunId: string | null) {
   const log = createScrapeLog(db);
   if (syncRunId) {
-    const existing = await db.scrapeRun.findUnique({ where: { id: syncRunId } });
+    const existing = await db.scrapeRun.findUnique({
+      where: { id: syncRunId },
+      select: {
+        id: true,
+        sourceId: true,
+        finishedAt: true,
+        recordsDiscovered: true,
+        recordsSaved: true,
+        duplicates: true,
+        errors: true,
+      },
+    });
     if (existing && !existing.finishedAt) {
       return { log, run: existing };
     }
@@ -822,6 +1021,35 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
   let batchErrors = 0;
 
   try {
+    // Cache lookup kompetitor & outlet milik sendiri sekali per batch agar loop 25 post tidak mengulang 25-50 query DB.
+    const hasOwnPosts = payload.posts.some((p) => p.targetType === "own");
+    const requestedCompIds = [
+      ...new Set(
+        payload.posts
+          .filter((p) => p.targetType === "competitor" && p.competitorId)
+          .map((p) => p.competitorId!),
+      ),
+    ];
+    const [ownCompetitors, activeCompetitors] = await Promise.all([
+      hasOwnPosts
+        ? db.competitor.findMany({
+            where: { placeId: { in: [...OWN_PLACE_IDS] }, active: true },
+            select: { id: true, placeId: true },
+          })
+        : Promise.resolve([]),
+      requestedCompIds.length > 0
+        ? db.competitor.findMany({
+            where: { id: { in: requestedCompIds }, active: true },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const ownIdByPlace = new Map<string, string>();
+    for (const row of ownCompetitors) {
+      if (row.placeId) ownIdByPlace.set(row.placeId, row.id);
+    }
+    const activeCompIds = new Set(activeCompetitors.map((c) => c.id));
+
     for (const post of payload.posts) {
       itemsFound += 1 + post.comments.length;
       const sourceLabel = post.platform === "tiktok" ? "TikTok" : "Instagram";
@@ -849,7 +1077,7 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
           const effectiveCaption = post.caption || prevCaption;
 
           const merged = mergeOwnPostIdentity(post, prevJson, existing?.sourceUrl ?? null, effectiveCaption);
-          const ownCompetitorId = await resolveCompetitorIdForOutlet(merged.outletKey, tx);
+          const ownCompetitorId = await resolveCompetitorIdForOutlet(merged.outletKey, tx, ownIdByPlace);
           if (!ownCompetitorId) return null;
 
           // Chat WA diisi tim, bukan hasil sinkron, jadi selalu dipertahankan.
@@ -924,6 +1152,7 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
                 status: "new",
                 version: 1,
               },
+              select: { id: true },
             });
           }
           return { competitorId: ownCompetitorId, sourceUrl: merged.sourceUrl };
@@ -933,21 +1162,17 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
         commentSourceUrl = ownResult.sourceUrl;
         postsSaved++;
       } else if (post.competitorId) {
-        const compLockKey = `comp:${post.competitorId}:${post.platform}:${instagramShortcodeFromUrl(post.sourceUrl) ?? post.sourceUrl}`;
+        if (!activeCompIds.has(post.competitorId)) continue;
+        const compId = post.competitorId;
+        const compLockKey = `comp:${compId}:${post.platform}:${instagramShortcodeFromUrl(post.sourceUrl) ?? post.sourceUrl}`;
         const compResult = await db.$transaction(async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SOCIAL_SYNC_LOCK_NAMESPACE}::int4, hashtext(${compLockKey}))`;
-
-          const comp = await tx.competitor.findFirst({
-            where: { id: post.competitorId!, active: true },
-            select: { id: true, outlets: true },
-          });
-          if (!comp) return null;
 
           const existing = await findExistingSocialPromotion(
             {
               sourceUrl: post.sourceUrl,
               platform: post.platform,
-              competitorId: comp.id,
+              competitorId: compId,
             },
             tx,
           );
@@ -1002,7 +1227,7 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
           } else {
             await tx.competitorPromotion.create({
               data: {
-                competitorId: comp.id,
+                competitorId: compId,
                 title: firstLine,
                 category: SOCIAL_POST_CATEGORY,
                 description: compPayloadDescription,
@@ -1014,6 +1239,7 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
                 status: "new",
                 version: 1,
               },
+              select: { id: true },
             });
           }
           return { sourceUrl: existing?.sourceUrl ?? post.sourceUrl };
@@ -1113,6 +1339,7 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
           duplicates: { increment: commentsSkipped },
           errors: { increment: batchErrors },
         },
+        select: { id: true },
       });
     }
 

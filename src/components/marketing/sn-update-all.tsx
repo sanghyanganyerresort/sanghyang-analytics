@@ -299,7 +299,7 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
 
   useEffect(() => {
     let live = true;
-    fetch("/api/admin/scraping", { cache: "no-store" })
+    fetch("/api/admin/scraping?lite=1", { cache: "no-store" })
       .then(async (r) => {
         const json = (await r.json().catch(() => null)) as (PanelInfo & { error?: string }) | null;
         if (!r.ok || !json) throw marketingApiErrorFromResponse(r.status, json?.error);

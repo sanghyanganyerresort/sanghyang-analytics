@@ -6,8 +6,50 @@ import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/m
 import { generateInsights, INSIGHT_STATUSES, INSIGHT_TYPES } from "@/lib/market/insights";
 import type { GeneratedInsight } from "@/lib/market/insights";
 import { insightFingerprint, insightRepository } from "@/lib/market/insight-repository";
+import { GUEST_REVIEWS_ONLY } from "@/lib/market/outlet-filters";
 import { NOT_OWN_PROMO } from "@/lib/market/own-promos";
+import { NOT_PROMO_CATEGORY } from "@/lib/market/promo-radar";
 import { COMPARABLE_RATE_WHERE } from "@/lib/market/rate-basis";
+
+const DAY_MS = 86_400_000;
+const INSIGHTS_LOOKBACK_DAYS = 90;
+const INSIGHTS_MAX_ROWS_PER_SOURCE = 100;
+
+async function loadInsightsSourceData(now = new Date()) {
+  const since = new Date(now.getTime() - INSIGHTS_LOOKBACK_DAYS * DAY_MS);
+  const [items, prices, promotions, reviews] = await Promise.all([
+    db.marketItem.findMany({
+      where: { createdAt: { gte: since } },
+      select: { createdAt: true, kind: true, description: true },
+      orderBy: { createdAt: "desc" },
+      take: INSIGHTS_MAX_ROWS_PER_SOURCE,
+    }),
+    db.competitorPriceSnapshot.findMany({
+      where: { ...COMPARABLE_RATE_WHERE, observedAt: { gte: since } },
+      select: { observedAt: true, source: true, roomName: true, packageName: true, price: true, competitorId: true },
+      orderBy: { observedAt: "desc" },
+      take: INSIGHTS_MAX_ROWS_PER_SOURCE,
+    }),
+    db.competitorPromotion.findMany({
+      where: {
+        ...NOT_OWN_PROMO,
+        competitor: { ...NOT_OWN_PROMO.competitor, active: true },
+        category: { not: NOT_PROMO_CATEGORY },
+        capturedAt: { gte: since },
+      },
+      select: { capturedAt: true, source: true, title: true },
+      orderBy: { capturedAt: "desc" },
+      take: INSIGHTS_MAX_ROWS_PER_SOURCE,
+    }),
+    db.competitorReview.findMany({
+      where: { archivedAt: null, ...GUEST_REVIEWS_ONLY, capturedAt: { gte: since } },
+      select: { capturedAt: true, source: true, text: true, sentiment: true },
+      orderBy: { capturedAt: "desc" },
+      take: INSIGHTS_MAX_ROWS_PER_SOURCE,
+    }),
+  ]);
+  return { items, prices, promotions, reviews };
+}
 
 const valid = (value: unknown, values: readonly string[]) =>
   value === undefined || (typeof value === "string" && values.includes(value));
@@ -44,15 +86,7 @@ export async function createInsightsPost(
   } = {
     repository: insightRepository,
     generate: generateInsights,
-    findData: async () => {
-      const [items, prices, promotions, reviews] = await Promise.all([
-        db.marketItem.findMany({ orderBy: { createdAt: "desc" } }),
-        db.competitorPriceSnapshot.findMany({ where: COMPARABLE_RATE_WHERE, orderBy: { observedAt: "desc" } }),
-        db.competitorPromotion.findMany({ where: NOT_OWN_PROMO, orderBy: { capturedAt: "desc" } }),
-        db.competitorReview.findMany({ where: { archivedAt: null }, orderBy: { capturedAt: "desc" } }),
-      ]);
-      return { items, prices, promotions, reviews };
-    },
+    findData: () => loadInsightsSourceData(),
   },
 ) {
   const refused = await requireMarketingApiAccess(deps.checkAccess);

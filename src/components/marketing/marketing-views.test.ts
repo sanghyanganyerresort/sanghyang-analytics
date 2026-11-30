@@ -256,6 +256,8 @@ describe("Marketing clients HTTP 401 session-expired handling", () => {
     const btnProps = { onFinished: vi.fn() };
     renderWithHooks(SnUpdateAllButton, btnProps);
     await flushEffects();
+    const fetchCalls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    expect(fetchCalls).toContain("/api/admin/scraping?lite=1");
     const btnTree = renderWithHooks(SnUpdateAllButton, btnProps);
     const btnText = collectText(btnTree);
     expect(btnText).toContain("Sesi login telah berakhir. Silakan login ulang.");

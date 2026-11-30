@@ -18,7 +18,10 @@ import {
   isOwnPromoItem,
   isPromoWithinRecencyWindow,
   mergePromoCaptures,
+  NOT_PROMO_CATEGORY,
+  OWN_SOCIAL_POST_CATEGORY,
   platformOf,
+  PROMO_MAX_AGE_DAYS,
   startDateWritten,
   type PromoPlatform,
 } from '@/lib/market/promo-radar';
@@ -141,6 +144,7 @@ async function buildSummaryPayload({
   const range: DayRange = customRange ?? presetRange(period, now);
   const periodStart = range.from;
   const periodEnd = range.to;
+  const promoRecencyCutoff = new Date(range.to.getTime() - PROMO_MAX_AGE_DAYS * 86_400_000);
 
   // Kueri paralel penuh sejak awal (menghilangkan waterfall serial & menggabungkan evidence/sub-loader ter-cache).
   const [
@@ -161,9 +165,10 @@ async function buildSummaryPayload({
     specsMap,
     dynamicMenusMap,
   ] = await Promise.all([
-    // 1. Market items: terbit di periode, atau acaranya berlangsung di periode sampai sebulan sesudahnya
+    // 1. Market items relevan saja: terbit di periode, atau acaranya berlangsung di periode sampai sebulan sesudahnya
     db.marketItem.findMany({
       where: {
+        readStatus: 'relevan',
         OR: [
           { createdAt: { gte: periodStart, lte: periodEnd } },
           { article: { publishedAt: { gte: periodStart, lte: periodEnd } } },
@@ -273,10 +278,27 @@ async function buildSummaryPayload({
       orderBy: [{ observedAt: 'desc' }, { roomName: 'asc' }, { packageName: 'asc' }, { checkIn: 'asc' }, { source: 'asc' }],
     }),
 
-    // 5. Promosi kompetitor & Sanghyang yang mungkin berjalan atau segera datang di rentang; disaring tepat dengan
-    //    promoInRange sesudah kueri.
+    // 5. Promosi kompetitor & Sanghyang aktif yang mungkin berjalan atau segera datang di rentang; baris bukan-promo,
+    //    catatan tim internal, tangkapan arsip lama, dan postingan sosmed di luar jendela kebaruan 90 hari disaring di SQL.
     db.competitorPromotion.findMany({
-      where: promoRangeWhere(range),
+      where: {
+        AND: [
+          promoRangeWhere(range),
+          {
+            category: { not: NOT_PROMO_CATEGORY },
+            source: { not: OWN_TEAM_SOURCE },
+            competitor: { active: true },
+            NOT: [{ source: { contains: '(versi lama' } }, { source: { contains: '(duplikat' } }],
+          },
+          {
+            OR: [
+              { category: { notIn: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] } },
+              { endsAt: { gte: promoRecencyCutoff } },
+              { endsAt: null, startsAt: { gte: promoRecencyCutoff } },
+            ],
+          },
+        ],
+      },
       select: {
         id: true,
         competitorId: true,

@@ -138,12 +138,12 @@ test("E1 #40: prompt membaca takarir unggahan mentah, bukan JSON mentahnya", asy
   assert.doesNotMatch(item.ringkasan, /"metrics"|"postType"/);
 });
 
-test("E1: antrean kategori dibaca per halaman dan berhenti begitu batas per putaran terpenuhi, tanpa melewatkan kandidat (DB lokal)", async () => {
+test("E1: antrean kategori dibaca per halaman pada jendela tampil 90 hari (tanpa memindai ribuan arsip sosmed lawas) dan berhenti begitu batas terpenuhi (DB lokal)", async () => {
   const { db } = await import("../../src/lib/db");
-  const { isTypeCandidate, pendingTypeCandidates } = await import("../../src/lib/market/promo-type-classifier");
-  const { NOT_PROMO_CATEGORY } = await import("../../src/lib/market/promo-radar");
+  const { isTypeCandidate, pendingTypeCandidates, pendingTypeWhere } = await import("../../src/lib/market/promo-type-classifier");
   const { OWN_TEAM_SOURCE } = await import("../../src/lib/market/own-promos");
-  const shownWhere = { category: { not: NOT_PROMO_CATEGORY }, source: { not: OWN_TEAM_SOURCE }, competitor: { active: true } };
+  const now = new Date();
+  const baseWhere = pendingTypeWhere(OWN_TEAM_SOURCE, now);
   const rollback = new Error("transaksi uji dibatalkan");
   try {
     await db.$transaction(
@@ -151,30 +151,37 @@ test("E1: antrean kategori dibaca per halaman dan berhenti begitu batas per puta
         // Kandidat dibuat di dalam transaksi yang dibatalkan: kategori tiga promo tampil dikosongkan sementara, sehingga
         // tes tidak bergantung pada ada tidaknya antrean di DB dan tidak mengubah data.
         const shown = await tx.competitorPromotion.findMany({
-          where: { ...shownWhere, kind: "promo", promotionType: { not: null } },
+          where: { ...baseWhere, promotionType: { not: null }, kind: "promo" },
           select: { id: true },
           orderBy: [{ capturedAt: "desc" }, { id: "asc" }],
           take: 3,
         });
         assert.ok(shown.length >= 2, `DB memuat promo tampil berkategori (${shown.length})`);
         await tx.competitorPromotion.updateMany({ where: { id: { in: shown.map((r) => r.id) } }, data: { promotionType: null } });
-        // Acuan: seluruh antrean dalam satu kueri dengan urutan yang sama (tangkapan terbaru dulu, lalu id).
-        const all = await tx.competitorPromotion.findMany({
-          where: { ...shownWhere, promotionType: null },
-          select: { id: true, title: true, category: true, description: true, details: true, terms: true, price: true, discount: true, source: true, sourceUrl: true, kind: true },
-          orderBy: [{ capturedAt: "desc" }, { id: "asc" }],
-        });
+        // Acuan: seluruh antrean dalam jendela tampil (90 hari + kartu situs aktif), bukan arsip sosmed 2014-2025.
+        const [all, totalUnfilteredPending] = await Promise.all([
+          tx.competitorPromotion.findMany({
+            where: baseWhere,
+            select: { id: true, title: true, category: true, description: true, details: true, terms: true, price: true, discount: true, source: true, sourceUrl: true, kind: true },
+            orderBy: [{ capturedAt: "desc" }, { id: "asc" }],
+          }),
+          tx.competitorPromotion.count({ where: { promotionType: null } }),
+        ]);
+        assert.ok(all.length < totalUnfilteredPending, `filter 90 hari memangkas antrean (${all.length} vs ${totalUnfilteredPending} total)`);
         const candidates = all.filter(isTypeCandidate);
         assert.ok(candidates.length >= 2, `antrean berisi kandidat kategori (${candidates.length} dari ${all.length} baris tertunda)`);
         // Ukuran halaman dari isi antrean supaya antrean selalu terbagi beberapa halaman.
         const pageSize = Math.max(1, Math.ceil(all.length / 10));
-        const small = await pendingTypeCandidates(2, pageSize, tx);
+        const small = await pendingTypeCandidates(2, pageSize, tx, { now });
         assert.deepEqual(small.rows.map((r) => r.id), candidates.slice(0, 2).map((r) => r.id));
         const secondAt = all.findIndex((r) => r.id === candidates[1].id);
         assert.equal(small.scanned, Math.min(all.length, Math.ceil((secondAt + 1) / pageSize) * pageSize), "berhenti di halaman kandidat kedua");
         // Kandidat di halaman belakang tetap terbaca bila batasnya cukup: tidak ada baris yang seharusnya tampil terbuang.
-        const every = await pendingTypeCandidates(candidates.length, pageSize, tx);
+        const every = await pendingTypeCandidates(candidates.length, pageSize, tx, { now, maxScanned: all.length + pageSize });
         assert.deepEqual(every.rows.map((r) => r.id), candidates.map((r) => r.id));
+        // Batas pengaman maxScanned mencegah full-table scan walau antrean membengkak.
+        const capped = await pendingTypeCandidates(candidates.length + 50, pageSize, tx, { now, maxScanned: Math.min(20, all.length) });
+        assert.ok(capped.scanned <= Math.min(20, all.length), `maxScanned membatasi pemindaian (${capped.scanned})`);
         throw rollback;
       },
       { timeout: 60_000 },

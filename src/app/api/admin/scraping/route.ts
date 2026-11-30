@@ -110,21 +110,56 @@ export function createAdminScrapingHandlers({
 
   return {
     // Hanya membaca: panel tetap terbuka di lingkungan yang menolak tulis. Sumber berita disiapkan oleh aksi yang menulis (POST).
-    async GET() {
+    async GET(request?: Request) {
       const refused = await requireMarketingApiAccess(checkAccess);
       if (refused) return refused;
 
+      if (consumePendingRefreshRevalidation()) {
+        invalidateMarketRefreshCaches();
+      }
+
+      // Mode ringan (?lite=1) dipakai tombol "Perbarui Semua Data" saat mount: tidak memukul DB maupun GitHub API.
+      const isLite = request ? new URL(request.url).searchParams.get("lite") === "1" : false;
+      if (isLite) {
+        return Response.json({
+          manualRunAvailable: manualRunAvailable(),
+          localRefresh,
+          refresh: currentRefresh(),
+        });
+      }
+
       const { db } = await import("@/lib/db");
+      const rateWhere = { packageName: HOTEL_PACKAGE_NAME };
+      const since = (newest: Date) => ({ gt: new Date(newest.getTime() - RATE_BATCH_WINDOW_MS) });
+      const [newestOwn, newestPerCompetitor] = await Promise.all([
+        db.sanghyangPriceSnapshot.aggregate({ where: rateWhere, _max: { observedAt: true } }),
+        db.competitorPriceSnapshot.groupBy({ by: ["competitorId"], where: rateWhere, _max: { observedAt: true } }),
+      ]);
+      const competitorBatches = newestPerCompetitor.flatMap((g) =>
+        g._max.observedAt ? [{ competitorId: g.competitorId, observedAt: since(g._max.observedAt) }] : [],
+      );
       const [sanghyangRates, competitorRates] = await Promise.all([
-        db.sanghyangPriceSnapshot.findMany({
-          where: { packageName: HOTEL_PACKAGE_NAME },
-          orderBy: { observedAt: "desc" },
-        }),
-        db.competitorPriceSnapshot.findMany({
-          where: { packageName: HOTEL_PACKAGE_NAME },
-          include: { competitor: { select: { name: true } } },
-          orderBy: { observedAt: "desc" },
-        }),
+        newestOwn._max.observedAt
+          ? db.sanghyangPriceSnapshot.findMany({
+              where: { ...rateWhere, observedAt: since(newestOwn._max.observedAt) },
+              select: { price: true, currency: true, checkIn: true, observedAt: true, sourceUrl: true },
+              orderBy: { observedAt: "desc" },
+            })
+          : [],
+        competitorBatches.length
+          ? db.competitorPriceSnapshot.findMany({
+              where: { ...rateWhere, OR: competitorBatches },
+              select: {
+                price: true,
+                currency: true,
+                checkIn: true,
+                observedAt: true,
+                sourceUrl: true,
+                competitor: { select: { name: true } },
+              },
+              orderBy: { observedAt: "desc" },
+            })
+          : [],
       ]);
 
       const hotelRates = latestRateBatch([
@@ -153,10 +188,6 @@ export function createAdminScrapingHandlers({
             (error: unknown) => ({ configured: true, latest: null, error: (error as Error).message }),
           )
         : { configured: false, latest: null, error: null };
-
-      if (consumePendingRefreshRevalidation()) {
-        invalidateMarketRefreshCaches();
-      }
 
       return Response.json({
         sources: (await sources()).map(publicSource),

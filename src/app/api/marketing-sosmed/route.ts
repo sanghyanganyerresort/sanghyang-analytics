@@ -79,15 +79,68 @@ const SOSMED_CHUNK_SIZE = 400;
 /** Bentuk data cache berubah (sumber, gambar, jam tayang): entri lama dengan kunci tanpa versi tidak dibaca lagi. */
 const SOSMED_CACHE_VERSION = "feed-v2";
 
+interface SosmedDbPostRow {
+  id: string;
+  title: string;
+  description: string | null;
+  startsAt: Date;
+  source: string;
+  sourceUrl: string | null;
+  imageUrl: string | null;
+  createdAt: Date;
+  capturedAt: Date;
+}
+
 async function queryCombinedSosmedPosts(): Promise<SocialFeedPost[]> {
-  // 1. Postingan akun resmi yang tersimpan: sinkron ekstensi (dengan angka pengikut saat itu) dan isian tim.
-  const dbPosts = await db.competitorPromotion.findMany({
-    where: { category: "Postingan Sosmed Tayang" },
-    orderBy: [{ startsAt: "desc" }, { capturedAt: "desc" }],
-    select: { id: true, title: true, description: true, startsAt: true, source: true, sourceUrl: true, imageUrl: true, createdAt: true, capturedAt: true },
-  });
+  // 1. Postingan akun resmi yang tersimpan: deduplikasi per sourceUrl & pangkas blob `audit` di PostgreSQL
+  // karena `parseStoredSocialPost` selalu menghitung ulang `audit` secara deterministik (hemat ~51% egress description).
+  const dbPosts: SosmedDbPostRow[] =
+    typeof db.$queryRaw === "function"
+      ? await db.$queryRaw<SosmedDbPostRow[]>`
+          SELECT id, title, description, "startsAt", source, "sourceUrl", "imageUrl", "createdAt", "capturedAt"
+          FROM (
+            SELECT DISTINCT ON ("sourceUrl")
+              id,
+              title,
+              CASE
+                WHEN description IS NOT NULL
+                  AND left(btrim(description, E' \\t\\r\\n'), 1) = '{'
+                  AND pg_input_is_valid(description, 'jsonb')
+                THEN ((description::jsonb) - 'audit')::text
+                ELSE description
+              END AS description,
+              "startsAt",
+              source,
+              "sourceUrl",
+              "imageUrl",
+              "createdAt",
+              "capturedAt"
+            FROM "CompetitorPromotion"
+            WHERE category = 'Postingan Sosmed Tayang'
+              AND "sourceUrl" IS NOT NULL
+            ORDER BY "sourceUrl", "capturedAt" DESC, "startsAt" DESC
+          ) AS latest
+          ORDER BY "startsAt" DESC, "capturedAt" DESC
+        `
+      : latestCapturePerPost(
+          await db.competitorPromotion.findMany({
+            where: { category: "Postingan Sosmed Tayang", sourceUrl: { not: null } },
+            orderBy: [{ startsAt: "desc" }, { capturedAt: "desc" }],
+            select: {
+              id: true,
+              title: true,
+              description: true,
+              startsAt: true,
+              source: true,
+              sourceUrl: true,
+              imageUrl: true,
+              createdAt: true,
+              capturedAt: true,
+            },
+          }),
+        );
   const parsedWithCollab: SocialFeedPost[] = [];
-  for (const row of latestCapturePerPost(dbPosts)) {
+  for (const row of dbPosts) {
     const parsed = parseStoredSocialPost(row);
     if (!parsed) continue;
     parsedWithCollab.push(storedFeedPost(parsed, { imageUrl: row.imageUrl, collabAccounts: parseCollabAccounts(row.description) }));
@@ -262,6 +315,7 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
     // Baris registri outlet itu sendiri. Pencarian nama "Sanghyang" dulu selalu mengembalikan baris resort.
     const competitor = await db.competitor.findFirst({
       where: { placeId: OUTLET_PLACE_IDS[validatedOutlet] },
+      select: { id: true },
     });
 
     if (!competitor) {
@@ -281,6 +335,7 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
         : await db.competitorPromotion.findFirst({
             where: { sourceUrl: cleanPostUrl, category: "Postingan Sosmed Tayang" },
             orderBy: [{ capturedAt: "desc" }, { version: "desc" }],
+            select: { id: true, description: true, version: true },
           });
 
     let prevMeta: Record<string, unknown> = {};
@@ -330,7 +385,10 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
           { status: 409 },
         );
       }
-      savedPromotion = await db.competitorPromotion.findUniqueOrThrow({ where: { id: existing.id } });
+      savedPromotion = await db.competitorPromotion.findUniqueOrThrow({
+        where: { id: existing.id },
+        select: { id: true, createdAt: true, version: true },
+      });
     } else {
       // OCC Insert: version 1
       savedPromotion = await db.competitorPromotion.create({
@@ -346,6 +404,7 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
           status: "new",
           version: 1,
         },
+        select: { id: true, createdAt: true, version: true },
       });
     }
 

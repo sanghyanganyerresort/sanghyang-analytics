@@ -88,3 +88,36 @@ test("GET /api/market-intelligence/refresh membilas cache sekali setelah pembaru
   const forcedBody = (await forced.json()) as { revalidated: boolean };
   assert.equal(forcedBody.revalidated, true, "parameter ?revalidate=1 memaksa bilas cache di Route Handler aktif");
 });
+
+test("GET /api/admin/scraping?lite=1 mengembalikan status ringkas tanpa memukul DB maupun GitHub API", async () => {
+  let sourcesCalled = 0;
+  let runsCalled = 0;
+  let githubCalled = 0;
+  const { GET } = createAdminScrapingHandlers({
+    checkAccess: async () => null,
+    getEnabledSources: async () => {
+      sourcesCalled++;
+      return [];
+    },
+    listRecentRuns: async () => {
+      runsCalled++;
+      return [];
+    },
+    githubActions: {
+      configured: true,
+      dispatch: async () => undefined,
+      latestRun: async () => {
+        githubCalled++;
+        return null;
+      },
+    },
+  });
+  const res = await GET(new Request("http://127.0.0.1:3001/api/admin/scraping?lite=1"));
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { manualRunAvailable: boolean; refresh: unknown; hotelRates?: unknown };
+  assert.equal(typeof body.manualRunAvailable, "boolean");
+  assert.equal("hotelRates" in body, false, "mode lite tidak memuat riwayat hotelRates");
+  assert.equal(sourcesCalled, 0, "mode lite tidak memanggil getEnabledSources");
+  assert.equal(runsCalled, 0, "mode lite tidak memanggil listRecentRuns");
+  assert.equal(githubCalled, 0, "mode lite tidak memanggil GitHub API");
+});

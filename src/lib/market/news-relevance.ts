@@ -270,23 +270,39 @@ interface Candidate {
 }
 
 /** Kandidat: berita Google News yang lolos saringan kata kunci, belum dibaca atau gagal dibaca beberapa hari lalu. */
-async function loadCandidates(limit: number, now: Date): Promise<Candidate[]> {
-  const { db } = await import("../db");
-  const rows = await db.marketItem.findMany({
-    where: {
-      article: { canonicalUrl: { startsWith: "https://news.google.com/" }, publishedAt: { gte: new Date(now.getTime() - CANDIDATE_DAYS * DAY_MS) } },
-      OR: [{ readAt: null }, { readStatus: "tidak_terbaca", readAt: { lt: new Date(now.getTime() - UNREADABLE_RETRY_DAYS * DAY_MS) } }],
-    },
-    select: { id: true, version: true, description: true, article: { select: { title: true, publishedAt: true, publisherUrl: true } } },
-    orderBy: { article: { publishedAt: "desc" } },
-  });
-  return rows
-    .filter((r) => isMarketRelevant({ title: r.article.title, text: (r.description ?? "").replace(/<[^>]+>/g, " ") }))
-    .slice(0, limit)
-    .map((r) => {
-      const { title, publisher } = splitNewsTitle(r.article.title);
-      return { id: r.id, version: r.version, title, publisher: publisher ?? "", publisherUrl: r.article.publisherUrl, publishedAt: r.article.publishedAt ?? now };
+export async function loadCandidateNews(
+  limit: number,
+  now: Date,
+  client?: Pick<Prisma.TransactionClient, "marketItem">,
+): Promise<Candidate[]> {
+  const db = client ?? (await import("../db")).db;
+  const pageSize = Math.min(100, Math.max(limit * 2, 60));
+  const maxScan = Math.max(limit * 6, 240);
+  const where: Prisma.MarketItemWhereInput = {
+    article: { canonicalUrl: { startsWith: "https://news.google.com/" }, publishedAt: { gte: new Date(now.getTime() - CANDIDATE_DAYS * DAY_MS) } },
+    OR: [{ readAt: null }, { readStatus: "tidak_terbaca", readAt: { lt: new Date(now.getTime() - UNREADABLE_RETRY_DAYS * DAY_MS) } }],
+  };
+  const out: Candidate[] = [];
+  let scanned = 0;
+  for (let skip = 0; out.length < limit && scanned < maxScan; skip += pageSize) {
+    const take = Math.min(pageSize, maxScan - scanned);
+    const page = await db.marketItem.findMany({
+      where,
+      select: { id: true, version: true, description: true, article: { select: { title: true, publishedAt: true, publisherUrl: true } } },
+      orderBy: [{ article: { publishedAt: "desc" } }, { id: "asc" }],
+      skip,
+      take,
     });
+    scanned += page.length;
+    for (const r of page) {
+      if (!isMarketRelevant({ title: r.article.title, text: (r.description ?? "").replace(/<[^>]+>/g, " ") })) continue;
+      const { title, publisher } = splitNewsTitle(r.article.title);
+      out.push({ id: r.id, version: r.version, title, publisher: publisher ?? "", publisherUrl: r.article.publisherUrl, publishedAt: r.article.publishedAt ?? now });
+      if (out.length >= limit) break;
+    }
+    if (page.length < take) break;
+  }
+  return out;
 }
 
 /** Lokasi Sanghyang (nama, alamat, koordinat) dari data kompset, sumber yang sama dengan jarak pesaing. */
@@ -343,7 +359,7 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
   const { readPublisherArticle } = await import("./news-reader");
   const { generateWithRetry } = await import("../gemini");
   const { straightLineKm, GoogleVerificationError } = await import("./competitor-discovery");
-  const [site, outlets, candidates] = await Promise.all([loadSite(), loadOutlets(), loadCandidates(options.limit ?? 40, now)]);
+  const [site, outlets, candidates] = await Promise.all([loadSite(), loadOutlets(), loadCandidateNews(options.limit ?? 40, now)]);
   const run: NewsReadRun = {
     candidates: candidates.length,
     read: 0,

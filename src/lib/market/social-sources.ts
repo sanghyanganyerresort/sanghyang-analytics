@@ -124,7 +124,7 @@ export function socialSourceStatuses(env: Record<string, string | undefined>, ta
   ];
 }
 
-function accountKeyFromPost(row: {
+export function accountKeyFromPost(row: {
   source: string;
   competitorId: string;
   sourceUrl: string | null;
@@ -149,38 +149,103 @@ function accountKeyFromPost(row: {
   return `${row.source}:${row.competitorId}`;
 }
 
+interface SocialTargetsAggregateRow {
+  instagram_posts: number;
+  tiktok_posts: number;
+  tracked_accounts: number;
+  latest_captured_at: Date | null;
+}
+
 /** Hitungan target dan ringkasan sinkronisasi Ekstensi Chrome dari DB lokal untuk socialSourceStatuses & scrapeSocialBuzz. */
 export async function countSocialTargets(): Promise<SocialTargets> {
   const { db } = await import("../db");
-  const [tiktokVideos, syncedPosts, latestSocialRun] = await Promise.all([
+  const [tiktokVideos, latestSocialRun, aggregate] = await Promise.all([
     db.competitorPromotion.count({
       where: { sourceUrl: { contains: "tiktok.com/@" }, AND: { sourceUrl: { contains: "/video/" } } },
-    }),
-    db.competitorPromotion.findMany({
-      where: {
-        category: { in: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] },
-        source: { in: ["Instagram", "TikTok"] },
-      },
-      select: { source: true, competitorId: true, sourceUrl: true, capturedAt: true, description: true },
     }),
     db.scrapeRun.findFirst({
       where: { job: "social", recordsSaved: { gt: 0 } },
       orderBy: { startedAt: "desc" },
       select: { status: true, startedAt: true, finishedAt: true },
     }),
+    typeof db.$queryRaw === "function"
+      ? db.$queryRaw<SocialTargetsAggregateRow[]>`
+          SELECT
+            COUNT(*) FILTER (WHERE source = 'Instagram')::int AS instagram_posts,
+            COUNT(*) FILTER (WHERE source = 'TikTok')::int AS tiktok_posts,
+            COUNT(DISTINCT account_key)::int AS tracked_accounts,
+            MAX("capturedAt") AS latest_captured_at
+          FROM (
+            SELECT
+              source,
+              "capturedAt",
+              COALESCE(
+                CASE
+                  WHEN description IS NOT NULL
+                    AND left(btrim(description, E' \\t\\r\\n'), 1) = '{'
+                    AND pg_input_is_valid(description, 'jsonb')
+                  THEN (
+                    CASE
+                      WHEN jsonb_typeof((description::jsonb)->'account') = 'string'
+                        AND btrim((description::jsonb)->>'account', E' \\t\\r\\n') <> ''
+                      THEN source || ':' || lower(regexp_replace(btrim((description::jsonb)->>'account', E' \\t\\r\\n'), '^@', ''))
+                      ELSE NULL
+                    END
+                  )
+                  ELSE NULL
+                END,
+                CASE
+                  WHEN "sourceUrl" IS NOT NULL AND "sourceUrl" ~* 'instagram\\.com/([A-Za-z0-9._]{1,30})/(?:p|reels?)/'
+                  THEN 'Instagram:' || lower((regexp_match("sourceUrl", 'instagram\\.com/([A-Za-z0-9._]{1,30})/(?:p|reels?)/', 'i'))[1])
+                  WHEN "sourceUrl" IS NOT NULL AND "sourceUrl" ~* 'tiktok\\.com/@([A-Za-z0-9._-]+)/(?:video|photo)/'
+                  THEN 'TikTok:' || lower((regexp_match("sourceUrl", 'tiktok\\.com/@([A-Za-z0-9._-]+)/(?:video|photo)/', 'i'))[1])
+                  ELSE source || ':' || "competitorId"::text
+                END
+              ) AS account_key
+            FROM "CompetitorPromotion"
+            WHERE category IN (${OWN_SOCIAL_POST_CATEGORY}, ${SOCIAL_POST_CATEGORY})
+              AND source IN ('Instagram', 'TikTok')
+          ) AS sub
+        `
+      : (async (): Promise<SocialTargetsAggregateRow[]> => {
+          // Kompatibilitas mock unit test parsial tanpa `$queryRaw`.
+          const syncedPosts = await db.competitorPromotion.findMany({
+            where: {
+              category: { in: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] },
+              source: { in: ["Instagram", "TikTok"] },
+            },
+            select: { source: true, competitorId: true, sourceUrl: true, capturedAt: true, description: true },
+          });
+          let instagramPosts = 0;
+          let tiktokPosts = 0;
+          let latestCapturedMs = 0;
+          const accounts = new Set<string>();
+          for (const row of syncedPosts) {
+            if (row.source === "Instagram") instagramPosts++;
+            else if (row.source === "TikTok") tiktokPosts++;
+            accounts.add(accountKeyFromPost(row));
+            const ts = row.capturedAt.getTime();
+            if (Number.isFinite(ts) && ts > latestCapturedMs) latestCapturedMs = ts;
+          }
+          return [
+            {
+              instagram_posts: instagramPosts,
+              tiktok_posts: tiktokPosts,
+              tracked_accounts: accounts.size,
+              latest_captured_at: latestCapturedMs > 0 ? new Date(latestCapturedMs) : null,
+            },
+          ];
+        })(),
   ]);
 
-  let instagramPosts = 0;
-  let tiktokPosts = 0;
-  let latestCapturedMs = 0;
-  const accounts = new Set<string>();
-  for (const row of syncedPosts) {
-    if (row.source === "Instagram") instagramPosts++;
-    else if (row.source === "TikTok") tiktokPosts++;
-    accounts.add(accountKeyFromPost(row));
-    const ts = row.capturedAt.getTime();
-    if (Number.isFinite(ts) && ts > latestCapturedMs) latestCapturedMs = ts;
-  }
+  const agg = aggregate[0];
+  const instagramPosts = Number(agg?.instagram_posts ?? 0);
+  const tiktokPosts = Number(agg?.tiktok_posts ?? 0);
+  const trackedAccounts = Number(agg?.tracked_accounts ?? 0);
+  const latestCapturedMs =
+    agg?.latest_captured_at instanceof Date && Number.isFinite(agg.latest_captured_at.getTime())
+      ? agg.latest_captured_at.getTime()
+      : 0;
 
   const runTimeMs = latestSocialRun
     ? (latestSocialRun.finishedAt ?? latestSocialRun.startedAt).getTime()
@@ -197,7 +262,7 @@ export async function countSocialTargets(): Promise<SocialTargets> {
       instagramPosts,
       tiktokPosts,
       totalPosts: instagramPosts + tiktokPosts,
-      trackedAccounts: accounts.size,
+      trackedAccounts,
       latestSyncedAt: newestMs > 0 ? new Date(newestMs).toISOString() : null,
       latestRunStatus: latestSocialRun?.status ?? null,
       activeSyncRunning,
