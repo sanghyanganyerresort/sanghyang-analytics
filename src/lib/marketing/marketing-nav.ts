@@ -1,7 +1,10 @@
 // Navigasi halaman Marketing yang dipanggil di server (page.tsx), jadi tidak boleh berada di berkas "use client".
 
-/** Bagian lama yang isinya sudah dilebur ke bagian lain: tab Sosmed Sanghyang kini bagian dari Media Sosial. */
-const MERGED_SECTIONS = new Map<string, string>([["sosmed", "media-sosial"]]);
+/** Bagian lama yang isinya sudah dilebur ke bagian lain: Sosmed -> Media Sosial, Meta Ads -> TikTok Ads. */
+const MERGED_SECTIONS = new Map<string, string>([
+  ["sosmed", "media-sosial"],
+  ["meta", "tiktok"],
+]);
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const first = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v[0] : v);

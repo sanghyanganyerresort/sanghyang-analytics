@@ -5,6 +5,7 @@ import { invalidateTags } from "@/lib/cache/cached";
 import { invalidateForecastCaches } from "@/lib/cache/invalidation";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { trainAndPersistRevenueForecast } from "@/lib/forecast/pipeline";
+import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { syncAllSheets } from "@/lib/sheets/sync";
 
 // Membaca workbook DML memakan ~10 dtk secara lokal; beri ruang untuk unduhan lambat dan training model prediksi.
@@ -39,9 +40,12 @@ export async function GET(request: NextRequest) {
   try {
     results = await syncAllSheets(propertyId);
     invalidateTags(INVALIDATION_GROUPS.forSheetsMutation(propertyId));
+    clearKnowledgeGraphGroundingMemo();
     revalidatePath("/");
     revalidatePath("/data-sheets");
     revalidatePath("/pengaturan");
+    revalidatePath("/marketing");
+    revalidatePath("/knowledge-graph");
     sheetsFailed = results.some((r) => r.status === "error");
   } catch (error) {
     sheetsFailed = true;

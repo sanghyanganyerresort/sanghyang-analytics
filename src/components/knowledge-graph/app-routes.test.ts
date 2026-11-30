@@ -33,6 +33,7 @@ describe("appRoute: links in the graph data point at pages of the old app", () =
     expect(appRoute("/")).toEqual({ href: "/", label: "Dashboard" });
     expect(appRoute("/pengaturan")).toEqual({ href: "/pengaturan", label: "Pengaturan" });
     expect(appRoute("/marketing")).toEqual({ href: "/marketing", label: "Marketing" });
+    expect(appRoute("/marketing?bagian=tiktok")).toEqual({ href: "/marketing?bagian=tiktok", label: "TikTok Ads" });
     expect(appRoute("/marketing?bagian=strategy&outlet=resort")).toEqual({ href: "/marketing?bagian=strategy&outlet=resort", label: "Strategy" });
   });
 

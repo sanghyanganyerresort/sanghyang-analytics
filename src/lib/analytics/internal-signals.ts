@@ -31,6 +31,15 @@ import type {
   InternalResortStaySignal,
   PerformanceStatus,
 } from "./internal-signals-types";
+import type { HkItemRow, HkMovementRow } from "../sheets/queries";
+import type { StockStore } from "../sheets/source";
+import {
+  buildInventorySignalsByOutlet,
+  buildPurchaseSignal,
+  type PurchaseArticleBucketRow,
+  type PurchaseDivisionBudgetRow,
+  type PurchaseSupplierAggRow,
+} from "./purchase-inventory-signals";
 
 export * from "./internal-signals-types";
 
@@ -96,6 +105,8 @@ function emptySignalsMap(): InternalOutletSignalsMap {
         menuHealth: null,
         promoAudit: null,
         acquisition: null,
+        purchase: null,
+        inventory: null,
       },
     ]),
   ) as InternalOutletSignalsMap;
@@ -216,6 +227,47 @@ async function computeInternalOutletSignals(
     const deadWindowFrom = windowStart(posLastDay, DEFAULT_MENU_RULES.deadDays);
     const slowWindowFrom = windowStart(posLastDay, DEFAULT_MENU_RULES.slowDays);
 
+    const currMonthDate = `${activeMonth}-01`;
+    const [purchaseBoundsRow, invBoundsRow] = await Promise.all([
+      asOfDay
+        ? client.$queryRaw<{ max_purchase_day: string | null }[]>`
+            select max(receive_date)::text as max_purchase_day
+            from public.weekly_purchase_lines
+            where property_id = ${propertyId}::uuid
+              and receive_date <= ${asOfDay}::date
+          `
+        : client.$queryRaw<{ max_purchase_day: string | null }[]>`
+            select max(receive_date)::text as max_purchase_day
+            from public.weekly_purchase_lines
+            where property_id = ${propertyId}::uuid
+          `,
+      asOfDay
+        ? client.$queryRaw<{ max_mov_day: string | null }[]>`
+            select max(movement_date)::text as max_mov_day
+            from public.sheet_hk_movements
+            where property_id = ${propertyId}::uuid
+              and period_month = ${currMonthDate}::date
+              and movement_date <= ${asOfDay}::date
+          `
+        : client.$queryRaw<{ max_mov_day: string | null }[]>`
+            select max(movement_date)::text as max_mov_day
+            from public.sheet_hk_movements
+            where property_id = ${propertyId}::uuid
+              and period_month = ${currMonthDate}::date
+          `,
+    ]);
+
+    const purchaseThrough = purchaseBoundsRow[0]?.max_purchase_day ?? null;
+    const purchaseMonth = purchaseThrough ? purchaseThrough.slice(0, 7) : activeMonth;
+    const purchaseCurrStart = `${purchaseMonth}-01`;
+    const purchaseCurrEnd = purchaseThrough ?? currEnd;
+    const purchasePrev = samePeriodLastMonth(purchaseCurrStart, purchaseCurrEnd);
+
+    const maxMovDay = invBoundsRow[0]?.max_mov_day ?? null;
+    const invEnd = asOfDay ?? (maxMovDay && maxMovDay > currEnd ? maxMovDay : currEnd);
+    const invPrev = samePeriodLastMonth(currStart, invEnd);
+    const invPrevMonthDate = `${invPrev.start.slice(0, 7)}-01`;
+
     const [
       outletPeriodRows,
       dbarCurrRows,
@@ -231,6 +283,11 @@ async function computeInternalOutletSignals(
       menuLastSaleRows,
       promoEventRows,
       waRows,
+      purchaseArticleRows,
+      purchaseSupplierRows,
+      savedDivisionBudgets,
+      storeItemRows,
+      storeMovementRows,
     ] = await Promise.all([
       client.$queryRaw<{ bucket: string; outlet_name: string; amount: number; open_days: number }[]>`
         select
@@ -349,6 +406,75 @@ async function computeInternalOutletSignals(
         where property_id = ${propertyId}::uuid
         order by date_to desc
         limit 12
+      `,
+      purchaseThrough
+        ? client.$queryRaw<PurchaseArticleBucketRow[]>`
+            select
+              case
+                when receive_date between ${purchaseCurrStart}::date and ${purchaseCurrEnd}::date then 'curr'
+                else 'prev'
+              end as bucket,
+              coalesce(art_no, '') as art_no,
+              coalesce(sum(amount), 0)::float8 as total_amount
+            from public.weekly_purchase_lines
+            where property_id = ${propertyId}::uuid
+              and (
+                receive_date between ${purchaseCurrStart}::date and ${purchaseCurrEnd}::date
+                or receive_date between ${purchasePrev.start}::date and ${purchasePrev.end}::date
+              )
+            group by 1, 2
+          `
+        : Promise.resolve([] as PurchaseArticleBucketRow[]),
+      purchaseThrough
+        ? client.$queryRaw<PurchaseSupplierAggRow[]>`
+            select
+              supplier_name,
+              coalesce(sum(amount), 0)::float8 as total_amount,
+              count(*)::int as line_count
+            from public.weekly_purchase_lines
+            where property_id = ${propertyId}::uuid
+              and receive_date between ${purchaseCurrStart}::date and ${purchaseCurrEnd}::date
+            group by 1
+            order by total_amount desc, line_count desc, supplier_name asc
+            limit 5
+          `
+        : Promise.resolve([] as PurchaseSupplierAggRow[]),
+      client.$queryRaw<PurchaseDivisionBudgetRow[]>`
+        select division, monthly_budget::float8 as monthly_budget, version::int as version
+        from public.division_budgets
+        where property_id = ${propertyId}::uuid
+      `,
+      client.$queryRaw<(HkItemRow & { store: StockStore })[]>`
+        select
+          store,
+          period_month::text as period_month,
+          item_code,
+          item_name,
+          unit,
+          stock_awal::float8 as stock_awal,
+          total_in::float8 as total_in,
+          total_out::float8 as total_out,
+          stock_akhir::float8 as stock_akhir,
+          average_price::float8 as average_price,
+          stock_value::float8 as stock_value
+        from public.sheet_hk_items
+        where property_id = ${propertyId}::uuid
+          and period_month in (${currMonthDate}::date, ${invPrevMonthDate}::date)
+      `,
+      client.$queryRaw<(HkMovementRow & { store: StockStore })[]>`
+        select
+          store,
+          period_month::text as period_month,
+          movement_date::text as movement_date,
+          item_code,
+          day::int as day,
+          qty_in::float8 as qty_in,
+          qty_out::float8 as qty_out,
+          location
+        from public.sheet_hk_movements
+        where property_id = ${propertyId}::uuid
+          and period_month in (${currMonthDate}::date, ${invPrevMonthDate}::date)
+          and movement_date <= ${invEnd}::date
       `,
     ]);
 
@@ -738,6 +864,38 @@ async function computeInternalOutletSignals(
       };
     }
 
+    // 6. Pembelian VHP & Stok Gudang Google Sheets (ZERO rupiah!)
+    const resortPurchase = buildPurchaseSignal({
+      month: purchaseMonth,
+      dataThrough: purchaseThrough,
+      articleRows: purchaseArticleRows,
+      supplierRows: purchaseSupplierRows,
+      budgetRows: savedDivisionBudgets,
+    });
+
+    const itemsByStore: Partial<Record<StockStore, HkItemRow[]>> = {};
+    for (const row of storeItemRows) {
+      const list = itemsByStore[row.store] ?? [];
+      list.push(row);
+      itemsByStore[row.store] = list;
+    }
+    const movementsByStore: Partial<Record<StockStore, HkMovementRow[]>> = {};
+    for (const row of storeMovementRows) {
+      const list = movementsByStore[row.store] ?? [];
+      list.push(row);
+      movementsByStore[row.store] = list;
+    }
+    const inventoryByOutlet = buildInventorySignalsByOutlet({
+      activeMonth,
+      prevMonth: invPrev.start.slice(0, 7),
+      periodStart: currStart,
+      periodEnd: invEnd,
+      prevStart: invPrev.start,
+      prevEnd: invPrev.end,
+      itemsByStore,
+      movementsByStore,
+    });
+
     const out = {} as InternalOutletSignalsMap;
     for (const key of OUTLET_KEYS) {
       const signal: InternalOutletSignals = {
@@ -749,6 +907,8 @@ async function computeInternalOutletSignals(
         menuHealth: key === "resort" ? null : buildMenuHealth(key),
         promoAudit: promoAuditByOutlet.get(key) ?? null,
         acquisition: key === "resort" ? resortAcquisition : null,
+        purchase: key === "resort" ? resortPurchase : null,
+        inventory: inventoryByOutlet[key] ?? null,
       };
       out[key] = signal;
     }

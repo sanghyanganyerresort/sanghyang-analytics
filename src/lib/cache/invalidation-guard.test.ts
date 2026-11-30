@@ -32,6 +32,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
     "src/lib/market/gallery-outlets.ts",
     "src/lib/market/fnb-compare-data.ts",
     "src/lib/marketing/outlet-promo-audit-data.ts",
+    "src/lib/marketing/tiktok-ads-data.ts",
     "src/lib/forecast/pipeline.ts",
   ];
 
@@ -55,6 +56,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       { file: "src/lib/marketing/web.ts", expectedGroup: "forWhatsappChatMutation" },
       { file: "src/app/api/marketing-sosmed/route.ts", expectedGroup: "forMarketingSosmedMutation" },
       { file: "src/app/api/marketing-sosmed/browser-sync/route.ts", expectedGroup: "forMarketingSosmedMutation" },
+      { file: "src/lib/actions/tiktok-ads.ts", expectedGroup: "forTikTokAdsMutation" },
       { file: "src/app/api/market-intelligence/goals/route.ts", expectedGroup: "forGoalsMutation" },
       { file: "src/app/api/market-intelligence/insights/route.ts", expectedGroup: "forMarketItemOrInsightMutation" },
       { file: "src/app/api/market-intelligence/route.ts", expectedGroup: "forMarketItemOrInsightMutation" },
@@ -102,6 +104,15 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       expect(marketTags, `forMarketRefreshMutation wajib menyertakan tag ${required}`).toContain(required);
     }
     expect(CACHE_TAGS.outletPromoMetaIg).toBe("mi-outlet-promo-meta-ig");
+
+    for (const groupTags of [
+      INVALIDATION_GROUPS.forSheetsMutation(propId),
+      INVALIDATION_GROUPS.forBudgetsMutation(propId),
+    ]) {
+      expect(groupTags).toContain(CACHE_TAGS.internalSignals);
+      expect(groupTags).toContain(CACHE_TAGS.marketSummary);
+      expect(groupTags).toContain(CACHE_TAGS.knowledgeGraph);
+    }
 
     const invalidationModule = readSrc("src/lib/cache/invalidation.ts");
     expect(invalidationModule).toContain("invalidateTags(");

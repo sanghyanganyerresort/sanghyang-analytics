@@ -232,6 +232,8 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
   const menu = sig?.menuHealth ?? null;
   const promoAudit = sig?.promoAudit ?? null;
   const acquisition = sig?.acquisition ?? null;
+  const purchase = sig?.purchase ?? null;
+  const inventory = sig?.inventory ?? null;
   const promoImpacts = ctx.sanghyang?.promoImpactSignals ?? [];
   const liftedImpacts = promoImpacts
     .filter((p) => (p.changePct !== null && p.changePct > 0) || p.effectState === "baru-terjual")
@@ -287,6 +289,34 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
         `Audit promo terhadap kasir VHP mencatat ${promoAudit.naikCount} promo NAIK dan ${promoAudit.tidakNaikCount} promo TIDAK_NAIK dari ${promoAudit.totalAudited} promo teraudit.`,
       ),
     );
+  }
+  if (purchase && purchase.divisions.length > 0) {
+    const topDiv = purchase.divisions[0];
+    const overDivs = purchase.divisions.filter((d) => d.overBudget === true).map((d) => d.division);
+    internalTeramati.push(
+      cleanText(
+        `Belanja VHP periode ${purchase.month} (s.d. ${purchase.dataThrough}) didominasi divisi ${topDiv.division} (${fmtPctId(topDiv.sharePct)})${purchase.momChangePct !== null ? ` dengan perubahan MoM ${purchase.momChangePct >= 0 ? "+" : ""}${fmtPctId(purchase.momChangePct)}` : ""}${overDivs.length > 0 ? `; divisi melebihi budget: ${overDivs.join(", ")}` : ""}.`,
+      ),
+    );
+  }
+  if (inventory) {
+    if (inventory.stores.length > 0) {
+      const topLoc = inventory.topLocationsOverall[0];
+      internalTeramati.push(
+        cleanText(
+          `Data stok gudang mencatat ${inventory.connectedCount} unit tersambung${inventory.notConnectedNames.length > 0 ? ` (${inventory.notConnectedNames.join(", ")} belum tersambung)` : ""}${topLoc ? ` dengan porsi pemakaian terbesar di ${topLoc.location} (${fmtPctId(topLoc.sharePct)})` : ""}.`,
+        ),
+      );
+    } else if (inventory.outletLocationUsage.length > 0) {
+      internalTeramati.push(
+        cleanText(
+          `Pemakaian gudang ke ${name} tercatat dari ${inventory.outletLocationUsage
+            .slice(0, 2)
+            .map((u) => `${u.storeName} (${fmtPctId(u.sharePct)})`)
+            .join(", ")}.`,
+        ),
+      );
+    }
   }
   if (promoImpacts.length > 0) {
     const topLift = liftedImpacts[0];
@@ -659,7 +689,7 @@ ATURAN WAJIB:
 0. Tulis dalam Bahasa Indonesia baku yang wajar seperti catatan staf: tanpa em dash, tanpa panah, tanpa pujian kosong.
 1. DILARANG KERAS menyebut nama model atau mesin AI (Gemini, Flash-Lite, Claude, OpenAI, ChatGPT, LLM, dll.).
 2. DILARANG membuat klaim fasilitas palsu seperti onsen 24 jam, belerang, sulfur, pantai pasir putih karang, dsb.
-3. DILARANG KERAS menyebut atau mengarang nominal rupiah omset, pendapatan, atau target bulanan internal Sanghyang. Sinyal operasional VHP hanya boleh dinyatakan dalam persentase (capaian target %, pertumbuhan MoM %, kontribusi %, okupansi OCC %, segmen %, porsi menu %, perubahan % dan porsi % promo/event terhadap penjualan VHP, laju porsi/hari), arah, peringkat, dan nama menu.
+3. DILARANG KERAS menyebut atau mengarang nominal rupiah omset, pendapatan, belanja, nilai stok, atau target bulanan internal Sanghyang. Sinyal operasional VHP & gudang hanya boleh dinyatakan dalam persentase (capaian target %, pertumbuhan MoM %, kontribusi %, okupansi OCC %, segmen %, porsi menu %, perubahan % dan porsi % promo/event terhadap penjualan VHP, laju porsi/hari, porsi belanja divisi %, realisasi budget %, porsi pemakaian/stok gudang %), arah, peringkat, dan nama menu atau barang.
 4. Wajib memanfaatkan bukti Pengaruh Promo & Event Media Sosial terhadap Penjualan VHP dari Knowledge Graph pada narasi dan rekomendasi (terutama faktor "sosmed" dan "promo"): tiru atau perluas pola promo/event media sosial yang terbukti menaikkan % penjualan atau berstatus baru terjual, evaluasi ulang atau hentikan promo dengan konversi 0 (belum-terjual) atau penurunan %, dan pantau promo/event berstatus menunggu setelah data kasir VHP masuk.
 5. Seluruh fakta harus berpijak pada data konteks berikut:
 - Profil Sanghyang (termasuk sinyal operasional VHP terabstraksi tanpa rupiah): ${JSON.stringify(ctx.sanghyang)}

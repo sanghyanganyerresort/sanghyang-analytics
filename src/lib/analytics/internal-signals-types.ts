@@ -116,6 +116,65 @@ export interface InternalAcquisitionSignal {
   campaignVerdicts: { campaign: string; guests: number; verdict: string }[];
 }
 
+export interface InternalPurchaseDivisionSignal {
+  division: string;
+  /** Porsi divisi terhadap total pembelian VHP periode ini (%). */
+  sharePct: number;
+  /** Perubahan dibanding tanggal setara bulan sebelumnya (%); null bila belum ada pembanding. */
+  momChangePct: number | null;
+  /** Realisasi terhadap budget divisi (/pengaturan) dalam %; null bila budget belum diisi (> 0). */
+  budgetUsedPct: number | null;
+  /** True bila pembelian periode melampaui budget bulanan (> 0). */
+  overBudget: boolean | null;
+  /** Sub-kelompok terbesar dalam divisi ini berdasarkan porsi (%) tanpa rupiah. */
+  topSubGroups: { name: string; sharePct: number }[];
+}
+
+export interface InternalPurchaseSignal {
+  month: string;
+  dataThrough: string;
+  /** Perubahan total pembelian terhadap tanggal setara bulan lalu (%); null bila belum ada pembanding. */
+  momChangePct: number | null;
+  divisions: InternalPurchaseDivisionSignal[];
+  /** Pemasok terbesar berdasarkan porsi pembelian (%) dan jumlah baris penerimaan, tanpa rupiah. */
+  topSuppliers: { name: string; sharePct: number; lineCount: number }[];
+}
+
+export type InternalInventoryStoreKey = "hk" | "main" | "bev" | "eng" | "food";
+
+export interface InternalInventoryStoreSignal {
+  key: InternalInventoryStoreKey;
+  name: string;
+  connected: boolean;
+  dataThrough: string | null;
+  itemCount: number;
+  /** Rasio pemakaian periode ini terhadap nilai stok akhir (%); null bila stok akhir <= 0 atau tidak tersedia. */
+  usageToStockPct: number | null;
+  /** Porsi pemakaian gudang ini terhadap total pemakaian seluruh gudang tersambung (%). */
+  usageSharePct: number | null;
+  /** Porsi nilai stok gudang ini terhadap total nilai stok seluruh gudang tersambung (%). */
+  stockSharePct: number | null;
+  /** Perubahan pemakaian dibanding tanggal setara bulan sebelumnya (%); null bila tab bulan lalu tidak tersedia. */
+  usageMomChangePct: number | null;
+  /** Khusus Main Store: porsi barang dikirim ke HK terhadap total barang keluar Main Store (%). */
+  transferredToHkSharePct: number | null;
+  /** Jumlah baris pengeluaran periode ini tanpa tujuan/lokasi terisi. */
+  unlocatedOutCount: number;
+  /** Tujuan pemakaian teratas di gudang ini dalam porsi (%) tanpa nominal rupiah. */
+  topUsageLocations: { location: string; sharePct: number; itemCount: number }[];
+}
+
+export interface InternalInventorySignal {
+  dataThrough: string | null;
+  connectedCount: number;
+  notConnectedNames: string[];
+  stores: InternalInventoryStoreSignal[];
+  /** Tujuan pemakaian gabungan lintas seluruh gudang tersambung (%). */
+  topLocationsOverall: { location: string; sharePct: number; itemCount: number }[];
+  /** Porsi pemakaian gudang yang menuju langsung ke outlet ini (% dari pemakaian gudang terkait). */
+  outletLocationUsage: { storeKey: Exclude<InternalInventoryStoreKey, "food">; storeName: string; sharePct: number; itemCount: number }[];
+}
+
 export interface InternalOutletSignals {
   outletKey: OutletKey;
   source: "vhp";
@@ -125,6 +184,8 @@ export interface InternalOutletSignals {
   menuHealth: InternalMenuHealthSignal | null;
   promoAudit: InternalPromoAuditSignal | null;
   acquisition: InternalAcquisitionSignal | null;
+  purchase: InternalPurchaseSignal | null;
+  inventory: InternalInventorySignal | null;
 }
 
 export type InternalOutletSignalsMap = Record<OutletKey, InternalOutletSignals>;

@@ -128,6 +128,7 @@ test("jembatan VHP internal-signals: memetakan 6 outlet nyata dari 82.062 baris 
   assert.ok(seg.ota > 40, `FIT-TA (OTA) mendominasi Nov 2026 (>40%), dapat ${seg.ota}%`);
   assert.ok(resort.resortStay.roomTypesByShare.length >= 5, "porsi tipe kamar VHP minimal 5 tipe aktif");
   assert.equal(resort.acquisition, null, "whatsapp_chat_counts 0 baris -> acquisition wajib null (Zero Mock)");
+  assert.ok(resort.purchase && resort.purchase.divisions.length > 0, "resort wajib memuat sinyal pembelian VHP tanpa rupiah");
 
   // 2. Dragon Beach Club & d'Bar: target gabungan + porsi dbar_split yang menjumlah 100%
   const dbc = signals["dragon-beach-club"];
@@ -199,6 +200,9 @@ test("jembatan VHP -> Knowledge Graph: modul operasional, 5 keluarga simpul oper
     const menuNode = novGraph.nodes.find((n) => n.id === `operasional:menu:${key}`);
     assert.ok(menuNode, `simpul operasional:menu:${key} wajib ada`);
   }
+  const purchaseNode = novGraph.nodes.find((n) => n.id === "operasional:pembelian:resort");
+  assert.ok(purchaseNode, "simpul operasional:pembelian:resort wajib ada");
+  assert.ok(purchaseNode.modules?.includes("operasional"));
 
   // Tidak ada 1 pun rupiah di simpul operasional:* dan tidak ada angka VHP mentah di seluruh KG
   const opNodesText = JSON.stringify(novGraph.nodes.filter((n) => n.id.startsWith("operasional:")));
@@ -310,6 +314,8 @@ test("ZERO-FALLBACK bertipe eksplisit pada DB uji parsial tanpa tabel VHP", asyn
       assert.equal(preVhp[key].performance, null);
       assert.equal(preVhp[key].resortStay, null);
       assert.equal(preVhp[key].menuHealth, null);
+      assert.equal(preVhp[key].purchase, null);
+      assert.equal(preVhp[key].inventory, null);
     }
   }
 });

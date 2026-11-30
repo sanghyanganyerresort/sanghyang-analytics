@@ -1413,6 +1413,232 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
           link(acquisitionId, id, "kampanye iklan", { weight: 60, modules: ["operasional", "marketing-sosmed"] });
         }
       }
+
+      // (7) Pembelian VHP & Stok Gudang Google Sheets (tanpa nominal rupiah)
+      if (key === "resort" && sig.purchase) {
+        const purch = sig.purchase;
+        const pDetails: string[] = [`Data pembelian VHP s.d. ${purch.dataThrough} (porsi % tanpa nominal rupiah)`];
+        if (purch.momChangePct !== null) {
+          pDetails.push(`Perubahan total pembelian MoM (tanggal setara): ${purch.momChangePct >= 0 ? "+" : ""}${fmtPct(purch.momChangePct)}`);
+        }
+        for (const div of purch.divisions) {
+          const extra = [
+            div.momChangePct !== null ? `MoM ${div.momChangePct >= 0 ? "+" : ""}${fmtPct(div.momChangePct)}` : null,
+            div.budgetUsedPct !== null
+              ? `realisasi budget ${fmtPct(div.budgetUsedPct)}${div.overBudget ? " (melebihi budget)" : ""}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(", ");
+          pDetails.push(`${div.division}: ${fmtPct(div.sharePct)} total pembelian${extra ? ` (${extra})` : ""}`);
+        }
+        if (purch.topSuppliers.length > 0) {
+          pDetails.push(
+            `Pemasok terbesar (porsi pembelian): ${purch.topSuppliers
+              .slice(0, 3)
+              .map((s) => `${s.name} ${fmtPct(s.sharePct)}`)
+              .join(", ")}`,
+          );
+        }
+
+        const hasOverBudget = purch.divisions.some((d) => d.overBudget === true);
+        const purchEdgeWeight = clampScore(62 + (hasOverBudget ? 22 : 0) + (purch.momChangePct !== null ? Math.min(16, Math.abs(purch.momChangePct) * 0.3) : 8));
+        const purchId = add({
+          id: "operasional:pembelian:resort",
+          kind: "operasional",
+          label: `Pembelian VHP (${monthLabel(purch.month)})`,
+          detail: pDetails,
+          sources: [{ label: `Laporan Pembelian VHP s.d. ${purch.dataThrough}`, url: null }],
+          observedAt: `${purch.dataThrough}T00:00:00.000Z`,
+          outlets: ["resort"],
+          weight: Number((3.5 + (purchEdgeWeight / 100) * 2.5).toFixed(2)),
+          modules: ["operasional", "direksi", "dashboard"],
+          href: "/",
+        });
+        link("outlet:resort", purchId, "realisasi pembelian VHP", {
+          weight: purchEdgeWeight,
+          factors: [
+            {
+              key: "realisasi_budget",
+              label: "Kepatuhan budget divisi",
+              score: hasOverBudget ? 88 : 62,
+              weight: 0.6,
+            },
+            {
+              key: "konsentrasi_divisi",
+              label: "Sebaran divisi pembelian",
+              score: clampScore(50 + (purch.divisions[0]?.sharePct ?? 0) * 0.5),
+              weight: 0.4,
+            },
+          ],
+          modules: ["operasional", "direksi", "dashboard"],
+        });
+        link(purchId, vhpPlatform, "diolah dari", { weight: 84, modules: ["operasional", "dashboard"] });
+
+        for (const div of purch.divisions) {
+          const divDetails: string[] = [`Porsi ${fmtPct(div.sharePct)} dari total pembelian periode ${monthLabel(purch.month)}`];
+          if (div.momChangePct !== null) {
+            divDetails.push(`Perubahan MoM: ${div.momChangePct >= 0 ? "+" : ""}${fmtPct(div.momChangePct)}`);
+          }
+          if (div.budgetUsedPct !== null) {
+            divDetails.push(`Realisasi budget bulanan: ${fmtPct(div.budgetUsedPct)}${div.overBudget ? " (melebihi batas)" : ""}`);
+          }
+          if (div.topSubGroups.length > 0) {
+            divDetails.push(`Sub-kelompok utama: ${div.topSubGroups.map((s) => `${s.name} ${fmtPct(s.sharePct)}`).join(", ")}`);
+          }
+          const divId = add({
+            id: `operasional:pembelian-divisi:${slug(div.division)}`,
+            kind: "operasional",
+            label: `Belanja Divisi: ${div.division} (${fmtPct(div.sharePct)})`,
+            detail: divDetails,
+            sources: [{ label: `Laporan Pembelian VHP s.d. ${purch.dataThrough}`, url: null }],
+            observedAt: `${purch.dataThrough}T00:00:00.000Z`,
+            outlets: ["resort"],
+            weight: Number((2 + div.sharePct / 25).toFixed(2)),
+            modules: ["operasional", "direksi", "dashboard"],
+            href: "/",
+          });
+          link(purchId, divId, "porsi pembelian divisi", {
+            weight: clampScore(45 + div.sharePct * 0.6 + (div.overBudget ? 15 : 0)),
+            modules: ["operasional", "direksi"],
+          });
+        }
+      }
+
+      if (key === "resort" && sig.inventory && sig.inventory.stores.length > 0) {
+        const inv = sig.inventory;
+        const sheetsPlatform = platform("Google Sheets Gudang", ["operasional", "dashboard"]);
+        const invSource = [{ label: `Google Sheets Gudang${inv.dataThrough ? ` s.d. ${inv.dataThrough}` : ""}`, url: null }];
+        const invObserved = inv.dataThrough ? `${inv.dataThrough}T00:00:00.000Z` : vhpObserved;
+
+        const gDetails: string[] = [
+          `Unit gudang tersambung: ${inv.connectedCount} dari ${inv.stores.length}${inv.dataThrough ? ` (pergerakan s.d. ${inv.dataThrough})` : ""}`,
+        ];
+        if (inv.notConnectedNames.length > 0) {
+          gDetails.push(`Belum tersambung: ${inv.notConnectedNames.join(", ")}`);
+        }
+        for (const st of inv.stores.filter((s) => s.connected)) {
+          const stats = [
+            `${st.itemCount} barang`,
+            st.stockSharePct !== null ? `porsi stok ${fmtPct(st.stockSharePct)}` : null,
+            st.usageSharePct !== null ? `porsi pemakaian ${fmtPct(st.usageSharePct)}` : null,
+            st.usageToStockPct !== null ? `rasio pakai/stok ${fmtPct(st.usageToStockPct)}` : null,
+            st.transferredToHkSharePct !== null ? `kiriman ke HK ${fmtPct(st.transferredToHkSharePct)} dihitung di HK` : null,
+            st.unlocatedOutCount > 0 ? `${st.unlocatedOutCount} pengeluaran tanpa tujuan` : null,
+          ]
+            .filter(Boolean)
+            .join(", ");
+          gDetails.push(`${st.name}: ${stats}`);
+        }
+        if (inv.topLocationsOverall.length > 0) {
+          gDetails.push(
+            `Tujuan pemakaian terbanyak: ${inv.topLocationsOverall
+              .slice(0, 4)
+              .map((l) => `${l.location} ${fmtPct(l.sharePct)}`)
+              .join(", ")}`,
+          );
+        }
+
+        const totalUnlocated = inv.stores.reduce((s, st) => s + st.unlocatedOutCount, 0);
+        const invEdgeWeight = clampScore(60 + inv.connectedCount * 6 + Math.min(18, totalUnlocated * 0.5));
+        const invId = add({
+          id: "operasional:gudang:resort",
+          kind: "operasional",
+          label: `Stok & Gudang (${inv.connectedCount}/${inv.stores.length} tersambung)`,
+          detail: gDetails,
+          sources: invSource,
+          observedAt: invObserved,
+          outlets: ["resort"],
+          weight: Number((3.5 + (invEdgeWeight / 100) * 2.5).toFixed(2)),
+          modules: ["operasional", "direksi", "dashboard"],
+          href: "/data-sheets",
+        });
+        link("outlet:resort", invId, "stok & pemakaian gudang", {
+          weight: invEdgeWeight,
+          factors: [
+            {
+              key: "cakupan_gudang",
+              label: "Kelengkapan unit gudang tersambung",
+              score: clampScore((inv.connectedCount / Math.max(1, inv.stores.length)) * 100),
+              weight: 0.65,
+            },
+            {
+              key: "kelengkapan_tujuan",
+              label: "Ketertiban catatan tujuan keluar",
+              score: clampScore(Math.max(20, 100 - totalUnlocated * 2)),
+              weight: 0.35,
+            },
+          ],
+          modules: ["operasional", "direksi", "dashboard"],
+        });
+        link(invId, sheetsPlatform, "diolah dari", { weight: 86, modules: ["operasional", "dashboard"] });
+
+        if (nodes.has("operasional:pembelian:resort")) {
+          link("operasional:pembelian:resort", invId, "pengadaan vs pemakaian gudang", {
+            weight: 80,
+            modules: ["operasional", "direksi", "dashboard"],
+          });
+        }
+
+        for (const st of inv.stores.filter((s) => s.connected)) {
+          const stDetails = [
+            `${st.itemCount} barang aktif di tab bulan berjalan`,
+            st.usageToStockPct !== null ? `Rasio pemakaian vs stok akhir: ${fmtPct(st.usageToStockPct)}` : null,
+            st.usageMomChangePct !== null ? `Perubahan pemakaian MoM: ${st.usageMomChangePct >= 0 ? "+" : ""}${fmtPct(st.usageMomChangePct)}` : null,
+            st.transferredToHkSharePct !== null ? `Kiriman ke HK: ${fmtPct(st.transferredToHkSharePct)} dari barang keluar (dihitung di HK)` : null,
+            st.unlocatedOutCount > 0 ? `Catatan: ${st.unlocatedOutCount} baris keluar belum mengisi tujuan` : null,
+            st.topUsageLocations.length > 0
+              ? `Tujuan utama: ${st.topUsageLocations.slice(0, 3).map((l) => `${l.location} ${fmtPct(l.sharePct)}`).join(", ")}`
+              : null,
+          ].filter((d): d is string => Boolean(d));
+          const stId = add({
+            id: `operasional:gudang-unit:${st.key}`,
+            kind: "operasional",
+            label: st.name,
+            detail: stDetails,
+            sources: invSource,
+            observedAt: st.dataThrough ? `${st.dataThrough}T00:00:00.000Z` : invObserved,
+            outlets: ["resort"],
+            weight: Number((2 + ((st.usageSharePct ?? st.stockSharePct ?? 15) / 25)).toFixed(2)),
+            modules: ["operasional", "dashboard"],
+            href: "/data-sheets",
+          });
+          link(invId, stId, "unit gudang", {
+            weight: clampScore(55 + (st.usageSharePct ?? 15) * 0.5),
+            modules: ["operasional", "dashboard"],
+          });
+        }
+      }
+
+      if (sig.inventory && sig.inventory.outletLocationUsage.length > 0 && key !== "resort") {
+        const inv = sig.inventory;
+        const gNodeId = "operasional:gudang:resort";
+        const outInvId = add({
+          id: `operasional:gudang-outlet:${key}`,
+          kind: "operasional",
+          label: `Pemakaian Gudang ${own.label}`,
+          detail: inv.outletLocationUsage.map(
+            (u) => `${u.storeName}: ${fmtPct(u.sharePct)} porsi pemakaian gudang (${u.itemCount} jenis barang)`,
+          ),
+          sources: [{ label: `Google Sheets Gudang${inv.dataThrough ? ` s.d. ${inv.dataThrough}` : ""}`, url: null }],
+          observedAt: inv.dataThrough ? `${inv.dataThrough}T00:00:00.000Z` : vhpObserved,
+          outlets: [key],
+          weight: 2.2,
+          modules: ["operasional", "dashboard"],
+          href: "/data-sheets",
+        });
+        const topUseShare = inv.outletLocationUsage[0]?.sharePct ?? 10;
+        link(outletId, outInvId, "pemakaian bahan gudang", {
+          weight: clampScore(50 + topUseShare * 0.5),
+          modules: ["operasional", "dashboard"],
+        });
+        if (nodes.has(gNodeId)) {
+          link(gNodeId, outInvId, `alokasi ke ${own.label}`, {
+            weight: clampScore(50 + topUseShare * 0.5),
+            modules: ["operasional", "dashboard"],
+          });
+        }
+      }
     }
   }
 

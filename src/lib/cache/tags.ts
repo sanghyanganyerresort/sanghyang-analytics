@@ -23,6 +23,7 @@ export const CACHE_TAGS = {
   whatsappChats: (propertyId: string) => `marketing:wa-chats:${propertyId}`,
   waBookings: (propertyId: string) => `marketing:wa-bookings:${propertyId}`,
   marketingAds: (propertyId: string) => `marketing:ads:${propertyId}`,
+  tiktokAds: (propertyId: string) => `marketing:tiktok-ads:${propertyId}`,
 
   // Market Intelligence, Knowledge Graph, Media Sosial, dan Jembatan Sinyal Internal
   internalSignals: "mi:internal-signals",
@@ -91,6 +92,9 @@ export const INVALIDATION_GROUPS = {
   forSheetsMutation: (propertyId: string): readonly string[] => [
     CACHE_TAGS.sheets(propertyId),
     CACHE_TAGS.vhpDashboard(propertyId),
+    CACHE_TAGS.internalSignals,
+    CACHE_TAGS.marketSummary,
+    CACHE_TAGS.knowledgeGraph,
   ],
 
   forTargetsMutation: (propertyId: string): readonly string[] => [
@@ -104,6 +108,9 @@ export const INVALIDATION_GROUPS = {
   forBudgetsMutation: (propertyId: string): readonly string[] => [
     CACHE_TAGS.settingsBudgets(propertyId),
     CACHE_TAGS.vhpDashboard(propertyId),
+    CACHE_TAGS.internalSignals,
+    CACHE_TAGS.marketSummary,
+    CACHE_TAGS.knowledgeGraph,
   ],
 
   forRoomsMutation: (propertyId: string): readonly string[] => [
@@ -159,6 +166,13 @@ export const INVALIDATION_GROUPS = {
     ];
   },
 
+  forTikTokAdsMutation: (propertyId: string): readonly string[] => [
+    CACHE_TAGS.tiktokAds(propertyId),
+    CACHE_TAGS.internalSignals,
+    CACHE_TAGS.marketSummary,
+    CACHE_TAGS.knowledgeGraph,
+  ],
+
   forMarketRefreshMutation: (propertyId?: string): readonly string[] => {
     const pid = propertyId?.trim() || process.env.MARKETING_PROPERTY_ID?.trim() || "";
     return [
@@ -184,6 +198,7 @@ export const INVALIDATION_GROUPS = {
             CACHE_TAGS.vhpDashboard(pid),
             CACHE_TAGS.revenueForecast(pid),
             CACHE_TAGS.socialPromos(pid),
+            CACHE_TAGS.tiktokAds(pid),
           ]
         : []),
     ];

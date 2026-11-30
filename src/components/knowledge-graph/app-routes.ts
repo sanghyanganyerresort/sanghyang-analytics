@@ -17,7 +17,8 @@ const CURRENT_LABEL: Record<string, string> = {
   "media-sosial": "Media Sosial",
   strategy: "Strategy",
   google: "Google Ads",
-  meta: "Meta Ads",
+  tiktok: "TikTok Ads",
+  meta: "TikTok Ads",
 };
 
 /**

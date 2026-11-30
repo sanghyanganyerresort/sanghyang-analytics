@@ -4,11 +4,13 @@ import { MarketingFilterBar } from "@/components/marketing/marketing-filter-bar"
 import { InsightPasarView, type InsightSubTab } from "@/components/marketing/insight-pasar-view";
 import { MediaSosialView } from "@/components/marketing/media-sosial-view";
 import { StrategyView, type StrategySubTab } from "@/components/marketing/strategy-view";
+import { TikTokAdsView } from "@/components/marketing/tiktok-ads-view";
 import { currentUser } from "@/lib/auth/role";
 import { rangeText, todayISO } from "@/lib/format-date";
 import { legacyMarketingHref } from "@/lib/marketing/marketing-nav";
 import { OUTLET_TABS, type OutletChoice } from "@/lib/marketing/market-intelligence-types";
-import { PageHeader, SkeuoCard } from "@/components/skeuo/ui";
+import { PageHeader } from "@/components/skeuo/ui";
+import { loadTikTokAdsDashboardData } from "@/lib/marketing/tiktok-ads-data";
 import { adsBalanceData, loadPromoAuditsCached, marketingAccess } from "@/lib/marketing/web";
 import { loadOutletPromoAudit } from "@/lib/marketing/outlet-promo-audit-data";
 import { dayLabel } from "@/lib/marketing/ads-report";
@@ -22,7 +24,7 @@ const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const SECTIONS = [
   { id: "google", label: "Google Ads" },
-  { id: "meta", label: "Meta Ads" },
+  { id: "tiktok", label: "TikTok Ads" },
   { id: "insight-pasar", label: "Insight Pasar" },
   { id: "media-sosial", label: "Media Sosial" },
   { id: "strategy", label: "Strategy" },
@@ -138,7 +140,7 @@ function googleReportSrc(lihat: string | undefined, isCustomRange: boolean, star
   return lihat === "harian" ? REPORT.hari : REPORT.minggu;
 }
 
-/** Marketing terpadu Sanghyang Analytics: satu laporan Google Ads, Meta Ads, Insight Pasar, Media Sosial (termasuk audit promo outlet), dan Strategy. */
+/** Marketing terpadu Sanghyang Analytics: satu laporan Google Ads, TikTok Ads, Insight Pasar, Media Sosial (termasuk audit promo outlet), dan Strategy. */
 export default async function MarketingPage({
   searchParams,
 }: {
@@ -179,10 +181,13 @@ export default async function MarketingPage({
           ? strategyView
           : undefined;
 
-  const me = section === "media-sosial" ? await currentUser() : null;
-  const [promo, outletPromo] = me?.propertyId
-    ? await Promise.all([loadPromoAuditsCached(me.propertyId), loadOutletPromoAudit(me.propertyId, startDate, endDate, mediaSosialView)])
-    : [{ audits: [], problem: null, dataUntil: null }, { panels: [], dataUntil: null, problem: null }];
+  const me = section === "media-sosial" || section === "tiktok" ? await currentUser() : null;
+  const [promo, outletPromo] =
+    section === "media-sosial" && me?.propertyId
+      ? await Promise.all([loadPromoAuditsCached(me.propertyId), loadOutletPromoAudit(me.propertyId, startDate, endDate, mediaSosialView)])
+      : [{ audits: [], problem: null, dataUntil: null }, { panels: [], dataUntil: null, problem: null }];
+  const tiktokAdsData =
+    section === "tiktok" && me?.propertyId ? await loadTikTokAdsDashboardData(me.propertyId, startDate, endDate) : null;
 
   const sectionHref = (target: Section) => {
     if (target === "insight-pasar" || target === "strategy") {
@@ -218,16 +223,7 @@ export default async function MarketingPage({
         </div>
       )}
 
-      {section === "meta" && (
-        <SkeuoCard>
-          <h2 className="text-xl font-semibold text-navy-900">Meta Ads (Facebook dan Instagram)</h2>
-          {hasValidRange && (
-            <p className="mt-1 text-sm font-medium text-navy-600">Periode dipilih: {rangeText(startDate, endDate)}</p>
-          )}
-          <p className="mt-2 text-2xl font-semibold text-navy-400">Belum ada data</p>
-          <p className="mt-2 text-base text-navy-700">Sanghyang belum memakai iklan Meta. Bagian ini akan diisi setelah akun iklan Meta disambungkan ke aplikasi.</p>
-        </SkeuoCard>
-      )}
+      {section === "tiktok" && tiktokAdsData && <TikTokAdsView data={tiktokAdsData} />}
 
       {section === "insight-pasar" && (
         <div className="space-y-4">

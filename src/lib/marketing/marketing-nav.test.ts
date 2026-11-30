@@ -17,8 +17,15 @@ describe("legacyMarketingHref: tautan lama tab Sosmed Sanghyang", () => {
     expect(legacyMarketingHref({ bagian: ["sosmed", "google"] })).toBe("/marketing?bagian=media-sosial");
   });
 
+  it("mengalihkan bagian=meta lama ke tab TikTok Ads, membawa periode yang sah", () => {
+    expect(legacyMarketingHref({ bagian: "meta" })).toBe("/marketing?bagian=tiktok");
+    expect(legacyMarketingHref({ bagian: "meta", startDate: "2026-11-01", endDate: "2026-11-30" })).toBe(
+      "/marketing?bagian=tiktok&startDate=2026-11-01&endDate=2026-11-30",
+    );
+  });
+
   it("tidak mengalihkan bagian yang masih ada atau nama bawaan objek", () => {
-    for (const bagian of [undefined, "google", "meta", "insight-pasar", "media-sosial", "strategy", "constructor", "__proto__"]) {
+    for (const bagian of [undefined, "google", "tiktok", "insight-pasar", "media-sosial", "strategy", "constructor", "__proto__"]) {
       expect(legacyMarketingHref({ bagian }), String(bagian)).toBeNull();
     }
   });

@@ -216,6 +216,7 @@ describe("modul cache native Next.js 16.4.6", () => {
       ...INVALIDATION_GROUPS.forMenuRulesMutation(sampleProperty),
       ...INVALIDATION_GROUPS.forSocialPromoMutation(sampleProperty),
       ...INVALIDATION_GROUPS.forWhatsappChatMutation(sampleProperty),
+      ...INVALIDATION_GROUPS.forTikTokAdsMutation(sampleProperty),
       ...INVALIDATION_GROUPS.forMarketingSosmedMutation(),
       ...INVALIDATION_GROUPS.forMarketRefreshMutation(),
       ...INVALIDATION_GROUPS.forGoalsMutation(),

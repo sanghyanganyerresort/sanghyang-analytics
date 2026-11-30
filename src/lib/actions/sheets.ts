@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { syncAllSheets, type SourceSyncResult } from "@/lib/sheets/sync";
 
 /** "Tarik Data Sekarang": the same pull the cron job runs, for the signed-in user's property. */
@@ -16,8 +17,11 @@ export async function syncSheetsNow(): Promise<{ ok: true; results: SourceSyncRe
   if (me.propertyId !== target) return { ok: false, error: "Google Sheets ini bukan milik properti Anda." };
   const results = await syncAllSheets(target);
   invalidateTags(INVALIDATION_GROUPS.forSheetsMutation(target));
+  clearKnowledgeGraphGroundingMemo();
   revalidatePath("/data-sheets");
   revalidatePath("/");
   revalidatePath("/pengaturan");
+  revalidatePath("/marketing");
+  revalidatePath("/knowledge-graph");
   return { ok: true, results };
 }

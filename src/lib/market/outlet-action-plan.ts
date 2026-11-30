@@ -122,6 +122,46 @@ export function buildInternalOperationalActionItems(sig: InternalOutletSignals |
     });
   }
 
+  if (sig.purchase && sig.purchase.divisions.length > 0) {
+    const purch = sig.purchase;
+    const topDiv = purch.divisions[0];
+    const overDivs = purch.divisions.filter((d) => d.overBudget === true).map((d) => d.division);
+    const growthText = purch.momChangePct !== null ? formatGrowthPhrase(purch.momChangePct) : null;
+    items.push({
+      factor: "Operasional",
+      finding: `Belanja VHP ${outletName} (s.d. ${purch.dataThrough}): porsi terbesar ${topDiv.division} (${Math.round(topDiv.sharePct)}%)${growthText ? `, ${growthText}` : ""}${overDivs.length > 0 ? `; melebihi budget: ${overDivs.join(", ")}` : ""}.`,
+      action:
+        overDivs.length > 0
+          ? `Tinjau ulang pengadaan divisi ${overDivs.join(", ")} yang melampaui budget dan cocokkan dengan pemakaian gudang agar biaya bahan terkendali.`
+          : `Pantau kesesuaian porsi belanja ${topDiv.division} terhadap perputaran menu dan pemakaian gudang mingguan.`,
+    });
+  }
+
+  if (sig.inventory) {
+    const inv = sig.inventory;
+    if (inv.stores.length > 0) {
+      const topLoc = inv.topLocationsOverall[0];
+      const unlocated = inv.stores.reduce((s, st) => s + st.unlocatedOutCount, 0);
+      items.push({
+        factor: "Operasional",
+        finding: `Stok gudang (${inv.connectedCount} unit tersambung): ${topLoc ? `pemakaian terbanyak di ${topLoc.location} (${Math.round(topLoc.sharePct)}%)` : "pencatatan stok aktif"}${unlocated > 0 ? `; ${unlocated} pengeluaran tanpa tujuan` : ""}${inv.notConnectedNames.length > 0 ? `; belum tersambung: ${inv.notConnectedNames.join(", ")}` : ""}.`,
+        action:
+          unlocated > 0
+            ? `Lengkapi kolom lokasi tujuan pada ${unlocated} catatan keluar gudang dan sambungkan sheet yang belum terhubung agar pembagian pemakaian antar-outlet tepat.`
+            : inv.notConnectedNames.length > 0
+              ? `Lengkapi sambungan sheet gudang yang belum terhubung (${inv.notConnectedNames.join(", ")}) agar pemantauan stok menyeluruh.`
+              : `Pertahankan ketertiban catatan keluar-masuk gudang mingguan sebagai acuan efisiensi belanja.`,
+      });
+    } else if (inv.outletLocationUsage.length > 0) {
+      const topUse = inv.outletLocationUsage[0];
+      items.push({
+        factor: "Operasional",
+        finding: `Pemakaian gudang ke ${outletName}: porsi terbesar dari ${topUse.storeName} (${Math.round(topUse.sharePct)}%, ${topUse.itemCount} jenis barang).`,
+        action: `Cocokkan pemakaian bahan dari ${topUse.storeName} dengan penjualan menu unggulan agar perputaran stok tetap seimbang.`,
+      });
+    }
+  }
+
   return items;
 }
 

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { DIVISIONS } from "@/lib/dashboard/division-budgets";
 import { parseRupiah } from "@/lib/dashboard/outlet-targets";
 import { ROOM_TYPES } from "@/lib/dashboard/room-types";
@@ -65,8 +66,11 @@ export async function saveDivisionBudgets(_prev: SettingsActionState, formData: 
   const { error } = await supabase.rpc("save_division_budgets", { p_property: me.propertyId, p_rows: rows });
   if (error) return { error: error.message.includes("SETTINGS_CONFLICT") ? CONFLICT : `Gagal menyimpan: ${error.message}` };
   invalidateTags(INVALIDATION_GROUPS.forBudgetsMutation(me.propertyId));
+  clearKnowledgeGraphGroundingMemo();
   revalidatePath("/");
   revalidatePath("/pengaturan");
+  revalidatePath("/marketing");
+  revalidatePath("/knowledge-graph");
   return { ok: "Budget tersimpan. Dasbor sudah memakai angka baru." };
 }
 

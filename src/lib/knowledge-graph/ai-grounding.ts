@@ -91,6 +91,8 @@ function outletLine(ctx: OutletKnowledgeContext): string | null {
   const menu = sig?.menuHealth;
   const promo = sig?.promoAudit;
   const acq = sig?.acquisition;
+  const purch = sig?.purchase;
+  const inv = sig?.inventory;
   return `- ${p.label}: ${joinParts([
     p.ratingFact,
     perf &&
@@ -108,6 +110,15 @@ function outletLine(ctx: OutletKnowledgeContext): string | null {
     menu && `menu lambat ${menu.slowMenuCount}, menu tidak terjual 90 hari ${menu.deadMenuCount}`,
     promo && promo.totalAudited > 0 && `audit promo: ${promo.naikCount} menaikkan penjualan, ${promo.tidakNaikCount} tidak, dari ${promo.totalAudited}`,
     acq?.waClosingRatePct !== null && acq?.waClosingRatePct !== undefined && `closing WhatsApp ${pct(acq.waClosingRatePct)}`,
+    purch &&
+      `pembelian VHP ${purch.month}: ${purch.divisions
+        .slice(0, 3)
+        .map((d) => `${d.division} ${pct(d.sharePct)}${d.budgetUsedPct !== null ? ` (budget ${pct(d.budgetUsedPct)})` : ""}`)
+        .join(", ")}${purch.momChangePct !== null ? `; MoM ${purch.momChangePct >= 0 ? "+" : ""}${pct(purch.momChangePct)}` : ""}`,
+    inv && inv.stores.length > 0 &&
+      `stok gudang: ${inv.connectedCount} unit tersambung${inv.notConnectedNames.length > 0 ? ` (belum tersambung: ${inv.notConnectedNames.join(", ")})` : ""}${inv.topLocationsOverall.length > 0 ? `, tujuan terbanyak ${inv.topLocationsOverall.slice(0, 3).map((l) => `${l.location} ${pct(l.sharePct)}`).join(", ")}` : ""}`,
+    inv && inv.stores.length === 0 && inv.outletLocationUsage.length > 0 &&
+      `pemakaian gudang: ${inv.outletLocationUsage.slice(0, 2).map((u) => `${pct(u.sharePct)} dari ${u.storeName}`).join(", ")}`,
     p.activePromos.length > 0 && `promo/event berjalan: ${p.activePromos.slice(0, MAX_PROMOS).map((x) => x.title).join(" | ")}`,
     p.facilities.length > 0 && `fasilitas: ${p.facilities.slice(0, MAX_PROMOS + 2).join(", ")}`,
   ])}`;

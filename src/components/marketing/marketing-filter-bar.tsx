@@ -16,7 +16,7 @@ const SECTIONS_WITH_OUTLET = new Set(["insight-pasar", "strategy"]);
 /**
  * Menyusun parameter URL filter periode Marketing.
  * Tab Google Ads hanya memiliki satu laporan terpadu (tanpa sub-tab harian/mingguan/chat)
- * dan Meta Ads tanpa sub-tab, sehingga parameter `lihat` lama seperti `lihat=chat` tidak ditempelkan.
+ * dan TikTok Ads tanpa sub-tab, sehingga parameter `lihat` lama seperti `lihat=chat` tidak ditempelkan.
  */
 export function buildMarketingFilterParams({
   section,
