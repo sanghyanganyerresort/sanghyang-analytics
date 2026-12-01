@@ -1,22 +1,19 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { withCache } from "@/lib/cache/cached";
-import { invalidateMarketingSosmedCaches } from "@/lib/cache/invalidation";
 import { CACHE_TAGS, CACHE_TTL, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import { getMetaConfig, loadAllInstagramPosts, META_RECENT_POSTS_PER_ACCOUNT } from "@/lib/marketing/meta-instagram";
-import { findExistingSocialPromotion, instagramShortcodeFromUrl } from "@/lib/market/browser-social-sync";
+import { instagramShortcodeFromUrl } from "@/lib/market/browser-social-sync";
 import {
   CRAWLED_POSTS,
   CRAWLED_POSTS_SOURCE,
   INSTAGRAM_ACCOUNTS,
   OFFICIAL_SOCIAL_ACCOUNTS,
-  evaluateSocialPromoPost,
   latestCapturePerPost,
   parseStoredSocialPost,
-  type SocialPromoPostRecord,
 } from "@/lib/market/marketing-sosmed";
-import { isOutletKey, OUTLET_PLACE_IDS, type OutletKey } from "@/lib/market/outlet-filters";
+import { OWN_TEAM_SOURCE } from "@/lib/market/own-promos";
 import {
   archiveFeedPost,
   mergeSocialFeeds,
@@ -76,8 +73,8 @@ function dedupePostsByShortcode(rows: SocialFeedPost[]): SocialFeedPost[] {
  * karakter saat sinkron, jadi tambahannya paling banyak 400 KB per potongan dan seluruh potongan tetap lolos cache.
  */
 const SOSMED_CHUNK_SIZE = 400;
-/** Bentuk data cache berubah (sumber, gambar, jam tayang): entri lama dengan kunci tanpa versi tidak dibaca lagi. */
-const SOSMED_CACHE_VERSION = "feed-v2";
+/** Bentuk data cache berubah (tanpa catatan tim & tanpa tautan uji sintetis): entri lama tidak dibaca lagi. */
+const SOSMED_CACHE_VERSION = "feed-v3";
 
 interface SosmedDbPostRow {
   id: string;
@@ -118,13 +115,18 @@ async function queryCombinedSosmedPosts(): Promise<SocialFeedPost[]> {
             FROM "CompetitorPromotion"
             WHERE category = 'Postingan Sosmed Tayang'
               AND "sourceUrl" IS NOT NULL
+              AND source <> ${OWN_TEAM_SOURCE}
             ORDER BY "sourceUrl", "capturedAt" DESC, "startsAt" DESC
           ) AS latest
           ORDER BY "startsAt" DESC, "capturedAt" DESC
         `
       : latestCapturePerPost(
           await db.competitorPromotion.findMany({
-            where: { category: "Postingan Sosmed Tayang", sourceUrl: { not: null } },
+            where: {
+              category: "Postingan Sosmed Tayang",
+              sourceUrl: { not: null },
+              source: { not: OWN_TEAM_SOURCE },
+            },
             orderBy: [{ startsAt: "desc" }, { capturedAt: "desc" }],
             select: {
               id: true,
@@ -143,7 +145,9 @@ async function queryCombinedSosmedPosts(): Promise<SocialFeedPost[]> {
   for (const row of dbPosts) {
     const parsed = parseStoredSocialPost(row);
     if (!parsed) continue;
-    parsedWithCollab.push(storedFeedPost(parsed, { imageUrl: row.imageUrl, collabAccounts: parseCollabAccounts(row.description) }));
+    const card = storedFeedPost(parsed, { imageUrl: row.imageUrl, collabAccounts: parseCollabAccounts(row.description) });
+    if (!card) continue;
+    parsedWithCollab.push(card);
   }
   const parsedDbPosts = dedupePostsByShortcode(parsedWithCollab);
 
@@ -223,7 +227,12 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
         return NextResponse.json(
           {
             success: true,
-            posts: metaFeed ? mergeSocialFeeds(metaFeed.posts, storedPosts) : storedPosts,
+            posts: metaFeed
+              ? mergeSocialFeeds(metaFeed.posts, storedPosts, {
+                  connectedAccounts: metaFeed.status.connected,
+                  unreadableAccounts: metaFeed.status.unreadable,
+                })
+              : storedPosts,
             meta: metaFeed?.status ?? null,
             crawledSource: CRAWLED_POSTS_SOURCE,
             accounts: INSTAGRAM_ACCOUNTS,
@@ -244,202 +253,17 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
       }
     },
 
-    async POST(request: NextRequest) {
+    async POST() {
       const refused = await requireMarketingApiAccess(checkAccess);
       if (refused) return refused;
-
-      try {
-    const body = await request.json().catch(() => null);
-    if (!body || typeof body !== "object") {
-      return NextResponse.json({ error: "Payload tidak valid." }, { status: 400 });
-    }
-
-    const {
-      outletKey,
-      platform = "instagram",
-      postType = "reels",
-      postedAt,
-      postUrl,
-      caption,
-      metrics,
-    } = body;
-
-    if (!caption || typeof caption !== "string" || !caption.trim()) {
       return NextResponse.json(
-        { error: "Caption postingan wajib diisi." },
-        { status: 400 }
-      );
-    }
-
-    // Tautan adalah identitas postingan (pembaruan OCC mencarinya) dan tombol "Buka" di kartu; tautan buatan tidak dipakai.
-    if (typeof postUrl !== "string" || !/^https?:\/\/\S+$/.test(postUrl.trim())) {
-      return NextResponse.json(
-        { error: "Tautan postingan wajib diisi, misalnya https://www.instagram.com/p/..." },
-        { status: 400 }
-      );
-    }
-    const validatedOutlet: OutletKey = isOutletKey(outletKey) ? outletKey : "resort";
-    const cleanPostUrl = postUrl.trim();
-    const cleanPostedAt =
-      typeof postedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(postedAt)
-        ? postedAt
-        : new Date().toISOString().slice(0, 10);
-
-    const optMetric = (val: unknown) =>
-      val === undefined || val === null || val === ""
-        ? null
-        : Number.isFinite(Number(val))
-          ? Math.max(0, Math.round(Number(val)))
-          : null;
-    const candidateMetrics = {
-      views: optMetric(metrics?.views),
-      likes: optMetric(metrics?.likes),
-      comments: optMetric(metrics?.comments),
-      shares: optMetric(metrics?.shares),
-      inquiriesWa: optMetric(metrics?.inquiriesWa),
-    };
-    const hasAnyMetric = Object.values(candidateMetrics).some((v) => v !== null);
-    const safeMetrics = hasAnyMetric ? candidateMetrics : null;
-
-    // Evaluasi skor copywriting dan hook secara transparan
-    const audit = evaluateSocialPromoPost({
-      outletKey: validatedOutlet,
-      platform,
-      postType,
-      postedAt: cleanPostedAt,
-      postUrl: cleanPostUrl,
-      caption: caption.trim(),
-      metrics: safeMetrics,
-    });
-
-    // Baris registri outlet itu sendiri. Pencarian nama "Sanghyang" dulu selalu mengembalikan baris resort.
-    const competitor = await db.competitor.findFirst({
-      where: { placeId: OUTLET_PLACE_IDS[validatedOutlet] },
-      select: { id: true },
-    });
-
-    if (!competitor) {
-      return NextResponse.json(
-        { error: `Kompetitor atau unit bisnis Sanghyang untuk outlet '${validatedOutlet}' tidak ditemukan di DB.` },
-        { status: 404 }
-      );
-    }
-
-    const existing =
-      platform === "instagram" || platform === "tiktok"
-        ? await findExistingSocialPromotion({
-            sourceUrl: cleanPostUrl,
-            platform,
-            category: "Postingan Sosmed Tayang",
-          })
-        : await db.competitorPromotion.findFirst({
-            where: { sourceUrl: cleanPostUrl, category: "Postingan Sosmed Tayang" },
-            orderBy: [{ capturedAt: "desc" }, { version: "desc" }],
-            select: { id: true, description: true, version: true },
-          });
-
-    let prevMeta: Record<string, unknown> = {};
-    if (existing?.description?.trim().startsWith("{")) {
-      try {
-        prevMeta = JSON.parse(existing.description) as Record<string, unknown>;
-      } catch {
-        prevMeta = {};
-      }
-    }
-    const payloadDescription = JSON.stringify({
-      ...(typeof prevMeta.account === "string" && prevMeta.account ? { account: prevMeta.account } : {}),
-      ...(Array.isArray(prevMeta.collabAccounts) && prevMeta.collabAccounts.length > 0
-        ? { collabAccounts: prevMeta.collabAccounts }
-        : {}),
-      ...(typeof prevMeta.followers === "number" ? { followers: prevMeta.followers } : {}),
-      ...(typeof prevMeta.profilePostsTotal === "number" ? { profilePostsTotal: prevMeta.profilePostsTotal } : {}),
-      outletKey: validatedOutlet,
-      platform,
-      postType,
-      caption: caption.trim(),
-      metrics: safeMetrics,
-      audit,
-    });
-
-    let savedPromotion;
-    if (existing) {
-      // OCC Update dengan guard versi atomik
-      const updated = await db.competitorPromotion.updateMany({
-        where: { id: existing.id, version: existing.version },
-        data: {
-          competitorId: competitor.id,
-          title: `[${postType.toUpperCase()}] ${caption.slice(0, 90).trim()}`,
-          category: "Postingan Sosmed Tayang",
-          description: payloadDescription,
-          startsAt: new Date(`${cleanPostedAt}T00:00:00Z`),
-          source: String(platform).charAt(0).toUpperCase() + String(platform).slice(1),
-          sourceUrl: cleanPostUrl,
-          capturedAt: new Date(),
-          status: "changed",
-          version: { increment: 1 },
+        {
+          success: false,
+          error:
+            "Pencatatan postingan manual oleh tim telah dihapus dari aplikasi. Data Media Sosial dibaca otomatis dari Meta Graph API dan Ekstensi Chrome.",
         },
-      });
-      if (updated.count === 0) {
-        return NextResponse.json(
-          { success: false, error: "Konflik versi (OCC): postingan baru saja diubah pengguna lain. Muat ulang dan coba lagi." },
-          { status: 409 },
-        );
-      }
-      savedPromotion = await db.competitorPromotion.findUniqueOrThrow({
-        where: { id: existing.id },
-        select: { id: true, createdAt: true, version: true },
-      });
-    } else {
-      // OCC Insert: version 1
-      savedPromotion = await db.competitorPromotion.create({
-        data: {
-          competitorId: competitor.id,
-          title: `[${postType.toUpperCase()}] ${caption.slice(0, 90).trim()}`,
-          category: "Postingan Sosmed Tayang",
-          description: payloadDescription,
-          startsAt: new Date(`${cleanPostedAt}T00:00:00Z`),
-          source: String(platform).charAt(0).toUpperCase() + String(platform).slice(1),
-          sourceUrl: cleanPostUrl,
-          capturedAt: new Date(),
-          status: "new",
-          version: 1,
-        },
-        select: { id: true, createdAt: true, version: true },
-      });
-    }
-
-    const savedRecord: SocialPromoPostRecord = {
-      id: savedPromotion.id,
-      outletKey: validatedOutlet,
-      platform,
-      postType,
-      postedAt: cleanPostedAt,
-      postUrl: cleanPostUrl,
-      caption: caption.trim(),
-      metrics: safeMetrics,
-      createdAt: savedPromotion.createdAt.toISOString(),
-      audit,
-    };
-
-    invalidateMarketingSosmedCaches();
-
-    return NextResponse.json({
-      success: true,
-      message: "Postingan tayang berhasil disimpan secara permanen ke database.",
-      post: savedRecord,
-      version: savedPromotion.version,
-    });
-  } catch (error) {
-    console.error("[api/marketing-sosmed] Galat POST simpan postingan sosmed:", error);
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Gagal menyimpan postingan tayang ke database.",
-        detail: (error as Error).message,
-      },
-      { status: 500 }
-    );
-  }
+        { status: 410 },
+      );
     },
   };
 }

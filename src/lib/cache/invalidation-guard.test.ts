@@ -54,7 +54,6 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       { file: "src/lib/actions/sheets.ts", expectedGroup: "forSheetsMutation" },
       { file: "src/lib/actions/social-promo.ts", expectedGroup: "forSocialPromoMutation" },
       { file: "src/lib/marketing/web.ts", expectedGroup: "forWhatsappChatMutation" },
-      { file: "src/app/api/marketing-sosmed/route.ts", expectedGroup: "forMarketingSosmedMutation" },
       { file: "src/app/api/marketing-sosmed/browser-sync/route.ts", expectedGroup: "forMarketingSosmedMutation" },
       { file: "src/lib/actions/tiktok-ads.ts", expectedGroup: "forTikTokAdsMutation" },
       { file: "src/app/api/market-intelligence/goals/route.ts", expectedGroup: "forGoalsMutation" },

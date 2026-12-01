@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { InstagramMediaItem } from "@/lib/marketing/meta-instagram";
 import crawled from "./marketing-sosmed.data.json";
 import { evaluateSocialPromoPost, parseStoredSocialPost } from "./marketing-sosmed";
-import { archiveFeedPost, mergeSocialFeeds, metaToFeedPost, storedFeedPost, type SocialFeedPost } from "./social-feed";
+import {
+  archiveFeedPost,
+  instagramUrlOwner,
+  isSyntheticTestSocialUrl,
+  mergeSocialFeeds,
+  metaToFeedPost,
+  storedFeedPost,
+  type SocialFeedPost,
+} from "./social-feed";
 
 // Postingan asli dari pembacaan akun resmi 10 Nov 2026 (marketing-sosmed.data.json), dicari lewat shortcode-nya.
 type CrawledPost = (typeof crawled.posts)[number];
@@ -33,12 +41,13 @@ function metaFrom(code: string, over: Partial<InstagramMediaItem> = {}): Instagr
   };
 }
 
-/** Baris "Postingan Sosmed Tayang" seperti yang disimpan sinkron ekstensi (akun tercatat) atau isian tim (tanpa akun). */
+/** Baris "Postingan Sosmed Tayang" tersimpan seperti hasil sinkron ekstensi. */
 function stored(
   code: string,
-  { account, metrics = null, outletKey, url, imageUrl = null }: { account?: string; metrics?: Record<string, number | null> | null; outletKey?: string; url?: string; imageUrl?: string | null } = {},
+  { account = "sanghyangresort", metrics = null, outletKey, url, imageUrl = null, postedAt }: { account?: string; metrics?: Record<string, number | null> | null; outletKey?: string; url?: string; imageUrl?: string | null; postedAt?: string } = {},
 ): SocialFeedPost {
   const p = real(code);
+  const day = postedAt ?? p.postedAt;
   const parsed = parseStoredSocialPost({
     id: `row-${code}`,
     title: `[${p.postType.toUpperCase()}] ${p.caption.slice(0, 80)}`,
@@ -50,14 +59,16 @@ function stored(
       metrics,
       ...(account ? { account } : {}),
     }),
-    startsAt: new Date(`${p.postedAt}T00:00:00+07:00`),
+    startsAt: new Date(`${day}T00:00:00+07:00`),
     source: "Instagram",
     sourceUrl: url ?? p.url,
     createdAt: new Date("2026-11-20T02:00:00Z"),
     capturedAt: new Date("2026-11-20T02:00:00Z"),
   });
   if (!parsed) throw new Error("baris tanpa tautan");
-  return storedFeedPost(parsed, { imageUrl });
+  const card = storedFeedPost(parsed, { imageUrl });
+  if (!card) throw new Error("baris tidak diterima sebagai kartu sosmed");
+  return card;
 }
 
 describe("metaToFeedPost: postingan Graph API Meta menjadi kartu Media Sosial", () => {
@@ -114,15 +125,50 @@ describe("metaToFeedPost: postingan Graph API Meta menjadi kartu Media Sosial", 
   });
 });
 
-describe("storedFeedPost dan archiveFeedPost: label sumber data tersimpan", () => {
-  it("baris dengan akun dari ekstensi, baris tanpa akun dari isian tim, gambar hanya HTTPS", () => {
+describe("storedFeedPost, isSyntheticTestSocialUrl, dan archiveFeedPost: blokir catatan tim & tautan uji", () => {
+  it("menerima baris sinkron ekstensi berakun resmi, menolak baris tanpa akun (catatan tim) dan tautan uji sintetis", () => {
     const synced = stored("DfYxoUkPW4k", { account: "sanghyangresort", imageUrl: "https://scontent.cdninstagram.com/lama.jpg" });
     expect(synced.sources).toEqual(["extension"]);
     expect(synced.imageUrl).toBe("https://scontent.cdninstagram.com/lama.jpg");
     expect(synced.publishedAt).toBeNull();
-    const typed = stored("DfYxoUkPW4k", { imageUrl: "javascript:alert(1)" });
-    expect(typed.sources).toEqual(["team"]);
-    expect(typed.imageUrl).toBeNull();
+
+    // Gambar non-HTTPS tetap dibuang.
+    const unsafeImg = stored("DfYxoUkPW4k", { account: "sanghyangresort", imageUrl: "javascript:alert(1)" });
+    expect(unsafeImg.imageUrl).toBeNull();
+
+    // Baris tanpa account ("Dicatat tim") ditolak (null) agar catatan tim tidak pernah tampil di web.
+    const teamParsed = parseStoredSocialPost({
+      id: "row-team",
+      title: "[FEED] Catatan tim",
+      description: JSON.stringify({ outletKey: "resort", platform: "instagram", postType: "feed", caption: "Hi Spa Lovers!!" }),
+      startsAt: new Date("2026-11-13T00:00:00+07:00"),
+      source: "Instagram",
+      sourceUrl: "https://www.instagram.com/p/DfYxoUkPW4k/",
+      createdAt: new Date("2026-11-20T02:00:00Z"),
+      capturedAt: new Date("2026-11-20T02:00:00Z"),
+    })!;
+    expect(storedFeedPost(teamParsed, { imageUrl: null })).toBeNull();
+
+    // Tautan uji sintetis (Batch1..., uji-tanpa-angka-...) ditolak, sedangkan shortcode IG asli (termasuk BRXUji9jD8S) lolos.
+    expect(isSyntheticTestSocialUrl("https://www.instagram.com/sanghyangresort/p/Batch11795597000801/")).toBe(true);
+    expect(isSyntheticTestSocialUrl("https://www.instagram.com/p/uji-tanpa-angka-1795597005447/")).toBe(true);
+    expect(isSyntheticTestSocialUrl("https://www.instagram.com/sanghyangresort/p/BRXUji9jD8S/")).toBe(false);
+    expect(isSyntheticTestSocialUrl("https://www.instagram.com/sanghyangresort/reel/DfeUWFsv-pk/")).toBe(false);
+    expect(instagramUrlOwner("https://www.instagram.com/temansekarya/p/DgAXCN5krxJ/")).toBe("temansekarya");
+    expect(instagramUrlOwner("https://www.instagram.com/p/DfYxoUkPW4k/")).toBeNull();
+
+    const syntheticParsed = parseStoredSocialPost({
+      id: "row-batch",
+      title: "[FEED] Promo kamar tepi pantai Sanghyang",
+      description: JSON.stringify({ outletKey: "resort", account: "sanghyangresort", platform: "instagram", postType: "feed", caption: "Promo kamar tepi pantai Sanghyang" }),
+      startsAt: new Date("2026-11-17T00:00:00+07:00"),
+      source: "Instagram",
+      sourceUrl: "https://www.instagram.com/sanghyangresort/p/Batch11795597000801/",
+      createdAt: new Date("2026-11-20T02:00:00Z"),
+      capturedAt: new Date("2026-11-20T02:00:00Z"),
+    })!;
+    expect(storedFeedPost(syntheticParsed, { imageUrl: null })).toBeNull();
+
     const archive = archiveFeedPost({ ...synced, id: real("DfYxoUkPW4k").url });
     expect(archive.sources).toEqual(["archive"]);
     expect(archive.imageUrl).toBeNull();
@@ -192,10 +238,47 @@ describe("mergeSocialFeeds: satu kartu per postingan IG, Meta diutamakan", () =>
     expect(feed[0]).toMatchObject({ account: "dbistro.anyer", collabAccounts: ["sanghyangresort"], sources: ["meta"] });
   });
 
-  it("isian tim yang juga terbaca di Meta berlabel Meta dan isian tim", () => {
-    const typed = stored("DfYxoUkPW4k", { outletKey: "dspa" });
-    const [merged] = mergeSocialFeeds([metaToFeedPost(metaFrom("DfYxoUkPW4k"))!], [typed]);
-    expect(merged.sources).toEqual(["meta", "team"]);
-    expect(merged.account).toBe("sanghyangresort");
+  it("menghapus otomatis postingan IG yang hilang di dalam jendela Meta akun tersambung, tetapi menjaga kolaborasi eksternal dan akun belum tersambung", () => {
+    const metaOldest = metaToFeedPost(metaFrom("DfYxoUkPW4k", { timestamp: "2026-11-05T03:00:00+0000" }))!;
+    const metaNewest = metaToFeedPost(metaFrom("DfeUWFsv-pk", { timestamp: "2026-11-25T03:00:00+0000" }))!;
+
+    // Postingan @sanghyangresort 21 Nov yang sudah dihapus di IG (hilang dari Meta padahal berada di jendela 5–25 Nov) -> dibuang!
+    const deletedOwn = stored("DfbS6tEP61Z", {
+      account: "dragonbeachclub",
+      outletKey: "dragon-beach-club",
+      url: "https://www.instagram.com/sanghyangresort/reel/DgAA8cYSZib/",
+      postedAt: "2026-11-21",
+    });
+    // Kolaborasi milik akun eksternal (@temansekarya) tetap dijaga karena Meta /sanghyangresort/media tidak mengembalikannya.
+    const externalCollab = stored("DfL-JyBhOvd", {
+      account: "sanghyangresort",
+      outletKey: "dspa",
+      url: "https://www.instagram.com/temansekarya/p/DgAXCN5krxJ/",
+      postedAt: "2026-11-21",
+    });
+    // Akun outlet yang tidak tersambung ke Meta (@dbistro.anyer) tetap dijaga.
+    const unconnected = stored("DfhN_oYhKUF", {
+      account: "dbistro.anyer",
+      outletKey: "dbistro",
+      url: "https://www.instagram.com/dbistro.anyer/reel/DfhN_oYhKUF/",
+      postedAt: "2026-11-15",
+    });
+    // Postingan lama sebelum jendela Meta (< 5 Nov) tetap dijaga.
+    const olderThanWindow = stored("DfJ8WwrEl41", {
+      account: "sanghyangresort",
+      outletKey: "resort",
+      url: "https://www.instagram.com/sanghyangresort/p/DfJ8WwrEl41/",
+      postedAt: "2026-10-20",
+    });
+
+    const feed = mergeSocialFeeds([metaNewest, metaOldest], [deletedOwn, externalCollab, unconnected, olderThanWindow], {
+      connectedAccounts: ["sanghyangresort"],
+      unreadableAccounts: [],
+    });
+    const urls = feed.map((p) => p.postUrl);
+    expect(urls).not.toContain("https://www.instagram.com/sanghyangresort/reel/DgAA8cYSZib/");
+    expect(urls).toContain("https://www.instagram.com/temansekarya/p/DgAXCN5krxJ/");
+    expect(urls).toContain("https://www.instagram.com/dbistro.anyer/reel/DfhN_oYhKUF/");
+    expect(urls).toContain("https://www.instagram.com/sanghyangresort/p/DfJ8WwrEl41/");
   });
 });

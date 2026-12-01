@@ -87,6 +87,21 @@ export interface SnOutletInfo {
   topAspects?: { aspect: string; count: number; positiveRatio: number; negativeRatio: number }[];
   reviews: SnOutletReview[];
   verifiedReviews?: SnOutletReview[];
+  allTimeGuestReviewCount?: number;
+  allTimeReviews?: SnOutletReview[];
+  allTimeSentimentDistribution?: {
+    positive: number;
+    neutral: number;
+    negative: number;
+    total: number;
+  };
+  allTimeChannelBreakdown?: {
+    google: { count: number; positive: number; rating: number | null };
+    ota: { count: number; positive: number; rating: number | null };
+    social: { count: number; positive: number; positiveRatio: number | null };
+    website?: { count: number; positive: number };
+  };
+  allTimeTopAspects?: { aspect: string; count: number; positiveRatio: number; negativeRatio: number }[];
   findings: SnOutletFinding[];
 }
 
@@ -712,8 +727,8 @@ export interface SnSocialPost {
   publishedAt?: string | null;
 }
 
-/** Graph API Meta, sinkron Ekstensi Chrome, isian tim lewat formulir, atau arsip baca akun resmi. */
-export type SnSocialSource = "meta" | "extension" | "team" | "archive";
+/** Graph API Meta, sinkron Ekstensi Chrome, atau arsip baca akun resmi. */
+export type SnSocialSource = "meta" | "extension" | "archive";
 
 /** Status sambungan Meta dari /api/marketing-sosmed (tanpa kunci aksesnya). */
 export interface SnMetaStatus {
@@ -894,6 +909,7 @@ export interface SnPlatformSosmedStats {
 export interface SnSosmedStats {
   posts: number;
   likes: { total: number; counted: number; average: number } | null;
+  views: { total: number; counted: number; average: number } | null;
   caption: { hook: number; copy: number; cta: number; score: number } | null;
   waLeads: { total: number; filled: number } | null;
   instagram: SnPlatformSosmedStats;
@@ -1004,6 +1020,9 @@ export function computeSosmedStats(
   const allLikes = periodPosts
     .map((p) => p.metrics?.likes)
     .filter((n): n is number => typeof n === "number" && Number.isFinite(n));
+  const allViews = periodPosts
+    .map((p) => p.metrics?.views)
+    .filter((n): n is number => typeof n === "number" && Number.isFinite(n) && n > 0);
   const waValues = periodPosts
     .map((p) => p.metrics?.inquiriesWa)
     .filter((n): n is number => typeof n === "number" && Number.isFinite(n));
@@ -1018,6 +1037,10 @@ export function computeSosmedStats(
     likes:
       allLikes.length > 0
         ? { total: allLikes.reduce((s, n) => s + n, 0), counted: allLikes.length, average: Math.round(meanNumbers(allLikes)) }
+        : null,
+    views:
+      allViews.length > 0
+        ? { total: allViews.reduce((s, n) => s + n, 0), counted: allViews.length, average: Math.round(meanNumbers(allViews)) }
         : null,
     caption:
       audits.length > 0
@@ -1067,7 +1090,6 @@ export function socialPostsInPeriod<T extends Pick<SnSocialPost, "postedAt" | "p
 const SOURCE_LABELS: Record<SnSocialSource, string> = {
   meta: "Meta",
   extension: "Ekstensi",
-  team: "Dicatat tim",
   archive: "Arsip",
 };
 

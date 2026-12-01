@@ -186,6 +186,9 @@ export function extractThemes(text: string): string[] {
   if (/anak|keluarga|family|playground|wahana/.test(lower)) {
     themes.push("keluarga & anak");
   }
+  if (/spa|air panas|hot spring|pijat|massage|terapi|relaksasi|rilex|rileks|creambath|salon|aquamedic/.test(lower)) {
+    themes.push("spa & air panas");
+  }
 
   return themes.length > 0 ? themes : ["umum"];
 }
@@ -200,7 +203,8 @@ export function determineSentimentFromRating(rating: number): ReviewSentiment {
   return ReviewSentiment.negative;
 }
 
-const POSITIVE_KEYWORDS = /bagus|puas|nyaman|bersih|ramah|enak|lezat|mantap|recomended|recommended|rekomen|tenang|asri|luas|indah|keren|juara|suka|terbaik|top|sejuk|hangat/i;
+const POSITIVE_KEYWORDS = /bagus|puas|nyaman|bersih|ramah|enak|lezat|mantap|recomended|recommended|rekomen|tenang|asri|luas|indah|keren|juara|suka|terbaik|top|sejuk|hangat|rilex|rileks|relaksasi/i;
+const HOT_SPRING_PHRASE_RE = /\b(?:air|kolam|terapi|mata\s+air|sumber|pemandian|berendam)\s+panas(?:\s+alami)?\b/gi;
 const NEGATIVE_KEYWORDS = /kotor|bau|bocor|rusak|mahal|kecewa|buruk|jelek|komplain|nyamuk|lambat|asin|bising|parah|kapok|jorok|sempit|berisik|panas|mati ac|kumuh/i;
 
 /**
@@ -210,7 +214,9 @@ const NEGATIVE_KEYWORDS = /kotor|bau|bocor|rusak|mahal|kecewa|buruk|jelek|kompla
 export function determineSentimentFromText(text: string): ReviewSentiment | null {
   const lower = text.toLowerCase();
   const hasPositive = POSITIVE_KEYWORDS.test(lower);
-  const hasNegative = NEGATIVE_KEYWORDS.test(lower);
+  // Frasa "air panas" / "terapi air panas alami" adalah fitur unggulan D'Spa, bukan keluhan suhu ruang.
+  const withoutHotSpring = lower.replace(HOT_SPRING_PHRASE_RE, " ");
+  const hasNegative = NEGATIVE_KEYWORDS.test(withoutHotSpring);
 
   if (hasPositive && !hasNegative) return ReviewSentiment.positive;
   if (hasNegative && !hasPositive) return ReviewSentiment.negative;
@@ -452,13 +458,18 @@ export async function ingestScrapedReviews(
     ];
     const existing = await db.competitorReview.findFirst({
       where: { competitorId, source: r.source, OR: sameReview },
-      select: { id: true, text: true, version: true },
+      select: { id: true, text: true, sentiment: true, themes: true, version: true },
     });
     if (existing) {
-      if (isTruncatedVersionOf(existing.text, r.text)) {
+      const nextText = isTruncatedVersionOf(existing.text, r.text) ? r.text : existing.text;
+      const nextSentiment = determineReviewSentiment(nextText, r.rating);
+      const nextThemes = extractThemes(nextText);
+      const themesChanged =
+        nextThemes.length !== existing.themes.length || nextThemes.some((t, idx) => existing.themes[idx] !== t);
+      if (nextText !== existing.text || existing.sentiment !== nextSentiment || themesChanged) {
         await db.competitorReview.updateMany({
           where: { id: existing.id, version: existing.version },
-          data: { text: r.text, sentiment: determineReviewSentiment(r.text, r.rating), themes: extractThemes(r.text), version: { increment: 1 } },
+          data: { text: nextText, sentiment: nextSentiment, themes: nextThemes, version: { increment: 1 } },
         });
       }
       skipped++;

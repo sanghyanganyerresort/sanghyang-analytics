@@ -1649,11 +1649,10 @@ describe("Media Sosial: periode, label sumber, dan catatan sambungan Meta", () =
     expect(socialPostsInPeriod(posts, "2026-12-01", "2026-12-31")).toEqual([]);
   });
 
-  it("socialSourceLabel dan socialPostTypeLabel memakai kata lencana kartu", () => {
+  it("socialSourceLabel dan socialPostTypeLabel memakai kata lencana kartu tanpa catatan tim", () => {
     expect(socialSourceLabel(["meta", "extension"])).toBe("Meta + Ekstensi");
     expect(socialSourceLabel(["meta"])).toBe("Meta");
     expect(socialSourceLabel(["extension"])).toBe("Ekstensi");
-    expect(socialSourceLabel(["meta", "team"])).toBe("Meta + Dicatat tim");
     expect(socialSourceLabel(["archive"], "2026-11-10")).toBe("Arsip 10 Nov 2026");
     expect(socialSourceLabel(undefined)).toBe("Sumber belum tercatat");
     const types: SnSocialPost["postType"][] = ["reels", "feed", "carousel", "tiktok_video"];

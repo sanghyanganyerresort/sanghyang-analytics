@@ -249,6 +249,67 @@ describe("Marketing clients HTTP 401 session-expired handling", () => {
     const text = collectText(tree);
     expect(text).toContain("Sesi login telah berakhir. Silakan login ulang.");
     expect(text).not.toContain("port 3002");
+    expect(text).not.toContain("Catat postingan tayang");
+    expect(text).not.toContain("Dicatat tim");
+    expect(text).not.toContain("dicatat tim");
+    expect(text).not.toContain("Chat WhatsApp dari postingan");
+    expect(text).not.toContain("Diisi tim");
+  });
+
+  it("MediaSosialView menghapus tombol/formulir catatan tim dan menampilkan Views terpantau", async () => {
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          posts: [
+            {
+              id: "row-1",
+              outletKey: "resort",
+              platform: "instagram",
+              postType: "reels",
+              postedAt: "2026-11-27",
+              publishedAt: "2026-11-27T10:11:00.000Z",
+              postUrl: "https://www.instagram.com/sanghyangresort/reel/DgCA2XUPdFL/",
+              account: "sanghyangresort",
+              caption: "A day full of laughter",
+              metrics: { views: 1034, likes: 25, comments: 1, shares: null, inquiriesWa: null },
+              sources: ["meta", "extension"],
+              imageUrl: "https://scontent.cdninstagram.com/ok.jpg",
+              audit: evaluateSocialPromoPost({
+                outletKey: "resort",
+                platform: "instagram",
+                postType: "reels",
+                postedAt: "2026-11-27",
+                postUrl: "https://www.instagram.com/sanghyangresort/reel/DgCA2XUPdFL/",
+                caption: "A day full of laughter",
+                metrics: { views: 1034, likes: 25, comments: 1, shares: null, inquiriesWa: null },
+              }),
+            },
+          ],
+          officialAccounts: [],
+          accounts: [{ username: "sanghyangresort", outlet: null }],
+          meta: { keyInstalled: true, connected: ["sanghyangresort"], unreadable: [], problem: null, perAccountLimit: 25 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    ) as unknown as typeof fetch;
+    const props = {
+      startDate: "2026-11-01",
+      endDate: "2026-11-29",
+      activeOutlet: "resort" as const,
+      promoAudit: { audits: [], problem: null, dataUntil: null },
+      outletPromo: { panels: [], dataUntil: null, problem: null },
+    };
+    renderWithHooks(MediaSosialView, props);
+    await flushEffects();
+    const tree = renderWithHooks(MediaSosialView, props);
+    const text = collectText(tree);
+    expect(text).toContain("Views terpantau");
+    expect(text).toContain("1.034 views");
+    expect(text).not.toContain("Catat postingan tayang");
+    expect(text).not.toContain("dicatat tim");
+    expect(text).not.toContain("Dicatat tim");
+    expect(text).not.toContain("Diisi tim");
   });
 
   it("SnUpdateAllButton and SnLastUpdateDetails show session-expired message on 401", async () => {
@@ -1365,5 +1426,81 @@ describe("Audit Promo dan Event Outlet UI (OutletPromoAudit & SocialPromoAuditVi
     expect(text).not.toMatch(/daftar tim marketing/i);
     expect(text).not.toContain("—");
     expect(findElements(tree, (el) => el.type === "a" && collectText(el).includes("Buka di Instagram"))).toHaveLength(0);
+  });
+
+  it("InsightPasarView otomatis menampilkan ulasan tersimpan D'Spa beserta label jujur saat periode terpilih kosong", async () => {
+    resetHooks();
+    const summaryPayload = {
+      range: { from: "2026-11-01", to: "2026-11-30", label: "1 Nov – 30 Nov 2026" },
+      outlets: [
+        {
+          id: "dspa-id",
+          key: "dspa",
+          name: "D'Spa & Hot Spring Aquamedic (Sanghyang)",
+          rating: 5,
+          reviewCount: 6,
+          sentimentDistribution: { positive: 0, neutral: 0, negative: 0, total: 0 },
+          channelBreakdown: {
+            google: { count: 0, positive: 0, rating: null },
+            ota: { count: 0, positive: 0, rating: null },
+            social: { count: 0, positive: 0, positiveRatio: null },
+          },
+          topAspects: [],
+          reviews: [],
+          allTimeGuestReviewCount: 3,
+          allTimeReviews: [
+            {
+              id: "dspa-r1",
+              externalId: "gmaps:1",
+              source: "Google Maps",
+              sourceUrl: "https://www.google.com/maps/place/d%27Spa+Terapi+Air+Panas+Alami/",
+              rating: 5,
+              reviewDate: "2026-04-05T04:04:29.916Z",
+              text: "Tempat yang sangat bagus untuk rilexasi , karna ada terapi air panas alami langsung dari kawah gunung krakatau",
+              sentiment: "positive",
+              themes: ["spa & air panas"],
+              verified: true,
+            },
+          ],
+          allTimeSentimentDistribution: { positive: 3, neutral: 0, negative: 0, total: 3 },
+          allTimeChannelBreakdown: {
+            google: { count: 3, positive: 3, rating: 5 },
+            ota: { count: 0, positive: 0, rating: null },
+            social: { count: 0, positive: 0, positiveRatio: null },
+          },
+          allTimeTopAspects: [{ aspect: "pelayanan & staf", count: 2, positiveRatio: 100, negativeRatio: 0 }],
+          findings: [],
+        },
+      ],
+      comparisons: [],
+      competitors: [],
+      news: [],
+      competitorSocialRadar: [],
+      ownPromos: [],
+      actionFindings: [],
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/market-intelligence/summary")) {
+        return new Response(JSON.stringify(summaryPayload), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const props = {
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      isCustomRange: false,
+      activeSubTab: "kata-tamu" as const,
+      initialOutlet: "dspa",
+    };
+    renderWithHooks(InsightPasarView, props);
+    await flushEffects();
+    const tree = renderWithHooks(InsightPasarView, props);
+    const text = collectText(tree).replace(/\s+/g, " ");
+    expect(text).toContain("terapi air panas alami langsung dari kawah gunung krakatau");
+    expect(text).toContain("5 / 5");
+    expect(text).toContain("Semua tersimpan");
+    expect(text).not.toContain("Tidak ada ulasan pada periode dan saringan yang dipilih.");
   });
 });

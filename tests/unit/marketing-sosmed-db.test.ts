@@ -1,6 +1,5 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { NextRequest } from "next/server";
 import { createMarketingSosmedHandlers, GET as GET_UNAUTH } from "../../src/app/api/marketing-sosmed/route";
 import { db } from "../../src/lib/db";
 import crawledSosmed from "../../src/lib/market/marketing-sosmed.data.json";
@@ -23,149 +22,77 @@ test("D10: GET /api/marketing-sosmed menolak tanpa login (401) dan mengembalikan
   assert.ok(Array.isArray(json.accounts), "Harus memuat info akun resmi");
 });
 
-test("D10: POST /api/marketing-sosmed menyimpan postingan tayang dengan OCC version ke DB", async () => {
-  const uniqueUrl = `https://instagram.com/p/test-d10-${Date.now()}`;
-  const testPayload = {
-    outletKey: "sunset-grill",
-    platform: "instagram",
-    postType: "reels",
-    postedAt: "2026-11-13",
-    postUrl: uniqueUrl,
-    caption: "Promo Spesial Sunset Seafood Dinner hemat diskon 20%! Hubungi WhatsApp reservasi sekarang.",
-    metrics: {
-      views: 1250,
-      likes: 85,
-      comments: 12,
-      shares: 6,
-      inquiriesWa: 4,
-    },
-  };
-
-  // 1. Simpan postingan baru (OCC insert -> version 1)
-  const req1 = new NextRequest("http://localhost:3001/api/marketing-sosmed", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(testPayload),
-  });
-
-  const res1 = await POST(req1);
-  assert.equal(res1.status, 200);
-
-  const json1 = await res1.json();
-  assert.equal(json1.success, true);
-  assert.equal(json1.version, 1, "Postingan baru harus ber-version 1");
-  assert.equal(json1.post.outletKey, "sunset-grill");
-  assert.equal(json1.post.postUrl, uniqueUrl);
-  assert.ok(json1.post.audit, "Harus memiliki evaluasi skor transparan");
-  assert.ok(json1.post.audit.hookScore > 70, "Hook score harus tinggi karena ada kata pemicu");
-
-  // 2. Verifikasi langsung ke DB lokal
-  const inDb = await db.competitorPromotion.findFirst({
-    where: { sourceUrl: uniqueUrl },
-  });
-  assert.ok(inDb, "Baris harus ada di tabel competitorPromotion");
-  assert.equal(inDb.category, "Postingan Sosmed Tayang");
-  assert.equal(inDb.version, 1);
-
-  // 3. Update postingan yang sama (OCC update -> version 2)
-  const updatedPayload = {
-    ...testPayload,
-    caption: "Update Promo Sunset: Promo Spesial Sunset Seafood hemat diskon 25%! Reservasi link di bio sekarang.",
-    metrics: {
-      views: 2500,
-      likes: 180,
-      comments: 25,
-      shares: 15,
-      inquiriesWa: 9,
-    },
-  };
-
-  const req2 = new NextRequest("http://localhost:3001/api/marketing-sosmed", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(updatedPayload),
-  });
-
-  const res2 = await POST(req2);
-  assert.equal(res2.status, 200);
-
-  const json2 = await res2.json();
-  assert.equal(json2.success, true);
-  assert.equal(json2.version, 2, "Update postingan harus menaikkan version menjadi 2");
-
-  const inDbUpdated = await db.competitorPromotion.findFirst({
-    where: { sourceUrl: uniqueUrl },
-  });
-  assert.ok(inDbUpdated);
-  assert.equal(inDbUpdated.version, 2, "Version di DB lokal harus naik menjadi 2");
-
-  // Cleanup data tes
-  await db.competitorPromotion.deleteMany({
-    where: { sourceUrl: uniqueUrl },
-  });
+test("D10: POST /api/marketing-sosmed menonaktifkan catatan tim manual (410 Gone) tanpa menulis baris ke DB", async () => {
+  const before = await db.competitorPromotion.count({ where: { category: "Postingan Sosmed Tayang" } });
+  const res = await POST();
+  assert.equal(res.status, 410, "pencatatan manual oleh tim wajib dinonaktifkan dengan HTTP 410");
+  const json = await res.json();
+  assert.equal(json.success, false);
+  assert.match(json.error ?? "", /dihapus|dinonaktifkan/i);
+  assert.equal(await db.competitorPromotion.count({ where: { category: "Postingan Sosmed Tayang" } }), before);
 });
 
-// Keterangan asli postingan @dspasanghyang (crawl 10 Nov 2026), dipakai sebagai isi postingan uji.
+// Keterangan asli postingan @dspasanghyang (crawl 10 Nov 2026), dipakai sebagai isi uji penyaringan.
 const DSPA_CAPTION = (crawledSosmed as { posts: { url: string; caption: string }[] }).posts.find(
   (p) => p.url === "https://www.instagram.com/dspasanghyang/p/CvLyXDtPNeD/",
 )!.caption;
 
-const postRequest = (body: unknown) =>
-  new NextRequest("http://localhost:3001/api/marketing-sosmed", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-test("postingan tim tersimpan di baris unit bisnis yang dipilih, bukan baris resort", async () => {
-  const url = `https://www.instagram.com/p/uji-outlet-dspa-${Date.now()}/`;
-  try {
-    const res = await POST(postRequest({ outletKey: "dspa", platform: "instagram", postType: "feed", postedAt: "2026-11-13", postUrl: url, caption: DSPA_CAPTION }));
-    assert.equal(res.status, 200);
-    const row = await db.competitorPromotion.findFirst({ where: { sourceUrl: url }, select: { competitor: { select: { placeId: true } } } });
-    assert.equal(row?.competitor.placeId, "dspa_sanghyang");
-  } finally {
-    await db.competitorPromotion.deleteMany({ where: { sourceUrl: url } });
-  }
-});
-
-test("postingan tanpa tautan ditolak, bukan diberi tautan Instagram buatan", async () => {
-  const before = await db.competitorPromotion.count({ where: { category: "Postingan Sosmed Tayang" } });
-  const res = await POST(postRequest({ outletKey: "dspa", postedAt: "2026-11-13", caption: DSPA_CAPTION }));
-  const json = await res.json();
-  try {
-    assert.equal(res.status, 400);
-    assert.match(json.error ?? "", /Tautan postingan wajib diisi/);
-  } finally {
-    if (json.post?.id) await db.competitorPromotion.delete({ where: { id: json.post.id } });
-  }
-  assert.equal(await db.competitorPromotion.count({ where: { category: "Postingan Sosmed Tayang" } }), before);
-});
-
-test("baris postingan tanpa angka isian tim dikirim dengan metrics null, bukan nol buatan", async () => {
+test("GET /api/marketing-sosmed membuang baris catatan tim (tanpa account) dan tautan uji sintetis dari respons web", async () => {
   const resort = await db.competitor.findFirst({ where: { placeId: "sanghyang" }, select: { id: true } });
   assert.ok(resort, "baris resort ada di DB lokal");
-  const url = `https://www.instagram.com/p/uji-tanpa-angka-${Date.now()}/`;
-  await db.competitorPromotion.create({
-    data: {
-      competitorId: resort.id,
-      title: "[FEED] uji tanpa angka",
-      category: "Postingan Sosmed Tayang",
-      description: JSON.stringify({ outletKey: "resort", platform: "instagram", postType: "feed", caption: DSPA_CAPTION }),
-      startsAt: new Date("2026-11-13T00:00:00Z"),
-      source: "Instagram",
-      sourceUrl: url,
-      capturedAt: new Date(),
-      status: "new",
-    },
+  const teamUrl = `https://www.instagram.com/p/DfRealCode99/`;
+  const syntheticUrl = `https://www.instagram.com/sanghyangresort/p/Batch1${Date.now()}/`;
+  await db.competitorPromotion.createMany({
+    data: [
+      {
+        competitorId: resort.id,
+        title: "[FEED] catatan tim uji",
+        category: "Postingan Sosmed Tayang",
+        description: JSON.stringify({ outletKey: "resort", platform: "instagram", postType: "feed", caption: DSPA_CAPTION }),
+        startsAt: new Date("2026-11-13T00:00:00Z"),
+        source: "Instagram",
+        sourceUrl: teamUrl,
+        capturedAt: new Date(),
+        status: "new",
+      },
+      {
+        competitorId: resort.id,
+        title: "[FEED] Promo kamar tepi pantai Sanghyang",
+        category: "Postingan Sosmed Tayang",
+        description: JSON.stringify({
+          outletKey: "resort",
+          account: "sanghyangresort",
+          platform: "instagram",
+          postType: "feed",
+          caption: "Promo kamar tepi pantai Sanghyang",
+        }),
+        startsAt: new Date("2026-11-17T00:00:00Z"),
+        source: "Instagram",
+        sourceUrl: syntheticUrl,
+        capturedAt: new Date(),
+        status: "new",
+      },
+    ],
   });
   try {
     const json = await (await GET()).json();
-    const post = json.posts.find((p: { postUrl: string }) => p.postUrl === url);
-    assert.ok(post, "baris uji ikut terkirim");
-    assert.equal(post.metrics, null);
+    assert.equal(
+      json.posts.some((p: { postUrl: string }) => p.postUrl === teamUrl),
+      false,
+      "baris catatan tim tanpa account wajib dibuang dari GET /api/marketing-sosmed",
+    );
+    assert.equal(
+      json.posts.some((p: { postUrl: string }) => p.postUrl === syntheticUrl),
+      false,
+      "baris tautan uji sintetis Batch1... wajib dibuang dari GET /api/marketing-sosmed",
+    );
+    assert.equal(
+      json.posts.some((p: { sources?: string[] }) => Array.isArray(p.sources) && p.sources.includes("team")),
+      false,
+      "tidak boleh ada kartu berlabel sumber team di seluruh outlet",
+    );
   } finally {
-    await db.competitorPromotion.deleteMany({ where: { sourceUrl: url } });
+    await db.competitorPromotion.deleteMany({ where: { sourceUrl: { in: [teamUrl, syntheticUrl] } } });
   }
 });
 
@@ -838,6 +765,36 @@ test("DB lokal tidak memiliki baris duplikat shortcode Instagram pada kategori P
       .map(([c, u]) => `${c} (${u.join(", ")})`)
       .join("; ")}`,
   );
+});
+
+test("DB lokal bersih dari baris uji bocor (Batch1/Batch2/uji-), catatan tim manual, dan postingan IG yang telah dihapus", async () => {
+  const { isSyntheticTestSocialUrl } = await import("../../src/lib/market/social-feed");
+  const rows = await db.competitorPromotion.findMany({
+    where: { category: "Postingan Sosmed Tayang" },
+    select: { id: true, sourceUrl: true, description: true },
+  });
+  const synthetic = rows.filter((r) => isSyntheticTestSocialUrl(r.sourceUrl));
+  assert.equal(
+    synthetic.length,
+    0,
+    `ditemukan ${synthetic.length} tautan uji sintetis di Postingan Sosmed Tayang: ${synthetic.map((r) => r.sourceUrl).join(", ")}`,
+  );
+  const manualTeam = rows.filter((r) => {
+    if (!r.description?.trim().startsWith("{")) return true;
+    try {
+      const meta = JSON.parse(r.description) as { account?: unknown };
+      return typeof meta.account !== "string" || !meta.account.trim();
+    } catch {
+      return true;
+    }
+  });
+  assert.equal(
+    manualTeam.length,
+    0,
+    `ditemukan ${manualTeam.length} baris catatan tim tanpa account di Postingan Sosmed Tayang`,
+  );
+  const deletedGhosts = rows.filter((r) => /\/(?:DgAA8cYSZib|Df-87YXEsC7)\b/.test(r.sourceUrl ?? ""));
+  assert.equal(deletedGhosts.length, 0, "postingan IG Dragon Beach Club yang dihapus tidak boleh tersisa di DB");
 });
 
 test("persistBrowserSyncBatch memproses batch 15 postingan feed-tap historis tanpa duplikat shortcode, menjaga OCC & judul kompetitor", async () => {

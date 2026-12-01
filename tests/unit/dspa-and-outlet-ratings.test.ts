@@ -12,6 +12,8 @@ import {
   syncOwnOutletListing,
 } from "../../src/lib/market/outlet-ratings";
 import {
+  determineReviewSentiment,
+  extractThemes,
   isVenueReviewsPanelReady,
   parseMapsRatingFlexible,
   parseVenueMapsPage,
@@ -216,12 +218,21 @@ test("parseMapsRatingFlexible, parseVenueMapsPage, dan isVenueReviewsPanelReady 
 
 after(() => db.$disconnect());
 
-test("GET /api/market-intelligence/summary mengirim allTimeGuestReviewCount (hanya ulasan tamu, tanpa sosmed) per outlet", async () => {
+test("GET /api/market-intelligence/summary mengirim allTimeGuestReviewCount dan allTimeReviews (hanya ulasan tamu, tanpa sosmed) per outlet", async () => {
   const getSummary = createSummaryGet(async () => null);
   const res = await getSummary(new Request("http://127.0.0.1:3001/api/market-intelligence/summary?period=30d&segment=all"));
   assert.equal(res.status, 200);
   const payload = (await res.json()) as {
-    outlets: { key: string; sentimentDistribution: { total: number }; allTimeGuestReviewCount?: number }[];
+    outlets: {
+      key: string;
+      rating: number | null;
+      reviewCount: number | null;
+      sentimentDistribution: { total: number };
+      allTimeGuestReviewCount?: number;
+      allTimeReviews?: { id: string; source: string; rating: number; text: string; sentiment: string }[];
+      allTimeSentimentDistribution?: { positive: number; neutral: number; negative: number; total: number };
+      allTimeChannelBreakdown?: { google: { count: number; rating: number | null }; ota: { count: number; rating: number | null } };
+    }[];
   };
   assert.ok(payload.outlets.length >= 6);
   for (const outlet of payload.outlets) {
@@ -230,5 +241,27 @@ test("GET /api/market-intelligence/summary mengirim allTimeGuestReviewCount (han
       (outlet.allTimeGuestReviewCount as number) >= outlet.sentimentDistribution.total,
       `${outlet.key}: allTimeGuestReviewCount harus >= jumlah pada periode 30d`,
     );
+    assert.ok(Array.isArray(outlet.allTimeReviews), `${outlet.key}: allTimeReviews wajib berupa array`);
   }
+  const dspa = payload.outlets.find((o) => o.key === "dspa");
+  assert.ok(dspa, "outlet dspa harus ada");
+  assert.equal(dspa.rating, 5);
+  assert.equal(dspa.reviewCount, 6);
+  assert.ok((dspa.allTimeReviews?.length ?? 0) >= 3, "dspa.allTimeReviews harus memuat 3 ulasan Google Maps asli");
+  assert.ok(
+    dspa.allTimeReviews!.some((r) => /terapi air panas alami/i.test(r.text) && r.sentiment === "positive"),
+    "ulasan bintang 5 'terapi air panas alami' wajib bersentimen positive",
+  );
+  assert.ok(
+    (dspa.allTimeChannelBreakdown?.google.count ?? 0) >= 3,
+    "allTimeChannelBreakdown.google D'Spa wajib mencatat minimal 3 ulasan Google Maps",
+  );
+});
+
+test("determineReviewSentiment dan extractThemes tidak salah menandai 'terapi air panas alami' sebagai keluhan panas", () => {
+  const hotSpringReview =
+    "Tempat yang sangat bagus untuk rilexasi , karna ada terapi air panas alami langsung dari kawah gunung krakatau";
+  assert.equal(determineReviewSentiment(hotSpringReview, 5), "positive");
+  assert.ok(extractThemes(hotSpringReview).includes("spa & air panas"));
+  assert.equal(determineReviewSentiment("Kamar panas sekali dan AC mati", 2), "negative");
 });

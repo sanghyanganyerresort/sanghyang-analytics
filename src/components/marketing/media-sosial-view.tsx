@@ -2,13 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, ExternalLink, HelpCircle, ImageOff, Lightbulb, Loader2, Plus, RefreshCw, X } from "lucide-react";
+import { ExternalLink, HelpCircle, ImageOff, Lightbulb, Loader2, RefreshCw } from "lucide-react";
 import { SkeuoCard, StatusPill } from "@/components/skeuo/ui";
 import { rangeText } from "@/lib/format-date";
 import {
   OFFICIAL_ACCOUNTS_SOURCE,
   OUTLET_LABELS,
-  OUTLET_TABS,
   computeSosmedStats,
   fmtDateShort,
   formatMarketingClientError,
@@ -24,7 +23,6 @@ import {
   socialSourceLabel,
   summarizeSocialAccountCoverage,
   type OutletChoice,
-  type OutletKey,
   type SnInstagramAccount,
   type SnMetaStatus,
   type SnOfficialSocialAccount,
@@ -68,7 +66,7 @@ const fmtInt = (n: number) => n.toLocaleString("id-ID");
 const numOrDash = (n: number | null | undefined) => (typeof n === "number" && n > 0 ? fmtInt(n) : "-");
 const metricText = (n: number | null | undefined) => (typeof n === "number" && Number.isFinite(n) ? fmtInt(n) : "Belum ada data");
 
-/** Postingan yang memang tersimpan di aplikasi (ekstensi, isian tim, arsip); cakupan sinkron dihitung dari sini saja. */
+/** Postingan yang memang tersimpan di aplikasi (sinkron ekstensi atau arsip resmi); cakupan sinkron dihitung dari sini saja. */
 const isStored = (p: SnSocialPost) => !p.sources || p.sources.some((src) => src !== "meta");
 
 export interface MediaSosialPromoAudit {
@@ -389,23 +387,7 @@ export function MediaSosialView({
   const [error, setError] = useState<string | null>(null);
   const [verdictFilter, setVerdictFilter] = useState<string>("all");
   const [showFormula, setShowFormula] = useState(false);
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-
-  const [customOutlet, setCustomOutlet] = useState<OutletKey | null>(null);
-  const formOutlet: OutletKey = customOutlet ?? (activeOutlet === "all" ? "resort" : activeOutlet);
-  const [formPlatform, setFormPlatform] = useState<"instagram" | "tiktok" | "facebook">("instagram");
-  const [formType, setFormType] = useState<"reels" | "feed" | "carousel" | "tiktok_video" | "story">("reels");
-  const [formDate, setFormDate] = useState<string>(endDate);
-  const [formUrl, setFormUrl] = useState("");
-  const [formCaption, setFormCaption] = useState("");
-  const [formViews, setFormViews] = useState("");
-  const [formLikes, setFormLikes] = useState("");
-  const [formComments, setFormComments] = useState("");
-  const [formShares, setFormShares] = useState("");
-  const [formWa, setFormWa] = useState("");
 
   const router = useRouter();
   const reloadPosts = useCallback(() => {
@@ -515,55 +497,9 @@ export function MediaSosialView({
     return accountCoverage[socialAccountKey(post.platform, post.account)]?.followers ?? null;
   };
 
-  const handleCreatePost = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    setError(null);
-    setFeedback(null);
-    try {
-      const res = await fetch("/api/marketing-sosmed", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          outletKey: formOutlet,
-          platform: formPlatform,
-          postType: formType,
-          postedAt: formDate,
-          postUrl: formUrl.trim(),
-          caption: formCaption.trim(),
-          metrics: {
-            views: formViews ? Number(formViews) : null,
-            likes: formLikes ? Number(formLikes) : null,
-            comments: formComments ? Number(formComments) : null,
-            shares: formShares ? Number(formShares) : null,
-            inquiriesWa: formWa ? Number(formWa) : null,
-          },
-        }),
-      });
-      const json = (await res.json().catch(() => null)) as { success?: boolean; post?: SnSocialPost; error?: string } | null;
-      if (!res.ok || !json?.success || !json.post) {
-        throw marketingApiErrorFromResponse(res.status, json?.error);
-      }
-      setShowAddForm(false);
-      setFormUrl("");
-      setFormCaption("");
-      setFormViews("");
-      setFormLikes("");
-      setFormComments("");
-      setFormShares("");
-      setFormWa("");
-      setFeedback(`Postingan berhasil disimpan untuk ${OUTLET_LABELS[json.post.outletKey] ?? json.post.outletKey}.`);
-      // Muat ulang dari server: kartu tampil dengan sumber dan gabungan Meta yang sebenarnya, bukan tebakan di layar.
-      reloadPosts();
-    } catch (err) {
-      setError(formatMarketingClientError(err, (detail) => `Gagal menyimpan postingan: ${detail}`));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const outletLabel = OUTLET_LABELS[activeOutlet] ?? "Semua Outlet";
   const likeSplit = `Instagram ${stats.instagram.likes ? fmtInt(stats.instagram.likes.total) : "-"} · TikTok ${stats.tiktok.likes ? fmtInt(stats.tiktok.likes.total) : "-"}`;
+  const viewSplit = `Instagram ${stats.instagram.views ? fmtInt(stats.instagram.views.total) : "-"} · TikTok ${stats.tiktok.views ? fmtInt(stats.tiktok.views.total) : "-"}`;
 
   return (
     <div className="space-y-4">
@@ -587,37 +523,16 @@ export function MediaSosialView({
               <HelpCircle className="h-4 w-4" aria-hidden />
               Rumus skor caption
             </button>
-            <button
-              type="button"
-              onClick={() => setShowAddForm((v) => !v)}
-              aria-expanded={showAddForm}
-              className="skeuo-pill-dark inline-flex min-h-10 items-center gap-1.5 rounded-full px-4 text-sm font-semibold"
-            >
-              <Plus className="h-4 w-4" aria-hidden />
-              Catat postingan tayang
-            </button>
           </div>
         </div>
 
         <p role="note" className="rounded-xl border border-cream-300 bg-cream-50 px-3.5 py-2.5 text-xs leading-relaxed text-navy-700">
           {latestDay ? `Postingan akun Instagram & TikTok resmi terakhir tercatat ${fmtDateShort(latestDay)}` : "Postingan akun resmi belum terbaca"}
-          , ditambah postingan yang dicatat tim (postingan akun induk masuk ke unit bisnis yang disebut di keterangannya). Suka dan komentar Instagram dibaca dari Meta untuk akun yang tersambung; views, shares, dan TikTok dari Ekstensi Chrome; chat WA diisi tim.
+          {" "}(postingan akun induk masuk ke unit bisnis yang disebut di keterangannya). Suka dan komentar Instagram dibaca dari Meta untuk akun yang tersambung; views, shares, dan TikTok dibaca dari Ekstensi Chrome.
         </p>
 
         <SnExtensionPanel sync={extSync} outletKey={activeOutlet} outletLabel={outletLabel} />
       </SkeuoCard>
-
-      {feedback && (
-        <div role="status" className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden />
-            {feedback}
-          </span>
-          <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup pesan">
-            <X className="h-4 w-4" aria-hidden />
-          </button>
-        </div>
-      )}
 
       {error && (
         <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800">
@@ -650,123 +565,6 @@ export function MediaSosialView({
           <p className="rounded-lg border border-cream-300 bg-white px-3 py-2 font-mono text-xs text-navy-900">
             Skor Akhir = (Hook × 0.35) + (Copywriting × 0.35) + (CTA × 0.30)
           </p>
-        </SkeuoCard>
-      )}
-
-      {showAddForm && (
-        <SkeuoCard>
-          <form onSubmit={(e) => void handleCreatePost(e)} className="space-y-4">
-            <h3 className="text-lg font-semibold text-navy-900">Catat Postingan Tayang</h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                Unit Bisnis
-                <select
-                  value={formOutlet}
-                  onChange={(e) => setCustomOutlet(e.target.value as OutletKey)}
-                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-navy-900"
-                >
-                  {OUTLET_TABS.filter((t) => t.key !== "all").map((t) => (
-                    <option key={t.key} value={t.key}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                Platform
-                <select
-                  value={formPlatform}
-                  onChange={(e) => setFormPlatform(e.target.value as "instagram" | "tiktok" | "facebook")}
-                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-navy-900"
-                >
-                  <option value="instagram">Instagram</option>
-                  <option value="tiktok">TikTok</option>
-                  <option value="facebook">Facebook</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                Format
-                <select
-                  value={formType}
-                  onChange={(e) => setFormType(e.target.value as "reels" | "feed" | "carousel" | "tiktok_video" | "story")}
-                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-navy-900"
-                >
-                  <option value="reels">Reels</option>
-                  <option value="feed">Feed</option>
-                  <option value="carousel">Carousel</option>
-                  <option value="tiktok_video">Video TikTok</option>
-                  <option value="story">Story</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                Tanggal Tayang
-                <input
-                  type="date"
-                  value={formDate}
-                  onChange={(e) => setFormDate(e.target.value)}
-                  required
-                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-navy-900"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                Tautan Postingan Resmi
-                <input
-                  type="url"
-                  required
-                  placeholder="https://www.instagram.com/reel/..."
-                  value={formUrl}
-                  onChange={(e) => setFormUrl(e.target.value)}
-                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-navy-900"
-                />
-              </label>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                  Views
-                  <input type="number" min={0} value={formViews} onChange={(e) => setFormViews(e.target.value)} placeholder="opsional" className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm" />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                  Likes
-                  <input type="number" min={0} value={formLikes} onChange={(e) => setFormLikes(e.target.value)} placeholder="opsional" className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm" />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                  Komentar
-                  <input type="number" min={0} value={formComments} onChange={(e) => setFormComments(e.target.value)} placeholder="opsional" className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm" />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                  Shares
-                  <input type="number" min={0} value={formShares} onChange={(e) => setFormShares(e.target.value)} placeholder="opsional" className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm" />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-                  Chat WA
-                  <input type="number" min={0} value={formWa} onChange={(e) => setFormWa(e.target.value)} placeholder="opsional" className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm" />
-                </label>
-              </div>
-            </div>
-
-            <label className="flex flex-col gap-1 text-xs font-semibold text-navy-700">
-              Caption Lengkap
-              <textarea
-                required
-                rows={3}
-                value={formCaption}
-                onChange={(e) => setFormCaption(e.target.value)}
-                placeholder="Tempel caption asli dari postingan…"
-                className="rounded-lg border border-slate-300 bg-white p-3 text-sm text-navy-900"
-              />
-            </label>
-
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAddForm(false)} className="btn-secondary">
-                Batal
-              </button>
-              <button type="submit" disabled={saving} className="btn-primary">
-                {saving ? "Menyimpan…" : "Simpan Postingan"}
-              </button>
-            </div>
-          </form>
         </SkeuoCard>
       )}
 
@@ -828,15 +626,15 @@ export function MediaSosialView({
           </p>
         </SkeuoCard>
 
-        <SkeuoCard className="border-emerald-200 bg-emerald-50/40">
-          <p className="text-xs font-semibold uppercase tracking-wider text-emerald-800">Chat WhatsApp dari postingan</p>
-          <p className="mt-1 text-2xl font-bold tabular-nums text-emerald-900">
-            {stats.waLeads ? `${fmtInt(stats.waLeads.total)} chat` : "Belum diisi"}
+        <SkeuoCard>
+          <p className="text-xs font-semibold uppercase tracking-wider text-navy-500">Views terpantau</p>
+          <p className="mt-1 text-2xl font-bold tabular-nums text-navy-900">
+            {stats.views ? `${fmtInt(stats.views.total)} views` : "Belum ada data"}
           </p>
-          <p className="mt-1 text-xs text-emerald-800/90">
-            {stats.waLeads
-              ? `Dari ${fmtInt(stats.waLeads.filled)} postingan pada ${range} yang angkanya diisi tim`
-              : `Diisi tim dari Instagram Insights, belum ada untuk ${range}`}
+          <p className="mt-1 text-xs text-navy-600">
+            {stats.views
+              ? `Rata-rata ${fmtInt(stats.views.average)} per postingan, dari ${fmtInt(stats.views.counted)} konten video pada ${range} (${viewSplit})`
+              : `Views video belum terbaca pada ${range}`}
           </p>
         </SkeuoCard>
       </div>

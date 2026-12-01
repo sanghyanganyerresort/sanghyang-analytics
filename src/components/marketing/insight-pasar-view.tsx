@@ -64,7 +64,6 @@ import { SnPromoTable } from "./sn-promo-table";
 import { SnLastUpdateDetails, SnUpdateAllButton } from "./sn-update-all";
 
 export type InsightSubTab = "ringkasan" | "kata-tamu" | "kompetitor" | "harga" | "promo" | "langkah";
-type OutletWithAllTime = SnOutletInfo & { allTimeGuestReviewCount?: number };
 
 const REVIEW_PAGE_SIZE = 15;
 const NEWS_FIRST_PAGE = 8;
@@ -161,6 +160,7 @@ export function InsightPasarView({
   const [showExecutiveSummary, setShowExecutiveSummary] = useState(false);
   const [channelFilter, setChannelFilter] = useState<"all" | "google" | "ota">("all");
   const [sentimentFilter, setSentimentFilter] = useState<"all" | "positive" | "neutral" | "negative">("all");
+  const [reviewScopeOverride, setReviewScopeOverride] = useState<"auto" | "period" | "all-time">("auto");
   const [reviewLimit, setReviewLimit] = useState(REVIEW_PAGE_SIZE);
   const [selectedAspect, setSelectedAspect] = useState<string | null>(null);
   const [selectedCompetitorId, setSelectedCompetitorId] = useState<string>("all-competitors");
@@ -221,6 +221,7 @@ export function InsightPasarView({
   const handleSelectOutlet = (key: OutletChoice) => {
     setOutletOverride({ base: urlOutlet, value: key });
     setSelectedAspect(null);
+    setReviewScopeOverride("auto");
     setSelectedCompetitorId("all-competitors");
     setReviewLimit(REVIEW_PAGE_SIZE);
     setShowAllNews(false);
@@ -257,24 +258,70 @@ export function InsightPasarView({
     () => (selectedOutlet === "all" ? outlets : activeOutlet ? [activeOutlet] : []),
     [selectedOutlet, outlets, activeOutlet],
   );
+  const periodReviewsRaw = useMemo(
+    () =>
+      selectedOutlet === "all"
+        ? outlets.flatMap((o) => o.reviews.map((r) => ({ ...r, outletName: o.name })))
+        : activeOutlet?.reviews ?? [],
+    [outlets, activeOutlet, selectedOutlet],
+  );
+  const allTimeReviewsRaw = useMemo(() => {
+    if (selectedOutlet !== "all") return activeOutlet?.allTimeReviews ?? [];
+    const seen = new Set<string>();
+    const combined: Array<SnOutletInfo["reviews"][number] & { outletName?: string }> = [];
+    for (const o of outlets) {
+      for (const r of o.allTimeReviews ?? []) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        combined.push({ ...r, outletName: o.name });
+      }
+    }
+    return combined.sort((a, b) => Date.parse(b.reviewDate) - Date.parse(a.reviewDate));
+  }, [outlets, activeOutlet, selectedOutlet]);
+
+  const periodTotalCount = useMemo(
+    () => guestOutlets.reduce((n, o) => n + o.sentimentDistribution.total, 0),
+    [guestOutlets],
+  );
+  const usingAllTimeReviews =
+    reviewScopeOverride === "all-time" ||
+    (reviewScopeOverride === "auto" && periodTotalCount === 0 && allTimeReviewsRaw.length > 0);
+
+  const activeChannelBreakdown = useMemo(() => {
+    if (!activeOutlet) return undefined;
+    return usingAllTimeReviews && activeOutlet.allTimeChannelBreakdown
+      ? activeOutlet.allTimeChannelBreakdown
+      : activeOutlet.channelBreakdown;
+  }, [activeOutlet, usingAllTimeReviews]);
+
+  const activeTopAspects = useMemo(() => {
+    if (!activeOutlet) return undefined;
+    return usingAllTimeReviews && activeOutlet.allTimeTopAspects
+      ? activeOutlet.allTimeTopAspects
+      : activeOutlet.topAspects;
+  }, [activeOutlet, usingAllTimeReviews]);
+
   const guestSummary = useMemo(() => {
-    const positive = guestOutlets.reduce((n, o) => n + o.sentimentDistribution.positive, 0);
-    const total = guestOutlets.reduce((n, o) => n + o.sentimentDistribution.total, 0);
-    const negative = guestOutlets.reduce((n, o) => n + o.sentimentDistribution.negative, 0);
-    const neutral = guestOutlets.reduce((n, o) => n + o.sentimentDistribution.neutral, 0);
-    const hasAllTime = guestOutlets.some((o) => typeof (o as OutletWithAllTime).allTimeGuestReviewCount === "number");
+    const distOf = (o: SnOutletInfo) =>
+      usingAllTimeReviews && o.allTimeSentimentDistribution ? o.allTimeSentimentDistribution : o.sentimentDistribution;
+    const positive = guestOutlets.reduce((n, o) => n + distOf(o).positive, 0);
+    const total = guestOutlets.reduce((n, o) => n + distOf(o).total, 0);
+    const negative = guestOutlets.reduce((n, o) => n + distOf(o).negative, 0);
+    const neutral = guestOutlets.reduce((n, o) => n + distOf(o).neutral, 0);
+    const hasAllTime = guestOutlets.some((o) => typeof o.allTimeGuestReviewCount === "number");
     const allTimeTotal = hasAllTime
-      ? guestOutlets.reduce((n, o) => n + ((o as OutletWithAllTime).allTimeGuestReviewCount ?? o.sentimentDistribution.total), 0)
+      ? guestOutlets.reduce((n, o) => n + (o.allTimeGuestReviewCount ?? o.sentimentDistribution.total), 0)
       : null;
     const verdict = sentimentVerdict(positive, total, negative);
     const single = guestOutlets.length === 1 ? guestOutlets[0] : null;
-    const { praised, complaints } = aspectHighlights(single?.topAspects, total);
+    const { praised, complaints } = aspectHighlights(activeTopAspects, total);
     const denom = total || 1;
     return {
       positive,
       neutral,
       negative,
       total,
+      periodTotal: periodTotalCount,
       allTimeTotal,
       posPct: Math.round((positive / denom) * 100),
       neuPct: Math.round((neutral / denom) * 100),
@@ -284,21 +331,17 @@ export function InsightPasarView({
       praised,
       complaints,
     };
-  }, [guestOutlets]);
+  }, [guestOutlets, usingAllTimeReviews, activeTopAspects, periodTotalCount]);
 
   const visibleReviews = useMemo(() => {
-    const raw =
-      selectedOutlet === "all"
-        ? outlets.flatMap((o) => o.reviews.map((r) => ({ ...r, outletName: o.name })))
-        : activeOutlet?.reviews ?? [];
-
+    const raw = usingAllTimeReviews ? allTimeReviewsRaw : periodReviewsRaw;
     return filterGuestReviews(raw, {
       selectedAspect,
       sentimentFilter,
       channelFilter,
       otaProviders,
     });
-  }, [outlets, activeOutlet, selectedOutlet, selectedAspect, channelFilter, sentimentFilter, otaProviders]);
+  }, [usingAllTimeReviews, allTimeReviewsRaw, periodReviewsRaw, selectedAspect, channelFilter, sentimentFilter, otaProviders]);
 
   const reviewTally = useMemo(
     () => ({
@@ -607,6 +650,16 @@ export function InsightPasarView({
                 </div>
               </div>
 
+              {usingAllTimeReviews && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-950">
+                  <p>
+                    {guestSummary.periodTotal === 0
+                      ? `Belum ada ulasan baru pada periode ${data?.range?.label ?? `${fmtDateShort(startDate)} – ${fmtDateShort(endDate)}`}. Menampilkan ${allTimeReviewsRaw.length.toLocaleString("id-ID")} ulasan tersimpan terakhir dari seluruh waktu agar pendapat tamu tetap terbaca.`
+                      : `Menampilkan ${allTimeReviewsRaw.length.toLocaleString("id-ID")} ulasan tersimpan dari seluruh waktu (di luar batas periode ${data?.range?.label ?? `${fmtDateShort(startDate)} – ${fmtDateShort(endDate)}`}).`}
+                  </p>
+                </div>
+              )}
+
               {/* 3 Kartu KPI + Status Strip + Dipuji vs Dikeluhkan */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5">
@@ -624,7 +677,11 @@ export function InsightPasarView({
                   <p className="mt-1 text-2xl font-extrabold tabular-nums text-navy-900">
                     {guestSummary.verdict.pct === null ? "—" : `${guestSummary.verdict.pct}%`}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-navy-600">dari ulasan yang tercatat pada periode terpilih</p>
+                  <p className="mt-0.5 text-[11px] text-navy-600">
+                    {usingAllTimeReviews
+                      ? "dari ulasan tersimpan keseluruhan"
+                      : "dari ulasan yang tercatat pada periode terpilih"}
+                  </p>
                 </div>
                 <div className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5">
                   <p className="text-xs font-semibold text-navy-600">Ulasan tercatat</p>
@@ -632,8 +689,8 @@ export function InsightPasarView({
                     {guestSummary.total.toLocaleString("id-ID")}
                   </p>
                   <p className="mt-0.5 text-[11px] text-navy-600">
-                    {guestSummary.total === 0 && (guestSummary.allTimeTotal ?? 0) > 0
-                      ? `0 pada periode ini · ${guestSummary.allTimeTotal!.toLocaleString("id-ID")} tersimpan keseluruhan (ubah periode untuk membaca)`
+                    {usingAllTimeReviews
+                      ? `tersimpan keseluruhan (${guestSummary.periodTotal.toLocaleString("id-ID")} pada periode terpilih)`
                       : guestSummary.allTimeTotal !== null && guestSummary.allTimeTotal > guestSummary.total
                         ? `pada periode terpilih (Google & OTA) · ${guestSummary.allTimeTotal.toLocaleString("id-ID")} tersimpan keseluruhan`
                         : "pada periode terpilih (Google & OTA)"}
@@ -713,7 +770,7 @@ export function InsightPasarView({
               )}
 
               {/* Kartu kanal ulasan; komentar media sosial bukan ulasan tamu (keputusan pemilik 27 Nov 2026). */}
-              {activeOutlet?.channelBreakdown && (
+              {activeChannelBreakdown && (
                 <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
                   <div className="space-y-1 rounded-2xl border border-sky-200 bg-sky-50/50 p-3.5">
                     <div className="flex items-center justify-between font-bold text-sky-950">
@@ -721,11 +778,11 @@ export function InsightPasarView({
                         <MapPin className="h-4 w-4" aria-hidden /> Google Maps
                       </span>
                       <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px]">
-                        {activeOutlet.channelBreakdown.google.count} ulasan
+                        {activeChannelBreakdown.google.count} ulasan
                       </span>
                     </div>
                     <p className="text-lg font-extrabold text-sky-900">
-                      {activeOutlet.channelBreakdown.google.rating ?? "—"}/5
+                      {activeChannelBreakdown.google.rating ?? "—"}/5
                     </p>
                     <p className="text-[11px] text-sky-900/80">Ulasan publik wisatawan dan keluarga</p>
                   </div>
@@ -735,11 +792,11 @@ export function InsightPasarView({
                         <Building2 className="h-4 w-4" aria-hidden /> OTA
                       </span>
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px]">
-                        {activeOutlet.channelBreakdown.ota.count} ulasan
+                        {activeChannelBreakdown.ota.count} ulasan
                       </span>
                     </div>
                     <p className="text-lg font-extrabold text-emerald-900">
-                      {activeOutlet.channelBreakdown.ota.rating ?? "—"}/5
+                      {activeChannelBreakdown.ota.rating ?? "—"}/5
                     </p>
                     <p className="text-[11px] text-emerald-900/80">{otaSourcePreview}</p>
                   </div>
@@ -750,7 +807,7 @@ export function InsightPasarView({
               <SnExtensionPanel sync={extSync} compact outletKey={selectedOutlet} outletLabel={selectedOutletLabel} />
 
               {/* Filter Topik #Aspek Interaktif */}
-              {activeOutlet?.topAspects && activeOutlet.topAspects.length > 0 && (
+              {activeTopAspects && activeTopAspects.length > 0 && (
                 <div className="rounded-2xl border border-cream-300 bg-white p-3.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-navy-900">Topik yang Sering Dibahas Tamu (klik untuk menyaring):</span>
@@ -768,7 +825,7 @@ export function InsightPasarView({
                     )}
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {activeOutlet.topAspects.map((a) => (
+                    {activeTopAspects.map((a) => (
                       <button
                         key={a.aspect}
                         type="button"
@@ -788,29 +845,57 @@ export function InsightPasarView({
                 </div>
               )}
 
-              {/* Filter Kanal dan Sentimen (mengikuti filter tanggal global di header) */}
+              {/* Filter Cakupan Waktu, Kanal, dan Sentimen */}
               <div className="space-y-2 border-t border-cream-200 pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="skeuo-inset flex flex-wrap gap-1 p-1 text-xs">
-                    {(
-                      [
-                        ["all", "Semua Kanal"],
-                        ["google", "Google Maps"],
-                        ["ota", "OTA"],
-                      ] as const
-                    ).map(([k, lbl]) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => {
-                          setChannelFilter(k);
-                          setReviewLimit(REVIEW_PAGE_SIZE);
-                        }}
-                        className={cn("rounded-full px-3 py-1 font-semibold", channelFilter === k ? "skeuo-pill-dark" : "text-navy-600")}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {allTimeReviewsRaw.length > 0 && (
+                      <div className="skeuo-inset flex flex-wrap gap-1 p-1 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewScopeOverride("period");
+                            setSelectedAspect(null);
+                            setReviewLimit(REVIEW_PAGE_SIZE);
+                          }}
+                          className={cn("rounded-full px-3 py-1 font-semibold", !usingAllTimeReviews ? "skeuo-pill-dark" : "text-navy-600")}
+                        >
+                          Periode terpilih ({guestSummary.periodTotal})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewScopeOverride("all-time");
+                            setSelectedAspect(null);
+                            setReviewLimit(REVIEW_PAGE_SIZE);
+                          }}
+                          className={cn("rounded-full px-3 py-1 font-semibold", usingAllTimeReviews ? "skeuo-pill-dark" : "text-navy-600")}
+                        >
+                          Semua tersimpan ({guestSummary.allTimeTotal ?? allTimeReviewsRaw.length})
+                        </button>
+                      </div>
+                    )}
+                    <div className="skeuo-inset flex flex-wrap gap-1 p-1 text-xs">
+                      {(
+                        [
+                          ["all", "Semua Kanal"],
+                          ["google", "Google Maps"],
+                          ["ota", "OTA"],
+                        ] as const
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => {
+                            setChannelFilter(k);
+                            setReviewLimit(REVIEW_PAGE_SIZE);
+                          }}
+                          className={cn("rounded-full px-3 py-1 font-semibold", channelFilter === k ? "skeuo-pill-dark" : "text-navy-600")}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="skeuo-inset flex flex-wrap gap-1 p-1 text-xs">

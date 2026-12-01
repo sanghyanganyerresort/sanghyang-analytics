@@ -3,6 +3,7 @@ import { withCache } from '@/lib/cache/cached';
 import { CACHE_TAGS, CACHE_TTL, PRIVATE_CACHE_CONTROL } from '@/lib/cache/tags';
 import { EXTRACTED_SOURCE, OUR_VERSION_MARKER } from '@/lib/market/promo-extractor';
 import { outletSentiment, visibleThemes } from '@/lib/market/review-outlet-tagger';
+import { determineReviewSentiment, extractThemes } from '@/lib/market/scrape-new-reviews';
 import { WEBSITE_SOURCE } from '@/lib/market/website-promos';
 import { db } from '@/lib/db';
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from '@/lib/marketing/api-auth';
@@ -165,7 +166,7 @@ async function buildSummaryPayload({
     specsMap,
     dynamicMenusMap,
     ownAllTimeCounts,
-    ownAllTimeTagged,
+    ownAllTimeGuestReviews,
   ] = await Promise.all([
     // 1. Market items relevan saja: terbit di periode, atau acaranya berlangsung di periode sampai sebulan sesudahnya
     db.marketItem.findMany({
@@ -410,7 +411,7 @@ async function buildSummaryPayload({
     loadPlaceSpecsMap(),
     loadDynamicCompetitorMenuItems(),
 
-    // 17-18. Hitungan ringan ulasan tamu sepanjang waktu per outlet Sanghyang (tanpa mengambil teks ulasan maupun komentar sosmed)
+    // 17-18. Hitungan dan daftar ringkas ulasan tamu sepanjang waktu milik 6 outlet Sanghyang (tanpa komentar sosmed, dibatasi 120 baris)
     db.competitorReview.groupBy({
       by: ['competitorId'],
       where: {
@@ -425,9 +426,22 @@ async function buildSummaryPayload({
         archivedAt: null,
         ...GUEST_REVIEWS_ONLY,
         competitor: { active: true, name: { contains: 'Sanghyang', mode: 'insensitive' } },
-        themes: { hasSome: [...OUTLET_KEYS] },
       },
-      select: { competitorId: true, themes: true },
+      select: {
+        id: true,
+        externalId: true,
+        competitorId: true,
+        source: true,
+        sourceUrl: true,
+        rating: true,
+        reviewDate: true,
+        title: true,
+        text: true,
+        sentiment: true,
+        themes: true,
+      },
+      orderBy: [{ reviewDate: 'desc' }, { source: 'asc' }, { externalId: 'asc' }],
+      take: 120,
     }),
   ]);
   const { ownEvidence, competitorEvidence } = evidenceBundle;
@@ -793,34 +807,71 @@ async function buildSummaryPayload({
   ]);
 
   const ownAllTimeDirectCounts = new Map(ownAllTimeCounts.map((row) => [row.competitorId, row._count._all]));
+  const verifiedAllTimeOwnReviews = ownAllTimeGuestReviews.filter(
+    (r) => isVerifiedReviewSource(r.sourceUrl, otaVerifyHosts) || !DISPROVEN_FACILITY_CLAIM.test(`${r.title ?? ''} ${r.text}`),
+  );
+  const MAX_ALL_TIME_REVIEWS_PER_OUTLET = 15;
 
-  const outlets = sanghyangOutlets.map((outlet) => {
-    const key = outletKeyMap[outlet.name] ?? outlet.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const directAllTime = ownAllTimeDirectCounts.get(outlet.id) ?? 0;
-    const taggedAllTime = ownAllTimeTagged.filter(
-      (r) => r.competitorId !== outlet.id && ownOutletIds.has(r.competitorId) && r.themes.includes(key),
-    ).length;
-    const outletReviews = reviewsForOwnOutlet(reviews, { id: outlet.id, key }, ownOutletIds)
-      .map((r) => ({
+  const normalizeOwnReviewSentiment = (rawSentiment: string, text: string, rating: number): 'positive' | 'neutral' | 'negative' => {
+    // Koreksi baca untuk ulasan lama yang sempat terklasifikasi netral karena frasa "air panas" pada D'Spa.
+    if (rawSentiment === 'neutral' && rating >= 4 && /\b(?:air|kolam|terapi|mata\s+air|sumber|pemandian|berendam)\s+panas\b/i.test(text)) {
+      return determineReviewSentiment(text, rating);
+    }
+    return rawSentiment === 'positive' || rawSentiment === 'negative' ? rawSentiment : 'neutral';
+  };
+
+  const mapOutletReviews = <
+    T extends {
+      id: string;
+      externalId: string;
+      competitorId: string;
+      source: string;
+      sourceUrl: string | null;
+      rating: unknown;
+      reviewDate: Date;
+      title: string | null;
+      text: string;
+      sentiment: string;
+      themes: string[];
+    },
+  >(
+    sourceRows: readonly T[],
+    outlet: { id: string },
+    key: string,
+  ) =>
+    reviewsForOwnOutlet([...sourceRows], { id: outlet.id, key }, ownOutletIds).map((r) => {
+      const ratingNum = Number(r.rating);
+      const baseSentiment =
+        r.competitorId === outlet.id ? r.sentiment : (outletSentiment(r.themes, key) ?? r.sentiment);
+      const mergedThemes = visibleThemes(r.themes).filter((t) => !OUTLET_KEYS.includes(t as OutletKey));
+      const enrichedThemes =
+        mergedThemes.length === 1 && mergedThemes[0] === 'umum'
+          ? extractThemes(r.text)
+          : mergedThemes;
+      return {
         id: r.id,
         externalId: r.externalId,
         source: cleanSourceLabel(r.source),
         sourceUrl: r.sourceUrl,
-        rating: Number(r.rating),
+        rating: ratingNum,
         reviewDate: r.reviewDate.toISOString(),
         title: r.title,
         text: r.text,
-        sentiment: r.competitorId === outlet.id ? r.sentiment : (outletSentiment(r.themes, key) ?? r.sentiment),
-        themes: visibleThemes(r.themes).filter((t) => !OUTLET_KEYS.includes(t as OutletKey)),
+        sentiment: normalizeOwnReviewSentiment(baseSentiment, r.text, ratingNum),
+        themes: enrichedThemes,
         own: ownOutletIds.has(r.competitorId),
         verified: isVerifiedReviewSource(r.sourceUrl, otaVerifyHosts),
-      }));
+      };
+    });
 
+  const summarizeOutletReviews = (
+    list: ReturnType<typeof mapOutletReviews>,
+  ) => {
     let posCount = 0;
     let neuCount = 0;
     let negCount = 0;
     let verifiedCount = 0;
-    const verifiedReviewsList: (typeof outletReviews)[0][] = [];
+    const verifiedReviewsList: typeof list = [];
 
     const channelStats = {
       google: { count: 0, positive: 0, ratingSum: 0 },
@@ -831,7 +882,7 @@ async function buildSummaryPayload({
 
     const aspectMap: Record<string, { count: number; positive: number; negative: number }> = {};
 
-    for (const r of outletReviews) {
+    for (const r of list) {
       if (r.sentiment === 'positive') posCount++;
       else if (r.sentiment === 'neutral') neuCount++;
       else if (r.sentiment === 'negative') negCount++;
@@ -851,7 +902,7 @@ async function buildSummaryPayload({
       }
 
       for (const t of r.own ? r.themes : []) {
-        if (['business', 'resort', 'sunset-grill', 'dragon-beach-club', 'dbistro', 'dbar', 'dspa'].includes(t)) continue;
+        if (['business', 'resort', 'sunset-grill', 'dragon-beach-club', 'dbistro', 'dbar', 'dspa', 'umum'].includes(t)) continue;
         if (!aspectMap[t]) aspectMap[t] = { count: 0, positive: 0, negative: 0 };
         aspectMap[t].count++;
         if (r.sentiment === 'positive') aspectMap[t].positive++;
@@ -868,6 +919,47 @@ async function buildSummaryPayload({
       }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 6);
+
+    return {
+      sentimentDistribution: {
+        positive: posCount,
+        neutral: neuCount,
+        negative: negCount,
+        total: list.length,
+      },
+      channelBreakdown: {
+        google: {
+          count: channelStats.google.count,
+          positive: channelStats.google.positive,
+          rating: channelStats.google.count > 0 ? Number((channelStats.google.ratingSum / channelStats.google.count).toFixed(1)) : null,
+        },
+        ota: {
+          count: channelStats.ota.count,
+          positive: channelStats.ota.positive,
+          rating: channelStats.ota.count > 0 ? Number((channelStats.ota.ratingSum / channelStats.ota.count).toFixed(1)) : null,
+        },
+        social: {
+          count: channelStats.social.count,
+          positive: channelStats.social.positive,
+          positiveRatio: channelStats.social.count > 0 ? Math.round((channelStats.social.positive / channelStats.social.count) * 100) : null,
+        },
+      },
+      topAspects,
+      verifiedCount,
+      verifiedReviewsList,
+    };
+  };
+
+  const outlets = sanghyangOutlets.map((outlet) => {
+    const key = outletKeyMap[outlet.name] ?? outlet.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const directAllTime = ownAllTimeDirectCounts.get(outlet.id) ?? 0;
+    const taggedAllTime = verifiedAllTimeOwnReviews.filter(
+      (r) => r.competitorId !== outlet.id && ownOutletIds.has(r.competitorId) && r.themes.includes(key),
+    ).length;
+    const outletReviews = mapOutletReviews(reviews, outlet, key);
+    const periodStats = summarizeOutletReviews(outletReviews);
+    const allTimeOutletReviews = mapOutletReviews(verifiedAllTimeOwnReviews, outlet, key);
+    const allTimeStats = summarizeOutletReviews(allTimeOutletReviews);
 
     const outletNameLower = outlet.name.toLowerCase();
     const outletAnalysis = outletAnalysisMap.get(key);
@@ -912,35 +1004,18 @@ async function buildSummaryPayload({
       reviewCount: outlet.reviewCount ?? null,
       websiteUrl: outlet.websiteUrl,
       notes: outlet.notes,
-      sentimentDistribution: {
-        positive: posCount,
-        neutral: neuCount,
-        negative: negCount,
-        total: outletReviews.length,
-      },
-      channelBreakdown: {
-        google: {
-          count: channelStats.google.count,
-          positive: channelStats.google.positive,
-          rating: channelStats.google.count > 0 ? Number((channelStats.google.ratingSum / channelStats.google.count).toFixed(1)) : null,
-        },
-        ota: {
-          count: channelStats.ota.count,
-          positive: channelStats.ota.positive,
-          rating: channelStats.ota.count > 0 ? Number((channelStats.ota.ratingSum / channelStats.ota.count).toFixed(1)) : null,
-        },
-        social: {
-          count: channelStats.social.count,
-          positive: channelStats.social.positive,
-          positiveRatio: channelStats.social.count > 0 ? Math.round((channelStats.social.positive / channelStats.social.count) * 100) : null,
-        },
-      },
-      topAspects,
+      sentimentDistribution: periodStats.sentimentDistribution,
+      channelBreakdown: periodStats.channelBreakdown,
+      topAspects: periodStats.topAspects,
       findings,
       reviews: outletReviews.slice(0, MAX_REVIEWS_PER_OUTLET),
-      allTimeGuestReviewCount: Math.max(outletReviews.length, directAllTime + taggedAllTime),
-      verifiedReviewCount: verifiedCount,
-      verifiedReviews: verifiedReviewsList,
+      allTimeGuestReviewCount: Math.max(outletReviews.length, allTimeOutletReviews.length, directAllTime + taggedAllTime),
+      allTimeReviews: allTimeOutletReviews.slice(0, MAX_ALL_TIME_REVIEWS_PER_OUTLET),
+      allTimeSentimentDistribution: allTimeStats.sentimentDistribution,
+      allTimeChannelBreakdown: allTimeStats.channelBreakdown,
+      allTimeTopAspects: allTimeStats.topAspects,
+      verifiedReviewCount: periodStats.verifiedCount,
+      verifiedReviews: periodStats.verifiedReviewsList,
     };
   });
 
