@@ -3,6 +3,13 @@ import { createHash } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { parseDmlSheet, parseDmlSheetDate, type DmlSheet, type SheetRow } from "./dml-parser";
 import { parseHkWorkbook, type HkMonth, type HkParseResult } from "./hk-parser";
+import {
+  findSheetToWebTransitions,
+  planOpeningStockCarryOver,
+  type CarryOverMonthMeta,
+  type CarryOverPrevItem,
+  type CarryOverTargetItem,
+} from "./hk-web-input";
 import { downloadSheetXlsx, sheetFileId, SHEET_SOURCES, type SheetSource, type StockStore } from "./source";
 import { dropImplausibleValues, nameUnnamedStockTab, parseBeverageStore, priceTabRows, withPriceTab } from "./store-sheets";
 import { readWorkbookRows } from "./workbook-reader";
@@ -13,6 +20,9 @@ export interface SourceSyncResult {
   status: "changed" | "unchanged" | "error" | "not_configured";
   message: string;
 }
+
+/** Gudang yang sudah pindah dikelola langsung di aplikasi web (berhenti ditarik dari Google Sheet). */
+export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set(["hk", "main", "bev", "eng"]);
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -73,7 +83,140 @@ function parseStore(store: StockStore, sheets: Map<string, SheetRow[]>, ctx: Pul
   return { ...parsed, warnings: [...named.warnings, ...parsed.warnings] };
 }
 
-async function syncStore(admin: Admin, propertyId: string, store: StockStore, label: string, fileId: string, ctx: PullContext): Promise<SourceSyncResult> {
+export interface OpeningCarryOverSummary {
+  targetMonth: string;
+  updatedItems: number;
+  insertedItems: number;
+}
+
+async function carryOverSheetClosingToWebOpening(
+  admin: Admin,
+  propertyId: string,
+  store: StockStore,
+): Promise<OpeningCarryOverSummary[]> {
+  const { data: monthRows, error: mErr } = await admin
+    .from("sheet_hk_months")
+    .select("period_month, input_mode")
+    .eq("property_id", propertyId)
+    .eq("store", store)
+    .order("period_month", { ascending: true });
+  if (mErr) {
+    // Bila migrasi 0090 belum terpasang (kolom input_mode tidak ada), lewati carry-over dengan aman.
+    if (mErr.code === "42703" || mErr.code === "PGRST204") return [];
+    throw new Error(`Daftar bulan stok ${store} gagal dibaca: ${mErr.message}`);
+  }
+
+  const normalized: CarryOverMonthMeta[] = (monthRows ?? []).map((r) => ({
+    period_month: String(r.period_month),
+    input_mode: (r as { input_mode?: string }).input_mode === "web" ? "web" : "sheet",
+  }));
+  const transitions = findSheetToWebTransitions(normalized);
+  if (transitions.length === 0) return [];
+
+  const summaries: OpeningCarryOverSummary[] = [];
+
+  for (const { sourceMonth, targetMonth } of transitions) {
+    const [prevRes, targetRes] = await Promise.all([
+      admin
+        .from("sheet_hk_items")
+        .select("row_no, item_code, item_name, unit, content, stock_akhir, average_price, last_price")
+        .eq("property_id", propertyId)
+        .eq("store", store)
+        .eq("period_month", sourceMonth)
+        .limit(20000),
+      admin
+        .from("sheet_hk_items")
+        .select("id, row_no, item_code, stock_awal, average_price, last_price, version")
+        .eq("property_id", propertyId)
+        .eq("store", store)
+        .eq("period_month", targetMonth)
+        .limit(20000),
+    ]);
+    if (prevRes.error) throw new Error(`Stok akhir bulan ${sourceMonth} gagal dibaca: ${prevRes.error.message}`);
+    if (targetRes.error) throw new Error(`Stok awal bulan ${targetMonth} gagal dibaca: ${targetRes.error.message}`);
+
+    const plan = planOpeningStockCarryOver(
+      (prevRes.data ?? []) as CarryOverPrevItem[],
+      (targetRes.data ?? []) as CarryOverTargetItem[],
+    );
+
+    if (plan.inserts.length > 0) {
+      const { error: insErr } = await admin.from("sheet_hk_items").insert(
+        plan.inserts.map((item) => ({
+          property_id: propertyId,
+          store,
+          period_month: targetMonth,
+          row_no: item.row_no,
+          item_code: item.item_code,
+          item_name: item.item_name,
+          unit: item.unit,
+          content: item.content,
+          stock_awal: item.stock_awal,
+          total_in: 0,
+          total_out: 0,
+          stock_akhir: item.stock_awal,
+          average_price: item.average_price,
+          last_price: item.last_price,
+          stock_value: item.average_price !== null ? item.stock_awal * item.average_price : null,
+          version: 1,
+        })),
+      );
+      if (insErr) throw new Error(`Barang baru dari ${sourceMonth} gagal disalin ke ${targetMonth}: ${insErr.message}`);
+    }
+
+    if (plan.updates.length > 0) {
+      const CHUNK = 25;
+      for (let i = 0; i < plan.updates.length; i += CHUNK) {
+        const slice = plan.updates.slice(i, i + CHUNK);
+        const results = await Promise.all(
+          slice.map((u) =>
+            admin
+              .from("sheet_hk_items")
+              .update({
+                stock_awal: u.stock_awal,
+                average_price: u.average_price,
+                last_price: u.last_price,
+                version: u.version,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", u.id)
+              .eq("property_id", propertyId),
+          ),
+        );
+        const failed = results.find((r) => r.error);
+        if (failed?.error) {
+          throw new Error(`Stok awal bulan ${targetMonth} gagal diperbarui: ${failed.error.message}`);
+        }
+      }
+    }
+
+    if (plan.updates.length > 0 || plan.inserts.length > 0) {
+      const { error: recalcErr } = await admin.rpc("recalc_web_stock_month", {
+        p_property_id: propertyId,
+        p_store: store,
+        p_period_month: targetMonth,
+      });
+      if (recalcErr) throw new Error(`Hitung ulang stok akhir ${targetMonth} gagal: ${recalcErr.message}`);
+    }
+
+    summaries.push({
+      targetMonth,
+      updatedItems: plan.updates.length,
+      insertedItems: plan.inserts.length,
+    });
+  }
+
+  return summaries;
+}
+
+async function syncStore(
+  admin: Admin,
+  propertyId: string,
+  store: StockStore,
+  label: string,
+  fileId: string,
+  ctx: PullContext,
+): Promise<SourceSyncResult & { carryOver?: OpeningCarryOverSummary[] }> {
   const sheets = await readWorkbookRows(await downloadSheetXlsx(fileId), () => true);
   // Engineering has no VHP price tab: it borrows the first one met (HK, then Main Store).
   if (!ctx.priceRows) ctx.priceRows = priceTabRows(sheets);
@@ -82,21 +225,54 @@ async function syncStore(admin: Admin, propertyId: string, store: StockStore, la
     parsed.months.map((m) => [m.month, sha256({ s: m.sheetName, i: m.items, mv: m.movements, w: m.warnings })]),
   );
 
-  const { data: stored, error: storedErr } = await admin
+  // Baca juga input_mode agar bulan mode 'web' (misal Desember 2026) tidak pernah dianggap berubah/dihapus oleh tarikan sheet.
+  let storedRows: Array<{ period_month: string; content_hash: string; input_mode?: string }> = [];
+  const storedWithMode = await admin
     .from("sheet_hk_months")
-    .select("period_month, content_hash")
+    .select("period_month, content_hash, input_mode")
     .eq("property_id", propertyId)
     .eq("store", store);
-  if (storedErr) throw new Error(`Data ${label} lama gagal dibaca: ${storedErr.message}`);
-  const storedHash = new Map((stored ?? []).map((r) => [String(r.period_month).slice(0, 7), r.content_hash as string]));
+  if (storedWithMode.error) {
+    if (storedWithMode.error.code === "42703" || storedWithMode.error.code === "PGRST204") {
+      const legacy = await admin
+        .from("sheet_hk_months")
+        .select("period_month, content_hash")
+        .eq("property_id", propertyId)
+        .eq("store", store);
+      if (legacy.error) throw new Error(`Data ${label} lama gagal dibaca: ${legacy.error.message}`);
+      storedRows = (legacy.data ?? []) as typeof storedRows;
+    } else {
+      throw new Error(`Data ${label} lama gagal dibaca: ${storedWithMode.error.message}`);
+    }
+  } else {
+    storedRows = (storedWithMode.data ?? []) as typeof storedRows;
+  }
 
-  const changed = parsed.months.filter((m) => storedHash.get(m.month) !== hashes.get(m.month));
-  const removed = [...storedHash.keys()].filter((month) => !hashes.has(month));
+  const webMonths = new Set(
+    storedRows.filter((r) => r.input_mode === "web").map((r) => String(r.period_month).slice(0, 7)),
+  );
+  const storedSheetHash = new Map(
+    storedRows
+      .filter((r) => r.input_mode !== "web")
+      .map((r) => [String(r.period_month).slice(0, 7), r.content_hash]),
+  );
+
+  // Bulan yang sudah dikelola di web tidak pernah ditimpa; begitu ada bulan web, arsip bulan sheet lama juga tidak pernah dihapus.
+  const sheetParsedMonths = parsed.months.filter((m) => !webMonths.has(m.month));
+  const sheetParsedSet = new Set(sheetParsedMonths.map((m) => m.month));
+  const changed = sheetParsedMonths.filter((m) => storedSheetHash.get(m.month) !== hashes.get(m.month));
+  const removed =
+    webMonths.size > 0 ? [] : [...storedSheetHash.keys()].filter((month) => !sheetParsedSet.has(month));
+  const presentMonths =
+    webMonths.size > 0
+      ? [...new Set([...storedSheetHash.keys(), ...sheetParsedMonths.map((m) => m.month)])]
+      : sheetParsedMonths.map((m) => m.month);
+
   if (changed.length > 0 || removed.length > 0) {
     const { error } = await admin.rpc("apply_store_months", {
       p_property_id: propertyId,
       p_store: store,
-      p_present: parsed.months.map((m) => monthStart(m.month)),
+      p_present: presentMonths.map((m) => monthStart(m)),
       p_months: changed.map((m) => ({
         period_month: monthStart(m.month),
         sheet_name: m.sheetName,
@@ -111,6 +287,11 @@ async function syncStore(admin: Admin, propertyId: string, store: StockStore, la
     if (error) throw new Error(`Data ${label} gagal disimpan: ${error.message}`);
   }
 
+  // Otomatis salin stok akhir bulan arsip sheet (misal 30 Nov) ke stok awal bulan web berikutnya (Desember) tanpa menyentuh transaksi web.
+  const carryOver = await carryOverSheetClosingToWebOpening(admin, propertyId, store);
+  const carriedUpdated = carryOver.reduce((s, c) => s + c.updatedItems, 0);
+  const carriedInserted = carryOver.reduce((s, c) => s + c.insertedItems, 0);
+
   const { data: prev } = await admin
     .from("sheet_sync_state")
     .select("last_changed_at")
@@ -118,7 +299,7 @@ async function syncStore(admin: Admin, propertyId: string, store: StockStore, la
     .eq("source", store)
     .maybeSingle();
   const now = new Date().toISOString();
-  const isChanged = changed.length > 0 || removed.length > 0;
+  const isChanged = changed.length > 0 || removed.length > 0 || carriedUpdated > 0 || carriedInserted > 0;
   const warnings = [...parsed.warnings, ...parsed.months.flatMap((m) => m.warnings.map((w) => `${m.sheetName}: ${w}`))];
   await writeState(admin, {
     property_id: propertyId,
@@ -136,13 +317,22 @@ async function syncStore(admin: Admin, propertyId: string, store: StockStore, la
   });
 
   const itemCount = parsed.months.reduce((n, m) => n + m.stats.itemCount, 0);
+  const carryNote =
+    carryOver.length > 0
+      ? carriedUpdated > 0 || carriedInserted > 0
+        ? `; stok awal web diperbarui (${carriedUpdated} berubah, ${carriedInserted} barang baru)`
+        : "; stok awal web sudah cocok"
+      : "";
   return {
     source: store,
     label,
     status: isChanged ? "changed" : "unchanged",
     message: `${parsed.months.map((m) => m.sheetName).join(", ")}: ${itemCount} item, ${warnings.length} peringatan${
-      isChanged ? ` (${changed.length} bulan diperbarui${removed.length ? `, ${removed.length} dihapus` : ""})` : ""
-    }`,
+      changed.length > 0 || removed.length > 0
+        ? ` (${changed.length} bulan diperbarui${removed.length ? `, ${removed.length} dihapus` : ""})`
+        : ""
+    }${carryNote}`,
+    carryOver,
   };
 }
 
@@ -188,7 +378,7 @@ function dmlMinListDate(): string | null {
   return raw;
 }
 
-async function syncDml(admin: Admin, propertyId: string, fileId: string): Promise<SourceSyncResult> {
+export async function syncDmlFromSheet(admin: Admin, propertyId: string, fileId: string): Promise<SourceSyncResult> {
   const minDate = dmlMinListDate();
   const rows = await readWorkbookRows(await downloadSheetXlsx(fileId), (name) => {
     const date = parseDmlSheetDate(name);
@@ -204,16 +394,41 @@ async function syncDml(admin: Admin, propertyId: string, fileId: string): Promis
   const sheets = [...rows].map(([name, r]) => parseDmlSheet(name, r));
   const hashes = new Map(sheets.map((s) => [s.sheetName, sha256({ l: s.lines, o: s.outlets, g: s.sheetGrandTotal, w: s.warnings })]));
 
-  const { data: stored, error: storedErr } = await admin
+  let storedRows: Array<{ sheet_name: string; content_hash: string; input_mode?: string }> = [];
+  const storedWithMode = await admin
     .from("sheet_dml_sheets")
-    .select("sheet_name, content_hash")
+    .select("sheet_name, content_hash, input_mode")
     .eq("property_id", propertyId);
-  if (storedErr) throw new Error(`Data DML lama gagal dibaca: ${storedErr.message}`);
-  const storedHash = new Map((stored ?? []).map((s) => [s.sheet_name as string, s.content_hash as string]));
+  if (storedWithMode.error) {
+    if (storedWithMode.error.code === "42703" || storedWithMode.error.code === "PGRST204") {
+      const legacy = await admin
+        .from("sheet_dml_sheets")
+        .select("sheet_name, content_hash")
+        .eq("property_id", propertyId);
+      if (legacy.error) throw new Error(`Data DML lama gagal dibaca: ${legacy.error.message}`);
+      storedRows = (legacy.data ?? []) as typeof storedRows;
+    } else {
+      throw new Error(`Data DML lama gagal dibaca: ${storedWithMode.error.message}`);
+    }
+  } else {
+    storedRows = (storedWithMode.data ?? []) as typeof storedRows;
+  }
 
-  const present = sheets.map((s) => s.sheetName);
-  const changedSheets = sheets.filter((s) => storedHash.get(s.sheetName) !== hashes.get(s.sheetName));
-  const removed = [...storedHash.keys()].filter((name) => !hashes.has(name));
+  const webSheets = new Set(storedRows.filter((s) => s.input_mode === "web").map((s) => s.sheet_name));
+  const storedHash = new Map(
+    storedRows.filter((s) => s.input_mode !== "web").map((s) => [s.sheet_name, s.content_hash]),
+  );
+
+  // Lindungi lembar DML mode 'web' agar tidak pernah tertimpa atau terhapus oleh tarikan Google Sheet.
+  const sheetManagedDml = sheets.filter((s) => !webSheets.has(s.sheetName));
+  const sheetManagedSet = new Set(sheetManagedDml.map((s) => s.sheetName));
+  const present =
+    webSheets.size > 0
+      ? [...new Set([...storedHash.keys(), ...sheetManagedDml.map((s) => s.sheetName)])]
+      : sheetManagedDml.map((s) => s.sheetName);
+  const changedSheets = sheetManagedDml.filter((s) => storedHash.get(s.sheetName) !== hashes.get(s.sheetName));
+  const removed =
+    webSheets.size > 0 ? [] : [...storedHash.keys()].filter((name) => !sheetManagedSet.has(name));
 
   const batches: DmlSheet[][] = [];
   for (let i = 0; i < changedSheets.length; i += DML_SHEETS_PER_CALL) batches.push(changedSheets.slice(i, i + DML_SHEETS_PER_CALL));
@@ -266,8 +481,49 @@ async function syncDml(admin: Admin, propertyId: string, fileId: string): Promis
 }
 
 /**
+ * Menarik ulang 1 divisi gudang dari Google Sheet (hanya bulan arsip sheet seperti November,
+ * tanpa pernah menimpa bulan mode web), lalu otomatis menyalin stok akhir ke stok awal bulan web berikutnya.
+ */
+export async function syncSingleStoreSheet(
+  propertyId: string,
+  store: StockStore,
+): Promise<SourceSyncResult & { carryOver?: OpeningCarryOverSummary[] }> {
+  const admin = createAdminClient();
+  const meta = SHEET_SOURCES.find((s) => s.source === store);
+  const label = meta?.label ?? store.toUpperCase();
+  const fileId = sheetFileId(store);
+  if (!fileId) {
+    return { source: store, label, status: "not_configured", message: "ID Google Sheet belum diisi di pengaturan server." };
+  }
+
+  const ctx: PullContext = { today: new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10), priceRows: null };
+
+  // Engineering tidak punya tab harga sendiri; pinjam tab harga dari Main Store atau HK bila ada.
+  if (store === "eng") {
+    for (const donor of ["main", "hk"] as const) {
+      const donorId = sheetFileId(donor);
+      if (!donorId) continue;
+      try {
+        const donorSheets = await readWorkbookRows(await downloadSheetXlsx(donorId), () => true);
+        const rows = priceTabRows(donorSheets);
+        if (rows) {
+          ctx.priceRows = rows;
+          break;
+        }
+      } catch {
+        // Lanjut coba sumber harga berikutnya bila salah satu gagal diunduh.
+      }
+    }
+  }
+
+  return syncStore(admin, propertyId, store, label, fileId, ctx);
+}
+
+/**
  * Pulls every configured sheet for one property. A failing source is recorded
  * in sheet_sync_state with its error and reported; it never blocks the other.
+ * Bulan yang sudah berstatus mode web (input_mode = 'web') tetap terlindungi dan
+ * otomatis menerima pembaruan stok awal dari bulan arsip sheet sebelumnya (misal 30 Nov).
  */
 export async function syncAllSheets(propertyId: string): Promise<SourceSyncResult[]> {
   const admin = createAdminClient();
@@ -280,7 +536,12 @@ export async function syncAllSheets(propertyId: string): Promise<SourceSyncResul
         results.push({ source, label, status: "not_configured", message: "ID sheet belum diisi di env." });
         continue;
       }
-      results.push(source === "dml" ? await syncDml(admin, propertyId, fileId) : await syncStore(admin, propertyId, source, label, fileId, ctx));
+      if (source === "dml") {
+        results.push(await syncDmlFromSheet(admin, propertyId, fileId));
+        continue;
+      }
+      const res = await syncStore(admin, propertyId, source, label, fileId, ctx);
+      results.push({ source: res.source, label: res.label, status: res.status, message: res.message });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       results.push({ source, label, status: "error", message });

@@ -1,0 +1,597 @@
+/**
+ * Logika murni input stok web Housekeeping (HK):
+ * daftar lokasi baku, validasi lembar harian multi-baris, tambah/koreksi barang,
+ * pratinjau sisa stok, pembukaan bulan baru dari stok akhir bulan lalu, dan ekspor CSV bulanan.
+ */
+
+export interface HkStockItemSummary {
+  period_month: string;
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  stock_awal: number | null;
+  total_in: number | null;
+  total_out: number | null;
+  stock_akhir: number | null;
+  average_price: number | null;
+  stock_value: number | null;
+}
+
+/** Kode 4 divisi gudang yang memakai sistem input stok web. */
+export type WebStockStore = "hk" | "main" | "bev" | "eng";
+
+export const WEB_STOCK_STORES: readonly WebStockStore[] = ["hk", "main", "bev", "eng"] as const;
+
+export function isWebStockStore(value: string): value is WebStockStore {
+  return value === "hk" || value === "main" || value === "bev" || value === "eng";
+}
+
+/** Lokasi / tujuan pemakaian tiap divisi yang disarikan dari catatan operasional nyata Sanghyang. */
+export const STORE_WEB_LOCATIONS: Record<WebStockStore, readonly string[]> = {
+  hk: [
+    "Room",
+    "SRD",
+    "Laundry",
+    "PA",
+    "BC",
+    "Krakatau",
+    "Baduy Condo",
+    "DBC",
+    "Bistro",
+    "Kitchen",
+    "Spa",
+    "Sunset Grill",
+    "Front Office",
+    "Lobby",
+    "Public Area",
+  ],
+  main: [
+    "HK",
+    "Sunset Grill",
+    "Kitchen",
+    "d'Bistro",
+    "DBC",
+    "Security",
+    "Front Office",
+    "Spa",
+    "d'Bar",
+    "Engineering",
+    "Gardener",
+    "Laundry",
+    "Marketing",
+    "AG",
+  ],
+  bev: ["DBC", "Sunset Grill", "d'Bistro", "d'Bar"],
+  eng: [
+    "Operasional",
+    "SRD",
+    "Laundry",
+    "Sunset Grill",
+    "d'Bar",
+    "d'Bistro",
+    "Kitchen",
+    "DBC",
+    "Pool",
+    "Meeting Room",
+    "Room",
+    "Public Area",
+    "Spa",
+    "Front Office",
+  ],
+};
+
+/** Alias daftar lokasi Housekeeping untuk menjaga kompatibilitas pemanggil lama. */
+export const HK_WEB_LOCATIONS: readonly string[] = STORE_WEB_LOCATIONS.hk;
+
+export function getStoreLocations(store: WebStockStore): readonly string[] {
+  return STORE_WEB_LOCATIONS[store];
+}
+
+const STORE_CODE_PREFIX: Record<WebStockStore, string> = {
+  hk: "HKW",
+  main: "MSW",
+  bev: "BVW",
+  eng: "ENW",
+};
+
+export function storeItemCodePrefix(store: WebStockStore): string {
+  return STORE_CODE_PREFIX[store];
+}
+
+const STORE_DISPLAY_LABEL: Record<WebStockStore, string> = {
+  hk: "HK Housekeeping",
+  main: "Main Store",
+  bev: "Minuman (LH)",
+  eng: "Engineering",
+};
+
+export function storeDisplayName(store: WebStockStore): string {
+  return STORE_DISPLAY_LABEL[store];
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_BATCH_ENTRIES = 300;
+
+export interface DailyMovementDraft {
+  itemCode: string;
+  qtyIn: number;
+  qtyOut: number;
+  location: string;
+  note?: string | null;
+}
+
+export interface NormalizedMovementEntry {
+  itemCode: string;
+  qtyIn: number;
+  qtyOut: number;
+  location: string | null;
+  note: string | null;
+}
+
+export interface WebStockItemInput {
+  periodMonth: string;
+  itemCode?: string;
+  itemName: string;
+  unit?: string | null;
+  stockAwal: number;
+  averagePrice: number | null;
+  expectedVersion?: number | null;
+}
+
+export interface ValidatedWebStockItem {
+  periodMonth: string;
+  itemCode: string;
+  itemName: string;
+  unit: string | null;
+  stockAwal: number;
+  averagePrice: number | null;
+  expectedVersion: number | null;
+}
+
+function isValidIsoDate(value: string): boolean {
+  if (!ISO_DATE.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+/** Menggabungkan pilihan chip lokasi & ketikan bebas tanpa duplikat dengan pemisah " & " (selaras hkLocationShares). */
+export function formatLocationsSelection(selected: readonly string[], custom?: string): string {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  const pushPart = (raw: string) => {
+    const clean = raw.trim().replace(/\s+/g, " ");
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    ordered.push(clean);
+  };
+
+  for (const s of selected) {
+    for (const part of s.split("&")) pushPart(part);
+  }
+  if (custom) {
+    for (const part of custom.split("&")) pushPart(part);
+  }
+  return ordered.join(" & ");
+}
+
+/** Memecah string lokasi gabungan ("SRD & BC & Ruang Baru") kembali ke daftar chip preset dan teks khusus. */
+export function parseLocationsSelection(
+  raw: string | null | undefined,
+  locations: readonly string[] = HK_WEB_LOCATIONS,
+): { selected: string[]; custom: string } {
+  if (!raw?.trim()) return { selected: [], custom: "" };
+  const presetMap = new Map(locations.map((loc) => [loc.toLowerCase(), loc]));
+  const selected: string[] = [];
+  const customParts: string[] = [];
+  const seen = new Set<string>();
+
+  for (const part of raw.split("&")) {
+    const clean = part.trim().replace(/\s+/g, " ");
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const preset = presetMap.get(key);
+    if (preset) selected.push(preset);
+    else customParts.push(clean);
+  }
+  return { selected, custom: customParts.join(" & ") };
+}
+
+/** Memvalidasi 1 batch catatan masuk/keluar harian sebelum dikirim ke RPC database. */
+export function validateDailyMovementBatch(
+  movementDate: string,
+  drafts: readonly DailyMovementDraft[],
+  allowedItemCodes?: ReadonlySet<string>,
+): { entries: NormalizedMovementEntry[]; error: string | null } {
+  if (!isValidIsoDate(movementDate)) {
+    return { entries: [], error: "Tanggal catatan tidak valid. Pilih tanggal yang benar." };
+  }
+  if (!Array.isArray(drafts) || drafts.length === 0) {
+    return { entries: [], error: "Tambahkan minimal 1 barang sebelum menyimpan." };
+  }
+  if (drafts.length > MAX_BATCH_ENTRIES) {
+    return { entries: [], error: `Maksimal ${MAX_BATCH_ENTRIES} baris dalam sekali simpan.` };
+  }
+
+  const entries: NormalizedMovementEntry[] = [];
+  for (let i = 0; i < drafts.length; i++) {
+    const rowNo = i + 1;
+    const d = drafts[i];
+    const itemCode = String(d.itemCode ?? "").trim();
+    if (!itemCode) {
+      return { entries: [], error: `Baris ${rowNo}: pilih barang terlebih dahulu.` };
+    }
+    if (allowedItemCodes && !allowedItemCodes.has(itemCode)) {
+      return { entries: [], error: `Baris ${rowNo}: kode barang "${itemCode}" tidak ditemukan di bulan ini.` };
+    }
+
+    const qtyIn = Number(d.qtyIn ?? 0);
+    const qtyOut = Number(d.qtyOut ?? 0);
+    if (!Number.isFinite(qtyIn) || !Number.isFinite(qtyOut) || qtyIn < 0 || qtyOut < 0) {
+      return { entries: [], error: `Baris ${rowNo}: jumlah masuk/keluar tidak boleh negatif.` };
+    }
+    if (qtyIn === 0 && qtyOut === 0) {
+      return { entries: [], error: `Baris ${rowNo}: isi jumlah masuk atau jumlah keluar lebih dari 0.` };
+    }
+
+    const location = formatLocationsSelection([String(d.location ?? "")]);
+    if (qtyOut > 0 && !location) {
+      return { entries: [], error: `Baris ${rowNo}: pilih lokasi pemakaian untuk barang keluar.` };
+    }
+
+    const note = String(d.note ?? "").trim();
+    entries.push({
+      itemCode,
+      qtyIn,
+      qtyOut,
+      location: qtyOut > 0 ? location : null,
+      note: note ? note.slice(0, 200) : null,
+    });
+  }
+
+  return { entries, error: null };
+}
+
+/** Membuat kode barang unik (misal HKW-/MSW-/BVW-/ENW-) ketika admin menambah barang baru tanpa kode. */
+export function generateWebItemCode(
+  itemName: string,
+  existingCodes: ReadonlySet<string>,
+  prefix = "HKW",
+): string {
+  const base =
+    itemName
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 14)
+      .replace(/-+$/g, "") || "ITEM";
+  let candidate = `${prefix}-${base}`;
+  let seq = 2;
+  while (existingCodes.has(candidate)) {
+    candidate = `${prefix}-${base}-${seq}`;
+    seq += 1;
+  }
+  return candidate;
+}
+
+/** Memvalidasi input tambah barang baru atau koreksi stok awal/harga opname. */
+export function validateWebStockItem(
+  input: WebStockItemInput,
+  existingCodes: ReadonlySet<string> = new Set(),
+  codePrefix = "HKW",
+): { item: ValidatedWebStockItem | null; error: string | null } {
+  if (!isValidIsoDate(input.periodMonth) || !input.periodMonth.endsWith("-01")) {
+    return { item: null, error: "Bulan stok tidak valid." };
+  }
+  const itemName = String(input.itemName ?? "").trim().replace(/\s+/g, " ");
+  if (itemName.length < 2) {
+    return { item: null, error: "Nama barang minimal 2 huruf." };
+  }
+
+  const rawCode = String(input.itemCode ?? "").trim().toUpperCase();
+  const itemCode = rawCode ? rawCode.replace(/\s+/g, "-") : generateWebItemCode(itemName, existingCodes, codePrefix);
+  if (itemCode.length > 40) {
+    return { item: null, error: "Kode barang terlalu panjang (maksimal 40 karakter)." };
+  }
+
+  const stockAwal = Number(input.stockAwal);
+  if (!Number.isFinite(stockAwal)) {
+    return { item: null, error: "Stok awal harus berupa angka yang sah." };
+  }
+
+  let averagePrice: number | null = null;
+  if (input.averagePrice !== null && input.averagePrice !== undefined && String(input.averagePrice).trim() !== "") {
+    const p = Number(input.averagePrice);
+    if (!Number.isFinite(p) || p < 0) {
+      return { item: null, error: "Harga rata-rata tidak boleh negatif." };
+    }
+    averagePrice = p;
+  }
+
+  const unit = String(input.unit ?? "").trim();
+  const expectedVersion =
+    input.expectedVersion !== null && input.expectedVersion !== undefined && Number.isInteger(input.expectedVersion)
+      ? input.expectedVersion
+      : null;
+
+  return {
+    item: {
+      periodMonth: input.periodMonth,
+      itemCode,
+      itemName,
+      unit: unit ? unit.slice(0, 32) : null,
+      stockAwal,
+      averagePrice,
+      expectedVersion,
+    },
+    error: null,
+  };
+}
+
+/** Menyarankan bulan berjalan (YYYY-MM-01) bila bulan ini belum dibuka di tabel stok. */
+export function suggestNextWebMonth(existingMonths: readonly string[], todayIso: string): string | null {
+  if (!isValidIsoDate(todayIso)) return null;
+  const currentMonth = `${todayIso.slice(0, 7)}-01`;
+  return existingMonths.includes(currentMonth) ? null : currentMonth;
+}
+
+/** Memilih daftar divisi stok yang sudah punya bulan sebelumnya dan siap dibuka otomatis untuk bulan berjalan. */
+export function findStoresNeedingAutoOpen(
+  candidates: ReadonlyArray<{ store: WebStockStore; months: readonly string[]; schemaReady: boolean }>,
+  todayIso: string,
+): { targetMonth: string | null; stores: WebStockStore[] } {
+  if (!isValidIsoDate(todayIso)) return { targetMonth: null, stores: [] };
+  const targetMonth = `${todayIso.slice(0, 7)}-01`;
+  const stores: WebStockStore[] = [];
+  for (const c of candidates) {
+    if (!c.schemaReady) continue;
+    if (c.months.length === 0) continue;
+    if (c.months.includes(targetMonth)) continue;
+    stores.push(c.store);
+  }
+  return { targetMonth: stores.length > 0 ? targetMonth : null, stores };
+}
+
+const MONTHS_FULL_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+];
+
+const MONTHS_SHORT_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+
+/** Mengembalikan label tanggal akhir bulan sebelumnya secara dinamis (misal 2026-12-01 -> "30 November 2026" & "30 Nov"). */
+export function previousMonthEndLabel(periodMonth: string): { full: string; short: string } {
+  const year = Number(periodMonth.slice(0, 4));
+  const month = Number(periodMonth.slice(5, 7));
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return { full: "bulan sebelumnya", short: "Awal" };
+  }
+  const prevEnd = new Date(Date.UTC(year, month - 1, 0));
+  const d = prevEnd.getUTCDate();
+  const mIdx = prevEnd.getUTCMonth();
+  const y = prevEnd.getUTCFullYear();
+  return {
+    full: `${d} ${MONTHS_FULL_ID[mIdx]} ${y}`,
+    short: `${d} ${MONTHS_SHORT_ID[mIdx]}`,
+  };
+}
+
+/** Menggeser tanggal 1 hari maju/mundur dalam batas bulan aktif; mengembalikan null bila melewati batas. */
+export function shiftDateWithinMonth(
+  currentDate: string,
+  deltaDays: number,
+  minDate: string,
+  maxDate: string,
+): string | null {
+  if (!isValidIsoDate(currentDate)) return null;
+  const [y, m, d] = currentDate.split("-").map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const iso = next.toISOString().slice(0, 10);
+  if (iso < minDate || iso > maxDate) return null;
+  return iso;
+}
+
+/** Memotong daftar barang menjadi halaman tetap (misal 50 item per halaman) dengan clamping aman. */
+export function paginateItems<T>(
+  items: readonly T[],
+  requestedPage: number,
+  pageSize = 50,
+): {
+  pageItems: T[];
+  page: number;
+  totalPages: number;
+  startIndex: number;
+  endIndex: number;
+} {
+  const safeSize = Math.max(1, pageSize);
+  const totalPages = Math.max(1, Math.ceil(items.length / safeSize));
+  const page = Math.min(Math.max(1, requestedPage), totalPages);
+  const start = (page - 1) * safeSize;
+  const pageItems = items.slice(start, start + safeSize);
+  return {
+    pageItems,
+    page,
+    totalPages,
+    startIndex: items.length === 0 ? 0 : start + 1,
+    endIndex: start + pageItems.length,
+  };
+}
+
+/** Mengurutkan daftar barang input harian: barang berstok (> 0) di atas urut A-Z, lalu stok <= 0 urut A-Z. */
+export function sortHkItemsForInput<T extends { item_name: string; stock_akhir: number | null }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => {
+    const aHasStock = (a.stock_akhir ?? 0) > 0 ? 0 : 1;
+    const bHasStock = (b.stock_akhir ?? 0) > 0 ? 0 : 1;
+    if (aHasStock !== bHasStock) return aHasStock - bHasStock;
+    return a.item_name.localeCompare(b.item_name, "id");
+  });
+}
+
+/** Pratinjau sisa stok sesudah input masuk/keluar. */
+export function computeItemPreviewStock(
+  currentClosing: number,
+  qtyIn: number,
+  qtyOut: number,
+): { nextClosing: number; willBeNegative: boolean } {
+  const nextClosing = Math.round((currentClosing + (Number(qtyIn) || 0) - (Number(qtyOut) || 0)) * 1000) / 1000;
+  return { nextClosing, willBeNegative: nextClosing < 0 };
+}
+
+function csvCell(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** Membuat isi file CSV ber-BOM UTF-8 agar langsung terbaca rapi saat dibuka di Microsoft Excel. */
+export function buildHkMonthlyCsv(items: readonly HkStockItemSummary[]): string {
+  const header = "Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Keluar,Stok Akhir,Harga Rata-rata,Nilai Stok";
+  const lines = items.map((i) =>
+    [
+      csvCell(i.item_code),
+      csvCell(i.item_name),
+      csvCell(i.unit ?? ""),
+      csvCell(i.stock_awal ?? 0),
+      csvCell(i.total_in ?? 0),
+      csvCell(i.total_out ?? 0),
+      csvCell(i.stock_akhir ?? 0),
+      csvCell(i.average_price ?? ""),
+      csvCell(i.stock_value !== null ? Math.round(i.stock_value) : ""),
+    ].join(","),
+  );
+  return `\uFEFF${[header, ...lines].join("\r\n")}\r\n`;
+}
+
+export interface CarryOverMonthMeta {
+  period_month: string;
+  input_mode: "sheet" | "web";
+}
+
+export interface CarryOverPrevItem {
+  row_no: number;
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  content: number | null;
+  stock_akhir: number | null;
+  average_price: number | null;
+  last_price: number | null;
+}
+
+export interface CarryOverTargetItem {
+  id: string;
+  row_no: number;
+  item_code: string;
+  stock_awal: number | null;
+  average_price: number | null;
+  last_price: number | null;
+  version: number;
+}
+
+export interface OpeningCarryOverPlan {
+  updates: Array<{
+    id: string;
+    item_code: string;
+    stock_awal: number;
+    average_price: number | null;
+    last_price: number | null;
+    version: number;
+  }>;
+  inserts: Array<{
+    row_no: number;
+    item_code: string;
+    item_name: string;
+    unit: string | null;
+    content: number | null;
+    stock_awal: number;
+    average_price: number | null;
+    last_price: number | null;
+  }>;
+}
+
+/** Menemukan pasangan bulan transisi (bulan arsip sheet tepat sebelum bulan mode web, misal 2026-11-01 -> 2026-12-01). */
+export function findSheetToWebTransitions(
+  months: readonly CarryOverMonthMeta[],
+): Array<{ sourceMonth: string; targetMonth: string }> {
+  const sorted = [...months].sort((a, b) => a.period_month.localeCompare(b.period_month));
+  const pairs: Array<{ sourceMonth: string; targetMonth: string }> = [];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i - 1].input_mode === "sheet" && sorted[i].input_mode === "web") {
+      pairs.push({
+        sourceMonth: sorted[i - 1].period_month,
+        targetMonth: sorted[i].period_month,
+      });
+    }
+  }
+  return pairs;
+}
+
+function sameNum(a: number | null, b: number | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return Math.abs(a - b) <= 1e-6;
+}
+
+/**
+ * Menghitung pembaruan stok awal (dan barang baru) dari stok akhir bulan arsip sheet ke bulan mode web.
+ * Barang baru yang dibuat manual di web tidak pernah dihapus, dan transaksi harian web tetap utuh.
+ */
+export function planOpeningStockCarryOver(
+  prevItems: readonly CarryOverPrevItem[],
+  targetItems: readonly CarryOverTargetItem[],
+): OpeningCarryOverPlan {
+  const targetByCode = new Map(targetItems.map((t) => [t.item_code, t]));
+  let nextRowNo = targetItems.reduce((max, t) => Math.max(max, t.row_no), 0) + 1;
+
+  const updates: OpeningCarryOverPlan["updates"] = [];
+  const inserts: OpeningCarryOverPlan["inserts"] = [];
+
+  for (const prev of prevItems) {
+    const opening = prev.stock_akhir ?? 0;
+    const existing = targetByCode.get(prev.item_code);
+    if (existing) {
+      const nextAvg = prev.average_price ?? existing.average_price;
+      const nextLast = prev.last_price ?? existing.last_price;
+      const openingChanged = !sameNum(existing.stock_awal ?? 0, opening);
+      const priceChanged = !sameNum(existing.average_price, nextAvg) || !sameNum(existing.last_price, nextLast);
+      if (openingChanged || priceChanged) {
+        updates.push({
+          id: existing.id,
+          item_code: existing.item_code,
+          stock_awal: opening,
+          average_price: nextAvg,
+          last_price: nextLast,
+          version: (existing.version ?? 1) + 1,
+        });
+      }
+    } else {
+      inserts.push({
+        row_no: nextRowNo++,
+        item_code: prev.item_code,
+        item_name: prev.item_name,
+        unit: prev.unit,
+        content: prev.content,
+        stock_awal: opening,
+        average_price: prev.average_price,
+        last_price: prev.last_price,
+      });
+    }
+  }
+
+  return { updates, inserts };
+}

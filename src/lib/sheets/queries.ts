@@ -26,6 +26,7 @@ export interface DmlSheetSummary {
 }
 
 export interface DmlLineRow {
+  id?: string;
   row_no: number;
   outlet: string;
   item_code: string | null;
@@ -37,6 +38,23 @@ export interface DmlLineRow {
   total: number | null;
   purchase_channel: string | null;
   note: string | null;
+}
+
+export interface DmlWebMeta {
+  schemaReady: boolean;
+  schemaMessage?: string;
+  sheetModes: Record<string, "sheet" | "web">;
+  sheetUpdatedAt: Record<string, string | null>;
+  lineVersions: Record<string, number>;
+}
+
+export interface DmlCatalogRow {
+  outlet: string;
+  item_code: string | null;
+  item_name: string;
+  unit: string | null;
+  price: number | null;
+  purchase_channel: string | null;
 }
 
 export interface HkItemRow {
@@ -54,6 +72,7 @@ export interface HkItemRow {
 }
 
 export interface HkMovementRow {
+  id?: string;
   period_month: string;
   movement_date: string;
   item_code: string;
@@ -61,6 +80,15 @@ export interface HkMovementRow {
   qty_in: number | null;
   qty_out: number | null;
   location: string | null;
+}
+
+export interface StoreWebMeta {
+  schemaReady: boolean;
+  schemaMessage?: string;
+  monthModes: Record<string, "sheet" | "web">;
+  monthUpdatedAt: Record<string, string | null>;
+  itemVersions: Record<string, number>;
+  movementNotes: Record<string, { note: string | null; created_at: string | null }>;
 }
 
 const PAGE = 1000;
@@ -119,7 +147,7 @@ export const getDmlLines = cache(async (propertyId: string, sheetName: string): 
     query: async (supabase) => {
       const { data, error } = await supabase
         .from("sheet_dml_lines")
-        .select("row_no, outlet, item_code, item_name, unit, price, soh, qty_req, total, purchase_channel, note")
+        .select("id, row_no, outlet, item_code, item_name, unit, price, soh, qty_req, total, purchase_channel, note")
         .eq("property_id", propertyId)
         .eq("sheet_name", sheetName)
         .order("row_no", { ascending: true })
@@ -182,7 +210,7 @@ export const getHkMovements = cache(async (propertyId: string, store: StockStore
       const page = (from: number, to: number) =>
         supabase
           .from("sheet_hk_movements")
-          .select("period_month, movement_date, item_code, day, qty_in, qty_out, location", { count: "exact" })
+          .select("id, period_month, movement_date, item_code, day, qty_in, qty_out, location", { count: "exact" })
           .eq("property_id", propertyId)
           .eq("store", store)
           .order("id", { ascending: true })
@@ -202,6 +230,168 @@ export const getHkMovements = cache(async (propertyId: string, store: StockStore
         all.push(...((r.data ?? []) as HkMovementRow[]));
       }
       return all;
+    },
+  }),
+);
+
+function isMissingWebStockSchema(err: { code?: string | null; message?: string | null } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === "42703" ||
+    err.code === "PGRST204" ||
+    /input_mode|version|note/i.test(err.message ?? "") && /does not exist|could not find the/i.test(err.message ?? "")
+  );
+}
+
+/** Membaca status mode web per bulan, versi OCC barang, dan catatan transaksi (migrasi 0090). */
+export const getStoreWebMeta = cache(async (propertyId: string, store: StockStore = "hk"): Promise<StoreWebMeta> =>
+  withPropertySupabaseCache({
+    propertyId,
+    keyParts: ["sheets-store-web-meta", store],
+    tags: [CACHE_TAGS.sheets(propertyId)],
+    revalidate: CACHE_TTL.sheets,
+    query: async (supabase) => {
+      const [monthsRes, itemsRes, movesRes] = await Promise.all([
+        supabase
+          .from("sheet_hk_months")
+          .select("period_month, input_mode, updated_at")
+          .eq("property_id", propertyId)
+          .eq("store", store),
+        supabase
+          .from("sheet_hk_items")
+          .select("period_month, item_code, version")
+          .eq("property_id", propertyId)
+          .eq("store", store)
+          .limit(20000),
+        supabase
+          .from("sheet_hk_movements")
+          .select("id, note, created_at")
+          .eq("property_id", propertyId)
+          .eq("store", store)
+          .limit(20000),
+      ]);
+
+      const firstErr = monthsRes.error ?? itemsRes.error ?? movesRes.error;
+      if (firstErr) {
+        if (isMissingWebStockSchema(firstErr)) {
+          return {
+            schemaReady: false,
+            schemaMessage:
+              "Kolom dan fungsi input stok web belum terpasang di database ini. Jalankan migrasi 0090_hk_web_stock_input.sql terlebih dahulu agar admin bisa mencatat langsung di web.",
+            monthModes: {},
+            monthUpdatedAt: {},
+            itemVersions: {},
+            movementNotes: {},
+          };
+        }
+        fail("Metadata input web stok", firstErr.message);
+      }
+
+      const monthModes: Record<string, "sheet" | "web"> = {};
+      const monthUpdatedAt: Record<string, string | null> = {};
+      for (const m of (monthsRes.data ?? []) as Array<{ period_month: string; input_mode?: string; updated_at?: string | null }>) {
+        monthModes[m.period_month] = m.input_mode === "web" ? "web" : "sheet";
+        monthUpdatedAt[m.period_month] = m.updated_at ?? null;
+      }
+
+      const itemVersions: Record<string, number> = {};
+      for (const it of (itemsRes.data ?? []) as Array<{ period_month: string; item_code: string; version?: number }>) {
+        itemVersions[`${it.period_month}|${it.item_code}`] = Number(it.version ?? 1);
+      }
+
+      const movementNotes: Record<string, { note: string | null; created_at: string | null }> = {};
+      for (const mv of (movesRes.data ?? []) as Array<{ id: string; note?: string | null; created_at?: string | null }>) {
+        movementNotes[mv.id] = { note: mv.note ?? null, created_at: mv.created_at ?? null };
+      }
+
+      return {
+        schemaReady: true,
+        monthModes,
+        monthUpdatedAt,
+        itemVersions,
+        movementNotes,
+      };
+    },
+  }),
+);
+
+/** Membaca status mode web per lembar DML dan versi OCC baris DML (migrasi 0091). */
+export const getDmlWebMeta = cache(async (propertyId: string, sheetName?: string): Promise<DmlWebMeta> =>
+  withPropertySupabaseCache({
+    propertyId,
+    keyParts: ["sheets-dml-web-meta", sheetName ?? "all"],
+    tags: [CACHE_TAGS.sheets(propertyId)],
+    revalidate: CACHE_TTL.sheets,
+    query: async (supabase) => {
+      const sheetsQuery = supabase
+        .from("sheet_dml_sheets")
+        .select("sheet_name, input_mode, updated_at")
+        .eq("property_id", propertyId);
+
+      const linesQuery = sheetName
+        ? supabase
+            .from("sheet_dml_lines")
+            .select("id, version")
+            .eq("property_id", propertyId)
+            .eq("sheet_name", sheetName)
+            .limit(5000)
+        : Promise.resolve({ data: [], error: null });
+
+      const [sheetsRes, linesRes] = await Promise.all([sheetsQuery, linesQuery]);
+      const firstErr = sheetsRes.error ?? linesRes.error;
+      if (firstErr) {
+        if (isMissingWebStockSchema(firstErr)) {
+          return {
+            schemaReady: false,
+            schemaMessage:
+              "Kolom dan fungsi input web DML serta hapus barang belum terpasang di database ini. Jalankan migrasi 0091_web_dml_and_delete_stock_item.sql terlebih dahulu.",
+            sheetModes: {},
+            sheetUpdatedAt: {},
+            lineVersions: {},
+          };
+        }
+        fail("Metadata input web DML", firstErr.message);
+      }
+
+      const sheetModes: Record<string, "sheet" | "web"> = {};
+      const sheetUpdatedAt: Record<string, string | null> = {};
+      for (const s of (sheetsRes.data ?? []) as Array<{ sheet_name: string; input_mode?: string; updated_at?: string | null }>) {
+        sheetModes[s.sheet_name] = s.input_mode === "web" ? "web" : "sheet";
+        sheetUpdatedAt[s.sheet_name] = s.updated_at ?? null;
+      }
+
+      const lineVersions: Record<string, number> = {};
+      for (const l of (linesRes.data ?? []) as Array<{ id: string; version?: number }>) {
+        lineVersions[l.id] = Number(l.version ?? 1);
+      }
+
+      return {
+        schemaReady: true,
+        sheetModes,
+        sheetUpdatedAt,
+        lineVersions,
+      };
+    },
+  }),
+);
+
+/** Membaca riwayat barang DML terbaru untuk mengisi otomatis harga, satuan, dan tempat belanja saat tambah barang. */
+export const getDmlCatalogLines = cache(async (propertyId: string): Promise<DmlCatalogRow[]> =>
+  withPropertySupabaseCache({
+    propertyId,
+    keyParts: ["sheets-dml-catalog"],
+    tags: [CACHE_TAGS.sheets(propertyId)],
+    revalidate: CACHE_TTL.sheets,
+    query: async (supabase) => {
+      const { data, error } = await supabase
+        .from("sheet_dml_lines")
+        .select("outlet, item_code, item_name, unit, price, purchase_channel")
+        .eq("property_id", propertyId)
+        .order("list_date", { ascending: false })
+        .order("row_no", { ascending: true })
+        .limit(3000);
+      if (error) fail("Katalog barang DML", error.message);
+      return (data ?? []) as DmlCatalogRow[];
     },
   }),
 );

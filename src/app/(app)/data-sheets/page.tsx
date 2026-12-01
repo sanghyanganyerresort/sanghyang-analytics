@@ -2,24 +2,33 @@ import { AlertTriangle, CheckCircle2, CircleDashed, XCircle } from "lucide-react
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
-import { formatDateTimeWIB } from "@/lib/format-date";
+import { formatDateTimeWIB, todayISO } from "@/lib/format-date";
 import {
+  getDmlCatalogLines,
   getDmlLines,
   getDmlSheets,
+  getDmlWebMeta,
   getHkItems,
   getHkMovements,
+  getStoreWebMeta,
   getSyncStates,
+  type DmlCatalogRow,
   type DmlLineRow,
+  type DmlWebMeta,
   type HkItemRow,
   type HkMovementRow,
+  type StoreWebMeta,
   type SyncState,
 } from "@/lib/sheets/queries";
 import { SHEET_SOURCES, type StockStore } from "@/lib/sheets/source";
 import { storeDestinationShares } from "@/lib/sheets/store-sheets";
 import { SyncButton } from "./sync-button";
+import { AutoOpenWebMonths } from "./auto-open-web-months";
 import { SheetsDashboardTabs, type LocationUsageGroup, type StoreTab } from "./sheets-dashboard-tabs";
+import { WarningsBell, type WarningGroup } from "./warnings-bell";
 import { hkLocationShares } from "@/lib/dashboard/dashboard-calc";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
+import { findStoresNeedingAutoOpen } from "@/lib/sheets/hk-web-input";
 
 /** Stock sheets shown next to HK (migration 0088), in the order of their tabs. */
 const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: string }[] = [
@@ -143,23 +152,6 @@ function usageByLocation(
     .sort((a, b) => b.value - a.value);
 }
 
-/** The sheet's own problems (subtotal mismatches, unreadable numbers): those values are left out of the totals. */
-function SheetWarnings({ title, items }: { title: string; items: string[] }) {
-  if (items.length === 0) return null;
-  return (
-    <details className="rounded-xl border border-amber-200 bg-amber-50 p-4">
-      <summary className="cursor-pointer text-base font-semibold text-amber-900">
-        {title}: {items.length} peringatan (angka yang bermasalah tidak dihitung)
-      </summary>
-      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900">
-        {items.map((w, i) => (
-          <li key={i}>{w}</li>
-        ))}
-      </ul>
-    </details>
-  );
-}
-
 function LoadError({ message }: { message: string }) {
   const missingTable = /could not find the table|does not exist|schema cache/i.test(message);
   return (
@@ -189,31 +181,50 @@ export default async function DataSheetsPage({
   let data: {
     states: SyncState[];
     dmlSheets: Awaited<ReturnType<typeof getDmlSheets>>;
+    dmlWebMeta: DmlWebMeta;
+    dmlCatalogRows: DmlCatalogRow[];
     hkItems: HkItemRow[];
     hkMovements: HkMovementRow[];
+    hkWebMeta: StoreWebMeta;
     lines: DmlLineRow[];
-    stores: { store: StockStore; items: HkItemRow[]; movements: HkMovementRow[] }[];
+    stores: { store: StockStore; items: HkItemRow[]; movements: HkMovementRow[]; webMeta: StoreWebMeta }[];
   };
   try {
-    const [states, dmlSheets, hkItems, hkMovements, stores] = await Promise.all([
+    const [states, dmlSheetsAll, dmlCatalogRows, dmlWebMetaAll, hkItems, hkMovements, hkWebMeta, stores] = await Promise.all([
       getSyncStates(propertyId),
       getDmlSheets(propertyId),
+      getDmlCatalogLines(propertyId),
+      getDmlWebMeta(propertyId),
       getHkItems(propertyId),
       getHkMovements(propertyId),
+      getStoreWebMeta(propertyId, "hk"),
       Promise.all(
         STORE_TABS.map(async ({ store }) => {
-          const [items, movements] = await Promise.all([getHkItems(propertyId, store), getHkMovements(propertyId, store)]);
-          return { store, items, movements };
+          const [items, movements, webMeta] = await Promise.all([
+            getHkItems(propertyId, store),
+            getHkMovements(propertyId, store),
+            getStoreWebMeta(propertyId, store),
+          ]);
+          return { store, items, movements, webMeta };
         }),
       ),
     ]);
-    const selected = dmlSheets.find((s) => s.sheet_name === params.dml) ?? dmlSheets[0];
-    const lines = selected ? await getDmlLines(propertyId, selected.sheet_name) : [];
-    data = { states, dmlSheets, hkItems, hkMovements, lines, stores };
+    // Simpan seluruh lembar DML (web + tarikan Google Sheet) agar arsip November tetap bisa dicek,
+    // dengan lembar web terbaru sebagai tampilan bawaan saat membuka tab DML.
+    const dmlSheets = dmlSheetsAll;
+    const firstWebDml = dmlWebMetaAll.schemaReady
+      ? dmlSheets.find((s) => dmlWebMetaAll.sheetModes[s.sheet_name] === "web")
+      : undefined;
+    const selected = dmlSheets.find((s) => s.sheet_name === params.dml) ?? firstWebDml ?? dmlSheets[0];
+    const [lines, dmlWebMeta] = await Promise.all([
+      selected ? getDmlLines(propertyId, selected.sheet_name) : Promise.resolve([]),
+      selected ? getDmlWebMeta(propertyId, selected.sheet_name) : Promise.resolve(dmlWebMetaAll),
+    ]);
+    data = { states, dmlSheets, dmlWebMeta, dmlCatalogRows, hkItems, hkMovements, hkWebMeta, lines, stores };
   } catch (err) {
     return (
       <div className="w-full space-y-6">
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Data Google Sheets</h1>
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Stok &amp; Data Google Sheets</h1>
         <LoadError message={err instanceof Error ? err.message : String(err)} />
       </div>
     );
@@ -223,40 +234,79 @@ export default async function DataSheetsPage({
   // One month tab at a time (?hk=, else the latest); per-date stock for any period lives on the dashboard.
   const months = hkMonths(data.hkItems);
   const hkMonth = chooseHkMonth(months, params.tab === "hk" || !params.tab ? params.hk : undefined);
-  const storeTabs: StoreTab[] = data.stores.map(({ store, items, movements }) => {
+  const storeTabs: StoreTab[] = data.stores.map(({ store, items, movements, webMeta }) => {
     const meta = STORE_TABS.find((t) => t.store === store)!;
     const storeMonths = hkMonths(items);
     const month = chooseHkMonth(storeMonths, params.tab === store ? params.hk : undefined);
     const its = items.filter((i) => i.period_month === month);
+    const mvs = movements.filter((m) => m.period_month === month);
     return {
       id: store,
       label: meta.label,
       title: meta.title,
       sheetName: meta.sheetName,
       items: its,
-      usage: usageByLocation(its, movements.filter((m) => m.period_month === month), storeDestinationShares),
+      movements: mvs,
+      usage: usageByLocation(its, mvs, storeDestinationShares),
       months: storeMonths,
+      webMeta,
     };
   });
   const hkItems = data.hkItems.filter((i) => i.period_month === hkMonth);
   const hkMovements = data.hkMovements.filter((m) => m.period_month === hkMonth);
-  const selectedDmlSheet = dmlSheets.find((s) => s.sheet_name === params.dml) ?? dmlSheets[0];
+  const firstWebDml = data.dmlWebMeta.schemaReady
+    ? dmlSheets.find((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web")
+    : undefined;
+  const selectedDmlSheet = dmlSheets.find((s) => s.sheet_name === params.dml) ?? firstWebDml ?? dmlSheets[0];
   const hkUsageGroups = usageByLocation(hkItems, hkMovements);
   const configured = Object.fromEntries(SHEET_SOURCES.map((s) => [s.source, Boolean(process.env[s.env]?.trim())]));
+  const todayIso = todayISO();
+  const autoOpen = findStoresNeedingAutoOpen(
+    [
+      { store: "hk", months, schemaReady: data.hkWebMeta.schemaReady },
+      ...data.stores.map(({ store, items, webMeta }) => ({
+        store,
+        months: hkMonths(items),
+        schemaReady: webMeta.schemaReady,
+      })),
+    ],
+    todayIso,
+  );
+
+  const hasWebDmlSheet = dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
+  const ensureDmlDate = data.dmlWebMeta.schemaReady && !hasWebDmlSheet ? todayIso : null;
 
   const initialTab = params.tab && VALID_TABS.has(params.tab) ? params.tab : "hk";
+  const warningGroups: WarningGroup[] = [
+    ...(data.hkWebMeta.monthModes[hkMonth ?? ""] !== "web"
+      ? [{ title: "Inventory HK", items: states.find((x) => x.source === "hk")?.warnings ?? [] }]
+      : []),
+    ...data.stores.flatMap(({ store, items, webMeta }) => {
+      const meta = STORE_TABS.find((t) => t.store === store)!;
+      const storeMonths = hkMonths(items);
+      const month = chooseHkMonth(storeMonths, params.tab === store ? params.hk : undefined);
+      if (webMeta.monthModes[month ?? ""] === "web") return [];
+      return [{ title: meta.title, items: states.find((x) => x.source === store)?.warnings ?? [] }];
+    }),
+    ...(selectedDmlSheet && data.dmlWebMeta.sheetModes[selectedDmlSheet.sheet_name] !== "web"
+      ? [{ title: `DML ${selectedDmlSheet.sheet_name}`, items: selectedDmlSheet.warnings }]
+      : []),
+  ];
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full space-y-4">
       {/* Top Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Data Google Sheets</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Stok &amp; Data Google Sheets</h1>
           <p className="mt-1 text-base text-slate-600">
-            Ditarik otomatis setiap Senin pukul 01.00 WIB, atau klik Tarik Data Sekarang.
+            Stok Housekeeping, Main Store, Minuman (LH), Engineering, dan DML bisa diinput langsung di web. Tarikan Google Sheet tetap aktif untuk melengkapi data November tanpa menimpa catatan web.
           </p>
         </div>
-        <SyncButton />
+        <div className="flex flex-wrap items-start gap-2">
+          <WarningsBell groups={warningGroups} />
+          <SyncButton />
+        </div>
       </div>
 
       {/* A sheet that cannot be pulled (no ID, or the last pull failed) is the only status worth a card. */}
@@ -268,13 +318,7 @@ export default async function DataSheetsPage({
         </div>
       )}
 
-      <SheetWarnings title="Inventory HK" items={states.find((x) => x.source === "hk")?.warnings ?? []} />
-      {STORE_TABS.map((t) => (
-        <SheetWarnings key={t.store} title={t.title} items={states.find((x) => x.source === t.store)?.warnings ?? []} />
-      ))}
-      {selectedDmlSheet && (
-        <SheetWarnings title={`DML ${selectedDmlSheet.sheet_name}`} items={selectedDmlSheet.warnings} />
-      )}
+      <AutoOpenWebMonths targetMonth={autoOpen.targetMonth} stores={autoOpen.stores} ensureDmlDate={ensureDmlDate} />
 
       {/* Interactive Tabs: HK, Store Sheets & DML Sections */}
       <SheetsDashboardTabs
@@ -284,9 +328,14 @@ export default async function DataSheetsPage({
         dmlSheets={dmlSheets}
         selectedDmlSheet={selectedDmlSheet}
         dmlLines={lines}
+        dmlWebMeta={data.dmlWebMeta}
+        dmlCatalogRows={data.dmlCatalogRows}
         hkItems={hkItems}
+        hkMovements={hkMovements}
         hkUsageGroups={hkUsageGroups}
         hkMonths={months}
+        hkWebMeta={data.hkWebMeta}
+        todayIso={todayIso}
         stores={storeTabs}
       />
     </div>

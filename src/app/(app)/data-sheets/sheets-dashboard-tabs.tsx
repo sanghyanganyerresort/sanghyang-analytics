@@ -1,7 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import type { DmlLineRow, DmlSheetSummary, HkItemRow, SyncState } from "@/lib/sheets/queries";
+import { isWebStockStore } from "@/lib/sheets/hk-web-input";
+import type {
+  DmlCatalogRow,
+  DmlLineRow,
+  DmlSheetSummary,
+  DmlWebMeta,
+  HkItemRow,
+  HkMovementRow,
+  StoreWebMeta,
+  SyncState,
+} from "@/lib/sheets/queries";
 import { DmlSection } from "./dml-section";
 import { HkSection } from "./hk-section";
 
@@ -29,8 +39,10 @@ export interface StoreTab {
   title: string;
   sheetName: string;
   items: HkItemRow[];
+  movements?: HkMovementRow[];
   usage: LocationUsageGroup[];
   months: string[];
+  webMeta?: StoreWebMeta;
 }
 
 const STORE_SPLIT_NOTE = 'Tujuan yang ditulis gabung (misal "kicen5,sg1") dibagi menurut angkanya; ejaan seperti kicen/kichen dan scrty/scurty disatukan.';
@@ -42,9 +54,14 @@ export function SheetsDashboardTabs({
   dmlSheets,
   selectedDmlSheet,
   dmlLines,
+  dmlWebMeta,
+  dmlCatalogRows = [],
   hkItems,
+  hkMovements = [],
   hkUsageGroups,
   hkMonths = [],
+  hkWebMeta,
+  todayIso,
   stores = [],
 }: {
   initialTab?: string;
@@ -52,10 +69,15 @@ export function SheetsDashboardTabs({
   dmlSheets: DmlSheetSummary[];
   selectedDmlSheet: DmlSheetSummary | undefined;
   dmlLines: DmlLineRow[];
+  dmlWebMeta?: DmlWebMeta;
+  dmlCatalogRows?: DmlCatalogRow[];
   hkItems: HkItemRow[];
+  hkMovements?: HkMovementRow[];
   hkUsageGroups: LocationUsageGroup[];
   /** Month tabs of the HK sheet, newest first; a picker shows when there is more than one. */
   hkMonths?: string[];
+  hkWebMeta?: StoreWebMeta;
+  todayIso?: string;
   stores?: StoreTab[];
 }) {
   const tabs = [{ id: "hk", label: "HK Housekeeping" }, ...stores.map((s) => ({ id: s.id, label: s.label })), { id: "dml", label: "DML" }];
@@ -81,14 +103,24 @@ export function SheetsDashboardTabs({
         ))}
       </div>
       {tab === "dml" ? (
-        <DmlSection sheets={dmlSheets} selected={selectedDmlSheet} lines={dmlLines} syncedAt={synced("dml")} />
+        <DmlSection
+          sheets={dmlSheets}
+          selected={selectedDmlSheet}
+          lines={dmlLines}
+          syncedAt={synced("dml")}
+          webMeta={dmlWebMeta}
+          catalogRows={dmlCatalogRows}
+          todayIso={todayIso}
+        />
       ) : store ? (
-        store.items.length === 0 ? (
+        store.items.length === 0 && !store.webMeta ? (
           <p className="rounded-xl border border-slate-200 bg-white p-6 text-base text-slate-600">Belum ada data. Tekan Tarik Data Sekarang.</p>
         ) : (
           <HkSection
             key={store.id}
+            store={isWebStockStore(store.id) ? store.id : "hk"}
             items={store.items}
+            movements={store.movements ?? []}
             usage={store.usage}
             syncedAt={synced(store.id)}
             months={store.months}
@@ -97,10 +129,23 @@ export function SheetsDashboardTabs({
             title={store.title}
             sheetName={store.sheetName}
             splitNote={STORE_SPLIT_NOTE}
+            enableWebInput={Boolean(store.webMeta && todayIso && isWebStockStore(store.id))}
+            webMeta={store.webMeta}
+            todayIso={todayIso}
           />
         )
       ) : (
-        <HkSection items={hkItems} usage={hkUsageGroups} syncedAt={synced("hk")} months={hkMonths} />
+        <HkSection
+          store="hk"
+          items={hkItems}
+          movements={hkMovements}
+          usage={hkUsageGroups}
+          syncedAt={synced("hk")}
+          months={hkMonths}
+          enableWebInput
+          webMeta={hkWebMeta}
+          todayIso={todayIso}
+        />
       )}
     </div>
   );

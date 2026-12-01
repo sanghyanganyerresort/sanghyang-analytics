@@ -31,11 +31,27 @@ vi.mock("@/lib/auth/role", () => ({
 vi.mock("@/lib/sheets/queries", () => ({
   getSyncStates: async () => [],
   getDmlSheets: async () => [],
+  getDmlCatalogLines: async () => [],
   getHkItems: async () => [],
   getHkMovements: async () => [],
   getDmlLines: async () => [],
+  getStoreWebMeta: async () => ({
+    schemaReady: true,
+    monthModes: {},
+    monthUpdatedAt: {},
+    itemVersions: {},
+    movementNotes: {},
+  }),
+  getDmlWebMeta: async () => ({
+    schemaReady: true,
+    sheetModes: {},
+    sheetUpdatedAt: {},
+    lineVersions: {},
+  }),
 }));
 vi.mock("./sync-button", () => ({ SyncButton: () => null }));
+vi.mock("./auto-open-web-months", () => ({ AutoOpenWebMonths: () => null }));
+vi.mock("./warnings-bell", () => ({ WarningsBell: () => null }));
 vi.mock("./hk-section", () => ({ HkSection: () => null }));
 vi.mock("./dml-section", () => ({ DmlSection: () => null }));
 
