@@ -12,12 +12,20 @@ import { matchComparablePrices, type PriceSnapshot } from '@/lib/market/price-sc
 import { SOCIAL_POST_CATEGORY } from '@/lib/market/scrape-social-buzz';
 import { DISPROVEN_FACILITY_CLAIM, isVerifiedReviewSource } from '@/lib/market/resort-strategy';
 import { loadDynamicOtaDirectory } from '@/lib/market/ota-directory.server';
-import { channelFromSource, GUEST_REVIEWS_ONLY, type PromoVenue } from '@/lib/market/outlet-filters';
+import {
+  channelFromSource,
+  GUEST_REVIEWS_ONLY,
+  OUTLET_KEYS,
+  syncRadarPromosWithActiveCompset,
+  type OutletKey,
+  type PromoVenue,
+} from '@/lib/market/outlet-filters';
 import {
   classifyPromoOrEvent,
   isGenuinePromoOrEvent,
   isOwnPromoItem,
   isPromoWithinRecencyWindow,
+  isUndatedWebsiteOffer,
   mergePromoCaptures,
   NOT_PROMO_CATEGORY,
   OWN_SOCIAL_POST_CATEGORY,
@@ -45,7 +53,8 @@ import { loadHotelVenues } from '@/lib/market/promo-venues';
 import { competitorMenuCards } from '@/lib/market/competitor-menu';
 import { EVENT_HORIZON_DAYS, newsInPeriod, splitNewsTitle } from '@/lib/market/news-relevance';
 import { parseDayRange, presetRange, promoInRange, promoRangeWhere, rangeLabel, wibDay, type DayRange } from '@/lib/market/date-range';
-import { OUTLET_KEYS, type OutletKey } from '@/lib/market/outlet-filters';
+import { mergeMetaOwnRadarPromos, type MetaOwnPromoSnapshot } from '@/lib/market/meta-own-promos';
+import { loadCachedMetaSnapshot } from '@/lib/marketing/outlet-promo-audit-data';
 
 /** Jumlah postingan sosmed baru yang ikut ditampilkan di Langkah 4. */
 const DISCOVERED_POSTS_LIMIT = 80;
@@ -167,6 +176,7 @@ async function buildSummaryPayload({
     dynamicMenusMap,
     ownAllTimeCounts,
     ownAllTimeGuestReviews,
+    metaOwnSnapshot,
   ] = await Promise.all([
     // 1. Market items relevan saja: terbit di periode, atau acaranya berlangsung di periode sampai sebulan sesudahnya
     db.marketItem.findMany({
@@ -442,6 +452,13 @@ async function buildSummaryPayload({
       },
       orderBy: [{ reviewDate: 'desc' }, { source: 'asc' }, { externalId: 'asc' }],
       take: 120,
+    }),
+
+    // 19. Postingan Instagram hidup akun resmi Sanghyang dari Meta Graph API (memo 5 mnt + cache terpusat)
+    loadCachedMetaSnapshot().catch((err: unknown): MetaOwnPromoSnapshot => {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[market-intelligence] Snapshot Meta IG belum terbaca:', msg);
+      return { posts: [], connected: [], unreadable: [] };
     }),
   ]);
   const { ownEvidence, competitorEvidence } = evidenceBundle;
@@ -1180,6 +1197,8 @@ async function buildSummaryPayload({
       }
 
       const igHandle = p.competitor.instagramUrl ? `@${p.competitor.instagramUrl.match(/instagram\.com\/([^/]+)/)?.[1] ?? ''}` : '';
+      const itemPlatform = platformOf(p.sourceUrl) ?? 'website';
+      const isSocialPlatform = itemPlatform === 'instagram' || itemPlatform === 'tiktok' || itemPlatform === 'facebook';
 
       competitorSocialRadar.push({
         id: p.id,
@@ -1189,7 +1208,7 @@ async function buildSummaryPayload({
         competitorVenues: venuesByHotel.get(p.competitorId) ?? [],
         competitorRoadKm: p.competitor.roadKm,
         competitorHandle: igHandle,
-        platform: platformOf(p.sourceUrl) ?? 'website',
+        platform: itemPlatform,
         sources,
         title: p.title,
         category: p.category,
@@ -1208,7 +1227,7 @@ async function buildSummaryPayload({
         promotionType: p.promotionType ?? null,
         details: p.details ?? [],
         terms: p.terms ?? [],
-        startWritten: startDateWritten(p),
+        startWritten: isSocialPlatform || startDateWritten(p),
         isOwn,
         metrics: parsedMetrics,
       });
@@ -1222,6 +1241,8 @@ async function buildSummaryPayload({
       const [summaryText, ourVersion] = (descText ?? '').split(OUR_VERSION_MARKER);
       const status: 'active' | 'upcoming' | 'expired' =
         p.status === 'expired' || (p.endsAt && p.endsAt < now) ? 'expired' : p.startsAt > now ? 'upcoming' : 'active';
+      const extractedPlatform = platformOf(p.sourceUrl) ?? 'website';
+      const isExtractedSocial = extractedPlatform === 'instagram' || extractedPlatform === 'tiktok' || extractedPlatform === 'facebook';
       extractedPromos.push({
         id: p.id,
         competitorName: p.competitor.name,
@@ -1230,7 +1251,7 @@ async function buildSummaryPayload({
         competitorVenues: venuesByHotel.get(p.competitorId) ?? [],
         competitorRoadKm: p.competitor.roadKm,
         competitorHandle: `@${p.competitor.instagramUrl?.match(/instagram\.com\/([^/]+)/)?.[1] ?? ''}`,
-        platform: platformOf(p.sourceUrl) ?? 'website',
+        platform: extractedPlatform,
         sources,
         title: p.title,
         category: p.category,
@@ -1250,7 +1271,7 @@ async function buildSummaryPayload({
         promotionType: p.promotionType ?? null,
         details: p.details ?? [],
         terms: p.terms ?? [],
-        startWritten: startDateWritten(p),
+        startWritten: isExtractedSocial || startDateWritten(p),
         isOwn,
         metrics: parsedMetrics,
       });
@@ -1304,12 +1325,24 @@ async function buildSummaryPayload({
   const allRadarPromos: SocialRadarItem[] = [];
   for (const item of [...competitorSocialRadar, ...extractedPromos, ...discoveredSocialPosts]) {
     if (!isPromoWithinRecencyWindow(item, range.to)) continue;
+    // Penawaran standar situs resmi tanpa tanggal mulai dan tanpa tanggal berakhir tetap tersimpan di DB,
+    // tetapi tidak ditampilkan di seluruh permukaan UI ringkasan, Promo & Event, dan konteks kompetitor.
+    if (isUndatedWebsiteOffer(item)) continue;
     const classifiedKind = classifyPromoOrEvent(item);
     if (!classifiedKind) continue;
     allRadarPromos.push({ ...item, kind: classifiedKind });
   }
-  const ownPromos = allRadarPromos.filter((p) => isOwnPromoItem(p));
-  const competitorOnlySocialRadar = allRadarPromos.filter((p) => !isOwnPromoItem(p));
+  const dbOwnPromos = allRadarPromos.filter((p) => isOwnPromoItem(p));
+  const ownPromos = mergeMetaOwnRadarPromos({
+    dbOwnPromos,
+    metaSnapshot: metaOwnSnapshot,
+    range,
+    now,
+  });
+  const competitorOnlySocialRadar = syncRadarPromosWithActiveCompset(
+    allRadarPromos.filter((p) => !isOwnPromoItem(p)),
+    comparisons,
+  );
 
   // Hanya outlet F&B, bar, dan spa; hotel resort dan gabungan "all" tidak menampilkan daftar harga menu.
   const menuRivals = [...new Set(OUTLET_KEYS.filter((k) => k !== "resort").flatMap((k) => compsetAudit[k]?.used.map((c) => c.name) ?? []))];

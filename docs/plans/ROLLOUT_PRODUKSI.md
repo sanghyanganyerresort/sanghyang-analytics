@@ -879,3 +879,149 @@ Kriteria lulus: `total_tabel = 41` dan `rls_aktif = 41`; kedua kolom baru tampil
 
 - **Header keamanan (`next.config.ts`)**: audit delta menemukan `VRP/next.config.ts` menambahkan `SECURITY_HEADERS` (`X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`) yang berada di luar cakupan porting kali ini; pemilik dapat menambahkannya pada putaran hardening konfigurasi berikutnya.
 - **Rollback**: ketiga migrasi bersifat aditif (`bill_no` nullable, `wa_bookings` tabel terpisah, `sheet_hk_*` ber-default `'hk'`, dan pembungkus `apply_hk_months` tetap ada). Koreksi 26 Nov 2026 (auditor basis data): rollback kode ke commit `9271330` sesudah tarikan multi-gudang tidak aman, karena kode lama membaca `sheet_hk_*` tanpa filter `store` sehingga tampilan HK mencampur empat gudang. Sesudah tarikan multi-gudang pertama, pilihannya tetap di kode baru atau mengembalikan data gudang selain HK atas keputusan pemilik, dengan cadangan lebih dulu. Rollback penuh skema tetap dapat dilakukan dari dump pra-rollout pada Langkah 1 di §4 bagian ini.
+
+## Tambahan 1 Des 2026: Penggantian kompetitor aktif My Pisita Anyer Resort -> Novus Jiva Anyer Villa, Resort & Spa
+
+Atas keputusan pemilik 1 Des 2026, **My Pisita Anyer Resort** (`my_pisita_anyer`) dikeluarkan dari daftar kompetitor aktif (diarsipkan tanpa menghapus histori FK) dan digantikan oleh **Novus Jiva Anyer Villa, Resort & Spa** (`novus_jiva`, kelas bintang 5, 21,4 km / 30 menit dari Sanghyang) beserta 4 outlet resmi di dalamnya (`Serai Restaurant Novus Jiva Anyer` -> `dbistro`, `Daiva Spa Novus Jiva` -> `dspa`, `Sarasa Lounge Novus Jiva Anyer` -> `dbar`, dan `The Upper Circle Novus Jiva` -> `dbar`) dengan peran `benchmark` (sama seperti Aston Anyer dan Mambruk sehingga tampil penuh di seluruh tab Marketing tanpa menggeser koridor harga inti bintang 4).
+
+Seluruh perubahan berikut baru diterapkan dan diverifikasi di basis data lokal (`127.0.0.1:55432/sanghyang_analytics`) dan berkas repositori; Supabase produksi (`omuqbpxierdlfjascngz`) belum disentuh.
+
+### 1. Ringkasan berkas kode & data yang diperbarui
+
+- `src/lib/market/hotel-compset.data.json`: `my_pisita_anyer` diberi `compsetRole: null` + `excludedReason`; `novus_jiva` diaktifkan (`compsetRole: "benchmark"`, tanpa `excludedReason`), alamat dibersihkan, dan 3 URL foto lama (HTTP 403) diganti 6 foto resmi `novushotels.com` berstatus HTTP 200.
+- `src/lib/market/resort-room-rates.data.json`: seluruh entri `my_pisita_anyer` dibersihkan; tarif live Google Travel 14 malam (`2026-12-02` s.d. `2026-12-15`) untuk `novus_jiva` dimasukkan (hari biasa Rp 1.672.704 via Skyscanner, rentang Rp 1.486.976–Rp 1.719.616; akhir pekan Rp 1.951.616 via Vio.com, rentang Rp 1.951.296–Rp 2.029.120; 9 penawaran per tipe kamar; 17 OTA dan 2 sumber ulasan).
+- `src/lib/market/hotel-room-types.data.json`: 12 tipe kamar & vila resmi Novus Jiva (`42,2–142 m²`, `smartTv: false`) diperbarui ke `observedAt: "2026-12-01"` beserta tarif per tipe kamar terverifikasi (`Mountain Sunrise View`, `Cozy Garden View`, `Cozy Garden Patio Room`).
+- `src/lib/market/competitor-official-rates-refresh.ts` & `src/lib/market/competitor-official-rates.data.json`: `my_pisita_anyer` diganti `novus_jiva` (`unavailable`: booking engine `v3.reservation-system.net` melarang crawl di `robots.txt`).
+- `src/lib/market/competitor-gallery.data.json`: 3 foto OTA kedaluwarsa (HTTP 403) pada `novus_jiva` diganti 5 foto resmi `novushotels.com` (HTTP 200), mempertahankan 7 foto Google Maps yang masih valid.
+- `src/lib/market/competitor-comparison.ts`: profil Novus Jiva disesuaikan ke data resmi (136 kamar + 5 tipe private pool villa) dan `comp-resort-mypisita` diganti `comp-resort-novus`.
+- `scripts/ops/seed-competitor-registry.ts`: diselaraskan untuk `my_pisita_anyer` (`active: false`), `novus_jiva` (`active: true, compsetRole: "benchmark"`, `facebookUrl`, `bookingUrl`), dan 4 outlet di dalam Novus Jiva (`active: true, compsetRole: "benchmark"`).
+
+### 2. SQL sinkronisasi produksi (dijalankan pemilik di Supabase SQL Editor `omuqbpxierdlfjascngz` saat rollout)
+
+Tidak ada perubahan skema/migrasi DDL (nol tabel/kolom baru). Setelah cadangan pra-rollout dibuat dan kode di-deploy ke Vercel, jalankan transaksi atomik berikut di produksi:
+
+```sql
+BEGIN;
+
+-- 1. Nonaktifkan My Pisita Anyer Resort tanpa menghapus histori FK
+UPDATE public."Competitor"
+SET active = false,
+    "compsetRole" = NULL,
+    "retiredReason" = 'Keputusan pemilik 1 Des 2026: dikeluarkan dari daftar kompetitor aktif dan digantikan oleh Novus Jiva Anyer Villa, Resort & Spa.',
+    notes = 'Kompleks vila tepi pantai 0,7 km dari Sanghyang (dikenal juga sebagai La Villa Beach Turtle Anyer). Dinonaktifkan atas keputusan pemilik 1 Des 2026.',
+    "verifiedAt" = '2026-12-01T09:00:00Z',
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" = 'my_pisita_anyer';
+
+-- 2. Aktifkan Novus Jiva Anyer Villa, Resort & Spa sebagai kompetitor acuan
+UPDATE public."Competitor"
+SET active = true,
+    "compsetRole" = 'benchmark',
+    "retiredReason" = NULL,
+    address = 'Jl. Raya Anyer Carita KM 140, Pasauran, Kec. Anyar, Kabupaten Serang, Banten 42167',
+    location = 'Jl. Raya Anyer Carita KM 140, Pasauran, Kec. Anyar, Kabupaten Serang, Banten 42167',
+    "starRating" = 5,
+    "roomCount" = 136,
+    "websiteUrl" = 'https://www.novushotels.com/novusjiva/',
+    "bookingUrl" = 'https://v3.reservation-system.net/BE/tacologin.aspx?hotelcd=HT18005334',
+    "instagramUrl" = 'https://www.instagram.com/novusjivaanyer/',
+    "facebookUrl" = 'https://www.facebook.com/novusjivahotel',
+    "tiktokUrl" = 'https://www.tiktok.com/@novusjivaanyer',
+    rating = 4.8,
+    "reviewCount" = 9143,
+    "ratingSource" = 'Google Maps',
+    "ratingObservedAt" = '2026-12-01T09:05:00Z',
+    "verifiedAt" = '2026-12-01T09:00:00Z',
+    notes = 'Resort bintang 5 modern kontemporer di tebing 32 m atas Laut Jawa (21,4 km / 30 menit dari Sanghyang) dengan 136 kamar hotel (7 tipe, 42,2–80 m²) dan 5 tipe private pool villa (51–142 m²), Serai Restaurant, Sarasa Lounge, The Upper Circle rooftop bar, Barefoot Beach, infinity pool, Daiva Spa, dan The Seashell. Keputusan pemilik 1 Des 2026: diaktifkan kembali sebagai kompetitor acuan menggantikan My Pisita Anyer Resort.',
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" = 'novus_jiva';
+
+-- 3. Aktifkan 4 outlet resmi di dalam Novus Jiva mengikuti hotel induknya
+UPDATE public."Competitor"
+SET active = true,
+    "compsetRole" = 'benchmark',
+    "retiredReason" = NULL,
+    "verifiedAt" = '2026-12-01T09:00:00Z',
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" IN (
+  'serai_restaurant_novus_jiva',
+  'daiva_spa_novus',
+  'sarasa_lounge_novus_jiva',
+  'upper_circle_novus'
+);
+
+COMMIT;
+```
+
+### 3. Langkah pasca-rollout & catatan data media sosial
+
+1. Jalankan kueri verifikasi: pastikan `my_pisita_anyer` berstatus `active = false`, sedangkan `novus_jiva` beserta 4 outlet di dalamnya berstatus `active = true, compsetRole = 'benchmark'`.
+2. Jalankan job penyegaran pasar (atau tunggu jadwal malam `nightly-market-scrape.yml`) agar `CompetitorPriceSnapshot` ("Google Hotels total per malam"), `CompetitorReview`, dan `CompetitorFact` terbaru untuk `novus_jiva` terisi di produksi.
+3. **Sinkronisasi Sosmed `@novusjivaanyer`**: Instagram (`robots.txt` melarang perayap otomatis, tanpa `INSTAGRAM_GRAPH_ACCESS_TOKEN`) dan TikTok belum memiliki metrik pengikut dan postingan `Postingan Sosmed Baru` untuk `@novusjivaanyer` (secara jujur bernilai `null` / `0` sampai disinkronkan). Jalankan Ekstensi Chrome **Sanghyang Market Sync** dari peramban staf untuk menyinkronkan pengikut, postingan, dan komentar `@novusjivaanyer` (IG & TikTok).
+
+---
+
+## Tambahan 2 Des 2026: Pembersihan Kompetitor D'Bar & Karaoke dan Tautan Instagram Anang Family Karaoke
+
+> [!IMPORTANT]
+> Perubahan di bawah ini baru diterapkan pada PostgreSQL lokal (`127.0.0.1:55432`) dan **belum** dijalankan ke Supabase produksi (`omuqbpxierdlfjascngz`). Eksekusi SQL produksi hanya dilakukan pemilik setelah disetujui.
+
+### 1. Ringkasan perubahan registri lokal
+
+- **Arsipkan 3 venue non-bar/non-karaoke dari `D'Bar & Karaoke`**:
+  - `sarasa_lounge_novus_jiva` (lounge kopi, teh sore, dan camilan siang hari 11.00–22.00 di Novus Jiva)
+  - `the_bellezza_pool_bar` (kafe dan pool bar semi-outdoor tepi pantai di Nemuru; Nemuru sudah diwakili `Nemuru Light house lounge and karaoke` di `dbar`)
+  - `upper_circle_novus` (teras rooftop outdoor senja dan mocktail 16.00–22.00, 3 ulasan)
+- **Persempit `campo_del_sol_pool_bar_marbella`**: keluarkan `"dbar"` sehingga hanya aktif di `["sunset-grill"]` sesuai keputusan pembanding 20 Nov 2026.
+- **Lengkapi akun Instagram resmi `anang_family_karaoke`**: isi `instagramUrl = 'https://www.instagram.com/anangfamilykaraokecilegon/'` untuk sinkronisasi foto dan promo berikutnya.
+
+### 2. Transaksi SQL produksi (dijalankan pemilik bila disetujui)
+
+```sql
+BEGIN;
+
+UPDATE public."Competitor"
+SET active = false,
+    "compsetRole" = NULL,
+    "retiredReason" = 'Keputusan audit 2 Des 2026: lounge kopi, teh sore, dan camilan siang hari di Novus Jiva (11.00–22.00), bukan bar malam atau karaoke pembanding D''Bar & Karaoke.',
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" = 'sarasa_lounge_novus_jiva';
+
+UPDATE public."Competitor"
+SET active = false,
+    "compsetRole" = NULL,
+    "retiredReason" = 'Keputusan audit 2 Des 2026: kafe dan pool bar semi-outdoor tepi pantai di Nemuru; Nemuru Grand Anyer Palazo sudah diwakili Nemuru Light house lounge and karaoke di D''Bar & Karaoke.',
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" = 'the_bellezza_pool_bar';
+
+UPDATE public."Competitor"
+SET active = false,
+    "compsetRole" = NULL,
+    "retiredReason" = 'Keputusan audit 2 Des 2026: teras rooftop outdoor untuk menikmati matahari terbenam dan mocktail (16.00–22.00, 3 ulasan), bukan bar indoor atau karaoke pembanding D''Bar & Karaoke.',
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" = 'upper_circle_novus';
+
+UPDATE public."Competitor"
+SET outlets = ARRAY['sunset-grill']::text[],
+    notes = CASE
+      WHEN COALESCE(notes, '') ILIKE '%Keputusan audit 2 Des 2026: bukan kompetitor D''Bar & Karaoke.%' THEN notes
+      ELSE TRIM(BOTH ' ' FROM COALESCE(notes, '') || ' Keputusan audit 2 Des 2026: bukan kompetitor D''Bar & Karaoke.')
+    END,
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" = 'campo_del_sol_pool_bar_marbella';
+
+UPDATE public."Competitor"
+SET "instagramUrl" = 'https://www.instagram.com/anangfamilykaraokecilegon/',
+    version = version + 1,
+    "updatedAt" = NOW()
+WHERE "placeId" = 'anang_family_karaoke';
+
+COMMIT;
+```

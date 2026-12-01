@@ -48,6 +48,7 @@ const MONTHS: Record<string, number> = {
   jul: 7,
   juli: 7,
   july: 7,
+  agt: 8,
   agu: 8,
   agust: 8,
   agustus: 8,
@@ -119,11 +120,38 @@ const SINGLE_DATE_RE = new RegExp(
   "i",
 );
 
-// Promo bulanan: "Promo November", "Promo Special November", "Spesial November 2026".
-const MONTH_SPECIAL_RE = new RegExp(
-  String.raw`\b(?:promo(?:\s+(?:special|spesial))?|spesial|special)\s+${M}(?:\s+(20\d{2}))?\b`,
+// Promo bulanan di teks biasa: "Promo November", "Special Promo November", "Spesial November",
+// "Khusus November", "Selama bulan November", "Berlaku November", "Berlaku sampai akhir November".
+const MONTH_PROMO_RE = new RegExp(
+  String.raw`\b(?:promo(?:\s+(?:special|spesial|akhir))?(?:\s+bulan)?|(?:special|spesial)(?:\s+promo)?(?:\s+bulan)?|(?:khusus|selama|sepanjang|periode|edisi)(?:\s+(?:di\s+|pada\s+)?bulan)?|berlaku(?:\s+(?:selama|sepanjang|di|pada))?(?:\s+bulan)?|(?:berlaku\s+)?(?:sampai(?:\s+dengan)?|hingga|s\/?d\.?)(?:\s+akhir)?(?:\s+bulan)?|(?:valid\s+)?(?:until|till|thru|through)(?:\s+(?:the\s+)?end\s+of)?|valid\s+(?:in|for|throughout))\s+${M}\.?(?:\s+(20\d{2}))?(?![a-z])`,
   "i",
 );
+
+// Tagar promo bulanan ketat di seluruh token (mencegah salah cocok seperti #promomarketing atau #novembervibes).
+const HASHTAG_TOKEN_RE = /#([a-z0-9_]+)/gi;
+const HASHTAG_PREFIX_MONTH_RE = new RegExp(
+  String.raw`^(?:promo(?:_?(?:special|spesial|akhir))?|(?:special|spesial)(?:_?promo)?|khusus|selama|sepanjang|berlaku|edisi|periode|deals?)_?(?:bulan_?)?(${MONTH_PATTERN})(?:_?(20\d{2}))?$`,
+  "i",
+);
+const HASHTAG_MONTH_SUFFIX_RE = new RegExp(
+  String.raw`^(${MONTH_PATTERN})(?:_?(20\d{2}))?_?(?:promo|special|spesial|deals?|offers?)(?:_?(20\d{2}))?$`,
+  "i",
+);
+
+const FULL_MONTH_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+] as const;
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -149,130 +177,174 @@ function inferYear(month: number, referenceDay: string): number | null {
   return refYear;
 }
 
+function monthPromoSpan(month: number, explicitYear: number | null, referenceDay: string): PromoSpan | null {
+  const y = explicitYear ?? inferYear(month, referenceDay);
+  if (y === null) return null;
+  const monthStart = validIso(y, month, 1);
+  const monthEnd = validIso(y, month, daysInMonth(y, month));
+  if (!monthStart || !monthEnd) return null;
+  const from = referenceDay >= monthStart && referenceDay <= monthEnd ? referenceDay : monthStart;
+  return { from, to: monthEnd, basis: "tertulis" };
+}
+
+function parseHashtagMonthPromo(rawText: string, referenceDay: string): PromoSpan | null {
+  for (const match of rawText.matchAll(HASHTAG_TOKEN_RE)) {
+    const tag = match[1];
+    const prefixHit = tag.match(HASHTAG_PREFIX_MONTH_RE);
+    if (prefixHit) {
+      const m = MONTHS[prefixHit[1].toLowerCase()];
+      const y = prefixHit[2] ? Number(prefixHit[2]) : null;
+      const span = monthPromoSpan(m, y, referenceDay);
+      if (span) return span;
+    }
+    const suffixHit = tag.match(HASHTAG_MONTH_SUFFIX_RE);
+    if (suffixHit) {
+      const m = MONTHS[suffixHit[1].toLowerCase()];
+      const yRaw = suffixHit[2] ?? suffixHit[3];
+      const y = yRaw ? Number(yRaw) : null;
+      const span = monthPromoSpan(m, y, referenceDay);
+      if (span) return span;
+    }
+  }
+  return null;
+}
+
 /**
- * Membaca periode tertulis dari teks promo/takarir (Indonesia maupun Inggris), misalnya
+ * Memformat rentang periode promo tertulis dalam Bahasa Indonesia (bebas em dash)
+ * agar terbaca jelas oleh pengguna sekaligus dapat diurai ulang oleh `parsePromoDateRange`.
+ */
+export function formatPromoPeriodNote(from: string, to: string): string {
+  const [y1, m1, d1] = from.split("-").map(Number);
+  const [y2, m2, d2] = to.split("-").map(Number);
+  const month1 = FULL_MONTH_ID[m1 - 1];
+  const month2 = FULL_MONTH_ID[m2 - 1];
+  if (!month1 || !month2) return `Periode ${from} s/d ${to}`;
+  if (from === to) return `Periode ${d1} ${month1} ${y1}`;
+  if (y1 === y2 && m1 === m2) return `Periode ${d1}–${d2} ${month1} ${y1}`;
+  return `Periode ${d1} ${month1} ${y1} s/d ${d2} ${month2} ${y2}`;
+}
+
+/**
+ * Membaca periode tertulis dari teks promo/takarir maupun tagar (Indonesia maupun Inggris), misalnya
  * "Periode 21–30 November 2026", "Valid Nov 21-30, 2026", "25 Nov – 5 Des 2026",
- * "berlaku s/d 30 Nov 2026", atau "Promo November".
+ * "berlaku s/d 30 Nov 2026", "Special Promo November", atau "#promonovember".
+ * Tanggal eksplisit di teks selalu diprioritaskan di atas tagar bulanan.
  * Mengembalikan null bila tidak ada periode tanggal yang tertulis jelas.
  */
 export function parsePromoDateRange(rawText: string, referenceDay: string): PromoSpan | null {
+  if (!rawText.trim()) return null;
   const text = rawText.replace(/#\w+/g, " ").replace(/\s+/g, " ").trim();
-  if (!text) return null;
 
-  const cross = text.match(CROSS_MONTH_RE);
-  if (cross) {
-    const d1 = Number(cross[1]);
-    const m1 = MONTHS[cross[2].toLowerCase()];
-    const y1Raw = cross[3] ? Number(cross[3]) : null;
-    const d2 = Number(cross[4]);
-    const m2 = MONTHS[cross[5].toLowerCase()];
-    const y2Raw = cross[6] ? Number(cross[6]) : null;
-    const y2 = y2Raw ?? (y1Raw !== null ? (m2 < m1 ? y1Raw + 1 : y1Raw) : inferYear(m2, referenceDay));
-    if (y2 !== null) {
-      const y1 = y1Raw ?? (m1 > m2 ? y2 - 1 : y2);
-      const from = validIso(y1, m1, d1);
-      const to = validIso(y2, m2, d2);
-      if (from && to && to >= from) return { from, to, basis: "tertulis" };
-    }
-  }
-
-  const enCross = text.match(EN_CROSS_MONTH_RE);
-  if (enCross) {
-    const m1 = MONTHS[enCross[1].toLowerCase()];
-    const d1 = Number(enCross[2]);
-    const y1Raw = enCross[3] ? Number(enCross[3]) : null;
-    const m2 = MONTHS[enCross[4].toLowerCase()];
-    const d2 = Number(enCross[5]);
-    const y2Raw = enCross[6] ? Number(enCross[6]) : null;
-    const y2 = y2Raw ?? (y1Raw !== null ? (m2 < m1 ? y1Raw + 1 : y1Raw) : inferYear(m2, referenceDay));
-    if (y2 !== null) {
-      const y1 = y1Raw ?? (m1 > m2 ? y2 - 1 : y2);
-      const from = validIso(y1, m1, d1);
-      const to = validIso(y2, m2, d2);
-      if (from && to && to >= from) return { from, to, basis: "tertulis" };
-    }
-  }
-
-  const same = text.match(SAME_MONTH_RE);
-  if (same) {
-    const d1 = Number(same[1]);
-    const d2 = Number(same[2]);
-    const m = MONTHS[same[3].toLowerCase()];
-    const y = same[4] ? Number(same[4]) : inferYear(m, referenceDay);
-    if (y !== null) {
-      const from = validIso(y, m, d1);
-      const to = validIso(y, m, d2);
-      if (from && to && to >= from) return { from, to, basis: "tertulis" };
-    }
-  }
-
-  const enSame = text.match(EN_SAME_MONTH_RE);
-  if (enSame) {
-    const m = MONTHS[enSame[1].toLowerCase()];
-    const d1 = Number(enSame[2]);
-    const d2 = Number(enSame[3]);
-    const y = enSame[4] ? Number(enSame[4]) : inferYear(m, referenceDay);
-    if (y !== null) {
-      const from = validIso(y, m, d1);
-      const to = validIso(y, m, d2);
-      if (from && to && to >= from) return { from, to, basis: "tertulis" };
-    }
-  }
-
-  const until = text.match(UNTIL_DATE_RE);
-  if (until) {
-    const d = Number(until[1]);
-    const m = MONTHS[until[2].toLowerCase()];
-    const y = until[3] ? Number(until[3]) : inferYear(m, referenceDay);
-    if (y !== null) {
-      const to = validIso(y, m, d);
-      if (to) {
-        const from = referenceDay <= to ? referenceDay : to;
-        return { from, to, basis: "tertulis" };
+  if (text) {
+    const cross = text.match(CROSS_MONTH_RE);
+    if (cross) {
+      const d1 = Number(cross[1]);
+      const m1 = MONTHS[cross[2].toLowerCase()];
+      const y1Raw = cross[3] ? Number(cross[3]) : null;
+      const d2 = Number(cross[4]);
+      const m2 = MONTHS[cross[5].toLowerCase()];
+      const y2Raw = cross[6] ? Number(cross[6]) : null;
+      const y2 = y2Raw ?? (y1Raw !== null ? (m2 < m1 ? y1Raw + 1 : y1Raw) : inferYear(m2, referenceDay));
+      if (y2 !== null) {
+        const y1 = y1Raw ?? (m1 > m2 ? y2 - 1 : y2);
+        const from = validIso(y1, m1, d1);
+        const to = validIso(y2, m2, d2);
+        if (from && to && to >= from) return { from, to, basis: "tertulis" };
       }
     }
-  }
 
-  const enUntil = text.match(EN_UNTIL_DATE_RE);
-  if (enUntil) {
-    const m = MONTHS[enUntil[1].toLowerCase()];
-    const d = Number(enUntil[2]);
-    const y = enUntil[3] ? Number(enUntil[3]) : inferYear(m, referenceDay);
-    if (y !== null) {
-      const to = validIso(y, m, d);
-      if (to) {
-        const from = referenceDay <= to ? referenceDay : to;
-        return { from, to, basis: "tertulis" };
+    const enCross = text.match(EN_CROSS_MONTH_RE);
+    if (enCross) {
+      const m1 = MONTHS[enCross[1].toLowerCase()];
+      const d1 = Number(enCross[2]);
+      const y1Raw = enCross[3] ? Number(enCross[3]) : null;
+      const m2 = MONTHS[enCross[4].toLowerCase()];
+      const d2 = Number(enCross[5]);
+      const y2Raw = enCross[6] ? Number(enCross[6]) : null;
+      const y2 = y2Raw ?? (y1Raw !== null ? (m2 < m1 ? y1Raw + 1 : y1Raw) : inferYear(m2, referenceDay));
+      if (y2 !== null) {
+        const y1 = y1Raw ?? (m1 > m2 ? y2 - 1 : y2);
+        const from = validIso(y1, m1, d1);
+        const to = validIso(y2, m2, d2);
+        if (from && to && to >= from) return { from, to, basis: "tertulis" };
       }
     }
-  }
 
-  const single = text.match(SINGLE_DATE_RE);
-  if (single) {
-    const d = Number(single[1]);
-    const m = MONTHS[single[2].toLowerCase()];
-    const y = single[3] ? Number(single[3]) : inferYear(m, referenceDay);
-    if (y !== null) {
-      const iso = validIso(y, m, d);
-      if (iso) return { from: iso, to: iso, basis: "tertulis" };
-    }
-  }
-
-  const monthSpecial = text.match(MONTH_SPECIAL_RE);
-  if (monthSpecial) {
-    const m = MONTHS[monthSpecial[1].toLowerCase()];
-    const y = monthSpecial[2] ? Number(monthSpecial[2]) : inferYear(m, referenceDay);
-    if (y !== null) {
-      const monthStart = validIso(y, m, 1);
-      const monthEnd = validIso(y, m, daysInMonth(y, m));
-      if (monthStart && monthEnd) {
-        const from = referenceDay >= monthStart && referenceDay <= monthEnd ? referenceDay : monthStart;
-        return { from, to: monthEnd, basis: "tertulis" };
+    const same = text.match(SAME_MONTH_RE);
+    if (same) {
+      const d1 = Number(same[1]);
+      const d2 = Number(same[2]);
+      const m = MONTHS[same[3].toLowerCase()];
+      const y = same[4] ? Number(same[4]) : inferYear(m, referenceDay);
+      if (y !== null) {
+        const from = validIso(y, m, d1);
+        const to = validIso(y, m, d2);
+        if (from && to && to >= from) return { from, to, basis: "tertulis" };
       }
     }
+
+    const enSame = text.match(EN_SAME_MONTH_RE);
+    if (enSame) {
+      const m = MONTHS[enSame[1].toLowerCase()];
+      const d1 = Number(enSame[2]);
+      const d2 = Number(enSame[3]);
+      const y = enSame[4] ? Number(enSame[4]) : inferYear(m, referenceDay);
+      if (y !== null) {
+        const from = validIso(y, m, d1);
+        const to = validIso(y, m, d2);
+        if (from && to && to >= from) return { from, to, basis: "tertulis" };
+      }
+    }
+
+    const until = text.match(UNTIL_DATE_RE);
+    if (until) {
+      const d = Number(until[1]);
+      const m = MONTHS[until[2].toLowerCase()];
+      const y = until[3] ? Number(until[3]) : inferYear(m, referenceDay);
+      if (y !== null) {
+        const to = validIso(y, m, d);
+        if (to) {
+          const from = referenceDay <= to ? referenceDay : to;
+          return { from, to, basis: "tertulis" };
+        }
+      }
+    }
+
+    const enUntil = text.match(EN_UNTIL_DATE_RE);
+    if (enUntil) {
+      const m = MONTHS[enUntil[1].toLowerCase()];
+      const d = Number(enUntil[2]);
+      const y = enUntil[3] ? Number(enUntil[3]) : inferYear(m, referenceDay);
+      if (y !== null) {
+        const to = validIso(y, m, d);
+        if (to) {
+          const from = referenceDay <= to ? referenceDay : to;
+          return { from, to, basis: "tertulis" };
+        }
+      }
+    }
+
+    const single = text.match(SINGLE_DATE_RE);
+    if (single) {
+      const d = Number(single[1]);
+      const m = MONTHS[single[2].toLowerCase()];
+      const y = single[3] ? Number(single[3]) : inferYear(m, referenceDay);
+      if (y !== null) {
+        const iso = validIso(y, m, d);
+        if (iso) return { from: iso, to: iso, basis: "tertulis" };
+      }
+    }
+
+    const monthPromo = text.match(MONTH_PROMO_RE);
+    if (monthPromo) {
+      const m = MONTHS[monthPromo[1].toLowerCase()];
+      const y = monthPromo[2] ? Number(monthPromo[2]) : null;
+      const span = monthPromoSpan(m, y, referenceDay);
+      if (span) return span;
+    }
   }
 
-  return null;
+  return parseHashtagMonthPromo(rawText, referenceDay);
 }
 
 // Tanggal event eksplisit dengan hari/ikon/label tanggal: "📅 Jumat, 6 November 2026", "Friday, 27 November 2026", "Date: 13 November", "🗓 9 Oktober 2026".
@@ -579,6 +651,7 @@ export function extractPromoOffersFromCaption(
   accountUsername: string,
   postedAt: string,
   fallbackOutlet?: OutletKey,
+  extraImageText?: string | null,
 ): ParsedCaptionOffer[] {
   const trimmed = caption.trim();
   if (!trimmed) return [];
@@ -605,6 +678,7 @@ export function extractPromoOffersFromCaption(
   if (tail) blocks.push(tail);
 
   const wholeOutlet = fallbackOutlet ?? outletForInstagramAccount(accountUsername, trimmed);
+  const imageSpan = extraImageText?.trim() ? parsePromoDateRange(extraImageText, postedAt) : null;
   const offers: ParsedCaptionOffer[] = [];
 
   for (const block of blocks) {
@@ -619,7 +693,7 @@ export function extractPromoOffersFromCaption(
     });
     if (classified !== "promo") continue;
 
-    const parsedSpan = parsePromoDateRange(block, postedAt);
+    const parsedSpan = parsePromoDateRange(block, postedAt) ?? imageSpan;
     const blockOutlet = outletForInstagramAccount(accountUsername, block);
     // Bila blok slide kedua tidak menyebut outlet maupun kamar/vila, warisi outlet takarir utama.
     const outlet =

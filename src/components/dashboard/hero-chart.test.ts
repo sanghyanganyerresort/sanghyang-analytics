@@ -648,4 +648,72 @@ describe("MiniBars: overlay garis prediksi ungu & perluasan sumbu proporsional p
     const yearResolved = resolveSeriesForecast(yearSeries.points, yearSeries.unit, payload30.totalByDay, payload30.dataUntil, payload30.horizonDays);
     expect(yearResolved.filter((r) => r?.isFuture)).toHaveLength(5);
   });
+
+  it("DailyColumns merender batang 2 lapis hijau (promo) dan abu-abu dual-tone (non-promo) saat promoSplit diberikan, serta menjaga dasbor default utuh", () => {
+    const c = makeCharts(10, "2026-11-20");
+    const series = chartPoints(c, "2026-11-20", "2026-11-29", null);
+
+    // 1. Tanpa promoSplit (mode Dasbor): tidak ada lapisan promo dan legenda tetap naik/turun.
+    resetHooks();
+    const plainTree = renderExpanded(DailyColumns, { ...series, shape: "batang" });
+    expect(findElements(plainTree, (el) => el.props["data-promo-bar"] !== undefined)).toHaveLength(0);
+    expect(textContent(plainTree)).toContain("naik dari hari yang sama pekan lalu");
+
+    // 2. Dengan promoSplit: indeks 2 (campuran 40% promo / 60% non-promo), indeks 3 (0% promo / 100% abu-abu), indeks 4 (100% promo / hijau).
+    const byIndex = new Map([
+      [2, { matchedSales: 8_000_000, unmatchedSales: 12_000_000, totalSales: 20_000_000, matchedSharePct: 40 }],
+      [3, { matchedSales: 0, unmatchedSales: 18_000_000, totalSales: 18_000_000, matchedSharePct: 0 }],
+      [4, { matchedSales: 18_000_000, unmatchedSales: 0, totalSales: 18_000_000, matchedSharePct: 100 }],
+    ]);
+    const promoProps = {
+      ...series,
+      shape: "batang" as const,
+      shade: { from: 1, to: 6 },
+      headline: "Promo Martell 20%: 21–26 Nov 2026 · Dominasi promo 46,4%",
+      promoSplit: {
+        byIndex,
+        matchedSalesTotal: 26_000_000,
+        unmatchedSalesTotal: 30_000_000,
+        overallSharePct: 46.4,
+      },
+    };
+
+    resetHooks();
+    let splitTree = renderExpanded(DailyColumns, promoProps);
+    const stackedBars = findElements(splitTree, (el) => el.props["data-promo-bar"] === "stacked");
+    expect(stackedBars.length).toBeGreaterThanOrEqual(3);
+
+    // Indeks 2 (campuran): memiliki kedua lapisan promoted & non-promoted.
+    const buttons = findElements(splitTree, (el) => el.type === "button");
+    const mixedBtn = buttons[2];
+    expect(findElements(mixedBtn, (el) => el.props["data-promo-layer"] === "promoted")).toHaveLength(1);
+    expect(findElements(mixedBtn, (el) => el.props["data-promo-layer"] === "non-promoted")).toHaveLength(1);
+
+    // Indeks 3 (non-promo murni): hanya lapisan abu-abu dual-tone (non-promoted).
+    const nonPromoBtn = buttons[3];
+    expect(findElements(nonPromoBtn, (el) => el.props["data-promo-layer"] === "promoted")).toHaveLength(0);
+    expect(findElements(nonPromoBtn, (el) => el.props["data-promo-layer"] === "non-promoted")).toHaveLength(1);
+
+    // Indeks 4 (100% promo): hanya lapisan hijau (promoted).
+    const fullPromoBtn = buttons[4];
+    expect(findElements(fullPromoBtn, (el) => el.props["data-promo-layer"] === "promoted")).toHaveLength(1);
+    expect(findElements(fullPromoBtn, (el) => el.props["data-promo-layer"] === "non-promoted")).toHaveLength(0);
+
+    // Legenda berganti ke komposisi promo vs non-promo beserta persentase dan rupiah (bebas em dash).
+    const txt = textContent(splitTree);
+    expect(txt).toContain("penjualan menu dipromosikan");
+    expect(txt).toContain("menu terjual non-promo");
+    expect(txt).toContain("46,4%");
+    expect(txt).toContain("53,6%");
+    expect(txt).not.toContain("naik dari hari yang sama pekan lalu");
+    expect(txt).not.toContain("—");
+
+    // Hover indeks 2 menampilkan detail harian Promo Rp ... (40,0%) dan Non-promo Rp ... (60,0%).
+    (mixedBtn.props.onMouseEnter as () => void)();
+    splitTree = renderExpanded(DailyColumns, promoProps);
+    const hoverTxt = textContent(splitTree);
+    expect(hoverTxt).toContain("Promo Rp 8.000.000 (40,0%)");
+    expect(hoverTxt).toContain("Non-promo Rp 12.000.000 (60,0%)");
+    expect(hoverTxt).not.toContain("—");
+  });
 });

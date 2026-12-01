@@ -32,23 +32,37 @@ test("promo kolam renang di Lighthouse Restaurant masuk Kamar & Resort, bukan D'
   assert.deepEqual(await outletsOf("Mambruk Hotel & Convention", "Viral Sea Pool Kolam Air Laut Alami & Sunset di Lighthouse Restaurant"), ["resort"]);
 });
 
-test("promo mocktail di The Upper Circle masuk bar, bukan D'Bistro", async () => {
-  assert.deepEqual(await outletsOf("Novus Jiva Anyer Villa, Resort & Spa", "Golden Hour Sunset Chill & Signature Mocktails The Upper Circle"), ["dbar"]);
+test("promo F&B Novus Jiva tidak masuk bar setelah The Upper Circle diarsipkan, dan tidak bocor ke Dragon Beach Club", async () => {
+  assert.deepEqual(
+    await outletsOf("Novus Jiva Anyer Villa, Resort & Spa", "Golden Hour Sunset Chill & Signature Mocktails The Upper Circle"),
+    ["dbistro"],
+    "setelah The Upper Circle diarsipkan dari dbar (2 Des 2026), promo minuman Novus Jiva masuk outlet F&B aktifnya (dbistro)",
+  );
   assert.deepEqual(
     await outletsOf("Novus Jiva Anyer Villa, Resort & Spa", "Skyline Serenade Dinner & Pesta Kembang Api di Rooftop The Upper Circle"),
-    ["dbistro", "dragon-beach-club"],
-    "dinner masuk dbistro, pesta kembang api sejenis acara Dragon Beach Club",
+    ["dbistro"],
+    "dinner masuk dbistro (Serai Restaurant), tidak bocor ke dragon-beach-club karena Novus Jiva bukan kompetitor Dragon Beach Club",
   );
+  for (const [hotel, title] of [
+    ["Novus Jiva Anyer Villa, Resort & Spa", "Fire Dance"],
+    ["Aston Anyer Beach Hotel", "VIVA LA FIESTA – Perayaan Halloween 2026 Mexican Festive Night"],
+    ["The Jayakarta Villas Anyer Beach Resort", "New Year's Eve 2026"],
+  ] as const) {
+    const routed = await outletsOf(hotel, title);
+    assert.ok(!routed.includes("dragon-beach-club"), `${hotel}: "${title}" tidak boleh bocor ke dragon-beach-club`);
+  }
 });
 
-test("promo grill dan seafood hotel masuk Sunset Grill, sarapan dan menu restoran hotel masuk D'Bistro", async () => {
+test("promo F&B, sarapan, dan relaksasi hotel dibatasi ke outlet aktif kompetitor hotel tersebut", async () => {
   const mambruk = "Mambruk Hotel & Convention";
-  assert.deepEqual(await outletsOf(mambruk, "The Mambruk Sizzling Grill"), ["sunset-grill"]);
-  assert.deepEqual(await outletsOf(mambruk, "Seafood Grill by the sea"), ["sunset-grill"]);
+  // Mambruk hanya punya venue aktif di dbistro & dbar (bukan sunset-grill maupun dspa).
+  assert.deepEqual(await outletsOf(mambruk, "The Mambruk Sizzling Grill"), ["dbistro"]);
+  assert.deepEqual(await outletsOf(mambruk, "Seafood Grill by the sea"), ["dbistro"]);
   assert.deepEqual(await outletsOf(mambruk, "Floating Breakfast"), ["dbistro"]);
-  // Lagoon Restaurant di registri milik Mövenpick; promo Jayakarta tidak boleh tercocokkan ke venue hotel lain.
   assert.deepEqual(await outletsOf("The Jayakarta Villas Anyer Beach Resort", "Special Promo Lagoon Restaurant: Soto Palangka Rp 40K & Carbo Drink Rp 35K"), ["dbistro"]);
-  assert.deepEqual(await outletsOf(mambruk, "Breathe Again: Sesi Seaside Yoga & Relaksasi Tepi Laut"), ["dspa"]);
+  assert.deepEqual(await outletsOf(mambruk, "Breathe Again: Sesi Seaside Yoga & Relaksasi Tepi Laut"), ["resort"]);
+  // Novus Jiva punya Daiva Spa Novus Jiva di dspa, sehingga promo yoga masuk dspa.
+  assert.deepEqual(await outletsOf("Novus Jiva Anyer Villa, Resort & Spa", "Yoga by the beach"), ["dspa"]);
 });
 
 test("promo menginap tetap di Kamar & Resort; paket yang juga menyebut makan di venue hotel ikut D'Bistro", async () => {
@@ -79,14 +93,19 @@ test("tidak ada promo pesaing aktif yang hilang dari semua outlet", async () => 
       title: r.title,
       category: r.category,
     };
-    assert.ok(promoOutlets(promo).length > 0, `${r.competitor.name}: "${r.title}" tidak masuk outlet mana pun`);
+    const routed = promoOutlets(promo);
+    assert.ok(routed.length > 0, `${r.competitor.name}: "${r.title}" tidak masuk outlet mana pun`);
+    const allowed = new Set([...r.competitor.outlets, ...(promo.competitorVenues ?? []).flatMap((v) => v.outlets)]);
+    for (const o of routed) {
+      assert.ok(allowed.has(o), `${r.competitor.name}: "${r.title}" bocor ke ${o} di luar outlet aktif ${JSON.stringify([...allowed])}`);
+    }
   }
 });
 
 test("Versi kita hanya tampil untuk outlet yang disebut usulannya", async () => {
   const sizzling = await realPromo("Mambruk Hotel & Convention", "The Mambruk Sizzling Grill");
-  assert.equal(promoMatchesOutlet(sizzling, "sunset-grill"), true);
-  assert.equal(promoMatchesOutlet(sizzling, "dbistro"), false);
+  assert.equal(promoMatchesOutlet(sizzling, "dbistro"), true);
+  assert.equal(promoMatchesOutlet(sizzling, "sunset-grill"), false);
   const sunsetProposal = /Sunset Grill/i.test(sizzling.counterStrategy)
     ? sizzling
     : { counterStrategy: "Luncurkan paket sore di Sunset Grill." };

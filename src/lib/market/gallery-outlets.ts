@@ -11,7 +11,9 @@ import { CACHE_TAGS, CACHE_TTL } from "../cache/tags";
 import { db } from "../db";
 import { galleryPhotosOf, isShownPhoto, SANGHYANG_OUTLETS, slug, type GalleryPhoto, type GalleryPlace, type PlaceGroup, type SanghyangOutlet } from "./competitor-gallery";
 import { parseCompsetRole, type CompsetRole } from "./compset";
-import { isOutletKey } from "./outlet-filters";
+import { isOutletKey, SOCIAL_POST_CATEGORY } from "./outlet-filters";
+import { pickInstagramFallbackPhotos, type InstagramFallbackPost } from "./place-specs";
+import { OWN_SOCIAL_POST_CATEGORY } from "./promo-radar";
 
 export interface OutletGalleryPlace extends GalleryPlace {
   role: CompsetRole | "sanghyang";
@@ -61,9 +63,36 @@ export const loadGalleryByOutlet = cache(async (): Promise<Record<SanghyangOutle
     async () => {
       const rows = await db.competitor.findMany({
         where: { active: true, OR: [{ compsetRole: { not: null } }, { placeId: "sanghyang" }] },
-        select: { name: true, placeId: true, category: true, outlets: true, roadKm: true, mapsUrl: true, googleMapsUrl: true, compsetRole: true, parent: { select: { name: true, placeId: true } } },
+        select: { id: true, name: true, placeId: true, category: true, outlets: true, roadKm: true, mapsUrl: true, googleMapsUrl: true, compsetRole: true, parent: { select: { name: true, placeId: true } } },
         orderBy: [{ roadKm: "asc" }, { name: "asc" }],
       });
+
+      const needIgFallbackIds: string[] = [];
+      for (const row of rows) {
+        const placeId = row.placeId ?? slug(row.name);
+        if (galleryPhotosOf(placeId).filter(isShownPhoto).length === 0) {
+          needIgFallbackIds.push(row.id);
+        }
+      }
+
+      const igPostsByComp = new Map<string, InstagramFallbackPost[]>();
+      if (needIgFallbackIds.length > 0) {
+        const igRows = await db.competitorPromotion.findMany({
+          where: {
+            competitorId: { in: needIgFallbackIds },
+            category: { in: [SOCIAL_POST_CATEGORY, OWN_SOCIAL_POST_CATEGORY] },
+            sourceUrl: { contains: "instagram.com" },
+          },
+          orderBy: { capturedAt: "desc" },
+          select: { id: true, competitorId: true, title: true, description: true, sourceUrl: true, imageUrl: true, capturedAt: true },
+        });
+        for (const p of igRows) {
+          if (!p.sourceUrl) continue;
+          const list = igPostsByComp.get(p.competitorId) ?? [];
+          list.push({ id: p.id, title: p.title, description: p.description, sourceUrl: p.sourceUrl, imageUrl: p.imageUrl, capturedAt: p.capturedAt });
+          igPostsByComp.set(p.competitorId, list);
+        }
+      }
 
       const build = (row: (typeof rows)[number], outlet: SanghyangOutlet | "all"): OutletGalleryPlace => {
         const placeId = row.placeId ?? slug(row.name);
@@ -79,10 +108,23 @@ export const loadGalleryByOutlet = cache(async (): Promise<Record<SanghyangOutle
           const effective = targets.length ? targets : [OUTLET_FOR_VENUE[row.category ?? ""] ?? outlet];
           return effective.some((o) => photoFitsOutlet(ph, o, false, true));
         };
-        const photos = [
+        const galleryMatched = [
           ...ownPhotos.filter((ph) => photoFitsOutlet(ph, outlet, true, lodging)),
           ...parentPhotos.filter(fitParent),
         ];
+        const photos: GalleryPhoto[] =
+          galleryMatched.length > 0
+            ? galleryMatched
+            : pickInstagramFallbackPhotos(igPostsByComp.get(row.id) ?? []).map((item) => ({
+                url: item.proxyUrl,
+                category: "fasilitas",
+                caption: `${row.name} - ${item.caption}`.slice(0, 120),
+                outlet: null,
+                sourceType: "Instagram",
+                sourceUrl: item.postUrl,
+                capturedAt: item.observedAt,
+                relevant: true,
+              }));
         const photoPlaceId = ownPhotos.length || !parentPlaceId ? placeId : parentPlaceId;
         return {
           placeId,

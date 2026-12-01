@@ -1076,12 +1076,12 @@
             "Twin bed (maks 3 tamu dengan extra bed)"
           ],
           "weekdayPrice": 1890020,
-          "weekendPrice": null,
-          "priceSource": "Booking.com (tercatat sbg Suite with Mountain Sunrise View)",
+          "weekendPrice": 2737093,
+          "priceSource": "Booking.com (hari biasa, 2 Des 2026) & Hotels.com (akhir pekan, 5 Des 2026)",
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": "OTA (Booking.com) menyebutnya 'Suite with Mountain Sunrise View'; dipakai nama & luas resmi 42,2 m² dari novushotels.com."
         },
         {
@@ -1097,13 +1097,13 @@
             "Pilihan ranjang king atau 2 twin",
             "Sofa set, kulkas & pembuat kopi"
           ],
-          "weekdayPrice": null,
+          "weekdayPrice": 1956570,
           "weekendPrice": 2833469,
-          "priceSource": "Hotels.com",
+          "priceSource": "Booking.com (hari biasa, 2 Des 2026) & Hotels.com (akhir pekan, 5 Des 2026)",
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": "Catatan lama mencantumkan 45 m²; dipakai luas resmi 42,2 m² dari halaman akomodasi novushotels.com."
         },
         {
@@ -1119,13 +1119,13 @@
             "Twin bed & sofa set",
             "Kulkas & pembuat kopi"
           ],
-          "weekdayPrice": null,
-          "weekendPrice": 2929846,
-          "priceSource": "Hotels.com",
+          "weekdayPrice": 2023120,
+          "weekendPrice": null,
+          "priceSource": "Booking.com (hari biasa, 2 Des 2026)",
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1147,7 +1147,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1169,7 +1169,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1191,7 +1191,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1213,7 +1213,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1235,7 +1235,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/villa-novus-resort",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1257,7 +1257,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/villa-novus-resort",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1279,7 +1279,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/villa-novus-resort",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1301,7 +1301,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/villa-novus-resort",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": null
         },
         {
@@ -1323,7 +1323,7 @@
           "sourcePriority": "official",
           "sourceLabel": "Situs resmi novushotels.com",
           "sourceUrl": "https://www.novushotels.com/novusjiva/villa-novus-resort",
-          "observedAt": "2026-11-19",
+          "observedAt": "2026-12-01",
           "conflictNote": "OTA (Agoda) mencantumkan ~200 m²; dipakai luas bangunan resmi 142 m² dari situs novushotels.com/novusjiva/villa-novus-resort."
         }
       ]

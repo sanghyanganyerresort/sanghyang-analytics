@@ -38,6 +38,7 @@ export const CACHE_TAGS = {
   marketSize: "mi:market-size",
   knowledgeGraph: "mi:knowledge-graph",
   marketingSosmed: "mi:marketing-sosmed",
+  socialCompare: "mi:social-compare",
   outletPromoMetaIg: "mi-outlet-promo-meta-ig",
   fnbCompare: "mi:fnb-compare",
   marketingGoals: "mi:goals",
@@ -158,6 +159,7 @@ export const INVALIDATION_GROUPS = {
     const pid = propertyId?.trim() || process.env.MARKETING_PROPERTY_ID?.trim() || "";
     return [
       CACHE_TAGS.marketingSosmed,
+      CACHE_TAGS.socialCompare,
       CACHE_TAGS.outletPromoMetaIg,
       CACHE_TAGS.internalSignals,
       CACHE_TAGS.marketSummary,
@@ -188,6 +190,7 @@ export const INVALIDATION_GROUPS = {
       CACHE_TAGS.knowledgeGraph,
       CACHE_TAGS.internalSignals,
       CACHE_TAGS.marketingSosmed,
+      CACHE_TAGS.socialCompare,
       CACHE_TAGS.outletPromoMetaIg,
       CACHE_TAGS.marketingGoals,
       CACHE_TAGS.fnbCompare,

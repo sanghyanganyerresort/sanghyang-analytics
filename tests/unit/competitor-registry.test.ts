@@ -60,7 +60,9 @@ test("Registri Tunggal - Registri kompetitor aktif memuat compset utama", async 
   assert.ok(names.some((n) => n.includes("jayakarta")), "Jayakarta harus ada dalam registri");
   assert.ok(names.some((n) => n.includes("marbella")), "Marbella harus ada dalam registri");
   assert.ok(names.some((n) => n.includes("nemuru")), "Nemuru harus ada dalam registri");
-  assert.ok(names.some((n) => n.includes("pisita")), "My Pisita harus ada dalam registri");
+  // Keputusan pemakai 1 Des 2026: My Pisita dikeluarkan dan digantikan oleh Novus Jiva.
+  assert.ok(names.some((n) => n.includes("novus jiva")), "Novus Jiva harus ada dalam registri");
+  assert.ok(!names.some((n) => n.includes("pisita")), "My Pisita sudah dinonaktifkan per 1 Des 2026");
   assert.ok(!names.some((n) => n.includes("patra")), "Patra Anyer (bintang 3 di semua sumber) tidak masuk kompset");
   // Keputusan pemakai 13 Nov 2026: bintang di bawah 4 atau lebih dari 25 km jarak tempuh tidak masuk kompset.
   assert.ok(!names.some((n) => n.includes("allisa")), "Allisa (bintang 2–3) tidak boleh ada di kompset");

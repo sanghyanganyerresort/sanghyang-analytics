@@ -60,6 +60,8 @@ interface PromoLike {
   competitorOutlets?: string[];
   competitorIsLodging?: boolean;
   competitorVenues?: PromoVenue[];
+  /** Outlet sah tempat kompetitor (langsung atau lewat venue anaknya) aktif di Tab Kompetitor. */
+  eligibleOutlets?: string[];
 }
 
 const has = (text: string, ...words: string[]) => words.some((w) => text.toLowerCase().includes(w));
@@ -128,49 +130,162 @@ const inOrder = (outlets: Iterable<string>): OutletKey[] => {
 };
 
 /**
- * Outlet Sanghyang tempat promo pesaing relevan.
- * - Pesaing penginapan: bila judul menyebut outlet di dalam hotel itu (registri), promo ikut outlet venue tersebut yang
- *   juga cocok dengan kata kunci judul; kata nama venue tidak dihitung sebagai kata kunci, jadi "Restaurant" di
- *   "Lighthouse Restaurant" tidak menyeret promo kolam renang ke D'Bistro. Kamar dan kolam renang adalah produk hotel,
- *   jadi tetap ikut. Tanpa venue: kata kunci judul, lalu kategori promo.
+ * Daftar outlet Sanghyang tempat kompetitor ini sah dibandingkan (tidak boleh bocor ke outlet lain).
+ * - Bila `eligibleOutlets` disediakan (dari Tab Kompetitor / summary API), daftar itu menjadi batas mutlak.
+ * - Pesaing penginapan sah pada `competitorOutlets` miliknya ditambah `outlets` seluruh venue anak aktifnya (ADR-014).
+ * - Pesaing mandiri hanya sah pada `competitorOutlets` miliknya.
+ */
+function allowedOutletsFor(p: PromoLike): OutletKey[] {
+  if (Array.isArray(p.eligibleOutlets)) return inOrder(p.eligibleOutlets);
+  const base = p.competitorOutlets ?? [];
+  if (!p.competitorIsLodging) return inOrder(base);
+  const fromVenues = (p.competitorVenues ?? []).flatMap((v) => v.outlets);
+  return inOrder([...base, ...fromVenues]);
+}
+
+/**
+ * Outlet Sanghyang tempat promo pesaing relevan, selalu dibatasi ke outlet aktif kompetitor tersebut.
+ * - Pesaing penginapan: bila judul menyebut outlet aktif di dalam hotel itu (registri), promo ikut outlet venue tersebut
+ *   yang juga cocok dengan kata kunci judul; kata nama venue tidak dihitung sebagai kata kunci. Tanpa venue: kata kunci
+ *   judul lalu kategori promo, semuanya dibatasi ke `allowedOutletsFor(p)`. Jika tidak ada irisan, promo kembali ke outlet
+ *   induk hotel (mis. `resort`) agar tidak membocori outlet lain yang tidak memiliki kompetitor dari hotel tersebut.
  * - Pesaing mandiri hanya dibandingkan dengan outlet registrinya; kata kunci atau kategori mempersempitnya bila ia
- *   pembanding beberapa outlet (Kamalika: pesta Halloween ke Dragon Beach Club, bukan Sunset Grill).
+ *   pembanding beberapa outlet.
  */
 export function promoOutlets(p: PromoLike): OutletKey[] {
-  if (!p.competitorOutlets) return OUTLET_KEYS.filter((k) => LEGACY_MATCHERS[k](p));
+  if (!p.competitorOutlets && !p.eligibleOutlets) return OUTLET_KEYS.filter((k) => LEGACY_MATCHERS[k](p));
+  const allowed = allowedOutletsFor(p);
+  if (allowed.length === 0) return [];
+  const allowedSet = new Set<OutletKey>(allowed);
+
   let tokens = tokensOf(p.title);
-  const hotelAt = phraseAt(tokens, tokensOf(p.competitorName));
-  if (hotelAt >= 0) tokens = [...tokens.slice(0, hotelAt), ...tokens.slice(hotelAt + tokensOf(p.competitorName).length)];
-  const venueOutlets = new Set<string>();
+  const hotelTokens = tokensOf(p.competitorName);
+  const hotelAt = phraseAt(tokens, hotelTokens);
+  if (hotelAt >= 0) tokens = [...tokens.slice(0, hotelAt), ...tokens.slice(hotelAt + hotelTokens.length)];
+
+  const venueOutlets = new Set<OutletKey>();
   for (const venue of p.competitorVenues ?? []) {
     const words = venueWords(venue.name, p.competitorName);
     if (!venueNamed(words, tokens)) continue;
-    venue.outlets.forEach((o) => venueOutlets.add(o));
+    for (const o of venue.outlets) {
+      if (isOutletKey(o) && allowedSet.has(o)) venueOutlets.add(o);
+    }
     tokens = tokens.filter((w) => !words.includes(w));
   }
   const keywords = OUTLET_KEYS.filter((k) => PROMO_KEYWORDS[k].some((kw) => phraseAt(tokens, kw.split(" ")) >= 0));
+  const allowedKeywords = keywords.filter((k) => allowedSet.has(k));
 
   if (p.competitorIsLodging) {
-    if (venueOutlets.size) {
-      const atVenue = keywords.filter((k) => venueOutlets.has(k));
-      if (atVenue.length) return inOrder([...atVenue, ...keywords.filter((k) => k === "resort")]);
-      return keywords.length ? keywords : inOrder(venueOutlets);
+    const allowedCategory = categoryOutlets(p.category ?? "", true).filter((k) => allowedSet.has(k));
+    const baseRegistry = inOrder(p.competitorOutlets ?? []).filter((k) => allowedSet.has(k));
+    const fallback = baseRegistry.length > 0 ? baseRegistry : allowed;
+
+    if (venueOutlets.size > 0) {
+      const atVenue = allowedKeywords.filter((k) => venueOutlets.has(k));
+      if (atVenue.length > 0) return inOrder([...atVenue, ...allowedKeywords.filter((k) => k === "resort")]);
+      if (allowedKeywords.length > 0) return allowedKeywords;
+      return inOrder(venueOutlets);
     }
-    return keywords.length ? keywords : categoryOutlets(p.category ?? "", true);
+    if (allowedKeywords.length > 0) return allowedKeywords;
+    if (allowedCategory.length > 0) return allowedCategory;
+    return fallback;
   }
-  const registry = inOrder(p.competitorOutlets);
-  const wanted = keywords.length ? keywords : categoryOutlets(p.category ?? "", false);
-  const narrowed = registry.filter((k) => wanted.includes(k));
-  return narrowed.length ? narrowed : registry;
+
+  const wanted = keywords.length > 0 ? keywords : categoryOutlets(p.category ?? "", false);
+  const narrowed = allowed.filter((k) => wanted.includes(k));
+  return narrowed.length > 0 ? narrowed : allowed;
 }
 
 export const promoMatchesOutlet = (p: PromoLike, outlet: OutletKey): boolean => promoOutlets(p).includes(outlet);
+
+/** Baris ringkas Tab Kompetitor sebagai sumber kebenaran daftar kompetitor aktif per outlet. */
+export interface ActiveCompsetEntry {
+  outlet: string;
+  competitorName: string;
+  name?: string;
+  parentName?: string | null;
+}
+
+/**
+ * Menyinkronkan promo kompetitor dengan daftar kompetitor aktif pada Tab Kompetitor (`comparisons`).
+ * Kompetitor langsung dan hotel induk dari venue aktif di dalam hotel (ADR-014) mendapat `eligibleOutlets`
+ * persis sesuai outlet kemunculannya di Tab Kompetitor; kompetitor yang tidak aktif di outlet mana pun disaring keluar.
+ */
+export function syncRadarPromosWithActiveCompset<
+  T extends {
+    competitorName: string;
+    competitorIsLodging?: boolean;
+    competitorVenues?: PromoVenue[];
+  },
+>(
+  promos: readonly T[],
+  comparisons: readonly ActiveCompsetEntry[],
+): Array<T & { competitorVenues: PromoVenue[]; eligibleOutlets: OutletKey[] }> {
+  const outletsByComp = new Map<string, Set<OutletKey>>();
+  const venuesByParent = new Map<string, Map<string, Set<OutletKey>>>();
+
+  const recordOutlet = (name: string, outlet: OutletKey) => {
+    let set = outletsByComp.get(name);
+    if (!set) {
+      set = new Set<OutletKey>();
+      outletsByComp.set(name, set);
+    }
+    set.add(outlet);
+  };
+
+  for (const entry of comparisons) {
+    if (!isOutletKey(entry.outlet)) continue;
+    const compName = (entry.name ?? entry.competitorName).trim();
+    if (!compName) continue;
+    recordOutlet(compName, entry.outlet);
+    const parent = entry.parentName?.trim();
+    if (parent) {
+      recordOutlet(parent, entry.outlet);
+      let venueMap = venuesByParent.get(parent);
+      if (!venueMap) {
+        venueMap = new Map<string, Set<OutletKey>>();
+        venuesByParent.set(parent, venueMap);
+      }
+      let venueOutlets = venueMap.get(compName);
+      if (!venueOutlets) {
+        venueOutlets = new Set<OutletKey>();
+        venueMap.set(compName, venueOutlets);
+      }
+      venueOutlets.add(entry.outlet);
+    }
+  }
+
+  const synced: Array<T & { competitorVenues: PromoVenue[]; eligibleOutlets: OutletKey[] }> = [];
+  for (const promo of promos) {
+    const compKey = promo.competitorName.trim();
+    const allowedSet = outletsByComp.get(compKey);
+    if (!allowedSet || allowedSet.size === 0) continue;
+    const eligibleOutlets = OUTLET_KEYS.filter((k) => allowedSet.has(k));
+    const venueMap = venuesByParent.get(compKey);
+    const competitorVenues: PromoVenue[] = promo.competitorIsLodging
+      ? venueMap
+        ? [...venueMap.entries()]
+            .map(([name, outletsSet]) => ({
+              name,
+              outlets: OUTLET_KEYS.filter((k) => outletsSet.has(k)),
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name, "id"))
+        : []
+      : (promo.competitorVenues ?? []);
+    synced.push({
+      ...promo,
+      competitorVenues,
+      eligibleOutlets,
+    });
+  }
+  return synced;
+}
 
 /** Nama resor dibuang sebelum mencari nama outlet di usulan, karena "Sanghyang Indah Spa Resort" memuat kata Spa. */
 const OWN_PROPERTY = /sanghyang indah spa resort/giu;
 const COUNTER_MENTIONS: Record<Exclude<OutletKey, "resort">, RegExp> = {
   "sunset-grill": /(?<![\p{L}\p{N}])sunset grill(?![\p{L}\p{N}])/iu,
-  "dragon-beach-club": /(?<![\p{L}\p{N}])dragon beach club(?![\p{L}\p{N}])/iu,
+  "dragon-beach-club": /(?<![\p{L}\p{N}])(?:dragon\s*beach\s*club|dragonbeachclub)(?![\p{L}\p{N}])/iu,
   dbistro: /(?<![\p{L}\p{N}])d['’]?\s?bistro(?![\p{L}\p{N}])/iu,
   dbar: /(?<![\p{L}\p{N}])(d['’]?\s?bar|karaoke)(?![\p{L}\p{N}])/iu,
   dspa: /(?<![\p{L}\p{N}])(d['’]?\s?spa|spa|hot spring|aquamedic)(?![\p{L}\p{N}])/iu,

@@ -95,6 +95,88 @@ describe("parsePromoDateRange", () => {
       basis: "tertulis",
     });
   });
+
+  it("membaca tagar dan frasa promo bulanan (#promonovember, Special Promo November, Khusus/Selama/Berlaku) sampai akhir bulan", () => {
+    expect(
+      parsePromoDateRange(
+        "Hari ini, semua varian Lobster gratis 2 Mocktails, dan semua varian Crab diskon 20%.\n#SunsetGrillSeafood #LobsterLovers #CrabLovers #promonovember",
+        "2026-11-21",
+      ),
+    ).toEqual({ from: "2026-11-21", to: "2026-11-30", basis: "tertulis" });
+
+    expect(parsePromoDateRange("#promonovember", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+    expect(parsePromoDateRange("SPECIAL PROMO NOVEMBER", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+    expect(parsePromoDateRange("Khusus November diskon 20%", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+    expect(parsePromoDateRange("Selama bulan November gratis mocktail", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+    expect(parsePromoDateRange("Berlaku November di Sunset Grill", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+    expect(parsePromoDateRange("Berlaku sampai akhir November", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+    expect(parsePromoDateRange("Diskon 15% #specialpromonovember #SunsetGrill", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+    expect(parsePromoDateRange("Diskon 15% #novemberpromo", "2026-11-21")).toEqual({
+      from: "2026-11-21",
+      to: "2026-11-30",
+      basis: "tertulis",
+    });
+  });
+
+  it("mendukung seluruh 12 bulan ID/EN, mulai tanggal 1 bila tayang di bulan sebelumnya, dan tahun kabisat Februari", () => {
+    const cases: Array<[string, string, string, string]> = [
+      ["#promojanuari", "2026-12-28", "2027-01-01", "2027-01-31"],
+      ["#promofebruari", "2026-02-05", "2026-02-05", "2026-02-28"],
+      ["Promo Februari 2028", "2028-01-25", "2028-02-01", "2028-02-29"],
+      ["#promofeb2028", "2028-02-10", "2028-02-10", "2028-02-29"],
+      ["Special Promo March", "2026-03-04", "2026-03-04", "2026-03-31"],
+      ["Khusus April", "2026-03-29", "2026-04-01", "2026-04-30"],
+      ["#promomei", "2026-05-02", "2026-05-02", "2026-05-31"],
+      ["Selama June", "2026-06-01", "2026-06-01", "2026-06-30"],
+      ["Berlaku Juli", "2026-07-10", "2026-07-10", "2026-07-31"],
+      ["#promoagustus", "2026-08-03", "2026-08-03", "2026-08-31"],
+      ["#promoaugust", "2026-07-30", "2026-08-01", "2026-08-31"],
+      ["Promo September", "2026-09-12", "2026-09-12", "2026-09-30"],
+      ["#promooktober", "2026-10-05", "2026-10-05", "2026-10-31"],
+      ["#promonovember", "2026-10-28", "2026-11-01", "2026-11-30"],
+      ["#promodesember", "2026-12-01", "2026-12-01", "2026-12-31"],
+      ["Special Promo December", "2026-11-29", "2026-12-01", "2026-12-31"],
+    ];
+    for (const [input, refDay, from, to] of cases) {
+      expect(parsePromoDateRange(input, refDay), input).toEqual({ from, to, basis: "tertulis" });
+    }
+  });
+
+  it("memprioritaskan tanggal eksplisit di atas tagar bulan dan menolak tagar palsu (#promomarketing, #promodesign, #novembervibes)", () => {
+    expect(
+      parsePromoDateRange("Periode 21–25 November 2026 diskon 20% #promonovember", "2026-11-21"),
+    ).toEqual({ from: "2026-11-21", to: "2026-11-25", basis: "tertulis" });
+    expect(parsePromoDateRange("Diskon 20% #promomarketing #promodesign #promojungle", "2026-11-21")).toBeNull();
+    expect(parsePromoDateRange("Senja indah di pantai #november #novembervibes", "2026-11-21")).toBeNull();
+  });
 });
 
 describe("extractPromoOffersFromCaption", () => {
@@ -156,9 +238,27 @@ describe("extractPromoOffersFromCaption", () => {
     expect(offers).toHaveLength(3);
     expect(offers.every((o) => o.outlet === "sunset-grill")).toBe(true);
     expect(offers[0].title).toContain("Lobster");
+    expect(offers[0].start).toBe("2026-11-21");
+    expect(offers[0].end).toBe("2026-11-30");
     expect(offers[1].title).toContain("dessert dan cocktails");
     expect(offers[1].end).toBe("2026-11-30");
     expect(offers[2].title).toContain("Pizza Banten");
+    expect(offers[2].start).toBe("2026-11-21");
+    expect(offers[2].end).toBe("2026-11-30");
+  });
+
+  it("membaca periode bulan dari teks alternatif/OCR thumbnail bila takarir tidak mencantumkan periode", () => {
+    const caption =
+      "Hari ini, semua varian Lobster gratis 2 Mocktails, dan semua varian Crab diskon 20% di Sunset Grill.\n@sunsetgrillsanghyang #SunsetGrillSeafood";
+    const altText =
+      "Photo by Sanghyang Indah Spa Resort on November 21, 2026. May be an image of food and text that says 'SPECIAL PROMO NOVEMBER'.";
+    const offers = extractPromoOffersFromCaption(caption, "sunsetgrillsanghyang", "2026-11-21", undefined, altText);
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({
+      outlet: "sunset-grill",
+      start: "2026-11-21",
+      end: "2026-11-30",
+    });
   });
 });
 

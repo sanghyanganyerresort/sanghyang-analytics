@@ -79,6 +79,8 @@ export interface SkeuoDashboardProps {
   dbarSplit?: DbarSplit | null;
   revenueCharts?: RevenueCharts | null;
   revenueForecast?: RevenueForecastPayload | null;
+  /** False bagi pengguna non-farras: menghilangkan seluruh tombol, kurva, dan keterangan Forecast dari DOM. */
+  allowForecast?: boolean;
   purchaseCharts?: PurchaseCharts | null;
   previousRevenue?: { start: string; end: string; outlets: Record<string, number> } | null;
   roomSegments?: { segment: string; revenue: number; roomNights: number; lodging: number }[] | null;
@@ -189,7 +191,8 @@ function forecastForOutlet(payload: RevenueForecastPayload | null | undefined, n
   return null;
 }
 
-function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, revenueForecast = null, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
+function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, inventory, previousRevenue, outletTargets, revenueCharts, revenueForecast = null, allowForecast = true, onOutlet }: SkeuoDashboardProps & { onOutlet: (name: string) => void }) {
+  const effectiveForecast = allowForecast ? revenueForecast : null;
   const [showForecast, setShowForecast] = useState(true);
   const { meeting, range } = data;
   const { period_start: from, period_end: to } = meeting;
@@ -245,8 +248,8 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
               start={from}
               end={to}
               outlets={names}
-              forecast={revenueForecast}
-              showForecast={showForecast}
+              forecast={effectiveForecast}
+              showForecast={Boolean(effectiveForecast) && showForecast}
               onToggleForecast={() => setShowForecast((v) => !v)}
             />
           ) : (
@@ -289,7 +292,7 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
           <p className="text-sm text-navy-600">
             {rangeText(from, to)}
             {versus && `, dibanding ${versus}`}
-            {revenueForecast && showForecast && <span className="hidden sm:inline"> · garis ungu = prediksi ({forecastHorizonLabel(revenueForecast.horizonDays)})</span>}
+            {effectiveForecast && showForecast && <span className="hidden sm:inline"> · garis ungu = prediksi ({forecastHorizonLabel(effectiveForecast.horizonDays)})</span>}
           </p>
           <ul className="mt-2">
             {names.map((name) => {
@@ -306,10 +309,10 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
                           start={from}
                           end={to}
                           outlet={name}
-                          forecast={forecastForOutlet(revenueForecast, name)}
-                          dataUntil={revenueForecast?.dataUntil ?? null}
-                          horizonDays={revenueForecast?.horizonDays}
-                          showForecast={showForecast}
+                          forecast={forecastForOutlet(effectiveForecast, name)}
+                          dataUntil={effectiveForecast?.dataUntil ?? null}
+                          horizonDays={effectiveForecast?.horizonDays}
+                          showForecast={Boolean(effectiveForecast) && showForecast}
                         />
                       )}
                     </span>

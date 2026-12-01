@@ -35,14 +35,26 @@ export async function pullPromos(): Promise<PromoActionState> {
     for (const r of rows) names.set(`${r.outlet_name}|${r.description}`, { outlet: r.outlet_name, description: r.description });
     if (rows.length < PAGE) break;
   }
-  const { data: have, error: readError } = await supabase.from("social_promo_events").select("source_post_id, post_date, outlet_name, menu_keyword").eq("property_id", me.propertyId);
+  const { data: have, error: readError } = await supabase
+    .from("social_promo_events")
+    .select("id, source_post_id, post_date, outlet_name, menu_keyword, notes")
+    .eq("property_id", me.propertyId);
   if (readError) return { error: "Audit promo tidak bisa dibaca dari database." };
 
-  const found = newPromoEvents(posts, [...names.values()], (have ?? []) as PromoEventKey[], shiftDate(todayISO(), -LOOK_BACK_DAYS));
+  const existingRows = (have ?? []) as (PromoEventKey & { id: string; notes: string | null })[];
+  const found = newPromoEvents(posts, [...names.values()], existingRows, shiftDate(todayISO(), -LOOK_BACK_DAYS));
   if (found.events.length > 0) {
     const { error } = await supabase.from("social_promo_events").insert(found.events.map((e) => ({ ...e, property_id: me.propertyId, created_by: me.id })));
     // Two people pressing at once: the unique index keeps one, nothing is doubled.
     if (error) return { error: error.code === "23505" ? "Data sedang ditarik orang lain. Muat ulang halaman." : `Gagal menyimpan: ${error.message}` };
+  }
+  // Lengkapi periode tertulis pada baris audit lama yang belum punya catatan periode tanpa menimpa catatan manual.
+  for (const row of existingRows) {
+    if (row.notes?.trim()) continue;
+    const k = `${row.post_date}|${row.outlet_name}|${row.menu_keyword.toLowerCase()}`;
+    const detectedNote = found.periodNotes.get(k);
+    if (!detectedNote) continue;
+    await supabase.from("social_promo_events").update({ notes: detectedNote }).eq("id", row.id).eq("property_id", me.propertyId).is("notes", null);
   }
   invalidateTags(INVALIDATION_GROUPS.forSocialPromoMutation(me.propertyId));
   revalidatePath("/marketing");

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { DailyColumns } from "@/components/dashboard/hero-chart";
+import { useMemo, useState } from "react";
+import { DailyColumns, type DailyPromoSplit, type DailyPromoSplitPoint } from "@/components/dashboard/hero-chart";
 import { direction, type ChartPoint } from "@/lib/dashboard/day-series";
 import { formatPct, formatRp, formatRpShort } from "@/lib/format-currency";
 import { rangeText } from "@/lib/format-date";
@@ -923,6 +923,44 @@ function Panel({ panel, range }: { panel: OutletPromoPanel; range: string }) {
   const n = panel.points.length;
   const dataDays = panel.points.filter((p) => p.value !== null).length;
 
+  const promoSplit = useMemo<DailyPromoSplit | null>(() => {
+    if (!active || isEventLane(active)) return null;
+    if (active.effect.state === "menu-tidak-cocok" || active.effect.state === "menunggu") return null;
+    const detail = active.salesDetail;
+    const rows = detail?.dailySplit;
+    if (!detail?.hasData || !rows || rows.length === 0) return null;
+
+    const byIndex = new Map<number, DailyPromoSplitPoint>();
+    for (let i = 0; i < panel.points.length; i += 1) {
+      const pt = panel.points[i];
+      let matchedSales = 0;
+      let unmatchedSales = 0;
+      for (const entry of rows) {
+        if (entry.day >= pt.start && entry.day <= pt.end) {
+          matchedSales += entry.matchedSales;
+          unmatchedSales += entry.unmatchedSales;
+        }
+      }
+      const totalSales = matchedSales + unmatchedSales;
+      if (totalSales > 0) {
+        byIndex.set(i, {
+          matchedSales: Math.round(matchedSales),
+          unmatchedSales: Math.round(unmatchedSales),
+          totalSales: Math.round(totalSales),
+          matchedSharePct: Math.round((matchedSales / totalSales) * 1000) / 10,
+        });
+      }
+    }
+    if (byIndex.size === 0) return null;
+
+    return {
+      byIndex,
+      matchedSalesTotal: detail.matchedSales,
+      unmatchedSalesTotal: detail.unmatchedSales,
+      overallSharePct: detail.matchedSharePct,
+    };
+  }, [active, panel.points]);
+
   const dayNote = (i: number): string | null => {
     const onDay = visibleLanes.filter((l) => l.from <= i && i <= l.to);
     if (!onDay.length) return null;
@@ -967,7 +1005,14 @@ function Panel({ panel, range }: { panel: OutletPromoPanel; range: string }) {
         shape="batang"
         label={`Revenue ${panel.label} per ${panel.unit}`}
         shade={active && n > 0 ? { from: active.from, to: active.to } : null}
-        headline={active ? `${isEventLane(active) ? "Event " : ""}${active.title}: ${active.periodText}` : null}
+        promoSplit={promoSplit}
+        headline={
+          active
+            ? promoSplit && promoSplit.overallSharePct !== null
+              ? `${active.title}: ${active.periodText} · Dominasi promo ${formatPct(promoSplit.overallSharePct)}`
+              : `${isEventLane(active) ? "Event " : ""}${active.title}: ${active.periodText}`
+            : null
+        }
         dayNote={dayNote}
         below={
           visibleLanes.length > 0 ? (
@@ -1085,12 +1130,13 @@ export function OutletPromoAudit({ panels, problem, range }: { panels: OutletPro
       ))}
       {panels.length > 0 && (
         <p className="text-sm text-navy-600">
-          Batang hijau naik dan merah turun dibanding hari yang sama pekan lalu. Seluruh promo dan event yang berjalan pada periode terpilih ditampilkan langsung beserta statusnya
-          (Aktif, Berakhir, atau Akan datang). Seluruh outlet memakai satu periode pembanding seragam sesuai aturan laporan Insight Pasar. Efek promo membandingkan rata-rata
-          harian penjualan menu kasir VHP yang cocok selama promo terhadap rata-rata harian periode pembanding agar adil lintas durasi. Efek event membandingkan revenue harian
-          outlet pada tanggal event terhadap rata-rata hari yang sama dalam periode pembanding. Klik promo atau event untuk membuka rincian barang terjual di kasir VHP pada
-          outlet terkait maupun seluruh outlet. Postingan promo tanpa tanggal berakhir dinilai 7 hari sejak tayang. Naik atau turunnya belum tentu karena promo atau event: cek
-          juga hari libur, tamu rombongan, dan cuaca.
+          Batang hijau naik dan merah turun dibanding hari yang sama pekan lalu; saat promo dipilih, setiap batang terbagi dua lapis antara hijau (penjualan menu dipromosikan)
+          dan abu-abu dual-tone (menu terjual non-promo) agar porsi dominasi promo langsung terlihat. Seluruh promo dan event yang berjalan pada periode terpilih ditampilkan
+          langsung beserta statusnya (Aktif, Berakhir, atau Akan datang). Seluruh outlet memakai satu periode pembanding seragam sesuai aturan laporan Insight Pasar. Efek promo
+          membandingkan rata-rata harian penjualan menu kasir VHP yang cocok selama promo terhadap rata-rata harian periode pembanding agar adil lintas durasi. Efek event
+          membandingkan revenue harian outlet pada tanggal event terhadap rata-rata hari yang sama dalam periode pembanding. Klik promo atau event untuk membuka rincian barang
+          terjual di kasir VHP pada outlet terkait maupun seluruh outlet. Postingan promo tanpa tanggal berakhir dinilai 7 hari sejak tayang. Naik atau turunnya belum tentu karena
+          promo atau event: cek juga hari libur, tamu rombongan, dan cuaca.
         </p>
       )}
     </div>

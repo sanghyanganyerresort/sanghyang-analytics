@@ -6,6 +6,7 @@ import {
   classifyPromoOrEvent,
   isOwnPromoItem,
   isPromoWithinRecencyWindow,
+  isUndatedWebsiteOffer,
   latestPromoCaptures,
   mergePromoCaptures,
   NOT_PROMO_CATEGORY,
@@ -47,13 +48,20 @@ test("pesaing yang diarsipkan dan postingan bukan promo tidak masuk radar", () =
   assert.deepEqual(latestPromoCaptures([archived, notPromo]), []);
 });
 
-test("promo kamar pesaing penginapan masuk Kamar & Resort, promo resto masuk Sunset Grill", () => {
+test("promo kamar pesaing penginapan masuk Kamar & Resort, promo resto dibatasi ke outlet aktif kompetitornya", () => {
   const hotelRoom = { competitorName: "Marbella", title: "Christmas Package", category: "Kamar & Menginap", competitorOutlets: ["resort"], competitorIsLodging: true };
-  const hotelFood = { competitorName: "Aston", title: "Seafood Night", category: "F&B & Kuliner", competitorOutlets: ["resort"], competitorIsLodging: true };
+  const hotelFoodNoVenue = { competitorName: "Aston", title: "Seafood Night", category: "F&B & Kuliner", competitorOutlets: ["resort"], competitorIsLodging: true, competitorVenues: [] };
+  const hotelFoodDbistro = {
+    ...hotelFoodNoVenue,
+    competitorVenues: [{ name: "Hotel Pier Aston Anyer", outlets: ["dbistro"] }],
+  };
   const resto = { competitorName: "Andalan", title: "Kamar murah", category: "Kamar & Menginap", competitorOutlets: ["sunset-grill", "dbistro"], competitorIsLodging: false };
   assert.equal(promoMatchesOutlet(hotelRoom, "resort"), true);
-  assert.equal(promoMatchesOutlet(hotelFood, "resort"), false);
-  assert.equal(promoMatchesOutlet(hotelFood, "sunset-grill"), true);
+  assert.equal(promoMatchesOutlet(hotelFoodNoVenue, "sunset-grill"), false, "hotel tanpa venue Sunset Grill tidak boleh bocor ke sunset-grill");
+  assert.equal(promoMatchesOutlet(hotelFoodNoVenue, "resort"), true);
+  assert.equal(promoMatchesOutlet(hotelFoodDbistro, "dbistro"), true, "hotel dengan venue resto aktif masuk ke dbistro");
+  assert.equal(promoMatchesOutlet(hotelFoodDbistro, "sunset-grill"), false);
+  assert.equal(promoMatchesOutlet(hotelFoodDbistro, "resort"), false);
   assert.equal(promoMatchesOutlet(resto, "resort"), false, "resto bukan pembanding Kamar & Resort");
   assert.equal(promoMatchesOutlet(resto, "sunset-grill"), true);
   assert.equal(promoMatchesOutlet({ ...hotelRoom, title: "Tahun Baru" }, "dbar"), false, "\"Baru\" bukan \"bar\"");
@@ -550,4 +558,101 @@ test("mergePromoCaptures tidak menggabungkan postingan sosmed mentah dengan kart
   assert.ok(merged.some((c) => c.title === "Andalan Seafood Promo"), "kartu situs resmi kompetitor tidak boleh ditelan sosmed mentah");
   assert.ok(merged.some((c) => c.title === "New Year Sunset Package"), "promo terkurasi tidak boleh digabung dengan event terkurasi");
   assert.ok(merged.some((c) => c.title === "New Year Sunset Live Music"), "event terkurasi tetap berdiri terpisah");
+});
+
+test("isUndatedWebsiteOffer: menyaring penawaran permanen situs tanpa tanggal, mempertahankan promo situs bertanggal dan seluruh media sosial", () => {
+  const captured = new Date("2026-11-24T08:00:00Z");
+
+  // 1. Kartu penawaran standar situs web tanpa tanggal mulai tertulis & tanpa tanggal berakhir -> true (disaring)
+  assert.equal(
+    isUndatedWebsiteOffer({
+      startsAt: captured,
+      endsAt: null,
+      capturedAt: captured,
+      sourceUrl: "https://sanghyang.com/offers",
+      platform: "website",
+      startWritten: false,
+      sources: [{ platform: "website", url: "https://sanghyang.com/offers" }],
+    }),
+    true,
+    "kartu situs Sanghyang tanpa tanggal harus disaring",
+  );
+  assert.equal(
+    isUndatedWebsiteOffer({
+      startsAt: captured,
+      endsAt: null,
+      capturedAt: captured,
+      sourceUrl: "https://anyer.astonhotelsinternational.com/offers",
+    }),
+    true,
+    "diskon rutin situs kompetitor tanpa tanggal tertulis harus disaring",
+  );
+
+  // 2. Promo situs web yang mencantumkan tanggal berakhir tertulis -> false (tetap tampil)
+  assert.equal(
+    isUndatedWebsiteOffer({
+      startsAt: captured,
+      endsAt: new Date("2026-11-30T23:59:59+07:00"),
+      capturedAt: captured,
+      sourceUrl: "https://anyer.astonhotelsinternational.com/offers/bluewave",
+      platform: "website",
+      startWritten: false,
+    }),
+    false,
+    "promo situs dengan tanggal berakhir tertulis wajib tetap tampil",
+  );
+
+  // 3. Promo situs web yang mencantumkan tanggal mulai tertulis -> false (tetap tampil)
+  assert.equal(
+    isUndatedWebsiteOffer({
+      startsAt: new Date("2026-10-01T00:00:00+07:00"),
+      endsAt: null,
+      capturedAt: captured,
+      sourceUrl: "https://mambruk.co.id/offers/coastal-escape",
+      platform: "website",
+    }),
+    false,
+    "promo situs dengan tanggal mulai tertulis wajib tetap tampil",
+  );
+
+  // 4. Seluruh postingan media sosial (IG/TikTok/FB), termasuk tanpa tanggal akhir -> false (tetap tampil)
+  assert.equal(
+    isUndatedWebsiteOffer({
+      startsAt: new Date("2026-11-21T10:00:00Z"),
+      endsAt: null,
+      capturedAt: captured,
+      sourceUrl: "https://www.instagram.com/sanghyangresort/p/Abc123/",
+      platform: "instagram",
+      startWritten: true,
+    }),
+    false,
+    "postingan Instagram tanpa tanggal akhir wajib tetap tampil",
+  );
+  assert.equal(
+    isUndatedWebsiteOffer({
+      startsAt: captured,
+      endsAt: null,
+      capturedAt: captured,
+      sourceUrl: "https://www.tiktok.com/@novusjiva/video/123",
+    }),
+    false,
+    "postingan TikTok wajib tetap tampil",
+  );
+
+  // 5. Kartu gabungan situs + Instagram -> tetap tampil karena bersumber media sosial
+  assert.equal(
+    isUndatedWebsiteOffer({
+      startsAt: captured,
+      endsAt: null,
+      capturedAt: captured,
+      platform: "website",
+      startWritten: false,
+      sources: [
+        { platform: "instagram", url: "https://www.instagram.com/marbellaplaceanyer/p/DfTxAQ9hugH/" },
+        { platform: "website", url: "https://marbellaplaceanyer.com/offers/" },
+      ],
+    }),
+    false,
+    "kartu gabungan Instagram dan situs resmi wajib tetap tampil",
+  );
 });

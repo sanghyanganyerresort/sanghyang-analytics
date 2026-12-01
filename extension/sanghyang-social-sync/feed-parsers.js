@@ -305,6 +305,32 @@
     );
   }
 
+  function cleanImageAlt(raw) {
+    if (typeof raw !== "string") return null;
+    const cleaned = truncateGraphemeSafe(raw.replace(/\s+/g, " "), 1000);
+    if (!cleaned || /^(?:profile picture|foto profil|avatar|photo)$/i.test(cleaned)) return null;
+    return cleaned;
+  }
+
+  function pickInstagramImageAlt(node) {
+    const seen = new Set();
+    const parts = [];
+    const push = (raw) => {
+      const clean = cleanImageAlt(raw);
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      parts.push(clean);
+    };
+    push(node.accessibility_caption);
+    if (Array.isArray(node.carousel_media)) {
+      for (const child of node.carousel_media) push(child?.accessibility_caption);
+    }
+    if (Array.isArray(node.edge_sidecar_to_children?.edges)) {
+      for (const edge of node.edge_sidecar_to_children.edges) push(edge?.node?.accessibility_caption);
+    }
+    return parts.length > 0 ? truncateGraphemeSafe(parts.join("\n"), 1000) : null;
+  }
+
   function normalizeInstagramMediaNode(rawNode, defaultPostType, baseMs) {
     if (!rawNode || typeof rawNode !== "object") return null;
     const node =
@@ -353,12 +379,15 @@
         ? node.edge_media_to_caption.edges[0].node.text
         : "");
 
+    const imageAlt = pickInstagramImageAlt(node);
+
     return {
       sourceUrl,
       postType,
       postedAt,
       caption: truncateGraphemeSafe(rawCaption, 2000),
       imageUrl: pickInstagramImageUrl(node),
+      ...(imageAlt ? { imageAlt } : {}),
       gridViews:
         nonNegativeCount(node.play_count) ??
         nonNegativeCount(node.ig_play_count) ??
@@ -383,12 +412,14 @@
   }
 
   function mergeCleanItem(prev, next) {
+    const imageAlt = prev.imageAlt || next.imageAlt || null;
     return {
       sourceUrl: prev.sourceUrl || next.sourceUrl,
       postType: prev.postType === "feed" && next.postType !== "feed" ? next.postType : prev.postType,
       postedAt: prev.postedAt ?? next.postedAt ?? null,
       caption: prev.caption || next.caption || "",
       imageUrl: prev.imageUrl ?? next.imageUrl ?? null,
+      ...(imageAlt ? { imageAlt } : {}),
       gridViews: prev.gridViews ?? next.gridViews ?? null,
       gridLikes: prev.gridLikes ?? next.gridLikes ?? null,
       gridComments: prev.gridComments ?? next.gridComments ?? null,
@@ -716,12 +747,14 @@
           : "feed";
 
     const minEpoch = platform === "tiktok" ? MIN_TIKTOK_EPOCH_MS : MIN_IG_EPOCH_MS;
+    const imageAlt = cleanImageAlt(raw.imageAlt);
     return {
       sourceUrl: urlStr,
       postType,
       postedAt: epochToIso(raw.postedAt, minEpoch, baseMs),
       caption: truncateGraphemeSafe(typeof raw.caption === "string" ? raw.caption : "", 2000),
       imageUrl: validHttpsUrl(raw.imageUrl),
+      ...(imageAlt ? { imageAlt } : {}),
       gridViews: nonNegativeCount(raw.gridViews),
       gridLikes: nonNegativeCount(raw.gridLikes),
       gridComments: nonNegativeCount(raw.gridComments),

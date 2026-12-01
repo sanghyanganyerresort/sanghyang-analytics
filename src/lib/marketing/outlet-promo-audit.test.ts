@@ -680,18 +680,33 @@ describe("buildOutletPromoPanels", () => {
     ]);
   });
 
-  it("penawaran situs yang tersimpan berulang dengan rentang bersinggungan digabung menjadi satu rentang terlihat", () => {
-    const site = (id: string, firstSeen: string, lastSeen: string) =>
+  it("penawaran situs tanpa tanggal tertulis (basis terlihat) tidak dimasukkan ke panel audit maupun sinyal VHP, sedangkan promo situs bertanggal tertulis tetap tampil", () => {
+    const undatedSite = (id: string, firstSeen: string, lastSeen: string) =>
       row({ id, origin: "situs", source: "Situs resmi Sanghyang (penawaran)", title: "Meeting & Outing Package", start: lastSeen, end: null, firstSeen, lastSeen });
+    const datedSite = row({
+      id: "dated-site",
+      origin: "situs",
+      source: "Situs resmi Sanghyang (penawaran)",
+      title: "Paket Liburan Sekolah",
+      start: "2026-11-10",
+      end: "2026-11-24",
+      firstSeen: "2026-11-10",
+      lastSeen: "2026-11-25",
+    });
     const [panel] = buildOutletPromoPanels({
       charts: data,
-      promos: [site("a", "2026-11-14", "2026-11-20"), site("b", "2026-11-19", "2026-11-22"), site("c", "2026-11-19", "2026-11-25")],
+      promos: [
+        undatedSite("a", "2026-11-14", "2026-11-20"),
+        undatedSite("b", "2026-11-19", "2026-11-22"),
+        undatedSite("c", "2026-11-19", "2026-11-25"),
+        datedSite,
+      ],
       startDate: "2026-11-01",
       endDate: "2026-11-25",
       outlet: "dbistro",
     });
     expect(panel.lanes).toHaveLength(1);
-    expect(panel.lanes[0]).toMatchObject({ id: "a", from: 13, to: 24, periodText: "tanpa tanggal tertulis, terlihat di situs 14–25 Nov 2026" });
+    expect(panel.lanes[0]).toMatchObject({ id: "dated-site", title: "Paket Liburan Sekolah", from: 9, to: 23 });
   });
 
   it("emoji di judul postingan dibuang dari label penanda", () => {
@@ -1195,5 +1210,81 @@ describe("summarizeOutletPromoSignals (ekspor sinyal Knowledge Graph & AI BEBAS 
     expect(signals[0].effectState).toBe("menunggu");
     expect(signals[0].verdictSummary).toBe("Menunggu data kasir VHP pada hari event 27 Nov 2026.");
     expect(signals[0].verdictSummary).not.toContain("27–24");
+  });
+
+  it("menghitung dailySplit per tanggal (promo vs non-promo) sepanjang periode grafik untuk promo cocok menu, dan mengosongkannya untuk event serta bebas Rupiah di sinyal KG", () => {
+    const data = charts("2026-10-01", "2026-11-29", () => 10_000_000, outlets);
+    const salesLines = [
+      // Hari sebelum promo (11 Nov): campuran Martell (3,2 jt) + non-promo (6,8 jt) -> 32%
+      { saleDate: "2026-11-11", outletName: "d'Bar Karaoke & DBC", description: "DBC MARTEL VSOP BOTTLE", category: "Beverage Alcoholic d'Bar", qty: 1, amount: 3_200_000, source: "pos" },
+      { saleDate: "2026-11-11", outletName: "d'Bar Karaoke & DBC", description: "DBC BINTANG TOWER", category: "Beverage Alcoholic d'Bar", qty: 12, amount: 6_800_000, source: "pos" },
+      // Hari dalam jendela promo (21 Nov): 100% non-promo -> 0%
+      { saleDate: "2026-11-21", outletName: "d'Bar Karaoke & DBC", description: "DBC BINTANG TOWER", category: "Beverage Alcoholic d'Bar", qty: 10, amount: 5_700_000, source: "pos" },
+      // Hari dalam jendela promo (24 Nov): campuran Chivas (4,392 jt) + non-promo (4,1 jt) -> 51,7%
+      { saleDate: "2026-11-24", outletName: "d'Bar Karaoke & DBC", description: "DBC CR PACKAGE MAX", category: "Beverage Alcoholic d'Bar", qty: 2, amount: 4_392_000, source: "pos" },
+      { saleDate: "2026-11-24", outletName: "d'Bar Karaoke & DBC", description: "DBC BINTANG TOWER", category: "Beverage Alcoholic d'Bar", qty: 7, amount: 4_100_000, source: "pos" },
+      // Hari dalam jendela promo (25 Nov): 100% promo -> 100%
+      { saleDate: "2026-11-25", outletName: "d'Bar Karaoke & DBC", description: "DBC MARTEL VSOP BOTTLE", category: "Beverage Alcoholic d'Bar", qty: 1, amount: 3_200_000, source: "pos" },
+      // Baris pembanding Oktober agar promo berstatus dinilai/sementara
+      { saleDate: "2026-10-15", outletName: "d'Bar Karaoke & DBC", description: "DBC MARTEL VSOP BOTTLE", category: "Beverage Alcoholic d'Bar", qty: 1, amount: 3_200_000, source: "pos" },
+    ];
+    const catalogByOutlet = new Map([
+      [
+        "d'Bar Karaoke & DBC",
+        [
+          { description: "DBC MARTEL VSOP BOTTLE", category: "Beverage Alcoholic d'Bar" },
+          { description: "DBC CR PACKAGE MAX", category: "Beverage Alcoholic d'Bar" },
+          { description: "DBC BINTANG TOWER", category: "Beverage Alcoholic d'Bar" },
+        ],
+      ],
+    ]);
+
+    const panels = buildOutletPromoPanels({
+      charts: data,
+      promos: [
+        row({
+          id: "promo-martell-chivas",
+          outlet: "dragon-beach-club",
+          entryKind: "promo",
+          origin: "postingan",
+          title: "All item Disc 20% + Free Cocktail untuk Martell, Chivas Regal danMacallan",
+          start: "2026-11-21",
+          end: "2026-11-30",
+        }),
+        row({
+          id: "evt-rainy",
+          outlet: "dragon-beach-club",
+          entryKind: "event",
+          origin: "postingan",
+          title: "Rainy party at dragon beach club",
+          start: "2026-11-27",
+          end: "2026-11-27",
+        }),
+      ],
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      outlet: "dragon-beach-club",
+      salesLines,
+      catalogByOutlet,
+      today: "2026-11-29",
+    });
+
+    expect(panels).toHaveLength(1);
+    const promoLane = panels[0].lanes.find((l) => l.id === "promo-martell-chivas");
+    const eventLane = panels[0].lanes.find((l) => l.id === "evt-rainy");
+    expect(promoLane?.salesDetail?.dailySplit).toEqual([
+      { day: "2026-11-11", matchedSales: 3_200_000, unmatchedSales: 6_800_000, totalSales: 10_000_000, matchedSharePct: 32 },
+      { day: "2026-11-21", matchedSales: 0, unmatchedSales: 5_700_000, totalSales: 5_700_000, matchedSharePct: 0 },
+      { day: "2026-11-24", matchedSales: 4_392_000, unmatchedSales: 4_100_000, totalSales: 8_492_000, matchedSharePct: 51.7 },
+      { day: "2026-11-25", matchedSales: 3_200_000, unmatchedSales: 0, totalSales: 3_200_000, matchedSharePct: 100 },
+    ]);
+    expect(eventLane?.salesDetail?.dailySplit ?? []).toEqual([]);
+
+    // Sinyal KG tetap 100% bebas Rupiah dan tidak memuat dailySplit.
+    const signals = summarizeOutletPromoSignals(panels);
+    const serialized = JSON.stringify(signals);
+    expect(serialized).not.toMatch(/\bRp\.?/i);
+    expect(serialized).not.toContain("4392000");
+    expect(serialized).not.toContain("dailySplit");
   });
 });

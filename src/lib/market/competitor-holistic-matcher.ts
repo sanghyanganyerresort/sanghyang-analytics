@@ -296,8 +296,8 @@ const RE_SPA_WELLNESS =
 /** Jenis bangunan ruko (rumah toko) di alamat atau profil; nama kota tidak dipakai sebagai sinyal. */
 const RE_SHOPHOUSE = /\b(ruko|rumah toko)\b/i;
 
-/** Kalimat keputusan pemakai/pemilik tidak ikut dibaca sebagai sinyal konsep (namanya sering menyebut outlet). */
-const RE_OWNER_DECISION = /\bkeputusan\s+(?:pemakai|pemilik)\b/i;
+/** Kalimat keputusan pemakai/pemilik/audit tidak ikut dibaca sebagai sinyal konsep (namanya sering menyebut outlet). */
+const RE_OWNER_DECISION = /\bkeputusan\s+(?:pemakai|pemilik|audit)\b/i;
 const RE_NEGATION = /\b(tidak|tanpa|belum|bukan)\b/i;
 
 function splitClauses(text: string): string[] {

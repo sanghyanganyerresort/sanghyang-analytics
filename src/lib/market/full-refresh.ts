@@ -558,7 +558,13 @@ export async function runFullRefresh(
     let windowNote = "";
     if (shouldRun14Night && isWriteAllowed()) {
       try {
-        const winRes = await syncRoomRatesWindow14ToDb({ now: new Date(), samples: 1 });
+        // Job malam GitHub Actions (scrape) hanya menulis snapshot DB karena job room-rates tersendiri
+        // yang menjalankan crawl JSON dengan secret EXELY_* lalu meng-commit ke main.
+        const winRes = await syncRoomRatesWindow14ToDb({
+          now: new Date(),
+          samples: 1,
+          writeJsonFile: isLocalWorkstationRun(origin),
+        });
         totalSaved += winRes.snapshotsSaved;
         if (winRes.failures.length > 0) {
           allFailures.push(...winRes.failures.map((f) => `Jendela 14 malam: ${f}`));

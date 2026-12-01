@@ -30,6 +30,7 @@ vi.mock("@/lib/actions/tiktok-ads", () => ({
   syncTikTokAdsFromApi: vi.fn(async () => ({ ok: "ok" })),
 }));
 
+import { SkeuoCard } from "@/components/skeuo/ui";
 import { summarizeTikTokPeriod } from "@/lib/marketing/tiktok-ads";
 import { TikTokAdsView } from "./tiktok-ads-view";
 
@@ -47,13 +48,28 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
+function collectElements(node: ReactNode, predicate: (el: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>>[] {
+  const out: ReactElement<Record<string, unknown>>[] = [];
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const item of node) out.push(...collectElements(item, predicate));
+    return out;
+  }
+  if (isValidElement(node)) {
+    const el = node as ReactElement<Record<string, unknown>>;
+    if (predicate(el)) out.push(el);
+    out.push(...collectElements(el.props.children as ReactNode, predicate));
+  }
+  return out;
+}
+
 describe("TikTokAdsView", () => {
   beforeEach(() => {
     stateRuntime.slots = [];
     stateRuntime.cursor = 0;
   });
 
-  it("menampilkan status saldo, daftar kampanye, dan rincian harian saat ada data periode", () => {
+  it("menampilkan status saldo, daftar kampanye, rincian harian, tanpa nested SkeuoCard, dan melipat form unggah saat ada data", () => {
     const summary = summarizeTikTokPeriod(
       [
         {
@@ -96,52 +112,77 @@ describe("TikTokAdsView", () => {
       "2026-11-30",
     );
 
-    const rendered = textOf(
-      TikTokAdsView({
-        data: {
-          schemaReady: true,
-          apiConfigured: false,
-          account: {
-            advertiser_id: "7704896690926698502",
-            advertiser_name: "Sanghyang Indah Spa Resort",
-            balance: 0,
-            currency: "IDR",
-            phone_verified: false,
-            pixel_count: 0,
-            observed_at: "2026-11-26T12:48:00Z",
-            source: "mcp",
-          },
-          summary,
-          latestObservedAt: "2026-11-26T12:48:00Z",
-          latestDataDay: "2026-11-12",
+    const tree = TikTokAdsView({
+      data: {
+        schemaReady: true,
+        apiConfigured: false,
+        account: {
+          advertiser_id: "7704896690926698502",
+          advertiser_name: "Sanghyang Indah Spa Resort",
+          balance: 0,
+          currency: "IDR",
+          phone_verified: false,
+          pixel_count: 0,
+          observed_at: "2026-11-26T12:48:00Z",
+          source: "mcp",
         },
-      }),
-    );
+        summary,
+        latestObservedAt: "2026-11-26T12:48:00Z",
+        latestDataDay: "2026-11-12",
+      },
+    });
+    const rendered = textOf(tree);
 
+    expect(collectElements(tree, (el) => el.type === SkeuoCard)).toHaveLength(0);
+    expect(collectElements(tree, (el) => el.type === "details")).toHaveLength(1);
     expect(rendered).toContain("Sanghyang Indah Spa Resort");
     expect(rendered).toContain("perlu isi saldo");
+    expect(rendered).toContain("Pembaruan via unggah laporan");
+    expect(rendered).not.toContain("Developer App");
     expect(rendered).toContain("WEBSITE SANGHYANG.COM");
     expect(rendered).toContain("Aktif, belum ada iklan");
     expect(rendered).toContain("300.741");
     expect(rendered).not.toContain("—");
   });
 
-  it("menampilkan keadaan jujur Belum ada data tanpa angka palsu ketika periode kosong", () => {
-    const rendered = textOf(
-      TikTokAdsView({
-        data: {
-          schemaReady: true,
-          apiConfigured: false,
-          account: null,
-          summary: summarizeTikTokPeriod([], [], "2026-12-01", "2026-12-31"),
-          latestObservedAt: null,
-          latestDataDay: null,
-        },
-      }),
-    );
+  it("menampilkan tanggal dinamis dari latestDataDay tanpa hardcode November ketika periode terpilih kosong", () => {
+    const tree = TikTokAdsView({
+      data: {
+        schemaReady: true,
+        apiConfigured: false,
+        account: null,
+        summary: summarizeTikTokPeriod([], [], "2026-12-01", "2026-12-31"),
+        latestObservedAt: "2026-10-16T08:00:00Z",
+        latestDataDay: "2026-10-15",
+      },
+    });
+    const rendered = textOf(tree);
 
     expect(rendered).toContain("Belum ada data");
+    expect(rendered).toContain("15/10/2026");
+    expect(rendered).not.toContain("November");
+    expect(rendered).not.toContain("—");
+  });
+
+  it("membuka form unggah langsung tanpa lipatan dan menampilkan pesan umum saat belum ada data sama sekali", () => {
+    const tree = TikTokAdsView({
+      data: {
+        schemaReady: true,
+        apiConfigured: false,
+        account: null,
+        summary: summarizeTikTokPeriod([], [], "2026-12-01", "2026-12-31"),
+        latestObservedAt: null,
+        latestDataDay: null,
+      },
+    });
+    const rendered = textOf(tree);
+
+    expect(collectElements(tree, (el) => el.type === SkeuoCard)).toHaveLength(0);
+    expect(collectElements(tree, (el) => el.type === "details")).toHaveLength(0);
+    expect(rendered).toContain("Belum ada data");
     expect(rendered).toContain("Unggah Laporan TikTok Ads Manager");
+    expect(rendered).not.toContain("November");
+    expect(rendered).not.toContain("Developer App");
     expect(rendered).not.toContain("—");
   });
 });

@@ -84,11 +84,11 @@ export const comparisonProfiles: ComparisonProfile[] = [
   },
   {
     name: "Novus Jiva Anyer Villa, Resort & Spa",
-    sourceUrl: "https://novushotels.com/novusjiva/",
-    rooms: "136 kamar modern & 10 private pool villas bertingkat di atas bukit tepi laut",
-    foodAndBeverage: "The Upper Circle rooftop sunset bar, Serai Restaurant, Sarasa Lounge",
-    facilities: "Seashell Chapel, infinity edge pool tebing laut, Barefoot beach, Daiva Spa",
-    eventsEntertainment: "Golden hour sunset DJ, intimate beach wedding, yoga retreat, MICE ballroom",
+    sourceUrl: "https://www.novushotels.com/novusjiva/",
+    rooms: "136 kamar hotel (7 tipe: 42,2–80 m²) & 5 tipe private pool villa (51–142 m²) di tebing 32 m atas laut",
+    foodAndBeverage: "Serai Restaurant (7–22), Sarasa Lounge (11–22), The Upper Circle rooftop sunset bar (16–22)",
+    facilities: "Infinity swimming pool, Barefoot Beach, Daiva Spa, The Seashell wedding venue, Kids Club, Game Room, Gym 24 jam",
+    eventsEntertainment: "Fire Dance & Marshmallow Time di Barefoot Beach, Yoga by the beach, Cooking Class anak, Destination Dining & MICE",
     instagramUrl: "https://www.instagram.com/novusjivaanyer/",
     tiktokUrl: "https://www.tiktok.com/@novusjivaanyer",
   },
@@ -484,31 +484,33 @@ export const OUTLET_HEAD_TO_HEAD_COMPARISONS: OutletHeadToHeadComparison[] = [
     evidenceSourceUrl: "https://nemuruhotels.com/",
   },
 
-  // 16. RESORT & KAMAR vs MY PISITA ANYER RESORT
+  // 16. RESORT & KAMAR vs NOVUS JIVA ANYER VILLA, RESORT & SPA
   {
-    id: "comp-resort-mypisita",
+    id: "comp-resort-novus",
     outlet: "resort",
     outletName: "Sanghyang Indah Spa Resort",
-    competitorName: "My Pisita Anyer Resort",
-    aspect: "Akomodasi Tepi Pantai, Kapasitas Rombongan & Fasilitas Resor",
-    summary: "My Pisita Anyer Resort berfokus pada pondok tepi pantai mandiri untuk rombongan. Sanghyang menawarkan fasilitas resor bintang 4 terpadu dengan Hot Spring dan layanan spa.",
+    competitorName: "Novus Jiva Anyer Villa, Resort & Spa",
+    aspect: "Resor Pantai Bintang 4 & Hot Spring vs Resor Tebing Bintang 5 & Private Pool Villa",
+    summary: "Novus Jiva menempati segmen resor bintang 5 di lereng tebing Pasauran (21,4 km) dengan 136 kamar dan 5 tipe private pool villa, sementara Sanghyang unggul pada akses pantai berpasir langsung, sumber air panas mineral alami (Hot Spring Aquamedic), dan tarif lebih terjangkau.",
     entityStrengths: [
-      "Fasilitas lengkap bintang 4 dengan Hot Spring Aquamedic dan D'Spa",
-      "Pilihan kuliner terpadu: Sunset Grill tepi pantai dan D'Bistro",
-      "Area pantai privat yang luas dan terawat",
+      "Satu-satunya resor pantai di koridor Anyer dengan sumber air panas mineral alami (Hot Spring Aquamedic) dan D'Spa",
+      "Akses langsung pantai berpasir landai tepat di KM 128 Anyer (lebih dekat 21,4 km dari pintu masuk utama Anyer)",
+      "Tarif kamar jauh lebih terjangkau bagi segmen keluarga dan rombongan dibanding resor bintang 5",
     ],
     entityWeaknesses: [
-      "Sebagian unit cottage tipe keluarga memerlukan pembaruan interior",
+      "Belum memiliki unit vila dengan kolam renang pribadi (private pool villa) seperti lini villa Novus Jiva",
+      "Volume dan skor rating Google Maps (4,4 dari ~3.060 ulasan) masih di bawah Novus Jiva (4,8 dari 9.100+ ulasan)",
     ],
     competitorStrengths: [
-      "Banyak unit cottage berkapasitas besar untuk rombongan mandiri",
-      "Akses tepi pantai langsung di koridor Anyer",
+      "136 kamar modern (42,2–80 m²) dan 5 tipe private pool villa (51–142 m², termasuk Bluewave 2 kamar tidur)",
+      "Fasilitas lengkap di tebing 32 m atas laut: Infinity Pool, Barefoot Beach, Serai Restaurant, Sarasa Lounge, The Upper Circle rooftop bar, Daiva Spa, dan The Seashell",
     ],
     competitorWeaknesses: [
-      "Fasilitas rekreasi dan spa mineral alami tidak selengkap Sanghyang",
+      "Tidak memiliki sumber air panas mineral alami (hot spring) dan hanya memakai Flat-screen TV standar di kamar",
+      "Lokasi lebih jauh ke selatan (KM 140 Pasauran, 21,4 km / ~30 menit dari Sanghyang) dengan tarif kelas bintang 5",
     ],
-    limitations: "Berdasarkan observasi fasilitas dan data publik penginapan.",
-    evidenceSourceUrl: "https://pisitahotelanyer.com/",
+    limitations: "Berdasarkan spesifikasi resmi novushotels.com/novusjiva (diperiksa 1 Des 2026) dan profil resmi sanghyang.com.",
+    evidenceSourceUrl: "https://www.novushotels.com/novusjiva/",
   },
   // 17. D'BISTRO vs EL PATIO MARBELLA
   {

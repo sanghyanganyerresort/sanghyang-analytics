@@ -1,6 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { canAccessRestrictedMarketing } from "@/lib/auth/capabilities";
+import { RESTRICTED_FEATURE_FORBIDDEN_MESSAGE } from "@/lib/auth/rbac";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -28,6 +30,7 @@ export async function uploadTikTokAdsReport(
   if (await marketingAccess()) return { error: "Tidak ada akses ke Marketing." };
   const me = await currentUser();
   if (!me?.propertyId) return { error: "Silakan login terlebih dahulu." };
+  if (!canAccessRestrictedMarketing(me.username)) return { error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE };
 
   const file = formData.get("report");
   if (!(file instanceof File) || file.size === 0) return { error: "Pilih file laporan TikTok Ads (.csv atau .xlsx) dulu." };
@@ -94,6 +97,7 @@ export async function syncTikTokAdsFromApi(): Promise<TikTokAdsActionState> {
   if (await marketingAccess()) return { error: "Tidak ada akses ke Marketing." };
   const me = await currentUser();
   if (!me?.propertyId) return { error: "Silakan login terlebih dahulu." };
+  if (!canAccessRestrictedMarketing(me.username)) return { error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE };
 
   if (!hasTikTokApiCredentials(process.env)) {
     return {

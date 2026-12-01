@@ -9,7 +9,7 @@ import { NO_DATA, type MeetingReport, type OutletReportBody } from "../../src/li
 import { loadCompsetAudit } from "../../src/lib/market/compset-audit";
 import { competitorMenu } from "../../src/lib/market/competitor-menu";
 import { parseDayRange, presetRange, promoInRange, promoRangeWhere, type DayRange } from "../../src/lib/market/date-range";
-import { isPromoWithinRecencyWindow } from "../../src/lib/market/promo-radar";
+import { isPromoWithinRecencyWindow, isUndatedWebsiteOffer } from "../../src/lib/market/promo-radar";
 import { loadResortMarketSize } from "../../src/lib/market/market-size";
 import { OUTLET_KEYS, type OutletKey } from "../../src/lib/market/outlet-filters";
 import { isOwnCompetitorName, OWN_TEAM_SOURCE } from "../../src/lib/market/own-promos";
@@ -208,6 +208,12 @@ test("C16: promo dan event dipisah untuk Sanghyang dan kompetitor, tanpa unggaha
           assert.doesNotMatch(p.title, RAW_POST_PREFIX, `${where}: judul mentah sosmed`);
           assert.doesNotMatch(p.title, EMOJI, `${where}: emoji di judul`);
           assert.doesNotMatch(p.title, /\b(no\s+sliders|no\s+dropdowns|let'?s\s+put\s+something\s+else)\b/i, `${where}: unggahan umum gambar 9`);
+          assert.doesNotMatch(p.dateLabel, /Tanpa tanggal tertulis/i, `${where}: penawaran situs tanpa tanggal tertulis tidak boleh dicetak di PDF`);
+          assert.equal(
+            isUndatedWebsiteOffer({ startsAt: p.startsAt, endsAt: p.endsAt, capturedAt: p.capturedAt, sourceUrl: p.sourceUrl, platform: p.platform }),
+            false,
+            `${where}: penawaran situs tanpa tanggal tidak boleh dicetak di PDF`,
+          );
           // Aturan web dan PDF yang sama: berjalan di dalam periode, atau segera datang dan sudah diumumkan sebelum periode berakhir.
           const dates = { startsAt: new Date(p.startsAt), endsAt: p.endsAt ? new Date(p.endsAt) : null, capturedAt: new Date(p.capturedAt), title: p.title };
           assert.ok(promoInRange(dates, r0, NOW, g.kind), `${where}: tidak berjalan dan tidak segera datang pada periode`);

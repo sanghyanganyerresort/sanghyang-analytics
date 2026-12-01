@@ -17,9 +17,27 @@ const SHAPES = [
 type Shape = (typeof SHAPES)[number]["id"];
 
 const COLOR = { naik: "var(--color-naik)", turun: "var(--color-turun)", sama: "var(--color-netral)", tanpa: "var(--color-netral)" } as const;
+const PROMO_OTHER_COLOR = "#8c96a3";
+const PROMO_OTHER_GRADIENT = `linear-gradient(180deg, color-mix(in srgb, ${PROMO_OTHER_COLOR} 72%, white) 0%, ${PROMO_OTHER_COLOR} 100%)`;
+const PROMO_OTHER_SIDE = `color-mix(in srgb, ${PROMO_OTHER_COLOR} 58%, white)`;
+const PROMO_OTHER_TOP = `color-mix(in srgb, ${PROMO_OTHER_COLOR} 32%, white)`;
 const FORECAST_COLOR = "#4F46E5";
 const DOT = 9;
 const PLOT_HEIGHT_PX = 256;
+
+export interface DailyPromoSplitPoint {
+  matchedSales: number;
+  unmatchedSales: number;
+  totalSales: number;
+  matchedSharePct: number | null;
+}
+
+export interface DailyPromoSplit {
+  byIndex: ReadonlyMap<number, DailyPromoSplitPoint>;
+  matchedSalesTotal: number;
+  unmatchedSalesTotal: number;
+  overallSharePct: number | null;
+}
 
 export interface DailyForecastMeta {
   dataUntil: string;
@@ -41,6 +59,17 @@ function detail(p: ChartPoint, what = ""): string {
   const d = direction(p.changePct);
   const change = p.changePct === null ? "" : d === "sama" ? ` · sama dengan ${p.against}` : ` · ${d} ${formatPct(Math.abs(p.changePct))} dari ${p.against}`;
   return `${what}${p.label}: ${formatRp(p.value)}${change}`;
+}
+
+/** Detail teks satu titik pada mode perbandingan batang 2 lapis (penjualan menu promo vs non-promo). */
+function detailWithPromoSplit(p: ChartPoint, split: DailyPromoSplitPoint | null): string {
+  if (p.value === null) return `${p.label}: belum ada data`;
+  if (!split || split.totalSales <= 0) {
+    return `${p.label}: ${formatRp(p.value)} · rincian menu kasir belum tersedia`;
+  }
+  const share = split.matchedSharePct ?? Math.round((split.matchedSales / split.totalSales) * 1000) / 10;
+  const nonPromoShare = Math.max(0, Math.round((100 - share) * 10) / 10);
+  return `${p.label}: ${formatRp(p.value)} · Promo ${formatRp(split.matchedSales)} (${formatPct(share)}) · Non-promo ${formatRp(split.unmatchedSales)} (${formatPct(nonPromoShare)})`;
 }
 
 /** Detail teks satu titik dengan tambahan nilai prediksi, rentang, dan faktor utama (tanpa em dash). */
@@ -354,13 +383,45 @@ function Legend({
   step,
   hasForecast,
   forecastMeta,
+  promoSplit,
 }: {
   unit: "hari" | "minggu";
   shape: Shape;
   step: number;
   hasForecast?: boolean;
   forecastMeta?: DailyForecastMeta | null;
+  promoSplit?: DailyPromoSplit | null;
 }) {
+  if (promoSplit && shape === "batang") {
+    const hasShare = promoSplit.overallSharePct !== null && Number.isFinite(promoSplit.overallSharePct);
+    const otherSharePct = hasShare ? Math.max(0, Math.round((100 - promoSplit.overallSharePct!) * 10) / 10) : null;
+    const promoText = hasShare
+      ? `penjualan menu dipromosikan (${formatPct(promoSplit.overallSharePct)} · ${formatRpShort(promoSplit.matchedSalesTotal)})`
+      : "penjualan menu dipromosikan";
+    const nonPromoText =
+      otherSharePct !== null
+        ? `menu terjual non-promo (${formatPct(otherSharePct)} · ${formatRpShort(promoSplit.unmatchedSalesTotal)})`
+        : "menu terjual non-promo";
+    return (
+      <div className="mt-2 space-y-1">
+        <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-navy-600">
+          <span className="inline-flex items-center gap-1.5 font-medium text-navy-900">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: COLOR.naik }} />
+            {promoText}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: PROMO_OTHER_GRADIENT }} />
+            {nonPromoText}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 border border-dashed border-navy-400" />
+            belum ada data
+          </span>
+        </p>
+      </div>
+    );
+  }
+
   const items = [
     { color: COLOR.naik, text: `naik dari ${unit === "hari" ? "hari yang sama pekan lalu" : "minggu sebelumnya"}` },
     { color: COLOR.turun, text: "turun" },
@@ -425,6 +486,7 @@ export function DailyColumns({
   label,
   forecast = null,
   forecastMeta = null,
+  promoSplit = null,
 }: {
   points: ChartPoint[];
   unit: "hari" | "minggu";
@@ -437,8 +499,10 @@ export function DailyColumns({
   label?: string;
   forecast?: Record<string, ForecastDayPoint> | null;
   forecastMeta?: DailyForecastMeta | null;
+  promoSplit?: DailyPromoSplit | null;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  const activePromoSplit = shape === "batang" ? promoSplit : null;
   const resolved = useMemo(
     () => resolveSeriesForecast(points, unit, forecast, forecastMeta?.dataUntil, forecastMeta?.horizonDays ?? FORECAST_HORIZON_MAX_DAYS),
     [points, unit, forecast, forecastMeta?.dataUntil, forecastMeta?.horizonDays],
@@ -480,7 +544,9 @@ export function DailyColumns({
       : height(v);
 
   const line = (i: number) => {
-    const base = detailWithForecast(points[i], resolved[i]);
+    const base = activePromoSplit
+      ? detailWithPromoSplit(points[i], activePromoSplit.byIndex.get(i) ?? null)
+      : detailWithForecast(points[i], resolved[i]);
     const note = dayNote?.(i);
     return note ? `${base} · ${note}` : base;
   };
@@ -556,11 +622,18 @@ export function DailyColumns({
                 const color = COLOR[direction(p.changePct)];
                 const dots = p.value === null ? 0 : Math.max(1, Math.round(Math.max(p.value, 0) / step));
                 const fp = resolved[i];
+                const split = activePromoSplit ? (activePromoSplit.byIndex.get(i) ?? null) : null;
+                const inPromoWindow = !shade || (i >= shade.from && i <= shade.to);
+                const matchedPct =
+                  split && split.totalSales > 0 ? Math.min(100, Math.max(0, (split.matchedSales / split.totalSales) * 100)) : 0;
+                const showPromotedLayer = Boolean(activePromoSplit && matchedPct > 0.05);
+                const showNonPromotedLayer = Boolean(activePromoSplit && matchedPct < 99.95);
+                const ariaDetail = activePromoSplit ? detailWithPromoSplit(p, split) : detailWithForecast(p, fp);
                 return (
                   <button
                     key={p.start}
                     type="button"
-                    aria-label={detailWithForecast(p, fp)}
+                    aria-label={ariaDetail}
                     onMouseEnter={() => setActive(i)}
                     onMouseLeave={() => setActive(null)}
                     onFocus={() => setActive(i)}
@@ -577,6 +650,46 @@ export function DailyColumns({
                       />
                     ) : shape === "titik" ? (
                       <span className="w-[9px] max-w-full" style={{ height: dots * DOT, background: `radial-gradient(circle at center, ${color} 3.4px, transparent 3.9px) bottom center / ${DOT}px ${DOT}px repeat-y` }} />
+                    ) : activePromoSplit ? (
+                      <>
+                        {top.has(i) && <span className="relative z-[7] mb-2 hidden whitespace-nowrap rounded bg-cream-50/80 px-0.5 text-xs font-semibold tabular-nums text-navy-900 sm:block">{formatRpShort(p.value)}</span>}
+                        <span
+                          data-promo-bar="stacked"
+                          className={cn("relative flex w-[46%] max-w-9 flex-col justify-end", !inPromoWindow && "opacity-55")}
+                          style={{ height: `${height(p.value)}%`, minHeight: showPromotedLayer && showNonPromotedLayer ? 4 : 2 }}
+                        >
+                          {showNonPromotedLayer && (
+                            <span
+                              data-promo-layer="non-promoted"
+                              className="relative w-full"
+                              style={{
+                                flex: showPromotedLayer ? `${100 - matchedPct} 1 0%` : "1 1 0%",
+                                minHeight: 2,
+                                background: PROMO_OTHER_GRADIENT,
+                              }}
+                            >
+                              <span aria-hidden className="absolute left-full top-0 hidden h-full w-[5px] origin-top-left -skew-y-[45deg] md:block" style={{ background: PROMO_OTHER_SIDE }} />
+                              <span aria-hidden className="absolute bottom-full left-0 hidden h-[5px] w-full origin-bottom-left -skew-x-[45deg] md:block" style={{ background: PROMO_OTHER_TOP }} />
+                            </span>
+                          )}
+                          {showPromotedLayer && (
+                            <span
+                              data-promo-layer="promoted"
+                              className={cn("relative w-full", showNonPromotedLayer && "border-t border-white/60")}
+                              style={{
+                                flex: showNonPromotedLayer ? `${matchedPct} 1 0%` : "1 1 0%",
+                                minHeight: 2,
+                                background: COLOR.naik,
+                              }}
+                            >
+                              <span aria-hidden className="absolute left-full top-0 hidden h-full w-[5px] origin-top-left -skew-y-[45deg] md:block" style={{ background: `color-mix(in srgb, ${COLOR.naik} 62%, white)` }} />
+                              {!showNonPromotedLayer && (
+                                <span aria-hidden className="absolute bottom-full left-0 hidden h-[5px] w-full origin-bottom-left -skew-x-[45deg] md:block" style={{ background: `color-mix(in srgb, ${COLOR.naik} 34%, white)` }} />
+                              )}
+                            </span>
+                          )}
+                        </span>
+                      </>
                     ) : (
                       <>
                         {top.has(i) && <span className="relative z-[7] mb-2 hidden whitespace-nowrap rounded bg-cream-50/80 px-0.5 text-xs font-semibold tabular-nums text-navy-900 sm:block">{formatRpShort(p.value)}</span>}
@@ -663,7 +776,7 @@ export function DailyColumns({
           <ChartAxis points={points} unit={unit} />
         </div>
       </div>
-      <Legend unit={unit} shape={shape} step={step} hasForecast={hasForecast} forecastMeta={forecastMeta} />
+      <Legend unit={unit} shape={shape} step={step} hasForecast={hasForecast} forecastMeta={forecastMeta} promoSplit={activePromoSplit} />
       {below && (
         // Lined up with the columns: the space of the rupiah labels on the left stays empty.
         <div className="flex">

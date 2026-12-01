@@ -332,6 +332,63 @@
         "competitor": null
       },
       "note": "Hari biasa: kompetitor lebih murah dari Sanghyang (Rp 95.724); Akhir pekan: pembanding tidak tampil di bukti"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "competitorName": "Novus Jiva Villa, Resort & Spa",
+      "starRating": 5,
+      "cluster": "KLASTER_II_BINTANG_5",
+      "kind": "lowest",
+      "offer": "OTA - Harga Terendah",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Trip.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Skyscanner)\nAkhir pekan: Semua tipe kamar (termurah via Vio.com)",
+      "weekday": {
+        "sanghyang": 370861,
+        "competitor": 1672704
+      },
+      "weekend": {
+        "sanghyang": 849728,
+        "competitor": 1951616
+      },
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 1.301.843); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.101.888)"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "competitorName": "Novus Jiva Villa, Resort & Spa",
+      "starRating": 5,
+      "cluster": "KLASTER_II_BINTANG_5",
+      "kind": "standard",
+      "offer": "OTA - Kamar Standar",
+      "sanghyangRoom": "Sanghyang Deluxe (Priceline)",
+      "competitorRoom": "Mountain Sunrise View (Hotels.com)",
+      "weekday": {
+        "sanghyang": 412134,
+        "competitor": 2087613
+      },
+      "weekend": {
+        "sanghyang": 989196,
+        "competitor": 2737093
+      },
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 1.675.479); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.747.897)"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "competitorName": "Novus Jiva Villa, Resort & Spa",
+      "starRating": 5,
+      "cluster": "KLASTER_II_BINTANG_5",
+      "kind": "suite",
+      "offer": "OTA - Suite",
+      "sanghyangRoom": "Sanghyang Suite (Booking.com)",
+      "competitorRoom": "Suite with Mountain Sunrise View (Booking.com)",
+      "weekday": {
+        "sanghyang": null,
+        "competitor": 1890020
+      },
+      "weekend": {
+        "sanghyang": 1238430,
+        "competitor": null
+      },
+      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: pembanding tidak tampil di bukti"
     }
   ],
   "lowestByHotel": [
@@ -616,6 +673,47 @@
           },
           "max": {
             "price": 550336,
+            "checkIn": "2026-12-12",
+            "source": "Agoda"
+          }
+        }
+      }
+    },
+    {
+      "hotelId": "novus_jiva",
+      "hotel": "Novus Jiva Villa, Resort & Spa",
+      "starRating": 5,
+      "weekday": {
+        "price": 1672704,
+        "source": "Skyscanner"
+      },
+      "weekend": {
+        "price": 1951616,
+        "source": "Vio.com"
+      },
+      "range": {
+        "weekday": {
+          "nights": 10,
+          "min": {
+            "price": 1486976,
+            "checkIn": "2026-12-13",
+            "source": "goseek.com"
+          },
+          "max": {
+            "price": 1719616,
+            "checkIn": "2026-12-08",
+            "source": "Agoda"
+          }
+        },
+        "weekend": {
+          "nights": 4,
+          "min": {
+            "price": 1951296,
+            "checkIn": "2026-12-04",
+            "source": "Vio.com"
+          },
+          "max": {
+            "price": 2029120,
             "checkIn": "2026-12-12",
             "source": "Agoda"
           }
@@ -1333,16 +1431,99 @@
       "price": 564772,
       "breakfast": false,
       "checkIn": "2026-12-06"
-    }
-  ],
-  "unavailableHotels": [
+    },
     {
-      "hotelId": "my_pisita_anyer",
-      "hotel": "My Pisita Anyer Resort",
-      "status": "contact_property",
-      "reason": "My Pisita Anyer Resort tidak mempublikasikan tarif OTA di Google Travel (hubungi properti)"
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Hotels.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 2087613,
+      "breakfast": false,
+      "checkIn": "2026-12-06"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Hotels.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 2440449,
+      "breakfast": true,
+      "checkIn": "2026-12-06"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Hotels.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 2161121,
+      "breakfast": false,
+      "checkIn": "2026-12-06"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Booking.com",
+      "roomType": "Suite with Mountain Sunrise View",
+      "kind": "suite",
+      "price": 1890020,
+      "breakfast": false,
+      "checkIn": "2026-12-02"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Booking.com",
+      "roomType": "Suite with Cozy Garden View",
+      "kind": "suite",
+      "price": 1956570,
+      "breakfast": false,
+      "checkIn": "2026-12-02"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Booking.com",
+      "roomType": "Suite with Cozy Garden Patio",
+      "kind": "suite",
+      "price": 2023120,
+      "breakfast": false,
+      "checkIn": "2026-12-02"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 2737093,
+      "breakfast": false,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 3089929,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 2833469,
+      "breakfast": false,
+      "checkIn": "2026-12-05"
     }
   ],
+  "unavailableHotels": [],
   "otaProviders": [
     {
       "provider": "Agoda",
@@ -1356,7 +1537,8 @@
         "marbella",
         "jayakarta",
         "aston_anyer",
-        "hawaii_anyer"
+        "hawaii_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1383,7 +1565,8 @@
         "sanghyang",
         "marbella",
         "jayakarta",
-        "aston_anyer"
+        "aston_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1398,6 +1581,18 @@
         "sanghyang",
         "mambruk",
         "hawaii_anyer"
+      ],
+      "channels": [
+        "prices"
+      ]
+    },
+    {
+      "provider": "Expedia.co.id",
+      "hosts": [
+        "expedia.co.id"
+      ],
+      "hotelIds": [
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1424,7 +1619,20 @@
         "deals.goseek.com"
       ],
       "hotelIds": [
-        "sanghyang"
+        "sanghyang",
+        "novus_jiva"
+      ],
+      "channels": [
+        "prices"
+      ]
+    },
+    {
+      "provider": "Halalbooking.com",
+      "hosts": [
+        "halalbooking.com"
+      ],
+      "hotelIds": [
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1437,7 +1645,8 @@
       ],
       "hotelIds": [
         "nemuru_palazo",
-        "hawaii_anyer"
+        "hawaii_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1482,14 +1691,16 @@
     {
       "provider": "Hotels.com",
       "hosts": [
-        "hotels.com"
+        "hotels.com",
+        "id.hotels.com"
       ],
       "hotelIds": [
         "sanghyang",
         "nemuru_palazo",
         "mambruk",
         "aston_anyer",
-        "hawaii_anyer"
+        "hawaii_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1544,7 +1755,8 @@
       "hotelIds": [
         "sanghyang",
         "mambruk",
-        "aston_anyer"
+        "aston_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1557,7 +1769,8 @@
       ],
       "hotelIds": [
         "sanghyang",
-        "aston_anyer"
+        "aston_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1606,7 +1819,20 @@
       ],
       "hotelIds": [
         "sanghyang",
-        "aston_anyer"
+        "aston_anyer",
+        "novus_jiva"
+      ],
+      "channels": [
+        "prices"
+      ]
+    },
+    {
+      "provider": "Skyscanner",
+      "hosts": [
+        "skyscanner.net"
+      ],
+      "hotelIds": [
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1642,6 +1868,18 @@
       ]
     },
     {
+      "provider": "tiket.com",
+      "hosts": [
+        "tiket.com"
+      ],
+      "hotelIds": [
+        "novus_jiva"
+      ],
+      "channels": [
+        "prices"
+      ]
+    },
+    {
       "provider": "Travelocity.com",
       "hosts": [
         "travelocity.com"
@@ -1667,7 +1905,8 @@
         "marbella",
         "jayakarta",
         "aston_anyer",
-        "hawaii_anyer"
+        "hawaii_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1677,7 +1916,8 @@
       "provider": "Trip.com",
       "hosts": [
         "us.trip.com",
-        "trip.com"
+        "trip.com",
+        "id.trip.com"
       ],
       "hotelIds": [
         "sanghyang",
@@ -1686,7 +1926,8 @@
         "marbella",
         "jayakarta",
         "aston_anyer",
-        "hawaii_anyer"
+        "hawaii_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices",
@@ -1703,7 +1944,7 @@
         "jayakarta",
         "aston_anyer",
         "hawaii_anyer",
-        "my_pisita_anyer"
+        "novus_jiva"
       ],
       "channels": [
         "reviews"
@@ -1715,7 +1956,8 @@
         "deals.vio.com"
       ],
       "hotelIds": [
-        "sanghyang"
+        "sanghyang",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1732,7 +1974,8 @@
         "marbella",
         "jayakarta",
         "aston_anyer",
-        "hawaii_anyer"
+        "hawaii_anyer",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1763,8 +2006,9 @@
     "hawaii_anyer": [
       "Tripadvisor"
     ],
-    "my_pisita_anyer": [
-      "Tripadvisor"
+    "novus_jiva": [
+      "Tripadvisor",
+      "Trip.com"
     ]
   },
   "otaDiscoveredAt": "2026-12-01T17:29:54.690Z"

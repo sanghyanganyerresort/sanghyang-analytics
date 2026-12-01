@@ -1,6 +1,7 @@
 import "server-only";
 
 import { cache } from "react";
+import { canViewForecast } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { withPropertySupabaseCache, type AdminSupabaseClient } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
@@ -236,7 +237,9 @@ export async function getUnifiedDashboardData(params: {
       ]);
       return { nights, previous, range: { start: period_start, end: period_end }, previousRange, recent };
     }),
-    attempt("Prediksi revenue", errors, () => loadDashboardRevenueForecast(propertyId, latestDataUntil)),
+    canViewForecast(me.username)
+      ? attempt("Prediksi revenue", errors, () => loadDashboardRevenueForecast(propertyId, latestDataUntil))
+      : Promise.resolve(null),
   ]);
   const previousRevenue = revenueCharts ? previousRevenueFrom(revenueCharts, period_start, period_end) : null;
   const menuActivity = menuRows ? { ...classifyMenus(menuRows.rows, menuRows.lastDay, menuRows.rules), lastDay: menuRows.lastDay } : null;

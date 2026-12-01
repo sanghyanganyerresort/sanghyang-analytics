@@ -3,6 +3,7 @@ import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { competitorRepository } from "@/lib/market/competitor-repository";
 import { db } from "@/lib/db";
+import { fullMarketingAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 const url = (value: unknown) =>
@@ -22,7 +23,7 @@ const date = (value: unknown) =>
       ? new Date(value)
       : undefined;
 
-export function createCompetitorsHandlers(checkAccess?: MarketingApiAccessGuard) {
+export function createCompetitorsHandlers(checkAccess: MarketingApiAccessGuard = fullMarketingAccess) {
   return {
     async GET(request: Request) {
       const refused = await requireMarketingApiAccess(checkAccess);

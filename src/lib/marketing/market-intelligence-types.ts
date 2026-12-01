@@ -453,6 +453,8 @@ export interface SnRadarPromo {
   competitorOutlets?: string[];
   competitorIsLodging?: boolean;
   competitorVenues?: SnPromoVenue[];
+  /** Outlet sah tempat kompetitor (langsung atau lewat venue anaknya) aktif di Tab Kompetitor. */
+  eligibleOutlets?: OutletKey[];
   competitorRoadKm?: number | null;
   competitorHandle?: string | null;
   handle?: string;
@@ -774,6 +776,125 @@ export interface SnSocialApiResponse {
   crawledSource?: { crawledAt?: string };
 }
 
+export type SocialComparePlatform = "instagram" | "tiktok";
+export type SocialCompareAccountScope = "own_outlet" | "own_parent" | "direct" | "parent_hotel" | "none";
+
+export interface SocialComparePlatformMetrics {
+  platform: SocialComparePlatform;
+  /** Tanpa @; null bila akun belum tercatat. */
+  handle: string | null;
+  profileUrl: string | null;
+  followers: number | null;
+  /** Waktu observasi pengikut terakhir (ISO UTC). */
+  followersObservedAt: string | null;
+  profilePostsTotal: number | null;
+  /** Total postingan unik tersinkron di basis data sepanjang waktu. */
+  syncedPostsTotal: number;
+  /** Jumlah postingan tayang pada rentang from..to (WIB). */
+  postsInPeriod: number;
+  /** Tanggal postingan terawal (YYYY-MM-DD WIB). */
+  earliestPostDate: string | null;
+  /** Tanggal postingan terbaru (YYYY-MM-DD WIB). */
+  latestPostDate: string | null;
+  /** Waktu sinkronisasi terakhir (ISO UTC). */
+  lastSyncedAt: string | null;
+  /** Metrik rata-rata pada periode terpilih (null jika belum ada postingan/angka di periode). */
+  periodMetrics: {
+    avgLikes: number | null;
+    avgViews: number | null;
+    avgComments: number | null;
+    avgShares: number | null;
+    likesCounted: number;
+    viewsCounted: number;
+    commentsCounted: number;
+    /** ((avgLikes + avgComments) / followers) * 100, 2 desimal; null bila followers atau likes null. */
+    engagementRateByFollowersPct: number | null;
+    /** Rata-rata ((likes + comments + shares) / views) * 100 untuk post ber-views > 0; null bila viewsCounted = 0. */
+    engagementRateByViewsPct: number | null;
+  };
+  /** Metrik rata-rata sepanjang data tersinkron (pembanding saat periode terpilih 0 postingan). */
+  allTimeMetrics: {
+    avgLikes: number | null;
+    avgViews: number | null;
+    avgComments: number | null;
+    avgShares: number | null;
+    likesCounted: number;
+    viewsCounted: number;
+    commentsCounted: number;
+    engagementRateByFollowersPct: number | null;
+    engagementRateByViewsPct: number | null;
+  };
+}
+
+export interface SocialCompareCommentSentiment {
+  totalAllTime: number;
+  totalInPeriod: number;
+  positive: number;
+  neutral: number;
+  negative: number;
+  /** Persentase sentimen positif; null bila total = 0. */
+  positiveRatioPct: number | null;
+  /** Maksimal 5 tema teratas yang sudah lolos visibleThemes(). */
+  topThemes: Array<{ theme: string; count: number }>;
+}
+
+export interface SocialCompareSamplePost {
+  id: string;
+  platform: SocialComparePlatform;
+  postType: "reels" | "feed" | "carousel" | "tiktok_video" | "story";
+  /** Tanggal tayang (YYYY-MM-DD WIB). */
+  postedAt: string;
+  /** Permalink HTTPS terverifikasi. */
+  postUrl: string;
+  /** Potongan caption maksimal 220 karakter, bebas nama mesin AI. */
+  captionExcerpt: string;
+  /** Tautan gambar HTTPS atau null (UI memakai referrerPolicy="no-referrer" + fallback). */
+  imageUrl: string | null;
+  likes: number | null;
+  views: number | null;
+  comments: number | null;
+  shares: number | null;
+}
+
+export interface SocialCompareEntityRow {
+  /** competitorId atau "sanghyang:<outletKey>" untuk baris milik sendiri. */
+  entityId: string;
+  name: string;
+  isSanghyang: boolean;
+  compsetRole: "sanghyang" | "inti" | "benchmark" | null;
+  outlets: OutletKey[];
+  roadKm: number | null;
+  accountScope: SocialCompareAccountScope;
+  /** Terisi jika accountScope === "parent_hotel". */
+  parentHotelName: string | null;
+  instagram: SocialComparePlatformMetrics;
+  tiktok: SocialComparePlatformMetrics;
+  commentSentiment: SocialCompareCommentSentiment;
+  /** Maksimal 5 postingan terbaru per entitas (3 saat outlet="all"). */
+  latestPosts: SocialCompareSamplePost[];
+}
+
+export interface CompetitorSocialComparison {
+  outlet: OutletChoice;
+  outletLabel: string;
+  range: { from: string; to: string; label: string };
+  generatedAt: string;
+  /** Baris pembanding utama milik Sanghyang (1 baris untuk outlet spesifik; semua 6 outlet saat outlet="all"). */
+  sanghyangRows: SocialCompareEntityRow[];
+  /** Baris kompetitor aktif pada outlet terpilih, diurutkan: akun langsung aktif dulu -> pengikut IG desc -> parent_hotel -> tanpa akun. */
+  competitorRows: SocialCompareEntityRow[];
+  /** Ringkasan posisi Sanghyang vs median kompetitor berdata di outlet aktif (hanya dari data nyata; null bila < 1 pembanding). */
+  benchmarks: {
+    competitorsWithIgData: number;
+    competitorsWithTikTokData: number;
+    competitorsTotal: number;
+    medianCompetitorIgFollowers: number | null;
+    medianCompetitorIgPostsInPeriod: number | null;
+    medianCompetitorIgAvgLikesPeriod: number | null;
+    medianCompetitorIgErFollowersPeriodPct: number | null;
+  };
+}
+
 export interface SnGeneratedDraft {
   generatedAt?: string;
   competitorContext?: {
@@ -798,13 +919,6 @@ export interface SnGeneratedDraft {
     caption: string;
     soundTrend: string;
     callToAction: string;
-    hashtags?: string[];
-  };
-  carousel?: {
-    headline: string;
-    slides?: { slideNo: number; title: string; description: string; visualNote: string }[];
-    caption: string;
-    promoOffer: string;
     hashtags?: string[];
   };
 }
@@ -1279,6 +1393,19 @@ export function sanitizeStrategyText(text: string): string {
     .replace(/\s+dan\s+di\s+halaman\s+Omset,\s*Target\s+dan\s+Strategy\b/gi, " dan di bagian Radar Promo di bawah")
     .replace(/\bhalaman\s+Omset,\s*Target\s+dan\s+Strategy\b/gi, "bagian Radar Promo di bawah")
     .replace(/\b(?:data\s+)?omset\b/gi, "kinerja pasar")
+    .replace(/\s*\(\s*selisih[^)]*?\bTPK\s*BPS\b[^)]*\)/gi, "")
+    .replace(/,\s*selisih[^.;)]*?\bTPK\s*BPS\b/gi, "")
+    .replace(/\s+(?:vs\.?|dibanding(?:kan)?|terhadap)\s+TPK\s*BPS(?:\s+Banten)?\b/gi, "")
+    .replace(/\bRilis\s+BPS(?:\s+Banten)?(?:\s+TPK(?:\s+hotel(?:\s+bintang)?)?)?\b/gi, "")
+    .replace(/\bTPK\s*BPS(?:\s+Banten)?\b/gi, "")
+    .replace(/\bBPS\s+Banten\b/gi, "")
+    .replace(/\bpangsa\s+pasar\b/gi, "posisi pasar")
+    .replace(/\bmarket\s+cap\b/gi, "segmen pasar")
+    .replace(/\bindeks\s+(?:posisi\s+)?harga\b/gi, "posisi tarif")
+    .replace(/\bkompetitor\s+inti\b/gi, "kompetitor")
+    .replace(/\btitik\s+acuan\b/gi, "properti Sanghyang")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([.,;:])/g, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -1376,43 +1503,71 @@ function outletsInOrder(outlets: Iterable<string>): OutletKey[] {
   return OUTLET_KEYS.filter((k) => set.has(k));
 }
 
+function allowedOutletsFor(p: SnRadarPromo): OutletKey[] {
+  if (Array.isArray(p.eligibleOutlets)) return outletsInOrder(p.eligibleOutlets);
+  const base = p.competitorOutlets ?? [];
+  if (!p.competitorIsLodging) return outletsInOrder(base);
+  const fromVenues = (p.competitorVenues ?? []).flatMap((v) => v.outlets);
+  return outletsInOrder([...base, ...fromVenues]);
+}
+
 /**
  * Menentukan outlet Sanghyang yang relevan untuk promo kompetitor (nama venue di judul -> kata kunci -> kategori),
+ * dibatasi ke outlet aktif kompetitor tersebut (langsung atau lewat venue anak hotel per ADR-014),
  * setara 100% dengan `promoOutlets()` di `lib/market/outlet-filters.ts`.
  */
 export function promoOutletsFor(p: SnRadarPromo): OutletKey[] {
-  if (p.outlet && isOutletKey(p.outlet)) return [p.outlet];
-  if (!Array.isArray(p.competitorOutlets) || p.competitorOutlets.length === 0) return [];
+  if (p.outlet && isOutletKey(p.outlet)) {
+    if (Array.isArray(p.eligibleOutlets) && !p.eligibleOutlets.includes(p.outlet)) return [];
+    return [p.outlet];
+  }
+  const allowed = allowedOutletsFor(p);
+  if (allowed.length === 0) return [];
+  const allowedSet = new Set<OutletKey>(allowed);
+
   let tokens = tokensOf(p.title);
   const hotelTokens = tokensOf(p.competitorName);
   const hotelAt = phraseAt(tokens, hotelTokens);
   if (hotelAt >= 0) tokens = [...tokens.slice(0, hotelAt), ...tokens.slice(hotelAt + hotelTokens.length)];
 
-  const venueOutlets = new Set<string>();
+  const venueOutlets = new Set<OutletKey>();
   for (const venue of p.competitorVenues ?? []) {
     const words = venueWords(venue.name, p.competitorName);
     if (!venueNamed(words, tokens)) continue;
-    venue.outlets.forEach((o) => venueOutlets.add(o));
+    for (const o of venue.outlets) {
+      if (isOutletKey(o) && allowedSet.has(o)) venueOutlets.add(o);
+    }
     tokens = tokens.filter((w) => !words.includes(w));
   }
   const keywords = OUTLET_KEYS.filter((k) => PROMO_KEYWORDS[k].some((kw) => phraseAt(tokens, kw.split(" ")) >= 0));
+  const allowedKeywords = keywords.filter((k) => allowedSet.has(k));
 
   if (p.competitorIsLodging) {
+    const allowedCategory = categoryOutlets(p.category, true).filter((k) => allowedSet.has(k));
+    const baseRegistry = outletsInOrder(p.competitorOutlets ?? []).filter((k) => allowedSet.has(k));
+    const fallback = baseRegistry.length > 0 ? baseRegistry : allowed;
+
     if (venueOutlets.size > 0) {
-      const atVenue = keywords.filter((k) => venueOutlets.has(k));
-      if (atVenue.length > 0) return outletsInOrder([...atVenue, ...keywords.filter((k) => k === "resort")]);
-      return keywords.length > 0 ? keywords : outletsInOrder(venueOutlets);
+      const atVenue = allowedKeywords.filter((k) => venueOutlets.has(k));
+      if (atVenue.length > 0) return outletsInOrder([...atVenue, ...allowedKeywords.filter((k) => k === "resort")]);
+      if (allowedKeywords.length > 0) return allowedKeywords;
+      return outletsInOrder(venueOutlets);
     }
-    return keywords.length > 0 ? keywords : categoryOutlets(p.category, true);
+    if (allowedKeywords.length > 0) return allowedKeywords;
+    if (allowedCategory.length > 0) return allowedCategory;
+    return fallback;
   }
-  const registry = outletsInOrder(p.competitorOutlets);
+
   const wanted = keywords.length > 0 ? keywords : categoryOutlets(p.category, false);
-  const narrowed = registry.filter((k) => wanted.includes(k));
-  return narrowed.length > 0 ? narrowed : registry;
+  const narrowed = allowed.filter((k) => wanted.includes(k));
+  return narrowed.length > 0 ? narrowed : allowed;
 }
 
 export function promoMatchesOutletKey(p: SnRadarPromo, outlet: string): boolean {
-  if (outlet === "all") return true;
+  if (outlet === "all") {
+    if (Array.isArray(p.eligibleOutlets)) return p.eligibleOutlets.length > 0;
+    return true;
+  }
   if (!isOutletKey(outlet)) return false;
   return promoOutletsFor(p).includes(outlet);
 }
@@ -1789,7 +1944,7 @@ export function buildOutletActionPlan(summary: SnSummary, outletKey: string): Sn
     const lowRoom = stay.roomTypesByShare.length > 1 ? stay.roomTypesByShare[stay.roomTypesByShare.length - 1] : null;
     plan.push({
       factor: "Operasional",
-      finding: `Okupansi VHP ${Math.round(resortOccPct)}% (${stay.nightsObserved} malam${stay.tpkGapPts !== null ? `, selisih ${stay.tpkGapPts >= 0 ? "+" : ""}${Math.round(stay.tpkGapPts)} poin vs TPK BPS` : ""}); segmen OTA ${Math.round(stay.segmentMixPct.ota)}%, Walk-In ${Math.round(stay.segmentMixPct.walkIn)}%, FIT ${Math.round(stay.segmentMixPct.fit)}%${topRoom && lowRoom ? `; terpadat ${topRoom.name}, terendah ${lowRoom.name}` : ""}.`,
+      finding: `Okupansi VHP ${Math.round(resortOccPct)}% (${stay.nightsObserved} malam); segmen OTA ${Math.round(stay.segmentMixPct.ota)}%, Walk-In ${Math.round(stay.segmentMixPct.walkIn)}%, FIT ${Math.round(stay.segmentMixPct.fit)}%${topRoom && lowRoom ? `; terpadat ${topRoom.name}, terendah ${lowRoom.name}` : ""}.`,
       action:
         stay.segmentMixPct.ota >= 50
           ? `Kurangi ketergantungan OTA dengan paket reservasi langsung hari biasa (nilai tambah sarapan/Hot Spring Aquamedic) khusus tipe kamar berokupansi rendah${lowRoom ? ` (${lowRoom.name})` : ""}.`
@@ -1921,16 +2076,7 @@ export function buildOutletActionPlan(summary: SnSummary, outletKey: string): Sn
     });
   }
 
-  if (outletKey === "resort") {
-    const market = summary.outletMarketShare?.resort;
-    if (market?.marketSharePercentage != null) {
-      plan.push({
-        factor: "Pasar",
-        finding: `Perkiraan pangsa pasar kamar ${market.marketSharePercentage.toLocaleString("id-ID")}% (${market.marketRank}).`,
-        action: "Kejar okupansi hari biasa lewat paket menginap yang menonjolkan fasilitas khas dan pemesanan langsung di situs resmi.",
-      });
-    }
-  } else {
+  if (outletKey !== "resort") {
     const ranges = rivals
       .map((c) => summary.competitorMenus?.[c.name]?.range)
       .filter((r): r is { min: number; max: number } => Boolean(r));

@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, RefreshCw, Upload } from "lucide-react";
-import { SkeuoCard, StatusPill } from "@/components/skeuo/ui";
+import { StatusPill } from "@/components/skeuo/ui";
 import { syncTikTokAdsFromApi, uploadTikTokAdsReport } from "@/lib/actions/tiktok-ads";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeWIB, rangeText } from "@/lib/format-date";
@@ -45,6 +45,8 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
   const totals = summary.totals;
   const lowBalance = account !== null && account.balance !== null && account.balance <= 0;
   const activeNoAdsCount = summary.campaignStats.filter((c) => c.status === "ENABLE" && !c.hasAds).length;
+  const hasCampaignData =
+    summary.campaignStats.length > 0 || summary.dailyInPeriod.length > 0 || Boolean(data.latestDataDay);
 
   function handleUpload(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -71,10 +73,53 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
     });
   }
 
+  const uploadFormBody = (
+    <>
+      <p className="text-sm text-navy-600">
+        Ekspor laporan harian per kampanye (.csv atau .xlsx, maks 5 MB) dari TikTok Ads Manager. Tanggal yang sudah ada otomatis
+        diperbarui tanpa dobel.
+      </p>
+
+      <form onSubmit={handleUpload} className="mt-3 flex flex-wrap items-center gap-3">
+        <label className="flex min-h-11 flex-1 cursor-pointer items-center justify-between gap-2 rounded-xl border border-cream-300 bg-cream-50 px-3 text-sm text-navy-800">
+          <span className="truncate">{selectedFile || "Pilih file laporan (.csv / .xlsx)..."}</span>
+          <input
+            type="file"
+            name="report"
+            accept=".csv,.xlsx"
+            className="sr-only"
+            onChange={(e) => setSelectedFile(e.target.files?.[0]?.name ?? "")}
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={pending || !data.schemaReady}
+          className="skeuo-pill-dark inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-sm font-semibold hover:brightness-110 disabled:opacity-60"
+        >
+          <Upload className="h-4 w-4" aria-hidden />
+          {pending ? "Menyimpan..." : "Unggah laporan"}
+        </button>
+      </form>
+
+      {feedback?.ok && (
+        <p role="status" className="mt-3 flex items-center gap-2 text-sm font-medium text-emerald-700">
+          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden />
+          {feedback.ok}
+        </p>
+      )}
+      {feedback?.error && (
+        <p role="alert" className="mt-3 flex items-center gap-2 text-sm font-medium text-red-700">
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
+          {feedback.error}
+        </p>
+      )}
+    </>
+  );
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {!data.schemaReady && data.schemaMessage && (
-        <SkeuoCard className="border border-amber-300 bg-amber-50">
+        <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4">
           <div className="flex items-start gap-2.5 text-amber-950">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
             <div>
@@ -82,7 +127,7 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
               <p className="mt-1 text-sm">{data.schemaMessage}</p>
             </div>
           </div>
-        </SkeuoCard>
+        </div>
       )}
 
       {/* Baris status akun & saldo, selaras dengan AdsBalanceLine di Google Ads */}
@@ -119,14 +164,14 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
             </button>
           ) : (
             <span className="inline-flex items-center rounded-full border border-cream-300 bg-white px-3 py-1 text-xs font-medium text-navy-700">
-              Menunggu Developer App TikTok untuk tarikan otomatis server
+              Pembaruan via unggah laporan
             </span>
           )}
         </div>
       </div>
 
       {/* Ringkasan KPI periode */}
-      <SkeuoCard>
+      <section className="border-t border-cream-200 pt-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h2 className="text-xl font-semibold text-navy-900">Ringkasan TikTok Ads</h2>
@@ -141,8 +186,9 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
           <div className="mt-4 rounded-xl border border-cream-200 bg-cream-50 p-4">
             <p className="text-xl font-semibold text-navy-500">Belum ada data</p>
             <p className="mt-1 text-sm text-navy-700">
-              Belum ada tayangan atau biaya iklan TikTok pada rentang {rangeText(summary.periodStart, summary.periodEnd)}. Unggah file ekspor
-              laporan harian dari TikTok Ads Manager di bawah, atau geser periode tanggal ke November untuk melihat hasil kampanye sebelumnya.
+              {data.latestDataDay
+                ? `Belum ada tayangan atau biaya iklan TikTok pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}. Unggah file ekspor laporan harian dari TikTok Ads Manager di bawah, atau geser periode tanggal ke sekitar ${formatDateID(data.latestDataDay)} untuk melihat hasil kampanye terakhir yang tercatat.`
+                : `Belum ada tayangan atau biaya iklan TikTok pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}. Unggah file ekspor laporan harian dari TikTok Ads Manager di bawah untuk mulai mencatat kinerja iklan.`}
             </p>
           </div>
         ) : (
@@ -186,10 +232,10 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
             )}
           </>
         )}
-      </SkeuoCard>
+      </section>
 
       {/* Daftar kampanye */}
-      <SkeuoCard>
+      <section className="border-t border-cream-200 pt-4">
         <h3 className="text-lg font-semibold text-navy-900">Daftar Kampanye TikTok</h3>
         {summary.campaignStats.length === 0 ? (
           <p className="mt-2 text-sm text-navy-600">Belum ada data kampanye tersimpan.</p>
@@ -309,11 +355,11 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
             </div>
           </>
         )}
-      </SkeuoCard>
+      </section>
 
       {/* Rincian harian bila ada aktivitas pada rentang terpilih */}
       {summary.dailyInPeriod.length > 0 && (
-        <SkeuoCard>
+        <section className="border-t border-cream-200 pt-4">
           <h3 className="text-lg font-semibold text-navy-900">Rincian Harian TikTok Ads</h3>
           <div className="mt-3 space-y-2 md:hidden">
             {summary.dailyInPeriod.map((d) => {
@@ -369,51 +415,31 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
               </tbody>
             </table>
           </div>
-        </SkeuoCard>
+        </section>
       )}
 
-      {/* Formulir unggah laporan ekspor TikTok Ads Manager */}
-      <SkeuoCard>
-        <h3 className="text-lg font-semibold text-navy-900">Unggah Laporan TikTok Ads Manager</h3>
-        <p className="mt-1 text-sm text-navy-600">
-          Ekspor laporan harian per kampanye (.csv atau .xlsx, maks 5 MB) dari TikTok Ads Manager. Tanggal yang sudah ada otomatis
-          diperbarui tanpa dobel.
-        </p>
-
-        <form onSubmit={handleUpload} className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex min-h-11 flex-1 cursor-pointer items-center justify-between gap-2 rounded-xl border border-cream-300 bg-cream-50 px-3 text-sm text-navy-800">
-            <span className="truncate">{selectedFile || "Pilih file laporan (.csv / .xlsx)…"}</span>
-            <input
-              type="file"
-              name="report"
-              accept=".csv,.xlsx"
-              className="sr-only"
-              onChange={(e) => setSelectedFile(e.target.files?.[0]?.name ?? "")}
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={pending || !data.schemaReady}
-            className="skeuo-pill-dark inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-sm font-semibold hover:brightness-110 disabled:opacity-60"
-          >
-            <Upload className="h-4 w-4" aria-hidden />
-            {pending ? "Menyimpan…" : "Unggah laporan"}
-          </button>
-        </form>
-
-        {feedback?.ok && (
-          <p role="status" className="mt-3 flex items-center gap-2 text-sm font-medium text-emerald-700">
-            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden />
-            {feedback.ok}
-          </p>
+      {/* Formulir unggah laporan ekspor TikTok Ads Manager: terlipat saat data kampanye sudah ada */}
+      <section className="border-t border-cream-200 pt-4">
+        {hasCampaignData ? (
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold text-navy-900">
+              <span className="inline-flex items-center gap-2">
+                <Upload className="h-4 w-4 text-navy-700" aria-hidden />
+                Unggah Laporan TikTok Ads Manager
+              </span>
+              <span className="text-xs font-medium text-navy-600 underline-offset-2 group-hover:underline">
+                Buka formulir (.csv / .xlsx)
+              </span>
+            </summary>
+            <div className="mt-3">{uploadFormBody}</div>
+          </details>
+        ) : (
+          <div>
+            <h3 className="text-lg font-semibold text-navy-900">Unggah Laporan TikTok Ads Manager</h3>
+            <div className="mt-1">{uploadFormBody}</div>
+          </div>
         )}
-        {feedback?.error && (
-          <p role="alert" className="mt-3 flex items-center gap-2 text-sm font-medium text-red-700">
-            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
-            {feedback.error}
-          </p>
-        )}
-      </SkeuoCard>
+      </section>
     </div>
   );
 }

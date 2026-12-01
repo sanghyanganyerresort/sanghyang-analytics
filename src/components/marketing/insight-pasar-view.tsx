@@ -1,26 +1,14 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
   Building2,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Copy,
   ExternalLink,
-  FileDown,
   Loader2,
   MapPin,
   Newspaper,
-  ShieldCheck,
-  Sparkles,
-  Star,
-  Target,
   ThumbsUp,
   X,
 } from "lucide-react";
@@ -35,38 +23,61 @@ import {
   formatMarketingClientError,
   groupPromosByCompetitor,
   isPromoEvent,
-  knowledgeAnalysisOriginText,
   marketingApiErrorFromResponse,
   ownPromoMatchesOutletKey,
   ownPromoSourceSummary,
   promoMatchesOutletKey,
+  sanitizePublicText,
   sentimentVerdict,
+  type CompetitorSocialComparison,
   type OutletChoice,
   type SnNewsItem,
   type SnOutletInfo,
   type SnOutletMatrix,
-  type SnSourceRef,
+  type SnRadarPromo,
   type SnSummary,
 } from "@/lib/marketing/market-intelligence-types";
+import {
+  activeUnifiedMarketingTabKey,
+  buildMarketingQueryHref,
+  buildUnifiedMarketingTabs,
+} from "@/lib/marketing/marketing-nav";
 import { cn } from "@/lib/utils";
-import { SnExtensionPanel, useSocialExtensionSync } from "./sn-extension-panel";
+import { SnEntityHeader, type SnEntityHeaderMetric, type SnEntityHeaderVerdict } from "./sn-entity-header";
+import { useSocialExtensionSync } from "./sn-extension-panel";
+import { SnInsightOverview, type OverviewTargetTab } from "./sn-insight-overview";
+import { SnMarketRail } from "./sn-market-rail";
 import {
   SnComparisonCard,
   SnFnbMatrixSection,
-  SnHeadToHeadNarrative,
-  SnMarketSharePanel,
   SnResortMatrixSection,
-  SnWeeklyActions,
 } from "./sn-market-steps";
 import { SnMethodologyView } from "./sn-methodology-view";
-import { SnOutletSelector } from "./sn-outlet-selector";
-import { SnPromoTable } from "./sn-promo-table";
-import { SnLastUpdateDetails, SnUpdateAllButton } from "./sn-update-all";
+import { SnPromoFeedList } from "./sn-promo-table";
+import { SnUnderlineTabs } from "./sn-underline-tabs";
 
-export type InsightSubTab = "ringkasan" | "kata-tamu" | "kompetitor" | "harga" | "promo" | "langkah";
+export type InsightSubTab = "ringkasan" | "kata-tamu" | "kompetitor" | "harga" | "promo" | "berita" | "langkah";
 
 const REVIEW_PAGE_SIZE = 15;
 const NEWS_FIRST_PAGE = 8;
+
+const OUTLINE_PILL_BASE =
+  "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap";
+
+function outlinePillClass(active: boolean): string {
+  return cn(
+    OUTLINE_PILL_BASE,
+    active
+      ? "border-navy-900 bg-navy-900 text-white"
+      : "border-cream-300 bg-white text-navy-700 hover:border-navy-600 hover:text-navy-900",
+  );
+}
+
+function safeHttpsUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  return /^https:\/\//i.test(trimmed) ? trimmed : null;
+}
 
 function parseFileName(contentDisposition: string | null, fallback: string): string {
   const header = contentDisposition ?? "";
@@ -118,7 +129,7 @@ function newsEventDays(n: SnNewsItem): string | null {
   if (!n.eventStart) return null;
   const start = fmtDateShort(n.eventStart);
   const end = n.eventEnd ? fmtDateShort(n.eventEnd) : null;
-  return end && end !== start ? `${start} – ${end}` : start;
+  return end && end !== start ? `${start} - ${end}` : start;
 }
 
 function newsPlaceLabel(n: SnNewsItem): string | null {
@@ -135,15 +146,26 @@ export function InsightPasarView({
   isCustomRange,
   activeSubTab,
   initialOutlet,
+  socialCompareInitialData,
+  allowRestrictedTabs = true,
 }: {
   startDate: string;
   endDate: string;
   isCustomRange: boolean;
   activeSubTab: InsightSubTab;
   initialOutlet?: string;
+  /** Opsional untuk uji unit/SSR tab Ringkasan. */
+  socialCompareInitialData?: CompetitorSocialComparison | null;
+  /** False bagi pengguna non-farras: menghapus tab Kompetitor, Berita, Iklan, dan Strategy dari DOM. */
+  allowRestrictedTabs?: boolean;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const baseSubTab = activeSubTab === "langkah" ? "berita" : activeSubTab;
+  const normalizedSubTab =
+    !allowRestrictedTabs && (baseSubTab === "kompetitor" || baseSubTab === "berita")
+      ? "ringkasan"
+      : baseSubTab;
   const [mainView, setMainView] = useState<"insight" | "methodology">("insight");
   const urlOutletRaw = searchParams.get("outlet") ?? initialOutlet;
   const urlOutlet: OutletChoice = OUTLET_TABS.some((t) => t.key === urlOutletRaw)
@@ -157,14 +179,14 @@ export function InsightPasarView({
   const [error, setError] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
-  const [showExecutiveSummary, setShowExecutiveSummary] = useState(false);
   const [channelFilter, setChannelFilter] = useState<"all" | "google" | "ota">("all");
   const [sentimentFilter, setSentimentFilter] = useState<"all" | "positive" | "neutral" | "negative">("all");
   const [reviewScopeOverride, setReviewScopeOverride] = useState<"auto" | "period" | "all-time">("auto");
   const [reviewLimit, setReviewLimit] = useState(REVIEW_PAGE_SIZE);
   const [selectedAspect, setSelectedAspect] = useState<string | null>(null);
   const [selectedCompetitorId, setSelectedCompetitorId] = useState<string>("all-competitors");
-  const [copiedFindingId, setCopiedFindingId] = useState<string | null>(null);
+  const [promoKindFilter, setPromoKindFilter] = useState<"all" | "promo" | "event">("all");
+  const [promoCompetitorFilter, setPromoCompetitorFilter] = useState<string>("all");
   const [showAllNews, setShowAllNews] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -218,35 +240,53 @@ export function InsightPasarView({
   const activeOutlet = useMemo(() => outlets.find((o) => o.key === selectedOutlet), [outlets, selectedOutlet]);
   const selectedOutletLabel = OUTLET_TABS.find((t) => t.key === selectedOutlet)?.label ?? "Semua Outlet";
 
+  const insightSubTabHref = useCallback(
+    (tab: OverviewTargetTab | InsightSubTab) => {
+      const range = { isCustomRange, startDate, endDate };
+      if (tab === "sosmed") {
+        return buildMarketingQueryHref(
+          { bagian: "media-sosial", lihat: selectedOutlet, tab: "kompetitor" },
+          range,
+        );
+      }
+      const normalized = tab === "langkah" ? "berita" : tab;
+      const safeTarget =
+        !allowRestrictedTabs && (normalized === "kompetitor" || normalized === "berita")
+          ? "ringkasan"
+          : normalized;
+      return buildMarketingQueryHref(
+        { bagian: "insight-pasar", lihat: safeTarget, outlet: selectedOutlet },
+        range,
+      );
+    },
+    [selectedOutlet, isCustomRange, startDate, endDate, allowRestrictedTabs],
+  );
+
+  const handleSelectSubTab = useCallback(
+    (tab: OverviewTargetTab | InsightSubTab) => {
+      router.push(insightSubTabHref(tab), { scroll: false });
+    },
+    [router, insightSubTabHref],
+  );
+
   const handleSelectOutlet = (key: OutletChoice) => {
     setOutletOverride({ base: urlOutlet, value: key });
     setSelectedAspect(null);
     setReviewScopeOverride("auto");
     setSelectedCompetitorId("all-competitors");
+    setPromoCompetitorFilter("all");
     setReviewLimit(REVIEW_PAGE_SIZE);
     setShowAllNews(false);
 
     const next = new URLSearchParams(searchParams.toString());
     next.set("bagian", "insight-pasar");
-    next.set("lihat", activeSubTab);
+    next.set("lihat", normalizedSubTab);
     next.set("outlet", key);
     if (isCustomRange) {
       next.set("startDate", startDate);
       next.set("endDate", endDate);
     }
     router.replace(`/marketing?${next.toString()}`, { scroll: false });
-  };
-
-  const strategyHref = (subTab: "rekomendasi" | "radar") => {
-    const params = new URLSearchParams();
-    params.set("bagian", "strategy");
-    params.set("lihat", subTab);
-    params.set("outlet", selectedOutlet);
-    if (isCustomRange) {
-      params.set("startDate", startDate);
-      params.set("endDate", endDate);
-    }
-    return `/marketing?${params.toString()}`;
   };
 
   const otaProviders = useMemo(
@@ -385,59 +425,95 @@ export function InsightPasarView({
   }, [selectedOutlet, activeComparisons]);
 
   const ownEvidence = selectedOutlet !== "all" ? data?.ownEvidence?.[selectedOutlet] ?? null : null;
-  const narrative = data?.outletAnalyses?.[selectedOutlet]?.headToHeadNarrative ?? null;
-  const narrativeSources = useMemo<SnSourceRef[]>(() => {
-    const map = new Map<string, SnSourceRef>();
-    for (const comp of [ownEvidence, ...outletComparisons]) {
-      if (!comp?.evidence) continue;
-      const points = [
-        ...(comp.evidence.observed ?? []),
-        ...(comp.evidence.strengths ?? []),
-        ...(comp.evidence.gaps ?? []),
-        ...(comp.evidence.opportunities ?? []),
-      ];
-      for (const pt of points) {
-        for (const src of pt.sources ?? []) {
-          const k = src.url ?? src.label;
-          if (k && !map.has(k)) map.set(k, src);
-        }
+
+  const roadKmByCompName = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of data?.compsetAudit?.[selectedOutlet]?.used ?? []) {
+      if (typeof r.roadKm === "number" && Number.isFinite(r.roadKm)) {
+        map.set(r.name, r.roadKm);
       }
     }
-    return [...map.values()].slice(0, 12);
-  }, [ownEvidence, outletComparisons]);
-
-  const marketData = data?.outletMarketShare?.[selectedOutlet] ?? null;
+    return map;
+  }, [data?.compsetAudit, selectedOutlet]);
 
   const ownPromos = useMemo(() => {
-    const custom = Boolean(data?.range?.custom);
-    const raw = (data?.ownPromos ?? []).filter(
-      (p) => ownPromoMatchesOutletKey(p, selectedOutlet) && (custom || p.status !== "expired"),
-    );
+    const raw = (data?.ownPromos ?? [])
+      .filter((p) => ownPromoMatchesOutletKey(p, selectedOutlet))
+      .map((p) => ({ ...p, isOwn: true }));
     return {
       promos: raw.filter((p) => !isPromoEvent(p)),
       events: raw.filter((p) => isPromoEvent(p)),
     };
-  }, [data?.ownPromos, data?.range?.custom, selectedOutlet]);
+  }, [data?.ownPromos, selectedOutlet]);
 
   const rivalPromos = useMemo(() => {
-    const custom = Boolean(data?.range?.custom);
     const raw = (data?.competitorSocialRadar ?? []).filter(
-      (p) => !p.isOwn && promoMatchesOutletKey(p, selectedOutlet) && (custom || p.status !== "expired"),
+      (p) => !p.isOwn && promoMatchesOutletKey(p, selectedOutlet),
     );
     const ordered = (items: typeof raw) => groupPromosByCompetitor(items).flatMap((g) => g.promos);
     return {
       promos: ordered(raw.filter((p) => !isPromoEvent(p))),
       events: ordered(raw.filter((p) => isPromoEvent(p))),
     };
-  }, [data?.competitorSocialRadar, data?.range?.custom, selectedOutlet]);
+  }, [data?.competitorSocialRadar, selectedOutlet]);
 
-  const weeklyFindings = useMemo(
-    () =>
-      selectedOutlet === "all"
-        ? outlets.flatMap((o) => o.findings.map((f) => ({ ...f, outletName: o.name })))
-        : activeOutlet?.findings ?? [],
-    [outlets, activeOutlet, selectedOutlet],
-  );
+  const ownPromosByKind = useMemo<SnRadarPromo[]>(() => {
+    const items: SnRadarPromo[] = [];
+    if (promoKindFilter !== "event") items.push(...ownPromos.promos);
+    if (promoKindFilter !== "promo") items.push(...ownPromos.events);
+    return items;
+  }, [ownPromos, promoKindFilter]);
+
+  const rivalPromosByKind = useMemo<SnRadarPromo[]>(() => {
+    const items: SnRadarPromo[] = [];
+    if (promoKindFilter !== "event") items.push(...rivalPromos.promos);
+    if (promoKindFilter !== "promo") items.push(...rivalPromos.events);
+    return items;
+  }, [rivalPromos, promoKindFilter]);
+
+  const rivalPromoCompetitors = useMemo(() => {
+    const counts = new Map<string, { filtered: number; total: number }>();
+    for (const p of [...rivalPromos.promos, ...rivalPromos.events]) {
+      const name = p.competitorName?.trim();
+      if (!name) continue;
+      const entry = counts.get(name) ?? { filtered: 0, total: 0 };
+      entry.total += 1;
+      counts.set(name, entry);
+    }
+    for (const p of rivalPromosByKind) {
+      const name = p.competitorName?.trim();
+      if (!name) continue;
+      const entry = counts.get(name) ?? { filtered: 0, total: 0 };
+      entry.filtered += 1;
+      counts.set(name, entry);
+    }
+    return [...counts.entries()]
+      .map(([name, c]) => ({ name, count: c.filtered, totalCount: c.total }))
+      .sort((a, b) => b.count - a.count || b.totalCount - a.totalCount || a.name.localeCompare(b.name, "id"));
+  }, [rivalPromos, rivalPromosByKind]);
+
+  const activePromoSelection =
+    promoCompetitorFilter === "all" || promoCompetitorFilter === "own"
+      ? promoCompetitorFilter
+      : rivalPromoCompetitors.some((c) => c.name === promoCompetitorFilter)
+        ? promoCompetitorFilter
+        : "all";
+
+  const isPromoCompareMode = activePromoSelection !== "all" && activePromoSelection !== "own";
+  const compareCompetitorName = isPromoCompareMode ? activePromoSelection : null;
+
+  const ownPromoTotal = ownPromos.promos.length + ownPromos.events.length;
+  const rivalPromoTotal = rivalPromos.promos.length + rivalPromos.events.length;
+
+  const filteredPromoFeed = useMemo<SnRadarPromo[]>(() => {
+    if (activePromoSelection === "own") return ownPromosByKind;
+    return [...ownPromosByKind, ...rivalPromosByKind];
+  }, [activePromoSelection, ownPromosByKind, rivalPromosByKind]);
+
+  const compareRivalItems = useMemo<SnRadarPromo[]>(() => {
+    if (!compareCompetitorName) return [];
+    return rivalPromosByKind.filter((p) => p.competitorName === compareCompetitorName);
+  }, [rivalPromosByKind, compareCompetitorName]);
 
   const outletNews = useMemo(() => {
     const list = data?.news ?? [];
@@ -446,16 +522,6 @@ export function InsightPasarView({
   }, [data?.news, selectedOutlet]);
 
   const visibleNews = showAllNews ? outletNews : outletNews.slice(0, NEWS_FIRST_PAGE);
-
-  const handleCopyFinding = async (text: string, id: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedFindingId(id);
-      window.setTimeout(() => setCopiedFindingId((curr) => (curr === id ? null : curr)), 2000);
-    } catch {
-      setActionMsg("Teks aksi tidak dapat disalin otomatis. Pilih teksnya lalu salin manual.");
-    }
-  };
 
   const handleDownloadPdf = async () => {
     if (!data) return;
@@ -499,7 +565,6 @@ export function InsightPasarView({
       : activeMatrix
         ? [activeMatrix]
         : [];
-  const audit = data?.compsetAudit?.[selectedOutlet];
 
   if (mainView === "methodology" && data?.outletMarketShare) {
     return (
@@ -512,933 +577,669 @@ export function InsightPasarView({
     );
   }
 
-  const showAll = activeSubTab === "ringkasan";
   const lastSyncText = data?.syncStatus?.lastSyncAt
     ? `${new Date(data.syncStatus.lastSyncAt).toLocaleString("id-ID", {
         dateStyle: "medium",
         timeStyle: "short",
         timeZone: "Asia/Jakarta",
       })} WIB`
-    : "belum ada catatan";
+    : "Belum ada catatan";
+
+  const totalReviewsText = data?.syncStatus
+    ? `${data.syncStatus.totalReviews.toLocaleString("id-ID")} ulasan tercatat (${data.syncStatus.verifiedReviews.toLocaleString("id-ID")} bersumber)`
+    : null;
+
+  const headerRating =
+    selectedOutlet === "all" ? data?.sanghyang?.rating ?? null : activeOutlet?.rating ?? null;
+  const headerReviewCount =
+    selectedOutlet === "all" ? data?.sanghyang?.reviewCount ?? null : activeOutlet?.reviewCount ?? null;
+  const headerRatingCaption =
+    headerReviewCount !== null ? `${headerReviewCount.toLocaleString("id-ID")} ulasan Google` : null;
+
+  const headerVerdict: SnEntityHeaderVerdict | null = data
+    ? {
+        label: guestSummary.verdict.label,
+        detail: guestSummary.verdict.pct !== null ? `${guestSummary.verdict.pct}% memuji` : undefined,
+        tone: guestSummary.verdict.tone,
+      }
+    : null;
+
+  const headerMetrics: SnEntityHeaderMetric[] = [
+    { label: "Ulasan", value: data ? guestSummary.total.toLocaleString("id-ID") : "-" },
+    { label: "Kompetitor", value: data ? outletComparisons.length.toLocaleString("id-ID") : "-" },
+    {
+      label: "Promo",
+      value: data ? `${ownPromoTotal} / ${rivalPromoTotal}` : "-",
+      hint: "Sanghyang / Kompetitor",
+    },
+    { label: "Berita", value: data ? outletNews.length.toLocaleString("id-ID") : "-" },
+  ];
+
+  const unifiedTabItems = buildUnifiedMarketingTabs({
+    outlet: selectedOutlet,
+    isCustomRange,
+    startDate,
+    endDate,
+    allowRestrictedTabs,
+  });
+  const activeUnifiedTabKey = activeUnifiedMarketingTabKey("insight-pasar", normalizedSubTab);
+
+  const periodDisplay = data?.range?.label ?? `${fmtDateShort(startDate)} - ${fmtDateShort(endDate)}`;
 
   return (
-    <div className="space-y-4">
-      {/* Header Utama: Insight Pasar Sanghyang Analytics */}
-      <SkeuoCard className="space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-cream-300 pb-4">
-          <div className="min-w-0 space-y-1.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-navy-500">
-              Data Pasar Multi-Outlet · Anyer–Carita
-            </p>
-            <h2 className="text-2xl font-bold text-navy-900">Insight Pasar</h2>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-navy-600">
-              <span>
-                Periode:{" "}
-                <strong className="text-navy-900">
-                  {data?.range?.label ?? `${fmtDateShort(startDate)} – ${fmtDateShort(endDate)}`}
-                </strong>
-              </span>
-              {data?.syncStatus && (
-                <>
-                  <span aria-hidden>·</span>
-                  <span>
-                    Terakhir diperbarui: <strong className="text-navy-900">{lastSyncText}</strong>
-                  </span>
-                  <span aria-hidden>·</span>
-                  <span>
-                    {data.syncStatus.totalReviews.toLocaleString("id-ID")} ulasan tercatat (
-                    {data.syncStatus.verifiedReviews.toLocaleString("id-ID")} punya tautan sumber)
-                  </span>
-                </>
-              )}
-            </div>
-            <div className="pt-0.5">
-              <SnLastUpdateDetails />
-            </div>
-          </div>
+    <div className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+      {/* KOLOM KIRI: 1 permukaan .skeuo-card utama bergaya Pluang (tema Tampilan A) */}
+      <SkeuoCard className="min-w-0 space-y-5 p-4 sm:p-5">
+        <SnEntityHeader
+          selectedOutlet={selectedOutlet}
+          sectionLabel="Insight Pasar"
+          title={selectedOutletLabel}
+          periodLabel={periodDisplay}
+          rating={headerRating}
+          ratingCaption={headerRatingCaption}
+          verdict={headerVerdict}
+          metrics={headerMetrics}
+          outlets={outlets}
+          summary={data}
+          onSelectOutlet={handleSelectOutlet}
+          tabsSlot={
+            <SnUnderlineTabs
+              items={unifiedTabItems}
+              activeKey={activeUnifiedTabKey}
+              ariaLabel="Navigasi Marketing"
+            />
+          }
+        />
 
-          <div className="flex flex-wrap items-start gap-2">
-            <button
-              type="button"
-              disabled={!data?.outletMarketShare}
-              onClick={() => setMainView("methodology")}
-              className="skeuo-pill-light inline-flex min-h-10 items-center gap-1.5 rounded-full px-3.5 text-sm font-semibold disabled:opacity-50"
-            >
-              <ShieldCheck className="h-4 w-4 text-navy-700" aria-hidden />
-              Metodologi &amp; Validasi
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleDownloadPdf()}
-              disabled={exportingPdf || !data}
-              className="skeuo-pill-light inline-flex min-h-10 items-center gap-1.5 rounded-full px-3.5 text-sm font-semibold disabled:opacity-50"
-            >
-              {exportingPdf ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <FileDown className="h-4 w-4" aria-hidden />}
-              {exportingPdf ? "Membuat PDF…" : `Download Report • ${selectedOutletLabel}`}
-            </button>
-            <SnUpdateAllButton onFinished={reloadData} />
+        {error && (
+          <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800">
+            {error}
           </div>
-        </div>
+        )}
 
-        {/* Ringkasan Eksekutif (Buka / Tutup) */}
-        {data?.executiveSummary && (
-          <div className="rounded-2xl border border-cream-300 bg-cream-50 px-4 py-3 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-navy-500">Ringkasan Eksekutif</span>
-                <span className="font-semibold text-navy-900">Laporan Insight Pasar multi-outlet Anyer–Carita</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowExecutiveSummary((v) => !v)}
-                aria-expanded={showExecutiveSummary}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-navy-800 hover:underline"
-              >
-                {showExecutiveSummary ? "Tutup" : "Buka"}
-                {showExecutiveSummary ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
-              </button>
-            </div>
-            {showExecutiveSummary && (
-              <p className="mt-2.5 border-t border-cream-300 pt-2.5 text-xs leading-relaxed text-navy-700">
-                {data.executiveSummary}
-              </p>
+        {loading && !data && (
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-navy-600">
+            <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+            Memuat data Insight Pasar dari server lokal…
+          </div>
+        )}
+
+        {data && (
+          <div className="min-w-0">
+            {/* SUB-TAB 1: RINGKASAN TERKURASI */}
+            {normalizedSubTab === "ringkasan" && (
+              <SnInsightOverview
+                summary={data}
+                selectedOutlet={selectedOutlet}
+                selectedOutletLabel={selectedOutletLabel}
+                startDate={startDate}
+                endDate={endDate}
+                onSelectTab={handleSelectSubTab}
+                tabHref={insightSubTabHref}
+                allowBeritaTab={allowRestrictedTabs}
+                socialCompareInitialData={socialCompareInitialData}
+                reloadTick={reloadTick}
+                className="pt-0"
+              />
             )}
-          </div>
-        )}
 
-        {actionMsg && (
-          <p role="status" className="rounded-xl bg-cream-100 px-3.5 py-2 text-xs font-medium text-navy-800">
-            {actionMsg}
-          </p>
-        )}
-      </SkeuoCard>
-
-      {/* Pemilih 7 Kartu Unit Bisnis */}
-      <SnOutletSelector
-        selectedOutlet={selectedOutlet}
-        outlets={outlets}
-        summary={data}
-        onSelectOutlet={handleSelectOutlet}
-        description="Klik salah satu outlet di bawah untuk menyesuaikan seluruh urutan analisis 5 langkah."
-      />
-
-      {error && (
-        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800">
-          {error}
-        </div>
-      )}
-
-      {loading && !data && (
-        <SkeuoCard className="flex items-center justify-center gap-2 py-12 text-navy-600">
-          <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
-          Memuat data Insight Pasar dari server lokal…
-        </SkeuoCard>
-      )}
-
-      {data && (
-        <div className="space-y-4">
-          {/* LANGKAH 1: APA KATA TAMU */}
-          {(showAll || activeSubTab === "kata-tamu") && (
-            <SkeuoCard className="space-y-4">
-              <div className="flex items-start gap-3 border-b border-cream-300 pb-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-navy-900 text-sm font-bold text-cream-50">
-                  1
-                </span>
+            {/* SUB-TAB 2: KATA TAMU */}
+            {normalizedSubTab === "kata-tamu" && (
+              <div className="space-y-5">
                 <div>
-                  <h3 className="text-lg font-bold text-navy-900">Apa kata tamu ({selectedOutletLabel})</h3>
-                  <p className="text-xs text-navy-600">Pendapat tamu menunjukkan apa yang harus dijaga dan apa yang harus diperbaiki.</p>
+                  <h3 className="text-lg font-semibold text-navy-900">Apa kata tamu ({selectedOutletLabel})</h3>
+                  <p className="mt-0.5 text-xs text-navy-600">
+                    Pendapat tamu menunjukkan kekuatan layanan yang perlu dijaga dan keluhan yang harus ditangani.
+                  </p>
                 </div>
-              </div>
 
-              {usingAllTimeReviews && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-950">
-                  <p>
+                {usingAllTimeReviews && (
+                  <div className="rounded-xl border border-cream-300 bg-cream-50 px-3.5 py-2.5 text-xs text-navy-800">
                     {guestSummary.periodTotal === 0
-                      ? `Belum ada ulasan baru pada periode ${data?.range?.label ?? `${fmtDateShort(startDate)} – ${fmtDateShort(endDate)}`}. Menampilkan ${allTimeReviewsRaw.length.toLocaleString("id-ID")} ulasan tersimpan terakhir dari seluruh waktu agar pendapat tamu tetap terbaca.`
-                      : `Menampilkan ${allTimeReviewsRaw.length.toLocaleString("id-ID")} ulasan tersimpan dari seluruh waktu (di luar batas periode ${data?.range?.label ?? `${fmtDateShort(startDate)} – ${fmtDateShort(endDate)}`}).`}
-                  </p>
-                </div>
-              )}
-
-              {/* 3 Kartu KPI + Status Strip + Dipuji vs Dikeluhkan */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5">
-                  <p className="text-xs font-semibold text-navy-600">Rating Google</p>
-                  <p className="mt-1 flex items-center gap-1.5 text-2xl font-extrabold tabular-nums text-navy-900">
-                    <Star className="h-5 w-5 fill-amber-500 text-amber-500" aria-hidden />
-                    {guestSummary.single?.rating == null ? "—" : `${guestSummary.single.rating.toLocaleString("id-ID")} / 5`}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-navy-600">
-                    {guestSummary.single ? `${guestSummary.single.reviewCount.toLocaleString("id-ID")} ulasan di Google` : "Pilih satu outlet"}
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5">
-                  <p className="text-xs font-semibold text-navy-600">Ulasan yang memuji</p>
-                  <p className="mt-1 text-2xl font-extrabold tabular-nums text-navy-900">
-                    {guestSummary.verdict.pct === null ? "—" : `${guestSummary.verdict.pct}%`}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-navy-600">
-                    {usingAllTimeReviews
-                      ? "dari ulasan tersimpan keseluruhan"
-                      : "dari ulasan yang tercatat pada periode terpilih"}
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5">
-                  <p className="text-xs font-semibold text-navy-600">Ulasan tercatat</p>
-                  <p className="mt-1 text-2xl font-extrabold tabular-nums text-navy-900">
-                    {guestSummary.total.toLocaleString("id-ID")}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-navy-600">
-                    {usingAllTimeReviews
-                      ? `tersimpan keseluruhan (${guestSummary.periodTotal.toLocaleString("id-ID")} pada periode terpilih)`
-                      : guestSummary.allTimeTotal !== null && guestSummary.allTimeTotal > guestSummary.total
-                        ? `pada periode terpilih (Google & OTA) · ${guestSummary.allTimeTotal.toLocaleString("id-ID")} tersimpan keseluruhan`
-                        : "pada periode terpilih (Google & OTA)"}
-                  </p>
-                </div>
-              </div>
-
-              <p className="text-sm font-semibold text-navy-900">
-                <span
-                  className={cn(
-                    "mr-2 inline-block rounded-full px-2.5 py-0.5 text-xs font-bold",
-                    guestSummary.verdict.tone === "good"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : guestSummary.verdict.tone === "warn"
-                        ? "bg-amber-100 text-amber-900"
-                        : guestSummary.verdict.tone === "bad"
-                          ? "bg-red-100 text-red-800"
-                          : "bg-cream-200 text-navy-700",
-                  )}
-                >
-                  {guestSummary.verdict.label}
-                </span>
-                {guestSummary.verdict.sentence}
-              </p>
-
-              {/* Bar Distribusi Sentimen */}
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap gap-2 text-xs">
-                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-800">
-                    Positif: {guestSummary.positive} ({guestSummary.posPct}%)
-                  </span>
-                  <span className="rounded-full bg-cream-200 px-2.5 py-0.5 font-semibold text-navy-700">
-                    Netral: {guestSummary.neutral} ({guestSummary.neuPct}%)
-                  </span>
-                  <span className="rounded-full bg-red-50 px-2.5 py-0.5 font-semibold text-red-800">
-                    Perlu Atensi: {guestSummary.negative} ({guestSummary.negPct}%)
-                  </span>
-                </div>
-                <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-cream-200">
-                  <div style={{ width: `${guestSummary.posPct}%` }} className="bg-emerald-600" />
-                  <div style={{ width: `${guestSummary.neuPct}%` }} className="bg-navy-400" />
-                  <div style={{ width: `${guestSummary.negPct}%` }} className="bg-red-500" />
-                </div>
-              </div>
-
-              {guestSummary.single && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3.5 text-xs">
-                    <p className="font-bold text-emerald-900">Yang paling dipuji</p>
-                    {guestSummary.praised.length > 0 ? (
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-emerald-950">
-                        {guestSummary.praised.map((a) => (
-                          <li key={a}>{a}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="mt-1 text-navy-600">Belum cukup ulasan untuk disimpulkan.</p>
-                    )}
+                      ? `Belum ada ulasan baru pada periode ${periodDisplay}. Menampilkan ${allTimeReviewsRaw.length.toLocaleString("id-ID")} ulasan tersimpan terakhir dari seluruh waktu agar pendapat tamu tetap terbaca.`
+                      : `Menampilkan ${allTimeReviewsRaw.length.toLocaleString("id-ID")} ulasan tersimpan dari seluruh waktu (di luar batas periode ${periodDisplay}).`}
                   </div>
-                  <div className="rounded-2xl border border-red-200 bg-red-50/60 p-3.5 text-xs">
-                    <p className="font-bold text-red-800">Yang paling dikeluhkan</p>
-                    {guestSummary.complaints.length > 0 ? (
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-red-900">
-                        {guestSummary.complaints.map((a) => (
-                          <li key={a}>{a}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="mt-1 text-navy-600">
-                        {guestSummary.total >= MIN_REVIEWS_FOR_VERDICT
-                          ? "Belum ada keluhan yang sering muncul."
-                          : "Belum cukup ulasan untuk disimpulkan."}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
+                )}
 
-              {/* Kartu kanal ulasan; komentar media sosial bukan ulasan tamu (keputusan pemilik 27 Nov 2026). */}
-              {activeChannelBreakdown && (
-                <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-                  <div className="space-y-1 rounded-2xl border border-sky-200 bg-sky-50/50 p-3.5">
-                    <div className="flex items-center justify-between font-bold text-sky-950">
-                      <span className="flex items-center gap-1.5">
-                        <MapPin className="h-4 w-4" aria-hidden /> Google Maps
-                      </span>
-                      <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px]">
-                        {activeChannelBreakdown.google.count} ulasan
-                      </span>
+                {/* Dipuji vs Dikeluhkan (datar bertepi aksen) */}
+                {guestSummary.single && (
+                  <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+                    <div className="border-l-2 border-emerald-700 pl-3">
+                      <p className="font-bold text-emerald-900">Yang paling dipuji</p>
+                      {guestSummary.praised.length > 0 ? (
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-navy-800">
+                          {guestSummary.praised.map((a) => (
+                            <li key={a}>{a}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-1 text-navy-600">Belum cukup ulasan untuk disimpulkan.</p>
+                      )}
                     </div>
-                    <p className="text-lg font-extrabold text-sky-900">
-                      {activeChannelBreakdown.google.rating ?? "—"}/5
-                    </p>
-                    <p className="text-[11px] text-sky-900/80">Ulasan publik wisatawan dan keluarga</p>
-                  </div>
-                  <div className="space-y-1 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5">
-                    <div className="flex items-center justify-between font-bold text-emerald-950">
-                      <span className="flex items-center gap-1.5">
-                        <Building2 className="h-4 w-4" aria-hidden /> OTA
-                      </span>
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px]">
-                        {activeChannelBreakdown.ota.count} ulasan
-                      </span>
+                    <div className="border-l-2 border-ember-500 pl-3">
+                      <p className="font-bold text-ember-700">Yang paling dikeluhkan</p>
+                      {guestSummary.complaints.length > 0 ? (
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-navy-800">
+                          {guestSummary.complaints.map((a) => (
+                            <li key={a}>{a}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-1 text-navy-600">
+                          {guestSummary.total >= MIN_REVIEWS_FOR_VERDICT
+                            ? "Belum ada keluhan yang sering muncul."
+                            : "Belum cukup ulasan untuk disimpulkan."}
+                        </p>
+                      )}
                     </div>
-                    <p className="text-lg font-extrabold text-emerald-900">
-                      {activeChannelBreakdown.ota.rating ?? "—"}/5
-                    </p>
-                    <p className="text-[11px] text-emerald-900/80">{otaSourcePreview}</p>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Panel Ekstensi Chrome di Langkah 1 */}
-              <SnExtensionPanel sync={extSync} compact outletKey={selectedOutlet} outletLabel={selectedOutletLabel} />
-
-              {/* Filter Topik #Aspek Interaktif */}
-              {activeTopAspects && activeTopAspects.length > 0 && (
-                <div className="rounded-2xl border border-cream-300 bg-white p-3.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-navy-900">Topik yang Sering Dibahas Tamu (klik untuk menyaring):</span>
-                    {selectedAspect && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedAspect(null);
-                          setReviewLimit(REVIEW_PAGE_SIZE);
-                        }}
-                        className="inline-flex items-center gap-1 font-semibold text-red-700 hover:underline"
-                      >
-                        <X className="h-3 w-3" aria-hidden /> Hapus filter (#{selectedAspect})
-                      </button>
-                    )}
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {activeTopAspects.map((a) => (
-                      <button
-                        key={a.aspect}
-                        type="button"
-                        onClick={() => {
-                          setSelectedAspect(selectedAspect === a.aspect ? null : a.aspect);
-                          setReviewLimit(REVIEW_PAGE_SIZE);
-                        }}
-                        className={cn(
-                          "rounded-full px-3 py-1 font-semibold transition",
-                          selectedAspect === a.aspect ? "skeuo-pill-dark" : "bg-cream-200 text-navy-800 hover:bg-cream-300",
-                        )}
-                      >
-                        #{a.aspect} ({a.count})
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Filter Cakupan Waktu, Kanal, dan Sentimen */}
-              <div className="space-y-2 border-t border-cream-200 pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {allTimeReviewsRaw.length > 0 && (
-                      <div className="skeuo-inset flex flex-wrap gap-1 p-1 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReviewScopeOverride("period");
-                            setSelectedAspect(null);
-                            setReviewLimit(REVIEW_PAGE_SIZE);
-                          }}
-                          className={cn("rounded-full px-3 py-1 font-semibold", !usingAllTimeReviews ? "skeuo-pill-dark" : "text-navy-600")}
-                        >
-                          Periode terpilih ({guestSummary.periodTotal})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReviewScopeOverride("all-time");
-                            setSelectedAspect(null);
-                            setReviewLimit(REVIEW_PAGE_SIZE);
-                          }}
-                          className={cn("rounded-full px-3 py-1 font-semibold", usingAllTimeReviews ? "skeuo-pill-dark" : "text-navy-600")}
-                        >
-                          Semua tersimpan ({guestSummary.allTimeTotal ?? allTimeReviewsRaw.length})
-                        </button>
+                {/* Kanal ulasan datar Google Maps & OTA */}
+                {activeChannelBreakdown && (
+                  <div className="grid grid-cols-1 gap-3 border-t border-cream-200 pt-4 text-xs sm:grid-cols-2">
+                    <div className="flex items-center justify-between gap-3 border-b border-cream-200 pb-2.5 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-4">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 font-semibold text-navy-900">
+                          <MapPin className="h-3.5 w-3.5 text-navy-700" aria-hidden /> Google Maps
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-navy-500">Ulasan publik wisatawan dan keluarga</p>
                       </div>
-                    )}
-                    <div className="skeuo-inset flex flex-wrap gap-1 p-1 text-xs">
+                      <div className="shrink-0 text-right tabular-nums">
+                        <p className="text-base font-bold text-navy-900">
+                          {activeChannelBreakdown.google.rating ?? "-"}/5
+                        </p>
+                        <p className="text-[11px] text-navy-600">{activeChannelBreakdown.google.count} ulasan</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 sm:pl-1">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 font-semibold text-navy-900">
+                          <Building2 className="h-3.5 w-3.5 text-navy-700" aria-hidden /> OTA
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-navy-500">{otaSourcePreview}</p>
+                      </div>
+                      <div className="shrink-0 text-right tabular-nums">
+                        <p className="text-base font-bold text-navy-900">
+                          {activeChannelBreakdown.ota.rating ?? "-"}/5
+                        </p>
+                        <p className="text-[11px] text-navy-600">{activeChannelBreakdown.ota.count} ulasan</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Topik #aspek ringkas */}
+                {activeTopAspects && activeTopAspects.length > 0 && (
+                  <div className="space-y-2 border-t border-cream-200 pt-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-navy-800">Topik yang sering dibahas tamu:</span>
+                      {selectedAspect && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedAspect(null);
+                            setReviewLimit(REVIEW_PAGE_SIZE);
+                          }}
+                          className="inline-flex items-center gap-1 font-semibold text-ember-600 hover:underline"
+                        >
+                          <X className="h-3 w-3" aria-hidden /> Hapus filter (#{selectedAspect})
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeTopAspects.map((a) => (
+                        <button
+                          key={a.aspect}
+                          type="button"
+                          onClick={() => {
+                            setSelectedAspect(selectedAspect === a.aspect ? null : a.aspect);
+                            setReviewLimit(REVIEW_PAGE_SIZE);
+                          }}
+                          className={outlinePillClass(selectedAspect === a.aspect)}
+                        >
+                          #{a.aspect} ({a.count})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 1 baris filter pil outline tipis (Sentimen + Cakupan + Kanal) */}
+                <div className="space-y-2 border-t border-cream-200 pt-4">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 whitespace-nowrap">
                       {(
                         [
-                          ["all", "Semua Kanal"],
-                          ["google", "Google Maps"],
-                          ["ota", "OTA"],
+                          ["all", `Semua (${visibleReviews.length})`],
+                          ["positive", "Pujian"],
+                          ["negative", "Perlu Atensi"],
+                          ["neutral", "Netral"],
                         ] as const
                       ).map(([k, lbl]) => (
                         <button
                           key={k}
                           type="button"
+                          aria-pressed={sentimentFilter === k}
                           onClick={() => {
-                            setChannelFilter(k);
+                            setSentimentFilter(k);
                             setReviewLimit(REVIEW_PAGE_SIZE);
                           }}
-                          className={cn("rounded-full px-3 py-1 font-semibold", channelFilter === k ? "skeuo-pill-dark" : "text-navy-600")}
+                          className={outlinePillClass(sentimentFilter === k)}
                         >
                           {lbl}
                         </button>
                       ))}
+
+                      {allTimeReviewsRaw.length > 0 && (
+                        <>
+                          <span className="mx-1 h-4 w-px shrink-0 bg-cream-300" aria-hidden />
+                          <button
+                            type="button"
+                            aria-pressed={!usingAllTimeReviews}
+                            onClick={() => {
+                              setReviewScopeOverride("period");
+                              setSelectedAspect(null);
+                              setReviewLimit(REVIEW_PAGE_SIZE);
+                            }}
+                            className={outlinePillClass(!usingAllTimeReviews)}
+                          >
+                            Periode terpilih ({guestSummary.periodTotal})
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={usingAllTimeReviews}
+                            onClick={() => {
+                              setReviewScopeOverride("all-time");
+                              setSelectedAspect(null);
+                              setReviewLimit(REVIEW_PAGE_SIZE);
+                            }}
+                            className={outlinePillClass(usingAllTimeReviews)}
+                          >
+                            Semua tersimpan ({guestSummary.allTimeTotal ?? allTimeReviewsRaw.length})
+                          </button>
+                        </>
+                      )}
                     </div>
-                  </div>
 
-                  <div className="skeuo-inset flex flex-wrap gap-1 p-1 text-xs">
-                    {(
-                      [
-                        ["all", `Semua (${visibleReviews.length})`],
-                        ["positive", "Pujian"],
-                        ["negative", "Perlu Atensi"],
-                        ["neutral", "Netral"],
-                      ] as const
-                    ).map(([k, lbl]) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => {
-                          setSentimentFilter(k);
-                          setReviewLimit(REVIEW_PAGE_SIZE);
-                        }}
-                        className={cn("rounded-full px-3 py-1 font-semibold", sentimentFilter === k ? "skeuo-pill-dark" : "text-navy-600")}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 text-xs text-navy-600">
-                  <span className="font-semibold text-emerald-800">{reviewTally.positive} pujian</span>
-                  <span aria-hidden>·</span>
-                  <span className="font-semibold text-red-700">{reviewTally.negative} kritik</span>
-                  <span aria-hidden>·</span>
-                  <span>{reviewTally.neutral} netral</span>
-                </div>
-              </div>
-
-              {visibleReviews.length === 0 ? (
-                <p className="rounded-xl bg-cream-100 p-6 text-center text-sm text-navy-600">
-                  Tidak ada ulasan pada periode dan saringan yang dipilih.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {visibleReviews.slice(0, reviewLimit).map((rev) => {
-                      const isNeg = rev.sentiment === "negative";
-                      const isPos = rev.sentiment === "positive";
-                      const via = readViaLabel(rev.sourceUrl);
-                      return (
-                        <article
-                          key={rev.id}
-                          className={cn(
-                            "rounded-2xl border bg-white p-4",
-                            isNeg
-                              ? "border-red-200 border-l-4 border-l-red-500"
-                              : isPos
-                                ? "border-emerald-200 border-l-4 border-l-emerald-600"
-                                : "border-cream-300",
-                          )}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-navy-900">{rev.source}</span>
-                              <span className="text-navy-500">
-                                · {fmtDateShort(rev.reviewDate)}
-                                {via ? ` · ${via}` : ""}
-                                {rev.outletName && selectedOutlet === "all" ? ` · ${rev.outletName}` : ""}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={cn(
-                                  "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold",
-                                  isPos
-                                    ? "bg-emerald-50 text-emerald-800"
-                                    : isNeg
-                                      ? "bg-red-50 text-red-800"
-                                      : "bg-cream-200 text-navy-700",
-                                )}
-                              >
-                                {isNeg && <AlertTriangle className="h-3 w-3" aria-hidden />}
-                                {isPos && <ThumbsUp className="h-3 w-3" aria-hidden />}
-                                {rev.rating > 0 ? `${rev.rating}/5 · ` : ""}
-                                {isPos ? "Pujian" : isNeg ? "Perlu Atensi" : "Netral"}
-                              </span>
-                              <span
-                                className={cn(
-                                  "rounded-full px-2 py-0.5 text-[10px] font-bold",
-                                  rev.verified ? "bg-sky-50 text-sky-800" : "bg-cream-100 text-navy-500",
-                                )}
-                              >
-                                {rev.verified ? "Bersumber" : "Tanpa tautan sumber"}
-                              </span>
-                            </div>
-                          </div>
-                          <p className="mt-2 text-sm leading-relaxed text-navy-900">{rev.text}</p>
-                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-cream-200 pt-2 text-xs text-navy-500">
-                            <div className="flex flex-wrap gap-1">
-                              {rev.themes.slice(0, 4).map((t) => (
-                                <span key={t} className="rounded bg-cream-100 px-1.5 py-0.5 text-[10px] text-navy-700">
-                                  #{t}
-                                </span>
-                              ))}
-                            </div>
-                            {rev.sourceUrl && (
-                              <a
-                                href={rev.sourceUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 font-semibold text-navy-800 underline"
-                              >
-                                Sumber Asli <ExternalLink className="h-3 w-3" aria-hidden />
-                              </a>
-                            )}
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-
-                  {visibleReviews.length > reviewLimit && (
-                    <button
-                      type="button"
-                      onClick={() => setReviewLimit((n) => n + REVIEW_PAGE_SIZE)}
-                      className="skeuo-pill-light w-full rounded-full py-2.5 text-xs font-semibold"
+                    <select
+                      aria-label="Saring kanal ulasan"
+                      value={channelFilter}
+                      onChange={(e) => {
+                        setChannelFilter(e.target.value as "all" | "google" | "ota");
+                        setReviewLimit(REVIEW_PAGE_SIZE);
+                      }}
+                      className="rounded-full border border-cream-300 bg-white px-3 py-1 text-xs font-semibold text-navy-800"
                     >
-                      Tampilkan {Math.min(REVIEW_PAGE_SIZE, visibleReviews.length - reviewLimit)} ulasan lagi ({reviewLimit} dari{" "}
-                      {visibleReviews.length})
-                    </button>
-                  )}
-                </div>
-              )}
-            </SkeuoCard>
-          )}
+                      <option value="all">Semua Kanal</option>
+                      <option value="google">Google Maps</option>
+                      <option value="ota">OTA</option>
+                    </select>
+                  </div>
 
-          {/* LANGKAH 2: SIAPA KOMPETITOR KITA */}
-          {(showAll || activeSubTab === "kompetitor") && (
-            <SkeuoCard className="space-y-4">
-              <div className="flex items-start gap-3 border-b border-cream-300 pb-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-navy-900 text-sm font-bold text-cream-50">
-                  2
-                </span>
-                <div>
-                  <h3 className="text-lg font-bold text-navy-900">
-                    Siapa kompetitor kita ({outletComparisons.length} kompetitor aktif)
-                  </h3>
-                  <p className="text-xs text-navy-600">
-                    Perbandingan head-to-head fasilitas fisik, karakter visual, keunggulan, celah, dan peluang dalam jarak tempuh paling jauh 25 km.
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-navy-600">
+                    <span className="font-semibold text-emerald-800">{reviewTally.positive} pujian</span>
+                    <span aria-hidden>·</span>
+                    <span className="font-semibold text-ember-600">{reviewTally.negative} kritik</span>
+                    <span aria-hidden>·</span>
+                    <span>{reviewTally.neutral} netral</span>
+                  </div>
+                </div>
+
+                {visibleReviews.length === 0 ? (
+                  <p className="rounded-xl bg-cream-100 p-6 text-center text-sm text-navy-600">
+                    Tidak ada ulasan pada periode dan saringan yang dipilih.
                   </p>
-                </div>
-              </div>
-
-              {audit && audit.used.length > 0 && (
-                <ul className="flex flex-wrap gap-2">
-                  {audit.used.map((r) => (
-                    <li
-                      key={r.name}
-                      title={r.auditRationale}
-                      className={cn(
-                        "rounded-full border px-3 py-1 text-xs font-semibold",
-                        r.compsetRole === "benchmark"
-                          ? "border-amber-200 bg-amber-50 text-amber-900"
-                          : "border-cream-300 bg-cream-50 text-navy-800",
-                      )}
-                    >
-                      {r.name}
-                      {r.roadKm != null ? <span className="font-normal text-navy-500"> · {r.roadKm.toLocaleString("id-ID")} km</span> : null}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <SnHeadToHeadNarrative narrative={narrative} sources={narrativeSources} originText={knowledgeAnalysisOriginText(data?.outletAnalyses?.[selectedOutlet])} />
-
-              {/* Filter Pil Lawan Tanding */}
-              {selectedOutlet !== "all" && outletComparisons.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 border-b border-cream-200 pb-3 text-xs">
-                  <span className="mr-1 font-semibold text-navy-600">Lawan Tanding:</span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCompetitorId("all-competitors")}
-                    className={cn(
-                      "rounded-full px-3 py-1 font-semibold",
-                      selectedCompetitorId === "all-competitors" ? "skeuo-pill-dark" : "border border-cream-300 bg-white text-navy-700",
-                    )}
-                  >
-                    Semua ({outletComparisons.length})
-                  </button>
-                  {outletComparisons.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setSelectedCompetitorId(c.id)}
-                      className={cn(
-                        "rounded-full px-3 py-1 font-semibold",
-                        selectedCompetitorId === c.id ? "skeuo-pill-dark" : "border border-cream-300 bg-white text-navy-700",
-                      )}
-                    >
-                      {c.name ?? c.competitorName}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Profil Titik Acuan Sanghyang Sendiri */}
-              {ownEvidence && selectedOutlet !== "all" && (
-                <div className="space-y-1.5">
-                  <p className="text-xs font-bold uppercase tracking-wider text-navy-600">
-                    Profil Unit Bisnis Sanghyang (Titik Acuan)
-                  </p>
-                  <SnComparisonCard comp={ownEvidence} />
-                </div>
-              )}
-
-              {activeComparisons.length === 0 ? (
-                <p className="rounded-xl bg-cream-100 p-6 text-center text-sm text-navy-600">
-                  Belum ada profil kompetitor untuk unit bisnis ini.
-                </p>
-              ) : (
-                <div className="space-y-5">
-                  {comparisonGroups.map((group) => (
-                    <div key={group.key} className="space-y-2.5">
-                      {group.label && (
-                        <h4 className="border-b border-cream-200 pb-1 text-sm font-bold text-navy-900">
-                          {group.label} ({group.items.length})
-                        </h4>
-                      )}
-                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                        {group.items.map((c) => {
-                          const ratingInfo = data.competitorRatings?.find((r) => r.name === (c.name ?? c.competitorName));
-                          return <SnComparisonCard key={c.id} comp={c} ratingInfo={ratingInfo} />;
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {audit && audit.excluded.length > 0 && (
-                <details className="rounded-xl bg-cream-100 p-3 text-xs text-navy-700">
-                  <summary className="cursor-pointer font-semibold text-navy-800">
-                    Kompetitor yang dikeluarkan dari daftar aktif ({audit.excluded.length} tempat)
-                  </summary>
-                  <ul className="mt-2 list-disc space-y-1 pl-5">
-                    {audit.excluded.map((ex) => (
-                      <li key={ex.name}>
-                        <strong>{ex.name}</strong>
-                        {ex.reason ? `: ${ex.reason}` : ""}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-            </SkeuoCard>
-          )}
-
-          {/* LANGKAH 3: HARGA KITA VS KOMPETITOR */}
-          {(showAll || activeSubTab === "harga") && (
-            <div className="space-y-4">
-              <SnMarketSharePanel
-                isResort={selectedOutlet === "resort"}
-                outletName={selectedOutletLabel}
-                marketData={marketData}
-                marketSize={data.marketSize}
-                reviewRows={data.reviewShares?.[selectedOutlet]}
-              />
-
-              {marketData && marketData.pricePositioningIndex !== null && (
-                <SkeuoCard className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-navy-500">
-                        Indeks Posisi Harga (Price Positioning Index)
-                      </p>
-                      <div className="mt-1 flex items-baseline gap-2">
-                        <span className="text-2xl font-extrabold tabular-nums text-navy-900">
-                          {marketData.pricePositioningIndex}
-                        </span>
-                        <span className="text-xs font-semibold text-navy-600">
-                          (
-                          {marketData.pricePositioningCategory === "Premium-Luxury"
-                            ? "Zona Premium"
-                            : marketData.pricePositioningCategory === "Value-Leader"
-                              ? "Zona Terjangkau"
-                              : "Zona Seimbang / Pasar"}
-                          )
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <div className="rounded-xl border border-cream-300 bg-cream-50 px-3 py-1.5">
-                        <span className="text-navy-500">Pangsa Pasar:</span>{" "}
-                        <strong className="text-navy-900">
-                          {marketData.marketSharePercentage !== null
-                            ? `${marketData.marketSharePercentage.toLocaleString("id-ID")}%`
-                            : "Belum ada data"}
-                        </strong>
-                      </div>
-                      <div className="rounded-xl border border-cream-300 bg-cream-50 px-3 py-1.5">
-                        <span className="text-navy-500">Segmen:</span>{" "}
-                        <strong className="text-navy-900">{marketData.marketSegmentName}</strong>
-                      </div>
-                      <div className="rounded-xl border border-cream-300 bg-cream-50 px-3 py-1.5">
-                        <span className="text-navy-500">Peringkat:</span>{" "}
-                        <strong className="text-navy-900">{marketData.marketRank}</strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  {marketData.digitalMarketingStrategy?.pricingOptimization?.currentAnalysis && (
-                    <p className="text-xs leading-relaxed text-navy-700">
-                      {marketData.digitalMarketingStrategy.pricingOptimization.currentAnalysis}
-                    </p>
-                  )}
-                </SkeuoCard>
-              )}
-
-              {allMatrices.length === 0 ? (
-                <SkeuoCard>
-                  <p className="text-sm text-navy-600">Matriks harga belum tersedia untuk unit bisnis ini.</p>
-                </SkeuoCard>
-              ) : (
-                allMatrices.map((mat) =>
-                  mat.kind === "resort" ? (
-                    <SnResortMatrixSection key={mat.outletKey} matrix={mat} />
-                  ) : (
-                    <SnFnbMatrixSection key={mat.outletKey} matrix={mat} />
-                  ),
-                )
-              )}
-
-              <Link
-                href={strategyHref("rekomendasi")}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-cream-300 bg-cream-50 px-4 py-3 text-sm transition hover:border-navy-500 hover:bg-white"
-              >
-                <span>
-                  <span className="font-semibold text-navy-900">Rekomendasi pemasaran {selectedOutletLabel}</span>
-                  <span className="block text-xs text-navy-600">
-                    Pilar strategi pemasaran dan formulasi promo tersedia di tab Strategy.
-                  </span>
-                </span>
-                <ArrowRight className="h-4 w-4 shrink-0 text-navy-700" aria-hidden />
-              </Link>
-            </div>
-          )}
-
-          {/* LANGKAH 4: PROMO & EVENT KOMPETITOR */}
-          {(showAll || activeSubTab === "promo") && (
-            <SkeuoCard className="space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-cream-300 pb-3">
-                <div className="flex items-start gap-3">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-navy-900 text-sm font-bold text-cream-50">
-                    4
-                  </span>
-                  <div>
-                    <h3 className="text-lg font-bold text-navy-900">Promo &amp; Event Kompetitor ({selectedOutletLabel})</h3>
-                    <p className="text-xs text-navy-600">
-                      Promo (penawaran harga atau manfaat) dan event (kegiatan bertanggal) Sanghyang maupun kompetitor.
-                    </p>
-                  </div>
-                </div>
-                <Link
-                  href={strategyHref("radar")}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-navy-800 underline hover:text-navy-900"
-                >
-                  Strategi tanggapan &amp; draf konten <ArrowRight className="h-3.5 w-3.5" aria-hidden />
-                </Link>
-              </div>
-
-              <SnExtensionPanel sync={extSync} compact outletKey={selectedOutlet} outletLabel={selectedOutletLabel} />
-
-              <div className="space-y-3 rounded-2xl border border-navy-200 bg-cream-50 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cream-300 pb-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-navy-800" aria-hidden />
-                    <h4 className="text-sm font-bold text-navy-900">
-                      Promo &amp; Event Berjalan Sanghyang ({selectedOutletLabel})
-                    </h4>
-                  </div>
-                  <div className="flex gap-1.5 text-xs font-semibold">
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">{ownPromos.promos.length} Promo</span>
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-900">{ownPromos.events.length} Event</span>
-                  </div>
-                </div>
-                <p className="text-[11px] text-navy-600">
-                  Sumber: {ownPromoSourceSummary([...ownPromos.promos, ...ownPromos.events])}
-                </p>
-
-                <div className="space-y-2 rounded-xl border border-cream-300 bg-white p-3">
-                  <h5 className="text-xs font-bold text-navy-900">Promo Sanghyang ({ownPromos.promos.length})</h5>
-                  {ownPromos.promos.length === 0 ? (
-                    <p className="text-xs text-navy-500">Belum ada promo Sanghyang yang berjalan pada periode ini.</p>
-                  ) : (
-                    <SnPromoTable items={ownPromos.promos} kind="promo" caption="Promo Sanghyang" showDescription />
-                  )}
-                </div>
-
-                <div className="space-y-2 rounded-xl border border-cream-300 bg-white p-3">
-                  <h5 className="text-xs font-bold text-navy-900">Event Sanghyang ({ownPromos.events.length})</h5>
-                  {ownPromos.events.length === 0 ? (
-                    <p className="text-xs text-navy-500">Belum ada event Sanghyang yang terjadwal pada periode ini.</p>
-                  ) : (
-                    <SnPromoTable items={ownPromos.events} kind="event" caption="Event Sanghyang" showDescription />
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="space-y-2 rounded-2xl border border-cream-300 bg-white p-4">
-                  <h4 className="text-sm font-bold text-navy-900">Promo Kompetitor ({rivalPromos.promos.length})</h4>
-                  {rivalPromos.promos.length === 0 ? (
-                    <p className="text-xs text-navy-500">Tidak ada promo kompetitor pada periode terpilih.</p>
-                  ) : (
-                    <SnPromoTable items={rivalPromos.promos} kind="promo" caption="Promo Kompetitor" />
-                  )}
-                </div>
-
-                <div className="space-y-2 rounded-2xl border border-cream-300 bg-white p-4">
-                  <h4 className="text-sm font-bold text-navy-900">Event Kompetitor ({rivalPromos.events.length})</h4>
-                  {rivalPromos.events.length === 0 ? (
-                    <p className="text-xs text-navy-500">Tidak ada event kompetitor pada periode terpilih.</p>
-                  ) : (
-                    <SnPromoTable items={rivalPromos.events} kind="event" caption="Event Kompetitor" />
-                  )}
-                </div>
-              </div>
-            </SkeuoCard>
-          )}
-
-          {/* LANGKAH 5: LANGKAH MINGGU INI & BERITA */}
-          {(showAll || activeSubTab === "langkah") && (
-            <div className="space-y-4">
-              <SkeuoCard className="space-y-4">
-                <div className="flex items-start gap-3 border-b border-cream-300 pb-3">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-navy-900 text-sm font-bold text-cream-50">
-                    5
-                  </span>
-                  <div>
-                    <h3 className="text-lg font-bold text-navy-900">Langkah minggu ini ({selectedOutletLabel})</h3>
-                    <p className="text-xs text-navy-600">
-                      Paling banyak 3 hal prioritas yang dikerjakan tim minggu ini, ditambah rincian langkah eksekusi lengkap.
-                    </p>
-                  </div>
-                </div>
-
-                <SnWeeklyActions findings={weeklyFindings} outletKey={selectedOutlet} />
-
-                {weeklyFindings.length > 0 && (
-                  <details className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5 text-xs">
-                    <summary className="cursor-pointer font-semibold text-navy-800">
-                      Lihat semua catatan temuan &amp; langkah eksekusi ({weeklyFindings.length})
-                    </summary>
-                    <div className="mt-3 space-y-3">
-                      {weeklyFindings.map((f) => {
-                        const actionLabel =
-                          f.action === "improve" ? "PERBAIKI" : f.action === "investigate" ? "TELUSURI" : "PERTAHANKAN";
-                        const actionTone =
-                          f.action === "improve"
-                            ? "border-red-200 bg-red-50 text-red-800"
-                            : f.action === "investigate"
-                              ? "border-amber-200 bg-amber-50 text-amber-900"
-                              : "border-emerald-200 bg-emerald-50 text-emerald-800";
+                ) : (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {visibleReviews.slice(0, reviewLimit).map((rev) => {
+                        const isNeg = rev.sentiment === "negative";
+                        const isPos = rev.sentiment === "positive";
+                        const via = readViaLabel(rev.sourceUrl);
+                        const safeRevUrl = safeHttpsUrl(rev.sourceUrl);
                         return (
-                          <article key={f.id} className="space-y-2.5 rounded-xl border border-cream-300 bg-white p-3.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cream-200 pb-2">
+                          <article
+                            key={rev.id}
+                            className={cn(
+                              "rounded-2xl border bg-white p-4",
+                              isNeg
+                                ? "border-cream-300 border-l-[3px] border-l-ember-500"
+                                : isPos
+                                  ? "border-cream-300 border-l-[3px] border-l-emerald-700"
+                                  : "border-cream-300",
+                            )}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <Target className="h-3.5 w-3.5 text-navy-800" aria-hidden />
-                                <h4 className="font-semibold text-navy-900">{f.title}</h4>
-                                {f.outletName && selectedOutlet === "all" && (
-                                  <span className="rounded bg-cream-200 px-2 py-0.5 text-[10px] font-semibold text-navy-800">
-                                    {f.outletName}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <span className={cn("rounded-full border px-2 py-0.5 text-[10px] font-bold", actionTone)}>
-                                  {actionLabel}
+                                <span className="font-semibold text-navy-900">{rev.source}</span>
+                                <span className="text-navy-500">
+                                  · {fmtDateShort(rev.reviewDate)}
+                                  {via ? ` · ${via}` : ""}
+                                  {rev.outletName && selectedOutlet === "all" ? ` · ${rev.outletName}` : ""}
                                 </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span
                                   className={cn(
-                                    "rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                                    f.priority === "high" ? "bg-red-100 text-red-800" : "bg-cream-200 text-navy-700",
+                                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold",
+                                    isPos
+                                      ? "bg-emerald-50 text-emerald-800"
+                                      : isNeg
+                                        ? "bg-ember-50 text-ember-600"
+                                        : "bg-cream-200 text-navy-700",
                                   )}
                                 >
-                                  Prioritas {f.priority === "high" ? "Tinggi" : "Sedang"}
+                                  {isNeg && <AlertTriangle className="h-3 w-3" aria-hidden />}
+                                  {isPos && <ThumbsUp className="h-3 w-3" aria-hidden />}
+                                  {rev.rating > 0 ? `${rev.rating}/5 · ` : ""}
+                                  {isPos ? "Pujian" : isNeg ? "Perlu Atensi" : "Netral"}
                                 </span>
                               </div>
                             </div>
-
-                            <p className="leading-relaxed text-navy-700">{f.summary}</p>
-
-                            {f.steps && f.steps.length > 0 && (
-                              <div className="space-y-1 rounded-xl border border-cream-200 bg-cream-50 p-2.5">
-                                <p className="flex items-center gap-1 font-bold text-navy-900">
-                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden />
-                                  Rincian Langkah Eksekusi:
-                                </p>
-                                <ol className="list-inside list-decimal space-y-0.5 text-[11px] leading-relaxed text-navy-700">
-                                  {f.steps.map((step, sidx) => (
-                                    <li key={sidx}>{step}</li>
-                                  ))}
-                                </ol>
+                            <p className="mt-2 text-sm leading-relaxed text-navy-900">{rev.text}</p>
+                            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-cream-200 pt-2 text-xs text-navy-500">
+                              <div className="flex flex-wrap gap-1">
+                                {rev.themes.slice(0, 4).map((t) => (
+                                  <span key={t} className="rounded bg-cream-100 px-1.5 py-0.5 text-[10px] text-navy-700">
+                                    #{t}
+                                  </span>
+                                ))}
                               </div>
-                            )}
-
-                            <div className="flex justify-end">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleCopyFinding(
-                                    `${f.title}\n\n${f.summary}${
-                                      f.steps?.length ? `\n\nLangkah:\n${f.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : ""
-                                    }`,
-                                    f.id,
-                                  )
-                                }
-                                className="skeuo-pill-light inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold"
-                              >
-                                {copiedFindingId === f.id ? (
-                                  <>
-                                    <Check className="h-3 w-3 text-emerald-700" aria-hidden /> Tersalin
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="h-3 w-3" aria-hidden /> Salin Aksi
-                                  </>
-                                )}
-                              </button>
+                              {safeRevUrl && (
+                                <a
+                                  href={safeRevUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 font-semibold text-navy-800 underline"
+                                >
+                                  Sumber Asli <ExternalLink className="h-3 w-3" aria-hidden />
+                                </a>
+                              )}
                             </div>
                           </article>
                         );
                       })}
                     </div>
-                  </details>
-                )}
-              </SkeuoCard>
 
-              <SkeuoCard className="space-y-3">
-                <div className="border-b border-cream-300 pb-3">
-                  <h3 className="flex items-center gap-2 text-lg font-semibold text-navy-900">
-                    <Newspaper className="h-5 w-5 text-navy-800" aria-hidden />
-                    Berita relevan untuk {selectedOutletLabel} ({outletNews.length})
+                    {visibleReviews.length > reviewLimit && (
+                      <button
+                        type="button"
+                        onClick={() => setReviewLimit((n) => n + REVIEW_PAGE_SIZE)}
+                        className="skeuo-pill-light w-full rounded-full py-2.5 text-xs font-semibold"
+                      >
+                        Tampilkan {Math.min(REVIEW_PAGE_SIZE, visibleReviews.length - reviewLimit)} ulasan lagi ({reviewLimit} dari{" "}
+                        {visibleReviews.length})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* SUB-TAB 3: KOMPETITOR */}
+            {allowRestrictedTabs && normalizedSubTab === "kompetitor" && (
+              <div className="space-y-5">
+                <div>
+                  <h3 className="text-lg font-semibold text-navy-900">
+                    Siapa kompetitor kita ({outletComparisons.length} kompetitor aktif)
                   </h3>
-                  <p className="mt-1 text-xs text-navy-600">
+                  <p className="mt-0.5 text-xs text-navy-600">
+                    Perbandingan fasilitas fisik, karakter visual, keunggulan, celah, dan peluang dalam jarak tempuh paling jauh 25 km.
+                  </p>
+                </div>
+
+                {selectedOutlet !== "all" && outletComparisons.length > 0 && (
+                  <div className="flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-cream-200 pb-3 text-xs whitespace-nowrap">
+                    <span className="mr-1 shrink-0 font-semibold text-navy-600">Lawan Tanding:</span>
+                    <button
+                      type="button"
+                      aria-pressed={selectedCompetitorId === "all-competitors"}
+                      onClick={() => setSelectedCompetitorId("all-competitors")}
+                      className={outlinePillClass(selectedCompetitorId === "all-competitors")}
+                    >
+                      Semua ({outletComparisons.length})
+                    </button>
+                    {outletComparisons.map((c) => {
+                      const displayName = c.name ?? c.competitorName;
+                      const km = c.specs?.roadKm ?? roadKmByCompName.get(displayName) ?? null;
+                      const isActive = selectedCompetitorId === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          aria-pressed={isActive}
+                          onClick={() => setSelectedCompetitorId(c.id)}
+                          className={outlinePillClass(isActive)}
+                        >
+                          {displayName}
+                          {km != null && Number.isFinite(km) ? (
+                            <span className={cn("font-normal", isActive ? "text-cream-200" : "text-navy-500")}>
+                              {" "}· {km.toLocaleString("id-ID")} km
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {ownEvidence && selectedOutlet !== "all" && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-navy-500">
+                      Profil Unit Bisnis Sanghyang
+                    </p>
+                    <SnComparisonCard comp={ownEvidence} />
+                  </div>
+                )}
+
+                {activeComparisons.length === 0 ? (
+                  <p className="rounded-xl bg-cream-100 p-6 text-center text-sm text-navy-600">
+                    Belum ada profil kompetitor untuk unit bisnis ini.
+                  </p>
+                ) : (
+                  <div className="space-y-5">
+                    {comparisonGroups.map((group) => (
+                      <div key={group.key} className="space-y-2.5">
+                        {group.label && (
+                          <h4 className="border-b border-cream-200 pb-1 text-sm font-bold text-navy-900">
+                            {group.label} ({group.items.length})
+                          </h4>
+                        )}
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {group.items.map((c) => {
+                            const ratingInfo = data.competitorRatings?.find((r) => r.name === (c.name ?? c.competitorName));
+                            return <SnComparisonCard key={c.id} comp={c} ratingInfo={ratingInfo} />;
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* SUB-TAB 4: HARGA */}
+            {normalizedSubTab === "harga" && (
+              <div className="space-y-6">
+                {allMatrices.length === 0 ? (
+                  <p className="text-sm text-navy-600">
+                    Matriks harga belum tersedia untuk unit bisnis ini.
+                  </p>
+                ) : (
+                  <div className="space-y-6">
+                    {allMatrices.map((mat) =>
+                      mat.kind === "resort" ? (
+                        <SnResortMatrixSection key={mat.outletKey} matrix={mat} />
+                      ) : (
+                        <SnFnbMatrixSection key={mat.outletKey} matrix={mat} />
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* SUB-TAB 5: PROMO & EVENT (daftar terpadu + auto-bandingkan saat pilih kompetitor) */}
+            {normalizedSubTab === "promo" && (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-lg font-semibold text-navy-900">Promo &amp; Event ({selectedOutletLabel})</h3>
+                  <p className="mt-0.5 text-xs text-navy-600">
+                    Penawaran harga, paket, dan acara bertanggal Sanghyang maupun kompetitor aktif. Sumber Sanghyang:{" "}
+                    {ownPromoSourceSummary([...ownPromos.promos, ...ownPromos.events])}.
+                  </p>
+                </div>
+
+                {/* Satu baris kontrol ringkas: filter jenis di kiri, dropdown pembanding kompetitor di kanan */}
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-cream-200 pb-3">
+                  <div
+                    role="group"
+                    aria-label="Saring jenis promo dan event"
+                    className="flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 whitespace-nowrap"
+                  >
+                    {(
+                      [
+                        ["all", "Semua"],
+                        ["promo", "Promo"],
+                        ["event", "Event"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={promoKindFilter === k}
+                        onClick={() => setPromoKindFilter(k)}
+                        className={cn(outlinePillClass(promoKindFilter === k), "min-h-[34px] px-3.5 py-1.5")}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+                    <select
+                      aria-label="Pilih kompetitor promo"
+                      value={activePromoSelection}
+                      onChange={(e) => setPromoCompetitorFilter(e.target.value)}
+                      className={cn(
+                        "min-h-[34px] w-full min-w-0 max-w-full rounded-full border bg-white px-3 py-1.5 text-xs font-semibold transition-colors focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-100 sm:w-auto sm:max-w-[340px]",
+                        isPromoCompareMode ? "border-navy-700 text-navy-900" : "border-cream-300 text-navy-800",
+                      )}
+                    >
+                      <option value="all">
+                        {rivalPromoCompetitors.length > 0
+                          ? "Semua promo & event (Sanghyang & kompetitor)"
+                          : "Semua promo & event"}
+                      </option>
+                      <option value="own">Hanya Sanghyang ({ownPromosByKind.length})</option>
+                      {rivalPromoCompetitors.length > 0 ? (
+                        rivalPromoCompetitors.map((comp) => (
+                          <option key={comp.name} value={comp.name}>
+                            Bandingkan vs {comp.name} ({comp.count})
+                          </option>
+                        ))
+                      ) : (
+                        <option value="" disabled>
+                          Belum ada promo kompetitor di outlet ini
+                        </option>
+                      )}
+                    </select>
+
+                    {isPromoCompareMode && (
+                      <button
+                        type="button"
+                        onClick={() => setPromoCompetitorFilter("all")}
+                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full border border-cream-300 bg-cream-50 px-3 py-1.5 text-xs font-semibold text-navy-800 transition-colors hover:border-navy-600 hover:bg-white hover:text-navy-900 focus:outline-none focus:ring-2 focus:ring-navy-100"
+                      >
+                        <X className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                        <span>Kembali ke semua</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isPromoCompareMode && compareCompetitorName ? (
+                  <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+                    <section className="min-w-0 space-y-3 rounded-2xl border border-cream-300 bg-cream-50/50 p-3.5">
+                      <div className="flex items-center justify-between gap-2 border-b border-cream-200 pb-2.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span className="inline-flex shrink-0 items-center rounded-full border border-navy-900/15 bg-lemon px-2 py-0.5 text-[10px] font-bold text-navy-900">
+                            Sanghyang
+                          </span>
+                          <h4 className="truncate text-sm font-semibold text-navy-900" title={selectedOutletLabel}>
+                            {selectedOutletLabel}
+                          </h4>
+                        </div>
+                        <span className="shrink-0 text-xs font-semibold text-navy-600 tabular-nums">
+                          {ownPromosByKind.length.toLocaleString("id-ID")} item
+                        </span>
+                      </div>
+                      <SnPromoFeedList
+                        items={ownPromosByKind}
+                        showDescription
+                        compact
+                        emptyMessage={
+                          promoKindFilter === "event"
+                            ? "Belum ada event Sanghyang pada periode ini."
+                            : promoKindFilter === "promo"
+                              ? "Belum ada promo Sanghyang pada periode ini."
+                              : "Belum ada promo atau event Sanghyang pada periode ini."
+                        }
+                      />
+                    </section>
+
+                    <section className="min-w-0 space-y-3 rounded-2xl border border-cream-300 bg-cream-50/50 p-3.5">
+                      <div className="flex items-center justify-between gap-2 border-b border-cream-200 pb-2.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span className="inline-flex shrink-0 items-center rounded-full bg-cream-200 px-2 py-0.5 text-[10px] font-bold text-navy-700">
+                            Kompetitor
+                          </span>
+                          <h4 className="truncate text-sm font-semibold text-navy-900" title={compareCompetitorName}>
+                            {compareCompetitorName}
+                          </h4>
+                        </div>
+                        <span className="shrink-0 text-xs font-semibold text-navy-600 tabular-nums">
+                          {compareRivalItems.length.toLocaleString("id-ID")} item
+                        </span>
+                      </div>
+                      <SnPromoFeedList
+                        items={compareRivalItems}
+                        showDescription
+                        compact
+                        emptyMessage={
+                          promoKindFilter === "event"
+                            ? `Belum ada event dari ${compareCompetitorName} pada periode ini.`
+                            : promoKindFilter === "promo"
+                              ? `Belum ada promo dari ${compareCompetitorName} pada periode ini.`
+                              : `Belum ada promo atau event dari ${compareCompetitorName} pada periode ini.`
+                        }
+                      />
+                    </section>
+                  </div>
+                ) : (
+                  <SnPromoFeedList
+                    items={filteredPromoFeed}
+                    showDescription
+                    emptyMessage={
+                      activePromoSelection === "own"
+                        ? "Belum ada promo atau event Sanghyang pada periode dan saringan ini."
+                        : "Belum ada promo atau event pada periode dan saringan ini."
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {/* SUB-TAB 6: BERITA TERBARU */}
+            {allowRestrictedTabs && normalizedSubTab === "berita" && (
+              <section className="space-y-3">
+                <div>
+                  <h3 className="flex items-center gap-2 text-lg font-semibold text-navy-900">
+                    <Newspaper className="h-4 w-4 text-navy-800" aria-hidden />
+                    Berita Terbaru ({selectedOutletLabel})
+                  </h3>
+                  <p className="mt-0.5 text-xs text-navy-600">
                     {outletNews.length} berita{" "}
                     {data?.range?.label ? `periode ${data.range.label}` : "di periode terpilih"}. Lokasinya dalam radius 25 km dari
                     Sanghyang, dan acara hanya yang berlangsung di periode ini atau paling lambat sebulan sesudahnya.
@@ -1446,39 +1247,46 @@ export function InsightPasarView({
                 </div>
 
                 {outletNews.length === 0 ? (
-                  <p className="text-sm text-navy-600">Belum ada berita yang berkaitan dengan {selectedOutletLabel} di periode ini.</p>
+                  <p className="text-sm text-navy-600">
+                    Belum ada berita yang berkaitan dengan {selectedOutletLabel} di periode ini.
+                  </p>
                 ) : (
                   <>
                     <ul className="divide-y divide-cream-200">
                       {visibleNews.map((n, i) => {
                         const evtDays = newsEventDays(n);
                         const place = newsPlaceLabel(n);
+                        const safeUrl = safeHttpsUrl(n.url);
                         return (
-                          <li key={`${n.date}|${n.title}|${i}`} className="space-y-1.5 py-3 first:pt-0">
+                          <li key={`${n.date}|${n.title}|${i}`} className="space-y-1.5 py-3.5 first:pt-0">
                             <div className="flex flex-wrap items-start justify-between gap-2">
-                              <h4 className="font-semibold text-navy-900">
-                                {n.url ? (
+                              <h4 className="min-w-0 flex-1 font-semibold leading-snug text-navy-900">
+                                {safeUrl ? (
                                   <a
-                                    href={n.url}
+                                    href={safeUrl}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="inline-flex items-start gap-1 hover:underline"
                                   >
-                                    {n.title}
+                                    <span>{sanitizePublicText(n.title)}</span>
                                     <ExternalLink className="mt-1 h-3.5 w-3.5 shrink-0 text-navy-500" aria-hidden />
                                   </a>
                                 ) : (
-                                  n.title
+                                  sanitizePublicText(n.title)
                                 )}
                               </h4>
-                              <span className="rounded-full bg-cream-200 px-2.5 py-0.5 text-[11px] font-semibold text-navy-700">
+                              <span className="shrink-0 rounded-full bg-cream-200 px-2.5 py-0.5 text-[11px] font-semibold text-navy-700">
                                 {n.category}
                               </span>
                             </div>
                             <p className="text-xs text-navy-500">
-                              {n.source} · {fmtDateShort(n.date)}
+                              {sanitizePublicText(n.source)} · {fmtDateShort(n.date)}
                             </p>
-                            {n.summary && <p className="text-sm leading-relaxed text-navy-800">{n.summary}</p>}
+                            {n.summary && (
+                              <p className="line-clamp-3 text-sm leading-relaxed text-navy-800">
+                                {sanitizePublicText(n.summary)}
+                              </p>
+                            )}
                             {(evtDays || place || n.reason) && (
                               <dl className="grid gap-x-4 gap-y-0.5 text-xs text-navy-600 sm:grid-cols-[auto_1fr]">
                                 {evtDays && (
@@ -1496,7 +1304,7 @@ export function InsightPasarView({
                                 {n.reason && (
                                   <>
                                     <dt className="font-semibold text-navy-800">Kaitan</dt>
-                                    <dd>{n.reason}</dd>
+                                    <dd>{sanitizePublicText(n.reason)}</dd>
                                   </>
                                 )}
                               </dl>
@@ -1518,11 +1326,40 @@ export function InsightPasarView({
                     )}
                   </>
                 )}
-              </SkeuoCard>
-            </div>
-          )}
-        </div>
-      )}
+              </section>
+            )}
+          </div>
+        )}
+      </SkeuoCard>
+
+      {/* KOLOM KANAN: Panel sticky Statistik Pasar (4 metrik nyata), Ringkasan Eksekutif, Status & 1 SnExtensionPanel terpusat */}
+      <SnMarketRail
+        selectedOutlet={selectedOutlet}
+        selectedOutletLabel={selectedOutletLabel}
+        rating={headerRating}
+        reviewCount={headerReviewCount}
+        competitorCount={data ? outletComparisons.length : null}
+        ownPromoCount={data ? ownPromoTotal : null}
+        rivalPromoCount={data ? rivalPromoTotal : null}
+        newsCount={data ? outletNews.length : null}
+        sentiment={{
+          positive: guestSummary.positive,
+          neutral: guestSummary.neutral,
+          negative: guestSummary.negative,
+          total: guestSummary.total,
+        }}
+        executiveSummary={data?.executiveSummary ?? null}
+        lastSyncText={lastSyncText}
+        totalReviewsText={totalReviewsText}
+        extSync={extSync}
+        onReloadData={reloadData}
+        onDownloadPdf={() => void handleDownloadPdf()}
+        exportingPdf={exportingPdf}
+        canDownloadPdf={Boolean(data)}
+        onOpenMethodology={() => setMainView("methodology")}
+        canOpenMethodology={Boolean(data?.outletMarketShare)}
+        actionMsg={actionMsg}
+      />
     </div>
   );
 }

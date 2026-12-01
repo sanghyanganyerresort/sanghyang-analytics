@@ -1,14 +1,38 @@
 // Audit Promo, automatic (owner, 24 Nov: "tiap tarik data dia bisa otomatis"): which Instagram posts carry an
-// offer, for which menus of the VHP till. Read from the post TEXT only (photos are not read). Checked on 200
+// offer, for which menus of the VHP till, and for what written/hashtag/alt-text period. Checked on 200
 // real posts of 24 Nov 2026 (data/raw/instagram_api_20261124.json). An offer counts only when its sentence
 // also names a menu sold in the till, so "free entry" or "free kiss" never becomes an audit.
 
-import type { OutletKey } from "./market-intelligence-types.ts";
+import type { OutletKey } from "./market-intelligence-types";
+import { formatPromoPeriodNote, parsePromoDateRange } from "./outlet-promo-parse";
 
 export type VhpMenu = { outlet: string; description: string };
-export type PromoPost = { id: string; caption?: string; timestamp: string; permalink: string; outlet_username: string };
-export type PromoItem = { outlet: string; keyword: string; title: string };
-export type DetectedPromo = { date: string; permalink: string; items: PromoItem[] };
+export type PromoPost = {
+  id: string;
+  caption?: string;
+  /** Teks alternatif/aksesibilitas gambar dari Instagram (bila tersedia dari sinkronisasi). */
+  alt_text?: string | null;
+  /** Teks hasil bacaan visual/OCR thumbnail atau poster (bila tersedia). */
+  image_text?: string | null;
+  timestamp: string;
+  permalink: string;
+  outlet_username: string;
+};
+export type PromoItem = {
+  outlet: string;
+  keyword: string;
+  title: string;
+  /** Awal dan akhir periode promo (YYYY-MM-DD WIB) bila tertulis di takarir, tagar, atau teks gambar. */
+  promoStart?: string | null;
+  promoEnd?: string | null;
+};
+export type DetectedPromo = {
+  date: string;
+  permalink: string;
+  promoStart?: string | null;
+  promoEnd?: string | null;
+  items: PromoItem[];
+};
 
 /**
  * Outlet names as stored in social_promo_events, the name in the till, the Marketing outlet tabs they belong to, and
@@ -72,44 +96,124 @@ function menusIn(sentence: string, till: string, menus: VhpMenu[]): string[] {
   return hits.sort((a, b) => a.at - b.at).map((h) => h.keyword);
 }
 
+/** Memecah takarir multi-slide Instagram (dipisahkan baris tagar) agar periode tiap slide tetap akurat. */
+function splitCaptionBlocks(caption: string): string[] {
+  const trimmed = caption.trim();
+  if (!trimmed) return [];
+  const lines = trimmed.split(/\r?\n/);
+  const blocks: string[] = [];
+  let buf: string[] = [];
+  let sawHashtagLine = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const isHashtagLine = /^#\S+(?:\s+#\S+)*$/.test(line);
+    if (sawHashtagLine && line && !isHashtagLine) {
+      const text = buf.join("\n").trim();
+      if (text) blocks.push(text);
+      buf = [rawLine];
+      sawHashtagLine = false;
+      continue;
+    }
+    buf.push(rawLine);
+    if (isHashtagLine) sawHashtagLine = true;
+  }
+  const tail = buf.join("\n").trim();
+  if (tail) blocks.push(tail);
+  return blocks;
+}
+
 /** The offer in a post, or null when the post makes none. `items` is empty when no till menu is named. */
 export function detectPromo(post: PromoPost, menus: VhpMenu[]): DetectedPromo | null {
-  const text = post.caption ?? "";
-  const clean = text.replace(/#\w+/g, " ");
-  // A sentence ends at . ! ? or a line break; "30%." and "PT.JMP" style dots are harmless here.
-  const offers = clean.split(/[.!?]+(?=\s|$)|\n+/).map((s) => s.trim()).filter((s) => OFFER.test(s));
-  if (offers.length === 0) return null;
+  const caption = post.caption ?? "";
+  const imageExtra = [post.alt_text, post.image_text]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join("\n");
+  const wholeText = [caption, imageExtra].filter(Boolean).join("\n");
+  if (!wholeText.trim()) return null;
+
+  const postDate = wibDate(post.timestamp);
+  const imageSpan = imageExtra ? parsePromoDateRange(imageExtra, postDate) : null;
+  const blocks = splitCaptionBlocks(caption);
+  if (imageExtra) blocks.push(imageExtra);
+
   const items: PromoItem[] = [];
-  const push = (outlet: string, keyword: string, title: string) => {
-    if (!items.some((i) => i.outlet === outlet && i.keyword.toLowerCase() === keyword.toLowerCase())) items.push({ outlet, keyword, title });
+  const push = (outlet: string, keyword: string, title: string, promoStart: string | null, promoEnd: string | null) => {
+    const existing = items.find((i) => i.outlet === outlet && i.keyword.toLowerCase() === keyword.toLowerCase());
+    if (existing) {
+      if (!existing.promoEnd && promoEnd) {
+        existing.promoStart = promoStart;
+        existing.promoEnd = promoEnd;
+      }
+      return;
+    }
+    items.push({ outlet, keyword, title, promoStart, promoEnd });
   };
-  for (const sentence of offers) {
-    const own = OUTLETS.filter((o) => o.said.test(sentence));
-    const whole = OUTLETS.filter((o) => o.said.test(text));
-    const account = OUTLETS.filter((o) => squeeze(post.outlet_username).includes(squeeze(o.name.split(" ")[0] === "Dragon" ? "dragonbeach" : o.name)));
-    const outlets = own.length ? own : whole.length ? whole : account;
-    const promoted = sentence.replace(GIVEAWAY, " ").replace(/sunset\s?grill(\s?seafood)?|dragon\s?beach\s?club|sanghyang indah spa resort/gi, " ");
-    const title = sentence.replace(/\s+/g, " ").slice(0, 140);
-    for (const o of outlets) {
-      if (o.name === "d'Spa" && /\ball\s+treatments?\b|semua\s+treatment/i.test(sentence)) push(o.name, "*", title);
-      else for (const keyword of menusIn(promoted, o.till, menus)) push(o.name, keyword, title);
+
+  let offerSentenceCount = 0;
+  const wholeOutlets = OUTLETS.filter((o) => o.said.test(wholeText));
+  const accountOutlets = OUTLETS.filter((o) =>
+    squeeze(post.outlet_username).includes(squeeze(o.name.split(" ")[0] === "Dragon" ? "dragonbeach" : o.name)),
+  );
+
+  for (const block of blocks) {
+    const clean = block.replace(/#\w+/g, " ");
+    // A sentence ends at . ! ? or a line break; "30%." and "PT.JMP" style dots are harmless here.
+    const offers = clean.split(/[.!?]+(?=\s|$)|\n+/).map((s) => s.trim()).filter((s) => OFFER.test(s));
+    if (offers.length === 0) continue;
+    offerSentenceCount += offers.length;
+    const blockSpan = parsePromoDateRange(block, postDate) ?? imageSpan;
+    const blockOutlets = OUTLETS.filter((o) => o.said.test(block));
+    for (const sentence of offers) {
+      const own = OUTLETS.filter((o) => o.said.test(sentence));
+      const outlets = own.length ? own : blockOutlets.length ? blockOutlets : wholeOutlets.length ? wholeOutlets : accountOutlets;
+      const promoted = sentence.replace(GIVEAWAY, " ").replace(/sunset\s?grill(\s?seafood)?|dragon\s?beach\s?club|sanghyang indah spa resort/gi, " ");
+      const title = sentence.replace(/\s+/g, " ").slice(0, 140);
+      for (const o of outlets) {
+        if (o.name === "d'Spa" && /\ball\s+treatments?\b|semua\s+treatment/i.test(sentence)) {
+          push(o.name, "*", title, blockSpan?.from ?? null, blockSpan?.to ?? null);
+        } else {
+          for (const keyword of menusIn(promoted, o.till, menus)) {
+            push(o.name, keyword, title, blockSpan?.from ?? null, blockSpan?.to ?? null);
+          }
+        }
+      }
     }
   }
-  return { date: wibDate(post.timestamp), permalink: post.permalink, items };
+
+  if (offerSentenceCount === 0) return null;
+
+  const postSpan = parsePromoDateRange(caption, postDate) ?? imageSpan;
+  const itemWithEnd = items.find((i) => Boolean(i.promoEnd));
+  const promoEnd = items.reduce<string | null>((max, i) => (i.promoEnd && (!max || i.promoEnd > max) ? i.promoEnd : max), null) ?? postSpan?.to ?? null;
+  const promoStart = itemWithEnd?.promoStart ?? postSpan?.from ?? null;
+
+  return { date: postDate, permalink: post.permalink, promoStart, promoEnd, items };
 }
 
 export type PromoEventKey = { source_post_id?: string | null; post_date: string; outlet_name: string; menu_keyword: string };
-export type NewPromoEvent = PromoEventKey & { source_post_id: string; platform: "instagram"; promo_title: string; post_url: string };
+export type NewPromoEvent = PromoEventKey & {
+  source_post_id: string;
+  platform: "instagram";
+  promo_title: string;
+  post_url: string;
+  notes?: string | null;
+};
 
 /**
  * Events to add after a pull: one per promoted menu of a post, skipping what is already there (also the
  * ignored ones, so "Abaikan" stays). `unknown` = offers whose menu the till does not know.
  */
-export function newPromoEvents(posts: PromoPost[], menus: VhpMenu[], have: PromoEventKey[], since: string): { events: NewPromoEvent[]; existing: number; unknown: DetectedPromo[]; promos: number } {
+export function newPromoEvents(
+  posts: PromoPost[],
+  menus: VhpMenu[],
+  have: PromoEventKey[],
+  since: string,
+): { events: NewPromoEvent[]; existing: number; unknown: DetectedPromo[]; promos: number; periodNotes: Map<string, string> } {
   const key = (e: PromoEventKey) => `${e.post_date}|${e.outlet_name}|${e.menu_keyword.toLowerCase()}`;
   const seen = new Set(have.map(key));
   const events: NewPromoEvent[] = [];
   const unknown: DetectedPromo[] = [];
+  const periodNotes = new Map<string, string>();
   let existing = 0;
   let promos = 0;
   for (const post of posts) {
@@ -118,13 +222,28 @@ export function newPromoEvents(posts: PromoPost[], menus: VhpMenu[], have: Promo
     promos++;
     if (promo.items.length === 0) unknown.push(promo);
     for (const item of promo.items) {
-      const e: NewPromoEvent = { source_post_id: post.id, platform: "instagram", post_date: promo.date, outlet_name: item.outlet, menu_keyword: item.keyword, promo_title: item.title, post_url: post.permalink };
-      if (seen.has(key(e))) { existing++; continue; }
-      seen.add(key(e));
+      const notes = item.promoEnd ? formatPromoPeriodNote(item.promoStart ?? promo.date, item.promoEnd) : null;
+      const e: NewPromoEvent = {
+        source_post_id: post.id,
+        platform: "instagram",
+        post_date: promo.date,
+        outlet_name: item.outlet,
+        menu_keyword: item.keyword,
+        promo_title: item.title,
+        post_url: post.permalink,
+        ...(notes ? { notes } : {}),
+      };
+      const k = key(e);
+      if (notes) periodNotes.set(k, notes);
+      if (seen.has(k)) {
+        existing++;
+        continue;
+      }
+      seen.add(k);
       events.push(e);
     }
   }
-  return { events, existing, unknown, promos };
+  return { events, existing, unknown, promos, periodNotes };
 }
 
 /** The till's outlet name behind an outlet of the audit. */

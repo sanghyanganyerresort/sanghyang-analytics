@@ -554,21 +554,26 @@
       ]
     },
     {
-      "hotelId": "my_pisita_anyer",
+      "hotelId": "novus_jiva",
       "engine": "unavailable",
-      "sourceLabel": "Situs resmi pisitahotelanyer.com",
-      "bookUrl": "https://pisitahotelanyer.com/",
-      "unavailableReason": "Reservasi situs resmi hanya via WhatsApp; tidak ada booking engine publik",
-      "otaUnavailableReason": "Properti tidak mempublikasikan tarif OTA di Google Travel (hubungi properti langsung)",
+      "sourceLabel": "Situs resmi novushotels.com/novusjiva",
+      "bookUrl": "https://v3.reservation-system.net/BE/tacologin.aspx?hotelcd=HT18005334",
+      "unavailableReason": "Booking engine situs resmi (reservation-system.net) melarang pembacaan tarif otomatis di robots.txt",
       "rooms": [],
       "unmappedEngineRooms": [],
       "catalogRoomsWithoutEngineRoom": [
-        "Maisonette",
-        "Karang Bolong",
-        "Bandulu",
-        "Parangtritis",
-        "Kuta",
-        "Kuta Plus"
+        "Mountain Sunrise View",
+        "Cozy Garden View",
+        "Cozy Garden Patio Room",
+        "Cozy Garden Ocean View",
+        "Ocean Sunset View",
+        "Sunset Terrace with Relaxing Tub",
+        "Terrace Suite with Relaxing Tub",
+        "Costa Pool Villa",
+        "Seaside Pool Villa",
+        "Seascape Pool Villa",
+        "Premium Seaside Pool Villa",
+        "Bluewave Pool Villa"
       ]
     },
     {

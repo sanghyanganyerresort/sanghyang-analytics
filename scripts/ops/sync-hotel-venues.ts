@@ -6,6 +6,7 @@
  *   node --env-file=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/sync-hotel-venues.ts [--apply]
  */
 import { db } from "@/lib/db";
+import { ownerDecisionOf } from "@/lib/market/competitor-holistic-matcher";
 import { planHotelVenues, restoOutlets } from "@/lib/market/hotel-venues";
 
 async function main() {
@@ -30,7 +31,20 @@ async function main() {
     hotels,
     facts.map((f) => ({ hotelId: f.competitorId, key: f.key, text: String((f.value as { text?: unknown }).text ?? ""), sourceUrl: f.sourceUrl })),
   );
-  const existing = await db.competitor.findMany({ select: { id: true, name: true, placeId: true, parentId: true, category: true, outlets: true, version: true } });
+  const existing = await db.competitor.findMany({
+    select: {
+      id: true,
+      name: true,
+      placeId: true,
+      parentId: true,
+      category: true,
+      outlets: true,
+      active: true,
+      retiredReason: true,
+      notes: true,
+      version: true,
+    },
+  });
 
   for (const plan of plans) {
     const hotel = hotels.find((h) => h.id === plan.parentId)!;
@@ -38,7 +52,12 @@ async function main() {
     const match = existing.find(
       (e) => e.placeId === plan.placeId || ((e.parentId === hotel.id || e.name.toLowerCase().includes(hotel.name.split(" ")[0].toLowerCase())) && e.name.toLowerCase().startsWith(venueWord)),
     );
-    const merged = [...new Set([...(match?.outlets ?? []), ...plan.outlets])];
+    if (match && !match.active && match.retiredReason) {
+      console.log(`lewati arsip ${match.name} (${match.retiredReason.slice(0, 90)})`);
+      continue;
+    }
+    const decision = match ? ownerDecisionOf(match) : null;
+    const merged = decision ? match!.outlets : [...new Set([...(match?.outlets ?? []), ...plan.outlets])];
     // Resto di dalam hotel tidak pernah pesaing Sunset Grill, walau kolom lama masih memuatnya (keputusan pemilik 16 Nov 2026).
     const outlets = (match?.category ?? plan.category) === "resto" ? restoOutlets(merged, "hotel") : merged;
     console.log(`${match ? "perbarui" : "tambah "} ${plan.name} (${plan.category}, ${outlets.join("+")}) di bawah ${hotel.name}`);

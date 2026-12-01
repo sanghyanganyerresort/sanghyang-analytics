@@ -5,7 +5,7 @@ import { SkeuoCard } from "@/components/skeuo/ui";
 import { OUTLET_TABS, type OutletChoice, type SnOutletInfo, type SnSummary } from "@/lib/marketing/market-intelligence-types";
 import { cn } from "@/lib/utils";
 
-const OUTLET_ICONS: Record<OutletChoice, LucideIcon> = {
+export const OUTLET_ICONS: Record<OutletChoice, LucideIcon> = {
   all: Building2,
   "sunset-grill": Fish,
   "dragon-beach-club": Headphones,
@@ -15,35 +15,119 @@ const OUTLET_ICONS: Record<OutletChoice, LucideIcon> = {
   dspa: Sparkles,
 };
 
-/**
- * Grid pemilih unit bisnis Sanghyang (ikon, rating Google, jumlah ulasan, dan badge Sedang Aktif)
- * Selector outlet untuk tampilan Insight Pasar & Strategy Sanghyang Analytics.
- */
-export function SnOutletSelector({
-  selectedOutlet,
-  outlets,
-  summary,
-  onSelectOutlet,
-  outletKeys,
-  eyebrow = "Unit Bisnis Sanghyang",
-  title = "Pilih unit bisnis yang ingin dianalisis",
-  description = "Klik salah satu outlet di bawah untuk menyesuaikan seluruh urutan analisis 5 langkah.",
-  titleId,
-  gridClassName = "grid-cols-2 sm:grid-cols-4 lg:grid-cols-7",
-}: {
+export interface SnOutletSelectorProps {
   selectedOutlet: OutletChoice;
-  outlets: SnOutletInfo[];
-  summary: SnSummary | null;
+  outlets?: SnOutletInfo[];
+  summary?: SnSummary | null;
   onSelectOutlet: (key: OutletChoice) => void;
   outletKeys?: OutletChoice[];
+  /** "cards" (bawaan untuk StrategyView) atau "compact" (1 baris chip horizontal gaya Pluang). */
+  variant?: "compact" | "cards";
+  /** Label angka singkat per outlet opsional untuk mode "compact" (mis. jumlah postingan di Media Sosial). */
+  badgeByOutlet?: Partial<Record<OutletChoice, string>>;
+  ariaLabel?: string;
   eyebrow?: string;
   title?: string;
   description?: string;
   titleId?: string;
   gridClassName?: string;
-}) {
+}
+
+/**
+ * Pemilih unit bisnis Sanghyang: mode "cards" (grid 7 kartu) atau mode "compact" (1 baris chip horizontal ramping).
+ */
+export function SnOutletSelector({
+  selectedOutlet,
+  outlets = [],
+  summary = null,
+  onSelectOutlet,
+  outletKeys,
+  variant = "cards",
+  badgeByOutlet,
+  ariaLabel = "Pilih unit bisnis Sanghyang",
+  eyebrow = "Unit Bisnis Sanghyang",
+  title = "Pilih unit bisnis yang ingin dianalisis",
+  description = "Klik salah satu outlet di bawah untuk menyesuaikan seluruh urutan analisis 5 langkah.",
+  titleId,
+  gridClassName = "grid-cols-2 sm:grid-cols-4 lg:grid-cols-7",
+}: SnOutletSelectorProps) {
   const activeOutlet = outlets.find((o) => o.key === selectedOutlet);
   const tabs = outletKeys ? OUTLET_TABS.filter((t) => outletKeys.includes(t.key)) : OUTLET_TABS;
+
+  if (variant === "compact") {
+    return (
+      <div
+        role="group"
+        aria-label={ariaLabel}
+        className="flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 whitespace-nowrap lg:flex-wrap lg:overflow-visible"
+      >
+        {tabs.map((ot) => {
+          const isSelected = selectedOutlet === ot.key;
+          const outletData = outlets.find((o) => o.key === ot.key);
+          const Icon = OUTLET_ICONS[ot.key];
+          const customBadge = badgeByOutlet?.[ot.key];
+
+          let metricNode: React.ReactNode = null;
+          if (customBadge) {
+            metricNode = (
+              <span className={cn("text-[11px] tabular-nums", isSelected ? "text-cream-200" : "text-navy-500")}>
+                {customBadge}
+              </span>
+            );
+          } else if (ot.key === "all") {
+            if (summary?.syncStatus && summary.syncStatus.totalReviews > 0) {
+              metricNode = (
+                <span className={cn("text-[11px] tabular-nums", isSelected ? "text-cream-200" : "text-navy-500")}>
+                  {summary.syncStatus.totalReviews.toLocaleString("id-ID")}
+                </span>
+              );
+            }
+          } else if (outletData && outletData.rating !== null) {
+            metricNode = (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums",
+                  isSelected ? "text-lemon" : "text-navy-600",
+                )}
+              >
+                {outletData.rating.toLocaleString("id-ID", { maximumFractionDigits: 1 })}
+                <Star className="h-3 w-3 fill-current" aria-hidden />
+              </span>
+            );
+          } else if (outletData && outletData.reviewCount > 0) {
+            metricNode = (
+              <span className={cn("text-[11px] tabular-nums", isSelected ? "text-cream-200" : "text-navy-500")}>
+                {outletData.reviewCount.toLocaleString("id-ID")}
+              </span>
+            );
+          }
+
+          return (
+            <button
+              key={ot.key}
+              type="button"
+              onClick={() => onSelectOutlet(ot.key)}
+              aria-pressed={isSelected}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap",
+                isSelected
+                  ? "skeuo-pill-dark"
+                  : "border border-cream-300 bg-white text-navy-700 hover:border-navy-600 hover:bg-cream-50",
+              )}
+            >
+              {isSelected ? (
+                <span className="h-2 w-2 shrink-0 rounded-full bg-lemon" aria-hidden />
+              ) : (
+                <Icon className="h-3.5 w-3.5 shrink-0 text-navy-500" aria-hidden />
+              )}
+              <span>{ot.label}</span>
+              {metricNode}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
 
   return (
     <SkeuoCard className="space-y-4">

@@ -818,8 +818,12 @@ test("aplikasi tunggal Sanghyang Analytics bebas fitur PPTX dan menampung unduha
   assert.equal(pkg.dependencies?.pptxgenjs, undefined, "pptxgenjs harus terhapus dari package.json");
 
   const insightViewSrc = fs.readFileSync(path.join(root, "src/components/marketing/insight-pasar-view.tsx"), "utf8");
+  const marketRailSrc = fs.readFileSync(path.join(root, "src/components/marketing/sn-market-rail.tsx"), "utf8");
   assert.doesNotMatch(insightViewSrc, /pptx/i, "insight-pasar-view.tsx bebas PPTX");
-  assert.match(insightViewSrc, /Download Report/, "tombol unduh PDF tersedia di InsightPasarView");
+  assert.doesNotMatch(marketRailSrc, /pptx/i, "sn-market-rail.tsx bebas PPTX");
+  assert.match(insightViewSrc, /\/api\/market-intelligence\/export-pdf/, "InsightPasarView memanggil endpoint unduh PDF");
+  assert.match(insightViewSrc, /onDownloadPdf=/, "InsightPasarView meneruskan handler unduh PDF ke SnMarketRail");
+  assert.match(marketRailSrc, /Unduh PDF/, "tombol Unduh PDF tersedia di SnMarketRail");
 });
 
 test("Perbarui Semua Data mencakup 6 outlet, jendela tarif 14 malam WIB + sarapan, klasifikasi holistik, dan endpoint /api/market-intelligence/refresh", async () => {

@@ -55,7 +55,7 @@ export interface OwnOffer {
 /** Outlet dan kategori dari isi kartu; urutannya penting (nama outlet lebih dulu daripada kata umum seperti "villa"). */
 const OUTLET_RULES: [RegExp, OutletKey, PromoCategory][] = [
   [/sunset grill/i, "sunset-grill", "F&B & Kuliner"],
-  [/dragon beach club|\bdbc\b/i, "dragon-beach-club", "Acara & Live Music"],
+  [/dragon\s*beach\s*club|#?dragonbeachclub|\bdbc\b/i, "dragon-beach-club", "Acara & Live Music"],
   [/\bd'?bar\b|karaoke/i, "dbar", "Acara & Live Music"],
   [/\bd'?bistro\b/i, "dbistro", "F&B & Kuliner"],
   [/\bd'?spa\b|hot ?spring|aquamedic|\bspa\b|massage|pijat/i, "dspa", "Wellness & Relaksasi"],

@@ -256,6 +256,50 @@
     return validHttpsUrl(node.display_url) || validHttpsUrl(node.thumbnail_src) || validHttpsUrl(node.display_uri) || null;
   }
 
+  function truncateAltText(value) {
+    const clean = stripLoneSurrogates(value);
+    if (clean.length <= 1000) return clean;
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      const seg = new Intl.Segmenter("id", { granularity: "grapheme" });
+      let out = "";
+      for (const part of seg.segment(clean)) {
+        if (out.length + part.segment.length > 1000) break;
+        out += part.segment;
+      }
+      return out;
+    }
+    let end = 1000;
+    const code = clean.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    return clean.slice(0, end);
+  }
+
+  function cleanImageAlt(raw) {
+    if (typeof raw !== "string") return null;
+    const cleaned = truncateAltText(raw.replace(/\s+/g, " "));
+    if (!cleaned || /^(?:profile picture|foto profil|avatar|photo)$/i.test(cleaned)) return null;
+    return cleaned;
+  }
+
+  function pickIgImageAlt(node) {
+    const seen = new Set();
+    const parts = [];
+    const push = (raw) => {
+      const clean = cleanImageAlt(raw);
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      parts.push(clean);
+    };
+    push(node.accessibility_caption);
+    if (Array.isArray(node.carousel_media)) {
+      for (const child of node.carousel_media) push(child?.accessibility_caption);
+    }
+    if (Array.isArray(node.edge_sidecar_to_children?.edges)) {
+      for (const edge of node.edge_sidecar_to_children.edges) push(edge?.node?.accessibility_caption);
+    }
+    return parts.length > 0 ? truncateAltText(parts.join("\n")) : null;
+  }
+
   function extractCleanPayload(match, rawInput, nowMs) {
     // Jika SanghyangFeedParsers tersedia di realm yang sama, pakai langsung agar kontrak tunggal.
     if (
@@ -324,12 +368,14 @@
       if (!prev) {
         byKey.set(key, item);
       } else {
+        const mergedAlt = prev.imageAlt || item.imageAlt || null;
         byKey.set(key, {
           sourceUrl: prev.sourceUrl || item.sourceUrl,
           postType: prev.postType === "feed" && item.postType !== "feed" ? item.postType : prev.postType,
           postedAt: prev.postedAt ?? item.postedAt ?? null,
           caption: prev.caption || item.caption || "",
           imageUrl: prev.imageUrl ?? item.imageUrl ?? null,
+          ...(mergedAlt ? { imageAlt: mergedAlt } : {}),
           gridViews: prev.gridViews ?? item.gridViews ?? null,
           gridLikes: prev.gridLikes ?? item.gridLikes ?? null,
           gridComments: prev.gridComments ?? item.gridComments ?? null,
@@ -369,6 +415,7 @@
         (typeof node.caption?.text === "string" ? node.caption.text : "") ||
         (typeof node.caption === "string" ? node.caption : "") ||
         (typeof node.edge_media_to_caption?.edges?.[0]?.node?.text === "string" ? node.edge_media_to_caption.edges[0].node.text : "");
+      const imageAlt = pickIgImageAlt(node);
 
       addItem(`ig:${code}`, {
         sourceUrl,
@@ -381,6 +428,7 @@
           epochToIso(node.device_timestamp, MIN_IG_EPOCH_MS, nowMs),
         caption: truncateCaption(rawCap),
         imageUrl: pickIgImage(node),
+        ...(imageAlt ? { imageAlt } : {}),
         gridViews:
           nonNegativeCount(node.play_count) ??
           nonNegativeCount(node.ig_play_count) ??

@@ -29,6 +29,7 @@ import { promotionTypeLabel } from "../market/promo-type";
 import {
   classifyPromoOrEvent,
   isPromoWithinRecencyWindow,
+  isUndatedWebsiteOffer,
   mergePromoCaptures,
   NOT_PROMO_CATEGORY,
   OWN_SOCIAL_POST_CATEGORY,
@@ -163,9 +164,11 @@ export function reportPromoWhere(range: DayRange): Prisma.CompetitorPromotionWhe
   };
 }
 
-/** Kata tanggal sama dengan kartu promo web (promoDateText): tanggal tertulis, "Berlaku s.d.", atau tanggal dibaca. */
-function formatPromoDate(p: { startsAt: Date; endsAt: Date | null; capturedAt: Date }): string {
-  if (startDateWritten(p)) return promoDayLabel(p.startsAt, p.endsAt);
+/** Kata tanggal sama dengan kartu promo web (promoDateText): tanggal tertulis / tayang sosmed, "Berlaku s.d.", atau tanggal dibaca. */
+function formatPromoDate(p: { startsAt: Date; endsAt: Date | null; capturedAt: Date; sourceUrl?: string | null }): string {
+  const plat = platformOf(p.sourceUrl);
+  const isSocial = plat === "instagram" || plat === "tiktok" || plat === "facebook";
+  if (isSocial || startDateWritten(p)) return promoDayLabel(p.startsAt, p.endsAt);
   return p.endsAt ? `Berlaku s.d. ${shortDay(p.endsAt)}` : `Tanpa tanggal tertulis (dibaca ${shortDay(p.startsAt)})`;
 }
 
@@ -298,6 +301,7 @@ export async function buildMeetingReport(
       .map((p) => p.id),
   );
   const radarPromos = mergedPromos.flatMap((p) => {
+    if (isUndatedWebsiteOffer(p)) return [];
     const isRawPost = p.category === RAW_COMPETITOR_SOCIAL_CATEGORY && !readByExtractor(p);
     if (isRawPost && !discoveredIds.has(p.id)) return [];
     // Unggahan mentah dinilai dari judulnya saja, tanpa harga/diskon tebakan, seperti kartu "unggahan baru" di web.
@@ -546,7 +550,7 @@ export async function buildMeetingReport(
           competitorEvents: competitorEvents.omitted,
         },
         ownSourceSummary: ownPromoSourceSummary(ownMatched),
-        note: `Hanya promo dan event publik yang berlaku atau diumumkan dalam periode terpilih, paling lama ${PROMO_MAX_AGE_DAYS} hari terakhir, termasuk penawaran situs resmi yang aktif tanpa tanggal tertulis. Unggahan umum yang bukan promo atau event dan catatan internal tidak dicantumkan.`,
+        note: `Hanya promo dan event publik bertanggal tertulis atau dari media sosial yang berlaku atau diumumkan dalam periode terpilih, paling lama ${PROMO_MAX_AGE_DAYS} hari terakhir. Penawaran standar situs resmi tanpa tanggal mulai dan tanpa tanggal berakhir, unggahan umum yang bukan promo atau event, serta catatan internal tidak dicantumkan.`,
       },
     };
   };

@@ -186,3 +186,12 @@ table td { vertical-align: middle; }
     display: block !important;
   }
 }
+
+/* Hide scrollbars on horizontal chip/tab strips while keeping touch and wheel scrolling. */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

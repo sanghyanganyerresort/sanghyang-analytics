@@ -35,6 +35,26 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/config", () => ({ isSupabaseConfigured: () => true }));
 
+const authState = vi.hoisted(() => ({
+  user: {
+    id: "u-farras",
+    role: "staff",
+    propertyId: "prop-1",
+    propertyName: "Sanghyang Indah Spa Resort",
+    username: "farras",
+  } as {
+    id: string;
+    role: string;
+    propertyId: string | null;
+    propertyName: string | null;
+    username: string;
+  } | null,
+}));
+
+vi.mock("@/lib/auth/role", () => ({
+  currentUser: async () => authState.user,
+}));
+
 const dashboardQueryState = vi.hoisted(() => ({
   mode: "day" as "day" | "range" | "month",
   startDate: "2026-11-01",
@@ -112,6 +132,13 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     dashboardQueryState.data = null;
     dashboardQueryState.revenueForecast = null;
     dashboardQueryState.purchaseCharts = null;
+    authState.user = {
+      id: "u-farras",
+      role: "staff",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "farras",
+    };
   });
 
   it("assigns a distinct key on DashboardFilterBar when active mode or date range changes (Reset)", async () => {
@@ -244,6 +271,25 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     const [dashboard] = findElements(tree, (el) => el.type === SkeuoDashboard);
     expect(dashboard).toBeDefined();
     expect(dashboard.props.revenueForecast).toBe(mockForecast);
+    expect(dashboard.props.allowForecast).toBe(true);
     expect(dashboard.props.purchaseCharts).toBe(mockPurchaseCharts);
+
+    // Non-farras (fadil, demon, awi, trian) tidak boleh menerima payload revenueForecast maupun flag allowForecast
+    for (const username of ["fadil", "demon", "awi", "trian"]) {
+      authState.user = {
+        id: `u-${username}`,
+        role: username === "demon" ? "admin" : "staff",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang Indah Spa Resort",
+        username,
+      };
+      const restrictedTree = await DashboardPage({
+        searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-12-12" }),
+      });
+      const [restrictedDashboard] = findElements(restrictedTree, (el) => el.type === SkeuoDashboard);
+      expect(restrictedDashboard, username).toBeDefined();
+      expect(restrictedDashboard.props.revenueForecast, username).toBeNull();
+      expect(restrictedDashboard.props.allowForecast, username).toBe(false);
+    }
   });
 });

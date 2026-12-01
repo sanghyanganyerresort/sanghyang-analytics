@@ -32,8 +32,8 @@ test("data harga: setiap pembanding inti memenuhi aturan, dan hotel yang dikelua
     );
   }
   const excluded = EXCLUDED_HOTELS.map((h) => h.hotelId).sort();
-  // Penilaian holistik 21 Nov 2026: Hawaii (bintang 4 Traveloka, tarif satu segmen, unit 2 kamar tidur) kembali inti.
-  assert.deepEqual(excluded, ["allisa", "movenpick", "mutiara_carita", "novus_jiva", "patra_anyer", "west_cove_anyer"]);
+  // Keputusan pemilik 1 Des 2026: My Pisita dikeluarkan dari daftar aktif dan digantikan oleh Novus Jiva (acuan).
+  assert.deepEqual(excluded, ["allisa", "movenpick", "mutiara_carita", "my_pisita_anyer", "patra_anyer", "west_cove_anyer"]);
   for (const id of excluded) assert.equal(isPricingCompetitor(id), false, `${id} tidak boleh ikut koridor harga`);
 });
 
@@ -47,7 +47,7 @@ test("pangsa pasar: hanya Sanghyang dan kompetitor inti satu segmen tarif; acuan
   assert.deepEqual(counted, ["hawaii_anyer", "jayakarta", "marbella", "nemuru_palazo", "sanghyang"]);
   // Tarif rata-rata di luar rentang tarif termurah Sanghyang (hari biasa sampai akhir pekan): acuan, tidak dihitung.
   const benchmarks = COMPSET_HOTELS.filter((h) => h.compsetRole === "benchmark").map((h) => h.hotelId).sort();
-  assert.deepEqual(benchmarks, ["aston_anyer", "mambruk", "my_pisita_anyer"]);
+  assert.deepEqual(benchmarks, ["aston_anyer", "mambruk", "novus_jiva"]);
   for (const id of benchmarks) assert.equal(isPricingCompetitor(id), false, `${id} acuan tidak ikut koridor harga`);
   assert.equal(COMPSET_HOTELS.find((h) => h.hotelId === "mambruk")?.roomCount, 145);
   assert.equal(COMPSET_HOTELS.find((h) => h.hotelId === "nemuru_palazo")?.roomCount, null);

@@ -15,8 +15,9 @@ test("Cakupan Tarif C5 - Seluruh properti compset terdata dalam laporan cakupan"
   assert.ok(names.some((n) => n.includes("mambruk")), "Mambruk harus ada dalam cakupan");
   assert.ok(names.some((n) => n.includes("nemuru")), "Nemuru harus ada dalam cakupan");
   assert.ok(names.some((n) => n.includes("marbella")), "Marbella harus ada dalam cakupan");
-  assert.ok(names.some((n) => n.includes("pisita")), "My Pisita harus ada dalam cakupan");
+  assert.ok(names.some((n) => n.includes("novus")), "Novus Jiva harus ada dalam cakupan menggantikan My Pisita");
   assert.ok(names.some((n) => n.includes("jayakarta")), "Jayakarta harus ada dalam cakupan");
+  assert.ok(!names.some((n) => n.includes("pisita")), "My Pisita sudah dikeluarkan dari kompset (keputusan pemilik 1 Des 2026)");
   assert.ok(!names.some((n) => n.includes("patra")), "Patra Anyer (bintang 3 di semua sumber) tidak dirayapi");
   assert.ok(!names.some((n) => n.includes("allisa")), "Allisa sudah dikeluarkan dari kompset");
   assert.ok(!names.some((n) => n.includes("mutiara carita")), "Mutiara Carita sudah dikeluarkan dari kompset");

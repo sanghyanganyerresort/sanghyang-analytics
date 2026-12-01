@@ -11,13 +11,8 @@ import { evaluateSocialPromoPost } from "@/lib/market/marketing-sosmed";
 import { SnExtensionPanel, type UseSocialExtensionSyncResult } from "@/components/marketing/sn-extension-panel";
 import { RefreshProgressPanel } from "@/components/marketing/sn-update-all";
 import { filterGuestReviews } from "@/components/marketing/insight-pasar-view";
-import { computePromoLift, shiftDate, type PromoAuditItem } from "./social-promo";
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/actions/social-promo", () => ({
-  pullPromos: vi.fn(async () => ({ ok: "ok" })),
-  ignorePromoEvent: vi.fn(async () => ({ ok: "Diabaikan." })),
-}));
 import {
   PROMOTION_TYPES,
   PROMOTION_TYPE_INFO,
@@ -42,6 +37,7 @@ import {
   postOverallScore,
   priceVerdict,
   promoMatchesOutletKey,
+  promoOutletsFor,
   promoPeriodText,
   promoPriceDiscountText,
   promotionTypeLabel,
@@ -61,6 +57,11 @@ import {
   type SnSocialPost,
   type SnSummary,
 } from "./market-intelligence-types";
+import {
+  promoMatchesOutlet,
+  promoOutlets,
+  syncRadarPromosWithActiveCompset,
+} from "@/lib/market/outlet-filters";
 import {
   countVerdicts,
   describeCounts,
@@ -180,6 +181,301 @@ describe("market-intelligence-types helpers", () => {
     };
     expect(ownPromoMatchesOutletKey(ownResortPromo, "resort")).toBe(true);
     expect(ownPromoMatchesOutletKey(ownResortPromo, "sunset-grill")).toBe(false);
+  });
+
+  it("mencegah promo hotel resort bocor ke outlet yang tidak memiliki kompetitor hotel tsb (Dragon Beach Club, Sunset Grill, D'Bar, D'Spa)", () => {
+    const novusVenues = [
+      { name: "Daiva Spa Novus Jiva", outlets: ["dspa"] },
+      { name: "Sarasa Lounge Novus Jiva Anyer", outlets: ["dbar"] },
+      { name: "Serai Restaurant Novus Jiva Anyer", outlets: ["dbistro"] },
+      { name: "The Upper Circle Novus Jiva", outlets: ["dbar"] },
+    ];
+    const astonVenues = [
+      { name: "Hotel Pier Aston Anyer", outlets: ["dbistro"] },
+      { name: "Spa & Wellness Aston Anyer", outlets: ["dspa"] },
+      { name: "Sunset Cafe Aston Anyer", outlets: ["dbistro"] },
+    ];
+    const jayakartaVenues = [{ name: "Lagoon Restaurant Jayakarta", outlets: ["dbistro"] }];
+    const mambrukVenues = [
+      { name: "Infinity Restaurant Mambruk", outlets: ["dbistro"] },
+      { name: "Lighthouse Restaurant & Bar Mambruk", outlets: ["dbistro", "dbar"] },
+    ];
+    const marbellaVenues = [
+      { name: "Alta Spa Marbella Anyer", outlets: ["dspa"] },
+      { name: "Campo del Sol Pool Bar Marbella", outlets: ["sunset-grill", "dbar"] },
+      { name: "El Patio Marbella", outlets: ["dbistro"] },
+    ];
+
+    const novusFireDance: SnRadarPromo = {
+      id: "nj-1",
+      competitorName: "Novus Jiva Anyer Villa, Resort & Spa",
+      competitorOutlets: ["resort"],
+      competitorIsLodging: true,
+      competitorVenues: novusVenues,
+      platform: "website",
+      category: "Acara & Live Music",
+      title: "Fire Dance",
+      status: "active",
+      startsAt: "2026-11-15",
+      endsAt: null,
+      price: null,
+    };
+    const novusNewYear: SnRadarPromo = {
+      ...novusFireDance,
+      id: "nj-2",
+      title: "New Year 2027: Feast & Folly in the Square",
+      status: "upcoming",
+    };
+    const novusRooftopParty: SnRadarPromo = {
+      ...novusFireDance,
+      id: "nj-3",
+      title: "Skyline Serenade Dinner & Pesta Kembang Api di Rooftop The Upper Circle",
+    };
+    const novusYoga: SnRadarPromo = {
+      ...novusFireDance,
+      id: "nj-4",
+      category: "Wellness & Relaksasi",
+      title: "Yoga by the beach",
+    };
+    const astonFiesta: SnRadarPromo = {
+      id: "as-1",
+      competitorName: "Aston Anyer Beach Hotel",
+      competitorOutlets: ["resort"],
+      competitorIsLodging: true,
+      competitorVenues: astonVenues,
+      platform: "instagram",
+      category: "Acara & Live Music",
+      title: "VIVA LA FIESTA – Perayaan Halloween 2026 Mexican Festive Night",
+      status: "expired",
+      startsAt: "2026-10-31",
+      endsAt: "2026-11-01",
+      price: null,
+    };
+    const jayakartaNye: SnRadarPromo = {
+      id: "jy-1",
+      competitorName: "The Jayakarta Villas Anyer Beach Resort",
+      competitorOutlets: ["resort"],
+      competitorIsLodging: true,
+      competitorVenues: jayakartaVenues,
+      platform: "instagram",
+      category: "Acara & Live Music",
+      title: "New Year's Eve 2026",
+      status: "upcoming",
+      startsAt: "2026-12-31",
+      endsAt: "2027-01-01",
+      price: null,
+    };
+    const mambrukGrill: SnRadarPromo = {
+      id: "mb-1",
+      competitorName: "Mambruk Hotel & Convention",
+      competitorOutlets: ["resort"],
+      competitorIsLodging: true,
+      competitorVenues: mambrukVenues,
+      platform: "website",
+      category: "F&B & Kuliner",
+      title: "Seafood Grill by the sea",
+      status: "active",
+      startsAt: "2026-11-10",
+      endsAt: null,
+      price: 250000,
+    };
+    const mambrukYoga: SnRadarPromo = {
+      ...mambrukGrill,
+      id: "mb-2",
+      category: "Wellness & Relaksasi",
+      title: "Breathe Again: Sesi Seaside Yoga & Relaksasi Tepi Laut",
+      price: null,
+    };
+    const marbellaCampoGrill: SnRadarPromo = {
+      id: "mr-1",
+      competitorName: "Marbella Place Anyer by Jayakarta",
+      competitorOutlets: ["resort"],
+      competitorIsLodging: true,
+      competitorVenues: marbellaVenues,
+      platform: "instagram",
+      category: "F&B & Kuliner",
+      title: "Campo del Sol Seafood Grill Sunset",
+      status: "active",
+      startsAt: "2026-11-20",
+      endsAt: null,
+      price: null,
+    };
+    const starQueenParty: SnRadarPromo = {
+      id: "sq-1",
+      competitorName: "Star Queen Restoran N Karaoke Cilegon",
+      competitorOutlets: ["dragon-beach-club", "dbar"],
+      competitorIsLodging: false,
+      competitorVenues: [],
+      platform: "instagram",
+      category: "Acara & Live Music",
+      title: "Weekend DJ Party Night",
+      status: "active",
+      startsAt: "2026-11-22",
+      endsAt: null,
+      price: null,
+    };
+
+    // 1. Dragon Beach Club tidak boleh dibocori hotel resort mana pun (hanya Star Queen / Angel Karaoke).
+    for (const hotelPromo of [novusFireDance, novusNewYear, novusRooftopParty, astonFiesta, jayakartaNye]) {
+      expect(promoMatchesOutletKey(hotelPromo, "dragon-beach-club")).toBe(false);
+      expect(promoMatchesOutlet(hotelPromo, "dragon-beach-club")).toBe(false);
+    }
+    expect(promoMatchesOutletKey(starQueenParty, "dragon-beach-club")).toBe(true);
+
+    // 2. D'Bar: Aston & Jayakarta tidak punya venue bar/lounge di D'Bar (jatuh ke resort), Novus Jiva punya Sarasa/Upper Circle.
+    expect(promoOutletsFor(astonFiesta)).toEqual(["resort"]);
+    expect(promoOutletsFor(jayakartaNye)).toEqual(["resort"]);
+    expect(promoOutletsFor(novusFireDance)).toEqual(["dbar"]);
+    expect(promoOutletsFor(novusNewYear)).toEqual(["dbar"]);
+    expect(promoOutletsFor(novusRooftopParty)).toEqual(["dbistro"]);
+
+    // 3. Sunset Grill: Mambruk bukan kompetitor Sunset Grill (jatuh ke dbistro sesuai venue resto Mambruk), Marbella sah via Campo del Sol.
+    expect(promoMatchesOutletKey(mambrukGrill, "sunset-grill")).toBe(false);
+    expect(promoOutletsFor(mambrukGrill)).toEqual(["dbistro"]);
+    expect(promoMatchesOutletKey(marbellaCampoGrill, "sunset-grill")).toBe(true);
+
+    // 4. D'Spa: Mambruk tidak punya venue spa di D'Spa (jatuh ke resort), Novus Jiva sah via Daiva Spa.
+    expect(promoMatchesOutletKey(mambrukYoga, "dspa")).toBe(false);
+    expect(promoOutletsFor(mambrukYoga)).toEqual(["resort"]);
+    expect(promoOutletsFor(novusYoga)).toEqual(["dspa"]);
+
+    // 5. Paritas 100% antara promoOutletsFor (klien) dan promoOutlets (server/PDF).
+    const allCases = [
+      novusFireDance,
+      novusNewYear,
+      novusRooftopParty,
+      novusYoga,
+      astonFiesta,
+      jayakartaNye,
+      mambrukGrill,
+      mambrukYoga,
+      marbellaCampoGrill,
+      starQueenParty,
+    ];
+    for (const item of allCases) {
+      expect(promoOutletsFor(item)).toEqual(promoOutlets(item));
+    }
+
+    // 6. eligibleOutlets membatasi secara mutlak (termasuk untuk outlet "all" bila kosong).
+    const restrictedPromo: SnRadarPromo = {
+      ...novusFireDance,
+      eligibleOutlets: ["resort"],
+    };
+    expect(promoOutletsFor(restrictedPromo)).toEqual(["resort"]);
+    expect(promoMatchesOutletKey(restrictedPromo, "dbar")).toBe(false);
+    expect(promoMatchesOutletKey({ ...novusFireDance, eligibleOutlets: [] }, "all")).toBe(false);
+    expect(promoOutletsFor({ ...novusFireDance, eligibleOutlets: [] })).toEqual([]);
+
+    // 7. buildOutletActionPlan untuk dragon-beach-club tidak boleh menyebut promo hotel resort yang bukan kompetitornya.
+    const dbcSummary: SnSummary = {
+      title: "DBC Test",
+      generatedAt: "2026-12-01T00:00:00Z",
+      outlets: [
+        {
+          id: "dbc",
+          key: "dragon-beach-club",
+          name: "Dragon Beach Club (Sanghyang)",
+          rating: 4.3,
+          reviewCount: 50,
+          sentimentDistribution: { positive: 0, neutral: 0, negative: 0, total: 0 },
+          reviews: [],
+          findings: [],
+        },
+      ],
+      comparisons: [],
+      compsetAudit: {
+        "dragon-beach-club": {
+          used: [
+            { name: "Star Queen Restoran N Karaoke Cilegon", compsetRole: "inti", rating: 4.2 },
+            { name: "Angel Karaoke & Lounge", compsetRole: "benchmark", rating: 4.9 },
+          ],
+          excluded: [],
+        },
+      },
+      competitorSocialRadar: [novusFireDance, novusNewYear, astonFiesta, jayakartaNye],
+      ownPromos: [],
+      news: [],
+    };
+    const dbcPlan = buildOutletActionPlan(dbcSummary, "dragon-beach-club");
+    const rivalItem = dbcPlan.find((item) => item.factor === "Promo kompetitor");
+    expect(rivalItem?.finding).toContain("Belum ada promo atau event kompetitor");
+    expect(rivalItem?.finding).not.toMatch(/Novus Jiva|Aston|Jayakarta/i);
+  });
+
+  it("syncRadarPromosWithActiveCompset menyelaraskan eligibleOutlets dan competitorVenues ke Tab Kompetitor serta menyaring non-kompetitor", () => {
+    const comparisons = [
+      { outlet: "resort", competitorName: "Novus Jiva Anyer Villa, Resort & Spa", parentName: null },
+      { outlet: "dbistro", competitorName: "Serai Restaurant Novus Jiva Anyer", parentName: "Novus Jiva Anyer Villa, Resort & Spa" },
+      { outlet: "dbar", competitorName: "Sarasa Lounge Novus Jiva Anyer", parentName: "Novus Jiva Anyer Villa, Resort & Spa" },
+      { outlet: "dbar", competitorName: "The Upper Circle Novus Jiva", parentName: "Novus Jiva Anyer Villa, Resort & Spa" },
+      { outlet: "dspa", competitorName: "Daiva Spa Novus Jiva", parentName: "Novus Jiva Anyer Villa, Resort & Spa" },
+      { outlet: "resort", competitorName: "Aston Anyer Beach Hotel", parentName: null },
+      { outlet: "dbistro", competitorName: "Hotel Pier Aston Anyer", parentName: "Aston Anyer Beach Hotel" },
+      { outlet: "dragon-beach-club", competitorName: "Star Queen Restoran N Karaoke Cilegon", parentName: null },
+      { outlet: "dbar", competitorName: "Star Queen Restoran N Karaoke Cilegon", parentName: null },
+    ];
+    const synced = syncRadarPromosWithActiveCompset(
+      [
+        {
+          id: "p-nj",
+          competitorName: "Novus Jiva Anyer Villa, Resort & Spa",
+          competitorOutlets: ["resort"],
+          competitorIsLodging: true,
+          competitorVenues: [{ name: "Venue Palsu Tidak Aktif", outlets: ["dragon-beach-club"] }],
+          platform: "website",
+          category: "Acara & Live Music",
+          title: "Fire Dance",
+          status: "active",
+          startsAt: "2026-11-15",
+          endsAt: null,
+          price: null,
+        },
+        {
+          id: "p-as",
+          competitorName: "Aston Anyer Beach Hotel",
+          competitorOutlets: ["resort"],
+          competitorIsLodging: true,
+          competitorVenues: [],
+          platform: "instagram",
+          category: "Acara & Live Music",
+          title: "VIVA LA FIESTA",
+          status: "active",
+          startsAt: "2026-11-15",
+          endsAt: null,
+          price: null,
+        },
+        {
+          id: "p-ghost",
+          competitorName: "Hotel Nonaktif Di Luar Compset",
+          competitorOutlets: ["resort"],
+          competitorIsLodging: true,
+          competitorVenues: [],
+          platform: "website",
+          category: "Kamar & Menginap",
+          title: "Promo Hantu",
+          status: "active",
+          startsAt: "2026-11-15",
+          endsAt: null,
+          price: null,
+        },
+      ],
+      comparisons,
+    );
+
+    expect(synced.map((p) => p.id)).toEqual(["p-nj", "p-as"]);
+    expect(synced[0].eligibleOutlets).toEqual(["resort", "dbistro", "dbar", "dspa"]);
+    expect(synced[0].competitorVenues.map((v) => v.name)).toEqual([
+      "Daiva Spa Novus Jiva",
+      "Sarasa Lounge Novus Jiva Anyer",
+      "Serai Restaurant Novus Jiva Anyer",
+      "The Upper Circle Novus Jiva",
+    ]);
+    expect(promoMatchesOutletKey(synced[0], "dragon-beach-club")).toBe(false);
+    expect(promoMatchesOutletKey(synced[0], "dbar")).toBe(true);
+    expect(synced[1].eligibleOutlets).toEqual(["resort", "dbistro"]);
+    expect(promoMatchesOutletKey(synced[1], "dragon-beach-club")).toBe(false);
+    expect(promoMatchesOutletKey(synced[1], "dbar")).toBe(false);
+    expect(promoMatchesOutletKey(synced[1], "resort")).toBe(true);
   });
 
   it("menyembunyikan usulan Versi kita bila menyebut outlet Sanghyang lain dan merangkum sumber promo sendiri", () => {
@@ -720,7 +1016,8 @@ describe("market-intelligence-types helpers", () => {
     const plan = buildOutletActionPlan(summary, "resort");
     expect(plan.some((i) => i.factor === "Kata tamu" && i.finding.includes("kebersihan"))).toBe(true);
     expect(plan.some((i) => i.factor === "Rating")).toBe(true);
-    expect(plan.some((i) => i.factor === "Pasar")).toBe(true);
+    expect(plan.some((i) => i.factor === "Pasar")).toBe(false);
+    expect(plan.some((i) => /TPK BPS|pangsa pasar/i.test(`${i.finding} ${i.action}`))).toBe(false);
     expect(plan.some((i) => i.factor === "Promo kompetitor")).toBe(true);
   });
 });
@@ -1711,127 +2008,31 @@ describe("Media Sosial: periode, label sumber, dan catatan sambungan Meta", () =
   });
 });
 
-describe("SocialPromoAuditView di tab Media Sosial dan MarketingFilterBar", () => {
-  const makeSales = (from: string, perDay: number[]) =>
-    perDay.map((qty, i) => ({ saleDate: shiftDate(from, i), qty, amount: qty * 50_000 }));
-
-  const audits: PromoAuditItem[] = [
-    {
-      event: {
-        id: "ev-nov",
-        post_date: "2026-11-12",
-        platform: "instagram",
-        outlet_name: "Sunset Grill",
-        promo_title: "Promo Seafood Bakar Senja",
-        menu_keyword: "Seafood",
-        post_url: "https://www.instagram.com/p/promo-nov/",
-        source_post_id: "src-nov",
-      },
-      lift: computePromoLift(
-        "2026-11-12",
-        [...makeSales("2026-11-05", [2, 2, 2, 2, 2, 2, 2]), ...makeSales("2026-11-12", [4, 4, 4, 4, 4, 4, 4])],
-        "2026-11-24",
-      ),
-      menus: ["Seafood Platter", "Ikan Bakar"],
-    },
-    {
-      event: {
-        id: "ev-oct",
-        post_date: "2026-10-10",
-        platform: "instagram",
-        outlet_name: "d'Bistro",
-        promo_title: "Promo Kopi Pagi Oktober",
-        menu_keyword: "Kopi",
-        post_url: "https://www.instagram.com/p/promo-oct/",
-        source_post_id: "src-oct",
-      },
-      lift: computePromoLift(
-        "2026-10-10",
-        [...makeSales("2026-10-03", [3, 3, 3, 3, 3, 3, 3]), ...makeSales("2026-10-10", [3, 3, 3, 3, 3, 3, 3])],
-        "2026-11-24",
-      ),
-      menus: ["Kopi Susu"],
-    },
-    {
-      event: {
-        id: "ev-dbc",
-        post_date: "2026-11-20",
-        platform: "instagram",
-        outlet_name: "Dragon Beach Club (Indoor)",
-        // Kalimat promo asli DBC 21 Nov (promo-detect.test.ts).
-        promo_title: "All item Disc 20% + Free Cocktail untuk Grey Goose, Herradura, dan Macallan.",
-        menu_keyword: "GREYGOOSE",
-        post_url: "https://www.instagram.com/p/promo-dbc/",
-        source_post_id: "src-dbc",
-      },
-      lift: computePromoLift("2026-11-20", makeSales("2026-11-13", [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]), "2026-11-24"),
-      menus: ["DBC GREYGOOSE VODKA BOTTLE"],
-    },
-  ];
+describe("SocialPromoAuditView (KISS & YAGNI) dan MarketingFilterBar", () => {
   const render = (props: Partial<Parameters<typeof SocialPromoAuditView>[0]> = {}) =>
     renderToStaticMarkup(
       createElement(SocialPromoAuditView, {
-        audits,
-        problem: null,
         dataUntil: "2026-11-24",
         startDate: "2026-11-01",
         endDate: "2026-11-24",
-        outlet: "sunset-grill",
         outletLabel: "Sunset Grill",
-        outletPromo: { panels: [], dataUntil: null, problem: null },
+        outletPromo: { panels: [], dataUntil: "2026-11-24", problem: null },
         ...props,
       }),
     );
 
-  it("menampilkan audit outlet terpilih pada periode aktif beserta Tarik data, Abaikan, data kasir, dan grafik 14 hari", () => {
-    const html = render({ problem: "Sebagian penjualan kasir tidak bisa dibaca." });
+  it("hanya menampilkan Audit Promo Outlet tanpa bagian Menu promo dari postingan Instagram", () => {
+    const html = render({
+      outletPromo: { panels: [], dataUntil: "2026-11-24", problem: "Sebagian penjualan kasir tidak bisa dibaca." },
+    });
     expect(html).toContain("Audit Promo Outlet");
     expect(html).toContain("Sunset Grill · 1–24 Nov 2026");
-    expect(html).toContain("Tarik data");
-    expect(html).toContain("Abaikan");
     expect(html).toContain("24 Nov 2026");
     expect(html).toContain("Sebagian penjualan kasir tidak bisa dibaca.");
-    expect(html).toContain("Promo Seafood Bakar Senja");
-    expect(html).not.toContain("Promo Kopi Pagi Oktober");
-    expect(html).not.toContain("Grey Goose, Herradura");
-    expect(html).toContain("Penjualan naik");
-    expect(html).toContain('role="img"');
-  });
-
-  it("audit Dragon Beach Club (Indoor) tampil di Dragon Beach Club dan D'Bar karena kasirnya sama", () => {
-    for (const outlet of ["dragon-beach-club", "dbar"] as const) {
-      const html = render({ outlet, outletLabel: outlet });
-      expect(html, outlet).toContain("Grey Goose, Herradura");
-      expect(html, outlet).not.toContain("Promo Seafood Bakar Senja");
-    }
-    const all = render({ outlet: "all", outletLabel: "Semua Outlet" });
-    expect(all).toContain("Promo Seafood Bakar Senja");
-    expect(all).toContain("Grey Goose, Herradura");
-    expect(all).not.toContain("Promo Kopi Pagi Oktober");
-  });
-
-  it("outlet tanpa audit pada periode aktif menulis Belum ada data beserta rentang tanggalnya", () => {
-    const outside = render({ outlet: "dbistro", outletLabel: "Bistro" });
-    expect(outside).toContain("Belum ada data pada 1–24 Nov 2026");
-    expect(outside).toContain("Ada 1 audit promo di luar rentang ini");
-    expect(outside).not.toContain("Promo Kopi Pagi Oktober");
-
-    const resort = render({ outlet: "resort", outletLabel: "Kamar dan Resort" });
-    expect(resort).toContain("Belum ada data pada 1–24 Nov 2026");
-    expect(resort).toContain("menu kasir");
-    expect(resort).toContain("Sunset Grill");
-    expect(resort).not.toContain("Promo Seafood Bakar Senja");
-
-    const empty = render({ audits: [] });
-    expect(empty).toContain("Belum ada data pada 1–24 Nov 2026");
-    expect(empty).toContain("Tekan Tarik data");
-  });
-
-  it("menyebut alasan Meta di samping Tarik data tanpa menyembunyikan tombolnya", () => {
-    const html = render({ metaProblem: "Kunci akses Meta belum dipasang di aplikasi." });
-    expect(html).toContain("Kunci akses Meta belum dipasang di aplikasi.");
-    expect(html).toContain("Tarik data");
-    expect(render()).not.toContain("Kunci akses Meta");
+    expect(html).not.toContain("Menu promo dari postingan Instagram");
+    expect(html).not.toContain("Tarik data");
+    expect(html).not.toContain("Abaikan");
+    expect(html).not.toContain("—");
   });
 
   it("buildMarketingFilterParams tidak menempelkan lihat/outlet lama pada Google Ads satu-laporan, dan tetap mempertahankannya di tab bersub-tab", () => {

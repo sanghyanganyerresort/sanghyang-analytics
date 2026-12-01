@@ -1,5 +1,6 @@
 import { db } from "../db";
 import { NOT_OWN_PROMO } from "./own-promos";
+import { isUndatedWebsiteOffer } from "./promo-radar";
 import { PROPERTY_RATE_PACKAGE } from "./rate-basis";
 
 export type MorningBriefingStats = {
@@ -36,7 +37,7 @@ export async function compileMorningBriefingStats(): Promise<MorningBriefingStat
   });
 
   const latestCompetitorPrices = await db.competitorPriceSnapshot.findMany({
-    where: { packageName: PROPERTY_RATE_PACKAGE },
+    where: { packageName: PROPERTY_RATE_PACKAGE, competitor: { active: true } },
     include: { competitor: { select: { name: true } } },
     orderBy: { observedAt: "desc" },
     take: 10,
@@ -67,19 +68,21 @@ export async function compileMorningBriefingStats(): Promise<MorningBriefingStat
     }
   }
 
-  // 3. Ambil Promo Kompetitor Terkini (Maksimal 3 paling relevan)
-  const promos = await db.competitorPromotion.findMany({
-    where: { status: "new", ...NOT_OWN_PROMO },
+  // 3. Ambil Promo Kompetitor Terkini bertanggal/media sosial (Maksimal 3 paling relevan)
+  const rawPromos = await db.competitorPromotion.findMany({
+    where: { status: "new", ...NOT_OWN_PROMO, competitor: { active: true, name: NOT_OWN_PROMO.competitor.name } },
     include: { competitor: { select: { name: true } } },
     orderBy: { startsAt: "desc" },
-    take: 3,
+    take: 25,
   });
+  const promos = rawPromos.filter((pr) => !isUndatedWebsiteOffer(pr)).slice(0, 3);
 
   // 4. Ambil Ulasan Rendah (Rating <= 3) dalam 48 jam terakhir
   const twoDaysAgo = new Date(now.getTime() - 48 * 60 * 60 * 1000);
   const lowReviews = await db.competitorReview.findMany({
     where: {
       archivedAt: null,
+      competitor: { active: true },
       OR: [{ rating: { gt: 0, lte: 3 } }, { sentiment: "negative" }],
       reviewDate: { gte: twoDaysAgo },
     },

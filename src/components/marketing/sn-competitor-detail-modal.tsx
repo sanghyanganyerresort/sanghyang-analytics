@@ -6,8 +6,6 @@ import {
   ExternalLink,
   Hotel,
   MessageSquare,
-  Scale,
-  ShieldCheck,
   Sparkles,
   Tv,
   Utensils,
@@ -28,6 +26,47 @@ import {
 import { cn } from "@/lib/utils";
 
 export { checkInLabel, sanitizePublicText };
+
+/**
+ * Membersihkan frasa lama peran compset (Acuan / Kompetitor Inti / pangsa pasar)
+ * yang masih dibawa payload backend agar tidak bocor ke tampilan UI.
+ */
+export function sanitizeCompsetDisplayText(value: string | null | undefined): string {
+  const base = sanitizePublicText(value ?? "").replace(/\u2014/g, "-").trim();
+  if (!base) return "";
+  const startedUpper = /^[A-Z]/.test(base);
+  let out = base
+    .replace(/\s*Acuan tampil,\s*tetapi tidak dihitung\.?/gi, "")
+    .replace(/\bAcuan harga,\s*tidak dihitung di pangsa pasar\s*:\s*/gi, "")
+    .replace(/\bAcuan harga,\s*tidak dihitung di pangsa pasar\.?/gi, "")
+    .replace(/\bAcuan\s+([^,.:]+?),\s*tidak dihitung di pangsa pasar(?:\s+inti)?\s*:\s*/gi, "Pembanding $1: ")
+    .replace(
+      /\bAcuan\s+([^,.:]+?),\s*tidak dihitung di pangsa pasar(?:\s+inti)?(?:\s+karena hotel induknya berstatus acuan)?\.?/gi,
+      "Pembanding $1.",
+    )
+    .replace(/,?\s*di bawah ambang kompetitor inti\b/gi, "")
+    .replace(/\s*sehingga berstatus kompetitor acuan\b/gi, "")
+    .replace(/\bkompetitor inti\b/gi, "kompetitor")
+    .replace(/\bkompetitor acuan\b/gi, "kompetitor")
+    .replace(/\bpembanding inti\b/gi, "pembanding")
+    .replace(/\bberstatus acuan\b/gi, "tercatat sebagai pembanding")
+    .replace(/\bAcuan\s*\(Sanghyang\)/gi, "Sanghyang")
+    .replace(/\bTitik Acuan(?:\s*\(Sanghyang\))?/gi, "Sanghyang")
+    .replace(/\bpangsa pasar(?:\s+inti)?\b/gi, "daftar pembanding")
+    .replace(/\bmarket cap\b/gi, "pasar")
+    .replace(/\bTPK BPS(?:\s+Banten)?\b/gi, "okupansi regional")
+    .replace(/\bacuan\b/gi, (m) => (m[0] === "A" ? "Pembanding" : "pembanding"))
+    .replace(/\s+([.,;:])/g, "$1")
+    .replace(/([.,;:])\1+/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s.,;:-]+/, "")
+    .trim();
+
+  if (startedUpper && /^[a-z]/.test(out)) {
+    out = out[0].toUpperCase() + out.slice(1);
+  }
+  return out;
+}
 
 export function breakfastText(bf: boolean | null | undefined): string {
   if (bf === true) return "termasuk sarapan";
@@ -290,13 +329,11 @@ function FacilityCard({
   title,
   value,
   note,
-  source,
 }: {
   icon?: ReactNode;
   title: string;
   value: string;
   note?: string | null;
-  source?: SnSourceRef;
 }) {
   return (
     <div className="rounded-xl border border-cream-300 bg-cream-50 p-3">
@@ -306,9 +343,30 @@ function FacilityCard({
       </span>
       <span className="mt-0.5 block font-bold text-navy-800">{value}</span>
       {note && <span className="mt-0.5 block text-[10px] leading-snug text-navy-600">{note}</span>}
-      <SnSourceList sources={source ? [source] : []} />
     </div>
   );
+}
+
+function buildCompactModalParagraph(parts: Array<string | null | undefined>, maxChars = 420): string {
+  const chosen: string[] = [];
+  for (const raw of parts) {
+    const cleaned = sanitizeCompsetDisplayText(raw).replace(/\s+/g, " ").replace(/\.{2,}$/, ".").trim();
+    if (!cleaned) continue;
+    const lower = cleaned.toLowerCase();
+    if (chosen.some((c) => c.toLowerCase().includes(lower) || lower.includes(c.toLowerCase()))) continue;
+    chosen.push(/[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`);
+    if (chosen.length >= 3) break;
+  }
+  let out = "";
+  for (const sentence of chosen) {
+    const next = out ? `${out} ${sentence}` : sentence;
+    if (next.length <= maxChars) out = next;
+    else if (!out) {
+      out = `${sentence.slice(0, maxChars - 1).replace(/\s+\S*$/, "")}.`;
+      break;
+    } else break;
+  }
+  return out;
 }
 
 function PhotoTile({ url, alt, aspectClass = "aspect-[4/3]" }: { url: string; alt: string; aspectClass?: string }) {
@@ -446,12 +504,7 @@ function SnHotelRoomTypesTable({ roomTypes }: { roomTypes: SnHotelRoomSubRow[] }
                     <span className="block font-bold text-navy-900">{rt.name}</span>
                     {rt.highlights && rt.highlights.length > 0 && (
                       <span className="mt-0.5 block text-[10px] leading-snug text-navy-600">
-                        {rt.highlights.slice(0, 3).map(sanitizePublicText).join(" · ")}
-                      </span>
-                    )}
-                    {rt.conflictNote && (
-                      <span className="mt-1.5 block rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] leading-snug text-amber-950">
-                        {sanitizePublicText(rt.conflictNote)}
+                        {rt.highlights.slice(0, 2).map(sanitizePublicText).join(" · ")}
                       </span>
                     )}
                   </th>
@@ -517,7 +570,7 @@ function SnHotelRoomTypesTable({ roomTypes }: { roomTypes: SnHotelRoomSubRow[] }
                         </a>
                       </span>
                     ) : (
-                      <span className="block">{sanitizePublicText(rt.sourceLabel || "—")}</span>
+                      <span className="block">{sanitizePublicText(rt.sourceLabel || "-")}</span>
                     )}
                     {rt.observedAt && <span className="block text-navy-500">diperiksa {rt.observedAt.slice(0, 10)}</span>}
                   </td>
@@ -536,15 +589,19 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
   const titleId = useId();
   const specs = hotel.specs;
   const fac = specs?.facilities;
-  const facSrc = specs?.facilitySources ?? {};
   const isOwn = hotel.role === "sanghyang";
-  const isBenchmark = hotel.role === "acuan";
   const photos = specs?.visual?.photoUrls ?? [];
   const roomTypes = hotel.roomTypes ?? [];
   const reviewHighlights = specs?.reviewHighlights;
   const reviewTopics = readReviewTopics(reviewHighlights?.topics);
   const reviewThemes = reviewHighlights?.topThemes ?? [];
   const groupBadge = `${GROUP_LABEL[specs?.category ?? ""] ?? "Penginapan"} · ${hotel.starLabel}`;
+  const summaryParagraph = buildCompactModalParagraph([
+    hotel.auditRationale,
+    fac?.usp,
+    specs?.visual?.designStyle ?? fac?.designStyle ?? specs?.visual?.ambience,
+    hotel.facilityNarrative?.[0]?.text,
+  ]);
 
   const groundingLinks = new Map<string, { label: string; url: string; date?: string }>();
   if (hotel.websiteUrl) groundingLinks.set(hotel.websiteUrl, { label: "Situs resmi", url: hotel.websiteUrl });
@@ -597,17 +654,12 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
                   Properti Sanghyang
                 </span>
               )}
-              {isBenchmark && (
-                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">
-                  Acuan
-                </span>
-              )}
             </div>
             <h3 id={titleId} className="mt-1 text-lg font-bold text-navy-900">
               {hotel.name}
             </h3>
             <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-navy-600">
-              <span>{isOwn ? "Titik acuan" : `${hotel.distanceLabel} dari Sanghyang`}</span>
+              <span>{isOwn ? "Properti Sanghyang" : `${hotel.distanceLabel} dari Sanghyang`}</span>
               {hotel.ratingLabel && (
                 <>
                   <span aria-hidden>·</span>
@@ -643,34 +695,18 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
         </div>
       }
     >
-      {/* 1. Audit pembanding */}
-      <div className="rounded-2xl border border-navy-200 bg-cream-50 p-4 space-y-1.5">
-        <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-navy-800">
-          <Scale className="h-3.5 w-3.5" aria-hidden />
-          Audit pembanding
-        </div>
-        <p className="text-xs leading-relaxed text-navy-800">{sanitizePublicText(hotel.auditRationale)}</p>
-      </div>
-
-      {/* 2. Ringkasan fasilitas lengkap beserta tautan sumber dan tanggal pemeriksaan */}
-      {hotel.facilityNarrative && hotel.facilityNarrative.length > 0 && (
-        <div className="rounded-2xl border border-cream-300 bg-white p-4 space-y-2.5">
-          <h4 className="text-sm font-bold text-navy-900">Ringkasan fasilitas</h4>
-          <ul className="space-y-2 text-navy-800">
-            {hotel.facilityNarrative.map((st, idx) => (
-              <li key={idx} className="border-l-2 border-navy-300 pl-2.5 leading-relaxed">
-                <span>{sanitizePublicText(st.text)}</span>
-                <SnSourceList sources={st.sources} />
-              </li>
-            ))}
-          </ul>
+      {/* 1. Ringkasan 1 paragraf (menggabungkan pembanding, karakter utama, & fasilitas inti) */}
+      {summaryParagraph && (
+        <div className="rounded-2xl border border-navy-200 bg-cream-50 p-4 space-y-1">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-navy-800">Ringkasan</h4>
+          <p className="text-xs leading-relaxed text-navy-800">{summaryParagraph}</p>
         </div>
       )}
 
-      {/* 3. Tabel 9 kolom Rincian Semua Tipe Kamar & Luas */}
+      {/* 2. Tabel 9 kolom Rincian Semua Tipe Kamar & Luas */}
       <SnHotelRoomTypesTable roomTypes={roomTypes} />
 
-      {/* 4. Kartu Fasilitas kamar & resor beserta sumber tiap poin */}
+      {/* 3. Kartu Fasilitas kamar & resor ringkas */}
       <div className="rounded-2xl border border-cream-300 bg-white p-4 space-y-3">
         <div className="flex items-center gap-2 border-b border-cream-200 pb-2">
           <Hotel className="h-4 w-4 text-navy-800" aria-hidden />
@@ -680,89 +716,46 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
           <FacilityCard
             title="Jumlah kamar"
             value={hotel.roomCount != null ? `${hotel.roomCount} kamar` : hotel.roomCountLabel || "Belum tercatat"}
-            source={facSrc.roomCount}
           />
           <FacilityCard
             title="Rentang luas"
             value={hotel.areaSummaryLabel}
             note={fac?.roomSizesM2?.length ? `Tercatat: ${fac.roomSizesM2.join(", ")} m²` : null}
-            source={facSrc.roomSize}
           />
           <FacilityCard
             icon={<Tv className="h-3.5 w-3.5 text-navy-700" aria-hidden />}
             title="Smart TV"
             value={hotel.smartTvLabel}
             note={fac?.smartTvNote ? sanitizePublicText(fac.smartTvNote) : null}
-            source={facSrc.smartTv}
           />
           <FacilityCard
             icon={<Bath className="h-3.5 w-3.5 text-navy-700" aria-hidden />}
             title="Bathtub"
             value={hotel.bathtubLabel}
             note={fac?.bathtubNote ? sanitizePublicText(fac.bathtubNote) : null}
-            source={facSrc.bathtub}
           />
           <FacilityCard
             icon={<Waves className="h-3.5 w-3.5 text-navy-700" aria-hidden />}
             title="Kolam renang"
             value={hotel.poolLabel}
             note={fac?.poolType && fac.poolType !== hotel.poolLabel ? sanitizePublicText(fac.poolType) : null}
-            source={facSrc.pool}
           />
           <FacilityCard
             icon={<Sparkles className="h-3.5 w-3.5 text-navy-700" aria-hidden />}
             title="Air panas alami"
             value={fac?.hotSpring === true ? "Ada" : fac?.hotSpring === false ? "Tidak ada" : "Belum tercatat"}
             note={fac?.hotSpringNote ? sanitizePublicText(fac.hotSpringNote) : null}
-            source={facSrc.hotSpring}
           />
         </div>
         {fac?.keyAmenities && fac.keyAmenities.length > 0 && (
-          <div className="pt-1">
+          <p className="pt-1 text-navy-700">
             <span className="font-semibold text-navy-900">Fasilitas unggulan: </span>
-            <span className="text-navy-700">{fac.keyAmenities.map(sanitizePublicText).join(", ")}</span>
-            <SnSourceList sources={facSrc.amenities ? [facSrc.amenities] : []} />
-          </div>
+            {fac.keyAmenities.map(sanitizePublicText).join(", ")}
+          </p>
         )}
       </div>
 
-      {/* 5. Gaya desain & karakter visual */}
-      {(specs?.visual || fac?.designStyle || fac?.usp) && (
-        <div className="rounded-2xl border border-cream-300 bg-white p-4 space-y-2.5">
-          <h4 className="text-sm font-bold text-navy-900">Gaya desain &amp; karakter visual</h4>
-          {(specs?.visual?.designStyle || fac?.designStyle) && (
-            <div>
-              <span className="font-semibold text-navy-900">Konsep desain: </span>
-              <span className="text-navy-700">{sanitizePublicText(specs?.visual?.designStyle ?? fac?.designStyle ?? "")}</span>
-              <SnSourceList sources={facSrc.design ? [facSrc.design] : []} />
-            </div>
-          )}
-          {specs?.visual?.ambience && (
-            <div>
-              <span className="font-semibold text-navy-900">Suasana: </span>
-              <span className="text-navy-700">{sanitizePublicText(specs.visual.ambience)}</span>
-            </div>
-          )}
-          {fac?.usp && (
-            <div>
-              <span className="font-semibold text-navy-900">Pembeda utama: </span>
-              <span className="text-navy-700">{sanitizePublicText(fac.usp)}</span>
-            </div>
-          )}
-          {specs?.visual?.keyElements && specs.visual.keyElements.length > 0 && (
-            <div>
-              <span className="font-semibold text-navy-900">Elemen kunci:</span>
-              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-navy-700">
-                {specs.visual.keyElements.map((el, i) => (
-                  <li key={i}>{sanitizePublicText(el)}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 6. Ringkasan topik ulasan tamu bila tersedia */}
+      {/* 4. Ringkasan topik ulasan tamu bila tersedia */}
       {(reviewThemes.length > 0 || reviewTopics.length > 0) && (
         <div className="rounded-2xl border border-cream-300 bg-white p-4 space-y-2">
           <div className="flex items-center gap-2 border-b border-cream-200 pb-2">
@@ -789,7 +782,7 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
         </div>
       )}
 
-      {/* 7. Foto galeri terverifikasi */}
+      {/* 5. Foto galeri terverifikasi */}
       {photos.length > 0 && (
         <div className="space-y-2">
           <h4 className="text-sm font-bold text-navy-900">Foto galeri ({photos.length})</h4>
@@ -801,29 +794,20 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
         </div>
       )}
 
-      {/* 8. Sumber grounding lengkap */}
-      <div className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5 text-[11px] text-navy-600 space-y-1.5">
-        <div className="flex items-center gap-1.5 font-semibold text-navy-900">
-          <ShieldCheck className="h-3.5 w-3.5 text-navy-800" aria-hidden />
-          Sumber grounding (situs resmi, Google Maps, OTA)
-        </div>
-        <p>
-          Spesifikasi kamar dan fasilitas menggabungkan situs resmi, profil Google Maps, dan listing OTA. Bila angkanya
-          berbeda, data situs resmi diutamakan.
+      {/* 6. Baris sumber ringkas */}
+      {groundingLinks.size > 0 && (
+        <p className="border-t border-cream-200 pt-3 text-[11px] leading-relaxed text-navy-500">
+          <span className="font-semibold text-navy-700">Sumber: </span>
+          {[...groundingLinks.values()].slice(0, 6).map((src, idx) => (
+            <span key={src.url}>
+              {idx > 0 ? " · " : ""}
+              <a href={src.url} target="_blank" rel="noreferrer" className="text-navy-700 underline hover:text-navy-950">
+                {src.label}
+              </a>
+            </span>
+          ))}
         </p>
-        {groundingLinks.size > 0 && (
-          <ul className="list-disc space-y-0.5 pl-5">
-            {[...groundingLinks.values()].map((src) => (
-              <li key={src.url}>
-                <a href={src.url} target="_blank" rel="noreferrer" className="text-navy-800 underline hover:text-navy-950">
-                  {src.label}
-                </a>
-                {src.date ? ` (${src.date})` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      )}
     </ModalShell>
   );
 }
@@ -843,6 +827,22 @@ export function SnFnbDetailModal({ entry, onClose }: { entry: SnFnbMatrixEntry; 
   const excludedItems = entry.excludedItems ?? [];
   const menuSources = entry.menuSources ?? [];
   const menuChecked = entry.menuChecked ?? [];
+  const fnbSummaryParagraph = buildCompactModalParagraph([
+    entry.auditRationale,
+    entry.facilitiesLabel,
+    fac?.usp,
+    specs?.visual?.ambience,
+  ]);
+  const fnbSources: Array<{ label: string; url: string | null }> = [];
+  const seenFnbSource = new Set<string>();
+  for (const s of [...menuSources.map((m) => ({ label: m.label, url: m.url })), ...(specs?.sources ?? []).map((x) => ({ label: x.label, url: x.url ?? null }))]) {
+    const label = sanitizePublicText(s.label);
+    const key = (s.url ?? label).toLowerCase();
+    if (!label || seenFnbSource.has(key)) continue;
+    seenFnbSource.add(key);
+    fnbSources.push({ label, url: s.url });
+    if (fnbSources.length >= 6) break;
+  }
 
   const isRangeEnd = (item: SnFnbMenuItem) =>
     [entry.rangeCheapest ?? null, entry.rangePriciest ?? null].some(
@@ -862,19 +862,14 @@ export function SnFnbDetailModal({ entry, onClose }: { entry: SnFnbMatrixEntry; 
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="rounded-full bg-cream-200 px-2.5 py-0.5 text-[10px] font-bold text-navy-800">
-                {entry.parentName ? `Di dalam ${entry.parentName}` : isOwn ? "Outlet Sanghyang" : "Tempat mandiri"}
+              <span
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-[10px] font-bold",
+                  isOwn ? "bg-emerald-100 text-emerald-800" : "bg-cream-200 text-navy-800",
+                )}
+              >
+                {isOwn ? "Outlet Sanghyang" : entry.parentName ? `Di dalam ${entry.parentName}` : "Tempat mandiri"}
               </span>
-              {isOwn && (
-                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                  Titik Acuan (Sanghyang)
-                </span>
-              )}
-              {entry.role === "acuan" && (
-                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">
-                  Acuan
-                </span>
-              )}
             </div>
             <h3 id={titleId} className="mt-1 text-lg font-bold text-navy-900">
               {entry.name}
@@ -912,14 +907,19 @@ export function SnFnbDetailModal({ entry, onClose }: { entry: SnFnbMatrixEntry; 
         </div>
       }
     >
-      {/* 1. Audit Pembanding */}
-      <div className="rounded-2xl border border-navy-200 bg-cream-50 p-4 space-y-1.5">
-        <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-navy-800">
-          <Scale className="h-3.5 w-3.5" aria-hidden />
-          Audit Pembanding (Perbandingan Harga, Menu &amp; Fasilitas vs Sanghyang)
+      {/* 1. Ringkasan 1 paragraf */}
+      {fnbSummaryParagraph && (
+        <div className="rounded-2xl border border-navy-200 bg-cream-50 p-4 space-y-1.5">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-navy-800">Ringkasan</h4>
+          <p className="text-xs leading-relaxed text-navy-800">{fnbSummaryParagraph}</p>
+          {fac?.hotSpring === true && (
+            <span className="inline-flex items-center gap-1 pt-0.5 text-[11px] font-semibold text-emerald-800">
+              <Sparkles className="h-3.5 w-3.5" aria-hidden />
+              {fac.hotSpringNote ? sanitizePublicText(fac.hotSpringNote) : "Tersedia fasilitas terapi air panas alami"}
+            </span>
+          )}
         </div>
-        <p className="text-xs leading-relaxed text-navy-800">{sanitizePublicText(entry.auditRationale)}</p>
-      </div>
+      )}
 
       {/* 2. Rincian Menu & Harga */}
       <div className="rounded-2xl border border-cream-300 bg-white p-4 space-y-3">
@@ -990,47 +990,7 @@ export function SnFnbDetailModal({ entry, onClose }: { entry: SnFnbMatrixEntry; 
         )}
       </div>
 
-      {/* 3. Fasilitas Venue, Konsep & Suasana */}
-      <div className="rounded-2xl border border-cream-300 bg-white p-4 space-y-2">
-        <h4 className="text-sm font-bold text-navy-900">Fasilitas Venue, Konsep &amp; Suasana</h4>
-        <p className="leading-relaxed text-navy-700">{sanitizePublicText(entry.facilitiesLabel)}</p>
-        {fac?.usp && (
-          <div>
-            <span className="font-semibold text-navy-900">Pembeda Utama (USP): </span>
-            <span className="text-navy-700">{sanitizePublicText(fac.usp)}</span>
-          </div>
-        )}
-        {specs?.visual?.ambience && (
-          <div>
-            <span className="font-semibold text-navy-900">Suasana Tempat: </span>
-            <span className="text-navy-700">{sanitizePublicText(specs.visual.ambience)}</span>
-          </div>
-        )}
-        {specs?.visual?.materialsAndLighting && (
-          <div>
-            <span className="font-semibold text-navy-900">Material &amp; Pencahayaan: </span>
-            <span className="text-navy-700">{sanitizePublicText(specs.visual.materialsAndLighting)}</span>
-          </div>
-        )}
-        {specs?.visual?.keyElements && specs.visual.keyElements.length > 0 && (
-          <div>
-            <span className="font-semibold text-navy-900">Elemen Kunci:</span>
-            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-navy-700">
-              {specs.visual.keyElements.map((el, idx) => (
-                <li key={idx}>{sanitizePublicText(el)}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {fac?.hotSpring === true && (
-          <div className="flex items-center gap-1.5 pt-1 font-semibold text-emerald-800">
-            <Sparkles className="h-4 w-4" aria-hidden />
-            {fac.hotSpringNote ? sanitizePublicText(fac.hotSpringNote) : "Tersedia fasilitas terapi air panas alami"}
-          </div>
-        )}
-      </div>
-
-      {/* 4. Topik Ulasan Pengunjung */}
+      {/* 3. Topik Ulasan Pengunjung */}
       {(reviewThemes.length > 0 || reviewTopics.length > 0) && (
         <div className="rounded-2xl border border-cream-300 bg-white p-4 space-y-2">
           <div className="flex items-center gap-2 border-b border-cream-200 pb-2">
@@ -1057,7 +1017,7 @@ export function SnFnbDetailModal({ entry, onClose }: { entry: SnFnbMatrixEntry; 
         </div>
       )}
 
-      {/* 5. Foto terverifikasi */}
+      {/* 4. Foto terverifikasi */}
       {photos.length > 0 && (
         <div className="space-y-2">
           <h4 className="text-sm font-bold text-navy-900">Foto terverifikasi ({photos.length})</h4>
@@ -1069,42 +1029,26 @@ export function SnFnbDetailModal({ entry, onClose }: { entry: SnFnbMatrixEntry; 
         </div>
       )}
 
-      {/* 6. Sumber grounding */}
-      <div className="rounded-2xl border border-cream-300 bg-cream-50 p-3.5 text-[11px] text-navy-600 space-y-1.5">
-        <div className="flex items-center gap-1.5 font-semibold text-navy-900">
-          <ShieldCheck className="h-3.5 w-3.5 text-navy-800" aria-hidden />
-          Sumber grounding (situs resmi, buku menu, Google Maps)
-        </div>
-        {(menuSources.length > 0 || (specs?.sources?.length ?? 0) > 0) && (
-          <ul className="list-disc space-y-0.5 pl-5">
-            {menuSources.map((s, idx) => (
-              <li key={`m-${idx}`}>
-                <a href={s.url} target="_blank" rel="noreferrer" className="text-navy-800 underline hover:text-navy-950">
-                  {sanitizePublicText(s.label)}
-                </a>
-              </li>
-            ))}
-            {specs?.sources?.map((s, idx) => (
-              <li key={`s-${idx}`}>
-                {s.url ? (
-                  <a href={s.url} target="_blank" rel="noreferrer" className="text-navy-800 underline hover:text-navy-950">
-                    {sanitizePublicText(s.label)}
-                    {s.observedAt ? ` (${s.observedAt.slice(0, 10)})` : ""}
-                  </a>
-                ) : (
-                  <span>
-                    {sanitizePublicText(s.label)}
-                    {s.observedAt ? ` (${s.observedAt.slice(0, 10)})` : ""}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {menuChecked.length > 0 && menuSources.length === 0 && (
-          <p>Sumber sudah diperiksa: {menuChecked.map(sanitizePublicText).join("; ")}.</p>
-        )}
-      </div>
+      {/* 5. Baris sumber ringkas */}
+      {(fnbSources.length > 0 || menuChecked.length > 0) && (
+        <p className="border-t border-cream-200 pt-3 text-[11px] leading-relaxed text-navy-500">
+          <span className="font-semibold text-navy-700">Sumber: </span>
+          {fnbSources.length > 0
+            ? fnbSources.map((src, idx) => (
+                <span key={`${src.label}-${idx}`}>
+                  {idx > 0 ? " · " : ""}
+                  {src.url ? (
+                    <a href={src.url} target="_blank" rel="noreferrer" className="text-navy-700 underline hover:text-navy-950">
+                      {src.label}
+                    </a>
+                  ) : (
+                    src.label
+                  )}
+                </span>
+              ))
+            : menuChecked.map(sanitizePublicText).join("; ")}
+        </p>
+      )}
     </ModalShell>
   );
 }

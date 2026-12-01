@@ -8,10 +8,17 @@ import { withCachedMap } from "../cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "../cache/tags";
 import { db } from "../db";
 import { loadFacts, type StoredFact } from "./competitor-facts";
+import { galleryPhotosOf, isShownPhoto, type GalleryPhoto } from "./competitor-gallery";
 import { ROOM_SIZES, type RoomSize } from "./hotel-compset";
 import { getVisualInsight } from "./competitor-visual-insights";
+import { SOCIAL_POST_CATEGORY, type OutletKey } from "./outlet-filters";
+import { OWN_SOCIAL_POST_CATEGORY } from "./promo-radar";
 import { reviewTopicsOf } from "./review-topics";
-import type { OutletKey } from "./outlet-filters";
+import {
+  extractInstagramShortcode,
+  isSignedSocialCdnUrlExpired,
+  validateSocialImageUrl,
+} from "./social-thumbnail";
 
 export interface PlaceFacilitySummary {
   /** Smart TV (Android/Google TV dengan aplikasi streaming); false jika TV biasa/flat-screen tanpa smart, null jika belum ada data. */
@@ -269,6 +276,163 @@ export const loadPlaceSpecsMap = cache(async (outletKey?: OutletKey | string): P
   );
 });
 
+export interface InstagramFallbackPost {
+  id: string;
+  title: string;
+  description: string | null;
+  sourceUrl: string;
+  imageUrl: string | null;
+  capturedAt: Date;
+}
+
+export interface InstagramFallbackPhoto {
+  postId: string;
+  proxyUrl: string;
+  postUrl: string;
+  caption: string;
+  observedAt: string;
+}
+
+const INSTAGRAM_NON_VENUE_NOISE_RE =
+  /\b(sexy\s*dancer|dancer|petra\s*management|with\s+@|bareng|bersama|selfie|thank\s*(?:you|s|guys)|terima\s*kasih|selamat\s*(?:ulang\s*tahun|hari|datang)|happy\s*birthday|lowongan|hiring|rekrutmen|dicari|open\s*recruitment|giveaway)\b/i;
+
+const INSTAGRAM_VENUE_CUE_RE =
+  /\b(room|ruang|ruangan|interior|lounge|karaoke|bar|hall|vip|suite|villa|kamar|kolam|pool|spa|sauna|terrace|teras|deck|rooftop|pantai|beach|sunset|resto|restoran|cafe|kafe|dining|gazebo|pendopo|lobby|lobi|fasilitas|venue|tempat|suasana|ambience|view|pemandangan)\b/i;
+
+const INSTAGRAM_SECONDARY_CUE_RE =
+  /\b(cocktail|mocktail|menu|seafood|grill|buffet|sarapan|breakfast|dinner|club|clubbing|stage|panggung|live\s*music)\b/i;
+
+const INSTAGRAM_FEED_POST_RE = /\/p\/[A-Za-z0-9_-]{8,16}\/?$/i;
+
+function extractInstagramPostCaption(title: string, description: string | null): string {
+  if (description && description.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(description) as { caption?: unknown };
+      if (typeof parsed.caption === "string" && parsed.caption.trim()) {
+        return parsed.caption.trim();
+      }
+    } catch {
+      // Bukan JSON terstruktur; lanjutkan dengan judul postingan.
+    }
+  }
+  return title.trim();
+}
+
+/**
+ * Memilih foto venue/ruangan terbaik dari postingan Instagram resmi ketika galeri Google Maps/situs resmi
+ * kosong atau seluruh fotonya dinilai tidak relevan.
+ * Mengembalikan jalur proxy same-origin `/api/market-intelligence/social-thumbnail?id=<uuid>` (bebas SSRF & CORP).
+ */
+export function pickInstagramFallbackPhotos(
+  posts: InstagramFallbackPost[],
+  opts?: { nowMs?: number; maxPhotos?: number },
+): InstagramFallbackPhoto[] {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const maxPhotos = opts?.maxPhotos ?? 3;
+
+  const ranked: Array<{ score: number; capturedMs: number; shortcode: string; item: InstagramFallbackPhoto }> = [];
+
+  for (const post of posts) {
+    const shortcode = extractInstagramShortcode(post.sourceUrl);
+    if (!shortcode) continue;
+
+    const caption = extractInstagramPostCaption(post.title, post.description);
+    const searchText = `${post.title} ${caption}`.replace(/\s+/g, " ").trim();
+    if (INSTAGRAM_NON_VENUE_NOISE_RE.test(searchText)) continue;
+
+    const isLiveCdn = Boolean(
+      validateSocialImageUrl(post.imageUrl) && !isSignedSocialCdnUrlExpired(post.imageUrl, nowMs),
+    );
+    const isFeedPhoto = INSTAGRAM_FEED_POST_RE.test(post.sourceUrl);
+    const hasVenueCue = INSTAGRAM_VENUE_CUE_RE.test(searchText);
+    const hasSecondaryCue = INSTAGRAM_SECONDARY_CUE_RE.test(searchText);
+
+    if (!hasVenueCue && !hasSecondaryCue && !(isLiveCdn && isFeedPhoto)) continue;
+
+    let score = 0;
+    if (isLiveCdn) score += 100;
+    if (hasVenueCue) score += 60;
+    if (hasSecondaryCue) score += 20;
+    if (isFeedPhoto) score += 20;
+
+    const cleanCaption = caption
+      .split(/\r?\n/)[0]
+      ?.replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 90) || post.title.trim().slice(0, 90) || "Foto Instagram resmi";
+
+    ranked.push({
+      score,
+      capturedMs: post.capturedAt.getTime(),
+      shortcode,
+      item: {
+        postId: post.id,
+        proxyUrl: `/api/market-intelligence/social-thumbnail?id=${post.id}`,
+        postUrl: post.sourceUrl,
+        caption: cleanCaption,
+        observedAt: post.capturedAt.toISOString().slice(0, 10),
+      },
+    });
+  }
+
+  ranked.sort((a, b) => b.score - a.score || b.capturedMs - a.capturedMs);
+
+  const seenShortcodes = new Set<string>();
+  const out: InstagramFallbackPhoto[] = [];
+  for (const entry of ranked) {
+    if (seenShortcodes.has(entry.shortcode)) continue;
+    seenShortcodes.add(entry.shortcode);
+    out.push(entry.item);
+    if (out.length >= maxPhotos) break;
+  }
+  return out;
+}
+
+export interface ResolvedPlacePhotos {
+  origin: "gallery" | "instagram" | "none";
+  photoUrls: string[];
+  instagramPicked: InstagramFallbackPhoto[];
+}
+
+/**
+ * Menentukan daftar foto tempat dengan urutan prioritas:
+ * 1. Foto galeri terverifikasi (Google Maps / situs resmi) yang hidup dan dinilai relevan.
+ * 2. Fallback otomatis dari postingan Instagram resmi ketika galeri kosong atau semua foto Maps ditolak.
+ */
+export function resolvePlacePhotoUrls(input: {
+  galleryPhotos: GalleryPhoto[];
+  visualPhotoUrls: string[] | null | undefined;
+  instagramPosts: InstagramFallbackPost[];
+  nowMs?: number;
+  maxInstagramPhotos?: number;
+}): ResolvedPlacePhotos {
+  const shown = input.galleryPhotos.filter(isShownPhoto);
+  const shownUrls = shown.map((p) => p.url);
+  const shownSet = new Set(shownUrls);
+
+  const curated = (input.visualPhotoUrls ?? []).filter((u) => shownSet.has(u));
+  if (curated.length > 0) {
+    return { origin: "gallery", photoUrls: curated, instagramPicked: [] };
+  }
+  if (shownUrls.length > 0) {
+    return { origin: "gallery", photoUrls: shownUrls, instagramPicked: [] };
+  }
+
+  const instagramPicked = pickInstagramFallbackPhotos(input.instagramPosts, {
+    nowMs: input.nowMs,
+    maxPhotos: input.maxInstagramPhotos,
+  });
+  if (instagramPicked.length > 0) {
+    return {
+      origin: "instagram",
+      photoUrls: instagramPicked.map((item) => item.proxyUrl),
+      instagramPicked,
+    };
+  }
+
+  return { origin: "none", photoUrls: [], instagramPicked: [] };
+}
+
 async function fetchPlaceSpecsMap(outletKey?: OutletKey | string): Promise<Map<string, PlaceSpecs>> {
   const where: Record<string, unknown> = {
     active: true,
@@ -287,6 +451,48 @@ async function fetchPlaceSpecsMap(outletKey?: OutletKey | string): Promise<Map<s
   const competitorIds = competitors.map((c) => c.id);
   const factsByCompetitor = await loadFacts(competitorIds);
 
+  // Tempat tanpa foto galeri relevan (kosong atau semua foto Google Maps ditolak) otomatis mengambil foto dari Instagram resmi.
+  const missingPhotoCompIds: string[] = [];
+  for (const c of competitors) {
+    const placeId = c.placeId as string;
+    const shown = galleryPhotosOf(placeId).filter(isShownPhoto);
+    if (shown.length === 0) missingPhotoCompIds.push(c.id);
+  }
+
+  const instagramPostsByCompetitor = new Map<string, InstagramFallbackPost[]>();
+  if (missingPhotoCompIds.length > 0) {
+    const igRows = await db.competitorPromotion.findMany({
+      where: {
+        competitorId: { in: missingPhotoCompIds },
+        category: { in: [SOCIAL_POST_CATEGORY, OWN_SOCIAL_POST_CATEGORY] },
+        sourceUrl: { contains: "instagram.com" },
+      },
+      orderBy: { capturedAt: "desc" },
+      select: {
+        id: true,
+        competitorId: true,
+        title: true,
+        description: true,
+        sourceUrl: true,
+        imageUrl: true,
+        capturedAt: true,
+      },
+    });
+    for (const row of igRows) {
+      if (!row.sourceUrl) continue;
+      const list = instagramPostsByCompetitor.get(row.competitorId) ?? [];
+      list.push({
+        id: row.id,
+        title: row.title,
+        description: row.description,
+        sourceUrl: row.sourceUrl,
+        imageUrl: row.imageUrl,
+        capturedAt: row.capturedAt,
+      });
+      instagramPostsByCompetitor.set(row.competitorId, list);
+    }
+  }
+
   const resultMap = new Map<string, PlaceSpecs>();
 
   for (const c of competitors) {
@@ -301,8 +507,14 @@ async function fetchPlaceSpecsMap(outletKey?: OutletKey | string): Promise<Map<s
 
     const facilities = summarizeFacilities(facts, hotelSizes);
 
-    // Visual insights
+    // Visual insights + resolusi foto galeri resmi dengan fallback Instagram otomatis
     const vi = getVisualInsight(placeId);
+    const resolvedPhotos = resolvePlacePhotoUrls({
+      galleryPhotos: galleryPhotosOf(placeId),
+      visualPhotoUrls: vi?.photoUrls,
+      instagramPosts: instagramPostsByCompetitor.get(c.id) ?? [],
+    });
+
     const visual = vi
       ? {
           designStyle: vi.designStyle ?? null,
@@ -310,9 +522,18 @@ async function fetchPlaceSpecsMap(outletKey?: OutletKey | string): Promise<Map<s
           keyElements: vi.keyVisualElements ?? [],
           materialsAndLighting: vi.materialsAndLighting ?? null,
           marketingOpportunity: vi.marketingOpportunity ?? null,
-          photoUrls: vi.photoUrls ?? [],
+          photoUrls: resolvedPhotos.photoUrls,
         }
-      : null;
+      : resolvedPhotos.photoUrls.length > 0
+        ? {
+            designStyle: null,
+            ambience: null,
+            keyElements: [],
+            materialsAndLighting: null,
+            marketingOpportunity: null,
+            photoUrls: resolvedPhotos.photoUrls,
+          }
+        : null;
 
     // Review highlights dari reviewTopicsOf
     const reviewData = reviewTopicsOf(c.name);
@@ -373,6 +594,17 @@ async function fetchPlaceSpecsMap(outletKey?: OutletKey | string): Promise<Map<s
           label: `Luas kamar ${hs.room} (${sourceLabelForUrl(hs.sourceUrl, c.websiteUrl)})`,
           url: hs.sourceUrl,
           observedAt: hs.checkedAt,
+        });
+      }
+    }
+
+    if (resolvedPhotos.origin === "instagram" && resolvedPhotos.instagramPicked.length > 0) {
+      const igSourceUrl = c.instagramUrl ?? resolvedPhotos.instagramPicked[0].postUrl;
+      if (igSourceUrl && !sourcesMap.has(igSourceUrl)) {
+        sourcesMap.set(igSourceUrl, {
+          label: "Foto Instagram resmi",
+          url: igSourceUrl,
+          observedAt: resolvedPhotos.instagramPicked[0].observedAt,
         });
       }
     }

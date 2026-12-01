@@ -269,7 +269,7 @@ export function RefreshProgressPanel({
 }
 
 /**
- * Tombol "Perbarui Semua Data" lengkap dengan dialog konfirmasi 6 outlet, panel Ekstensi Chrome,
+ * Tombol "Perbarui Semua Data" lengkap dengan dialog konfirmasi 6 outlet,
  * pembaruan lokal SSE (13 langkah), dan pemicu otomatis sinkronisasi Ekstensi Chrome bila terpasang.
  */
 export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
@@ -378,13 +378,9 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
           <p className="font-semibold text-navy-900">Perbarui semua data (6 outlet) sekarang?</p>
           <p className="mt-1.5 text-xs leading-relaxed text-navy-600">
             {info?.manualRunAvailable
-              ? "Komputer lokal ini akan memperbarui seluruh 6 outlet (Kamar & Resort, Sunset Grill, Dragon Beach Club, D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring) ke PostgreSQL lokal: berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, Audit Promo Outlet, klasifikasi kompetitor holistik, rating outlet, serta Knowledge Graph dan rekomendasi."
+              ? "Komputer lokal ini akan memperbarui seluruh 6 outlet (Kamar & Resort, Sunset Grill, Dragon Beach Club, D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring) ke PostgreSQL lokal: berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, Audit Promo Outlet, klasifikasi kompetitor holistik, rating outlet, serta ringkasan dan rekomendasi."
               : "Server akan menjalankan pembaruan menyeluruh lintas 6 outlet yang sama dengan jadwal malam."}
           </p>
-
-          <div className="mt-2.5 min-w-0 max-w-full">
-            <SnExtensionPanel sync={extSync} compact />
-          </div>
 
           <div className="mt-3 flex justify-end gap-2">
             <button

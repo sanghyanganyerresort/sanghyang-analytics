@@ -1,0 +1,651 @@
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const runtime = vi.hoisted(() => ({
+  slots: [] as unknown[],
+  cursor: 0,
+  redirects: [] as string[],
+  currentUser: {
+    id: "u-farras",
+    role: "staff",
+    propertyId: "prop-1",
+    propertyName: "Sanghyang Indah Spa Resort",
+    username: "farras",
+  } as {
+    id: string;
+    role: string;
+    propertyId: string | null;
+    propertyName: string | null;
+    username: string;
+  } | null,
+  marketingRefused: null as Response | null,
+  tiktokLoaded: 0,
+  strategyLoaded: 0,
+}));
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({
+  revalidatePath: vi.fn(),
+  revalidateTag: vi.fn(),
+  unstable_cache: <T extends (...args: unknown[]) => unknown>(fn: T) => fn,
+}));
+vi.mock("react", async () => {
+  const actual = await vi.importActual<typeof import("react")>("react");
+  return {
+    ...actual,
+    cache: <T extends (...args: unknown[]) => unknown>(fn: T) => fn,
+    useState: <T,>(initial: T | (() => T)) => {
+      const idx = runtime.cursor++;
+      if (!(idx in runtime.slots)) {
+        runtime.slots[idx] = typeof initial === "function" ? (initial as () => T)() : initial;
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        const prev = runtime.slots[idx] as T;
+        runtime.slots[idx] = typeof next === "function" ? (next as (p: T) => T)(prev) : next;
+      };
+      return [runtime.slots[idx] as T, setState] as const;
+    },
+    useMemo: <T,>(factory: () => T) => factory(),
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+    useRef: <T,>(initial: T) => {
+      const idx = runtime.cursor++;
+      if (!(idx in runtime.slots)) {
+        runtime.slots[idx] = { current: initial };
+      }
+      return runtime.slots[idx] as { current: T };
+    },
+    useId: () => "test-rbac-id",
+    useEffect: vi.fn(),
+    useTransition: () => [false, (fn: () => void) => fn()] as const,
+  };
+});
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    runtime.redirects.push(url);
+    throw new Error(`NEXT_REDIRECT:${url}`);
+  },
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/lib/auth/role", () => ({
+  currentUser: async () => runtime.currentUser,
+}));
+vi.mock("@/lib/marketing/web", () => ({
+  HTML_HEADERS: { "content-type": "text/html; charset=utf-8" },
+  marketingAccess: async () => runtime.marketingRefused,
+  adsBalanceData: async () => ({ balance: null, at: "2026-12-01T00:00:00Z" }),
+  weeklyReportPage: async () => "<html>Google Ads Report</html>",
+  importWaBookings: async () => null,
+  sanghyangPage: async () => "<html>Sanghyang Google Ads</html>",
+}));
+vi.mock("@/lib/marketing/outlet-promo-audit-data", () => ({
+  loadOutletPromoAudit: async () => {
+    runtime.strategyLoaded += 1;
+    return { panels: [], dataUntil: null, problem: null };
+  },
+}));
+vi.mock("@/lib/marketing/tiktok-ads-data", () => ({
+  loadTikTokAdsDashboardData: async () => {
+    runtime.tiktokLoaded += 1;
+    return {
+      schemaReady: true,
+      apiConfigured: false,
+      account: {
+        advertiser_id: "7704896690926698502",
+        advertiser_name: "Sanghyang Indah Spa Resort",
+        balance: 0,
+        currency: "IDR",
+        phone_verified: false,
+        pixel_count: 0,
+        observed_at: "2026-11-26T12:48:00Z",
+        source: "mcp",
+      },
+      summary: {
+        periodStart: "2026-11-01",
+        periodEnd: "2026-11-30",
+        hasPeriodActivity: false,
+        totals: {
+          spend: 0,
+          impressions: 0,
+          reach: 0,
+          clicks: 0,
+          conversions: 0,
+          videoViews: 0,
+          likes: 0,
+          comments: 0,
+          shares: 0,
+          follows: 0,
+          profileVisits: 0,
+          ctrPct: null,
+          cpc: null,
+          cpm: null,
+          costPerConversion: null,
+        },
+        campaignStats: [],
+        dailyInPeriod: [],
+      },
+      latestObservedAt: "2026-11-26T12:48:00Z",
+      latestDataDay: "2026-11-12",
+    };
+  },
+}));
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => ({}),
+}));
+
+import MarketingPage from "@/app/(app)/marketing/page";
+import { GET as GET_LAPORAN, POST as POST_LAPORAN } from "@/app/(app)/marketing/laporan/route";
+import { GET as GET_SANGHYANG } from "@/app/(app)/marketing/sanghyang/route";
+import { createGenerateContentPost } from "@/app/api/market-intelligence/generate-content/route";
+import { createCompetitorsHandlers } from "@/app/api/competitors/route";
+import { createMarketIntelligenceHandlers } from "@/app/api/market-intelligence/route";
+import { createInsightsGet, createInsightsPost } from "@/app/api/market-intelligence/insights/route";
+import { InsightPasarView } from "@/components/marketing/insight-pasar-view";
+import { MediaSosialView } from "@/components/marketing/media-sosial-view";
+import { SnInsightOverview } from "@/components/marketing/sn-insight-overview";
+import { SnMarketRail } from "@/components/marketing/sn-market-rail";
+import { SnUnderlineTabs } from "@/components/marketing/sn-underline-tabs";
+import { TikTokAdsView } from "@/components/marketing/tiktok-ads-view";
+import { SkeuoDashboard, type SkeuoDashboardProps } from "@/components/dashboard/skeuo-dashboard";
+import { syncTikTokAdsFromApi, uploadTikTokAdsReport } from "@/lib/actions/tiktok-ads";
+import {
+  RESTRICTED_FEATURE_FORBIDDEN_MESSAGE,
+  forecastAccess,
+  fullMarketingAccess,
+  requireFullMarketingApiAccess,
+} from "./rbac";
+
+function setUser(username: string | null, role = "staff") {
+  runtime.currentUser =
+    username === null
+      ? null
+      : {
+          id: `u-${username}`,
+          role,
+          propertyId: "prop-1",
+          propertyName: "Sanghyang Indah Spa Resort",
+          username,
+        };
+}
+
+function resetHooks() {
+  runtime.slots = [];
+  runtime.cursor = 0;
+}
+
+function expandTree(node: ReactNode): ReactNode {
+  if (Array.isArray(node)) return node.map(expandTree);
+  if (!isValidElement(node)) return node;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (typeof el.type === "function") {
+    return expandTree((el.type as (p: Record<string, unknown>) => ReactNode)(el.props));
+  }
+  const nextProps: Record<string, unknown> = { ...el.props };
+  for (const [key, val] of Object.entries(el.props)) {
+    if (key === "children" || isValidElement(val) || Array.isArray(val)) {
+      nextProps[key] = expandTree(val as ReactNode);
+    }
+  }
+  return { ...el, props: nextProps };
+}
+
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  out: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (Array.isArray(node)) {
+    for (const item of node) findElements(item, predicate, out);
+    return out;
+  }
+  if (!isValidElement(node)) return out;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (predicate(el)) out.push(el);
+  for (const [key, val] of Object.entries(el.props)) {
+    if (key === "children" || isValidElement(val) || Array.isArray(val)) {
+      findElements(val as ReactNode, predicate, out);
+    }
+  }
+  return out;
+}
+
+function textContent(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textContent).join("");
+  if (isValidElement(node)) return textContent((node as ReactElement<{ children?: ReactNode }>).props.children);
+  return "";
+}
+
+describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => {
+  beforeEach(() => {
+    resetHooks();
+    runtime.redirects = [];
+    runtime.marketingRefused = null;
+    runtime.tiktokLoaded = 0;
+    runtime.strategyLoaded = 0;
+    setUser("farras");
+  });
+
+  it("fullMarketingAccess dan forecastAccess menolak sesi kosong (401), non-farras (403), dan mengizinkan farras", async () => {
+    setUser(null);
+    expect((await fullMarketingAccess())?.status).toBe(401);
+    expect((await forecastAccess())?.status).toBe(401);
+
+    for (const denied of ["fadil", "demon", "awi", "trian"]) {
+      setUser(denied, denied === "demon" ? "admin" : "staff");
+      const mRes = await fullMarketingAccess();
+      expect(mRes?.status, denied).toBe(403);
+      expect(await mRes?.text(), denied).toBe(RESTRICTED_FEATURE_FORBIDDEN_MESSAGE);
+
+      const fRes = await forecastAccess();
+      expect(fRes?.status, denied).toBe(403);
+
+      const apiRes = await requireFullMarketingApiAccess();
+      expect(apiRes?.status, denied).toBe(403);
+      expect(await apiRes?.json(), denied).toEqual({
+        ok: false,
+        error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE,
+      });
+    }
+
+    setUser("farras");
+    expect(await fullMarketingAccess()).toBeNull();
+    expect(await forecastAccess()).toBeNull();
+    expect(await requireFullMarketingApiAccess()).toBeNull();
+  });
+
+  it("POST /api/market-intelligence/generate-content membalas HTTP 403 untuk fadil/demon/awi/trian dan meloloskan farras", async () => {
+    const handler = createGenerateContentPost({
+      generate: async () => ({
+        headline: "Promo Uji",
+        drafts: [],
+      } as never),
+    });
+
+    for (const denied of ["fadil", "demon", "awi", "trian"]) {
+      setUser(denied, denied === "demon" ? "admin" : "staff");
+      const res = await handler(
+        new Request("http://localhost:3001/api/market-intelligence/generate-content", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ outlet: "resort", promoTitle: "Promo Akhir Pekan" }),
+        }),
+      );
+      expect(res.status, denied).toBe(403);
+    }
+
+    setUser("farras");
+    const farrasRes = await handler(
+      new Request("http://localhost:3001/api/market-intelligence/generate-content", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+    );
+    // Lolos RBAC (400/422 validasi payload, bukan 403)
+    expect(farrasRes.status).not.toBe(403);
+    expect(farrasRes.status).not.toBe(401);
+  });
+
+  it("API terbatas (/api/competitors, /api/market-intelligence, /api/market-intelligence/insights, /marketing/laporan, /marketing/sanghyang) membalas HTTP 403 untuk non-farras", async () => {
+    const compHandlers = createCompetitorsHandlers();
+    const miHandlers = createMarketIntelligenceHandlers();
+    const insightsGet = createInsightsGet();
+
+    for (const denied of ["fadil", "demon", "awi", "trian"]) {
+      setUser(denied, denied === "demon" ? "admin" : "staff");
+
+      expect((await compHandlers.GET(new Request("http://localhost:3001/api/competitors"))).status, `competitors GET ${denied}`).toBe(403);
+      expect((await miHandlers.GET(new Request("http://localhost:3001/api/market-intelligence"))).status, `mi GET ${denied}`).toBe(403);
+      expect((await insightsGet(new Request("http://localhost:3001/api/market-intelligence/insights"))).status, `insights GET ${denied}`).toBe(403);
+      expect(
+        (
+          await createInsightsPost(
+            new Request("http://localhost:3001/api/market-intelligence/insights", { method: "POST" }),
+          )
+        ).status,
+        `insights POST ${denied}`,
+      ).toBe(403);
+      expect((await GET_LAPORAN(new Request("http://localhost:3001/marketing/laporan"))).status, `laporan GET ${denied}`).toBe(403);
+      expect((await POST_LAPORAN(new Request("http://localhost:3001/marketing/laporan", { method: "POST" }))).status, `laporan POST ${denied}`).toBe(403);
+      expect((await GET_SANGHYANG(new Request("http://localhost:3001/marketing/sanghyang"))).status, `sanghyang GET ${denied}`).toBe(403);
+    }
+
+    setUser("farras");
+    expect((await GET_LAPORAN(new Request("http://localhost:3001/marketing/laporan"))).status).toBe(200);
+    expect((await GET_SANGHYANG(new Request("http://localhost:3001/marketing/sanghyang"))).status).toBe(200);
+  });
+
+  it("Server Actions TikTok Ads menolak fadil/demon/awi/trian dan lolos RBAC untuk farras", async () => {
+    for (const denied of ["fadil", "demon", "awi", "trian"]) {
+      setUser(denied, denied === "demon" ? "admin" : "staff");
+      const uploadRes = await uploadTikTokAdsReport(undefined, new FormData());
+      expect(uploadRes, denied).toEqual({ error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE });
+
+      const syncRes = await syncTikTokAdsFromApi();
+      expect(syncRes, denied).toEqual({ error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE });
+    }
+
+    setUser("farras");
+    const farrasUpload = await uploadTikTokAdsReport(undefined, new FormData());
+    expect(farrasUpload?.error).not.toBe(RESTRICTED_FEATURE_FORBIDDEN_MESSAGE);
+    expect(farrasUpload?.error).toContain("Pilih file laporan TikTok Ads");
+  });
+});
+
+describe("MarketingPage & Views RBAC: tab terbatas bersih hilang dari DOM + redirect fallback", () => {
+  beforeEach(() => {
+    resetHooks();
+    runtime.redirects = [];
+    runtime.marketingRefused = null;
+    runtime.tiktokLoaded = 0;
+    runtime.strategyLoaded = 0;
+  });
+
+  it("mengalihkan langsung seluruh URL tab terbatas ke ringkasan untuk fadil/demon/awi/trian tanpa memuat data TikTok/Strategy", async () => {
+    const blockedQueries = [
+      { tab: "kompetitor" },
+      { tab: "berita" },
+      { tab: "iklan" },
+      { tab: "strategy" },
+      { bagian: "insight-pasar", lihat: "kompetitor", outlet: "resort" },
+      { bagian: "insight-pasar", lihat: "berita", outlet: "dbistro" },
+      { bagian: "insight-pasar", lihat: "langkah" },
+      { bagian: "iklan", lihat: "google" },
+      { bagian: "iklan", lihat: "tiktok", startDate: "2026-11-01", endDate: "2026-11-30" },
+      { bagian: "meta" },
+      { bagian: "strategy", outlet: "sunset-grill" },
+    ];
+
+    for (const username of ["fadil", "demon", "awi", "trian"]) {
+      setUser(username, username === "demon" ? "admin" : "staff");
+      for (const q of blockedQueries) {
+        runtime.redirects = [];
+        await expect(MarketingPage({ searchParams: Promise.resolve(q) })).rejects.toThrow(/^NEXT_REDIRECT:/);
+        expect(runtime.redirects[0], `${username} ${JSON.stringify(q)}`).toMatch(
+          /^\/marketing\?bagian=insight-pasar&lihat=ringkasan/,
+        );
+      }
+    }
+    expect(runtime.tiktokLoaded).toBe(0);
+    expect(runtime.strategyLoaded).toBe(0);
+  });
+
+  it("farras dapat membuka Iklan: TikTok Ads dan melihat seluruh 9 tab terpadu lengkap", async () => {
+    setUser("farras");
+    const tree = await MarketingPage({
+      searchParams: Promise.resolve({ bagian: "iklan", lihat: "tiktok", startDate: "2026-11-01", endDate: "2026-11-30" }),
+    });
+    expect(runtime.tiktokLoaded).toBe(1);
+    const tabsEl = findElements(tree, (el) => el.type === SnUnderlineTabs)[0];
+    expect(tabsEl).toBeDefined();
+    const labels = (tabsEl.props.items as Array<{ label: string }>).map((item) => item.label);
+    expect(labels).toEqual([
+      "Ringkasan",
+      "Kata Tamu",
+      "Kompetitor",
+      "Harga",
+      "Promo & Event",
+      "Berita",
+      "Media Sosial",
+      "Iklan",
+      "Strategy",
+    ]);
+    const tiktokEl = findElements(tree, (el) => el.type === TikTokAdsView)[0];
+    expect(tiktokEl).toBeDefined();
+  });
+
+  it("non-farras di InsightPasarView dan MediaSosialView hanya merender 5 tab di DOM tanpa tombol disabled dan fallback jika dipaksa sub-tab terbatas", async () => {
+    setUser("fadil");
+    const insightPageTree = await MarketingPage({
+      searchParams: Promise.resolve({ bagian: "insight-pasar", lihat: "ringkasan" }),
+    });
+    const insightEl = findElements(insightPageTree, (el) => el.type === InsightPasarView)[0];
+    expect(insightEl).toBeDefined();
+    expect(insightEl.props.allowRestrictedTabs).toBe(false);
+
+    const mediaPageTree = await MarketingPage({
+      searchParams: Promise.resolve({ bagian: "media-sosial" }),
+    });
+    const mediaEl = findElements(mediaPageTree, (el) => el.type === MediaSosialView)[0];
+    expect(mediaEl).toBeDefined();
+    expect(mediaEl.props.allowRestrictedTabs).toBe(false);
+
+    // Render langsung InsightPasarView dengan allowRestrictedTabs=false (bahkan bila dipaksa activeSubTab="kompetitor")
+    resetHooks();
+    const insightTree = expandTree(
+      InsightPasarView({
+        startDate: "2026-11-01",
+        endDate: "2026-11-30",
+        isCustomRange: true,
+        activeSubTab: "kompetitor",
+        initialOutlet: "resort",
+        allowRestrictedTabs: false,
+      }),
+    );
+    const navEl = findElements(
+      insightTree,
+      (el) => el.type === "nav" && el.props["aria-label"] === "Navigasi Marketing",
+    )[0];
+    expect(navEl).toBeDefined();
+    const navText = textContent(navEl);
+    expect(navText).toContain("Ringkasan");
+    expect(navText).toContain("Kata Tamu");
+    expect(navText).toContain("Harga");
+    expect(navText).toContain("Promo & Event");
+    expect(navText).toContain("Media Sosial");
+    expect(navText).not.toContain("Kompetitor");
+    expect(navText).not.toContain("Berita");
+    expect(navText).not.toContain("Iklan");
+    expect(navText).not.toContain("Strategy");
+    // Pastikan tidak ada tombol disabled atau href terbatas yang tersisa di bilah tab
+    const navDisabled = findElements(navEl, (el) => Boolean(el.props.disabled || el.props["aria-disabled"]));
+    expect(navDisabled).toHaveLength(0);
+    const navHrefs = findElements(navEl, (el) => typeof el.props.href === "string").map((el) => String(el.props.href));
+    expect(navHrefs).toHaveLength(5);
+    expect(navHrefs.some((h) => /kompetitor|berita|iklan|strategy/i.test(h))).toBe(false);
+
+    // Render langsung MediaSosialView dengan allowRestrictedTabs=false
+    resetHooks();
+    const mediaTree = expandTree(
+      MediaSosialView({
+        startDate: "2026-11-01",
+        endDate: "2026-11-30",
+        isCustomRange: true,
+        activeOutlet: "resort",
+        allowRestrictedTabs: false,
+      }),
+    );
+    const mediaNavEl = findElements(
+      mediaTree,
+      (el) => el.type === "nav" && el.props["aria-label"] === "Navigasi Marketing",
+    )[0];
+    expect(mediaNavEl).toBeDefined();
+    const mediaNavText = textContent(mediaNavEl);
+    expect(mediaNavText).not.toContain("Kompetitor");
+    expect(mediaNavText).not.toContain("Berita");
+    expect(mediaNavText).not.toContain("Iklan");
+    expect(mediaNavText).not.toContain("Strategy");
+  });
+
+  it("SnInsightOverview (allowBeritaTab=false) dan SnMarketRail tidak memuat kartu/tombol/tautan ke 4 tab tertutup", () => {
+    resetHooks();
+    const overviewRestricted = expandTree(
+      SnInsightOverview({
+        summary: {
+          outlets: [],
+          news: [
+            {
+              title: "Acara Pantai Anyer",
+              source: "Banten News",
+              url: "https://example.com/berita",
+              date: "2026-11-28T00:00:00Z",
+              category: "Acara",
+              outlets: ["resort"],
+            },
+          ],
+          ownPromos: [],
+          competitorSocialRadar: [],
+        } as never,
+        selectedOutlet: "resort",
+        selectedOutletLabel: "Resort & Kamar",
+        startDate: "2026-11-01",
+        endDate: "2026-11-30",
+        onSelectTab: vi.fn(),
+        tabHref: (t) => `/marketing?bagian=insight-pasar&lihat=${t}`,
+        allowBeritaTab: false,
+        socialCompareInitialData: {
+          outlet: "resort",
+          period: { startDate: "2026-11-01", endDate: "2026-11-30" },
+          own: null,
+          competitors: [],
+          updatedAt: "2026-11-30T00:00:00Z",
+        } as never,
+      }),
+    );
+    const overviewText = textContent(overviewRestricted);
+    expect(overviewText).not.toContain("Berita Terbaru");
+    expect(overviewText).not.toContain("Acara Pantai Anyer");
+    const overviewHrefs = findElements(overviewRestricted, (el) => typeof el.props.href === "string").map((el) =>
+      String(el.props.href),
+    );
+    expect(overviewHrefs.some((h) => /lihat=(?:kompetitor|berita|langkah)|bagian=(?:iklan|strategy)/i.test(h))).toBe(false);
+
+    resetHooks();
+    const railTree = expandTree(
+      SnMarketRail({
+        selectedOutlet: "resort",
+        selectedOutletLabel: "Resort & Kamar",
+        rating: 4.5,
+        reviewCount: 100,
+        competitorCount: 6,
+        ownPromoCount: 2,
+        rivalPromoCount: 4,
+        newsCount: 3,
+        sentiment: { positive: 80, neutral: 10, negative: 10, total: 100 },
+        executiveSummary: "Ringkasan singkat.",
+        lastSyncText: "1 Des 2026 WIB",
+        onReloadData: vi.fn(),
+        onDownloadPdf: vi.fn(),
+        onOpenMethodology: vi.fn(),
+      }),
+    );
+    const railLinks = findElements(railTree, (el) => typeof el.props.href === "string").map((el) =>
+      String(el.props.href),
+    );
+    expect(railLinks.some((h) => /kompetitor|berita|iklan|strategy/i.test(h))).toBe(false);
+  });
+});
+
+describe("SkeuoDashboard RBAC: menghilangkan Forecast sepenuhnya dari DOM untuk non-farras", () => {
+  beforeEach(resetHooks);
+
+  it("menghapus tombol Prediksi, kurva ungu #4F46E5, dan keterangan prediksi saat allowForecast=false atau revenueForecast=null", () => {
+    const baseProps: SkeuoDashboardProps = {
+      data: {
+        meeting: {
+          id: "m1",
+          meeting_date: "2026-11-29",
+          period_start: "2026-11-01",
+          period_end: "2026-11-29",
+          title: "Meeting Mingguan Nov 2026",
+          notes: null,
+          revenue_filename: "revenue.xlsx",
+          purchase_filename: "purchase.xlsx",
+          inventory_filename: "(Belum diunggah)",
+          total_revenue: 100_000_000,
+          total_purchase: 25_000_000,
+          total_inventory: 0,
+          purchase_to_revenue_pct: 25,
+          inventory_to_revenue_ratio: 0,
+          has_outlet_inventory: false,
+          version: 1,
+          created_at: "2026-11-29T10:00:00.000Z",
+        },
+        outlets: [
+          {
+            outlet_name: "Front Office",
+            revenue_amount: 100_000_000,
+            revenue_qty: 10,
+            revenue_share_pct: 100,
+            inventory_amount: null,
+            prev_revenue_amount: null,
+            revenue_available: true,
+          },
+        ],
+        suppliers: [],
+        purchaseGroups: [],
+        purchaseItems: [],
+        inventoryItems: [],
+        outletItems: [],
+        previous: null,
+      },
+      hkLedger: null,
+      hkLocations: [],
+      hkUnpricedEntries: 0,
+      hkSyncedAt: null,
+      dmlPurchases: [],
+      dmlTotalAmount: 0,
+      dmlSheetsUsed: [],
+      revenueMerged: [],
+      monthToDate: null,
+      inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
+      revenueCharts: {
+        months: [],
+        days: [
+          { date: "2026-11-28", outlets: { "Front Office": 45_000_000 } },
+          { date: "2026-11-29", outlets: { "Front Office": 55_000_000 } },
+        ],
+        categories: [],
+        lastDay: "2026-11-29",
+      },
+      revenueForecast: {
+        version: 2,
+        propertyId: "prop-1",
+        dataUntil: "2026-11-29",
+        horizonDays: 30,
+        forecastFrom: "2026-11-30",
+        forecastTo: "2026-12-29",
+        trainedAt: "2026-11-29T18:05:00.000Z",
+        winnerModelId: "huber_robust",
+        winnerModel: "Regresi Robust Multi-Faktor",
+        overallWapePct: 14.2,
+        overallMae: 4_200_000,
+        leaderboard: [],
+        totalByDay: {
+          "2026-11-29": { predicted: 50_000_000, low: 45_000_000, high: 55_000_000, isFuture: false, drivers: [] },
+          "2026-11-30": { predicted: 40_000_000, low: 35_000_000, high: 45_000_000, isFuture: true, drivers: ["promo aktif"] },
+        },
+        outletsByDay: {
+          "Front Office": {
+            "2026-11-29": { predicted: 50_000_000, low: 45_000_000, high: 55_000_000, isFuture: false, drivers: [] },
+            "2026-11-30": { predicted: 40_000_000, low: 35_000_000, high: 45_000_000, isFuture: true, drivers: ["promo aktif"] },
+          },
+        },
+        outletMeta: {},
+      },
+      allowForecast: false,
+      subtitle: "Periode 1–29 Nov 2026",
+      headerActions: null,
+      banner: null,
+      filter: null,
+      notices: null,
+    };
+
+    const restrictedTree = expandTree(SkeuoDashboard(baseProps));
+    const restrictedText = textContent(restrictedTree);
+    expect(restrictedText).not.toContain("Prediksi");
+    expect(restrictedText).not.toContain("garis ungu = prediksi");
+    expect(restrictedText).not.toContain("prediksi (maks");
+    expect(findElements(restrictedTree, (el) => el.type === "path" && el.props.stroke === "#4F46E5")).toHaveLength(0);
+
+    // Sebaliknya untuk farras (allowForecast=true): tombol Prediksi & kurva muncul utuh
+    resetHooks();
+    const farrasTree = expandTree(SkeuoDashboard({ ...baseProps, allowForecast: true }));
+    const farrasText = textContent(farrasTree);
+    expect(farrasText).toContain("Prediksi");
+    expect(farrasText).toContain("garis ungu = prediksi (maks 30 hr)");
+    expect(findElements(farrasTree, (el) => el.type === "path" && el.props.stroke === "#4F46E5").length).toBeGreaterThan(0);
+  });
+});

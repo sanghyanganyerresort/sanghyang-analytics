@@ -3,35 +3,41 @@ import { redirect } from "next/navigation";
 import { MarketingFilterBar } from "@/components/marketing/marketing-filter-bar";
 import { InsightPasarView, type InsightSubTab } from "@/components/marketing/insight-pasar-view";
 import { MediaSosialView } from "@/components/marketing/media-sosial-view";
-import { StrategyView, type StrategySubTab } from "@/components/marketing/strategy-view";
+import { SnUnderlineTabs } from "@/components/marketing/sn-underline-tabs";
+import { StrategyView } from "@/components/marketing/strategy-view";
 import { TikTokAdsView } from "@/components/marketing/tiktok-ads-view";
+import { canAccessRestrictedMarketing } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { rangeText, todayISO } from "@/lib/format-date";
-import { legacyMarketingHref } from "@/lib/marketing/marketing-nav";
+import {
+  buildMarketingQueryHref,
+  buildUnifiedMarketingTabs,
+  legacyMarketingHref,
+  restrictedMarketingFallbackHref,
+} from "@/lib/marketing/marketing-nav";
 import { OUTLET_TABS, type OutletChoice } from "@/lib/marketing/market-intelligence-types";
-import { PageHeader } from "@/components/skeuo/ui";
+import { PageHeader, SkeuoCard } from "@/components/skeuo/ui";
 import { loadTikTokAdsDashboardData } from "@/lib/marketing/tiktok-ads-data";
-import { adsBalanceData, loadPromoAuditsCached, marketingAccess } from "@/lib/marketing/web";
+import { adsBalanceData, marketingAccess } from "@/lib/marketing/web";
 import { loadOutletPromoAudit } from "@/lib/marketing/outlet-promo-audit-data";
 import { dayLabel } from "@/lib/marketing/ads-report";
 import { addDays } from "@/lib/marketing/metrics";
 import { cn } from "@/lib/utils";
 
-export const metadata = { title: "Marketing — Sanghyang Analytics" };
+export const metadata = { title: "Marketing - Sanghyang Analytics" };
 export const dynamic = "force-dynamic";
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-const SECTIONS = [
+type ActiveSection = "insight-pasar" | "media-sosial" | "iklan" | "strategy";
+type AdsChannelView = "google" | "tiktok";
+
+const IKLAN_VIEWS: readonly { id: AdsChannelView; label: string }[] = [
   { id: "google", label: "Google Ads" },
   { id: "tiktok", label: "TikTok Ads" },
-  { id: "insight-pasar", label: "Insight Pasar" },
-  { id: "media-sosial", label: "Media Sosial" },
-  { id: "strategy", label: "Strategy" },
 ] as const;
 
-// One Google Ads report (owner, 24 Nov: "mending dibuat 1 saja"): it opens per week and its "Bandingkan"
-// picks per day, week, month or free dates. Old links with lihat=harian still open the daily view.
+// Satu laporan Google Ads mingguan dengan tombol Bandingkan; tautan lama lihat=harian tetap membuka tampilan harian.
 const REPORT = { minggu: "/marketing/laporan", hari: "/marketing/laporan?mode=hari" } as const;
 
 const INSIGHT_VIEWS: readonly { id: InsightSubTab; label: string }[] = [
@@ -40,7 +46,7 @@ const INSIGHT_VIEWS: readonly { id: InsightSubTab; label: string }[] = [
   { id: "kompetitor", label: "Kompetitor" },
   { id: "harga", label: "Harga" },
   { id: "promo", label: "Promo & Event" },
-  { id: "langkah", label: "Langkah & Berita" },
+  { id: "berita", label: "Berita" },
 ] as const;
 
 const MEDIA_SOSIAL_VIEWS: readonly { id: OutletChoice; label: string }[] = OUTLET_TABS.map((t) => ({
@@ -48,22 +54,32 @@ const MEDIA_SOSIAL_VIEWS: readonly { id: OutletChoice; label: string }[] = OUTLE
   label: t.label,
 }));
 
-const STRATEGY_VIEWS: readonly { id: StrategySubTab; label: string }[] = [
-  { id: "semua", label: "Semua Strategy" },
-  { id: "rekomendasi", label: "Rekomendasi Pemasaran" },
-  { id: "radar", label: "Radar Promo & Draf Konten" },
-] as const;
+function resolveActiveSection(bagian: string | undefined): ActiveSection {
+  if (bagian === "media-sosial" || bagian === "strategy" || bagian === "insight-pasar") return bagian;
+  if (bagian === "iklan" || bagian === "google" || bagian === "tiktok") return "iklan";
+  return "insight-pasar";
+}
+
+function resolveAdsChannel(bagian: string | undefined, lihat: string | undefined): AdsChannelView {
+  if (bagian === "tiktok") return "tiktok";
+  if (bagian === "google") return "google";
+  return lihat === "tiktok" ? "tiktok" : "google";
+}
+
+function resolveInsightView(lihat: string | undefined): InsightSubTab {
+  if (lihat === "langkah" || lihat === "berita") return "berita";
+  return INSIGHT_VIEWS.some((v) => v.id === lihat) ? (lihat as InsightSubTab) : "ringkasan";
+}
 
 const rupiah = (v: number) => `Rp${Math.round(v).toLocaleString("id-ID")}`;
 
-/** Sisa saldo iklan Google above the Google Ads tabs (owner, 23 Nov). Amber when it lasts a week or less. */
+/** Sisa saldo iklan Google di atas laporan Google Ads. Berwarna kuning saat sisa 7 hari atau kurang. */
 async function AdsBalanceLine() {
   const data = await adsBalanceData();
   if ("error" in data) return <p className="rounded-xl bg-red-50 px-4 py-3 text-base text-red-800">{data.error}</p>;
   const b = data.balance;
   if (!b) return <p className="rounded-xl bg-cream-100 px-4 py-3 text-base text-navy-700">Sisa saldo iklan: Belum ada data (akun tidak memakai saldo prabayar).</p>;
   const low = b.daysLeft !== null && b.daysLeft <= 7;
-  // Owner, 23 Nov: say on which day the money runs out and the last day to top up.
   const today = todayISO();
   const runsOut = b.daysLeft !== null ? addDays(today, b.daysLeft) : null;
   const at = new Date(data.at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -92,45 +108,9 @@ async function AdsBalanceLine() {
   );
 }
 
-type Section = (typeof SECTIONS)[number]["id"];
-
-function Tabs<T extends string>({ items, current, href, small }: { items: readonly { id: T; label: string }[]; current: T; href: (id: T) => string; small?: boolean }) {
-  return (
-    <nav className="skeuo-inset flex flex-wrap gap-1 p-1" aria-label={small ? "Sub-bagian" : "Bagian Marketing"}>
-      {items.map((t) => (
-        <Link
-          key={t.id}
-          // No prefetch: each prefetch is one more signed-in request (and Google call) fired at once.
-          prefetch={false}
-          href={href(t.id)}
-          aria-current={t.id === current ? "page" : undefined}
-          className={cn("rounded-full font-semibold", small ? "px-4 py-1.5 text-sm" : "px-5 py-2 text-base", t.id === current ? "skeuo-pill-dark" : "text-navy-600 hover:text-navy-900")}
-        >
-          {t.label}
-        </Link>
-      ))}
-    </nav>
-  );
-}
-
 const Frame = ({ src, title }: { src: string; title: string }) => (
   <iframe src={src} title={title} className="h-[calc(100vh-14rem)] min-h-[600px] w-full rounded-xl border border-cream-300 bg-white" />
 );
-
-function buildMarketingHref(
-  base: { bagian: Section; lihat?: string; outlet?: string },
-  range: { isCustomRange: boolean; startDate: string; endDate: string },
-): string {
-  const params = new URLSearchParams();
-  params.set("bagian", base.bagian);
-  if (base.lihat) params.set("lihat", base.lihat);
-  if (base.outlet) params.set("outlet", base.outlet);
-  if (range.isCustomRange) {
-    params.set("startDate", range.startDate);
-    params.set("endDate", range.endDate);
-  }
-  return `/marketing?${params.toString()}`;
-}
 
 function googleReportSrc(lihat: string | undefined, isCustomRange: boolean, startDate: string, endDate: string): string {
   if (isCustomRange) {
@@ -140,22 +120,37 @@ function googleReportSrc(lihat: string | undefined, isCustomRange: boolean, star
   return lihat === "harian" ? REPORT.hari : REPORT.minggu;
 }
 
-/** Marketing terpadu Sanghyang Analytics: satu laporan Google Ads, TikTok Ads, Insight Pasar, Media Sosial (termasuk audit promo outlet), dan Strategy. */
+/** Marketing terpadu Sanghyang Analytics: 9 tab (Insight Pasar, Media Sosial, Iklan Google/TikTok, dan Strategy VHP). */
 export default async function MarketingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ bagian?: string; lihat?: string; outlet?: string; startDate?: string; endDate?: string; refresh?: string }>;
+  searchParams: Promise<{ bagian?: string; lihat?: string; outlet?: string; tab?: string; startDate?: string; endDate?: string; refresh?: string }>;
 }) {
   const refused = await marketingAccess();
   if (refused) return <p className="rounded-xl border border-cream-300 bg-white p-6 text-base text-navy-700">{await refused.text()}</p>;
-  const q = await searchParams;
-  // The Sosmed Sanghyang tab was merged into Media Sosial (owner, 26 Nov): old links still land there, on the default outlet.
+  const [q, me] = await Promise.all([searchParams, currentUser()]);
+  const allowRestrictedTabs = canAccessRestrictedMarketing(me?.username);
+
+  const restrictedFallback = restrictedMarketingFallbackHref(q, allowRestrictedTabs);
+  if (restrictedFallback) redirect(restrictedFallback);
+
   const legacy = legacyMarketingHref(q);
   if (legacy) redirect(legacy);
-  const section: Section = SECTIONS.some((s) => s.id === q.bagian) ? (q.bagian as Section) : "google";
-  const insightView: InsightSubTab = INSIGHT_VIEWS.some((v) => v.id === q.lihat) ? (q.lihat as InsightSubTab) : "ringkasan";
+
+  const rawSection = resolveActiveSection(q.bagian);
+  const section: ActiveSection =
+    !allowRestrictedTabs && (rawSection === "iklan" || rawSection === "strategy")
+      ? "insight-pasar"
+      : rawSection;
+  const adsView = resolveAdsChannel(q.bagian, q.lihat);
+  const rawInsightView = resolveInsightView(q.lihat);
+  const insightView: InsightSubTab =
+    !allowRestrictedTabs &&
+    (rawInsightView === "kompetitor" || rawInsightView === "berita" || rawInsightView === "langkah")
+      ? "ringkasan"
+      : rawInsightView;
   const mediaSosialView: OutletChoice = MEDIA_SOSIAL_VIEWS.some((v) => v.id === q.lihat) ? (q.lihat as OutletChoice) : "all";
-  const strategyView: StrategySubTab = STRATEGY_VIEWS.some((v) => v.id === q.lihat) ? (q.lihat as StrategySubTab) : "semua";
+  const mediaSosialTab: "akun" | "kompetitor" = q.tab === "kompetitor" ? "kompetitor" : "akun";
   const validOutlet: OutletChoice | undefined = OUTLET_TABS.some((t) => t.key === q.outlet)
     ? (q.outlet as OutletChoice)
     : undefined;
@@ -170,107 +165,168 @@ export default async function MarketingPage({
   const startDate = hasValidRange ? q.startDate! : monthStart;
   const endDate = hasValidRange ? q.endDate! : today;
   const rangeState = { isCustomRange: hasValidRange, startDate, endDate };
-  const reportSrc = googleReportSrc(q.lihat, hasValidRange, startDate, endDate);
+  const reportSrc = googleReportSrc(q.bagian === "google" ? q.lihat : undefined, hasValidRange, startDate, endDate);
 
   const activeSubView =
     section === "insight-pasar"
       ? insightView
       : section === "media-sosial"
         ? mediaSosialView
-        : section === "strategy"
-          ? strategyView
+        : section === "iklan"
+          ? adsView
           : undefined;
 
-  const me = section === "media-sosial" || section === "tiktok" ? await currentUser() : null;
-  const [promo, outletPromo] =
-    section === "media-sosial" && me?.propertyId
-      ? await Promise.all([loadPromoAuditsCached(me.propertyId), loadOutletPromoAudit(me.propertyId, startDate, endDate, mediaSosialView)])
-      : [{ audits: [], problem: null, dataUntil: null }, { panels: [], dataUntil: null, problem: null }];
+  const strategyOutlet: OutletChoice = validOutlet ?? "resort";
+  const outletPromo =
+    allowRestrictedTabs && section === "strategy" && me?.propertyId
+      ? await loadOutletPromoAudit(me.propertyId, startDate, endDate, strategyOutlet)
+      : { panels: [], dataUntil: null, problem: null };
   const tiktokAdsData =
-    section === "tiktok" && me?.propertyId ? await loadTikTokAdsDashboardData(me.propertyId, startDate, endDate) : null;
+    allowRestrictedTabs && section === "iklan" && adsView === "tiktok" && me?.propertyId
+      ? await loadTikTokAdsDashboardData(me.propertyId, startDate, endDate)
+      : null;
 
-  const sectionHref = (target: Section) => {
-    if (target === "insight-pasar" || target === "strategy") {
-      return buildMarketingHref({ bagian: target, outlet: carriedOutlet }, rangeState);
-    }
-    if (target === "media-sosial" && carriedOutlet) {
-      return buildMarketingHref({ bagian: target, lihat: carriedOutlet }, rangeState);
-    }
-    return buildMarketingHref({ bagian: target }, rangeState);
-  };
+  const unifiedTabs = buildUnifiedMarketingTabs({
+    outlet: carriedOutlet,
+    allowRestrictedTabs,
+    ...rangeState,
+  });
+  const periodLabel = rangeText(startDate, endDate);
 
   return (
     <div className="w-full space-y-4">
-      <PageHeader title="Marketing" subtitle="Iklan, media sosial, insight pasar, dan strategi pemasaran Sanghyang" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PageHeader title="Marketing" subtitle="Insight pasar, media sosial, iklan berbayar, dan strategi pemasaran Sanghyang" />
 
-      <MarketingFilterBar
-        key={`${section}|${activeSubView ?? ""}|${startDate}|${endDate}|${hasValidRange ? "1" : "0"}`}
-        section={section}
-        view={activeSubView}
-        outlet={validOutlet}
-        activeStartDate={startDate}
-        activeEndDate={endDate}
-        isCustomRange={hasValidRange}
-        maxDate={today}
-      />
+        <MarketingFilterBar
+          key={`${section}|${activeSubView ?? ""}|${section === "media-sosial" ? mediaSosialTab : ""}|${startDate}|${endDate}|${hasValidRange ? "1" : "0"}`}
+          section={section}
+          view={activeSubView}
+          outlet={validOutlet}
+          tab={section === "media-sosial" ? mediaSosialTab : undefined}
+          activeStartDate={startDate}
+          activeEndDate={endDate}
+          isCustomRange={hasValidRange}
+          maxDate={today}
+          compact
+        />
+      </div>
 
-      <Tabs items={SECTIONS} current={section} href={sectionHref} />
+      {allowRestrictedTabs && section === "iklan" && (
+        <SkeuoCard className="min-w-0 space-y-5 p-4 sm:p-5">
+          <header className="min-w-0 space-y-3">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-navy-500">
+              <nav aria-label="Jejak lokasi Iklan" className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span>Marketing</span>
+                <span aria-hidden>/</span>
+                <span>Iklan</span>
+                <span aria-hidden>/</span>
+                <span className="font-semibold text-navy-900">{adsView === "google" ? "Google Ads" : "TikTok Ads"}</span>
+              </nav>
+              <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
+                Periode: <strong className="font-semibold text-navy-900">{periodLabel}</strong>
+              </span>
+            </div>
+            <div className="border-t border-cream-200 pt-3">
+              <h2 className="text-xl font-semibold tracking-tight text-navy-900 sm:text-2xl">
+                {adsView === "google" ? "Iklan: Google Ads" : "Iklan: TikTok Ads"}
+              </h2>
+              <p className="mt-0.5 text-xs text-navy-600">
+                {adsView === "google"
+                  ? "Saldo prabayar dan perbandingan kinerja kampanye iklan Google Sanghyang."
+                  : "Ringkasan kampanye, biaya iklan, dan unggah laporan TikTok Ads Manager."}
+              </p>
+            </div>
+            <SnUnderlineTabs items={unifiedTabs} activeKey="iklan" ariaLabel="Navigasi Marketing" />
+            <nav
+              aria-label="Pilih kanal iklan"
+              className="flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 whitespace-nowrap"
+            >
+              {IKLAN_VIEWS.map((view) => {
+                const active = view.id === adsView;
+                return (
+                  <Link
+                    key={view.id}
+                    prefetch={false}
+                    href={buildMarketingQueryHref({ bagian: "iklan", lihat: view.id }, rangeState)}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap",
+                      active
+                        ? "border-navy-900 bg-navy-900 text-white"
+                        : "border-cream-300 bg-white text-navy-700 hover:border-navy-600 hover:text-navy-900",
+                    )}
+                  >
+                    {view.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          </header>
 
-      {section === "google" && (
-        <div className="space-y-4">
-          <AdsBalanceLine />
-          <Frame src={reportSrc} title="Perbandingan iklan Google" />
-        </div>
+          {adsView === "google" ? (
+            <div className="space-y-4">
+              <AdsBalanceLine />
+              <Frame src={reportSrc} title="Perbandingan iklan Google" />
+            </div>
+          ) : (
+            tiktokAdsData && <TikTokAdsView data={tiktokAdsData} />
+          )}
+        </SkeuoCard>
       )}
 
-      {section === "tiktok" && tiktokAdsData && <TikTokAdsView data={tiktokAdsData} />}
-
       {section === "insight-pasar" && (
-        <div className="space-y-4">
-          <Tabs
-            items={INSIGHT_VIEWS}
-            current={insightView}
-            href={(id) => buildMarketingHref({ bagian: "insight-pasar", lihat: id, outlet: validOutlet }, rangeState)}
-            small
-          />
-          <InsightPasarView
-            startDate={startDate}
-            endDate={endDate}
-            isCustomRange={hasValidRange}
-            activeSubTab={insightView}
-            initialOutlet={validOutlet}
-          />
-        </div>
+        <InsightPasarView
+          startDate={startDate}
+          endDate={endDate}
+          isCustomRange={hasValidRange}
+          activeSubTab={insightView}
+          initialOutlet={validOutlet}
+          allowRestrictedTabs={allowRestrictedTabs}
+        />
       )}
 
       {section === "media-sosial" && (
-        <div className="space-y-4">
-          <Tabs
-            items={MEDIA_SOSIAL_VIEWS}
-            current={mediaSosialView}
-            href={(id) => buildMarketingHref({ bagian: "media-sosial", lihat: id }, rangeState)}
-            small
-          />
-          <MediaSosialView startDate={startDate} endDate={endDate} activeOutlet={mediaSosialView} promoAudit={promo} outletPromo={outletPromo} />
-        </div>
+        <MediaSosialView
+          startDate={startDate}
+          endDate={endDate}
+          isCustomRange={hasValidRange}
+          activeOutlet={mediaSosialView}
+          initialTab={mediaSosialTab}
+          allowRestrictedTabs={allowRestrictedTabs}
+        />
       )}
 
-      {section === "strategy" && (
-        <div className="space-y-4">
-          <Tabs
-            items={STRATEGY_VIEWS}
-            current={strategyView}
-            href={(id) => buildMarketingHref({ bagian: "strategy", lihat: id, outlet: validOutlet }, rangeState)}
-            small
-          />
+      {allowRestrictedTabs && section === "strategy" && (
+        <SkeuoCard className="min-w-0 space-y-5 p-4 sm:p-5">
+          <header className="min-w-0 space-y-3">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-navy-500">
+              <nav aria-label="Jejak lokasi Strategy" className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span>Marketing</span>
+                <span aria-hidden>/</span>
+                <span className="font-semibold text-navy-900">Strategy</span>
+              </nav>
+              <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
+                Periode: <strong className="font-semibold text-navy-900">{periodLabel}</strong>
+              </span>
+            </div>
+            <div className="border-t border-cream-200 pt-3">
+              <h2 className="text-xl font-semibold tracking-tight text-navy-900 sm:text-2xl">Strategy Pemasaran</h2>
+              <p className="mt-0.5 text-xs text-navy-600">
+                Kinerja menu dan promo VHP, rekomendasi prioritas, serta generator konten promo Sanghyang.
+              </p>
+            </div>
+            <SnUnderlineTabs items={unifiedTabs} activeKey="strategy" ariaLabel="Navigasi Marketing" />
+          </header>
+
           <StrategyView
             startDate={startDate}
             endDate={endDate}
             isCustomRange={hasValidRange}
-            activeSubTab={strategyView}
             initialOutlet={validOutlet}
+            outletPromo={outletPromo}
           />
-        </div>
+        </SkeuoCard>
       )}
     </div>
   );

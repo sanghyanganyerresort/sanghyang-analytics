@@ -1,5 +1,8 @@
+import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { detectPromo, newPromoEvents, PROMO_AUDIT_OUTLETS, promoOutletKeys, type VhpMenu } from "./promo-detect";
+
+const requireCjs = createRequire(import.meta.url);
 
 const menu = (outlet: string, ...names: string[]): VhpMenu[] => names.map((description) => ({ outlet, description }));
 const MENUS: VhpMenu[] = [
@@ -50,6 +53,79 @@ describe("detectPromo reads the offer and the promoted menu from the post text (
     expect(detectPromo(post("Diskon 20% Aquamedic #dSpa", { timestamp: "2026-11-20T18:30:00+0000" }), MENUS)?.date).toBe("2026-11-21");
     expect(detectPromo(post("Diskon 20% Aquamedic #dSpa", { timestamp: "2026-11-21T00:10:00+0000" }), MENUS)?.date).toBe("2026-11-21");
   });
+
+  it("mendeteksi akhir bulan November (2026-11-30) dari tagar #promonovember dan teks thumbnail/alt_text pada Sunset Grill 21 Nov", () => {
+    const sunsetCaption = [
+      "Seafood segar dengan bumbu spesial kami 🦞🦀",
+      "Hari ini, semua varian Lobster gratis 2 Mocktails, dan semua varian Crab diskon 20%. Ajak keluarga!",
+      "@sunsetgrillsanghyang",
+      "#SunsetGrillSeafood #LobsterLovers #CrabLovers #promonovember",
+    ].join("\n");
+    const detected = detectPromo(post(sunsetCaption), MENUS);
+    expect(detected?.promoEnd).toBe("2026-11-30");
+    expect(detected?.items).toHaveLength(2);
+    expect(detected?.items.every((i) => i.promoEnd === "2026-11-30")).toBe(true);
+
+    const fromAlt = detectPromo(
+      {
+        ...post("Hari ini, semua varian Lobster gratis 2 Mocktails. @sunsetgrillsanghyang"),
+        alt_text: "Photo by Sanghyang on November 21, 2026. May be an image of text that says 'SPECIAL PROMO NOVEMBER'.",
+      },
+      MENUS,
+    );
+    expect(fromAlt?.promoEnd).toBe("2026-11-30");
+    expect(fromAlt?.items[0]?.promoEnd).toBe("2026-11-30");
+
+    const noPeriod = detectPromo(post("Nikmati diskon 30% untuk Sanghyang Massage. #dSpa"), MENUS);
+    expect(noPeriod?.promoEnd).toBeNull();
+    expect(noPeriod?.items[0]?.promoEnd).toBeNull();
+  });
+
+  it("ekstensi Chrome feed-parsers.js mengekstrak accessibility_caption Instagram dan diteruskan ke detectPromo", () => {
+    const feedParsers = requireCjs("../../../extension/sanghyang-social-sync/feed-parsers.js") as {
+      extractFeedPayload: (
+        url: string,
+        jsonData: string,
+        platformHint: string,
+        nowMs: number,
+      ) => { items: Array<{ caption: string; imageAlt?: string; postedAt: string; sourceUrl: string }> };
+    };
+    const payload = JSON.stringify({
+      items: [
+        {
+          code: "Df-6GgmkhE1",
+          taken_at: Math.floor(Date.parse("2026-11-21T00:08:32Z") / 1000),
+          user: { username: "sanghyangresort" },
+          caption: { text: "Hari ini, semua varian Lobster gratis 2 Mocktails. @sunsetgrillsanghyang" },
+          accessibility_caption:
+            "Photo by Sanghyang Indah Spa Resort on November 21, 2026. May be an image of food and text that says 'SPECIAL PROMO NOVEMBER'.",
+          image_versions2: { candidates: [{ url: "https://scontent.cdninstagram.com/poster.jpg" }] },
+        },
+      ],
+    });
+    const parsed = feedParsers.extractFeedPayload(
+      "https://www.instagram.com/api/v1/feed/user/12345/",
+      payload,
+      "instagram",
+      Date.parse("2026-12-01T10:00:00Z"),
+    );
+    expect(parsed.items).toHaveLength(1);
+    expect(parsed.items[0].imageAlt).toContain("SPECIAL PROMO NOVEMBER");
+
+    const detected = detectPromo(
+      {
+        id: "ext-1",
+        caption: parsed.items[0].caption,
+        alt_text: parsed.items[0].imageAlt,
+        timestamp: parsed.items[0].postedAt,
+        permalink: parsed.items[0].sourceUrl,
+        outlet_username: "sanghyangresort",
+      },
+      MENUS,
+    );
+    expect(detected?.promoEnd).toBe("2026-11-30");
+    expect(detected?.items[0]).toMatchObject({ outlet: "Sunset Grill", keyword: "Lobster", promoEnd: "2026-11-30" });
+  });
 });
 
 describe("newPromoEvents adds each menu once and never brings back an ignored one", () => {
@@ -63,6 +139,16 @@ describe("newPromoEvents adds each menu once and never brings back an ignored on
     const again = newPromoEvents(posts, MENUS, first.events, "2026-09-25");
     expect(again.events).toEqual([]);
     expect(again.existing).toBe(2);
+  });
+  it("menyimpan periode promo tertulis ke notes saat #promonovember terdeteksi", () => {
+    const r = newPromoEvents(
+      [post("Hari ini, semua varian Lobster gratis 2 Mocktails, dan semua varian Crab diskon 20%.\n#SunsetGrillSeafood #promonovember", { id: "nov-sunset" })],
+      MENUS,
+      [],
+      "2026-09-25",
+    );
+    expect(r.events).toHaveLength(2);
+    expect(r.events.every((e) => e.notes === "Periode 21–30 November 2026")).toBe(true);
   });
   it("leaves out posts before the start date and lists offers without a known menu", () => {
     const r = newPromoEvents([...posts, post("Diskon 20% untuk Macallan #DragonBeachClub", { id: "c" })], MENUS, [], "2026-09-25");

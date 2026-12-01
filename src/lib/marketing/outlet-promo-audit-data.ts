@@ -54,7 +54,7 @@ const addDays = (iso: string, n: number) => {
 const reason = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).split("\n").filter(Boolean).at(-1)?.slice(0, 160) ?? "galat tanpa pesan";
 
-interface CachedMetaSnapshot {
+export interface CachedMetaSnapshot {
   posts: InstagramMediaItem[];
   connected: string[];
   unreadable: string[];
@@ -74,7 +74,7 @@ export function clearOutletPromoMetaMemo(): void {
  * dengan memo proses TTL 5 menit di atas `withCache` (sehingga panggilan di luar `unstable_cache` seperti
  * skrip/benchmark/build graf tidak memukul HTTPS Graph API berulang). Kegagalan dilempar dan tidak pernah dimemo.
  */
-const loadCachedMetaSnapshot = cache(async (): Promise<CachedMetaSnapshot> => {
+export const loadCachedMetaSnapshot = cache(async (): Promise<CachedMetaSnapshot> => {
   const now = Date.now();
   if (metaMemo && now - metaMemo.at < META_MEMO_MS) return metaMemo.promise;
   const promise = withCache(

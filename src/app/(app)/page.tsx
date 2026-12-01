@@ -11,6 +11,8 @@ import { ReportButton } from "@/components/dashboard/report-sheet";
 import { buildReportSheet } from "@/lib/dashboard/report-sheet";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { rangeText } from "@/lib/format-date";
+import { canViewForecast } from "@/lib/auth/capabilities";
+import { currentUser } from "@/lib/auth/role";
 import { getUnifiedDashboardData } from "@/lib/dashboard/dashboard-data";
 
 export default async function DashboardPage({
@@ -20,7 +22,8 @@ export default async function DashboardPage({
 }) {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
 
-  const params = await searchParams;
+  const [params, me] = await Promise.all([searchParams, currentUser()]);
+  const allowForecast = canViewForecast(me?.username);
   const d = await getUnifiedDashboardData({
     mode: params.mode,
     meetingId: params.meeting,
@@ -128,7 +131,8 @@ export default async function DashboardPage({
       roomTypes={d.roomTypes}
       dbarSplit={d.dbarSplit}
       revenueCharts={d.revenueCharts}
-      revenueForecast={d.revenueForecast}
+      revenueForecast={allowForecast ? d.revenueForecast : null}
+      allowForecast={allowForecast}
       purchaseCharts={d.purchaseCharts}
       previousRevenue={d.previousRevenue}
       roomSegments={d.roomSegments}

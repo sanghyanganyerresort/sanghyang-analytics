@@ -7,7 +7,7 @@
  *  - be.dip.id: Nemuru Grand Anyer Palazo (diturunkan otomatis dari hotel-room-types.data.json)
  *  - jayakarta-booking: Marbella Place Anyer (MPCA) & The Jayakarta Villas Anyer (JYVA)
  *  - clubbali-bookengine: Hawaii Resort Family Suites Anyer (HWA)
- *  - unavailable: My Pisita (hanya WhatsApp), Aston Anyer & Mambruk (robots.txt engine melarang perayap otomatis)
+ *  - unavailable: Novus Jiva (robots.txt reservation-system.net), Aston Anyer & Mambruk (robots.txt engine melarang perayap otomatis)
  *
  * Data hari/hotel yang sehat sebelumnya tidak pernah ditimpa saat terjadi galat jaringan sementara; berkas hanya ditulis
  * bila minimal satu engine aktif menghasilkan tarif yang sah.
@@ -111,11 +111,10 @@ const CLUBBALI_TARGETS: readonly ClubBaliTarget[] = [
 
 const UNAVAILABLE_TARGETS: readonly UnavailableTarget[] = [
   {
-    hotelId: "my_pisita_anyer",
-    sourceLabel: "Situs resmi pisitahotelanyer.com",
-    bookUrl: "https://pisitahotelanyer.com/",
-    unavailableReason: "Reservasi situs resmi hanya via WhatsApp; tidak ada booking engine publik",
-    otaUnavailableReason: "Properti tidak mempublikasikan tarif OTA di Google Travel (hubungi properti langsung)",
+    hotelId: "novus_jiva",
+    sourceLabel: "Situs resmi novushotels.com/novusjiva",
+    bookUrl: "https://v3.reservation-system.net/BE/tacologin.aspx?hotelcd=HT18005334",
+    unavailableReason: "Booking engine situs resmi (reservation-system.net) melarang pembacaan tarif otomatis di robots.txt",
   },
   {
     hotelId: "aston_anyer",

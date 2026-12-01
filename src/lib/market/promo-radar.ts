@@ -328,6 +328,58 @@ export function isPromoWithinRecencyWindow(
   return anchor.getTime() >= cutoffMs;
 }
 
+export interface UndatedWebsiteCheckPromo {
+  startsAt?: Date | string | null;
+  endsAt?: Date | string | null;
+  capturedAt?: Date | string | null;
+  startWritten?: boolean;
+  source?: string | null;
+  sourceUrl?: string | null;
+  platform?: string | null;
+  sources?: ReadonlyArray<{ platform?: string | null; url?: string | null }> | null;
+}
+
+function asPromoPlatform(value: string | null | undefined): PromoPlatform | null {
+  if (!value) return null;
+  const v = value.trim().toLowerCase();
+  if (v === "instagram" || v === "tiktok" || v === "facebook" || v === "website") return v;
+  return null;
+}
+
+/**
+ * True bila penawaran hanya berasal dari situs web (bukan media sosial) dan tidak mencantumkan tanggal mulai maupun
+ * tanggal berakhir (mis. penawaran permanen atau diskon standar situs resmi). Barisnya tetap tersimpan di basis data,
+ * tetapi disaring dari tampilan promo, audit VHP, laporan PDF, dan briefing.
+ */
+export function isUndatedWebsiteOffer(promo: UndatedWebsiteCheckPromo): boolean {
+  if (
+    promo.sources?.some((s) => {
+      const p = asPromoPlatform(s.platform) ?? platformOf(s.url);
+      return p !== null && SOCIAL_PLATFORMS.has(p);
+    })
+  ) {
+    return false;
+  }
+
+  const platform = asPromoPlatform(promo.platform) ?? platformOf(promo.sourceUrl);
+  if (platform !== null && SOCIAL_PLATFORMS.has(platform)) return false;
+  if (platform === null && promo.source && /\b(instagram|tiktok|facebook)\b/i.test(promo.source)) {
+    return false;
+  }
+
+  if (toValidDate(promo.endsAt) !== null) return false;
+
+  if (typeof promo.startWritten === "boolean") {
+    return !promo.startWritten;
+  }
+  const startsAt = toValidDate(promo.startsAt);
+  const capturedAt = toValidDate(promo.capturedAt);
+  if (startsAt && capturedAt) {
+    return !startDateWritten({ startsAt, capturedAt });
+  }
+  return false;
+}
+
 /** Sabuk pengaman klien & server: true bila item promo berasal dari outlet Sanghyang sendiri, bukan pesaing. */
 export function isOwnPromoItem(promo: { isOwn?: boolean; competitorName?: string | null }): boolean {
   if (promo.isOwn) return true;

@@ -21,36 +21,39 @@ test("Jayakarta: tautan tarif menunjuk listing Jayakarta, bukan Resort Prima Any
   assert.equal(reviewsFromPrima, 0, "ulasan Resort Prima tidak lagi tampil sebagai Jayakarta");
 });
 
-test("Kamar & Resort: Nemuru, Hawaii, dan My Pisita pembanding aktif; Patra dan Resort Prima berjarak OSRM yang benar", async () => {
+test("Kamar & Resort: Nemuru, Hawaii, dan Novus Jiva pembanding aktif; My Pisita dinonaktifkan; Patra dan Resort Prima berjarak OSRM yang benar", async () => {
   const rows = await db.competitor.findMany({
-    where: { placeId: { in: ["nemuru_palazo", "hawaii_anyer", "my_pisita_anyer", "patra_anyer", "prima_anyer"] } },
+    where: { placeId: { in: ["nemuru_palazo", "hawaii_anyer", "novus_jiva", "my_pisita_anyer", "patra_anyer", "prima_anyer"] } },
     select: { placeId: true, active: true, compsetRole: true, outlets: true, roadKm: true, ratesUrl: true, category: true },
   });
   const by = new Map(rows.map((r) => [r.placeId, r]));
-  // Penilaian holistik 21 Nov 2026: Nemuru dan Hawaii satu segmen tarif (inti); My Pisita di bawah tarif termurah
-  // Sanghyang, jadi acuan. Ketiganya tetap aktif dan dirayapi tarifnya.
-  const expectedRole: Record<string, string> = { nemuru_palazo: "inti", hawaii_anyer: "inti", my_pisita_anyer: "benchmark" };
+  // Keputusan pemilik 1 Des 2026: My Pisita dikeluarkan dari daftar aktif dan digantikan Novus Jiva (acuan);
+  // Nemuru dan Hawaii tetap pembanding inti satu segmen tarif.
+  const expectedRole: Record<string, string> = { nemuru_palazo: "inti", hawaii_anyer: "inti", novus_jiva: "benchmark" };
   for (const [id, role] of Object.entries(expectedRole)) {
     const row = by.get(id);
     assert.ok(row?.active && row.compsetRole === role && row.outlets.includes("resort"), `${id} pembanding aktif Kamar & Resort (${role})`);
     assert.ok(row.ratesUrl?.includes("/travel/hotels/entity/"), `${id} punya alamat entity Google Hotels`);
   }
+  const pisita = by.get("my_pisita_anyer");
+  assert.ok(pisita && pisita.active === false && pisita.compsetRole === null, "my_pisita_anyer harus dinonaktifkan di registri");
   assert.equal(by.get("nemuru_palazo")?.category, "resort");
   assert.equal(by.get("patra_anyer")?.roadKm, 4.4);
   assert.equal(by.get("prima_anyer")?.roadKm, 21.6);
 });
 
 test("data hotel JSON, pencocok nama, dan nama DB reputasi mengikuti registri", () => {
-  for (const id of ["nemuru_palazo", "my_pisita_anyer"]) {
+  for (const id of ["nemuru_palazo", "novus_jiva"]) {
     assert.ok(COMPSET_HOTELS.some((h) => h.hotelId === id), `${id} pembanding di hotel-compset.data.json`);
     assert.ok(RESORT_HOTEL_DB_NAMES[id], `${id} punya nama DB untuk reputasi`);
   }
-  for (const id of ["patra_anyer", "west_cove_anyer"]) {
+  for (const id of ["my_pisita_anyer", "patra_anyer", "west_cove_anyer"]) {
     const hotel = (hotelData.hotels as { hotelId: string; excludedReason?: string }[]).find((h) => h.hotelId === id);
     assert.ok(hotel?.excludedReason, `${id} tercatat dengan alasan dikeluarkan`);
   }
   assert.equal(placeIdFor("Lagoon Restaurant Mövenpick"), "movenpick", "Lagoon Mövenpick tidak mendapat jarak Jayakarta");
   assert.equal(placeIdFor("Lagoon Restaurant Jayakarta"), "jayakarta");
   assert.equal(placeIdFor("TEMU KATSU RESTO Nemuru Palazo"), "nemuru_palazo");
+  assert.equal(placeIdFor("Novus Jiva Anyer Villa, Resort & Spa"), "novus_jiva");
   assert.equal(placeIdFor("My Pisita Anyer Resort"), "my_pisita_anyer");
 });

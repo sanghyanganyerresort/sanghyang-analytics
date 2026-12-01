@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
+import { fullMarketingAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import { generateInsights, INSIGHT_STATUSES, INSIGHT_TYPES } from "@/lib/market/insights";
 import type { GeneratedInsight } from "@/lib/market/insights";
@@ -54,22 +55,26 @@ async function loadInsightsSourceData(now = new Date()) {
 const valid = (value: unknown, values: readonly string[]) =>
   value === undefined || (typeof value === "string" && values.includes(value));
 
-export async function GET(request: Request) {
-  const refused = await requireMarketingApiAccess();
-  if (refused) return refused;
+export function createInsightsGet(checkAccess: MarketingApiAccessGuard = fullMarketingAccess) {
+  return async function GET(request: Request) {
+    const refused = await requireMarketingApiAccess(checkAccess);
+    if (refused) return refused;
 
-  const params = new URL(request.url).searchParams;
-  if (!valid(params.get("type") ?? undefined, INSIGHT_TYPES) || !valid(params.get("status") ?? undefined, INSIGHT_STATUSES)) {
-    return NextResponse.json({ error: "invalid filters" }, { status: 400 });
-  }
-  return NextResponse.json(
-    await insightRepository.list({
-      type: (params.get("type") as never) || undefined,
-      status: (params.get("status") as never) || undefined,
-    }),
-    { headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard } },
-  );
+    const params = new URL(request.url).searchParams;
+    if (!valid(params.get("type") ?? undefined, INSIGHT_TYPES) || !valid(params.get("status") ?? undefined, INSIGHT_STATUSES)) {
+      return NextResponse.json({ error: "invalid filters" }, { status: 400 });
+    }
+    return NextResponse.json(
+      await insightRepository.list({
+        type: (params.get("type") as never) || undefined,
+        status: (params.get("status") as never) || undefined,
+      }),
+      { headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard } },
+    );
+  };
 }
+
+export const GET = createInsightsGet();
 
 export async function createInsightsPost(
   _request: Request,
@@ -89,7 +94,7 @@ export async function createInsightsPost(
     findData: () => loadInsightsSourceData(),
   },
 ) {
-  const refused = await requireMarketingApiAccess(deps.checkAccess);
+  const refused = await requireMarketingApiAccess(deps.checkAccess ?? fullMarketingAccess);
   if (refused) return refused;
 
   const { items, prices, promotions, reviews } = await deps.findData();

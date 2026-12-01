@@ -54,12 +54,14 @@
           : prev.postType || next.postType;
     const prevCap = typeof prev.caption === "string" && prev.caption.trim() ? prev.caption : null;
     const nextCap = typeof next.caption === "string" && next.caption.trim() ? next.caption : null;
+    const imageAlt = prev.imageAlt || next.imageAlt || null;
     return {
       ...prev,
       postType,
       postedAt: prev.postedAt || next.postedAt || null,
       caption: prevCap ?? nextCap ?? (typeof prev.caption === "string" ? prev.caption : typeof next.caption === "string" ? next.caption : ""),
       imageUrl: prev.imageUrl ?? next.imageUrl ?? null,
+      ...(imageAlt ? { imageAlt } : {}),
       gridViews: prev.gridViews ?? next.gridViews ?? null,
       gridLikes: prev.gridLikes ?? next.gridLikes ?? null,
       gridComments: prev.gridComments ?? next.gridComments ?? null,
@@ -285,6 +287,156 @@
     });
   }
 
+  const NON_VISUAL_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "META", "LINK", "HEAD", "TITLE"]);
+  const CAPTCHA_DOM_SELECTOR = [
+    ".captcha_verify_container",
+    ".captcha-verify-container",
+    ".secsdk-captcha-drag-icon",
+    ".secsdk-captcha-wrapper",
+    '[class*="secsdk-captcha"]',
+    '[class*="captcha-verify"]',
+    '[class*="captcha_verify"]',
+    "#captcha-verify-image",
+    '[id*="captcha-verify"]',
+    '[id*="captcha_verify"]',
+    "#tiktok-verify-ele",
+    '[id*="tiktok-verify"]',
+    '[data-e2e="captcha"]',
+    '[data-e2e="verify-modal"]',
+    'iframe[src*="captcha"]',
+    'iframe[src*="verify.tiktok"]',
+    'iframe[src*="challenges.cloudflare.com"]',
+    'iframe[src*="recaptcha"]',
+    'iframe[src*="hcaptcha"]',
+    ".cf-turnstile",
+    ".g-recaptcha",
+    ".h-captcha",
+    'div[id*="SlardarWAF"]',
+  ].join(", ");
+
+  function isElementVisible(el) {
+    if (!el || typeof el !== "object") return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag && NON_VISUAL_TAGS.has(tag)) return false;
+
+    let cur = el;
+    let depth = 0;
+    while (cur && depth < 25) {
+      depth++;
+      const curTag = String(cur.tagName || "").toUpperCase();
+      if (curTag && NON_VISUAL_TAGS.has(curTag)) return false;
+      if (cur.hidden === true) return false;
+      if (typeof cur.getAttribute === "function") {
+        if (cur.getAttribute("hidden") !== null) return false;
+        if (String(cur.getAttribute("aria-hidden") || "").toLowerCase() === "true") return false;
+      }
+      if (cur.style && typeof cur.style === "object") {
+        const stDisplay = String(cur.style.display || "").trim().toLowerCase();
+        const stVis = String(cur.style.visibility || "").trim().toLowerCase();
+        const stOpacity = String(cur.style.opacity ?? "").trim();
+        if (stDisplay === "none" || stVis === "hidden" || stVis === "collapse") return false;
+        if (stOpacity !== "" && Number(stOpacity) === 0) return false;
+      }
+      if (typeof window?.getComputedStyle === "function") {
+        try {
+          const cs = window.getComputedStyle(cur);
+          if (cs) {
+            const disp = String(cs.display || "").trim().toLowerCase();
+            const vis = String(cs.visibility || "").trim().toLowerCase();
+            const op = String(cs.opacity ?? "").trim();
+            if (disp === "none" || vis === "hidden" || vis === "collapse") return false;
+            if (op !== "" && Number(op) === 0) return false;
+          }
+        } catch {
+          // Abaikan node tanpa computedStyle pada lingkungan uji minimal.
+        }
+      }
+      cur = cur.parentElement || null;
+    }
+
+    if (typeof el.getBoundingClientRect === "function") {
+      try {
+        const rect = el.getBoundingClientRect();
+        if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return false;
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        const vw = Number(window?.innerWidth) || 0;
+        const vh = Number(window?.innerHeight) || 0;
+        if (
+          vw > 0 &&
+          vh > 0 &&
+          Number.isFinite(rect.right) &&
+          Number.isFinite(rect.bottom) &&
+          Number.isFinite(rect.left) &&
+          Number.isFinite(rect.top)
+        ) {
+          if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= vw || rect.top >= vh) {
+            return false;
+          }
+        }
+      } catch {
+        return false;
+      }
+    } else if (typeof el.offsetWidth === "number" && typeof el.offsetHeight === "number") {
+      if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
+    }
+
+    return true;
+  }
+
+  function readVisibleElementText(el) {
+    if (!el || !isElementVisible(el)) return "";
+    // Jangan jatuh ke textContent saat innerText terdefinisi (meski kosong), agar isi <script> atau node display:none tidak bocor.
+    if (typeof el.innerText === "string") {
+      return el.innerText.trim();
+    }
+    if (Array.isArray(el.childNodes) && el.childNodes.length > 0) {
+      const parts = [];
+      const walk = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          const t = String(node.nodeValue ?? node.textContent ?? "").trim();
+          if (t) parts.push(t);
+          return;
+        }
+        if (node.nodeType === 1 || node.tagName) {
+          if (!isElementVisible(node)) return;
+          if (Array.isArray(node.childNodes) && node.childNodes.length > 0) {
+            for (const ch of node.childNodes) walk(ch);
+          } else if (typeof node.textContent === "string") {
+            const t = node.textContent.trim();
+            if (t) parts.push(t);
+          }
+        }
+      };
+      for (const ch of el.childNodes) walk(ch);
+      return parts.join(" ").trim();
+    }
+    return typeof el.textContent === "string" ? el.textContent.trim() : "";
+  }
+
+  function hasActiveCaptchaContent(el) {
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "IFRAME" || tag === "IMG" || tag === "CANVAS" || tag === "INPUT") {
+      return true;
+    }
+    const cls = typeof el.getAttribute === "function" ? String(el.getAttribute("class") || "") : String(el.className || "");
+    if (/secsdk-captcha-drag-icon/i.test(cls)) return true;
+    if (el.shadowRoot) return true;
+    if (typeof el.querySelectorAll === "function") {
+      const visualChild = Array.from(
+        el.querySelectorAll('iframe, img, canvas, input, button, svg, [role="slider"], [role="button"]'),
+      ).some((child) => isElementVisible(child));
+      if (visualChild) return true;
+    }
+    return readVisibleElementText(el).length > 0;
+  }
+
+  function hasVisibleCaptchaDom() {
+    if (typeof document.querySelectorAll !== "function") return false;
+    const nodes = Array.from(document.querySelectorAll(CAPTCHA_DOM_SELECTOR));
+    return nodes.some((el) => isElementVisible(el) && hasActiveCaptchaContent(el));
+  }
+
   function inspectChallengeNow() {
     const rawBody = document.body?.innerText || "";
     // Ambil kepala dan ekor teks halaman agar banner bawah seperti "Tampilkan postingan lainnya dari ..."
@@ -292,17 +444,17 @@
     const bodyText =
       rawBody.length > 7000 ? `${rawBody.slice(0, 3500)}\n${rawBody.slice(-3500)}` : rawBody;
     const dialogText = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'))
-      .map((el) => el.innerText || el.textContent || "")
+      .filter((el) => isElementVisible(el))
+      .map((el) => readVisibleElementText(el))
+      .filter(Boolean)
       .join("\n")
       .slice(0, 2500);
-    const hasLoginForm = Boolean(
-      document.querySelector('input[name="username"], form[action*="login"], [data-e2e="login-modal"]')
-    );
-    const hasCaptchaDom = Boolean(
-      document.querySelector(
-        '.captcha_verify_container, .captcha-verify-container, .secsdk-captcha-drag-icon, [class*="secsdk-captcha"], [class*="captcha-verify"], #captcha-verify-image, [id*="captcha-verify"], #tiktok-verify-ele, [id*="tiktok-verify"], [data-e2e="captcha"], iframe[src*="captcha"], [id*="SlardarWAF"], [class*="captcha"]'
-      )
-    );
+    const loginNodes =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll('input[name="username"], form[action*="login"], [data-e2e="login-modal"]'))
+        : [];
+    const hasLoginForm = loginNodes.some((el) => isElementVisible(el));
+    const hasCaptchaDom = hasVisibleCaptchaDom();
     return SanghyangParsers.detectSocialChallenge({
       url: window.location.href,
       title: document.title,
@@ -833,6 +985,8 @@
   }
 
   globalThis.__sanghyangContentTestHooks = {
+    isElementVisible,
+    hasVisibleCaptchaDom,
     inspectChallengeNow,
     detectLoggedOutNav,
     findScrollTargets,
@@ -853,19 +1007,12 @@
   };
 
   globalThis.__sanghyangRunProfile = async function (platform, maxItems, targetHandle, allowedCollabHandles, runOpts) {
+    // Jangan sertakan selector CAPTCHA mentah di readySelectors karena container idle (#tiktok-verify-ele / <script SlardarWAF>)
+    // bisa ada di DOM sebelum hidrasi selesai; CAPTCHA sungguhan yang terlihat langsung menghentikan waitForDomRendered lewat inspectChallengeNow().
     const readySelectors =
       platform === "instagram"
         ? ['a[href*="/p/"]', 'a[href*="/reel/"]', 'input[name="username"]', 'form[action*="login"]']
-        : [
-            'a[href*="/video/"]',
-            'a[href*="/photo/"]',
-            '[data-e2e="user-post-item"]',
-            ".captcha_verify_container",
-            ".captcha-verify-container",
-            "#captcha-verify-image",
-            "#tiktok-verify-ele",
-            '[id*="SlardarWAF"]',
-          ];
+        : ['a[href*="/video/"]', 'a[href*="/photo/"]', '[data-e2e="user-post-item"]'];
 
     const extraReady =
       platform === "tiktok"
@@ -1118,11 +1265,6 @@
             '[data-e2e="photo-detail"]',
             '.swiper-slide img[src^="https://"]',
             '[data-e2e="recommend-list-item-container"]',
-            ".captcha_verify_container",
-            ".captcha-verify-container",
-            "#captcha-verify-image",
-            "#tiktok-verify-ele",
-            '[id*="SlardarWAF"]',
           ];
 
     const expectedTtId =

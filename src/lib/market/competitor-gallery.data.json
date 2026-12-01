@@ -772,34 +772,54 @@
       "placeId": "novus_jiva",
       "photos": [
         {
-          "url": "https://lh3.googleusercontent.com/hrppk/ANjXD_zHduAhIPCoV43edX0WC3GaT1Xlf5EJbIJAKVB-20AEhuXHM4n-xDMShDMykDJbo0tVueHdcLj4xWQVFYMGoi88mvT2cXNw96KB_1o9Jqyz7wv5I0iTf7WiBAVleN6gVh2rXO5w0icYilygjhiMXhSWsJtY5lLbJfcL",
-          "category": "kamar",
-          "caption": "Mountain Sunrise View",
+          "url": "https://www.novushotels.com/img/novusjiva/contact/novus-jiva-hotel-exterior.jpg",
+          "category": "fasilitas",
+          "caption": "Novus Jiva Anyer Villa, Resort & Spa - Eksterior gedung utama resor di lereng tebing Anyer",
           "outlet": null,
-          "sourceType": "OTA",
-          "sourceUrl": "https://www.google.com/travel/search?q=Novus+Jiva+Villa%2C+Resort+%26+Spa",
-          "capturedAt": "2026-11-05",
-          "expired": "2026-11-09"
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://www.novushotels.com/novusjiva/contact-info-novus-jiva",
+          "capturedAt": "2026-12-01",
+          "relevant": true
         },
         {
-          "url": "https://lh3.googleusercontent.com/hrppk/ANjXD_zYzJBo7vA3fXWOUSKZ5vWMwr0Dz8KARosByHc29TtTWP3XzVNqhLh-hlxcFSY1_rVGLfxfgtg3_AK8ij6TqCeVvEBWQB_vhnAv-npFfkcrBCnshuLyPD_EmLeRQC_GeryG2BsCxV6xWdVkzZKza2bKF8IIk4reTwvr",
+          "url": "https://www.novushotels.com/img/novusjiva/rooms/standard-room/ocean-sunset-view/jiva-ocean-sunset-view-room.jpg",
           "category": "kamar",
-          "caption": "Cozy Garden View",
+          "caption": "Ocean Sunset View (42,2 m²) - Kamar hotel menghadap laut dan matahari terbenam",
           "outlet": null,
-          "sourceType": "OTA",
-          "sourceUrl": "https://www.google.com/travel/search?q=Novus+Jiva+Villa%2C+Resort+%26+Spa",
-          "capturedAt": "2026-11-05",
-          "expired": "2026-11-09"
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer",
+          "capturedAt": "2026-12-01",
+          "relevant": true
         },
         {
-          "url": "https://lh3.googleusercontent.com/hrppk/ANjXD_wngij3bMQrfh_NDU6CRz8eSD5FavnceMuo5mMzdVuOdewUamaHnbtjIeZvv43W-nxKaKBvlmsX8uVIe2prnswITXCHuQhmHGIdk7hhB2ntrBkLwkl-KD4VaMVbOtlMf0t0vfVbbbN8iRcZYa0mPA-_GFJYE4Ps5uTVQTLytK4f-ZiIk9AhoZhzeno_ePyfYptUM5k2QH_QmanGcZMdTZUgXnsVdoVOE1sZ",
+          "url": "https://www.novushotels.com/img/novusjiva/rooms/villa/bluewave-pool-villa/bluewave-pool-villa.jpg",
           "category": "kamar",
-          "caption": "Suite with Mountain Sunrise View",
+          "caption": "Bluewave Pool Villa (142 m²) - Vila 2 kamar tidur dengan kolam renang pribadi",
           "outlet": null,
-          "sourceType": "OTA",
-          "sourceUrl": "https://www.google.com/travel/search?q=Novus+Jiva+Villa%2C+Resort+%26+Spa",
-          "capturedAt": "2026-11-05",
-          "expired": "2026-11-09"
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://www.novushotels.com/novusjiva/villa-novus-resort",
+          "capturedAt": "2026-12-01",
+          "relevant": true
+        },
+        {
+          "url": "https://www.novushotels.com/img/novusjiva/facilities/hotel-pool-facilities.jpg",
+          "category": "fasilitas",
+          "caption": "Infinity Swimming Pool Novus Jiva menghadap Laut Jawa",
+          "outlet": null,
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://www.novushotels.com/novusjiva/facilities-novus-hotel-anyer",
+          "capturedAt": "2026-12-01",
+          "relevant": true
+        },
+        {
+          "url": "https://www.novushotels.com/img/novusjiva/facilities/novus-barefoot-beach.jpg",
+          "category": "fasilitas",
+          "caption": "Barefoot Beach Novus Jiva Anyer - Area pantai aktivitas dan sunset",
+          "outlet": null,
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://www.novushotels.com/novusjiva/facilities-novus-hotel-anyer",
+          "capturedAt": "2026-12-01",
+          "relevant": true
         },
         {
           "url": "https://lh3.googleusercontent.com/gps-cs-s/ANWiy9RviAKrJ-7uPwKjpvFYTDtJtnQ2j478klSIb7ynPWSL7f7uFndWreZOOQQ2t1BxGh08QUtG9VWXkspQGCahtEUGgUOthb2LEyZkCLPuGeKeJe6uPQiKpzNrjblRvm33VHKpFV_jiJeFe5fl=s1200",
@@ -2446,7 +2466,8 @@
           "sourceType": "Google Maps",
           "sourceUrl": "https://www.google.com/maps/place/Star+Queen+Restoran+N+Karaoke+Cilegon/data=!4m7!3m6!1s0x2e418dcb6b8ffa79:0xcf0c11280f503b51!8m2!3d-6.0490044!4d106.0566951!16s%2Fg%2F11fslpjcq2!19sChIJefqPa8uNQS4RUTtQDygRDM8",
           "capturedAt": "2026-11-09",
-          "relevant": true
+          "relevant": false,
+          "irrelevantReason": "Etalase makanan bergaya warung tidak mewakili suasana klub malam, bar, dan ruang karaoke Star Queen"
         },
         {
           "url": "https://lh3.googleusercontent.com/gps-cs-s/ANWiy9T3OzaYrHUgnD5xJSgrRI4fWugFNnGOMAnxfD-d6ts2erL14IQU1ZgPFU9c48G9mwEzhLazb01XJ5r6A-tAc-k0MI2e0kYenhhbfbNM_Xaql4OBEg7fpJyGyc7bdyGhTBBDvFmNYQ=s1200",
@@ -2674,6 +2695,16 @@
           "capturedAt": "2026-11-14",
           "relevant": false,
           "irrelevantReason": "Subjek utamanya orang yang berpose atau berfoto, bukan tempat usahanya"
+        },
+        {
+          "url": "https://marbellaplaceanyer.com/wp-content/uploads/2026/05/Campo-Del-Sol-Pool-Bar-scaled.jpg",
+          "category": "restoran-outlet",
+          "caption": "Campo del Sol Pool Bar Marbella - Bar di tepi kolam renang utama dengan sajian kelapa muda",
+          "outlet": "Campo del Sol Pool Bar Marbella",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://marbellaplaceanyer.com/dining/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
         }
       ]
     },
@@ -2772,8 +2803,8 @@
           "outlet": "Infinity Restaurant Mambruk",
           "sourceType": "situs resmi",
           "sourceUrl": "https://www.mambruk.co.id/facilities",
-          "capturedAt": "2026-11-14",
-          "expired": "2026-11-16"
+          "capturedAt": "2026-12-02",
+          "relevant": true
         }
       ]
     },
@@ -2787,8 +2818,8 @@
           "outlet": "Lighthouse Restaurant & Bar Mambruk",
           "sourceType": "situs resmi",
           "sourceUrl": "https://www.mambruk.co.id/facilities",
-          "capturedAt": "2026-11-14",
-          "expired": "2026-11-16"
+          "capturedAt": "2026-12-02",
+          "relevant": true
         }
       ]
     },
@@ -2879,6 +2910,181 @@
           "sourceType": "situs resmi",
           "sourceUrl": "https://jayakartahotelsresorts.com/en/hotel/the-jayakarta-villa-anyer/dining/detail/lagoon-restaurant",
           "capturedAt": "2026-11-17",
+          "relevant": true
+        }
+      ]
+    },
+    {
+      "placeId": "sunset_grill_sanghyang",
+      "photos": [
+        {
+          "url": "https://sanghyang.com/assets/dining/sunset-grill/dining-sunset-grill-night-06-1920.webp",
+          "category": "restoran-outlet",
+          "caption": "Sunset Grill (Sanghyang) - Suasana bersantap tepi laut pada malam hari",
+          "outlet": "Sunset Grill",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/sunset-grill/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/dining/sunset-grill/dining-sunset-grill-jetty-02-1920.webp",
+          "category": "restoran-outlet",
+          "caption": "Sunset Grill (Sanghyang) - Area dermaga makan menghadap Selat Sunda",
+          "outlet": "Sunset Grill",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/sunset-grill/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/dining/sunset-grill/dining-sunset-grill-beanbags-18-1600.webp",
+          "category": "restoran-outlet",
+          "caption": "Sunset Grill (Sanghyang) - Area santai bean bag di tepi pantai",
+          "outlet": "Sunset Grill",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/sunset-grill/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        }
+      ]
+    },
+    {
+      "placeId": "dbistro_sanghyang",
+      "photos": [
+        {
+          "url": "https://sanghyang.com/assets/dining/dbistro/dining-dbistro-table-01-1920.webp",
+          "category": "restoran-outlet",
+          "caption": "D'Bistro (Sanghyang) - Penataan meja makan restoran utama resor",
+          "outlet": "D'Bistro",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dbistro/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/dining/dbistro/dining-dbistro-hall-02-1920.webp",
+          "category": "restoran-outlet",
+          "caption": "D'Bistro (Sanghyang) - Ruang makan dalam ruangan berkapasitas besar",
+          "outlet": "D'Bistro",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dbistro/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/dining/dbistro/dining-dbistro-terrace-06-1920.webp",
+          "category": "restoran-outlet",
+          "caption": "D'Bistro (Sanghyang) - Teras restoran menghadap area taman resor",
+          "outlet": "D'Bistro",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dbistro/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        }
+      ]
+    },
+    {
+      "placeId": "dbar_sanghyang",
+      "photos": [
+        {
+          "url": "https://sanghyang.com/assets/entertainment/dbar/entertainment-dbar-corridor-01-1920.webp",
+          "category": "fasilitas",
+          "caption": "D'Bar & Karaoke (Sanghyang) - Lorong masuk menuju ruang karaoke dan bar",
+          "outlet": "D'Bar & Karaoke",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dbar/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/entertainment/dbar/entertainment-dbar-ocean-21-1920.webp",
+          "category": "fasilitas",
+          "caption": "D'Bar & Karaoke (Sanghyang) - Ruang karaoke privat bernuansa Ocean",
+          "outlet": "D'Bar & Karaoke",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dbar/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/entertainment/dbar/entertainment-dbar-orchid-22-1920.webp",
+          "category": "fasilitas",
+          "caption": "D'Bar & Karaoke (Sanghyang) - Ruang karaoke privat bernuansa Orchid",
+          "outlet": "D'Bar & Karaoke",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dbar/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        }
+      ]
+    },
+    {
+      "placeId": "dragon_beach_club_sanghyang",
+      "photos": [
+        {
+          "url": "https://sanghyang.com/assets/entertainment/dragon-beach-club/entertainment-dragon-beach-club-exterior-01-1920.webp",
+          "category": "fasilitas",
+          "caption": "Dragon Beach Club (Sanghyang) - Tampak eksterior klub tepi pantai",
+          "outlet": "Dragon Beach Club",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dragon-beach-club/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/entertainment/dragon-beach-club/entertainment-dragon-beach-club-bar-02-1600.webp",
+          "category": "restoran-outlet",
+          "caption": "Dragon Beach Club (Sanghyang) - Area konter bar dan pencahayaan malam",
+          "outlet": "Dragon Beach Club",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dragon-beach-club/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/entertainment/dragon-beach-club/entertainment-dragon-beach-club-deck-16-1080.webp",
+          "category": "fasilitas",
+          "caption": "Dragon Beach Club (Sanghyang) - Dek tepi pantai dan area duduk terbuka",
+          "outlet": "Dragon Beach Club",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dragon-beach-club/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        }
+      ]
+    },
+    {
+      "placeId": "dspa_sanghyang",
+      "photos": [
+        {
+          "url": "https://sanghyang.com/assets/hot-spring/aquamedic/hot-spring-aquamedic-night-01-1920.webp",
+          "category": "fasilitas",
+          "caption": "D'Spa & Hot Spring Aquamedic (Sanghyang) - Kolam air panas alami Aquamedic malam hari",
+          "outlet": "D'Spa & Hot Spring Aquamedic",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dspa/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/spa/dspa/spa-dspa-vip-01-1920.webp",
+          "category": "fasilitas",
+          "caption": "D'Spa & Hot Spring Aquamedic (Sanghyang) - Ruang perawatan VIP spa",
+          "outlet": "D'Spa & Hot Spring Aquamedic",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dspa/",
+          "capturedAt": "2026-12-02",
+          "relevant": true
+        },
+        {
+          "url": "https://sanghyang.com/assets/spa/dspa/spa-dspa-relax-05-1920.webp",
+          "category": "fasilitas",
+          "caption": "D'Spa & Hot Spring Aquamedic (Sanghyang) - Area relaksasi D'Spa",
+          "outlet": "D'Spa & Hot Spring Aquamedic",
+          "sourceType": "situs resmi",
+          "sourceUrl": "https://sanghyang.com/dspa/",
+          "capturedAt": "2026-12-02",
           "relevant": true
         }
       ]

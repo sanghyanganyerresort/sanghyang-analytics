@@ -2108,3 +2108,107 @@ test("v1.1.10 TDD content-social.js: anti-kontaminasi clips/profileUsername, EVE
     `akun besar (expected >= 300) dengan stepWaitMs >= 50 wajib memicu jeda sopan 1200ms setiap ~120 item (tercatat: ${paceEnv.recordedTimeouts.filter((t) => t >= 500).join(",")})`,
   );
 });
+
+test("v1.2.2 TDD feed-tap.js: paritas ekstraksi imageAlt (accessibility_caption IG) di MAIN world tanpa SanghyangFeedParsers", async () => {
+  const tapSrc = fs.readFileSync(FEED_TAP_PATH, "utf8");
+  const eventTarget = new EventTarget();
+  const receivedChunks: Array<Record<string, unknown>> = [];
+  eventTarget.addEventListener("__sanghyang_feed_chunk__", (ev) => {
+    const ce = ev as CustomEvent;
+    receivedChunks.push(JSON.parse(String(ce.detail || "{}")));
+  });
+
+  const igGraphqlBody = JSON.stringify({
+    data: {
+      xdt_api__v1__feed__user_timeline_graphql_connection: {
+        edges: [
+          {
+            node: {
+              code: "AltParity01",
+              media_type: 8,
+              taken_at: 1763596800,
+              caption: { text: "Promo akhir pekan" },
+              accessibility_caption: "May be an image of text that says 'DISKON 30% SUNSET GRILL'",
+              carousel_media: [
+                {
+                  accessibility_caption: "May be an image of text that says 'BERLAKU SABTU MINGGU'",
+                  image_versions2: { candidates: [{ url: "https://scontent.cdninstagram.com/v/alt1.jpg" }] },
+                },
+              ],
+              like_count: 55,
+              comment_count: 3,
+              user: { username: "sunsetgrillsanghyang" },
+            },
+          },
+        ],
+        page_info: { has_next_page: false },
+      },
+    },
+  });
+
+  class FakeCustomEvent extends Event {
+    detail: unknown;
+    constructor(type: string, opts?: { detail?: unknown }) {
+      super(type);
+      this.detail = opts?.detail;
+    }
+  }
+
+  const fakeFetch = async () => {
+    const makeResp = () => ({
+      ok: true,
+      status: 200,
+      text: async () => igGraphqlBody,
+      clone: () => makeResp(),
+    });
+    return makeResp();
+  };
+
+  const sandboxWindow: Record<string, unknown> = {
+    location: {
+      href: "https://www.instagram.com/sunsetgrillsanghyang/",
+      origin: "https://www.instagram.com",
+      hostname: "www.instagram.com",
+      pathname: "/sunsetgrillsanghyang/",
+    },
+    fetch: fakeFetch,
+    CustomEvent: FakeCustomEvent,
+    Event,
+    URL,
+    addEventListener: eventTarget.addEventListener.bind(eventTarget),
+    removeEventListener: eventTarget.removeEventListener.bind(eventTarget),
+    dispatchEvent: eventTarget.dispatchEvent.bind(eventTarget),
+  };
+  const sandbox: Record<string, unknown> = {
+    window: sandboxWindow,
+    globalThis: sandboxWindow,
+    CustomEvent: FakeCustomEvent,
+    Event,
+    URL,
+    Date,
+    Math,
+    Set,
+    Map,
+    WeakMap,
+    Array,
+    Object,
+    Number,
+    String,
+    Boolean,
+    RegExp,
+    JSON,
+    Intl,
+    BigInt,
+    Promise,
+  };
+  vm.runInNewContext(tapSrc, sandbox);
+
+  await (sandboxWindow.fetch as (u: string) => Promise<unknown>)("https://www.instagram.com/graphql/query");
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(receivedChunks.length, 1);
+  const items = receivedChunks[0].items as Array<Record<string, unknown>>;
+  assert.equal(items.length, 1);
+  assert.match(String(items[0].imageAlt || ""), /DISKON 30% SUNSET GRILL/);
+  assert.match(String(items[0].imageAlt || ""), /BERLAKU SABTU MINGGU/);
+});

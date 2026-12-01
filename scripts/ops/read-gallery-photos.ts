@@ -5,7 +5,7 @@
  * - foto Google Maps diberi kategori & keterangan dari isinya; keterangan foto situs resmi dan nama kamar OTA dipertahankan;
  * - ringkasan gaya interior per tempat dibangun hanya dari foto yang relevan -> competitor-visual-insights.data.json.
  * Tanpa --places, semua tempat yang tampil di Galeri Pesaing dibaca; tempat arsip dilewati supaya kuota hemat.
- * Jalankan: node --env-file=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/read-gallery-photos.ts [--places=id1,id2] [--dry]
+ * Jalankan: NODE_OPTIONS=--conditions=react-server node --env-file=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/read-gallery-photos.ts [--places=id1,id2] [--dry]
  * Foto outlet di dalam hotel dikumpulkan scripts/ops/collect-venue-photos.ts dengan penilaian yang sama.
  */
 import { readFileSync, writeFileSync } from "node:fs";

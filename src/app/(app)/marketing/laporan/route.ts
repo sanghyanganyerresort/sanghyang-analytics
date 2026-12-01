@@ -1,11 +1,12 @@
+import { fullMarketingAccess } from "@/lib/auth/rbac";
 import { chatReturnUrl, sameOrigin } from "@/lib/marketing/ads-report";
-import { HTML_HEADERS, importWaBookings, marketingAccess, weeklyReportPage } from "@/lib/marketing/web";
+import { HTML_HEADERS, importWaBookings, weeklyReportPage } from "@/lib/marketing/web";
 
 export const dynamic = "force-dynamic";
 
 /** Google Ads report, print-ready: ?mode=minggu|bulan|bebas, since/until (A), since2/until2 (B), bulan=YYYY-MM. */
 export async function GET(request: Request) {
-  const refused = await marketingAccess();
+  const refused = await fullMarketingAccess();
   if (refused) return refused;
   const q = new URL(request.url).searchParams;
   try {
@@ -17,7 +18,7 @@ export async function GET(request: Request) {
 
 /** CS's file BOOKING BY WA, imported from the box above the report; then back to the same report. */
 export async function POST(request: Request) {
-  const refused = await marketingAccess();
+  const refused = await fullMarketingAccess();
   if (refused) return refused;
   if (!sameOrigin(request)) return new Response("Permintaan ditolak. Buka halaman Marketing lalu isi lagi.", { status: 403 });
   const form = await request.formData();

@@ -5,7 +5,7 @@
  * memperlihatkan outletnya (lib/market/competitor-visual-insights.ts), satu panggilan per outlet.
  * Hanya URL asli foto dan halaman sumbernya yang disimpan. Robots.txt dipatuhi dan perayap memperkenalkan diri.
  *
- *   PUPPETEER_NO_SANDBOX=1 node --env-file=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/collect-venue-photos.ts [--apply] [nama outlet ...]
+ *   NODE_OPTIONS=--conditions=react-server PUPPETEER_NO_SANDBOX=1 node --env-file=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/collect-venue-photos.ts [--apply] [nama outlet ...]
  *
  * Tanpa nama, semua outlet hotel diproses. Tanpa --apply hanya menampilkan foto yang cocok per outlet, tanpa memanggil
  * Gemini dan tanpa menulis berkas.

@@ -596,3 +596,80 @@ test("news-reader: tangani UNABLE_TO_VERIFY_LEAF_SIGNATURE non-retryable (ingat 
   assert.equal(wafRes.ok, false);
   assert.equal(wafCrawlCalls, 0, "Crawl4AI dilarang dipakai untuk membypass penolakan WAF/CAPTCHA");
 });
+
+test("full-refresh: job GitHub tidak menimpa JSON atau memicu Exely tanpa EXELY_* secrets", () => {
+  const src = readFileSync(path.resolve(process.cwd(), "src/lib/market/full-refresh.ts"), "utf8");
+  assert.match(
+    src,
+    /syncRoomRatesWindow14ToDb\(\{[^}]*writeJsonFile:\s*isLocalWorkstationRun\(origin\)/,
+    "syncRoomRatesWindow14ToDb pada runFullRefresh wajib meneruskan writeJsonFile: isLocalWorkstationRun(origin) agar job GitHub scrape hanya menulis DB dan tidak gagal karena EXELY_* hanya dipasang di job room-rates",
+  );
+});
+
+test("cron routes: seluruh endpoint /api/cron/** hanya memakai CRON_SECRET tanpa terblokir RBAC username dan memakai no-store", async () => {
+  const routes = [
+    "src/app/api/cron/scrape/route.ts",
+    "src/app/api/cron/sync-sheets/route.ts",
+    "src/app/api/cron/train-forecast/route.ts",
+  ];
+  for (const rel of routes) {
+    const src = readFileSync(path.resolve(process.cwd(), rel), "utf8");
+    assert.match(src, /\bisAuthorizedCronRequest\b/, `${rel} wajib memakai isAuthorizedCronRequest`);
+    assert.doesNotMatch(
+      src,
+      /\b(currentUser|requireMarketingApiAccess|marketingAccess|canAccess|farras|fadil)\b/,
+      `${rel} tidak boleh bergantung pada sesi/username pengguna`,
+    );
+  }
+  const proxySrc = readFileSync(path.resolve(process.cwd(), "src/proxy.ts"), "utf8");
+  assert.match(proxySrc, /["']\/api\/cron["']/, "src/proxy.ts wajib menempatkan /api/cron pada PUBLIC_PATHS");
+
+  const { createCronScrapeHandler } = await import("../../src/app/api/cron/scrape/route");
+  const handler = createCronScrapeHandler(async () => ({ runId: "run-1", status: "completed" }), "rahasia-cron-2026");
+  const unauth = await handler(new Request("http://127.0.0.1:3001/api/cron/scrape"));
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get("cache-control"), "no-store");
+  const ok = await handler(
+    new Request("http://127.0.0.1:3001/api/cron/scrape", {
+      headers: { authorization: "Bearer rahasia-cron-2026" },
+    }),
+  );
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("cache-control"), "no-store");
+});
+
+test("holistic matcher & sync-hotel-venues: menghormati Keputusan audit 2 Des 2026 pada arsip D'Bar", async () => {
+  const { ownerDecisionOf } = await import("../../src/lib/market/competitor-holistic-matcher");
+  const auditDecisionBellezza = ownerDecisionOf({
+    retiredReason:
+      "Keputusan audit 2 Des 2026: kafe dan pool bar semi-outdoor tepi pantai di Nemuru; Nemuru Grand Anyer Palazo sudah diwakili Nemuru Light house lounge and karaoke di D'Bar & Karaoke.",
+    notes: "Pool bar berlokasi di koordinat kawasan Nemuru Grand Anyer Palazo.",
+  });
+  assert.ok(auditDecisionBellezza, "Keputusan audit di retiredReason wajib dikenali sebagai keputusan yang dilindungi");
+  assert.equal(auditDecisionBellezza.scope, "semua");
+
+  const auditDecisionSarasa = ownerDecisionOf({
+    retiredReason:
+      "Keputusan audit 2 Des 2026: lounge kopi, teh sore, dan camilan siang hari di Novus Jiva (11.00–22.00), bukan bar malam atau karaoke pembanding D'Bar & Karaoke.",
+    notes: "Sarasa Lounge di Novus Jiva.",
+  });
+  assert.ok(auditDecisionSarasa);
+  assert.deepEqual(auditDecisionSarasa.scope, ["dbar"]);
+
+  const syncVenuesSrc = readFileSync(path.resolve(process.cwd(), "scripts/ops/sync-hotel-venues.ts"), "utf8");
+  assert.match(syncVenuesSrc, /retiredReason/, "sync-hotel-venues.ts wajib membaca retiredReason sebelum mengaktifkan baris");
+  assert.match(syncVenuesSrc, /ownerDecisionOf/, "sync-hotel-venues.ts wajib menghormati keputusan pemilik/audit");
+});
+
+test("morning-briefing & knowledge-graph: menyaring kompetitor nonaktif dan penawaran situs tanpa tanggal", () => {
+  const briefingSrc = readFileSync(path.resolve(process.cwd(), "src/lib/market/morning-briefing.ts"), "utf8");
+  assert.match(briefingSrc, /isUndatedWebsiteOffer/, "morning-briefing.ts wajib menyaring isUndatedWebsiteOffer");
+  const activeFilterMatches = briefingSrc.match(/competitor:\s*\{[^}]*active:\s*true/g) ?? [];
+  assert.ok(
+    activeFilterMatches.length >= 3,
+    `morning-briefing.ts wajib menyaring competitor.active = true pada tarif, promo, dan ulasan (ditemukan ${activeFilterMatches.length})`,
+  );
+
+  const kgBuildSrc = readFileSync(path.resolve(process.cwd(), "src/lib/knowledge-graph/build.ts"), "utf8");
+  assert.match(kgBuildSrc, /\bisUndatedWebsiteOffer\b/, "knowledge-graph/build.ts wajib menyaring isUndatedWebsiteOffer");
+});

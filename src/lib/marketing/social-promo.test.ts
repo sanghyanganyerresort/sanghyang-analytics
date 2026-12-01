@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { auditsForOutlet, auditsInPeriod, computePromoLift, portions, shiftDate, type PromoAuditItem } from "./social-promo";
+import { auditsForOutlet, auditsInPeriod, computePromoLift, portions, resolvePromoEndDate, shiftDate, type PromoAuditItem } from "./social-promo";
 
 const sales = (from: string, perDay: number[]) => perDay.map((qty, i) => ({ saleDate: shiftDate(from, i), qty, amount: qty * 10_000 }));
 
@@ -49,5 +49,89 @@ describe("auditsForOutlet dan auditsInPeriod (tab Media Sosial per outlet, perio
   it("menyaring tanggal tayang pada rentang inklusif", () => {
     expect(auditsInPeriod(audits, "2026-11-01", "2026-11-20").map((a) => a.event.id)).toEqual(["sunset", "dbc"]);
     expect(auditsInPeriod(audits, "2026-10-30", "2026-10-30").map((a) => a.event.id)).toEqual(["spa"]);
+  });
+});
+
+describe("computePromoLift dengan tanggal akhir promo terdeteksi (mis. 21–30 Nov 2026 untuk #promonovember)", () => {
+  it("menghormati jendela 10 hari (21–30 Nov 2026) dan menormalkan laju harian terhadap 7 hari sebelum", () => {
+    const sameRate = computePromoLift(
+      "2026-11-21",
+      [...sales("2026-11-14", [2, 2, 2, 2, 2, 2, 2]), ...sales("2026-11-21", [2, 2, 2, 2, 2, 2, 2, 2, 2, 2])],
+      "2026-12-01",
+      { promoEndDate: "2026-11-30" },
+    );
+    expect(sameRate).toMatchObject({
+      beforeDays: 7,
+      afterDays: 10,
+      afterTargetDays: 10,
+      promoEndDate: "2026-11-30",
+      beforeQty: 14,
+      afterQty: 20,
+      qtyPct: 0,
+      verdict: "TIDAK_NAIK",
+    });
+    expect(sameRate.days).toHaveLength(17);
+    expect(sameRate.days.filter((d) => d.after).at(-1)?.date).toBe("2026-11-30");
+
+    const risingRate = computePromoLift(
+      "2026-11-21",
+      [...sales("2026-11-14", [2, 2, 2, 2, 2, 2, 2]), ...sales("2026-11-21", [3, 3, 3, 3, 3, 3, 3, 3, 3, 3])],
+      "2026-12-01",
+      { promoEndDate: "2026-11-30" },
+    );
+    expect(risingRate).toMatchObject({
+      beforeDays: 7,
+      afterDays: 10,
+      afterTargetDays: 10,
+      beforeQty: 14,
+      afterQty: 30,
+      qtyPct: 50,
+      verdict: "NAIK",
+    });
+  });
+
+  it("tetap MENUNGGU_DATA ketika data kasir baru masuk 7 hari dari 10 hari periode promo", () => {
+    const partial = computePromoLift(
+      "2026-11-21",
+      [...sales("2026-11-14", [2, 2, 2, 2, 2, 2, 2]), ...sales("2026-11-21", [4, 4, 4, 4, 4, 4, 4])],
+      "2026-11-27",
+      { promoEndDate: "2026-11-30" },
+    );
+    expect(partial).toMatchObject({
+      verdict: "MENUNGGU_DATA",
+      afterDays: 7,
+      afterTargetDays: 10,
+      qtyPct: null,
+    });
+    expect(partial.reason).toContain("7 dari 10 hari");
+  });
+
+  it("resolvePromoEndDate membaca periode dari notes, judul, atau teks takarir/alt sumber postingan", () => {
+    expect(
+      resolvePromoEndDate({
+        post_date: "2026-11-21",
+        promo_title: "Hari ini, semua varian Lobster gratis 2 Mocktails",
+        notes: "Periode 21–30 November 2026",
+      }),
+    ).toBe("2026-11-30");
+
+    expect(
+      resolvePromoEndDate(
+        {
+          post_date: "2026-11-21",
+          promo_title: "Hari ini, semua varian Lobster gratis 2 Mocktails, dan semua varian Crab diskon 20%",
+          notes: null,
+        },
+        "Seafood segar\nHari ini, semua varian Lobster gratis 2 Mocktails, dan semua varian Crab diskon 20%.\n#SunsetGrillSeafood #promonovember",
+      ),
+    ).toBe("2026-11-30");
+
+    expect(
+      resolvePromoEndDate({
+        post_date: "2026-11-21",
+        promo_title: "Diskon 20% Sop Buntut",
+        notes: null,
+      }),
+    ).toBeNull();
   });
 });

@@ -203,6 +203,20 @@ export interface PromoOutletSalesGroup {
   items: PromoSoldItem[];
 }
 
+/** Komposisi penjualan kasir VHP satu tanggal kalender (menu dipromosikan vs non-promo) untuk lapisan batang grafik. */
+export interface PromoDaySplit {
+  /** Tanggal kalender WIB (YYYY-MM-DD). */
+  day: string;
+  /** Nilai penjualan (Rp) item yang cocok dengan promo target pada hari ini. */
+  matchedSales: number;
+  /** Nilai penjualan (Rp) item terjual di luar promo target pada hari ini. */
+  unmatchedSales: number;
+  /** Total nilai penjualan artikel kasir VHP outlet target pada hari ini (matchedSales + unmatchedSales). */
+  totalSales: number;
+  /** Porsi penjualan menu dipromosikan (0-100, 1 desimal; null bila totalSales === 0). */
+  matchedSharePct: number | null;
+}
+
 /** Rincian penjualan kasir VHP pada jendela tanggal promo/event (outlet target + setiap outlet VHP). */
 export interface PromoSalesDetail {
   windowFrom: string;
@@ -233,6 +247,8 @@ export interface PromoSalesDetail {
   items: PromoSoldItem[];
   /** Penjualan pada rentang promo/event yang sama untuk setiap outlet kasir VHP. */
   outletSales: PromoOutletSalesGroup[];
+  /** Komposisi harian promo vs non-promo per tanggal dalam rentang grafik (hanya untuk promo yang cocok menu kasir VHP). */
+  dailySplit?: PromoDaySplit[];
 }
 
 export interface PromoLane {
@@ -399,7 +415,7 @@ export function promoLifecycle(span: PromoSpan, referenceDay: string, opts?: { s
 /** Rentang yang ditandai dan dinilai untuk satu promo. */
 export function promoSpan(p: OwnPromoRow): PromoSpan {
   if (p.origin === "situs") {
-    if (p.end && p.end >= p.start && p.status !== "expired" && p.start < p.lastSeen) {
+    if (p.end && p.end >= p.start && p.status !== "expired" && p.start !== p.lastSeen) {
       return { from: p.start, to: p.end, basis: "tertulis" };
     }
     // Kartu situs tidak menulis tanggal: rentangnya kapan kartu itu terlihat, sampai dicatat hilang (endsAt) bila sudah.
@@ -974,6 +990,9 @@ function buildPromoSalesDetail(input: {
   preFilteredEligibleLines?: readonly OutletSalesLine[];
   /** Bila false (mode ringkas Knowledge Graph), hanya menghitung `matchedSharePct` & `comparisonLabel` tanpa tabel lintas outlet. */
   includeBreakdown?: boolean;
+  /** Rentang tanggal grafik (YYYY-MM-DD) agar lapisan batang harian mencakup seluruh kolom grafik. */
+  chartFrom?: string;
+  chartTo?: string;
   propertyDataDays: ReadonlySet<string>;
   outletDataDays: ReadonlySet<string>;
   dataUntil: string | null;
@@ -987,6 +1006,8 @@ function buildPromoSalesDetail(input: {
     allSalesLines,
     preFilteredEligibleLines,
     includeBreakdown = true,
+    chartFrom,
+    chartTo,
     propertyDataDays,
     outletDataDays,
     dataUntil,
@@ -1016,6 +1037,7 @@ function buildPromoSalesDetail(input: {
     matchedItemCount: 0,
     items: [],
     outletSales: [],
+    dailySplit: [],
   });
 
   if (!dataUntil || span.from > dataUntil || (allSalesLines === undefined && preFilteredEligibleLines === undefined)) {
@@ -1118,23 +1140,54 @@ function buildPromoSalesDetail(input: {
     items: Map<string, ItemAccum>;
   };
 
+  const canSplitDaily =
+    entryKind === "promo" &&
+    effect.state !== "menu-tidak-cocok" &&
+    effect.state !== "menunggu" &&
+    matchedDisplayNames.size > 0;
+  const splitFrom = chartFrom && chartFrom < windowFrom ? chartFrom : windowFrom;
+  const rawSplitTo = chartTo && chartTo > windowTo ? chartTo : windowTo;
+  const splitTo = dataUntil && dataUntil < rawSplitTo ? dataUntil : rawSplitTo;
+  const dailyItemMap = new Map<string, Map<string, { sales: number; matched: boolean }>>();
+
   const buckets = new Map<string, OutletBucket>();
   for (const line of eligibleLines) {
     const inWindow = line.saleDate >= windowFrom && line.saleDate <= windowTo;
     const inBefore =
       hasComparison &&
       (comparedDaySet ? comparedDaySet.has(line.saleDate) : line.saleDate >= beforeFrom && line.saleDate <= beforeTo);
-    if (!inWindow && !inBefore) continue;
+    const isTarget = sameOutlet(line.outletName, revenueOutlet);
+    const inDailySplit =
+      canSplitDaily && isTarget && line.saleDate >= splitFrom && line.saleDate <= splitTo;
+
+    if (!inWindow && !inBefore && !inDailySplit) continue;
 
     const rawOutlet = line.rawOutletName ?? line.outletName;
-    const isTarget = sameOutlet(line.outletName, revenueOutlet);
+    const menuName = displayMenuName(line.description);
+
+    if (inDailySplit) {
+      let dayItems = dailyItemMap.get(line.saleDate);
+      if (!dayItems) {
+        dayItems = new Map();
+        dailyItemMap.set(line.saleDate, dayItems);
+      }
+      const itemKey = `${rawOutlet}|${menuName}`;
+      const existing = dayItems.get(itemKey);
+      if (existing) {
+        existing.sales += line.amount;
+      } else {
+        dayItems.set(itemKey, { sales: line.amount, matched: matchedDisplayNames.has(menuName) });
+      }
+    }
+
+    if (!inWindow && !inBefore) continue;
+
     let bucket = buckets.get(rawOutlet);
     if (!bucket) {
       bucket = { vhpOutlet: rawOutlet, isTarget, items: new Map() };
       buckets.set(rawOutlet, bucket);
     }
 
-    const menuName = displayMenuName(line.description);
     let acc = bucket.items.get(menuName);
     if (!acc) {
       acc = {
@@ -1160,6 +1213,29 @@ function buildPromoSalesDetail(input: {
     if (inBefore) {
       acc.beforeQty += q;
       acc.beforeSales += line.amount;
+    }
+  }
+
+  const dailySplit: PromoDaySplit[] = [];
+  if (canSplitDaily && dailyItemMap.size > 0) {
+    const sortedDays = [...dailyItemMap.keys()].sort((a, b) => a.localeCompare(b));
+    for (const day of sortedDays) {
+      let dayMatched = 0;
+      let dayUnmatched = 0;
+      for (const acc of dailyItemMap.get(day)!.values()) {
+        const s = roundRp(Math.max(0, acc.sales));
+        if (acc.matched) dayMatched += s;
+        else dayUnmatched += s;
+      }
+      const dayTotal = dayMatched + dayUnmatched;
+      if (dayTotal <= 0) continue;
+      dailySplit.push({
+        day,
+        matchedSales: dayMatched,
+        unmatchedSales: dayUnmatched,
+        totalSales: dayTotal,
+        matchedSharePct: round1((dayMatched / dayTotal) * 100),
+      });
     }
   }
 
@@ -1275,6 +1351,7 @@ function buildPromoSalesDetail(input: {
     matchedItemCount: targetMatchedItemCount,
     items: targetItems,
     outletSales,
+    dailySplit,
   };
 }
 
@@ -1417,6 +1494,9 @@ export function buildOutletPromoPanels(input: {
 
     const lanes: PromoLane[] = [];
     for (const { row: p, span } of mergedPromos(reconciled.filter((p) => keys.includes(p.outlet)))) {
+      // Penawaran permanen situs resmi tanpa tanggal tertulis (basis "terlihat") tetap di DB,
+      // tetapi tidak dinilai sebagai kampanye bertanggal di grafik Strategy maupun sinyal VHP.
+      if (p.origin === "situs" && span.basis === "terlihat") continue;
       // Ditandai bila berjalan di periode terpilih; promo lama yang berakhir sebelum periode otomatis gugur.
       if (span.to < startDate || span.from > endDate) continue;
       const from = points.findIndex((pt) => pt.end >= (span.from > first ? span.from : first));
@@ -1451,6 +1531,8 @@ export function buildOutletPromoPanels(input: {
         allSalesLines: salesLines,
         preFilteredEligibleLines: eligibleAllLines,
         includeBreakdown: includeSalesBreakdown,
+        chartFrom: first,
+        chartTo: last,
         propertyDataDays,
         outletDataDays,
         dataUntil: effectiveDataUntil,

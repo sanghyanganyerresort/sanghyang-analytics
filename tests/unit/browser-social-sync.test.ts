@@ -1312,9 +1312,9 @@ test("v1.1.5 regresi gulir & dinding login IG: spinner height tidak memutus tung
   const parsers = require("../../extension/sanghyang-social-sync/parsers.js");
   const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
 
-  // 1. Versi manifest wajib 1.2.1 dengan key & Extension ID tetap
+  // 1. Versi manifest wajib 1.2.2 dengan key & Extension ID tetap
   const info = loadExtensionManifestInfo();
-  assert.equal(info.manifest.version, "1.2.1");
+  assert.equal(info.manifest.version, "1.2.2");
 
   // 2. Dinding login IG berbahasa Indonesia asli 2026 ("Tampilkan postingan lainnya dari", "Lihat foto, video, dan banyak lagi", "Daftar dan jangan lewatkan postingan")
   const igIdBodyWall = parsers.detectSocialChallenge({
@@ -1606,6 +1606,7 @@ test("v1.1.5 regresi background.js: jeda Incognito instan, navigasi TikTok 35s +
   type TabRecord = { id: number; url: string; status: string; incognito: boolean; windowId: number; active: boolean };
   function loadBgHarness(opts: {
     windows?: { id: number; incognito: boolean }[];
+    fastTimers?: boolean;
     onCreateTab?: (createOpts: Record<string, unknown>, tab: TabRecord) => void;
     onUpdateTab?: (tabId: number, updateOpts: Record<string, unknown>, tab: TabRecord) => void;
     onExecuteScript?: (arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[]; files?: string[] }) => unknown;
@@ -1707,7 +1708,9 @@ test("v1.1.5 regresi background.js: jeda Incognito instan, navigasi TikTok 35s +
       Number,
       String,
       RegExp,
-      setTimeout,
+      setTimeout: opts.fastTimers
+        ? (fn: (...a: unknown[]) => void, ms?: number) => setTimeout(fn, Math.min(Number(ms) || 0, 2))
+        : setTimeout,
       clearTimeout,
       setInterval,
       clearInterval,
@@ -1825,6 +1828,7 @@ test("v1.1.5 regresi background.js: jeda Incognito instan, navigasi TikTok 35s +
   // 5. TikTok 0 postingan saat expectedTotal=null & followers=null (interstitial "Please wait...") wajib menjeda, bukan diam-diam selesai
   const h5 = loadBgHarness({
     windows: [{ id: 10, incognito: false }],
+    fastTimers: true,
     onCreateTab: (_opts, tab) => {
       tab.status = "complete";
     },
@@ -2069,9 +2073,9 @@ test("v1.1.6 regresi background.js: TikTok 0 item dengan followers terbaca wajib
   const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
   const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
 
-  // 1. Versi manifest wajib 1.2.1 dengan Extension ID tetap
+  // 1. Versi manifest wajib 1.2.2 dengan Extension ID tetap
   const manifestInfo = loadExtensionManifestInfo();
-  assert.equal(manifestInfo.manifest.version, "1.2.1");
+  assert.equal(manifestInfo.manifest.version, "1.2.2");
   assert.equal(manifestInfo.extensionId, "kabomdcpiamnnncoifohknncamcddahl");
 
   type TabRec = { id: number; url: string; status: string; incognito: boolean; windowId: number; active: boolean };
@@ -2159,7 +2163,7 @@ test("v1.1.6 regresi background.js: TikTok 0 item dengan followers terbaca wajib
       Number,
       String,
       RegExp,
-      setTimeout,
+      setTimeout: (fn: (...a: unknown[]) => void, ms?: number) => setTimeout(fn, Math.min(Number(ms) || 0, 2)),
       clearTimeout,
       setInterval,
       clearInterval,
@@ -2220,12 +2224,13 @@ test("v1.1.6 regresi background.js: TikTok 0 item dengan followers terbaca wajib
   );
   await new Promise((r) => setTimeout(r, 120));
   const stZero = (await bgTtZero.hooks.handleCommand({ type: "GET_STATE" }, "http://localhost:3001")).state;
-  assert.equal(profileCalls, 2, "TikTok 0 item wajib mencoba 1x retry dengan aktivasi tab sebelum menjeda");
+  assert.equal(profileCalls, 3, "TikTok 0 item tanpa CAPTCHA wajib mencoba maksimal 2x muat ulang (total 3 panggilan) dengan aktivasi tab sebelum menjeda");
   assert.ok(
     bgTtZero.tabUpdates.some((u) => u.opts.active === true),
     "retry TikTok 0 item wajib mengaktifkan tab pekerja",
   );
   assert.equal(stZero.status, "needs_human_action", "TikTok 0 item dengan followers=114 & expected=null TIDAK boleh lewat diam-diam 0 error");
+  assert.equal(stZero.pausedKind, "error_page", "TikTok 0 item tanpa CAPTCHA terlihat tidak boleh dilabeli pausedKind='captcha'");
   assert.equal(stZero.currentTargetHandle, "sunsetgrill.sanghyang");
   assert.equal(stZero.currentTargetPlatform, "tiktok");
 
@@ -5603,7 +5608,7 @@ test("domain produksi analytics.sanghyang.com boleh memanggil ekstensi (manifest
   assert.ok(manifest.host_permissions.includes("https://analytics.sanghyang.com/*"));
   assert.match(read("background.js"), /ALLOWED_APP_ORIGINS = new Set\(\[[^\]]*"https:\/\/analytics\.sanghyang\.com"/);
   assert.match(read("popup.js"), /https:\/\/analytics\.sanghyang\.com/);
-  assert.equal(manifest.version, "1.2.1");
+  assert.equal(manifest.version, "1.2.2");
 });
 
 test("optimasi egress Shared Pooler: POST tanpa scan CompetitorPromotion, invalidasi hanya di akhir/jeda, GET ?lite=1 0 kueri, dan paritas 100% SQL knownPostUrls", async () => {
@@ -6039,7 +6044,7 @@ test("v1.2.1 TDD: incremental watermark stop, klasifikasi berbasis cakupan DB, f
     clearInterval,
     chrome: {
       runtime: {
-        getManifest: () => ({ version: "1.2.1" }),
+        getManifest: () => ({ version: "1.2.2" }),
         onMessageExternal: { addListener: () => {} },
         onMessage: { addListener: () => {} },
       },
@@ -6248,4 +6253,762 @@ test("v1.2.1 TDD: incremental watermark stop, klasifikasi berbasis cakupan DB, f
     await db.scrapeError.deleteMany({ where: { runId: { in: [zombieRun.id, recentRun.id] } } });
     await db.scrapeRun.deleteMany({ where: { id: { in: [zombieRun.id, recentRun.id] } } });
   }
+});
+
+test("v1.2.2 TDD anti-false-positive CAPTCHA TikTok & retry muat ulang terbatas (tanpa bypass CAPTCHA sungguhan)", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const parsers = require("../../extension/sanghyang-social-sync/parsers.js");
+  const contentSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/content-social.js"), "utf8");
+  const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
+  const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
+  const { buildSocialSyncTargets } = await import("../../src/lib/market/browser-social-sync");
+
+  // 0. Daftar target memuat kompetitor baru (Novus Jiva, Star Queen, Anang Family Karaoke)
+  const syncTargets = await buildSocialSyncTargets();
+  const targetNames = syncTargets.targets.map((t) => t.name.toLowerCase());
+  assert.ok(targetNames.some((n) => n.includes("novus jiva")), "Novus Jiva wajib masuk daftar target sinkronisasi");
+  assert.ok(targetNames.some((n) => n.includes("star queen")), "Star Queen wajib masuk daftar target sinkronisasi");
+  assert.ok(targetNames.some((n) => n.includes("anang family karaoke")), "Anang Family Karaoke wajib masuk daftar target sinkronisasi");
+
+  // Helper DOM mini dengan dukungan tag, style, computedStyle, hidden, aria-hidden, bounding rect, dan childNodes
+  type RectStub = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  type ElStub = {
+    nodeType: number;
+    tagName: string;
+    id: string;
+    className: string;
+    hidden: boolean;
+    style: Record<string, string>;
+    computedStyle: Record<string, string>;
+    attrs: Record<string, string>;
+    innerText?: string;
+    textContent: string;
+    rect?: RectStub;
+    parentElement: ElStub | null;
+    children: ElStub[];
+    childNodes: ElStub[];
+    shadowRoot?: Record<string, unknown> | null;
+    getAttribute: (k: string) => string | null;
+    getBoundingClientRect?: () => RectStub;
+    querySelectorAll: (sel: string) => ElStub[];
+    querySelector: (sel: string) => ElStub | null;
+  };
+
+  const matchSelector = (el: ElStub, rawSel: string): boolean => {
+    const s = rawSel.trim();
+    if (!s) return false;
+    const tag = el.tagName.toUpperCase();
+    const id = el.id || el.attrs.id || "";
+    const cls = el.className || el.attrs.class || "";
+    const clsList = cls.split(/\s+/).filter(Boolean);
+    if (s === "iframe" || s === "img" || s === "canvas" || s === "input" || s === "button" || s === "svg") {
+      return tag === s.toUpperCase();
+    }
+    if (s === '[role="slider"]') return el.attrs.role === "slider";
+    if (s === '[role="button"]') return el.attrs.role === "button";
+    if (s === '[role="dialog"]') return el.attrs.role === "dialog";
+    if (s === '[role="alertdialog"]') return el.attrs.role === "alertdialog";
+    if (s === 'input[name="username"]') return tag === "INPUT" && el.attrs.name === "username";
+    if (s === 'form[action*="login"]') return tag === "FORM" && (el.attrs.action || "").includes("login");
+    if (s === '[data-e2e="login-modal"]') return el.attrs["data-e2e"] === "login-modal";
+    if (s === '[data-e2e="captcha"]') return el.attrs["data-e2e"] === "captcha";
+    if (s === '[data-e2e="verify-modal"]') return el.attrs["data-e2e"] === "verify-modal";
+    if (s === 'a[href*="/video/"]') return tag === "A" && (el.attrs.href || "").includes("/video/");
+    if (s === 'a[href*="/photo/"]') return tag === "A" && (el.attrs.href || "").includes("/photo/");
+    if (s === '[data-e2e="user-post-item"]') return el.attrs["data-e2e"] === "user-post-item";
+    if (s.startsWith(".")) return clsList.includes(s.slice(1));
+    if (s.startsWith("#")) return id === s.slice(1);
+    const iframeSrc = s.match(/^iframe\[src\*="([^"]+)"\]$/i);
+    if (iframeSrc) return tag === "IFRAME" && (el.attrs.src || "").toLowerCase().includes(iframeSrc[1].toLowerCase());
+    const divId = s.match(/^div\[id\*="([^"]+)"\]$/i);
+    if (divId) return tag === "DIV" && id.toLowerCase().includes(divId[1].toLowerCase());
+    const attrContains = s.match(/^\[([a-z0-9_-]+)\*="([^"]+)"\]$/i);
+    if (attrContains) {
+      const attrVal = attrContains[1] === "id" ? id : attrContains[1] === "class" ? cls : el.attrs[attrContains[1]] || "";
+      return attrVal.toLowerCase().includes(attrContains[2].toLowerCase());
+    }
+    return false;
+  };
+
+  const makeEl = (opts: {
+    tag?: string;
+    id?: string;
+    className?: string;
+    hidden?: boolean;
+    style?: Record<string, string>;
+    computedStyle?: Record<string, string>;
+    attrs?: Record<string, string>;
+    innerText?: string;
+    textContent?: string;
+    rect?: RectStub;
+    children?: ElStub[];
+    shadowRoot?: Record<string, unknown> | null;
+  }): ElStub => {
+    const attrs: Record<string, string> = { ...(opts.attrs || {}) };
+    if (opts.id) attrs.id = opts.id;
+    if (opts.className) attrs.class = opts.className;
+    const el: ElStub = {
+      nodeType: 1,
+      tagName: (opts.tag || "DIV").toUpperCase(),
+      id: opts.id || attrs.id || "",
+      className: opts.className || attrs.class || "",
+      hidden: Boolean(opts.hidden),
+      style: opts.style || {},
+      computedStyle: opts.computedStyle || opts.style || { display: "block", visibility: "visible", opacity: "1" },
+      attrs,
+      ...(opts.innerText !== undefined ? { innerText: opts.innerText } : {}),
+      textContent: opts.textContent ?? opts.innerText ?? "",
+      rect: opts.rect,
+      parentElement: null,
+      children: opts.children || [],
+      childNodes: opts.children || [],
+      shadowRoot: opts.shadowRoot ?? null,
+      getAttribute: (k: string) => (k in attrs ? attrs[k] : null),
+      ...(opts.rect ? { getBoundingClientRect: () => opts.rect! } : {}),
+      querySelectorAll(sel: string) {
+        const parts = sel.split(",").map((x) => x.trim()).filter(Boolean);
+        const out: ElStub[] = [];
+        const walk = (node: ElStub) => {
+          for (const ch of node.children) {
+            if (parts.some((p) => matchSelector(ch, p))) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(sel: string) {
+        return this.querySelectorAll(sel)[0] ?? null;
+      },
+    };
+    for (const ch of el.children) ch.parentElement = el;
+    return el;
+  };
+
+  function runInspectChallenge(opts: { url?: string; title?: string; bodyInnerText?: string; rootChildren: ElStub[] }) {
+    const root = makeEl({ tag: "BODY", innerText: opts.bodyInnerText ?? "", children: opts.rootChildren });
+    const fakeDoc = {
+      title: opts.title ?? "Novus Jiva (@novusjivaanyer) | TikTok",
+      hidden: false,
+      readyState: "complete",
+      body: root,
+      documentElement: root,
+      querySelector: (sel: string) => root.querySelector(sel),
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+    };
+    const sb: Record<string, unknown> = {
+      SanghyangParsers: parsers,
+      document: fakeDoc,
+      window: {
+        location: { href: opts.url ?? "https://www.tiktok.com/@novusjivaanyer", pathname: "/@novusjivaanyer" },
+        innerWidth: 1280,
+        innerHeight: 800,
+        getComputedStyle: (node: ElStub) => node?.computedStyle ?? { display: "block", visibility: "visible", opacity: "1" },
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+      },
+      HTMLElement: Object,
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      Event,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      Date,
+      Promise,
+      Set,
+      Map,
+      Array,
+      Math,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      globalThis: {} as Record<string, unknown>,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(contentSrc, sb);
+    const hooks = sb.__sanghyangContentTestHooks as {
+      inspectChallengeNow: () => { blocked: boolean; kind: string | null; reason: string | null };
+    };
+    return hooks.inspectChallengeNow();
+  }
+
+  // 1. FALSE-POSITIVE TRAPS: <script>, blob JSON hidrasi, display:none, 0x0, opacity:0, hidden, aria-hidden, off-screen, mount point kosong, kelas tidak terkait, dialog tersembunyi -> WAJIB blocked === false!
+  const falsePositiveRes = runInspectChallenge({
+    bodyInnerText: "novusjivaanyer\nNovus Jiva Anyer\n12,4K Pengikut\nResort tepi pantai Anyer",
+    rootChildren: [
+      makeEl({
+        tag: "SCRIPT",
+        id: "SlardarWAF-loader",
+        textContent: 'window.__waf = { SlardarWAF: true, msg: "captcha verify to continue drag the slider" };',
+      }),
+      makeEl({
+        tag: "SCRIPT",
+        id: "__UNIVERSAL_DATA_FOR_REHYDRATION__",
+        textContent: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            "webapp.app-context": { captcha: "verify to continue", slardarwaf: "enabled" },
+          },
+        }),
+      }),
+      makeEl({
+        tag: "DIV",
+        id: "tiktok-verify-ele",
+        style: { display: "none" },
+        computedStyle: { display: "none", visibility: "visible", opacity: "1" },
+        rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+        children: [
+          makeEl({
+            tag: "DIV",
+            className: "captcha_verify_container",
+            innerText: "",
+            textContent: "Drag the slider to fit the puzzle",
+            rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+          }),
+        ],
+      }),
+      // Kontainer terlihat CSS-nya tetapi dimensi 0x0
+      makeEl({
+        tag: "DIV",
+        className: "captcha-verify-container",
+        innerText: "Verify to continue",
+        rect: { left: 100, top: 100, right: 100, bottom: 100, width: 0, height: 0 },
+      }),
+      // opacity: 0
+      makeEl({
+        tag: "DIV",
+        className: "secsdk-captcha-wrapper",
+        computedStyle: { display: "block", visibility: "visible", opacity: "0" },
+        innerText: "Verify to continue",
+        rect: { left: 200, top: 200, right: 560, bottom: 520, width: 360, height: 320 },
+      }),
+      // aria-hidden="true"
+      makeEl({
+        tag: "DIV",
+        className: "captcha_verify_container",
+        attrs: { "aria-hidden": "true" },
+        innerText: "Verify to continue",
+        rect: { left: 200, top: 200, right: 560, bottom: 520, width: 360, height: 320 },
+      }),
+      // Off-screen (-9999px)
+      makeEl({
+        tag: "IFRAME",
+        attrs: { src: "https://verify.tiktok.com/captcha" },
+        rect: { left: -9999, top: -9999, right: -9600, bottom: -9600, width: 399, height: 399 },
+      }),
+      // Mount point #tiktok-verify-ele kosong melompong (tanpa anak media, tanpa teks, tanpa shadowRoot)
+      makeEl({
+        tag: "DIV",
+        id: "tiktok-verify-ele",
+        innerText: "",
+        textContent: "",
+        rect: { left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 },
+      }),
+      // Kelas CSS umum yang kebetulan mengandung substring "captcha" tetapi bukan elemen tantangan
+      makeEl({
+        tag: "DIV",
+        className: "tiktok-captcha-theme-provider",
+        innerText: "Video pantai Anyer terbaru",
+        rect: { left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 },
+      }),
+      // Dialog tersembunyi berisi teks CAPTCHA
+      makeEl({
+        tag: "DIV",
+        attrs: { role: "dialog" },
+        hidden: true,
+        computedStyle: { display: "none", visibility: "hidden", opacity: "1" },
+        innerText: "",
+        textContent: "Drag the slider to fit the puzzle",
+        rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+      }),
+      // Dialog terlihat tetapi teks "verify to continue" hanya di dalam <script> anak, innerText kosong
+      makeEl({
+        tag: "DIV",
+        attrs: { role: "dialog" },
+        innerText: "",
+        textContent: 'window.__cfg="verify to continue"',
+        rect: { left: 100, top: 100, right: 500, bottom: 400, width: 400, height: 300 },
+        children: [makeEl({ tag: "SCRIPT", textContent: 'window.__cfg="verify to continue"' })],
+      }),
+    ],
+  });
+  assert.equal(
+    falsePositiveRes.blocked,
+    false,
+    `script/elemen tersembunyi/0x0/mount-point kosong tidak boleh memicu false-positive CAPTCHA; dapat: ${JSON.stringify(falsePositiveRes)}`,
+  );
+
+  // 2. REAL VISIBLE CAPTCHA: modal puzzle & iframe terlihat berdimensi > 0 di viewport -> WAJIB blocked === true & kind === "captcha"
+  const realModalCaptcha = runInspectChallenge({
+    bodyInnerText: "Verify to continue\nDrag the slider to fit the puzzle",
+    rootChildren: [
+      makeEl({
+        tag: "DIV",
+        className: "captcha_verify_container",
+        innerText: "Drag the slider to fit the puzzle",
+        rect: { left: 420, top: 180, right: 780, bottom: 540, width: 360, height: 360 },
+        children: [
+          makeEl({
+            tag: "IMG",
+            id: "captcha-verify-image",
+            rect: { left: 440, top: 220, right: 760, bottom: 420, width: 320, height: 200 },
+          }),
+        ],
+      }),
+    ],
+  });
+  assert.equal(realModalCaptcha.blocked, true, "modal CAPTCHA terlihat sungguhan wajib berhenti seketika");
+  assert.equal(realModalCaptcha.kind, "captcha");
+
+  const realIframeCaptcha = runInspectChallenge({
+    bodyInnerText: "",
+    rootChildren: [
+      makeEl({
+        tag: "IFRAME",
+        attrs: { src: "https://verify.tiktok.com/captcha?aid=1988" },
+        rect: { left: 400, top: 160, right: 800, bottom: 580, width: 400, height: 420 },
+      }),
+    ],
+  });
+  assert.equal(realIframeCaptcha.blocked, true, "iframe CAPTCHA terlihat sungguhan di viewport wajib berhenti seketika");
+  assert.equal(realIframeCaptcha.kind, "captcha");
+
+  // 3. background.js: harness uji reload terbatas, anti-bypass CAPTCHA, dan probeTabInteractiveReady
+  type TabRec = { id: number; url: string; status: string; incognito: boolean; windowId: number; active: boolean };
+  function makeBgV122(opts: {
+    onExecuteScript: (arg: { target: { tabId: number }; args?: unknown[]; files?: string[] }) => unknown;
+  }) {
+    const storage = new Map<string, unknown>();
+    const tabs = new Map<number, TabRec>();
+    const listeners = new Set<(tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void>();
+    const scheduledDelays: number[] = [];
+    const createdTabs: number[] = [];
+    const reloadedTabs: Array<{ tabId: number; opts?: unknown }> = [];
+    let nextId = 900;
+
+    const emitUpdated = (tabId: number, status: string) => {
+      const tab = tabs.get(tabId);
+      if (!tab) return;
+      tab.status = status;
+      for (const fn of [...listeners]) fn(tabId, { status }, { ...tab });
+    };
+
+    const fakeChrome = {
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: storage.get(k) }),
+          set: async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) storage.set(k, v);
+          },
+        },
+      },
+      windows: { getAll: async () => [{ id: 1, incognito: false }], update: async () => ({}) },
+      tabs: {
+        get: async (id: number) => {
+          const t = tabs.get(id);
+          if (!t) throw new Error("No tab");
+          return { ...t };
+        },
+        create: async (c: Record<string, unknown>) => {
+          const t: TabRec = {
+            id: nextId++,
+            url: String(c.url || ""),
+            status: "complete",
+            incognito: false,
+            windowId: 1,
+            active: Boolean(c.active),
+          };
+          tabs.set(t.id, t);
+          createdTabs.push(t.id);
+          return { ...t };
+        },
+        update: async (id: number, u: Record<string, unknown>) => {
+          const t = tabs.get(id);
+          if (!t) throw new Error("No tab");
+          if (typeof u.url === "string") {
+            t.url = u.url;
+            t.status = "complete";
+          }
+          if (typeof u.active === "boolean") t.active = u.active;
+          return { ...t };
+        },
+        reload: async (id: number, reloadOpts?: unknown) => {
+          reloadedTabs.push({ tabId: id, opts: reloadOpts });
+          emitUpdated(id, "loading");
+          setTimeout(() => emitUpdated(id, "complete"), 1);
+        },
+        remove: async (id: number) => {
+          tabs.delete(id);
+        },
+        onUpdated: {
+          addListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) => listeners.add(fn),
+          removeListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) => listeners.delete(fn),
+        },
+      },
+      scripting: {
+        executeScript: async (arg: { target: { tabId: number }; args?: unknown[]; files?: string[] }) => {
+          if (Array.isArray(arg.args) && arg.args.length === 1) return [{ result: true }];
+          if (Array.isArray(arg.files)) return [{ result: true }];
+          return [{ result: opts.onExecuteScript(arg) }];
+        },
+      },
+      runtime: {
+        getManifest: () => ({ version: "1.2.2" }),
+        getURL: (f: string) => `chrome-extension://test/${f}`,
+        onMessageExternal: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+    };
+
+    const sb: Record<string, unknown> = {
+      chrome: fakeChrome,
+      URL,
+      Set,
+      Map,
+      Array,
+      Math,
+      Date,
+      Promise,
+      Error,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      setTimeout: (fn: (...a: unknown[]) => void, ms?: number) => {
+        const d = Number(ms) || 0;
+        scheduledDelays.push(d);
+        return setTimeout(fn, Math.min(d, 2));
+      },
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      globalThis: {} as Record<string, unknown>,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(bgSrc, sb);
+    return {
+      hooks: sb.__sanghyangBackgroundTestHooks as {
+        TIKTOK_UNHYDRATED_MAX_RELOADS: number;
+        TIKTOK_UNHYDRATED_RELOAD_DELAY_MS: number;
+        probeTabInteractiveReady: () => boolean;
+        handleCommand: (
+          msg: Record<string, unknown>,
+          origin: string | null,
+          senderTab?: { id?: number; windowId?: number; incognito?: boolean } | null,
+        ) => Promise<{ ok: boolean; state: Record<string, unknown> }>;
+      },
+      scheduledDelays,
+      createdTabs,
+      reloadedTabs,
+    };
+  }
+
+  // 3a. CAPTCHA terlihat sungguhan -> berhenti SEKETIKA (0 reload, 0 retry, 0 bypass)
+  let captchaProfileCalls = 0;
+  const bgRealCaptcha = makeBgV122({
+    onExecuteScript: (arg) => {
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        captchaProfileCalls++;
+        return {
+          challenge: {
+            blocked: true,
+            kind: "captcha",
+            reason: "TikTok menampilkan verifikasi CAPTCHA/puzzle pada tab Chrome. Selesaikan verifikasi langsung di tab Chrome tersebut lalu tekan Lanjutkan.",
+          },
+          items: [],
+          profile: null,
+          isLoggedOutNav: false,
+          wasHidden: false,
+          hadInterstitial: false,
+          scan: null,
+        };
+      }
+      return true;
+    },
+  });
+  assert.equal(bgRealCaptcha.hooks.TIKTOK_UNHYDRATED_MAX_RELOADS, 2);
+  assert.ok(bgRealCaptcha.hooks.TIKTOK_UNHYDRATED_RELOAD_DELAY_MS >= 2000 && bgRealCaptcha.hooks.TIKTOK_UNHYDRATED_RELOAD_DELAY_MS <= 10_000);
+
+  await bgRealCaptcha.hooks.handleCommand(
+    {
+      type: "START_SYNC",
+      maxPostsPerTarget: 0,
+      targets: [
+        {
+          targetKey: "comp:novus:tiktok",
+          targetType: "competitor",
+          competitorId: "20000000-0000-4000-8000-000000000001",
+          name: "Novus Jiva Anyer",
+          platform: "tiktok",
+          handle: "novusjivaanyer",
+          profileUrl: "https://www.tiktok.com/@novusjivaanyer",
+        },
+      ],
+    },
+    "http://localhost:3001",
+    { id: 1, windowId: 1, incognito: false },
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  const stCaptcha = (await bgRealCaptcha.hooks.handleCommand({ type: "GET_STATE" }, "http://localhost:3001")).state;
+  assert.equal(stCaptcha.status, "needs_human_action", "CAPTCHA sungguhan wajib menjeda untuk diselesaikan pengguna");
+  assert.equal(stCaptcha.pausedKind, "captcha");
+  assert.equal(captchaProfileCalls, 1, "CAPTCHA sungguhan DILARANG di-retry atau di-bypass");
+  assert.equal(bgRealCaptcha.reloadedTabs.length, 0, "CAPTCHA sungguhan DILARANG memicu reload otomatis");
+  assert.equal(bgRealCaptcha.createdTabs.length, 1, "CAPTCHA sungguhan DILARANG membuka tab ulang");
+
+  // 3b. Halaman TikTok kosong/belum terhidrasi TANPA CAPTCHA -> jeda sopan + reload -> pulih bersih pada reload #1
+  let recoverCalls = 0;
+  const bgRecover = makeBgV122({
+    onExecuteScript: (arg) => {
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        recoverCalls++;
+        if (recoverCalls === 1) {
+          return {
+            challenge: { blocked: false, kind: null, reason: null },
+            items: [],
+            profile: { followers: null, posts: null, isEmptyProfile: false, notFound: false },
+            isLoggedOutNav: false,
+            wasHidden: false,
+            hadInterstitial: true,
+            scan: { rounds: 2, expected: null, collected: 0, stoppedBy: "stale" },
+          };
+        }
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          items: [
+            {
+              sourceUrl: "https://www.tiktok.com/@novusjivaanyer/video/7705662298588859700",
+              postType: "tiktok_video",
+              postedAt: "2026-11-08T05:05:12.000Z",
+              caption: "Novus Jiva sunset view",
+              imageUrl: "https://p16-sign-sg.tiktokcdn.com/novus1.jpeg",
+              gridViews: 4200,
+              gridLikes: 150,
+              gridComments: 12,
+              gridShares: 8,
+              fromFeedTap: true,
+            },
+          ],
+          profile: { followers: 12400, posts: 1, isEmptyProfile: false, notFound: false },
+          isLoggedOutNav: false,
+          wasHidden: false,
+          hadInterstitial: false,
+          scan: { rounds: 1, expected: 1, collected: 1, stoppedBy: "expected", reachedBottom: true, hasNextPage: false },
+        };
+      }
+      if (arg.args?.[0] === "__sanghyangRunPost") {
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "tiktok",
+            postType: "tiktok_video",
+            sourceUrl: "https://www.tiktok.com/@novusjivaanyer/video/7705662298588859700",
+            postedAt: "2026-11-08T05:05:12.000Z",
+            caption: "Novus Jiva sunset view",
+            imageUrl: "https://p16-sign-sg.tiktokcdn.com/novus1.jpeg",
+            metrics: { views: 4200, likes: 150, comments: 12, shares: 8 },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  await bgRecover.hooks.handleCommand(
+    {
+      type: "START_SYNC",
+      maxPostsPerTarget: 0,
+      targets: [
+        {
+          targetKey: "comp:novus:tiktok",
+          targetType: "competitor",
+          competitorId: "20000000-0000-4000-8000-000000000001",
+          name: "Novus Jiva Anyer",
+          platform: "tiktok",
+          handle: "novusjivaanyer",
+          profileUrl: "https://www.tiktok.com/@novusjivaanyer",
+        },
+      ],
+    },
+    "http://localhost:3001",
+    { id: 2, windowId: 1, incognito: false },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stRecover = (await bgRecover.hooks.handleCommand({ type: "GET_STATE" }, "http://localhost:3001")).state;
+  assert.equal(stRecover.status, "completed", "halaman TikTok belum terhidrasi tanpa CAPTCHA wajib pulih otomatis lewat reload sopan");
+  assert.equal(recoverCalls, 2, "pulih di reload #1 -> tepat 2 kali ekstraksi profil");
+  assert.equal(bgRecover.reloadedTabs.length, 1, "reload #1 wajib memakai chrome.tabs.reload");
+  assert.ok(
+    bgRecover.scheduledDelays.some((d) => d >= 1000),
+    `reload TikTok wajib menunggu jeda sopan beberapa detik sebelum muat ulang; tercatat: ${JSON.stringify(bgRecover.scheduledDelays)}`,
+  );
+  assert.equal(stRecover.syncedPostsCount, 1);
+
+  // 3c. Halaman TikTok tetap kosong setelah maksimal 2x reload DAN tanpa CAPTCHA -> berhenti dengan galat akurat (pausedKind="error_page", BUKAN klaim palsu "captcha")
+  let stubbornCalls = 0;
+  const bgStubborn = makeBgV122({
+    onExecuteScript: (arg) => {
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        stubbornCalls++;
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          items: [],
+          profile: { followers: 12400, posts: null, isEmptyProfile: false, notFound: false },
+          isLoggedOutNav: false,
+          wasHidden: false,
+          hadInterstitial: false,
+          scan: { rounds: 2, expected: null, collected: 0, stoppedBy: "stale" },
+        };
+      }
+      return true;
+    },
+  });
+  await bgStubborn.hooks.handleCommand(
+    {
+      type: "START_SYNC",
+      maxPostsPerTarget: 0,
+      targets: [
+        {
+          targetKey: "comp:novus:tiktok",
+          targetType: "competitor",
+          competitorId: "20000000-0000-4000-8000-000000000001",
+          name: "Novus Jiva Anyer",
+          platform: "tiktok",
+          handle: "novusjivaanyer",
+          profileUrl: "https://www.tiktok.com/@novusjivaanyer",
+        },
+      ],
+    },
+    "http://localhost:3001",
+    { id: 3, windowId: 1, incognito: false },
+  );
+  await new Promise((r) => setTimeout(r, 160));
+  const stStubborn = (await bgStubborn.hooks.handleCommand({ type: "GET_STATE" }, "http://localhost:3001")).state;
+  assert.equal(stubbornCalls, 3, "halaman TikTok gagal hidrasi tanpa CAPTCHA wajib berhenti tepat setelah 1 awal + maksimal 2x muat ulang");
+  assert.equal(stStubborn.status, "needs_human_action");
+  assert.equal(stStubborn.pausedKind, "error_page", "kegagalan hidrasi tanpa CAPTCHA tidak boleh dilabeli pausedKind='captcha'");
+  assert.match(String(stStubborn.pausedReason || ""), /belum termuat penuh setelah 2x muat ulang/i);
+  assert.match(String(stStubborn.pausedReason || ""), /tidak ada CAPTCHA terlihat/i);
+
+  // 3d. Jika reload #1 memunculkan CAPTCHA terlihat sungguhan -> berhenti SEKETIKA tanpa mencoba reload #2!
+  let captchaOnReloadCalls = 0;
+  const bgCaptchaOnReload = makeBgV122({
+    onExecuteScript: (arg) => {
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        captchaOnReloadCalls++;
+        if (captchaOnReloadCalls === 1) {
+          return {
+            challenge: { blocked: false, kind: null, reason: null },
+            items: [],
+            profile: { followers: null, posts: null, isEmptyProfile: false, notFound: false },
+            isLoggedOutNav: false,
+            wasHidden: false,
+            hadInterstitial: true,
+            scan: { rounds: 1, expected: null, collected: 0, stoppedBy: "stale" },
+          };
+        }
+        return {
+          challenge: {
+            blocked: true,
+            kind: "captcha",
+            reason: "TikTok menampilkan verifikasi CAPTCHA/puzzle pada tab Chrome.",
+          },
+          items: [],
+          profile: null,
+          isLoggedOutNav: false,
+          wasHidden: false,
+          hadInterstitial: false,
+          scan: null,
+        };
+      }
+      return true;
+    },
+  });
+  await bgCaptchaOnReload.hooks.handleCommand(
+    {
+      type: "START_SYNC",
+      maxPostsPerTarget: 0,
+      targets: [
+        {
+          targetKey: "comp:novus:tiktok",
+          targetType: "competitor",
+          competitorId: "20000000-0000-4000-8000-000000000001",
+          name: "Novus Jiva Anyer",
+          platform: "tiktok",
+          handle: "novusjivaanyer",
+          profileUrl: "https://www.tiktok.com/@novusjivaanyer",
+        },
+      ],
+    },
+    "http://localhost:3001",
+    { id: 4, windowId: 1, incognito: false },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stCapReload = (await bgCaptchaOnReload.hooks.handleCommand({ type: "GET_STATE" }, "http://localhost:3001")).state;
+  assert.equal(captchaOnReloadCalls, 2, "begitu CAPTCHA sungguhan tampil saat reload #1, WAJIB berhenti seketika tanpa reload #2");
+  assert.equal(stCapReload.status, "needs_human_action");
+  assert.equal(stCapReload.pausedKind, "captcha");
+
+  // 4. probeTabInteractiveReady TIDAK boleh menganggap halaman siap saat readyState='interactive' dan hanya ada <script id="SlardarWAF"> / #tiktok-verify-ele tersembunyi
+  const runProbeInDoc = (readyState: string, bodyInnerText: string, rootChildren: ElStub[]) => {
+    const root = makeEl({ tag: "BODY", innerText: bodyInnerText, children: rootChildren });
+    const probeSb: Record<string, unknown> = {
+      document: {
+        readyState,
+        body: root,
+        querySelector: (sel: string) => root.querySelector(sel),
+        querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+      },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        getComputedStyle: (node: ElStub) => node?.computedStyle ?? { display: "block", visibility: "visible", opacity: "1" },
+      },
+      Number,
+      String,
+      Array,
+      Set,
+      Boolean,
+      RegExp,
+    };
+    return vm.runInNewContext(`(${bgRealCaptcha.hooks.probeTabInteractiveReady.toString()})()`, probeSb) as boolean;
+  };
+
+  assert.equal(
+    runProbeInDoc("interactive", "", [
+      makeEl({ tag: "SCRIPT", id: "SlardarWAF-loader", textContent: "SlardarWAF" }),
+      makeEl({
+        tag: "DIV",
+        id: "tiktok-verify-ele",
+        style: { display: "none" },
+        computedStyle: { display: "none", visibility: "visible", opacity: "1" },
+        rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+      }),
+    ]),
+    false,
+    "probeTabInteractiveReady tidak boleh pulang dini hanya karena <script id='SlardarWAF'> atau #tiktok-verify-ele tersembunyi",
+  );
+  assert.equal(
+    runProbeInDoc("interactive", "Verify to continue", [
+      makeEl({
+        tag: "DIV",
+        className: "captcha_verify_container",
+        innerText: "Drag the slider",
+        rect: { left: 400, top: 200, right: 760, bottom: 520, width: 360, height: 320 },
+      }),
+    ]),
+    true,
+    "probeTabInteractiveReady wajib mendeteksi modal CAPTCHA sungguhan yang benar-benar terlihat di viewport",
+  );
+
+  // 5. Versi ekstensi naik ke 1.2.2 dengan Extension ID tetap
+  const manifestInfo = loadExtensionManifestInfo();
+  assert.equal(manifestInfo.manifest.version, "1.2.2");
+  assert.equal(manifestInfo.extensionId, "kabomdcpiamnnncoifohknncamcddahl");
 });

@@ -242,14 +242,30 @@
       };
     }
 
+    let urlPath = url;
+    let urlHost = "";
+    try {
+      const parsedUrl = new URL(String(signals?.url || ""));
+      urlPath = parsedUrl.pathname.toLowerCase();
+      urlHost = parsedUrl.hostname.toLowerCase();
+    } catch {
+      urlPath = url;
+    }
+
     if (
-      url.includes("/accounts/login") ||
-      url.includes("/challenge/") ||
-      url.includes("/checkpoint/") ||
-      url.includes("/two_factor/") ||
-      (isTikTok && (url.includes("/login") || url.includes("/verify")))
+      urlPath.includes("/accounts/login") ||
+      urlPath.includes("/challenge/") ||
+      urlPath.includes("/checkpoint/") ||
+      urlPath.includes("/two_factor/") ||
+      (isTikTok && (urlHost === "verify.tiktok.com" || /\/login(?:\/|$)/.test(urlPath) || /\/verify(?:\/|$)/.test(urlPath)))
     ) {
-      const kind = url.includes("/challenge/") || url.includes("/checkpoint/") || url.includes("/verify") ? "captcha" : "login";
+      const kind =
+        urlPath.includes("/challenge/") ||
+        urlPath.includes("/checkpoint/") ||
+        urlHost === "verify.tiktok.com" ||
+        /\/verify(?:\/|$)/.test(urlPath)
+          ? "captcha"
+          : "login";
       return {
         blocked: true,
         kind,
@@ -266,11 +282,15 @@
       combinedText.includes("fit the puzzle") ||
       combinedText.includes("slide to complete the puzzle") ||
       combinedText.includes("puzzle verification") ||
+      combinedText.includes("select 2 objects that are the same shape") ||
+      combinedText.includes("pilih 2 objek") ||
       combinedText.includes("seret penggeser") ||
       combinedText.includes("selesaikan teka-teki") ||
       combinedText.includes("geser untuk menyelesaikan") ||
       combinedText.includes("verify to continue") ||
       combinedText.includes("verifikasi untuk melanjutkan") ||
+      combinedText.includes("verify you are human") ||
+      combinedText.includes("verifikasi bahwa anda manusia") ||
       combinedText.includes("confirm you're not a robot")
     ) {
       return {
@@ -558,6 +578,8 @@
         }
       }
       const img = anchor.querySelector("img");
+      const rawAlt = img?.getAttribute?.("alt") || img?.alt || "";
+      const imageAlt = cleanImageAltText(rawAlt);
       const overlay = extractGridOverlayNumbers(anchor);
       const postType = canonical.includes("/reel/") ? "reels" : "feed";
       const gridViews = postType === "reels" ? overlay.gridViews : null;
@@ -570,11 +592,19 @@
           gridLikes: overlay.gridLikes,
           gridComments: overlay.gridComments,
           imageUrl: img?.src && img.src.startsWith("https://") ? img.src : null,
+          ...(imageAlt ? { imageAlt } : {}),
         });
       }
       if (byKey.size >= limit) break;
     }
     return Array.from(byKey.values());
+  }
+
+  function cleanImageAltText(raw) {
+    if (typeof raw !== "string") return null;
+    const cleaned = truncateGraphemeSafe(raw.replace(/\s+/g, " "), 1000);
+    if (!cleaned || /^(?:profile picture|foto profil|avatar|photo)$/i.test(cleaned)) return null;
+    return cleaned;
   }
 
   function parseInstagramMetaDescription(metaDesc) {
@@ -743,8 +773,25 @@
     const postedAt = parseSocialDateText(postTimeEl?.getAttribute("datetime") || postTimeEl?.textContent || "", nowMs);
 
     const ogImg = doc.querySelector('meta[property="og:image"]')?.getAttribute("content") || null;
-    const domImg = doc.querySelector("article img[src], main img[src]")?.getAttribute("src") || null;
+    const domImgEl = doc.querySelector("article img[src], main img[src]");
+    const domImg = domImgEl?.getAttribute("src") || null;
     const imageUrl = [ogImg, domImg].find((u) => typeof u === "string" && u.startsWith("https://")) || null;
+
+    const altSeen = new Set();
+    const altParts = [];
+    const pushAlt = (raw) => {
+      const clean = cleanImageAltText(raw);
+      if (!clean || /profile picture|foto profil/i.test(clean) || altSeen.has(clean)) return;
+      altSeen.add(clean);
+      altParts.push(clean);
+    };
+    for (const imgNode of Array.from(doc.querySelectorAll?.("article img[alt], main img[alt]") || [])) {
+      pushAlt(imgNode?.getAttribute?.("alt") || imgNode?.alt || "");
+    }
+    if (altParts.length === 0) {
+      pushAlt(domImgEl?.getAttribute?.("alt") || domImgEl?.alt || "");
+    }
+    const imageAlt = altParts.length > 0 ? truncateGraphemeSafe(altParts.join("\n"), 1000) : null;
 
     const h1Text = doc.querySelector("article h1, main h1")?.textContent || "";
     const metaDesc = doc.querySelector('meta[name="description"]')?.getAttribute("content") || "";
@@ -784,6 +831,7 @@
       postedAt,
       caption: truncateGraphemeSafe(caption, 2000),
       imageUrl,
+      ...(imageAlt ? { imageAlt } : {}),
       metrics: {
         views,
         likes,
@@ -913,6 +961,9 @@
     }
     if (prev.ownerHandle || next.ownerHandle) {
       merged.ownerHandle = prev.ownerHandle || next.ownerHandle;
+    }
+    if (prev.imageAlt || next.imageAlt) {
+      merged.imageAlt = prev.imageAlt || next.imageAlt;
     }
     if (prev.fromFeedTap || next.fromFeedTap) {
       merged.fromFeedTap = true;

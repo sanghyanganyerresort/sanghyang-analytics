@@ -27,6 +27,7 @@ import { OUTLET_MARKET_SHARE_DATA } from "../market/pricing-benchmark";
 import {
   classifyPromoOrEvent,
   isPromoWithinRecencyWindow,
+  isUndatedWebsiteOffer,
   NOT_PROMO_CATEGORY,
   OWN_SOCIAL_POST_CATEGORY,
   PROMO_MAX_AGE_DAYS,
@@ -376,6 +377,7 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
   const activePromos = promos
     .filter((p) => {
       if (!isPromoWithinRecencyWindow(p, now, PROMO_MAX_AGE_DAYS)) return false;
+      if (isUndatedWebsiteOffer(p)) return false;
       return range ? promoInRange(p, range, now) : true;
     })
     .map((p) => {

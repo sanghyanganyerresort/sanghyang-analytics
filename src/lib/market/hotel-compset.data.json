@@ -260,7 +260,7 @@
       "roadKm": 21.4,
       "driveMinutes": 30,
       "straightKm": 18.8,
-      "address": "JL Raya Anyer Carita, Km. 140 Pasauran, Serang, Banten 42167, Pasauran, Kec. Anyar, Kabupaten Serang, Banten 42167",
+      "address": "Jl. Raya Anyer Carita KM 140, Pasauran, Kec. Anyar, Kabupaten Serang, Banten 42167",
       "mapsUrl": "https://www.google.com/maps/place/Novus+Jiva+Villa,+Resort+%26+Spa/@-6.2182816,105.8343906,17z/data=!4m9!3m8!1s0x2e422bcc4167b369:0x72e84d86701355f6!5m2!4m1!1i2!8m2!3d-6.2182816!4d105.8343906!16s%2Fg%2F11h247gj2j",
       "opened": {
         "year": 2019,
@@ -269,24 +269,38 @@
       },
       "photos": [
         {
-          "url": "https://lh3.googleusercontent.com/hrppk/ANjXD_zHduAhIPCoV43edX0WC3GaT1Xlf5EJbIJAKVB-20AEhuXHM4n-xDMShDMykDJbo0tVueHdcLj4xWQVFYMGoi88mvT2cXNw96KB_1o9Jqyz7wv5I0iTf7WiBAVleN6gVh2rXO5w0icYilygjhiMXhSWsJtY5lLbJfcL",
+          "url": "https://www.novushotels.com/img/novusjiva/contact/novus-jiva-hotel-exterior.jpg",
+          "room": "Eksterior Novus Jiva"
+        },
+        {
+          "url": "https://www.novushotels.com/img/novusjiva/rooms/standard-room/mountain-sunrise-view/img1.jpg",
           "room": "Mountain Sunrise View"
         },
         {
-          "url": "https://lh3.googleusercontent.com/hrppk/ANjXD_zYzJBo7vA3fXWOUSKZ5vWMwr0Dz8KARosByHc29TtTWP3XzVNqhLh-hlxcFSY1_rVGLfxfgtg3_AK8ij6TqCeVvEBWQB_vhnAv-npFfkcrBCnshuLyPD_EmLeRQC_GeryG2BsCxV6xWdVkzZKza2bKF8IIk4reTwvr",
+          "url": "https://www.novushotels.com/img/novusjiva/rooms/standard-room/cozy-garden-view/img1.jpg",
           "room": "Cozy Garden View"
         },
         {
-          "url": "https://lh3.googleusercontent.com/hrppk/ANjXD_wngij3bMQrfh_NDU6CRz8eSD5FavnceMuo5mMzdVuOdewUamaHnbtjIeZvv43W-nxKaKBvlmsX8uVIe2prnswITXCHuQhmHGIdk7hhB2ntrBkLwkl-KD4VaMVbOtlMf0t0vfVbbbN8iRcZYa0mPA-_GFJYE4Ps5uTVQTLytK4f-ZiIk9AhoZhzeno_ePyfYptUM5k2QH_QmanGcZMdTZUgXnsVdoVOE1sZ",
-          "room": "Suite with Mountain Sunrise View"
+          "url": "https://www.novushotels.com/img/novusjiva/rooms/standard-room/ocean-sunset-view/jiva-ocean-sunset-view-room.jpg",
+          "room": "Ocean Sunset View"
+        },
+        {
+          "url": "https://www.novushotels.com/img/novusjiva/rooms/villa/bluewave-pool-villa/bluewave-pool-villa.jpg",
+          "room": "Bluewave Pool Villa"
+        },
+        {
+          "url": "https://www.novushotels.com/img/novusjiva/rooms/villa/costa-pool-villa/costa-pool-villa-novus-jiva.jpg",
+          "room": "Costa Pool Villa"
         }
       ],
       "roomCount": 136,
-      "roomCountSource": "Halaman akomodasi resmi Novus Jiva: \"the hotel's 136 rooms\" (https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer, diperiksa ulang 14 Nov 2026); vila belum dihitung karena jumlahnya tidak dicantumkan.",
-      "compsetRole": null,
+      "roomCountSource": "Halaman akomodasi resmi Novus Jiva: \"the hotel's 136 rooms\" (https://www.novushotels.com/novusjiva/accommodation-novus-jiva-anyer, diverifikasi ulang 1 Des 2026); 5 tipe vila (51–142 m²) tidak mencantumkan jumlah unit di situs resmi.",
+      "compsetRole": "benchmark",
       "lat": -6.2182816,
       "lng": 105.8343906,
-      "excludedReason": "Resor luxury bintang 5 di lereng tebing bukit (21,4 km) dengan tarif 3,6x lipat Sanghyang, di luar segmen kompetisi langsung resor pantai bintang 4."
+      "starRating": 5,
+      "starSource": "Google Hotels bintang 5, diverifikasi ulang 1 Des 2026",
+      "distanceSource": "Google Maps (mobil) dari Sanghyang Indah Spa Resort, diukur 13 Nov 2026"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -424,7 +438,8 @@
       "photos": [],
       "roomCount": null,
       "roomCountSource": "Belum ada data: Google Hotels dan Trip.com tidak mencantumkan jumlah kamar (17 Nov 2026).",
-      "compsetRole": "benchmark",
+      "compsetRole": null,
+      "excludedReason": "Keputusan pemilik 1 Des 2026: dikeluarkan dari daftar kompetitor aktif dan digantikan oleh Novus Jiva Anyer Villa, Resort & Spa.",
       "lat": -6.0660766,
       "lng": 105.8954507,
       "distanceSource": "Rute OSRM dari Sanghyang Indah Spa Resort (17 Nov 2026); menit berkendara OSRM tidak dipakai",

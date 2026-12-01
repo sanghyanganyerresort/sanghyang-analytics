@@ -6,7 +6,7 @@ import { db } from "../../src/lib/db";
 import { createSummaryGet } from "../../src/app/api/market-intelligence/summary/route";
 import { OFFICIAL_SOCIAL_HANDLES, reviewsForOwnOutlet, socialAccountOf } from "../../src/lib/market/summary";
 import { channelFromSource, OUTLET_KEYS, type OutletKey } from "../../src/lib/market/outlet-filters";
-import { classifyPromoOrEvent, isOwnPromoItem, ownPromosForOutlet, PROMO_MAX_AGE_DAYS } from "../../src/lib/market/promo-radar";
+import { classifyPromoOrEvent, isOwnPromoItem, isUndatedWebsiteOffer, ownPromosForOutlet, PROMO_MAX_AGE_DAYS } from "../../src/lib/market/promo-radar";
 import { isPromotionType } from "../../src/lib/market/promo-type";
 import type { SnOutletInfo, SnRadarPromo } from "../../src/lib/marketing/market-intelligence-types";
 
@@ -125,11 +125,14 @@ test("A2/A4/B1/C3/C4/C16 lewat GET summary DB lokal (periode tahun ini) untuk ke
     assert.doesNotMatch(p.title, /^Just say the number|put something else on the calendar/i, `${p.competitorName}: ${p.title}`);
   }
 
-  // A4/C3/C4: promo Sanghyang dipetakan ke outlet baris sumbernya dan dipilah promo/event; media sosial ikut menjadi sumber.
+  // A4/C3/C4: promo Sanghyang dipetakan ke outlet baris sumbernya dan dipilah promo/event; penawaran situs tanpa tanggal disaring.
+  for (const p of [...data.ownPromos, ...data.competitorSocialRadar]) {
+    assert.equal(isUndatedWebsiteOffer(p), false, `penawaran situs tanpa tanggal tidak boleh tampil: ${p.competitorName} — ${p.title}`);
+  }
   const resort = ownPromosForOutlet(data.ownPromos, "resort");
-  assert.ok(resort.some((p) => p.title === "Paket Babakaran"), "Paket Babakaran (kartu situs resmi resort) tampil di Kamar & Resort");
+  assert.ok(!resort.some((p) => p.title === "Paket Babakaran" || p.title === "ROOM PROMO"), "penawaran situs tanpa tanggal tidak tampil di Kamar & Resort");
   assert.ok(!ownPromosForOutlet(data.ownPromos, "dbistro").some((p) => p.title === "Paket Babakaran"), "Paket Babakaran tidak dipindah ke D'Bistro");
-  const eat = resort.find((p) => p.title.startsWith("[REELS] Eat together"));
+  const eat = resort.find((p) => /^(\[REELS\]\s*)?Eat together/i.test(p.title));
   assert.ok(eat && classifyPromoOrEvent(eat) === "event", "dokumentasi makan bersama rombongan (gambar 2, kotak merah) tampil sebagai event");
   for (const p of data.ownPromos) assert.ok(classifyPromoOrEvent(p) !== null, `ownPromos hanya promo atau event: ${p.title}`);
   for (const key of OUTLET_KEYS) {

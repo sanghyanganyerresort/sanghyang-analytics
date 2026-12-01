@@ -62,15 +62,21 @@ test("audit pembanding Kamar & Resort: segmen tarif, tipe kamar (unit 2+ kamar t
   assert.match(marbella, /unit 2\+ kamar tidur seluas \d+–\d+ m² yang sebanding/);
   assert.match(marbella, /Skor holistik \d+\/100\./);
 
-  // My Pisita belum tentu ikut crawl CI terbaru; alasannya harus jujur terhadap data tarif yang sedang dipakai.
+  // Novus Jiva menggantikan My Pisita sejak 1 Des 2026 sebagai acuan bintang 5; alasannya harus jujur terhadap data tarif.
   const ratesData = JSON.parse(readFileSync(path.join(process.cwd(), "src/lib/market/resort-room-rates.data.json"), "utf8")) as {
     lowestByHotel: { hotelId: string }[];
   };
-  const pisitaRated = ratesData.lowestByHotel.some((h) => h.hotelId === "my_pisita_anyer");
+  const novusRated = ratesData.lowestByHotel.some((h) => h.hotelId === "novus_jiva");
+  const novus = await reasonOf("resort", "Novus Jiva Anyer Villa, Resort & Spa");
   assert.match(
-    await reasonOf("resort", "My Pisita Anyer Resort"),
-    pisitaRated ? /di bawah tarif termurah hari biasa Sanghyang/ : /Tarif OTA belum ada data/,
+    novus,
+    novusRated ? /Tarif rata-rata \d,\d kali Sanghyang, di atas tarif termurah akhir pekan Sanghyang/ : /Tarif OTA belum ada data/,
   );
+  assert.match(novus, /kelas bintang 5/);
+  assert.match(novus, /Acuan harga, tidak dihitung di pangsa pasar/);
+  const auditResort = (await auditReady).resort;
+  assert.equal(auditResort.used.some((c) => /my pisita/i.test(c.name)), false, "My Pisita tidak lagi di daftar aktif");
+  assert.equal(auditResort.excluded.some((c) => /my pisita/i.test(c.name)), true, "My Pisita tercatat di daftar keluar");
 });
 
 test("audit pembanding Sanghyang sendiri: tarif, tipe kamar, dan fasilitas dari data resmi, tanpa kata acuan", async () => {

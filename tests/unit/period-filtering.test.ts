@@ -6,14 +6,13 @@ const getSummary = createSummaryGet(async () => null);
 import { reviewsForOwnOutlet, transformMarketSummary, type SummaryRow } from "../../src/lib/market/summary";
 import { loadOwnEvidence, loadCompetitorEvidence } from "../../src/lib/market/competitor-comparison";
 import { loadFnbCompareData } from "../../src/lib/market/fnb-compare-data";
-import { mergePromoCaptures } from "../../src/lib/market/promo-radar";
+import { isUndatedWebsiteOffer, mergePromoCaptures, PROMO_MAX_AGE_DAYS } from "../../src/lib/market/promo-radar";
 import { buildKnowledgeGraph } from "../../src/lib/knowledge-graph/build";
 import { buildOutletKnowledgeContext } from "../../src/lib/knowledge-graph/context";
 import { synthesizeOutletAnalysis } from "../../src/lib/ai/market-analyst";
 import { parseDayRange, presetRange, rangeLabel } from "../../src/lib/market/date-range";
 import { OUTLET_KEYS, promosForOutlet } from "../../src/lib/market/outlet-filters";
 import { OWN_COMPETITOR_NAMES, OWN_TEAM_SOURCE } from "../../src/lib/market/own-promos";
-import { PROMO_MAX_AGE_DAYS } from "../../src/lib/market/promo-radar";
 
 const sampleRows: SummaryRow[] = [
   {
@@ -422,16 +421,35 @@ test("isolasi promo pesaing & jendela kebaruan <= 90 hari di /api/market-intelli
     }
   }
 
-  // 4. Kartu penawaran situs resmi Sanghyang tanpa tanggal tertulis (startWritten === false) tetap tampil
-  const sunsetOwn = promosForOutlet(data.ownPromos, "sunset-grill");
+  // 4. Penawaran standar situs resmi tanpa tanggal tertulis (baik Sanghyang maupun kompetitor) tidak ditampilkan di ringkasan,
+  //    sementara promo situs bertanggal tertulis dan postingan media sosial tetap tampil.
+  for (const p of [...data.ownPromos, ...data.competitorSocialRadar]) {
+    assert.equal(
+      isUndatedWebsiteOffer(p),
+      false,
+      `Penawaran situs tanpa tanggal tidak boleh tampil: ${p.competitorName} — ${p.title}`,
+    );
+  }
+  const undatedTitles = new Set([
+    "ROOM PROMO",
+    "Meeting & Outing Package",
+    "Paket Babakaran",
+    "Sunset Grill Promo",
+    "Hot Spring Refresh",
+    "Floating Breakfast",
+    "Early Bird Deal",
+    "Bike Around the Resort",
+  ]);
+  for (const p of [...data.ownPromos, ...data.competitorSocialRadar]) {
+    assert.ok(!undatedTitles.has(p.title), `Penawaran permanen situs "${p.title}" masih lolos ke ringkasan`);
+  }
   assert.ok(
-    sunsetOwn.some((p) => p.title === "Sunset Grill Promo" && p.startWritten === false),
-    "Sunset Grill Promo (situs resmi tanpa tanggal tertulis) wajib tetap tampil di ownPromos",
+    data.competitorSocialRadar.some((p) => p.platform === "website" && p.endsAt !== null),
+    "promo situs kompetitor yang bertanggal tertulis tetap tampil",
   );
-  const dspaOwn = promosForOutlet(data.ownPromos, "dspa");
   assert.ok(
-    dspaOwn.some((p) => p.title === "Hot Spring Refresh" && p.startWritten === false),
-    "Hot Spring Refresh (situs resmi tanpa tanggal tertulis) tidak boleh terhapus/tercemar postingan IG 2023",
+    data.ownPromos.some((p) => p.platform === "instagram"),
+    "promo/event media sosial Sanghyang tetap tampil",
   );
 
   // 5. Periode kustom lama (Mar 2024): hitung 90 hari mundur dari range.to sehingga postingan Mar 2024 tetap bisa ditinjau, namun Okt 2023 ditolak

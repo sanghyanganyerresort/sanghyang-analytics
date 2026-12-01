@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CalendarRange, RotateCcw } from "lucide-react";
+import { CalendarRange, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import { Bars } from "@/components/ui/bars";
 import { fmtDateShort } from "@/lib/marketing/market-intelligence-types";
 import { cn } from "@/lib/utils";
@@ -10,33 +10,42 @@ import { cn } from "@/lib/utils";
 const FIELD =
   "h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-100";
 
-const SECTIONS_WITH_VIEW = new Set(["insight-pasar", "media-sosial", "strategy"]);
+const COMPACT_FIELD =
+  "h-9 w-full min-w-0 rounded-lg border border-cream-300 bg-white px-2 text-xs text-navy-900 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-100 sm:w-[132px]";
+
+const SECTIONS_WITH_VIEW = new Set(["insight-pasar", "media-sosial", "iklan"]);
 const SECTIONS_WITH_OUTLET = new Set(["insight-pasar", "strategy"]);
+const SECTIONS_WITH_TAB = new Set(["media-sosial"]);
 
 /**
  * Menyusun parameter URL filter periode Marketing.
- * Tab Google Ads hanya memiliki satu laporan terpadu (tanpa sub-tab harian/mingguan/chat)
- * dan TikTok Ads tanpa sub-tab, sehingga parameter `lihat` lama seperti `lihat=chat` tidak ditempelkan.
+ * Tab Google Ads lama (`bagian=google`) tidak menempelkan `lihat` lama seperti `lihat=chat`,
+ * sedangkan tab Iklan terpadu (`bagian=iklan`) mempertahankan `lihat=google|tiktok` dan Media Sosial mempertahankan `tab`.
  */
 export function buildMarketingFilterParams({
   section,
   view,
   outlet,
+  tab,
   range,
 }: {
   section: string;
   view?: string | null;
   outlet?: string | null;
+  tab?: string | null;
   range?: { startDate: string; endDate: string } | null;
 }): URLSearchParams {
   const params = new URLSearchParams();
-  const normalizedSection = section || "google";
+  const normalizedSection = section || "insight-pasar";
   params.set("bagian", normalizedSection);
   if (view && SECTIONS_WITH_VIEW.has(normalizedSection)) {
     params.set("lihat", view);
   }
   if (outlet && SECTIONS_WITH_OUTLET.has(normalizedSection)) {
     params.set("outlet", outlet);
+  }
+  if (tab && SECTIONS_WITH_TAB.has(normalizedSection)) {
+    params.set("tab", tab);
   }
   if (range) {
     params.set("startDate", range.startDate);
@@ -57,25 +66,29 @@ export function hasUnappliedDateRange(
 
 /**
  * Filter periode global halaman Marketing (gaya selaras DashboardFilterBar).
- * Membaca parameter URL aktif (`bagian`, `lihat`, `outlet`) agar pilihan tab dan outlet
+ * Membaca parameter URL aktif (`bagian`, `lihat`, `outlet`, `tab`) agar pilihan tab dan outlet
  * tetap dipertahankan saat filter tanggal diterapkan atau direset di seluruh tab.
  */
 export function MarketingFilterBar({
   section,
   view,
   outlet,
+  tab,
   activeStartDate,
   activeEndDate,
   isCustomRange,
   maxDate,
+  compact = false,
 }: {
   section: string;
   view?: string;
   outlet?: string;
+  tab?: string;
   activeStartDate: string;
   activeEndDate: string;
   isCustomRange: boolean;
   maxDate: string;
+  compact?: boolean;
 }) {
   const router = useRouter();
   const currentParams = useSearchParams();
@@ -83,6 +96,7 @@ export function MarketingFilterBar({
   const [startDate, setStartDate] = useState(activeStartDate);
   const [endDate, setEndDate] = useState(activeEndDate);
   const [error, setError] = useState<string | null>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const isDirty = hasUnappliedDateRange(startDate, endDate, activeStartDate, activeEndDate);
 
   const buildBaseParams = (range?: { startDate: string; endDate: string } | null) =>
@@ -90,6 +104,7 @@ export function MarketingFilterBar({
       section: currentParams.get("bagian") ?? section,
       view: currentParams.get("lihat") ?? view,
       outlet: currentParams.get("outlet") ?? outlet,
+      tab: currentParams.get("tab") ?? tab,
       range,
     });
 
@@ -109,12 +124,123 @@ export function MarketingFilterBar({
       return;
     }
     setError(null);
+    setMobileOpen(false);
     navigate(buildBaseParams({ startDate, endDate }));
   }
 
   function handleReset() {
     setError(null);
+    setMobileOpen(false);
     navigate(buildBaseParams(null));
+  }
+
+  if (compact) {
+    return (
+      <div aria-busy={pending} className="min-w-0 max-w-full w-full space-y-1.5 sm:w-auto">
+        <div className="flex items-center justify-between gap-2 sm:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileOpen((v) => !v)}
+            aria-expanded={mobileOpen}
+            className={cn(
+              "inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full border bg-cream-50 px-3 py-1.5 text-xs font-semibold text-navy-800",
+              isDirty
+                ? "border-amber-400 ring-1 ring-amber-400"
+                : isCustomRange
+                  ? "border-navy-900"
+                  : "border-cream-300",
+            )}
+          >
+            <CalendarRange className="h-3.5 w-3.5 shrink-0 text-navy-700" aria-hidden />
+            <span className="truncate">
+              Periode: {fmtDateShort(activeStartDate)} - {fmtDateShort(activeEndDate)}
+            </span>
+            {mobileOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-navy-600" aria-hidden />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-navy-600" aria-hidden />
+            )}
+          </button>
+          {isCustomRange && (
+            <button
+              type="button"
+              onClick={handleReset}
+              className="skeuo-pill-light inline-flex h-9 shrink-0 items-center gap-1 rounded-full px-3 text-xs font-semibold"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+              Reset
+            </button>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleSubmit}
+          className={cn(
+            "min-w-0 max-w-full flex-wrap items-center gap-2 rounded-2xl border border-cream-300 bg-cream-50/90 p-2.5 sm:flex sm:rounded-full sm:px-3 sm:py-1.5 xl:flex-nowrap",
+            mobileOpen ? "flex" : "hidden sm:flex",
+          )}
+        >
+          <span className="hidden items-center gap-1.5 text-xs font-semibold text-navy-700 lg:inline-flex">
+            <CalendarRange className="h-4 w-4 text-navy-700" aria-hidden />
+            Periode
+          </span>
+          <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
+            <input
+              type="date"
+              value={startDate}
+              max={maxDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              aria-label="Dari tanggal"
+              className={COMPACT_FIELD}
+            />
+            <span className="text-xs text-navy-500">s.d.</span>
+            <input
+              type="date"
+              value={endDate}
+              max={maxDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              aria-label="Sampai tanggal"
+              className={COMPACT_FIELD}
+            />
+          </div>
+          <div className="flex w-full items-center gap-1.5 sm:w-auto">
+            <button
+              type="submit"
+              disabled={pending}
+              className={cn(
+                "skeuo-pill-dark inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-xs font-semibold hover:brightness-125 disabled:opacity-70 sm:flex-none",
+                isDirty && "ring-2 ring-amber-400 ring-offset-1",
+              )}
+            >
+              {pending ? <Bars className="h-3.5 w-3.5" /> : null}
+              {pending ? "Memuat…" : "Terapkan"}
+            </button>
+            {isCustomRange && (
+              <button
+                type="button"
+                onClick={handleReset}
+                className="skeuo-pill-light hidden h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold sm:inline-flex"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                Reset
+              </button>
+            )}
+          </div>
+        </form>
+
+        {isDirty && (
+          <p className="text-[11px] font-semibold text-amber-900 sm:text-right">
+            Perubahan tanggal belum diterapkan · tekan Terapkan
+          </p>
+        )}
+
+        {error && (
+          <p role="alert" className="text-xs font-medium text-red-700 sm:text-right">
+            {error}
+          </p>
+        )}
+      </div>
+    );
   }
 
   return (

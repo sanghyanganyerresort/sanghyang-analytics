@@ -207,13 +207,72 @@ function probeTabInteractiveReady() {
   if (rs === "loading") return false;
   const body = (document.body?.innerText || "").trim();
   if (/^please wait\.{0,3}$/i.test(body)) return false;
-  // Jangan anggap siap hanya karena <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"> ada; tunggu simpul konten/CAPTCHA nyata.
+  // Jangan anggap siap hanya karena <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"> atau kontainer CAPTCHA tersembunyi ada.
   const hasContent = Boolean(
     document.querySelector(
-      'a[href*="/p/"], a[href*="/reel/"], a[href*="/video/"], a[href*="/photo/"], [data-e2e="user-post-item"], [data-e2e="like-count"], [data-e2e="browse-like-count"], [data-e2e="photo-like-count"], [data-e2e="video-desc"], [data-e2e="browse-video-desc"], [data-e2e="photo-desc"], [data-e2e="browse-photo-desc"], [data-e2e="new-desc-span"], [data-e2e="detail-photo"], [data-e2e="photo-mode-container"], [data-e2e="browse-photo"], input[name="username"], .captcha_verify_container, .captcha-verify-container, #tiktok-verify-ele, [id*="SlardarWAF"]'
+      'a[href*="/p/"], a[href*="/reel/"], a[href*="/video/"], a[href*="/photo/"], [data-e2e="user-post-item"], [data-e2e="like-count"], [data-e2e="browse-like-count"], [data-e2e="photo-like-count"], [data-e2e="video-desc"], [data-e2e="browse-video-desc"], [data-e2e="photo-desc"], [data-e2e="browse-photo-desc"], [data-e2e="new-desc-span"], [data-e2e="detail-photo"], [data-e2e="photo-mode-container"], [data-e2e="browse-photo"], input[name="username"]'
     )
   );
-  return hasContent || (rs === "complete" && body.length > 0);
+  if (hasContent) return true;
+
+  // Hanya anggap siap karena CAPTCHA bila elemen tantangan benar-benar terlihat di viewport (bukan <script>/display:none/0x0).
+  const nonVisual = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "META", "LINK", "HEAD", "TITLE"]);
+  const captchaNodes =
+    typeof document.querySelectorAll === "function"
+      ? Array.from(
+          document.querySelectorAll(
+            '.captcha_verify_container, .captcha-verify-container, .secsdk-captcha-drag-icon, [class*="secsdk-captcha"], [class*="captcha-verify"], #captcha-verify-image, #tiktok-verify-ele, [data-e2e="captcha"], iframe[src*="captcha"], iframe[src*="verify.tiktok"], div[id*="SlardarWAF"]'
+          )
+        )
+      : [];
+  const hasVisibleCaptcha = captchaNodes.some((el) => {
+    if (!el || nonVisual.has(String(el.tagName || "").toUpperCase())) return false;
+    let cur = el;
+    let depth = 0;
+    while (cur && depth < 25) {
+      depth++;
+      if (nonVisual.has(String(cur.tagName || "").toUpperCase())) return false;
+      if (cur.hidden === true) return false;
+      if (typeof cur.getAttribute === "function") {
+        if (cur.getAttribute("hidden") !== null) return false;
+        if (String(cur.getAttribute("aria-hidden") || "").toLowerCase() === "true") return false;
+      }
+      if (cur.style && typeof cur.style === "object") {
+        const sd = String(cur.style.display || "").trim().toLowerCase();
+        const sv = String(cur.style.visibility || "").trim().toLowerCase();
+        const so = String(cur.style.opacity ?? "").trim();
+        if (sd === "none" || sv === "hidden" || sv === "collapse" || (so !== "" && Number(so) === 0)) return false;
+      }
+      if (typeof window?.getComputedStyle === "function") {
+        try {
+          const cs = window.getComputedStyle(cur);
+          if (cs) {
+            const cd = String(cs.display || "").trim().toLowerCase();
+            const cv = String(cs.visibility || "").trim().toLowerCase();
+            const co = String(cs.opacity ?? "").trim();
+            if (cd === "none" || cv === "hidden" || cv === "collapse" || (co !== "" && Number(co) === 0)) return false;
+          }
+        } catch {
+          // Abaikan node tanpa computedStyle.
+        }
+      }
+      cur = cur.parentElement || null;
+    }
+    if (typeof el.getBoundingClientRect === "function") {
+      const r = el.getBoundingClientRect();
+      if (!r || !Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) return false;
+      const vw = Number(window?.innerWidth) || 0;
+      const vh = Number(window?.innerHeight) || 0;
+      if (vw > 0 && vh > 0 && (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh)) return false;
+    }
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "IFRAME" || tag === "IMG" || tag === "CANVAS" || tag === "INPUT" || el.shadowRoot) return true;
+    const visText = typeof el.innerText === "string" ? el.innerText.trim() : "";
+    if (visText.length > 0) return true;
+    return typeof el.querySelector === "function" && Boolean(el.querySelector("iframe, img, canvas, input, button, svg"));
+  });
+
+  return hasVisibleCaptcha || (rs === "complete" && body.length > 0);
 }
 
 async function navigateAndWaitComplete(existingTabId, targetUrl, timeoutMs, navOpts) {
@@ -374,6 +433,102 @@ async function navigateWithRetry(existingTabId, targetUrl, timeoutMs, navOpts) {
     }
   }
   throw new Error("Batas waktu muat halaman terlampaui.");
+}
+
+async function reloadTabAndWaitComplete(tabId, targetUrl, timeoutMs, navOpts) {
+  if (typeof tabId !== "number" || typeof chrome?.tabs?.reload !== "function") {
+    return navigateWithRetry(tabId, targetUrl, timeoutMs, navOpts);
+  }
+  return new Promise(async (resolve, reject) => {
+    let settled = false;
+    let sawLoading = false;
+    const expectedPath = normalizeUrlComparable(targetUrl);
+    const startedAt = Date.now();
+    const interactiveMinElapsedMs =
+      typeof navOpts?.interactiveMinElapsedMs === "number" ? navOpts.interactiveMinElapsedMs : INTERACTIVE_MIN_ELAPSED_MS;
+    const interactivePollMs =
+      typeof navOpts?.interactivePollMs === "number" ? navOpts.interactivePollMs : INTERACTIVE_POLL_MS;
+    let pollTimer = null;
+
+    const cleanup = () => {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      if (pollTimer !== null) clearInterval(pollTimer);
+    };
+
+    const finishSuccess = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(tabId);
+    };
+
+    const onUpdated = (updatedTabId, info) => {
+      if (updatedTabId !== tabId) return;
+      if (info.status === "loading") {
+        sawLoading = true;
+        return;
+      }
+      if (info.status === "complete" && sawLoading) {
+        finishSuccess();
+      }
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const err = new Error("Batas waktu muat ulang halaman terlampaui.");
+      err.tabId = tabId;
+      reject(err);
+    }, timeoutMs);
+
+    try {
+      chrome.tabs.onUpdated.addListener(onUpdated);
+      await chrome.tabs.reload(tabId, { bypassCache: true });
+
+      try {
+        const immediate = await chrome.tabs.get(tabId);
+        if (sawLoading && immediate?.status === "complete") {
+          finishSuccess();
+          return;
+        }
+      } catch {
+        // Tab akan dipantau oleh listener/poll.
+      }
+
+      pollTimer = setInterval(async () => {
+        if (settled) return;
+        try {
+          const cur = await chrome.tabs.get(tabId);
+          if (cur?.status === "complete" && (sawLoading || Date.now() - startedAt >= interactivePollMs)) {
+            finishSuccess();
+            return;
+          }
+          if (Date.now() - startedAt >= interactiveMinElapsedMs && cur?.status === "loading") {
+            const curPath = normalizeUrlComparable(cur.url || "");
+            const pathMatches = !expectedPath || curPath === expectedPath || curPath.startsWith(`${expectedPath}/`);
+            if (pathMatches && typeof chrome?.scripting?.executeScript === "function") {
+              const probe = await chrome.scripting.executeScript({
+                target: { tabId },
+                func: probeTabInteractiveReady,
+              });
+              if (probe?.[0]?.result === true) {
+                finishSuccess();
+              }
+            }
+          }
+        } catch {
+          // Abaikan galat sementara saat transisi muat ulang tab.
+        }
+      }, interactivePollMs);
+    } catch (err) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    }
+  });
 }
 
 async function focusTabForHuman(tabId) {
@@ -610,6 +765,9 @@ const HEAVY_TARGET_PACING_MS = 5000;
 const HEAVY_TAB_ROTATE_THRESHOLD = 200;
 const RATE_LIMIT_COOLDOWN_MS = 35_000;
 const COOLDOWN_CHECK_STEP_MS = 1_500;
+// Jeda sopan dan batas muat ulang ketika halaman TikTok belum terhidrasi (0 video, tanpa CAPTCHA terlihat).
+const TIKTOK_UNHYDRATED_RELOAD_DELAY_MS = 3_500;
+const TIKTOK_UNHYDRATED_MAX_RELOADS = 2;
 
 function collectPlatformKnownKeys(knownPostUrls, platform) {
   if (!Array.isArray(knownPostUrls) || knownPostUrls.length === 0) return [];
@@ -683,6 +841,20 @@ function isScanGraphqlOrServerError(res) {
     res?.scan?.graphqlError === true ||
       (status !== null && (status === 403 || status >= 500)),
   );
+}
+
+function isTikTokUnhydratedZero(profileRes, platform) {
+  if (platform !== "tiktok" || !profileRes || typeof profileRes !== "object") return false;
+  if (profileRes?.challenge?.blocked) return false;
+  if (isScanLoginRequired(profileRes) || profileRes?.isLoggedOutNav) return false;
+  if (profileRes?.profile?.isEmptyProfile === true || profileRes?.profile?.notFound === true) return false;
+  const collected =
+    Array.isArray(profileRes.items) && profileRes.items.length > 0
+      ? profileRes.items.length
+      : typeof profileRes?.scan?.collected === "number"
+        ? profileRes.scan.collected
+        : 0;
+  return collected === 0;
 }
 
 function shouldRetryProfileScan(profileRes, platform) {
@@ -859,6 +1031,7 @@ function mergeScannedItem(prev, next) {
         : prev.postType || next.postType;
   const prevCap = typeof prev.caption === "string" && prev.caption.trim().length > 0 ? prev.caption : null;
   const nextCap = typeof next.caption === "string" && next.caption.trim().length > 0 ? next.caption : null;
+  const imageAlt = next.imageAlt || prev.imageAlt || null;
   return {
     ...prev,
     postType,
@@ -867,6 +1040,7 @@ function mergeScannedItem(prev, next) {
     gridComments: next.gridComments ?? prev.gridComments ?? null,
     gridShares: next.gridShares ?? prev.gridShares ?? null,
     imageUrl: next.imageUrl || prev.imageUrl || null,
+    ...(imageAlt ? { imageAlt } : {}),
     postedAt: next.postedAt || prev.postedAt || null,
     caption: nextCap ?? prevCap ?? (typeof prev.caption === "string" ? prev.caption : typeof next.caption === "string" ? next.caption : undefined),
     ownerHandle: next.ownerHandle || prev.ownerHandle || null,
@@ -1186,9 +1360,11 @@ async function processQueue() {
           break;
         }
 
-        // Pemulihan profil: aktif bila terkena rate-limit, berhenti stale dengan hasNextPage/celah parah/<95% belum mencapai bawah,
-        // atau TikTok 0 item padahal bukan profil kosong/404. Jika rate-limit terdeteksi, tunggu cooldown 35 detik bertahap,
-        // lalu tutup tab pekerja lama dan buka tab BARU agar state React/Relay 100% segar.
+        // Pemulihan profil:
+        // - Rate-limit: tunggu cooldown 35 detik bertahap lalu buka tab segar 1x.
+        // - TikTok belum terhidrasi (0 item, bukan profil kosong/404, TANPA CAPTCHA terlihat): tunggu jeda sopan lalu
+        //   muat ulang halaman maksimal TIKTOK_UNHYDRATED_MAX_RELOADS (2) kali. Jika CAPTCHA sungguhan tampil saat muat ulang,
+        //   langsung berhenti tanpa percobaan berikutnya dan serahkan ke pengguna.
         const initialExpected =
           typeof profileRes?.scan?.expected === "number"
             ? profileRes.scan.expected
@@ -1199,31 +1375,64 @@ async function processQueue() {
         const initialHasNextPage =
           typeof profileRes?.scan?.hasNextPage === "boolean" ? profileRes.scan.hasNextPage : null;
         const initialRateLimited = isScanRateLimited(profileRes);
+        const initialTikTokUnhydrated = isTikTokUnhydratedZero(profileRes, target.platform) && !initialRateLimited;
         const needProfileRetry = shouldRetryProfileScan(profileRes, target.platform);
         let profileRateLimitedAfterRetry = false;
         let targetHadRateLimit = initialRateLimited;
+        let tikTokReloadAttempts = 0;
 
         if (needProfileRetry) {
-          if (initialRateLimited) {
-            await writeState({ currentPhase: "cooldown" });
-            const stillRunning = await waitInterruptible(RATE_LIMIT_COOLDOWN_MS);
-            if (!stillRunning) break;
-            await writeState({ currentPhase: "profile" });
-          }
-
+          const maxRetryAttempts = initialTikTokUnhydrated ? TIKTOK_UNHYDRATED_MAX_RELOADS : 1;
           let retryAborted = false;
-          try {
-            await closeWorkerTab(tabId);
-            tabId = null;
-            await writeState({ workerTabId: null });
-            tabId = await navigateWithRetry(null, target.profileUrl, PROFILE_NAV_TIMEOUT_MS, navOpts);
-            await writeState({ workerTabId: tabId });
-            await chrome.tabs.update(tabId, { active: true });
 
-            const freshBeforeRetry = await readState();
-            if (freshBeforeRetry.status !== "running") {
-              retryAborted = true;
-            } else {
+          try {
+            for (let retryAttempt = 1; retryAttempt <= maxRetryAttempts; retryAttempt++) {
+              if (initialRateLimited && retryAttempt === 1) {
+                await writeState({ currentPhase: "cooldown" });
+                const stillRunning = await waitInterruptible(RATE_LIMIT_COOLDOWN_MS);
+                if (!stillRunning) {
+                  retryAborted = true;
+                  break;
+                }
+                await writeState({ currentPhase: "profile" });
+              } else if (initialTikTokUnhydrated) {
+                const stillRunning = await waitInterruptible(TIKTOK_UNHYDRATED_RELOAD_DELAY_MS);
+                if (!stillRunning) {
+                  retryAborted = true;
+                  break;
+                }
+                tikTokReloadAttempts = retryAttempt;
+              }
+
+              const useInTabReload = initialTikTokUnhydrated && retryAttempt === 1 && typeof tabId === "number";
+              if (useInTabReload) {
+                try {
+                  await chrome.tabs.update(tabId, { active: true });
+                  tabId = await reloadTabAndWaitComplete(tabId, target.profileUrl, PROFILE_NAV_TIMEOUT_MS, navOpts);
+                  await writeState({ workerTabId: tabId });
+                } catch {
+                  await closeWorkerTab(tabId);
+                  tabId = null;
+                  await writeState({ workerTabId: null });
+                  tabId = await navigateWithRetry(null, target.profileUrl, PROFILE_NAV_TIMEOUT_MS, navOpts);
+                  await writeState({ workerTabId: tabId });
+                  await chrome.tabs.update(tabId, { active: true });
+                }
+              } else {
+                await closeWorkerTab(tabId);
+                tabId = null;
+                await writeState({ workerTabId: null });
+                tabId = await navigateWithRetry(null, target.profileUrl, PROFILE_NAV_TIMEOUT_MS, navOpts);
+                await writeState({ workerTabId: tabId });
+                await chrome.tabs.update(tabId, { active: true });
+              }
+
+              const freshBeforeRetry = await readState();
+              if (freshBeforeRetry.status !== "running") {
+                retryAborted = true;
+                break;
+              }
+
               const retryRes = await runExtractorOnTab(tabId, "__sanghyangRunProfile", [
                 target.platform,
                 freshAfterNav.maxPostsPerTarget,
@@ -1232,8 +1441,15 @@ async function processQueue() {
                 { ...profileRunOpts, resetScroll: true },
               ]);
               if (retryRes?.challenge?.blocked) {
+                // CAPTCHA atau login sungguhan muncul: berhenti seketika, dilarang mengulang lagi.
                 profileRes = retryRes;
-              } else if (retryRes && Array.isArray(retryRes.items)) {
+                break;
+              }
+              if (isScanLoginRequired(retryRes)) {
+                profileRes = retryRes;
+                break;
+              }
+              if (retryRes && Array.isArray(retryRes.items)) {
                 profileRateLimitedAfterRetry = isScanRateLimited(retryRes);
                 targetHadRateLimit = targetHadRateLimit || profileRateLimitedAfterRetry;
                 const mergedByKey = new Map(
@@ -1291,6 +1507,16 @@ async function processQueue() {
                       Boolean(retryRes.scan?.reachedBottom || retryRes.scan?.stoppedBy === "expected"),
                   },
                 };
+
+                if (
+                  initialTikTokUnhydrated &&
+                  (mergedItems.length > 0 ||
+                    profileRes.profile?.notFound === true ||
+                    profileRes.profile?.isEmptyProfile === true ||
+                    profileRateLimitedAfterRetry)
+                ) {
+                  break;
+                }
               }
             }
           } catch {
@@ -1307,6 +1533,28 @@ async function processQueue() {
           if (retryAborted) break;
           if (profileRes?.challenge?.blocked) {
             await pauseOnChallenge(tabId, target, profileRes.challenge, target.profileUrl);
+            break;
+          }
+          if (
+            isScanLoginRequired(profileRes) &&
+            profileRes?.scan?.stoppedBy !== "incremental_caught_up" &&
+            profileRes?.scan?.stoppedBy !== "expected"
+          ) {
+            const platformLabel = target.platform === "tiktok" ? "TikTok" : "Instagram";
+            const statusDesc =
+              typeof profileRes?.scan?.httpErrorStatus === "number"
+                ? `HTTP ${profileRes.scan.httpErrorStatus}`
+                : "require_login";
+            await pauseOnChallenge(
+              tabId,
+              target,
+              {
+                blocked: true,
+                kind: "login",
+                reason: `${platformLabel} meminta login ulang saat membaca ${target.name} (sinyal ${statusDesc}). Masuk kembali di tab Chrome tersebut lalu klik Lanjutkan, atau klik Lewati Akun Ini.`,
+              },
+              target.profileUrl,
+            );
             break;
           }
 
@@ -1412,13 +1660,18 @@ async function processQueue() {
             (target.platform === "tiktok" && !isConfirmedEmptyTikTok));
         if (unhydratedZero) {
           const totalLabel = expectedTotal ? `${expectedTotal.toLocaleString("id-ID")} postingan` : "daftar video/postingan";
+          const reloadDesc =
+            tikTokReloadAttempts > 0 ? `${tikTokReloadAttempts}x muat ulang` : "dimuat ulang";
           await pauseOnChallenge(
             tabId,
             target,
             {
               blocked: true,
-              kind: target.platform === "tiktok" ? "captcha" : "login",
-              reason: `Profil ${target.name} belum memuat ${totalLabel} (0 postingan terbaca di tab Chrome — kemungkinan tertahan verifikasi/interstitial, mode Incognito, atau belum login). Buka tab tersebut, tunggu hingga daftar video/postingan tampil atau selesaikan verifikasi, lalu klik Lanjutkan — atau klik Lewati Akun Ini.`,
+              kind: target.platform === "tiktok" ? "error_page" : "login",
+              reason:
+                target.platform === "tiktok"
+                  ? `Halaman TikTok ${target.name} belum termuat penuh setelah ${reloadDesc} (${totalLabel} belum tampil; tidak ada CAPTCHA terlihat). Muat ulang tab TikTok tersebut secara manual atau pastikan sesi Chrome aktif lalu klik Lanjutkan, atau klik Lewati Akun Ini.`
+                  : `Profil ${target.name} belum memuat ${totalLabel} (0 postingan terbaca di tab Chrome — kemungkinan mode Incognito atau belum login). Buka tab tersebut, pastikan sudah login dan daftar postingan tampil, lalu klik Lanjutkan — atau klik Lewati Akun Ini.`,
             },
             target.profileUrl,
           );
@@ -1832,7 +2085,7 @@ async function processQueue() {
         try {
           tabId = await navigateWithRetry(cur.workerTabId, item.sourceUrl, POST_NAV_TIMEOUT_MS, navOpts);
           await writeState({ workerTabId: tabId });
-          const detailRes = await runExtractorOnTab(tabId, "__sanghyangRunPost", [
+          let detailRes = await runExtractorOnTab(tabId, "__sanghyangRunPost", [
             target.platform,
             item.sourceUrl,
             {
@@ -1847,6 +2100,44 @@ async function processQueue() {
             await pauseOnChallenge(tabId, target, detailRes.challenge, item.sourceUrl);
             targetAbortedByPauseOrStop = true;
             break;
+          }
+
+          // Jika detail TikTok belum terhidrasi (post null, tanpa CAPTCHA terlihat, dan belum ada metadata feed-tap),
+          // lakukan 1x muat ulang halaman secara sopan sebelum mencatat galat detail kosong.
+          if (
+            target.platform === "tiktok" &&
+            !detailRes?.post &&
+            !detailRes?.challenge?.blocked &&
+            !hasVerifiedScannedMetadata(item)
+          ) {
+            const stillRunning = await waitInterruptible(TIKTOK_UNHYDRATED_RELOAD_DELAY_MS);
+            if (!stillRunning) {
+              targetAbortedByPauseOrStop = true;
+              break;
+            }
+            try {
+              tabId = await reloadTabAndWaitComplete(tabId, item.sourceUrl, POST_NAV_TIMEOUT_MS, navOpts);
+              await writeState({ workerTabId: tabId });
+              const retriedDetail = await runExtractorOnTab(tabId, "__sanghyangRunPost", [
+                target.platform,
+                item.sourceUrl,
+                {
+                  gridViews: item.gridViews ?? null,
+                  gridLikes: item.gridLikes ?? null,
+                  gridComments: item.gridComments ?? null,
+                  gridShares: item.gridShares ?? null,
+                },
+                cur.allowedHandles,
+              ]);
+              if (retriedDetail) detailRes = retriedDetail;
+            } catch {
+              // Gunakan hasil detail sebelumnya bila muat ulang sementara gagal.
+            }
+            if (detailRes?.challenge?.blocked) {
+              await pauseOnChallenge(tabId, target, detailRes.challenge, item.sourceUrl);
+              targetAbortedByPauseOrStop = true;
+              break;
+            }
           }
 
           if (detailRes?.post) {
@@ -2287,11 +2578,16 @@ globalThis.__sanghyangBackgroundTestHooks = {
   HEAVY_TARGET_PACING_MS,
   HEAVY_TAB_ROTATE_THRESHOLD,
   RATE_LIMIT_COOLDOWN_MS,
+  TIKTOK_UNHYDRATED_RELOAD_DELAY_MS,
+  TIKTOK_UNHYDRATED_MAX_RELOADS,
+  probeTabInteractiveReady,
+  isTikTokUnhydratedZero,
   isCompleteFeedItem,
   shouldRetryProfileScan,
   evaluateTargetCompleteness,
   navigateAndWaitComplete,
   navigateWithRetry,
+  reloadTabAndWaitComplete,
   handleCommand,
   readState,
   writeState,
