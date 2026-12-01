@@ -210,9 +210,18 @@ export async function refreshOfficialRoomRates(options: { dry?: boolean; now?: D
   };
   const weekday = await search(dates.weekday);
   const weekend = await search(dates.weekend);
-  const anyLink = [...weekday.roomStays, ...weekend.roomStays][0]?.bookingFormLink;
-  if (!anyLink) throw new Error(`booking engine tidak menawarkan satu kamar pun untuk ${dates.weekday.checkIn} maupun ${dates.weekend.checkIn}; berkas lama dipertahankan`);
-  const bookPageUrl = await resolveBookPage(anyLink);
+  const allStays = [...weekday.roomStays, ...weekend.roomStays];
+  if (!allStays.length) throw new Error(`booking engine tidak menawarkan satu kamar pun untuk ${dates.weekday.checkIn} maupun ${dates.weekend.checkIn}; berkas lama dipertahankan`);
+  const anyLink = allStays.find((s) => typeof s.bookingFormLink === "string" && s.bookingFormLink.length > 0)?.bookingFormLink ?? null;
+  let bookPageUrl: string;
+  if (anyLink) {
+    bookPageUrl = await resolveBookPage(anyLink);
+  } else {
+    const knownBookUrl = currentFile()?.bookUrl ?? "https://sanghyang.com/book";
+    await assertRobotsAllow(new URL(knownBookUrl), "halaman booking situs resmi");
+    bookPageUrl = knownBookUrl;
+    log(`Exely Search API tidak menyertakan bookingFormLink; memakai halaman booking resmi ${bookPageUrl}`);
+  }
 
   const file = buildOfficialRoomRatesFile({
     hotelId: OWN_HOTEL_ID,

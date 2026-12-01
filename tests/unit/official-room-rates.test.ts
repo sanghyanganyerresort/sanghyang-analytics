@@ -123,6 +123,7 @@ test("kamar yang namanya tidak ada di katalog dilaporkan, alias hanya bila ekspl
 
 test("tautan sumber = halaman /book dengan parameter engine, tanpa bahasa bawaan Rusia dan atribusi kanal", () => {
   const link = roomStays.roomStays[0].bookingFormLink;
+  assert.ok(link);
   assert.match(link, /tl-lng=ru.*utm_source=connectivity-hub/);
   assert.equal(
     bookDeepLink(link, BOOK_PAGE),
@@ -238,4 +239,27 @@ test("inti pembaruan tarif resmi ada di lib; kode aplikasi tidak mengimpor skrip
   assert.deepEqual(importsScripts, [], "src/lib/ dan src/app/ tidak bergantung pada scripts/ops");
   const cli = readFileSync(path.join(root, "scripts/ops/crawl-official-room-rates.ts"), "utf8");
   assert.match(cli, /from "(?:@\/|\.\.\/\.\.\/src\/)lib\/market\/official-room-rates-refresh"/, "CLI memakai inti yang sama dengan langkah refresh");
+});
+
+test("Exely Search API dengan bookingFormLink null tetap diterima dan menyusun deep-link /book yang sah", () => {
+  const nullLinkRaw = {
+    roomStays: roomStaysFixture.response.body.roomStays.map((rs) => ({ ...rs, bookingFormLink: null })),
+  };
+  const parsed = exelyRoomStaysSchema.parse(nullLinkRaw);
+  const built = buildOfficialRoomRatesFile({
+    hotelId: "sanghyang",
+    catalogRoomNames: catalog,
+    content,
+    stays: { weekday: { ...recordedNight, response: parsed }, weekend: { ...otherSaturday, response: parsed } },
+    bookPageUrl: BOOK_PAGE,
+    observedAt: new Date("2026-12-01T03:45:00.000Z"),
+    request: REQUEST,
+  });
+  const deluxe = officialRoomRatesOf(built, "sanghyang").find((r) => r.roomName === "Sanghyang Deluxe");
+  assert.ok(deluxe);
+  assert.equal(deluxe.weekday.price, 475000);
+  assert.match(deluxe.weekday.sourceUrl, /^https:\/\/sanghyang\.com\/book\?/);
+  assert.match(deluxe.weekday.sourceUrl, /tl-date=2026-11-12/);
+  assert.match(deluxe.weekday.sourceUrl, /tl-room=5004758/);
+  assert.equal(deluxe.weekend.sourceUrl, BOOK_PAGE);
 });

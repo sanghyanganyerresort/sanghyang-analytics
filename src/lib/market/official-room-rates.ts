@@ -48,7 +48,7 @@ const exelyRoomStay = z.object({
   total: z.object({ priceBeforeTax: z.number(), taxAmount: z.number() }),
   includedServices: z.array(z.object({ id: z.string(), mealPlanCode: z.string().nullable() })).nullable(),
   mealPlanCode: z.string().nullable(),
-  bookingFormLink: z.url(),
+  bookingFormLink: z.url().nullable().optional().default(null),
 });
 export const exelyRoomStaysSchema = z.object({ roomStays: z.array(exelyRoomStay) });
 export type ExelyRoomStays = z.infer<typeof exelyRoomStaysSchema>;
@@ -118,7 +118,7 @@ export interface EngineOffer {
   breakfastIncluded: boolean | null;
   mealPlanCode: string | null;
   roomsLeft: number;
-  bookingFormLink: string;
+  bookingFormLink: string | null;
 }
 
 export interface SkippedOffer {
@@ -173,7 +173,7 @@ export function engineOffers(response: ExelyRoomStays, content: ExelyPropertyCon
       breakfastIncluded: breakfastFromMealPlan(rs.mealPlanCode, (rs.includedServices ?? []).map((s) => s.mealPlanCode)),
       mealPlanCode: rs.mealPlanCode,
       roomsLeft: rs.availability,
-      bookingFormLink: rs.bookingFormLink,
+      bookingFormLink: rs.bookingFormLink ?? null,
     });
   }
   return { offers, skipped };
@@ -227,14 +227,32 @@ export function mapEngineRooms(
 /**
  * Tautan engine dipindah ke halaman booking yang dituju pengalihannya (/book), dengan parameter kamar, tarif, tanggal,
  * dan okupansi yang sama. `dateOnly` membuang kamar dan rate plan (untuk kamar yang tidak ditawarkan pada tanggal itu).
+ * Bila Exely mengembalikan `bookingFormLink: null`, susun tautan /book dari parameter permintaan yang sah.
  */
-export function bookDeepLink(bookingFormLink: string, bookPageUrl: string, dateOnly = false): string {
-  const link = new URL(bookingFormLink);
+export function bookDeepLink(
+  bookingFormLink: string | null,
+  bookPageUrl: string,
+  dateOnly = false,
+  fallback?: { checkIn: string; adults: number; nights: number; roomTypeId?: string; ratePlanId?: string },
+): string {
   const page = new URL(bookPageUrl);
-  for (const key of [...new Set(link.searchParams.keys())]) {
-    if (DROPPED_LINK_PARAM(key) || (dateOnly && OFFER_LINK_PARAMS.has(key))) link.searchParams.delete(key);
+  if (bookingFormLink) {
+    const link = new URL(bookingFormLink);
+    for (const key of [...new Set(link.searchParams.keys())]) {
+      if (DROPPED_LINK_PARAM(key) || (dateOnly && OFFER_LINK_PARAMS.has(key))) link.searchParams.delete(key);
+    }
+    return `${page.origin}${page.pathname}?${link.searchParams}`;
   }
-  return `${page.origin}${page.pathname}?${link.searchParams}`;
+  if (!fallback) return `${page.origin}${page.pathname}`;
+  const params = new URLSearchParams({
+    "tl-cur": RATE_CURRENCY,
+    "tl-adults": String(fallback.adults),
+    "tl-nights": String(fallback.nights),
+    "tl-date": fallback.checkIn,
+  });
+  if (!dateOnly && fallback.roomTypeId) params.set("tl-room", fallback.roomTypeId);
+  if (!dateOnly && fallback.ratePlanId) params.set("tl-offer", fallback.ratePlanId);
+  return `${page.origin}${page.pathname}?${params}`;
 }
 
 // ---------- berkas data ----------
@@ -380,7 +398,13 @@ export function buildOfficialRoomRatesFile(input: OfficialCrawlInput): OfficialR
         mealPlanCode: best.mealPlanCode,
         roomsLeft: best.roomsLeft,
         unavailableReason: null,
-        sourceUrl: bookDeepLink(best.bookingFormLink, input.bookPageUrl),
+        sourceUrl: bookDeepLink(best.bookingFormLink, input.bookPageUrl, false, {
+          checkIn: stay.checkIn,
+          adults: stay.adults,
+          nights: OTA_LAYER_NIGHTS,
+          roomTypeId: best.engineRoomTypeId,
+          ratePlanId: best.ratePlanId,
+        }),
       };
     }
     const anyOffer = offers[0];
@@ -394,7 +418,13 @@ export function buildOfficialRoomRatesFile(input: OfficialCrawlInput): OfficialR
       mealPlanCode: null,
       roomsLeft: null,
       unavailableReason: `Tidak ditawarkan booking engine untuk check-in ${stay.checkIn}, ${OTA_LAYER_NIGHTS} malam, ${stay.adults} dewasa (kamar habis atau tidak dijual untuk tanggal itu)`,
-      sourceUrl: anyOffer ? bookDeepLink(anyOffer.bookingFormLink, input.bookPageUrl, true) : input.bookPageUrl,
+      sourceUrl: anyOffer
+        ? bookDeepLink(anyOffer.bookingFormLink, input.bookPageUrl, true, {
+            checkIn: stay.checkIn,
+            adults: stay.adults,
+            nights: OTA_LAYER_NIGHTS,
+          })
+        : input.bookPageUrl,
     };
   };
 
