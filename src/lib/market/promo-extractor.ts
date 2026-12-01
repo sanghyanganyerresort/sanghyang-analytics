@@ -189,61 +189,186 @@ async function askGemini(prompt: string, image: { data: string; mimeType: string
   return res.text ?? "";
 }
 
-/** Baca postingan Instagram pesaing yang belum dibaca; kembalikan ringkasan hitungan. */
-export async function classifyRawPosts(limit = MAX_PER_RUN): Promise<{ checked: number; promos: number; notPromos: number; failures: string[] }> {
-  const { db } = await import("../db");
+export interface StoredSocialPostContent {
+  caption: string;
+  imageUrl: string | null;
+}
+
+const GENERIC_POST_TITLE_RE = /^postingan\s+(?:instagram|tiktok)$/i;
+
+/**
+ * Membaca caption & imageUrl postingan media sosial langsung dari kolom `description` (JSON hasil sinkronisasi
+ * ekstensi Chrome/Graph API atau teks biasa) dan kolom `imageUrl` di basis data, tanpa membuka Instagram lewat Puppeteer.
+ */
+export function extractStoredPostContent(row: {
+  description: string | null;
+  title?: string | null;
+  imageUrl: string | null;
+}): StoredSocialPostContent {
+  let caption = "";
+  let imageUrl = typeof row.imageUrl === "string" && row.imageUrl.trim().startsWith("https://") ? row.imageUrl.trim() : null;
+  const rawDesc = typeof row.description === "string" ? row.description.trim() : "";
+
+  if (rawDesc.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawDesc) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (typeof parsed.caption === "string" && parsed.caption.trim()) {
+          caption = parsed.caption.trim();
+        }
+        if (!imageUrl && typeof parsed.imageUrl === "string" && parsed.imageUrl.trim().startsWith("https://")) {
+          imageUrl = parsed.imageUrl.trim();
+        }
+      }
+    } catch {
+      // ZERO-FALLBACK: deskripsi berawalan '{' yang bukan JSON valid diperlakukan sebagai teks biasa.
+      caption = rawDesc;
+    }
+  } else if (rawDesc) {
+    caption = rawDesc;
+  }
+
+  if (!caption && typeof row.title === "string") {
+    const cleanTitle = row.title.trim();
+    if (cleanTitle && !GENERIC_POST_TITLE_RE.test(cleanTitle)) {
+      caption = cleanTitle;
+    }
+  }
+
+  return { caption: stripLoneSurrogates(caption), imageUrl };
+}
+
+export interface ClassifyRawPostsDbClient {
+  competitorPromotion: {
+    findMany(args: {
+      where: { category: string; sourceUrl: { not: null } };
+      select: {
+        id: true;
+        sourceUrl: true;
+        title: true;
+        description: true;
+        imageUrl: true;
+        startsAt: true;
+        version: true;
+        competitor: { select: { name: true } };
+      };
+      orderBy: { startsAt: "desc" };
+      take: number;
+    }): Promise<
+      Array<{
+        id: string;
+        sourceUrl: string | null;
+        title: string;
+        description: string | null;
+        imageUrl: string | null;
+        startsAt: Date;
+        version: number;
+        competitor: { name: string };
+      }>
+    >;
+    updateMany(args: { where: { id: string; version: number }; data: Record<string, unknown> }): Promise<{ count: number }>;
+  };
+}
+
+export interface ClassifyRawPostsDeps {
+  dbClient?: ClassifyRawPostsDbClient;
+  askGemini?: (prompt: string, image: { data: string; mimeType: string } | null) => Promise<string>;
+  fetchImage?: (url: string) => Promise<{ data: string; mimeType: string } | null>;
+}
+
+async function defaultFetchPosterImage(url: string): Promise<{ data: string; mimeType: string } | null> {
+  const res = await fetchAman(url);
+  if (!res.ok) return null;
+  const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim() ?? "image/jpeg";
+  if (!mimeType.startsWith("image/")) return null;
+  return { data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType };
+}
+
+/**
+ * Baca postingan media sosial pesaing yang belum diklasifikasi langsung dari caption + imageUrl tersimpan di DB
+ * (tanpa meluncurkan Puppeteer ke login wall Instagram); kembalikan ringkasan hitungan.
+ */
+export async function classifyRawPosts(
+  limit = MAX_PER_RUN,
+  deps: ClassifyRawPostsDeps = {},
+): Promise<{ checked: number; promos: number; notPromos: number; failures: string[] }> {
+  const dbClient = deps.dbClient ?? ((await import("../db")).db as unknown as ClassifyRawPostsDbClient);
+  const ask = deps.askGemini ?? askGemini;
+  const loadImage = deps.fetchImage ?? defaultFetchPosterImage;
   const { Prisma } = await import("@prisma/client");
-  const rows = await db.competitorPromotion.findMany({
+
+  const rows = await dbClient.competitorPromotion.findMany({
     where: { category: SOCIAL_POST_CATEGORY, sourceUrl: { not: null } },
-    select: { id: true, sourceUrl: true, startsAt: true, version: true, competitor: { select: { name: true } } },
+    select: {
+      id: true,
+      sourceUrl: true,
+      title: true,
+      description: true,
+      imageUrl: true,
+      startsAt: true,
+      version: true,
+      competitor: { select: { name: true } },
+    },
     orderBy: { startsAt: "desc" },
     take: limit,
   });
   const result = { checked: 0, promos: 0, notPromos: 0, failures: [] as string[] };
   if (!rows.length) return result;
-  const puppeteer = (await import("puppeteer")).default;
-  const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=id-ID"] });
-  try {
-    const page = await browser.newPage();
-    for (const row of rows) {
-      try {
-        const post = await readPost(page, row.sourceUrl!);
-        if (post.blocked) throw new Error("Instagram meminta login");
-        let image: { data: string; mimeType: string } | null = null;
-        if (post.image) {
-          const res = await fetchAman(post.image);
-          if (res.ok) image = { data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType: res.headers.get("content-type")?.split(";")[0] ?? "image/jpeg" };
-        }
-        const parsed = parseExtraction(await askGemini(buildPrompt(row.competitor.name, post.caption, row.startsAt), image), row.startsAt, post.caption);
-        if (!parsed) throw new Error("jawaban Gemini tidak valid");
-        const days = promoDayRange(parsed.startsAt, parsed.endsAt);
-        const data = parsed.isPromo
-          ? {
-              category: parsed.category,
-              kind: parsed.kind,
-              details: parsed.details,
-              terms: parsed.terms,
-              title: parsed.title,
-              description: `${parsed.summary}${parsed.ourVersion ? `${OUR_VERSION_MARKER}${parsed.ourVersion}` : ""}`,
-              startsAt: days.startsAt ?? row.startsAt,
-              endsAt: days.endsAt,
-              price: parsed.price === null ? null : new Prisma.Decimal(parsed.price),
-              discount: parsed.discountPercent === null ? null : new Prisma.Decimal(parsed.discountPercent),
-              source: EXTRACTED_SOURCE,
-              imageUrl: post.image,
-            }
-          : { category: NOT_PROMO_CATEGORY, description: truncateText(stripLoneSurrogates(post.caption), 500) || null };
-        const r = await db.competitorPromotion.updateMany({ where: { id: row.id, version: row.version }, data: { ...data, version: { increment: 1 } } });
-        if (r.count !== 1) throw new Error("OCC conflict");
-        result.checked++;
-        if (parsed.isPromo) result.promos++;
-        else result.notPromos++;
-      } catch (error) {
-        result.failures.push(`${row.competitor.name}: ${(error as Error).message}`);
+
+  for (const row of rows) {
+    try {
+      const stored = extractStoredPostContent(row);
+      if (!stored.caption && !stored.imageUrl) {
+        throw new Error("caption dan gambar belum tersimpan di basis data (sinkronkan ulang via ekstensi Chrome)");
       }
+      let image: { data: string; mimeType: string } | null = null;
+      if (stored.imageUrl) {
+        try {
+          image = await loadImage(stored.imageUrl);
+        } catch (imgErr) {
+          // ZERO-FALLBACK: URL CDN gambar media sosial kedaluwarsa boleh dilewati hanya bila caption teks asli di DB tersedia.
+          if (!stored.caption) {
+            throw new Error(`gambar poster tidak dapat diunduh dan caption kosong (${(imgErr as Error).message})`);
+          }
+        }
+      }
+      if (!stored.caption && !image) {
+        throw new Error("gambar poster tidak dapat diunduh dan caption kosong");
+      }
+      const parsed = parseExtraction(
+        await ask(buildPrompt(row.competitor.name, stored.caption, row.startsAt), image),
+        row.startsAt,
+        stored.caption,
+      );
+      if (!parsed) throw new Error("jawaban klasifikasi tidak valid");
+      const days = promoDayRange(parsed.startsAt, parsed.endsAt);
+      const data = parsed.isPromo
+        ? {
+            category: parsed.category,
+            kind: parsed.kind,
+            details: parsed.details,
+            terms: parsed.terms,
+            title: parsed.title,
+            description: `${parsed.summary}${parsed.ourVersion ? `${OUR_VERSION_MARKER}${parsed.ourVersion}` : ""}`,
+            startsAt: days.startsAt ?? row.startsAt,
+            endsAt: days.endsAt,
+            price: parsed.price === null ? null : new Prisma.Decimal(parsed.price),
+            discount: parsed.discountPercent === null ? null : new Prisma.Decimal(parsed.discountPercent),
+            source: EXTRACTED_SOURCE,
+            imageUrl: stored.imageUrl,
+          }
+        : { category: NOT_PROMO_CATEGORY, description: truncateText(stripLoneSurrogates(stored.caption), 500) || null };
+      const r = await dbClient.competitorPromotion.updateMany({
+        where: { id: row.id, version: row.version },
+        data: { ...data, version: { increment: 1 } },
+      });
+      if (r.count !== 1) throw new Error("OCC conflict");
+      result.checked++;
+      if (parsed.isPromo) result.promos++;
+      else result.notPromos++;
+    } catch (error) {
+      result.failures.push(`${row.competitor.name}: ${(error as Error).message}`);
     }
-  } finally {
-    await browser.close();
   }
   return result;
 }

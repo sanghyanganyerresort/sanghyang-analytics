@@ -238,13 +238,13 @@ export function taggingOutcome(r: { attempted: number; checked: number; tagged: 
   };
 }
 
-/** listed = rilis yang dikembalikan BPS WebAPI; saved = yang judulnya terurai dan tersimpan. */
+/** listed = kandidat rilis TPK yang ditemukan di BPS Banten; saved = yang judulnya terurai dan tersimpan. */
 export function macroOutcome(r: { saved: number; listed: number; skippedReason?: string }): StepOutcome {
   if (r.skippedReason) {
-    const detail = /BPS_WEBAPI_KEY/.test(r.skippedReason)
-      ? "Kunci BPS WebAPI belum diisi; TPK terakhir yang tersimpan tetap dipakai beserta bulannya."
-      : "Rilis TPK baru tidak dicari; TPK terakhir yang tersimpan tetap dipakai beserta bulannya.";
-    return skippedOutcome(detail, `TPK BPS dilewati: ${r.skippedReason}`);
+    return skippedOutcome(
+      "Rilis TPK baru tidak dicari; TPK terakhir yang tersimpan tetap dipakai beserta bulannya.",
+      `TPK BPS dilewati: ${r.skippedReason}`,
+    );
   }
   if (r.listed === 0) return skippedOutcome("BPS belum memuat rilis TPK hotel bintang Banten; TPK terakhir yang tersimpan tetap dipakai.");
   if (r.saved === 0) {

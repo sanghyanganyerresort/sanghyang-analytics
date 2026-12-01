@@ -23,6 +23,8 @@ export interface SocialExtensionTargetProgress {
   collected?: number;
   profileCollected?: number | null;
   expected?: number | null;
+  dbKnownCount?: number | null;
+  incrementalCaughtUp?: boolean;
   saved?: number;
   reelsAdded?: number;
   skippedKnown?: number;
@@ -30,6 +32,9 @@ export interface SocialExtensionTargetProgress {
   hasNextPage?: boolean | null;
   reachedBottom?: boolean;
   rateLimited?: boolean;
+  httpErrorStatus?: number | null;
+  requireLogin?: boolean;
+  graphqlError?: boolean;
   stoppedBy?: string | null;
   status?:
     | "running"
@@ -124,6 +129,7 @@ export interface ExtensionTargetItem {
   handle?: string;
   name?: string;
   profileUrl?: string;
+  dbKnownCount?: number;
 }
 
 interface ExtensionMeta {
@@ -507,10 +513,14 @@ async function detectOnce(forceReloadMeta = false): Promise<boolean> {
       }
       return true;
     }
-    publish({ checking: false, extensionInstalled: false });
+    publish({ checking: false, extensionInstalled: false, requiredVersion: expectedVersion });
     return false;
   } catch {
-    publish({ checking: false, extensionInstalled: false });
+    publish({
+      checking: false,
+      extensionInstalled: false,
+      requiredVersion: snapshot.meta?.extensionVersion ?? null,
+    });
     return false;
   }
 }
@@ -607,6 +617,13 @@ export function formatExtensionTargetCounts(item: SocialExtensionTargetProgress)
   }
   if (typeof item.skippedKnown === "number" && item.skippedKnown > 0) {
     parts.push(`${fmtIdInt(item.skippedKnown)} sudah di DB`);
+  }
+  if (
+    typeof item.dbKnownCount === "number" &&
+    item.dbKnownCount > 0 &&
+    (item.incrementalCaughtUp === true || item.stoppedBy === "incremental_caught_up")
+  ) {
+    parts.push(`arsip DB ${fmtIdInt(item.dbKnownCount)}`);
   }
   return parts.join(" · ");
 }
@@ -762,6 +779,23 @@ export function classifyExtensionTargetStatus(item: SocialExtensionTargetProgres
   const hasMorePagesConfirmed = item.hasNextPage === true;
   const reachedBottom = item.reachedBottom === true || status === "bottom_reached";
   const canClaimBottomReached = reachedBottom && !hasSevereUnderCollection && !hasMorePagesConfirmed;
+  const dbKnownCount =
+    typeof item.dbKnownCount === "number" && Number.isFinite(item.dbKnownCount) && item.dbKnownCount > 0
+      ? Math.floor(item.dbKnownCount)
+      : 0;
+  const isIncrementalCaughtUp =
+    item.incrementalCaughtUp === true ||
+    item.stoppedBy === "incremental_caught_up" ||
+    status === "incremental" ||
+    status === "complete";
+  const combinedDbCoverage =
+    effectiveCount !== null ? Math.max(effectiveCount, dbKnownCount) : dbKnownCount > 0 ? dbKnownCount : null;
+  const dbCoversTarget =
+    typeof item.expected === "number" &&
+    item.expected > 0 &&
+    dbKnownCount > 0 &&
+    combinedDbCoverage !== null &&
+    combinedDbCoverage >= Math.floor(item.expected * 0.95);
 
   if (status === "running") {
     return { kind: "running", label: "Memeriksa…", className: "bg-sky-100 text-sky-900", isIssue: false, isBottomReached: false };
@@ -780,6 +814,17 @@ export function classifyExtensionTargetStatus(item: SocialExtensionTargetProgres
   }
   if (status === "empty") {
     return { kind: "empty", label: "Kosong", className: "bg-cream-200 text-navy-700", isIssue: false, isBottomReached: false };
+  }
+
+  // Sinkronisasi inkremental yang berhenti di watermark arsip DB atau akun yang sudah >=95% lengkap di DB.
+  if (isIncrementalCaughtUp || (dbCoversTarget && hasSignificantGap)) {
+    return {
+      kind: "ok",
+      label: "Lengkap (inkremental)",
+      className: "bg-emerald-100 text-emerald-800",
+      isIssue: false,
+      isBottomReached: false,
+    };
   }
 
   // Jangan pernah melabeli Lengkap atau Batas bawah saat cakupan <50% pada akun besar (>=50) atau server masih punya halaman berikutnya.
@@ -936,9 +981,38 @@ export const socialExtensionClient = {
   cancelSync: async () => {
     const extId = snapshot.meta?.extensionId;
     if (!extId) return;
-    const res = await callExtension<{ ok?: boolean; state?: SocialExtensionState }>(extId, { type: "CANCEL_SYNC" });
+    const prevRunId = activeRunId ?? snapshot.state?.syncRunId ?? null;
+    const res = await callExtension<{
+      ok?: boolean;
+      cancelledRunId?: string | null;
+      finalizedOnServer?: boolean;
+      state?: SocialExtensionState;
+    }>(extId, { type: "CANCEL_SYNC" });
+    const runIdToClose = res?.cancelledRunId ?? prevRunId;
     activeRunId = null;
     if (res?.ok && res.state) publish({ state: res.state });
+    if (runIdToClose && !res?.finalizedOnServer) {
+      try {
+        const closeRes = await fetch("/api/marketing-sosmed/browser-sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            syncRunId: runIdToClose,
+            finalizeRun: true,
+            cancelled: true,
+            posts: [],
+            errors: ["Sinkronisasi dibatalkan pengguna."],
+          }),
+        });
+        if (!closeRes.ok) {
+          publish({ error: `Gagal menutup sesi sinkronisasi di server (HTTP ${closeRes.status}).` });
+        }
+      } catch (err) {
+        publish({
+          error: err instanceof Error ? err.message : "Gagal menutup sesi sinkronisasi di server.",
+        });
+      }
+    }
   },
   flushPending: async () => {
     const extId = snapshot.meta?.extensionId;

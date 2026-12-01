@@ -6,7 +6,13 @@ import { getReviewTargets } from "./competitor-repository";
 import type { CompetitorMenu } from "./competitor-menu";
 import type { ReviewTopics } from "./competitor-comparison";
 import { PROFILE_CRAWLER_UA } from "./official-pages";
-import { parseMapsRating, parseMapsReviewCard, parseMapsReviewCount, type MapsReviewCard } from "./outlet-ratings";
+import {
+  mapsBrowserLaunchOptions,
+  parseMapsRating,
+  parseMapsReviewCard,
+  parseMapsReviewCount,
+  type MapsReviewCard,
+} from "./outlet-ratings";
 import { parseTopicChips } from "./review-topics";
 
 export type ReviewTarget = {
@@ -415,10 +421,7 @@ export async function scrapeReviewsFromGoogle(target: ReviewTarget, baseDate = n
 
 async function launchReviewBrowser(): Promise<Browser> {
   const puppeteer = (await import("puppeteer")).default;
-  return puppeteer.launch({
-    headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=id-ID"],
-  });
+  return puppeteer.launch(mapsBrowserLaunchOptions());
 }
 
 /** true bila `short` adalah teks kartu yang terpotong ("…") dari ulasan yang sama dengan `full`. */
@@ -610,7 +613,7 @@ export function venueReviewTargets(
 }
 
 /** Mendukung format koma Indonesia ("4,6") maupun titik Inggris ("4.6") bila Google mengabaikan hl=id. */
-function parseMapsRatingFlexible(text: string): number | null {
+export function parseMapsRatingFlexible(text: string): number | null {
   const fromId = parseMapsRating(text);
   if (fromId !== null) return fromId;
   const line = text.split("\n").map((l) => l.trim()).find((l) => /^[1-5][.,]\d$/.test(l));
@@ -618,7 +621,7 @@ function parseMapsRatingFlexible(text: string): number | null {
 }
 
 /** Menormalisasi label bintang kartu Maps ("5 stars", "4 out of 5 stars", "5/5") agar cocok dengan parseMapsReviewCard. */
-function normalizeMapsStars(stars: string): string {
+export function normalizeMapsStars(stars: string): string {
   const trimmed = stars.trim();
   if (/^[1-5]\s*bintang/i.test(trimmed)) return trimmed;
   const m = trimmed.match(/^([1-5])(?:\.0)?(?:\s*(?:stars?|out of 5|\/5))/i) ?? trimmed.match(/^([1-5])\/5$/);
@@ -675,7 +678,23 @@ export function validateVenueMapsRead(
 const VENUE_RATING_TIMEOUT_MS = 30_000;
 const VENUE_TAB_TIMEOUT_MS = 15_000;
 const VENUE_CARDS_TIMEOUT_MS = 15_000;
-const VENUE_TAB_SELECTOR = 'button[role="tab"][aria-label*="Ulasan"], button[role="tab"][aria-label*="Reviews"]';
+const VENUE_OVERVIEW_CARDS_TIMEOUT_MS = 4_000;
+export const VENUE_TAB_SELECTOR = 'button[role="tab"][aria-label*="Ulasan"], button[role="tab"][aria-label*="Reviews"]';
+
+export interface VenueReviewsPanelState {
+  tabSelected: boolean;
+  hasSortOrSearch: boolean;
+  hasSummaryBlock: boolean;
+  hasCards: boolean;
+}
+
+/**
+ * Panel tab Ulasan dianggap siap bila tab terpilih, kartu tampil, dan kontrol atau ringkasan tab Ulasan sudah terpasang.
+ * Tempat berulasan sedikit kadang tidak menampilkan tombol Urutkan/Telusuri, tetapi tetap memuat blok ringkasan.
+ */
+export function isVenueReviewsPanelReady(state: VenueReviewsPanelState): boolean {
+  return state.tabSelected && state.hasCards && (state.hasSortOrSearch || state.hasSummaryBlock);
+}
 
 export type RawVenueMapsCard = Omit<MapsReviewCard, "author"> & { author?: string };
 
@@ -705,7 +724,7 @@ async function extractDomMapsCards(page: Page): Promise<RawVenueMapsCard[]> {
   );
 }
 
-async function readVenueMapsPage(page: Page, mapsUrl: string): Promise<{ page: VenueMapsPage; fromTab: boolean }> {
+export async function readVenueMapsPage(page: Page, mapsUrl: string): Promise<{ page: VenueMapsPage; fromTab: boolean }> {
   await page.goto(`${mapsUrl}${mapsUrl.includes("?") ? "&" : "?"}hl=id`, { waitUntil: "domcontentloaded" });
   const rating = await page.waitForSelector("div.F7nice", { timeout: VENUE_RATING_TIMEOUT_MS }).then(() => true, () => false);
   if (!rating) return { page: { ratingBlock: null, tabOpened: false, chipLabels: [], cards: [] }, fromTab: false };
@@ -714,6 +733,7 @@ async function readVenueMapsPage(page: Page, mapsUrl: string): Promise<{ page: V
   if (!tab) return { page: { ratingBlock, tabOpened: false, chipLabels: [], cards: [] }, fromTab: false };
 
   // Rekam kartu ulasan asli yang sudah tampil di panel Ringkasan sebelum klik tab Ulasan mengganti DOM.
+  await page.waitForSelector("div.jftiEf", { timeout: VENUE_OVERVIEW_CARDS_TIMEOUT_MS }).catch(() => null);
   const overviewCards = await extractDomMapsCards(page);
 
   const waitReviewsPanel = () =>
@@ -721,13 +741,17 @@ async function readVenueMapsPage(page: Page, mapsUrl: string): Promise<{ page: V
       .waitForFunction(
         (tabSel: string) => {
           const t = document.querySelector(tabSel);
-          if (!t || t.getAttribute("aria-selected") !== "true") return false;
-          // Panel Ringkasan juga memuat kartu div.jftiEf; tombol Urutkan/Telusuri hanya muncul setelah panel tab Ulasan selesai dimuat.
-          const panelMounted = Boolean(
+          const tabSelected = Boolean(t && t.getAttribute("aria-selected") === "true");
+          if (!tabSelected) return false;
+          // Panel Ringkasan juga memuat kartu div.jftiEf; tombol Urutkan/Telusuri atau blok ringkasan Ulasan menandakan panel tab Ulasan sudah terpasang.
+          const hasSortOrSearch = Boolean(
             document.querySelector('button[aria-label*="Urutkan"], button[aria-label*="Sort"], button[aria-label*="Telusuri ulasan"], button[aria-label*="Search reviews"], div[role="radiogroup"]'),
           );
+          const hasSummaryBlock = Boolean(
+            document.querySelector('div.fontDisplayLarge, table[aria-label], button[aria-label*="Tulis ulasan"], button[aria-label*="Write a review"]'),
+          );
           const hasCards = document.querySelectorAll("div.jftiEf .kvMYJc, div.jftiEf .fzvQIb").length > 0;
-          return panelMounted && hasCards;
+          return hasCards && (hasSortOrSearch || hasSummaryBlock);
         },
         { timeout: VENUE_CARDS_TIMEOUT_MS },
         VENUE_TAB_SELECTOR,

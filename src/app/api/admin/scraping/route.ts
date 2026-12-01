@@ -94,6 +94,8 @@ export function createAdminScrapingHandlers({
       forceDynamicRefresh: true,
       include14NightRoomRates: true,
     }),
+  syncCompetitorSocialPromoEvents,
+  scrapeWebsitePromos,
   checkAccess,
 }: {
   runNewsNow?: RunNewsNow;
@@ -103,6 +105,8 @@ export function createAdminScrapingHandlers({
   ensureNewsSource?: () => Promise<void>;
   githubActions?: GithubActions;
   runFullRefresh?: () => Promise<FullRefreshResult>;
+  syncCompetitorSocialPromoEvents?: () => Promise<unknown>;
+  scrapeWebsitePromos?: () => Promise<unknown>;
   checkAccess?: MarketingApiAccessGuard;
 } = {}) {
   // ponytail: status di memori proses; hilang bila aplikasi lokal ditutup, cukup untuk satu komputer.
@@ -299,15 +303,31 @@ export function createAdminScrapingHandlers({
         }
       }
 
-      if (job === "website" || job === "promos") {
+      if (job === "promos") {
         try {
-          const { scrapeWebsitePromos } = await import("@/lib/market/website-promos");
-          const stats = await scrapeWebsitePromos();
+          const runPromos =
+            syncCompetitorSocialPromoEvents ??
+            (await import("@/lib/market/sync-social-promos")).syncCompetitorSocialPromoEvents;
+          const stats = await runPromos();
           invalidateMarketRefreshCaches();
-          return Response.json({ job, status: "success", stats }, { status: 200 });
+          return Response.json({ job: "promos", status: "success", stats }, { status: 200 });
+        } catch (error) {
+          console.error("Social promos sync error:", error);
+          return Response.json({ job: "promos", status: "failed", error: String(error) }, { status: 500 });
+        }
+      }
+
+      if (job === "website") {
+        try {
+          const runWebsite =
+            scrapeWebsitePromos ??
+            (await import("@/lib/market/website-promos")).scrapeWebsitePromos;
+          const stats = await runWebsite();
+          invalidateMarketRefreshCaches();
+          return Response.json({ job: "website", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Website promos scraping error:", error);
-          return Response.json({ job, status: "failed", error: String(error) }, { status: 500 });
+          return Response.json({ job: "website", status: "failed", error: String(error) }, { status: 500 });
         }
       }
 

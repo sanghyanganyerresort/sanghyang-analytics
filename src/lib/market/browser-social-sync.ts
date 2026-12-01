@@ -21,6 +21,7 @@ export { instagramShortcodeFromUrl };
 
 export const MAX_POSTS_PER_SYNC_BATCH = 25;
 export const MAX_COMMENTS_PER_POST = 30;
+export const ZOMBIE_SOCIAL_RUN_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const OWN_PLACE_IDS = new Set<string>(Object.values(OUTLET_PLACE_IDS));
 const FUTURE_SKEW_MS = 5 * 60_000;
 const MIN_SOCIAL_EPOCH_MS = Date.UTC(2010, 0, 1);
@@ -61,6 +62,7 @@ export interface BrowserSyncTarget {
   platform: "instagram" | "tiktok";
   handle: string;
   profileUrl: string;
+  dbKnownCount?: number;
 }
 
 export interface ValidatedBrowserComment {
@@ -96,6 +98,7 @@ export interface ValidatedBrowserSyncPayload {
   syncRunId: string | null;
   runStartedAt: Date | null;
   finalizeRun: boolean;
+  cancelled?: boolean;
   posts: ValidatedBrowserPost[];
   errors: string[];
   pausedChallenge: { platform: "instagram" | "tiktok"; reason: string; url: string | null } | null;
@@ -368,11 +371,19 @@ export async function loadAllowedSocialHandles(options?: { bypassCache?: boolean
   }
 }
 
-/**
- * Mengevaluasi kelengkapan postingan (`isCompleteKnownSocialPost`) langsung di dalam PostgreSQL
- * dan hanya mengembalikan kolom `"sourceUrl"` (tanpa menarik puluhan MB kolom `description` JSON ke Node).
- */
-export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promise<string[]> {
+interface CompleteKnownSocialPostsData {
+  urls: string[];
+  countByHandle: Map<string, number>;
+  countByCompetitor: Map<string, number>;
+}
+
+async function loadCompleteKnownSocialPostsData(nowMs = Date.now()): Promise<CompleteKnownSocialPostsData> {
+  const countByHandle = new Map<string, number>();
+  const countByCompetitor = new Map<string, number>();
+  const bump = (map: Map<string, number>, key: string) => {
+    map.set(key, (map.get(key) ?? 0) + 1);
+  };
+
   if (typeof db.$queryRaw !== "function") {
     // Kompatibilitas mock unit test parsial tanpa `$queryRaw`.
     const existingSocialRows = await db.competitorPromotion.findMany({
@@ -380,7 +391,15 @@ export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promi
         category: { in: [OWN_SOCIAL_POST_CATEGORY, SOCIAL_POST_CATEGORY] },
         sourceUrl: { not: null },
       },
-      select: { sourceUrl: true, description: true, source: true, startsAt: true, capturedAt: true, imageUrl: true },
+      select: {
+        competitorId: true,
+        sourceUrl: true,
+        description: true,
+        source: true,
+        startsAt: true,
+        capturedAt: true,
+        imageUrl: true,
+      },
       orderBy: { capturedAt: "desc" },
     });
     const seenSocialKeys = new Set<string>();
@@ -392,9 +411,24 @@ export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promi
       seenSocialKeys.add(dedupKey);
       if (isCompleteKnownSocialPost(row, nowMs)) {
         knownUrlSet.add(row.sourceUrl);
+        const platform = row.source === "TikTok" || row.sourceUrl.includes("tiktok.com/") ? "tiktok" : "instagram";
+        if (row.competitorId) bump(countByCompetitor, `${platform}:${row.competitorId}`);
+        const desc = parseStoredPostDescription(row.description);
+        const handles = new Set<string>();
+        const acc = normalizeSocialHandle(desc?.account);
+        if (acc) handles.add(acc);
+        if (Array.isArray(desc?.collabAccounts)) {
+          for (const raw of desc.collabAccounts) {
+            const c = normalizeSocialHandle(raw);
+            if (c) handles.add(c);
+          }
+        }
+        const fromUrl = profileHandleFromUrl(row.sourceUrl, platform);
+        if (fromUrl) handles.add(fromUrl);
+        for (const h of handles) bump(countByHandle, `${platform}:${h}`);
       }
     }
-    return [...knownUrlSet];
+    return { urls: [...knownUrlSet], countByHandle, countByCompetitor };
   }
 
   const minSocialDate = new Date(MIN_SOCIAL_EPOCH_MS);
@@ -403,12 +437,43 @@ export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promi
   const fallbackDeltaSec = FALLBACK_START_DELTA_MS / 1000;
   const reservedPaths = [...IG_RESERVED_PATHS];
 
-  const rows = await db.$queryRaw<Array<{ sourceUrl: string }>>`
-    SELECT "sourceUrl"
+  const rows = await db.$queryRaw<
+    Array<{
+      sourceUrl: string;
+      source: string;
+      competitorId: string | null;
+      account: string | null;
+      collabAccounts: string[] | null;
+    }>
+  >`
+    SELECT "sourceUrl", source, "competitorId", account, "collabAccounts"
     FROM (
       SELECT DISTINCT ON (dedup_key)
         "sourceUrl",
+        source,
+        "competitorId",
         "capturedAt",
+        CASE
+          WHEN description IS NOT NULL
+            AND left(btrim(description, E' \\t\\r\\n'), 1) = '{'
+            AND pg_input_is_valid(description, 'jsonb')
+            AND jsonb_typeof(description::jsonb) = 'object'
+          THEN NULLIF(lower(btrim(COALESCE((description::jsonb)->>'account', ''), ' @')), '')
+          ELSE NULL
+        END AS account,
+        CASE
+          WHEN description IS NOT NULL
+            AND left(btrim(description, E' \\t\\r\\n'), 1) = '{'
+            AND pg_input_is_valid(description, 'jsonb')
+            AND jsonb_typeof(description::jsonb) = 'object'
+            AND jsonb_typeof((description::jsonb)->'collabAccounts') = 'array'
+          THEN ARRAY(
+            SELECT lower(btrim(elem, ' @'))
+            FROM jsonb_array_elements_text((description::jsonb)->'collabAccounts') AS elem
+            WHERE btrim(elem, ' @') <> ''
+          )
+          ELSE ARRAY[]::text[]
+        END AS "collabAccounts",
         CASE
           WHEN description IS NOT NULL
             AND left(btrim(description, E' \\t\\r\\n'), 1) = '{'
@@ -442,6 +507,7 @@ export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promi
         END AS "isComplete"
       FROM (
         SELECT
+          "competitorId",
           "sourceUrl",
           description,
           source,
@@ -480,8 +546,31 @@ export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promi
     if (seenSocialKeys.has(dedupKey)) continue;
     seenSocialKeys.add(dedupKey);
     knownUrlSet.add(row.sourceUrl);
+    const platform = row.source === "TikTok" || row.sourceUrl.includes("tiktok.com/") ? "tiktok" : "instagram";
+    if (row.competitorId) bump(countByCompetitor, `${platform}:${row.competitorId}`);
+    const handles = new Set<string>();
+    const acc = normalizeSocialHandle(row.account);
+    if (acc) handles.add(acc);
+    if (Array.isArray(row.collabAccounts)) {
+      for (const raw of row.collabAccounts) {
+        const c = normalizeSocialHandle(raw);
+        if (c) handles.add(c);
+      }
+    }
+    const fromUrl = profileHandleFromUrl(row.sourceUrl, platform);
+    if (fromUrl) handles.add(fromUrl);
+    for (const h of handles) bump(countByHandle, `${platform}:${h}`);
   }
-  return [...knownUrlSet];
+  return { urls: [...knownUrlSet], countByHandle, countByCompetitor };
+}
+
+/**
+ * Mengevaluasi kelengkapan postingan (`isCompleteKnownSocialPost`) langsung di dalam PostgreSQL
+ * dan hanya mengembalikan kolom `"sourceUrl"` (tanpa menarik puluhan MB kolom `description` JSON ke Node).
+ */
+export async function loadCompleteKnownSocialPostUrls(nowMs = Date.now()): Promise<string[]> {
+  const data = await loadCompleteKnownSocialPostsData(nowMs);
+  return data.urls;
 }
 
 export async function buildSocialSyncTargets(): Promise<{
@@ -492,14 +581,15 @@ export async function buildSocialSyncTargets(): Promise<{
   extensionVersion: string;
 }> {
   const { manifest, extensionId } = loadExtensionManifestInfo();
-  const [rows, knownPostUrls] = await Promise.all([
+  const [rows, knownData] = await Promise.all([
     db.competitor.findMany({
       where: { active: true },
       select: { id: true, name: true, placeId: true, outlets: true, instagramUrl: true, tiktokUrl: true },
       orderBy: [{ compsetRole: "asc" }, { name: "asc" }],
     }),
-    loadCompleteKnownSocialPostUrls(),
+    loadCompleteKnownSocialPostsData(),
   ]);
+  const knownPostUrls = knownData.urls;
 
   const ownIdByPlace = new Map<string, string>();
   for (const r of rows) {
@@ -531,6 +621,7 @@ export async function buildSocialSyncTargets(): Promise<{
       platform: acc.platform,
       handle: cleanHandle,
       profileUrl: canonicalUrl,
+      dbKnownCount: knownData.countByHandle.get(`${acc.platform}:${cleanHandle.toLowerCase()}`) ?? 0,
     });
   }
 
@@ -557,6 +648,10 @@ export async function buildSocialSyncTargets(): Promise<{
         platform,
         handle: h,
         profileUrl: canonicalUrl,
+        dbKnownCount: Math.max(
+          knownData.countByCompetitor.get(`${platform}:${r.id}`) ?? 0,
+          knownData.countByHandle.get(`${platform}:${h.toLowerCase()}`) ?? 0,
+        ),
       });
     }
   }
@@ -786,6 +881,7 @@ export function sanitizeBrowserSyncPayload(raw: unknown, allowedHandles: Iterabl
     syncRunId: parseOptionalUuid(body.syncRunId, "syncRunId"),
     runStartedAt: parseSafePastDate(body.runStartedAt, nowMs),
     finalizeRun: Boolean(body.finalizeRun),
+    cancelled: Boolean(body.cancelled),
     posts,
     errors,
     pausedChallenge,
@@ -984,6 +1080,53 @@ function mergeOwnPostIdentity(
   };
 }
 
+/**
+ * Menutup otomatis run `social` yang masih berstatus `running` tanpa `finishedAt` melampaui 6 jam
+ * (misalnya tab Chrome tertutup paksa di tengah sinkronisasi) agar panel tidak menyisakan run zombie.
+ */
+export async function cleanupZombieSocialRuns(
+  now = new Date(),
+  client: SocialDbClient = db,
+): Promise<number> {
+  const cutoff = new Date(now.getTime() - ZOMBIE_SOCIAL_RUN_MAX_AGE_MS);
+  const zombies = await client.scrapeRun.findMany({
+    where: {
+      job: "social",
+      status: "running",
+      finishedAt: null,
+      startedAt: { lt: cutoff },
+    },
+    select: {
+      id: true,
+      sourceId: true,
+      recordsSaved: true,
+      duplicates: true,
+    },
+  });
+  for (const run of zombies) {
+    const finalStatus = run.recordsSaved > 0 || run.duplicates > 0 ? "partial" : "failed";
+    await client.scrapeError.create({
+      data: {
+        runId: run.id,
+        sourceId: run.sourceId,
+        stage: "fetch",
+        message: "Sesi sinkronisasi media sosial sebelumnya tidak ditutup melampaui 6 jam dan dibersihkan otomatis.",
+      },
+      select: { id: true },
+    });
+    await client.scrapeRun.update({
+      where: { id: run.id },
+      data: {
+        status: finalStatus,
+        finishedAt: now,
+        errors: { increment: 1 },
+      },
+      select: { id: true },
+    });
+  }
+  return zombies.length;
+}
+
 async function resolveActiveRun(syncRunId: string | null) {
   const log = createScrapeLog(db);
   if (syncRunId) {
@@ -1003,6 +1146,7 @@ async function resolveActiveRun(syncRunId: string | null) {
       return { log, run: existing };
     }
   }
+  await cleanupZombieSocialRuns();
   const run = await log.startJobRun("social");
   return { log, run };
 }
@@ -1314,9 +1458,18 @@ export async function persistBrowserSyncBatch(payload: ValidatedBrowserSyncPaylo
         message: errMsg,
       });
     }
+    if (payload.cancelled && payload.errors.length === 0) {
+      batchErrors++;
+      await log.recordScrapeError({
+        runId: run.id,
+        sourceId: run.sourceId,
+        stage: "fetch",
+        message: "Sinkronisasi ekstensi dibatalkan pengguna.",
+      });
+    }
 
     const totalSavedThisBatch = postsSaved + commentsInserted;
-    if (payload.finalizeRun || payload.pausedChallenge) {
+    if (payload.finalizeRun || payload.pausedChallenge || payload.cancelled) {
       const status =
         run.errors + batchErrors === 0
           ? "success"

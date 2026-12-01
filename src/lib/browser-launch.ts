@@ -1,13 +1,18 @@
 /**
- * Opsi peluncuran Chrome Puppeteer di luar Vercel (komputer staf dan mesin pengembang).
+ * Opsi peluncuran Chrome Puppeteer di luar Vercel (komputer staf, mesin pengembang, dan runner CI).
  *
- * Distro Linux yang membatasi user namespace lewat AppArmor (misalnya Ubuntu 23.10 ke atas) membuat sandbox Chrome
- * gagal dengan "No usable sandbox!", sehingga ekspor PDF jatuh ke HTTP 500. Sandbox hanya dimatikan bila mesin itu
- * menyetel PUPPETEER_NO_SANDBOX=1 secara eksplisit; komputer staf Windows tetap memakai sandbox bawaan.
+ * Distro Linux yang membatasi user namespace lewat AppArmor (misalnya Ubuntu 24.04 pada GitHub Actions) membuat
+ * sandbox Chrome gagal dengan "No usable sandbox!". Sandbox dinonaktifkan otomatis di lingkungan CI/GitHub Actions
+ * atau bila PUPPETEER_NO_SANDBOX=1 disetel eksplisit; komputer staf lokal tetap memakai sandbox bawaan.
  */
 export function localLaunchOptions(env: Record<string, string | undefined> = process.env) {
+  const noSandbox =
+    env.PUPPETEER_NO_SANDBOX === "1" ||
+    env.GITHUB_ACTIONS === "true" ||
+    env.CI === "true";
   return {
     headless: true as const,
-    args: env.PUPPETEER_NO_SANDBOX === "1" ? ["--no-sandbox", "--disable-setuid-sandbox"] : [],
+    args: noSandbox ? ["--no-sandbox", "--disable-setuid-sandbox"] : [],
+    executablePath: env.PUPPETEER_EXECUTABLE_PATH?.trim() || undefined,
   };
 }

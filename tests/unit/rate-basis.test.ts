@@ -210,7 +210,7 @@ async function comparablePoints(h: HotelMatrixEntry): Promise<Set<string>> {
     if (low?.[stay].price != null) points.add(`${main[stay]}|${low[stay].price}`);
     for (const p of [low?.range?.[stay].min, low?.range?.[stay].max]) if (p?.price != null && p.checkIn) points.add(`${p.checkIn}|${p.price}`);
   }
-  for (const e of RESORT_RATE_EVIDENCE_ALL.filter((x) => x.hotelId === h.placeId)) points.add(`${main[e.stay]}|${e.price}`);
+  for (const e of RESORT_RATE_EVIDENCE_ALL.filter((x) => x.hotelId === h.placeId)) points.add(`${e.checkIn ?? main[e.stay]}|${e.price}`);
   const rows =
     h.role === "sanghyang"
       ? await db.sanghyangPriceSnapshot.findMany({ where: COMPARABLE_RATE_WHERE, select: { price: true, checkIn: true } })

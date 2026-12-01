@@ -4,22 +4,35 @@ import { fallbackClassification, isMarketRelevant } from "./classifier";
 
 export type SaveArticleResult = { saved: boolean; duplicate: boolean; articleId: string };
 
-type StoredArticle = { id: string };
+type StoredArticle = { id: string; publisherUrl?: string | null };
 
 export type ArticleRepositoryClient = {
   article: {
     findUnique(args: { where: { canonicalUrl: string } }): Promise<StoredArticle | null>;
     findFirst(args: { where: { sourceId: string; normalizedTitle: string; publishedAt: Date | null; contentHash: string } }): Promise<StoredArticle | null>;
     create(args: { data: NewArticle & { contentHash: string } }): Promise<StoredArticle>;
+    update?(args: { where: { id: string }; data: { publisherUrl: string } }): Promise<unknown>;
   };
 };
 
 export function createArticleRepository(client: ArticleRepositoryClient) {
+  async function backfillPublisherUrlIfMissing(existing: StoredArticle, article: NewArticle): Promise<void> {
+    const incoming = typeof article.publisherUrl === "string" ? article.publisherUrl.trim() : "";
+    if (!incoming || existing.publisherUrl || typeof client.article.update !== "function") return;
+    await client.article.update({
+      where: { id: existing.id },
+      data: { publisherUrl: incoming },
+    });
+  }
+
   return {
     async saveArticle(article: NewArticle): Promise<SaveArticleResult> {
       const canonicalUrl = normalizeUrl(article.canonicalUrl);
       const byUrl = await client.article.findUnique({ where: { canonicalUrl } });
-      if (byUrl) return { saved: false, duplicate: true, articleId: byUrl.id };
+      if (byUrl) {
+        await backfillPublisherUrlIfMissing(byUrl, article);
+        return { saved: false, duplicate: true, articleId: byUrl.id };
+      }
 
       const fingerprint = dedupeKey(article);
       const byFingerprint = await client.article.findFirst({
@@ -30,7 +43,10 @@ export function createArticleRepository(client: ArticleRepositoryClient) {
           contentHash: fingerprint,
         },
       });
-      if (byFingerprint) return { saved: false, duplicate: true, articleId: byFingerprint.id };
+      if (byFingerprint) {
+        await backfillPublisherUrlIfMissing(byFingerprint, article);
+        return { saved: false, duplicate: true, articleId: byFingerprint.id };
+      }
 
       try {
         const saved = await client.article.create({ data: { ...article, canonicalUrl, contentHash: fingerprint } });
@@ -39,6 +55,7 @@ export function createArticleRepository(client: ArticleRepositoryClient) {
         if ((error as { code?: string }).code !== "P2002") throw error;
         const existing = await client.article.findUnique({ where: { canonicalUrl } });
         if (!existing) throw error;
+        await backfillPublisherUrlIfMissing(existing, article);
         return { saved: false, duplicate: true, articleId: existing.id };
       }
     },

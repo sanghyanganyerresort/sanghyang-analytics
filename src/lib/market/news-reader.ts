@@ -19,8 +19,8 @@ export interface PublisherArticleQuery {
 }
 
 export type PublisherArticle =
-  | { ok: true; url: string; title: string; text: string; via: "wordpress-api" | "feed" | "sitemap" }
-  | { ok: false; reason: string };
+  | { ok: true; url: string; title: string; text: string; via: "wordpress-api" | "feed" | "sitemap" | "crawl4ai" }
+  | { ok: false; reason: string; nonRetryable?: boolean; errorCode?: string };
 
 type RobotsRules = ReturnType<typeof parseRobots>;
 type Via = Extract<PublisherArticle, { ok: true }>["via"];
@@ -86,6 +86,15 @@ const PROFILE_TTL_MS = 24 * 60 * 60 * 1000;
 const REFUSAL_MEMORY_MS = 24 * 60 * 60 * 1000;
 /** Galat jaringan bisa sementara, jadi penerbitnya dicoba lagi setelah satu jam, bukan di artikel berikutnya. */
 const NETWORK_MEMORY_MS = 60 * 60 * 1000;
+/** Kesalahan rantai sertifikat TLS server tidak selesai lewat retry instan; ingat 24 jam agar tidak gagal berulang. */
+const TLS_NON_RETRYABLE_MEMORY_MS = 24 * 60 * 60 * 1000;
+const NON_RETRYABLE_TLS_CODES = new Set([
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+]);
 /**
  * Jeda antarpermintaan ke host yang sama. Situs berita daerah umumnya berada di hosting bersama yang kecil; dua detik
  * membuat satu artikel (paling banyak sepuluh permintaan) tidak terasa seperti lonjakan. Crawl-delay yang lebih panjang
@@ -499,6 +508,8 @@ class ReaderStop extends Error {
     message: string,
     /** Berapa lama penerbit ini tidak dihubungi lagi; null bila hanya artikel ini yang dihentikan. */
     readonly rememberMs: number | null,
+    readonly nonRetryable = false,
+    readonly errorCode?: string,
   ) {
     super(message);
   }
@@ -507,7 +518,7 @@ class ReaderStop extends Error {
 interface CrawlState {
   robots: Map<string, { policy: RobotsPolicy; fetchedAt: number }>;
   profiles: Map<string, { profile: SiteProfile; fetchedAt: number }>;
-  stopped: Map<string, { reason: string; until: number }>;
+  stopped: Map<string, { reason: string; until: number; nonRetryable?: boolean; errorCode?: string }>;
   lastRequestAt: Map<string, number>;
   /** Satu jalur: setiap permintaan menunggu permintaan sebelumnya selesai, walaupun pemanggil berjalan paralel. */
   lane: Promise<void>;
@@ -533,6 +544,8 @@ interface Session {
   state: CrawlState;
   requests: number;
   notes: string[];
+  crawl4aiUrl: string | null;
+  crawl4aiToken: string | null;
 }
 
 interface Reply {
@@ -548,13 +561,19 @@ type Fetched = { ok: true; url: URL; status: number; headers: Headers; body: str
 const isRedirect = (status: number) => status >= 300 && status < 400;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+function networkErrorCode(error: Error): string | undefined {
+  const errWithCode = error as Error & { code?: string; cause?: { code?: string } };
+  return errWithCode.cause?.code ?? errWithCode.code;
+}
+
 function describeNetworkError(error: Error): string {
   const cause = (error as Error & { cause?: { code?: string; message?: string } }).cause;
+  const code = networkErrorCode(error);
   if (error.name === "TimeoutError") return `tidak menjawab dalam ${REQUEST_TIMEOUT_MS / 1000} detik`;
-  if (cause?.code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE" || cause?.code === "UNABLE_TO_GET_ISSUER_CERT_LOCALLY") {
-    return `sertifikat TLS tidak bisa diverifikasi (${cause.code}; rantai sertifikat perantara tidak dikirim server)`;
+  if (code && NON_RETRYABLE_TLS_CODES.has(code)) {
+    return `sertifikat TLS tidak bisa diverifikasi (${code}; rantai sertifikat perantara tidak dikirim server)`;
   }
-  return cause?.code ?? cause?.message ?? error.message;
+  return code ?? cause?.message ?? error.message;
 }
 
 function decodeBody(bytes: Uint8Array, contentType: string | null): string {
@@ -626,6 +645,15 @@ async function send(s: Session, url: URL, accept: string): Promise<Reply> {
       (error instanceof TypeError && error.message === "fetch failed") ||
       (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
     if (!networkFailure) throw error;
+    const code = networkErrorCode(error as Error);
+    if (code && NON_RETRYABLE_TLS_CODES.has(code)) {
+      throw new ReaderStop(
+        `gagal menghubungi ${url.host}: ${describeNetworkError(error as Error)}`,
+        TLS_NON_RETRYABLE_MEMORY_MS,
+        true,
+        code,
+      );
+    }
     throw new ReaderStop(`gagal menghubungi ${url.host}: ${describeNetworkError(error as Error)}`, NETWORK_MEMORY_MS);
   }
 }
@@ -700,27 +728,103 @@ export function bestMatch(candidates: MatchCandidate[], query: { title: string; 
   return best;
 }
 
+function normalizeCrawl4AiUrl(baseUrl: string): string {
+  const clean = baseUrl.trim().replace(/\/+$/, "");
+  return clean.endsWith("/crawl") ? clean : `${clean}/crawl`;
+}
+
+/**
+ * Membaca isi artikel SPA lewat Crawl4AI hanya setelah robots.txt mengizinkan URL tersebut dan permintaan HTTP langsung
+ * menjawab 200 tanpa penolakan WAF/CAPTCHA. Tidak pernah dipakai untuk menembus login atau CAPTCHA.
+ */
+async function readArticleViaCrawl4AI(
+  s: Session,
+  query: PublisherArticleQuery,
+  articleUrl: string,
+  fallbackMatchedTitle: string | null,
+): Promise<PublisherArticle | null> {
+  if (!s.crawl4aiUrl) return null;
+  const endpoint = normalizeCrawl4AiUrl(s.crawl4aiUrl);
+  let res: Response;
+  try {
+    res = await s.fetchImpl(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(s.crawl4aiToken ? { Authorization: `Bearer ${s.crawl4aiToken}` } : {}),
+      },
+      body: JSON.stringify({ url: articleUrl, bypass_cache: true }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    // ZERO-FALLBACK: kegagalan koneksi Crawl4AI dilaporkan melalui alasan hasil HTML awal, tidak menelan error tanpa laporan.
+    return null;
+  }
+  if (!res.ok) return null;
+  let payload: {
+    url?: string;
+    title?: string | null;
+    full_text?: string | null;
+    markdown?: string | null;
+    fit_markdown?: string | null;
+    metadata?: { title?: string | null };
+    error?: string | null;
+  };
+  try {
+    payload = (await res.json()) as typeof payload;
+  } catch {
+    return null;
+  }
+  if (payload.error) return null;
+  const text = (payload.full_text ?? payload.fit_markdown ?? payload.markdown ?? "").trim();
+  const titleCandidate = (payload.title ?? payload.metadata?.title ?? "").trim();
+  const combinedHead = `${titleCandidate}\n${text.slice(0, 20_000)}`;
+  if (
+    CHALLENGE_MARKER.test(combinedHead) ||
+    /\b(?:just a moment|verifying you are human|captcha|access denied|attention required)\b/i.test(titleCandidate)
+  ) {
+    return null;
+  }
+  const titlePool = [titleCandidate, fallbackMatchedTitle].filter((t): t is string => Boolean(t));
+  const matchedTitle = titlePool.find((t) => titleSimilarity(query.title, t) >= TITLE_MATCH_THRESHOLD);
+  if (!matchedTitle) return null;
+  if (countLetters(text) < MIN_ARTICLE_LETTERS) return null;
+  return { ok: true, url: payload.url || articleUrl, title: matchedTitle, text, via: "crawl4ai" };
+}
+
 async function readArticlePage(s: Session, query: PublisherArticleQuery, href: string, via: Via): Promise<PublisherArticle> {
   const page = await fetchResource(s, href, HTML_ACCEPT);
   if (!page.ok) return { ok: false, reason: `halaman artikel: ${page.note}` };
   if (page.status !== 200) return { ok: false, reason: `halaman artikel ${href} menjawab HTTP ${page.status}` };
-  let extracted: Awaited<ReturnType<typeof extractFromHtml>>;
+  let extracted: Awaited<ReturnType<typeof extractFromHtml>> | null = null;
+  let extractError: string | null = null;
   try {
     extracted = await extractFromHtml(page.body, page.url.href);
   } catch (error) {
     // Pengurai pihak ketiga atas HTML luar: galatnya dilaporkan sebagai alasan artikel ini gagal, bukan ditelan.
-    return { ok: false, reason: `ekstraksi isi ${href} gagal: ${(error as Error).message}` };
+    extractError = `ekstraksi isi ${href} gagal: ${(error as Error).message}`;
   }
   const scored = pageTitles(page.body, extracted?.title).map((title) => ({ title, score: titleSimilarity(query.title, title) }));
   // Judul yang dikembalikan: calon lolos pertama menurut urutan pageTitles (meta dan og:title biasanya tanpa nama situs).
   const matched = scored.find((candidate) => candidate.score >= TITLE_MATCH_THRESHOLD);
+  if (extractError) {
+    const crawled = await readArticleViaCrawl4AI(s, query, page.url.href, matched?.title ?? null);
+    if (crawled) return crawled;
+    return { ok: false, reason: extractError };
+  }
   if (!matched) {
+    const crawled = await readArticleViaCrawl4AI(s, query, page.url.href, null);
+    if (crawled) return crawled;
     const best = Math.max(0, ...scored.map((candidate) => candidate.score));
     return { ok: false, reason: `judul halaman ${href} tidak cocok (kemiripan ${best} < ${TITLE_MATCH_THRESHOLD})` };
   }
   const text = extracted?.content ? htmlToText(extracted.content) : "";
   const letters = countLetters(text);
-  if (letters < MIN_ARTICLE_LETTERS) return { ok: false, reason: `teks artikel ${href} hanya ${letters} huruf (minimal ${MIN_ARTICLE_LETTERS})` };
+  if (letters < MIN_ARTICLE_LETTERS) {
+    const crawled = await readArticleViaCrawl4AI(s, query, page.url.href, matched.title);
+    if (crawled) return crawled;
+    return { ok: false, reason: `teks artikel ${href} hanya ${letters} huruf (minimal ${MIN_ARTICLE_LETTERS})` };
+  }
   return { ok: true, url: page.url.href, title: matched.title, text, via };
 }
 
@@ -862,17 +966,26 @@ function publisherOrigin(raw: string): URL | string {
  */
 export async function readPublisherArticle(
   query: PublisherArticleQuery,
-  deps: { fetchImpl?: typeof fetch; now?: () => Date } = {},
+  deps: { fetchImpl?: typeof fetch; now?: () => Date; crawl4aiUrl?: string | null; crawl4aiToken?: string | null } = {},
 ): Promise<PublisherArticle> {
   const origin = publisherOrigin(query.publisherOrigin);
   if (typeof origin === "string") return { ok: false, reason: origin };
   if (titleTokens(query.title).length < MIN_TITLE_TOKENS) return { ok: false, reason: "judul RSS terlalu pendek untuk dicocokkan" };
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? (() => new Date());
+  const crawl4aiUrl =
+    deps.crawl4aiUrl !== undefined ? deps.crawl4aiUrl : deps.fetchImpl ? null : process.env.CRAWL4AI_URL?.trim() || null;
+  const crawl4aiToken =
+    deps.crawl4aiToken !== undefined ? deps.crawl4aiToken : process.env.CRAWL4AI_API_TOKEN?.trim() || null;
   const state = crawlStateFor(fetchImpl);
   const stopped = state.stopped.get(origin.origin);
-  if (stopped && stopped.until > now().getTime()) return { ok: false, reason: `${stopped.reason} (penerbit tidak dihubungi lagi sementara)` };
-  const s: Session = { origin, site: siteOf(origin.hostname), fetchImpl, now, state, requests: 0, notes: [] };
+  if (stopped && stopped.until > now().getTime()) {
+    const reason = `${stopped.reason} (penerbit tidak dihubungi lagi sementara)`;
+    return stopped.nonRetryable
+      ? { ok: false, reason, nonRetryable: true, ...(stopped.errorCode ? { errorCode: stopped.errorCode } : {}) }
+      : { ok: false, reason };
+  }
+  const s: Session = { origin, site: siteOf(origin.hostname), fetchImpl, now, state, requests: 0, notes: [], crawl4aiUrl, crawl4aiToken };
   try {
     const policy = await robotsFor(s, origin.origin);
     if (!robotsAllows(policy.rules, "/") && !policy.rules.allow.length) return { ok: false, reason: "robots.txt melarang seluruh situs untuk perayap ini" };
@@ -881,7 +994,17 @@ export async function readPublisherArticle(
     return found ?? { ok: false, reason: `artikel tidak ditemukan di wp-json, feed, dan sitemap (${s.notes.join("; ")})` };
   } catch (error) {
     if (!(error instanceof ReaderStop)) throw error;
-    if (error.rememberMs !== null) state.stopped.set(origin.origin, { reason: error.message, until: now().getTime() + error.rememberMs });
-    return { ok: false, reason: s.notes.length ? `${error.message} (${s.notes.join("; ")})` : error.message };
+    if (error.rememberMs !== null) {
+      state.stopped.set(origin.origin, {
+        reason: error.message,
+        until: now().getTime() + error.rememberMs,
+        ...(error.nonRetryable ? { nonRetryable: true } : {}),
+        ...(error.errorCode ? { errorCode: error.errorCode } : {}),
+      });
+    }
+    const reason = s.notes.length ? `${error.message} (${s.notes.join("; ")})` : error.message;
+    return error.nonRetryable
+      ? { ok: false, reason, nonRetryable: true, ...(error.errorCode ? { errorCode: error.errorCode } : {}) }
+      : { ok: false, reason };
   }
 }

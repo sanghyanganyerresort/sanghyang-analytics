@@ -28,6 +28,10 @@ const ROOM_STOP_TOKENS = new Set([
   "beds",
   "bedroom",
   "bedrooms",
+  "1br",
+  "2br",
+  "3br",
+  "4br",
   "tidur",
   "with",
   "and",
@@ -41,8 +45,32 @@ const ROOM_STOP_TOKENS = new Set([
   "view",
 ]);
 
+const STUDIO_RE = /\bstudio\b/i;
+const EXPLICIT_BEDROOM_RE =
+  /\b(1|2|3|4|one|two|three|four|satu|dua|tiga|empat)[-\s]*(?:bed\s*rooms?|br|kamar(?:\s+tidur)?)\b/i;
+
+/** Mengambil nama kamar utama sebelum pemisah " - " yang sering dipakai OTA untuk menyisipkan alternatif kamar. */
+export function primaryRoomName(raw: string): string {
+  return raw.split(/\s+-\s+/)[0].trim();
+}
+
+/**
+ * Mengembalikan true bila satu nama bertipe Studio dan nama pembandingnya menyebut jumlah kamar tidur secara
+ * eksplisit (mis. "One Bedroom Standard" vs "Studio Standard") sehingga keduanya tidak boleh dipasangkan.
+ */
+export function hasStudioBedroomConflict(a: string, b: string): boolean {
+  const pa = primaryRoomName(a);
+  const pb = primaryRoomName(b);
+  const aStudio = STUDIO_RE.test(pa);
+  const bStudio = STUDIO_RE.test(pb);
+  if (aStudio === bStudio) return false;
+  return (aStudio && EXPLICIT_BEDROOM_RE.test(pb)) || (bStudio && EXPLICIT_BEDROOM_RE.test(pa));
+}
+
 export function extractBedroomsFromName(raw: string): number | null {
-  const m = raw.toLowerCase().match(/\b(1|2|3|4|one|two|three|four|satu|dua|tiga|empat)[-\s]*bed(?:room)?s?\b/);
+  const m = raw
+    .toLowerCase()
+    .match(/\b(1|2|3|4|one|two|three|four|satu|dua|tiga|empat)[-\s]*(?:bed(?:\s*room)?s?|br|kamar(?:\s+tidur)?)\b/);
   if (!m) return null;
   return BEDROOM_WORDS[m[1]] ?? null;
 }
@@ -64,7 +92,7 @@ export function bestMatchingRoomIndex(evRoomType: string, roomTypes: HotelRoomTy
   if (!roomTypes.length) return -1;
   // Bila OTA menggabungkan dua nama kamar dengan " - " (mis. "2-Bedroom Townhouse Villa - 1-Bedroom Town House Villa"),
   // bagian pertama adalah nama tipe kamar penawaran tersebut.
-  const primaryEv = evRoomType.split(/\s+-\s+/)[0].trim();
+  const primaryEv = primaryRoomName(evRoomType);
   const evBeds = extractBedroomsFromName(primaryEv);
   const evTokens = normalizeRoomTokens(primaryEv);
   const evNorm = primaryEv.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -77,8 +105,9 @@ export function bestMatchingRoomIndex(evRoomType: string, roomTypes: HotelRoomTy
     const rtNorm = rt.name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
     const rtBeds = rt.bedrooms ?? extractBedroomsFromName(rt.name);
 
-    // Jangan pernah mencocokkan jumlah kamar tidur yang berbeda (mis. 1BR vs 2BR/3BR).
+    // Jangan pernah mencocokkan jumlah kamar tidur yang berbeda (mis. 1BR vs 2BR/3BR) atau Studio vs 1-Bedroom.
     if (evBeds !== null && rtBeds !== null && evBeds !== rtBeds) continue;
+    if (hasStudioBedroomConflict(primaryEv, rt.name)) continue;
 
     let score = 0;
     if (evNorm === rtNorm) score += 100;

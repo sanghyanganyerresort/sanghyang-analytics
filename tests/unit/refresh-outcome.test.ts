@@ -113,9 +113,10 @@ test("rating, penandaan, dan TPK: gagal total, dilewati, dan nama mesin AI tidak
   assert.equal(taggingOutcome({ attempted: 40, checked: 30, tagged: 5, failures: [] }).status, "sebagian", "ulasan yang tidak dijawab belum selesai");
   assert.doesNotMatch(`${tagIdle.detail} ${tagFailed.detail}`, /Gemini/);
 
-  const noKey = macroOutcome(await syncBpsTpk({}));
-  assert.equal(noKey.status, "dilewati");
-  assert.match(noKey.issue ?? "", /BPS_WEBAPI_KEY/);
+  const skippedBps = macroOutcome(await syncBpsTpk({ checkRobots: async () => false }));
+  assert.equal(skippedBps.status, "dilewati");
+  assert.match(skippedBps.issue ?? "", /robots\.txt/i);
+  assert.doesNotMatch(`${skippedBps.detail} ${skippedBps.issue ?? ""}`, /BPS_WEBAPI_KEY/i);
   assert.equal(macroOutcome({ saved: 0, listed: 3 }).status, "gagal", "rilis ada tetapi judulnya tidak dikenali");
   assert.equal(macroOutcome({ saved: 0, listed: 0 }).status, "dilewati");
   assert.equal(macroOutcome({ saved: 2, listed: 2 }).status, "berhasil");

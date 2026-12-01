@@ -974,8 +974,51 @@
     };
     const getItemKey = typeof opts.getItemKey === "function" ? opts.getItemKey : defaultItemKey;
     const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
+    const fullBackfill = Boolean(opts.fullBackfill);
+    const knownKeySet =
+      opts.knownKeys instanceof Set
+        ? opts.knownKeys
+        : Array.isArray(opts.knownKeys)
+          ? new Set(opts.knownKeys.filter((k) => typeof k === "string" && k))
+          : null;
+    const knownCountForTarget =
+      typeof opts.knownCountForTarget === "number" && Number.isFinite(opts.knownCountForTarget) && opts.knownCountForTarget > 0
+        ? Math.floor(opts.knownCountForTarget)
+        : 0;
+    const incrementalRecentWindow =
+      typeof opts.incrementalRecentWindow === "number" &&
+      Number.isFinite(opts.incrementalRecentWindow) &&
+      opts.incrementalRecentWindow >= 0
+        ? Math.floor(opts.incrementalRecentWindow)
+        : 15;
+    const incrementalConsecutiveThreshold =
+      typeof opts.incrementalConsecutiveThreshold === "number" &&
+      Number.isFinite(opts.incrementalConsecutiveThreshold) &&
+      opts.incrementalConsecutiveThreshold > 0
+        ? Math.floor(opts.incrementalConsecutiveThreshold)
+        : 24;
+    const dbCoverageReady =
+      expected !== null && expected > 0
+        ? knownCountForTarget >= Math.floor(expected * 0.9)
+        : knownCountForTarget >= 30;
+    const incrementalStopEnabled = !fullBackfill && knownKeySet !== null && knownKeySet.size > 0 && dbCoverageReady;
 
     const byUrl = new Map();
+    const isIncrementalCaughtUp = () => {
+      if (!incrementalStopEnabled) return false;
+      if (byUrl.size < incrementalRecentWindow + incrementalConsecutiveThreshold) return false;
+      const keys = Array.from(byUrl.keys());
+      let consecutiveKnown = 0;
+      for (let i = keys.length - 1; i >= incrementalRecentWindow; i--) {
+        if (knownKeySet.has(keys[i])) {
+          consecutiveKnown++;
+          if (consecutiveKnown >= incrementalConsecutiveThreshold) return true;
+        } else {
+          break;
+        }
+      }
+      return false;
+    };
     let addedInCurrentRound = 0;
     const absorb = () => {
       let added = 0;
@@ -1026,6 +1069,7 @@
 
       if (byUrl.size >= target) stoppedBy = byUrl.size >= limit ? "limit" : "expected";
       else if (isBlocked()) stoppedBy = "blocked";
+      else if (isIncrementalCaughtUp()) stoppedBy = "incremental_caught_up";
       else if (currentlyRateLimited && rateLimitedNoNewRounds >= 2) stoppedBy = "rate_limited";
       else if (stale >= effectiveStaleLimit) {
         stoppedBy = lastHasNextPage === false && lastAtBottom && !lastHasSpinner ? "end_of_feed" : "stale";
@@ -1141,6 +1185,7 @@
       expected,
       collected: byUrl.size,
       stoppedBy,
+      incrementalCaughtUp: stoppedBy === "incremental_caught_up",
       reachedBottom,
       hasNextPage: lastHasNextPage,
       rateLimited: finalRateLimited,

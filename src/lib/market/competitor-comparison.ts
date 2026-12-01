@@ -2,6 +2,7 @@ import { sanghyangProfile } from "./sanghyang-profile";
 import { menuPriceRange, type CompetitorMenu } from "./competitor-menu";
 import type { FactSection } from "./competitor-facts";
 import { dateLabel, perPersonText, rupiahRange } from "./menu-format";
+import { GUEST_REVIEWS_ONLY } from "./outlet-filters";
 import type { PlaceSpecs } from "./place-specs";
 
 export type ComparisonProfile = {
@@ -1249,7 +1250,7 @@ export async function loadEvidenceBundle(): Promise<EvidenceBundle> {
       const [facts, reviews, placeSpecsMap, builders] = await Promise.all([
         db.competitorFact.findMany({ where: { competitorId: { in: ids } }, orderBy: [{ section: "asc" }, { key: "asc" }] }),
         db.competitorReview.findMany({
-          where: { competitorId: { in: ids }, archivedAt: null },
+          where: { competitorId: { in: ids }, archivedAt: null, ...GUEST_REVIEWS_ONLY },
           select: { competitorId: true, source: true, sourceUrl: true, rating: true, reviewDate: true, text: true, sentiment: true, themes: true },
           // Banyak ulasan bertanggal sama (tanggal relatif dari satu kali baca); urutan cadangan menurut kunci ulasan supaya
           // kutipan yang dipilih sama di DB lokal dan produksi yang isinya sama.

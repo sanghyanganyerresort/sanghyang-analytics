@@ -164,6 +164,8 @@ async function buildSummaryPayload({
     roomTypesMap,
     specsMap,
     dynamicMenusMap,
+    ownAllTimeCounts,
+    ownAllTimeTagged,
   ] = await Promise.all([
     // 1. Market items relevan saja: terbit di periode, atau acaranya berlangsung di periode sampai sebulan sesudahnya
     db.marketItem.findMany({
@@ -407,6 +409,26 @@ async function buildSummaryPayload({
     loadDynamicHotelRoomTypes(),
     loadPlaceSpecsMap(),
     loadDynamicCompetitorMenuItems(),
+
+    // 17-18. Hitungan ringan ulasan tamu sepanjang waktu per outlet Sanghyang (tanpa mengambil teks ulasan maupun komentar sosmed)
+    db.competitorReview.groupBy({
+      by: ['competitorId'],
+      where: {
+        archivedAt: null,
+        ...GUEST_REVIEWS_ONLY,
+        competitor: { active: true, name: { contains: 'Sanghyang', mode: 'insensitive' } },
+      },
+      _count: { _all: true },
+    }),
+    db.competitorReview.findMany({
+      where: {
+        archivedAt: null,
+        ...GUEST_REVIEWS_ONLY,
+        competitor: { active: true, name: { contains: 'Sanghyang', mode: 'insensitive' } },
+        themes: { hasSome: [...OUTLET_KEYS] },
+      },
+      select: { competitorId: true, themes: true },
+    }),
   ]);
   const { ownEvidence, competitorEvidence } = evidenceBundle;
   // Promo manual internal ("Tim marketing Sanghyang") tidak masuk radar publik agar analisis memakai data eksternal terverifikasi.
@@ -770,8 +792,14 @@ async function buildSummaryPayload({
     }),
   ]);
 
+  const ownAllTimeDirectCounts = new Map(ownAllTimeCounts.map((row) => [row.competitorId, row._count._all]));
+
   const outlets = sanghyangOutlets.map((outlet) => {
     const key = outletKeyMap[outlet.name] ?? outlet.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const directAllTime = ownAllTimeDirectCounts.get(outlet.id) ?? 0;
+    const taggedAllTime = ownAllTimeTagged.filter(
+      (r) => r.competitorId !== outlet.id && ownOutletIds.has(r.competitorId) && r.themes.includes(key),
+    ).length;
     const outletReviews = reviewsForOwnOutlet(reviews, { id: outlet.id, key }, ownOutletIds)
       .map((r) => ({
         id: r.id,
@@ -910,6 +938,7 @@ async function buildSummaryPayload({
       topAspects,
       findings,
       reviews: outletReviews.slice(0, MAX_REVIEWS_PER_OUTLET),
+      allTimeGuestReviewCount: Math.max(outletReviews.length, directAllTime + taggedAllTime),
       verifiedReviewCount: verifiedCount,
       verifiedReviews: verifiedReviewsList,
     };

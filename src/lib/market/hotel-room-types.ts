@@ -8,7 +8,12 @@
  */
 import data from "./hotel-room-types.data.json";
 import { placeIdFor } from "./hotel-compset";
-import { bestMatchingRoomIndex } from "./room-name-match";
+import {
+  bestMatchingRoomIndex,
+  extractBedroomsFromName,
+  hasStudioBedroomConflict,
+  primaryRoomName,
+} from "./room-name-match";
 
 export type RoomTypeCategory = "standard" | "suite" | "villa" | "condo" | "cottage";
 
@@ -124,6 +129,153 @@ export function formatAreaSqm(rt: Pick<HotelRoomTypeSpec, "areaSqm" | "areaLabel
   return "Belum ada data";
 }
 
+const GENERIC_SECTION_HEADING_RE =
+  /^(?:(?:our|all|the|daftar|pilihan|tipe)\s+)?(?:rooms?|kamar|accomm?odations?|akomodasi|guest\s*rooms?)(?:\s*(?:&|and|dan|\/|-|–)?\s*(?:rooms?|suites?|villas?|vilas?|cottages?|condos?|kamar|types?|tipe))*$/i;
+const MULTI_CONTAINER_HEADING_RE =
+  /^(?:suites?|villas?|vilas?|cottages?|condos?)\s*(?:&|and|dan|\/)\s*(?:rooms?|suites?|villas?|vilas?|cottages?|condos?|kamar)$/i;
+const MULTI_BEDROOM_RANGE_RE =
+  /\b(?:[1-9]|one|two|three|four|five|satu|dua|tiga|empat|lima)\s*(?:&|and|dan|atau|to|-|–|—)\s*(?:[1-9]|one|two|three|four|five|satu|dua|tiga|empat|lima)\s*(?:bed\s*rooms?|br|kamar(?:\s+tidur)?)\b/i;
+const GENERATED_CONFLICT_RE = /^Dipakai data situs resmi \((.+)\)\.?$/i;
+const NAME_CONFLICT_CLAUSE_RE = /^nama di .+?"([^"]+)"\s+vs\s+resmi\s+"([^"]+)"$/i;
+
+/** Alasan penolakan bila string adalah heading navigasi generik atau ringkasan rentang multi-kamar, bukan satu tipe kamar. */
+export function bogusRoomTypeReason(name: string): string | null {
+  const cleaned = name.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "nama tipe kamar kosong";
+  if (GENERIC_SECTION_HEADING_RE.test(cleaned) || MULTI_CONTAINER_HEADING_RE.test(cleaned)) {
+    return "heading bagian atau navigasi generik, bukan nama tipe kamar";
+  }
+  if (MULTI_BEDROOM_RANGE_RE.test(cleaned)) {
+    return "ringkasan rentang multi-kamar, bukan satu tipe kamar spesifik";
+  }
+  return null;
+}
+
+export function isBogusRoomTypeName(name: string): boolean {
+  return bogusRoomTypeReason(name) !== null;
+}
+
+function splitConflictSentences(text: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let parenDepth = 0;
+  let inQuote = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      inQuote = !inQuote;
+    } else if (!inQuote) {
+      if (ch === "(") parenDepth++;
+      else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === "." && parenDepth === 0) {
+        const rest = text.slice(i + 1);
+        if (rest.length === 0 || /^\s/.test(rest) || /^Dipakai\s+data\s+situs\s+resmi\s*\(/i.test(rest)) {
+          const part = text.slice(start, i + 1).trim();
+          if (part) out.push(part);
+          start = i + 1;
+          while (start < text.length && /\s/.test(text[start])) start++;
+          i = start - 1;
+        }
+      }
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function splitTopLevelClauses(inner: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let parenDepth = 0;
+  let inQuote = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '"') inQuote = !inQuote;
+    else if (!inQuote) {
+      if (ch === "(") parenDepth++;
+      else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === ";" && parenDepth === 0) {
+        const part = inner.slice(start, i).trim();
+        if (part) out.push(part);
+        start = i + 1;
+      }
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function isInvalidCrossMatchedNameClause(clause: string): boolean {
+  const match = clause.match(NAME_CONFLICT_CLAUSE_RE);
+  if (!match) return false;
+  const [, otaName, officialName] = match;
+  if (hasStudioBedroomConflict(otaName, officialName)) return true;
+  const otaBeds = extractBedroomsFromName(primaryRoomName(otaName));
+  const offBeds = extractBedroomsFromName(primaryRoomName(officialName));
+  return otaBeds !== null && offBeds !== null && otaBeds !== offBeds;
+}
+
+/**
+ * Menormalkan spasi serta membuang seluruh pengulangan kalimat dan klausul identik pada `conflictNote`
+ * (termasuk pengulangan "Dipakai data situs resmi (...)." lintas siklus penyegaran).
+ */
+export function dedupeRoomConflictNote(note: string | null | undefined): string | null {
+  const normalized = note?.replace(/\s+/g, " ").trim() ?? "";
+  if (!normalized) return null;
+
+  const sentences = splitConflictSentences(normalized);
+  const GENERATED_SLOT = "__GENERATED_CONFLICT__";
+  const segments: string[] = [];
+  const seenProse = new Set<string>();
+  const seenClauses = new Set<string>();
+  const generatedClauses: string[] = [];
+  let hasGeneratedSlot = false;
+
+  for (const rawSentence of sentences) {
+    const sentence = rawSentence.replace(/\s+/g, " ").trim();
+    if (!sentence) continue;
+    const genMatch = sentence.match(GENERATED_CONFLICT_RE);
+    if (genMatch) {
+      if (!hasGeneratedSlot) {
+        segments.push(GENERATED_SLOT);
+        hasGeneratedSlot = true;
+      }
+      for (const rawClause of splitTopLevelClauses(genMatch[1])) {
+        const clause = rawClause.replace(/\s+/g, " ").trim();
+        if (!clause || isInvalidCrossMatchedNameClause(clause)) continue;
+        const key = clause.toLowerCase();
+        if (!seenClauses.has(key)) {
+          seenClauses.add(key);
+          generatedClauses.push(clause);
+        }
+      }
+      continue;
+    }
+
+    const proseKey = sentence.replace(/\.+$/, "").toLowerCase();
+    if (!seenProse.has(proseKey)) {
+      seenProse.add(proseKey);
+      segments.push(sentence);
+    }
+  }
+
+  const finalParts: string[] = [];
+  for (const seg of segments) {
+    if (seg === GENERATED_SLOT) {
+      if (generatedClauses.length > 0) {
+        finalParts.push(`Dipakai data situs resmi (${generatedClauses.join("; ")}).`);
+      }
+    } else {
+      finalParts.push(seg);
+    }
+  }
+
+  return finalParts.length > 0 ? finalParts.join(" ") : null;
+}
+
 function hasValue<T>(v: T | null | undefined): v is T {
   if (v === null || v === undefined) return false;
   if (typeof v === "string") return v.trim().length > 0;
@@ -196,10 +348,9 @@ export function resolveRoomTypeSpec(
   const explicitNote = primary.conflictNote?.trim() || null;
   const generatedNote =
     conflicts.length > 0 ? `Dipakai data situs resmi (${conflicts.join("; ")}).` : null;
-  const conflictNote =
-    explicitNote && generatedNote
-      ? `${explicitNote} ${generatedNote}`
-      : (explicitNote ?? generatedNote);
+  const conflictNote = dedupeRoomConflictNote(
+    explicitNote && generatedNote ? `${explicitNote} ${generatedNote}` : (explicitNote ?? generatedNote),
+  );
 
   const primaryHighlights = Array.isArray(primary.highlights) ? primary.highlights.filter((h) => h.trim().length > 0) : [];
   const secondaryHighlights = Array.isArray(secondary?.highlights) ? secondary.highlights.filter((h) => h.trim().length > 0) : [];
@@ -333,7 +484,7 @@ export function parseStoredRoomType(raw: unknown, fallbackUrl: string, fallbackO
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const name = typeof r.name === "string" ? sanitizeAiModelText(r.name) : "";
-  if (!name) return null;
+  if (!name || isBogusRoomTypeName(name)) return null;
   const categoryRaw = typeof r.category === "string" ? r.category.trim().toLowerCase() : "standard";
   const category: RoomTypeCategory = VALID_ROOM_CATEGORIES.has(categoryRaw as RoomTypeCategory)
     ? (categoryRaw as RoomTypeCategory)
@@ -361,7 +512,8 @@ export function parseStoredRoomType(raw: unknown, fallbackUrl: string, fallbackO
   if (!sourceUrl) return null;
   const observedAtRaw = typeof r.observedAt === "string" ? r.observedAt.trim() : "";
   const observedAt = /^\d{4}-\d{2}-\d{2}$/.test(observedAtRaw) ? observedAtRaw : fallbackObservedAt;
-  const conflictNote = typeof r.conflictNote === "string" && sanitizeAiModelText(r.conflictNote) ? sanitizeAiModelText(r.conflictNote) : null;
+  const conflictNote =
+    typeof r.conflictNote === "string" ? dedupeRoomConflictNote(sanitizeAiModelText(r.conflictNote)) : null;
 
   return {
     name,
@@ -428,7 +580,7 @@ function fillMissingFields(primary: HotelRoomTypeSpec, secondary: HotelRoomTypeS
     weekdayPrice: pick("weekdayPrice"),
     weekendPrice: pick("weekendPrice"),
     priceSource: pick("priceSource"),
-    conflictNote: pick("conflictNote"),
+    conflictNote: dedupeRoomConflictNote(pick("conflictNote")),
   };
 }
 

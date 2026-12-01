@@ -26,6 +26,7 @@ import {
 } from "../../src/lib/market/resort-room-rates";
 import { buildExecutiveBreakfastParity } from "../../src/lib/market/resort-strategy";
 import { buildExecutiveRoomEvaluation } from "../../src/lib/market/room-pricing-executive";
+import { competitorOfficialUnavailableReasonFor } from "../../src/lib/market/competitor-official-rates-data";
 import { officialRoomRatesFor, officialRoomRatesSource } from "../../src/lib/market/official-room-rates";
 
 after(() => db.$disconnect());
@@ -195,11 +196,12 @@ test("C15: semua tarif yang tampil berasal dari jendela yang disebut catatan; ta
         if (!valid(price)) continue;
         assert.ok(ci, `${h.name}/${rt.name} ${stay}: tanggal check-in tarif OTA tercatat`);
         assert.ok(ci >= w.firstCheckIn && ci <= w.lastCheckIn, `${h.name}/${rt.name} ${stay}: check-in ${ci} di dalam jendela ${w.firstCheckIn}..${w.lastCheckIn}`);
-        const fromEvidence = evidence.some((e) => e.hotelId === h.placeId && e.stay === stay && e.price === price);
+        const matchingEvidence = evidence.filter((e) => e.hotelId === h.placeId && e.stay === stay && e.price === price);
         const isPropertyLowest = stay === "weekday" ? ota.weekdayIsPropertyLowest : ota.weekendIsPropertyLowest;
-        if (fromEvidence && !isPropertyLowest) {
-          const expected = stay === "weekday" ? RESORT_ROOM_RATE_SOURCE.checkInWeekday : RESORT_ROOM_RATE_SOURCE.checkInWeekend;
-          assert.equal(ci, expected, `${h.name}/${rt.name} ${stay}: tarif bukti per kamar memakai tanggal crawl aslinya`);
+        if (matchingEvidence.length && !isPropertyLowest) {
+          const fallback = stay === "weekday" ? RESORT_ROOM_RATE_SOURCE.checkInWeekday : RESORT_ROOM_RATE_SOURCE.checkInWeekend;
+          const allowed = new Set(matchingEvidence.map((e) => e.checkIn ?? fallback));
+          assert.ok(allowed.has(ci), `${h.name}/${rt.name} ${stay}: tarif bukti per kamar memakai tanggal crawl aslinya (${ci})`);
         }
       }
     }
@@ -382,7 +384,17 @@ test("E2: lapisan situs resmi Sanghyang mengikuti pemuat tarif resmi (harga bila
   if (source.status === "terbaca") assert.ok(priced >= 1, "data terbaca berarti minimal satu kamar berharga resmi");
   assertSummaryMatchesSubRows(own);
   for (const h of (matrices.resort.hotelEntries ?? []).filter((x) => x.role !== "sanghyang")) {
-    for (const rt of h.roomTypes) assert.equal(rt.officialUnavailableReason, null, `${h.name}: alasan booking engine Sanghyang tidak menempel di hotel lain`);
+    for (const rt of h.roomTypes) {
+      if (source.reason) {
+        assert.notEqual(rt.officialUnavailableReason, source.reason, `${h.name}: alasan booking engine Sanghyang tidak menempel di hotel lain`);
+      }
+      if (!rt.officialRate && h.placeId) {
+        const expectedReason = competitorOfficialUnavailableReasonFor(h.placeId, rt.name);
+        if (expectedReason) {
+          assert.equal(rt.officialUnavailableReason, expectedReason, `${h.name}/${rt.name}: alasan resmi kompetitor tampil jujur`);
+        }
+      }
+    }
   }
 });
 

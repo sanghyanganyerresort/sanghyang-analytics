@@ -18,7 +18,7 @@
   const MIN_TIKTOK_EPOCH_MS = Date.UTC(2016, 0, 1);
   const ALLOWED_FEED_KINDS = new Set(["timeline", "clips", "profile", "mixed"]);
   const RATE_LIMIT_MESSAGE_RE =
-    /please wait a few minutes|rate[_\s-]?limit|feedback[_\s-]?required|throttl(?:ed|ing)|too many requests|try again later|action blocked/i;
+    /please wait a few minutes|harap tunggu beberapa menit|tunggu beberapa menit|rate[_\s-]?limit|feedback[_\s-]?required|throttl(?:ed|ing)|too many requests|terlalu banyak permintaan|try again later|coba lagi nanti|action blocked|tindakan diblokir/i;
   const REQUIRE_LOGIN_MESSAGE_RE =
     /\b(?:login_required|require_login|checkpoint_required|challenge_required|not logged in)\b/i;
   const RATE_LIMIT_GRAPHQL_CODES = new Set([4, 17, 32, 613, 1675004]);

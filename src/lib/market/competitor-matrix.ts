@@ -60,7 +60,11 @@ import { itemPriceText, perPersonText, rupiah, rupiahRange, servingLabel } from 
 import { officialMenu, OFFICIAL_MENU_SOURCE } from "./official-menu";
 import { OUTLET_KEYS, type OutletKey } from "./outlet-filters";
 import { OWN_OUTLETS } from "./outlet-ratings";
-import { competitorOfficialRoomRatesFor } from "./competitor-official-rates-data";
+import {
+  competitorOfficialRoomRatesFor,
+  competitorOfficialUnavailableReasonFor,
+  competitorOtaUnavailableReasonFor,
+} from "./competitor-official-rates-data";
 import { officialRoomRatesFor, officialRoomRatesSource, type OfficialRoomRate } from "./official-room-rates";
 import { loadPlaceSpecsMap, type PlaceSpecs, type SourceRef } from "./place-specs";
 import { OUTLET_MARKET_SHARE_DATA } from "./pricing-benchmark";
@@ -77,6 +81,7 @@ import {
   RESORT_LOWEST_BY_HOTEL_ALL,
   RESORT_RATE_EVIDENCE_ALL,
   RESORT_ROOM_RATE_SOURCE,
+  resortOtaUnavailableReasonFor,
   resolveRateWindow,
   resolvedRateWindowNote,
   type DatedRate,
@@ -229,6 +234,8 @@ export interface HotelRoomTypeMatrixSubRow {
   /** Alasan harga situs resmi belum ada (dari pemuat tarif resmi); null bila tidak ada keterangan. */
   officialUnavailableReason: string | null;
   otaLowest: RoomOtaLowestLayer | null;
+  /** Alasan jujur bila properti tidak mempublikasikan tarif OTA (mis. status hubungi properti / WhatsApp). */
+  otaUnavailableReason?: string | null;
   breakfastIncluded: boolean | null;
   breakfastLabel: RoomBreakfastStatus;
 }
@@ -480,6 +487,46 @@ function buildHotelGooglePricesUrl(
     return `${cleanBase}/prices?hl=id&gl=id&curr=IDR`;
   }
   return fallbackUrl || "https://www.google.com/travel/hotels";
+}
+
+/** Batas kesegaran snapshot tarif per-kamar DB (hari) agar tipe kamar tetap tampil saat crawl hari ini hanya mencatat "Market rate". */
+const ROOM_SNAPSHOT_FRESH_DAYS = 7;
+
+/**
+ * Menyaring snapshot harga resort di dalam jendela check-in dan periode filter.
+ * Saat memakai bukti crawl terbaru, snapshot "Market rate" dari hari sebelumnya tetap dibuang, tetapi snapshot
+ * per-kamar spesifik yang masih segar (<= 7 hari dari crawlDate) dipertahankan agar cakupan kamar OTA tidak hilang.
+ */
+export function filterFreshResortSnapshots(
+  snaps: MatrixPriceSnapshot[],
+  opts: {
+    usesCrawlEvidence: boolean;
+    crawlDate: string | null;
+    firstCheckIn: string;
+    lastCheckIn: string;
+    from?: Date;
+    to?: Date;
+  },
+): MatrixPriceSnapshot[] {
+  const cutoffDay =
+    opts.usesCrawlEvidence && opts.crawlDate
+      ? isoDateWib(new Date(Date.parse(`${opts.crawlDate}T00:00:00+07:00`) - ROOM_SNAPSHOT_FRESH_DAYS * 86_400_000))
+      : null;
+  const kept: MatrixPriceSnapshot[] = [];
+  for (const s of snaps) {
+    const ci = (s.checkIn ?? s.observedAt).toISOString().slice(0, 10);
+    if (ci < opts.firstCheckIn || ci > opts.lastCheckIn) continue;
+    if (opts.to && s.observedAt.getTime() > opts.to.getTime()) continue;
+    if (opts.from && s.observedAt.getTime() < opts.from.getTime()) continue;
+    const observedDay = isoDateWib(s.observedAt);
+    const rn = s.roomName?.trim() ?? "";
+    const isRoomSpecific = Boolean(rn) && !/^market\s+rate$/i.test(rn);
+    if (opts.usesCrawlEvidence && opts.crawlDate && observedDay < opts.crawlDate) {
+      if (!isRoomSpecific || !cutoffDay || observedDay < cutoffDay) continue;
+    }
+    kept.push(s);
+  }
+  return kept;
 }
 
 /**
@@ -801,6 +848,10 @@ interface BuildHotelRoomSubRowsContext {
   officialRates: OfficialRoomRate[];
   /** Alasan pemuat tarif resmi belum punya data untuk hotel ini; null bila hotel ini tidak punya pemuat. */
   officialUnavailableReason: string | null;
+  /** Alasan spesifik per tipe kamar bila tidak ditawarkan di booking engine kompetitor. */
+  officialRoomUnavailableReasonFor?: ((roomName: string) => string | null) | null;
+  /** Alasan faktual bila properti tidak mempublikasikan tarif OTA (mis. My Pisita status hubungi properti). */
+  otaUnavailableReason?: string | null;
   /** Tanggal crawl bukti per kamar (null bila tidak memakai crawl). */
   crawlDate: string | null;
   /** Tanggal pengamatan terbaru tarif properti yang dipakai (null bila tidak ada tarif). */
@@ -876,21 +927,29 @@ export function buildHotelRoomSubRows(ctx: BuildHotelRoomSubRowsContext): HotelR
   const roomTypes: HotelRoomTypeSpec[] = [...ctx.roomTypes];
   const evidenceByIdx = new Map<number, RateEvidence[]>();
   for (const ev of evidence) {
+    const ci = ev.checkIn ?? evidenceCheckIn[ev.stay];
+    if (ci < ctx.windowFirstCheckIn || ci > ctx.windowLastCheckIn) continue;
     let idx = bestMatchingRoomIndex(ev.roomType, roomTypes);
     if (idx < 0) {
       if (!ctx.crawlDate) throw new Error("Bukti tarif per kamar dipakai tanpa tanggal crawl");
-      roomTypes.push(roomSpecFromOffer(ev, otaUrlForCheckIn(evidenceCheckIn[ev.stay]), ctx.crawlDate));
+      roomTypes.push(roomSpecFromOffer(ev, otaUrlForCheckIn(ci), ctx.crawlDate));
       idx = roomTypes.length - 1;
     }
     evidenceByIdx.set(idx, [...(evidenceByIdx.get(idx) ?? []), ev]);
   }
 
   const snapByIdx = new Map<number, MatrixPriceSnapshot[]>();
-  for (const s of snapshots) {
+  const latestRoomSnap = new Map<string, MatrixPriceSnapshot>();
+  for (const s of [...snapshots].sort((a, b) => b.observedAt.getTime() - a.observedAt.getTime())) {
     const rn = s.roomName?.trim() ?? "";
     if (!rn || /^market\s+rate$/i.test(rn)) continue;
     const idx = bestMatchingRoomIndex(rn, roomTypes);
-    if (idx >= 0) snapByIdx.set(idx, [...(snapByIdx.get(idx) ?? []), s]);
+    if (idx < 0) continue;
+    const ci = (s.checkIn ?? s.observedAt).toISOString().slice(0, 10);
+    const dedupeKey = `${idx}|${ci}|${s.source.trim().toLowerCase()}|${(s.packageName ?? "").trim().toLowerCase()}`;
+    if (latestRoomSnap.has(dedupeKey)) continue;
+    latestRoomSnap.set(dedupeKey, s);
+    snapByIdx.set(idx, [...(snapByIdx.get(idx) ?? []), s]);
   }
 
   const hasPropertyRate = Boolean(propertyRange && (propertyRange.weekday.min.price !== null || propertyRange.weekend.min.price !== null));
@@ -963,18 +1022,19 @@ export function buildHotelRoomSubRows(ctx: BuildHotelRoomSubRowsContext): HotelR
             otaCheckInWeekend: otaLayerCheckIn?.weekend ?? null,
           }
         : null;
+    const roomOfficialReason = ctx.officialRoomUnavailableReasonFor?.(rt.name) ?? null;
     const officialUnavailableReason = officialRate
       ? null
       : engine
-        ? clean(engine.weekday.unavailableReason ?? engine.weekend.unavailableReason ?? null) || ctx.officialUnavailableReason
-        : ctx.officialUnavailableReason;
+        ? clean(engine.weekday.unavailableReason ?? engine.weekend.unavailableReason ?? null) || roomOfficialReason || ctx.officialUnavailableReason
+        : roomOfficialReason || ctx.officialUnavailableReason;
 
     const wdCandidates: OtaCandidate[] = [];
     const weCandidates: OtaCandidate[] = [];
     const push = (stay: "weekday" | "weekend", c: OtaCandidate) => (stay === "weekday" ? wdCandidates : weCandidates).push(c);
 
     for (const ev of evidenceByIdx.get(idx) ?? []) {
-      const ci = evidenceCheckIn[ev.stay];
+      const ci = ev.checkIn ?? evidenceCheckIn[ev.stay];
       push(ev.stay, {
         price: ev.price,
         provider: cleanOtaProviderName(ev.provider),
@@ -1102,6 +1162,7 @@ export function buildHotelRoomSubRows(ctx: BuildHotelRoomSubRowsContext): HotelR
       officialRate,
       officialUnavailableReason,
       otaLowest,
+      otaUnavailableReason: otaLowest ? null : (clean(ctx.otaUnavailableReason) || null),
       breakfastIncluded: bfSummary.included,
       breakfastLabel: bfSummary.label,
     };
@@ -1574,13 +1635,16 @@ export async function buildOutletCompetitorMatrices(
   const inWindow = (iso: string) => iso >= rateWindow.firstCheckIn && iso <= rateWindow.lastCheckIn;
   const usesCrawlEvidence = rateWindow.basis === "crawl";
   const usedObservedDates: string[] = usesCrawlEvidence && rateWindow.crawlDate ? [rateWindow.crawlDate] : [];
-  for (const s of rawResortSnaps) {
-    const ci = (s.checkIn ?? s.observedAt).toISOString().slice(0, 10);
-    if (!inWindow(ci)) continue;
-    if (options.to && s.observedAt.getTime() > options.to.getTime()) continue;
-    if (options.from && s.observedAt.getTime() < options.from.getTime()) continue;
+  const filteredResortSnaps = filterFreshResortSnapshots(rawResortSnaps, {
+    usesCrawlEvidence,
+    crawlDate: rateWindow.crawlDate,
+    firstCheckIn: rateWindow.firstCheckIn,
+    lastCheckIn: rateWindow.lastCheckIn,
+    from: options.from,
+    to: options.to,
+  });
+  for (const s of filteredResortSnaps) {
     const observedDay = isoDateWib(s.observedAt);
-    if (usesCrawlEvidence && rateWindow.crawlDate && observedDay < rateWindow.crawlDate) continue;
     usedObservedDates.push(observedDay);
     snapshotsByComp.set(s.competitorId, [...(snapshotsByComp.get(s.competitorId) ?? []), s]);
   }
@@ -1629,7 +1693,13 @@ export async function buildOutletCompetitorMatrices(
           ? clipRangeToWindow(hotelRateRange(staticLowest, evidenceCheckIn), inWindow)
           : null;
         const hotelSnaps = snapshotsByComp.get(reg.id) ?? [];
-        const snapRange = buildRateRangeFromSnapshots(hotelSnaps);
+        // Snapshot per-kamar dari <=7 hari sebelumnya tetap mengisi sub-baris kamarnya sendiri, tetapi tidak menarik
+        // tarif termurah tingkat properti (`propertyRange`) ke pengamatan hari yang lebih tua dari crawl hari ini.
+        const propertyRangeSnaps =
+          usesCrawlEvidence && rateWindow.crawlDate
+            ? hotelSnaps.filter((s) => isoDateWib(s.observedAt) >= (rateWindow.crawlDate as string))
+            : hotelSnaps;
+        const snapRange = buildRateRangeFromSnapshots(propertyRangeSnaps);
         const mergedPropertyRange = mergeRateRanges(staticRange, snapRange);
 
         const hotelEvidence =
@@ -1645,10 +1715,21 @@ export async function buildOutletCompetitorMatrices(
           snapshots: hotelSnaps,
           propertyRange: mergedPropertyRange,
           officialObservedLimit,
-          // Tarif engine bertanggal: Exely untuk Sanghyang, be.dip.id untuk kompetitor yang engine-nya bisa dibaca.
+          // Tarif engine bertanggal: Exely untuk Sanghyang, be.dip.id / Jayakarta / Club Bali untuk kompetitor.
           officialRates: reg.placeId ? [...officialRoomRatesFor(reg.placeId), ...competitorOfficialRoomRatesFor(reg.placeId)] : [],
-          // Pemuat tarif resmi membaca booking engine Sanghyang; alasannya hanya berlaku untuk baris Sanghyang.
-          officialUnavailableReason: item.role === "sanghyang" ? ownOfficialUnavailableReason : null,
+          officialUnavailableReason:
+            item.role === "sanghyang"
+              ? ownOfficialUnavailableReason
+              : reg.placeId
+                ? competitorOfficialUnavailableReasonFor(reg.placeId)
+                : null,
+          officialRoomUnavailableReasonFor:
+            item.role !== "sanghyang" && reg.placeId
+              ? (roomName: string) => competitorOfficialUnavailableReasonFor(reg.placeId as string, roomName)
+              : null,
+          otaUnavailableReason: reg.placeId
+            ? (resortOtaUnavailableReasonFor(reg.placeId) ?? competitorOtaUnavailableReasonFor(reg.placeId))
+            : null,
           crawlDate: usesCrawlEvidence ? rateWindow.crawlDate : null,
           ratesObservedAt: latestObservedAt,
           windowFirstCheckIn: rateWindow.firstCheckIn,

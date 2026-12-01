@@ -92,6 +92,8 @@ jobs:
       # Ringkasan per langkah (berhasil/sebagian/gagal/dilewati) ditulis skrip ini ke $GITHUB_STEP_SUMMARY.
       - name: Scrape news and market rates
         env:
+          PUPPETEER_NO_SANDBOX: "1"
+          REFRESH_14NIGHT_RATES: "1"
           CRAWL4AI_URL: ${{ steps.crawler.outputs.url }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DIRECT_URL: ${{ secrets.DIRECT_URL }}
@@ -143,6 +145,7 @@ jobs:
       # Gagal validasi (Sanghyang atau <5 pembanding tidak tampil) = job merah dan file lama tetap dipakai.
       - name: Crawl room rates
         env:
+          PUPPETEER_NO_SANDBOX: "1"
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DIRECT_URL: ${{ secrets.DIRECT_URL }}
         run: npx tsx scripts/ops/crawl-room-rates.ts
@@ -183,6 +186,8 @@ jobs:
       - name: Crawl competitor official room rates
         id: competitor_official_rates
         continue-on-error: true
+        env:
+          PUPPETEER_NO_SANDBOX: "1"
         run: npx tsx scripts/ops/crawl-competitor-official-rates.ts
 
       - name: Commit updated room rates

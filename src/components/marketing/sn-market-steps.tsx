@@ -981,7 +981,10 @@ export function SnResortMatrixSection({ matrix }: { matrix: SnOutletMatrix }) {
                               {ota ? ` · ${ota.otaName}` : ""}
                             </td>
                             <td className="!align-top">
-                              <SnOtaSides ota={ota} />
+                              <SnOtaSides
+                                ota={ota}
+                                unavailableReason={(rt as typeof rt & { otaUnavailableReason?: string | null }).otaUnavailableReason}
+                              />
                             </td>
                           </tr>
                         </Fragment>

@@ -28,6 +28,7 @@ function defaultState() {
     targets: [],
     allowedHandles: [],
     knownPostUrls: [],
+    fullBackfill: false,
     maxPostsPerTarget: 3,
     targetIndex: 0,
     currentTargetItems: null,
@@ -601,6 +602,7 @@ async function pauseOnChallenge(tabId, target, challenge, pageUrl) {
 }
 
 const RECENT_REFRESH_WINDOW = 15;
+const INCREMENTAL_CONSECUTIVE_KNOWN_STOP = 24;
 const DETAIL_COMMENT_WINDOW = 25;
 const COMPETITOR_DETAIL_COMMENT_WINDOW = 15;
 const INTER_TARGET_PACING_MS = 2500;
@@ -608,6 +610,50 @@ const HEAVY_TARGET_PACING_MS = 5000;
 const HEAVY_TAB_ROTATE_THRESHOLD = 200;
 const RATE_LIMIT_COOLDOWN_MS = 35_000;
 const COOLDOWN_CHECK_STEP_MS = 1_500;
+
+function collectPlatformKnownKeys(knownPostUrls, platform) {
+  if (!Array.isArray(knownPostUrls) || knownPostUrls.length === 0) return [];
+  const keys = new Set();
+  const isTikTok = platform === "tiktok";
+  for (const rawUrl of knownPostUrls) {
+    if (typeof rawUrl !== "string" || !rawUrl) continue;
+    const urlIsTikTok = rawUrl.includes("tiktok.com/");
+    if (isTikTok !== urlIsTikTok) continue;
+    const key = postMergeKey(platform, rawUrl);
+    if (key) keys.add(key);
+  }
+  return Array.from(keys);
+}
+
+function resolveTargetDbKnownCount(target, knownPostUrls) {
+  if (typeof target?.dbKnownCount === "number" && Number.isFinite(target.dbKnownCount) && target.dbKnownCount >= 0) {
+    return Math.floor(target.dbKnownCount);
+  }
+  if (!Array.isArray(knownPostUrls) || knownPostUrls.length === 0) return 0;
+  const handle = typeof target?.handle === "string" ? target.handle.replace(/^@/, "").trim().toLowerCase() : "";
+  if (!handle) return 0;
+  const platform = target?.platform === "tiktok" ? "tiktok" : "instagram";
+  const matched = new Set();
+  for (const rawUrl of knownPostUrls) {
+    if (typeof rawUrl !== "string" || !rawUrl) continue;
+    try {
+      const parsed = new URL(rawUrl);
+      const segs = parsed.pathname.split("/").filter(Boolean);
+      if (platform === "tiktok") {
+        if (!parsed.hostname.toLowerCase().includes("tiktok.com")) continue;
+        const urlHandle = (segs[0] || "").replace(/^@/, "").toLowerCase();
+        if (urlHandle === handle) matched.add(postMergeKey(platform, rawUrl));
+      } else {
+        if (!parsed.hostname.toLowerCase().includes("instagram.com")) continue;
+        const seg0 = (segs[0] || "").toLowerCase();
+        if (seg0 === handle) matched.add(postMergeKey(platform, rawUrl));
+      }
+    } catch {
+      // Abaikan URL tidak valid.
+    }
+  }
+  return matched.size;
+}
 
 async function waitInterruptible(totalMs, stepMs = COOLDOWN_CHECK_STEP_MS) {
   let remaining = Math.max(0, Number(totalMs) || 0);
@@ -622,11 +668,31 @@ async function waitInterruptible(totalMs, stepMs = COOLDOWN_CHECK_STEP_MS) {
 }
 
 function isScanRateLimited(res) {
-  return Boolean(res?.scan?.rateLimited === true || res?.scan?.stoppedBy === "rate_limited");
+  const status = typeof res?.scan?.httpErrorStatus === "number" ? res.scan.httpErrorStatus : null;
+  return Boolean(res?.scan?.rateLimited === true || res?.scan?.stoppedBy === "rate_limited" || status === 429);
+}
+
+function isScanLoginRequired(res) {
+  const status = typeof res?.scan?.httpErrorStatus === "number" ? res.scan.httpErrorStatus : null;
+  return Boolean(res?.scan?.requireLogin === true || status === 401);
+}
+
+function isScanGraphqlOrServerError(res) {
+  const status = typeof res?.scan?.httpErrorStatus === "number" ? res.scan.httpErrorStatus : null;
+  return Boolean(
+    res?.scan?.graphqlError === true ||
+      (status !== null && (status === 403 || status >= 500)),
+  );
 }
 
 function shouldRetryProfileScan(profileRes, platform) {
   if (!profileRes || typeof profileRes !== "object") return false;
+  if (profileRes?.scan?.stoppedBy === "incremental_caught_up" || profileRes?.scan?.incrementalCaughtUp === true) {
+    return false;
+  }
+  if (isScanLoginRequired(profileRes)) {
+    return false;
+  }
   const initialExpected =
     typeof profileRes?.scan?.expected === "number"
       ? profileRes.scan.expected
@@ -638,17 +704,20 @@ function shouldRetryProfileScan(profileRes, platform) {
     typeof profileRes?.scan?.hasNextPage === "boolean" ? profileRes.scan.hasNextPage : null;
   const initialSevereGap =
     initialExpected !== null && initialExpected >= 50 && initialCollected < Math.floor(initialExpected * 0.5);
+  const initialIncomplete =
+    initialHasNextPage === true ||
+    initialSevereGap ||
+    (initialExpected !== null &&
+      initialExpected > 14 &&
+      initialCollected < Math.floor(initialExpected * 0.95) &&
+      !profileRes?.scan?.reachedBottom);
   const rateLimited = isScanRateLimited(profileRes);
+  const graphqlOrServerErr = isScanGraphqlOrServerError(profileRes);
   const needProfileRetry =
     !profileRes?.isLoggedOutNav &&
     (rateLimited ||
-      (profileRes?.scan?.stoppedBy === "stale" &&
-        (initialHasNextPage === true ||
-          initialSevereGap ||
-          (initialExpected !== null &&
-            initialExpected > 14 &&
-            initialCollected < Math.floor(initialExpected * 0.95) &&
-            !profileRes?.scan?.reachedBottom))));
+      (graphqlOrServerErr && initialIncomplete) ||
+      (profileRes?.scan?.stoppedBy === "stale" && initialIncomplete));
   const needTikTokZeroRetry =
     platform === "tiktok" &&
     initialCollected === 0 &&
@@ -665,21 +734,34 @@ function evaluateTargetCompleteness({
   mergedCollected,
   reelsAdded = 0,
   expected,
+  dbKnownCount = 0,
   profileStoppedBy = null,
   profileReachedBottom = false,
   profileHasNextPage = null,
   reelsReachedBottom = true,
   reelsHasNextPage = null,
   rateLimited = false,
+  httpErrorStatus = null,
+  requireLogin = false,
+  graphqlError = false,
 }) {
   const safeProfileCollected = typeof profileCollected === "number" && Number.isFinite(profileCollected) ? profileCollected : 0;
   const safeMergedCollected = typeof mergedCollected === "number" && Number.isFinite(mergedCollected) ? mergedCollected : safeProfileCollected;
   const safeReelsAdded = typeof reelsAdded === "number" && Number.isFinite(reelsAdded) ? reelsAdded : 0;
   const safeExpected = typeof expected === "number" && Number.isFinite(expected) ? expected : null;
+  const safeDbKnownCount =
+    typeof dbKnownCount === "number" && Number.isFinite(dbKnownCount) && dbKnownCount > 0 ? Math.floor(dbKnownCount) : 0;
+  const safeHttpErrorStatus =
+    typeof httpErrorStatus === "number" && Number.isFinite(httpErrorStatus) ? Math.round(httpErrorStatus) : null;
+  const effectiveRateLimited = Boolean(rateLimited || profileStoppedBy === "rate_limited" || safeHttpErrorStatus === 429);
+  const effectiveRequireLogin = Boolean(requireLogin || safeHttpErrorStatus === 401);
+  const effectiveGraphqlError = Boolean(graphqlError);
+  const incrementalStopped = profileStoppedBy === "incremental_caught_up";
 
   // Untuk Instagram, angka header profil hanya menghitung postingan di grid utama (bukan Reels-only).
   // Cek kelengkapan 95% terhadap `profileCollected` agar Reels-only tidak menyamarkan grid yang baru separuh tergulir.
   const effectiveCoverageCount = platform === "instagram" ? safeProfileCollected : safeMergedCollected;
+  const combinedDbCoverage = Math.max(effectiveCoverageCount, safeDbKnownCount);
   const combinedHasNextPage =
     profileHasNextPage === true || (platform === "instagram" && reelsHasNextPage === true)
       ? true
@@ -696,6 +778,7 @@ function evaluateTargetCompleteness({
   let partialScanNote = null;
   let scanStatus = "ok";
   let shouldRecordError = false;
+  let incrementalCaughtUp = incrementalStopped;
   if (
     maxPostsPerTarget === 0 &&
     safeExpected !== null &&
@@ -706,6 +789,12 @@ function evaluateTargetCompleteness({
     if (effectiveCoverageCount >= threshold95) {
       scanStatus = "ok";
       partialScanNote = null;
+      incrementalCaughtUp = false;
+    } else if (incrementalStopped || combinedDbCoverage >= threshold95) {
+      scanStatus = "ok";
+      partialScanNote = null;
+      incrementalCaughtUp = true;
+      shouldRecordError = false;
     } else if (combinedReachedBottom) {
       scanStatus = "partial";
       const countDesc =
@@ -715,12 +804,21 @@ function evaluateTargetCompleteness({
       partialScanNote = `${name} (${platform}): mencapai batas bawah profil (${countDesc}; sisanya kemungkinan postingan kolaborasi tersembunyi/arsip/dibatasi platform).`;
     } else {
       scanStatus = "partial";
-      const stopLabel =
-        rateLimited || profileStoppedBy === "rate_limited"
-          ? "dibatasi sementara oleh platform (rate limit)"
-          : profileStoppedBy === "maxRounds"
-            ? "batas putaran"
-            : "gulir berhenti lebih awal";
+      const stopLabel = effectiveRateLimited
+        ? safeHttpErrorStatus === 429
+          ? "dibatasi sementara oleh platform (rate limit HTTP 429)"
+          : "dibatasi sementara oleh platform (rate limit)"
+        : effectiveRequireLogin
+          ? "sesi login platform kedaluwarsa / memerlukan login ulang"
+          : effectiveGraphqlError
+            ? safeHttpErrorStatus !== null
+              ? `galat API GraphQL platform (HTTP ${safeHttpErrorStatus})`
+              : "galat API GraphQL platform"
+            : safeHttpErrorStatus !== null && safeHttpErrorStatus >= 400
+              ? `galat respons platform (HTTP ${safeHttpErrorStatus})`
+              : profileStoppedBy === "maxRounds"
+                ? "batas putaran"
+                : "gulir berhenti lebih awal";
       const countDesc =
         platform === "instagram" && safeReelsAdded > 0
           ? `${safeProfileCollected} grid (+${safeReelsAdded} Reels)`
@@ -735,13 +833,18 @@ function evaluateTargetCompleteness({
     collected: safeMergedCollected,
     reelsAdded: safeReelsAdded,
     expected: safeExpected,
+    dbKnownCount: safeDbKnownCount,
+    incrementalCaughtUp,
     combinedHasNextPage,
     severeCoverageGap,
     combinedReachedBottom,
     scanStatus,
     partialScanNote,
     shouldRecordError,
-    rateLimited: Boolean(rateLimited),
+    rateLimited: effectiveRateLimited,
+    httpErrorStatus: safeHttpErrorStatus,
+    requireLogin: effectiveRequireLogin,
+    graphqlError: effectiveGraphqlError,
   };
 }
 
@@ -1014,6 +1117,15 @@ async function processQueue() {
           .filter((t) => t && t.targetType === "own" && t.platform === "instagram" && t.handle)
           .map((t) => t.handle);
         const collabHandles = target.targetType === "own" && target.platform === "instagram" ? ownInstagramHandles : [];
+        const targetDbKnownCount = resolveTargetDbKnownCount(target, freshAfterNav.knownPostUrls);
+        const platformKnownKeys = collectPlatformKnownKeys(freshAfterNav.knownPostUrls, target.platform);
+        const profileRunOpts = {
+          knownKeys: platformKnownKeys,
+          knownCountForTarget: targetDbKnownCount,
+          fullBackfill: Boolean(freshAfterNav.fullBackfill),
+          incrementalRecentWindow: RECENT_REFRESH_WINDOW,
+          incrementalConsecutiveThreshold: INCREMENTAL_CONSECUTIVE_KNOWN_STOP,
+        };
 
         let profileRes;
         try {
@@ -1022,6 +1134,7 @@ async function processQueue() {
             freshAfterNav.maxPostsPerTarget,
             target.handle || "",
             collabHandles,
+            profileRunOpts,
           ]);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -1047,6 +1160,29 @@ async function processQueue() {
 
         if (profileRes?.challenge?.blocked) {
           await pauseOnChallenge(tabId, target, profileRes.challenge, target.profileUrl);
+          break;
+        }
+
+        if (
+          isScanLoginRequired(profileRes) &&
+          profileRes?.scan?.stoppedBy !== "incremental_caught_up" &&
+          profileRes?.scan?.stoppedBy !== "expected"
+        ) {
+          const platformLabel = target.platform === "tiktok" ? "TikTok" : "Instagram";
+          const statusDesc =
+            typeof profileRes?.scan?.httpErrorStatus === "number"
+              ? `HTTP ${profileRes.scan.httpErrorStatus}`
+              : "require_login";
+          await pauseOnChallenge(
+            tabId,
+            target,
+            {
+              blocked: true,
+              kind: "login",
+              reason: `${platformLabel} meminta login ulang saat membaca ${target.name} (sinyal ${statusDesc}). Masuk kembali di tab Chrome tersebut lalu klik Lanjutkan, atau klik Lewati Akun Ini.`,
+            },
+            target.profileUrl,
+          );
           break;
         }
 
@@ -1093,7 +1229,7 @@ async function processQueue() {
                 freshAfterNav.maxPostsPerTarget,
                 target.handle || "",
                 collabHandles,
-                { resetScroll: true },
+                { ...profileRunOpts, resetScroll: true },
               ]);
               if (retryRes?.challenge?.blocked) {
                 profileRes = retryRes;
@@ -1366,6 +1502,7 @@ async function processQueue() {
               freshAfterNav.maxPostsPerTarget,
               target.handle,
               collabHandles,
+              profileRunOpts,
             ]);
             if (reelsRes?.challenge?.blocked) {
               await pauseOnChallenge(tabId, target, reelsRes.challenge, reelsUrl);
@@ -1376,8 +1513,12 @@ async function processQueue() {
               const reelsInitialCount = Array.isArray(reelsRes?.items) ? reelsRes.items.length : 0;
               const reelsInitialRateLimited = isScanRateLimited(reelsRes);
               if (reelsInitialRateLimited) targetHadRateLimit = true;
+              const reelsIncrementalDone =
+                reelsRes?.scan?.stoppedBy === "incremental_caught_up" || reelsRes?.scan?.incrementalCaughtUp === true;
               const needReelsRetry =
                 !reelsRes?.isLoggedOutNav &&
+                !reelsIncrementalDone &&
+                !isScanLoginRequired(reelsRes) &&
                 (reelsInitialRateLimited ||
                   (reelsInitialCount === 0 && (reelsRes?.wasHidden === true || profileHasReels)) ||
                   (reelsRes?.wasHidden === true && reelsRes?.scan?.stoppedBy === "stale" && !reelsRes?.scan?.reachedBottom) ||
@@ -1411,7 +1552,7 @@ async function processQueue() {
                         freshAfterNav.maxPostsPerTarget,
                         target.handle,
                         collabHandles,
-                        { resetScroll: true },
+                        { ...profileRunOpts, resetScroll: true },
                       ]);
                       if (retryReels?.challenge?.blocked) {
                         reelsRes = retryReels;
@@ -1522,6 +1663,11 @@ async function processQueue() {
           profileCollectedCount = mergedCollectedCount;
         }
         const combinedRateLimited = Boolean(profileRateLimitedAfterRetry || reelsRateLimitedAfterRetry || targetHadRateLimit);
+        const profileHttpErrorStatus =
+          typeof profileRes?.scan?.httpErrorStatus === "number" ? profileRes.scan.httpErrorStatus : null;
+        const profileRequireLogin = Boolean(profileRes?.scan?.requireLogin);
+        const profileGraphqlError = Boolean(profileRes?.scan?.graphqlError);
+        const profileStoppedBy = profileRes?.scan?.stoppedBy || null;
         const completeness = evaluateTargetCompleteness({
           platform: target.platform,
           name: target.name,
@@ -1530,17 +1676,22 @@ async function processQueue() {
           mergedCollected: mergedCollectedCount,
           reelsAdded: reelsAddedCount,
           expected: effectiveExpected,
-          profileStoppedBy: profileRes?.scan?.stoppedBy || null,
+          dbKnownCount: targetDbKnownCount,
+          profileStoppedBy,
           profileReachedBottom,
           profileHasNextPage,
           reelsReachedBottom,
           reelsHasNextPage,
           rateLimited: combinedRateLimited,
+          httpErrorStatus: profileHttpErrorStatus,
+          requireLogin: profileRequireLogin,
+          graphqlError: profileGraphqlError,
         });
         const combinedHasNextPage = completeness.combinedHasNextPage;
         const combinedReachedBottom = completeness.combinedReachedBottom;
         const partialScanNote = completeness.partialScanNote;
         const scanStatus = completeness.scanStatus;
+        const incrementalCaughtUp = Boolean(completeness.incrementalCaughtUp);
         if (completeness.shouldRecordError && partialScanNote) {
           await writeState((cur) => ({
             errors: [...cur.errors, partialScanNote],
@@ -1595,7 +1746,13 @@ async function processQueue() {
                   profileCollected: profileCollectedCount,
                   scannedCount: mergedCollectedCount,
                   reelsAdded: reelsAddedCount,
-                  rateLimited: combinedRateLimited,
+                  dbKnownCount: targetDbKnownCount,
+                  incrementalCaughtUp,
+                  stoppedBy: profileStoppedBy,
+                  rateLimited: completeness.rateLimited,
+                  httpErrorStatus: completeness.httpErrorStatus,
+                  requireLogin: completeness.requireLogin,
+                  graphqlError: completeness.graphqlError,
                   reachedBottom: combinedReachedBottom,
                   skippedKnown: skippedKnownCount,
                   feedSaved: feedSavedCount,
@@ -1633,8 +1790,14 @@ async function processQueue() {
               profileCollected: profileCollectedCount,
               collected: mergedCollectedCount,
               expected: effectiveExpected,
+              dbKnownCount: targetDbKnownCount,
+              incrementalCaughtUp,
+              stoppedBy: profileStoppedBy,
               reelsAdded: reelsAddedCount,
-              rateLimited: combinedRateLimited,
+              rateLimited: completeness.rateLimited,
+              httpErrorStatus: completeness.httpErrorStatus,
+              requireLogin: completeness.requireLogin,
+              graphqlError: completeness.graphqlError,
               reachedBottom: combinedReachedBottom,
               skippedKnown: skippedKnownCount,
               feedSaved: feedSavedCount,
@@ -1787,6 +1950,12 @@ async function processQueue() {
             : Boolean(cur.currentTargetReachedBottom);
         const reelsAdded = typeof doneTarget?.reelsAdded === "number" ? doneTarget.reelsAdded : 0;
         const rateLimited = Boolean(doneTarget?.rateLimited);
+        const dbKnownCount = typeof doneTarget?.dbKnownCount === "number" ? doneTarget.dbKnownCount : 0;
+        const incrementalCaughtUp = Boolean(doneTarget?.incrementalCaughtUp);
+        const stoppedBy = typeof doneTarget?.stoppedBy === "string" ? doneTarget.stoppedBy : null;
+        const httpErrorStatus = typeof doneTarget?.httpErrorStatus === "number" ? doneTarget.httpErrorStatus : null;
+        const requireLogin = Boolean(doneTarget?.requireLogin);
+        const graphqlError = Boolean(doneTarget?.graphqlError);
         const skippedKnown =
           typeof doneTarget?.skippedKnown === "number"
             ? doneTarget.skippedKnown
@@ -1835,8 +2004,14 @@ async function processQueue() {
             profileCollected,
             collected: scannedCount,
             expected: typeof expected === "number" ? expected : null,
+            dbKnownCount,
+            incrementalCaughtUp,
+            stoppedBy,
             reelsAdded,
             rateLimited,
+            httpErrorStatus,
+            requireLogin,
+            graphqlError,
             reachedBottom,
             skippedKnown,
             feedSaved,
@@ -1929,6 +2104,7 @@ async function handleCommand(msg, callerOrigin, senderTab) {
       targets,
       allowedHandles,
       knownPostUrls,
+      fullBackfill: Boolean(msg.fullBackfill),
       maxPostsPerTarget,
       dashboardWindowId: callerWindowId,
       dashboardTabId: callerTabId,
@@ -2079,18 +2255,22 @@ async function handleCommand(msg, callerOrigin, senderTab) {
 
   if (type === "CANCEL_SYNC") {
     const current = await readState();
+    const cancelledRunId = current.syncRunId || null;
+    const wasFinalized = Boolean(current.finalizedOnServer);
     if (current.workerTabId) {
       await closeWorkerTab(current.workerTabId);
     }
     const next = await writeState({
       ...defaultState(),
       status: "cancelled",
+      syncRunId: cancelledRunId,
+      finalizedOnServer: wasFinalized,
       syncedPostsCount: current.syncedPostsCount,
       syncedCommentsCount: current.syncedCommentsCount,
       lastDashboardOrigin: current.lastDashboardOrigin,
       errors: current.errors,
     });
-    return { ok: true, state: summarizeState(next) };
+    return { ok: true, cancelledRunId, finalizedOnServer: wasFinalized, state: summarizeState(next) };
   }
 
   return { ok: false, error: "Perintah ekstensi tidak dikenal." };

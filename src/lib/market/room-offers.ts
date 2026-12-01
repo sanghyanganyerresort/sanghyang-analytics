@@ -14,6 +14,7 @@ import type { Browser, Page } from "puppeteer";
 import compset from "./hotel-compset.data.json";
 import { classifyRoom } from "./hotel-compset";
 import { googleTravelEntityUrlFromMaps } from "./google-travel-entity";
+import { priceModeAction, TOTAL_PER_NIGHT_MODE } from "./google-hotel-rate";
 import type { DatedRate, StayRange } from "./resort-room-rates";
 
 export type RoomKind = "standard" | "suite" | "villa";
@@ -26,9 +27,17 @@ const OFFER_LOAD_TIMEOUT_MS = 8_000;
 export interface Offer { provider: string; price: number }
 export interface RoomOffer { provider: string; room: string; detail: string; price: number }
 export interface HotelStayCrawl { offers: Offer[]; rooms: RoomOffer[]; url: string }
-/** Penawaran penyedia untuk satu malam lain di jendela tanggal (tanpa tipe kamar). */
-export interface NightOffers { checkin: string; offers: Offer[] }
-export interface HotelCrawl { hotelId: string; weekday: HotelStayCrawl | null; weekend: HotelStayCrawl | null; nights?: NightOffers[]; error?: string }
+/** Penawaran penyedia dan tipe kamar (bila tampil) untuk satu malam lain di jendela tanggal. */
+export interface NightOffers { checkin: string; offers: Offer[]; rooms?: RoomOffer[] }
+export interface HotelCrawl {
+  hotelId: string;
+  weekday: HotelStayCrawl | null;
+  weekend: HotelStayCrawl | null;
+  nights?: NightOffers[];
+  unavailableStatus?: "contact_property";
+  unavailableReason?: string;
+  error?: string;
+}
 
 // ---------- aturan murni (diuji di tests/unit/room-rate-window.test.ts dan room-rate-registry.test.ts) ----------
 
@@ -183,7 +192,16 @@ const KINDS: RoomKind[] = ["standard", "suite", "villa"];
 const KIND_OFFER: Record<RoomKind | "lowest", string> = { lowest: "OTA - Harga Terendah", standard: "OTA - Kamar Standar", suite: "OTA - Suite", villa: "OTA - Villa / Unit Multi-Kamar" };
 const rp = (n: number) => `Rp ${n.toLocaleString("id-ID")}`;
 
-interface Evidence { hotelId: string; stay: StayKey; provider: string; roomType: string; kind: RoomKind; price: number; breakfast: boolean }
+interface Evidence {
+  hotelId: string;
+  stay: StayKey;
+  provider: string;
+  roomType: string;
+  kind: RoomKind;
+  price: number;
+  breakfast: boolean;
+  checkIn?: string;
+}
 
 const cheapest = <T extends { price: number }>(list: T[]) => list.reduce<T | null>((m, x) => (m === null || x.price < m.price ? x : m), null);
 
@@ -239,23 +257,68 @@ export function buildRoomRateData(rawCrawls: HotelCrawl[], dates: Record<StayKey
     ...c,
     weekday: c.weekday && { ...c.weekday, offers: ota(c.weekday.offers, c.hotelId), rooms: ota(c.weekday.rooms, c.hotelId) },
     weekend: c.weekend && { ...c.weekend, offers: ota(c.weekend.offers, c.hotelId), rooms: ota(c.weekend.rooms, c.hotelId) },
-    nights: (c.nights ?? []).map((n) => ({ ...n, offers: ota(n.offers, c.hotelId) })),
+    nights: (c.nights ?? []).map((n) => ({ ...n, offers: ota(n.offers, c.hotelId), rooms: ota(n.rooms ?? [], c.hotelId) })),
   }));
   /** Semua malam yang dirayapi untuk satu hotel: tanggal utama ditambah malam lain di jendela. */
   const nightsOf = (c: (typeof crawls)[number]): NightOffers[] => [
-    ...STAYS.flatMap((s) => (c[s] ? [{ checkin: dates[s].checkin, offers: c[s].offers }] : [])),
+    ...STAYS.flatMap((s) => (c[s] ? [{ checkin: dates[s].checkin, offers: c[s].offers, rooms: c[s].rooms }] : [])),
     ...c.nights,
   ];
-  const evidence: Evidence[] = [];
-  for (const c of crawls)
-    for (const s of STAYS)
-      for (const r of c[s]?.rooms ?? []) {
-        const e = { hotelId: c.hotelId, stay: s, provider: r.provider, roomType: r.room, kind: classifyRoom(r.room), price: r.price, breakfast: hasBreakfast(`${r.room} ${r.detail}`) };
-        if (!evidence.some((x) => x.hotelId === e.hotelId && x.stay === s && x.provider === e.provider && x.roomType === e.roomType && x.price === e.price)) evidence.push(e);
+  // Kumpulkan penawaran kamar dari tanggal utama DAN seluruh extraNights agar cakupan tipe kamar OTA penuh tanpa muat
+  // halaman tambahan. Deduplikasi per (hotel, stay, penyedia, nama kamar, status sarapan) mempertahankan tarif termurah;
+  // bila harga sama, tanggal utama menang lalu tanggal check-in paling awal.
+  const evidenceMap = new Map<string, { item: Evidence; isPrimary: boolean }>();
+  const addRoomOffers = (hotelId: string, stay: StayKey, checkIn: string, rooms: RoomOffer[], isPrimary: boolean) => {
+    for (const r of rooms) {
+      const breakfast = hasBreakfast(`${r.room} ${r.detail}`);
+      const candidate: Evidence = {
+        hotelId,
+        stay,
+        provider: r.provider,
+        roomType: r.room,
+        kind: classifyRoom(r.room),
+        price: r.price,
+        breakfast,
+        checkIn,
+      };
+      const key = `${hotelId}|${stay}|${r.provider.trim().toLowerCase()}|${r.room.trim().toLowerCase()}|${breakfast ? "1" : "0"}`;
+      const prev = evidenceMap.get(key);
+      if (!prev) {
+        evidenceMap.set(key, { item: candidate, isPrimary });
+        continue;
       }
+      const cheaper = candidate.price < prev.item.price;
+      const samePriceBetterDate =
+        candidate.price === prev.item.price &&
+        ((isPrimary && !prev.isPrimary) || (isPrimary === prev.isPrimary && checkIn < (prev.item.checkIn ?? "")));
+      if (cheaper || samePriceBetterDate) {
+        evidenceMap.set(key, { item: candidate, isPrimary });
+      }
+    }
+  };
+  for (const c of crawls) {
+    for (const s of STAYS) {
+      addRoomOffers(c.hotelId, s, dates[s].checkin, c[s]?.rooms ?? [], true);
+    }
+    for (const n of c.nights) {
+      if (n.rooms.length) {
+        addRoomOffers(c.hotelId, stayOf(n.checkin), n.checkin, n.rooms, false);
+      }
+    }
+  }
+  const evidence: Evidence[] = [...evidenceMap.values()].map((x) => x.item);
   const lowest = (hotelId: string, s: StayKey) => cheapest(crawls.find((c) => c.hotelId === hotelId)?.[s]?.offers ?? []);
   const kindMin = (hotelId: string, kind: RoomKind, s: StayKey) => cheapest(evidence.filter((e) => e.hotelId === hotelId && e.kind === kind && e.stay === s));
   const hotel = (id: string) => HOTELS.find((h) => h.hotelId === id)!;
+
+  const unavailableHotels = crawls
+    .filter((c) => c.unavailableStatus === "contact_property" && Boolean(c.unavailableReason))
+    .map((c) => ({
+      hotelId: c.hotelId,
+      hotel: hotel(c.hotelId).name,
+      status: "contact_property" as const,
+      reason: c.unavailableReason as string,
+    }));
 
   const lowestByHotel = crawls
     .filter((c) => c.weekday || c.weekend || c.nights.length)
@@ -301,6 +364,7 @@ export function buildRoomRateData(rawCrawls: HotelCrawl[], dates: Record<StayKey
     rates,
     lowestByHotel,
     evidence,
+    unavailableHotels,
   };
 }
 
@@ -387,9 +451,27 @@ export function pricesUrl(hotelId: string, checkin: string, checkout: string): s
 export type RoomOfferPageState = "offers" | "contact_property" | "sold_out" | "loading";
 
 const ROOM_OFFER_CONTACT_RE =
-  /contact this property|call or visit site for rates and availability|hubungi pihak properti ini/i;
+  /contact this property|call or visit (?:site|website) for rates and availability|hubungi pihak properti ini/i;
 const ROOM_OFFER_SOLD_OUT_RE =
   /available for\b|unavailable for your dates|no rooms available|sold out|tersedia untuk tanggal|tidak tersedia untuk tanggal/i;
+
+export interface VisibleCheckTarget {
+  checkVisibility?: () => boolean;
+  offsetParent?: unknown;
+}
+
+/** Memeriksa visibilitas elemen heading di DOM Google Travel; heading tersembunyi tidak boleh dianggap daftar penawaran. */
+export function isHeadingVisible(el: VisibleCheckTarget): boolean {
+  return typeof el.checkVisibility === "function" ? el.checkVisibility() : el.offsetParent !== null;
+}
+
+export const PRICE_MODE_BUTTON_SELECTOR =
+  'button[aria-label^="Price displayed"], button[aria-label^="Harga yang ditampilkan"]';
+const PRICE_MODE_OPTION_SELECTOR = '[role="radio"][data-value^="display"]';
+export const PRICE_MODE_CLOSE_LABELS = {
+  cancel: ["Cancel", "Batal"] as const,
+  apply: ["Done", "Selesai"] as const,
+};
 
 /** Mengklasifikasikan status tab Prices Google Travel agar halaman kontak properti atau penuh selesai dalam hitungan detik. */
 export function classifyRoomOfferPageState(bodyText: string, hasAllOptionsHeading: boolean): RoomOfferPageState {
@@ -404,6 +486,92 @@ class ContactPropertyError extends Error {
     super(message);
     this.name = "ContactPropertyError";
   }
+}
+
+/**
+ * Memastikan dasar harga tab Prices adalah Total per malam (displayNightlyFullPrice, termasuk pajak & biaya), sama dengan
+ * google-hotel-rate.ts. Runner CI di AS kadang menampilkan harga sebelum pajak secara bawaan.
+ */
+async function ensureRoomOffersTotalPerNight(page: Page, hotelName: string, checkin: string): Promise<void> {
+  const visibleOptions = () =>
+    page.evaluate(
+      (sel) =>
+        [...document.querySelectorAll(sel)]
+          .filter((r) => (typeof (r as HTMLElement).checkVisibility === "function" ? (r as HTMLElement).checkVisibility() : (r as HTMLElement).offsetParent !== null))
+          .map((r) => ({ value: r.getAttribute("data-value") ?? "", checked: r.getAttribute("aria-checked") === "true" })),
+      PRICE_MODE_OPTION_SELECTOR,
+    );
+  const openDialog = async () => {
+    const opened = await page.evaluate((sel) => {
+      const btn = [...document.querySelectorAll(sel)].find((b) =>
+        typeof (b as HTMLElement).checkVisibility === "function" ? (b as HTMLElement).checkVisibility() : (b as HTMLElement).offsetParent !== null,
+      ) as HTMLElement | undefined;
+      btn?.click();
+      return Boolean(btn);
+    }, PRICE_MODE_BUTTON_SELECTOR);
+    if (!opened) throw new Error("tombol 'Price displayed' tidak tampil, dasar harga Total per malam tidak bisa dipastikan");
+    await page.waitForFunction(
+      (sel) =>
+        [...document.querySelectorAll(sel)].some((r) =>
+          typeof (r as HTMLElement).checkVisibility === "function" ? (r as HTMLElement).checkVisibility() : (r as HTMLElement).offsetParent !== null,
+        ),
+      { timeout: 10_000 },
+      PRICE_MODE_OPTION_SELECTOR,
+    );
+  };
+  const closeDialog = async (labels: readonly string[]) => {
+    const clicked = await page.evaluate((allowed) => {
+      const btn = [...document.querySelectorAll('[role="dialog"] button')].find(
+        (b) =>
+          (typeof (b as HTMLElement).checkVisibility === "function" ? (b as HTMLElement).checkVisibility() : (b as HTMLElement).offsetParent !== null) &&
+          allowed.includes(b.textContent?.trim() ?? ""),
+      ) as HTMLElement | undefined;
+      btn?.click();
+      return Boolean(btn);
+    }, [...labels]);
+    if (!clicked) throw new Error(`tombol '${labels.join("/")}' di dialog tampilan harga tidak tampil`);
+    await page.waitForFunction(
+      (sel) =>
+        ![...document.querySelectorAll(sel)].some((r) =>
+          typeof (r as HTMLElement).checkVisibility === "function" ? (r as HTMLElement).checkVisibility() : (r as HTMLElement).offsetParent !== null,
+        ),
+      { timeout: 10_000 },
+      PRICE_MODE_OPTION_SELECTOR,
+    );
+  };
+
+  await openDialog();
+  const action = priceModeAction(await visibleOptions());
+  if (action.action === "keep") {
+    await closeDialog(PRICE_MODE_CLOSE_LABELS.cancel);
+    return;
+  }
+  const targetRadio = `[role="radio"][data-value="${TOTAL_PER_NIGHT_MODE}"]`;
+  await page.evaluate((sel) => {
+    const radio = [...document.querySelectorAll(sel)].find((r) =>
+      typeof (r as HTMLElement).checkVisibility === "function" ? (r as HTMLElement).checkVisibility() : (r as HTMLElement).offsetParent !== null,
+    ) as HTMLElement | undefined;
+    radio?.click();
+  }, targetRadio);
+  await page.waitForFunction(
+    (sel) =>
+      [...document.querySelectorAll(sel)].some(
+        (r) =>
+          (typeof (r as HTMLElement).checkVisibility === "function" ? (r as HTMLElement).checkVisibility() : (r as HTMLElement).offsetParent !== null) &&
+          r.getAttribute("aria-checked") === "true",
+      ),
+    { timeout: 10_000 },
+    targetRadio,
+  );
+  await closeDialog(PRICE_MODE_CLOSE_LABELS.apply);
+  await page.waitForNetworkIdle({ idleTime: 500, timeout: 15_000 });
+  await openDialog();
+  const applied = priceModeAction(await visibleOptions());
+  await closeDialog(PRICE_MODE_CLOSE_LABELS.cancel);
+  if (applied.action !== "keep") {
+    throw new Error(`tampilan harga tetap ${applied.from ?? "tidak diketahui"} sesudah memilih Total per malam`);
+  }
+  console.log(`[room-rates] ${hotelName} ${checkin}: tampilan harga diganti dari ${action.from ?? "tidak diketahui"} ke Total per malam`);
 }
 
 async function crawlSample(page: Page, hotelId: string, checkin: string, checkout: string): Promise<HotelStayCrawl> {
@@ -427,16 +595,35 @@ async function crawlSample(page: Page, hotelId: string, checkin: string, checkou
 
   // Halaman memuat beberapa salinan panel; hanya salinan yang terlihat yang dipakai.
   await page.evaluate(() => ([...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent?.trim() === "Prices" && (t as HTMLElement).checkVisibility()) as HTMLElement).click());
+  // Jangan deklarasikan fungsi lokal bernama (const fn = ...) di callback browser: tsx/esbuild keepNames membungkusnya dengan __name() yang tidak ada di Chromium.
   await page.waitForFunction(
-    () => {
-      if ([...document.querySelectorAll("h2")].some((h) => h.textContent?.trim() === "All options")) return true;
+    (contactSource: string, soldOutSource: string) => {
+      if (
+        [...document.querySelectorAll("h2")].some(
+          (h) =>
+            h.textContent?.trim() === "All options" &&
+            (typeof (h as HTMLElement).checkVisibility === "function"
+              ? (h as HTMLElement).checkVisibility()
+              : (h as HTMLElement).offsetParent !== null),
+        )
+      ) {
+        return true;
+      }
       const body = document.body.innerText || "";
-      return /contact this property|call or visit site for rates and availability|available for\b|unavailable for your dates|no rooms available|sold out/i.test(body);
+      return new RegExp(contactSource, "i").test(body) || new RegExp(soldOutSource, "i").test(body);
     },
     { timeout: 60_000 },
+    ROOM_OFFER_CONTACT_RE.source,
+    ROOM_OFFER_SOLD_OUT_RE.source,
   );
   const pageState = await page.evaluate(() => ({
-    hasAllOptions: [...document.querySelectorAll("h2")].some((h) => h.textContent?.trim() === "All options"),
+    hasAllOptions: [...document.querySelectorAll("h2")].some(
+      (h) =>
+        h.textContent?.trim() === "All options" &&
+        (typeof (h as HTMLElement).checkVisibility === "function"
+          ? (h as HTMLElement).checkVisibility()
+          : (h as HTMLElement).offsetParent !== null),
+    ),
     body: document.body.innerText || "",
   }));
   const state = classifyRoomOfferPageState(pageState.body, pageState.hasAllOptions);
@@ -446,8 +633,16 @@ async function crawlSample(page: Page, hotelId: string, checkin: string, checkou
   if (state === "sold_out") {
     throw new Error(`tidak tersedia untuk ${names[0]} ${checkin}`);
   }
+  await ensureRoomOffersTotalPerNight(page, names[0], checkin);
   // Bagian "All options" dicari ulang tiap kali: Google merender ulang bagian ini saat penawaran dibuka/dimuat.
-  const SECTION = () => [...document.querySelectorAll("h2")].find((h) => h.textContent?.trim() === "All options" && h.checkVisibility())?.closest("section") ?? null;
+  const SECTION = () =>
+    [...document.querySelectorAll("h2")]
+      .find(
+        (h) =>
+          h.textContent?.trim() === "All options" &&
+          (typeof (h as HTMLElement).checkVisibility === "function" ? (h as HTMLElement).checkVisibility() : (h as HTMLElement).offsetParent !== null),
+      )
+      ?.closest("section") ?? null;
   const inSection = `(${SECTION.toString()})()`;
   await page.waitForFunction(`${inSection}?.querySelector("button[aria-label^='Visit site for ']")`, { timeout: 60_000 });
   // Penawaran (sering yang lebih murah) disembunyikan di balik "View more options"; buka sampai 3 tingkat.
@@ -468,8 +663,8 @@ async function crawlSample(page: Page, hotelId: string, checkin: string, checkou
 }
 
 /**
- * Sampel per hotel untuk malam lain di jendela tanggal. Daftar penawaran penyedia sudah lengkap dalam satu muat; baris
- * tipe kamar yang berganti tiap muat hanya diambil di tanggal utama. Satu sampel menjaga jumlah muat halaman job malam.
+ * Sampel per hotel untuk malam lain di jendela tanggal. Penawaran penyedia dan tipe kamar yang tampil pada malam itu
+ * sama-sama dikumpulkan agar cakupan kamar OTA meningkat tanpa menambah muat halaman.
  */
 export const WINDOW_SAMPLES = 1;
 
@@ -487,7 +682,7 @@ async function freshSample(browser: Browser, hotelId: string, checkin: string, c
 
 /**
  * Beberapa sampel per hotel & tanggal utama: baris tipe kamar hanya muncul di blok "Featured options" yang berganti tiap
- * muat. `extraNights` = malam lain di jendela tanggal, WINDOW_SAMPLES sampel per hotel, hanya penawaran penyedia.
+ * muat. `extraNights` = malam lain di jendela tanggal, WINDOW_SAMPLES sampel per hotel (penawaran penyedia + tipe kamar).
  */
 export async function crawlRoomRates(
   dates: Record<StayKey, { checkin: string; checkout: string }>,
@@ -497,7 +692,20 @@ export async function crawlRoomRates(
   extraNights: { checkin: string; checkout: string }[] = [],
 ): Promise<HotelCrawl[]> {
   const puppeteer = (await import("puppeteer")).default;
-  const browser: Browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=en-US"] });
+  const noSandbox =
+    process.env.CI === "true" ||
+    process.env.GITHUB_ACTIONS === "true" ||
+    process.env.PUPPETEER_NO_SANDBOX === "1" ||
+    process.platform === "linux";
+  const browser: Browser = await puppeteer.launch({
+    headless: true,
+    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+    args: [
+      ...(noSandbox ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
+      "--disable-dev-shm-usage",
+      "--lang=en-US",
+    ],
+  });
   const out: HotelCrawl[] = [];
   try {
     for (const hotelId of hotelIds) {
@@ -518,6 +726,8 @@ export async function crawlRoomRates(
             errors.push(`${stay} s${n + 1}: ${(error as Error).message.slice(0, 160)}`);
             if (error instanceof ContactPropertyError) {
               contactOnly = true;
+              result.unavailableStatus = "contact_property";
+              result.unavailableReason = error.message;
               break;
             }
           }
@@ -528,11 +738,14 @@ export async function crawlRoomRates(
           if (contactOnly) break;
           for (let n = 0; n < WINDOW_SAMPLES; n++) {
             try {
-              nights.push({ checkin: night.checkin, offers: (await freshSample(browser, hotelId, night.checkin, night.checkout)).offers });
+              const sample = await freshSample(browser, hotelId, night.checkin, night.checkout);
+              nights.push({ checkin: night.checkin, offers: sample.offers, rooms: sample.rooms });
             } catch (error) {
               errors.push(`${night.checkin} s${n + 1}: ${(error as Error).message.slice(0, 160)}`);
               if (error instanceof ContactPropertyError) {
                 contactOnly = true;
+                result.unavailableStatus = "contact_property";
+                result.unavailableReason = error.message;
                 break;
               }
             }
@@ -540,7 +753,8 @@ export async function crawlRoomRates(
         }
       }
       if (errors.length) result.error = errors.join("; ");
-      const windowNote = extraNights.length ? `, jendela ${new Set(nights.map((x) => x.checkin)).size}/${extraNights.length} malam lain` : "";
+      const extraRooms = nights.reduce((sum, x) => sum + (x.rooms?.length ?? 0), 0);
+      const windowNote = extraNights.length ? `, jendela ${new Set(nights.map((x) => x.checkin)).size}/${extraNights.length} malam lain (${extraRooms} kamar)` : "";
       console.log(`[room-rates] ${hotelId}: weekday ${result.weekday?.offers.length ?? 0} penawaran/${result.weekday?.rooms.length ?? 0} kamar, weekend ${result.weekend?.offers.length ?? 0}/${result.weekend?.rooms.length ?? 0}${windowNote}${result.error ? ` (kendala: ${result.error})` : ""}`);
       out.push(result);
     }

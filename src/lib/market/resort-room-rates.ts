@@ -88,6 +88,15 @@ export interface RateEvidence {
   price: number;
   /** Penawaran termasuk sarapan (crawl otomatis, room-offers.ts). Tidak ada pada data impor workbook lama. */
   breakfast?: boolean;
+  /** Tanggal check-in asli saat penawaran ini tampil (terutama untuk bukti kamar dari extraNights di jendela 14 malam). */
+  checkIn?: string;
+}
+
+export interface UnavailableHotelRate {
+  hotelId: string;
+  hotel: string;
+  status: "contact_property";
+  reason: string;
 }
 
 export type MarketPosition = "DI_ATAS_PASAR" | "SETARA" | "DI_BAWAH_PASAR" | "PEMBANDING_KURANG" | "TANPA_DATA";
@@ -157,6 +166,15 @@ export const RESORT_RATE_EVIDENCE = (data.evidence as RateEvidence[]).filter((e)
 export const RESORT_ROOM_RATES_ALL = data.rates as RoomRateRow[];
 export const RESORT_LOWEST_BY_HOTEL_ALL = data.lowestByHotel as LowestHotelRate[];
 export const RESORT_RATE_EVIDENCE_ALL = data.evidence as RateEvidence[];
+export const RESORT_UNAVAILABLE_HOTELS: UnavailableHotelRate[] =
+  "unavailableHotels" in data && Array.isArray(data.unavailableHotels)
+    ? (data.unavailableHotels as UnavailableHotelRate[])
+    : [];
+
+/** Alasan jujur bila hotel tidak mempublikasikan tarif OTA di Google Travel (mis. status contact_property). */
+export function resortOtaUnavailableReasonFor(hotelId: string): string | null {
+  return RESORT_UNAVAILABLE_HOTELS.find((h) => h.hotelId === hotelId)?.reason ?? null;
+}
 
 const KIND_ORDER: RoomKind[] = ["lowest", "standard", "suite", "villa"];
 export const KIND_LABEL: Record<RoomKind, string> = {

@@ -437,10 +437,28 @@ export function isLocalWorkstationRun(origin: RefreshOrigin, env: Readonly<Recor
   return origin === "lokal" && !env.GITHUB_ACTIONS;
 }
 
+/** Batas aman harian klasifikasi postingan sosmed kompetitor per run agar kuota ekstraksi tetap hemat. */
+export const DAILY_CLASSIFY_RAW_POSTS_LIMIT = 25;
+
 /**
- * Langkah `klasifikasi_kompetitor`. Daftar kompetitor dan kurasinya mengikuti DB kerja lokal (ADR-013), jadi hanya
- * mesin kerja lokal yang menerapkan keputusan. Bila cron produksi ikut menulis, sinkron saat push menimpanya lagi
- * dengan nilai lokal dan status kompetitor bolak-balik; di CI dan produksi langkah ini hanya menghitung dan melaporkan.
+ * Menjalankan klasifikasi postingan sosmed kompetitor tersimpan di DB (termasuk hasil sinkronisasi ekstensi Chrome)
+ * dengan batas aman harian walaupun `scrapeSocialBuzz()` menemukan 0 postingan baru atau berjalan di CI.
+ */
+export async function runSocialPostClassificationStep(params: {
+  hasExtractionKey: boolean;
+  writableDb: boolean;
+  limit?: number;
+  classify?: (limit: number) => Promise<{ checked: number; promos: number; notPromos: number; failures: string[] }>;
+}): Promise<{ checked: number; promos: number; notPromos: number; failures: string[] } | null> {
+  if (!params.hasExtractionKey || !params.writableDb) return null;
+  const run = params.classify ?? classifyRawPosts;
+  return run(params.limit ?? DAILY_CLASSIFY_RAW_POSTS_LIMIT);
+}
+
+/**
+ * Langkah `klasifikasi_kompetitor`. Daftar kompetitor dan kurasinya mengikuti tata kelola basis data kerja lokal
+ * (ADR-014), jadi penerapan otomatis keputusan kurasi hanya dijalankan dari mesin kerja lokal; di CI dan produksi
+ * langkah ini hanya menghitung dan melaporkan rekomendasi tanpa menimpa kurasi secara sepihak.
  */
 export async function holisticClassificationStep(params: {
   origin: RefreshOrigin;
@@ -479,6 +497,8 @@ export async function runFullRefresh(
   const issues: string[] = [];
   const stats = { ratesCount: 0, reviewsInserted: 0, reviewsSkipped: 0, socialPostsFound: 0, socialNewPosts: 0 };
   let newsStatus = "unknown";
+  const hasExtractionKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const writableDb = isWriteAllowed();
 
   const begin = (key: RefreshStepKey) => reporter.step(key, "berjalan");
   const finish = (key: RefreshStepKey, outcome: StepOutcome) => {
@@ -626,8 +646,8 @@ export async function runFullRefresh(
       await socialTracker.recordError({ stage: "fetch", message: `Perlu akses resmi Instagram: login wall untuk ${blocked}` });
     }
     let readFailures: string[] = [];
-    if (!process.env.GITHUB_ACTIONS && social.totalDiscovered > 0) {
-      const read = await classifyRawPosts();
+    const read = await runSocialPostClassificationStep({ hasExtractionKey, writableDb });
+    if (read) {
       console.log(`[nightly] postingan dibaca otomatis: ${read.checked} (promo ${read.promos}, bukan promo ${read.notPromos})`);
       readFailures = read.failures;
       for (const failure of read.failures) {
@@ -651,10 +671,21 @@ export async function runFullRefresh(
       }
     }
     const base = socialStepOutcome(social);
-    const withRead =
-      readFailures.length && base.status === "berhasil"
-        ? { status: "sebagian" as const, detail: `${base.detail} Isi ${readFailures.length} postingan belum terbaca.`, issue: `isi ${readFailures.length} postingan belum terbaca` }
-        : base;
+    let withRead: StepOutcome = base;
+    if (read && read.checked > 0) {
+      const readSummary = `Klasifikasi promo sosmed: ${read.checked} diperiksa (${read.promos} promo/event, ${read.notPromos} non-promo).`;
+      withRead =
+        base.status === "dilewati" && readFailures.length === 0
+          ? { status: "berhasil", detail: `${base.detail} ${readSummary}`, issue: null }
+          : { ...base, detail: `${base.detail} ${readSummary}` };
+    }
+    if (readFailures.length > 0) {
+      withRead = withExtraFailure(
+        withRead,
+        `Isi ${readFailures.length} postingan belum terbaca.`,
+        `isi ${readFailures.length} postingan belum terbaca`,
+      );
+    }
     const outcome: StepOutcome = metaAuditNote ? { ...withRead, detail: `${withRead.detail} ${metaAuditNote}` } : withRead;
     await closeTracker(socialTracker, outcome, social.skippedReason);
     finish("sosmed", outcome);
@@ -803,8 +834,6 @@ export async function runFullRefresh(
   // Tombol lokal "Perbarui Semua Data" memaksa pembaruan segar seluruh outlet agar tanggal periksa benar-benar bergerak.
   const dynamicForce = options.forceDynamicRefresh ?? origin === "lokal";
   const dynamicMaxCalls = options.maxDynamicAiCalls ?? (origin === "lokal" ? 24 : 12);
-  const hasExtractionKey = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const writableDb = isWriteAllowed();
 
   // 10. Spesifikasi tipe kamar & luas (m²) multi-sumber ke CompetitorFact DB
   begin("tipe_kamar");

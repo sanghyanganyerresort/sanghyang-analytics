@@ -1043,6 +1043,18 @@
               : 0,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         onProgress: emitScanProgress,
+        knownKeys: Array.isArray(runOpts?.knownKeys) ? runOpts.knownKeys : null,
+        knownCountForTarget:
+          typeof runOpts?.knownCountForTarget === "number" && Number.isFinite(runOpts.knownCountForTarget)
+            ? runOpts.knownCountForTarget
+            : 0,
+        fullBackfill: Boolean(runOpts?.fullBackfill),
+        ...(typeof runOpts?.incrementalRecentWindow === "number"
+          ? { incrementalRecentWindow: runOpts.incrementalRecentWindow }
+          : {}),
+        ...(typeof runOpts?.incrementalConsecutiveThreshold === "number"
+          ? { incrementalConsecutiveThreshold: runOpts.incrementalConsecutiveThreshold }
+          : {}),
         maxItems,
         expectedTotal: effectiveExpectedTotal,
         ...FEED_SCAN_TUNING,
@@ -1075,6 +1087,7 @@
         expected: scan.expected ?? effectiveExpectedTotal,
         collected: scan.collected,
         stoppedBy: scan.stoppedBy,
+        incrementalCaughtUp: Boolean(scan.incrementalCaughtUp),
         reachedBottom: Boolean(scan.reachedBottom),
         hasNextPage: typeof scan.hasNextPage === "boolean" ? scan.hasNextPage : lastHasNextPage,
         rateLimited: Boolean(scan.rateLimited || lastRateLimited),

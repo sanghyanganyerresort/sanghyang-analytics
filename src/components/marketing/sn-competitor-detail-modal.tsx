@@ -156,8 +156,19 @@ function SnOtaSide({ ota, stay }: { ota: SnRoomOtaLayer; stay: "weekday" | "week
 }
 
 /** Rincian tarif OTA termurah hari biasa & akhir pekan. */
-export function SnOtaSides({ ota }: { ota: SnRoomOtaLayer | null }) {
-  if (!ota) return <span className="text-navy-500">Belum ada data OTA untuk tipe ini di jendela tarif</span>;
+export function SnOtaSides({
+  ota,
+  unavailableReason,
+}: {
+  ota: SnRoomOtaLayer | null;
+  unavailableReason?: string | null;
+}) {
+  if (!ota) {
+    const fallbackText = unavailableReason
+      ? sanitizePublicText(unavailableReason)
+      : "Belum ada data OTA untuk tipe ini di jendela tarif";
+    return <span className="text-navy-500">{fallbackText}</span>;
+  }
   return (
     <div className="space-y-1">
       <SnOtaSide ota={ota} stay="weekday" />
@@ -170,7 +181,10 @@ export function SnOtaSides({ ota }: { ota: SnRoomOtaLayer | null }) {
 export function SnOfficialPrice({ rt }: { rt: Pick<SnHotelRoomSubRow, "officialRate" | "officialUnavailableReason"> }) {
   const off = rt.officialRate;
   if (!off) {
-    return <span className="text-navy-500">{rt.officialUnavailableReason ?? "Tarif situs resmi belum tercatat"}</span>;
+    const reasonText = rt.officialUnavailableReason
+      ? sanitizePublicText(rt.officialUnavailableReason)
+      : "Tarif situs resmi belum tercatat";
+    return <span className="text-navy-500">{reasonText}</span>;
   }
 
   const renderSide = (stay: "weekday" | "weekend") => {
@@ -461,7 +475,10 @@ function SnHotelRoomTypesTable({ roomTypes }: { roomTypes: SnHotelRoomSubRow[] }
                     )}
                   </td>
                   <td className="!align-top text-[11px]">
-                    <SnOtaSides ota={rt.otaLowest} />
+                    <SnOtaSides
+                      ota={rt.otaLowest}
+                      unavailableReason={(rt as SnHotelRoomSubRow & { otaUnavailableReason?: string | null }).otaUnavailableReason}
+                    />
                   </td>
                   <td className="!align-top whitespace-nowrap">
                     <SnBreakfastBadge status={rt.breakfastLabel} />

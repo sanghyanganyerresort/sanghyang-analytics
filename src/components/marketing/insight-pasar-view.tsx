@@ -43,6 +43,7 @@ import {
   sentimentVerdict,
   type OutletChoice,
   type SnNewsItem,
+  type SnOutletInfo,
   type SnOutletMatrix,
   type SnSourceRef,
   type SnSummary,
@@ -63,6 +64,7 @@ import { SnPromoTable } from "./sn-promo-table";
 import { SnLastUpdateDetails, SnUpdateAllButton } from "./sn-update-all";
 
 export type InsightSubTab = "ringkasan" | "kata-tamu" | "kompetitor" | "harga" | "promo" | "langkah";
+type OutletWithAllTime = SnOutletInfo & { allTimeGuestReviewCount?: number };
 
 const REVIEW_PAGE_SIZE = 15;
 const NEWS_FIRST_PAGE = 8;
@@ -260,6 +262,10 @@ export function InsightPasarView({
     const total = guestOutlets.reduce((n, o) => n + o.sentimentDistribution.total, 0);
     const negative = guestOutlets.reduce((n, o) => n + o.sentimentDistribution.negative, 0);
     const neutral = guestOutlets.reduce((n, o) => n + o.sentimentDistribution.neutral, 0);
+    const hasAllTime = guestOutlets.some((o) => typeof (o as OutletWithAllTime).allTimeGuestReviewCount === "number");
+    const allTimeTotal = hasAllTime
+      ? guestOutlets.reduce((n, o) => n + ((o as OutletWithAllTime).allTimeGuestReviewCount ?? o.sentimentDistribution.total), 0)
+      : null;
     const verdict = sentimentVerdict(positive, total, negative);
     const single = guestOutlets.length === 1 ? guestOutlets[0] : null;
     const { praised, complaints } = aspectHighlights(single?.topAspects, total);
@@ -269,6 +275,7 @@ export function InsightPasarView({
       neutral,
       negative,
       total,
+      allTimeTotal,
       posPct: Math.round((positive / denom) * 100),
       neuPct: Math.round((neutral / denom) * 100),
       negPct: Math.round((negative / denom) * 100),
@@ -624,7 +631,13 @@ export function InsightPasarView({
                   <p className="mt-1 text-2xl font-extrabold tabular-nums text-navy-900">
                     {guestSummary.total.toLocaleString("id-ID")}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-navy-600">dibaca dari Google dan OTA</p>
+                  <p className="mt-0.5 text-[11px] text-navy-600">
+                    {guestSummary.total === 0 && (guestSummary.allTimeTotal ?? 0) > 0
+                      ? `0 pada periode ini · ${guestSummary.allTimeTotal!.toLocaleString("id-ID")} tersimpan keseluruhan (ubah periode untuk membaca)`
+                      : guestSummary.allTimeTotal !== null && guestSummary.allTimeTotal > guestSummary.total
+                        ? `pada periode terpilih (Google & OTA) · ${guestSummary.allTimeTotal.toLocaleString("id-ID")} tersimpan keseluruhan`
+                        : "pada periode terpilih (Google & OTA)"}
+                  </p>
                 </div>
               </div>
 

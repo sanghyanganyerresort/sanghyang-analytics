@@ -157,8 +157,8 @@ export function SnExtensionPanel({
         compact ? "space-y-2" : "space-y-2.5",
       )}
     >
-      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 max-w-full flex-1 space-y-0.5">
+      <div className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="min-w-0 w-full sm:w-auto sm:flex-1 space-y-0.5">
           <div className="flex min-w-0 items-start gap-1.5 font-semibold text-navy-900">
             {running && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-navy-800" aria-hidden />}
             {paused && <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden />}
@@ -203,7 +203,7 @@ export function SnExtensionPanel({
               >
                 <Download className="h-3.5 w-3.5" aria-hidden />
                 <span>
-                  {sync.needsUpdate && sync.requiredVersion ? `Unduh v${sync.requiredVersion} (.zip)` : "Unduh Ekstensi (.zip)"}
+                  {sync.requiredVersion ? `Unduh v${sync.requiredVersion} (.zip)` : "Unduh Ekstensi (.zip)"}
                 </span>
               </a>
               <button
@@ -435,15 +435,23 @@ export function SnExtensionPanel({
                 const detailReason =
                   item.reason?.trim() ||
                   item.note?.trim() ||
-                  (badge.isBottomReached
-                    ? "Gulir mencapai batas bawah profil; selisih berasal dari angka header platform."
-                    : item.rateLimited === true && badge.isIssue
-                      ? "Permintaan sempat dibatasi sementara oleh platform; ulangi sinkronisasi setelah jeda singkat."
-                      : item.hasNextPage === true
-                        ? "Platform masih menandakan halaman berikutnya tersedia; gulir berhenti sebelum selesai."
-                        : badge.kind === "partial" && severeShortfall
-                          ? "Baru terbaca sebagian kecil dari total postingan profil; ulangi sinkronisasi untuk akun ini."
-                          : null);
+                  (badge.label === "Lengkap (inkremental)"
+                    ? "Sinkronisasi inkremental: postingan terbaru diperiksa, arsip lama sudah tersimpan lengkap di basis data."
+                    : badge.isBottomReached
+                      ? "Gulir mencapai batas bawah profil; selisih berasal dari angka header platform."
+                      : item.requireLogin === true && badge.isIssue
+                        ? "Sesi login platform kedaluwarsa; masuk ulang di tab Chrome lalu ulangi."
+                        : item.rateLimited === true && badge.isIssue
+                          ? "Permintaan sempat dibatasi sementara oleh platform; ulangi sinkronisasi setelah jeda singkat."
+                          : item.graphqlError === true && badge.isIssue
+                            ? `Platform mengembalikan galat API GraphQL${typeof item.httpErrorStatus === "number" ? ` (HTTP ${item.httpErrorStatus})` : ""}; ulangi setelah jeda singkat.`
+                            : typeof item.httpErrorStatus === "number" && item.httpErrorStatus >= 400 && badge.isIssue
+                              ? `Platform mengembalikan galat HTTP ${item.httpErrorStatus}; ulangi setelah jeda singkat.`
+                              : item.hasNextPage === true && badge.isIssue
+                                ? "Platform masih menandakan halaman berikutnya tersedia; gulir berhenti sebelum selesai."
+                                : badge.kind === "partial" && severeShortfall
+                                  ? "Baru terbaca sebagian kecil dari total postingan profil; ulangi sinkronisasi untuk akun ini."
+                                  : null);
                 const handleText = item.handle ? `@${item.handle.replace(/^@/, "")}` : null;
                 const displayName = item.name || handleText || `Akun #${idx + 1}`;
                 const showHandle = handleText && !displayName.toLowerCase().includes(handleText.slice(1).toLowerCase());

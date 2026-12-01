@@ -1,0 +1,598 @@
+/**
+ * Tes unit hardening scraper CI, GitHub Actions, browser launch, promo extractor,
+ * full-refresh, menu kompetitor (HTTP 403 fallback & ringkasan galat Prisma),
+ * backfill publisherUrl, serta penanganan TLS non-retryable & Crawl4AI news-reader.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { localLaunchOptions } from "../../src/lib/browser-launch";
+import { createAdminScrapingHandlers } from "../../src/app/api/admin/scraping/route";
+import { createArticleRepository } from "../../src/lib/market/article-repository";
+import { readPublisherArticle } from "../../src/lib/market/news-reader";
+import { createGithubActions } from "../../src/lib/market/github-actions";
+import { SOCIAL_POST_CATEGORY } from "../../src/lib/market/outlet-filters";
+
+test("localLaunchOptions: aktifkan --no-sandbox otomatis di CI/GitHub Actions dan teruskan executablePath", () => {
+  assert.deepEqual(localLaunchOptions({}).args, []);
+  assert.equal(localLaunchOptions({}).executablePath, undefined);
+  assert.deepEqual(localLaunchOptions({ PUPPETEER_NO_SANDBOX: "0" }).args, []);
+  assert.deepEqual(localLaunchOptions({ PUPPETEER_NO_SANDBOX: "1" }).args, ["--no-sandbox", "--disable-setuid-sandbox"]);
+  assert.deepEqual(localLaunchOptions({ GITHUB_ACTIONS: "true" }).args, ["--no-sandbox", "--disable-setuid-sandbox"]);
+  assert.deepEqual(localLaunchOptions({ CI: "true" }).args, ["--no-sandbox", "--disable-setuid-sandbox"]);
+  assert.equal(
+    localLaunchOptions({ PUPPETEER_EXECUTABLE_PATH: " /usr/bin/chromium " }).executablePath,
+    "/usr/bin/chromium",
+  );
+  assert.equal(localLaunchOptions({ PUPPETEER_EXECUTABLE_PATH: "   " }).executablePath, undefined);
+});
+
+test("workflow nightly-market-scrape.yml: env sandbox & 14-malam terpasang tanpa secret tak terpakai", () => {
+  const workflowPath = path.resolve(process.cwd(), ".github/workflows/nightly-market-scrape.yml");
+  const yaml = readFileSync(workflowPath, "utf8");
+
+  for (const forbiddenSecret of [
+    "BPS_WEBAPI_KEY",
+    "INSTAGRAM_GRAPH_ACCESS_TOKEN",
+    "INSTAGRAM_BUSINESS_ACCOUNT_ID",
+    "META_ACCESS_TOKEN",
+  ]) {
+    assert.doesNotMatch(
+      yaml,
+      new RegExp(`\\b${forbiddenSecret}\\b`),
+      `workflow tidak boleh mencantumkan secret yang tidak terpasang/dipakai di GitHub Actions: ${forbiddenSecret}`,
+    );
+  }
+
+  const scrapeStepStart = yaml.indexOf("- name: Scrape news and market rates");
+  const stopCrawlStart = yaml.indexOf("- name: Stop Crawl4AI");
+  assert.ok(scrapeStepStart > 0 && stopCrawlStart > scrapeStepStart, "langkah Scrape news and market rates wajib ada");
+  const scrapeStep = yaml.slice(scrapeStepStart, stopCrawlStart);
+
+  for (const needle of ['PUPPETEER_NO_SANDBOX: "1"', 'REFRESH_14NIGHT_RATES: "1"']) {
+    assert.ok(scrapeStep.includes(needle), `Scrape news and market rates wajib memuat ${needle}`);
+  }
+
+  const roomRatesStart = yaml.indexOf("- name: Crawl room rates");
+  const officialRatesStart = yaml.indexOf("- name: Crawl official room rates");
+  assert.ok(roomRatesStart > 0 && officialRatesStart > roomRatesStart);
+  const roomRatesStep = yaml.slice(roomRatesStart, officialRatesStart);
+  assert.ok(
+    roomRatesStep.includes('PUPPETEER_NO_SANDBOX: "1"'),
+    "Crawl room rates wajib menyetel PUPPETEER_NO_SANDBOX: \"1\"",
+  );
+
+  const compOfficialStart = yaml.indexOf("- name: Crawl competitor official room rates");
+  const commitStart = yaml.indexOf("- name: Commit updated room rates");
+  assert.ok(compOfficialStart > 0 && commitStart > compOfficialStart);
+  const compOfficialStep = yaml.slice(compOfficialStart, commitStart);
+  assert.ok(
+    compOfficialStep.includes('PUPPETEER_NO_SANDBOX: "1"'),
+    "Crawl competitor official room rates wajib menyetel PUPPETEER_NO_SANDBOX: \"1\"",
+  );
+});
+
+test("POST /api/admin/scraping { job: 'promos' } memanggil syncCompetitorSocialPromoEvents, bukan scrapeWebsitePromos", async () => {
+  let socialPromosCalls = 0;
+  let websitePromosCalls = 0;
+
+  const { POST } = createAdminScrapingHandlers({
+    githubActions: createGithubActions({ env: {} }),
+    checkAccess: async () => null,
+    ensureNewsSource: async () => undefined,
+    syncCompetitorSocialPromoEvents: async () => {
+      socialPromosCalls++;
+      return { totalSynced: 4, expiredCount: 1, checked: 5 };
+    },
+    scrapeWebsitePromos: async () => {
+      websitePromosCalls++;
+      return { sites: 3, saved: 2, updated: 1, failures: [] };
+    },
+  } as Parameters<typeof createAdminScrapingHandlers>[0]);
+
+  const promoRes = await POST(
+    new Request("http://127.0.0.1:3001/api/admin/scraping", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ job: "promos" }),
+    }),
+  );
+  assert.equal(promoRes.status, 200);
+  const promoBody = (await promoRes.json()) as { job: string; status: string; stats: { totalSynced?: number } };
+  assert.equal(promoBody.job, "promos");
+  assert.equal(promoBody.status, "success");
+  assert.equal(socialPromosCalls, 1, "job='promos' wajib memanggil syncCompetitorSocialPromoEvents");
+  assert.equal(websitePromosCalls, 0, "job='promos' tidak boleh memanggil scrapeWebsitePromos");
+
+  const websiteRes = await POST(
+    new Request("http://127.0.0.1:3001/api/admin/scraping", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ job: "website" }),
+    }),
+  );
+  assert.equal(websiteRes.status, 200);
+  assert.equal(websitePromosCalls, 1, "job='website' wajib memanggil scrapeWebsitePromos");
+  assert.equal(socialPromosCalls, 1);
+});
+
+test("promo-extractor: classifyRawPosts membaca caption & imageUrl langsung dari JSON description DB tanpa meluncurkan Puppeteer", async () => {
+  const mod = (await import("../../src/lib/market/promo-extractor")) as Record<string, unknown>;
+  assert.equal(typeof mod.extractStoredPostContent, "function", "extractStoredPostContent wajib diekspor");
+
+  const extractStoredPostContent = mod.extractStoredPostContent as (row: {
+    description: string | null;
+    title?: string | null;
+    imageUrl: string | null;
+  }) => { caption: string; imageUrl: string | null };
+
+  const fromJson = extractStoredPostContent({
+    description: JSON.stringify({
+      platform: "instagram",
+      postType: "feed",
+      caption: "Promo Seafood BBQ Akhir Pekan Rp 250.000/pax berlaku 1-30 Desember 2026!",
+      metrics: { likes: 45 },
+    }),
+    title: "Promo Seafood BBQ Akhir Pekan",
+    imageUrl: "https://cdn.example.test/bbq.jpg",
+  });
+  assert.match(fromJson.caption, /Promo Seafood BBQ Akhir Pekan Rp 250\.000/);
+  assert.equal(fromJson.imageUrl, "https://cdn.example.test/bbq.jpg");
+
+  const classifyRawPosts = mod.classifyRawPosts as (
+    limit?: number,
+    deps?: {
+      dbClient?: unknown;
+      askGemini?: (prompt: string, image: { data: string; mimeType: string } | null) => Promise<string>;
+      fetchImage?: (url: string) => Promise<{ data: string; mimeType: string } | null>;
+    },
+  ) => Promise<{ checked: number; promos: number; notPromos: number; failures: string[] }>;
+
+  const updates: Array<{ where: unknown; data: Record<string, unknown> }> = [];
+  const promptsSeen: string[] = [];
+  const fetchedImageUrls: string[] = [];
+
+  const fakeDb = {
+    competitorPromotion: {
+      findMany: async () => [
+        {
+          id: "promo-row-1",
+          sourceUrl: "https://www.instagram.com/astonanyer/p/DbOnlyPromo1/",
+          title: "Seafood BBQ Night",
+          description: JSON.stringify({
+            platform: "instagram",
+            postType: "feed",
+            caption: "Seafood BBQ Night setiap Sabtu di Sunset Terrace hanya Rp 250.000 per orang. Free welcome drink.",
+          }),
+          imageUrl: "https://cdn.example.test/poster-bbq.jpg",
+          startsAt: new Date("2026-11-25T08:00:00.000Z"),
+          version: 2,
+          competitor: { name: "Aston Anyer Beach Hotel" },
+        },
+        {
+          id: "promo-row-2",
+          sourceUrl: "https://www.instagram.com/astonanyer/p/DbOnlyLifestyle2/",
+          title: "Sunset Vibes",
+          description: JSON.stringify({
+            platform: "instagram",
+            postType: "feed",
+            caption: "Menikmati senja hangat di tepi pantai Anyer bersama keluarga.",
+          }),
+          imageUrl: null,
+          startsAt: new Date("2026-11-24T08:00:00.000Z"),
+          version: 1,
+          competitor: { name: "Aston Anyer Beach Hotel" },
+        },
+      ],
+      updateMany: async (args: { where: unknown; data: Record<string, unknown> }) => {
+        updates.push(args);
+        return { count: 1 };
+      },
+    },
+  };
+
+  let callIdx = 0;
+  const res = await classifyRawPosts(10, {
+    dbClient: fakeDb,
+    fetchImage: async (url) => {
+      fetchedImageUrls.push(url);
+      return { data: Buffer.from("fake-jpg").toString("base64"), mimeType: "image/jpeg" };
+    },
+    askGemini: async (prompt) => {
+      promptsSeen.push(prompt);
+      callIdx++;
+      if (callIdx === 1) {
+        return JSON.stringify({
+          isPromo: true,
+          kind: "promo",
+          title: "Seafood BBQ Night Rp 250.000",
+          category: "F&B & Kuliner",
+          startsAt: "2026-11-28",
+          endsAt: "2026-12-26",
+          price: 250000,
+          discountPercent: null,
+          summary: "Paket Seafood BBQ setiap Sabtu Rp 250.000 per orang termasuk welcome drink.",
+          details: ["Free welcome drink"],
+          terms: ["setiap Sabtu"],
+          ourVersion: "Tawarkan Seafood BBQ Sunset Grill dengan bonus hot spring pass.",
+        });
+      }
+      return JSON.stringify({
+        isPromo: false,
+        kind: "promo",
+        title: "",
+        category: "Kamar & Menginap",
+        startsAt: null,
+        endsAt: null,
+        price: null,
+        discountPercent: null,
+        summary: "",
+        details: [],
+        terms: [],
+        ourVersion: null,
+      });
+    },
+  });
+
+  assert.equal(res.failures.length, 0, `Tidak boleh gagal tanpa Puppeteer: ${res.failures.join("; ")}`);
+  assert.equal(res.checked, 2);
+  assert.equal(res.promos, 1);
+  assert.equal(res.notPromos, 1);
+  assert.deepEqual(fetchedImageUrls, ["https://cdn.example.test/poster-bbq.jpg"]);
+  assert.equal(promptsSeen.length, 2);
+  assert.match(promptsSeen[0], /Seafood BBQ Night setiap Sabtu/);
+  assert.equal(updates.length, 2);
+  assert.deepEqual(updates[0].where, { id: "promo-row-1", version: 2 });
+  assert.equal(updates[0].data.category, "F&B & Kuliner");
+  assert.equal(updates[1].data.category, mod.NOT_PROMO_CATEGORY);
+  assert.notEqual(updates[0].data.category, SOCIAL_POST_CATEGORY);
+});
+
+test("full-refresh: runSocialPostClassificationStep berjalan berbatas aman walau totalDiscovered=0 dan di CI, serta bebas komentar ADR-013", async () => {
+  const fullRefreshSrc = readFileSync(path.resolve(process.cwd(), "src/lib/market/full-refresh.ts"), "utf8");
+  assert.doesNotMatch(fullRefreshSrc, /\bADR-013\b/, "komentar ADR-013 usang wajib dibersihkan dari full-refresh.ts");
+
+  const mod = (await import("../../src/lib/market/full-refresh")) as Record<string, unknown>;
+  assert.equal(typeof mod.DAILY_CLASSIFY_RAW_POSTS_LIMIT, "number", "DAILY_CLASSIFY_RAW_POSTS_LIMIT wajib diekspor");
+  const dailyLimit = mod.DAILY_CLASSIFY_RAW_POSTS_LIMIT as number;
+  assert.ok(dailyLimit >= 20 && dailyLimit <= 30, `batas aman harian harus 20..30 (dapat ${dailyLimit})`);
+  assert.equal(typeof mod.runSocialPostClassificationStep, "function", "runSocialPostClassificationStep wajib diekspor");
+
+  const runSocialPostClassificationStep = mod.runSocialPostClassificationStep as (params: {
+    hasExtractionKey: boolean;
+    writableDb: boolean;
+    classify?: (limit: number) => Promise<{ checked: number; promos: number; notPromos: number; failures: string[] }>;
+  }) => Promise<{ checked: number; promos: number; notPromos: number; failures: string[] } | null>;
+
+  let receivedLimit = 0;
+  const out = await runSocialPostClassificationStep({
+    hasExtractionKey: true,
+    writableDb: true,
+    classify: async (limit) => {
+      receivedLimit = limit;
+      return { checked: 3, promos: 1, notPromos: 2, failures: [] };
+    },
+  });
+  assert.equal(receivedLimit, dailyLimit);
+  assert.deepEqual(out, { checked: 3, promos: 1, notPromos: 2, failures: [] });
+
+  const skipped = await runSocialPostClassificationStep({
+    hasExtractionKey: false,
+    writableDb: true,
+    classify: async () => {
+      throw new Error("tidak boleh dipanggil tanpa GEMINI_API_KEY");
+    },
+  });
+  assert.equal(skipped, null);
+});
+
+test("refresh-competitor-menus: HTTP 403 memakai fallback Crawl4AI/browser (patuh robots.txt & tolak CAPTCHA) dan ringkas galat Prisma", async () => {
+  const mod = (await import("../../src/lib/market/refresh-competitor-menus")) as Record<string, unknown>;
+  assert.equal(typeof mod.summarizeMenuError, "function", "summarizeMenuError wajib diekspor");
+  assert.equal(typeof mod.fetchPageWith403Fallback, "function", "fetchPageWith403Fallback wajib diekspor");
+
+  const summarizeMenuError = mod.summarizeMenuError as (err: unknown, maxLen?: number) => string;
+  const prismaErr = new Error(
+    [
+      "",
+      "Invalid `client.competitorFact.create()` invocation in",
+      "/home/runner/work/sanghyang-analytics/src/lib/market/refresh-competitor-menus.ts:956:42",
+      "",
+      "  953   await client.competitorFact.create({",
+      "  956     data: { section: 'menu' }",
+      "",
+      'Raw query failed. Code: `23514`. Message: `new row for relation "CompetitorFact" violates check constraint "CompetitorFact_section_check"`',
+    ].join("\n"),
+  );
+  const summary = summarizeMenuError(prismaErr, 160);
+  assert.match(summary, /23514|CompetitorFact_section_check/i, `penyebab akhir Prisma harus terbaca; dapat: ${summary}`);
+  assert.doesNotMatch(summary, /^Invalid `client\.competitorFact\.create/i, "tidak boleh terpotong di header invocation Prisma");
+
+  const fetchPageWith403Fallback = mod.fetchPageWith403Fallback as (
+    url: string,
+    deps?: {
+      fetchImpl?: typeof fetch;
+      checkRobots?: (url: string) => Promise<boolean>;
+      crawl4aiUrl?: string | null;
+      crawl4aiToken?: string | null;
+      fetchWithBrowser?: (url: string) => Promise<{ url: string; html: string }>;
+    },
+  ) => Promise<{ url: string; html: string }>;
+
+  // 1. Plain HTTP 403 (tanpa CAPTCHA) + robots.txt mengizinkan -> jatuh ke Crawl4AI (/crawl)
+  const crawlCalls: string[] = [];
+  const resCrawl = await fetchPageWith403Fallback("https://anyer.astonhotelsinternational.com/en/dining", {
+    checkRobots: async () => true,
+    crawl4aiUrl: "http://127.0.0.1:8000",
+    fetchImpl: (async (input) => {
+      const target = String(input);
+      if (target === "http://127.0.0.1:8000/crawl") {
+        crawlCalls.push(target);
+        return new Response(
+          JSON.stringify({
+            url: "https://anyer.astonhotelsinternational.com/en/dining",
+            title: "Sunset Cafe Dining",
+            full_text: "Seafood BBQ Buffet - Rp 280.000 net per person setiap Sabtu malam.",
+            markdown: "# Sunset Cafe Dining\nSeafood BBQ Buffet - Rp 280.000 net per person",
+            error: null,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("<html><body>Forbidden</body></html>", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      });
+    }) as typeof fetch,
+  });
+  assert.deepEqual(crawlCalls, ["http://127.0.0.1:8000/crawl"]);
+  assert.match(resCrawl.html, /Seafood BBQ Buffet - Rp 280\.000/);
+
+  // 2. HTTP 403 dengan halaman tantangan Cloudflare/CAPTCHA -> WAJIB ditolak tanpa fallback!
+  let browserFallbackInvoked = false;
+  await assert.rejects(
+    fetchPageWith403Fallback("https://protected.hotel.test/menu", {
+      checkRobots: async () => true,
+      crawl4aiUrl: null,
+      fetchImpl: (async () =>
+        new Response("<html><head><title>Just a moment...</title></head><body>window._cf_chl_opt</body></html>", {
+          status: 403,
+          headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
+        })) as typeof fetch,
+      fetchWithBrowser: async () => {
+        browserFallbackInvoked = true;
+        return { url: "https://protected.hotel.test/menu", html: "<html></html>" };
+      },
+    }),
+    /403|CAPTCHA|tantangan/i,
+  );
+  assert.equal(browserFallbackInvoked, false, "halaman tantangan WAF/CAPTCHA tidak boleh di-bypass lewat browser");
+
+  // 3. robots.txt melarang -> WAJIB menolak fallback
+  await assert.rejects(
+    fetchPageWith403Fallback("https://disallowed.hotel.test/menu", {
+      checkRobots: async () => false,
+      crawl4aiUrl: "http://127.0.0.1:8000",
+      fetchImpl: (async () => new Response("Forbidden", { status: 403 })) as typeof fetch,
+      fetchWithBrowser: async () => {
+        browserFallbackInvoked = true;
+        return { url: "https://disallowed.hotel.test/menu", html: "<html></html>" };
+      },
+    }),
+    /robots|403/i,
+  );
+  assert.equal(browserFallbackInvoked, false, "robots.txt melarang maka fallback tidak boleh dijalankan");
+});
+
+test("article-repository: backfill publisherUrl saat artikel duplikat ditemukan tetapi publisherUrl masih null", async () => {
+  const updatedCalls: Array<{ where: { id: string }; data: { publisherUrl: string } }> = [];
+  const storedByUrl = new Map<string, { id: string; publisherUrl: string | null }>([
+    ["https://news.google.com/rss/articles/dup-null", { id: "art-1", publisherUrl: null }],
+    ["https://news.google.com/rss/articles/dup-filled", { id: "art-2", publisherUrl: "https://existing.news.id" }],
+  ]);
+
+  const repo = createArticleRepository({
+    article: {
+      findUnique: async ({ where }) => storedByUrl.get(where.canonicalUrl) ?? null,
+      findFirst: async ({ where }) =>
+        where.normalizedTitle === "judul duplikat sidik jari"
+          ? { id: "art-fp", publisherUrl: null }
+          : null,
+      create: async () => ({ id: "art-new", publisherUrl: null }),
+      update: async (args) => {
+        updatedCalls.push(args);
+        return { id: args.where.id, publisherUrl: args.data.publisherUrl };
+      },
+    },
+  });
+
+  const baseArticle = {
+    sourceId: "src-1",
+    title: "Festival Anyer 2026",
+    normalizedTitle: "festival anyer 2026",
+    publishedAt: new Date("2026-11-28T05:00:00.000Z"),
+  };
+
+  // 1. Duplikat canonicalUrl dengan publisherUrl=null -> wajib backfill
+  const r1 = await repo.saveArticle({
+    ...baseArticle,
+    canonicalUrl: "https://news.google.com/rss/articles/dup-null",
+    publisherUrl: "https://www.bantenraya.com",
+  });
+  assert.deepEqual(r1, { saved: false, duplicate: true, articleId: "art-1" });
+  assert.deepEqual(updatedCalls, [{ where: { id: "art-1" }, data: { publisherUrl: "https://www.bantenraya.com" } }]);
+
+  // 2. Duplikat canonicalUrl yang sudah punya publisherUrl -> tidak boleh menimpa
+  const r2 = await repo.saveArticle({
+    ...baseArticle,
+    canonicalUrl: "https://news.google.com/rss/articles/dup-filled",
+    publisherUrl: "https://other.news.id",
+  });
+  assert.deepEqual(r2, { saved: false, duplicate: true, articleId: "art-2" });
+  assert.equal(updatedCalls.length, 1);
+
+  // 3. Duplikat fingerprint dengan publisherUrl=null -> wajib backfill
+  const r3 = await repo.saveArticle({
+    ...baseArticle,
+    canonicalUrl: "https://news.google.com/rss/articles/fp-new-url",
+    normalizedTitle: "judul duplikat sidik jari",
+    publisherUrl: "https://radarbanten.co.id",
+  });
+  assert.deepEqual(r3, { saved: false, duplicate: true, articleId: "art-fp" });
+  assert.equal(updatedCalls.length, 2);
+  assert.deepEqual(updatedCalls[1], { where: { id: "art-fp" }, data: { publisherUrl: "https://radarbanten.co.id" } });
+});
+
+test("news-reader: tangani UNABLE_TO_VERIFY_LEAF_SIGNATURE non-retryable (ingat 24 jam) dan pakai Crawl4AI saat diizinkan robots.txt tanpa bypass WAF", async () => {
+  // 1. TLS error non-retryable (mis. berita.cilegon.go.id)
+  let tlsCalls = 0;
+  let clockMs = Date.parse("2026-11-30T01:00:00.000Z");
+  const now = () => new Date(clockMs);
+  const tlsFetch: typeof fetch = async () => {
+    tlsCalls++;
+    const err = new TypeError("fetch failed") as TypeError & { cause?: { code?: string } };
+    err.cause = { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" };
+    throw err;
+  };
+
+  const tls1 = (await readPublisherArticle(
+    {
+      title: "Pemkot Cilegon Gelar Festival Kuliner Pantai Akhir Pekan Ini",
+      publisherOrigin: "https://berita.cilegon.go.id",
+      publishedAt: new Date("2026-11-29T05:00:00.000Z"),
+    },
+    { fetchImpl: tlsFetch, now },
+  )) as { ok: false; reason: string; nonRetryable?: boolean; errorCode?: string };
+  assert.equal(tls1.ok, false);
+  assert.equal(tls1.nonRetryable, true, "UNABLE_TO_VERIFY_LEAF_SIGNATURE wajib ditandai nonRetryable=true");
+  assert.equal(tls1.errorCode, "UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+  assert.match(tls1.reason, /UNABLE_TO_VERIFY_LEAF_SIGNATURE/);
+  assert.equal(tlsCalls, 1);
+
+  // Setelah 2 jam (melewati NETWORK_MEMORY_MS 1 jam, masih di bawah 24 jam) tidak boleh mengulang permintaan TLS rusak!
+  clockMs += 2 * 60 * 60 * 1000;
+  const tls2 = (await readPublisherArticle(
+    {
+      title: "Agenda Wisata Pantai Cilegon Akhir Tahun Meningkat Pesat",
+      publisherOrigin: "https://berita.cilegon.go.id",
+      publishedAt: new Date("2026-11-29T06:00:00.000Z"),
+    },
+    { fetchImpl: tlsFetch, now },
+  )) as { ok: false; reason: string; nonRetryable?: boolean; errorCode?: string };
+  assert.equal(tls2.ok, false);
+  assert.equal(tls2.nonRetryable, true);
+  assert.equal(tls2.errorCode, "UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+  assert.equal(tlsCalls, 1, "host dengan TLS rusak tidak boleh dicoba lagi dalam 24 jam");
+
+  // 2. Halaman SPA (HTTP 200 kosong, robots.txt mengizinkan) -> Crawl4AI membaca isi penuh artikel
+  let spaClock = Date.parse("2026-11-30T02:00:00.000Z");
+  const crawlRequests: string[] = [];
+  const spaTitle = "Wisata Pantai Anyer Catat Lonjakan Kunjungan Jelang Libur Akhir Tahun";
+  const articleUrl = "https://spa-berita.test/detail/wisata-pantai-anyer-lonjakan";
+  const longBody =
+    "Dinas Pariwisata Kabupaten Serang mencatat kunjungan wisatawan ke kawasan Pantai Anyer meningkat tajam menjelang libur akhir tahun. " +
+    "Okupansi hotel tepi pantai mencapai delapan puluh persen pada akhir pekan, didorong oleh perbaikan akses jalan tol dan beragam acara kuliner tepi laut yang menarik wisatawan keluarga dari Jabodetabek. " +
+    "Pengelola resor menyiapkan paket menginap keluarga dan pertunjukan musik pantai untuk menyambut tamu selama musim liburan panjang Desember mendatang.";
+
+  const spaFetch: typeof fetch = async (input) => {
+    const u = String(input);
+    spaClock += 60_000;
+    if (u === "https://spa-berita.test/robots.txt") {
+      return new Response("User-agent: *\nAllow: /\nSitemap: https://spa-berita.test/sitemap.xml\n", {
+        status: 200,
+        headers: { "content-type": "text/plain" },
+      });
+    }
+    if (u === "https://spa-berita.test/") {
+      return new Response("<html><body><h1>SPA Berita</h1></body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    }
+    if (u === "https://spa-berita.test/feed/" || u === "https://spa-berita.test/rss") {
+      return new Response("Not Found", { status: 404 });
+    }
+    if (u === "https://spa-berita.test/sitemap.xml") {
+      return new Response(
+        `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+          <url>
+            <loc>${articleUrl}</loc>
+            <news:news><news:publication_date>2026-11-29T10:00:00Z</news:publication_date><news:title>${spaTitle}</news:title></news:news>
+          </url>
+        </urlset>`,
+        { status: 200, headers: { "content-type": "application/xml" } },
+      );
+    }
+    if (u === articleUrl) {
+      return new Response(`<html><head><title>${spaTitle}</title></head><body><div id="root"></div></body></html>`, {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    }
+    if (u === "http://127.0.0.1:8000/crawl") {
+      crawlRequests.push(u);
+      return new Response(
+        JSON.stringify({
+          url: articleUrl,
+          title: spaTitle,
+          full_text: longBody,
+          markdown: `# ${spaTitle}\n\n${longBody}`,
+          error: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    throw new Error(`URL tak terduga: ${u}`);
+  };
+
+  const spaResult = await (
+    readPublisherArticle as (
+      q: { title: string; publisherOrigin: string; publishedAt: Date | null },
+      d: { fetchImpl?: typeof fetch; now?: () => Date; crawl4aiUrl?: string | null },
+    ) => Promise<{ ok: boolean; via?: string; text?: string; url?: string; reason?: string }>
+  )(
+    {
+      title: spaTitle,
+      publisherOrigin: "https://spa-berita.test",
+      publishedAt: new Date("2026-11-29T10:00:00.000Z"),
+    },
+    { fetchImpl: spaFetch, now: () => new Date(spaClock), crawl4aiUrl: "http://127.0.0.1:8000" },
+  );
+  assert.equal(spaResult.ok, true, spaResult.ok ? "" : spaResult.reason);
+  assert.equal(spaResult.via, "crawl4ai");
+  assert.deepEqual(crawlRequests, ["http://127.0.0.1:8000/crawl"]);
+  assert.match(spaResult.text ?? "", /Dinas Pariwisata Kabupaten Serang/);
+
+  // 3. Penolakan WAF 403 pada penerbit tidak boleh pernah memanggil Crawl4AI!
+  let wafCrawlCalls = 0;
+  const wafFetch: typeof fetch = async (input) => {
+    const u = String(input);
+    if (u === "http://127.0.0.1:8000/crawl") {
+      wafCrawlCalls++;
+      return new Response("{}", { status: 200 });
+    }
+    if (u === "https://waf-portal.test/robots.txt") {
+      return new Response("User-agent: *\nAllow: /\n", { status: 200, headers: { "content-type": "text/plain" } });
+    }
+    return new Response("<html><head><title>Just a moment...</title></head><body>window._cf_chl_opt</body></html>", {
+      status: 403,
+      headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
+    });
+  };
+  const wafRes = await (
+    readPublisherArticle as (
+      q: { title: string; publisherOrigin: string; publishedAt: Date | null },
+      d: { fetchImpl?: typeof fetch; now?: () => Date; crawl4aiUrl?: string | null },
+    ) => Promise<{ ok: boolean; reason?: string }>
+  )(
+    {
+      title: "Berita Uji Penolakan WAF Tidak Boleh Bypass",
+      publisherOrigin: "https://waf-portal.test",
+      publishedAt: new Date("2026-11-29T10:00:00.000Z"),
+    },
+    { fetchImpl: wafFetch, now: () => new Date("2026-11-30T03:00:00.000Z"), crawl4aiUrl: "http://127.0.0.1:8000" },
+  );
+  assert.equal(wafRes.ok, false);
+  assert.equal(wafCrawlCalls, 0, "Crawl4AI dilarang dipakai untuk membypass penolakan WAF/CAPTCHA");
+});

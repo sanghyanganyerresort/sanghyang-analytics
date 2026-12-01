@@ -58,7 +58,10 @@ async function main() {
   const sanghyang = crawls.find((c) => c.hotelId === "sanghyang");
   if (sanghyang && probe?.weekday && !sanghyang.weekday?.rooms.length) sanghyang.weekday = probe.weekday;
   const data = buildRoomRateData(crawls, dates, new Date(), stayNights);
-  console.log(`[room-rates] ${data.lowestByHotel.length} hotel berharga, ${data.rates.length} baris tarif, ${data.evidence.length} penawaran kamar (${data.evidence.filter((e) => e.breakfast).length} dengan sarapan)`);
+  console.log(
+    `[room-rates] ${data.lowestByHotel.length} hotel berharga, ${data.rates.length} baris tarif, ${data.evidence.length} penawaran kamar (${data.evidence.filter((e) => e.breakfast).length} dengan sarapan)` +
+      (data.unavailableHotels.length ? `, ${data.unavailableHotels.length} hubungi properti (${data.unavailableHotels.map((u) => u.hotelId).join(", ")})` : ""),
+  );
   if (process.argv.includes("--dry")) {
     console.log(JSON.stringify({ window: data.window, lowestByHotel: data.lowestByHotel, evidence: data.evidence }, null, 2));
     console.log(`[room-rates] validasi: ${validateRoomRateData(data).join("; ") || "lolos"}`);
@@ -97,9 +100,19 @@ async function main() {
         await db.$disconnect();
       }
     }
+    const noSandbox =
+      process.env.CI === "true" ||
+      process.env.GITHUB_ACTIONS === "true" ||
+      process.env.PUPPETEER_NO_SANDBOX === "1" ||
+      process.platform === "linux";
     const browser = await puppeteer.launch({
       headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=id-ID"],
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+      args: [
+        ...(noSandbox ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
+        "--disable-dev-shm-usage",
+        "--lang=id-ID",
+      ],
     });
     try {
       const targets: OtaHotelTarget[] = [];

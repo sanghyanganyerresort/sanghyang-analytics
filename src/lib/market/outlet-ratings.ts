@@ -5,6 +5,7 @@
  */
 import data from "./hotel-compset.data.json";
 import { PROFILE_CRAWLER_UA } from "./official-pages";
+import { GUEST_REVIEWS_ONLY } from "./outlet-filters";
 import { OUTLET_MARKET_SHARE_DATA } from "./pricing-benchmark";
 
 export interface OwnOutlet {
@@ -15,6 +16,109 @@ export interface OwnOutlet {
 }
 
 export const OWN_OUTLETS = data.ownOutlets as OwnOutlet[];
+
+/** Konfigurasi peluncuran Chrome untuk pembacaan Google Maps/Travel; meneruskan PUPPETEER_EXECUTABLE_PATH dan mode CI. */
+export function mapsBrowserLaunchOptions(env: Record<string, string | undefined> = process.env) {
+  const noSandbox =
+    env.PUPPETEER_NO_SANDBOX === "1" ||
+    env.GITHUB_ACTIONS === "true" ||
+    env.CI === "true" ||
+    env.CI === "1";
+  const args = ["--disable-dev-shm-usage", "--lang=id-ID"];
+  if (noSandbox) args.unshift("--no-sandbox", "--disable-setuid-sandbox");
+  return {
+    headless: true as const,
+    executablePath: env.PUPPETEER_EXECUTABLE_PATH || undefined,
+    args,
+  };
+}
+
+/** Identitas listing Google Maps (CID `!1s0x...:0x...`, atau cadangan `!16s`/`!19s`) dalam huruf kecil. */
+export function extractMapsPlaceIdentity(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const cid = url.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i)?.[1];
+  if (cid) return cid.toLowerCase();
+  const mid = url.match(/!16s([^!?&#]+)/i)?.[1] ?? url.match(/!19s([^!?&#]+)/i)?.[1];
+  if (!mid) return null;
+  try {
+    return decodeURIComponent(mid).toLowerCase();
+  } catch {
+    return mid.toLowerCase();
+  }
+}
+
+/** true bila dua URL menunjuk identitas listing Google Maps yang berbeda (bukan sekadar kanonisasi format URL). */
+export function isDifferentMapsListing(oldUrl: string | null | undefined, newUrl: string | null | undefined): boolean {
+  const oldId = extractMapsPlaceIdentity(oldUrl);
+  const newId = extractMapsPlaceIdentity(newUrl);
+  return Boolean(oldId && newId && oldId !== newId);
+}
+
+export interface OwnOutletListingRow {
+  id: string;
+  version: number;
+  mapsUrl: string | null;
+  googleMapsUrl: string | null;
+  ratingSourceUrl: string | null;
+}
+
+export interface OwnOutletListingDb {
+  competitor: {
+    updateMany: (args: {
+      where: { id: string; version: number };
+      data: { mapsUrl: string; googleMapsUrl: string; version: { increment: 1 } };
+    }) => Promise<{ count: number }>;
+  };
+  competitorReview: {
+    findMany: (args: {
+      where: { competitorId: string; archivedAt: null; source: string };
+      select: { id: true; sourceUrl: true; version: true };
+    }) => Promise<{ id: string; sourceUrl: string | null; version: number }[]>;
+    updateMany: (args: {
+      where: { id: string; version: number };
+      data: { archivedAt: Date; version: { increment: 1 } };
+    }) => Promise<{ count: number }>;
+  };
+}
+
+/**
+ * Menyelaraskan URL listing Google Maps outlet Sanghyang ke URL kanonik dengan OCC dan mengarsipkan
+ * ulasan Google Maps yang berasal dari listing lama (CID berbeda) tanpa menghapus baris database.
+ */
+export async function syncOwnOutletListing(
+  dbClient: OwnOutletListingDb,
+  row: OwnOutletListingRow,
+  canonicalMapsUrl: string,
+  now = new Date(),
+): Promise<{ listingUpdated: boolean; nextVersion: number; archivedReviews: number }> {
+  let nextVersion = row.version;
+  let listingUpdated = false;
+  if (row.mapsUrl !== canonicalMapsUrl || row.googleMapsUrl !== canonicalMapsUrl) {
+    const updated = await dbClient.competitor.updateMany({
+      where: { id: row.id, version: nextVersion },
+      data: { mapsUrl: canonicalMapsUrl, googleMapsUrl: canonicalMapsUrl, version: { increment: 1 } },
+    });
+    if (updated.count !== 1) throw new Error("OCC conflict: listing outlet diubah proses lain");
+    nextVersion += 1;
+    listingUpdated = true;
+  }
+
+  const activeGoogleReviews = await dbClient.competitorReview.findMany({
+    where: { competitorId: row.id, archivedAt: null, source: "Google Maps" },
+    select: { id: true, sourceUrl: true, version: true },
+  });
+  let archivedReviews = 0;
+  for (const review of activeGoogleReviews) {
+    if (!isDifferentMapsListing(review.sourceUrl, canonicalMapsUrl)) continue;
+    const archived = await dbClient.competitorReview.updateMany({
+      where: { id: review.id, version: review.version },
+      data: { archivedAt: now, version: { increment: 1 } },
+    });
+    if (archived.count === 1) archivedReviews += 1;
+  }
+
+  return { listingUpdated, nextVersion, archivedReviews };
+}
 
 /** Rating "4,4" dari teks ringkasan listing Google Maps (baris pertama berbentuk angka koma satu desimal). */
 export function parseMapsRating(text: string): number | null {
@@ -50,54 +154,6 @@ export function parseMapsReviewCard(card: MapsReviewCard, mapsUrl: string, now: 
   };
 }
 
-/** Batas atas menunggu tab Ulasan muncul; listing hotel resort memang tidak punya tab ini. */
-const TAB_TIMEOUT_MS = 15_000;
-/** Batas atas menunggu kartu tab Ulasan terisi setelah tab diklik. */
-const CARDS_TIMEOUT_MS = 10_000;
-/** Batas atas menunggu teks ulasan terbuka setelah tombol "Lainnya" diklik (biasanya di bawah satu detik). */
-const EXPAND_TIMEOUT_MS = 5_000;
-
-/** Tanpa login Google Maps hanya menampilkan 5 ulasan "paling relevan"; itu yang diambil tiap malam. */
-async function readMapsReviews(page: import("puppeteer").Page): Promise<MapsReviewCard[]> {
-  // Tab dirender setelah blok rating; diperiksa sekali tanpa menunggu, tab kadang belum ada dan ulasan terlewat.
-  const tab = await page.waitForSelector('button[role="tab"][aria-label*="Ulasan"]', { timeout: TAB_TIMEOUT_MS }).catch(() => null);
-  if (!tab) return [];
-  await tab.click();
-  // Panel Ringkasan juga memuat beberapa kartu ulasan (div.jftiEf). Saat tab Ulasan dimuat, kartu itu dibuang lalu
-  // diganti, jadi menunggu div.jftiEf saja bisa lolos sebelum pergantian dan berakhir membaca nol kartu.
-  await page
-    .waitForFunction(
-      () => {
-        const t = document.querySelector('button[role="tab"][aria-label*="Ulasan"]');
-        return t !== null && t.getAttribute("aria-selected") === "true" && document.querySelectorAll("div.jftiEf .kvMYJc").length > 0;
-      },
-      { timeout: CARDS_TIMEOUT_MS },
-    )
-    // ZERO-FALLBACK: bila tab tidak berpindah, kartu Ringkasan yang masih tampil itulah yang dibaca.
-    .catch(() => undefined);
-  // Buka teks yang terpotong ("Lainnya"), lalu tunggu sampai ada kartu dan tidak ada yang masih berakhir "…".
-  await page.$$eval("div.jftiEf button.w8nwRe", (els) => els.forEach((e) => (e as HTMLElement).click()));
-  await page
-    .waitForFunction(
-      () => {
-        const texts = [...document.querySelectorAll("div.jftiEf .wiI7pd")];
-        return texts.length > 0 && !texts.some((e) => /…\s*$/.test(e.textContent || ""));
-      },
-      { timeout: EXPAND_TIMEOUT_MS },
-    )
-    // ZERO-FALLBACK: kartu yang tetap terpotong disimpan apa adanya; review id-nya membuat teks lengkap menggantikannya di pembaruan berikutnya.
-    .catch(() => undefined);
-  return page.$$eval("div.jftiEf", (els) =>
-    els.map((e) => ({
-      id: e.getAttribute("data-review-id"),
-      author: (e.querySelector(".d4r55") as HTMLElement | null)?.innerText ?? "",
-      stars: e.querySelector(".kvMYJc")?.getAttribute("aria-label") ?? "",
-      date: (e.querySelector(".rsqaWe") as HTMLElement | null)?.innerText ?? "",
-      text: (e.querySelector(".wiI7pd") as HTMLElement | null)?.innerText ?? "",
-    })),
-  );
-}
-
 interface RatingTarget { key: string; names: string[]; mapsUrl: string; ownOutlet: OwnOutlet | null }
 
 /**
@@ -105,8 +161,15 @@ interface RatingTarget { key: string; names: string[]; mapsUrl: string; ownOutle
  * Outlet di dalam hotel pesaing yang tautannya sama dengan hotel induknya (mis. spa hotel) dilewati, supaya rating
  * hotel tidak tercatat sebagai rating spa atau restorannya.
  */
-async function ratingTargets(db: typeof import("../db").db): Promise<RatingTarget[]> {
-  const own = OWN_OUTLETS.filter((o) => o.mapsUrl).map((o) => ({ key: o.outletKey, names: [o.competitorName], mapsUrl: o.mapsUrl!, ownOutlet: o }));
+async function ratingTargets(db: typeof import("../db").db, outletKeys?: readonly string[]): Promise<RatingTarget[]> {
+  const filterSet = outletKeys?.length ? new Set(outletKeys) : null;
+  const own = OWN_OUTLETS.filter((o) => o.mapsUrl && (!filterSet || filterSet.has(o.outletKey))).map((o) => ({
+    key: o.outletKey,
+    names: [o.competitorName],
+    mapsUrl: o.mapsUrl!,
+    ownOutlet: o,
+  }));
+  if (filterSet) return own;
   const ownNames = new Set(OWN_OUTLETS.map((o) => o.competitorName));
   const registry = await db.competitor.findMany({
     where: { active: true, compsetRole: { in: ["inti", "benchmark"] } },
@@ -124,64 +187,128 @@ async function ratingTargets(db: typeof import("../db").db): Promise<RatingTarge
 }
 
 /**
- * Rating Google Maps outlet Sanghyang dan pesaing dalam compset, plus 5 ulasan Maps tiap outlet Sanghyang.
- * Pesaing hanya diambil ratingnya; ulasan hotel pesaing datang dari Google Travel.
+ * Rating Google Maps outlet Sanghyang dan pesaing dalam compset, plus ulasan Maps tiap outlet Sanghyang.
+ * Pesaing hanya diambil ratingnya; ulasan hotel pesaing datang dari Google Travel dan venue pesaing dari scrapeVenueMapsReviews.
  */
-export async function refreshOwnOutletRatings(): Promise<{ updated: string[]; failures: string[]; reviewsInserted: number }> {
+export async function refreshOwnOutletRatings(
+  options?: { outletKeys?: readonly string[] },
+): Promise<{ updated: string[]; failures: string[]; reviewsInserted: number }> {
   const { db } = await import("../db");
-  const { ingestScrapedReviews, parseRelativeDate } = await import("./scrape-new-reviews");
+  const {
+    ingestScrapedReviews,
+    parseMapsRatingFlexible,
+    parseVenueMapsPage,
+    readVenueMapsPage,
+    validateVenueMapsRead,
+  } = await import("./scrape-new-reviews");
   const puppeteer = (await import("puppeteer")).default;
-  const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=id-ID"] });
+  const browser = await puppeteer.launch(mapsBrowserLaunchOptions());
   const updated: string[] = [];
   const failures: string[] = [];
   let reviewsInserted = 0;
   try {
-    for (const t of await ratingTargets(db)) {
-      const rows = await db.competitor.findMany({ where: { name: { in: t.names } }, select: { id: true, name: true, version: true } });
+    for (const t of await ratingTargets(db, options?.outletKeys)) {
+      const rows = await db.competitor.findMany({
+        where: { name: { in: t.names } },
+        select: { id: true, name: true, version: true, mapsUrl: true, googleMapsUrl: true, ratingSourceUrl: true },
+      });
       if (!rows.length) {
         if (t.ownOutlet) failures.push(`${t.key}: baris Competitor tidak ada`);
         continue; // pesaing yang belum tercatat di database
       }
-      // Tab baru per tempat: bila satu halaman Maps memutus frame-nya, tempat berikutnya tidak ikut gagal berantai.
-      const page = await browser.newPage();
+      const now = new Date();
       try {
-        await page.setViewport({ width: 1280, height: 900 });
-        // Perayap memperkenalkan diri dengan jujur (konstitusi, Pasal I). Tampilan terbatas Google untuk UA ini tetap memuat
-        // blok rating dan jumlah ulasan (terbukti di penemuan pesaing dan probe ulasan venue, 16 Nov 2026).
-        await page.setUserAgent(PROFILE_CRAWLER_UA);
-        // Tunggu blok rating muncul; "networkidle2" tidak pernah selesai di Google Maps dan menjadi sebab timeout.
-        await page.goto(`${t.mapsUrl}${t.mapsUrl.includes("?") ? "&" : "?"}hl=id`, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector("div.F7nice", { timeout: 30_000 });
-        const ratingText = await page.$eval("div.F7nice", (el) => (el as HTMLElement).innerText);
-        const rating = parseMapsRating(ratingText);
-        if (rating === null) throw new Error("rating tidak terbaca di listing");
-        const reviewCount = parseMapsReviewCount(ratingText);
-        for (const row of rows) {
-          const r = await db.competitor.updateMany({
-            where: { id: row.id, version: row.version },
-            data: {
-              rating,
-              reviewCount,
-              ratingSource: "Google Maps",
-              ratingSourceUrl: t.mapsUrl,
-              ratingObservedAt: new Date(),
-              version: { increment: 1 },
-            },
-          });
-          if (r.count !== 1) throw new Error("OCC conflict");
+        if (t.ownOutlet) {
+          for (const row of rows) {
+            const synced = await syncOwnOutletListing(db, row, t.mapsUrl, now);
+            row.version = synced.nextVersion;
+          }
         }
-        updated.push(`${t.key} ${rating}`);
-        const o = t.ownOutlet;
-        // Listing hotel resort tidak punya tab Ulasan biasa; ulasannya datang dari Google Travel (scrape-new-reviews).
-        if (!o || o.outletKey === "resort") continue;
-        const now = new Date();
-        const reviews = (await readMapsReviews(page)).map((c) => parseMapsReviewCard(c, t.mapsUrl, now, parseRelativeDate)).filter((x) => x !== null);
-        if (!reviews.length) failures.push(`${o.outletKey}: ulasan Google Maps tidak terbaca`);
-        reviewsInserted += (await ingestScrapedReviews(rows[0].id, o.competitorName, reviews)).inserted;
+
+        // Outlet non-resort memakai pembaca tab Ulasan terisolasi yang sama dengan venue pesaing agar tahan tampilan terbatas.
+        if (t.ownOutlet && t.ownOutlet.outletKey !== "resort") {
+          let parsedResult: ReturnType<typeof parseVenueMapsPage> | null = null;
+          let overviewBackup: ReturnType<typeof parseVenueMapsPage> | null = null;
+          let lastError: string | null = null;
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            const ctx = await browser.createBrowserContext();
+            try {
+              const page = await ctx.newPage();
+              await page.setViewport({ width: 1280, height: 900 });
+              await page.setUserAgent(PROFILE_CRAWLER_UA);
+              await page.setExtraHTTPHeaders({ "Accept-Language": "id-ID,id;q=0.9" });
+              const { page: raw, fromTab } = await readVenueMapsPage(page, t.mapsUrl);
+              const parsed = parseVenueMapsPage(raw, t.mapsUrl, now);
+              const failure = validateVenueMapsRead(raw, parsed);
+              if (!failure) {
+                if (fromTab || attempt === 2) {
+                  parsedResult = parsed;
+                  break;
+                }
+                overviewBackup = parsed;
+              } else {
+                lastError = failure;
+              }
+            } finally {
+              await ctx.close().catch(() => undefined); // ZERO-FALLBACK: konteks yang frame-nya putus dibersihkan oleh browser.close().
+            }
+          }
+          const accepted = parsedResult ?? overviewBackup;
+          if (!accepted || accepted.rating === null) {
+            throw new Error(lastError ?? "rating dan ulasan Google Maps tidak terbaca");
+          }
+          for (const row of rows) {
+            const r = await db.competitor.updateMany({
+              where: { id: row.id, version: row.version },
+              data: {
+                rating: accepted.rating,
+                reviewCount: accepted.reviewCount,
+                ratingSource: "Google Maps",
+                ratingSourceUrl: t.mapsUrl,
+                ratingObservedAt: now,
+                version: { increment: 1 },
+              },
+            });
+            if (r.count !== 1) throw new Error("OCC conflict");
+          }
+          updated.push(`${t.key} ${accepted.rating}`);
+          reviewsInserted += (await ingestScrapedReviews(rows[0].id, t.ownOutlet.competitorName, accepted.reviews)).inserted;
+          continue;
+        }
+
+        // Listing hotel resort dan pesaing dibuka di konteks terisolasi agar cookie tidak memicu tampilan terbatas Google Maps.
+        const ctx = await browser.createBrowserContext();
+        try {
+          const page = await ctx.newPage();
+          await page.setViewport({ width: 1280, height: 900 });
+          await page.setUserAgent(PROFILE_CRAWLER_UA);
+          await page.setExtraHTTPHeaders({ "Accept-Language": "id-ID,id;q=0.9" });
+          await page.goto(`${t.mapsUrl}${t.mapsUrl.includes("?") ? "&" : "?"}hl=id`, { waitUntil: "domcontentloaded" });
+          await page.waitForSelector("div.F7nice", { timeout: 30_000 });
+          const ratingText = await page.$eval("div.F7nice", (el) => (el as HTMLElement).innerText);
+          const rating = parseMapsRatingFlexible(ratingText);
+          if (rating === null) throw new Error("rating tidak terbaca di listing");
+          const reviewCount = parseMapsReviewCount(ratingText);
+          for (const row of rows) {
+            const r = await db.competitor.updateMany({
+              where: { id: row.id, version: row.version },
+              data: {
+                rating,
+                reviewCount,
+                ratingSource: "Google Maps",
+                ratingSourceUrl: t.mapsUrl,
+                ratingObservedAt: now,
+                version: { increment: 1 },
+              },
+            });
+            if (r.count !== 1) throw new Error("OCC conflict");
+          }
+          updated.push(`${t.key} ${rating}`);
+        } finally {
+          await ctx.close().catch(() => undefined); // ZERO-FALLBACK: konteks yang frame-nya putus dibersihkan oleh browser.close().
+        }
       } catch (error) {
         failures.push(`${t.key}: ${(error as Error).message}`);
-      } finally {
-        await page.close().catch(() => undefined); // ZERO-FALLBACK: tab yang frame-nya sudah putus tidak bisa ditutup lagi; browser ditutup di bawah.
       }
     }
   } finally {
@@ -190,7 +317,7 @@ export async function refreshOwnOutletRatings(): Promise<{ updated: string[]; fa
   return { updated, failures, reviewsInserted };
 }
 
-/** Upsert potret bulan berjalan untuk keenam outlet (rating Google, indeks harga, jumlah ulasan tercatat). */
+/** Upsert potret bulan berjalan untuk keenam outlet (rating Google, indeks harga, jumlah ulasan tamu tercatat). */
 export async function upsertMonthlySnapshots(month: string): Promise<number> {
   const { db } = await import("../db");
   const monthDate = new Date(`${month}T00:00:00Z`);
@@ -198,7 +325,9 @@ export async function upsertMonthlySnapshots(month: string): Promise<number> {
   for (const o of OWN_OUTLETS) {
     const row = await db.competitor.findFirst({ where: { name: o.competitorName }, select: { id: true, rating: true, ratingSource: true } });
     if (!row) continue;
-    const reviewsRecorded = await db.competitorReview.count({ where: { competitorId: row.id, archivedAt: null } });
+    const reviewsRecorded = await db.competitorReview.count({
+      where: { competitorId: row.id, archivedAt: null, ...GUEST_REVIEWS_ONLY },
+    });
     const fields = {
       // Hanya rating yang sudah dibaca dari Google Maps yang dipotret; angka lama tanpa sumber tidak dipakai.
       googleRating: row.ratingSource === "Google Maps" ? row.rating : null,

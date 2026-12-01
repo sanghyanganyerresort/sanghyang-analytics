@@ -1312,9 +1312,9 @@ test("v1.1.5 regresi gulir & dinding login IG: spinner height tidak memutus tung
   const parsers = require("../../extension/sanghyang-social-sync/parsers.js");
   const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
 
-  // 1. Versi manifest wajib 1.2.0 dengan key & Extension ID tetap
+  // 1. Versi manifest wajib 1.2.1 dengan key & Extension ID tetap
   const info = loadExtensionManifestInfo();
-  assert.equal(info.manifest.version, "1.2.0");
+  assert.equal(info.manifest.version, "1.2.1");
 
   // 2. Dinding login IG berbahasa Indonesia asli 2026 ("Tampilkan postingan lainnya dari", "Lihat foto, video, dan banyak lagi", "Daftar dan jangan lewatkan postingan")
   const igIdBodyWall = parsers.detectSocialChallenge({
@@ -2069,9 +2069,9 @@ test("v1.1.6 regresi background.js: TikTok 0 item dengan followers terbaca wajib
   const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
   const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
 
-  // 1. Versi manifest wajib 1.2.0 dengan Extension ID tetap
+  // 1. Versi manifest wajib 1.2.1 dengan Extension ID tetap
   const manifestInfo = loadExtensionManifestInfo();
-  assert.equal(manifestInfo.manifest.version, "1.2.0");
+  assert.equal(manifestInfo.manifest.version, "1.2.1");
   assert.equal(manifestInfo.extensionId, "kabomdcpiamnnncoifohknncamcddahl");
 
   type TabRec = { id: number; url: string; status: string; incognito: boolean; windowId: number; active: boolean };
@@ -5603,7 +5603,7 @@ test("domain produksi analytics.sanghyang.com boleh memanggil ekstensi (manifest
   assert.ok(manifest.host_permissions.includes("https://analytics.sanghyang.com/*"));
   assert.match(read("background.js"), /ALLOWED_APP_ORIGINS = new Set\(\[[^\]]*"https:\/\/analytics\.sanghyang\.com"/);
   assert.match(read("popup.js"), /https:\/\/analytics\.sanghyang\.com/);
-  assert.equal(manifest.version, "1.2.0");
+  assert.equal(manifest.version, "1.2.1");
 });
 
 test("optimasi egress Shared Pooler: POST tanpa scan CompetitorPromotion, invalidasi hanya di akhir/jeda, GET ?lite=1 0 kueri, dan paritas 100% SQL knownPostUrls", async () => {
@@ -5881,5 +5881,371 @@ test("optimasi egress Shared Pooler: POST tanpa scan CompetitorPromotion, invali
     await db.competitorPromotion.deleteMany({
       where: { sourceUrl: { in: [malformedUrl, shadowedOlderUrl, shadowedNewerUrl, ttPhotoUrl, ttVideoNoViewsUrl] } },
     });
+  }
+});
+
+test("v1.2.1 TDD: incremental watermark stop, klasifikasi berbasis cakupan DB, frasa rate-limit Indonesia, sinyal GraphQL/login, dan cleanup zombie ScrapeRun", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const parsers = require("../../extension/sanghyang-social-sync/parsers.js");
+  const feedParsers = require("../../extension/sanghyang-social-sync/feed-parsers.js");
+  const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
+  const feedTapSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/feed-tap.js"), "utf8");
+  const { classifyExtensionTargetStatus, summarizeExtensionTargets } = await import(
+    "../../src/lib/marketing/social-extension-client"
+  );
+  const bss = (await import("../../src/lib/market/browser-social-sync")) as Record<string, unknown>;
+  const { DEFAULT_JOB_SOURCES } = await import("../../src/lib/market/scrape-log");
+
+  // 1. Deteksi rate-limit bahasa Indonesia di feed-parsers.js dan feed-tap.js
+  for (const phrase of [
+    "Harap tunggu beberapa menit sebelum Anda mencoba lagi.",
+    "Coba lagi nanti",
+    "Terlalu banyak permintaan dari sesi ini",
+  ]) {
+    const sig = feedParsers.detectFeedErrorSignal(
+      200,
+      JSON.stringify({ errors: [{ message: phrase }] }),
+      "instagram",
+    );
+    assert.equal(sig?.rateLimited, true, `feed-parsers.js wajib mengenali rate-limit Indonesia: ${phrase}`);
+  }
+  assert.match(feedTapSrc, /harap tunggu beberapa menit/i, "feed-tap.js wajib memuat frasa rate-limit Indonesia");
+  assert.match(feedTapSrc, /coba lagi nanti/i, "feed-tap.js wajib memuat frasa coba lagi nanti");
+  assert.match(feedTapSrc, /terlalu banyak permintaan/i, "feed-tap.js wajib memuat frasa terlalu banyak permintaan");
+
+  // 2. collectFeedItems incremental watermark stop: melewati RECENT_REFRESH_WINDOW (15) + >=24 berurutan di knownKeys
+  const all1742 = Array.from({ length: 1742 }, (_, i) => ({
+    sourceUrl: `https://www.instagram.com/sanghyangresort/p/Post${String(i + 1).padStart(4, "0")}/`,
+    postType: "feed",
+  }));
+  // 3 postingan terbaru belum di DB, sisanya 1.739 sudah lengkap di DB (cakupan 99,8% >= 90%)
+  const knownKeys1739 = new Set(all1742.slice(3).map((x) => `ig:${parsers.instagramShortcodeFromUrl(x.sourceUrl)}`));
+
+  let visibleEnd = 12;
+  const incScan = await parsers.collectFeedItems({
+    maxItems: 0,
+    expectedTotal: 1742,
+    staleRounds: 7,
+    minItemsPerRound: 3,
+    maxRoundsUnknown: 1500,
+    knownKeys: knownKeys1739,
+    knownCountForTarget: 1739,
+    fullBackfill: false,
+    collect: () => all1742.slice(0, visibleEnd),
+    advance: async () => {
+      visibleEnd = Math.min(all1742.length, visibleEnd + 12);
+      return { moved: true, atBottom: false, wasAtBottom: false, hasSpinner: false, hasNextPage: true };
+    },
+    isAtBottom: () => false,
+    getHasNextPage: () => true,
+  });
+  assert.equal(incScan.stoppedBy, "incremental_caught_up", "mode reguler wajib berhenti bersih pada watermark inkremental");
+  assert.equal(incScan.incrementalCaughtUp, true);
+  assert.ok(
+    incScan.collected >= 39 && incScan.collected <= 60,
+    `gulir inkremental wajib berhenti di ~39-48 item (bukan 1.742); dapat ${incScan.collected}`,
+  );
+  assert.ok(incScan.rounds <= 6, `putaran gulir inkremental wajib sangat pendek; dapat ${incScan.rounds}`);
+
+  // 2b. fullBackfill: true menonaktifkan berhenti inkremental (lanjut terus sampai expected/bottom)
+  const small100 = all1742.slice(0, 100);
+  const knownKeys100 = new Set(small100.map((x) => `ig:${parsers.instagramShortcodeFromUrl(x.sourceUrl)}`));
+  let fullVisible = 12;
+  const fullScan = await parsers.collectFeedItems({
+    maxItems: 0,
+    expectedTotal: 100,
+    staleRounds: 3,
+    minItemsPerRound: 3,
+    maxRoundsUnknown: 500,
+    knownKeys: knownKeys100,
+    knownCountForTarget: 100,
+    fullBackfill: true,
+    collect: () => small100.slice(0, fullVisible),
+    advance: async () => {
+      fullVisible = Math.min(small100.length, fullVisible + 12);
+      return { moved: true, atBottom: fullVisible >= 100, wasAtBottom: false, hasSpinner: false, hasNextPage: fullVisible < 100 };
+    },
+    isAtBottom: () => fullVisible >= 100,
+    getHasNextPage: () => fullVisible < 100,
+  });
+  assert.equal(fullScan.stoppedBy, "expected", "fullBackfill=true wajib memindai seluruh 100 item");
+  assert.equal(fullScan.collected, 100);
+
+  // 2c. Cakupan DB masih rendah (mis. baru 40/1.742 = 2,3%) -> JANGAN berhenti inkremental prematur!
+  let lowCovVisible = 12;
+  const lowCovScan = await parsers.collectFeedItems({
+    maxItems: 72,
+    expectedTotal: 1742,
+    staleRounds: 3,
+    minItemsPerRound: 3,
+    maxRoundsUnknown: 500,
+    knownKeys: new Set(all1742.slice(0, 40).map((x) => `ig:${parsers.instagramShortcodeFromUrl(x.sourceUrl)}`)),
+    knownCountForTarget: 40,
+    fullBackfill: false,
+    collect: () => all1742.slice(0, lowCovVisible),
+    advance: async () => {
+      lowCovVisible = Math.min(all1742.length, lowCovVisible + 12);
+      return { moved: true, atBottom: false, wasAtBottom: false, hasSpinner: false, hasNextPage: true };
+    },
+    isAtBottom: () => false,
+    getHasNextPage: () => true,
+  });
+  assert.notEqual(lowCovScan.stoppedBy, "incremental_caught_up", "DB baru 40/1742 tidak boleh berhenti inkremental");
+
+  // 2d. expectedTotal null (mis. tab Reels / TikTok tanpa angka header) + >=30 historis di DB -> berhenti inkremental bersih
+  let reelsVisible = 12;
+  const reelsScan = await parsers.collectFeedItems({
+    maxItems: 0,
+    expectedTotal: null,
+    staleRounds: 3,
+    minItemsPerRound: 3,
+    maxRoundsUnknown: 500,
+    knownKeys: knownKeys1739,
+    knownCountForTarget: 50,
+    fullBackfill: false,
+    collect: () => all1742.slice(0, reelsVisible),
+    advance: async () => {
+      reelsVisible = Math.min(all1742.length, reelsVisible + 12);
+      return { moved: true, atBottom: false, wasAtBottom: false, hasSpinner: false, hasNextPage: true };
+    },
+    isAtBottom: () => false,
+    getHasNextPage: () => true,
+  });
+  assert.equal(reelsScan.stoppedBy, "incremental_caught_up", "tab Reels/TikTok dengan >=30 post di DB wajib berhenti inkremental");
+
+  // 3. background.js: evaluateTargetCompleteness, shouldRetryProfileScan, httpErrorStatus/requireLogin/graphqlError, CANCEL_SYNC
+  const storageData: Record<string, unknown> = {};
+  const sandbox: Record<string, unknown> = {
+    console,
+    URL,
+    Date,
+    Math,
+    Set,
+    Map,
+    Array,
+    Object,
+    Number,
+    String,
+    Boolean,
+    RegExp,
+    Error,
+    Promise,
+    JSON,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    chrome: {
+      runtime: {
+        getManifest: () => ({ version: "1.2.1" }),
+        onMessageExternal: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: storageData[k] }),
+          set: async (obj: Record<string, unknown>) => Object.assign(storageData, obj),
+        },
+      },
+      tabs: {
+        get: async () => ({ id: 1, url: "https://www.instagram.com/sanghyangresort/", status: "complete", incognito: false }),
+        create: async () => ({ id: 1 }),
+        update: async () => ({ id: 1 }),
+        remove: async () => {},
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      windows: { getAll: async () => [{ id: 1, incognito: false }], update: async () => {} },
+      scripting: { executeScript: async () => [{ result: true }] },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(bgSrc, sandbox);
+  const bgHooks = sandbox.__sanghyangBackgroundTestHooks as {
+    evaluateTargetCompleteness: (params: Record<string, unknown>) => Record<string, unknown>;
+    shouldRetryProfileScan: (res: Record<string, unknown>, platform: string) => boolean;
+    handleCommand: (msg: Record<string, unknown>, origin: string | null) => Promise<Record<string, unknown>>;
+    writeState: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  };
+
+  assert.equal(
+    bgHooks.shouldRetryProfileScan(
+      {
+        isLoggedOutNav: false,
+        scan: { expected: 1742, collected: 48, stoppedBy: "incremental_caught_up", reachedBottom: false, hasNextPage: true },
+      },
+      "instagram",
+    ),
+    false,
+    "incremental_caught_up tidak boleh memicu retry profil",
+  );
+  assert.equal(
+    bgHooks.shouldRetryProfileScan(
+      {
+        isLoggedOutNav: false,
+        scan: { expected: 1742, collected: 48, stoppedBy: "stale", reachedBottom: false, hasNextPage: true, httpErrorStatus: 429 },
+      },
+      "instagram",
+    ),
+    true,
+    "httpErrorStatus=429 wajib memicu retry/cooldown",
+  );
+
+  const incEval = bgHooks.evaluateTargetCompleteness({
+    platform: "instagram",
+    name: "Akun Induk (Resort)",
+    maxPostsPerTarget: 0,
+    profileCollected: 48,
+    mergedCollected: 48,
+    reelsAdded: 0,
+    expected: 1742,
+    dbKnownCount: 1741,
+    profileStoppedBy: "incremental_caught_up",
+    profileReachedBottom: false,
+    profileHasNextPage: true,
+    reelsReachedBottom: true,
+    reelsHasNextPage: false,
+  });
+  assert.equal(incEval.scanStatus, "ok");
+  assert.equal(incEval.incrementalCaughtUp, true);
+  assert.equal(incEval.shouldRecordError, false);
+  assert.equal(incEval.partialScanNote, null);
+
+  // Bahkan jika gulir berhenti stale di 96/1742 tetapi DB sudah menyimpan 1.741/1.742 (>=95%), wajib status ok (inkremental)
+  const dbCoveredEval = bgHooks.evaluateTargetCompleteness({
+    platform: "instagram",
+    name: "Akun Induk (Resort)",
+    maxPostsPerTarget: 0,
+    profileCollected: 96,
+    mergedCollected: 96,
+    reelsAdded: 0,
+    expected: 1742,
+    dbKnownCount: 1741,
+    profileStoppedBy: "stale",
+    profileReachedBottom: false,
+    profileHasNextPage: true,
+    reelsReachedBottom: true,
+    reelsHasNextPage: false,
+  });
+  assert.equal(dbCoveredEval.scanStatus, "ok");
+  assert.equal(dbCoveredEval.incrementalCaughtUp, true);
+  assert.equal(dbCoveredEval.shouldRecordError, false);
+
+  // Jika benar-benar tidak lengkap di DB dan terkena galat GraphQL / HTTP 429 / requireLogin -> laporkan penyebab sebenarnya
+  const gqlErrEval = bgHooks.evaluateTargetCompleteness({
+    platform: "instagram",
+    name: "Kompetitor Baru",
+    maxPostsPerTarget: 0,
+    profileCollected: 24,
+    mergedCollected: 24,
+    reelsAdded: 0,
+    expected: 300,
+    dbKnownCount: 10,
+    profileStoppedBy: "stale",
+    profileReachedBottom: false,
+    profileHasNextPage: true,
+    graphqlError: true,
+    httpErrorStatus: 500,
+  });
+  assert.equal(gqlErrEval.scanStatus, "partial");
+  assert.match(String(gqlErrEval.partialScanNote || ""), /GraphQL|HTTP 500/i);
+  assert.doesNotMatch(String(gqlErrEval.partialScanNote || ""), /gulir berhenti lebih awal/i);
+
+  // CANCEL_SYNC wajib mengembalikan cancelledRunId agar klien menutup ScrapeRun di server
+  await bgHooks.writeState({ status: "running", syncRunId: "11111111-1111-4111-8111-111111111111", finalizedOnServer: false });
+  const cancelReply = await bgHooks.handleCommand({ type: "CANCEL_SYNC" }, "http://localhost:3001");
+  assert.equal(cancelReply.cancelledRunId, "11111111-1111-4111-8111-111111111111");
+
+  // 4. classifyExtensionTargetStatus & summarizeExtensionTargets
+  const clsInc = classifyExtensionTargetStatus({
+    targetKey: "own:instagram:sanghyangresort",
+    status: "ok",
+    profileCollected: 48,
+    collected: 48,
+    expected: 1742,
+    dbKnownCount: 1741,
+    stoppedBy: "incremental_caught_up",
+    incrementalCaughtUp: true,
+    hasNextPage: true,
+    reachedBottom: false,
+  });
+  assert.equal(clsInc.kind, "ok");
+  assert.equal(clsInc.label, "Lengkap (inkremental)");
+  assert.equal(clsInc.isIssue, false);
+
+  const clsDbBacked = classifyExtensionTargetStatus({
+    targetKey: "own:instagram:dragonbeachclub",
+    status: "partial",
+    profileCollected: 17,
+    collected: 17,
+    expected: 1351,
+    dbKnownCount: 1350,
+    hasNextPage: true,
+    reachedBottom: false,
+  });
+  assert.equal(clsDbBacked.kind, "ok");
+  assert.equal(clsDbBacked.label, "Lengkap (inkremental)");
+  assert.equal(clsDbBacked.isIssue, false);
+
+  const sumInc = summarizeExtensionTargets([
+    { targetKey: "a", status: "ok", profileCollected: 48, collected: 48, expected: 1742, dbKnownCount: 1741, incrementalCaughtUp: true, hasNextPage: true },
+  ]);
+  assert.equal(sumInc.okCount, 1);
+  assert.equal(sumInc.issueCount, 0);
+
+  // 5. buildSocialSyncTargets mengisi dbKnownCount dan cleanupZombieSocialRuns menutup run >6 jam
+  assert.equal(typeof bss.cleanupZombieSocialRuns, "function", "cleanupZombieSocialRuns wajib diekspor");
+  const buildTargetsFn = bss.buildSocialSyncTargets as () => Promise<{ targets: Array<{ targetKey: string; dbKnownCount?: number }> }>;
+  const built = await buildTargetsFn();
+  assert.ok(built.targets.length > 0);
+  assert.equal(typeof built.targets[0].dbKnownCount, "number", "setiap target wajib membawa dbKnownCount numerik");
+
+  const cleanupZombieSocialRuns = bss.cleanupZombieSocialRuns as (now?: Date) => Promise<number>;
+  const socialSource = await db.source.upsert({
+    where: {
+      domain_method: {
+        domain: DEFAULT_JOB_SOURCES.social.domain,
+        method: DEFAULT_JOB_SOURCES.social.method,
+      },
+    },
+    update: {},
+    create: {
+      name: DEFAULT_JOB_SOURCES.social.name,
+      domain: DEFAULT_JOB_SOURCES.social.domain,
+      category: DEFAULT_JOB_SOURCES.social.category,
+      method: DEFAULT_JOB_SOURCES.social.method,
+      enabled: true,
+    },
+    select: { id: true },
+  });
+
+  const nowDate = new Date("2026-11-30T12:00:00.000Z");
+  const zombieStart = new Date(nowDate.getTime() - 7 * 60 * 60 * 1000);
+  const recentStart = new Date(nowDate.getTime() - 1 * 60 * 60 * 1000);
+
+  const zombieRun = await db.scrapeRun.create({
+    data: { sourceId: socialSource.id, job: "social", status: "running", startedAt: zombieStart, recordsSaved: 5 },
+    select: { id: true },
+  });
+  const recentRun = await db.scrapeRun.create({
+    data: { sourceId: socialSource.id, job: "social", status: "running", startedAt: recentStart, recordsSaved: 0 },
+    select: { id: true },
+  });
+
+  try {
+    const cleaned = await cleanupZombieSocialRuns(nowDate);
+    assert.ok(cleaned >= 1, `minimal 1 run zombie >6 jam wajib dibersihkan (dapat ${cleaned})`);
+
+    const afterZombie = await db.scrapeRun.findUnique({ where: { id: zombieRun.id }, select: { status: true, finishedAt: true } });
+    const afterRecent = await db.scrapeRun.findUnique({ where: { id: recentRun.id }, select: { status: true, finishedAt: true } });
+    assert.equal(afterZombie?.status, "partial", "run zombie dengan recordsSaved>0 ditutup sebagai partial");
+    assert.ok(afterZombie?.finishedAt instanceof Date, "finishedAt run zombie wajib terisi");
+    assert.equal(afterRecent?.status, "running", "run aktif <6 jam tidak boleh ditutup");
+    assert.equal(afterRecent?.finishedAt, null);
+  } finally {
+    await db.scrapeError.deleteMany({ where: { runId: { in: [zombieRun.id, recentRun.id] } } });
+    await db.scrapeRun.deleteMany({ where: { id: { in: [zombieRun.id, recentRun.id] } } });
   }
 });

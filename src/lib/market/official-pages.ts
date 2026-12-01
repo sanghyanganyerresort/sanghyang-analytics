@@ -3,6 +3,8 @@
  * robots.txt dipatuhi, dan halaman dianggap siap saat teksnya tampil (bukan "networkidle2" yang di situs berat sering
  * tidak pernah selesai dan menjadi sebab timeout).
  */
+import dns from "node:dns";
+import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import type { Page } from "puppeteer";
 import type { PageImage } from "./venue-photos";
 
@@ -10,6 +12,9 @@ export const PROFILE_CRAWLER_UA = "SanghyangNewsCrawler/1.0 (profil pesaing untu
 const UA_TOKEN = "sanghyangnewscrawler";
 const GOTO_TIMEOUT_MS = 45_000;
 const TEXT_TIMEOUT_MS = 20_000;
+const ROBOTS_TIMEOUT_MS = 15_000;
+const CONNECT_ATTEMPT_MS = 2_000;
+const TRANSIENT_NETWORK_RETRIES = 2;
 /** Teks sependek ini biasanya masih kerangka halaman; ditunggu sampai isinya tampil. */
 const MIN_TEXT_CHARS = 400;
 const MAX_TEXT_CHARS = 12_000;
@@ -99,14 +104,95 @@ export function robotsRulesForStatus(status: number, text: string): RobotsRules 
   return { disallow: ["/"], allow: [] };
 }
 
+const NON_TRANSIENT_ERROR_CODE_RE =
+  /^(?:ENOTFOUND|ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|ERR_INVALID_URL)$/i;
+const TRANSIENT_ERROR_CODE_RE =
+  /^(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNREFUSED|EPIPE|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)$/i;
+const TRANSIENT_ERROR_MSG_RE =
+  /fetch failed|ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up|UND_ERR_CONNECT_TIMEOUT|TimeoutError|timed out/i;
+
+let networkDefaultsApplied = false;
+
+/**
+ * Mengutamakan IPv4 dan memberi batas perpindahan keluarga alamat >= 2 detik agar host yang mengembalikan
+ * alamat IPv6 DNS64 tidak langsung gagal dengan UND_ERR_CONNECT_TIMEOUT.
+ */
+export function ensureCrawlerNetworkDefaults(): void {
+  if (networkDefaultsApplied) return;
+  networkDefaultsApplied = true;
+  dns.setDefaultResultOrder?.("ipv4first");
+  if (typeof setDefaultAutoSelectFamilyAttemptTimeout === "function") {
+    const current =
+      typeof getDefaultAutoSelectFamilyAttemptTimeout === "function"
+        ? getDefaultAutoSelectFamilyAttemptTimeout()
+        : 0;
+    if (current < CONNECT_ATTEMPT_MS) setDefaultAutoSelectFamilyAttemptTimeout(CONNECT_ATTEMPT_MS);
+  }
+}
+
+function hasNonTransientErrorCode(error: unknown, depth = 0): boolean {
+  if (depth > 4 || !error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; cause?: unknown };
+  if (typeof err.code === "string" && NON_TRANSIENT_ERROR_CODE_RE.test(err.code)) return true;
+  return err.cause && err.cause !== error ? hasNonTransientErrorCode(err.cause, depth + 1) : false;
+}
+
+export function isTransientNetworkError(error: unknown): boolean {
+  if (hasNonTransientErrorCode(error)) return false;
+  if (!error || typeof error !== "object") {
+    return typeof error === "string" && TRANSIENT_ERROR_MSG_RE.test(error);
+  }
+  const err = error as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
+  if (typeof err.code === "string" && TRANSIENT_ERROR_CODE_RE.test(err.code)) return true;
+  if (typeof err.name === "string" && err.name === "TimeoutError") return true;
+  if (typeof err.message === "string" && TRANSIENT_ERROR_MSG_RE.test(err.message)) return true;
+  if (err.cause && err.cause !== error) return isTransientNetworkError(err.cause);
+  return false;
+}
+
+/** Menjalankan `fetch` dengan batas waktu `AbortSignal.timeout` dan ulang terbatas untuk galat jaringan transien. */
+export async function fetchWithTransientRetry(
+  url: string,
+  init: RequestInit = {},
+  options: { timeoutMs?: number; retries?: number; fetchImpl?: typeof fetch } = {},
+): Promise<Response> {
+  ensureCrawlerNetworkDefaults();
+  const timeoutMs = options.timeoutMs ?? ROBOTS_TIMEOUT_MS;
+  const maxRetries = Math.max(0, options.retries ?? TRANSIENT_NETWORK_RETRIES);
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fetchFn(url, {
+        ...init,
+        signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      lastError = error;
+      if (attempt >= maxRetries || !isTransientNetworkError(error)) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
+
 /** true bila robots.txt situs mengizinkan URL ini. Galat jaringan saat membaca robots.txt dilempar (tidak dianggap izin). */
-export async function isCrawlAllowed(url: string): Promise<boolean> {
+export async function isCrawlAllowed(
+  url: string,
+  options?: { fetchImpl?: typeof fetch; bypassCache?: boolean },
+): Promise<boolean> {
   const { origin, pathname, search } = new URL(url);
-  let rules = robotsCache.get(origin);
+  let rules = options?.bypassCache ? undefined : robotsCache.get(origin);
   if (!rules) {
-    const res = await fetch(`${origin}/robots.txt`, { headers: { "User-Agent": PROFILE_CRAWLER_UA }, redirect: "follow" });
+    const res = await fetchWithTransientRetry(
+      `${origin}/robots.txt`,
+      { headers: { "User-Agent": PROFILE_CRAWLER_UA }, redirect: "follow" },
+      { timeoutMs: ROBOTS_TIMEOUT_MS, retries: TRANSIENT_NETWORK_RETRIES, fetchImpl: options?.fetchImpl },
+    );
     rules = robotsRulesForStatus(res.status, res.ok ? await res.text() : "");
-    robotsCache.set(origin, rules);
+    if (!options?.bypassCache) robotsCache.set(origin, rules);
   }
   return robotsAllows(rules, `${pathname}${search}`);
 }

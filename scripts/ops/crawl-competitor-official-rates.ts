@@ -1,8 +1,8 @@
 /**
- * Tarif kamar booking engine resmi kompetitor (be.dip.id, saat ini Nemuru Grand Anyer Palazo) untuk tanggal check-in hari
+ * Tarif kamar booking engine resmi kompetitor (be.dip.id, Jayakarta Group, Club Bali) untuk tanggal check-in hari
  * biasa dan akhir pekan lapisan OTA, lalu tulis src/lib/market/competitor-official-rates.data.json. Berkas hanya ditimpa
- * bila data lolos validasi; bila tidak, data lama dipakai. Dijalankan job GitHub "room-rates" (nightly-market-scrape.yml)
- * setelah crawl-room-rates.ts, dalam commit yang sama. Intinya ada di src/lib/market/competitor-official-rates-refresh.ts.
+ * bila minimal satu engine aktif lolos validasi; data sehat sebelumnya tetap dipertahankan bila ada galat jaringan
+ * sementara. Dijalankan job GitHub "room-rates" (nightly-market-scrape.yml) setelah crawl-room-rates.ts.
  *
  *   node node_modules/tsx/dist/cli.mjs scripts/ops/crawl-competitor-official-rates.ts
  *   node node_modules/tsx/dist/cli.mjs scripts/ops/crawl-competitor-official-rates.ts --dry
@@ -11,15 +11,28 @@ import { refreshCompetitorOfficialRates } from "@/lib/market/competitor-official
 
 async function main() {
   const dry = process.argv.includes("--dry");
-  const { file, problems, written } = await refreshCompetitorOfficialRates({ dry });
-  if (problems.length) {
+  const { file, problems, preserved, written } = await refreshCompetitorOfficialRates({ dry });
+  if (dry) {
+    console.log(JSON.stringify(file, null, 2));
+    if (problems.length) {
+      console.error(`[tarif-resmi-kompetitor] catatan uji kering: ${problems.join("; ")}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (!written) {
     console.error(`[tarif-resmi-kompetitor] data tidak dipakai, berkas lama dipertahankan: ${problems.join("; ")}`);
     process.exitCode = 1;
-  } else if (dry) {
-    console.log(JSON.stringify(file, null, 2));
-  } else if (written) {
-    console.log(`[tarif-resmi-kompetitor] berkas ditulis untuk ${file.hotels.length} hotel (check-in ${file.checkInWeekday} dan ${file.checkInWeekend}).`);
+    return;
   }
+  const activeCount = file.hotels.filter((h) => h.engine !== "unavailable").length;
+  const unavailCount = file.hotels.length - activeCount;
+  console.log(
+    `[tarif-resmi-kompetitor] berkas ditulis untuk ${activeCount} engine aktif + ${unavailCount} tanpa engine publik (check-in ${file.checkInWeekday} dan ${file.checkInWeekend})` +
+      (preserved.length ? `; data sehat dipertahankan: ${preserved.join("; ")}` : "") +
+      (problems.length ? `; catatan parsial: ${problems.join("; ")}` : "") +
+      ".",
+  );
 }
 
 if (/crawl-competitor-official-rates\.ts$/.test(process.argv[1] ?? "")) {

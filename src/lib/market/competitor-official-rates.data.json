@@ -1,9 +1,9 @@
 {
-  "$comment": "Tarif kamar booking engine resmi kompetitor (be.dip.id) pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-11-30T16:58:14.547Z",
+  "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
+  "observedAt": "2026-11-30T14:01:10.331Z",
   "checkInWeekday": "2026-12-01",
   "checkInWeekend": "2026-12-05",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-30 23:54 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-11-30 11:42 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -126,6 +126,484 @@
       ],
       "unmappedEngineRooms": [],
       "catalogRoomsWithoutEngineRoom": []
+    },
+    {
+      "hotelId": "marbella",
+      "engine": "jayakarta-booking",
+      "sourceLabel": "Booking engine resmi Jayakarta",
+      "bookUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA",
+      "rooms": [
+        {
+          "roomName": "Studio Room",
+          "engineRoomName": "STUDIO ROOM",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 445500,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only",
+            "ratePlanId": "ROO",
+            "mealPlanCode": null,
+            "roomsLeft": 8,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-01&checkout=2026-12-02&adults=2"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 552420,
+            "breakfastIncluded": false,
+            "ratePlan": "Early Bird Deal",
+            "ratePlanId": "WEC628ROO",
+            "mealPlanCode": null,
+            "roomsLeft": 2,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
+          }
+        },
+        {
+          "roomName": "Deluxe Suite",
+          "engineRoomName": "DELUXE SUITE",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 643500,
+            "breakfastIncluded": true,
+            "ratePlan": "Bed & Breakfast",
+            "ratePlanId": "BAR",
+            "mealPlanCode": null,
+            "roomsLeft": 15,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-01&checkout=2026-12-02&adults=2"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 752400,
+            "breakfastIncluded": true,
+            "ratePlan": "Early Bird Deal",
+            "ratePlanId": "WEC628BAR",
+            "mealPlanCode": null,
+            "roomsLeft": 2,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
+          }
+        },
+        {
+          "roomName": "Executive Suite",
+          "engineRoomName": "EXECUTIVE SUITE",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 990000,
+            "breakfastIncluded": true,
+            "ratePlan": "Bed & Breakfast",
+            "ratePlanId": "BAR",
+            "mealPlanCode": null,
+            "roomsLeft": 10,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-01&checkout=2026-12-02&adults=2"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 1410750,
+            "breakfastIncluded": true,
+            "ratePlan": "Early Bird Deal",
+            "ratePlanId": "WEC628BAR",
+            "mealPlanCode": null,
+            "roomsLeft": 1,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
+          }
+        },
+        {
+          "roomName": "Master Suite",
+          "engineRoomName": "MASTER SUITE",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis atau tidak tersedia di booking engine untuk check-in 2026-12-01",
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis atau tidak tersedia di booking engine untuk check-in 2026-12-05",
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA"
+          }
+        },
+        {
+          "roomName": "Four Bedroom Suite",
+          "engineRoomName": "PRESIDENTIAL SUITE",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis atau tidak tersedia di booking engine untuk check-in 2026-12-01",
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis atau tidak tersedia di booking engine untuk check-in 2026-12-05",
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA"
+          }
+        }
+      ],
+      "unmappedEngineRooms": [],
+      "catalogRoomsWithoutEngineRoom": [
+        "Studio Room – Santorini Style"
+      ]
+    },
+    {
+      "hotelId": "jayakarta",
+      "engine": "jayakarta-booking",
+      "sourceLabel": "Booking engine resmi Jayakarta",
+      "bookUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA",
+      "rooms": [
+        {
+          "roomName": "Boutique Suite",
+          "engineRoomName": "BOUTIQUE SUITE",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 989100,
+            "breakfastIncluded": true,
+            "ratePlan": "YEAR END SPECIAL CHRISTMAS",
+            "ratePlanId": "CNU973",
+            "mealPlanCode": null,
+            "roomsLeft": 2,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-01&checkout=2026-12-02&adults=2"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 989100,
+            "breakfastIncluded": true,
+            "ratePlan": "YEAR END SPECIAL CHRISTMAS",
+            "ratePlanId": "CNU973",
+            "mealPlanCode": null,
+            "roomsLeft": 2,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
+          }
+        },
+        {
+          "roomName": "Samudra Pasifik (3 Bedroom)",
+          "engineRoomName": "SAMUDRA PASIFIK",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 2699100,
+            "breakfastIncluded": true,
+            "ratePlan": "YEAR END SPECIAL CHRISTMAS",
+            "ratePlanId": "CNU973",
+            "mealPlanCode": null,
+            "roomsLeft": 5,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-01&checkout=2026-12-02&adults=2"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 2699100,
+            "breakfastIncluded": true,
+            "ratePlan": "YEAR END SPECIAL CHRISTMAS",
+            "ratePlanId": "CNU973",
+            "mealPlanCode": null,
+            "roomsLeft": 5,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
+          }
+        },
+        {
+          "roomName": "Samudra Indonesia (4 Bedroom)",
+          "engineRoomName": "SAMUDRA INDONESIA",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis atau tidak tersedia di booking engine untuk check-in 2026-12-01",
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 3509100,
+            "breakfastIncluded": true,
+            "ratePlan": "YEAR END SPECIAL CHRISTMAS",
+            "ratePlanId": "CNU973",
+            "mealPlanCode": null,
+            "roomsLeft": 1,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
+          }
+        }
+      ],
+      "unmappedEngineRooms": [],
+      "catalogRoomsWithoutEngineRoom": []
+    },
+    {
+      "hotelId": "hawaii_anyer",
+      "engine": "clubbali-bookengine",
+      "sourceLabel": "Booking engine resmi Club Bali (Hawaii Resort)",
+      "bookUrl": "https://clubbali.co.id/bookengine/index.asp?HWA",
+      "rooms": [
+        {
+          "roomName": "Studio Standard",
+          "engineRoomName": "Studio Standard",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 707850,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "S",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 707850,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "S",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          }
+        },
+        {
+          "roomName": "Studio Deluxe",
+          "engineRoomName": "Studio Deluxe",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 816750,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "C",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 816750,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "C",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          }
+        },
+        {
+          "roomName": "One Bedroom Standard",
+          "engineRoomName": "One Bedroom Standard",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 1034550,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "1",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-05",
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          }
+        },
+        {
+          "roomName": "One Bedroom Deluxe",
+          "engineRoomName": "One Bedroom Deluxe",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 1143450,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "A",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": 1143450,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "A",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          }
+        },
+        {
+          "roomName": "Two Bedroom Standard",
+          "engineRoomName": "Two Bedroom Standard",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 1470150,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "2",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-05",
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          }
+        },
+        {
+          "roomName": "Two Bedroom Deluxe",
+          "engineRoomName": "Two Bedroom Deluxe",
+          "weekday": {
+            "checkIn": "2026-12-01",
+            "checkOut": "2026-12-02",
+            "price": 1633500,
+            "breakfastIncluded": false,
+            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlanId": "B",
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-05",
+            "checkOut": "2026-12-06",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-05",
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          }
+        }
+      ],
+      "unmappedEngineRooms": [],
+      "catalogRoomsWithoutEngineRoom": [
+        "Presidential Suites"
+      ]
+    },
+    {
+      "hotelId": "my_pisita_anyer",
+      "engine": "unavailable",
+      "sourceLabel": "Situs resmi pisitahotelanyer.com",
+      "bookUrl": "https://pisitahotelanyer.com/",
+      "unavailableReason": "Reservasi situs resmi hanya via WhatsApp; tidak ada booking engine publik",
+      "otaUnavailableReason": "Properti tidak mempublikasikan tarif OTA di Google Travel (hubungi properti langsung)",
+      "rooms": [],
+      "unmappedEngineRooms": [],
+      "catalogRoomsWithoutEngineRoom": [
+        "Maisonette",
+        "Karang Bolong",
+        "Bandulu",
+        "Parangtritis",
+        "Kuta",
+        "Kuta Plus"
+      ]
+    },
+    {
+      "hotelId": "aston_anyer",
+      "engine": "unavailable",
+      "sourceLabel": "Situs resmi Aston (Archipelago International)",
+      "bookUrl": "https://www.astonhotelsinternational.com/en/hotel/view/3/aston-anyer-beach-hotel",
+      "unavailableReason": "Booking engine situs resmi melarang pembacaan tarif otomatis",
+      "rooms": [],
+      "unmappedEngineRooms": [],
+      "catalogRoomsWithoutEngineRoom": [
+        "Superior",
+        "Deluxe Family",
+        "Deluxe with Balcony",
+        "Deluxe Premier",
+        "Suite",
+        "Aquavillas",
+        "Honeymoon Villa"
+      ]
+    },
+    {
+      "hotelId": "mambruk",
+      "engine": "unavailable",
+      "sourceLabel": "Situs resmi mambruk.co.id",
+      "bookUrl": "https://www.mambruk.co.id/accomodation",
+      "unavailableReason": "Booking engine situs resmi (D-EDGE) melarang pembacaan tarif otomatis",
+      "rooms": [],
+      "unmappedEngineRooms": [],
+      "catalogRoomsWithoutEngineRoom": [
+        "Superior",
+        "Premier Deluxe",
+        "Residence",
+        "Villa",
+        "Presidential Suite"
+      ]
     }
   ]
 }
