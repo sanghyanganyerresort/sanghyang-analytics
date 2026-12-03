@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   role: "admin" as string | null,
+  username: "awi",
   sets: [] as Array<{ name: string; value: string; options: Record<string, unknown> }>,
 }));
 
@@ -14,7 +15,8 @@ vi.mock("next/headers", () => ({
   }),
 }));
 vi.mock("@/lib/auth/role", () => ({
-  currentUser: async () => (state.role ? { id: "u-1", role: state.role, propertyId: "prop-1", propertyName: null, username: "awi" } : null),
+  currentUser: async () =>
+    state.role ? { id: "u-1", role: state.role, propertyId: "prop-1", propertyName: null, username: state.username } : null,
 }));
 
 import { saveKnowledgeGraphNav } from "./knowledge-graph-nav-action";
@@ -22,6 +24,7 @@ import { saveKnowledgeGraphNav } from "./knowledge-graph-nav-action";
 describe("saveKnowledgeGraphNav", () => {
   beforeEach(() => {
     state.role = "admin";
+    state.username = "awi";
     state.sets = [];
   });
 
@@ -52,6 +55,13 @@ describe("saveKnowledgeGraphNav", () => {
 
   it("refuses anything but true or false, since a Server Action can be posted directly", async () => {
     expect((await saveKnowledgeGraphNav("1" as unknown as boolean)).error).toBeTruthy();
+    expect(state.sets).toEqual([]);
+  });
+
+  it("refuses DataSheetsOnly accounts (devita) even if role were elevated to admin", async () => {
+    state.role = "admin";
+    state.username = "devita";
+    expect((await saveKnowledgeGraphNav(true)).error).toBeTruthy();
     expect(state.sets).toEqual([]);
   });
 });

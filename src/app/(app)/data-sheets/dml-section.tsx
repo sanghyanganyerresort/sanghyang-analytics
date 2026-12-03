@@ -276,7 +276,9 @@ export function DmlSection({
             <p className="mt-1 text-sm text-slate-600">
               {webMeta?.schemaReady
                 ? 'Pilih tanggal pada kotak di atas lalu klik "Buka Tanggal" untuk membuat lembar DML web baru.'
-                : 'Tekan "Tarik Data Sekarang" untuk menarik arsip Google Sheet atau aktifkan migrasi DML web.'}
+                : canEdit
+                  ? 'Tekan "Tarik Data Sekarang" untuk menarik arsip Google Sheet atau aktifkan migrasi DML web.'
+                  : "Hubungi admin untuk menarik arsip Google Sheet atau mengaktifkan migrasi DML web."}
             </p>
           </div>
         )

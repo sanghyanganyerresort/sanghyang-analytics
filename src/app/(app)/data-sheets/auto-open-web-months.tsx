@@ -65,34 +65,49 @@ export function AutoOpenWebMonths({
 
     const storeList = storesKey ? (storesKey.split(",") as WebStockStore[]) : [];
     let active = true;
+    let completed = false;
     void (async () => {
-      if (targetMonth && storeList.length > 0) {
-        const res = await ensureCurrentWebStockMonths(targetMonth, storeList);
-        if (!active) return;
-        if (!res.ok) {
-          setErrorMsg(res.error);
-          return;
+      try {
+        if (targetMonth && storeList.length > 0) {
+          const res = await ensureCurrentWebStockMonths(targetMonth, storeList);
+          if (!active) return;
+          if (!res.ok) {
+            completed = true;
+            setErrorMsg(res.error);
+            return;
+          }
         }
-      }
-      if (ensureDmlDate) {
-        const dmlRes = await createDmlWebSheet({
-          listDate: ensureDmlDate,
-          copyFromSheet: null,
-          copyQty: false,
-          changeNote: "Pembukaan otomatis lembar DML web harian",
-        });
-        if (!active) return;
-        if (!dmlRes.ok) {
-          setErrorMsg(dmlRes.error);
-          return;
+        if (ensureDmlDate) {
+          const dmlRes = await createDmlWebSheet({
+            listDate: ensureDmlDate,
+            copyFromSheet: null,
+            copyQty: false,
+            changeNote: "Pembukaan otomatis lembar DML web harian",
+          });
+          if (!active) return;
+          if (!dmlRes.ok) {
+            completed = true;
+            setErrorMsg(dmlRes.error);
+            return;
+          }
         }
+        completed = true;
+        setErrorMsg(null);
+        routerRef.current.refresh();
+      } catch (err) {
+        if (!active) return;
+        completed = true;
+        setErrorMsg(err instanceof Error ? err.message : "Gagal menyiapkan lembar otomatis.");
       }
-      setErrorMsg(null);
-      routerRef.current.refresh();
     })();
 
     return () => {
       active = false;
+      // Pada siklus React Strict Mode (mount -> cleanup -> remount), bersihkan kunci bila proses belum selesai
+      // agar remount langsung menjalankan ulang tanpa menggantung spinner selamanya.
+      if (!completed && triggeredKeyRef.current === runKey) {
+        triggeredKeyRef.current = null;
+      }
     };
   }, [runKey, targetMonth, storesKey, ensureDmlDate]);
 
@@ -101,29 +116,34 @@ export function AutoOpenWebMonths({
     setRetrying(true);
     setErrorMsg(null);
     void (async () => {
-      if (targetMonth && stores.length > 0) {
-        const res = await ensureCurrentWebStockMonths(targetMonth, stores);
-        if (!res.ok) {
-          setRetrying(false);
-          setErrorMsg(res.error);
-          return;
+      try {
+        if (targetMonth && stores.length > 0) {
+          const res = await ensureCurrentWebStockMonths(targetMonth, stores);
+          if (!res.ok) {
+            setRetrying(false);
+            setErrorMsg(res.error);
+            return;
+          }
         }
-      }
-      if (ensureDmlDate) {
-        const dmlRes = await createDmlWebSheet({
-          listDate: ensureDmlDate,
-          copyFromSheet: null,
-          copyQty: false,
-          changeNote: "Pembukaan otomatis lembar DML web harian",
-        });
-        if (!dmlRes.ok) {
-          setRetrying(false);
-          setErrorMsg(dmlRes.error);
-          return;
+        if (ensureDmlDate) {
+          const dmlRes = await createDmlWebSheet({
+            listDate: ensureDmlDate,
+            copyFromSheet: null,
+            copyQty: false,
+            changeNote: "Pembukaan otomatis lembar DML web harian",
+          });
+          if (!dmlRes.ok) {
+            setRetrying(false);
+            setErrorMsg(dmlRes.error);
+            return;
+          }
         }
+        setRetrying(false);
+        routerRef.current.refresh();
+      } catch (err) {
+        setRetrying(false);
+        setErrorMsg(err instanceof Error ? err.message : "Gagal menyiapkan lembar otomatis.");
       }
-      setRetrying(false);
-      router.refresh();
     })();
   }
 

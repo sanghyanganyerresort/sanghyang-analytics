@@ -1149,4 +1149,29 @@ COMMIT;
 - **Lokal (`127.0.0.1:55432`, transaksi uji `BEGIN ... ROLLBACK`)**: lulus 100% uji RLS 18 tabel & RPC (`devita` 0 baris + `FORBIDDEN_OPERATIONAL_ACCESS` + tolak `UPDATE profiles`), tolak bulan masa depan `2027-01-01`, serta uji propagasi rollover barang baru, harga tak terkunci, kunci parsial `price_locked`, dan tombstone `sheet_hk_deleted_items`.
 - **Produksi (`omuqbpxierdlfjascngz`, transaksi `BEGIN TRANSACTION READ ONLY ... ROLLBACK`)**: `PROD_0094_READONLY_VERIFICATION_PASSED_100_PERCENT` — ledger `20261203000300` tercatat, 0 izin tabel untuk `anon`, 0 izin `TRUNCATE`/`TRIGGER`/`REFERENCES` untuk `authenticated`, 10 tabel baca-saja (`profiles`, `properties`, 8 tabel `sheet_*`) hanya berizin `SELECT` bagi `authenticated`, sesi `devita` melihat 0 baris pada seluruh 18 tabel operasional dan hanya `eng,hk` pada `sheet_hk_months`/`sheet_sync_state`, sementara sesi `trian` membaca seluruh 4 gudang, `sheet_dml_sheets`, dan tabel/RPC operasional secara normal.
 
+---
+
+## Tambahan 3 Des 2026 (audit lanjutan): Penguatan Numerik RPC, Kode Unik Lintas Bulan, & Stabilitas UI (`0095`)
+
+> [!NOTE]
+> **Status 3 Des 2026: Sudah diterapkan atomik ke PostgreSQL lokal (`127.0.0.1:55432`) dan Supabase produksi (`omuqbpxierdlfjascngz`).** Ledger `supabase_migrations.schema_migrations` mencatat `version = 20261203000400` (`0095_stock_rpc_hardening_and_code_uniqueness`). Sandi akun `devita` (`aca5b36b-fb5b-4475-b5cf-8ce214204c06`) telah disetel sesuai arahan pemilik via Supabase Auth Admin API tanpa menyimpan kredensial di repositori.
+
+### 1. Ringkasan perbaikan yang diterapkan
+
+- **Migrasi `supabase/migrations/0095_stock_rpc_hardening_and_code_uniqueness.sql`**:
+  - Menambahkan helper `public._is_finite_non_negative(numeric)` dan menegakkannya pada `upsert_web_stock_item`, `record_web_stock_movements`, `update_web_stock_movement`, serta `upsert_web_dml_line` untuk menolak nilai `NaN`/`Infinity` yang sebelumnya lolos pemeriksaan `< 0` di PostgreSQL dan meracuni `stock_akhir`/`total_value`/`total_request`.
+  - Memperbarui `public._generate_unique_web_item_code` agar memeriksa keunikan kode pada `period_month >= p_period_month` di `sheet_hk_items` maupun `sheet_hk_deleted_items`, mencegah tabrakan kode otomatis lintas bulan selama masa tenggang 3 hari yang sebelumnya membuat barang baru gagal ikut rollover ke bulan berikutnya.
+  - Mencabut hak `EXECUTE` tersisa pada fungsi trigger `public.handle_new_auth_user()` dari `public`, `anon`, dan `authenticated`, serta menegaskan pencabutan `anon` pada `public.dbar_parts` dan `public.wa_booking_nights`.
+- **Perbaikan lapisan aplikasi & UI**:
+  - `src/app/(app)/data-sheets/auto-open-web-months.tsx`: mereset `triggeredKeyRef` pada cleanup bila panggilan belum tuntas (mencegah spinner abadi pada siklus React Strict Mode mount -> cleanup -> remount) dan menambahkan penanganan galat jaringan (`try/catch`) pada efek otomatis maupun `handleRetry`.
+  - `src/app/(app)/data-sheets/hk-daily-input.tsx`: menyaring `isFutureMonth` dari `firstWebMonth` agar tombol `"Pindah ke <Bulan Berjalan>"` selalu tampil menuju bulan aktif terbuka, serta memperbaiki teks deskripsi kartu gudang kosong (`months = []`).
+  - `src/app/(app)/pengaturan/knowledge-graph-nav-action.ts`: menambahkan penjagaan lapis kedua `isDataSheetsOnlyUser(me.username)`.
+  - `src/lib/sheets/hk-web-input.ts`, `src/lib/actions/hk-stock.ts`, `src/lib/actions/dml-web.ts`, `src/app/(app)/data-sheets/dml-section.tsx`: mengekspor `isValidIsoDate` untuk menolak tanggal kalender mustahil (seperti `2026-02-30` atau `2026-11-31`) sebelum memanggil RPC, menghapus label bulan statis pada pesan tarik sheet, serta menyesuaikan pesan kosong DML bagi non-editor.
+
+### 2. Bukti verifikasi pasca-rollout lokal & produksi
+
+- **Lokal (`127.0.0.1:55432`, transaksi `BEGIN ... ROLLBACK`)**: `ALL_0095_POSTGRES_VERIFICATION_TESTS_PASSED_100_PERCENT` (tolak `NaN`/`Infinity` pada 4 RPC stok & DML, bebas tabrakan kode otomatis lintas bulan & tombstone, rollover penuh, dan 0 fungsi non-pgcrypto berhak `anon`).
+- **Produksi (`omuqbpxierdlfjascngz`, verifikasi langsung JWT login nyata akun `devita`)**: `ALL_LIVE_PROD_POSTGREST_DEVITA_CHECKS_PASSED_100_PERCENT` (login nyata berhasil, 20 tabel non-HK/Eng mengembalikan 0 baris, `sheet_hk_months` & `sheet_sync_state` khusus `eng,hk`, `UPDATE profiles` ditolak, serta 7 serangan RPC termasuk `NaN`, bulan masa depan `2027-01-01`, gudang `main`, DML, dan operasional ditolak bersih di PostgREST).
+
+
 

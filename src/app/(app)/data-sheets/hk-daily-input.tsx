@@ -208,9 +208,11 @@ export function HkDailyInput({
   const inEndOfPeriodGrace = Boolean(isWebMonth && periodWindow?.inEndOfPeriodGrace);
   const canModifyRecords = canEdit && isWebMonth && !isPeriodLocked && !isFutureMonth;
   const firstWebMonth = useMemo(() => {
-    const openMonth = months.find(
-      (m) => webMeta.monthModes[m] === "web" && !computeStockPeriodWindow(m, todayIso).periodLocked,
-    );
+    const openMonth = months.find((m) => {
+      if (webMeta.monthModes[m] !== "web") return false;
+      const win = computeStockPeriodWindow(m, todayIso);
+      return !win.periodLocked && !win.isFutureMonth;
+    });
     return openMonth ?? months.find((m) => webMeta.monthModes[m] === "web") ?? null;
   }, [months, webMeta.monthModes, todayIso]);
   const prevSheetMonth = useMemo(() => {
@@ -802,8 +804,9 @@ export function HkDailyInput({
                     {activeMonth ? `${monthNameId(activeMonth)} adalah arsip Google Sheet` : "Belum ada bulan stok web"}
                   </h3>
                   <p className="mt-1 text-base text-slate-600">
-                    Data bulan arsip terkunci supaya angka akhir bulan sebelumnya tidak berubah. Untuk mencatat stok masuk
-                    atau keluar lewat web, pindah ke bulan aktif.
+                    {activeMonth
+                      ? "Data bulan arsip terkunci supaya angka akhir bulan sebelumnya tidak berubah. Untuk mencatat stok masuk atau keluar lewat web, pindah ke bulan aktif."
+                      : "Divisi ini belum memiliki bulan stok aktif di web. Tekan tombol buka bulan berjalan untuk mulai mencatat barang dan mutasi harian."}
                   </p>
                 </div>
               </div>

@@ -764,6 +764,7 @@ describe("HkDailyInput & WarningsBell", () => {
     );
     expect(emptyStoreHtml).not.toContain("Menyiapkan bulan Desember 2026 otomatis");
     expect(emptyStoreHtml).toContain("Belum ada bulan stok web");
+    expect(emptyStoreHtml).not.toContain("Data bulan arsip terkunci");
     expect(emptyStoreHtml).toContain("Buka Desember 2026");
 
     stateRuntime.slots = [];
@@ -787,6 +788,7 @@ describe("HkDailyInput & WarningsBell", () => {
     });
     const futureText = textOf(futureMonthTree);
     expect(futureText).toContain("Januari 2027 belum dimulai");
+    expect(futureText).toContain("Pindah ke Desember 2026");
     expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Tambah Barang"))).toBeNull();
     expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Simpan Catatan"))).toBeNull();
   });

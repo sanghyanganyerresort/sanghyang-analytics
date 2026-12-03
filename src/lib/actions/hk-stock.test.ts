@@ -438,4 +438,24 @@ describe("hk-stock server actions", () => {
       else process.env.SHEETS_PROPERTY_ID = prevTarget;
     }
   });
+
+  it("menolak tanggal kalender mustahil (mis. 2026-11-31) pada updateHkMovement sebelum memanggil RPC", async () => {
+    mocks.currentUser.mockResolvedValue({
+      id: "u-trian",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "trian",
+    });
+    const bad = await updateHkMovement({
+      id: "mov-1",
+      movementDate: "2026-11-31",
+      qtyIn: 2,
+      qtyOut: 0,
+      location: "",
+      changeNote: "Koreksi tanggal salah",
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error).toMatch(/Tanggal catatan tidak valid/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
 });

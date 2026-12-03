@@ -10,6 +10,7 @@ import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-groun
 import { validateChangeNote } from "@/lib/sheets/audit-log";
 import {
   formatLocationsSelection,
+  isValidIsoDate,
   isWebStockStore,
   STOCK_BACKDATE_GRACE_DAYS,
   storeDisplayName,
@@ -274,7 +275,7 @@ export async function updateHkMovement(input: {
     return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   }
   if (!input.id?.trim()) return { ok: false, error: "ID catatan tidak valid." };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.movementDate)) {
+  if (!isValidIsoDate(input.movementDate)) {
     return { ok: false, error: "Tanggal catatan tidak valid." };
   }
   const today = todayISO();
@@ -494,7 +495,7 @@ export async function pullStoreSheetAndRefreshOpening(
         ok: true,
         message:
           res.status === "changed"
-            ? `Data Google Sheet ${name} berhasil ditarik terbaru. Klik Buka bulan Desember jika sudah siap mulai mencatat di web.`
+            ? `Data Google Sheet ${name} berhasil ditarik terbaru. Buka bulan berjalan jika sudah siap mulai mencatat di web.`
             : `Data Google Sheet ${name} sudah paling baru (tidak ada perubahan).`,
       };
     }

@@ -8,6 +8,7 @@ import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { validateChangeNote } from "@/lib/sheets/audit-log";
 import { validateDmlLineInput, type DmlLineInput } from "@/lib/sheets/dml-web-input";
+import { isValidIsoDate } from "@/lib/sheets/hk-web-input";
 import { createClient } from "@/lib/supabase/server";
 
 export type DmlWebActionResult =
@@ -72,7 +73,7 @@ export async function createDmlWebSheet(input: {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
   if (!canAccessDml(me.username)) return { ok: false, error: FORBIDDEN_DML_MESSAGE };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.listDate)) {
+  if (!isValidIsoDate(input.listDate)) {
     return { ok: false, error: "Tanggal DML tidak valid." };
   }
   const cleanNote = input.changeNote?.trim() || null;

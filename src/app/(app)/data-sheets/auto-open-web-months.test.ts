@@ -129,4 +129,62 @@ describe("AutoOpenWebMonths", () => {
     expect(runtime.ensureCurrentWebStockMonths).toHaveBeenCalledWith("2026-12-01", ["hk", "eng"]);
     expect(runtime.refresh).toHaveBeenCalledTimes(1);
   });
+
+  it("tetap menyelesaikan pembukaan dan memanggil refresh pada siklus React Strict Mode (mount -> cleanup -> remount)", async () => {
+    const resolvers: Array<(val: { ok: true; message: string }) => void> = [];
+    runtime.ensureCurrentWebStockMonths.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const renderOnce = () => {
+      runtime.cursor = 0;
+      runtime.refCursor = 0;
+      runtime.effectCursor = 0;
+      return AutoOpenWebMonths({ targetMonth: "2026-12-01", stores: ["hk", "eng"], ensureDmlDate: null });
+    };
+
+    // Mount pertama di Strict Mode
+    renderOnce();
+    expect(runtime.ensureCurrentWebStockMonths).toHaveBeenCalledTimes(1);
+
+    // Simulasikan Strict Mode cleanup lalu remount efek yang sama (deps belum berubah)
+    const slot = runtime.effects[1]!;
+    expect(slot.cleanup).toBeDefined();
+    slot.cleanup!();
+    slot.cleanup = undefined;
+    slot.deps = undefined; // paksa remount efek seperti React Strict Mode
+    renderOnce();
+
+    // Selesaikan semua panggilan yang tertunda
+    for (const r of resolvers) r({ ok: true, message: "ok" });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runtime.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("menangkap galat jaringan / exception saat auto-open tanpa menggantung spinner selamanya", async () => {
+    runtime.ensureCurrentWebStockMonths.mockRejectedValueOnce(new Error("Jaringan terputus"));
+
+    const renderOnce = () => {
+      runtime.cursor = 0;
+      runtime.refCursor = 0;
+      runtime.effectCursor = 0;
+      return AutoOpenWebMonths({ targetMonth: "2026-12-01", stores: ["hk"], ensureDmlDate: null });
+    };
+
+    renderOnce();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const afterError = renderOnce();
+    expect(afterError).not.toBeNull();
+    expect(runtime.slots[0]).toBe("Jaringan terputus");
+    expect(runtime.refresh).not.toHaveBeenCalled();
+  });
 });

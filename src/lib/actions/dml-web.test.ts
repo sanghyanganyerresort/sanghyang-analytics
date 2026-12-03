@@ -77,6 +77,12 @@ describe("dml-web server actions", () => {
     const archive = await createDmlWebSheet({ listDate: "2026-11-22" });
     expect(archive.ok).toBe(false);
     if (!archive.ok) expect(archive.error).toMatch(/arsip Google Sheet/i);
+
+    mocks.rpc.mockClear();
+    const impossible = await createDmlWebSheet({ listDate: "2026-02-30" });
+    expect(impossible.ok).toBe(false);
+    if (!impossible.ok) expect(impossible.error).toMatch(/Tanggal DML tidak valid/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
   it("saveDmlWebLine menerima tambah barang tanpa catatan, mewajibkan alasan saat ubah, dan menerjemahkan NO_CHANGES & INVALID_SOH", async () => {
