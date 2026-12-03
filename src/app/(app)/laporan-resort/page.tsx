@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { PageHeader } from "@/components/skeuo/ui";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 
 export const metadata = { title: "Laporan Resort — Sanghyang Analytics" };
@@ -7,7 +8,9 @@ export const dynamic = "force-dynamic";
 
 /** The whole resort in one report (owner, 25 Nov 2026), separate from the Google Ads report. */
 export default async function LaporanResortPage() {
-  if (!(await currentUser())) redirect("/login");
+  const me = await currentUser();
+  if (!me) redirect("/login");
+  if (isDataSheetsOnlyUser(me.username)) redirect("/data-sheets");
   return (
     <div className="w-full space-y-4">
       <PageHeader title="Laporan Resort" subtitle="Revenue semua outlet, kamar, dan pembelian. Pilih periode di atas laporan, lalu cetak atau simpan sebagai PDF." />

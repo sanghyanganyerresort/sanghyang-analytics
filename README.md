@@ -73,6 +73,7 @@ Dokumentasi rinci: [Panduan Pengembang Linux](docs/guides/panduan-pengembang-lin
 - **Tanpa Kebocoran Rupiah**: `src/lib/analytics/internal-signals.ts` hanya meneruskan persentase capaian target, pertumbuhan MoM, okupansi, menu lambat/mati, dan hasil audit promo ke Knowledge Graph serta Strategy tanpa angka rupiah internal.
 - **Jalur Tunggal VHP**: data VHP hanya diunggah melalui halaman `/upload-mingguan`; skrip atau SQL langsung ke tabel `weekly_*` dilarang.
 - **Nol Hook Pre-Push Lama**: tidak ada hook `.git/hooks/pre-push` yang menulis otomatis ke DB produksi. Tulis ke basis data non-lokal ditolak oleh pengaman di `src/lib/db.ts` kecuali `ALLOW_PRODUCTION_WRITE=1` atas izin eksplisit pemilik.
+- **Penerapan Perubahan Lintas Username & RBAC (`src/lib/auth/capabilities.ts`)**: setiap fitur atau perbaikan baru wajib berlaku untuk **seluruh username** sesuai matriks aksesnya (termasuk `farras` yang memiliki akses penuh). Empat tab Marketing lanjutan (`Kompetitor`, `Berita`, `Iklan`, `Strategy`) dan `Forecast` Dashboard terbuka khusus `farras`; akun `devita` dibatasi khusus ke `/data-sheets` (HK & Engineering); akses edit/hapus data tersimpan (ikon pensil) di `/data-sheets` dibatasi khusus `trian`, `demon`, dan `farras` dengan masa tenggang backdate 3 hari WIB serta kunci otomatis akhir periode. Rincian panduan kontribusi dan agen pengembang tersedia di [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Tanpa Nama Mesin AI**: halaman web dan PDF Rapat Senin hanya mencantumkan sumber data serta tanggal pembacaan.
 
 ---

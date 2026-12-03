@@ -7,6 +7,34 @@ import { emailToUsername } from "@/lib/auth/username";
  */
 const DEFAULT_FULL_ACCESS_USERNAMES = ["farras"] as const;
 
+/**
+ * Daftar bawaan username yang berhak mengedit / menghapus data tersimpan di `/data-sheets`
+ * (ikon pensil edit/opname barang, hapus barang, ubah/hapus riwayat transaksi harian, dan ubah/hapus DML).
+ * Penambahan barang baru (`+ Tambah Barang`) dan input harian IN/OUT tetap terbuka bagi admin divisi terkait.
+ * Dapat dikonfigurasi lewat env `DATA_SHEETS_EDIT_USERNAMES` (dipisah koma) bila diperlukan.
+ */
+const DEFAULT_DATA_SHEETS_EDIT_USERNAMES = ["trian", "demon", "farras"] as const;
+
+/**
+ * Daftar bawaan username yang ruang aksesnya dibatasi khusus ke `/data-sheets`
+ * (tanpa akses ke Dashboard utama, Upload VHP, Laporan Resort, Marketing, Pengaturan, maupun API non-sheets).
+ * Dapat dikonfigurasi lewat env `DATA_SHEETS_ONLY_USERNAMES` (dipisah koma) bila diperlukan.
+ */
+const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = ["devita"] as const;
+
+export type DataSheetStockStore = "hk" | "main" | "bev" | "eng";
+export type DataSheetTabId = DataSheetStockStore | "dml";
+
+export const ALL_DATA_SHEET_STOCK_STORES: readonly DataSheetStockStore[] = ["hk", "main", "bev", "eng"] as const;
+export const ALL_DATA_SHEET_TABS: readonly DataSheetTabId[] = ["hk", "main", "bev", "eng", "dml"] as const;
+
+/** Pemetaan pembatasan tab `/data-sheets` per username operasional (mis. Devita khusus HK & Engineering). */
+const SCOPED_DATA_SHEET_TABS: Readonly<Record<string, readonly DataSheetTabId[]>> = {
+  devita: ["hk", "eng"],
+};
+
+const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = ["/data-sheets", "/login", "/api/health"] as const;
+
 export type RestrictedMarketingTabKey =
   | "insight:kompetitor"
   | "insight:berita"
@@ -52,16 +80,27 @@ export interface UserCapabilities {
   canAccessRestrictedMarketing: boolean;
   /** Akses ke fitur Prediksi/Forecast di Dasbor Sanghyang Analytics (/). */
   canViewForecast: boolean;
+  /** True bila akun hanya diizinkan mengakses `/data-sheets` (tanpa Dashboard/Upload/Marketing/Pengaturan). */
+  dataSheetsOnly: boolean;
+  /** Akses edit/hapus data tersimpan di `/data-sheets` (ikon pensil, opname, ubah/hapus riwayat & DML). */
+  canEditDataSheets: boolean;
+  /** Daftar tab `/data-sheets` yang diizinkan untuk akun ini. */
+  allowedDataSheetTabs: readonly DataSheetTabId[];
+  /** Rute beranda bawaan sesudah login. */
+  defaultHomePath: "/" | "/data-sheets";
 }
 
-function readFullAccessUsernames(env?: Record<string, string | undefined>): Set<string> {
-  const raw = env?.FULL_ACCESS_USERNAMES?.trim();
-  if (!raw) return new Set(DEFAULT_FULL_ACCESS_USERNAMES);
-  const parsed = raw
+function readUsernameSet(
+  raw: string | undefined,
+  defaults: readonly string[],
+): Set<string> {
+  const trimmed = raw?.trim();
+  if (!trimmed) return new Set(defaults);
+  const parsed = trimmed
     .split(",")
     .map((entry) => normalizeCapabilityUsername(entry))
     .filter(Boolean);
-  return parsed.length > 0 ? new Set(parsed) : new Set(DEFAULT_FULL_ACCESS_USERNAMES);
+  return parsed.length > 0 ? new Set(parsed) : new Set(defaults);
 }
 
 /**
@@ -90,13 +129,31 @@ export function getUserCapabilities(
       username: "",
       canAccessRestrictedMarketing: false,
       canViewForecast: false,
+      dataSheetsOnly: false,
+      canEditDataSheets: false,
+      allowedDataSheetTabs: [],
+      defaultHomePath: "/",
     };
   }
-  const fullAccess = readFullAccessUsernames(env).has(username);
+  const fullAccess = readUsernameSet(env?.FULL_ACCESS_USERNAMES, DEFAULT_FULL_ACCESS_USERNAMES).has(username);
+  const dataSheetsOnly = readUsernameSet(
+    env?.DATA_SHEETS_ONLY_USERNAMES,
+    DEFAULT_DATA_SHEETS_ONLY_USERNAMES,
+  ).has(username);
+  const canEdit = readUsernameSet(
+    env?.DATA_SHEETS_EDIT_USERNAMES,
+    DEFAULT_DATA_SHEETS_EDIT_USERNAMES,
+  ).has(username);
+  const allowedDataSheetTabs = SCOPED_DATA_SHEET_TABS[username] ?? ALL_DATA_SHEET_TABS;
+
   return {
     username,
-    canAccessRestrictedMarketing: fullAccess,
-    canViewForecast: fullAccess,
+    canAccessRestrictedMarketing: !dataSheetsOnly && fullAccess,
+    canViewForecast: !dataSheetsOnly && fullAccess,
+    dataSheetsOnly,
+    canEditDataSheets: canEdit,
+    allowedDataSheetTabs,
+    defaultHomePath: dataSheetsOnly ? "/data-sheets" : "/",
   };
 }
 
@@ -112,6 +169,72 @@ export function canViewForecast(
   env?: Record<string, string | undefined>,
 ): boolean {
   return getUserCapabilities(identifier, env).canViewForecast;
+}
+
+export function isDataSheetsOnlyUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).dataSheetsOnly;
+}
+
+export function canEditDataSheets(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).canEditDataSheets;
+}
+
+export function allowedDataSheetTabsForUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): readonly DataSheetTabId[] {
+  return getUserCapabilities(identifier, env).allowedDataSheetTabs;
+}
+
+export function canAccessDataSheetTab(
+  identifier: string | null | undefined,
+  tab: string,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).allowedDataSheetTabs.includes(tab as DataSheetTabId);
+}
+
+export function canAccessDataSheetStore(
+  identifier: string | null | undefined,
+  store: DataSheetStockStore,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return canAccessDataSheetTab(identifier, store, env);
+}
+
+export function canAccessDml(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return canAccessDataSheetTab(identifier, "dml", env);
+}
+
+export function defaultHomePathForUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): "/" | "/data-sheets" {
+  return getUserCapabilities(identifier, env).defaultHomePath;
+}
+
+/**
+ * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
+ * Untuk akun terbatas `/data-sheets` (mis. `devita`), hanya `/data-sheets`, `/login`, dan `/api/health` yang diizinkan.
+ */
+export function isPathAllowedForUser(
+  identifier: string | null | undefined,
+  pathname: string,
+  env?: Record<string, string | undefined>,
+): boolean {
+  if (!isDataSheetsOnlyUser(identifier, env)) return true;
+  return DATA_SHEETS_ONLY_ALLOWED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
 }
 
 export function isRestrictedMarketingTabKey(tabKey: string): boolean {

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { UploadCloud } from "lucide-react";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
@@ -11,7 +12,7 @@ import { ReportButton } from "@/components/dashboard/report-sheet";
 import { buildReportSheet } from "@/lib/dashboard/report-sheet";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { rangeText } from "@/lib/format-date";
-import { canViewForecast } from "@/lib/auth/capabilities";
+import { canViewForecast, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { getUnifiedDashboardData } from "@/lib/dashboard/dashboard-data";
 
@@ -23,6 +24,7 @@ export default async function DashboardPage({
   if (!isSupabaseConfigured()) return <SetupNeeded />;
 
   const [params, me] = await Promise.all([searchParams, currentUser()]);
+  if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
   const allowForecast = canViewForecast(me?.username);
   const d = await getUnifiedDashboardData({
     mode: params.mode,

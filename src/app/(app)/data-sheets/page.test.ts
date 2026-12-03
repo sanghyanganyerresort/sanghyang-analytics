@@ -24,9 +24,13 @@ vi.mock("react", async () => {
     },
   };
 });
+const authRuntime = vi.hoisted(() => ({
+  user: { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" },
+}));
+
 vi.mock("@/lib/config", () => ({ isSupabaseConfigured: () => true }));
 vi.mock("@/lib/auth/role", () => ({
-  currentUser: async () => ({ id: "u1", role: "staff", propertyId: "prop-1" }),
+  currentUser: async () => authRuntime.user,
 }));
 vi.mock("@/lib/sheets/queries", () => ({
   getSyncStates: async () => [],
@@ -40,6 +44,7 @@ vi.mock("@/lib/sheets/queries", () => ({
     monthModes: {},
     monthUpdatedAt: {},
     itemVersions: {},
+    lockedItems: {},
     movementNotes: {},
   }),
   getDmlWebMeta: async () => ({
@@ -47,6 +52,10 @@ vi.mock("@/lib/sheets/queries", () => ({
     sheetModes: {},
     sheetUpdatedAt: {},
     lineVersions: {},
+  }),
+  getSheetAuditLogs: async () => ({
+    schemaReady: true,
+    logs: [],
   }),
 }));
 vi.mock("./sync-button", () => ({ SyncButton: () => null }));
@@ -79,6 +88,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
   beforeEach(() => {
     hookState.slots = [];
     hookState.cursor = 0;
+    authRuntime.user = { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" };
   });
 
   it("keys SheetsDashboardTabs by active ?tab= query so URL changes synchronize the tab", async () => {
@@ -156,5 +166,53 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     buttons = findElements(tree, (el) => el.type === "button");
     expect(buttons[1].props["aria-pressed"]).toBe(false);
     expect(buttons[2].props["aria-pressed"]).toBe(true);
+  });
+
+  it("membatasi devita khusus ke tab HK & Engineering dengan canEdit=false, dan memberi canEdit=true khusus trian/demon/farras", async () => {
+    authRuntime.user = { id: "u-devita", role: "staff", propertyId: "prop-1", username: "devita" };
+    const devitaTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "main" }) });
+    const [devitaTabs] = findElements(devitaTree, (el) => el.type === SheetsDashboardTabs);
+    expect(devitaTabs).toBeDefined();
+    expect(devitaTabs.key).toBe("hk");
+    expect(devitaTabs.props.allowHk).toBe(true);
+    expect(devitaTabs.props.allowDml).toBe(false);
+    expect(devitaTabs.props.canEdit).toBe(false);
+    expect((devitaTabs.props.stores as Array<{ id: string }>).map((s) => s.id)).toEqual(["eng"]);
+
+    // Render SheetsDashboardTabs untuk devita: hanya HK Housekeeping & Engineering yang muncul di DOM
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const devitaTabTree = SheetsDashboardTabs({
+      initialTab: "eng",
+      allowHk: true,
+      allowDml: false,
+      canEdit: false,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: [{ id: "eng", label: "Engineering", title: "Engineering", sheetName: "Google Sheets Engineering", items: [], usage: [], months: [] }],
+    });
+    const devitaButtons = findElements(devitaTabTree, (el) => el.type === "button").map((b) => b.props.children);
+    expect(devitaButtons).toEqual(["HK Housekeeping", "Engineering"]);
+
+    for (const editor of ["trian", "demon", "farras"]) {
+      authRuntime.user = { id: `u-${editor}`, role: editor === "trian" ? "staff" : "admin", propertyId: "prop-1", username: editor };
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+      const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+      expect(tabs.props.canEdit, editor).toBe(true);
+      expect(tabs.props.allowDml, editor).toBe(true);
+    }
+
+    for (const nonEditor of ["awi", "fadil"]) {
+      authRuntime.user = { id: `u-${nonEditor}`, role: "staff", propertyId: "prop-1", username: nonEditor };
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+      const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+      expect(tabs.props.canEdit, nonEditor).toBe(false);
+      expect(tabs.props.allowDml, nonEditor).toBe(true);
+    }
   });
 });

@@ -1,12 +1,17 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { UploadCloud } from "lucide-react";
 import { listWeeklyMeetings } from "@/lib/actions/weekly-meeting";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
 import { MeetingsTable } from "./meetings-table";
 
 export default async function RiwayatPage() {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
+  const me = await currentUser();
+  if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
 
   const meetings = await listWeeklyMeetings();
 

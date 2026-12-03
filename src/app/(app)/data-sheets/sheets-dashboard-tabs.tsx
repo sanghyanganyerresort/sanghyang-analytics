@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { isWebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   DmlCatalogRow,
@@ -42,7 +43,9 @@ export interface StoreTab {
   movements?: HkMovementRow[];
   usage: LocationUsageGroup[];
   months: string[];
+  activeMonth?: string | null;
   webMeta?: StoreWebMeta;
+  auditLogs?: SheetAuditLogsResult;
 }
 
 const STORE_SPLIT_NOTE = 'Tujuan yang ditulis gabung (misal "kicen5,sg1") dibagi menurut angkanya; ejaan seperti kicen/kichen dan scrty/scurty disatukan.';
@@ -50,38 +53,57 @@ const STORE_SPLIT_NOTE = 'Tujuan yang ditulis gabung (misal "kicen5,sg1") dibagi
 /** The Google Sheets: HK, the other stock sheets, and DML, one tab each. */
 export function SheetsDashboardTabs({
   initialTab = "hk",
+  allowHk = true,
+  allowDml = true,
+  canEdit = false,
   states,
   dmlSheets,
   selectedDmlSheet,
   dmlLines,
   dmlWebMeta,
+  dmlAuditLogs,
   dmlCatalogRows = [],
+  autoOpeningDml = false,
   hkItems,
   hkMovements = [],
   hkUsageGroups,
   hkMonths = [],
+  hkActiveMonth = null,
   hkWebMeta,
+  hkAuditLogs,
   todayIso,
   stores = [],
 }: {
   initialTab?: string;
+  allowHk?: boolean;
+  allowDml?: boolean;
+  canEdit?: boolean;
   states: SyncState[];
   dmlSheets: DmlSheetSummary[];
   selectedDmlSheet: DmlSheetSummary | undefined;
   dmlLines: DmlLineRow[];
   dmlWebMeta?: DmlWebMeta;
+  dmlAuditLogs?: SheetAuditLogsResult;
   dmlCatalogRows?: DmlCatalogRow[];
+  autoOpeningDml?: boolean;
   hkItems: HkItemRow[];
   hkMovements?: HkMovementRow[];
   hkUsageGroups: LocationUsageGroup[];
   /** Month tabs of the HK sheet, newest first; a picker shows when there is more than one. */
   hkMonths?: string[];
+  hkActiveMonth?: string | null;
   hkWebMeta?: StoreWebMeta;
+  hkAuditLogs?: SheetAuditLogsResult;
   todayIso?: string;
   stores?: StoreTab[];
 }) {
-  const tabs = [{ id: "hk", label: "HK Housekeeping" }, ...stores.map((s) => ({ id: s.id, label: s.label })), { id: "dml", label: "DML" }];
-  const baseTab = tabs.some((t) => t.id === initialTab) ? initialTab : "hk";
+  const tabs = [
+    ...(allowHk ? [{ id: "hk", label: "HK Housekeeping" }] : []),
+    ...stores.map((s) => ({ id: s.id, label: s.label })),
+    ...(allowDml ? [{ id: "dml", label: "DML" }] : []),
+  ];
+  const fallbackTab = tabs[0]?.id ?? "hk";
+  const baseTab = tabs.some((t) => t.id === initialTab) ? initialTab : fallbackTab;
   const [override, setOverride] = useState<{ base: string; tab: string } | null>(null);
   const tab = override && override.base === baseTab && tabs.some((t) => t.id === override.tab) ? override.tab : baseTab;
   const synced = (source: string) => states.find((s) => s.source === source)?.last_checked_at ?? null;
@@ -102,15 +124,18 @@ export function SheetsDashboardTabs({
           </button>
         ))}
       </div>
-      {tab === "dml" ? (
+      {tab === "dml" && allowDml ? (
         <DmlSection
           sheets={dmlSheets}
           selected={selectedDmlSheet}
           lines={dmlLines}
           syncedAt={synced("dml")}
           webMeta={dmlWebMeta}
+          auditLogs={dmlAuditLogs}
           catalogRows={dmlCatalogRows}
+          autoOpening={autoOpeningDml}
           todayIso={todayIso}
+          canEdit={canEdit}
         />
       ) : store ? (
         store.items.length === 0 && !store.webMeta ? (
@@ -124,6 +149,7 @@ export function SheetsDashboardTabs({
             usage={store.usage}
             syncedAt={synced(store.id)}
             months={store.months}
+            activeMonth={store.activeMonth ?? null}
             tab={store.id}
             short={store.label}
             title={store.title}
@@ -131,10 +157,12 @@ export function SheetsDashboardTabs({
             splitNote={STORE_SPLIT_NOTE}
             enableWebInput={Boolean(store.webMeta && todayIso && isWebStockStore(store.id))}
             webMeta={store.webMeta}
+            auditLogs={store.auditLogs}
             todayIso={todayIso}
+            canEdit={canEdit}
           />
         )
-      ) : (
+      ) : allowHk ? (
         <HkSection
           store="hk"
           items={hkItems}
@@ -142,11 +170,14 @@ export function SheetsDashboardTabs({
           usage={hkUsageGroups}
           syncedAt={synced("hk")}
           months={hkMonths}
+          activeMonth={hkActiveMonth}
           enableWebInput
           webMeta={hkWebMeta}
+          auditLogs={hkAuditLogs}
           todayIso={todayIso}
+          canEdit={canEdit}
         />
-      )}
+      ) : null}
     </div>
   );
 }

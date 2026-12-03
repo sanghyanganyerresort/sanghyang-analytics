@@ -2,8 +2,11 @@ import "server-only";
 import { cache } from "react";
 import { withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
+import type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
 import type { DmlOutletTotal } from "./dml-parser";
 import type { SheetSource, StockStore } from "./source";
+
+export type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
 
 export interface SyncState {
   source: SheetSource;
@@ -88,6 +91,10 @@ export interface StoreWebMeta {
   monthModes: Record<string, "sheet" | "web">;
   monthUpdatedAt: Record<string, string | null>;
   itemVersions: Record<string, number>;
+  /** True bila stok awal barang pernah dikoreksi manual (opname web), dilindungi dari timpaan sinkron sheet. */
+  lockedItems?: Record<string, boolean>;
+  /** True bila harga rata-rata barang pernah dikoreksi manual di web, dilindungi dari timpaan harga sheet. */
+  lockedPrices?: Record<string, boolean>;
   movementNotes: Record<string, { note: string | null; created_at: string | null }>;
 }
 
@@ -95,6 +102,26 @@ const PAGE = 1000;
 
 function fail(what: string, message: string): never {
   throw new Error(`${what} gagal dibaca: ${message}`);
+}
+
+async function fetchPaged<T>(
+  what: string,
+  pageFn: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; count: number | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const first = await pageFn(0, PAGE - 1);
+  if (first.error) fail(what, first.error.message);
+  const all = [...((first.data ?? []) as T[])];
+  const total = first.count ?? all.length;
+  if (all.length < PAGE || total <= PAGE) return all;
+
+  const rest = await Promise.all(
+    Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) => pageFn((i + 1) * PAGE, (i + 2) * PAGE - 1)),
+  );
+  for (const r of rest) {
+    if (r.error) fail(what, r.error.message);
+    all.push(...((r.data ?? []) as T[]));
+  }
+  return all;
 }
 
 export interface DmlMrLineRow {
@@ -126,15 +153,18 @@ export const getDmlSheets = cache(async (propertyId: string): Promise<DmlSheetSu
     keyParts: ["sheets-dml-sheets"],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
-    query: async (supabase) => {
-      const { data, error } = await supabase
-        .from("sheet_dml_sheets")
-        .select("sheet_name, list_date, total_request, sheet_grand_total, line_count, outlets, warnings")
-        .eq("property_id", propertyId)
-        .order("list_date", { ascending: false });
-      if (error) fail("Daftar sheet DML", error.message);
-      return (data ?? []) as DmlSheetSummary[];
-    },
+    query: async (supabase) =>
+      fetchPaged<DmlSheetSummary>("Daftar sheet DML", (from, to) =>
+        supabase
+          .from("sheet_dml_sheets")
+          .select("sheet_name, list_date, total_request, sheet_grand_total, line_count, outlets, warnings", {
+            count: "exact",
+          })
+          .eq("property_id", propertyId)
+          .order("list_date", { ascending: false })
+          .order("sheet_name", { ascending: false })
+          .range(from, to),
+      ),
   }),
 );
 
@@ -144,17 +174,19 @@ export const getDmlLines = cache(async (propertyId: string, sheetName: string): 
     keyParts: ["sheets-dml-lines", sheetName],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
-    query: async (supabase) => {
-      const { data, error } = await supabase
-        .from("sheet_dml_lines")
-        .select("id, row_no, outlet, item_code, item_name, unit, price, soh, qty_req, total, purchase_channel, note")
-        .eq("property_id", propertyId)
-        .eq("sheet_name", sheetName)
-        .order("row_no", { ascending: true })
-        .limit(5000);
-      if (error) fail("Baris DML", error.message);
-      return (data ?? []) as DmlLineRow[];
-    },
+    query: async (supabase) =>
+      fetchPaged<DmlLineRow>("Baris DML", (from, to) =>
+        supabase
+          .from("sheet_dml_lines")
+          .select("id, row_no, outlet, item_code, item_name, unit, price, soh, qty_req, total, purchase_channel, note", {
+            count: "exact",
+          })
+          .eq("property_id", propertyId)
+          .eq("sheet_name", sheetName)
+          .order("row_no", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
   }),
 );
 
@@ -164,16 +196,16 @@ export const getDmlMrLines = cache(async (propertyId: string): Promise<DmlMrLine
     keyParts: ["sheets-dml-mr-lines"],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
-    query: async (supabase) => {
-      const { data, error } = await supabase
-        .from("sheet_dml_lines")
-        .select("sheet_name, purchase_channel, total")
-        .eq("property_id", propertyId)
-        .eq("outlet", "MR")
-        .limit(5000);
-      if (error) fail("Baris DML seksi MR", error.message);
-      return (data ?? []) as DmlMrLineRow[];
-    },
+    query: async (supabase) =>
+      fetchPaged<DmlMrLineRow>("Baris DML seksi MR", (from, to) =>
+        supabase
+          .from("sheet_dml_lines")
+          .select("sheet_name, purchase_channel, total", { count: "exact" })
+          .eq("property_id", propertyId)
+          .eq("outlet", "MR")
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
   }),
 );
 
@@ -184,18 +216,20 @@ export const getHkItems = cache(async (propertyId: string, store: StockStore = "
     keyParts: ["sheets-hk-items", store],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
-    query: async (supabase) => {
-      const { data, error } = await supabase
-        .from("sheet_hk_items")
-        .select("period_month, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value")
-        .eq("property_id", propertyId)
-        .eq("store", store)
-        .order("period_month", { ascending: true })
-        .order("stock_value", { ascending: false, nullsFirst: false })
-        .limit(20000);
-      if (error) fail("Item HK", error.message);
-      return (data ?? []) as HkItemRow[];
-    },
+    query: async (supabase) =>
+      fetchPaged<HkItemRow>("Item HK", (from, to) =>
+        supabase
+          .from("sheet_hk_items")
+          .select("period_month, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value", {
+            count: "exact",
+          })
+          .eq("property_id", propertyId)
+          .eq("store", store)
+          .order("period_month", { ascending: true })
+          .order("stock_value", { ascending: false, nullsFirst: false })
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
   }),
 );
 
@@ -206,31 +240,16 @@ export const getHkMovements = cache(async (propertyId: string, store: StockStore
     keyParts: ["sheets-hk-movements", store],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
-    query: async (supabase) => {
-      const page = (from: number, to: number) =>
+    query: async (supabase) =>
+      fetchPaged<HkMovementRow>("Pergerakan HK", (from, to) =>
         supabase
           .from("sheet_hk_movements")
           .select("id, period_month, movement_date, item_code, day, qty_in, qty_out, location", { count: "exact" })
           .eq("property_id", propertyId)
           .eq("store", store)
           .order("id", { ascending: true })
-          .range(from, to);
-
-      const first = await page(0, PAGE - 1);
-      if (first.error) fail("Pergerakan HK", first.error.message);
-      const all = [...((first.data ?? []) as HkMovementRow[])];
-      const total = first.count ?? all.length;
-      if (all.length < PAGE || total <= PAGE) return all;
-
-      const rest = await Promise.all(
-        Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) => page((i + 1) * PAGE, (i + 2) * PAGE - 1)),
-      );
-      for (const r of rest) {
-        if (r.error) fail("Pergerakan HK", r.error.message);
-        all.push(...((r.data ?? []) as HkMovementRow[]));
-      }
-      return all;
-    },
+          .range(from, to),
+      ),
   }),
 );
 
@@ -239,11 +258,22 @@ function isMissingWebStockSchema(err: { code?: string | null; message?: string |
   return (
     err.code === "42703" ||
     err.code === "PGRST204" ||
-    /input_mode|version|note/i.test(err.message ?? "") && /does not exist|could not find the/i.test(err.message ?? "")
+    (/input_mode|version|note|opening_locked|price_locked/i.test(err.message ?? "") &&
+      /does not exist|could not find the/i.test(err.message ?? ""))
   );
 }
 
-/** Membaca status mode web per bulan, versi OCC barang, dan catatan transaksi (migrasi 0090). */
+function isMissingAuditTable(err: { code?: string | null; message?: string | null } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === "42P01" ||
+    err.code === "PGRST205" ||
+    (/sheet_audit_logs/i.test(err.message ?? "") &&
+      /does not exist|could not find the table|schema cache/i.test(err.message ?? ""))
+  );
+}
+
+/** Membaca status mode web per bulan, versi OCC barang, kunci opname, dan catatan transaksi (migrasi 0090 & 0092). */
 export const getStoreWebMeta = cache(async (propertyId: string, store: StockStore = "hk"): Promise<StoreWebMeta> =>
   withPropertySupabaseCache({
     propertyId,
@@ -251,29 +281,14 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
     query: async (supabase) => {
-      const [monthsRes, itemsRes, movesRes] = await Promise.all([
-        supabase
-          .from("sheet_hk_months")
-          .select("period_month, input_mode, updated_at")
-          .eq("property_id", propertyId)
-          .eq("store", store),
-        supabase
-          .from("sheet_hk_items")
-          .select("period_month, item_code, version")
-          .eq("property_id", propertyId)
-          .eq("store", store)
-          .limit(20000),
-        supabase
-          .from("sheet_hk_movements")
-          .select("id, note, created_at")
-          .eq("property_id", propertyId)
-          .eq("store", store)
-          .limit(20000),
-      ]);
+      const monthsRes = await supabase
+        .from("sheet_hk_months")
+        .select("period_month, input_mode, updated_at")
+        .eq("property_id", propertyId)
+        .eq("store", store);
 
-      const firstErr = monthsRes.error ?? itemsRes.error ?? movesRes.error;
-      if (firstErr) {
-        if (isMissingWebStockSchema(firstErr)) {
+      if (monthsRes.error) {
+        if (isMissingWebStockSchema(monthsRes.error)) {
           return {
             schemaReady: false,
             schemaMessage:
@@ -281,26 +296,139 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
             monthModes: {},
             monthUpdatedAt: {},
             itemVersions: {},
+            lockedItems: {},
+            lockedPrices: {},
             movementNotes: {},
           };
         }
-        fail("Metadata input web stok", firstErr.message);
+        fail("Metadata input web stok", monthsRes.error.message);
       }
 
       const monthModes: Record<string, "sheet" | "web"> = {};
       const monthUpdatedAt: Record<string, string | null> = {};
+      const webMonthList: string[] = [];
       for (const m of (monthsRes.data ?? []) as Array<{ period_month: string; input_mode?: string; updated_at?: string | null }>) {
-        monthModes[m.period_month] = m.input_mode === "web" ? "web" : "sheet";
+        const mode = m.input_mode === "web" ? "web" : "sheet";
+        monthModes[m.period_month] = mode;
         monthUpdatedAt[m.period_month] = m.updated_at ?? null;
+        if (mode === "web") webMonthList.push(m.period_month);
       }
 
+      // Ambil versi OCC & kunci opname/harga dengan paginasi penuh (tanpa terpotong batas 1000 baris PostgREST).
+      let itemRows: Array<{
+        period_month: string;
+        item_code: string;
+        version?: number;
+        opening_locked?: boolean;
+        price_locked?: boolean;
+      }> = [];
+      const firstItemsWithLock = await supabase
+        .from("sheet_hk_items")
+        .select("period_month, item_code, version, opening_locked, price_locked", { count: "exact" })
+        .eq("property_id", propertyId)
+        .eq("store", store)
+        .order("id", { ascending: true })
+        .range(0, PAGE - 1);
+
+      if (firstItemsWithLock.error) {
+        if (isMissingWebStockSchema(firstItemsWithLock.error)) {
+          // Kompatibel bila migrasi 0092 (kolom opening_locked/price_locked) belum dipasang di produksi: baca versi dari 0090.
+          const fallbackItems = await supabase
+            .from("sheet_hk_items")
+            .select("period_month, item_code, version", { count: "exact" })
+            .eq("property_id", propertyId)
+            .eq("store", store)
+            .order("id", { ascending: true })
+            .range(0, PAGE - 1);
+          if (fallbackItems.error) {
+            if (isMissingWebStockSchema(fallbackItems.error)) {
+              return {
+                schemaReady: false,
+                schemaMessage:
+                  "Kolom dan fungsi input stok web belum terpasang di database ini. Jalankan migrasi 0090_hk_web_stock_input.sql terlebih dahulu agar admin bisa mencatat langsung di web.",
+                monthModes: {},
+                monthUpdatedAt: {},
+                itemVersions: {},
+                lockedItems: {},
+                lockedPrices: {},
+                movementNotes: {},
+              };
+            }
+            fail("Metadata item web stok", fallbackItems.error.message);
+          }
+          itemRows = (fallbackItems.data ?? []) as typeof itemRows;
+          const total = fallbackItems.count ?? itemRows.length;
+          if (itemRows.length >= PAGE && total > PAGE) {
+            const rest = await Promise.all(
+              Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+                supabase
+                  .from("sheet_hk_items")
+                  .select("period_month, item_code, version")
+                  .eq("property_id", propertyId)
+                  .eq("store", store)
+                  .order("id", { ascending: true })
+                  .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+              ),
+            );
+            for (const r of rest) {
+              if (r.error) fail("Metadata item web stok", r.error.message);
+              itemRows.push(...((r.data ?? []) as typeof itemRows));
+            }
+          }
+        } else {
+          fail("Metadata item web stok", firstItemsWithLock.error.message);
+        }
+      } else {
+        itemRows = (firstItemsWithLock.data ?? []) as typeof itemRows;
+        const total = firstItemsWithLock.count ?? itemRows.length;
+        if (itemRows.length >= PAGE && total > PAGE) {
+          const rest = await Promise.all(
+            Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+              supabase
+                .from("sheet_hk_items")
+                .select("period_month, item_code, version, opening_locked, price_locked")
+                .eq("property_id", propertyId)
+                .eq("store", store)
+                .order("id", { ascending: true })
+                .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+            ),
+          );
+          for (const r of rest) {
+            if (r.error) fail("Metadata item web stok", r.error.message);
+            itemRows.push(...((r.data ?? []) as typeof itemRows));
+          }
+        }
+      }
+
+      // Ambil catatan transaksi hanya untuk bulan web (dan berpaginasi penuh) agar tidak pernah terpotong 1000 baris.
+      const moveRows =
+        webMonthList.length > 0
+          ? await fetchPaged<{ id: string; note?: string | null; created_at?: string | null }>(
+              "Catatan pergerakan web stok",
+              (from, to) =>
+                supabase
+                  .from("sheet_hk_movements")
+                  .select("id, note, created_at", { count: "exact" })
+                  .eq("property_id", propertyId)
+                  .eq("store", store)
+                  .in("period_month", webMonthList)
+                  .order("id", { ascending: true })
+                  .range(from, to),
+            )
+          : [];
+
       const itemVersions: Record<string, number> = {};
-      for (const it of (itemsRes.data ?? []) as Array<{ period_month: string; item_code: string; version?: number }>) {
-        itemVersions[`${it.period_month}|${it.item_code}`] = Number(it.version ?? 1);
+      const lockedItems: Record<string, boolean> = {};
+      const lockedPrices: Record<string, boolean> = {};
+      for (const it of itemRows) {
+        const key = `${it.period_month}|${it.item_code}`;
+        itemVersions[key] = Number(it.version ?? 1);
+        if (it.opening_locked) lockedItems[key] = true;
+        if (it.price_locked) lockedPrices[key] = true;
       }
 
       const movementNotes: Record<string, { note: string | null; created_at: string | null }> = {};
-      for (const mv of (movesRes.data ?? []) as Array<{ id: string; note?: string | null; created_at?: string | null }>) {
+      for (const mv of moveRows) {
         movementNotes[mv.id] = { note: mv.note ?? null, created_at: mv.created_at ?? null };
       }
 
@@ -309,10 +437,56 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         monthModes,
         monthUpdatedAt,
         itemVersions,
+        lockedItems,
+        lockedPrices,
         movementNotes,
       };
     },
   }),
+);
+
+/** Membaca log audit permanen (append-only) untuk 1 gudang stok atau DML (migrasi 0092). */
+export const getSheetAuditLogs = cache(
+  async (propertyId: string, store: SheetAuditStore, limit = 200): Promise<SheetAuditLogsResult> =>
+    withPropertySupabaseCache({
+      propertyId,
+      keyParts: ["sheets-audit-logs", store, String(limit)],
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        const { data, count, error } = await supabase
+          .from("sheet_audit_logs")
+          .select(
+            "id, module, store, period_key, action, entity_type, entity_id, item_code, item_name, actor_user_id, actor_username, actor_role, summary, change_note, before_data, after_data, created_at",
+            { count: "exact" },
+          )
+          .eq("property_id", propertyId)
+          .eq("store", store)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(limit);
+
+        if (error) {
+          if (isMissingAuditTable(error)) {
+            return {
+              schemaReady: false,
+              schemaMessage:
+                "Tabel log audit permanen belum terpasang di database ini. Jalankan migrasi 0092_sheet_audit_logs_and_guards.sql terlebih dahulu agar seluruh perubahan tercatat permanen.",
+              logs: [],
+              totalCount: 0,
+            };
+          }
+          fail("Log audit stok & DML", error.message);
+        }
+
+        const logs = (data ?? []) as SheetAuditLogRow[];
+        return {
+          schemaReady: true,
+          logs,
+          totalCount: count ?? logs.length,
+        };
+      },
+    }),
 );
 
 /** Membaca status mode web per lembar DML dan versi OCC baris DML (migrasi 0091). */
@@ -323,24 +497,15 @@ export const getDmlWebMeta = cache(async (propertyId: string, sheetName?: string
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
     query: async (supabase) => {
-      const sheetsQuery = supabase
+      const firstSheets = await supabase
         .from("sheet_dml_sheets")
-        .select("sheet_name, input_mode, updated_at")
-        .eq("property_id", propertyId);
+        .select("sheet_name, input_mode, updated_at", { count: "exact" })
+        .eq("property_id", propertyId)
+        .order("sheet_name", { ascending: true })
+        .range(0, PAGE - 1);
 
-      const linesQuery = sheetName
-        ? supabase
-            .from("sheet_dml_lines")
-            .select("id, version")
-            .eq("property_id", propertyId)
-            .eq("sheet_name", sheetName)
-            .limit(5000)
-        : Promise.resolve({ data: [], error: null });
-
-      const [sheetsRes, linesRes] = await Promise.all([sheetsQuery, linesQuery]);
-      const firstErr = sheetsRes.error ?? linesRes.error;
-      if (firstErr) {
-        if (isMissingWebStockSchema(firstErr)) {
+      if (firstSheets.error) {
+        if (isMissingWebStockSchema(firstSheets.error)) {
           return {
             schemaReady: false,
             schemaMessage:
@@ -350,18 +515,82 @@ export const getDmlWebMeta = cache(async (propertyId: string, sheetName?: string
             lineVersions: {},
           };
         }
-        fail("Metadata input web DML", firstErr.message);
+        fail("Metadata input web DML", firstSheets.error.message);
+      }
+
+      const sheetMetaRows = [...((firstSheets.data ?? []) as Array<{ sheet_name: string; input_mode?: string; updated_at?: string | null }>)];
+      const totalSheets = firstSheets.count ?? sheetMetaRows.length;
+      if (sheetMetaRows.length >= PAGE && totalSheets > PAGE) {
+        const restSheets = await Promise.all(
+          Array.from({ length: Math.ceil(totalSheets / PAGE) - 1 }, (_, i) =>
+            supabase
+              .from("sheet_dml_sheets")
+              .select("sheet_name, input_mode, updated_at")
+              .eq("property_id", propertyId)
+              .order("sheet_name", { ascending: true })
+              .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+          ),
+        );
+        for (const r of restSheets) {
+          if (r.error) fail("Metadata input web DML", r.error.message);
+          sheetMetaRows.push(
+            ...((r.data ?? []) as Array<{ sheet_name: string; input_mode?: string; updated_at?: string | null }>),
+          );
+        }
+      }
+
+      let lineRows: Array<{ id: string; version?: number }> = [];
+      if (sheetName) {
+        const firstLines = await supabase
+          .from("sheet_dml_lines")
+          .select("id, version", { count: "exact" })
+          .eq("property_id", propertyId)
+          .eq("sheet_name", sheetName)
+          .order("id", { ascending: true })
+          .range(0, PAGE - 1);
+        if (firstLines.error) {
+          if (isMissingWebStockSchema(firstLines.error)) {
+            return {
+              schemaReady: false,
+              schemaMessage:
+                "Kolom dan fungsi input web DML serta hapus barang belum terpasang di database ini. Jalankan migrasi 0091_web_dml_and_delete_stock_item.sql terlebih dahulu.",
+              sheetModes: {},
+              sheetUpdatedAt: {},
+              lineVersions: {},
+            };
+          }
+          fail("Metadata baris web DML", firstLines.error.message);
+        }
+        lineRows = [...((firstLines.data ?? []) as Array<{ id: string; version?: number }>)];
+        const total = firstLines.count ?? lineRows.length;
+        if (lineRows.length >= PAGE && total > PAGE) {
+          const rest = await Promise.all(
+            Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+              supabase
+                .from("sheet_dml_lines")
+                .select("id, version")
+                .eq("property_id", propertyId)
+                .eq("sheet_name", sheetName)
+                .order("id", { ascending: true })
+                .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+            ),
+          );
+          for (const r of rest) {
+            if (r.error) fail("Metadata baris web DML", r.error.message);
+            lineRows.push(...((r.data ?? []) as Array<{ id: string; version?: number }>));
+          }
+        }
       }
 
       const sheetModes: Record<string, "sheet" | "web"> = {};
       const sheetUpdatedAt: Record<string, string | null> = {};
-      for (const s of (sheetsRes.data ?? []) as Array<{ sheet_name: string; input_mode?: string; updated_at?: string | null }>) {
+      for (const s of sheetMetaRows) {
         sheetModes[s.sheet_name] = s.input_mode === "web" ? "web" : "sheet";
         sheetUpdatedAt[s.sheet_name] = s.updated_at ?? null;
       }
 
       const lineVersions: Record<string, number> = {};
-      for (const l of (linesRes.data ?? []) as Array<{ id: string; version?: number }>) {
+      for (const l of lineRows) {
         lineVersions[l.id] = Number(l.version ?? 1);
       }
 
@@ -383,15 +612,38 @@ export const getDmlCatalogLines = cache(async (propertyId: string): Promise<DmlC
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
     query: async (supabase) => {
-      const { data, error } = await supabase
+      const MAX_CATALOG_ROWS = 3000;
+      const first = await supabase
         .from("sheet_dml_lines")
-        .select("outlet, item_code, item_name, unit, price, purchase_channel")
+        .select("outlet, item_code, item_name, unit, price, purchase_channel", { count: "exact" })
         .eq("property_id", propertyId)
         .order("list_date", { ascending: false })
         .order("row_no", { ascending: true })
-        .limit(3000);
-      if (error) fail("Katalog barang DML", error.message);
-      return (data ?? []) as DmlCatalogRow[];
+        .order("id", { ascending: true })
+        .range(0, PAGE - 1);
+      if (first.error) fail("Katalog barang DML", first.error.message);
+      const all = [...((first.data ?? []) as DmlCatalogRow[])];
+      const targetTotal = Math.min(first.count ?? all.length, MAX_CATALOG_ROWS);
+      if (all.length < PAGE || targetTotal <= PAGE) return all;
+
+      const pages = Math.ceil(targetTotal / PAGE) - 1;
+      const rest = await Promise.all(
+        Array.from({ length: pages }, (_, i) =>
+          supabase
+            .from("sheet_dml_lines")
+            .select("outlet, item_code, item_name, unit, price, purchase_channel")
+            .eq("property_id", propertyId)
+            .order("list_date", { ascending: false })
+            .order("row_no", { ascending: true })
+            .order("id", { ascending: true })
+            .range((i + 1) * PAGE, Math.min((i + 2) * PAGE - 1, MAX_CATALOG_ROWS - 1)),
+        ),
+      );
+      for (const r of rest) {
+        if (r.error) fail("Katalog barang DML", r.error.message);
+        all.push(...((r.data ?? []) as DmlCatalogRow[]));
+      }
+      return all;
     },
   }),
 );

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { getWeeklyMeetingData } from "@/lib/actions/weekly-meeting";
 import { buildWorkbook } from "@/lib/export/spreadsheet";
@@ -9,6 +10,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       { ok: false, error: "Sesi login telah berakhir. Silakan login ulang." },
       { status: 401, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  if (isDataSheetsOnlyUser(me.username)) {
+    return NextResponse.json(
+      { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
     );
   }
 

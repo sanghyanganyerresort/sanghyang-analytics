@@ -16,13 +16,15 @@ export function LoginForm({ usernames }: { usernames: string[] }) {
   const invalid = state?.error ? true : undefined;
   const describedBy = state?.error ? "login-error" : undefined;
 
-  // Warm the dashboard while the user types, then go straight there on success.
+  const destination = state?.redirectTo ?? "/";
+
+  // Warm the dashboard while the user types, then go straight to the account's home route on success.
   useEffect(() => {
     router.prefetch("/");
   }, [router]);
   useEffect(() => {
-    if (exiting) router.replace("/");
-  }, [exiting, router]);
+    if (exiting) router.replace(destination);
+  }, [exiting, destination, router]);
 
   return (
     <div className="w-full max-w-sm">
@@ -115,7 +117,13 @@ export function LoginForm({ usernames }: { usernames: string[] }) {
         )}
 
         <button type="submit" disabled={pending || exiting} className={styles.submit}>
-          {exiting ? "Membuka dashboard…" : pending ? "Memproses…" : "Masuk"}
+          {exiting
+            ? destination === "/data-sheets"
+              ? "Membuka Stok & Sheets…"
+              : "Membuka dashboard…"
+            : pending
+              ? "Memproses…"
+              : "Masuk"}
         </button>
       </form>
     </div>

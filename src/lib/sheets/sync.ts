@@ -21,7 +21,7 @@ export interface SourceSyncResult {
   message: string;
 }
 
-/** Gudang yang sudah pindah dikelola langsung di aplikasi web (berhenti ditarik dari Google Sheet). */
+/** Gudang yang mendukung pengelolaan input langsung di aplikasi web (bulan mode 'web' dilindungi dari timpaan tarikan Google Sheet). */
 export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set(["hk", "main", "bev", "eng"]);
 
 type Admin = ReturnType<typeof createAdminClient>;
@@ -29,6 +29,29 @@ type Admin = ReturnType<typeof createAdminClient>;
 const MAX_STORED_WARNINGS = 300;
 /** DML sheets per RPC call, to keep each request body well under a few MB. */
 const DML_SHEETS_PER_CALL = 8;
+const ADMIN_PAGE = 1000;
+
+async function fetchAllAdminRows<T>(
+  what: string,
+  pageFn: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; count: number | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const first = await pageFn(0, ADMIN_PAGE - 1);
+  if (first.error) throw new Error(`${what} gagal dibaca: ${first.error.message}`);
+  const all = [...((first.data ?? []) as T[])];
+  const total = first.count ?? all.length;
+  if (all.length < ADMIN_PAGE || total <= ADMIN_PAGE) return all;
+
+  const rest = await Promise.all(
+    Array.from({ length: Math.ceil(total / ADMIN_PAGE) - 1 }, (_, i) =>
+      pageFn((i + 1) * ADMIN_PAGE, (i + 2) * ADMIN_PAGE - 1),
+    ),
+  );
+  for (const r of rest) {
+    if (r.error) throw new Error(`${what} gagal dibaca: ${r.error.message}`);
+    all.push(...((r.data ?? []) as T[]));
+  }
+  return all;
+}
 
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -116,29 +139,112 @@ async function carryOverSheetClosingToWebOpening(
   const summaries: OpeningCarryOverSummary[] = [];
 
   for (const { sourceMonth, targetMonth } of transitions) {
-    const [prevRes, targetRes] = await Promise.all([
+    const prevItems = await fetchAllAdminRows<CarryOverPrevItem>(`Stok akhir bulan ${sourceMonth}`, (from, to) =>
       admin
         .from("sheet_hk_items")
-        .select("row_no, item_code, item_name, unit, content, stock_akhir, average_price, last_price")
+        .select("row_no, item_code, item_name, unit, content, stock_akhir, average_price, last_price", { count: "exact" })
         .eq("property_id", propertyId)
         .eq("store", store)
         .eq("period_month", sourceMonth)
-        .limit(20000),
-      admin
-        .from("sheet_hk_items")
-        .select("id, row_no, item_code, stock_awal, average_price, last_price, version")
-        .eq("property_id", propertyId)
-        .eq("store", store)
-        .eq("period_month", targetMonth)
-        .limit(20000),
-    ]);
-    if (prevRes.error) throw new Error(`Stok akhir bulan ${sourceMonth} gagal dibaca: ${prevRes.error.message}`);
-    if (targetRes.error) throw new Error(`Stok awal bulan ${targetMonth} gagal dibaca: ${targetRes.error.message}`);
-
-    const plan = planOpeningStockCarryOver(
-      (prevRes.data ?? []) as CarryOverPrevItem[],
-      (targetRes.data ?? []) as CarryOverTargetItem[],
+        .order("id", { ascending: true })
+        .range(from, to),
     );
+
+    // Baca target berikut kolom opening_locked & price_locked (migrasi 0092) bila sudah terpasang agar opname/harga manual tidak ditimpa.
+    let targetItems: CarryOverTargetItem[] = [];
+    const firstTargetWithLock = await admin
+      .from("sheet_hk_items")
+      .select("id, row_no, item_code, stock_awal, average_price, last_price, version, opening_locked, price_locked", {
+        count: "exact",
+      })
+      .eq("property_id", propertyId)
+      .eq("store", store)
+      .eq("period_month", targetMonth)
+      .order("id", { ascending: true })
+      .range(0, ADMIN_PAGE - 1);
+    if (firstTargetWithLock.error) {
+      if (firstTargetWithLock.error.code === "42703" || firstTargetWithLock.error.code === "PGRST204") {
+        targetItems = await fetchAllAdminRows<CarryOverTargetItem>(`Stok awal bulan ${targetMonth}`, (from, to) =>
+          admin
+            .from("sheet_hk_items")
+            .select("id, row_no, item_code, stock_awal, average_price, last_price, version", { count: "exact" })
+            .eq("property_id", propertyId)
+            .eq("store", store)
+            .eq("period_month", targetMonth)
+            .order("id", { ascending: true })
+            .range(from, to),
+        );
+      } else {
+        throw new Error(`Stok awal bulan ${targetMonth} gagal dibaca: ${firstTargetWithLock.error.message}`);
+      }
+    } else {
+      targetItems = [...((firstTargetWithLock.data ?? []) as CarryOverTargetItem[])];
+      const total = firstTargetWithLock.count ?? targetItems.length;
+      if (targetItems.length >= ADMIN_PAGE && total > ADMIN_PAGE) {
+        const rest = await Promise.all(
+          Array.from({ length: Math.ceil(total / ADMIN_PAGE) - 1 }, (_, i) =>
+            admin
+              .from("sheet_hk_items")
+              .select("id, row_no, item_code, stock_awal, average_price, last_price, version, opening_locked, price_locked")
+              .eq("property_id", propertyId)
+              .eq("store", store)
+              .eq("period_month", targetMonth)
+              .order("id", { ascending: true })
+              .range((i + 1) * ADMIN_PAGE, (i + 2) * ADMIN_PAGE - 1),
+          ),
+        );
+        for (const r of rest) {
+          if (r.error) throw new Error(`Stok awal bulan ${targetMonth} gagal dibaca: ${r.error.message}`);
+          targetItems.push(...((r.data ?? []) as CarryOverTargetItem[]));
+        }
+      }
+    }
+
+    // Baca daftar kode barang yang sengaja dihapus di bulan web agar tidak bangkit lagi saat tarikan Google Sheet.
+    const deletedCodes = new Set<string>();
+    const firstDeleted = await admin
+      .from("sheet_hk_deleted_items")
+      .select("item_code", { count: "exact" })
+      .eq("property_id", propertyId)
+      .eq("store", store)
+      .eq("period_month", targetMonth)
+      .order("item_code", { ascending: true })
+      .range(0, ADMIN_PAGE - 1);
+    if (firstDeleted.error) {
+      const missingTombstone =
+        firstDeleted.error.code === "42P01" ||
+        firstDeleted.error.code === "PGRST205" ||
+        /sheet_hk_deleted_items/i.test(firstDeleted.error.message);
+      if (!missingTombstone) {
+        throw new Error(`Daftar barang terhapus bulan ${targetMonth} gagal dibaca: ${firstDeleted.error.message}`);
+      }
+    } else {
+      const deletedRows = [...((firstDeleted.data ?? []) as Array<{ item_code: string }>)];
+      const totalDeleted = firstDeleted.count ?? deletedRows.length;
+      if (deletedRows.length >= ADMIN_PAGE && totalDeleted > ADMIN_PAGE) {
+        const restDeleted = await Promise.all(
+          Array.from({ length: Math.ceil(totalDeleted / ADMIN_PAGE) - 1 }, (_, i) =>
+            admin
+              .from("sheet_hk_deleted_items")
+              .select("item_code")
+              .eq("property_id", propertyId)
+              .eq("store", store)
+              .eq("period_month", targetMonth)
+              .order("item_code", { ascending: true })
+              .range((i + 1) * ADMIN_PAGE, (i + 2) * ADMIN_PAGE - 1),
+          ),
+        );
+        for (const r of restDeleted) {
+          if (r.error) throw new Error(`Daftar barang terhapus bulan ${targetMonth} gagal dibaca: ${r.error.message}`);
+          deletedRows.push(...((r.data ?? []) as Array<{ item_code: string }>));
+        }
+      }
+      for (const row of deletedRows) {
+        deletedCodes.add(row.item_code);
+      }
+    }
+
+    const plan = planOpeningStockCarryOver(prevItems, targetItems, deletedCodes);
 
     if (plan.inserts.length > 0) {
       const { error: insErr } = await admin.from("sheet_hk_items").insert(
@@ -164,6 +270,7 @@ async function carryOverSheetClosingToWebOpening(
       if (insErr) throw new Error(`Barang baru dari ${sourceMonth} gagal disalin ke ${targetMonth}: ${insErr.message}`);
     }
 
+    const appliedUpdatedCodes: string[] = [];
     if (plan.updates.length > 0) {
       const CHUNK = 25;
       for (let i = 0; i < plan.updates.length; i += CHUNK) {
@@ -180,28 +287,70 @@ async function carryOverSheetClosingToWebOpening(
                 updated_at: new Date().toISOString(),
               })
               .eq("id", u.id)
-              .eq("property_id", propertyId),
+              .eq("property_id", propertyId)
+              .eq("version", u.version - 1)
+              .select("id"),
           ),
         );
-        const failed = results.find((r) => r.error);
-        if (failed?.error) {
-          throw new Error(`Stok awal bulan ${targetMonth} gagal diperbarui: ${failed.error.message}`);
+        for (let idx = 0; idx < results.length; idx++) {
+          const r = results[idx];
+          if (r.error) {
+            throw new Error(`Stok awal bulan ${targetMonth} gagal diperbarui: ${r.error.message}`);
+          }
+          if ((r.data?.length ?? 0) > 0) {
+            appliedUpdatedCodes.push(slice[idx].item_code);
+          }
         }
       }
     }
 
-    if (plan.updates.length > 0 || plan.inserts.length > 0) {
+    if (appliedUpdatedCodes.length > 0 || plan.inserts.length > 0) {
       const { error: recalcErr } = await admin.rpc("recalc_web_stock_month", {
         p_property_id: propertyId,
         p_store: store,
         p_period_month: targetMonth,
       });
       if (recalcErr) throw new Error(`Hitung ulang stok akhir ${targetMonth} gagal: ${recalcErr.message}`);
+
+      // Catat carry-over otomatis ke log audit permanen (migrasi 0092) bila tabel sudah terpasang.
+      const { error: logErr } = await admin.from("sheet_audit_logs").insert({
+        property_id: propertyId,
+        module: "stock",
+        store,
+        period_key: targetMonth,
+        action: "sheet_carryover",
+        entity_type: "month",
+        entity_id: targetMonth,
+        item_code: null,
+        item_name: `Carry-over ${sourceMonth} -> ${targetMonth}`,
+        actor_user_id: null,
+        actor_username: "system:google-sheets",
+        actor_role: "system",
+        summary: `Sinkron stok awal dari ${sourceMonth} ke ${targetMonth}: ${appliedUpdatedCodes.length} barang diperbarui, ${plan.inserts.length} barang baru ditambahkan (barang terkunci opname & barang dihapus tetap aman)`,
+        change_note: `Tarikan Google Sheet arsip ${sourceMonth}`,
+        before_data: null,
+        after_data: {
+          source_month: sourceMonth,
+          target_month: targetMonth,
+          updated_codes: appliedUpdatedCodes.slice(0, 50),
+          inserted_codes: plan.inserts.slice(0, 50).map((ins) => ins.item_code),
+          updated_count: appliedUpdatedCodes.length,
+          inserted_count: plan.inserts.length,
+        },
+      });
+      if (
+        logErr &&
+        logErr.code !== "42P01" &&
+        logErr.code !== "PGRST205" &&
+        !/sheet_audit_logs/i.test(logErr.message)
+      ) {
+        throw new Error(`Log audit carry-over ${targetMonth} gagal dicatat: ${logErr.message}`);
+      }
     }
 
     summaries.push({
       targetMonth,
-      updatedItems: plan.updates.length,
+      updatedItems: appliedUpdatedCodes.length,
       insertedItems: plan.inserts.length,
     });
   }
@@ -216,6 +365,7 @@ async function syncStore(
   label: string,
   fileId: string,
   ctx: PullContext,
+  options?: { forceCarryOver?: boolean },
 ): Promise<SourceSyncResult & { carryOver?: OpeningCarryOverSummary[] }> {
   const sheets = await readWorkbookRows(await downloadSheetXlsx(fileId), () => true);
   // Engineering has no VHP price tab: it borrows the first one met (HK, then Main Store).
@@ -287,8 +437,11 @@ async function syncStore(
     if (error) throw new Error(`Data ${label} gagal disimpan: ${error.message}`);
   }
 
-  // Otomatis salin stok akhir bulan arsip sheet (misal 30 Nov) ke stok awal bulan web berikutnya (Desember) tanpa menyentuh transaksi web.
-  const carryOver = await carryOverSheetClosingToWebOpening(admin, propertyId, store);
+  // Jalankan carry-over hanya jika bulan arsip Google Sheet benar-benar berubah atau pengguna menekan "Tarik Final" secara eksplisit.
+  const carryOver =
+    changed.length > 0 || options?.forceCarryOver
+      ? await carryOverSheetClosingToWebOpening(admin, propertyId, store)
+      : [];
   const carriedUpdated = carryOver.reduce((s, c) => s + c.updatedItems, 0);
   const carriedInserted = carryOver.reduce((s, c) => s + c.insertedItems, 0);
 
@@ -394,33 +547,57 @@ export async function syncDmlFromSheet(admin: Admin, propertyId: string, fileId:
   const sheets = [...rows].map(([name, r]) => parseDmlSheet(name, r));
   const hashes = new Map(sheets.map((s) => [s.sheetName, sha256({ l: s.lines, o: s.outlets, g: s.sheetGrandTotal, w: s.warnings })]));
 
-  let storedRows: Array<{ sheet_name: string; content_hash: string; input_mode?: string }> = [];
-  const storedWithMode = await admin
+  let storedRows: Array<{ sheet_name: string; list_date?: string | null; content_hash: string; input_mode?: string }> = [];
+  const firstStoredWithMode = await admin
     .from("sheet_dml_sheets")
-    .select("sheet_name, content_hash, input_mode")
-    .eq("property_id", propertyId);
-  if (storedWithMode.error) {
-    if (storedWithMode.error.code === "42703" || storedWithMode.error.code === "PGRST204") {
-      const legacy = await admin
-        .from("sheet_dml_sheets")
-        .select("sheet_name, content_hash")
-        .eq("property_id", propertyId);
-      if (legacy.error) throw new Error(`Data DML lama gagal dibaca: ${legacy.error.message}`);
-      storedRows = (legacy.data ?? []) as typeof storedRows;
+    .select("sheet_name, list_date, content_hash, input_mode", { count: "exact" })
+    .eq("property_id", propertyId)
+    .order("sheet_name", { ascending: true })
+    .range(0, ADMIN_PAGE - 1);
+  if (firstStoredWithMode.error) {
+    if (firstStoredWithMode.error.code === "42703" || firstStoredWithMode.error.code === "PGRST204") {
+      storedRows = await fetchAllAdminRows<typeof storedRows[number]>("Data DML lama", (from, to) =>
+        admin
+          .from("sheet_dml_sheets")
+          .select("sheet_name, list_date, content_hash", { count: "exact" })
+          .eq("property_id", propertyId)
+          .order("sheet_name", { ascending: true })
+          .range(from, to),
+      );
     } else {
-      throw new Error(`Data DML lama gagal dibaca: ${storedWithMode.error.message}`);
+      throw new Error(`Data DML lama gagal dibaca: ${firstStoredWithMode.error.message}`);
     }
   } else {
-    storedRows = (storedWithMode.data ?? []) as typeof storedRows;
+    storedRows = [...((firstStoredWithMode.data ?? []) as typeof storedRows)];
+    const totalStored = firstStoredWithMode.count ?? storedRows.length;
+    if (storedRows.length >= ADMIN_PAGE && totalStored > ADMIN_PAGE) {
+      const restStored = await Promise.all(
+        Array.from({ length: Math.ceil(totalStored / ADMIN_PAGE) - 1 }, (_, i) =>
+          admin
+            .from("sheet_dml_sheets")
+            .select("sheet_name, list_date, content_hash, input_mode")
+            .eq("property_id", propertyId)
+            .order("sheet_name", { ascending: true })
+            .range((i + 1) * ADMIN_PAGE, (i + 2) * ADMIN_PAGE - 1),
+        ),
+      );
+      for (const r of restStored) {
+        if (r.error) throw new Error(`Data DML lama gagal dibaca: ${r.error.message}`);
+        storedRows.push(...((r.data ?? []) as typeof storedRows));
+      }
+    }
   }
 
   const webSheets = new Set(storedRows.filter((s) => s.input_mode === "web").map((s) => s.sheet_name));
+  const webDates = new Set(
+    storedRows.filter((s) => s.input_mode === "web" && s.list_date).map((s) => String(s.list_date).slice(0, 10)),
+  );
   const storedHash = new Map(
     storedRows.filter((s) => s.input_mode !== "web").map((s) => [s.sheet_name, s.content_hash]),
   );
 
-  // Lindungi lembar DML mode 'web' agar tidak pernah tertimpa atau terhapus oleh tarikan Google Sheet.
-  const sheetManagedDml = sheets.filter((s) => !webSheets.has(s.sheetName));
+  // Lindungi lembar DML mode 'web' berdasarkan nama tab maupun tanggalnya agar selaras dengan apply_dml_sheets (0092).
+  const sheetManagedDml = sheets.filter((s) => !webSheets.has(s.sheetName) && !webDates.has(s.listDate));
   const sheetManagedSet = new Set(sheetManagedDml.map((s) => s.sheetName));
   const present =
     webSheets.size > 0
@@ -516,7 +693,7 @@ export async function syncSingleStoreSheet(
     }
   }
 
-  return syncStore(admin, propertyId, store, label, fileId, ctx);
+  return syncStore(admin, propertyId, store, label, fileId, ctx, { forceCarryOver: true });
 }
 
 /**

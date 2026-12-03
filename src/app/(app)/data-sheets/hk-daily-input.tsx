@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  AlertTriangle,
   CalendarDays,
   CheckCircle2,
   ChevronLeft,
@@ -13,11 +14,13 @@ import {
   Lock,
   Maximize2,
   Minimize2,
-  PackagePlus,
+  Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,8 +33,10 @@ import {
   updateHkMovement,
 } from "@/lib/actions/hk-stock";
 import { formatDateID } from "@/lib/format-date";
+import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
   computeItemPreviewStock,
+  computeStockPeriodWindow,
   formatLocationsSelection,
   getStoreLocations,
   paginateItems,
@@ -39,11 +44,14 @@ import {
   previousMonthEndLabel,
   shiftDateWithinMonth,
   sortHkItemsForInput,
+  STOCK_BACKDATE_GRACE_DAYS,
   suggestNextWebMonth,
+  validateDailyMovementDateWindow,
   type DailyMovementDraft,
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
 import type { HkItemRow, HkMovementRow, StoreWebMeta } from "@/lib/sheets/queries";
+import { AuditLogModal } from "./audit-log-modal";
 
 const PAGE_SIZE = 50;
 
@@ -119,6 +127,39 @@ interface EditMovementState {
   selectedLocations: string[];
   customLocation: string;
   note: string;
+  changeNote: string;
+}
+
+interface ItemEditorState {
+  mode: "create" | "update";
+  itemCode: string;
+  itemName: string;
+  unit: string;
+  stockAwal: string;
+  averagePrice: string;
+  changeNote: string;
+  expectedVersion: number | null;
+  currentClosing: number;
+  deleteExpanded: boolean;
+  deleteReason: string;
+  deleteHasMovements: number | null;
+}
+
+function createEmptyAddItem(): ItemEditorState {
+  return {
+    mode: "create",
+    itemCode: "",
+    itemName: "",
+    unit: "Pcs",
+    stockAwal: "0",
+    averagePrice: "",
+    changeNote: "",
+    expectedVersion: null,
+    currentClosing: 0,
+    deleteExpanded: false,
+    deleteReason: "",
+    deleteHasMovements: null,
+  };
 }
 
 export function HkDailyInput({
@@ -130,7 +171,9 @@ export function HkDailyInput({
   months,
   activeMonth,
   webMeta,
+  auditLogs,
   todayIso,
+  canEdit = false,
 }: {
   store?: WebStockStore;
   storeShort?: string;
@@ -140,7 +183,9 @@ export function HkDailyInput({
   months: string[];
   activeMonth: string | null;
   webMeta: StoreWebMeta;
+  auditLogs?: SheetAuditLogsResult;
   todayIso: string;
+  canEdit?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -153,10 +198,20 @@ export function HkDailyInput({
   const suggestedMonth = suggestNextWebMonth(months, todayIso);
   const activeMode: "sheet" | "web" = activeMonth ? (webMeta.monthModes[activeMonth] ?? "sheet") : "sheet";
   const isWebMonth = Boolean(activeMonth && activeMode === "web");
-  const firstWebMonth = useMemo(
-    () => months.find((m) => webMeta.monthModes[m] === "web") ?? null,
-    [months, webMeta.monthModes],
+  const periodWindow = useMemo(
+    () => (activeMonth ? computeStockPeriodWindow(activeMonth, todayIso) : null),
+    [activeMonth, todayIso],
   );
+  const isPeriodLocked = Boolean(isWebMonth && periodWindow?.periodLocked);
+  const isFutureMonth = Boolean(isWebMonth && periodWindow?.isFutureMonth);
+  const inEndOfPeriodGrace = Boolean(isWebMonth && periodWindow?.inEndOfPeriodGrace);
+  const canModifyRecords = canEdit && isWebMonth && !isPeriodLocked && !isFutureMonth;
+  const firstWebMonth = useMemo(() => {
+    const openMonth = months.find(
+      (m) => webMeta.monthModes[m] === "web" && !computeStockPeriodWindow(m, todayIso).periodLocked,
+    );
+    return openMonth ?? months.find((m) => webMeta.monthModes[m] === "web") ?? null;
+  }, [months, webMeta.monthModes, todayIso]);
   const prevSheetMonth = useMemo(() => {
     if (!activeMonth) return null;
     if (!isWebMonth) return activeMonth;
@@ -167,8 +222,10 @@ export function HkDailyInput({
   const [pullingSheet, setPullingSheet] = useState<boolean>(false);
 
   const bounds = activeMonth ? monthBounds(activeMonth) : { min: todayIso, max: todayIso };
-  const defaultDate =
-    activeMonth && todayIso >= bounds.min && todayIso <= bounds.max ? todayIso : bounds.min;
+  const inputMinDate = periodWindow?.inputMinDate ?? bounds.min;
+  const inputMaxDate = periodWindow?.inputMaxDate ?? bounds.max;
+  const editMaxDate = periodWindow?.editMaxDate ?? bounds.max;
+  const defaultDate = periodWindow?.defaultDate ?? bounds.min;
   const prevEnd = activeMonth ? previousMonthEndLabel(activeMonth) : { full: "bulan sebelumnya", short: "Awal" };
 
   const [movementDate, setMovementDate] = useState<string>(defaultDate);
@@ -178,53 +235,56 @@ export function HkDailyInput({
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
   const [multiLocCode, setMultiLocCode] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [pendingNegativeConfirm, setPendingNegativeConfirm] = useState<boolean>(false);
 
-  // Modal riwayat & modal kelola barang
+  // Modal riwayat transaksi harian
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
   const [historyScope, setHistoryScope] = useState<"day" | "month">("day");
   const [historySearch, setHistorySearch] = useState<string>("");
+  const [historyModalError, setHistoryModalError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteMovementReason, setDeleteMovementReason] = useState<string>("");
   const [editing, setEditing] = useState<EditMovementState | null>(null);
 
-  const [showItemModal, setShowItemModal] = useState<boolean>(false);
-  const [itemMode, setItemMode] = useState<"new" | "edit" | "delete">("new");
-  const [editItemCode, setEditItemCode] = useState<string>("");
-  const [deleteItemCode, setDeleteItemCode] = useState<string>("");
-  const [confirmDeleteItem, setConfirmDeleteItem] = useState<boolean>(false);
-  const [deleteHasMovements, setDeleteHasMovements] = useState<number | null>(null);
-  const [itemCodeInput, setItemCodeInput] = useState<string>("");
-  const [itemNameInput, setItemNameInput] = useState<string>("");
-  const [itemUnitInput, setItemUnitInput] = useState<string>("Pcs");
-  const [itemStockAwalInput, setItemStockAwalInput] = useState<string>("0");
-  const [itemPriceInput, setItemPriceInput] = useState<string>("");
+  // Modal tambah barang baru / edit per-baris (klik ikon pensil)
+  const [itemEditor, setItemEditor] = useState<ItemEditorState | null>(null);
+  const [itemModalError, setItemModalError] = useState<string | null>(null);
+
+  // Modal log audit permanen
+  const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
+
+  const anyModalOpen = Boolean(itemEditor || showHistoryModal || showAuditModal || multiLocCode || isFullscreen);
 
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (!anyModalOpen) return;
     const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (isFullscreen) document.body.style.overflow = "hidden";
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        if (showItemModal) setShowItemModal(false);
+        if (showAuditModal) setShowAuditModal(false);
+        else if (itemEditor) setItemEditor(null);
         else if (showHistoryModal) setShowHistoryModal(false);
         else if (multiLocCode) setMultiLocCode(null);
-        else setIsFullscreen(false);
+        else if (isFullscreen) setIsFullscreen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      if (isFullscreen) document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [isFullscreen, showItemModal, showHistoryModal, multiLocCode]);
+  }, [anyModalOpen, isFullscreen, itemEditor, showHistoryModal, showAuditModal, multiLocCode]);
 
-  const prevDate = shiftDateWithinMonth(movementDate, -1, bounds.min, bounds.max);
-  const nextDate = shiftDateWithinMonth(movementDate, 1, bounds.min, bounds.max);
+  const prevDate =
+    periodWindow?.inputMinDate && periodWindow?.inputMaxDate
+      ? shiftDateWithinMonth(movementDate, -1, periodWindow.inputMinDate, periodWindow.inputMaxDate)
+      : null;
+  const nextDate =
+    periodWindow?.inputMinDate && periodWindow?.inputMaxDate
+      ? shiftDateWithinMonth(movementDate, 1, periodWindow.inputMinDate, periodWindow.inputMaxDate)
+      : null;
 
   const orderedItems = useMemo(() => sortHkItemsForInput(items), [items]);
-  const itemsByName = useMemo(
-    () => [...items].sort((a, b) => a.item_name.localeCompare(b.item_name, "id")),
-    [items],
-  );
   const itemByCode = useMemo(() => new Map(items.map((i) => [i.item_code, i])), [items]);
 
   const inStockCount = useMemo(
@@ -245,14 +305,31 @@ export function HkDailyInput({
   }, [movements, movementDate]);
 
   const filledEntries = useMemo(() => {
-    const list: { itemCode: string; draft: RowDraft; missingLocation: boolean }[] = [];
+    const list: {
+      itemCode: string;
+      itemName: string;
+      unit: string | null;
+      currentStock: number;
+      nextClosing: number;
+      willBeNegative: boolean;
+      draft: RowDraft;
+      missingLocation: boolean;
+    }[] = [];
     for (const item of orderedItems) {
       const d = drafts[item.item_code];
       if (!hasDraftInput(d)) continue;
+      const qtyIn = Number(d.qtyIn || 0);
       const qtyOut = Number(d.qtyOut || 0);
       const loc = formatLocationsSelection(d.selectedLocations, d.customLocation);
+      const currentStock = item.stock_akhir ?? 0;
+      const preview = computeItemPreviewStock(currentStock, qtyIn, qtyOut);
       list.push({
         itemCode: item.item_code,
+        itemName: item.item_name,
+        unit: item.unit,
+        currentStock,
+        nextClosing: preview.nextClosing,
+        willBeNegative: preview.willBeNegative,
         draft: d,
         missingLocation: qtyOut > 0 && !loc,
       });
@@ -264,6 +341,25 @@ export function HkDailyInput({
     () => filledEntries.filter((e) => e.missingLocation).length,
     [filledEntries],
   );
+
+  const negativeEntries = useMemo(
+    () => filledEntries.filter((e) => e.willBeNegative),
+    [filledEntries],
+  );
+
+  const invalidNegativeInputs = useMemo(() => {
+    const bad: string[] = [];
+    for (const item of orderedItems) {
+      const d = drafts[item.item_code];
+      if (!d) continue;
+      const inVal = d.qtyIn === "" ? 0 : Number(d.qtyIn);
+      const outVal = d.qtyOut === "" ? 0 : Number(d.qtyOut);
+      if (!Number.isFinite(inVal) || !Number.isFinite(outVal) || inVal < 0 || outVal < 0) {
+        bad.push(item.item_name);
+      }
+    }
+    return bad;
+  }, [orderedItems, drafts]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -300,6 +396,8 @@ export function HkDailyInput({
       .sort((a, b) => b.movement_date.localeCompare(a.movement_date) || (b.id ?? "").localeCompare(a.id ?? ""));
   }, [movements, historyScope, movementDate, historySearch, itemByCode, webMeta.movementNotes]);
 
+  const auditCount = auditLogs?.totalCount ?? auditLogs?.logs.length ?? 0;
+
   function goToPage(nextPage: number) {
     setPage(nextPage);
     if (typeof scrollRef.current?.scrollTo === "function") {
@@ -308,6 +406,7 @@ export function HkDailyInput({
   }
 
   function patchDraft(itemCode: string, patch: Partial<RowDraft>) {
+    setPendingNegativeConfirm(false);
     setDrafts((prev) => {
       const next = { ...(prev[itemCode] ?? EMPTY_DRAFT), ...patch };
       if (
@@ -326,6 +425,7 @@ export function HkDailyInput({
   }
 
   function clearDraftRow(itemCode: string) {
+    setPendingNegativeConfirm(false);
     setDrafts((prev) => {
       if (!(itemCode in prev)) return prev;
       const copy = { ...prev };
@@ -353,6 +453,31 @@ export function HkDailyInput({
     patchDraft(itemCode, { selectedLocations: [value], customLocation: "" });
   }
 
+  function openAddItemModal() {
+    if (isPeriodLocked || isFutureMonth) return;
+    setItemModalError(null);
+    setItemEditor(createEmptyAddItem());
+  }
+
+  function openEditItemModal(item: HkItemRow) {
+    if (!activeMonth || !canModifyRecords) return;
+    setItemModalError(null);
+    setItemEditor({
+      mode: "update",
+      itemCode: item.item_code,
+      itemName: item.item_name,
+      unit: item.unit ?? "",
+      stockAwal: String(item.stock_awal ?? 0),
+      averagePrice: item.average_price !== null ? String(item.average_price) : "",
+      changeNote: "",
+      expectedVersion: webMeta.itemVersions[`${activeMonth}|${item.item_code}`] ?? null,
+      currentClosing: item.stock_akhir ?? 0,
+      deleteExpanded: false,
+      deleteReason: "",
+      deleteHasMovements: null,
+    });
+  }
+
   function handlePullPreviousSheet() {
     setFeedback(null);
     setPullingSheet(true);
@@ -371,14 +496,41 @@ export function HkDailyInput({
     });
   }
 
-  function handleSaveAll() {
+  function handleSaveAll(allowNegative = false) {
     setFeedback(null);
+    if (isPeriodLocked && periodWindow) {
+      setFeedback({
+        error: `Periode ${activeMonth ? monthNameId(activeMonth) : "ini"} sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir pada ${formatDateID(periodWindow.graceDeadline)}.`,
+      });
+      return;
+    }
+    if (!movementDate || movementDate < bounds.min || movementDate > bounds.max) {
+      setFeedback({
+        error: `Tanggal input harus berada di dalam bulan aktif (${formatDateID(bounds.min)} s.d. ${formatDateID(bounds.max)}).`,
+      });
+      return;
+    }
+    const graceErr = validateDailyMovementDateWindow(movementDate, todayIso);
+    if (graceErr) {
+      setFeedback({ error: graceErr });
+      return;
+    }
+    if (invalidNegativeInputs.length > 0) {
+      setFeedback({
+        error: `Angka Masuk/Keluar tidak boleh negatif pada: ${invalidNegativeInputs.slice(0, 3).join(", ")}${invalidNegativeInputs.length > 3 ? ` (+${invalidNegativeInputs.length - 3} lainnya)` : ""}.`,
+      });
+      return;
+    }
     if (filledEntries.length === 0) {
       setFeedback({ error: "Isi angka Masuk atau Keluar minimal pada 1 barang dulu." });
       return;
     }
     if (missingLocationCount > 0) {
       setFeedback({ error: `Ada ${missingLocationCount} barang keluar yang belum memilih lokasi pemakaian.` });
+      return;
+    }
+    if (!allowNegative && negativeEntries.length > 0) {
+      setPendingNegativeConfirm(true);
       return;
     }
 
@@ -396,6 +548,7 @@ export function HkDailyInput({
         setFeedback({ ok: res.message });
         setDrafts({});
         setMultiLocCode(null);
+        setPendingNegativeConfirm(false);
         if (stockFilter === "filled") setStockFilter("all");
         router.refresh();
       } else {
@@ -405,7 +558,10 @@ export function HkDailyInput({
   }
 
   function startEditMovement(m: HkMovementRow) {
-    if (!m.id) return;
+    if (!m.id || !canModifyRecords) return;
+    setHistoryModalError(null);
+    setConfirmDeleteId(null);
+    setDeleteMovementReason("");
     const parsedLoc = parseLocationsSelection(m.location, storeLocations);
     const note = webMeta.movementNotes[m.id]?.note ?? "";
     setEditing({
@@ -417,13 +573,19 @@ export function HkDailyInput({
       selectedLocations: parsedLoc.selected,
       customLocation: parsedLoc.custom,
       note,
+      changeNote: "",
     });
   }
 
   function handleSaveEdit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!editing) return;
-    setFeedback(null);
+    if (!editing || !canModifyRecords) return;
+    setHistoryModalError(null);
+    const noteErr = validateChangeNote(editing.changeNote, "Alasan perubahan transaksi");
+    if (noteErr) {
+      setHistoryModalError(noteErr);
+      return;
+    }
     startTransition(async () => {
       const res = await updateHkMovement({
         id: editing.id,
@@ -432,102 +594,111 @@ export function HkDailyInput({
         qtyOut: Number(editing.qtyOut || 0),
         location: formatLocationsSelection(editing.selectedLocations, editing.customLocation),
         note: editing.note.trim() || null,
+        changeNote: editing.changeNote.trim(),
       });
       if (res.ok) {
         setFeedback({ ok: res.message });
         setEditing(null);
+        setHistoryModalError(null);
         router.refresh();
       } else {
-        setFeedback({ error: res.error });
+        setHistoryModalError(res.error);
       }
     });
   }
 
   function handleDeleteMovement(id: string) {
-    setFeedback(null);
+    if (!canModifyRecords) return;
+    setHistoryModalError(null);
+    const noteErr = validateChangeNote(deleteMovementReason, "Alasan penghapusan transaksi");
+    if (noteErr) {
+      setHistoryModalError(noteErr);
+      return;
+    }
     startTransition(async () => {
-      const res = await deleteHkMovement(id);
+      const res = await deleteHkMovement(id, deleteMovementReason.trim());
       if (res.ok) {
         setFeedback({ ok: res.message });
         setConfirmDeleteId(null);
+        setDeleteMovementReason("");
+        setHistoryModalError(null);
         router.refresh();
       } else {
-        setFeedback({ error: res.error });
-      }
-    });
-  }
-
-  function selectExistingItemForEdit(code: string) {
-    setEditItemCode(code);
-    const found = itemByCode.get(code);
-    if (!found) return;
-    setItemCodeInput(found.item_code);
-    setItemNameInput(found.item_name);
-    setItemUnitInput(found.unit ?? "");
-    setItemStockAwalInput(String(found.stock_awal ?? 0));
-    setItemPriceInput(found.average_price !== null ? String(found.average_price) : "");
-  }
-
-  function handleDeleteItem(forceWithMovements = false) {
-    if (!activeMonth || !deleteItemCode) return;
-    setFeedback(null);
-    startTransition(async () => {
-      const res = await deleteHkWebItem({
-        store,
-        periodMonth: activeMonth,
-        itemCode: deleteItemCode,
-        forceWithMovements,
-      });
-      if (res.ok) {
-        setFeedback({ ok: res.message });
-        setDeleteItemCode("");
-        setConfirmDeleteItem(false);
-        setDeleteHasMovements(null);
-        setShowItemModal(false);
-        router.refresh();
-      } else {
-        if (res.hasMovementsCount && res.hasMovementsCount > 0) {
-          setDeleteHasMovements(res.hasMovementsCount);
-        }
-        setFeedback({ error: res.error });
+        setHistoryModalError(res.error);
       }
     });
   }
 
   function handleSaveItem(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeMonth) return;
-    setFeedback(null);
+    if (!activeMonth || !itemEditor || isPeriodLocked) return;
+    if (itemEditor.mode === "update" && !canModifyRecords) return;
+    setItemModalError(null);
 
-    const expectedVersion =
-      itemMode === "edit" && editItemCode
-        ? (webMeta.itemVersions[`${activeMonth}|${editItemCode}`] ?? null)
-        : null;
+    if (itemEditor.mode === "update") {
+      const noteErr = validateChangeNote(itemEditor.changeNote, "Catatan / alasan perubahan");
+      if (noteErr) {
+        setItemModalError(noteErr);
+        return;
+      }
+    } else if (itemEditor.changeNote.trim().length > 300) {
+      setItemModalError("Catatan penambahan barang maksimal 300 karakter.");
+      return;
+    }
 
     startTransition(async () => {
       const res = await saveHkWebItem({
         store,
         periodMonth: activeMonth,
-        itemCode: itemMode === "edit" ? editItemCode : itemCodeInput,
-        itemName: itemNameInput,
-        unit: itemUnitInput,
-        stockAwal: Number(itemStockAwalInput || 0),
-        averagePrice: itemPriceInput.trim() === "" ? null : Number(itemPriceInput),
-        expectedVersion,
+        mode: itemEditor.mode,
+        itemCode: itemEditor.itemCode,
+        itemName: itemEditor.itemName,
+        unit: itemEditor.unit,
+        stockAwal: Number(itemEditor.stockAwal || 0),
+        averagePrice: itemEditor.averagePrice.trim() === "" ? null : Number(itemEditor.averagePrice),
+        expectedVersion: itemEditor.mode === "update" ? itemEditor.expectedVersion : null,
+        changeNote: itemEditor.changeNote.trim() || null,
       });
       if (res.ok) {
         setFeedback({ ok: res.message });
-        if (itemMode === "new") {
-          setItemCodeInput("");
-          setItemNameInput("");
-          setItemUnitInput("Pcs");
-          setItemStockAwalInput("0");
-          setItemPriceInput("");
-        }
-        setShowItemModal(false);
+        setItemModalError(null);
+        setItemEditor(null);
         router.refresh();
       } else {
-        setFeedback({ error: res.error });
+        setItemModalError(res.error);
+      }
+    });
+  }
+
+  function handleDeleteEditedItem(forceWithMovements = false) {
+    if (!activeMonth || !itemEditor || itemEditor.mode !== "update" || !canModifyRecords) return;
+    setItemModalError(null);
+    const noteErr = validateChangeNote(itemEditor.deleteReason, "Alasan penghapusan barang");
+    if (noteErr) {
+      setItemModalError(noteErr);
+      return;
+    }
+
+    startTransition(async () => {
+      const res = await deleteHkWebItem({
+        store,
+        periodMonth: activeMonth,
+        itemCode: itemEditor.itemCode,
+        forceWithMovements,
+        changeNote: itemEditor.deleteReason.trim(),
+      });
+      if (res.ok) {
+        setFeedback({ ok: res.message });
+        setItemModalError(null);
+        setItemEditor(null);
+        router.refresh();
+      } else {
+        if (res.hasMovementsCount && res.hasMovementsCount > 0) {
+          setItemEditor((prev) =>
+            prev ? { ...prev, deleteHasMovements: res.hasMovementsCount ?? null } : prev,
+          );
+        }
+        setItemModalError(res.error);
       }
     });
   }
@@ -570,19 +741,29 @@ export function HkDailyInput({
       {!isFullscreen && feedback?.ok && (
         <div
           role="status"
-          className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-base font-bold text-emerald-800"
+          className="flex items-center justify-between gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-base font-bold text-emerald-800"
         >
-          <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden />
-          {feedback.ok}
+          <span className="flex items-center gap-2.5">
+            <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden />
+            {feedback.ok}
+          </span>
+          <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup pesan">
+            <X className="h-5 w-5" aria-hidden />
+          </button>
         </div>
       )}
       {!isFullscreen && feedback?.error && (
         <div
           role="alert"
-          className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-base font-bold text-rose-800"
+          className="flex items-center justify-between gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-base font-bold text-rose-800"
         >
-          <AlertCircle className="h-5 w-5 shrink-0" aria-hidden />
-          {feedback.error}
+          <span className="flex items-center gap-2.5">
+            <AlertCircle className="h-5 w-5 shrink-0" aria-hidden />
+            {feedback.error}
+          </span>
+          <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup pesan">
+            <X className="h-5 w-5" aria-hidden />
+          </button>
         </div>
       )}
 
@@ -614,6 +795,14 @@ export function HkDailyInput({
                     {pullingSheet ? `Menarik ${monthShortId(prevSheetMonth)}...` : `Tarik Final ${monthShortId(prevSheetMonth)}`}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowAuditModal(true)}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
+                >
+                  <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
+                  {`Log Permanen (${auditCount})`}
+                </button>
                 {firstWebMonth && (
                   <button
                     type="button"
@@ -627,6 +816,53 @@ export function HkDailyInput({
             </div>
           </div>
         )
+      ) : isPeriodLocked && periodWindow ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Lock className="mt-1 h-6 w-6 shrink-0 text-slate-600" aria-hidden />
+              <div>
+                <h3 className="text-xl font-bold text-slate-900">
+                  {activeMonth ? `${monthNameId(activeMonth)} sudah terkunci (tutup periode)` : "Periode terkunci"}
+                </h3>
+                <p className="mt-1 text-base text-slate-600">
+                  {`Masa tenggang backdate ${STOCK_BACKDATE_GRACE_DAYS} hari untuk ${activeMonth ? monthNameId(activeMonth) : "periode ini"} berakhir pada ${formatDateID(periodWindow.graceDeadline)}. Catatan masuk/keluar, penambahan barang, dan koreksi periode ini dikunci agar stok akhir tutup buku tetap utuh.`}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryScope("month");
+                  setHistoryModalError(null);
+                  setShowHistoryModal(true);
+                }}
+                className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
+              >
+                <History className="h-5 w-5 text-navy-700" aria-hidden />
+                {`Riwayat (${movements.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAuditModal(true)}
+                className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
+              >
+                <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
+                {`Log Permanen (${auditCount})`}
+              </button>
+              {firstWebMonth && firstWebMonth !== activeMonth && (
+                <button
+                  type="button"
+                  onClick={() => router.push(`/data-sheets?tab=${activeTab}&hk=${firstWebMonth}`, { scroll: false })}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2.5 text-base font-bold text-white hover:bg-navy-900"
+                >
+                  Pindah ke {monthNameId(firstWebMonth)}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       ) : (
         <div
           className={
@@ -648,21 +884,28 @@ export function HkDailyInput({
                     <span className="rounded-full bg-emerald-100 px-3.5 py-1 text-sm font-bold text-emerald-800">
                       {orderedItems.length} barang
                     </span>
+                    {periodWindow?.inputMinDate && periodWindow?.inputMaxDate && (
+                      <span className="rounded-full bg-blue-100 px-3 py-1 text-sm font-bold text-navy-900">
+                        {`Backdate maks ${STOCK_BACKDATE_GRACE_DAYS} hari (${formatDateID(periodWindow.inputMinDate)} - ${formatDateID(periodWindow.inputMaxDate)})`}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 text-base font-medium text-slate-600">
                     Stok awal diambil dari stok terakhir{" "}
-                    <strong className="text-slate-900">{prevEnd.full}</strong>. Untuk input hari berikutnya, klik tombol
-                    tanggal di bawah.
+                    <strong className="text-slate-900">{prevEnd.full}</strong>.{" "}
+                    {canModifyRecords
+                      ? "Klik ikon pensil di baris barang untuk edit atau opname; setiap perubahan tercatat di Log Permanen."
+                      : "Tambah barang baru dan input masuk/keluar tersedia di sini; akses edit/hapus data tersimpan khusus akun Trian, Demon, dan Farras."}
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {prevSheetMonth && (
                     <button
                       type="button"
                       disabled={pending || pullingSheet}
                       onClick={handlePullPreviousSheet}
-                      title={`Tarik ulang Google Sheet ${monthNameId(prevSheetMonth)} lalu perbarui Stok ${prevEnd.short} tanpa menghapus catatan harian bulan ini`}
+                      title={`Tarik ulang Google Sheet ${monthNameId(prevSheetMonth)} lalu perbarui Stok ${prevEnd.short} untuk barang yang belum di-opname manual`}
                       className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-blue-300 bg-blue-50 px-4 py-2.5 text-base font-bold text-navy-900 hover:bg-blue-100 disabled:opacity-50"
                     >
                       <RefreshCw className={`h-5 w-5 text-blue-700 ${pullingSheet ? "animate-spin" : ""}`} aria-hidden />
@@ -673,19 +916,33 @@ export function HkDailyInput({
                   )}
                   <button
                     type="button"
-                    onClick={() => setShowItemModal(true)}
-                    className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
+                    disabled={pending || !webMeta.schemaReady}
+                    onClick={openAddItemModal}
+                    className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-base font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
-                    <PackagePlus className="h-5 w-5 text-navy-700" aria-hidden />
-                    Barang / Opname
+                    <Plus className="h-5 w-5" aria-hidden />
+                    Tambah Barang
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowHistoryModal(true)}
+                    onClick={() => {
+                      setHistoryModalError(null);
+                      setShowHistoryModal(true);
+                    }}
+                    title={`Riwayat transaksi harian (${dayHistoryCount} di tanggal ini, ${movements.length} di bulan ini)`}
                     className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
                   >
                     <History className="h-5 w-5 text-navy-700" aria-hidden />
                     {`Riwayat (${dayHistoryCount})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAuditModal(true)}
+                    title="Lihat log audit permanen (tidak dapat dihapus lewat aplikasi)"
+                    className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
+                  >
+                    <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
+                    {`Log Permanen (${auditCount})`}
                   </button>
                   <button
                     type="button"
@@ -740,6 +997,18 @@ export function HkDailyInput({
                 </div>
               )}
 
+              {inEndOfPeriodGrace && periodWindow && periodWindow.inputMinDate && periodWindow.inputMaxDate && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden />
+                  <span>
+                    {`Masa Tenggang ${STOCK_BACKDATE_GRACE_DAYS} Hari: ${activeMonth ? monthNameId(activeMonth) : "bulan ini"} masih terbuka untuk backdate ${formatDateID(periodWindow.inputMinDate)} s.d. ${formatDateID(periodWindow.inputMaxDate)}, lalu terkunci otomatis mulai ${formatDateID(periodWindow.locksOn)}.`}
+                  </span>
+                </div>
+              )}
+
               {/* Baris 2: Pemilih tanggal besar, pencarian besar, dan filter */}
               <div className="flex flex-wrap items-center gap-3">
                 <div className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 p-1.5">
@@ -748,7 +1017,11 @@ export function HkDailyInput({
                     disabled={!prevDate}
                     onClick={() => prevDate && setMovementDate(prevDate)}
                     aria-label="Tanggal sebelumnya"
-                    title={prevDate ? `Pindah ke ${formatDateID(prevDate)}` : "Sudah di tanggal pertama bulan ini"}
+                    title={
+                      prevDate
+                        ? `Pindah ke ${formatDateID(prevDate)}`
+                        : `Sudah di batas backdate ${STOCK_BACKDATE_GRACE_DAYS} hari (${formatDateID(inputMinDate)})`
+                    }
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-base font-bold text-slate-800 shadow-sm hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ChevronLeft className="h-5 w-5" aria-hidden />
@@ -759,10 +1032,12 @@ export function HkDailyInput({
                     <input
                       type="date"
                       value={movementDate}
-                      min={bounds.min}
-                      max={bounds.max}
+                      min={inputMinDate}
+                      max={inputMaxDate}
                       aria-label="Tanggal input stok"
-                      onChange={(e) => setMovementDate(e.target.value)}
+                      onChange={(e) => {
+                        if (e.target.value) setMovementDate(e.target.value);
+                      }}
                       className="min-h-11 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-lg font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
                     />
                   </label>
@@ -771,7 +1046,11 @@ export function HkDailyInput({
                     disabled={!nextDate}
                     onClick={() => nextDate && setMovementDate(nextDate)}
                     aria-label="Tanggal berikutnya"
-                    title={nextDate ? `Pindah ke ${formatDateID(nextDate)}` : "Sudah di tanggal terakhir bulan ini"}
+                    title={
+                      nextDate
+                        ? `Pindah ke ${formatDateID(nextDate)}`
+                        : `Sudah di batas tanggal terbaru (${formatDateID(inputMaxDate)})`
+                    }
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-base font-bold text-slate-800 shadow-sm hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <span className="hidden sm:inline">Tgl Berikutnya</span>
@@ -857,19 +1136,19 @@ export function HkDailyInput({
                 </div>
               ) : (
                 <>
-                  {/* Tampilan Desktop: Tabel Vertikal Lebar Penuh & Huruf Besar */}
-                  <table className="hidden w-full table-fixed border-collapse text-left md:table">
+                  {/* Tampilan Desktop: Tabel Vertikal Lebar Penuh, Ikon Pensil per Baris & Kolom Catatan Selalu Terlihat */}
+                  <table className="hidden min-w-[1120px] w-full table-fixed border-collapse text-left md:table">
                     <thead className="sticky top-0 z-20 border-b-2 border-slate-200 bg-slate-100">
                       <tr className="divide-x divide-slate-200">
-                        <th className="w-16 !px-3 !py-3.5 text-center !text-sm !font-bold">No</th>
+                        <th className="w-14 !px-3 !py-3.5 text-center !text-sm !font-bold">No</th>
                         <th className="w-[27%] !px-4 !py-3.5 !text-sm !font-bold">Nama Barang</th>
-                        <th className="w-32 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
-                        <th className="w-32 !px-3 !py-3.5 text-right !text-sm !font-bold">Sisa Skrg</th>
-                        <th className="w-32 !px-3 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">Masuk</th>
-                        <th className="w-32 !px-3 !py-3.5 text-center !text-sm !font-bold !text-rose-800">Keluar</th>
-                        <th className="w-[260px] !px-3 !py-3.5 !text-sm !font-bold">Dipakai di mana</th>
-                        <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">Akhir</th>
-                        <th className="hidden w-52 !px-3 !py-3.5 !text-sm !font-bold xl:table-cell">Catatan</th>
+                        <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
+                        <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">Sisa Skrg</th>
+                        <th className="w-28 !px-3 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">Masuk</th>
+                        <th className="w-28 !px-3 !py-3.5 text-center !text-sm !font-bold !text-rose-800">Keluar</th>
+                        <th className="w-[240px] !px-3 !py-3.5 !text-sm !font-bold">Dipakai di mana</th>
+                        <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Akhir</th>
+                        <th className="w-48 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -890,6 +1169,20 @@ export function HkDailyInput({
                           storeLocations.includes(d.selectedLocations[0]);
                         const multiOpen = multiLocCode === item.item_code;
                         const savedToday = savedDayTotalsByCode.get(item.item_code);
+                        const isLockedOpname = Boolean(
+                          activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
+                        );
+                        const isLockedPrice = Boolean(
+                          activeMonth && webMeta.lockedPrices?.[`${activeMonth}|${item.item_code}`],
+                        );
+                        const lockBadgeLabel =
+                          isLockedOpname && isLockedPrice
+                            ? "Opname & Harga"
+                            : isLockedOpname
+                              ? "Opname"
+                              : isLockedPrice
+                                ? "Harga"
+                                : null;
 
                         return (
                           <tr
@@ -906,18 +1199,45 @@ export function HkDailyInput({
                               {globalNo}
                             </td>
                             <td className="px-4 py-3.5 align-middle">
-                              <p className="text-lg font-bold leading-snug text-slate-900">{item.item_name}</p>
-                              <p className="mt-1 text-sm font-medium text-slate-600">
-                                {item.item_code}
-                                {item.unit ? ` · ${item.unit}` : ""}
-                                {savedToday ? (
-                                  <span className="ml-2 rounded bg-blue-100 px-2 py-0.5 text-sm font-bold text-blue-800">
-                                    Tercatat {formatDateID(movementDate)}:
-                                    {savedToday.qtyIn > 0 ? ` +${fmtQty(savedToday.qtyIn)}` : ""}
-                                    {savedToday.qtyOut > 0 ? ` -${fmtQty(savedToday.qtyOut)}` : ""}
-                                  </span>
-                                ) : null}
-                              </p>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-lg font-bold leading-snug text-slate-900">{item.item_name}</p>
+                                  <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm font-medium text-slate-600">
+                                    <span>
+                                      {item.item_code}
+                                      {item.unit ? ` · ${item.unit}` : ""}
+                                    </span>
+                                    {lockBadgeLabel && (
+                                      <span
+                                        title="Nilai yang dikoreksi manual di web terlindungi dari timpaan tarikan Google Sheet"
+                                        className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900"
+                                      >
+                                        <Lock className="h-3 w-3" aria-hidden />
+                                        {lockBadgeLabel}
+                                      </span>
+                                    )}
+                                    {savedToday ? (
+                                      <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
+                                        Tercatat {formatDateID(movementDate)}:
+                                        {savedToday.qtyIn > 0 ? ` +${fmtQty(savedToday.qtyIn)}` : ""}
+                                        {savedToday.qtyOut > 0 ? ` -${fmtQty(savedToday.qtyOut)}` : ""}
+                                      </span>
+                                    ) : null}
+                                  </p>
+                                </div>
+                                {canModifyRecords && (
+                                  <button
+                                    type="button"
+                                    disabled={pending || !webMeta.schemaReady}
+                                    onClick={() => openEditItemModal(item)}
+                                    aria-label={`Edit barang ${item.item_name}`}
+                                    title="Edit data / opname barang ini"
+                                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-navy-700 hover:bg-navy-50 hover:text-navy-800 disabled:opacity-40"
+                                  >
+                                    <Pencil className="h-4 w-4" aria-hidden />
+                                  </button>
+                                )}
+                              </div>
                             </td>
                             <td className="px-3 py-3.5 text-right align-middle tabular-nums">
                               <span className="text-xl font-bold text-slate-700">{fmtQty(openingStock)}</span>
@@ -947,7 +1267,7 @@ export function HkDailyInput({
                                 onChange={(e) => patchDraft(item.item_code, { qtyIn: e.target.value })}
                                 placeholder="0"
                                 aria-label={`Masuk ${item.item_name}`}
-                                className={`min-h-12 w-full rounded-xl border px-3.5 py-2 text-right text-xl font-bold tabular-nums focus:outline-none ${
+                                className={`min-h-12 w-full rounded-xl border px-3 py-2 text-right text-xl font-bold tabular-nums focus:outline-none ${
                                   qtyInNum > 0
                                     ? "border-emerald-500 bg-emerald-50 text-emerald-900"
                                     : "border-slate-300 bg-white text-slate-900 focus:border-emerald-600"
@@ -964,7 +1284,7 @@ export function HkDailyInput({
                                 onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
                                 placeholder="0"
                                 aria-label={`Keluar ${item.item_name}`}
-                                className={`min-h-12 w-full rounded-xl border px-3.5 py-2 text-right text-xl font-bold tabular-nums focus:outline-none ${
+                                className={`min-h-12 w-full rounded-xl border px-3 py-2 text-right text-xl font-bold tabular-nums focus:outline-none ${
                                   qtyOutNum > 0
                                     ? "border-rose-500 bg-rose-50 text-rose-900"
                                     : "border-slate-300 bg-white text-slate-900 focus:border-rose-600"
@@ -1058,15 +1378,16 @@ export function HkDailyInput({
                                 <span className="block text-sm font-bold text-amber-700">Minus</span>
                               )}
                             </td>
-                            <td className="hidden px-2.5 py-2.5 align-middle xl:table-cell">
+                            <td className="px-2.5 py-2.5 align-middle">
                               <div className="flex items-center gap-1.5">
                                 <input
                                   type="text"
+                                  maxLength={200}
                                   value={d.note}
                                   onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
                                   placeholder="Catatan..."
                                   aria-label={`Catatan ${item.item_name}`}
-                                  className="min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-800 focus:border-blue-600 focus:outline-none"
+                                  className="min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-800 focus:border-blue-600 focus:outline-none"
                                 />
                                 {isFilled && (
                                   <button
@@ -1086,7 +1407,7 @@ export function HkDailyInput({
                     </tbody>
                   </table>
 
-                  {/* Tampilan Ponsel: Kartu Vertikal Besar */}
+                  {/* Tampilan Ponsel: Kartu Vertikal Besar dengan Ikon Pensil & Catatan */}
                   <div className="divide-y divide-slate-200 md:hidden">
                     {paged.pageItems.map((item, idx) => {
                       const globalNo = paged.startIndex + idx;
@@ -1099,25 +1420,72 @@ export function HkDailyInput({
                       const preview = computeItemPreviewStock(currentStock, qtyInNum, qtyOutNum);
                       const combinedLoc = formatLocationsSelection(d.selectedLocations, d.customLocation);
                       const missingLoc = qtyOutNum > 0 && !combinedLoc;
+                      const savedToday = savedDayTotalsByCode.get(item.item_code);
+                      const isLockedOpname = Boolean(
+                        activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
+                      );
+                      const isLockedPrice = Boolean(
+                        activeMonth && webMeta.lockedPrices?.[`${activeMonth}|${item.item_code}`],
+                      );
+                      const lockBadgeLabel =
+                        isLockedOpname && isLockedPrice
+                          ? "Opname & Harga"
+                          : isLockedOpname
+                            ? "Opname"
+                            : isLockedPrice
+                              ? "Harga"
+                              : null;
 
                       return (
                         <div key={item.item_code} className={`p-4 ${isFilled ? "bg-blue-50/70" : "bg-white"}`}>
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <p className="text-lg font-bold text-slate-900">
-                                {globalNo}. {item.item_name}
+                              <div className="flex items-center gap-2">
+                                <p className="text-lg font-bold text-slate-900">
+                                  {globalNo}. {item.item_name}
+                                </p>
+                                {canModifyRecords && (
+                                  <button
+                                    type="button"
+                                    disabled={pending || !webMeta.schemaReady}
+                                    onClick={() => openEditItemModal(item)}
+                                    aria-label={`Edit barang ${item.item_name}`}
+                                    title="Edit data / opname barang ini"
+                                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-navy-700 hover:text-navy-800 disabled:opacity-40"
+                                  >
+                                    <Pencil className="h-4 w-4" aria-hidden />
+                                  </button>
+                                )}
+                              </div>
+                              <p className="flex flex-wrap items-center gap-1.5 text-sm text-slate-600">
+                                <span>
+                                  {item.item_code}
+                                  {item.unit ? ` · ${item.unit}` : ""} · {`Stok ${prevEnd.short}: ${fmtQty(openingStock)}`}
+                                </span>
+                                {lockBadgeLabel && (
+                                  <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                                    <Lock className="h-3 w-3" aria-hidden />
+                                    {lockBadgeLabel}
+                                  </span>
+                                )}
                               </p>
-                              <p className="text-sm text-slate-600">
-                                {item.item_code}
-                                {item.unit ? ` · ${item.unit}` : ""} · {`Stok ${prevEnd.short}: ${fmtQty(openingStock)}`}
-                              </p>
+                              {savedToday && (
+                                <span className="mt-1 inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
+                                  Tercatat {formatDateID(movementDate)}:
+                                  {savedToday.qtyIn > 0 ? ` +${fmtQty(savedToday.qtyIn)}` : ""}
+                                  {savedToday.qtyOut > 0 ? ` -${fmtQty(savedToday.qtyOut)}` : ""}
+                                </span>
+                              )}
                             </div>
                             <div className="shrink-0 text-right tabular-nums">
                               <p className="text-sm text-slate-500">Sisa Skrg</p>
-                              <p className="text-lg font-extrabold text-slate-900">
+                              <p className={`text-lg font-extrabold ${isFilled && preview.willBeNegative ? "text-amber-700" : "text-slate-900"}`}>
                                 {fmtQty(currentStock)}
                                 {isFilled ? ` -> ${fmtQty(preview.nextClosing)}` : ""}
                               </p>
+                              {isFilled && preview.willBeNegative && (
+                                <span className="block text-xs font-bold text-amber-700">Minus</span>
+                              )}
                             </div>
                           </div>
 
@@ -1183,6 +1551,28 @@ export function HkDailyInput({
                               />
                             </div>
                           )}
+
+                          <div className="mt-3 flex items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={200}
+                              value={d.note}
+                              onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
+                              placeholder="Catatan transaksi (opsional)..."
+                              aria-label={`Catatan ${item.item_name}`}
+                              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-800 focus:border-blue-600 focus:outline-none"
+                            />
+                            {isFilled && (
+                              <button
+                                type="button"
+                                onClick={() => clearDraftRow(item.item_code)}
+                                aria-label={`Kosongkan baris ${item.item_name}`}
+                                className="inline-flex min-h-11 shrink-0 items-center rounded-xl border border-slate-300 bg-white px-3 text-slate-600"
+                              >
+                                <X className="h-5 w-5" aria-hidden />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -1191,6 +1581,49 @@ export function HkDailyInput({
               )}
             </div>
           </div>
+
+          {/* Konfirmasi sebelum menyimpan stok yang menghasilkan sisa minus */}
+          {pendingNegativeConfirm && negativeEntries.length > 0 && (
+            <div
+              role="alert"
+              className="shrink-0 border-t-2 border-amber-300 bg-amber-50 px-5 py-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-amber-950">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
+                  <div>
+                    <p className="text-base font-bold">
+                      {`Perhatian: ${negativeEntries.length} barang akan menjadi stok MINUS setelah disimpan`}
+                    </p>
+                    <p className="mt-1 text-sm text-amber-900">
+                      {negativeEntries
+                        .slice(0, 5)
+                        .map((e) => `${e.itemName} (${fmtQty(e.currentStock)} -> ${fmtQty(e.nextClosing)} ${e.unit ?? ""})`)
+                        .join(", ")}
+                      {negativeEntries.length > 5 ? `, dan ${negativeEntries.length - 5} barang lain` : ""}. Periksa apakah salah ketik angka Keluar.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingNegativeConfirm(false)}
+                    className="min-h-11 rounded-xl border border-amber-400 bg-white px-4 py-2 text-sm font-bold text-amber-950 hover:bg-amber-100"
+                  >
+                    Periksa Kembali
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => handleSaveAll(true)}
+                    className="min-h-11 rounded-xl bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                  >
+                    {pending ? "Menyimpan..." : "Tetap Simpan (Stok Minus)"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Bilah bawah: Pagination 50 item/halaman + tombol Simpan selalu terlihat */}
           <div className="shrink-0 border-t border-slate-200 bg-white px-5 py-3.5 shadow-sm">
@@ -1260,6 +1693,7 @@ export function HkDailyInput({
                     onClick={() => {
                       setDrafts({});
                       setMultiLocCode(null);
+                      setPendingNegativeConfirm(false);
                     }}
                     className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                   >
@@ -1269,8 +1703,8 @@ export function HkDailyInput({
                 )}
                 <button
                   type="button"
-                  disabled={pending || !webMeta.schemaReady || filledEntries.length === 0}
-                  onClick={handleSaveAll}
+                  disabled={pending || !webMeta.schemaReady || (filledEntries.length === 0 && invalidNegativeInputs.length === 0)}
+                  onClick={() => handleSaveAll(false)}
                   className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-6 py-2.5 text-lg font-bold text-white hover:bg-navy-900 disabled:opacity-50"
                 >
                   <Save className="h-5 w-5" aria-hidden />
@@ -1299,18 +1733,41 @@ export function HkDailyInput({
               <div>
                 <h3 className="text-xl font-bold text-slate-900">{`Riwayat Catatan Harian (${storeShort})`}</h3>
                 <p className="text-base text-slate-600">
-                  Menampilkan {filteredHistory.length} transaksi. Salah ketik bisa langsung diubah atau dihapus.
+                  {canModifyRecords
+                    ? `Menampilkan ${filteredHistory.length} transaksi. Setiap ubah atau hapus wajib menyertakan alasan dan tersimpan ke Log Permanen.`
+                    : `Menampilkan ${filteredHistory.length} transaksi tersimpan (baca saja; perubahan atau penghapusan khusus akun Trian, Demon, dan Farras).`}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowHistoryModal(false)}
+                onClick={() => {
+                  setShowHistoryModal(false);
+                  setHistoryModalError(null);
+                  setEditing(null);
+                  setConfirmDeleteId(null);
+                  setDeleteMovementReason("");
+                }}
                 aria-label="Tutup riwayat"
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               >
                 <X className="h-6 w-6" aria-hidden />
               </button>
             </div>
+
+            {historyModalError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-6 py-3 text-sm font-bold text-rose-800"
+              >
+                <span className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
+                  {historyModalError}
+                </span>
+                <button type="button" onClick={() => setHistoryModalError(null)} aria-label="Tutup galat">
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50 px-6 py-3.5">
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1">
@@ -1321,7 +1778,7 @@ export function HkDailyInput({
                     historyScope === "day" ? "bg-navy-800 text-white" : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  Tanggal {formatDateID(movementDate)}
+                  Tanggal {formatDateID(movementDate)} ({dayHistoryCount})
                 </button>
                 <button
                   type="button"
@@ -1330,7 +1787,7 @@ export function HkDailyInput({
                     historyScope === "month" ? "bg-navy-800 text-white" : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  Semua bulan ini
+                  Semua bulan ini ({movements.length})
                 </button>
               </div>
               <input
@@ -1343,7 +1800,7 @@ export function HkDailyInput({
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 py-4">
-              {editing && (
+              {editing && canModifyRecords && (
                 <form onSubmit={handleSaveEdit} className="mb-4 rounded-xl border border-blue-200 bg-blue-50/70 p-4">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-lg font-bold text-navy-900">Ubah catatan: {editing.itemName}</p>
@@ -1363,7 +1820,7 @@ export function HkDailyInput({
                         type="date"
                         value={editing.movementDate}
                         min={bounds.min}
-                        max={bounds.max}
+                        max={editMaxDate}
                         onChange={(e) => setEditing({ ...editing, movementDate: e.target.value })}
                         className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base"
                       />
@@ -1429,11 +1886,25 @@ export function HkDailyInput({
                   )}
                   <input
                     type="text"
+                    maxLength={200}
                     value={editing.note}
                     onChange={(e) => setEditing({ ...editing, note: e.target.value })}
-                    placeholder="Catatan (opsional)"
+                    placeholder="Catatan baris transaksi (opsional)"
                     className="mt-3 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base"
                   />
+                  <label className="mt-3 block text-sm font-bold text-navy-900">
+                    Alasan / Catatan Perubahan (Wajib untuk Log Permanen)
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={300}
+                      value={editing.changeNote}
+                      onChange={(e) => setEditing({ ...editing, changeNote: e.target.value })}
+                      placeholder="Contoh: Koreksi jumlah keluar sesuai bon gudang"
+                      className="mt-1 min-h-11 w-full rounded-lg border border-blue-300 bg-white px-3.5 py-2 text-base"
+                    />
+                  </label>
                   <div className="mt-3 flex justify-end gap-2">
                     <button
                       type="button"
@@ -1464,67 +1935,91 @@ export function HkDailyInput({
                     const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
                     const rowKey = m.id ?? `${m.movement_date}-${m.item_code}-${idx}`;
                     return (
-                      <div key={rowKey} className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-base">
-                        <div className="min-w-0">
-                          <p className="text-lg font-bold text-slate-900">
-                            {item?.item_name ?? m.item_code}{" "}
-                            <span className="text-sm font-normal text-slate-500">({m.item_code})</span>
-                          </p>
-                          <p className="mt-0.5 text-base text-slate-600">
-                            {formatDateID(m.movement_date)}
-                            {m.qty_in ? (
-                              <span className="ml-2 font-bold text-emerald-700">
-                                +{fmtQty(m.qty_in)} {item?.unit ?? ""} masuk
-                              </span>
-                            ) : null}
-                            {m.qty_out ? (
-                              <span className="ml-2 font-bold text-rose-700">
-                                -{fmtQty(m.qty_out)} {item?.unit ?? ""} keluar ({m.location ?? "Lokasi tidak diisi"})
-                              </span>
-                            ) : null}
-                            {note ? <span className="ml-2 text-slate-500">· {note}</span> : null}
-                          </p>
-                        </div>
-                        {m.id && (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={pending}
-                              onClick={() => startEditMovement(m)}
-                              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-base font-semibold text-slate-700 hover:bg-slate-50"
-                            >
-                              <Edit3 className="h-4 w-4" aria-hidden />
-                              Edit
-                            </button>
-                            {confirmDeleteId === m.id ? (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={pending}
-                                  onClick={() => handleDeleteMovement(m.id!)}
-                                  className="inline-flex min-h-11 items-center rounded-lg bg-rose-700 px-3.5 py-2 text-base font-bold text-white hover:bg-rose-800"
-                                >
-                                  Yakin hapus?
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="inline-flex min-h-11 items-center rounded-lg border border-slate-200 px-3 py-2 text-base text-slate-600"
-                                >
-                                  Batal
-                                </button>
-                              </>
-                            ) : (
+                      <div key={rowKey} className="space-y-2 py-3.5 text-base">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-lg font-bold text-slate-900">
+                              {item?.item_name ?? m.item_code}{" "}
+                              <span className="text-sm font-normal text-slate-500">({m.item_code})</span>
+                            </p>
+                            <p className="mt-0.5 text-base text-slate-600">
+                              {formatDateID(m.movement_date)}
+                              {m.qty_in ? (
+                                <span className="ml-2 font-bold text-emerald-700">
+                                  +{fmtQty(m.qty_in)} {item?.unit ?? ""} masuk
+                                </span>
+                              ) : null}
+                              {m.qty_out ? (
+                                <span className="ml-2 font-bold text-rose-700">
+                                  -{fmtQty(m.qty_out)} {item?.unit ?? ""} keluar ({m.location ?? "Lokasi tidak diisi"})
+                                </span>
+                              ) : null}
+                              {note ? <span className="ml-2 text-slate-500">· {note}</span> : null}
+                            </p>
+                          </div>
+                          {m.id && canModifyRecords && (
+                            <div className="flex items-center gap-2">
                               <button
                                 type="button"
                                 disabled={pending}
-                                onClick={() => setConfirmDeleteId(m.id!)}
+                                onClick={() => startEditMovement(m)}
+                                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-base font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <Edit3 className="h-4 w-4" aria-hidden />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() => {
+                                  setConfirmDeleteId(confirmDeleteId === m.id ? null : m.id!);
+                                  setDeleteMovementReason("");
+                                  setHistoryModalError(null);
+                                }}
                                 className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-rose-200 px-3.5 py-2 text-base font-semibold text-rose-700 hover:bg-rose-50"
                               >
                                 <Trash2 className="h-4 w-4" aria-hidden />
                                 Hapus
                               </button>
-                            )}
+                            </div>
+                          )}
+                        </div>
+
+                        {m.id && canModifyRecords && confirmDeleteId === m.id && (
+                          <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5">
+                            <label className="block text-sm font-bold text-rose-900">
+                              Alasan penghapusan transaksi (Wajib untuk Log Permanen)
+                              <input
+                                type="text"
+                                required
+                                minLength={3}
+                                maxLength={300}
+                                value={deleteMovementReason}
+                                onChange={(e) => setDeleteMovementReason(e.target.value)}
+                                placeholder="Contoh: Input ganda / salah pilih tanggal"
+                                className="mt-1.5 min-h-10 w-full rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+                              />
+                            </label>
+                            <div className="mt-2.5 flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  setDeleteMovementReason("");
+                                }}
+                                className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pending || deleteMovementReason.trim().length < 3}
+                                onClick={() => handleDeleteMovement(m.id!)}
+                                className="min-h-10 rounded-lg bg-rose-700 px-4 py-1.5 text-sm font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                              >
+                                {pending ? "Menghapus..." : "Yakin Hapus Transaksi"}
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1537,20 +2032,38 @@ export function HkDailyInput({
         </div>
       )}
 
-      {/* Modal Tambah Barang Baru & Koreksi Stok Awal (Opname) */}
-      {showItemModal && isWebMonth && (
+      {/* Modal Tambah Barang Baru atau Edit / Opname Barang (dibuka langsung dari tombol + Tambah Barang atau ikon pensil pada baris) */}
+      {itemEditor && isWebMonth && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`Tambah Barang Baru atau Koreksi Stok Awal ${storeShort}`}
+          aria-label={
+            itemEditor.mode === "create"
+              ? `Tambah Barang Baru (${storeShort})`
+              : `Edit Barang / Opname (${storeShort})`
+          }
           className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4"
         >
-          <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
-              <h3 className="text-xl font-bold text-slate-900">{`Kelola Barang / Opname (${storeShort})`}</h3>
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="text-xl font-bold text-slate-900">
+                  {itemEditor.mode === "create"
+                    ? `Tambah Barang Baru (${storeShort})`
+                    : `Edit Barang / Opname (${storeShort})`}
+                </h3>
+                {itemEditor.mode === "update" && (
+                  <p className="mt-0.5 text-sm text-slate-600">
+                    {`Kode ${itemEditor.itemCode} · Sisa stok saat ini: ${fmtQty(itemEditor.currentClosing)} ${itemEditor.unit || ""}`.trim()}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setShowItemModal(false)}
+                onClick={() => {
+                  setItemEditor(null);
+                  setItemModalError(null);
+                }}
                 aria-label="Tutup formulir barang"
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               >
@@ -1558,241 +2071,240 @@ export function HkDailyInput({
               </button>
             </div>
 
-            <div className="space-y-4 p-6">
-              <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setItemMode("new");
-                    setEditItemCode("");
-                    setItemCodeInput("");
-                    setItemNameInput("");
-                    setItemUnitInput("Pcs");
-                    setItemStockAwalInput("0");
-                    setItemPriceInput("");
-                    setDeleteHasMovements(null);
-                    setConfirmDeleteItem(false);
-                  }}
-                  className={`rounded-md px-4 py-2.5 text-base font-bold ${
-                    itemMode === "new" ? "bg-navy-800 text-white" : "text-slate-600"
-                  }`}
-                >
-                  Tambah Barang Baru
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setItemMode("edit");
-                    setDeleteHasMovements(null);
-                    setConfirmDeleteItem(false);
-                  }}
-                  className={`rounded-md px-4 py-2.5 text-base font-bold ${
-                    itemMode === "edit" ? "bg-navy-800 text-white" : "text-slate-600"
-                  }`}
-                >
-                  Koreksi Stok Awal / Harga
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setItemMode("delete");
-                    setDeleteHasMovements(null);
-                    setConfirmDeleteItem(false);
-                  }}
-                  className={`rounded-md px-4 py-2.5 text-base font-bold ${
-                    itemMode === "delete" ? "bg-rose-700 text-white" : "text-rose-700 hover:bg-rose-50"
-                  }`}
-                >
-                  Hapus Barang
+            {itemModalError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-6 py-3 text-sm font-bold text-rose-800"
+              >
+                <span className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
+                  {itemModalError}
+                </span>
+                <button type="button" onClick={() => setItemModalError(null)} aria-label="Tutup galat">
+                  <X className="h-4 w-4" aria-hidden />
                 </button>
               </div>
+            )}
 
-              {itemMode === "delete" ? (
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-base font-bold text-slate-700">Pilih barang yang mau dihapus</label>
-                    <select
-                      value={deleteItemCode}
-                      onChange={(e) => {
-                        setDeleteItemCode(e.target.value);
-                        setConfirmDeleteItem(false);
-                        setDeleteHasMovements(null);
-                      }}
-                      className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base"
-                    >
-                      <option value="">-- Pilih barang --</option>
-                      {itemsByName.map((it) => (
-                        <option key={it.item_code} value={it.item_code}>
-                          {it.item_name} ({it.item_code}) · Sisa {fmtQty(it.stock_akhir)} {it.unit ?? ""}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {deleteItemCode && (
-                    <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 text-base text-rose-900">
-                      <p className="font-bold">
-                        Barang ini akan dihapus dari daftar {storeShort} bulan {activeMonth ? monthNameId(activeMonth) : "ini"}.
-                      </p>
-                      <p className="mt-1 text-sm text-rose-800">
-                        Arsip bulan sebelumnya (misal November) tetap aman dan tidak berubah.
-                      </p>
-                    </div>
-                  )}
-
-                  {deleteHasMovements !== null && deleteHasMovements > 0 && (
-                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
-                      <p className="font-bold">
-                        {`Barang ini sudah punya ${deleteHasMovements} catatan harian di bulan ini.`}
-                      </p>
-                      <p className="mt-1 text-sm">
-                        Kalau dilanjutkan, barang ini beserta semua catatan masuk/keluarnya di bulan ini ikut terhapus.
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap justify-end gap-2.5 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowItemModal(false)}
-                      className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-base font-semibold text-slate-700"
-                    >
-                      Batal
-                    </button>
-                    {deleteHasMovements !== null && deleteHasMovements > 0 ? (
-                      <button
-                        type="button"
-                        disabled={pending || !deleteItemCode}
-                        onClick={() => handleDeleteItem(true)}
-                        className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-rose-700 px-6 py-2.5 text-base font-bold text-white hover:bg-rose-800 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-5 w-5" aria-hidden />
-                        {pending ? "Menghapus..." : "Hapus Beserta Catatannya"}
-                      </button>
-                    ) : confirmDeleteItem ? (
-                      <button
-                        type="button"
-                        disabled={pending || !deleteItemCode}
-                        onClick={() => handleDeleteItem(false)}
-                        className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-rose-700 px-6 py-2.5 text-base font-bold text-white hover:bg-rose-800 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-5 w-5" aria-hidden />
-                        {pending ? "Menghapus..." : "Ya, Hapus Barang Ini"}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={pending || !deleteItemCode || !webMeta.schemaReady}
-                        onClick={() => setConfirmDeleteItem(true)}
-                        className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-rose-700 px-6 py-2.5 text-base font-bold text-white hover:bg-rose-800 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-5 w-5" aria-hidden />
-                        Hapus Barang
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <form onSubmit={handleSaveItem} className="space-y-4">
-
-              {itemMode === "edit" && (
-                <div>
-                  <label className="block text-base font-bold text-slate-700">Pilih barang yang mau dikoreksi</label>
-                  <select
-                    value={editItemCode}
-                    onChange={(e) => selectExistingItemForEdit(e.target.value)}
-                    className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base"
-                  >
-                    <option value="">-- Pilih barang --</option>
-                    {itemsByName.map((it) => (
-                      <option key={it.item_code} value={it.item_code}>
-                        {it.item_name} ({it.item_code}) · Awal {fmtQty(it.stock_awal)} · Akhir {fmtQty(it.stock_akhir)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
+            <form onSubmit={handleSaveItem} className="space-y-4 p-6">
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="text-base font-bold text-slate-700 sm:col-span-2">
                   Nama Barang
                   <input
                     type="text"
                     required
-                    value={itemNameInput}
-                    onChange={(e) => setItemNameInput(e.target.value)}
+                    minLength={2}
+                    value={itemEditor.itemName}
+                    onChange={(e) => setItemEditor({ ...itemEditor, itemName: e.target.value })}
                     placeholder="Contoh: Sabun Cair Kamar 500 ml"
-                    className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base"
+                    className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base font-medium"
                   />
                 </label>
+
                 <label className="text-base font-bold text-slate-700">
-                  Kode Barang {itemMode === "new" ? "(opsional)" : ""}
+                  Kode Barang {itemEditor.mode === "create" ? "(opsional)" : "(terkunci)"}
                   <input
                     type="text"
-                    disabled={itemMode === "edit"}
-                    value={itemCodeInput}
-                    onChange={(e) => setItemCodeInput(e.target.value)}
+                    disabled={itemEditor.mode === "update"}
+                    value={itemEditor.itemCode}
+                    onChange={(e) => setItemEditor({ ...itemEditor, itemCode: e.target.value })}
                     placeholder="Kosong = otomatis"
-                    className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base disabled:bg-slate-100"
+                    className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base disabled:bg-slate-100 disabled:text-slate-600"
                   />
                 </label>
+
                 <label className="text-base font-bold text-slate-700">
                   Satuan
                   <input
                     type="text"
-                    value={itemUnitInput}
-                    onChange={(e) => setItemUnitInput(e.target.value)}
+                    value={itemEditor.unit}
+                    onChange={(e) => setItemEditor({ ...itemEditor, unit: e.target.value })}
                     placeholder="Pcs / Pack / Carton"
                     className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base"
                   />
                 </label>
+
                 <label className="text-base font-bold text-slate-700">
                   {`Stok Awal (${prevEnd.short})`}
                   <input
                     type="number"
+                    min="0"
                     step="any"
-                    value={itemStockAwalInput}
-                    onChange={(e) => setItemStockAwalInput(e.target.value)}
+                    required
+                    value={itemEditor.stockAwal}
+                    onChange={(e) => setItemEditor({ ...itemEditor, stockAwal: e.target.value })}
                     className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-lg font-bold tabular-nums"
                   />
                 </label>
+
                 <label className="text-base font-bold text-slate-700">
-                  Harga Rata-rata per Satuan (Rp, opsional)
+                  Harga Rata-rata per Satuan (Rp)
                   <input
                     type="number"
                     min="0"
                     step="any"
-                    value={itemPriceInput}
-                    onChange={(e) => setItemPriceInput(e.target.value)}
-                    placeholder="Kosongkan jika belum ada harga"
+                    value={itemEditor.averagePrice}
+                    onChange={(e) => setItemEditor({ ...itemEditor, averagePrice: e.target.value })}
+                    placeholder="Opsional (Rp)"
                     className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-lg font-bold tabular-nums"
+                  />
+                </label>
+
+                <label className="text-base font-bold text-navy-900 sm:col-span-2">
+                  {itemEditor.mode === "update"
+                    ? "Catatan / Alasan Perubahan (Wajib untuk Log Permanen)"
+                    : "Catatan Penambahan (opsional, tercatat di Log Permanen)"}
+                  <input
+                    type="text"
+                    required={itemEditor.mode === "update"}
+                    minLength={itemEditor.mode === "update" ? 3 : undefined}
+                    maxLength={300}
+                    value={itemEditor.changeNote}
+                    onChange={(e) => setItemEditor({ ...itemEditor, changeNote: e.target.value })}
+                    placeholder={
+                      itemEditor.mode === "update"
+                        ? "Contoh: Koreksi hasil stock opname fisik 2 Des / update harga beli terbaru"
+                        : "Contoh: Barang baru dari pengadaan Desember"
+                    }
+                    className={`mt-1.5 min-h-12 w-full rounded-xl border px-3.5 py-2 text-base focus:outline-none ${
+                      itemEditor.mode === "update"
+                        ? "border-blue-300 bg-blue-50/40 focus:border-blue-600"
+                        : "border-slate-300 bg-white focus:border-blue-600"
+                    }`}
                   />
                 </label>
               </div>
 
-              <div className="flex justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowItemModal(false)}
-                  className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-base font-semibold text-slate-700"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={pending || !webMeta.schemaReady || (itemMode === "edit" && !editItemCode)}
-                  className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-6 py-2.5 text-base font-bold text-white hover:bg-navy-900 disabled:opacity-50"
-                >
-                  <Save className="h-5 w-5" aria-hidden />
-                  {itemMode === "new" ? "Simpan Barang Baru" : "Simpan Koreksi Barang"}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                {itemEditor.mode === "update" ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setItemEditor((prev) =>
+                        prev ? { ...prev, deleteExpanded: !prev.deleteExpanded, deleteHasMovements: null } : prev,
+                      )
+                    }
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-4 py-2 text-sm font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden />
+                    {itemEditor.deleteExpanded ? "Tutup Opsi Hapus" : "Hapus Barang Ini"}
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setItemEditor(null);
+                      setItemModalError(null);
+                    }}
+                    className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-base font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={pending || !webMeta.schemaReady}
+                    className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-6 py-2.5 text-base font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                  >
+                    <Save className="h-5 w-5" aria-hidden />
+                    {pending
+                      ? "Menyimpan..."
+                      : itemEditor.mode === "create"
+                        ? "Simpan Barang Baru"
+                        : "Simpan Perubahan"}
+                  </button>
+                </div>
               </div>
             </form>
-              )}
-            </div>
+
+            {/* Drawer Hapus Barang diletakkan di luar <form> edit agar menekan Enter pada alasan hapus tidak mengirim form simpan edit */}
+            {itemEditor.mode === "update" && itemEditor.deleteExpanded && (
+              <div className="border-t border-rose-200 px-6 pb-6 pt-4">
+                <div className="space-y-3 rounded-xl border border-rose-200 bg-rose-50/70 p-4">
+                  <p className="text-sm font-bold text-rose-900">
+                    {`Hapus "${itemEditor.itemName}" (${itemEditor.itemCode}) dari ${storeShort} bulan ${activeMonth ? monthNameId(activeMonth) : "ini"}?`}
+                  </p>
+                  <p className="text-xs text-rose-800">
+                    Arsip bulan sebelumnya tetap aman, barang yang dihapus tidak akan muncul kembali saat tarikan Google Sheet, dan penghapusan ini tercatat permanen di Log Audit.
+                  </p>
+
+                  {itemEditor.deleteHasMovements !== null && itemEditor.deleteHasMovements > 0 && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                      <p className="font-bold">
+                        {`Barang ini sudah punya ${itemEditor.deleteHasMovements} catatan harian di bulan ini.`}
+                      </p>
+                      <p className="mt-0.5 text-xs">
+                        Jika dilanjutkan, barang beserta seluruh catatan masuk/keluarnya di bulan ini ikut terhapus (dan tetap tersimpan rekam jejaknya di Log Permanen).
+                      </p>
+                    </div>
+                  )}
+
+                  <label className="block text-sm font-bold text-rose-900">
+                    Alasan Penghapusan Barang (Wajib untuk Log Permanen)
+                    <input
+                      type="text"
+                      minLength={3}
+                      maxLength={300}
+                      value={itemEditor.deleteReason}
+                      onChange={(e) => setItemEditor({ ...itemEditor, deleteReason: e.target.value })}
+                      placeholder="Contoh: Barang sudah tidak dipakai / duplikat kode"
+                      className="mt-1.5 min-h-11 w-full rounded-lg border border-rose-300 bg-white px-3 py-2 text-sm text-slate-900"
+                    />
+                  </label>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setItemEditor((prev) =>
+                          prev ? { ...prev, deleteExpanded: false, deleteHasMovements: null } : prev,
+                        )
+                      }
+                      className="min-h-10 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-sm font-semibold text-slate-700"
+                    >
+                      Batal
+                    </button>
+                    {itemEditor.deleteHasMovements !== null && itemEditor.deleteHasMovements > 0 ? (
+                      <button
+                        type="button"
+                        disabled={pending || itemEditor.deleteReason.trim().length < 3}
+                        onClick={() => handleDeleteEditedItem(true)}
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-rose-700 px-4 py-1.5 text-sm font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden />
+                        {pending ? "Menghapus..." : "Hapus Beserta Catatannya"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={pending || itemEditor.deleteReason.trim().length < 3}
+                        onClick={() => handleDeleteEditedItem(false)}
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-rose-700 px-4 py-1.5 text-sm font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden />
+                        {pending ? "Menghapus..." : "Ya, Hapus Barang Ini"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* Modal Log Perubahan Permanen */}
+      <AuditLogModal
+        open={showAuditModal}
+        onClose={() => setShowAuditModal(false)}
+        title={storeShort}
+        moduleKind="stock"
+        auditLogs={auditLogs}
+        periodKey={activeMonth}
+      />
     </div>
   );
 }

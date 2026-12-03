@@ -23,6 +23,17 @@ export const KNOWLEDGE_GRAPH_NAV_COOKIE = "sa-nav-knowledge-graph";
 /** The switch writes "1" for on and "0" for off; a missing or unknown value keeps the rail as it was before. */
 export const knowledgeGraphNavShown = (value: string | undefined): boolean => value === "1";
 
-export function visibleNavItems({ isAdmin, showKnowledgeGraph }: { isAdmin: boolean; showKnowledgeGraph: boolean }): NavItem[] {
+export function visibleNavItems({
+  isAdmin,
+  showKnowledgeGraph,
+  dataSheetsOnly = false,
+}: {
+  isAdmin: boolean;
+  showKnowledgeGraph: boolean;
+  dataSheetsOnly?: boolean;
+}): NavItem[] {
+  if (dataSheetsOnly) {
+    return NAV_ITEMS.filter((item) => item.href === "/data-sheets");
+  }
   return NAV_ITEMS.filter((item) => (!item.adminOnly || isAdmin) && (item.href !== KNOWLEDGE_GRAPH_HREF || showKnowledgeGraph));
 }

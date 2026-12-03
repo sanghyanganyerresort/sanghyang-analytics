@@ -2,6 +2,9 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const jar = vi.hoisted(() => ({ values: new Map<string, string>() }));
+const auth = vi.hoisted(() => ({
+  user: { id: "admin-1", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "admin" },
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({
@@ -10,12 +13,13 @@ vi.mock("next/headers", () => ({
   }),
 }));
 vi.mock("@/lib/auth/role", () => ({
-  currentUser: async () => ({ id: "admin-1", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "admin" }),
+  currentUser: async () => auth.user,
 }));
 vi.mock("@/lib/actions/auth", () => ({ signOut: async () => {} }));
 
 import AppLayout from "./layout";
 import { IconRail } from "@/components/app-chrome";
+import { visibleNavItems } from "@/components/app-nav";
 
 function findElementByType<P>(node: ReactNode, targetType: unknown): ReactElement<P> | null {
   if (!isValidElement(node)) return null;
@@ -30,7 +34,7 @@ function findElementByType<P>(node: ReactNode, targetType: unknown): ReactElemen
 
 async function railProps() {
   const tree = await AppLayout({ children: null });
-  const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean }>(tree, IconRail);
+  const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean }>(tree, IconRail);
   expect(rail).not.toBeNull();
   return rail!.props;
 }
@@ -38,16 +42,25 @@ async function railProps() {
 describe("AppLayout reads the Knowledge Graph switch on the server", () => {
   beforeEach(() => {
     jar.values.clear();
+    auth.user = { id: "admin-1", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "admin" };
   });
 
   it("passes the switch to the rail when this browser turned it on, so the first paint already has the item", async () => {
     jar.values.set("sa-nav-knowledge-graph", "1");
-    expect(await railProps()).toMatchObject({ isAdmin: true, showKnowledgeGraph: true });
+    expect(await railProps()).toMatchObject({ isAdmin: true, showKnowledgeGraph: true, dataSheetsOnly: false });
   });
 
   it("keeps the item hidden for a browser without the cookie or with the switch off", async () => {
     expect((await railProps()).showKnowledgeGraph).toBe(false);
     jar.values.set("sa-nav-knowledge-graph", "0");
     expect((await railProps()).showKnowledgeGraph).toBe(false);
+  });
+
+  it("hanya menampilkan menu Stok dan Sheets untuk akun terbatas devita meskipun cookie KG aktif", async () => {
+    jar.values.set("sa-nav-knowledge-graph", "1");
+    auth.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
+    const props = await railProps();
+    expect(props).toEqual({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true });
+    expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets"]);
   });
 });

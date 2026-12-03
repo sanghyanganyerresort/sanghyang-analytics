@@ -68,7 +68,12 @@ export function AutoOpenWebMonths({
         }
       }
       if (ensureDmlDate) {
-        const dmlRes = await createDmlWebSheet({ listDate: ensureDmlDate, copyFromSheet: null, copyQty: false });
+        const dmlRes = await createDmlWebSheet({
+          listDate: ensureDmlDate,
+          copyFromSheet: null,
+          copyQty: false,
+          changeNote: "Pembukaan otomatis lembar DML web harian",
+        });
         if (!active) return;
         if (!dmlRes.ok) {
           setErrorMsg(dmlRes.error);
@@ -98,7 +103,12 @@ export function AutoOpenWebMonths({
         }
       }
       if (ensureDmlDate) {
-        const dmlRes = await createDmlWebSheet({ listDate: ensureDmlDate, copyFromSheet: null, copyQty: false });
+        const dmlRes = await createDmlWebSheet({
+          listDate: ensureDmlDate,
+          copyFromSheet: null,
+          copyQty: false,
+          changeNote: "Pembukaan otomatis lembar DML web harian",
+        });
         if (!dmlRes.ok) {
           setRetrying(false);
           setErrorMsg(dmlRes.error);

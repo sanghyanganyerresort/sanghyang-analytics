@@ -112,6 +112,38 @@ export function storeDisplayName(store: WebStockStore): string {
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_BATCH_ENTRIES = 300;
 
+/**
+ * Masa tenggang (grace period) backdate input masuk/keluar harian dan batas kunci akhir periode (dalam hari WIB).
+ * - Input harian IN/OUT diperbolehkan dari `today - 3 hari` sampai `today` (tidak boleh tanggal masa depan).
+ * - Bulan mode web otomatis terkunci penuh sesudah `akhir bulan + 3 hari` (mis. Desember terkunci mulai 4 Januari).
+ */
+export const STOCK_BACKDATE_GRACE_DAYS = 3;
+
+export interface StockPeriodWindow {
+  /** Tanggal pertama bulan aktif (YYYY-MM-01). */
+  monthStart: string;
+  /** Tanggal kalender terakhir bulan aktif (YYYY-MM-28..31). */
+  monthEnd: string;
+  /** Hari terakhir masa tenggang periode (monthEnd + graceDays). */
+  graceDeadline: string;
+  /** Hari pertama periode terkunci penuh (monthEnd + graceDays + 1). */
+  locksOn: string;
+  /** True bila todayIso > graceDeadline sehingga periode sudah terkunci penuh. */
+  periodLocked: boolean;
+  /** True bila bulan lampau masih berada di masa tenggang 3 hari (monthEnd < todayIso <= graceDeadline). */
+  inEndOfPeriodGrace: boolean;
+  /** True bila bulan aktif masih di masa depan (todayIso < monthStart). */
+  isFutureMonth: boolean;
+  /** Tanggal paling awal yang boleh diisi pada lembar harian bulan ini (null bila terkunci atau masa depan). */
+  inputMinDate: string | null;
+  /** Tanggal paling akhir yang boleh diisi pada lembar harian bulan ini (null bila terkunci atau masa depan). */
+  inputMaxDate: string | null;
+  /** Tanggal paling akhir yang boleh dipakai editor saat koreksi transaksi di bulan ini (null bila terkunci atau masa depan). */
+  editMaxDate: string | null;
+  /** Tanggal bawaan yang langsung dipilih saat membuka bulan ini. */
+  defaultDate: string;
+}
+
 export interface DailyMovementDraft {
   itemCode: string;
   qtyIn: number;
@@ -136,6 +168,8 @@ export interface WebStockItemInput {
   stockAwal: number;
   averagePrice: number | null;
   expectedVersion?: number | null;
+  mode?: "create" | "update";
+  changeNote?: string | null;
 }
 
 export interface ValidatedWebStockItem {
@@ -146,6 +180,8 @@ export interface ValidatedWebStockItem {
   stockAwal: number;
   averagePrice: number | null;
   expectedVersion: number | null;
+  mode: "create" | "update";
+  changeNote: string | null;
 }
 
 function isValidIsoDate(value: string): boolean {
@@ -153,6 +189,119 @@ function isValidIsoDate(value: string): boolean {
   const [y, m, d] = value.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function fmtIsoId(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+}
+
+/** Menggeser tanggal ISO (`YYYY-MM-DD`) sebanyak `deltaDays` hari berbasis UTC kalender. */
+export function addDaysIso(isoDate: string, deltaDays: number): string {
+  if (!isValidIsoDate(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+/** Mengembalikan tanggal terakhir bulan kalender untuk `YYYY-MM-01` (mendukung tahun kabisat). */
+export function monthEndIso(periodMonth: string): string {
+  const year = Number(periodMonth.slice(0, 4));
+  const month = Number(periodMonth.slice(5, 7));
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${periodMonth.slice(0, 7)}-${String(lastDay).padStart(2, "0")}`;
+}
+
+/**
+ * Menghitung jendela tanggal yang sah untuk 1 bulan stok web menurut aturan masa tenggang (grace period) 3 hari:
+ * - Hari biasa di bulan berjalan: backdate paling lama `todayIso - 3 hari`, tidak boleh melebihi `todayIso`.
+ * - Awal bulan berikutnya (hari ke-1 s.d. ke-3): bulan lalu tetap terbuka untuk tanggal yang masih dalam rentang 3 hari.
+ * - Lewat hari ke-3 bulan berikutnya (`todayIso > monthEnd + 3 hari`): periode bulan lalu terkunci otomatis (`periodLocked = true`).
+ */
+export function computeStockPeriodWindow(
+  periodMonth: string,
+  todayIso: string,
+  graceDays = STOCK_BACKDATE_GRACE_DAYS,
+): StockPeriodWindow {
+  const safeGrace = Math.max(0, Math.floor(graceDays));
+  const monthStart = `${periodMonth.slice(0, 7)}-01`;
+  const monthEnd = monthEndIso(monthStart);
+  const graceDeadline = addDaysIso(monthEnd, safeGrace);
+  const locksOn = addDaysIso(monthEnd, safeGrace + 1);
+  const periodLocked = isValidIsoDate(todayIso) && todayIso > graceDeadline;
+  const isFutureMonth = isValidIsoDate(todayIso) && todayIso < monthStart;
+  const inEndOfPeriodGrace = isValidIsoDate(todayIso) && !periodLocked && todayIso > monthEnd;
+
+  if (periodLocked || isFutureMonth) {
+    return {
+      monthStart,
+      monthEnd,
+      graceDeadline,
+      locksOn,
+      periodLocked,
+      inEndOfPeriodGrace: false,
+      isFutureMonth,
+      inputMinDate: null,
+      inputMaxDate: null,
+      editMaxDate: null,
+      defaultDate: periodLocked ? monthEnd : monthStart,
+    };
+  }
+
+  const earliestBackdate = isValidIsoDate(todayIso) ? addDaysIso(todayIso, -safeGrace) : monthStart;
+  const inputMinDate = earliestBackdate > monthStart ? earliestBackdate : monthStart;
+  const inputMaxDate = isValidIsoDate(todayIso) && todayIso < monthEnd ? todayIso : monthEnd;
+
+  return {
+    monthStart,
+    monthEnd,
+    graceDeadline,
+    locksOn,
+    periodLocked: false,
+    inEndOfPeriodGrace,
+    isFutureMonth: false,
+    inputMinDate,
+    inputMaxDate,
+    editMaxDate: inputMaxDate,
+    defaultDate: inputMaxDate,
+  };
+}
+
+/** Memvalidasi apakah tanggal input masuk/keluar harian berada di dalam jendela masa tenggang 3 hari WIB. */
+export function validateDailyMovementDateWindow(
+  movementDate: string,
+  todayIso: string,
+  graceDays = STOCK_BACKDATE_GRACE_DAYS,
+): string | null {
+  if (!isValidIsoDate(movementDate)) {
+    return "Tanggal catatan tidak valid. Pilih tanggal yang benar.";
+  }
+  if (!isValidIsoDate(todayIso)) return null;
+  const safeGrace = Math.max(0, Math.floor(graceDays));
+  if (movementDate > todayIso) {
+    return `Tanggal input stok tidak boleh melebihi hari ini (${fmtIsoId(todayIso)}).`;
+  }
+  const earliest = addDaysIso(todayIso, -safeGrace);
+  if (movementDate < earliest) {
+    return `Tanggal input melewati masa tenggang backdate ${safeGrace} hari (paling lama ${fmtIsoId(earliest)}).`;
+  }
+  return null;
+}
+
+/** Memvalidasi apakah periode bulan stok web belum melewati batas tutup periode (+3 hari). */
+export function validateStockPeriodNotLocked(
+  periodMonth: string,
+  todayIso: string,
+  graceDays = STOCK_BACKDATE_GRACE_DAYS,
+): string | null {
+  if (!isValidIsoDate(periodMonth) || !periodMonth.endsWith("-01")) {
+    return "Bulan stok tidak valid.";
+  }
+  if (!isValidIsoDate(todayIso)) return null;
+  const win = computeStockPeriodWindow(periodMonth, todayIso, graceDays);
+  if (win.periodLocked) {
+    return `Periode bulan ${periodMonth.slice(0, 7)} sudah terkunci setelah masa tenggang ${Math.max(0, Math.floor(graceDays))} hari berakhir pada ${fmtIsoId(win.graceDeadline)}.`;
+  }
+  return null;
 }
 
 /** Menggabungkan pilihan chip lokasi & ketikan bebas tanpa duplikat dengan pemisah " & " (selaras hkLocationShares). */
@@ -245,12 +394,15 @@ export function validateDailyMovementBatch(
     }
 
     const note = String(d.note ?? "").trim();
+    if (note.length > 200) {
+      return { entries: [], error: `Baris ${rowNo}: catatan maksimal 200 karakter.` };
+    }
     entries.push({
       itemCode,
       qtyIn,
       qtyOut,
       location: qtyOut > 0 ? location : null,
-      note: note ? note.slice(0, 200) : null,
+      note: note || null,
     });
   }
 
@@ -293,15 +445,30 @@ export function validateWebStockItem(
     return { item: null, error: "Nama barang minimal 2 huruf." };
   }
 
-  const rawCode = String(input.itemCode ?? "").trim().toUpperCase();
-  const itemCode = rawCode ? rawCode.replace(/\s+/g, "-") : generateWebItemCode(itemName, existingCodes, codePrefix);
+  const expectedVersion =
+    input.expectedVersion !== null && input.expectedVersion !== undefined && Number.isInteger(input.expectedVersion)
+      ? input.expectedVersion
+      : null;
+  const mode: "create" | "update" = input.mode ?? (expectedVersion !== null ? "update" : "create");
+
+  // Pada mode update, pertahankan item_code persis apa adanya agar barang arsip berkode campuran tidak gagal dicari.
+  const trimmedCode = String(input.itemCode ?? "").trim();
+  const itemCode =
+    mode === "update"
+      ? trimmedCode
+      : trimmedCode
+        ? trimmedCode.toUpperCase().replace(/\s+/g, "-")
+        : generateWebItemCode(itemName, existingCodes, codePrefix);
+  if (!itemCode) {
+    return { item: null, error: "Kode barang wajib diisi saat mengubah data barang." };
+  }
   if (itemCode.length > 40) {
     return { item: null, error: "Kode barang terlalu panjang (maksimal 40 karakter)." };
   }
 
   const stockAwal = Number(input.stockAwal);
-  if (!Number.isFinite(stockAwal)) {
-    return { item: null, error: "Stok awal harus berupa angka yang sah." };
+  if (!Number.isFinite(stockAwal) || stockAwal < 0) {
+    return { item: null, error: "Stok awal harus berupa angka yang sah dan tidak boleh negatif." };
   }
 
   let averagePrice: number | null = null;
@@ -314,10 +481,16 @@ export function validateWebStockItem(
   }
 
   const unit = String(input.unit ?? "").trim();
-  const expectedVersion =
-    input.expectedVersion !== null && input.expectedVersion !== undefined && Number.isInteger(input.expectedVersion)
-      ? input.expectedVersion
-      : null;
+  const rawChangeNote = String(input.changeNote ?? "").trim();
+  if (mode === "update" && rawChangeNote.length < 3) {
+    return {
+      item: null,
+      error: "Catatan / alasan perubahan wajib diisi minimal 3 karakter agar tercatat di log audit permanen.",
+    };
+  }
+  if (rawChangeNote.length > 300) {
+    return { item: null, error: "Catatan / alasan perubahan maksimal 300 karakter." };
+  }
 
   return {
     item: {
@@ -328,6 +501,8 @@ export function validateWebStockItem(
       stockAwal,
       averagePrice,
       expectedVersion,
+      mode,
+      changeNote: rawChangeNote || null,
     },
     error: null,
   };
@@ -501,6 +676,10 @@ export interface CarryOverTargetItem {
   average_price: number | null;
   last_price: number | null;
   version: number;
+  /** True bila stok awal pernah dikoreksi manual (opname web), sehingga tidak boleh ditimpa tarikan Google Sheet. */
+  opening_locked?: boolean;
+  /** True bila harga rata-rata pernah dikoreksi manual di web, sehingga tidak boleh ditimpa harga dari sheet. */
+  price_locked?: boolean;
 }
 
 export interface OpeningCarryOverPlan {
@@ -549,11 +728,14 @@ function sameNum(a: number | null, b: number | null): boolean {
 
 /**
  * Menghitung pembaruan stok awal (dan barang baru) dari stok akhir bulan arsip sheet ke bulan mode web.
- * Barang baru yang dibuat manual di web tidak pernah dihapus, dan transaksi harian web tetap utuh.
+ * Barang baru yang dibuat manual di web tidak pernah dihapus, barang yang sudah dikoreksi opname manual
+ * (`opening_locked = true`) tidak pernah ditimpa, barang yang sengaja dihapus (`deletedItemCodes`)
+ * tidak pernah dibangkitkan kembali, dan transaksi harian web tetap utuh.
  */
 export function planOpeningStockCarryOver(
   prevItems: readonly CarryOverPrevItem[],
   targetItems: readonly CarryOverTargetItem[],
+  deletedItemCodes?: ReadonlySet<string>,
 ): OpeningCarryOverPlan {
   const targetByCode = new Map(targetItems.map((t) => [t.item_code, t]));
   let nextRowNo = targetItems.reduce((max, t) => Math.max(max, t.row_no), 0) + 1;
@@ -565,21 +747,26 @@ export function planOpeningStockCarryOver(
     const opening = prev.stock_akhir ?? 0;
     const existing = targetByCode.get(prev.item_code);
     if (existing) {
-      const nextAvg = prev.average_price ?? existing.average_price;
-      const nextLast = prev.last_price ?? existing.last_price;
-      const openingChanged = !sameNum(existing.stock_awal ?? 0, opening);
+      const openingLocked = Boolean(existing.opening_locked);
+      const priceLocked = existing.price_locked !== undefined ? Boolean(existing.price_locked) : openingLocked;
+      if (openingLocked && priceLocked) continue;
+      const nextOpening = openingLocked ? (existing.stock_awal ?? 0) : opening;
+      const nextAvg = priceLocked ? existing.average_price : (prev.average_price ?? existing.average_price);
+      const nextLast = priceLocked ? existing.last_price : (prev.last_price ?? existing.last_price);
+      const openingChanged = !sameNum(existing.stock_awal ?? 0, nextOpening);
       const priceChanged = !sameNum(existing.average_price, nextAvg) || !sameNum(existing.last_price, nextLast);
       if (openingChanged || priceChanged) {
         updates.push({
           id: existing.id,
           item_code: existing.item_code,
-          stock_awal: opening,
+          stock_awal: nextOpening,
           average_price: nextAvg,
           last_price: nextLast,
           version: (existing.version ?? 1) + 1,
         });
       }
     } else {
+      if (deletedItemCodes?.has(prev.item_code)) continue;
       inserts.push({
         row_no: nextRowNo++,
         item_code: prev.item_code,

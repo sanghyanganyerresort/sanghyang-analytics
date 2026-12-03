@@ -2,13 +2,15 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, CalendarPlus, CheckCircle2, Download, RefreshCw, X } from "lucide-react";
+import { AlertCircle, CalendarPlus, CheckCircle2, Download, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { DataTable } from "@/components/ui/data-table";
 import { createDmlWebSheet } from "@/lib/actions/dml-web";
 import { formatRp } from "@/lib/format-currency";
-import { formatDateID, formatDateTimeWIB } from "@/lib/format-date";
+import { formatDateID, formatDateTimeWIB, todayISO } from "@/lib/format-date";
+import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { buildDmlCsv, suggestNewDmlDate } from "@/lib/sheets/dml-web-input";
 import type { DmlCatalogRow, DmlLineRow, DmlSheetSummary, DmlWebMeta } from "@/lib/sheets/queries";
+import { AuditLogModal } from "./audit-log-modal";
 import { DmlWebEditor } from "./dml-web-editor";
 
 const PILL = "min-h-11 rounded-lg px-4 py-2 text-base font-bold transition";
@@ -25,22 +27,32 @@ export function DmlSection({
   lines,
   syncedAt,
   webMeta,
+  auditLogs,
   catalogRows = [],
+  autoOpening = false,
   todayIso,
+  canEdit = false,
 }: {
   sheets: DmlSheetSummary[];
   selected: DmlSheetSummary | undefined;
   lines: DmlLineRow[];
   syncedAt?: string | null;
   webMeta?: DmlWebMeta;
+  auditLogs?: SheetAuditLogsResult;
   catalogRows?: DmlCatalogRow[];
+  autoOpening?: boolean;
   todayIso?: string;
+  canEdit?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [compareName, setCompareName] = useState("");
   const [sheetView, setSheetView] = useState<"input" | "ringkasan" | "daftar">("input");
-  const [archiveOutlet, setArchiveOutlet] = useState<string>("ALL");
+  const [archiveOutletSelection, setArchiveOutletSelection] = useState<{ sheet: string; outlet: string }>({
+    sheet: "",
+    outlet: "ALL",
+  });
+  const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
 
   const webSheets = useMemo(
     () => sheets.filter((s) => webMeta?.sheetModes[s.sheet_name] === "web"),
@@ -51,10 +63,11 @@ export function DmlSection({
     [sheets, webMeta],
   );
 
+  // Periksa seluruh lembar (web + arsip sheet) agar tanggal saran tidak menabrak arsip Google Sheet yang terkunci.
   const [newDate, setNewDate] = useState(() =>
     suggestNewDmlDate(
-      webSheets.map((s) => s.list_date),
-      todayIso ?? new Date().toISOString().slice(0, 10),
+      sheets.map((s) => s.list_date),
+      todayIso ?? todayISO(),
     ),
   );
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
@@ -82,6 +95,14 @@ export function DmlSection({
     for (const l of lines) if (l.outlet) names.add(l.outlet);
     return [...names];
   }, [lines]);
+
+  const currentSheetKey = selected?.sheet_name ?? "";
+  const archiveOutlet =
+    archiveOutletSelection.sheet === currentSheetKey &&
+    (archiveOutletSelection.outlet === "ALL" || archiveOutlets.includes(archiveOutletSelection.outlet))
+      ? archiveOutletSelection.outlet
+      : "ALL";
+  const setArchiveOutlet = (outlet: string) => setArchiveOutletSelection({ sheet: currentSheetKey, outlet });
 
   const archiveLines = useMemo(
     () => (archiveOutlet === "ALL" ? lines : lines.filter((l) => l.outlet === archiveOutlet)),
@@ -112,6 +133,12 @@ export function DmlSection({
       });
       if (res.ok) {
         setFeedback({ ok: res.message });
+        setNewDate(
+          suggestNewDmlDate(
+            [...sheets.map((s) => s.list_date), newDate],
+            todayIso ?? todayISO(),
+          ),
+        );
         if (res.sheetName) {
           router.push(`/data-sheets?dml=${encodeURIComponent(res.sheetName)}&tab=dml`, { scroll: false });
         }
@@ -222,17 +249,37 @@ export function DmlSection({
               Unduh CSV
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowAuditModal(true)}
+            title="Lihat log audit permanen DML (tidak dapat dihapus lewat aplikasi)"
+            className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-50"
+          >
+            <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
+            {`Log Permanen (${auditLogs?.totalCount ?? auditLogs?.logs.length ?? 0})`}
+          </button>
         </div>
       </div>
 
       {!selected ? (
-        <div
-          role="status"
-          className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-5 text-base font-bold text-navy-900"
-        >
-          <RefreshCw className="h-5 w-5 shrink-0 animate-spin text-blue-700" aria-hidden />
-          <span>Menyiapkan lembar DML baru hari ini secara otomatis...</span>
-        </div>
+        autoOpening ? (
+          <div
+            role="status"
+            className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-5 text-base font-bold text-navy-900"
+          >
+            <RefreshCw className="h-5 w-5 shrink-0 animate-spin text-blue-700" aria-hidden />
+            <span>Menyiapkan lembar DML baru hari ini secara otomatis...</span>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-base text-slate-700">
+            <p className="font-bold text-slate-900">Belum ada lembar DML aktif.</p>
+            <p className="mt-1 text-sm text-slate-600">
+              {webMeta?.schemaReady
+                ? 'Pilih tanggal pada kotak di atas lalu klik "Buka Tanggal" untuk membuat lembar DML web baru.'
+                : 'Tekan "Tarik Data Sekarang" untuk menarik arsip Google Sheet atau aktifkan migrasi DML web.'}
+            </p>
+          </div>
+        )
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -376,6 +423,7 @@ export function DmlSection({
                   lines={lines}
                   webMeta={webMeta}
                   catalogRows={catalogRows}
+                  canEdit={canEdit}
                 />
               ) : activeTab === "daftar" && !isWebSheet ? (
                 <div className="space-y-3">
@@ -425,6 +473,14 @@ export function DmlSection({
           </div>
         </>
       )}
+      <AuditLogModal
+        open={showAuditModal}
+        onClose={() => setShowAuditModal(false)}
+        title="DML"
+        moduleKind="dml"
+        auditLogs={auditLogs}
+        periodKey={selected?.sheet_name ?? null}
+      />
     </div>
   );
 }

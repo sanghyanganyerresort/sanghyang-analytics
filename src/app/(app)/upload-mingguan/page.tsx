@@ -1,6 +1,11 @@
+import { redirect } from "next/navigation";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { currentUser } from "@/lib/auth/role";
 import { DailyBulkUpload } from "./daily-bulk";
 
-export default function UploadMingguanPage() {
+export default async function UploadMingguanPage() {
+  const me = await currentUser();
+  if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
   return (
     <div className="w-full space-y-6">
       <div>

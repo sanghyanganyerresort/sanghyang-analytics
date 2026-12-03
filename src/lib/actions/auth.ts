@@ -3,15 +3,20 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { defaultHomePathForUser } from "@/lib/auth/capabilities";
 import { usernameToEmail } from "@/lib/auth/username";
 
-export async function signIn(_prevState: { error?: string; ok?: boolean } | undefined, formData: FormData) {
+export async function signIn(
+  _prevState: { error?: string; ok?: boolean; redirectTo?: "/" | "/data-sheets" } | undefined,
+  formData: FormData,
+) {
   const username = String(formData.get("username") ?? "").trim();
   const password = String(formData.get("password") ?? "");
 
   if (!username || !password) return { error: "Username dan password wajib diisi" };
 
   const supabase = await createClient();
+  const redirectTo = defaultHomePathForUser(username);
 
   // Optional local-only dev credential bridge configured via .env.local (never active in production)
   const devUser = process.env.LOCAL_DEV_AUTH_USER?.trim();
@@ -36,7 +41,7 @@ export async function signIn(_prevState: { error?: string; ok?: boolean } | unde
     }
     const { error: otpErr } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: "magiclink" });
     if (otpErr) return { error: `Verifikasi sesi lokal gagal: ${otpErr.message}` };
-    return { ok: true };
+    return { ok: true, redirectTo: defaultHomePathForUser(devEmail) };
   }
 
   const { error } = await supabase.auth.signInWithPassword({ email: usernameToEmail(username), password });
@@ -45,7 +50,7 @@ export async function signIn(_prevState: { error?: string; ok?: boolean } | unde
     return { error: "Login gagal: username atau password salah" };
   }
 
-  return { ok: true };
+  return { ok: true, redirectTo };
 }
 
 export async function signOut() {

@@ -91,6 +91,12 @@ describe("storeDestinationShares (Main Store 'Digunakan')", () => {
     expect(shares("")).toEqual([["Tujuan tidak diisi", 1]]);
     expect(shares("dbar")).toEqual([["d'Bar", 1]]);
   });
+  it("tidak membuang lokasi tanpa angka pada gabungan web seperti 'Kitchen & Room 101' atau 'Ruang 3 & Lobby'", () => {
+    expect(shares("Kitchen & Room 101")).toEqual([["Kitchen", 0.5], ["Room 101", 0.5]]);
+    expect(shares("Ruang 3 & Lobby")).toEqual([["Ruang 3", 0.5], ["Lobby", 0.5]]);
+    expect(shares("Kamar 101 & Kamar 102")).toEqual([["Kamar 101", 0.5], ["Kamar 102", 0.5]]);
+    expect(shares("Kitchen, Room 101")).toEqual([["Kitchen", 0.5], ["Room 101", 0.5]]);
+  });
 });
 
 describe("parseBeverageStore (tab LH)", () => {

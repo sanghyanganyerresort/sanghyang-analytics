@@ -1,20 +1,30 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALL_DATA_SHEET_TABS,
   RESTRICTED_MARKETING_TAB_KEYS,
+  allowedDataSheetTabsForUser,
+  canAccessDataSheetStore,
+  canAccessDataSheetTab,
+  canAccessDml,
   canAccessRestrictedMarketing,
+  canEditDataSheets,
   canViewForecast,
+  defaultHomePathForUser,
   getUserCapabilities,
+  isDataSheetsOnlyUser,
+  isPathAllowedForUser,
   isRestrictedMarketingQuery,
   isRestrictedMarketingTabKey,
   normalizeCapabilityUsername,
 } from "./capabilities";
 
-describe("capabilities: kontrol akses terpusat berbasis username (hanya farras)", () => {
+describe("capabilities: kontrol akses terpusat berbasis username", () => {
   it("menormalisasi username dan email akun aplikasi tanpa menerima domain eksternal", () => {
     expect(normalizeCapabilityUsername("farras")).toBe("farras");
     expect(normalizeCapabilityUsername("  Farras ")).toBe("farras");
     expect(normalizeCapabilityUsername("farras@sanghyang-analytics.local")).toBe("farras");
     expect(normalizeCapabilityUsername("FARRAS@SANGHYANG-ANALYTICS.LOCAL")).toBe("farras");
+    expect(normalizeCapabilityUsername("devita@sanghyang-analytics.local")).toBe("devita");
     expect(normalizeCapabilityUsername("demon@gmail.com")).toBe("demon");
     expect(normalizeCapabilityUsername("farras@gmail.com")).toBe("farras@gmail.com");
     expect(normalizeCapabilityUsername("")).toBe("");
@@ -29,13 +39,102 @@ describe("capabilities: kontrol akses terpusat berbasis username (hanya farras)"
         username: "farras",
         canAccessRestrictedMarketing: true,
         canViewForecast: true,
+        dataSheetsOnly: false,
+        canEditDataSheets: true,
+        allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
+        defaultHomePath: "/",
       });
       expect(canAccessRestrictedMarketing(allowed), allowed).toBe(true);
       expect(canViewForecast(allowed), allowed).toBe(true);
+      expect(canEditDataSheets(allowed), allowed).toBe(true);
+      expect(isDataSheetsOnlyUser(allowed), allowed).toBe(false);
     }
   });
 
-  it("menutup akses fitur terbatas untuk demon, awi, trian, fadil, email luar, dan sesi kosong (fail-closed)", () => {
+  it("membuka akses edit Data Sheets (ikon pensil) khusus untuk trian, demon, dan farras", () => {
+    for (const editor of [
+      "trian",
+      "trian@sanghyang-analytics.local",
+      "demon",
+      "demon@gmail.com",
+      "farras",
+      "farras@sanghyang-analytics.local",
+    ]) {
+      expect(canEditDataSheets(editor), editor).toBe(true);
+      expect(isDataSheetsOnlyUser(editor), editor).toBe(false);
+      expect(allowedDataSheetTabsForUser(editor), editor).toEqual(ALL_DATA_SHEET_TABS);
+    }
+
+    for (const nonEditor of [
+      "devita",
+      "devita@sanghyang-analytics.local",
+      "awi",
+      "awi@sanghyang-analytics.local",
+      "fadil",
+      "fadil@sanghyang-analytics.local",
+      "trian@gmail.com",
+      "",
+      null,
+      undefined,
+    ]) {
+      expect(canEditDataSheets(nonEditor), String(nonEditor)).toBe(false);
+    }
+  });
+
+  it("membatasi akun devita khusus ke /data-sheets untuk tab HK dan Engineering tanpa akses edit maupun rute lain", () => {
+    for (const id of ["devita", "  Devita ", "devita@sanghyang-analytics.local"]) {
+      const caps = getUserCapabilities(id);
+      expect(caps, id).toEqual({
+        username: "devita",
+        canAccessRestrictedMarketing: false,
+        canViewForecast: false,
+        dataSheetsOnly: true,
+        canEditDataSheets: false,
+        allowedDataSheetTabs: ["hk", "eng"],
+        defaultHomePath: "/data-sheets",
+      });
+      expect(isDataSheetsOnlyUser(id), id).toBe(true);
+      expect(defaultHomePathForUser(id), id).toBe("/data-sheets");
+      expect(canAccessDataSheetTab(id, "hk"), id).toBe(true);
+      expect(canAccessDataSheetTab(id, "eng"), id).toBe(true);
+      expect(canAccessDataSheetStore(id, "hk"), id).toBe(true);
+      expect(canAccessDataSheetStore(id, "eng"), id).toBe(true);
+      expect(canAccessDataSheetTab(id, "main"), id).toBe(false);
+      expect(canAccessDataSheetTab(id, "bev"), id).toBe(false);
+      expect(canAccessDataSheetTab(id, "dml"), id).toBe(false);
+      expect(canAccessDataSheetStore(id, "main"), id).toBe(false);
+      expect(canAccessDataSheetStore(id, "bev"), id).toBe(false);
+      expect(canAccessDml(id), id).toBe(false);
+
+      expect(isPathAllowedForUser(id, "/data-sheets"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/login"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/api/health"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/api/health/ready"), id).toBe(true);
+
+      for (const blockedPath of [
+        "/",
+        "/upload-mingguan",
+        "/laporan-resort",
+        "/laporan-resort/lihat",
+        "/marketing",
+        "/marketing/laporan",
+        "/pengaturan",
+        "/riwayat",
+        "/knowledge-graph",
+        "/api/market-intelligence/summary",
+        "/api/export-meeting",
+        "/api/knowledge-graph",
+      ]) {
+        expect(isPathAllowedForUser(id, blockedPath), `${id} ${blockedPath}`).toBe(false);
+      }
+    }
+
+    expect(isPathAllowedForUser("trian", "/")).toBe(true);
+    expect(isPathAllowedForUser("awi", "/marketing")).toBe(true);
+    expect(defaultHomePathForUser("trian")).toBe("/");
+  });
+
+  it("menutup akses fitur terbatas untuk demon, awi, trian, fadil, devita, email luar, dan sesi kosong (fail-closed)", () => {
     const deniedInputs = [
       "fadil",
       "fadil@sanghyang-analytics.local",
@@ -45,6 +144,8 @@ describe("capabilities: kontrol akses terpusat berbasis username (hanya farras)"
       "awi@sanghyang-analytics.local",
       "trian",
       "trian@sanghyang-analytics.local",
+      "devita",
+      "devita@sanghyang-analytics.local",
       "farras@gmail.com",
       "farras@evil.com",
       "farras2",

@@ -1,16 +1,22 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { canAccessDataSheetStore, canEditDataSheets } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { formatDateID, todayISO } from "@/lib/format-date";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
+import { validateChangeNote } from "@/lib/sheets/audit-log";
 import {
   formatLocationsSelection,
   isWebStockStore,
+  STOCK_BACKDATE_GRACE_DAYS,
   storeDisplayName,
   storeItemCodePrefix,
   validateDailyMovementBatch,
+  validateDailyMovementDateWindow,
+  validateStockPeriodNotLocked,
   validateWebStockItem,
   type DailyMovementDraft,
   type WebStockItemInput,
@@ -24,6 +30,9 @@ export type HkStockActionResult =
   | { ok: false; error: string; hasMovementsCount?: number };
 
 const CONFLICT_MESSAGE = "Data barang ini baru saja diubah di tempat lain. Muat ulang halaman, lalu simpan lagi.";
+const FORBIDDEN_STORE_MESSAGE = "Anda tidak memiliki izin untuk mengakses divisi stok ini.";
+const FORBIDDEN_EDIT_MESSAGE =
+  "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Trian, Demon, dan Farras.";
 
 function resolveStore(store?: string): WebStockStore | null {
   const s = store ?? "hk";
@@ -31,7 +40,49 @@ function resolveStore(store?: string): WebStockStore | null {
 }
 
 function translateRpcError(message: string): string {
+  if (/FORBIDDEN_EDIT_ACCESS/.test(message)) return FORBIDDEN_EDIT_MESSAGE;
+  if (/FORBIDDEN_STORE_ACCESS/.test(message)) return FORBIDDEN_STORE_MESSAGE;
+  const periodLocked = /PERIOD_LOCKED:(\d{4}-\d{2}-\d{2})/.exec(message);
+  if (periodLocked) {
+    return `Periode bulan ini sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir pada ${formatDateID(periodLocked[1])}.`;
+  }
+  if (/PERIOD_LOCKED/.test(message)) {
+    return `Periode bulan ini sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir.`;
+  }
+  const backdateExpired = /BACKDATE_GRACE_EXPIRED:(\d{4}-\d{2}-\d{2})/.exec(message);
+  if (backdateExpired) {
+    return `Tanggal input melewati masa tenggang backdate ${STOCK_BACKDATE_GRACE_DAYS} hari (paling lama ${formatDateID(backdateExpired[1])}).`;
+  }
+  if (/BACKDATE_GRACE_EXPIRED/.test(message)) {
+    return `Tanggal input melewati masa tenggang backdate ${STOCK_BACKDATE_GRACE_DAYS} hari.`;
+  }
+  const futureDate = /FUTURE_DATE_NOT_ALLOWED:(\d{4}-\d{2}-\d{2})/.exec(message);
+  if (futureDate) {
+    return `Tanggal input stok tidak boleh melebihi hari ini (${formatDateID(futureDate[1])}).`;
+  }
+  if (/FUTURE_DATE_NOT_ALLOWED/.test(message)) {
+    return "Tanggal input stok tidak boleh melebihi hari ini.";
+  }
   if (/STOCK_ITEM_CONFLICT/.test(message)) return CONFLICT_MESSAGE;
+  if (/NO_CHANGES/.test(message)) {
+    return "Tidak ada perubahan data yang perlu disimpan. Ubah minimal satu nilai terlebih dahulu.";
+  }
+  if (/TOO_MANY_ENTRIES/.test(message)) return "Maksimal 300 baris dalam sekali simpan.";
+  if (/INVALID_DATE/.test(message)) return "Tanggal atau bulan yang dipilih tidak valid.";
+  if (/ITEM_CODE_EXISTS/.test(message)) {
+    return "Kode barang tersebut sudah ada pada bulan ini. Gunakan kode lain atau edit lewat ikon pensil pada baris barang terkait.";
+  }
+  if (/CHANGE_NOTE_REQUIRED/.test(message)) {
+    return "Catatan / alasan perubahan wajib diisi minimal 3 karakter agar tercatat di log audit permanen.";
+  }
+  if (/CHANGE_NOTE_TOO_LONG/.test(message)) {
+    return "Catatan / alasan perubahan maksimal 300 karakter.";
+  }
+  if (/INVALID_STOCK_AWAL/.test(message)) return "Stok awal tidak boleh negatif.";
+  if (/INVALID_PRICE/.test(message)) return "Harga rata-rata tidak boleh negatif.";
+  if (/AUDIT_LOG_IMMUTABLE/.test(message)) {
+    return "Log perubahan bersifat permanen dan tidak dapat diubah atau dihapus lewat aplikasi.";
+  }
   if (/MONTH_READONLY_SHEET/.test(message)) {
     return "Bulan ini adalah arsip Google Sheet yang terkunci. Pilih atau buka bulan mode web untuk mencatat perubahan.";
   }
@@ -41,7 +92,7 @@ function translateRpcError(message: string): string {
   if (/MOVEMENT_NOT_FOUND/.test(message)) return "Catatan transaksi tidak ditemukan atau sudah dihapus.";
   if (/CROSS_MONTH_EDIT_NOT_ALLOWED/.test(message)) return "Tanggal edit harus tetap berada di bulan yang sama.";
   if (/PGRST202|42883|could not find the function|does not exist/i.test(message)) {
-    return "Fungsi database untuk fitur ini belum terpasang. Jalankan migrasi terbaru terlebih dahulu.";
+    return "Migrasi database terbaru (0092_sheet_audit_logs_and_guards.sql) belum terpasang. Terapkan migrasi terlebih dahulu agar pencatatan log permanen aktif.";
   }
   return `Gagal menyimpan stok: ${message}`;
 }
@@ -60,29 +111,48 @@ function invalidateAfterHkStockChange(propertyId: string) {
 export async function openHkWebMonth(
   targetMonth: string,
   store: WebStockStore = "hk",
+  changeNote?: string,
 ): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
   const validStore = resolveStore(store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
   if (!/^\d{4}-\d{2}-01$/.test(targetMonth)) {
     return { ok: false, error: "Format bulan tidak valid." };
   }
+  const periodErr = validateStockPeriodNotLocked(targetMonth, todayISO());
+  if (periodErr) return { ok: false, error: periodErr };
+  const trimmedNote = changeNote?.trim() ?? "";
+  if (trimmedNote.length > 300) {
+    return { ok: false, error: "Catatan pembukaan bulan stok maksimal 300 karakter." };
+  }
+  const effectiveNote =
+    trimmedNote || `Pembukaan bulan stok web ${storeDisplayName(validStore)} ${targetMonth.slice(0, 7)}`;
 
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("open_web_stock_month", {
     p_store: validStore,
     p_target_month: targetMonth,
+    p_change_note: effectiveNote,
   });
   if (error) return { ok: false, error: translateRpcError(error.message) };
 
   invalidateAfterHkStockChange(me.propertyId);
-  const res = (data ?? {}) as { created?: boolean; copied_items?: number };
+  const res = (data ?? {}) as { created?: boolean; copied_items?: number; input_mode?: string };
   if (res.created) {
     return {
       ok: true,
       periodMonth: targetMonth,
       message: `Bulan baru ${storeDisplayName(validStore)} berhasil dibuka di web dengan ${res.copied_items ?? 0} barang dari stok akhir bulan sebelumnya.`,
+    };
+  }
+  if (res.input_mode === "sheet") {
+    return {
+      ok: false,
+      error: `Bulan ${targetMonth.slice(0, 7)} pada ${storeDisplayName(validStore)} adalah arsip Google Sheet yang terkunci dan tidak dapat dibuka sebagai bulan input web.`,
     };
   }
   return {
@@ -102,8 +172,12 @@ export async function ensureCurrentWebStockMonths(
   if (!/^\d{4}-\d{2}-01$/.test(targetMonth)) {
     return { ok: false, error: "Format bulan tidak valid." };
   }
+  const periodErr = validateStockPeriodNotLocked(targetMonth, todayISO());
+  if (periodErr) return { ok: false, error: periodErr };
 
-  const uniqueStores = [...new Set(stores)].filter((s): s is WebStockStore => isWebStockStore(s));
+  const uniqueStores = [...new Set(stores)].filter(
+    (s): s is WebStockStore => isWebStockStore(s) && canAccessDataSheetStore(me.username, s),
+  );
   if (uniqueStores.length === 0) {
     return { ok: true, periodMonth: targetMonth, openedStores: [], message: "Semua divisi sudah siap." };
   }
@@ -114,6 +188,7 @@ export async function ensureCurrentWebStockMonths(
     const { data, error } = await supabase.rpc("open_web_stock_month", {
       p_store: store,
       p_target_month: targetMonth,
+      p_change_note: `Pembukaan otomatis bulan stok web ${storeDisplayName(store)} ${targetMonth.slice(0, 7)}`,
     });
     if (error) return { ok: false, error: translateRpcError(error.message) };
     const res = (data ?? {}) as { created?: boolean };
@@ -142,36 +217,41 @@ export async function recordHkDailyMovements(input: {
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
   const validStore = resolveStore(input.store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
 
   const validated = validateDailyMovementBatch(input.movementDate, input.entries);
   if (validated.error) return { ok: false, error: validated.error };
 
+  const today = todayISO();
+  const periodMonth = `${input.movementDate.slice(0, 7)}-01`;
+  const periodErr = validateStockPeriodNotLocked(periodMonth, today);
+  if (periodErr) return { ok: false, error: periodErr };
+  const dateErr = validateDailyMovementDateWindow(input.movementDate, today);
+  if (dateErr) return { ok: false, error: dateErr };
+
   const supabase = await createClient();
-  let totalInserted = 0;
-  let savedMonth = `${input.movementDate.slice(0, 7)}-01`;
-  const CHUNK_SIZE = 100;
-  for (let i = 0; i < validated.entries.length; i += CHUNK_SIZE) {
-    const chunk = validated.entries.slice(i, i + CHUNK_SIZE);
-    const { data, error } = await supabase.rpc("record_web_stock_movements", {
-      p_store: validStore,
-      p_movement_date: input.movementDate,
-      p_entries: chunk,
-    });
-    if (error) return { ok: false, error: translateRpcError(error.message) };
-    const res = (data ?? {}) as { inserted?: number; period_month?: string };
-    totalInserted += res.inserted ?? chunk.length;
-    if (res.period_month) savedMonth = res.period_month;
-  }
+  // Kirim seluruh batch (maks 300 baris) dalam 1 transaksi RPC atomik agar tidak pernah tersimpan sebagian/ganda.
+  const { data, error } = await supabase.rpc("record_web_stock_movements", {
+    p_store: validStore,
+    p_movement_date: input.movementDate,
+    p_entries: validated.entries,
+  });
+  if (error) return { ok: false, error: translateRpcError(error.message) };
+  const res = (data ?? {}) as { inserted?: number; period_month?: string };
+  const totalInserted = res.inserted ?? validated.entries.length;
+  const savedMonth = res.period_month ?? `${input.movementDate.slice(0, 7)}-01`;
 
   invalidateAfterHkStockChange(me.propertyId);
   return {
     ok: true,
     periodMonth: savedMonth,
-    message: `Tersimpan ${totalInserted} catatan harian ${storeDisplayName(validStore)} untuk tanggal ${input.movementDate}. Stok akhir sudah terhitung otomatis.`,
+    message: `Tersimpan ${totalInserted} catatan harian ${storeDisplayName(validStore)} untuk tanggal ${input.movementDate}. Stok akhir sudah terhitung otomatis dan tercatat di Log Permanen.`,
   };
 }
 
-/** Mengubah 1 baris catatan masuk/keluar harian pada bulan mode web. */
+/** Mengubah 1 baris catatan masuk/keluar harian pada bulan mode web (wajib alasan perubahan untuk log permanen). */
 export async function updateHkMovement(input: {
   id: string;
   movementDate: string;
@@ -179,10 +259,26 @@ export async function updateHkMovement(input: {
   qtyOut: number;
   location: string;
   note?: string | null;
+  changeNote: string;
 }): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!canEditDataSheets(me.username)) {
+    return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
+  }
   if (!input.id?.trim()) return { ok: false, error: "ID catatan tidak valid." };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.movementDate)) {
+    return { ok: false, error: "Tanggal catatan tidak valid." };
+  }
+  const today = todayISO();
+  const periodErr = validateStockPeriodNotLocked(`${input.movementDate.slice(0, 7)}-01`, today);
+  if (periodErr) return { ok: false, error: periodErr };
+  if (input.movementDate > today) {
+    return { ok: false, error: `Tanggal input stok tidak boleh melebihi hari ini (${formatDateID(today)}).` };
+  }
+
+  const noteErr = validateChangeNote(input.changeNote, "Alasan perubahan transaksi");
+  if (noteErr) return { ok: false, error: noteErr };
 
   const qtyIn = Number(input.qtyIn ?? 0);
   const qtyOut = Number(input.qtyOut ?? 0);
@@ -201,31 +297,39 @@ export async function updateHkMovement(input: {
     p_qty_in: qtyIn,
     p_qty_out: qtyOut,
     p_location: qtyOut > 0 ? location : null,
-    p_note: input.note?.trim() ? input.note.trim().slice(0, 200) : null,
+    p_note: input.note?.trim() ? input.note.trim().slice(0, 300) : null,
+    p_change_note: input.changeNote.trim(),
   });
   if (error) return { ok: false, error: translateRpcError(error.message) };
 
   invalidateAfterHkStockChange(me.propertyId);
-  return { ok: true, message: "Catatan harian berhasil diperbarui dan stok akhir sudah dihitung ulang." };
+  return { ok: true, message: "Catatan harian diperbarui, stok akhir dihitung ulang, dan tercatat di Log Permanen." };
 }
 
-/** Menghapus 1 baris catatan harian pada bulan mode web lalu menghitung ulang stok akhir. */
-export async function deleteHkMovement(id: string): Promise<HkStockActionResult> {
+/** Menghapus 1 baris catatan harian pada bulan mode web lalu menghitung ulang stok akhir (wajib alasan penghapusan). */
+export async function deleteHkMovement(id: string, changeNote: string): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!canEditDataSheets(me.username)) {
+    return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
+  }
   if (!id?.trim()) return { ok: false, error: "ID catatan tidak valid." };
+
+  const noteErr = validateChangeNote(changeNote, "Alasan penghapusan transaksi");
+  if (noteErr) return { ok: false, error: noteErr };
 
   const supabase = await createClient();
   const { error } = await supabase.rpc("delete_web_stock_movement", {
     p_movement_id: id,
+    p_change_note: changeNote.trim(),
   });
   if (error) return { ok: false, error: translateRpcError(error.message) };
 
   invalidateAfterHkStockChange(me.propertyId);
-  return { ok: true, message: "Catatan harian dihapus dan stok akhir sudah diperbarui." };
+  return { ok: true, message: "Catatan harian dihapus, stok akhir diperbarui, dan tercatat di Log Permanen." };
 }
 
-/** Menambah barang baru atau mengoreksi stok awal / satuan / harga rata-rata pada bulan mode web (dengan OCC). */
+/** Menambah barang baru atau mengoreksi data / stok awal / harga pada bulan mode web (dengan OCC & Log Permanen). */
 export async function saveHkWebItem(
   input: WebStockItemInput & { store?: WebStockStore },
 ): Promise<HkStockActionResult> {
@@ -233,52 +337,81 @@ export async function saveHkWebItem(
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
   const validStore = resolveStore(input.store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
 
   const validated = validateWebStockItem(input, new Set(), storeItemCodePrefix(validStore));
   if (validated.error || !validated.item) {
     return { ok: false, error: validated.error ?? "Isian barang tidak lengkap." };
   }
+  if (validated.item.mode === "update" && !canEditDataSheets(me.username)) {
+    return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
+  }
+  const periodErr = validateStockPeriodNotLocked(validated.item.periodMonth, todayISO());
+  if (periodErr) return { ok: false, error: periodErr };
+
+  // Pada mode create dengan kode kosong, kirim "" agar PostgreSQL membentuk kode unik anti-bentrok di dalam kunci transaksi.
+  const rpcCode =
+    validated.item.mode === "create" && !String(input.itemCode ?? "").trim()
+      ? ""
+      : validated.item.itemCode;
 
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("upsert_web_stock_item", {
     p_store: validStore,
     p_period_month: validated.item.periodMonth,
-    p_item_code: validated.item.itemCode,
+    p_item_code: rpcCode,
     p_item_name: validated.item.itemName,
     p_unit: validated.item.unit,
     p_stock_awal: validated.item.stockAwal,
     p_average_price: validated.item.averagePrice,
     p_expected_version: validated.item.expectedVersion,
+    p_mode: validated.item.mode,
+    p_change_note: validated.item.changeNote,
   });
   if (error) return { ok: false, error: translateRpcError(error.message) };
 
   invalidateAfterHkStockChange(me.propertyId);
-  const res = (data ?? {}) as { created?: boolean };
+  const res = (data ?? {}) as { created?: boolean; item_code?: string };
+  const finalCode = res.item_code ?? validated.item.itemCode;
   return {
     ok: true,
     periodMonth: validated.item.periodMonth,
     message: res.created
-      ? `Barang baru "${validated.item.itemName}" (${validated.item.itemCode}) berhasil ditambahkan.`
-      : `Perubahan stok awal / harga "${validated.item.itemName}" berhasil disimpan.`,
+      ? `Barang baru "${validated.item.itemName}" (${finalCode}) berhasil ditambahkan dan tercatat di Log Permanen.`
+      : `Perubahan data / opname "${validated.item.itemName}" berhasil disimpan dan tercatat di Log Permanen.`,
   };
 }
 
-/** Menghapus 1 barang dari bulan mode web; bila barang punya transaksi harian bulan ini, meminta konfirmasi ulang terlebih dahulu. */
+/** Menghapus 1 barang dari bulan mode web; wajib alasan penghapusan dan tercatat di Log Permanen. */
 export async function deleteHkWebItem(input: {
   store?: WebStockStore;
   periodMonth: string;
   itemCode: string;
   forceWithMovements?: boolean;
+  changeNote: string;
 }): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!canEditDataSheets(me.username)) {
+    return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
+  }
   const validStore = resolveStore(input.store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
   if (!/^\d{4}-\d{2}-01$/.test(input.periodMonth)) {
     return { ok: false, error: "Format bulan tidak valid." };
   }
+  const periodErr = validateStockPeriodNotLocked(input.periodMonth, todayISO());
+  if (periodErr) return { ok: false, error: periodErr };
   const code = String(input.itemCode ?? "").trim();
   if (!code) return { ok: false, error: "Pilih barang yang ingin dihapus terlebih dahulu." };
+
+  const noteErr = validateChangeNote(input.changeNote, "Alasan penghapusan barang");
+  if (noteErr) return { ok: false, error: noteErr };
 
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("delete_web_stock_item", {
@@ -286,6 +419,7 @@ export async function deleteHkWebItem(input: {
     p_period_month: input.periodMonth,
     p_item_code: code,
     p_force_with_movements: Boolean(input.forceWithMovements),
+    p_change_note: input.changeNote.trim(),
   });
   if (error) {
     const movMatch = /ITEM_HAS_MOVEMENTS:(\d+)/.exec(error.message);
@@ -309,7 +443,7 @@ export async function deleteHkWebItem(input: {
   return {
     ok: true,
     periodMonth: input.periodMonth,
-    message: `Barang "${res.item_name ?? code}" berhasil dihapus dari ${storeDisplayName(validStore)}${extra}.`,
+    message: `Barang "${res.item_name ?? code}" berhasil dihapus dari ${storeDisplayName(validStore)}${extra} dan tercatat di Log Permanen.`,
   };
 }
 
@@ -324,6 +458,9 @@ export async function pullStoreSheetAndRefreshOpening(
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
   const validStore = resolveStore(store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
 
   const target = process.env.SHEETS_PROPERTY_ID?.trim();
   if (!target) return { ok: false, error: "Pengaturan Google Sheet belum aktif di server." };

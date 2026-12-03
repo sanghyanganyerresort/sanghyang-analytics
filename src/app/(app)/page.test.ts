@@ -5,6 +5,7 @@ const hookState = vi.hoisted(() => ({
   slots: [] as unknown[],
   cursor: 0,
   pushed: [] as string[],
+  redirects: [] as string[],
 }));
 
 vi.mock("server-only", () => ({}));
@@ -27,6 +28,10 @@ vi.mock("react", async () => {
   };
 });
 vi.mock("next/navigation", () => ({
+  redirect: (href: string) => {
+    hookState.redirects.push(href);
+    throw new Error(`NEXT_REDIRECT:${href}`);
+  },
   useRouter: () => ({
     push: (href: string) => {
       hookState.pushed.push(href);
@@ -129,6 +134,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     hookState.slots = [];
     hookState.cursor = 0;
     hookState.pushed = [];
+    hookState.redirects = [];
     dashboardQueryState.data = null;
     dashboardQueryState.revenueForecast = null;
     dashboardQueryState.purchaseCharts = null;
@@ -291,5 +297,18 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       expect(restrictedDashboard.props.revenueForecast, username).toBeNull();
       expect(restrictedDashboard.props.allowForecast, username).toBe(false);
     }
+
+    // Akun khusus Data Sheets (devita) langsung dialihkan ke /data-sheets tanpa merender Dashboard
+    authState.user = {
+      id: "u-devita",
+      role: "staff",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "devita",
+    };
+    await expect(
+      DashboardPage({ searchParams: Promise.resolve({}) }),
+    ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
+    expect(hookState.redirects).toEqual(["/data-sheets"]);
   });
 });

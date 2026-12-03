@@ -1,0 +1,356 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  currentUser: vi.fn(),
+  rpc: vi.fn(),
+  invalidateTags: vi.fn(),
+  clearKnowledgeGraphGroundingMemo: vi.fn(),
+  revalidatePath: vi.fn(),
+}));
+
+vi.mock("next/cache", () => ({
+  revalidatePath: mocks.revalidatePath,
+}));
+
+vi.mock("@/lib/auth/role", () => ({
+  currentUser: mocks.currentUser,
+}));
+
+vi.mock("@/lib/cache/cached", () => ({
+  invalidateTags: mocks.invalidateTags,
+}));
+
+vi.mock("@/lib/knowledge-graph/ai-grounding", () => ({
+  clearKnowledgeGraphGroundingMemo: mocks.clearKnowledgeGraphGroundingMemo,
+}));
+
+vi.mock("@/lib/sheets/sync", () => ({
+  syncSingleStoreSheet: vi.fn(),
+}));
+
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: vi.fn(async () => ({ rpc: mocks.rpc })),
+}));
+
+import {
+  deleteHkMovement,
+  deleteHkWebItem,
+  openHkWebMonth,
+  recordHkDailyMovements,
+  saveHkWebItem,
+  updateHkMovement,
+} from "./hk-stock";
+
+describe("hk-stock server actions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    // Tetapkan tanggal WIB 2026-12-03 10:00 WIB agar seluruh uji masa tenggang deterministik
+    vi.setSystemTime(new Date("2026-12-03T03:00:00Z"));
+    mocks.currentUser.mockResolvedValue({
+      id: "u-trian",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "trian",
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("openHkWebMonth menerima catatan kosong opsional dengan teks bawaan, menolak >300 karakter, dan menolak arsip sheet", async () => {
+    mocks.rpc.mockResolvedValueOnce({
+      data: { created: true, copied_items: 42, input_mode: "web" },
+      error: null,
+    });
+    const ok = await openHkWebMonth("2026-12-01", "hk", "   ");
+    expect(ok.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith("open_web_stock_month", {
+      p_store: "hk",
+      p_target_month: "2026-12-01",
+      p_change_note: "Pembukaan bulan stok web HK Housekeeping 2026-12",
+    });
+
+    const tooLong = await openHkWebMonth("2026-12-01", "hk", "a".repeat(301));
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) expect(tooLong.error).toMatch(/maksimal 300/i);
+
+    mocks.rpc.mockResolvedValueOnce({
+      data: { created: false, copied_items: 0, input_mode: "sheet" },
+      error: null,
+    });
+    const archiveRes = await openHkWebMonth("2026-11-01", "hk");
+    expect(archiveRes.ok).toBe(false);
+    if (!archiveRes.ok) expect(archiveRes.error).toMatch(/arsip Google Sheet/i);
+  });
+
+  it("recordHkDailyMovements menerima catatan opsional kosong dan meneruskan batch atomik ke RPC", async () => {
+    mocks.rpc.mockResolvedValueOnce({
+      data: { inserted: 1, period_month: "2026-12-01" },
+      error: null,
+    });
+    const res = await recordHkDailyMovements({
+      store: "main",
+      movementDate: "2026-12-02",
+      entries: [{ itemCode: "1102001", qtyIn: 5, qtyOut: 0, location: "", note: null }],
+    });
+    expect(res.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith("record_web_stock_movements", {
+      p_store: "main",
+      p_movement_date: "2026-12-02",
+      p_entries: [{ itemCode: "1102001", qtyIn: 5, qtyOut: 0, location: null, note: null }],
+    });
+  });
+
+  it("saveHkWebItem mengirim kode kosong untuk auto-code pada mode create, menolak update tanpa alasan, dan menerjemahkan NO_CHANGES & ITEM_CODE_EXISTS", async () => {
+    mocks.rpc.mockResolvedValueOnce({
+      data: { created: true, item_code: "HKW-SABUN-BARU" },
+      error: null,
+    });
+    const created = await saveHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      mode: "create",
+      itemCode: "",
+      itemName: "Sabun Baru",
+      unit: "Pcs",
+      stockAwal: 10,
+      averagePrice: 5000,
+      changeNote: null,
+    });
+    expect(created.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "upsert_web_stock_item",
+      expect.objectContaining({
+        p_item_code: "",
+        p_mode: "create",
+        p_change_note: null,
+      }),
+    );
+
+    const noReason = await saveHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      mode: "update",
+      itemCode: "2200003",
+      itemName: "Air Mineral",
+      unit: "Carton",
+      stockAwal: 21,
+      averagePrice: 1354,
+      expectedVersion: 1,
+      changeNote: "",
+    });
+    expect(noReason.ok).toBe(false);
+    if (!noReason.ok) expect(noReason.error).toMatch(/wajib diisi/i);
+
+    mocks.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: "NO_CHANGES" },
+    });
+    const noChanges = await saveHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      mode: "update",
+      itemCode: "2200003",
+      itemName: "Air Mineral",
+      unit: "Carton",
+      stockAwal: 21,
+      averagePrice: 1354,
+      expectedVersion: 1,
+      changeNote: "Uji tanpa ubah",
+    });
+    expect(noChanges.ok).toBe(false);
+    if (!noChanges.ok) expect(noChanges.error).toMatch(/Tidak ada perubahan/i);
+
+    mocks.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: "ITEM_CODE_EXISTS:2200003" },
+    });
+    const dupCode = await saveHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      mode: "create",
+      itemCode: "2200003",
+      itemName: "Air Mineral",
+      unit: "Carton",
+      stockAwal: 1,
+      averagePrice: 1000,
+    });
+    expect(dupCode.ok).toBe(false);
+    if (!dupCode.ok) expect(dupCode.error).toMatch(/ikon pensil/i);
+  });
+
+  it("deleteHkWebItem mewajibkan alasan >= 3 karakter dan mengembalikan hasMovementsCount bila ada transaksi", async () => {
+    const missingReason = await deleteHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      itemCode: "2200003",
+      changeNote: "ok",
+    });
+    expect(missingReason.ok).toBe(false);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    mocks.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: "ITEM_HAS_MOVEMENTS:3" },
+    });
+    const hasMov = await deleteHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      itemCode: "2200003",
+      changeNote: "Duplikat kode barang",
+    });
+    expect(hasMov.ok).toBe(false);
+    if (!hasMov.ok) {
+      expect(hasMov.hasMovementsCount).toBe(3);
+      expect(hasMov.error).toContain("3 catatan");
+    }
+  });
+
+  it("menolak input harian melewati masa tenggang backdate 3 hari, tanggal masa depan, atau periode terkunci", async () => {
+    vi.setSystemTime(new Date("2026-12-10T03:00:00Z"));
+
+    const tooOld = await recordHkDailyMovements({
+      store: "hk",
+      movementDate: "2026-12-06",
+      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
+    });
+    expect(tooOld.ok).toBe(false);
+    if (!tooOld.ok) expect(tooOld.error).toMatch(/masa tenggang backdate 3 hari/i);
+
+    const future = await recordHkDailyMovements({
+      store: "hk",
+      movementDate: "2026-12-11",
+      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
+    });
+    expect(future.ok).toBe(false);
+    if (!future.ok) expect(future.error).toMatch(/tidak boleh melebihi hari ini/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    // Tepat batas 3 hari (07 Des saat hari ini 10 Des) diperbolehkan
+    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
+    const exactGrace = await recordHkDailyMovements({
+      store: "hk",
+      movementDate: "2026-12-07",
+      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
+    });
+    expect(exactGrace.ok).toBe(true);
+
+    // 4 Jan 2027 -> Desember 2026 terkunci penuh
+    vi.setSystemTime(new Date("2027-01-04T03:00:00Z"));
+    const lockedMonth = await recordHkDailyMovements({
+      store: "hk",
+      movementDate: "2026-12-31",
+      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
+    });
+    expect(lockedMonth.ok).toBe(false);
+    if (!lockedMonth.ok) expect(lockedMonth.error).toMatch(/sudah terkunci/i);
+  });
+
+  it("membatasi akun devita hanya HK & Engineering, boleh tambah barang/input harian, dan menolak edit/hapus bagi non-editor", async () => {
+    mocks.currentUser.mockResolvedValue({
+      id: "u-devita",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "devita",
+    });
+
+    // Devita boleh input harian & tambah barang di HK dan Engineering
+    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
+    const devitaEngIn = await recordHkDailyMovements({
+      store: "eng",
+      movementDate: "2026-12-02",
+      entries: [{ itemCode: "ENW-LAMPU", qtyIn: 4, qtyOut: 0, location: "" }],
+    });
+    expect(devitaEngIn.ok).toBe(true);
+
+    mocks.rpc.mockResolvedValueOnce({ data: { created: true, item_code: "ENW-KABEL" }, error: null });
+    const devitaAdd = await saveHkWebItem({
+      store: "eng",
+      periodMonth: "2026-12-01",
+      mode: "create",
+      itemCode: "",
+      itemName: "Kabel NYM 2x1.5",
+      unit: "Roll",
+      stockAwal: 2,
+      averagePrice: 120000,
+    });
+    expect(devitaAdd.ok).toBe(true);
+
+    // Devita ditolak di Main Store dan Minuman
+    const devitaMain = await recordHkDailyMovements({
+      store: "main",
+      movementDate: "2026-12-02",
+      entries: [{ itemCode: "1102001", qtyIn: 1, qtyOut: 0, location: "" }],
+    });
+    expect(devitaMain.ok).toBe(false);
+    if (!devitaMain.ok) expect(devitaMain.error).toMatch(/tidak memiliki izin/i);
+
+    // Devita, awi, dan fadil ditolak saat edit barang (ikon pensil), hapus barang, atau ubah/hapus riwayat transaksi
+    for (const nonEditor of ["devita", "awi", "fadil"]) {
+      mocks.currentUser.mockResolvedValue({
+        id: `u-${nonEditor}`,
+        role: "staff",
+        propertyId: "prop-1",
+        username: nonEditor,
+      });
+
+      const editItem = await saveHkWebItem({
+        store: "hk",
+        periodMonth: "2026-12-01",
+        mode: "update",
+        itemCode: "2200003",
+        itemName: "Air Mineral",
+        unit: "Carton",
+        stockAwal: 25,
+        averagePrice: 1354,
+        expectedVersion: 1,
+        changeNote: "Coba ubah",
+      });
+      expect(editItem.ok, `editItem ${nonEditor}`).toBe(false);
+      if (!editItem.ok) expect(editItem.error).toMatch(/Trian, Demon, dan Farras/i);
+
+      const delItem = await deleteHkWebItem({
+        store: "hk",
+        periodMonth: "2026-12-01",
+        itemCode: "2200003",
+        changeNote: "Coba hapus",
+      });
+      expect(delItem.ok, `delItem ${nonEditor}`).toBe(false);
+
+      const editMov = await updateHkMovement({
+        id: "mov-1",
+        movementDate: "2026-12-02",
+        qtyIn: 3,
+        qtyOut: 0,
+        location: "",
+        changeNote: "Coba edit",
+      });
+      expect(editMov.ok, `editMov ${nonEditor}`).toBe(false);
+
+      const delMov = await deleteHkMovement("mov-1", "Coba hapus");
+      expect(delMov.ok, `delMov ${nonEditor}`).toBe(false);
+    }
+
+    // Editor berizin (trian, demon, farras) lolos pengecekan RBAC edit
+    for (const editor of ["trian", "demon", "farras"]) {
+      mocks.currentUser.mockResolvedValue({
+        id: `u-${editor}`,
+        role: editor === "trian" ? "staff" : "admin",
+        propertyId: "prop-1",
+        username: editor,
+      });
+      mocks.rpc.mockResolvedValueOnce({ data: { updated: true }, error: null });
+      const okEdit = await updateHkMovement({
+        id: "mov-1",
+        movementDate: "2026-12-01",
+        qtyIn: 3,
+        qtyOut: 0,
+        location: "",
+        changeNote: "Koreksi bon gudang",
+      });
+      expect(okEdit.ok, `editor ${editor}`).toBe(true);
+    }
+  });
+});

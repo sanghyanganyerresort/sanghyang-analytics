@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  addDaysIso,
   buildHkMonthlyCsv,
   computeItemPreviewStock,
+  computeStockPeriodWindow,
   findSheetToWebTransitions,
   findStoresNeedingAutoOpen,
   formatLocationsSelection,
@@ -9,16 +11,20 @@ import {
   getStoreLocations,
   HK_WEB_LOCATIONS,
   isWebStockStore,
+  monthEndIso,
   paginateItems,
   parseLocationsSelection,
   planOpeningStockCarryOver,
   previousMonthEndLabel,
   shiftDateWithinMonth,
   sortHkItemsForInput,
+  STOCK_BACKDATE_GRACE_DAYS,
   storeDisplayName,
   storeItemCodePrefix,
   suggestNextWebMonth,
   validateDailyMovementBatch,
+  validateDailyMovementDateWindow,
+  validateStockPeriodNotLocked,
   validateWebStockItem,
 } from "./hk-web-input";
 
@@ -42,7 +48,7 @@ describe("formatLocationsSelection & parseLocationsSelection", () => {
 describe("validateDailyMovementBatch", () => {
   const allowed = new Set(["2200003", "3304051"]);
 
-  it("menerima batch masuk dan keluar yang valid serta menormalisasi nilai", () => {
+  it("menerima batch masuk dan keluar yang valid serta menormalisasi nilai dan batas panjang catatan", () => {
     const res = validateDailyMovementBatch(
       "2026-12-01",
       [
@@ -56,6 +62,13 @@ describe("validateDailyMovementBatch", () => {
       { itemCode: "2200003", qtyIn: 24, qtyOut: 0, location: null, note: "Kiriman Main Store" },
       { itemCode: "3304051", qtyIn: 0, qtyOut: 15, location: "Room & SRD", note: null },
     ]);
+
+    const tooLongNote = validateDailyMovementBatch(
+      "2026-12-01",
+      [{ itemCode: "2200003", qtyIn: 5, qtyOut: 0, location: "", note: "a".repeat(201) }],
+      allowed,
+    );
+    expect(tooLongNote.error).toMatch(/maksimal 200/i);
   });
 
   it("menolak barang keluar tanpa lokasi pemakaian", () => {
@@ -80,11 +93,11 @@ describe("validateDailyMovementBatch", () => {
 });
 
 describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
-  it("membuat kode otomatis yang rapi bila kode barang dikosongkan dan menolak harga negatif", () => {
+  it("membuat kode otomatis yang rapi bila kode barang dikosongkan, membatasi panjang catatan, dan menolak harga negatif", () => {
     const code = generateWebItemCode("Sabun Cair Kamar", new Set());
     expect(code).toMatch(/^HKW-[A-Z0-9-]+$/);
 
-    const ok = validateWebStockItem({
+    const okWithoutNote = validateWebStockItem({
       periodMonth: "2026-12-01",
       itemCode: "",
       itemName: "Sabun Cair Kamar",
@@ -92,9 +105,21 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
       stockAwal: 12,
       averagePrice: 15000,
     });
-    expect(ok.error).toBeNull();
-    expect(ok.item?.itemCode).toMatch(/^HKW-/);
-    expect(ok.item?.stockAwal).toBe(12);
+    expect(okWithoutNote.error).toBeNull();
+    expect(okWithoutNote.item?.itemCode).toMatch(/^HKW-/);
+    expect(okWithoutNote.item?.stockAwal).toBe(12);
+    expect(okWithoutNote.item?.changeNote).toBeNull();
+
+    const tooLongCreateNote = validateWebStockItem({
+      periodMonth: "2026-12-01",
+      itemCode: "",
+      itemName: "Sabun Cair Kamar",
+      unit: "Botol",
+      stockAwal: 12,
+      averagePrice: 15000,
+      changeNote: "a".repeat(301),
+    });
+    expect(tooLongCreateNote.error).toMatch(/maksimal 300/i);
 
     const bad = validateWebStockItem({
       periodMonth: "2026-12-01",
@@ -196,6 +221,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
         unit: "Pouch",
         stockAwal: 10,
         averagePrice: 35000,
+        changeNote: "Tambah stok perdana Main Store",
       },
       new Set(),
       storeItemCodePrefix("main"),
@@ -325,5 +351,217 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
         "2026-12-01",
       ),
     ).toEqual({ targetMonth: null, stores: [] });
+  });
+
+  it("menolak stok awal negatif dan mewajibkan catatan alasan pada mode edit/opname", () => {
+    const negStock = validateWebStockItem({
+      periodMonth: "2026-12-01",
+      itemCode: "2200003",
+      itemName: "Air Mineral 600 Ml",
+      unit: "Carton",
+      stockAwal: -5,
+      averagePrice: 1354,
+      mode: "update",
+      changeNote: "Opname",
+    });
+    expect(negStock.error).toMatch(/tidak boleh negatif/i);
+
+    const missingNote = validateWebStockItem({
+      periodMonth: "2026-12-01",
+      itemCode: "2200003",
+      itemName: "Air Mineral 600 Ml",
+      unit: "Carton",
+      stockAwal: 25,
+      averagePrice: 1354,
+      mode: "update",
+      changeNote: " ",
+    });
+    expect(missingNote.error).toMatch(/alasan perubahan wajib diisi/i);
+
+    const validEdit = validateWebStockItem({
+      periodMonth: "2026-12-01",
+      itemCode: "2200003",
+      itemName: "Air Mineral 600 Ml",
+      unit: "Carton",
+      stockAwal: 25,
+      averagePrice: 1354,
+      expectedVersion: 1,
+      mode: "update",
+      changeNote: "Hasil stock opname fisik 2 Des",
+    });
+    expect(validEdit.error).toBeNull();
+    expect(validEdit.item?.mode).toBe("update");
+    expect(validEdit.item?.changeNote).toBe("Hasil stock opname fisik 2 Des");
+  });
+
+  it("melindungi barang terkunci opname manual dan tidak membangkitkan barang yang sudah dihapus saat carry-over sheet", () => {
+    const plan = planOpeningStockCarryOver(
+      [
+        {
+          row_no: 1,
+          item_code: "2200003",
+          item_name: "Air Mineral 600 Ml",
+          unit: "Carton",
+          content: null,
+          stock_akhir: 21,
+          average_price: 1354,
+          last_price: 1354,
+        },
+        {
+          row_no: 2,
+          item_code: "3304000",
+          item_name: "Amplop Dihapus",
+          unit: "Pcs",
+          content: null,
+          stock_akhir: 5,
+          average_price: 500,
+          last_price: 500,
+        },
+      ],
+      [
+        {
+          id: "id-locked",
+          row_no: 1,
+          item_code: "2200003",
+          stock_awal: 30,
+          average_price: 1500,
+          last_price: 1500,
+          version: 3,
+          opening_locked: true,
+        },
+      ],
+      new Set(["3304000"]),
+    );
+
+    expect(plan.updates).toEqual([]);
+    expect(plan.inserts).toEqual([]);
+  });
+
+  it("memisahkan kunci stok awal (opening_locked) dan kunci harga (price_locked) secara independen saat carry-over", () => {
+    const plan = planOpeningStockCarryOver(
+      [
+        {
+          row_no: 1,
+          item_code: "PRICE-ONLY",
+          item_name: "Kopi Sachet",
+          unit: "Pack",
+          content: null,
+          stock_akhir: 40,
+          average_price: 9000,
+          last_price: 9200,
+        },
+        {
+          row_no: 2,
+          item_code: "OPEN-ONLY",
+          item_name: "Gula Pasir",
+          unit: "Kg",
+          content: null,
+          stock_akhir: 15,
+          average_price: 18500,
+          last_price: 19000,
+        },
+      ],
+      [
+        {
+          id: "id-price-locked",
+          row_no: 1,
+          item_code: "PRICE-ONLY",
+          stock_awal: 35,
+          average_price: 11000,
+          last_price: 11000,
+          version: 2,
+          opening_locked: false,
+          price_locked: true,
+        },
+        {
+          id: "id-open-locked",
+          row_no: 2,
+          item_code: "OPEN-ONLY",
+          stock_awal: 20,
+          average_price: 17000,
+          last_price: 17000,
+          version: 4,
+          opening_locked: true,
+          price_locked: false,
+        },
+      ],
+    );
+
+    expect(plan.updates).toEqual([
+      {
+        id: "id-price-locked",
+        item_code: "PRICE-ONLY",
+        stock_awal: 40,
+        average_price: 11000,
+        last_price: 11000,
+        version: 3,
+      },
+      {
+        id: "id-open-locked",
+        item_code: "OPEN-ONLY",
+        stock_awal: 20,
+        average_price: 18500,
+        last_price: 19000,
+        version: 5,
+      },
+    ]);
+    expect(plan.inserts).toEqual([]);
+  });
+
+  it("menerapkan masa tenggang (grace period) backdate 3 hari dan penguncian akhir periode secara presisi", () => {
+    expect(STOCK_BACKDATE_GRACE_DAYS).toBe(3);
+    expect(addDaysIso("2026-12-31", 3)).toBe("2027-01-03");
+    expect(monthEndIso("2026-12-01")).toBe("2026-12-31");
+    expect(monthEndIso("2028-02-01")).toBe("2028-02-29");
+    expect(monthEndIso("2027-02-01")).toBe("2027-02-28");
+
+    // Pertengahan bulan (10 Des): backdate 3 hari (7..10 Des), hari ke-4 (6 Des) & besok (11 Des) ditolak
+    const mid = computeStockPeriodWindow("2026-12-01", "2026-12-10");
+    expect(mid).toMatchObject({
+      monthStart: "2026-12-01",
+      monthEnd: "2026-12-31",
+      graceDeadline: "2027-01-03",
+      locksOn: "2027-01-04",
+      periodLocked: false,
+      inEndOfPeriodGrace: false,
+      inputMinDate: "2026-12-07",
+      inputMaxDate: "2026-12-10",
+      defaultDate: "2026-12-10",
+    });
+    expect(validateDailyMovementDateWindow("2026-12-10", "2026-12-10")).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-12-07", "2026-12-10")).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-12-06", "2026-12-10")).toMatch(/masa tenggang backdate 3 hari/i);
+    expect(validateDailyMovementDateWindow("2026-12-11", "2026-12-10")).toMatch(/tidak boleh melebihi hari ini/i);
+
+    // Awal bulan berjalan (3 Des): batas bawah terjepit ke 1 Des (awal bulan web)
+    const early = computeStockPeriodWindow("2026-12-01", "2026-12-03");
+    expect(early.inputMinDate).toBe("2026-12-01");
+    expect(early.inputMaxDate).toBe("2026-12-03");
+
+    // Masa tenggang tutup periode (2 Jan 2027 untuk Des 2026): 30-31 Des masih terbuka
+    const rollover = computeStockPeriodWindow("2026-12-01", "2027-01-02");
+    expect(rollover.periodLocked).toBe(false);
+    expect(rollover.inEndOfPeriodGrace).toBe(true);
+    expect(rollover.inputMinDate).toBe("2026-12-30");
+    expect(rollover.inputMaxDate).toBe("2026-12-31");
+    expect(rollover.defaultDate).toBe("2026-12-31");
+    expect(validateStockPeriodNotLocked("2026-12-01", "2027-01-03")).toBeNull();
+
+    // Hari ke-4 bulan berikutnya (4 Jan 2027): Des 2026 terkunci otomatis
+    const locked = computeStockPeriodWindow("2026-12-01", "2027-01-04");
+    expect(locked.periodLocked).toBe(true);
+    expect(locked.inEndOfPeriodGrace).toBe(false);
+    expect(locked.inputMinDate).toBeNull();
+    expect(locked.inputMaxDate).toBeNull();
+    expect(validateStockPeriodNotLocked("2026-12-01", "2027-01-04")).toMatch(/sudah terkunci/i);
+
+    // Tahun kabisat Feb 2028: 3 Mar 2028 masih terbuka untuk 29 Feb, 4 Mar 2028 terkunci
+    expect(computeStockPeriodWindow("2028-02-01", "2028-03-03")).toMatchObject({
+      periodLocked: false,
+      inEndOfPeriodGrace: true,
+      inputMinDate: "2028-02-29",
+      inputMaxDate: "2028-02-29",
+    });
+    expect(computeStockPeriodWindow("2028-02-01", "2028-03-04").periodLocked).toBe(true);
   });
 });

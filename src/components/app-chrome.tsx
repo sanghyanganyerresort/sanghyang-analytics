@@ -46,9 +46,17 @@ export function TopBar({ username, role, propertyName }: { username: string; rol
 }
 
 /** Black rail of icons; the open page is lighter, with a lemon mark on its edge. */
-export function IconRail({ isAdmin, showKnowledgeGraph }: { isAdmin: boolean; showKnowledgeGraph: boolean }) {
+export function IconRail({
+  isAdmin,
+  showKnowledgeGraph,
+  dataSheetsOnly = false,
+}: {
+  isAdmin: boolean;
+  showKnowledgeGraph: boolean;
+  dataSheetsOnly?: boolean;
+}) {
   const pathname = usePathname();
-  const items = visibleNavItems({ isAdmin, showKnowledgeGraph });
+  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly });
   return (
     <nav
       aria-label="Menu utama"

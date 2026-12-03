@@ -3,6 +3,7 @@
 import { cache } from "react";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -320,6 +321,7 @@ export async function previewWeeklyUpload(formData: FormData): Promise<
 > {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Sesi atau properti belum tersedia." };
+  if (isDataSheetsOnlyUser(me.username)) return { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." };
   const parsed = await parseUpload(formData, me.propertyId);
   if (!parsed.ok) return parsed;
   return { ok: true, report: parsed.value.report, filenames: parsed.value.filenames };
@@ -342,6 +344,7 @@ export async function saveWeeklyMeeting(formData: FormData): Promise<
 > {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Sesi atau properti belum tersedia." };
+  if (isDataSheetsOnlyUser(me.username)) return { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." };
   const propertyId = me.propertyId;
 
   const parsed = await parseUpload(formData, propertyId);
@@ -668,7 +671,7 @@ const listWeeklyMeetingsForProperty = cache(async (propertyId: string): Promise<
 
 export async function listWeeklyMeetings(): Promise<SavedWeeklyMeeting[]> {
   const me = await currentUser();
-  if (!me?.propertyId) return [];
+  if (!me?.propertyId || isDataSheetsOnlyUser(me.username)) return [];
   return listWeeklyMeetingsForProperty(me.propertyId);
 }
 
@@ -760,13 +763,14 @@ const getWeeklyMeetingDataForProperty = cache(
 
 export async function getWeeklyMeetingData(meetingId?: string): Promise<FullWeeklyMeetingData | null> {
   const me = await currentUser();
-  if (!me?.propertyId) return null;
+  if (!me?.propertyId || isDataSheetsOnlyUser(me.username)) return null;
   return getWeeklyMeetingDataForProperty(me.propertyId, meetingId ?? "__latest__");
 }
 
 export async function deleteWeeklyMeeting(meetingId: string, expectedVersion: number): Promise<{ ok: boolean; error?: string }> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Sesi tidak valid." };
+  if (isDataSheetsOnlyUser(me.username)) return { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." };
   const supabase = await createClient();
 
   const { data, error } = await supabase
@@ -861,7 +865,7 @@ export async function getPresentationData(params: {
 
   const empty = { allMeetings, data: null, matchedCount: 0, mode, selectedMeetingId, startDate, endDate, month };
   const me = await currentUser();
-  if (!latest || !me?.propertyId) return empty;
+  if (!latest || !me?.propertyId || isDataSheetsOnlyUser(me.username)) return empty;
 
   const overlapping = allMeetings.filter((m) => m.period_start <= endDate && m.period_end >= startDate);
   const data = await getRangeMeetingData(me.propertyId, allMeetings, startDate, endDate, overlapping[0] ?? selected ?? latest, params.compare === true);

@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { isPathAllowedForUser } from "@/lib/auth/capabilities";
 
 // /api/cron memvalidasi Authorization: Bearer <CRON_SECRET> sendiri; tanpa sesi browser.
 const PUBLIC_PATHS = ["/login", "/api/health", "/api/cron"] as const;
@@ -68,6 +69,22 @@ export async function proxy(request: NextRequest) {
     url.pathname = "/login";
     url.search = "";
     return NextResponse.redirect(url);
+  }
+
+  if (user && !isPublic) {
+    const email = typeof user.email === "string" ? user.email : "";
+    if (!isPathAllowedForUser(email, pathname)) {
+      if (isApiRoute) {
+        return NextResponse.json(
+          { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." },
+          { status: 403 },
+        );
+      }
+      const url = request.nextUrl.clone();
+      url.pathname = "/data-sheets";
+      url.search = "";
+      return NextResponse.redirect(url);
+    }
   }
 
   return response;

@@ -1,9 +1,10 @@
 import { cookies } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { KNOWLEDGE_GRAPH_NAV_COOKIE, knowledgeGraphNavShown } from "@/components/app-nav";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { LOGIN_USERS_TAG } from "@/lib/auth/login-users";
 import { currentUser } from "@/lib/auth/role";
 import { emailToUsername, isAppAccount } from "@/lib/auth/username";
@@ -31,6 +32,7 @@ export default async function PengaturanPage() {
   }
 
   const me = await currentUser();
+  if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
   // Staff and manager keep every weekly feature; only user management is closed.
   if (me?.role !== "admin") notFound();
 

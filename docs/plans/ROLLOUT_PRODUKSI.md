@@ -1025,3 +1025,103 @@ WHERE "placeId" = 'anang_family_karaoke';
 
 COMMIT;
 ```
+
+---
+
+## Tambahan 2 Des 2026 (lanjutan): Audit `/data-sheets`, Edit Per-Baris Ikon Pensil, dan Log Audit Permanen (`0092`)
+
+> [!NOTE]
+> **Status 3 Des 2026: Sudah diterapkan ke produksi (`omuqbpxierdlfjascngz`) atas instruksi eksplisit pemilik.** Cadangan pra-rollout dibuat di `backups/omuqbpxierdlfjascngz-pra-0092-0093-20261203.dump` (14,14 MB, mode `0600`). Migrasi `0092_sheet_audit_logs_and_guards.sql` tercatat di ledger `supabase_migrations.schema_migrations` (`version = 20261203000100`, menyusul backfill ledger `0090` dan `0091`). Seluruh izin langsung tabel `sheet_*` untuk `authenticated` sudah dicabut (`REVOKE ALL`, hanya menyisakan `SELECT`) dan terverifikasi di katalog produksi serta lokal.
+
+### 1. Ringkasan perubahan skema & keamanan (`0092_sheet_audit_logs_and_guards.sql`)
+
+- **Tabel `public.sheet_audit_logs` (Append-Only / Immutable)**: mencatat permanen setiap aksi pada 4 gudang stok (`hk`, `main`, `bev`, `eng`) dan `dml` beserta `actor_user_id`, `actor_username` (diambil dari `auth.users` di sisi PostgreSQL, anti-spoof), `actor_role`, `before_data`, `after_data`, `summary`, `change_note` (dikunci constraint `sheet_audit_logs_change_note_check` 3–300 karakter agar tidak ada baris log tanpa catatan), dan `created_at`.
+- **Penguncian di tingkat PostgreSQL**:
+  - `REVOKE ALL` dari `public, anon, authenticated, service_role`; `GRANT SELECT` saja ke `authenticated`; `GRANT SELECT, INSERT` saja ke `service_role`.
+  - Trigger `trg_sheet_audit_logs_immutable` (`BEFORE UPDATE OR DELETE`) dan `trg_sheet_audit_logs_no_truncate` (`BEFORE TRUNCATE`) selalu melempar `AUDIT_LOG_IMMUTABLE` kecuali dijalankan langsung lewat sesi SQL DBA yang mengatur variabel sesi khusus.
+- **Pencabutan tulis tabel langsung bagi `authenticated`**: policy `*_write` pada `sheet_hk_months`, `sheet_hk_items`, `sheet_hk_movements`, `sheet_dml_sheets`, `sheet_dml_lines` dihapus dan izin `INSERT, UPDATE, DELETE` dicabut dari `authenticated`. Seluruh mutasi aplikasi wajib lewat 10 RPC `SECURITY DEFINER` teraudit.
+- **Kolom `sheet_hk_items.opening_locked`, `sheet_hk_items.price_locked`, & tabel `public.sheet_hk_deleted_items`**: melindungi koreksi stok awal (opname manual), koreksi harga rata-rata secara terpisah, dan penghapusan barang bulan web agar tidak pernah ditimpa atau dibangkitkan kembali oleh tarikan Google Sheet.
+- **Integritas & perbaikan bug logika**: mode `create` vs `update` eksplisit (anti-timpa diam-diam kode barang), penolakan `stock_awal < 0` dan `soh < 0`, penolakan simpan tanpa perubahan (`NO_CHANGES`), batch input harian atomik hingga 300 baris dalam satu transaksi, propagasi otomatis rollover `Stok Akhir(M) -> Stok Awal(M+1)` antarbulan web untuk barang yang tidak terkunci opname, proteksi lembar DML berdasarkan `sheet_name` maupun `list_date`, dan wajib `change_note` (3–300 karakter) pada setiap koreksi/edit/opname/hapus (sementara input harian, buka bulan/lembar, dan penambahan baru tetap tercatat otomatis di Log Permanen dengan catatan opsional maksimal 300 karakter).
+
+### 2. Urutan penerapan produksi (dijalankan pemilik)
+
+1. **Cadangan pra-rollout**: buat dump penuh basis data `omuqbpxierdlfjascngz` (sesuai Bagian 2 dokumen ini).
+2. **Pra-cek katalog migrasi**:
+   ```sql
+   SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version DESC LIMIT 5;
+   ```
+   Pastikan `0090_hk_web_stock_input` dan `0091_web_dml_and_delete_stock_item` sudah terpasang sebelum `0092`.
+3. **Terapkan `supabase/migrations/0092_sheet_audit_logs_and_guards.sql`** ke `omuqbpxierdlfjascngz` (mencatat ledger `supabase_migrations.schema_migrations`) **sebelum** atau bersamaan dengan deploy kode ke Vercel. (Sebelum migrasi `0092` terpasang, tampilan baca `/data-sheets` tetap berjalan aman dengan banner peringatan migrasi, sedangkan simpan perubahan akan meminta migrasi `0092` terpasang agar tidak ada mutasi tanpa log permanen.)
+4. **Verifikasi pasca-rollout**:
+   ```sql
+   -- 1. Pastikan tabel log permanen & tombstone aktif dengan RLS
+   SELECT tablename, rowsecurity
+   FROM pg_tables
+   WHERE schemaname = 'public'
+     AND tablename IN ('sheet_audit_logs', 'sheet_hk_deleted_items')
+   ORDER BY tablename;
+
+   -- 2. Pastikan kedua trigger pengunci log permanen aktif
+   SELECT tgname, tgenabled
+   FROM pg_trigger
+   WHERE tgrelid = 'public.sheet_audit_logs'::regclass
+     AND tgname IN ('trg_sheet_audit_logs_immutable', 'trg_sheet_audit_logs_no_truncate');
+
+   -- 3. Pastikan authenticated tidak lagi punya izin INSERT/UPDATE/DELETE langsung pada tabel stok/DML/log
+   SELECT table_name, privilege_type
+   FROM information_schema.role_table_grants
+   WHERE grantee = 'authenticated'
+     AND table_schema = 'public'
+     AND table_name IN (
+       'sheet_hk_months', 'sheet_hk_items', 'sheet_hk_movements',
+       'sheet_dml_sheets', 'sheet_dml_lines', 'sheet_audit_logs', 'sheet_hk_deleted_items'
+     )
+   ORDER BY table_name, privilege_type;
+   ```
+   Kriteria lulus: seluruh tabel di atas hanya menampilkan `SELECT` untuk `authenticated`, kedua trigger berstatus `O`, dan setiap aksi tambah/edit/hapus di `/data-sheets` langsung muncul di tombol **Log Permanen**.
+
+### 3. Prosedur SQL langsung untuk menghapus log uji coba (hanya atas permintaan pemilik / DBA)
+
+Karena `sheet_audit_logs` dikunci oleh trigger, `DELETE` biasa akan ditolak dengan `AUDIT_LOG_IMMUTABLE`. Untuk membersihkan log hasil uji coba tertentu langsung di database (setelah uji kering `SELECT`):
+
+```sql
+-- 1. Uji kering: periksa baris log uji coba yang akan dihapus
+SELECT id, created_at, store, action, actor_username, item_code, summary, change_note
+FROM public.sheet_audit_logs
+WHERE created_at >= '2026-12-02 00:00:00+07'
+  AND change_note ILIKE '%test%'
+ORDER BY created_at DESC;
+
+-- 2. Hapus tertarget dalam satu transaksi dengan kunci sesi eksplisit
+BEGIN;
+SET LOCAL app.allow_sheet_audit_log_admin_delete = 'I_UNDERSTAND_DIRECT_SQL_ONLY';
+DELETE FROM public.sheet_audit_logs
+WHERE id IN ('<uuid-log-uji-1>', '<uuid-log-uji-2>');
+COMMIT;
+```
+
+---
+
+## Tambahan 3 Des 2026: Grace Period 3 Hari `/data-sheets`, Akun `devita` (HK & Engineering), dan Pembatasan Akses Edit (`0093`)
+
+> [!NOTE]
+> **Status 3 Des 2026: Sudah diterapkan ke PostgreSQL lokal (`127.0.0.1:55432`) dan Supabase produksi (`omuqbpxierdlfjascngz`) atas instruksi eksplisit pemilik.** Cadangan pra-rollout tersimpan di `backups/omuqbpxierdlfjascngz-pra-0092-0093-20261203.dump`.
+
+### 1. Ringkasan perubahan yang diterapkan
+
+- **Migrasi `supabase/migrations/0093_sheet_grace_period_and_rbac.sql`** (ledger `version = 20261203000200`):
+  - **Grace period 3 hari WIB**: input harian stok (`record_web_stock_movements`) hanya menerima tanggal dari `hari_ini_WIB - 3 hari` sampai `hari_ini_WIB` (menolak tanggal masa depan `FUTURE_DATE_NOT_ALLOWED` dan tanggal lebih lama dari 3 hari `BACKDATE_GRACE_EXPIRED`). Bulan stok web terkunci otomatis (`PERIOD_LOCKED`) mulai tanggal 4 bulan berikutnya (`hari_ini_WIB > akhir_bulan + 3 hari`), berlaku pada seluruh RPC stok web.
+  - **Pembatasan akses edit `/data-sheets` (ikon pensil, opname, edit/hapus riwayat & DML)**: fungsi PostgreSQL `_can_edit_data_sheets` dan guard aplikasi `src/lib/auth/capabilities.ts` hanya mengizinkan `trian`, `demon`, dan `farras` melakukan edit atau hapus data tersimpan (`FORBIDDEN_EDIT_ACCESS`). Penambahan barang baru (`+ Tambah Barang`) dan input harian IN/OUT tetap tersedia bagi admin/staf gudang yang berwenang.
+  - **Isolasi penuh akun `devita` (HK & Engineering)**: fungsi `_can_access_data_sheet_store` dan 8 policy RLS `sheet_*_read` membatasi `devita` hanya pada gudang `hk` dan `eng`. Di lapisan Next.js (`src/proxy.ts`, layout, halaman, server actions, dan rute API), `devita` langsung diarahkan ke `/data-sheets` dan ditolak pada Dashboard (`/`), Upload VHP, Laporan Resort, Marketing, Pengaturan, Riwayat, Knowledge Graph, serta API non-sheets.
+- **Provisioning akun `devita`**:
+  - Dibuat di Supabase Auth produksi (`omuqbpxierdlfjascngz`) dan diselaraskan UUID-nya ke PostgreSQL lokal (`55432`): `devita@sanghyang-analytics.local`, UUID `aca5b36b-fb5b-4475-b5cf-8ce214204c06`, `role = staff`, `active = true`, properti `Sanghyang Indah Spa Resort`.
+  - Sandi awal dibuat acak kriptografis melalui stdin (tidak dicatat di log atau repositori). Pemilik (`demon` atau `farras`) menetapkan sandi final melalui halaman `/pengaturan` bagian Manajemen User (Reset Password) sebelum menyerahkan akun kepada pengguna.
+
+### 2. Bukti verifikasi pasca-rollout produksi
+
+- **Ledger migrasi**: `supabase_migrations.schema_migrations` mencatat berurutan `20261202000100` (`0090`), `20261202000200` (`0091`), `20261203000100` (`0092`), dan `20261203000200` (`0093`).
+- **Hak akses tabel `authenticated`**: seluruh 7 tabel `sheet_*` di produksi dan lokal hanya memiliki izin `SELECT` untuk `authenticated` (0 izin `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`/`TRIGGER`/`REFERENCES`, dan 0 izin untuk `anon`); `service_role` pada `sheet_audit_logs` hanya `SELECT` dan `INSERT`.
+- **Verifikasi RLS baca-saja di produksi (`SET TRANSACTION READ ONLY` + `SET LOCAL ROLE authenticated`)**:
+  - Sesi `devita` (`aca5b36b-fb5b-4475-b5cf-8ce214204c06`) hanya melihat `sheet_hk_months` untuk `eng` dan `hk`, 0 baris `sheet_dml_sheets`, serta `sheet_sync_state` khusus `eng` dan `hk`.
+  - Sesi `trian` melihat keempat gudang (`hk`, `main`, `eng`, `bev`) dan seluruh lembar `sheet_dml_sheets`.
+

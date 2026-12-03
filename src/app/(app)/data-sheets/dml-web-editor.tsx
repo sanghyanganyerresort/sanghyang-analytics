@@ -19,6 +19,7 @@ import {
 import { deleteDmlWebLine, deleteDmlWebSheet, saveDmlWebLine } from "@/lib/actions/dml-web";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID } from "@/lib/format-date";
+import { validateChangeNote } from "@/lib/sheets/audit-log";
 import {
   buildDmlCatalog,
   DML_CHANNELS,
@@ -52,6 +53,7 @@ interface LineFormState {
   qtyReq: string;
   purchaseChannel: string;
   note: string;
+  changeNote: string;
 }
 
 function emptyForm(defaultOutlet: string): LineFormState {
@@ -67,6 +69,7 @@ function emptyForm(defaultOutlet: string): LineFormState {
     qtyReq: "1",
     purchaseChannel: "",
     note: "",
+    changeNote: "",
   };
 }
 
@@ -80,11 +83,13 @@ export function DmlWebEditor({
   lines,
   webMeta,
   catalogRows,
+  canEdit = false,
 }: {
   sheet: DmlSheetSummary;
   lines: DmlLineRow[];
   webMeta: DmlWebMeta;
   catalogRows: DmlCatalogRow[];
+  canEdit?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -94,9 +99,13 @@ export function DmlWebEditor({
   const [page, setPage] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [confirmDeleteLineId, setConfirmDeleteLineId] = useState<string | null>(null);
+  const [deleteLineReason, setDeleteLineReason] = useState<string>("");
   const [confirmDeleteSheet, setConfirmDeleteSheet] = useState<boolean>(false);
+  const [deleteSheetReason, setDeleteSheetReason] = useState<string>("");
   const [formOpen, setFormOpen] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState<LineFormState>(() => emptyForm(DML_OUTLETS[0]));
+  const autoFilledCodeRef = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const catalog = useMemo(() => buildDmlCatalog(catalogRows), [catalogRows]);
@@ -134,24 +143,30 @@ export function DmlWebEditor({
   const paged = useMemo(() => paginateItems(filteredLines, page, PAGE_SIZE), [filteredLines, page]);
 
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (!isFullscreen && !formOpen) return;
     const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (isFullscreen) document.body.style.overflow = "hidden";
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        if (formOpen) setFormOpen(false);
-        else setIsFullscreen(false);
+        if (formOpen) {
+          setFormOpen(false);
+          setFormError(null);
+        } else if (isFullscreen) {
+          setIsFullscreen(false);
+        }
       }
     }
     window.addEventListener("keydown", onKey);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      if (isFullscreen) document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
     };
   }, [isFullscreen, formOpen]);
 
   function goToPage(nextPage: number) {
     setPage(nextPage);
+    setConfirmDeleteLineId(null);
+    setDeleteLineReason("");
     if (typeof scrollRef.current?.scrollTo === "function") {
       scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -159,13 +174,21 @@ export function DmlWebEditor({
 
   function openAddModal() {
     setFeedback(null);
+    setFormError(null);
+    setConfirmDeleteLineId(null);
+    setDeleteLineReason("");
+    autoFilledCodeRef.current = null;
     setForm(emptyForm(outletFilter !== "ALL" ? outletFilter : DML_OUTLETS[0]));
     setFormOpen(true);
   }
 
   function openEditModal(line: DmlLineRow) {
-    if (!line.id) return;
+    if (!line.id || !canEdit) return;
     setFeedback(null);
+    setFormError(null);
+    setConfirmDeleteLineId(null);
+    setDeleteLineReason("");
+    autoFilledCodeRef.current = null;
     setForm({
       lineId: line.id,
       expectedVersion: webMeta.lineVersions[line.id] ?? null,
@@ -178,6 +201,7 @@ export function DmlWebEditor({
       qtyReq: line.qty_req !== null ? String(line.qty_req) : "",
       purchaseChannel: line.purchase_channel ?? "",
       note: line.note ?? "",
+      changeNote: "",
     });
     setFormOpen(true);
   }
@@ -185,22 +209,42 @@ export function DmlWebEditor({
   function handleNameChange(value: string) {
     const match = catalogByName.get(value.trim().toLowerCase());
     if (match && !form.lineId) {
+      const nextCode = match.item_code ?? "";
+      autoFilledCodeRef.current = nextCode || null;
       setForm((prev) => ({
         ...prev,
         itemName: value,
-        itemCode: prev.itemCode || match.item_code || "",
+        itemCode: nextCode,
         unit: match.unit || prev.unit,
         price: match.price !== null ? String(match.price) : prev.price,
-        purchaseChannel: prev.purchaseChannel || match.purchase_channel || "",
+        purchaseChannel: match.purchase_channel ?? prev.purchaseChannel,
       }));
       return;
     }
-    setForm((prev) => ({ ...prev, itemName: value }));
+    const prevAutoCode = autoFilledCodeRef.current;
+    autoFilledCodeRef.current = null;
+    setForm((prev) => ({
+      ...prev,
+      itemName: value,
+      // Kosongkan kode barang hanya bila sebelumnya terisi otomatis dari katalog agar kode barang lain tidak terbawa.
+      itemCode: !prev.lineId && prevAutoCode && prev.itemCode === prevAutoCode ? "" : prev.itemCode,
+    }));
   }
 
   function handleSubmitForm(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    setFeedback(null);
+    setFormError(null);
+    if (form.lineId && !canEdit) return;
+    if (form.lineId) {
+      const noteErr = validateChangeNote(form.changeNote, "Alasan perubahan baris DML");
+      if (noteErr) {
+        setFormError(noteErr);
+        return;
+      }
+    } else if (form.changeNote.trim().length > 300) {
+      setFormError("Catatan penambahan baris DML maksimal 300 karakter.");
+      return;
+    }
     startTransition(async () => {
       const res = await saveDmlWebLine({
         sheetName: sheet.sheet_name,
@@ -215,24 +259,33 @@ export function DmlWebEditor({
         purchaseChannel: form.purchaseChannel || null,
         note: form.note || null,
         expectedVersion: form.expectedVersion,
+        changeNote: form.changeNote.trim() || null,
       });
       if (res.ok) {
         setFeedback({ ok: res.message });
+        setFormError(null);
         setFormOpen(false);
         router.refresh();
       } else {
-        setFeedback({ error: res.error });
+        setFormError(res.error);
       }
     });
   }
 
   function handleDeleteLine(lineId: string) {
+    if (!canEdit) return;
     setFeedback(null);
+    const noteErr = validateChangeNote(deleteLineReason, "Alasan penghapusan baris DML");
+    if (noteErr) {
+      setFeedback({ error: noteErr });
+      return;
+    }
     startTransition(async () => {
-      const res = await deleteDmlWebLine(lineId);
+      const res = await deleteDmlWebLine(lineId, deleteLineReason.trim());
       if (res.ok) {
         setFeedback({ ok: res.message });
         setConfirmDeleteLineId(null);
+        setDeleteLineReason("");
         router.refresh();
       } else {
         setFeedback({ error: res.error });
@@ -241,11 +294,18 @@ export function DmlWebEditor({
   }
 
   function handleDeleteSheet() {
+    if (!canEdit) return;
     setFeedback(null);
+    const noteErr = validateChangeNote(deleteSheetReason, "Alasan penghapusan lembar DML");
+    if (noteErr) {
+      setFeedback({ error: noteErr });
+      return;
+    }
     startTransition(async () => {
-      const res = await deleteDmlWebSheet(sheet.sheet_name);
+      const res = await deleteDmlWebSheet(sheet.sheet_name, deleteSheetReason.trim());
       if (res.ok) {
         setConfirmDeleteSheet(false);
+        setDeleteSheetReason("");
         router.push("/data-sheets?tab=dml", { scroll: false });
         router.refresh();
       } else {
@@ -284,7 +344,9 @@ export function DmlWebEditor({
                 </span>
               </div>
               <p className="mt-1 text-base text-slate-600">
-                Tambah, ubah, atau hapus barang belanja tiap outlet langsung di sini. Total langsung terhitung otomatis.
+                {canEdit
+                  ? "Tambah, ubah, atau hapus barang belanja tiap outlet langsung di sini. Total langsung terhitung otomatis."
+                  : "Tambah barang belanja tiap outlet langsung di sini. Edit dan hapus baris tersimpan khusus akun Trian, Demon, dan Farras."}
               </p>
             </div>
 
@@ -298,35 +360,50 @@ export function DmlWebEditor({
                 <Plus className="h-5 w-5" aria-hidden />
                 Tambah Barang
               </button>
-              {confirmDeleteSheet ? (
-                <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5">
+              {canEdit &&
+                (confirmDeleteSheet ? (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5">
+                    <input
+                      type="text"
+                      value={deleteSheetReason}
+                      onChange={(e) => setDeleteSheetReason(e.target.value)}
+                      placeholder="Alasan hapus lembar (wajib)..."
+                      aria-label="Alasan hapus lembar DML"
+                      className="min-h-9 w-56 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-sm text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      disabled={pending || deleteSheetReason.trim().length < 3}
+                      onClick={handleDeleteSheet}
+                      className="min-h-9 rounded-lg bg-rose-700 px-3 py-1 text-sm font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                    >
+                      Yakin hapus?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteSheet(false);
+                        setDeleteSheetReason("");
+                      }}
+                      className="min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-sm font-semibold text-slate-700"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
                     disabled={pending}
-                    onClick={handleDeleteSheet}
-                    className="min-h-9 rounded-lg bg-rose-700 px-3 py-1 text-sm font-bold text-white hover:bg-rose-800"
+                    onClick={() => {
+                      setConfirmDeleteSheet(true);
+                      setDeleteSheetReason("");
+                    }}
+                    className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-base font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                   >
-                    Yakin hapus lembar ini?
+                    <Trash2 className="h-5 w-5" aria-hidden />
+                    Hapus Lembar
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteSheet(false)}
-                    className="min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-sm font-semibold text-slate-700"
-                  >
-                    Batal
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => setConfirmDeleteSheet(true)}
-                  className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-base font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
-                >
-                  <Trash2 className="h-5 w-5" aria-hidden />
-                  Hapus Lembar
-                </button>
-              )}
+                ))}
               <button
                 type="button"
                 onClick={() => setIsFullscreen((v) => !v)}
@@ -477,7 +554,7 @@ export function DmlWebEditor({
                   <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">Diminta</th>
                   <th className="w-36 !px-3 !py-3.5 text-right !text-sm !font-bold">Total</th>
                   <th className="w-44 !px-3 !py-3.5 !text-sm !font-bold">Beli di / Dept</th>
-                  <th className="w-44 !px-3 !py-3.5 text-center !text-sm !font-bold">Aksi</th>
+                  {canEdit && <th className="w-44 !px-3 !py-3.5 text-center !text-sm !font-bold">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -517,50 +594,68 @@ export function DmlWebEditor({
                       <td className="px-3 py-3.5 text-base font-medium text-slate-700">
                         {line.purchase_channel ?? "-"}
                       </td>
-                      <td className="px-3 py-3.5 text-center">
-                        {line.id && (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={pending}
-                              onClick={() => openEditModal(line)}
-                              className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-bold text-slate-800 hover:bg-slate-100"
-                            >
-                              <Edit3 className="h-4 w-4" aria-hidden />
-                              Edit
-                            </button>
-                            {confirmDeleteLineId === line.id ? (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={pending}
-                                  onClick={() => handleDeleteLine(line.id!)}
-                                  className="min-h-10 rounded-lg bg-rose-700 px-3 py-1.5 text-sm font-bold text-white hover:bg-rose-800"
-                                >
-                                  Yakin?
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteLineId(null)}
-                                  className="min-h-10 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700"
-                                >
-                                  Batal
-                                </button>
-                              </>
-                            ) : (
+                      {canEdit && (
+                        <td className="px-3 py-3.5 text-center">
+                          {line.id && (
+                            <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
                                 disabled={pending}
-                                onClick={() => setConfirmDeleteLineId(line.id!)}
-                                className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-sm font-bold text-rose-700 hover:bg-rose-50"
+                                onClick={() => openEditModal(line)}
+                                className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-bold text-slate-800 hover:bg-slate-100"
                               >
-                                <Trash2 className="h-4 w-4" aria-hidden />
-                                Hapus
+                                <Edit3 className="h-4 w-4" aria-hidden />
+                                Edit
                               </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
+                              {confirmDeleteLineId === line.id ? (
+                                <div className="flex flex-col gap-1.5 rounded-lg border border-rose-200 bg-rose-50 p-2 text-left">
+                                  <input
+                                    type="text"
+                                    value={deleteLineReason}
+                                    onChange={(e) => setDeleteLineReason(e.target.value)}
+                                    placeholder="Alasan hapus (wajib)..."
+                                    aria-label={`Alasan hapus ${line.item_name}`}
+                                    className="min-h-8 w-44 rounded border border-rose-300 bg-white px-2 py-1 text-xs text-slate-900"
+                                  />
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={pending || deleteLineReason.trim().length < 3}
+                                      onClick={() => handleDeleteLine(line.id!)}
+                                      className="min-h-8 flex-1 rounded bg-rose-700 px-2 py-1 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                                    >
+                                      Yakin?
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmDeleteLineId(null);
+                                        setDeleteLineReason("");
+                                      }}
+                                      className="min-h-8 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700"
+                                    >
+                                      Batal
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={pending}
+                                  onClick={() => {
+                                    setConfirmDeleteLineId(line.id!);
+                                    setDeleteLineReason("");
+                                  }}
+                                  className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-sm font-bold text-rose-700 hover:bg-rose-50"
+                                >
+                                  <Trash2 className="h-4 w-4" aria-hidden />
+                                  Hapus
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -633,13 +728,31 @@ export function DmlWebEditor({
               </h3>
               <button
                 type="button"
-                onClick={() => setFormOpen(false)}
+                onClick={() => {
+                  setFormOpen(false);
+                  setFormError(null);
+                }}
                 aria-label="Tutup formulir barang DML"
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               >
                 <X className="h-6 w-6" aria-hidden />
               </button>
             </div>
+
+            {formError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-6 py-3 text-sm font-bold text-rose-800"
+              >
+                <span className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
+                  {formError}
+                </span>
+                <button type="button" onClick={() => setFormError(null)} aria-label="Tutup galat">
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSubmitForm} className="space-y-4 p-6">
               <div className="grid gap-4 sm:grid-cols-2">
@@ -663,7 +776,10 @@ export function DmlWebEditor({
                   <input
                     type="text"
                     value={form.itemCode}
-                    onChange={(e) => setForm({ ...form, itemCode: e.target.value })}
+                    onChange={(e) => {
+                      autoFilledCodeRef.current = null;
+                      setForm({ ...form, itemCode: e.target.value });
+                    }}
                     placeholder="Contoh: 1102001"
                     className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base"
                   />
@@ -723,6 +839,7 @@ export function DmlWebEditor({
                   Sisa Stok Gudang / SOH (opsional)
                   <input
                     type="number"
+                    min="0"
                     step="any"
                     value={form.soh}
                     onChange={(e) => setForm({ ...form, soh: e.target.value })}
@@ -765,10 +882,35 @@ export function DmlWebEditor({
                   Catatan (opsional)
                   <input
                     type="text"
+                    maxLength={200}
                     value={form.note}
                     onChange={(e) => setForm({ ...form, note: e.target.value })}
                     placeholder="Keterangan tambahan..."
                     className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base"
+                  />
+                </label>
+
+                <label className="text-base font-bold text-navy-900 sm:col-span-2">
+                  {form.lineId
+                    ? "Alasan / Catatan Perubahan (Wajib untuk Log Permanen)"
+                    : "Catatan Penambahan (opsional, tercatat di Log Permanen)"}
+                  <input
+                    type="text"
+                    required={Boolean(form.lineId)}
+                    minLength={form.lineId ? 3 : undefined}
+                    maxLength={300}
+                    value={form.changeNote}
+                    onChange={(e) => setForm({ ...form, changeNote: e.target.value })}
+                    placeholder={
+                      form.lineId
+                        ? "Contoh: Koreksi harga supplier terbaru / revisi jumlah permintaan chef"
+                        : "Contoh: Permintaan belanja harian kitchen untuk stok operasional (opsional)"
+                    }
+                    className={`mt-1.5 min-h-12 w-full rounded-xl border px-3.5 py-2 text-base focus:border-blue-600 focus:outline-none ${
+                      form.lineId
+                        ? "border-blue-300 bg-blue-50/40"
+                        : "border-slate-300 bg-white"
+                    }`}
                   />
                 </label>
               </div>
@@ -783,7 +925,10 @@ export function DmlWebEditor({
               <div className="flex justify-end gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => setFormOpen(false)}
+                  onClick={() => {
+                    setFormOpen(false);
+                    setFormError(null);
+                  }}
                   className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-base font-semibold text-slate-700"
                 >
                   Batal

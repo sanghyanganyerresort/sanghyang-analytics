@@ -1,3 +1,4 @@
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { resortReportPage } from "@/lib/resort/resort-data";
 
@@ -13,7 +14,11 @@ const HEADERS = {
 
 /** Laporan Resort, print-ready: ?mode=bulan|minggu|hari|bebas and the same dates as the Google Ads report. */
 export async function GET(request: Request) {
-  if (!(await currentUser())) return new Response("Silakan login.", { status: 401 });
+  const me = await currentUser();
+  if (!me) return new Response("Silakan login.", { status: 401 });
+  if (isDataSheetsOnlyUser(me.username)) {
+    return new Response("Anda tidak memiliki izin untuk mengakses fitur ini.", { status: 403 });
+  }
   const q = new URL(request.url).searchParams;
   try {
     const query = Object.fromEntries(["mode", "since", "until", "since2", "until2", "bulan", "bulan2", "pekan", "pekan2", "hari", "hari2"].map((k) => [k, q.get(k) || undefined]));

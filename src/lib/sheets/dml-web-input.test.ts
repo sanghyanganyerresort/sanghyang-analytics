@@ -19,7 +19,7 @@ describe("dml-web-input", () => {
     expect(DML_CHANNELS).toContain("DARUS PUTRA");
   });
 
-  it("memvalidasi baris DML, menormalkan outlet, dan menghitung total otomatis Harga x Diminta", () => {
+  it("memvalidasi baris DML, menormalkan outlet, mewajibkan catatan saat ubah baris, dan menghitung total otomatis Harga x Diminta", () => {
     const ok = validateDmlLineInput({
       sheetName: "06-12-26",
       outlet: "  main kitchen ",
@@ -44,12 +44,53 @@ describe("dml-web-input", () => {
       total: 630000,
       purchaseChannel: "DARUS PUTRA",
       note: "Pagi jam 07.00",
+      changeNote: null,
     });
+
+    expect(
+      validateDmlLineInput({
+        sheetName: "06-12-26",
+        outlet: "MAIN KITCHEN",
+        itemName: "Ayam Fillet Segar",
+        changeNote: "a".repeat(301),
+      }).error,
+    ).toMatch(/maksimal 300/i);
 
     expect(validateDmlLineInput({ sheetName: "06-12-26", outlet: "", itemName: "Telur" }).error).toMatch(/outlet/i);
     expect(validateDmlLineInput({ sheetName: "06-12-26", outlet: "BISTRO", itemName: "A" }).error).toMatch(/minimal 2/i);
     expect(validateDmlLineInput({ sheetName: "06-12-26", outlet: "BISTRO", itemName: "Telur", price: -500 }).error).toMatch(/negatif/i);
     expect(validateDmlLineInput({ sheetName: "06-12-26", outlet: "BISTRO", itemName: "Telur", qtyReq: -2 }).error).toMatch(/negatif/i);
+    expect(validateDmlLineInput({ sheetName: "06-12-26", outlet: "BISTRO", itemName: "Telur", soh: -1 }).error).toMatch(/soh.*negatif/i);
+    expect(
+      validateDmlLineInput({
+        sheetName: "06-12-26",
+        lineId: "line-1",
+        outlet: "BISTRO",
+        itemName: "Telur",
+        qtyReq: 5,
+        changeNote: "",
+      }).error,
+    ).toMatch(/alasan perubahan/i);
+    expect(
+      validateDmlLineInput({
+        sheetName: "06-12-26",
+        lineId: "line-1",
+        outlet: "BISTRO",
+        itemName: "Telur",
+        qtyReq: 5,
+        changeNote: "a".repeat(301),
+      }).error,
+    ).toMatch(/maksimal 300/i);
+    expect(
+      validateDmlLineInput({
+        sheetName: "06-12-26",
+        lineId: "line-1",
+        outlet: "BISTRO",
+        itemName: "Telur",
+        qtyReq: 5,
+        changeNote: "Revisi jumlah pesanan dapur",
+      }).error,
+    ).toBeNull();
   });
 
   it("menyusun katalog saran barang unik berurut A-Z dengan mengutamakan entri berharga", () => {

@@ -223,14 +223,23 @@ function destinationLabel(raw: string): string {
 
 /**
  * The departments one store "Out" entry went to, each with its share. "kicen5,sg1" splits by the
- * numbers written after each name (5/6 and 1/6); names without numbers share equally.
+ * numbers written after each name (5/6 and 1/6); names without numbers or combined via "&" (web UI,
+ * e.g. "Kitchen & Room 101") share equally without silently dropping un-numbered locations.
  */
 export function storeDestinationShares(raw: string | null): { key: string; label: string; share: number }[] {
   const text = (raw ?? "").trim();
   const pairs = [...text.toLowerCase().matchAll(/([a-z][a-z' .]*?)\s*,?\s*(\d+(?:[.,]\d+)?)/g)].map((m) => ({ name: m[1].trim(), qty: Number(m[2].replace(",", ".")) }));
   const total = pairs.reduce((s, p) => s + p.qty, 0);
+  const withoutPairs = text.toLowerCase().replace(/([a-z][a-z' .]*?)\s*,?\s*(\d+(?:[.,]\d+)?)/g, " ");
+  const hasUnpairedText = /[a-z]/i.test(withoutPairs);
+  const useWeightedPairs =
+    pairs.length > 0 &&
+    total > 0 &&
+    !hasUnpairedText &&
+    !text.includes("&") &&
+    (pairs.length >= 2 || pairs[0].name in STORE_DESTINATIONS);
   const parts =
-    pairs.length > 0 && total > 0
+    useWeightedPairs
       ? pairs.map((p) => ({ label: destinationLabel(p.name), share: p.qty / total }))
       : text.split(/[,&]/).map((p) => p.trim()).filter(Boolean).map((p, _, all) => ({ label: destinationLabel(p), share: 1 / all.length }));
   if (parts.length === 0) return [{ key: NO_DESTINATION.toLowerCase(), label: NO_DESTINATION, share: 1 }];

@@ -3,6 +3,7 @@
 // and are served under /marketing/* after login. Read-only: nothing here changes the Google Ads account.
 import "server-only";
 import { cache } from "react";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withCache, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -38,6 +39,9 @@ const pages = pageSources({ googleAds: ads, env: process.env });
 export async function marketingAccess(): Promise<Response | null> {
   const me = await currentUser();
   if (!me) return new Response("Silakan login.", { status: 401 });
+  if (isDataSheetsOnlyUser(me.username)) {
+    return new Response("Anda tidak memiliki izin untuk mengakses fitur ini.", { status: 403 });
+  }
   const owner = process.env.MARKETING_PROPERTY_ID?.trim();
   if (!owner) return new Response("Marketing belum diatur (MARKETING_PROPERTY_ID).", { status: 403 });
   if (me.propertyId !== owner) return new Response("Tidak ada akses ke Marketing properti ini.", { status: 403 });

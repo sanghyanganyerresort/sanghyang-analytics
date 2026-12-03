@@ -2,9 +2,10 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronRight, Download, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Search, ShieldCheck } from "lucide-react";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateTimeWIB } from "@/lib/format-date";
+import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { buildHkMonthlyCsv, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   HkItemRow,
@@ -12,6 +13,7 @@ import type {
   StoreWebMeta,
 } from "@/lib/sheets/queries";
 import type { LocationUsageGroup } from "./sheets-dashboard-tabs";
+import { AuditLogModal } from "./audit-log-modal";
 import { HkDailyInput } from "./hk-daily-input";
 import { DataTable } from "@/components/ui/data-table";
 
@@ -43,6 +45,7 @@ export function HkSection({
   usage,
   syncedAt,
   months = [],
+  activeMonth = null,
   tab = "hk",
   short = "HK",
   title = "HK Housekeeping",
@@ -50,7 +53,9 @@ export function HkSection({
   splitNote = 'Lokasi gabungan (misal "SRD & BC") dibagi rata ke tiap lokasi.',
   enableWebInput = false,
   webMeta,
+  auditLogs,
   todayIso,
+  canEdit = false,
 }: {
   store?: WebStockStore;
   items: HkItemRow[];
@@ -58,6 +63,7 @@ export function HkSection({
   usage: LocationUsageGroup[];
   syncedAt: string | null;
   months?: string[];
+  activeMonth?: string | null;
   tab?: string;
   short?: string;
   title?: string;
@@ -65,7 +71,9 @@ export function HkSection({
   splitNote?: string;
   enableWebInput?: boolean;
   webMeta?: StoreWebMeta;
+  auditLogs?: SheetAuditLogsResult;
   todayIso?: string;
+  canEdit?: boolean;
 }) {
   const VIEWS: { id: View; label: string }[] = [
     ...(enableWebInput ?
@@ -76,9 +84,10 @@ export function HkSection({
     { id: "stock", label: `${short} Stock Terakhir` },
   ];
   const [view, setView] = useState<View>(enableWebInput ? "input" : "hk");
+  const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const month = items[0]?.period_month ?? months[0] ?? null;
+  const month = activeMonth ?? items[0]?.period_month ?? months[0] ?? null;
   const label = (m: string) =>
     `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
   const monthLabel = month ? label(month) : "";
@@ -154,12 +163,22 @@ export function HkSection({
               </button>
             ))}
           </div>
+          {view !== "input" && auditLogs && (
+            <button
+              type="button"
+              onClick={() => setShowAuditModal(true)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-100"
+            >
+              <ShieldCheck className="h-4 w-4 text-navy-700" aria-hidden />
+              {`Log Permanen (${auditLogs.totalCount ?? auditLogs.logs.length})`}
+            </button>
+          )}
         </div>
       </div>
 
       {view === "input" && enableWebInput && webMeta && todayIso && (
         <HkDailyInput
-          key={`${store}|${month ?? "none"}|${isWebMonth ? "web" : "sheet"}`}
+          key={`${store}|${month ?? "none"}|${isWebMonth ? "web" : "sheet"}|${todayIso}`}
           store={store}
           storeShort={short}
           tab={tab}
@@ -168,7 +187,9 @@ export function HkSection({
           months={months}
           activeMonth={month}
           webMeta={webMeta}
+          auditLogs={auditLogs}
           todayIso={todayIso}
+          canEdit={canEdit}
         />
       )}
       {view === "hk" && <Summary totals={totals} items={items} usage={usage} />}
@@ -176,6 +197,14 @@ export function HkSection({
       {view === "stock" && (
         <Stock items={items} monthLabel={monthLabel} short={short} />
       )}
+      <AuditLogModal
+        open={showAuditModal}
+        onClose={() => setShowAuditModal(false)}
+        title={short}
+        moduleKind="stock"
+        auditLogs={auditLogs}
+        periodKey={month}
+      />
     </div>
   );
 }
@@ -191,8 +220,11 @@ function Summary({
 }) {
   const topItems = [...items]
     .filter((i) => (i.total_out ?? 0) > 0)
-    .map((i) => ({ ...i, cost: (i.total_out ?? 0) * (i.average_price ?? 0) }))
-    .sort((a, b) => b.cost - a.cost)
+    .map((i) => ({
+      ...i,
+      cost: i.average_price !== null ? (i.total_out ?? 0) * i.average_price : null,
+    }))
+    .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || (b.total_out ?? 0) - (a.total_out ?? 0))
     .slice(0, 5);
   return (
     <div className="space-y-4">
@@ -373,7 +405,7 @@ function Stock({
     const q = search.trim().toLowerCase();
     return items.filter(
       (i) =>
-        !q || i.item_name.toLowerCase().includes(q) || i.item_code.includes(q),
+        !q || i.item_name.toLowerCase().includes(q) || i.item_code.toLowerCase().includes(q),
     );
   }, [items, search]);
 

@@ -370,6 +370,14 @@ describe("MarketingPage & Views RBAC: tab terbatas bersih hilang dari DOM + redi
     }
     expect(runtime.tiktokLoaded).toBe(0);
     expect(runtime.strategyLoaded).toBe(0);
+
+    // Akun khusus Data Sheets (devita) langsung dialihkan ke /data-sheets bahkan di tab Marketing ringkasan
+    setUser("devita", "staff");
+    runtime.redirects = [];
+    await expect(
+      MarketingPage({ searchParams: Promise.resolve({ bagian: "insight-pasar", lihat: "ringkasan" }) }),
+    ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
+    expect(runtime.redirects).toEqual(["/data-sheets"]);
   });
 
   it("farras dapat membuka Iklan: TikTok Ads dan melihat seluruh 9 tab terpadu lengkap", async () => {

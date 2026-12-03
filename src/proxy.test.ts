@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const claimsState = vi.hoisted(() => ({
-  claims: null as { sub: string } | null,
+  claims: null as { sub: string; email?: string } | null,
 }));
 
 vi.mock("@supabase/ssr", () => ({
@@ -99,5 +99,48 @@ describe("proxy auth guard", () => {
       ok: false,
       error: "Konfigurasi autentikasi belum lengkap.",
     });
+  });
+
+  it("restricts devita exclusively to /data-sheets (redirects non-API pages, returns 403 on private /api/*)", async () => {
+    claimsState.claims = { sub: "user-devita", email: "devita@sanghyang-analytics.local" };
+
+    const allowedSheet = await proxy(new NextRequest("http://localhost:3001/data-sheets?tab=eng"));
+    expect(allowedSheet.status).toBe(200);
+    expect(allowedSheet.headers.get("location")).toBeNull();
+
+    for (const blockedPage of [
+      "http://localhost:3001/",
+      "http://localhost:3001/upload-mingguan",
+      "http://localhost:3001/marketing?bagian=insight-pasar",
+      "http://localhost:3001/laporan-resort",
+      "http://localhost:3001/pengaturan",
+      "http://localhost:3001/riwayat",
+      "http://localhost:3001/knowledge-graph",
+    ]) {
+      const res = await proxy(new NextRequest(blockedPage));
+      expect(res.status, blockedPage).toBe(307);
+      const target = new URL(res.headers.get("location")!);
+      expect(target.pathname, blockedPage).toBe("/data-sheets");
+      expect(target.search, blockedPage).toBe("");
+    }
+
+    for (const blockedApi of [
+      "http://localhost:3001/api/market-intelligence/summary?period=30d",
+      "http://localhost:3001/api/export-meeting",
+      "http://localhost:3001/api/knowledge-graph",
+      "http://localhost:3001/api/marketing-sosmed",
+    ]) {
+      const res = await proxy(new NextRequest(blockedApi));
+      expect(res.status, blockedApi).toBe(403);
+      expect(await res.json(), blockedApi).toEqual({
+        ok: false,
+        error: "Anda tidak memiliki izin untuk mengakses fitur ini.",
+      });
+    }
+
+    // Akun biasa (trian) tetap boleh membuka Dashboard dan halaman lain
+    claimsState.claims = { sub: "user-trian", email: "trian@sanghyang-analytics.local" };
+    const trianDash = await proxy(new NextRequest("http://localhost:3001/"));
+    expect(trianDash.status).toBe(200);
   });
 });

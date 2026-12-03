@@ -73,6 +73,7 @@ export interface DmlLineInput {
   purchaseChannel?: string | null;
   note?: string | null;
   expectedVersion?: number | null;
+  changeNote?: string | null;
 }
 
 export interface ValidatedDmlLine {
@@ -89,6 +90,7 @@ export interface ValidatedDmlLine {
   purchaseChannel: string | null;
   note: string | null;
   expectedVersion: number | null;
+  changeNote: string | null;
 }
 
 function parseOptionalNumber(raw: number | string | null | undefined): { value: number | null; invalid: boolean } {
@@ -119,8 +121,8 @@ export function validateDmlLineInput(input: DmlLineInput): { line: ValidatedDmlL
   }
 
   const sohRes = parseOptionalNumber(input.soh);
-  if (sohRes.invalid) {
-    return { line: null, error: "Sisa stok (SOH) harus berupa angka yang sah." };
+  if (sohRes.invalid || (sohRes.value !== null && sohRes.value < 0)) {
+    return { line: null, error: "Sisa stok (SOH) harus berupa angka yang sah dan tidak boleh negatif." };
   }
 
   const qtyRes = parseOptionalNumber(input.qtyReq);
@@ -140,6 +142,16 @@ export function validateDmlLineInput(input: DmlLineInput): { line: ValidatedDmlL
     input.expectedVersion !== null && input.expectedVersion !== undefined && Number.isInteger(input.expectedVersion)
       ? input.expectedVersion
       : null;
+  const changeNote = String(input.changeNote ?? "").trim();
+  if (lineId && changeNote.length < 3) {
+    return {
+      line: null,
+      error: "Catatan / alasan perubahan baris DML wajib diisi minimal 3 karakter agar tercatat di log permanen.",
+    };
+  }
+  if (changeNote.length > 300) {
+    return { line: null, error: "Catatan / alasan perubahan maksimal 300 karakter." };
+  }
 
   return {
     line: {
@@ -156,6 +168,7 @@ export function validateDmlLineInput(input: DmlLineInput): { line: ValidatedDmlL
       purchaseChannel: purchaseChannel ? purchaseChannel.slice(0, 80) : null,
       note: note ? note.slice(0, 200) : null,
       expectedVersion,
+      changeNote: changeNote || null,
     },
     error: null,
   };
