@@ -56,7 +56,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     expect((await railProps()).showKnowledgeGraph).toBe(false);
   });
 
-  it("hanya menampilkan menu Stok dan Sheets untuk akun terbatas devita meskipun cookie KG aktif", async () => {
+  it("hanya menampilkan menu Daily Inventory untuk akun terbatas devita meskipun cookie KG aktif", async () => {
     jar.values.set("sa-nav-knowledge-graph", "1");
     auth.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
     const props = await railProps();

@@ -10,7 +10,8 @@ import {
   type CarryOverPrevItem,
   type CarryOverTargetItem,
 } from "./hk-web-input";
-import { downloadSheetXlsx, sheetFileId, SHEET_SOURCES, type SheetSource, type StockStore } from "./source";
+import { downloadSheetXlsx, isOutletStore, sheetFileId, SHEET_SOURCES, tabKey, type SheetSource, type StockStore } from "./source";
+import { parseOutletTab } from "./outlet-sheets";
 import { dropImplausibleValues, nameUnnamedStockTab, parseBeverageStore, priceTabRows, withPriceTab } from "./store-sheets";
 import { readWorkbookRows } from "./workbook-reader";
 
@@ -22,7 +23,7 @@ export interface SourceSyncResult {
 }
 
 /** Gudang yang mendukung pengelolaan input langsung di aplikasi web (bulan mode 'web' dilindungi dari timpaan tarikan Google Sheet). */
-export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set(["hk", "main", "bev", "eng"]);
+export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set(["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"]);
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -96,10 +97,27 @@ function hkMovementPayload(m: HkMonth) {
 interface PullContext {
   today: string;
   priceRows: SheetRow[] | null;
+  /** Workbooks already read in this pull: several outlet stores share one file. */
+  workbooks?: Map<string, Map<string, SheetRow[]>>;
+}
+
+async function workbookRows(ctx: PullContext, fileId: string): Promise<Map<string, SheetRow[]>> {
+  ctx.workbooks ??= new Map();
+  const cached = ctx.workbooks.get(fileId);
+  if (cached) return cached;
+  const sheets = await readWorkbookRows(await downloadSheetXlsx(fileId), () => true);
+  ctx.workbooks.set(fileId, sheets);
+  return sheets;
 }
 
 /** Reads one stock sheet into month tabs; Main Store, Engineering and the beverage store differ from HK (store-sheets.ts). */
 function parseStore(store: StockStore, sheets: Map<string, SheetRow[]>, ctx: PullContext): HkParseResult {
+  if (isOutletStore(store)) {
+    const wanted = SHEET_SOURCES.find((s) => s.source === store)!.tab!;
+    const entry = [...sheets].find(([name]) => tabKey(name) === tabKey(wanted));
+    if (!entry) throw new Error(`Tab "${wanted}" tidak ditemukan di sheet. Tab yang ada: ${[...sheets.keys()].join(", ")}.`);
+    return parseOutletTab(entry[0], entry[1], ctx.today);
+  }
   if (store === "bev") return parseBeverageStore(sheets, ctx.today);
   const named = store === "hk" ? { sheets, warnings: [] } : nameUnnamedStockTab(sheets, ctx.today);
   const parsed = parseHkWorkbook(store === "eng" ? withPriceTab(named.sheets, ctx.priceRows) : named.sheets);
@@ -367,7 +385,7 @@ async function syncStore(
   ctx: PullContext,
   options?: { forceCarryOver?: boolean },
 ): Promise<SourceSyncResult & { carryOver?: OpeningCarryOverSummary[] }> {
-  const sheets = await readWorkbookRows(await downloadSheetXlsx(fileId), () => true);
+  const sheets = await workbookRows(ctx, fileId);
   // Engineering has no VHP price tab: it borrows the first one met (HK, then Main Store).
   if (!ctx.priceRows) ctx.priceRows = priceTabRows(sheets);
   const parsed = dropImplausibleValues(parseStore(store, sheets, ctx));

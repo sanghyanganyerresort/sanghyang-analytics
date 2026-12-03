@@ -17,13 +17,13 @@ export interface HkStockItemSummary {
   stock_value: number | null;
 }
 
-/** Kode 4 divisi gudang yang memakai sistem input stok web. */
-export type WebStockStore = "hk" | "main" | "bev" | "eng";
+/** Kode divisi gudang dan outlet yang memakai sistem input stok web (outlet sejak 3 Des 2026, migrasi 0096). */
+export type WebStockStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro";
 
-export const WEB_STOCK_STORES: readonly WebStockStore[] = ["hk", "main", "bev", "eng"] as const;
+export const WEB_STOCK_STORES: readonly WebStockStore[] = ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"] as const;
 
 export function isWebStockStore(value: string): value is WebStockStore {
-  return value === "hk" || value === "main" || value === "bev" || value === "eng";
+  return (WEB_STOCK_STORES as readonly string[]).includes(value);
 }
 
 /** Lokasi / tujuan pemakaian tiap divisi yang disarikan dari catatan operasional nyata Sanghyang. */
@@ -78,6 +78,13 @@ export const STORE_WEB_LOCATIONS: Record<WebStockStore, readonly string[]> = {
     "Spa",
     "Front Office",
   ],
+  // Outlet: tujuan keluar sama dengan kolom keluar di tab opname masing-masing (sheet 3 Des 2026).
+  kitchen: ["Pemakaian", "Transfer SG", "Transfer DBC"],
+  sg_food: ["Pemakaian", "Transfer"],
+  sg_bev: ["Pemakaian", "Transfer"],
+  bistro: ["Pemakaian", "Transfer"],
+  bar: ["Terjual botol", "Terjual mixing", "Transfer"],
+  dbc: ["Terjual botol", "Terjual mixing", "Transfer"],
 };
 
 /** Alias daftar lokasi Housekeeping untuk menjaga kompatibilitas pemanggil lama. */
@@ -92,6 +99,12 @@ const STORE_CODE_PREFIX: Record<WebStockStore, string> = {
   main: "MSW",
   bev: "BVW",
   eng: "ENW",
+  kitchen: "KTW",
+  sg_food: "SFW",
+  sg_bev: "SBW",
+  bar: "BRW",
+  dbc: "DCW",
+  bistro: "BSW",
 };
 
 export function storeItemCodePrefix(store: WebStockStore): string {
@@ -103,6 +116,12 @@ const STORE_DISPLAY_LABEL: Record<WebStockStore, string> = {
   main: "Main Store",
   bev: "Minuman (LH)",
   eng: "Engineering",
+  kitchen: "Kitchen",
+  sg_food: "SG Food",
+  sg_bev: "SG Bev",
+  bar: "Bar",
+  dbc: "DBC",
+  bistro: "Bistro",
 };
 
 export function storeDisplayName(store: WebStockStore): string {

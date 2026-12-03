@@ -9,7 +9,7 @@ export const KNOWLEDGE_GRAPH_HREF = "/knowledge-graph";
 const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/upload-mingguan", label: "Upload Data", icon: UploadCloud },
-  { href: "/data-sheets", label: "Stok dan Sheets", icon: FileSpreadsheet },
+  { href: "/data-sheets", label: "Daily Inventory", icon: FileSpreadsheet },
   { href: "/laporan-resort", label: "Laporan Resort", icon: FileText },
   { href: "/marketing", label: "Marketing", icon: Megaphone },
   { href: "/pengaturan", label: "Pengaturan", icon: Settings, adminOnly: true },

@@ -23,7 +23,8 @@ import {
   type StoreWebMeta,
   type SyncState,
 } from "@/lib/sheets/queries";
-import { SHEET_SOURCES, type StockStore } from "@/lib/sheets/source";
+import { isOutletStore, SHEET_SOURCES, type StockStore } from "@/lib/sheets/source";
+import { MAIN_STORE_PARTS, mainStorePart } from "@/lib/sheets/main-store-parts";
 import { storeDestinationShares } from "@/lib/sheets/store-sheets";
 import { SyncButton } from "./sync-button";
 import { AutoOpenWebMonths } from "./auto-open-web-months";
@@ -34,12 +35,27 @@ import { formatDmlSheetName } from "@/lib/sheets/dml-web-input";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
 import { findStoresNeedingAutoOpen } from "@/lib/sheets/hk-web-input";
 
-/** Stock sheets shown next to HK (migration 0088), in the order of their tabs. */
-const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: string }[] = [
+/**
+ * Daily Inventory sections after HK, in the owner's order (3 Dec 2026). SG Food and SG Bev share one
+ * "SG" tab; the gudang LH beverage store stays at the end with DML.
+ */
+const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: string; group?: { id: string; label: string } }[] = [
   { store: "main", label: "Main Store", title: "Main Store", sheetName: "Google Sheets Main Store" },
-  { store: "bev", label: "Minuman (LH)", title: "Gudang Minuman (LH)", sheetName: "Google Sheets Beverages, tab LH" },
+  { store: "kitchen", label: "Kitchen", title: "Kitchen", sheetName: "Google Sheets F&B, tab KITCHEN- 2026- gita" },
+  { store: "sg_food", label: "Food", title: "SG Food", sheetName: "Google Sheets F&B, tab SG FOOD-2026- sg", group: { id: "sg", label: "SG" } },
+  { store: "sg_bev", label: "Bev", title: "SG Bev", sheetName: "Google Sheets F&B, tab SG BEV-2026- AJO", group: { id: "sg", label: "SG" } },
+  { store: "bar", label: "Bar", title: "Bar", sheetName: "Google Sheets Beverages, tab dbar" },
+  { store: "dbc", label: "DBC", title: "DBC", sheetName: "Google Sheets Beverages, tab DBC" },
+  { store: "bistro", label: "Bistro", title: "Bistro", sheetName: "Google Sheets F&B, tab BISTRO-2026- bistro" },
   { store: "eng", label: "Engineering", title: "Engineering", sheetName: "Google Sheets Engineering" },
+  { store: "bev", label: "Minuman (LH)", title: "Gudang Minuman (LH)", sheetName: "Google Sheets Beverages, tab LH" },
 ];
+
+/** Outlet opname rows already carry a plain destination (Pemakaian, Transfer, Terjual botol ...). */
+function outletDestinationShares(raw: string | null): { key: string; label: string; share: number }[] {
+  const label = raw?.trim() || "Tanpa tujuan";
+  return [{ key: label.toLowerCase(), label, share: 1 }];
+}
 
 const EMPTY_STORE_WEB_META: StoreWebMeta = {
   schemaReady: true,
@@ -207,7 +223,7 @@ export default async function DataSheetsPage({
   if (allowedTabs.size === 0) {
     return (
       <div className="w-full space-y-6">
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Stok &amp; Data Google Sheets</h1>
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
         <LoadError message="Anda tidak memiliki izin untuk mengakses tab Data Sheets." />
       </div>
     );
@@ -299,7 +315,7 @@ export default async function DataSheetsPage({
   } catch (err) {
     return (
       <div className="w-full space-y-6">
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Stok &amp; Data Google Sheets</h1>
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
         <LoadError message={err instanceof Error ? err.message : String(err)} />
       </div>
     );
@@ -315,14 +331,26 @@ export default async function DataSheetsPage({
     const month = chooseHkMonth(storeMonths, params.tab === store ? params.hk : undefined);
     const its = items.filter((i) => i.period_month === month);
     const mvs = movements.filter((m) => m.period_month === month);
+    const shares = isOutletStore(store) ? outletDestinationShares : storeDestinationShares;
+    const parts =
+      store === "main"
+        ? MAIN_STORE_PARTS.map(({ id, label }) => {
+            const partItems = its.filter((i) => mainStorePart(i.item_code) === id);
+            const partMovements = mvs.filter((m) => mainStorePart(m.item_code) === id);
+            return { id, label, items: partItems, movements: partMovements, usage: usageByLocation(partItems, partMovements, shares) };
+          })
+        : undefined;
     return {
       id: store,
       label: meta.label,
       title: meta.title,
       sheetName: meta.sheetName,
+      group: meta.group,
+      parts,
+      freeTextDestinations: !isOutletStore(store),
       items: its,
       movements: mvs,
-      usage: usageByLocation(its, mvs, storeDestinationShares),
+      usage: usageByLocation(its, mvs, shares),
       months: storeMonths,
       activeMonth: month,
       webMeta,
@@ -391,11 +419,11 @@ export default async function DataSheetsPage({
       {/* Top Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Stok &amp; Data Google Sheets</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
           <p className="mt-1 text-base text-slate-600">
             {dataSheetsOnly
-              ? "Stok Housekeeping dan Engineering dikelola langsung di web dengan masa tenggang backdate 3 hari serta pencatatan Log Permanen."
-              : "Stok Housekeeping, Main Store, Minuman (LH), Engineering, dan DML dikelola langsung di web dengan masa tenggang backdate 3 hari serta pencatatan Log Permanen. Tarikan Google Sheet tetap aktif untuk arsip November tanpa menimpa opname maupun catatan web."}
+              ? "Stok Housekeeping dan Engineering dicatat langsung di web. Catatan bisa diubah sampai 3 hari ke belakang, dan setiap perubahan tersimpan di riwayat."
+              : "Stok HK, Main Store, Kitchen, SG, Bar, DBC, Bistro, dan Engineering dicatat langsung di web mulai Desember. Catatan bisa diubah sampai 3 hari ke belakang, dan setiap perubahan tersimpan di riwayat. November tetap terbaca dari Google Sheets sebagai arsip."}
           </p>
         </div>
         <div className="flex flex-wrap items-start gap-2">

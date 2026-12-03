@@ -3,7 +3,7 @@
  * Tanpa dependensi server-only agar dapat dipakai di komponen klien maupun unit test.
  */
 
-export type SheetAuditStore = "hk" | "main" | "bev" | "eng" | "dml";
+export type SheetAuditStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro" | "dml";
 
 export type SheetAuditAction =
   | "month_open"

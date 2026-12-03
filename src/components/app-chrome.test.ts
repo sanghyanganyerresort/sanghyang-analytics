@@ -39,7 +39,7 @@ describe("IconRail Knowledge Graph item", () => {
     expect(links.map((l) => l.label)).toEqual([
       "Dashboard",
       "Upload Data",
-      "Stok dan Sheets",
+      "Daily Inventory",
       "Laporan Resort",
       "Marketing",
       "Pengaturan",

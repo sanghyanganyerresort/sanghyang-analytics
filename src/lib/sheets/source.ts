@@ -1,21 +1,43 @@
 import "server-only";
 
-export type SheetSource = "hk" | "dml" | StockStore;
+export type SheetSource = "dml" | StockStore;
 
-/** Stock sheets kept in the sheet_hk_* tables, one `store` each (migration 0088). */
-export type StockStore = "hk" | "main" | "eng" | "bev";
+/**
+ * Stock sheets kept in the sheet_hk_* tables, one `store` each (migrations 0088, 0096).
+ * The outlet stores (kitchen .. bistro) were added 3 Dec 2026 for the owner's "Daily Inventory".
+ */
+export type StockStore = "hk" | "main" | "eng" | "bev" | OutletStore;
+
+/** Outlet opname tabs: Kitchen, Sunset Grill food and beverage, d'Bistro (F&B sheet) and d'Bar, DBC (Beverages sheet). */
+export type OutletStore = "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro";
+
+export const OUTLET_STORES: readonly OutletStore[] = ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"] as const;
+
+export function isOutletStore(value: string): value is OutletStore {
+  return (OUTLET_STORES as readonly string[]).includes(value);
+}
 
 /**
  * Main Store goes before Engineering: the Engineering sheet has no VHP price tab of its own and
- * borrows the Main Store one (study 26 Nov 2026).
+ * borrows the Main Store one (study 26 Nov 2026). Several outlet stores live in one workbook; `tab`
+ * names the tab the owner pointed at (3 Dec 2026), matched without regard to case or spacing.
  */
-export const SHEET_SOURCES: { source: SheetSource; label: string; env: string }[] = [
+export const SHEET_SOURCES: { source: SheetSource; label: string; env: string; tab?: string }[] = [
   { source: "hk", label: "Inventory HK", env: "GOOGLE_SHEET_HK_ID" },
   { source: "dml", label: "DML Pembelian Outlet", env: "GOOGLE_SHEET_DML_ID" },
   { source: "main", label: "Inventory Main Store", env: "GOOGLE_SHEET_MAIN_ID" },
   { source: "bev", label: "Inventory Minuman (gudang LH)", env: "GOOGLE_SHEET_BEV_ID" },
   { source: "eng", label: "Inventory Engineering", env: "GOOGLE_SHEET_ENG_ID" },
+  { source: "kitchen", label: "Opname Kitchen", env: "GOOGLE_SHEET_FNB_ID", tab: "KITCHEN- 2026- gita" },
+  { source: "sg_food", label: "Opname SG Food", env: "GOOGLE_SHEET_FNB_ID", tab: "SG FOOD-2026- sg" },
+  { source: "sg_bev", label: "Opname SG Bev", env: "GOOGLE_SHEET_FNB_ID", tab: "SG BEV-2026- AJO" },
+  { source: "bar", label: "Opname Bar", env: "GOOGLE_SHEET_BEV_ID", tab: "dbar" },
+  { source: "dbc", label: "Opname DBC", env: "GOOGLE_SHEET_BEV_ID", tab: "DBC" },
+  { source: "bistro", label: "Opname Bistro", env: "GOOGLE_SHEET_FNB_ID", tab: "BISTRO-2026- bistro" },
 ];
+
+/** Tab names compared the way people retype them: case and spacing ignored. */
+export const tabKey = (name: string) => name.toLowerCase().replace(/\s+/g, "");
 
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 

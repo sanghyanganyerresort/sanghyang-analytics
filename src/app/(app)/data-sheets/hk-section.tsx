@@ -317,7 +317,7 @@ function Usage({
           Total {rp(total)}
         </p>
       </div>
-      <p className="text-sm text-slate-600">{splitNote}</p>
+      {splitNote && <p className="text-sm text-slate-600">{splitNote}</p>}
       <div className="mt-3 divide-y divide-slate-100">
         {usage.map((g) => {
           const isOpen = open === g.label;

@@ -22,11 +22,11 @@ const DEFAULT_DATA_SHEETS_EDIT_USERNAMES = ["trian", "demon", "farras"] as const
  */
 const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = ["devita"] as const;
 
-export type DataSheetStockStore = "hk" | "main" | "bev" | "eng";
+export type DataSheetStockStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro";
 export type DataSheetTabId = DataSheetStockStore | "dml";
 
-export const ALL_DATA_SHEET_STOCK_STORES: readonly DataSheetStockStore[] = ["hk", "main", "bev", "eng"] as const;
-export const ALL_DATA_SHEET_TABS: readonly DataSheetTabId[] = ["hk", "main", "bev", "eng", "dml"] as const;
+export const ALL_DATA_SHEET_STOCK_STORES: readonly DataSheetStockStore[] = ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"] as const;
+export const ALL_DATA_SHEET_TABS: readonly DataSheetTabId[] = [...ALL_DATA_SHEET_STOCK_STORES, "dml"] as const;
 
 /** Pemetaan pembatasan tab `/data-sheets` per username operasional (mis. Devita khusus HK & Engineering). */
 const SCOPED_DATA_SHEET_TABS: ReadonlyMap<string, readonly DataSheetTabId[]> = new Map([

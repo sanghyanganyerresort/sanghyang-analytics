@@ -6,7 +6,10 @@ import type { StockStore } from "@/lib/sheets/source";
  * "belum tersambung" until its spreadsheet is connected. Main Store, Engineering and the beverage
  * store were connected on 26 Nov 2026; Food waits for the link of its sheet.
  */
-export const INVENTORY_DEPARTMENTS: readonly { key: string; name: string; source: string; store: StockStore | null }[] = [
+/** The outlet opnames of the Daily Inventory tab (3 Dec 2026) are not dashboard departments yet. */
+type DepartmentStore = Extract<StockStore, "hk" | "main" | "bev" | "eng">;
+
+export const INVENTORY_DEPARTMENTS: readonly { key: string; name: string; source: string; store: DepartmentStore | null }[] = [
   { key: "hk", name: "Inventory HK (Housekeeping)", source: "Google Sheets HK", store: "hk" },
   { key: "main", name: "Inventory Main Store", source: "Google Sheets Main Store", store: "main" },
   { key: "liquor", name: "Inventory Minuman (gudang LH)", source: "Google Sheets Beverages, tab LH", store: "bev" },

@@ -33,12 +33,26 @@ export interface LocationUsageGroup {
   items: LocationItemUsage[];
 }
 
-/** A stock sheet besides HK, ready for the HK view (Main Store, Engineering, beverage store). */
+/** One slice of a store's items shown on its own (Main Store: Makanan, Minuman, Lain-lain). */
+export interface StorePart {
+  id: string;
+  label: string;
+  items: HkItemRow[];
+  movements: HkMovementRow[];
+  usage: LocationUsageGroup[];
+}
+
+/** A stock sheet besides HK, ready for the HK view (Main Store, outlets, Engineering, beverage store). */
 export interface StoreTab {
   id: string;
   label: string;
   title: string;
   sheetName: string;
+  /** Stores sharing a group get one tab with a button per store (SG: Food, Bev). */
+  group?: { id: string; label: string };
+  parts?: StorePart[];
+  /** Destinations were typed freely and may be combined ("kicen5,sg1"); outlet opnames are not. */
+  freeTextDestinations?: boolean;
   items: HkItemRow[];
   movements?: HkMovementRow[];
   usage: LocationUsageGroup[];
@@ -97,17 +111,41 @@ export function SheetsDashboardTabs({
   todayIso?: string;
   stores?: StoreTab[];
 }) {
+  const tabOf = (s: StoreTab) => s.group?.id ?? s.id;
   const tabs = [
-    ...(allowHk ? [{ id: "hk", label: "HK Housekeeping" }] : []),
-    ...stores.map((s) => ({ id: s.id, label: s.label })),
+    ...(allowHk ? [{ id: "hk", label: "HK" }] : []),
+    ...stores
+      .filter((s, i) => stores.findIndex((x) => tabOf(x) === tabOf(s)) === i)
+      .map((s) => ({ id: tabOf(s), label: s.group?.label ?? s.label })),
     ...(allowDml ? [{ id: "dml", label: "DML" }] : []),
   ];
+  const initialStore = stores.find((s) => s.id === initialTab);
+  const initialTabId = initialStore ? tabOf(initialStore) : initialTab;
   const fallbackTab = tabs[0]?.id ?? "hk";
-  const baseTab = tabs.some((t) => t.id === initialTab) ? initialTab : fallbackTab;
+  const baseTab = tabs.some((t) => t.id === initialTabId) ? initialTabId : fallbackTab;
   const [override, setOverride] = useState<{ base: string; tab: string } | null>(null);
+  // Store picked inside a grouped tab, and the part picked inside a split store; "" means the default.
+  const [groupPick, setGroupPick] = useState<Record<string, string>>(
+    initialStore?.group ? { [initialStore.group.id]: initialStore.id } : {},
+  );
+  const [partPick, setPartPick] = useState<Record<string, string>>({});
   const tab = override && override.base === baseTab && tabs.some((t) => t.id === override.tab) ? override.tab : baseTab;
   const synced = (source: string) => states.find((s) => s.source === source)?.last_checked_at ?? null;
-  const store = stores.find((s) => s.id === tab);
+  const groupStores = stores.filter((s) => s.group?.id === tab);
+  const store =
+    groupStores.length > 0
+      ? (groupStores.find((s) => s.id === groupPick[tab]) ?? groupStores[0])
+      : stores.find((s) => s.id === tab);
+  const part = store?.parts?.find((p) => p.id === partPick[store.id]);
+  const subButtons: { id: string; label: string; active: boolean; pick: () => void }[] =
+    groupStores.length > 0
+      ? groupStores.map((s) => ({ id: s.id, label: s.label, active: s.id === store?.id, pick: () => setGroupPick((g) => ({ ...g, [tab]: s.id })) }))
+      : store?.parts
+        ? [
+            { id: "", label: "Semua", active: !part, pick: () => setPartPick((p) => ({ ...p, [store.id]: "" })) },
+            ...store.parts.map((p) => ({ id: p.id, label: p.label, active: p.id === part?.id, pick: () => setPartPick((x) => ({ ...x, [store.id]: p.id })) })),
+          ]
+        : [];
 
   return (
     <div className="space-y-4">
@@ -124,6 +162,21 @@ export function SheetsDashboardTabs({
           </button>
         ))}
       </div>
+      {subButtons.length > 0 && (
+        <div className="inline-flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1">
+          {subButtons.map((b) => (
+            <button
+              key={b.id || "semua"}
+              type="button"
+              onClick={b.pick}
+              aria-pressed={b.active}
+              className={`rounded-md px-4 py-2 text-sm font-semibold transition ${b.active ? "bg-slate-200 text-slate-900" : "text-slate-600 hover:text-slate-900"}`}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+      )}
       {tab === "dml" && allowDml ? (
         <DmlSection
           sheets={dmlSheets}
@@ -144,19 +197,19 @@ export function SheetsDashboardTabs({
           </p>
         ) : (
           <HkSection
-            key={store.id}
+            key={`${store.id}:${part?.id ?? ""}`}
             store={isWebStockStore(store.id) ? store.id : "hk"}
-            items={store.items}
-            movements={store.movements ?? []}
-            usage={store.usage}
+            items={(part ?? store).items}
+            movements={(part ?? store).movements ?? []}
+            usage={(part ?? store).usage}
             syncedAt={synced(store.id)}
             months={store.months}
             activeMonth={store.activeMonth ?? null}
             tab={store.id}
-            short={store.label}
-            title={store.title}
+            short={store.group ? `${store.group.label} ${store.label}` : store.label}
+            title={part ? `${store.title} · ${part.label}` : store.title}
             sheetName={store.sheetName}
-            splitNote={STORE_SPLIT_NOTE}
+            splitNote={store.freeTextDestinations ? STORE_SPLIT_NOTE : ""}
             enableWebInput={Boolean(store.webMeta && todayIso && isWebStockStore(store.id))}
             webMeta={store.webMeta}
             auditLogs={store.auditLogs}
