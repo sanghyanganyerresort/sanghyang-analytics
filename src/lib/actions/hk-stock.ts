@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canAccessDataSheetStore, canEditDataSheets } from "@/lib/auth/capabilities";
+import { canAccessDataSheetStore, canEditDataSheets, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -42,6 +42,13 @@ function resolveStore(store?: string): WebStockStore | null {
 function translateRpcError(message: string): string {
   if (/FORBIDDEN_EDIT_ACCESS/.test(message)) return FORBIDDEN_EDIT_MESSAGE;
   if (/FORBIDDEN_STORE_ACCESS/.test(message)) return FORBIDDEN_STORE_MESSAGE;
+  const futureMonth = /FUTURE_MONTH_NOT_ALLOWED:(\d{4}-\d{2}-\d{2})/.exec(message);
+  if (futureMonth) {
+    return `Periode bulan masa depan belum dapat dibuka atau diubah (bulan berjalan saat ini ${futureMonth[1].slice(0, 7)}).`;
+  }
+  if (/FUTURE_MONTH_NOT_ALLOWED/.test(message)) {
+    return "Periode bulan masa depan belum dapat dibuka atau diubah.";
+  }
   const periodLocked = /PERIOD_LOCKED:(\d{4}-\d{2}-\d{2})/.exec(message);
   if (periodLocked) {
     return `Periode bulan ini sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir pada ${formatDateID(periodLocked[1])}.`;
@@ -456,6 +463,9 @@ export async function pullStoreSheetAndRefreshOpening(
 ): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isDataSheetsOnlyUser(me.username) || !canEditDataSheets(me.username)) {
+    return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
+  }
   const validStore = resolveStore(store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
   if (!canAccessDataSheetStore(me.username, validStore)) {

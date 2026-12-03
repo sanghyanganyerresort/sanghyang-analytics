@@ -42,6 +42,14 @@ describe("formatLocationsSelection & parseLocationsSelection", () => {
     expect(parsed.custom).toBe("Ruang Rapat Baru");
     expect(HK_WEB_LOCATIONS).toContain("Room");
     expect(HK_WEB_LOCATIONS).toContain("Laundry");
+    // Bulan masa depan (Januari 2027 saat hari ini 3 Des 2026) wajib ditolak
+    expect(computeStockPeriodWindow("2027-01-01", "2026-12-03")).toMatchObject({
+      isFutureMonth: true,
+      periodLocked: false,
+      inputMinDate: null,
+      inputMaxDate: null,
+    });
+    expect(validateStockPeriodNotLocked("2027-01-01", "2026-12-03")).toMatch(/belum memasuki bulan berjalan/i);
   });
 });
 
@@ -89,6 +97,14 @@ describe("validateDailyMovementBatch", () => {
     expect(
       validateDailyMovementBatch("2026-12-01", [{ itemCode: "9999999", qtyIn: 5, qtyOut: 0, location: "" }], allowed).error,
     ).toMatch(/tidak ditemukan/i);
+    // Bulan masa depan (Januari 2027 saat hari ini 3 Des 2026) wajib ditolak
+    expect(computeStockPeriodWindow("2027-01-01", "2026-12-03")).toMatchObject({
+      isFutureMonth: true,
+      periodLocked: false,
+      inputMinDate: null,
+      inputMaxDate: null,
+    });
+    expect(validateStockPeriodNotLocked("2027-01-01", "2026-12-03")).toMatch(/belum memasuki bulan berjalan/i);
   });
 });
 
@@ -132,9 +148,10 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(bad.error).toMatch(/harga/i);
   });
 
-  it("menyarankan bulan berjalan (Desember 2026) ketika hanya November 2026 yang tersedia", () => {
+  it("menyarankan bulan berjalan (Desember 2026) ketika hanya November 2026 yang tersedia, dan mengembalikan null bila daftar bulan kosong", () => {
     expect(suggestNextWebMonth(["2026-11-01"], "2026-12-01")).toBe("2026-12-01");
     expect(suggestNextWebMonth(["2026-12-01", "2026-11-01"], "2026-12-15")).toBeNull();
+    expect(suggestNextWebMonth([], "2026-12-03")).toBeNull();
   });
 
   it("mengurutkan barang berstok (> 0) di atas urut A-Z, lalu barang bersisa 0 urut A-Z", () => {
@@ -563,5 +580,13 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
       inputMaxDate: "2028-02-29",
     });
     expect(computeStockPeriodWindow("2028-02-01", "2028-03-04").periodLocked).toBe(true);
+    // Bulan masa depan (Januari 2027 saat hari ini 3 Des 2026) wajib ditolak
+    expect(computeStockPeriodWindow("2027-01-01", "2026-12-03")).toMatchObject({
+      isFutureMonth: true,
+      periodLocked: false,
+      inputMinDate: null,
+      inputMaxDate: null,
+    });
+    expect(validateStockPeriodNotLocked("2027-01-01", "2026-12-03")).toMatch(/belum memasuki bulan berjalan/i);
   });
 });

@@ -29,9 +29,9 @@ export const ALL_DATA_SHEET_STOCK_STORES: readonly DataSheetStockStore[] = ["hk"
 export const ALL_DATA_SHEET_TABS: readonly DataSheetTabId[] = ["hk", "main", "bev", "eng", "dml"] as const;
 
 /** Pemetaan pembatasan tab `/data-sheets` per username operasional (mis. Devita khusus HK & Engineering). */
-const SCOPED_DATA_SHEET_TABS: Readonly<Record<string, readonly DataSheetTabId[]>> = {
-  devita: ["hk", "eng"],
-};
+const SCOPED_DATA_SHEET_TABS: ReadonlyMap<string, readonly DataSheetTabId[]> = new Map([
+  ["devita", ["hk", "eng"]],
+]);
 
 const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = ["/data-sheets", "/login", "/api/health"] as const;
 
@@ -90,6 +90,13 @@ export interface UserCapabilities {
   defaultHomePath: "/" | "/data-sheets";
 }
 
+function resolveCapabilityEnv(
+  env?: Record<string, string | undefined>,
+): Record<string, string | undefined> | undefined {
+  if (env !== undefined) return env;
+  return typeof process !== "undefined" ? process.env : undefined;
+}
+
 function readUsernameSet(
   raw: string | undefined,
   defaults: readonly string[],
@@ -135,16 +142,17 @@ export function getUserCapabilities(
       defaultHomePath: "/",
     };
   }
-  const fullAccess = readUsernameSet(env?.FULL_ACCESS_USERNAMES, DEFAULT_FULL_ACCESS_USERNAMES).has(username);
+  const activeEnv = resolveCapabilityEnv(env);
+  const fullAccess = readUsernameSet(activeEnv?.FULL_ACCESS_USERNAMES, DEFAULT_FULL_ACCESS_USERNAMES).has(username);
   const dataSheetsOnly = readUsernameSet(
-    env?.DATA_SHEETS_ONLY_USERNAMES,
+    activeEnv?.DATA_SHEETS_ONLY_USERNAMES,
     DEFAULT_DATA_SHEETS_ONLY_USERNAMES,
   ).has(username);
   const canEdit = readUsernameSet(
-    env?.DATA_SHEETS_EDIT_USERNAMES,
+    activeEnv?.DATA_SHEETS_EDIT_USERNAMES,
     DEFAULT_DATA_SHEETS_EDIT_USERNAMES,
   ).has(username);
-  const allowedDataSheetTabs = SCOPED_DATA_SHEET_TABS[username] ?? ALL_DATA_SHEET_TABS;
+  const allowedDataSheetTabs = SCOPED_DATA_SHEET_TABS.get(username) ?? ALL_DATA_SHEET_TABS;
 
   return {
     username,

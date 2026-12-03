@@ -232,4 +232,46 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(isRestrictedMarketingQuery(q), JSON.stringify(q)).toBe(false);
     }
   });
+
+  it("aman terhadap prototype pollution pada SCOPED_DATA_SHEET_TABS dan menghormati override env secara aman", () => {
+    for (const protoName of ["toString", "constructor", "__proto__", "valueOf", "hasOwnProperty"]) {
+      const caps = getUserCapabilities(protoName);
+      expect(Array.isArray(caps.allowedDataSheetTabs), protoName).toBe(true);
+      expect(caps.allowedDataSheetTabs, protoName).toEqual(ALL_DATA_SHEET_TABS);
+      expect(canAccessDataSheetTab(protoName, "hk"), protoName).toBe(true);
+      expect(canAccessDataSheetTab(protoName, "unknown"), protoName).toBe(false);
+    }
+
+    // Override env eksplisit
+    const customEnv = {
+      FULL_ACCESS_USERNAMES: "trian",
+      DATA_SHEETS_ONLY_USERNAMES: "devita,audit_eng",
+      DATA_SHEETS_EDIT_USERNAMES: "farras",
+    };
+    expect(canAccessRestrictedMarketing("trian", customEnv)).toBe(true);
+    expect(canAccessRestrictedMarketing("farras", customEnv)).toBe(false);
+    expect(isDataSheetsOnlyUser("audit_eng", customEnv)).toBe(true);
+    expect(canEditDataSheets("trian", customEnv)).toBe(false);
+    expect(canEditDataSheets("farras", customEnv)).toBe(true);
+
+    // Env kosong/spasi jatuh balik aman ke daftar bawaan
+    const blankEnv = {
+      FULL_ACCESS_USERNAMES: "   ",
+      DATA_SHEETS_ONLY_USERNAMES: "",
+      DATA_SHEETS_EDIT_USERNAMES: " , ",
+    };
+    expect(canAccessRestrictedMarketing("farras", blankEnv)).toBe(true);
+    expect(isDataSheetsOnlyUser("devita", blankEnv)).toBe(true);
+    expect(canEditDataSheets("trian", blankEnv)).toBe(true);
+
+    // Fallback ke process.env saat parameter env tidak diteruskan
+    const prevFull = process.env.FULL_ACCESS_USERNAMES;
+    try {
+      process.env.FULL_ACCESS_USERNAMES = "farras,demon";
+      expect(canAccessRestrictedMarketing("demon")).toBe(true);
+    } finally {
+      if (prevFull === undefined) delete process.env.FULL_ACCESS_USERNAMES;
+      else process.env.FULL_ACCESS_USERNAMES = prevFull;
+    }
+  });
 });

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   currentUser: vi.fn(),
   rpc: vi.fn(),
+  syncSingleStoreSheet: vi.fn(),
   invalidateTags: vi.fn(),
   clearKnowledgeGraphGroundingMemo: vi.fn(),
   revalidatePath: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock("@/lib/knowledge-graph/ai-grounding", () => ({
 }));
 
 vi.mock("@/lib/sheets/sync", () => ({
-  syncSingleStoreSheet: vi.fn(),
+  syncSingleStoreSheet: mocks.syncSingleStoreSheet,
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -35,7 +36,9 @@ vi.mock("@/lib/supabase/server", () => ({
 import {
   deleteHkMovement,
   deleteHkWebItem,
+  ensureCurrentWebStockMonths,
   openHkWebMonth,
+  pullStoreSheetAndRefreshOpening,
   recordHkDailyMovements,
   saveHkWebItem,
   updateHkMovement,
@@ -351,6 +354,88 @@ describe("hk-stock server actions", () => {
         changeNote: "Koreksi bon gudang",
       });
       expect(okEdit.ok, `editor ${editor}`).toBe(true);
+    }
+  });
+
+  it("menolak pembukaan/mutasi bulan masa depan pada seluruh server action stok dan menerjemahkan FUTURE_MONTH_NOT_ALLOWED", async () => {
+    // Hari ini 2026-12-03 -> 2027-01-01 adalah bulan masa depan
+    const openFuture = await openHkWebMonth("2027-01-01", "hk");
+    expect(openFuture.ok).toBe(false);
+    if (!openFuture.ok) expect(openFuture.error).toMatch(/belum memasuki bulan berjalan/i);
+
+    const autoFuture = await ensureCurrentWebStockMonths("2027-01-01", ["hk", "eng"]);
+    expect(autoFuture.ok).toBe(false);
+    if (!autoFuture.ok) expect(autoFuture.error).toMatch(/belum memasuki bulan berjalan/i);
+
+    const saveFuture = await saveHkWebItem({
+      store: "hk",
+      periodMonth: "2027-01-01",
+      mode: "create",
+      itemCode: "",
+      itemName: "Barang Masa Depan",
+      unit: "Pcs",
+      stockAwal: 5,
+      averagePrice: 1000,
+    });
+    expect(saveFuture.ok).toBe(false);
+    if (!saveFuture.ok) expect(saveFuture.error).toMatch(/belum memasuki bulan berjalan/i);
+
+    const delFuture = await deleteHkWebItem({
+      store: "hk",
+      periodMonth: "2027-01-01",
+      itemCode: "2200003",
+      changeNote: "Uji hapus bulan depan",
+    });
+    expect(delFuture.ok).toBe(false);
+    if (!delFuture.ok) expect(delFuture.error).toMatch(/belum memasuki bulan berjalan/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    // Uji penerjemahan error RPC FUTURE_MONTH_NOT_ALLOWED bila lolos validasi jam klien/server
+    mocks.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: "FUTURE_MONTH_NOT_ALLOWED:2026-12-01" },
+    });
+    const translated = await openHkWebMonth("2026-12-01", "hk");
+    expect(translated.ok).toBe(false);
+    if (!translated.ok) expect(translated.error).toMatch(/bulan masa depan/i);
+  });
+
+  it("membatasi pullStoreSheetAndRefreshOpening khusus editor (trian, demon, farras) dan menolak devita, awi, fadil", async () => {
+    const prevTarget = process.env.SHEETS_PROPERTY_ID;
+    process.env.SHEETS_PROPERTY_ID = "prop-1";
+    try {
+      for (const blocked of ["devita", "awi", "fadil"]) {
+        mocks.currentUser.mockResolvedValue({
+          id: `u-${blocked}`,
+          role: "staff",
+          propertyId: "prop-1",
+          username: blocked,
+        });
+        const res = await pullStoreSheetAndRefreshOpening("hk");
+        expect(res.ok, blocked).toBe(false);
+        if (!res.ok) expect(res.error).toMatch(/Trian, Demon, dan Farras/i);
+      }
+      expect(mocks.syncSingleStoreSheet).not.toHaveBeenCalled();
+
+      mocks.currentUser.mockResolvedValue({
+        id: "u-trian",
+        role: "staff",
+        propertyId: "prop-1",
+        username: "trian",
+      });
+      mocks.syncSingleStoreSheet.mockResolvedValueOnce({
+        source: "hk",
+        label: "HK",
+        status: "unchanged",
+        message: "ok",
+        carryOver: [],
+      });
+      const ok = await pullStoreSheetAndRefreshOpening("hk");
+      expect(ok.ok).toBe(true);
+      expect(mocks.syncSingleStoreSheet).toHaveBeenCalledWith("prop-1", "hk");
+    } finally {
+      if (prevTarget === undefined) delete process.env.SHEETS_PROPERTY_ID;
+      else process.env.SHEETS_PROPERTY_ID = prevTarget;
     }
   });
 });

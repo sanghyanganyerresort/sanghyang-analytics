@@ -170,6 +170,7 @@ const MAX_BOOKING_FILE = 2 * 1024 * 1024;
 export async function importWaBookings(form: FormData): Promise<string | null> {
   const me = await currentUser();
   if (!me?.propertyId) return "Silakan login.";
+  if (isDataSheetsOnlyUser(me.username)) return "Anda tidak memiliki izin untuk mengakses fitur ini.";
   const file = form.get("booking");
   if (!(file instanceof File) || file.size === 0) return "Pilih file BOOKING BY WA dulu.";
   if (file.size > MAX_BOOKING_FILE) return "File terlalu besar untuk daftar booking (maksimal 2 MB).";

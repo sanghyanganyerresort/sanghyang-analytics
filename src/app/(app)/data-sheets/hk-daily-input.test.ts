@@ -153,12 +153,35 @@ describe("HkDailyInput & WarningsBell", () => {
           movementNotes: {},
         },
         todayIso: "2026-12-01",
+        canEdit: true,
       }),
     );
 
     expect(archiveHtml).toContain("November 2026 adalah arsip Google Sheet");
     expect(archiveHtml).toContain("Tarik Final Nov");
     expect(archiveHtml).toContain("Pindah ke Desember 2026");
+
+    // Non-editor (devita/awi/fadil) tidak boleh melihat tombol Tarik Final pada arsip maupun bulan web
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const nonEditorArchiveHtml = textOf(
+      HkDailyInput({
+        items: SAMPLE_ITEMS,
+        movements: [],
+        months: ["2026-12-01", "2026-11-01"],
+        activeMonth: "2026-11-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web", "2026-11-01": "sheet" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-01",
+        canEdit: false,
+      }),
+    );
+    expect(nonEditorArchiveHtml).not.toContain("Tarik Final");
   });
 
   it("menampilkan tabel vertikal semua barang, tombol Layar Penuh, filter stok, dan tombol Riwayat saat mode web", () => {
@@ -717,5 +740,54 @@ describe("HkDailyInput & WarningsBell", () => {
     expect(lockedText).toContain("03/01/2027");
     expect(lockedText).toContain("Pindah ke Januari 2027");
     expect(findElement(treeLocked, (el) => el.type === "button" && textOf(el).includes("Tambah Barang"))).toBeNull();
+  });
+
+  it("menangani gudang tanpa daftar bulan (months=[]) tanpa spinner abadi dan memblokir tampilan bulan masa depan", () => {
+    const emptyStoreHtml = textOf(
+      HkDailyInput({
+        store: "eng",
+        storeShort: "Engineering",
+        items: [],
+        movements: [],
+        months: [],
+        activeMonth: null,
+        webMeta: {
+          schemaReady: true,
+          monthModes: {},
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-03",
+        canEdit: false,
+      }),
+    );
+    expect(emptyStoreHtml).not.toContain("Menyiapkan bulan Desember 2026 otomatis");
+    expect(emptyStoreHtml).toContain("Belum ada bulan stok web");
+    expect(emptyStoreHtml).toContain("Buka Desember 2026");
+
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const futureMonthTree = HkDailyInput({
+      store: "hk",
+      storeShort: "HK",
+      items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2027-01-01" })),
+      movements: [],
+      months: ["2027-01-01", "2026-12-01"],
+      activeMonth: "2027-01-01",
+      webMeta: {
+        schemaReady: true,
+        monthModes: { "2027-01-01": "web", "2026-12-01": "web" },
+        monthUpdatedAt: {},
+        itemVersions: {},
+        movementNotes: {},
+      },
+      todayIso: "2026-12-03",
+      canEdit: true,
+    });
+    const futureText = textOf(futureMonthTree);
+    expect(futureText).toContain("Januari 2027 belum dimulai");
+    expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Tambah Barang"))).toBeNull();
+    expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Simpan Catatan"))).toBeNull();
   });
 });

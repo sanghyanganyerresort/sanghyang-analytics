@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { canEditDataSheets, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -12,8 +12,8 @@ import { syncAllSheets, type SourceSyncResult } from "@/lib/sheets/sync";
 export async function syncSheetsNow(): Promise<{ ok: true; results: SourceSyncResult[] } | { ok: false; error: string }> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Sesi atau properti belum tersedia." };
-  if (isDataSheetsOnlyUser(me.username)) {
-    return { ok: false, error: "Anda tidak memiliki izin untuk menarik seluruh Google Sheets." };
+  if (isDataSheetsOnlyUser(me.username) || !canEditDataSheets(me.username)) {
+    return { ok: false, error: "Akses tarik seluruh Google Sheets hanya diizinkan untuk akun Trian, Demon, dan Farras." };
   }
   // The sheet ids in env belong to one property; never pull them into another.
   const target = process.env.SHEETS_PROPERTY_ID?.trim();

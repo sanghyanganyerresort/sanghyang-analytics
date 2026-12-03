@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -12,7 +13,7 @@ export type TargetActionState = { ok?: string; error?: string } | undefined;
 /** Pengaturan → Target: saves the monthly target of every outlet in one go (admin only). */
 export async function saveOutletTargets(_prev: TargetActionState, formData: FormData): Promise<TargetActionState> {
   const me = await currentUser();
-  if (me?.role !== "admin" || !me.propertyId) return { error: "Hanya admin yang bisa mengubah target." };
+  if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah target." };
 
   const known = new Set(mergeTargets([]).map((t) => t.outlet));
   const outlets = formData.getAll("outlet").map(String);

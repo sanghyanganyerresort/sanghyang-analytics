@@ -1125,3 +1125,28 @@ COMMIT;
   - Sesi `devita` (`aca5b36b-fb5b-4475-b5cf-8ce214204c06`) hanya melihat `sheet_hk_months` untuk `eng` dan `hk`, 0 baris `sheet_dml_sheets`, serta `sheet_sync_state` khusus `eng` dan `hk`.
   - Sesi `trian` melihat keempat gudang (`hk`, `main`, `eng`, `bev`) dan seluruh lembar `sheet_dml_sheets`.
 
+---
+
+## Tambahan 3 Des 2026 (lanjutan): Penutupan Celah RLS 18 Tabel Operasional, Validasi Bulan Masa Depan, dan Propagasi Rollover Masa Tenggang (`0094`)
+
+> [!NOTE]
+> **Status 3 Des 2026: Sudah diterapkan atomik ke PostgreSQL lokal (`127.0.0.1:55432`) dan Supabase produksi (`omuqbpxierdlfjascngz`) atas instruksi eksplisit pemilik.** Ledger `supabase_migrations.schema_migrations` mencatat `version = 20261203000300` (`0094_rls_isolation_future_month_and_rollover`).
+
+### 1. Ringkasan perubahan skema & aplikasi yang diterapkan
+
+- **Migrasi `supabase/migrations/0094_rls_isolation_future_month_and_rollover.sql`**:
+  - **Isolasi RLS 18 tabel operasional non-sheet bagi akun `DataSheetsOnly` (`devita`)**: menambahkan helper `_is_data_sheets_only_user` dan `_can_access_operational_data` (fail-closed) pada seluruh policy `division_budgets`, `outlet_targets`, `property_settings`, `room_types`, `social_promo_events`, `tiktok_ads_account_state`, `tiktok_ads_campaigns`, `tiktok_ads_daily`, `wa_bookings`, `whatsapp_chat_counts`, `weekly_meetings`, `weekly_sales_lines`, `weekly_purchase_lines`, `weekly_inventory_items`, `weekly_outlet_items`, `weekly_outlet_metrics`, `weekly_purchase_items`, dan `weekly_purchase_suppliers`, serta penjagaan `FORBIDDEN_OPERATIONAL_ACCESS` pada 6 RPC tulis operasional (`replace_wa_bookings`, `upsert_tiktok_ads_report`, `save_division_budgets`, `save_outlet_targets`, `save_property_settings`, `save_room_types`).
+  - **Penghapusan celah eskalasi role `profiles_update_self` & pencabutan izin berlebih**: mencabut seluruh izin `anon` pada tabel/RPC publik, mencabut `TRUNCATE`/`TRIGGER`/`REFERENCES` dari `authenticated`, dan mengunci `profiles`, `properties`, serta `sheet_sync_state` khusus `SELECT` bagi `authenticated` (fungsi login `currentUser()` tetap berjalan penuh bagi seluruh akun termasuk `devita`).
+  - **Penolakan bulan masa depan (`FUTURE_MONTH_NOT_ALLOWED`)**: `_assert_stock_period_open` kini menolak bulan di luar bulan kalender berjalan (WIB) untuk seluruh RPC pembukaan/penulisan stok web, selaras dengan validasi `validateStockPeriodNotLocked` di aplikasi.
+  - **Propagasi rollover lintas bulan selama masa tenggang 3 hari**: menambah kolom `sheet_hk_items.metadata_locked` dan memperbarui `recalc_web_stock_month`, `open_web_stock_month`, serta `upsert_web_stock_item` agar barang baru (kecuali yang memiliki tombstone `sheet_hk_deleted_items`), perubahan harga (`!price_locked`), dan perubahan nama/satuan (`!metadata_locked`) pada bulan sebelumnya yang masih dalam masa tenggang ikut terpropagasi ke bulan web berikutnya beserta penghitungan ulang `stock_value` dan `sheet_hk_months.total_value`.
+- **Perbaikan lapisan aplikasi**:
+  - `src/app/(app)/data-sheets/page.tsx`: menyaring `states` (`sheet_sync_state`) hanya ke tab berizin sebelum diteruskan ke `SheetsDashboardTabs` (menutup kebocoran status/statistik lintas gudang `main`/`bev`/`dml` ke payload RSC `devita`), mengetatkan `allowedTabs` secara fail-closed, dan menyembunyikan `<SyncButton />` bagi pengguna tanpa hak edit.
+  - `src/lib/actions/hk-stock.ts`, `src/lib/actions/sheets.ts`, `src/app/(app)/data-sheets/hk-daily-input.tsx`: membatasi `pullStoreSheetAndRefreshOpening` ("Tarik Final Bulan Lalu") dan `syncSheetsNow` ("Tarik Data Sekarang") khusus editor (`trian`, `demon`, `farras`), serta menutup akses UI & action untuk bulan masa depan.
+  - `src/lib/auth/capabilities.ts`, `src/app/(app)/data-sheets/auto-open-web-months.tsx`, `src/lib/sheets/hk-web-input.ts`: mengganti lookup `SCOPED_DATA_SHEET_TABS` menjadi `Map` (aman dari prototype pollution), menyelaraskan fallback `process.env`, mencegah spinner abadi saat gudang berdaftar bulan kosong, dan menstabilkan efek `AutoOpenWebMonths` terhadap re-render array/router baru.
+
+### 2. Bukti verifikasi pasca-rollout lokal & produksi
+
+- **Lokal (`127.0.0.1:55432`, transaksi uji `BEGIN ... ROLLBACK`)**: lulus 100% uji RLS 18 tabel & RPC (`devita` 0 baris + `FORBIDDEN_OPERATIONAL_ACCESS` + tolak `UPDATE profiles`), tolak bulan masa depan `2027-01-01`, serta uji propagasi rollover barang baru, harga tak terkunci, kunci parsial `price_locked`, dan tombstone `sheet_hk_deleted_items`.
+- **Produksi (`omuqbpxierdlfjascngz`, transaksi `BEGIN TRANSACTION READ ONLY ... ROLLBACK`)**: `PROD_0094_READONLY_VERIFICATION_PASSED_100_PERCENT` — ledger `20261203000300` tercatat, 0 izin tabel untuk `anon`, 0 izin `TRUNCATE`/`TRIGGER`/`REFERENCES` untuk `authenticated`, 10 tabel baca-saja (`profiles`, `properties`, 8 tabel `sheet_*`) hanya berizin `SELECT` bagi `authenticated`, sesi `devita` melihat 0 baris pada seluruh 18 tabel operasional dan hanya `eng,hk` pada `sheet_hk_months`/`sheet_sync_state`, sementara sesi `trian` membaca seluruh 4 gudang, `sheet_dml_sheets`, dan tabel/RPC operasional secara normal.
+
+

@@ -28,12 +28,22 @@ const authRuntime = vi.hoisted(() => ({
   user: { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" },
 }));
 
+const syncStatesFixture = vi.hoisted(() => ({
+  states: [
+    { source: "hk", status: "ok", last_checked_at: "2026-12-03T01:00:00Z", last_changed_at: null, error: null, warnings: [], stats: {} },
+    { source: "main", status: "ok", last_checked_at: "2026-12-03T01:00:00Z", last_changed_at: null, error: null, warnings: ["Rahasia Main"], stats: { secret: 1 } },
+    { source: "bev", status: "error", last_checked_at: "2026-12-03T01:00:00Z", last_changed_at: null, error: "Error Bev", warnings: [], stats: {} },
+    { source: "eng", status: "ok", last_checked_at: "2026-12-03T01:00:00Z", last_changed_at: null, error: null, warnings: [], stats: {} },
+    { source: "dml", status: "ok", last_checked_at: "2026-12-03T01:00:00Z", last_changed_at: null, error: null, warnings: ["Rahasia DML"], stats: {} },
+  ],
+}));
+
 vi.mock("@/lib/config", () => ({ isSupabaseConfigured: () => true }));
 vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => authRuntime.user,
 }));
 vi.mock("@/lib/sheets/queries", () => ({
-  getSyncStates: async () => [],
+  getSyncStates: async () => syncStatesFixture.states,
   getDmlSheets: async () => [],
   getDmlCatalogLines: async () => [],
   getHkItems: async () => [],
@@ -66,6 +76,7 @@ vi.mock("./dml-section", () => ({ DmlSection: () => null }));
 
 import DataSheetsPage from "./page";
 import { SheetsDashboardTabs } from "./sheets-dashboard-tabs";
+import { SyncButton } from "./sync-button";
 
 function findElements(
   node: ReactNode,
@@ -178,6 +189,9 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(devitaTabs.props.allowDml).toBe(false);
     expect(devitaTabs.props.canEdit).toBe(false);
     expect((devitaTabs.props.stores as Array<{ id: string }>).map((s) => s.id)).toEqual(["eng"]);
+    // Pastikan syncStates lintas gudang (main, bev, dml) tidak bocor ke payload klien devita
+    expect((devitaTabs.props.states as Array<{ source: string }>).map((s) => s.source)).toEqual(["hk", "eng"]);
+    expect(findElements(devitaTree, (el) => el.type === SyncButton)).toHaveLength(0);
 
     // Render SheetsDashboardTabs untuk devita: hanya HK Housekeeping & Engineering yang muncul di DOM
     hookState.slots = [];
@@ -205,6 +219,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
       expect(tabs.props.canEdit, editor).toBe(true);
       expect(tabs.props.allowDml, editor).toBe(true);
+      expect(findElements(tree, (el) => el.type === SyncButton), editor).toHaveLength(1);
     }
 
     for (const nonEditor of ["awi", "fadil"]) {
@@ -213,6 +228,12 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
       expect(tabs.props.canEdit, nonEditor).toBe(false);
       expect(tabs.props.allowDml, nonEditor).toBe(true);
+      expect(findElements(tree, (el) => el.type === SyncButton), nonEditor).toHaveLength(0);
     }
+
+    // Fail-closed saat username kosong: tidak boleh jatuh balik ke semua tab
+    authRuntime.user = { id: "u-empty", role: "staff", propertyId: "prop-1", username: "" };
+    const emptyUserTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    expect(findElements(emptyUserTree, (el) => el.type === SheetsDashboardTabs)).toHaveLength(0);
   });
 });

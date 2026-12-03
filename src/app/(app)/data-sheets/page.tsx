@@ -203,9 +203,15 @@ export default async function DataSheetsPage({
   const propertyId = me.propertyId;
   const params = await searchParams;
   const caps = getUserCapabilities(me.username);
-  const allowedTabs = new Set<string>(
-    caps.allowedDataSheetTabs.length > 0 ? caps.allowedDataSheetTabs : ["hk", "main", "bev", "eng", "dml"],
-  );
+  const allowedTabs = new Set<string>(caps.allowedDataSheetTabs);
+  if (allowedTabs.size === 0) {
+    return (
+      <div className="w-full space-y-6">
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Stok &amp; Data Google Sheets</h1>
+        <LoadError message="Anda tidak memiliki izin untuk mengakses tab Data Sheets." />
+      </div>
+    );
+  }
   const allowHk = allowedTabs.has("hk");
   const allowDml = allowedTabs.has("dml");
   const canEdit = caps.canEditDataSheets;
@@ -360,19 +366,20 @@ export default async function DataSheetsPage({
       ? todayIso
       : null;
 
+  const visibleStates = states.filter((s) => allowedTabs.has(s.source));
   const defaultTab = allowHk ? "hk" : (allowedStoreDefs[0]?.store ?? (allowDml ? "dml" : "hk"));
   const initialTab = params.tab && allowedTabs.has(params.tab) ? params.tab : defaultTab;
   const visibleSheetSources = SHEET_SOURCES.filter((s) => allowedTabs.has(s.source));
   const warningGroups: WarningGroup[] = [
     ...(allowHk && data.hkWebMeta.monthModes[hkMonth ?? ""] !== "web"
-      ? [{ title: "Inventory HK", items: states.find((x) => x.source === "hk")?.warnings ?? [] }]
+      ? [{ title: "Inventory HK", items: visibleStates.find((x) => x.source === "hk")?.warnings ?? [] }]
       : []),
     ...data.stores.flatMap(({ store, items, webMeta }) => {
       const meta = STORE_TABS.find((t) => t.store === store)!;
       const storeMonths = hkMonths(items, Object.keys(webMeta.monthModes));
       const month = chooseHkMonth(storeMonths, params.tab === store ? params.hk : undefined);
       if (webMeta.monthModes[month ?? ""] === "web") return [];
-      return [{ title: meta.title, items: states.find((x) => x.source === store)?.warnings ?? [] }];
+      return [{ title: meta.title, items: visibleStates.find((x) => x.source === store)?.warnings ?? [] }];
     }),
     ...(allowDml && selectedDmlSheet && data.dmlWebMeta.sheetModes[selectedDmlSheet.sheet_name] !== "web"
       ? [{ title: `DML ${selectedDmlSheet.sheet_name}`, items: selectedDmlSheet.warnings }]
@@ -393,17 +400,17 @@ export default async function DataSheetsPage({
         </div>
         <div className="flex flex-wrap items-start gap-2">
           <WarningsBell groups={warningGroups} />
-          {!dataSheetsOnly && <SyncButton />}
+          {!dataSheetsOnly && canEdit && <SyncButton />}
         </div>
       </div>
 
       {/* A sheet that cannot be pulled (no ID, or the last pull failed) is the only status worth a card. */}
-      {visibleSheetSources.some((s) => !configured[s.source] || states.find((x) => x.source === s.source)?.status === "error") && (
+      {visibleSheetSources.some((s) => !configured[s.source] || visibleStates.find((x) => x.source === s.source)?.status === "error") && (
         <div className="grid gap-4 md:grid-cols-2">
           {visibleSheetSources
-            .filter((s) => !configured[s.source] || states.find((x) => x.source === s.source)?.status === "error")
+            .filter((s) => !configured[s.source] || visibleStates.find((x) => x.source === s.source)?.status === "error")
             .map((s) => (
-              <StatusCard key={s.source} label={s.label} state={states.find((x) => x.source === s.source)} configured={configured[s.source]} />
+              <StatusCard key={s.source} label={s.label} state={visibleStates.find((x) => x.source === s.source)} configured={configured[s.source]} />
             ))}
         </div>
       )}
@@ -417,7 +424,7 @@ export default async function DataSheetsPage({
         allowHk={allowHk}
         allowDml={allowDml}
         canEdit={canEdit}
-        states={states}
+        states={visibleStates}
         dmlSheets={dmlSheets}
         selectedDmlSheet={selectedDmlSheet}
         dmlLines={lines}

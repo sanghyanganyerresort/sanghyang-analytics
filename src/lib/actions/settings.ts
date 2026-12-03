@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -22,7 +23,7 @@ const versionOf = (v: string) => {
 /** Pengaturan → Jenis kamar: saves the type of every room in one go (admin only). */
 export async function saveRoomTypes(_prev: SettingsActionState, formData: FormData): Promise<SettingsActionState> {
   const me = await currentUser();
-  if (me?.role !== "admin" || !me.propertyId) return { error: "Hanya admin yang bisa mengubah jenis kamar." };
+  if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah jenis kamar." };
   const rooms = formData.getAll("room").map(String);
   const types = formData.getAll("type").map(String);
   const versions = formData.getAll("version").map(String);
@@ -48,7 +49,7 @@ export async function saveRoomTypes(_prev: SettingsActionState, formData: FormDa
 /** Pengaturan → Budget belanja: saves the monthly budget of every division (admin only). */
 export async function saveDivisionBudgets(_prev: SettingsActionState, formData: FormData): Promise<SettingsActionState> {
   const me = await currentUser();
-  if (me?.role !== "admin" || !me.propertyId) return { error: "Hanya admin yang bisa mengubah budget." };
+  if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah budget." };
   const divisions = formData.getAll("division").map(String);
   const budgets = formData.getAll("budget").map(String);
   const versions = formData.getAll("version").map(String);
@@ -77,7 +78,7 @@ export async function saveDivisionBudgets(_prev: SettingsActionState, formData: 
 /** Pengaturan → Aturan menu tidak laku: days for a dead menu, and the month and portions for a rarely sold one. */
 export async function saveMenuRules(_prev: SettingsActionState, formData: FormData): Promise<SettingsActionState> {
   const me = await currentUser();
-  if (me?.role !== "admin" || !me.propertyId) return { error: "Hanya admin yang bisa mengubah aturan menu." };
+  if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah aturan menu." };
   const whole = (v: FormDataEntryValue | null) => (typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : null);
   const L = MENU_RULE_LIMITS;
   const fields = [

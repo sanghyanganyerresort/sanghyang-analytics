@@ -287,7 +287,7 @@ export function validateDailyMovementDateWindow(
   return null;
 }
 
-/** Memvalidasi apakah periode bulan stok web belum melewati batas tutup periode (+3 hari). */
+/** Memvalidasi apakah periode bulan stok web berada pada bulan berjalan atau masa tenggang (+3 hari) dan bukan bulan masa depan. */
 export function validateStockPeriodNotLocked(
   periodMonth: string,
   todayIso: string,
@@ -298,6 +298,9 @@ export function validateStockPeriodNotLocked(
   }
   if (!isValidIsoDate(todayIso)) return null;
   const win = computeStockPeriodWindow(periodMonth, todayIso, graceDays);
+  if (win.isFutureMonth) {
+    return `Periode bulan ${periodMonth.slice(0, 7)} belum memasuki bulan berjalan (${todayIso.slice(0, 7)}) sehingga belum dapat dibuka atau diubah.`;
+  }
   if (win.periodLocked) {
     return `Periode bulan ${periodMonth.slice(0, 7)} sudah terkunci setelah masa tenggang ${Math.max(0, Math.floor(graceDays))} hari berakhir pada ${fmtIsoId(win.graceDeadline)}.`;
   }
@@ -508,9 +511,10 @@ export function validateWebStockItem(
   };
 }
 
-/** Menyarankan bulan berjalan (YYYY-MM-01) bila bulan ini belum dibuka di tabel stok. */
+/** Menyarankan bulan berjalan (YYYY-MM-01) bila divisi sudah punya bulan sebelumnya namun bulan ini belum dibuka di tabel stok. */
 export function suggestNextWebMonth(existingMonths: readonly string[], todayIso: string): string | null {
   if (!isValidIsoDate(todayIso)) return null;
+  if (existingMonths.length === 0) return null;
   const currentMonth = `${todayIso.slice(0, 7)}-01`;
   return existingMonths.includes(currentMonth) ? null : currentMonth;
 }

@@ -2,6 +2,7 @@
 
 import { revalidatePath, revalidateTag } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { usernameToEmail } from "@/lib/auth/username";
 import { LOGIN_USERS_TAG } from "@/lib/auth/login-users";
@@ -18,7 +19,7 @@ const MIN_PASSWORD = 6;
  */
 async function adminOnly() {
   const me = await currentUser();
-  if (me?.role !== "admin") return { me: null, denied: { error: "Hanya admin yang boleh mengelola user." } };
+  if (me?.role !== "admin" || isDataSheetsOnlyUser(me.username)) return { me: null, denied: { error: "Hanya admin yang boleh mengelola user." } };
   return { me, denied: null };
 }
 

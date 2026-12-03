@@ -27,6 +27,7 @@ import {
 import {
   deleteHkMovement,
   deleteHkWebItem,
+  openHkWebMonth,
   pullStoreSheetAndRefreshOpening,
   recordHkDailyMovements,
   saveHkWebItem,
@@ -478,7 +479,24 @@ export function HkDailyInput({
     });
   }
 
+  const currentCalendarMonth = /^\d{4}-\d{2}-\d{2}$/.test(todayIso) ? `${todayIso.slice(0, 7)}-01` : null;
+
+  function handleOpenEmptyStoreMonth() {
+    if (!currentCalendarMonth || !webMeta.schemaReady) return;
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await openHkWebMonth(currentCalendarMonth, store);
+      if (res.ok) {
+        setFeedback({ ok: res.message });
+        router.refresh();
+      } else {
+        setFeedback({ error: res.error });
+      }
+    });
+  }
+
   function handlePullPreviousSheet() {
+    if (!canEdit) return;
     setFeedback(null);
     setPullingSheet(true);
     startTransition(async () => {
@@ -498,6 +516,12 @@ export function HkDailyInput({
 
   function handleSaveAll(allowNegative = false) {
     setFeedback(null);
+    if (isFutureMonth) {
+      setFeedback({
+        error: `Periode ${activeMonth ? monthNameId(activeMonth) : "masa depan"} belum memasuki bulan berjalan sehingga belum dapat diisi.`,
+      });
+      return;
+    }
     if (isPeriodLocked && periodWindow) {
       setFeedback({
         error: `Periode ${activeMonth ? monthNameId(activeMonth) : "ini"} sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir pada ${formatDateID(periodWindow.graceDeadline)}.`,
@@ -631,7 +655,7 @@ export function HkDailyInput({
 
   function handleSaveItem(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeMonth || !itemEditor || isPeriodLocked) return;
+    if (!activeMonth || !itemEditor || isPeriodLocked || isFutureMonth) return;
     if (itemEditor.mode === "update" && !canModifyRecords) return;
     setItemModalError(null);
 
@@ -784,7 +808,7 @@ export function HkDailyInput({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
-                {prevSheetMonth && (
+                {canEdit && prevSheetMonth && (
                   <button
                     type="button"
                     disabled={pending || pullingSheet}
@@ -793,6 +817,17 @@ export function HkDailyInput({
                   >
                     <RefreshCw className={`h-5 w-5 ${pullingSheet ? "animate-spin" : ""}`} aria-hidden />
                     {pullingSheet ? `Menarik ${monthShortId(prevSheetMonth)}...` : `Tarik Final ${monthShortId(prevSheetMonth)}`}
+                  </button>
+                )}
+                {months.length === 0 && webMeta.schemaReady && currentCalendarMonth && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={handleOpenEmptyStoreMonth}
+                    className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2.5 text-base font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                  >
+                    <Plus className="h-5 w-5" aria-hidden />
+                    {pending ? "Membuka..." : `Buka ${monthNameId(currentCalendarMonth)}`}
                   </button>
                 )}
                 <button
@@ -816,6 +851,41 @@ export function HkDailyInput({
             </div>
           </div>
         )
+      ) : isFutureMonth && periodWindow ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Lock className="mt-1 h-6 w-6 shrink-0 text-slate-600" aria-hidden />
+              <div>
+                <h3 className="text-xl font-bold text-slate-900">
+                  {activeMonth ? `${monthNameId(activeMonth)} belum dimulai` : "Periode masa depan belum dimulai"}
+                </h3>
+                <p className="mt-1 text-base text-slate-600">
+                  {`Input stok dan penambahan barang baru baru dibuka saat memasuki bulan berjalan (${formatDateID(periodWindow.monthStart)}).`}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowAuditModal(true)}
+                className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
+              >
+                <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
+                {`Log Permanen (${auditCount})`}
+              </button>
+              {firstWebMonth && firstWebMonth !== activeMonth && (
+                <button
+                  type="button"
+                  onClick={() => router.push(`/data-sheets?tab=${activeTab}&hk=${firstWebMonth}`, { scroll: false })}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2.5 text-base font-bold text-white hover:bg-navy-900"
+                >
+                  Pindah ke {monthNameId(firstWebMonth)}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       ) : isPeriodLocked && periodWindow ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -900,7 +970,7 @@ export function HkDailyInput({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {prevSheetMonth && (
+                  {canEdit && prevSheetMonth && (
                     <button
                       type="button"
                       disabled={pending || pullingSheet}

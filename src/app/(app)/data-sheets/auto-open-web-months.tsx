@@ -41,15 +41,21 @@ export function AutoOpenWebMonths({
   ensureDmlDate?: string | null;
 }) {
   const router = useRouter();
+  const routerRef = useRef(router);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<boolean>(false);
   const triggeredKeyRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
+
+  const storesKey = stores.join(",");
   const needsStock = Boolean(targetMonth && stores.length > 0);
   const needsDml = Boolean(ensureDmlDate);
   const runKey =
     needsStock || needsDml
-      ? `${targetMonth ?? ""}|${stores.join(",")}|dml:${ensureDmlDate ?? ""}`
+      ? `${targetMonth ?? ""}|${storesKey}|dml:${ensureDmlDate ?? ""}`
       : null;
 
   useEffect(() => {
@@ -57,10 +63,11 @@ export function AutoOpenWebMonths({
     if (triggeredKeyRef.current === runKey) return;
     triggeredKeyRef.current = runKey;
 
+    const storeList = storesKey ? (storesKey.split(",") as WebStockStore[]) : [];
     let active = true;
     void (async () => {
-      if (targetMonth && stores.length > 0) {
-        const res = await ensureCurrentWebStockMonths(targetMonth, stores);
+      if (targetMonth && storeList.length > 0) {
+        const res = await ensureCurrentWebStockMonths(targetMonth, storeList);
         if (!active) return;
         if (!res.ok) {
           setErrorMsg(res.error);
@@ -81,13 +88,13 @@ export function AutoOpenWebMonths({
         }
       }
       setErrorMsg(null);
-      router.refresh();
+      routerRef.current.refresh();
     })();
 
     return () => {
       active = false;
     };
-  }, [runKey, targetMonth, stores, ensureDmlDate, router]);
+  }, [runKey, targetMonth, storesKey, ensureDmlDate]);
 
   function handleRetry() {
     if (!needsStock && !needsDml) return;

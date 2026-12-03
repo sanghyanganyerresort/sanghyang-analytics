@@ -139,7 +139,9 @@ export function SheetsDashboardTabs({
         />
       ) : store ? (
         store.items.length === 0 && !store.webMeta ? (
-          <p className="rounded-xl border border-slate-200 bg-white p-6 text-base text-slate-600">Belum ada data. Tekan Tarik Data Sekarang.</p>
+          <p className="rounded-xl border border-slate-200 bg-white p-6 text-base text-slate-600">
+            {canEdit ? "Belum ada data. Tekan Tarik Data Sekarang." : "Belum ada data stok untuk divisi ini."}
+          </p>
         ) : (
           <HkSection
             key={store.id}
