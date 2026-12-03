@@ -30,25 +30,26 @@ import { SyncButton } from "./sync-button";
 import { AutoOpenWebMonths } from "./auto-open-web-months";
 import { SheetsDashboardTabs, type LocationUsageGroup, type StoreTab } from "./sheets-dashboard-tabs";
 import { WarningsBell, type WarningGroup } from "./warnings-bell";
+import { TopBarActions } from "@/components/topbar-actions";
 import { hkLocationShares } from "@/lib/dashboard/dashboard-calc";
 import { formatDmlSheetName } from "@/lib/sheets/dml-web-input";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
 import { findStoresNeedingAutoOpen } from "@/lib/sheets/hk-web-input";
 
 /**
- * Daily Inventory sections after HK, in the owner's order (3 Dec 2026). SG Food and SG Bev share one
- * "SG" tab; the gudang LH beverage store stays at the end with DML.
+ * Daily Inventory sections after HK, in the owner's order (3 Dec 2026). SG Food and SG Beverage share
+ * one "SG" tab. The gudang LH beverage store is left out of this page at the owner's request (Bar and
+ * DBC cover it); it is still pulled because the dashboard counts it.
  */
 const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: string; group?: { id: string; label: string } }[] = [
   { store: "main", label: "Main Store", title: "Main Store", sheetName: "Google Sheets Main Store" },
   { store: "kitchen", label: "Kitchen", title: "Kitchen", sheetName: "Google Sheets F&B, tab KITCHEN- 2026- gita" },
   { store: "sg_food", label: "Food", title: "SG Food", sheetName: "Google Sheets F&B, tab SG FOOD-2026- sg", group: { id: "sg", label: "SG" } },
-  { store: "sg_bev", label: "Bev", title: "SG Bev", sheetName: "Google Sheets F&B, tab SG BEV-2026- AJO", group: { id: "sg", label: "SG" } },
+  { store: "sg_bev", label: "Beverage", title: "SG Beverage", sheetName: "Google Sheets F&B, tab SG BEV-2026- AJO", group: { id: "sg", label: "SG" } },
   { store: "bar", label: "Bar", title: "Bar", sheetName: "Google Sheets Beverages, tab dbar" },
   { store: "dbc", label: "DBC", title: "DBC", sheetName: "Google Sheets Beverages, tab DBC" },
   { store: "bistro", label: "Bistro", title: "Bistro", sheetName: "Google Sheets F&B, tab BISTRO-2026- bistro" },
   { store: "eng", label: "Engineering", title: "Engineering", sheetName: "Google Sheets Engineering" },
-  { store: "bev", label: "Minuman (LH)", title: "Gudang Minuman (LH)", sheetName: "Google Sheets Beverages, tab LH" },
 ];
 
 /** Outlet opname rows already carry a plain destination (Pemakaian, Transfer, Terjual botol ...). */
@@ -416,21 +417,11 @@ export default async function DataSheetsPage({
 
   return (
     <div className="w-full space-y-4">
-      {/* Top Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
-          <p className="mt-1 text-base text-slate-600">
-            {dataSheetsOnly
-              ? "Stok Housekeeping dan Engineering dicatat langsung di web. Catatan bisa diubah sampai 3 hari ke belakang, dan setiap perubahan tersimpan di riwayat."
-              : "Stok HK, Main Store, Kitchen, SG, Bar, DBC, Bistro, dan Engineering dicatat langsung di web mulai Desember. Catatan bisa diubah sampai 3 hari ke belakang, dan setiap perubahan tersimpan di riwayat. November tetap terbaca dari Google Sheets sebagai arsip."}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-start gap-2">
-          <WarningsBell groups={warningGroups} />
-          {!dataSheetsOnly && canEdit && <SyncButton />}
-        </div>
-      </div>
+      <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
+      <TopBarActions>
+        <WarningsBell groups={warningGroups} />
+        {!dataSheetsOnly && canEdit && <SyncButton />}
+      </TopBarActions>
 
       {/* A sheet that cannot be pulled (no ID, or the last pull failed) is the only status worth a card. */}
       {visibleSheetSources.some((s) => !configured[s.source] || visibleStates.find((x) => x.source === s.source)?.status === "error") && (

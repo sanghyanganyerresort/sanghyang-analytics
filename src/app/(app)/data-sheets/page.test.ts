@@ -188,7 +188,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         { id: "lain", label: "Lain-lain", items: [], movements: [], usage: [] },
       ] },
       { id: "sg_food", label: "Food", title: "SG Food", sheetName: "F&B", group: { id: "sg", label: "SG" }, ...empty },
-      { id: "sg_bev", label: "Bev", title: "SG Bev", sheetName: "F&B", group: { id: "sg", label: "SG" }, ...empty },
+      { id: "sg_bev", label: "Beverage", title: "SG Beverage", sheetName: "F&B", group: { id: "sg", label: "SG" }, ...empty },
       { id: "eng", label: "Engineering", title: "Engineering", sheetName: "Eng", ...empty },
     ];
     const render = (initialTab: string) => {
@@ -204,10 +204,10 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(labels(main)).toEqual(["HK", "Main Store", "SG", "Engineering", "DML", "Semua", "Makanan", "Minuman", "Lain-lain"]);
     expect(pressed(main)).toEqual(["Main Store", "Semua"]);
 
-    // A link to SG Bev (?tab=sg_bev) opens the SG tab with Bev picked.
+    // A link to SG Beverage (?tab=sg_bev) opens the SG tab with Bev picked.
     const sg = render("sg_bev");
-    expect(labels(sg)).toEqual(["HK", "Main Store", "SG", "Engineering", "DML", "Food", "Bev"]);
-    expect(pressed(sg)).toEqual(["SG", "Bev"]);
+    expect(labels(sg)).toEqual(["HK", "Main Store", "SG", "Engineering", "DML", "Food", "Beverage"]);
+    expect(pressed(sg)).toEqual(["SG", "Beverage"]);
   });
 
   it("membatasi devita khusus ke tab HK & Engineering dengan canEdit=false, dan memberi canEdit=true khusus trian/demon/farras", async () => {

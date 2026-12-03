@@ -79,9 +79,9 @@ export function HkSection({
     ...(enableWebInput ?
       [{ id: "input" as const, label: "Input Harian" }]
     : []),
-    { id: "hk", label: short },
-    { id: "pemakaian", label: `${short} Pemakaian` },
-    { id: "stock", label: `${short} Stock Terakhir` },
+    { id: "hk", label: "Ringkasan" },
+    { id: "pemakaian", label: "Pemakaian" },
+    { id: "stock", label: "Stok Terakhir" },
   ];
   const [view, setView] = useState<View>(enableWebInput ? "input" : "hk");
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
@@ -121,15 +121,15 @@ export function HkSection({
                     "bg-emerald-100 text-emerald-800"
                   : "bg-slate-100 text-slate-700"
                 }`}>
-                {isWebMonth ? "Input Web Aktif" : "Arsip Sheet"}
+                {isWebMonth ? "Diisi di web" : "Arsip"}
               </span>
             )}
           </div>
           <p className="mt-0.5 text-base text-slate-600">
             {isWebMonth ?
-              `Dikelola langsung di web · terakhir diubah: ${monthUpdated ? formatDateTimeWIB(monthUpdated) : "-"}`
+              `Terakhir diubah ${monthUpdated ? formatDateTimeWIB(monthUpdated) : "-"}`
             : enableWebInput ?
-              `Arsip ${sheetName} · masih bisa ditarik ulang dari Google Sheet sampai tutup buku selesai`
+              `Arsip ${monthLabel} dari Google Sheets`
             : `Dari ${sheetName} · terakhir diperbarui: ${syncedAt ? formatDateTimeWIB(syncedAt) : "-"}`
             }
           </p>

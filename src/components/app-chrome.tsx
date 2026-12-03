@@ -7,6 +7,7 @@ import { signOut } from "@/lib/actions/auth";
 import { visibleNavItems } from "@/components/app-nav";
 import { Bars } from "@/components/ui/bars";
 import { cn } from "@/lib/utils";
+import { TOPBAR_ACTIONS_ID } from "@/components/topbar-actions";
 
 const ROLE_LABEL: Record<string, string> = { admin: "Admin", manager: "Manager", staff: "Staff" };
 
@@ -34,6 +35,7 @@ export function TopBar({ username, role, propertyName }: { username: string; rol
           Selamat datang, {username || "tamu"} · {ROLE_LABEL[role] ?? role}
         </p>
       </div>
+      <div id={TOPBAR_ACTIONS_ID} className="flex items-center gap-2 empty:hidden" />
       <form action={signOut}>
         <button type="submit" title="Keluar" className="skeuo-pill-light inline-flex min-h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold">
           <LogOut className="h-4 w-4" />

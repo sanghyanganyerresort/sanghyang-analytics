@@ -40,7 +40,7 @@ export function WarningsBell({ groups }: { groups: WarningGroup[] }) {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={total > 0 ? `Notifikasi peringatan sheet (${total})` : "Notifikasi peringatan sheet (0)"}
-        className={`relative inline-flex min-h-11 items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold transition ${
+        className={`relative inline-flex min-h-11 items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition ${
           total > 0
             ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
             : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"

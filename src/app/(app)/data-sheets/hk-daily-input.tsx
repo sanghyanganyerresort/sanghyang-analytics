@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -14,6 +14,7 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
@@ -92,6 +93,19 @@ function monthBounds(periodMonth: string): { min: string; max: string } {
     max: `${periodMonth.slice(0, 7)}-${String(lastDay).padStart(2, "0")}`,
   };
 }
+
+/** Enter in a Masuk/Keluar box moves to the same box one row down, as in a spreadsheet. */
+function focusNextRowInput(e: ReactKeyboardEvent<HTMLInputElement>, col: "in" | "out", row: number) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  e.currentTarget
+    .closest("table")
+    ?.querySelector<HTMLInputElement>(`input[data-qty-col="${col}"][data-qty-row="${row + 1}"]`)
+    ?.focus();
+}
+
+const MORE_ITEM_CLASS =
+  "inline-flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-base font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50";
 
 function fmtQty(n: number | null | undefined): string {
   if (n === null || n === undefined) return "0";
@@ -192,6 +206,8 @@ export function HkDailyInput({
   const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDetailsElement>(null);
+  const closeMoreMenu = () => moreMenuRef.current?.removeAttribute("open");
 
   const activeTab = tab ?? store;
   const storeLocations = useMemo(() => getStoreLocations(store), [store]);
@@ -403,8 +419,10 @@ export function HkDailyInput({
 
   function goToPage(nextPage: number) {
     setPage(nextPage);
-    if (typeof scrollRef.current?.scrollTo === "function") {
-      scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    if (isFullscreen) {
+      if (typeof scrollRef.current?.scrollTo === "function") scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    } else if (typeof scrollRef.current?.scrollIntoView === "function") {
+      scrollRef.current.scrollIntoView({ block: "start", behavior: "smooth" });
     }
   }
 
@@ -941,7 +959,7 @@ export function HkDailyInput({
           className={
             isFullscreen
               ? "fixed inset-0 z-50 flex flex-col bg-slate-100"
-              : "flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+              : "flex flex-col overflow-clip rounded-2xl border border-slate-200 bg-white shadow-sm"
           }
         >
           {/* Bilah kontrol atas */}
@@ -951,93 +969,104 @@ export function HkDailyInput({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-3">
-                    <h3 className="text-xl font-bold text-slate-900 sm:text-2xl">
+                    <h3 className="text-lg font-bold text-slate-900 sm:text-xl">
                       {`Lembar Harian Stok ${storeShort} (${activeMonth ? monthNameId(activeMonth) : ""})`}
                     </h3>
-                    <span className="rounded-full bg-emerald-100 px-3.5 py-1 text-sm font-bold text-emerald-800">
+                    <span className="rounded-full bg-slate-100 px-3 py-0.5 text-sm font-bold text-slate-700">
                       {orderedItems.length} barang
                     </span>
-                    {periodWindow?.inputMinDate && periodWindow?.inputMaxDate && (
-                      <span className="rounded-full bg-blue-100 px-3 py-1 text-sm font-bold text-navy-900">
-                        {`Backdate maks ${STOCK_BACKDATE_GRACE_DAYS} hari (${formatDateID(periodWindow.inputMinDate)} - ${formatDateID(periodWindow.inputMaxDate)})`}
-                      </span>
-                    )}
                   </div>
-                  <p className="mt-1 text-base font-medium text-slate-600">
+                  <p className="mt-1 text-sm font-medium text-slate-600">
                     Stok awal diambil dari stok terakhir{" "}
-                    <strong className="text-slate-900">{prevEnd.full}</strong>.{" "}
-                    {canModifyRecords
-                      ? "Klik ikon pensil di baris barang untuk edit atau opname; setiap perubahan tercatat di Log Permanen."
-                      : "Tambah barang baru dan input masuk/keluar tersedia di sini; akses edit/hapus data tersimpan khusus akun Trian, Demon, dan Farras."}
+                    <strong className="text-slate-900">{prevEnd.full}</strong>.
+                    {periodWindow?.inputMinDate && periodWindow?.inputMaxDate
+                      ? ` Bisa diisi untuk tanggal ${formatDateID(periodWindow.inputMinDate)} sampai ${formatDateID(periodWindow.inputMaxDate)}.`
+                      : ""}
+                    {canModifyRecords ? " Ikon pensil untuk koreksi atau opname." : ""}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {canEdit && prevSheetMonth && (
-                    <button
-                      type="button"
-                      disabled={pending || pullingSheet}
-                      onClick={handlePullPreviousSheet}
-                      title={`Tarik ulang Google Sheet ${monthNameId(prevSheetMonth)} lalu perbarui Stok ${prevEnd.short} untuk barang yang belum di-opname manual`}
-                      className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-blue-300 bg-blue-50 px-4 py-2.5 text-base font-bold text-navy-900 hover:bg-blue-100 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`h-5 w-5 text-blue-700 ${pullingSheet ? "animate-spin" : ""}`} aria-hidden />
-                      {pullingSheet
-                        ? `Menarik ${monthShortId(prevSheetMonth)}...`
-                        : `Tarik Final ${monthShortId(prevSheetMonth)}`}
-                    </button>
-                  )}
                   <button
                     type="button"
                     disabled={pending || !webMeta.schemaReady}
                     onClick={openAddItemModal}
-                    className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-base font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-base font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
                     <Plus className="h-5 w-5" aria-hidden />
                     Tambah Barang
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHistoryModalError(null);
-                      setShowHistoryModal(true);
-                    }}
-                    title={`Riwayat transaksi harian (${dayHistoryCount} di tanggal ini, ${movements.length} di bulan ini)`}
-                    className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
-                  >
-                    <History className="h-5 w-5 text-navy-700" aria-hidden />
-                    {`Riwayat (${dayHistoryCount})`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowAuditModal(true)}
-                    title="Lihat log audit permanen (tidak dapat dihapus lewat aplikasi)"
-                    className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
-                  >
-                    <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
-                    {`Log Permanen (${auditCount})`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsFullscreen((v) => !v)}
-                    className={`inline-flex min-h-12 items-center gap-2 rounded-xl px-5 py-2.5 text-base font-bold transition ${
-                      isFullscreen
-                        ? "bg-slate-900 text-white hover:bg-slate-800"
-                        : "bg-navy-800 text-white hover:bg-navy-900"
-                    }`}
-                  >
-                    {isFullscreen ? (
-                      <>
-                        <Minimize2 className="h-5 w-5" aria-hidden />
-                        Tutup Layar Penuh
-                      </>
-                    ) : (
-                      <>
-                        <Maximize2 className="h-5 w-5" aria-hidden />
-                        Layar Penuh
-                      </>
-                    )}
-                  </button>
+                  {/* Actions used now and then sit behind one button so the daily job (type, save) stands out. */}
+                  <details ref={moreMenuRef} className="relative">
+                    <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-base font-bold text-slate-800 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">
+                      <MoreHorizontal className="h-5 w-5" aria-hidden />
+                      Lainnya
+                    </summary>
+                    <div className="absolute right-0 z-40 mt-2 flex w-64 flex-col gap-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMoreMenu();
+                          setHistoryModalError(null);
+                          setShowHistoryModal(true);
+                        }}
+                        title={`Riwayat transaksi harian (${dayHistoryCount} di tanggal ini, ${movements.length} di bulan ini)`}
+                        className={MORE_ITEM_CLASS}
+                      >
+                        <History className="h-5 w-5 text-navy-700" aria-hidden />
+                        {`Riwayat (${dayHistoryCount})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMoreMenu();
+                          setShowAuditModal(true);
+                        }}
+                        title="Lihat log audit permanen (tidak dapat dihapus lewat aplikasi)"
+                        className={MORE_ITEM_CLASS}
+                      >
+                        <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
+                        {`Log Permanen (${auditCount})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMoreMenu();
+                          setIsFullscreen((v) => !v);
+                        }}
+                        className={MORE_ITEM_CLASS}
+                      >
+                        {isFullscreen ? (
+                          <>
+                            <Minimize2 className="h-5 w-5 text-navy-700" aria-hidden />
+                            Tutup Layar Penuh
+                          </>
+                        ) : (
+                          <>
+                            <Maximize2 className="h-5 w-5 text-navy-700" aria-hidden />
+                            Layar Penuh
+                          </>
+                        )}
+                      </button>
+                      {canEdit && prevSheetMonth && (
+                        <button
+                          type="button"
+                          disabled={pending || pullingSheet}
+                          onClick={() => {
+                            closeMoreMenu();
+                            handlePullPreviousSheet();
+                          }}
+                          title={`Tarik ulang Google Sheet ${monthNameId(prevSheetMonth)} lalu perbarui Stok ${prevEnd.short} untuk barang yang belum di-opname manual`}
+                          className={MORE_ITEM_CLASS}
+                        >
+                          <RefreshCw className={`h-5 w-5 text-blue-700 ${pullingSheet ? "animate-spin" : ""}`} aria-hidden />
+                          {pullingSheet
+                            ? `Menarik ${monthShortId(prevSheetMonth)}...`
+                            : `Tarik Final ${monthShortId(prevSheetMonth)}`}
+                        </button>
+                      )}
+                    </div>
+                  </details>
                 </div>
               </div>
 
@@ -1194,13 +1223,13 @@ export function HkDailyInput({
           {/* Area tabel vertikal (maks 50 item per halaman, lebar penuh & huruf besar) */}
           <div
             ref={scrollRef}
-            className={isFullscreen ? "flex-1 overflow-auto px-4 py-3" : "max-h-[72vh] overflow-auto"}
+            className={isFullscreen ? "flex-1 overflow-auto px-4 py-3" : "scroll-mt-4"}
           >
             <div
               className={
                 isFullscreen
                   ? "w-full overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm"
-                  : "w-full overflow-x-auto"
+                  : "w-full overflow-x-auto min-[1440px]:overflow-visible"
               }
             >
               {paged.pageItems.length === 0 ? (
@@ -1214,14 +1243,14 @@ export function HkDailyInput({
                     <thead className="sticky top-0 z-20 border-b-2 border-slate-200 bg-slate-100">
                       <tr className="divide-x divide-slate-200">
                         <th className="w-14 !px-3 !py-3.5 text-center !text-sm !font-bold">No</th>
-                        <th className="w-[27%] !px-4 !py-3.5 !text-sm !font-bold">Nama Barang</th>
+                        <th className="w-[33%] !px-4 !py-3.5 !text-sm !font-bold">Nama Barang</th>
                         <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
                         <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">Sisa Skrg</th>
                         <th className="w-28 !px-3 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">Masuk</th>
                         <th className="w-28 !px-3 !py-3.5 text-center !text-sm !font-bold !text-rose-800">Keluar</th>
-                        <th className="w-[240px] !px-3 !py-3.5 !text-sm !font-bold">Dipakai di mana</th>
+                        <th className="w-[210px] !px-3 !py-3.5 !text-sm !font-bold">Dipakai di mana</th>
                         <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Akhir</th>
-                        <th className="w-48 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
+                        <th className="w-44 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -1268,14 +1297,17 @@ export function HkDailyInput({
                                   : "bg-white hover:bg-slate-50"
                             }`}
                           >
-                            <td className="px-3 py-3.5 text-center align-middle text-base font-bold tabular-nums text-slate-600">
+                            <td className="px-3 py-2 text-center align-middle text-base font-bold tabular-nums text-slate-600">
                               {globalNo}
                             </td>
-                            <td className="px-4 py-3.5 align-middle">
-                              <div className="flex items-start justify-between gap-2">
+                            <td className="px-4 py-2 align-middle">
+                              <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
-                                  <p className="text-lg font-bold leading-snug text-slate-900">{item.item_name}</p>
-                                  <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm font-medium text-slate-600">
+                                  {/* One line per item so more rows fit on screen; the full name shows on hover. */}
+                                  <p title={item.item_name} className="truncate text-base font-bold leading-snug text-slate-900">
+                                    {item.item_name}
+                                  </p>
+                                  <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-sm font-medium text-slate-600">
                                     <span>
                                       {item.item_code}
                                       {item.unit ? ` · ${item.unit}` : ""}
@@ -1305,20 +1337,19 @@ export function HkDailyInput({
                                     onClick={() => openEditItemModal(item)}
                                     aria-label={`Edit barang ${item.item_name}`}
                                     title="Edit data / opname barang ini"
-                                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-navy-700 hover:bg-navy-50 hover:text-navy-800 disabled:opacity-40"
+                                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-navy-700 hover:bg-navy-50 hover:text-navy-800 disabled:opacity-40"
                                   >
                                     <Pencil className="h-4 w-4" aria-hidden />
                                   </button>
                                 )}
                               </div>
                             </td>
-                            <td className="px-3 py-3.5 text-right align-middle tabular-nums">
-                              <span className="text-xl font-bold text-slate-700">{fmtQty(openingStock)}</span>
-                              {item.unit ? <span className="block text-sm font-medium text-slate-500">{item.unit}</span> : null}
+                            <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
+                              <span className="text-lg font-bold text-slate-700">{fmtQty(openingStock)}</span>
                             </td>
-                            <td className="px-3 py-3.5 text-right align-middle tabular-nums">
+                            <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
                               <span
-                                className={`text-xl font-extrabold ${
+                                className={`text-lg font-extrabold ${
                                   currentStock < 0
                                     ? "text-rose-700"
                                     : currentStock === 0
@@ -1328,9 +1359,8 @@ export function HkDailyInput({
                               >
                                 {fmtQty(currentStock)}
                               </span>
-                              {item.unit ? <span className="block text-sm font-medium text-slate-500">{item.unit}</span> : null}
                             </td>
-                            <td className="px-2.5 py-2.5 align-middle">
+                            <td className="px-2.5 py-1.5 align-middle">
                               <input
                                 type="number"
                                 inputMode="decimal"
@@ -1338,16 +1368,21 @@ export function HkDailyInput({
                                 step="any"
                                 value={d.qtyIn}
                                 onChange={(e) => patchDraft(item.item_code, { qtyIn: e.target.value })}
+                                onKeyDown={(e) => focusNextRowInput(e, "in", idx)}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onWheel={(e) => e.currentTarget.blur()}
+                                data-qty-col="in"
+                                data-qty-row={idx}
                                 placeholder="0"
                                 aria-label={`Masuk ${item.item_name}`}
-                                className={`min-h-12 w-full rounded-xl border px-3 py-2 text-right text-xl font-bold tabular-nums focus:outline-none ${
+                                className={`min-h-11 w-full rounded-xl border px-3 py-1.5 text-right text-lg font-bold tabular-nums focus:outline-none ${
                                   qtyInNum > 0
                                     ? "border-emerald-500 bg-emerald-50 text-emerald-900"
                                     : "border-slate-300 bg-white text-slate-900 focus:border-emerald-600"
                                 }`}
                               />
                             </td>
-                            <td className="px-2.5 py-2.5 align-middle">
+                            <td className="px-2.5 py-1.5 align-middle">
                               <input
                                 type="number"
                                 inputMode="decimal"
@@ -1355,16 +1390,21 @@ export function HkDailyInput({
                                 step="any"
                                 value={d.qtyOut}
                                 onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
+                                onKeyDown={(e) => focusNextRowInput(e, "out", idx)}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onWheel={(e) => e.currentTarget.blur()}
+                                data-qty-col="out"
+                                data-qty-row={idx}
                                 placeholder="0"
                                 aria-label={`Keluar ${item.item_name}`}
-                                className={`min-h-12 w-full rounded-xl border px-3 py-2 text-right text-xl font-bold tabular-nums focus:outline-none ${
+                                className={`min-h-11 w-full rounded-xl border px-3 py-1.5 text-right text-lg font-bold tabular-nums focus:outline-none ${
                                   qtyOutNum > 0
                                     ? "border-rose-500 bg-rose-50 text-rose-900"
                                     : "border-slate-300 bg-white text-slate-900 focus:border-rose-600"
                                 }`}
                               />
                             </td>
-                            <td className="px-2.5 py-2.5 align-middle">
+                            <td className="px-2.5 py-1.5 align-middle">
                               {qtyOutNum <= 0 ? (
                                 <span className="inline-block px-2 text-base font-medium text-slate-400">-</span>
                               ) : (
@@ -1374,7 +1414,7 @@ export function HkDailyInput({
                                       value={isSinglePreset ? d.selectedLocations[0] : ""}
                                       onChange={(e) => handleQuickSelectLocation(item.item_code, e.target.value)}
                                       aria-label={`Lokasi pemakaian ${item.item_name}`}
-                                      className={`min-h-12 min-w-0 flex-1 rounded-xl border px-3 py-2 text-base font-semibold focus:outline-none ${
+                                      className={`min-h-11 min-w-0 flex-1 rounded-xl border px-3 py-1.5 text-base font-semibold focus:outline-none ${
                                         missingLoc
                                           ? "border-amber-500 bg-amber-50 text-amber-900"
                                           : "border-slate-300 bg-white text-slate-900 focus:border-blue-600"
@@ -1392,7 +1432,7 @@ export function HkDailyInput({
                                     <button
                                       type="button"
                                       onClick={() => setMultiLocCode(multiOpen ? null : item.item_code)}
-                                      className={`min-h-12 shrink-0 rounded-xl border px-3 text-sm font-bold ${
+                                      className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-bold ${
                                         multiOpen
                                           ? "border-navy-800 bg-navy-800 text-white"
                                           : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
@@ -1435,9 +1475,9 @@ export function HkDailyInput({
                                 </div>
                               )}
                             </td>
-                            <td className="px-3 py-3.5 text-right align-middle tabular-nums">
+                            <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
                               <span
-                                className={`text-xl font-extrabold ${
+                                className={`text-lg font-extrabold ${
                                   isFilled
                                     ? preview.willBeNegative
                                       ? "text-amber-700"
@@ -1451,7 +1491,7 @@ export function HkDailyInput({
                                 <span className="block text-sm font-bold text-amber-700">Minus</span>
                               )}
                             </td>
-                            <td className="px-2.5 py-2.5 align-middle">
+                            <td className="px-2.5 py-1.5 align-middle">
                               <div className="flex items-center gap-1.5">
                                 <input
                                   type="text"
@@ -1460,7 +1500,7 @@ export function HkDailyInput({
                                   onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
                                   placeholder="Catatan..."
                                   aria-label={`Catatan ${item.item_name}`}
-                                  className="min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-800 focus:border-blue-600 focus:outline-none"
+                                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-800 focus:border-blue-600 focus:outline-none"
                                 />
                                 {isFilled && (
                                   <button
@@ -1699,7 +1739,9 @@ export function HkDailyInput({
           )}
 
           {/* Bilah bawah: Pagination 50 item/halaman + tombol Simpan selalu terlihat */}
-          <div className="shrink-0 border-t border-slate-200 bg-white px-5 py-3.5 shadow-sm">
+          <div
+            className={`shrink-0 border-t border-slate-200 bg-white px-5 py-3.5 shadow-sm ${isFullscreen ? "" : "sticky bottom-0 z-30 shadow-[0_-6px_16px_-8px_rgba(15,23,42,0.25)]"}`}
+          >
             <div className="flex w-full flex-wrap items-center justify-between gap-3">
               {/* Pagination 50 barang per halaman */}
               <div className="flex flex-wrap items-center gap-3">

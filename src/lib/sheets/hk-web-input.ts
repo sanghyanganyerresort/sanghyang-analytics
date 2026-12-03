@@ -118,7 +118,7 @@ const STORE_DISPLAY_LABEL: Record<WebStockStore, string> = {
   eng: "Engineering",
   kitchen: "Kitchen",
   sg_food: "SG Food",
-  sg_bev: "SG Bev",
+  sg_bev: "SG Beverage",
   bar: "Bar",
   dbc: "DBC",
   bistro: "Bistro",

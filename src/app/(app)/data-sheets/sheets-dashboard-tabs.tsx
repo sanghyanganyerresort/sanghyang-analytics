@@ -149,7 +149,7 @@ export function SheetsDashboardTabs({
 
   return (
     <div className="space-y-4">
-      <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1.5">
+      <div className="flex w-fit flex-wrap rounded-xl bg-slate-100 p-1.5">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -162,19 +162,23 @@ export function SheetsDashboardTabs({
           </button>
         ))}
       </div>
-      {subButtons.length > 0 && (
-        <div className="inline-flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1">
-          {subButtons.map((b) => (
-            <button
-              key={b.id || "semua"}
-              type="button"
-              onClick={b.pick}
-              aria-pressed={b.active}
-              className={`rounded-md px-4 py-2 text-sm font-semibold transition ${b.active ? "bg-slate-200 text-slate-900" : "text-slate-600 hover:text-slate-900"}`}
-            >
-              {b.label}
-            </button>
-          ))}
+      {subButtons.length > 0 && store && (
+        // Its own row under the tabs: beside them the SG Food / Bev choice was easy to miss (owner, 3 Dec 2026).
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-base font-semibold text-slate-700">Bagian {store.group?.label ?? store.label}:</span>
+          <div className="inline-flex flex-wrap gap-1 rounded-xl border-2 border-navy-800/20 bg-white p-1.5">
+            {subButtons.map((b) => (
+              <button
+                key={b.id || "semua"}
+                type="button"
+                onClick={b.pick}
+                aria-pressed={b.active}
+                className={`rounded-lg px-5 py-2.5 text-base font-bold transition ${b.active ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
       {tab === "dml" && allowDml ? (
