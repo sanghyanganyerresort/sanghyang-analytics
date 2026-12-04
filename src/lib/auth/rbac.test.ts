@@ -129,6 +129,16 @@ vi.mock("@/lib/marketing/tiktok-ads-data", () => ({
     };
   },
 }));
+vi.mock("@/lib/marketing/ga4", () => ({
+  ga4SourceQuality: async () => ({
+    sourceMedium: "tiktok / paid",
+    sessions: 120,
+    avgDurationSec: 45,
+    waClicks: 8,
+    phoneClicks: 2,
+    bookingStarts: 4,
+  }),
+}));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({}),
 }));
@@ -217,7 +227,7 @@ function textContent(node: ReactNode): string {
   return "";
 }
 
-describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => {
+describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil; Forecast: khusus farras)", () => {
   beforeEach(() => {
     resetHooks();
     runtime.redirects = [];
@@ -227,13 +237,14 @@ describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => 
     setUser("farras");
   });
 
-  it("fullMarketingAccess dan forecastAccess menolak sesi kosong (401), non-farras (403), dan mengizinkan farras", async () => {
+  it("fullMarketingAccess mengizinkan farras/demon/fadil dan menolak awi/trian/devita (403); forecastAccess hanya mengizinkan farras", async () => {
     setUser(null);
     expect((await fullMarketingAccess())?.status).toBe(401);
     expect((await forecastAccess())?.status).toBe(401);
 
-    for (const denied of ["fadil", "demon", "awi", "trian"]) {
-      setUser(denied, denied === "demon" ? "admin" : "staff");
+    // awi, trian, devita ditolak di Marketing terbatas maupun Forecast
+    for (const denied of ["awi", "trian", "devita"]) {
+      setUser(denied, "staff");
       const mRes = await fullMarketingAccess();
       expect(mRes?.status, denied).toBe(403);
       expect(await mRes?.text(), denied).toBe(RESTRICTED_FEATURE_FORBIDDEN_MESSAGE);
@@ -249,13 +260,24 @@ describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => 
       });
     }
 
-    setUser("farras");
+    // demon dan fadil mendapat akses penuh Marketing, tetapi TETAP ditolak di Forecast Dasbor (403)
+    for (const marketingUser of ["demon", "fadil"]) {
+      setUser(marketingUser, marketingUser === "demon" ? "admin" : "staff");
+      expect(await fullMarketingAccess(), marketingUser).toBeNull();
+      expect(await requireFullMarketingApiAccess(), marketingUser).toBeNull();
+      const fRes = await forecastAccess();
+      expect(fRes?.status, `forecast ${marketingUser}`).toBe(403);
+      expect(await fRes?.text(), `forecast ${marketingUser}`).toBe(RESTRICTED_FEATURE_FORBIDDEN_MESSAGE);
+    }
+
+    // farras mendapat akses penuh Marketing dan Forecast Dasbor
+    setUser("farras", "admin");
     expect(await fullMarketingAccess()).toBeNull();
     expect(await forecastAccess()).toBeNull();
     expect(await requireFullMarketingApiAccess()).toBeNull();
   });
 
-  it("POST /api/market-intelligence/generate-content membalas HTTP 403 untuk fadil/demon/awi/trian dan meloloskan farras", async () => {
+  it("POST /api/market-intelligence/generate-content membalas HTTP 403 untuk awi/trian dan meloloskan farras/demon/fadil", async () => {
     const handler = createGenerateContentPost({
       generate: async () => ({
         headline: "Promo Uji",
@@ -263,8 +285,8 @@ describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => 
       } as never),
     });
 
-    for (const denied of ["fadil", "demon", "awi", "trian"]) {
-      setUser(denied, denied === "demon" ? "admin" : "staff");
+    for (const denied of ["awi", "trian"]) {
+      setUser(denied, "staff");
       const res = await handler(
         new Request("http://localhost:3001/api/market-intelligence/generate-content", {
           method: "POST",
@@ -275,26 +297,28 @@ describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => 
       expect(res.status, denied).toBe(403);
     }
 
-    setUser("farras");
-    const farrasRes = await handler(
-      new Request("http://localhost:3001/api/market-intelligence/generate-content", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({}),
-      }),
-    );
-    // Lolos RBAC (400/422 validasi payload, bukan 403)
-    expect(farrasRes.status).not.toBe(403);
-    expect(farrasRes.status).not.toBe(401);
+    for (const allowed of ["farras", "demon", "fadil"]) {
+      setUser(allowed, allowed === "fadil" ? "staff" : "admin");
+      const res = await handler(
+        new Request("http://localhost:3001/api/market-intelligence/generate-content", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({}),
+        }),
+      );
+      // Lolos RBAC (400/422 validasi payload, bukan 403/401)
+      expect(res.status, allowed).not.toBe(403);
+      expect(res.status, allowed).not.toBe(401);
+    }
   });
 
-  it("API terbatas (/api/competitors, /api/market-intelligence, /api/market-intelligence/insights, /marketing/laporan, /marketing/sanghyang) membalas HTTP 403 untuk non-farras", async () => {
+  it("API terbatas (/api/competitors, /api/market-intelligence, /api/market-intelligence/insights, /marketing/laporan, /marketing/sanghyang) menolak awi/trian (403) dan meloloskan farras/demon/fadil", async () => {
     const compHandlers = createCompetitorsHandlers();
     const miHandlers = createMarketIntelligenceHandlers();
     const insightsGet = createInsightsGet();
 
-    for (const denied of ["fadil", "demon", "awi", "trian"]) {
-      setUser(denied, denied === "demon" ? "admin" : "staff");
+    for (const denied of ["awi", "trian"]) {
+      setUser(denied, "staff");
 
       expect((await compHandlers.GET(new Request("http://localhost:3001/api/competitors"))).status, `competitors GET ${denied}`).toBe(403);
       expect((await miHandlers.GET(new Request("http://localhost:3001/api/market-intelligence"))).status, `mi GET ${denied}`).toBe(403);
@@ -312,14 +336,16 @@ describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => 
       expect((await GET_SANGHYANG(new Request("http://localhost:3001/marketing/sanghyang"))).status, `sanghyang GET ${denied}`).toBe(403);
     }
 
-    setUser("farras");
-    expect((await GET_LAPORAN(new Request("http://localhost:3001/marketing/laporan"))).status).toBe(200);
-    expect((await GET_SANGHYANG(new Request("http://localhost:3001/marketing/sanghyang"))).status).toBe(200);
+    for (const allowed of ["farras", "demon", "fadil"]) {
+      setUser(allowed, allowed === "fadil" ? "staff" : "admin");
+      expect((await GET_LAPORAN(new Request("http://localhost:3001/marketing/laporan"))).status, `laporan GET ${allowed}`).toBe(200);
+      expect((await GET_SANGHYANG(new Request("http://localhost:3001/marketing/sanghyang"))).status, `sanghyang GET ${allowed}`).toBe(200);
+    }
   });
 
-  it("Server Actions TikTok Ads menolak fadil/demon/awi/trian dan lolos RBAC untuk farras", async () => {
-    for (const denied of ["fadil", "demon", "awi", "trian"]) {
-      setUser(denied, denied === "demon" ? "admin" : "staff");
+  it("Server Actions TikTok Ads menolak awi/trian dan lolos RBAC untuk farras, demon, serta fadil", async () => {
+    for (const denied of ["awi", "trian"]) {
+      setUser(denied, "staff");
       const uploadRes = await uploadTikTokAdsReport(undefined, new FormData());
       expect(uploadRes, denied).toEqual({ error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE });
 
@@ -327,14 +353,16 @@ describe("RBAC server guards & API terbatas (HTTP 403 untuk non-farras)", () => 
       expect(syncRes, denied).toEqual({ error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE });
     }
 
-    setUser("farras");
-    const farrasUpload = await uploadTikTokAdsReport(undefined, new FormData());
-    expect(farrasUpload?.error).not.toBe(RESTRICTED_FEATURE_FORBIDDEN_MESSAGE);
-    expect(farrasUpload?.error).toContain("Pilih file laporan TikTok Ads");
+    for (const allowed of ["farras", "demon", "fadil"]) {
+      setUser(allowed, allowed === "fadil" ? "staff" : "admin");
+      const uploadRes = await uploadTikTokAdsReport(undefined, new FormData());
+      expect(uploadRes?.error, allowed).not.toBe(RESTRICTED_FEATURE_FORBIDDEN_MESSAGE);
+      expect(uploadRes?.error, allowed).toContain("Pilih file laporan TikTok Ads");
+    }
   });
 });
 
-describe("MarketingPage & Views RBAC: tab terbatas bersih hilang dari DOM + redirect fallback", () => {
+describe("MarketingPage & Views RBAC: tab terbatas terbuka untuk farras/demon/fadil, bersih hilang dari DOM untuk awi/trian", () => {
   beforeEach(() => {
     resetHooks();
     runtime.redirects = [];
@@ -343,7 +371,7 @@ describe("MarketingPage & Views RBAC: tab terbatas bersih hilang dari DOM + redi
     runtime.strategyLoaded = 0;
   });
 
-  it("mengalihkan langsung seluruh URL tab terbatas ke ringkasan untuk fadil/demon/awi/trian tanpa memuat data TikTok/Strategy", async () => {
+  it("mengalihkan langsung seluruh URL tab terbatas ke ringkasan untuk awi/trian tanpa memuat data TikTok/Strategy", async () => {
     const blockedQueries = [
       { tab: "kompetitor" },
       { tab: "berita" },
@@ -358,8 +386,8 @@ describe("MarketingPage & Views RBAC: tab terbatas bersih hilang dari DOM + redi
       { bagian: "strategy", outlet: "sunset-grill" },
     ];
 
-    for (const username of ["fadil", "demon", "awi", "trian"]) {
-      setUser(username, username === "demon" ? "admin" : "staff");
+    for (const username of ["awi", "trian"]) {
+      setUser(username, "staff");
       for (const q of blockedQueries) {
         runtime.redirects = [];
         await expect(MarketingPage({ searchParams: Promise.resolve(q) })).rejects.toThrow(/^NEXT_REDIRECT:/);
@@ -380,16 +408,8 @@ describe("MarketingPage & Views RBAC: tab terbatas bersih hilang dari DOM + redi
     expect(runtime.redirects).toEqual(["/data-sheets"]);
   });
 
-  it("farras dapat membuka Iklan: TikTok Ads dan melihat seluruh 9 tab terpadu lengkap", async () => {
-    setUser("farras");
-    const tree = await MarketingPage({
-      searchParams: Promise.resolve({ bagian: "iklan", lihat: "tiktok", startDate: "2026-11-01", endDate: "2026-11-30" }),
-    });
-    expect(runtime.tiktokLoaded).toBe(1);
-    const tabsEl = findElements(tree, (el) => el.type === SnUnderlineTabs)[0];
-    expect(tabsEl).toBeDefined();
-    const labels = (tabsEl.props.items as Array<{ label: string }>).map((item) => item.label);
-    expect(labels).toEqual([
+  it("farras, demon, dan fadil dapat membuka Iklan: TikTok Ads dan Strategy dengan seluruh 9 tab terpadu identik", async () => {
+    const expectedTabs = [
       "Ringkasan",
       "Kata Tamu",
       "Kompetitor",
@@ -399,13 +419,35 @@ describe("MarketingPage & Views RBAC: tab terbatas bersih hilang dari DOM + redi
       "Media Sosial",
       "Iklan",
       "Strategy",
-    ]);
-    const tiktokEl = findElements(tree, (el) => el.type === TikTokAdsView)[0];
-    expect(tiktokEl).toBeDefined();
+    ];
+
+    for (const username of ["farras", "demon", "fadil"]) {
+      runtime.tiktokLoaded = 0;
+      runtime.strategyLoaded = 0;
+      setUser(username, username === "fadil" ? "staff" : "admin");
+
+      const tiktokTree = await MarketingPage({
+        searchParams: Promise.resolve({ bagian: "iklan", lihat: "tiktok", startDate: "2026-11-01", endDate: "2026-11-30" }),
+      });
+      expect(runtime.tiktokLoaded, `tiktok ${username}`).toBe(1);
+      const tabsEl = findElements(tiktokTree, (el) => el.type === SnUnderlineTabs)[0];
+      expect(tabsEl, `tabs ${username}`).toBeDefined();
+      const labels = (tabsEl.props.items as Array<{ label: string }>).map((item) => item.label);
+      expect(labels, `labels ${username}`).toEqual(expectedTabs);
+      const tiktokEl = findElements(tiktokTree, (el) => el.type === TikTokAdsView)[0];
+      expect(tiktokEl, `TikTokAdsView ${username}`).toBeDefined();
+
+      const strategyTree = await MarketingPage({
+        searchParams: Promise.resolve({ bagian: "strategy", outlet: "resort", startDate: "2026-11-01", endDate: "2026-11-30" }),
+      });
+      expect(runtime.strategyLoaded, `strategy ${username}`).toBe(1);
+      const strategyTabs = findElements(strategyTree, (el) => el.type === SnUnderlineTabs)[0];
+      expect((strategyTabs.props.items as Array<{ label: string }>).map((item) => item.label), `strategy labels ${username}`).toEqual(expectedTabs);
+    }
   });
 
-  it("non-farras di InsightPasarView dan MediaSosialView hanya merender 5 tab di DOM tanpa tombol disabled dan fallback jika dipaksa sub-tab terbatas", async () => {
-    setUser("fadil");
+  it("awi di InsightPasarView dan MediaSosialView hanya merender 5 tab di DOM tanpa tombol disabled dan fallback jika dipaksa sub-tab terbatas", async () => {
+    setUser("awi");
     const insightPageTree = await MarketingPage({
       searchParams: Promise.resolve({ bagian: "insight-pasar", lihat: "ringkasan" }),
     });

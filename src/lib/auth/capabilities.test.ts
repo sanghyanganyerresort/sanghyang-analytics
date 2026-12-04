@@ -32,7 +32,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     expect(normalizeCapabilityUsername(undefined)).toBe("");
   });
 
-  it("hanya membuka Marketing penuh dan Forecast untuk username farras", () => {
+  it("membuka Marketing penuh dan Forecast untuk username farras", () => {
     for (const allowed of ["farras", "  Farras ", "farras@sanghyang-analytics.local", "FARRAS@SANGHYANG-ANALYTICS.LOCAL"]) {
       const caps = getUserCapabilities(allowed);
       expect(caps, allowed).toEqual({
@@ -48,6 +48,39 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(canViewForecast(allowed), allowed).toBe(true);
       expect(canEditDataSheets(allowed), allowed).toBe(true);
       expect(isDataSheetsOnlyUser(allowed), allowed).toBe(false);
+    }
+  });
+
+  it("menyamakan tab Marketing demon dan fadil dengan farras tanpa membuka Forecast Dasbor maupun mengubah hak akses lainnya", () => {
+    for (const id of ["demon", "  Demon ", "demon@gmail.com", "DEMON@GMAIL.COM"]) {
+      const caps = getUserCapabilities(id);
+      expect(caps, id).toEqual({
+        username: "demon",
+        canAccessRestrictedMarketing: true,
+        canViewForecast: false,
+        dataSheetsOnly: false,
+        canEditDataSheets: true,
+        allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
+        defaultHomePath: "/",
+      });
+      expect(canAccessRestrictedMarketing(id), id).toBe(true);
+      expect(canViewForecast(id), id).toBe(false);
+    }
+
+    for (const id of ["fadil", "  Fadil ", "fadil@sanghyang-analytics.local", "FADIL@SANGHYANG-ANALYTICS.LOCAL"]) {
+      const caps = getUserCapabilities(id);
+      expect(caps, id).toEqual({
+        username: "fadil",
+        canAccessRestrictedMarketing: true,
+        canViewForecast: false,
+        dataSheetsOnly: false,
+        canEditDataSheets: false,
+        allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
+        defaultHomePath: "/",
+      });
+      expect(canAccessRestrictedMarketing(id), id).toBe(true);
+      expect(canViewForecast(id), id).toBe(false);
+      expect(canEditDataSheets(id), id).toBe(false);
     }
   });
 
@@ -134,12 +167,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     expect(defaultHomePathForUser("trian")).toBe("/");
   });
 
-  it("menutup akses fitur terbatas untuk demon, awi, trian, fadil, devita, email luar, dan sesi kosong (fail-closed)", () => {
+  it("menutup akses fitur terbatas untuk awi, trian, devita, email luar, dan sesi kosong (fail-closed)", () => {
     const deniedInputs = [
-      "fadil",
-      "fadil@sanghyang-analytics.local",
-      "demon",
-      "demon@gmail.com",
       "awi",
       "awi@sanghyang-analytics.local",
       "trian",
@@ -148,6 +177,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       "devita@sanghyang-analytics.local",
       "farras@gmail.com",
       "farras@evil.com",
+      "demon@evil.com",
+      "fadil@gmail.com",
       "farras2",
       "",
       "   ",
@@ -242,36 +273,59 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(canAccessDataSheetTab(protoName, "unknown"), protoName).toBe(false);
     }
 
-    // Override env eksplisit
+    // Override env eksplisit (terpisah antara FULL_ACCESS_USERNAMES & MARKETING_FULL_ACCESS_USERNAMES)
     const customEnv = {
       FULL_ACCESS_USERNAMES: "trian",
+      MARKETING_FULL_ACCESS_USERNAMES: "trian,awi",
       DATA_SHEETS_ONLY_USERNAMES: "devita,audit_eng",
       DATA_SHEETS_EDIT_USERNAMES: "farras",
     };
+    expect(canViewForecast("trian", customEnv)).toBe(true);
+    expect(canViewForecast("farras", customEnv)).toBe(false);
+    expect(canViewForecast("awi", customEnv)).toBe(false);
     expect(canAccessRestrictedMarketing("trian", customEnv)).toBe(true);
+    expect(canAccessRestrictedMarketing("awi", customEnv)).toBe(true);
     expect(canAccessRestrictedMarketing("farras", customEnv)).toBe(false);
+    expect(canAccessRestrictedMarketing("demon", customEnv)).toBe(false);
+    expect(canAccessRestrictedMarketing("fadil", customEnv)).toBe(false);
     expect(isDataSheetsOnlyUser("audit_eng", customEnv)).toBe(true);
     expect(canEditDataSheets("trian", customEnv)).toBe(false);
     expect(canEditDataSheets("farras", customEnv)).toBe(true);
 
+    // Override FULL_ACCESS_USERNAMES="farras" tidak memutus akses Marketing bawaan demon & fadil
+    const fullOnlyEnv = { FULL_ACCESS_USERNAMES: "farras" };
+    expect(canAccessRestrictedMarketing("demon", fullOnlyEnv)).toBe(true);
+    expect(canAccessRestrictedMarketing("fadil", fullOnlyEnv)).toBe(true);
+    expect(canViewForecast("demon", fullOnlyEnv)).toBe(false);
+    expect(canViewForecast("fadil", fullOnlyEnv)).toBe(false);
+    expect(canViewForecast("farras", fullOnlyEnv)).toBe(true);
+
     // Env kosong/spasi jatuh balik aman ke daftar bawaan
     const blankEnv = {
       FULL_ACCESS_USERNAMES: "   ",
+      MARKETING_FULL_ACCESS_USERNAMES: " , ",
       DATA_SHEETS_ONLY_USERNAMES: "",
       DATA_SHEETS_EDIT_USERNAMES: " , ",
     };
     expect(canAccessRestrictedMarketing("farras", blankEnv)).toBe(true);
+    expect(canAccessRestrictedMarketing("demon", blankEnv)).toBe(true);
+    expect(canAccessRestrictedMarketing("fadil", blankEnv)).toBe(true);
+    expect(canAccessRestrictedMarketing("awi", blankEnv)).toBe(false);
+    expect(canViewForecast("farras", blankEnv)).toBe(true);
+    expect(canViewForecast("demon", blankEnv)).toBe(false);
+    expect(canViewForecast("fadil", blankEnv)).toBe(false);
     expect(isDataSheetsOnlyUser("devita", blankEnv)).toBe(true);
     expect(canEditDataSheets("trian", blankEnv)).toBe(true);
 
     // Fallback ke process.env saat parameter env tidak diteruskan
-    const prevFull = process.env.FULL_ACCESS_USERNAMES;
+    const prevMkt = process.env.MARKETING_FULL_ACCESS_USERNAMES;
     try {
-      process.env.FULL_ACCESS_USERNAMES = "farras,demon";
-      expect(canAccessRestrictedMarketing("demon")).toBe(true);
+      process.env.MARKETING_FULL_ACCESS_USERNAMES = "farras,awi";
+      expect(canAccessRestrictedMarketing("awi")).toBe(true);
+      expect(canViewForecast("awi")).toBe(false);
     } finally {
-      if (prevFull === undefined) delete process.env.FULL_ACCESS_USERNAMES;
-      else process.env.FULL_ACCESS_USERNAMES = prevFull;
+      if (prevMkt === undefined) delete process.env.MARKETING_FULL_ACCESS_USERNAMES;
+      else process.env.MARKETING_FULL_ACCESS_USERNAMES = prevMkt;
     }
   });
 });

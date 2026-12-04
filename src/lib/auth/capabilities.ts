@@ -1,11 +1,18 @@
 import { emailToUsername } from "@/lib/auth/username";
 
 /**
- * Daftar bawaan username yang berhak membuka fitur Marketing tingkat lanjut
- * (Kompetitor, Berita, Iklan Google/TikTok, Strategy) dan Forecast di Dasbor utama.
+ * Daftar bawaan username dengan akses penuh lintas fitur, termasuk Prediksi/Forecast di Dasbor utama (`/`).
  * Dapat dikonfigurasi lewat env `FULL_ACCESS_USERNAMES` (dipisah koma) bila diperlukan.
  */
 const DEFAULT_FULL_ACCESS_USERNAMES = ["farras"] as const;
+
+/**
+ * Daftar bawaan username yang berhak membuka seluruh tab Marketing tingkat lanjut
+ * (Kompetitor, Berita, Iklan Google/TikTok, Strategy) secara setara dengan `farras`,
+ * tanpa membuka Prediksi/Forecast di Dasbor utama maupun mengubah hak akses halaman lain.
+ * Dapat dikonfigurasi lewat env `MARKETING_FULL_ACCESS_USERNAMES` (dipisah koma) bila diperlukan.
+ */
+const DEFAULT_MARKETING_FULL_ACCESS_USERNAMES = ["farras", "demon", "fadil"] as const;
 
 /**
  * Daftar bawaan username yang berhak mengedit / menghapus data tersimpan di `/data-sheets`
@@ -144,6 +151,10 @@ export function getUserCapabilities(
   }
   const activeEnv = resolveCapabilityEnv(env);
   const fullAccess = readUsernameSet(activeEnv?.FULL_ACCESS_USERNAMES, DEFAULT_FULL_ACCESS_USERNAMES).has(username);
+  const marketingFullAccess = readUsernameSet(
+    activeEnv?.MARKETING_FULL_ACCESS_USERNAMES,
+    DEFAULT_MARKETING_FULL_ACCESS_USERNAMES,
+  ).has(username);
   const dataSheetsOnly = readUsernameSet(
     activeEnv?.DATA_SHEETS_ONLY_USERNAMES,
     DEFAULT_DATA_SHEETS_ONLY_USERNAMES,
@@ -156,7 +167,7 @@ export function getUserCapabilities(
 
   return {
     username,
-    canAccessRestrictedMarketing: !dataSheetsOnly && fullAccess,
+    canAccessRestrictedMarketing: !dataSheetsOnly && (fullAccess || marketingFullAccess),
     canViewForecast: !dataSheetsOnly && fullAccess,
     dataSheetsOnly,
     canEditDataSheets: canEdit,
