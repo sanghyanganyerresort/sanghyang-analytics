@@ -6,7 +6,7 @@ import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { engineeringErrorMessage, type Executor, type JobKind } from "@/lib/engineering/model";
-import { ENGINEERING_BUCKET } from "@/lib/engineering/queries";
+import { ENGINEERING_BUCKET, getEngAccess } from "@/lib/engineering/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -33,8 +33,34 @@ function fail(message: string): EngActionResult {
   return { ok: false, error: engineeringErrorMessage(message) };
 }
 
-/** Foto disimpan di bucket privat; hanya jalurnya yang masuk database. Hak langkahnya diperiksa lagi oleh fungsi database. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The upload uses the service-role client, so it must not trust anything from the form: only Engineering accounts may
+ * upload, the job must be readable by this user (RLS, same property), and an MR must belong to that job.
+ */
+async function assertCanUploadFor(
+  me: { username: string; role: string; propertyId: string | null },
+  jobId: string,
+  mrId?: string,
+): Promise<void> {
+  if (!UUID_RE.test(jobId) || (mrId !== undefined && !UUID_RE.test(mrId))) throw new Error("Pekerjaan tidak dikenali. Muat ulang halaman.");
+  const access = await getEngAccess(me);
+  if (!access.canEngineer) throw new Error(engineeringErrorMessage("FORBIDDEN_ENG"));
+  const supabase = await createClient();
+  const { data: job, error } = await supabase.from("eng_jobs").select("id").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle();
+  if (error) throw new Error(`Pekerjaan gagal diperiksa: ${error.message}`);
+  if (!job) throw new Error("Pekerjaan tidak ditemukan. Muat ulang halaman.");
+  if (mrId !== undefined) {
+    const { data: mr, error: mrError } = await supabase.from("eng_material_requests").select("id").eq("id", mrId).eq("job_id", jobId).maybeSingle();
+    if (mrError) throw new Error(`MR gagal diperiksa: ${mrError.message}`);
+    if (!mr) throw new Error("MR tidak ditemukan pada pekerjaan ini. Muat ulang halaman.");
+  }
+}
+
+/** Foto disimpan di bucket privat; hanya jalurnya yang masuk database. Pemanggil wajib lolos assertCanUploadFor dulu. */
 async function uploadPhoto(propertyId: string, jobId: string, label: string, file: File): Promise<string> {
+  if (!UUID_RE.test(jobId)) throw new Error("Pekerjaan tidak dikenali.");
   const ext = PHOTO_TYPES.get(file.type);
   if (!ext) throw new Error("Foto harus berformat JPG, PNG, atau WEBP.");
   if (file.size === 0) throw new Error("File foto kosong.");
@@ -121,6 +147,7 @@ export async function approveEngMr(formData: FormData): Promise<EngActionResult>
   if (!photo) return { ok: false, error: "Foto lembar MR yang sudah ditandatangani wajib diunggah." };
   let path: string;
   try {
+    await assertCanUploadFor(me, jobId, mrId);
     path = await uploadPhoto(me.propertyId!, jobId, "mr-acc", photo);
   } catch (e) {
     return { ok: false, error: (e as Error).message };
@@ -168,6 +195,7 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
     engineeringSigner: String(formData.get("engineeringSigner") ?? ""),
   };
   try {
+    if (photoFrom(formData, "photoBefore") || photoFrom(formData, "photoAfter")) await assertCanUploadFor(me, jobId);
     for (const key of ["photoBefore", "photoAfter"] as const) {
       const file = photoFrom(formData, key);
       if (file) {
