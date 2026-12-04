@@ -1,7 +1,7 @@
 {
   "source": "Google Travel, tab Prices (crawl otomatis tiap malam)",
   "sourceMethod": "Penawaran OTA di Google Travel (tab Prices), harga per malam termasuk pajak & biaya",
-  "capturedAt": "2026-12-04 00:42 WIB",
+  "capturedAt": "2026-12-04 18:08 WIB",
   "checkInWeekday": "2026-12-08",
   "checkInWeekend": "2026-12-05",
   "window": {
@@ -17,17 +17,17 @@
       "cluster": "KLASTER_I_BINTANG_4",
       "kind": "lowest",
       "offer": "OTA - Harga Terendah",
-      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Tripadvisor.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
-      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Traveloka.com)\nAkhir pekan: Semua tipe kamar (termurah via Traveloka.com)",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via HomeToGo)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Tiket.com)\nAkhir pekan: Semua tipe kamar (termurah via Tiket.com)",
       "weekday": {
-        "sanghyang": 370484,
-        "competitor": 463952
+        "sanghyang": 362861,
+        "competitor": 468640
       },
       "weekend": {
-        "sanghyang": 850272,
-        "competitor": 742592
+        "sanghyang": 599680,
+        "competitor": 824000
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 93.468); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 107.680)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 105.779); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 224.320)"
     },
     {
       "hotelId": "nemuru_palazo",
@@ -39,14 +39,14 @@
       "sanghyangRoom": "Baduy Condo (Expedia.com)",
       "competitorRoom": "WOODEN CABIN ONE BEDROOM (Priceline)",
       "weekday": {
-        "sanghyang": 663121,
+        "sanghyang": 663314,
         "competitor": 1301408
       },
       "weekend": {
-        "sanghyang": 1512066,
-        "competitor": 1301408
+        "sanghyang": 1590811,
+        "competitor": 1301370
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 638.287); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 210.658)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 638.094); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 289.441)"
     },
     {
       "hotelId": "mambruk",
@@ -55,17 +55,17 @@
       "cluster": "KLASTER_I_BINTANG_4",
       "kind": "lowest",
       "offer": "OTA - Harga Terendah",
-      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Tripadvisor.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via HomeToGo)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
       "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Agoda)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
       "weekday": {
-        "sanghyang": 370484,
-        "competitor": 922368
+        "sanghyang": 362861,
+        "competitor": 924640
       },
       "weekend": {
-        "sanghyang": 850272,
-        "competitor": 1714658
+        "sanghyang": 599680,
+        "competitor": 1737920
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 551.884); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 864.386)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 561.779); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.138.240)"
     },
     {
       "hotelId": "mambruk",
@@ -77,14 +77,33 @@
       "sanghyangRoom": "Sanghyang Deluxe (Priceline)",
       "competitorRoom": "Superior Double (Hotels.com)",
       "weekday": {
-        "sanghyang": 412274,
-        "competitor": 1323666
+        "sanghyang": 412369,
+        "competitor": 1324050
       },
       "weekend": {
-        "sanghyang": 954776,
-        "competitor": 2459972
+        "sanghyang": 989282,
+        "competitor": 2460685
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 911.392); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.505.196)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 911.681); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.471.403)"
+    },
+    {
+      "hotelId": "mambruk",
+      "competitorName": "Mambruk Hotel & Convention",
+      "starRating": 4,
+      "cluster": "KLASTER_I_BINTANG_4",
+      "kind": "villa",
+      "offer": "OTA - Villa / Unit Multi-Kamar",
+      "sanghyangRoom": "Baduy Condo (Expedia.com)",
+      "competitorRoom": "Villa Double Bed with 2 Beds (Hotels.com)",
+      "weekday": {
+        "sanghyang": 663314,
+        "competitor": null
+      },
+      "weekend": {
+        "sanghyang": 1590811,
+        "competitor": 11631276
+      },
+      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 10.040.465)"
     },
     {
       "hotelId": "marbella",
@@ -93,17 +112,17 @@
       "cluster": "KLASTER_I_BINTANG_4",
       "kind": "lowest",
       "offer": "OTA - Harga Terendah",
-      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Tripadvisor.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
-      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Priceline)\nAkhir pekan: Semua tipe kamar (termurah via Priceline)",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via HomeToGo)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Tiket.com)\nAkhir pekan: Semua tipe kamar (termurah via Tiket.com)",
       "weekday": {
-        "sanghyang": 370484,
-        "competitor": 470400
+        "sanghyang": 362861,
+        "competitor": 423600
       },
       "weekend": {
-        "sanghyang": 850272,
-        "competitor": 742240
+        "sanghyang": 599680,
+        "competitor": 698944
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 99.916); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 108.032)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 60.739); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 99.264)"
     },
     {
       "hotelId": "marbella",
@@ -115,14 +134,14 @@
       "sanghyangRoom": "Sanghyang Deluxe (Priceline)",
       "competitorRoom": "Studio (Priceline)",
       "weekday": {
-        "sanghyang": 412274,
-        "competitor": 470413
+        "sanghyang": 412369,
+        "competitor": 470364
       },
       "weekend": {
-        "sanghyang": 954776,
-        "competitor": 624881
+        "sanghyang": 989282,
+        "competitor": 533134
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 58.139); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 329.895)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 57.995); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 456.148)"
     },
     {
       "hotelId": "marbella",
@@ -138,10 +157,10 @@
         "competitor": 930682
       },
       "weekend": {
-        "sanghyang": 1193746,
-        "competitor": 810642
+        "sanghyang": 1255933,
+        "competitor": 1338464
       },
-      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 383.104)"
+      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 82.531)"
     },
     {
       "hotelId": "jayakarta",
@@ -150,17 +169,17 @@
       "cluster": "KLASTER_I_BINTANG_4",
       "kind": "lowest",
       "offer": "OTA - Harga Terendah",
-      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Tripadvisor.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via HomeToGo)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
       "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Trip.com)\nAkhir pekan: Semua tipe kamar (termurah via Tiket.com)",
       "weekday": {
-        "sanghyang": 370484,
-        "competitor": 486251
+        "sanghyang": 362861,
+        "competitor": 486572
       },
       "weekend": {
-        "sanghyang": 850272,
-        "competitor": 1883136
+        "sanghyang": 599680,
+        "competitor": 1711936
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 115.767); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.032.864)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 123.711); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.112.256)"
     },
     {
       "hotelId": "jayakarta",
@@ -173,13 +192,13 @@
       "competitorRoom": "Suite (Booking.com)",
       "weekday": {
         "sanghyang": null,
-        "competitor": 561949
+        "competitor": 562410
       },
       "weekend": {
-        "sanghyang": 1193746,
-        "competitor": 1098698
+        "sanghyang": 1255933,
+        "competitor": 813331
       },
-      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 95.048)"
+      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 442.602)"
     },
     {
       "hotelId": "jayakarta",
@@ -191,14 +210,14 @@
       "sanghyangRoom": "Baduy Condo (Expedia.com)",
       "competitorRoom": "Three-Bedroom Villa (Booking.com)",
       "weekday": {
-        "sanghyang": 663121,
-        "competitor": 3054793
+        "sanghyang": 663314,
+        "competitor": 3330000
       },
       "weekend": {
-        "sanghyang": 1512066,
-        "competitor": 2911467
+        "sanghyang": 1590811,
+        "competitor": 2932814
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 2.391.672); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.399.401)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 2.666.686); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.342.003)"
     },
     {
       "hotelId": "aston_anyer",
@@ -207,17 +226,17 @@
       "cluster": "KLASTER_I_BINTANG_4",
       "kind": "lowest",
       "offer": "OTA - Harga Terendah",
-      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Tripadvisor.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
-      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Agoda)\nAkhir pekan: Semua tipe kamar (termurah via -)",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via HomeToGo)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via klook)\nAkhir pekan: Semua tipe kamar (termurah via -)",
       "weekday": {
-        "sanghyang": 370484,
-        "competitor": 650368
+        "sanghyang": 362861,
+        "competitor": 679481
       },
       "weekend": {
-        "sanghyang": 850272,
+        "sanghyang": 599680,
         "competitor": null
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 279.884); Akhir pekan: pembanding tidak tampil di bukti"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 316.620); Akhir pekan: pembanding tidak tampil di bukti"
     },
     {
       "hotelId": "aston_anyer",
@@ -227,16 +246,16 @@
       "kind": "standard",
       "offer": "OTA - Kamar Standar",
       "sanghyangRoom": "Sanghyang Deluxe (Priceline)",
-      "competitorRoom": "Superior Double or Twin Room (Booking.com)",
+      "competitorRoom": "Superior Room (Hotels.com)",
       "weekday": {
-        "sanghyang": 412274,
-        "competitor": 756010
+        "sanghyang": 412369,
+        "competitor": 1126142
       },
       "weekend": {
-        "sanghyang": 954776,
-        "competitor": 1004853
+        "sanghyang": 989282,
+        "competitor": 858986
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 343.736); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 50.077)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 713.773); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 130.296)"
     },
     {
       "hotelId": "aston_anyer",
@@ -249,13 +268,13 @@
       "competitorRoom": "Suite (Expedia.com)",
       "weekday": {
         "sanghyang": null,
-        "competitor": 1741279
+        "competitor": 1741221
       },
       "weekend": {
-        "sanghyang": 1193746,
-        "competitor": 1580554
+        "sanghyang": 1255933,
+        "competitor": 1705138
       },
-      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 386.808)"
+      "note": "Hari biasa: pembanding tidak tampil di bukti; Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 449.205)"
     },
     {
       "hotelId": "novus_jiva",
@@ -264,17 +283,17 @@
       "cluster": "KLASTER_II_BINTANG_5",
       "kind": "lowest",
       "offer": "OTA - Harga Terendah",
-      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Tripadvisor.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via HomeToGo)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
       "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Agoda)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
       "weekday": {
-        "sanghyang": 370484,
-        "competitor": 1712832
+        "sanghyang": 362861,
+        "competitor": 1698112
       },
       "weekend": {
-        "sanghyang": 850272,
-        "competitor": 2000384
+        "sanghyang": 599680,
+        "competitor": 2096256
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 1.342.348); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.150.112)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 1.335.251); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.496.576)"
     },
     {
       "hotelId": "novus_jiva",
@@ -284,16 +303,16 @@
       "kind": "standard",
       "offer": "OTA - Kamar Standar",
       "sanghyangRoom": "Sanghyang Deluxe (Priceline)",
-      "competitorRoom": "Mountain Sunrise View (Hotels.com)",
+      "competitorRoom": "Cozy Garden View (Expedia.com)",
       "weekday": {
-        "sanghyang": 412274,
-        "competitor": 1956499
+        "sanghyang": 412369,
+        "competitor": 2130594
       },
       "weekend": {
-        "sanghyang": 954776,
-        "competitor": 2565155
+        "sanghyang": 989282,
+        "competitor": 2655279
       },
-      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 1.544.225); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.610.379)"
+      "note": "Hari biasa: kompetitor lebih mahal dari Sanghyang (Rp 1.718.225); Akhir pekan: kompetitor lebih mahal dari Sanghyang (Rp 1.665.997)"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -302,17 +321,17 @@
       "cluster": "KLASTER_I_BINTANG_4",
       "kind": "lowest",
       "offer": "OTA - Harga Terendah",
-      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via Tripadvisor.com)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
-      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Agoda)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "sanghyangRoom": "Hari biasa: Semua tipe kamar (termurah via HomeToGo)\nAkhir pekan: Semua tipe kamar (termurah via Agoda)",
+      "competitorRoom": "Hari biasa: Semua tipe kamar (termurah via Agoda)\nAkhir pekan: Semua tipe kamar (termurah via Traveloka.com)",
       "weekday": {
-        "sanghyang": 370484,
-        "competitor": 367296
+        "sanghyang": 362861,
+        "competitor": 357104
       },
       "weekend": {
-        "sanghyang": 850272,
-        "competitor": 464800
+        "sanghyang": 599680,
+        "competitor": 516020
       },
-      "note": "Hari biasa: kompetitor lebih murah dari Sanghyang (Rp 3.188); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 385.472)"
+      "note": "Hari biasa: kompetitor lebih murah dari Sanghyang (Rp 5.757); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 83.660)"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -324,14 +343,14 @@
       "sanghyangRoom": "Sanghyang Deluxe (Priceline)",
       "competitorRoom": "studio standard (Agoda)",
       "weekday": {
-        "sanghyang": 412274,
-        "competitor": 365369
+        "sanghyang": 412369,
+        "competitor": 355169
       },
       "weekend": {
-        "sanghyang": 954776,
-        "competitor": 464808
+        "sanghyang": 989282,
+        "competitor": 473559
       },
-      "note": "Hari biasa: kompetitor lebih murah dari Sanghyang (Rp 46.905); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 489.968)"
+      "note": "Hari biasa: kompetitor lebih murah dari Sanghyang (Rp 57.200); Akhir pekan: kompetitor lebih murah dari Sanghyang (Rp 515.723)"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -343,14 +362,14 @@
       "sanghyangRoom": "Baduy Condo (Expedia.com)",
       "competitorRoom": "1 Bedroom Standard (Agoda)",
       "weekday": {
-        "sanghyang": 663121,
-        "competitor": 548057
+        "sanghyang": 663314,
+        "competitor": 532754
       },
       "weekend": {
-        "sanghyang": 1512066,
+        "sanghyang": 1590811,
         "competitor": null
       },
-      "note": "Hari biasa: kompetitor lebih murah dari Sanghyang (Rp 115.064); Akhir pekan: pembanding tidak tampil di bukti"
+      "note": "Hari biasa: kompetitor lebih murah dari Sanghyang (Rp 130.560); Akhir pekan: pembanding tidak tampil di bukti"
     }
   ],
   "lowestByHotel": [
@@ -359,36 +378,36 @@
       "hotel": "Sanghyang Indah Spa Resort",
       "starRating": 4,
       "weekday": {
-        "price": 370484,
-        "source": "Tripadvisor.com"
+        "price": 362861,
+        "source": "HomeToGo"
       },
       "weekend": {
-        "price": 850272,
+        "price": 599680,
         "source": "Agoda"
       },
       "range": {
         "weekday": {
-          "nights": 10,
+          "nights": 9,
           "min": {
-            "price": 350848,
+            "price": 352992,
             "checkIn": "2026-12-13",
             "source": "Agoda"
           },
           "max": {
-            "price": 370604,
-            "checkIn": "2026-12-07",
-            "source": "Tripadvisor.com"
+            "price": 374784,
+            "checkIn": "2026-12-06",
+            "source": "Agoda"
           }
         },
         "weekend": {
           "nights": 4,
           "min": {
-            "price": 833184,
-            "checkIn": "2026-12-18",
+            "price": 599680,
+            "checkIn": "2026-12-05",
             "source": "Agoda"
           },
           "max": {
-            "price": 898176,
+            "price": 865280,
             "checkIn": "2026-12-11",
             "source": "Agoda"
           }
@@ -400,12 +419,12 @@
       "hotel": "Nemuru Grand Anyer Palazo",
       "starRating": 4,
       "weekday": {
-        "price": 463952,
-        "source": "Traveloka.com"
+        "price": 468640,
+        "source": "Tiket.com"
       },
       "weekend": {
-        "price": 742592,
-        "source": "Traveloka.com"
+        "price": 824000,
+        "source": "Tiket.com"
       },
       "range": {
         "weekday": {
@@ -416,7 +435,7 @@
             "source": "Traveloka.com"
           },
           "max": {
-            "price": 475197,
+            "price": 479520,
             "checkIn": "2026-12-06",
             "source": "Traveloka.com"
           }
@@ -424,14 +443,14 @@
         "weekend": {
           "nights": 4,
           "min": {
-            "price": 475197,
+            "price": 475892,
             "checkIn": "2026-12-11",
             "source": "Traveloka.com"
           },
           "max": {
-            "price": 742592,
+            "price": 824000,
             "checkIn": "2026-12-05",
-            "source": "Traveloka.com"
+            "source": "Tiket.com"
           }
         }
       }
@@ -441,36 +460,36 @@
       "hotel": "Mambruk Hotel & Convention",
       "starRating": 4,
       "weekday": {
-        "price": 922368,
+        "price": 924640,
         "source": "Agoda"
       },
       "weekend": {
-        "price": 1714658,
+        "price": 1737920,
         "source": "Agoda"
       },
       "range": {
         "weekday": {
           "nights": 10,
           "min": {
-            "price": 922368,
+            "price": 924640,
             "checkIn": "2026-12-08",
             "source": "Agoda"
           },
           "max": {
-            "price": 1296384,
-            "checkIn": "2026-12-13",
-            "source": "Traveloka.com"
+            "price": 1096512,
+            "checkIn": "2026-12-14",
+            "source": "Agoda"
           }
         },
         "weekend": {
           "nights": 4,
           "min": {
-            "price": 1714658,
+            "price": 1737920,
             "checkIn": "2026-12-05",
             "source": "Agoda"
           },
           "max": {
-            "price": 8911872,
+            "price": 9436160,
             "checkIn": "2026-12-12",
             "source": "Traveloka.com"
           }
@@ -482,37 +501,37 @@
       "hotel": "Marbella Place Anyer by Jayakarta",
       "starRating": 4,
       "weekday": {
-        "price": 470400,
-        "source": "Priceline"
+        "price": 423600,
+        "source": "Tiket.com"
       },
       "weekend": {
-        "price": 742240,
-        "source": "Priceline"
+        "price": 698944,
+        "source": "Tiket.com"
       },
       "range": {
         "weekday": {
           "nights": 10,
           "min": {
-            "price": 425376,
-            "checkIn": "2026-12-09",
+            "price": 423600,
+            "checkIn": "2026-12-07",
             "source": "Tiket.com"
           },
           "max": {
-            "price": 500544,
-            "checkIn": "2026-12-13",
-            "source": "Traveloka.com"
+            "price": 484464,
+            "checkIn": "2026-12-06",
+            "source": "Agoda"
           }
         },
         "weekend": {
           "nights": 4,
           "min": {
-            "price": 500544,
+            "price": 449824,
             "checkIn": "2026-12-11",
-            "source": "Traveloka.com"
+            "source": "Tiket.com"
           },
           "max": {
-            "price": 742240,
-            "checkIn": "2026-12-05",
+            "price": 742400,
+            "checkIn": "2026-12-12",
             "source": "Priceline"
           }
         }
@@ -523,36 +542,36 @@
       "hotel": "The Jayakarta Villas Anyer",
       "starRating": 4,
       "weekday": {
-        "price": 486251,
+        "price": 486572,
         "source": "Trip.com"
       },
       "weekend": {
-        "price": 1883136,
+        "price": 1711936,
         "source": "Tiket.com"
       },
       "range": {
         "weekday": {
           "nights": 10,
           "min": {
-            "price": 476864,
-            "checkIn": "2026-12-09",
-            "source": "Agoda"
+            "price": 486572,
+            "checkIn": "2026-12-06",
+            "source": "Trip.com"
           },
           "max": {
             "price": 508448,
-            "checkIn": "2026-12-14",
+            "checkIn": "2026-12-09",
             "source": "Traveloka.com"
           }
         },
         "weekend": {
           "nights": 3,
           "min": {
-            "price": 641984,
+            "price": 619109,
             "checkIn": "2026-12-18",
-            "source": "Tiket.com"
+            "source": "Trip.com"
           },
           "max": {
-            "price": 1883136,
+            "price": 1711936,
             "checkIn": "2026-12-05",
             "source": "Tiket.com"
           }
@@ -564,8 +583,8 @@
       "hotel": "Aston Anyer Beach Hotel",
       "starRating": 4,
       "weekday": {
-        "price": 650368,
-        "source": "Agoda"
+        "price": 679481,
+        "source": "klook"
       },
       "weekend": {
         "price": null,
@@ -573,14 +592,14 @@
       },
       "range": {
         "weekday": {
-          "nights": 9,
+          "nights": 10,
           "min": {
-            "price": 650368,
-            "checkIn": "2026-12-08",
+            "price": 657248,
+            "checkIn": "2026-12-07",
             "source": "Agoda"
           },
           "max": {
-            "price": 1046144,
+            "price": 936416,
             "checkIn": "2026-12-09",
             "source": "Agoda"
           }
@@ -588,12 +607,12 @@
         "weekend": {
           "nights": 3,
           "min": {
-            "price": 650368,
-            "checkIn": "2026-12-11",
+            "price": 670912,
+            "checkIn": "2026-12-18",
             "source": "Agoda"
           },
           "max": {
-            "price": 917188,
+            "price": 1088386,
             "checkIn": "2026-12-12",
             "source": "klook"
           }
@@ -605,38 +624,38 @@
       "hotel": "Novus Jiva Villa, Resort & Spa",
       "starRating": 5,
       "weekday": {
-        "price": 1712832,
+        "price": 1698112,
         "source": "Agoda"
       },
       "weekend": {
-        "price": 2000384,
+        "price": 2096256,
         "source": "Agoda"
       },
       "range": {
         "weekday": {
-          "nights": 9,
+          "nights": 10,
           "min": {
-            "price": 1541440,
+            "price": 1528128,
             "checkIn": "2026-12-13",
             "source": "Agoda"
           },
           "max": {
-            "price": 1877504,
-            "checkIn": "2026-12-16",
+            "price": 1715520,
+            "checkIn": "2026-12-09",
             "source": "Agoda"
           }
         },
         "weekend": {
           "nights": 4,
           "min": {
-            "price": 1999680,
+            "price": 2003520,
             "checkIn": "2026-12-11",
             "source": "Agoda"
           },
           "max": {
-            "price": 2000384,
-            "checkIn": "2026-12-05",
-            "source": "Agoda"
+            "price": 2228477,
+            "checkIn": "2026-12-18",
+            "source": "Traveloka.com"
           }
         }
       }
@@ -646,36 +665,36 @@
       "hotel": "Hawaii Resort Family Suites Anyer",
       "starRating": 4,
       "weekday": {
-        "price": 367296,
+        "price": 357104,
         "source": "Agoda"
       },
       "weekend": {
-        "price": 464800,
-        "source": "Agoda"
+        "price": 516020,
+        "source": "Traveloka.com"
       },
       "range": {
         "weekday": {
-          "nights": 9,
+          "nights": 10,
           "min": {
-            "price": 365360,
+            "price": 355168,
             "checkIn": "2026-12-14",
             "source": "Agoda"
           },
           "max": {
-            "price": 368320,
+            "price": 384688,
             "checkIn": "2026-12-06",
-            "source": "Agoda"
+            "source": "Priceline"
           }
         },
         "weekend": {
           "nights": 4,
           "min": {
-            "price": 464800,
-            "checkIn": "2026-12-05",
+            "price": 473552,
+            "checkIn": "2026-12-18",
             "source": "Agoda"
           },
           "max": {
-            "price": 550336,
+            "price": 535040,
             "checkIn": "2026-12-12",
             "source": "Agoda"
           }
@@ -687,30 +706,10 @@
     {
       "hotelId": "sanghyang",
       "stay": "weekday",
-      "provider": "Expedia.com",
+      "provider": "Hotels.com",
       "roomType": "Sanghyang Deluxe",
       "kind": "standard",
-      "price": 414658,
-      "breakfast": false,
-      "checkIn": "2026-12-08"
-    },
-    {
-      "hotelId": "sanghyang",
-      "stay": "weekday",
-      "provider": "Expedia.com",
-      "roomType": "Sanghyang Deluxe",
-      "kind": "standard",
-      "price": 580852,
-      "breakfast": true,
-      "checkIn": "2026-12-08"
-    },
-    {
-      "hotelId": "sanghyang",
-      "stay": "weekday",
-      "provider": "Expedia.com",
-      "roomType": "Baduy Condo",
-      "kind": "villa",
-      "price": 663121,
+      "price": 422510,
       "breakfast": false,
       "checkIn": "2026-12-08"
     },
@@ -720,17 +719,7 @@
       "provider": "Hotels.com",
       "roomType": "Sanghyang Deluxe",
       "kind": "standard",
-      "price": 422388,
-      "breakfast": false,
-      "checkIn": "2026-12-08"
-    },
-    {
-      "hotelId": "sanghyang",
-      "stay": "weekday",
-      "provider": "Hotels.com",
-      "roomType": "Sanghyang Deluxe",
-      "kind": "standard",
-      "price": 591711,
+      "price": 591883,
       "breakfast": true,
       "checkIn": "2026-12-08"
     },
@@ -740,29 +729,39 @@
       "provider": "Hotels.com",
       "roomType": "Baduy Condo",
       "kind": "villa",
-      "price": 675452,
+      "price": 675648,
       "breakfast": false,
       "checkIn": "2026-12-08"
     },
     {
       "hotelId": "sanghyang",
-      "stay": "weekend",
-      "provider": "Priceline",
+      "stay": "weekday",
+      "provider": "Expedia.com",
       "roomType": "Sanghyang Deluxe",
       "kind": "standard",
-      "price": 989347,
-      "breakfast": true,
-      "checkIn": "2026-12-05"
+      "price": 414778,
+      "breakfast": false,
+      "checkIn": "2026-12-08"
     },
     {
       "hotelId": "sanghyang",
-      "stay": "weekend",
-      "provider": "Priceline",
-      "roomType": "Krakatau Villa - Two Bedrooms",
-      "kind": "villa",
-      "price": 1889993,
+      "stay": "weekday",
+      "provider": "Expedia.com",
+      "roomType": "Sanghyang Deluxe",
+      "kind": "standard",
+      "price": 581021,
       "breakfast": true,
-      "checkIn": "2026-12-05"
+      "checkIn": "2026-12-08"
+    },
+    {
+      "hotelId": "sanghyang",
+      "stay": "weekday",
+      "provider": "Expedia.com",
+      "roomType": "Baduy Condo",
+      "kind": "villa",
+      "price": 663314,
+      "breakfast": false,
+      "checkIn": "2026-12-08"
     },
     {
       "hotelId": "sanghyang",
@@ -770,7 +769,7 @@
       "provider": "Hotels.com",
       "roomType": "Sanghyang Deluxe",
       "kind": "standard",
-      "price": 1013874,
+      "price": 1013841,
       "breakfast": true,
       "checkIn": "2026-12-05"
     },
@@ -780,7 +779,7 @@
       "provider": "Hotels.com",
       "roomType": "Sanghyang Suite",
       "kind": "suite",
-      "price": 1267573,
+      "price": 1267531,
       "breakfast": true,
       "checkIn": "2026-12-05"
     },
@@ -790,7 +789,27 @@
       "provider": "Hotels.com",
       "roomType": "Krakatau Villa",
       "kind": "villa",
-      "price": 1774786,
+      "price": 1774728,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "sanghyang",
+      "stay": "weekend",
+      "provider": "Priceline",
+      "roomType": "Sanghyang Deluxe",
+      "kind": "standard",
+      "price": 989282,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "sanghyang",
+      "stay": "weekend",
+      "provider": "Priceline",
+      "roomType": "Krakatau Villa - Two Bedrooms",
+      "kind": "villa",
+      "price": 1889970,
       "breakfast": true,
       "checkIn": "2026-12-05"
     },
@@ -800,9 +819,9 @@
       "provider": "Priceline",
       "roomType": "Sanghyang Deluxe",
       "kind": "standard",
-      "price": 412274,
+      "price": 412369,
       "breakfast": false,
-      "checkIn": "2026-12-07"
+      "checkIn": "2026-12-09"
     },
     {
       "hotelId": "sanghyang",
@@ -810,19 +829,9 @@
       "provider": "Priceline",
       "roomType": "New Baduy Condo - Two Bedrooms",
       "kind": "villa",
-      "price": 719980,
+      "price": 719910,
       "breakfast": false,
-      "checkIn": "2026-12-07"
-    },
-    {
-      "hotelId": "sanghyang",
-      "stay": "weekend",
-      "provider": "Priceline",
-      "roomType": "New Baduy Condo - Two Bedrooms",
-      "kind": "villa",
-      "price": 1709906,
-      "breakfast": true,
-      "checkIn": "2026-12-11"
+      "checkIn": "2026-12-09"
     },
     {
       "hotelId": "sanghyang",
@@ -830,9 +839,9 @@
       "provider": "Expedia.com",
       "roomType": "Sanghyang Deluxe",
       "kind": "standard",
-      "price": 954776,
+      "price": 1004452,
       "breakfast": true,
-      "checkIn": "2026-12-18"
+      "checkIn": "2026-12-11"
     },
     {
       "hotelId": "sanghyang",
@@ -840,9 +849,9 @@
       "provider": "Expedia.com",
       "roomType": "Sanghyang Suite",
       "kind": "suite",
-      "price": 1193746,
+      "price": 1255933,
       "breakfast": true,
-      "checkIn": "2026-12-18"
+      "checkIn": "2026-12-11"
     },
     {
       "hotelId": "sanghyang",
@@ -850,7 +859,17 @@
       "provider": "Expedia.com",
       "roomType": "Baduy Condo",
       "kind": "villa",
-      "price": 1512066,
+      "price": 1590811,
+      "breakfast": true,
+      "checkIn": "2026-12-11"
+    },
+    {
+      "hotelId": "sanghyang",
+      "stay": "weekend",
+      "provider": "Priceline",
+      "roomType": "New Baduy Condo - Two Bedrooms",
+      "kind": "villa",
+      "price": 1710131,
       "breakfast": true,
       "checkIn": "2026-12-18"
     },
@@ -870,9 +889,9 @@
       "provider": "Priceline",
       "roomType": "WOODEN CABIN ONE BEDROOM",
       "kind": "villa",
-      "price": 1301408,
+      "price": 1301370,
       "breakfast": true,
-      "checkIn": "2026-12-05"
+      "checkIn": "2026-12-18"
     },
     {
       "hotelId": "mambruk",
@@ -880,7 +899,7 @@
       "provider": "Hotels.com",
       "roomType": "Superior Double",
       "kind": "standard",
-      "price": 1323666,
+      "price": 1324050,
       "breakfast": true,
       "checkIn": "2026-12-08"
     },
@@ -890,7 +909,7 @@
       "provider": "Hotels.com",
       "roomType": "Superior Twin",
       "kind": "standard",
-      "price": 1323666,
+      "price": 1324050,
       "breakfast": true,
       "checkIn": "2026-12-08"
     },
@@ -900,7 +919,7 @@
       "provider": "Hotels.com",
       "roomType": "Premier Deluxe Balcony - Double",
       "kind": "standard",
-      "price": 1878200,
+      "price": 1878744,
       "breakfast": true,
       "checkIn": "2026-12-08"
     },
@@ -910,7 +929,7 @@
       "provider": "Expedia.com",
       "roomType": "Superior Double",
       "kind": "standard",
-      "price": 1323666,
+      "price": 1324050,
       "breakfast": true,
       "checkIn": "2026-12-08"
     },
@@ -920,7 +939,7 @@
       "provider": "Expedia.com",
       "roomType": "Superior Twin",
       "kind": "standard",
-      "price": 1323666,
+      "price": 1324050,
       "breakfast": true,
       "checkIn": "2026-12-08"
     },
@@ -930,9 +949,39 @@
       "provider": "Expedia.com",
       "roomType": "Premier Deluxe Balcony - Double",
       "kind": "standard",
-      "price": 1878200,
+      "price": 1878744,
       "breakfast": true,
       "checkIn": "2026-12-08"
+    },
+    {
+      "hotelId": "mambruk",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Superior Double",
+      "kind": "standard",
+      "price": 2460685,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "mambruk",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Premier Deluxe Balcony - Double",
+      "kind": "standard",
+      "price": 2746777,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "mambruk",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Premier Deluxe Terrace - Double",
+      "kind": "standard",
+      "price": 3024401,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
     },
     {
       "hotelId": "mambruk",
@@ -940,17 +989,7 @@
       "provider": "Hotels.com",
       "roomType": "Superior Double",
       "kind": "standard",
-      "price": 2459972,
-      "breakfast": true,
-      "checkIn": "2026-12-05"
-    },
-    {
-      "hotelId": "mambruk",
-      "stay": "weekend",
-      "provider": "Hotels.com",
-      "roomType": "Superior Twin",
-      "kind": "standard",
-      "price": 2459972,
+      "price": 2460685,
       "breakfast": true,
       "checkIn": "2026-12-05"
     },
@@ -960,7 +999,7 @@
       "provider": "Hotels.com",
       "roomType": "Premier Deluxe Balcony - Double",
       "kind": "standard",
-      "price": 2745981,
+      "price": 2746777,
       "breakfast": true,
       "checkIn": "2026-12-05"
     },
@@ -968,21 +1007,21 @@
       "hotelId": "mambruk",
       "stay": "weekend",
       "provider": "Hotels.com",
-      "roomType": "Residence Double Bed",
+      "roomType": "Premier Deluxe Terrace - Double",
       "kind": "standard",
-      "price": 2674571,
+      "price": 3024401,
       "breakfast": true,
-      "checkIn": "2026-12-11"
+      "checkIn": "2026-12-05"
     },
     {
       "hotelId": "mambruk",
-      "stay": "weekday",
-      "provider": "Expedia.com",
-      "roomType": "Residence Double Bed",
-      "kind": "standard",
-      "price": 2674571,
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Villa Double Bed with 2 Beds",
+      "kind": "villa",
+      "price": 11631276,
       "breakfast": true,
-      "checkIn": "2026-12-13"
+      "checkIn": "2026-12-12"
     },
     {
       "hotelId": "mambruk",
@@ -990,9 +1029,19 @@
       "provider": "Hotels.com",
       "roomType": "Residence Double Bed",
       "kind": "standard",
-      "price": 2674571,
+      "price": 2675346,
       "breakfast": true,
       "checkIn": "2026-12-14"
+    },
+    {
+      "hotelId": "mambruk",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Superior Twin",
+      "kind": "standard",
+      "price": 2683999,
+      "breakfast": true,
+      "checkIn": "2026-12-18"
     },
     {
       "hotelId": "marbella",
@@ -1000,7 +1049,7 @@
       "provider": "Priceline",
       "roomType": "Studio",
       "kind": "standard",
-      "price": 470413,
+      "price": 470364,
       "breakfast": false,
       "checkIn": "2026-12-08"
     },
@@ -1010,9 +1059,9 @@
       "provider": "Booking.com",
       "roomType": "Studio",
       "kind": "standard",
-      "price": 516883,
+      "price": 518227,
       "breakfast": false,
-      "checkIn": "2026-12-17"
+      "checkIn": "2026-12-07"
     },
     {
       "hotelId": "marbella",
@@ -1026,61 +1075,51 @@
     },
     {
       "hotelId": "marbella",
+      "stay": "weekend",
+      "provider": "Priceline",
+      "roomType": "Studio",
+      "kind": "standard",
+      "price": 533134,
+      "breakfast": false,
+      "checkIn": "2026-12-11"
+    },
+    {
+      "hotelId": "marbella",
       "stay": "weekday",
       "provider": "Booking.com",
       "roomType": "Deluxe Suite",
       "kind": "suite",
       "price": 930682,
       "breakfast": true,
-      "checkIn": "2026-12-08"
+      "checkIn": "2026-12-10"
     },
     {
       "hotelId": "marbella",
       "stay": "weekend",
-      "provider": "Priceline",
+      "provider": "Booking.com",
       "roomType": "Studio",
       "kind": "standard",
-      "price": 742269,
+      "price": 826770,
       "breakfast": false,
-      "checkIn": "2026-12-05"
+      "checkIn": "2026-12-12"
     },
     {
       "hotelId": "marbella",
       "stay": "weekend",
       "provider": "Booking.com",
-      "roomType": "Deluxe Suite",
-      "kind": "suite",
-      "price": 810642,
-      "breakfast": false,
-      "checkIn": "2026-12-05"
-    },
-    {
-      "hotelId": "marbella",
-      "stay": "weekend",
-      "provider": "Booking.com",
-      "roomType": "Deluxe Suite",
-      "kind": "suite",
-      "price": 1145455,
+      "roomType": "Studio",
+      "kind": "standard",
+      "price": 1137694,
       "breakfast": true,
-      "checkIn": "2026-12-05"
+      "checkIn": "2026-12-12"
     },
     {
       "hotelId": "marbella",
       "stay": "weekend",
       "provider": "Booking.com",
-      "roomType": "Studio",
-      "kind": "standard",
-      "price": 810642,
-      "breakfast": false,
-      "checkIn": "2026-12-05"
-    },
-    {
-      "hotelId": "marbella",
-      "stay": "weekend",
-      "provider": "Booking.com",
-      "roomType": "Studio",
-      "kind": "standard",
-      "price": 951863,
+      "roomType": "Deluxe Suite",
+      "kind": "suite",
+      "price": 1338464,
       "breakfast": true,
       "checkIn": "2026-12-12"
     },
@@ -1100,7 +1139,7 @@
       "provider": "Booking.com",
       "roomType": "Suite",
       "kind": "suite",
-      "price": 990744,
+      "price": 1080000,
       "breakfast": true,
       "checkIn": "2026-12-08"
     },
@@ -1110,7 +1149,7 @@
       "provider": "Booking.com",
       "roomType": "Three-Bedroom Villa",
       "kind": "villa",
-      "price": 2911467,
+      "price": 2932814,
       "breakfast": true,
       "checkIn": "2026-12-05"
     },
@@ -1118,9 +1157,19 @@
       "hotelId": "jayakarta",
       "stay": "weekday",
       "provider": "Booking.com",
+      "roomType": "Three-Bedroom Villa",
+      "kind": "villa",
+      "price": 3330000,
+      "breakfast": true,
+      "checkIn": "2026-12-06"
+    },
+    {
+      "hotelId": "jayakarta",
+      "stay": "weekday",
+      "provider": "Booking.com",
       "roomType": "Suite",
       "kind": "suite",
-      "price": 561949,
+      "price": 562410,
       "breakfast": false,
       "checkIn": "2026-12-07"
     },
@@ -1128,11 +1177,11 @@
       "hotelId": "jayakarta",
       "stay": "weekday",
       "provider": "Booking.com",
-      "roomType": "Three-Bedroom Villa",
+      "roomType": "Four-Bedroom Villa",
       "kind": "villa",
-      "price": 3054793,
+      "price": 4950000,
       "breakfast": true,
-      "checkIn": "2026-12-06"
+      "checkIn": "2026-12-09"
     },
     {
       "hotelId": "jayakarta",
@@ -1140,9 +1189,9 @@
       "provider": "Booking.com",
       "roomType": "Suite",
       "kind": "suite",
-      "price": 1098698,
+      "price": 813331,
       "breakfast": false,
-      "checkIn": "2026-12-12"
+      "checkIn": "2026-12-18"
     },
     {
       "hotelId": "jayakarta",
@@ -1155,12 +1204,22 @@
       "checkIn": "2026-12-18"
     },
     {
-      "hotelId": "jayakarta",
+      "hotelId": "aston_anyer",
       "stay": "weekday",
-      "provider": "Booking.com",
-      "roomType": "Four-Bedroom Villa",
-      "kind": "villa",
-      "price": 4500000,
+      "provider": "Expedia.com",
+      "roomType": "Superior Room",
+      "kind": "standard",
+      "price": 1164251,
+      "breakfast": true,
+      "checkIn": "2026-12-08"
+    },
+    {
+      "hotelId": "aston_anyer",
+      "stay": "weekday",
+      "provider": "Expedia.com",
+      "roomType": "Deluxe Room, Balcony",
+      "kind": "standard",
+      "price": 1214142,
       "breakfast": true,
       "checkIn": "2026-12-16"
     },
@@ -1168,31 +1227,11 @@
       "hotelId": "aston_anyer",
       "stay": "weekday",
       "provider": "Expedia.com",
-      "roomType": "Superior Room",
-      "kind": "standard",
-      "price": 1107216,
-      "breakfast": true,
-      "checkIn": "2026-12-07"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekday",
-      "provider": "Expedia.com",
-      "roomType": "Deluxe Room, Balcony",
-      "kind": "standard",
-      "price": 1308261,
-      "breakfast": true,
-      "checkIn": "2026-12-07"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekday",
-      "provider": "Expedia.com",
       "roomType": "Suite",
       "kind": "suite",
-      "price": 1741279,
+      "price": 1741221,
       "breakfast": true,
-      "checkIn": "2026-12-07"
+      "checkIn": "2026-12-16"
     },
     {
       "hotelId": "aston_anyer",
@@ -1200,9 +1239,9 @@
       "provider": "Hotels.com",
       "roomType": "Superior Room",
       "kind": "standard",
-      "price": 1135753,
+      "price": 1126142,
       "breakfast": true,
-      "checkIn": "2026-12-08"
+      "checkIn": "2026-12-06"
     },
     {
       "hotelId": "aston_anyer",
@@ -1210,9 +1249,9 @@
       "provider": "Hotels.com",
       "roomType": "Deluxe Room, Balcony",
       "kind": "standard",
-      "price": 1341952,
+      "price": 1234945,
       "breakfast": true,
-      "checkIn": "2026-12-08"
+      "checkIn": "2026-12-06"
     },
     {
       "hotelId": "aston_anyer",
@@ -1220,69 +1259,19 @@
       "provider": "Hotels.com",
       "roomType": "Suite",
       "kind": "suite",
-      "price": 1786201,
+      "price": 1771230,
       "breakfast": true,
-      "checkIn": "2026-12-08"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekday",
-      "provider": "Booking.com",
-      "roomType": "Deluxe Family Room",
-      "kind": "standard",
-      "price": 1399246,
-      "breakfast": true,
-      "checkIn": "2026-12-13"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekday",
-      "provider": "Booking.com",
-      "roomType": "Aston Ocean Suite",
-      "kind": "suite",
-      "price": 1788843,
-      "breakfast": true,
-      "checkIn": "2026-12-09"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekend",
-      "provider": "Hotels.com",
-      "roomType": "Superior Room",
-      "kind": "standard",
-      "price": 1145326,
-      "breakfast": true,
-      "checkIn": "2026-12-11"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekend",
-      "provider": "Hotels.com",
-      "roomType": "Deluxe Room, Balcony",
-      "kind": "standard",
-      "price": 1353183,
-      "breakfast": true,
-      "checkIn": "2026-12-11"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekend",
-      "provider": "Hotels.com",
-      "roomType": "Suite",
-      "kind": "suite",
-      "price": 1801114,
-      "breakfast": true,
-      "checkIn": "2026-12-11"
+      "checkIn": "2026-12-06"
     },
     {
       "hotelId": "aston_anyer",
       "stay": "weekend",
       "provider": "Booking.com",
-      "roomType": "Deluxe Balcony",
+      "roomType": "Superior Double or Twin Room",
       "kind": "standard",
-      "price": 1080488,
+      "price": 858986,
       "breakfast": true,
-      "checkIn": "2026-12-12"
+      "checkIn": "2026-12-11"
     },
     {
       "hotelId": "aston_anyer",
@@ -1290,47 +1279,47 @@
       "provider": "Booking.com",
       "roomType": "Deluxe Double or Twin Room",
       "kind": "standard",
-      "price": 1355360,
+      "price": 1164083,
       "breakfast": true,
-      "checkIn": "2026-12-12"
+      "checkIn": "2026-12-11"
     },
     {
       "hotelId": "aston_anyer",
-      "stay": "weekday",
+      "stay": "weekend",
       "provider": "Booking.com",
-      "roomType": "Superior Double or Twin Room",
+      "roomType": "Deluxe Family Room",
       "kind": "standard",
-      "price": 756010,
+      "price": 1282083,
       "breakfast": true,
-      "checkIn": "2026-12-13"
+      "checkIn": "2026-12-11"
     },
     {
       "hotelId": "aston_anyer",
       "stay": "weekend",
-      "provider": "Expedia.com",
-      "roomType": "Superior Room",
-      "kind": "standard",
-      "price": 1004853,
-      "breakfast": true,
-      "checkIn": "2026-12-18"
-    },
-    {
-      "hotelId": "aston_anyer",
-      "stay": "weekend",
-      "provider": "Expedia.com",
+      "provider": "Hotels.com",
       "roomType": "Deluxe Room, Balcony",
       "kind": "standard",
-      "price": 1187303,
+      "price": 1189104,
       "breakfast": true,
       "checkIn": "2026-12-18"
     },
     {
       "hotelId": "aston_anyer",
       "stay": "weekend",
-      "provider": "Expedia.com",
+      "provider": "Hotels.com",
+      "roomType": "Superior Room",
+      "kind": "standard",
+      "price": 1084167,
+      "breakfast": true,
+      "checkIn": "2026-12-18"
+    },
+    {
+      "hotelId": "aston_anyer",
+      "stay": "weekend",
+      "provider": "Hotels.com",
       "roomType": "Suite",
       "kind": "suite",
-      "price": 1580554,
+      "price": 1705138,
       "breakfast": true,
       "checkIn": "2026-12-18"
     },
@@ -1340,7 +1329,7 @@
       "provider": "Expedia.com",
       "roomType": "Mountain Sunrise View",
       "kind": "standard",
-      "price": 2155887,
+      "price": 2155815,
       "breakfast": false,
       "checkIn": "2026-12-09"
     },
@@ -1350,7 +1339,7 @@
       "provider": "Expedia.com",
       "roomType": "Mountain Sunrise View",
       "kind": "standard",
-      "price": 2483780,
+      "price": 2483698,
       "breakfast": true,
       "checkIn": "2026-12-09"
     },
@@ -1360,7 +1349,77 @@
       "provider": "Expedia.com",
       "roomType": "Cozy Garden View",
       "kind": "standard",
-      "price": 2008417,
+      "price": 2130594,
+      "breakfast": false,
+      "checkIn": "2026-12-14"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 2770342,
+      "breakfast": false,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 3115346,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Cozy Garden Patio Room",
+      "kind": "standard",
+      "price": 2864602,
+      "breakfast": false,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 2655279,
+      "breakfast": false,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 2985924,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Cozy Garden Patio Room",
+      "kind": "standard",
+      "price": 2745857,
+      "breakfast": false,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Hotels.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 2130594,
       "breakfast": false,
       "checkIn": "2026-12-07"
     },
@@ -1368,71 +1427,51 @@
       "hotelId": "novus_jiva",
       "stay": "weekday",
       "provider": "Hotels.com",
-      "roomType": "Mountain Sunrise View",
-      "kind": "standard",
-      "price": 1956499,
-      "breakfast": false,
-      "checkIn": "2026-12-06"
-    },
-    {
-      "hotelId": "novus_jiva",
-      "stay": "weekday",
-      "provider": "Hotels.com",
-      "roomType": "Mountain Sunrise View",
-      "kind": "standard",
-      "price": 2286971,
-      "breakfast": true,
-      "checkIn": "2026-12-06"
-    },
-    {
-      "hotelId": "novus_jiva",
-      "stay": "weekday",
-      "provider": "Hotels.com",
       "roomType": "Cozy Garden View",
       "kind": "standard",
-      "price": 2025171,
-      "breakfast": false,
-      "checkIn": "2026-12-06"
-    },
-    {
-      "hotelId": "novus_jiva",
-      "stay": "weekend",
-      "provider": "Expedia.com",
-      "roomType": "Mountain Sunrise View",
-      "kind": "standard",
-      "price": 2565155,
-      "breakfast": false,
-      "checkIn": "2026-12-18"
-    },
-    {
-      "hotelId": "novus_jiva",
-      "stay": "weekend",
-      "provider": "Expedia.com",
-      "roomType": "Mountain Sunrise View",
-      "kind": "standard",
-      "price": 2895811,
-      "breakfast": true,
-      "checkIn": "2026-12-18"
-    },
-    {
-      "hotelId": "novus_jiva",
-      "stay": "weekend",
-      "provider": "Expedia.com",
-      "roomType": "Cozy Garden View",
-      "kind": "standard",
-      "price": 2655368,
-      "breakfast": false,
-      "checkIn": "2026-12-18"
-    },
-    {
-      "hotelId": "novus_jiva",
-      "stay": "weekday",
-      "provider": "Expedia.com",
-      "roomType": "Cozy Garden View",
-      "kind": "standard",
-      "price": 2336495,
+      "price": 2478543,
       "breakfast": true,
       "checkIn": "2026-12-07"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Hotels.com",
+      "roomType": "Cozy Garden Patio Room",
+      "kind": "standard",
+      "price": 2203129,
+      "breakfast": false,
+      "checkIn": "2026-12-07"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 2676267,
+      "breakfast": false,
+      "checkIn": "2026-12-11"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Expedia.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 3021087,
+      "breakfast": true,
+      "checkIn": "2026-12-11"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekday",
+      "provider": "Expedia.com",
+      "roomType": "Cozy Garden View",
+      "kind": "standard",
+      "price": 2478543,
+      "breakfast": true,
+      "checkIn": "2026-12-14"
     },
     {
       "hotelId": "novus_jiva",
@@ -1440,9 +1479,29 @@
       "provider": "Expedia.com",
       "roomType": "Cozy Garden Patio Room",
       "kind": "standard",
-      "price": 2076905,
+      "price": 2203129,
       "breakfast": false,
-      "checkIn": "2026-12-07"
+      "checkIn": "2026-12-14"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 2698727,
+      "breakfast": false,
+      "checkIn": "2026-12-18"
+    },
+    {
+      "hotelId": "novus_jiva",
+      "stay": "weekend",
+      "provider": "Hotels.com",
+      "roomType": "Mountain Sunrise View",
+      "kind": "standard",
+      "price": 3046493,
+      "breakfast": true,
+      "checkIn": "2026-12-18"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -1450,9 +1509,9 @@
       "provider": "Agoda",
       "roomType": "studio standard",
       "kind": "standard",
-      "price": 365369,
+      "price": 355169,
       "breakfast": false,
-      "checkIn": "2026-12-17"
+      "checkIn": "2026-12-14"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -1460,9 +1519,9 @@
       "provider": "Agoda",
       "roomType": "Studio Deluxe Room",
       "kind": "standard",
-      "price": 416281,
+      "price": 443961,
       "breakfast": false,
-      "checkIn": "2026-12-08"
+      "checkIn": "2026-12-14"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -1470,29 +1529,9 @@
       "provider": "Agoda",
       "roomType": "1 Bedroom Standard",
       "kind": "villa",
-      "price": 548057,
+      "price": 532754,
       "breakfast": false,
-      "checkIn": "2026-12-17"
-    },
-    {
-      "hotelId": "hawaii_anyer",
-      "stay": "weekend",
-      "provider": "Agoda",
-      "roomType": "studio standard",
-      "kind": "standard",
-      "price": 464808,
-      "breakfast": false,
-      "checkIn": "2026-12-05"
-    },
-    {
-      "hotelId": "hawaii_anyer",
-      "stay": "weekend",
-      "provider": "Agoda",
-      "roomType": "studio standard",
-      "kind": "standard",
-      "price": 651400,
-      "breakfast": true,
-      "checkIn": "2026-12-05"
+      "checkIn": "2026-12-14"
     },
     {
       "hotelId": "hawaii_anyer",
@@ -1500,17 +1539,27 @@
       "provider": "Agoda",
       "roomType": "Studio Deluxe Room",
       "kind": "standard",
-      "price": 557769,
+      "price": 562351,
       "breakfast": false,
+      "checkIn": "2026-12-18"
+    },
+    {
+      "hotelId": "hawaii_anyer",
+      "stay": "weekend",
+      "provider": "Agoda",
+      "roomType": "Studio Deluxe Room",
+      "kind": "standard",
+      "price": 832138,
+      "breakfast": true,
       "checkIn": "2026-12-05"
     },
     {
       "hotelId": "hawaii_anyer",
       "stay": "weekend",
-      "provider": "Hostelworld",
-      "roomType": "Superior Double Bed Private",
+      "provider": "Agoda",
+      "roomType": "studio standard",
       "kind": "standard",
-      "price": 803441,
+      "price": 473559,
       "breakfast": false,
       "checkIn": "2026-12-18"
     },
@@ -1518,9 +1567,29 @@
       "hotelId": "hawaii_anyer",
       "stay": "weekend",
       "provider": "Hostelworld",
-      "roomType": "Superior Double Bed Private",
+      "roomType": "Double Bed Private",
       "kind": "standard",
-      "price": 1104639,
+      "price": 977573,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "hawaii_anyer",
+      "stay": "weekend",
+      "provider": "Hostelworld",
+      "roomType": "Standard 4 Bed Private",
+      "kind": "standard",
+      "price": 1676050,
+      "breakfast": true,
+      "checkIn": "2026-12-05"
+    },
+    {
+      "hotelId": "hawaii_anyer",
+      "stay": "weekend",
+      "provider": "Agoda",
+      "roomType": "studio standard",
+      "kind": "standard",
+      "price": 651835,
       "breakfast": true,
       "checkIn": "2026-12-18"
     }
@@ -1552,7 +1621,6 @@
       ],
       "hotelIds": [
         "sanghyang",
-        "nemuru_palazo",
         "marbella"
       ],
       "channels": [
@@ -1582,8 +1650,6 @@
         "deals.dealbase.com"
       ],
       "hotelIds": [
-        "sanghyang",
-        "aston_anyer",
         "novus_jiva"
       ],
       "channels": [
@@ -1626,8 +1692,7 @@
         "deals.goseek.com"
       ],
       "hotelIds": [
-        "sanghyang",
-        "novus_jiva"
+        "sanghyang"
       ],
       "channels": [
         "prices"
@@ -1635,9 +1700,14 @@
     },
     {
       "provider": "HomeToGo",
-      "hosts": [],
+      "hosts": [
+        "hometogo.com"
+      ],
       "hotelIds": [
-        "nemuru_palazo"
+        "sanghyang",
+        "mambruk",
+        "jayakarta",
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1697,22 +1767,11 @@
       ]
     },
     {
-      "provider": "KAYAK.com",
-      "hosts": [],
-      "hotelIds": [
-        "aston_anyer"
-      ],
-      "channels": [
-        "prices"
-      ]
-    },
-    {
       "provider": "Kiwi.com",
       "hosts": [
         "hotels-tracker.kiwi.com"
       ],
       "hotelIds": [
-        "sanghyang",
         "mambruk",
         "jayakarta",
         "hawaii_anyer"
@@ -1727,7 +1786,6 @@
         "api.klktech.com"
       ],
       "hotelIds": [
-        "sanghyang",
         "mambruk",
         "aston_anyer",
         "novus_jiva"
@@ -1801,6 +1859,19 @@
       ]
     },
     {
+      "provider": "Stayforlong",
+      "hosts": [
+        "stayforlong.com"
+      ],
+      "hotelIds": [
+        "jayakarta",
+        "novus_jiva"
+      ],
+      "channels": [
+        "prices"
+      ]
+    },
+    {
       "provider": "Tiket.com",
       "hosts": [
         "tiket.com"
@@ -1825,7 +1896,7 @@
       ],
       "hotelIds": [
         "sanghyang",
-        "aston_anyer"
+        "novus_jiva"
       ],
       "channels": [
         "prices"
@@ -1906,7 +1977,6 @@
         "deals.vio.com"
       ],
       "hotelIds": [
-        "sanghyang",
         "novus_jiva"
       ],
       "channels": [
@@ -1961,5 +2031,5 @@
       "Tripadvisor"
     ]
   },
-  "otaDiscoveredAt": "2026-12-03T17:43:49.708Z"
+  "otaDiscoveredAt": "2026-12-04T11:09:54.747Z"
 }
