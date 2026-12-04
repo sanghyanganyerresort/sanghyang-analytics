@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-04T11:10:00.034Z",
+  "observedAt": "2026-12-04T16:46:46.974Z",
   "checkInWeekday": "2026-12-08",
   "checkInWeekend": "2026-12-05",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-04 18:08 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-04 23:44 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -296,7 +296,7 @@
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 5,
+            "roomsLeft": 4,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-08&checkout=2026-12-09&adults=2"
           },
@@ -336,7 +336,7 @@
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 5,
+            "roomsLeft": 6,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
           }
@@ -364,7 +364,7 @@
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 1,
+            "roomsLeft": 2,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-05&checkout=2026-12-06&adults=2"
           }
@@ -425,13 +425,13 @@
           "weekend": {
             "checkIn": "2026-12-05",
             "checkOut": "2026-12-06",
-            "price": 816750,
-            "breakfastIncluded": false,
-            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
-            "ratePlanId": "C",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
             "mealPlanCode": null,
             "roomsLeft": null,
-            "unavailableReason": null,
+            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-05",
             "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
           }
         },
