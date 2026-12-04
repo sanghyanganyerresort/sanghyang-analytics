@@ -1211,3 +1211,16 @@ COMMIT;
      AND stock_value IS NOT NULL;
    -- Kriteria lulus: 0 baris untuk seluruh bulan mode web.
    ```
+
+## Engineering: WO, MR, RAB, SPK, BAPP (5 Des 2026)
+
+Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
+
+1. Terapkan `supabase/migrations/0098_engineering_work_orders.sql` (hanya menambah tabel `eng_*`, fungsi `eng_*` / `_eng_*`, dan bucket privat `engineering-files`; tabel lama tidak diubah). Hak awal: `demon` buat WO, `devita` Engineering, `farras` penuh; admin selalu penuh.
+2. Verifikasi baca-saja:
+   ```sql
+   select username, can_create_wo, can_engineer, can_view from public.eng_user_access order by username;
+   select count(*) from public.eng_jobs; -- 0 sebelum dipakai
+   select id, public from storage.buckets where id = 'engineering-files'; -- public = false
+   ```
+3. Kode aplikasi (menu Engineering, halaman `/engineering`, cetak `/cetak/engineering/...`, Pengaturan → Hak akses Engineering) baru di-push setelah pemilik mencoba di localhost.

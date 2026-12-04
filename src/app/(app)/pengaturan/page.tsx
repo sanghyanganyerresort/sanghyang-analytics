@@ -20,6 +20,8 @@ import { MenuRuleSettingsForm } from "./menu-rule-settings";
 import { BudgetSettings } from "./budget-settings";
 import { RoomTypeSettings } from "./room-type-settings";
 import { KnowledgeGraphNavToggle } from "./knowledge-graph-nav-toggle";
+import { EngineeringAccessSettings } from "./engineering-access";
+import { listEngAccess } from "@/lib/engineering/queries";
 
 export default async function PengaturanPage() {
   if (!isSupabaseConfigured()) {
@@ -38,7 +40,7 @@ export default async function PengaturanPage() {
 
   // ponytail: one page of accounts, paginate if this team ever passes 1000.
   const pid = me.propertyId;
-  const [userListResult, targets, budgets, rooms, menuRules] = await Promise.all([
+  const [userListResult, targets, budgets, rooms, menuRules, engAccess] = await Promise.all([
     withCache(
       async () => {
         const admin = createAdminClient();
@@ -69,6 +71,7 @@ export default async function PengaturanPage() {
     pid ? getDivisionBudgets(pid).then((b) => ({ b, error: null }), (e: Error) => ({ b: null, error: e.message })) : null,
     pid ? getRoomSettings(pid).then((r) => ({ r, error: null }), (e: Error) => ({ r: null, error: e.message })) : null,
     pid ? getMenuRules(pid).then((m) => ({ m, error: null }), (e: Error) => ({ m: null, error: e.message })) : null,
+    pid ? listEngAccess(pid).then((a) => ({ a, error: null }), (e: Error) => ({ a: null, error: e.message })) : null,
   ]);
   const error = userListResult.errorMessage ? { message: userListResult.errorMessage } : null;
   const users = userListResult.users;
@@ -98,6 +101,12 @@ export default async function PengaturanPage() {
       {menuRules?.m && <MenuRuleSettingsForm rules={menuRules.m} />}
 
       <UserAdmin users={users} currentUserId={me.id} />
+
+      {engAccess?.error && <p className="text-base text-red-600">Hak akses Engineering tidak dapat dimuat: {engAccess.error}</p>}
+      {engAccess?.a && !engAccess.a.schemaReady && (
+        <p className="text-base text-amber-800">Hak akses Engineering muncul setelah migrasi 0098_engineering_work_orders.sql terpasang.</p>
+      )}
+      {engAccess?.a?.schemaReady && <EngineeringAccessSettings users={users.filter((u) => u.active)} rows={engAccess.a.rows} />}
 
       {me.propertyId && <DataSources propertyId={me.propertyId} />}
 

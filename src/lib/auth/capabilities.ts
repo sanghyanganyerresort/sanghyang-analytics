@@ -40,7 +40,9 @@ const SCOPED_DATA_SHEET_TABS: ReadonlyMap<string, readonly DataSheetTabId[]> = n
   ["devita", ["hk", "eng"]],
 ]);
 
-const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = ["/data-sheets", "/login", "/api/health"] as const;
+// "/engineering" and its print pages: Devita (Daily Inventory only) is also the Engineering account (owner, 5 Dec 2026);
+// the page itself checks Engineering access from the database.
+const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = ["/data-sheets", "/engineering", "/cetak/engineering", "/login", "/api/health"] as const;
 
 export type RestrictedMarketingTabKey =
   | "insight:kompetitor"

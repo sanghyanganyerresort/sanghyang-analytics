@@ -143,6 +143,11 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(isPathAllowedForUser(id, "/login"), id).toBe(true);
       expect(isPathAllowedForUser(id, "/api/health"), id).toBe(true);
       expect(isPathAllowedForUser(id, "/api/health/ready"), id).toBe(true);
+      // Devita is also the Engineering account (owner, 5 Dec 2026); the page checks Engineering access itself.
+      expect(isPathAllowedForUser(id, "/engineering"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/engineering/baru"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/cetak/engineering/mr/abc"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/engineeringx"), id).toBe(false);
 
       for (const blockedPath of [
         "/",

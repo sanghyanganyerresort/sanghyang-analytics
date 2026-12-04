@@ -1,0 +1,306 @@
+import "server-only";
+
+import { createAdminClient } from "@/lib/supabase/admin";
+import { createClient } from "@/lib/supabase/server";
+import { getHkItems } from "@/lib/sheets/queries";
+import type { Classification, Department, Executor, JobKind, JobStatus, MrStatus } from "./model";
+
+export const ENGINEERING_BUCKET = "engineering-files";
+
+export interface EngAccess {
+  schemaReady: boolean;
+  isAdmin: boolean;
+  canCreateWo: boolean;
+  canEngineer: boolean;
+  canView: boolean;
+}
+
+export interface EngJob {
+  id: string;
+  kind: JobKind;
+  number: string;
+  job_date: string;
+  department: Department | null;
+  location: string;
+  title: string;
+  details: string | null;
+  classification: Classification | null;
+  requested_by: string | null;
+  drawing_code: string | null;
+  dimension: string | null;
+  status: JobStatus;
+  executor: Executor | null;
+  due_date: string | null;
+  completed_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  version: number;
+}
+
+export interface EngEvent {
+  id: string;
+  from_status: JobStatus | null;
+  to_status: JobStatus | null;
+  message: string;
+  username: string;
+  created_at: string;
+}
+
+export interface EngRabLine {
+  line_no: number;
+  section: string;
+  description: string;
+  specification: string | null;
+  volume: number;
+  unit: string;
+  unit_price: number;
+}
+
+export interface EngMrLine {
+  line_no: number;
+  description: string;
+  art_no: string | null;
+  quantity: number;
+  unit: string;
+}
+
+export interface EngMr {
+  id: string;
+  number: string;
+  mr_date: string;
+  requested_by: string;
+  checked_by: string | null;
+  status: MrStatus;
+  approval_photo_path: string | null;
+  approved_at: string | null;
+  arrived_at: string | null;
+  created_at: string;
+  lines: EngMrLine[];
+  photoUrl: string | null;
+}
+
+export interface EngSpkLine {
+  line_no: number;
+  scope: string;
+  quantity: number;
+  unit: string;
+  unit_price: number;
+}
+
+export interface EngSpk {
+  id: string;
+  number: string;
+  spk_date: string;
+  vendor_name: string;
+  vendor_phone: string | null;
+  vendor_address: string | null;
+  work_title: string;
+  work_days: number;
+  payment_days: number;
+  bank_name: string | null;
+  bank_account: string | null;
+  bank_holder: string | null;
+  contact_person: string | null;
+  giver_name: string | null;
+  lines: EngSpkLine[];
+}
+
+export interface EngBapp {
+  id: string;
+  number: string;
+  completed_date: string;
+  work_done: string;
+  executor: Executor;
+  worker_name: string;
+  requester_signer: string | null;
+  engineering_signer: string | null;
+  photo_before_path: string | null;
+  photo_after_path: string | null;
+  photoBeforeUrl: string | null;
+  photoAfterUrl: string | null;
+}
+
+export interface EngStockUsage {
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  quantity: number;
+  movement_date: string;
+  created_by: string;
+}
+
+export interface EngJobDetail {
+  job: EngJob;
+  events: EngEvent[];
+  rabLines: EngRabLine[];
+  mrs: EngMr[];
+  spk: EngSpk | null;
+  bapp: EngBapp | null;
+  stockUsage: EngStockUsage[];
+}
+
+export interface EngStockItem {
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  stock_akhir: number;
+}
+
+const JOB_COLUMNS =
+  "id, kind, number, job_date, department, location, title, details, classification, requested_by, drawing_code, dimension, status, executor, due_date, completed_at, created_by, created_at, updated_at, version";
+
+const isMissingSchema = (err: { code?: string | null; message?: string | null } | null): boolean =>
+  !!err && (err.code === "42P01" || err.code === "PGRST205" || /eng_[a-z_]+.*(does not exist|could not find)/i.test(err.message ?? ""));
+
+/** Hak Engineering akun yang sedang masuk. Admin selalu penuh; tabel yang belum terpasang berarti tanpa akses. */
+export async function getEngAccess(user: { username: string; role: string; propertyId: string | null }): Promise<EngAccess> {
+  const isAdmin = user.role === "admin";
+  const none = { canCreateWo: false, canEngineer: false, canView: false };
+  if (!user.propertyId || !user.username) return { schemaReady: true, isAdmin, ...(isAdmin ? { canCreateWo: true, canEngineer: true, canView: true } : none) };
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("eng_user_access")
+    .select("can_create_wo, can_engineer, can_view")
+    .eq("property_id", user.propertyId)
+    .eq("username", user.username)
+    .maybeSingle();
+  if (error) {
+    if (isMissingSchema(error)) return { schemaReady: false, isAdmin, ...none };
+    throw new Error(`Hak akses Engineering gagal dibaca: ${error.message}`);
+  }
+  if (isAdmin) return { schemaReady: true, isAdmin, canCreateWo: true, canEngineer: true, canView: true };
+  const row = data as { can_create_wo: boolean; can_engineer: boolean; can_view: boolean } | null;
+  if (!row) return { schemaReady: true, isAdmin, ...none };
+  return {
+    schemaReady: true,
+    isAdmin,
+    canCreateWo: row.can_create_wo,
+    canEngineer: row.can_engineer,
+    canView: row.can_view || row.can_create_wo || row.can_engineer,
+  };
+}
+
+export async function listJobs(propertyId: string): Promise<EngJob[]> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("eng_jobs")
+    .select(JOB_COLUMNS)
+    .eq("property_id", propertyId)
+    .order("created_at", { ascending: false })
+    .limit(1000);
+  if (error) throw new Error(`Daftar pekerjaan Engineering gagal dibaca: ${error.message}`);
+  return (data ?? []) as EngJob[];
+}
+
+async function signedUrls(paths: (string | null)[]): Promise<Map<string, string>> {
+  const wanted = [...new Set(paths.filter((p): p is string => Boolean(p)))];
+  const out = new Map<string, string>();
+  if (wanted.length === 0) return out;
+  const { data, error } = await createAdminClient().storage.from(ENGINEERING_BUCKET).createSignedUrls(wanted, 60 * 60);
+  if (error) throw new Error(`Foto Engineering gagal dibuka: ${error.message}`);
+  for (const row of data ?? []) if (row.path && row.signedUrl) out.set(row.path, row.signedUrl);
+  return out;
+}
+
+const num = (v: unknown): number => Number(v ?? 0);
+
+export async function getJobDetail(propertyId: string, id: string): Promise<EngJobDetail | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  const supabase = await createClient();
+  const { data: job, error } = await supabase.from("eng_jobs").select(JOB_COLUMNS).eq("property_id", propertyId).eq("id", id).maybeSingle();
+  if (error) throw new Error(`Pekerjaan gagal dibaca: ${error.message}`);
+  if (!job) return null;
+
+  const [events, rab, mrs, spk, bapp, usage] = await Promise.all([
+    supabase.from("eng_job_events").select("id, from_status, to_status, message, username, created_at").eq("job_id", id).order("created_at", { ascending: true }),
+    supabase.from("eng_rab_lines").select("line_no, section, description, specification, volume, unit, unit_price").eq("job_id", id).order("line_no"),
+    supabase
+      .from("eng_material_requests")
+      .select("id, number, mr_date, requested_by, checked_by, status, approval_photo_path, approved_at, arrived_at, created_at, eng_mr_lines(line_no, description, art_no, quantity, unit)")
+      .eq("job_id", id)
+      .order("created_at"),
+    supabase
+      .from("eng_spk")
+      .select("id, number, spk_date, vendor_name, vendor_phone, vendor_address, work_title, work_days, payment_days, bank_name, bank_account, bank_holder, contact_person, giver_name, eng_spk_lines(line_no, scope, quantity, unit, unit_price)")
+      .eq("job_id", id)
+      .maybeSingle(),
+    supabase
+      .from("eng_bapp")
+      .select("id, number, completed_date, work_done, executor, worker_name, requester_signer, engineering_signer, photo_before_path, photo_after_path")
+      .eq("job_id", id)
+      .maybeSingle(),
+    supabase.from("eng_stock_usage").select("item_code, item_name, unit, quantity, movement_date, created_by").eq("job_id", id).order("created_at"),
+  ]);
+  const firstError = events.error ?? rab.error ?? mrs.error ?? spk.error ?? bapp.error ?? usage.error;
+  if (firstError) throw new Error(`Detail pekerjaan gagal dibaca: ${firstError.message}`);
+
+  type MrRow = Omit<EngMr, "lines" | "photoUrl"> & { eng_mr_lines: EngMrLine[] };
+  type SpkRow = Omit<EngSpk, "lines"> & { eng_spk_lines: EngSpkLine[] };
+  const mrRows = (mrs.data ?? []) as MrRow[];
+  const bappRow = bapp.data as Omit<EngBapp, "photoBeforeUrl" | "photoAfterUrl"> | null;
+  const urls = await signedUrls([
+    ...mrRows.map((m) => m.approval_photo_path),
+    bappRow?.photo_before_path ?? null,
+    bappRow?.photo_after_path ?? null,
+  ]);
+  const spkRow = spk.data as SpkRow | null;
+
+  return {
+    job: job as EngJob,
+    events: (events.data ?? []) as EngEvent[],
+    rabLines: ((rab.data ?? []) as EngRabLine[]).map((l) => ({ ...l, volume: num(l.volume), unit_price: num(l.unit_price) })),
+    mrs: mrRows.map(({ eng_mr_lines, ...m }) => ({
+      ...m,
+      lines: [...(eng_mr_lines ?? [])].sort((a, b) => a.line_no - b.line_no).map((l) => ({ ...l, quantity: num(l.quantity) })),
+      photoUrl: m.approval_photo_path ? (urls.get(m.approval_photo_path) ?? null) : null,
+    })),
+    spk: spkRow
+      ? (({ eng_spk_lines, ...s }) => ({
+          ...s,
+          lines: [...(eng_spk_lines ?? [])]
+            .sort((a, b) => a.line_no - b.line_no)
+            .map((l) => ({ ...l, quantity: num(l.quantity), unit_price: num(l.unit_price) })),
+        }))(spkRow)
+      : null,
+    bapp: bappRow
+      ? {
+          ...bappRow,
+          photoBeforeUrl: bappRow.photo_before_path ? (urls.get(bappRow.photo_before_path) ?? null) : null,
+          photoAfterUrl: bappRow.photo_after_path ? (urls.get(bappRow.photo_after_path) ?? null) : null,
+        }
+      : null,
+    stockUsage: ((usage.data ?? []) as EngStockUsage[]).map((u) => ({ ...u, quantity: num(u.quantity) })),
+  };
+}
+
+/** Barang gudang Engineering bulan berjalan yang masih ada stoknya (sumber sama dengan Daily Inventory). */
+export async function getEngStockItems(propertyId: string, todayIso: string): Promise<EngStockItem[]> {
+  const month = `${todayIso.slice(0, 7)}-01`;
+  const items = await getHkItems(propertyId, "eng");
+  return items
+    .filter((i) => i.period_month === month && (i.stock_akhir ?? 0) > 0)
+    .map((i) => ({ item_code: i.item_code, item_name: i.item_name, unit: i.unit, stock_akhir: Number(i.stock_akhir ?? 0) }))
+    .sort((a, b) => a.item_name.localeCompare(b.item_name, "id-ID"));
+}
+
+export interface EngAccessRow {
+  username: string;
+  can_create_wo: boolean;
+  can_engineer: boolean;
+  can_view: boolean;
+}
+
+/** Semua baris hak Engineering properti ini (hanya admin yang bisa membaca semuanya). */
+export async function listEngAccess(propertyId: string): Promise<{ rows: EngAccessRow[]; schemaReady: boolean }> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("eng_user_access")
+    .select("username, can_create_wo, can_engineer, can_view")
+    .eq("property_id", propertyId);
+  if (error) {
+    if (isMissingSchema(error)) return { rows: [], schemaReady: false };
+    throw new Error(`Hak akses Engineering gagal dibaca: ${error.message}`);
+  }
+  return { rows: (data ?? []) as EngAccessRow[], schemaReady: true };
+}

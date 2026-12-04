@@ -58,3 +58,18 @@ describe("visibleNavItems", () => {
     expect(item?.icon).toBeDefined();
   });
 });
+
+describe("Engineering menu (owner, 5 Dec 2026)", () => {
+  it("appears under Daily Inventory only for accounts with Engineering access", () => {
+    expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false }).map((i) => i.href)).not.toContain("/engineering");
+    const withEng = visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, showEngineering: true }).map((i) => i.href);
+    expect(withEng.indexOf("/engineering")).toBe(withEng.indexOf("/data-sheets") + 1);
+  });
+
+  it("gives Devita (Daily Inventory only) Daily Inventory and Engineering, nothing else", () => {
+    expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, showEngineering: true }).map((i) => i.href)).toEqual([
+      "/data-sheets",
+      "/engineering",
+    ]);
+  });
+});

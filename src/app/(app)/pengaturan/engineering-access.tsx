@@ -1,0 +1,110 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { setEngUserAccess, type EngActionResult } from "@/lib/actions/engineering";
+import type { EngAccessRow } from "@/lib/engineering/queries";
+
+type Flags = { canCreateWo: boolean; canEngineer: boolean; canView: boolean };
+
+const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
+  { key: "canCreateWo", label: "Buat WO", hint: "Petugas input WO dari departemen" },
+  { key: "canEngineer", label: "Engineering", hint: "Terima WO, pakai stok, MR, RAB, SPK, BAPP" },
+  { key: "canView", label: "Lihat progres", hint: "Misalnya GM dan direksi" },
+];
+
+function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
+  const [flags, setFlags] = useState<Flags>(initial);
+  const [saved, setSaved] = useState<Flags>(initial);
+  const [result, setResult] = useState<EngActionResult | null>(null);
+  const [pending, startTransition] = useTransition();
+  const dirty = COLUMNS.some((c) => flags[c.key] !== saved[c.key]);
+
+  return (
+    <tr className="border-b border-slate-100 last:border-0">
+      <td className="px-3 py-2.5 font-medium text-slate-900">
+        {username}
+        {isAdmin && <span className="ml-2 text-sm font-normal text-slate-500">(admin, selalu penuh)</span>}
+      </td>
+      {COLUMNS.map((c) => (
+        <td key={c.key} className="px-3 py-2.5 text-center">
+          <input
+            type="checkbox"
+            aria-label={`${c.label} untuk ${username}`}
+            checked={isAdmin || flags[c.key]}
+            disabled={isAdmin || pending}
+            onChange={(e) => setFlags((f) => ({ ...f, [c.key]: e.target.checked }))}
+            className="h-5 w-5 accent-navy-800"
+          />
+        </td>
+      ))}
+      <td className="px-3 py-2.5">
+        {!isAdmin && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!dirty || pending}
+              onClick={() =>
+                startTransition(async () => {
+                  const res = await setEngUserAccess({ username, ...flags });
+                  setResult(res);
+                  if (res.ok) setSaved(flags);
+                })
+              }
+              className="h-9 rounded-lg border border-slate-300 px-3 text-base font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+            >
+              {pending ? "Menyimpan..." : "Simpan"}
+            </button>
+            {result && <span className={result.ok ? "text-sm text-emerald-700" : "text-sm text-red-700"}>{result.ok ? "Tersimpan" : result.error}</span>}
+          </div>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+export function EngineeringAccessSettings({
+  users,
+  rows,
+}: {
+  users: { username: string; role: string }[];
+  rows: EngAccessRow[];
+}) {
+  const byName = new Map(rows.map((r) => [r.username, r]));
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h2 className="text-xl font-semibold text-slate-900">Hak akses Engineering</h2>
+      <p className="mt-1 text-base text-slate-600">Atur siapa yang boleh membuat WO, mengerjakan langkah Engineering, atau hanya melihat progres.</p>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full min-w-[640px] text-left text-base">
+          <thead>
+            <tr className="border-b border-slate-200 text-sm text-slate-600">
+              <th className="px-3 py-2 font-semibold">Pengguna</th>
+              {COLUMNS.map((c) => (
+                <th key={c.key} className="px-3 py-2 text-center font-semibold">
+                  {c.label}
+                  <span className="block text-xs font-normal text-slate-500">{c.hint}</span>
+                </th>
+              ))}
+              <th className="px-3 py-2">
+                <span className="sr-only">Simpan</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((u) => {
+              const r = byName.get(u.username);
+              return (
+                <AccessRow
+                  key={u.username}
+                  username={u.username}
+                  isAdmin={u.role === "admin"}
+                  initial={{ canCreateWo: r?.can_create_wo ?? false, canEngineer: r?.can_engineer ?? false, canView: r?.can_view ?? false }}
+                />
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}

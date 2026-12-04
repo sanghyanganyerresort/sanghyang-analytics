@@ -52,13 +52,15 @@ export function IconRail({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  showEngineering = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  showEngineering?: boolean;
 }) {
   const pathname = usePathname();
-  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly });
+  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly, showEngineering });
   return (
     <nav
       aria-label="Menu utama"
