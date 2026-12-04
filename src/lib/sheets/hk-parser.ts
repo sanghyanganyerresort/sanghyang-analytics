@@ -213,7 +213,10 @@ function parseStockTab(
       stockAkhir,
       averagePrice,
       lastPrice: p?.last != null ? p.last / pieces : null,
-      stockValue: stockAkhir !== null && averagePrice !== null ? stockAkhir * averagePrice : null,
+      stockValue:
+        stockAkhir !== null && stockAkhir >= 0 && averagePrice !== null && averagePrice >= 0
+          ? stockAkhir * averagePrice
+          : null,
     });
   }
 

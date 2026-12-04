@@ -11,9 +11,8 @@ import { CACHE_TAGS, CACHE_TTL } from "../cache/tags";
 import { db } from "../db";
 import { galleryPhotosOf, isShownPhoto, SANGHYANG_OUTLETS, slug, type GalleryPhoto, type GalleryPlace, type PlaceGroup, type SanghyangOutlet } from "./competitor-gallery";
 import { parseCompsetRole, type CompsetRole } from "./compset";
-import { isOutletKey, SOCIAL_POST_CATEGORY } from "./outlet-filters";
-import { pickInstagramFallbackPhotos, type InstagramFallbackPost } from "./place-specs";
-import { OWN_SOCIAL_POST_CATEGORY } from "./promo-radar";
+import { isOutletKey } from "./outlet-filters";
+import { loadBoundedInstagramFallbackPosts, pickInstagramFallbackPhotos } from "./place-specs";
 
 export interface OutletGalleryPlace extends GalleryPlace {
   role: CompsetRole | "sanghyang";
@@ -75,24 +74,7 @@ export const loadGalleryByOutlet = cache(async (): Promise<Record<SanghyangOutle
         }
       }
 
-      const igPostsByComp = new Map<string, InstagramFallbackPost[]>();
-      if (needIgFallbackIds.length > 0) {
-        const igRows = await db.competitorPromotion.findMany({
-          where: {
-            competitorId: { in: needIgFallbackIds },
-            category: { in: [SOCIAL_POST_CATEGORY, OWN_SOCIAL_POST_CATEGORY] },
-            sourceUrl: { contains: "instagram.com" },
-          },
-          orderBy: { capturedAt: "desc" },
-          select: { id: true, competitorId: true, title: true, description: true, sourceUrl: true, imageUrl: true, capturedAt: true },
-        });
-        for (const p of igRows) {
-          if (!p.sourceUrl) continue;
-          const list = igPostsByComp.get(p.competitorId) ?? [];
-          list.push({ id: p.id, title: p.title, description: p.description, sourceUrl: p.sourceUrl, imageUrl: p.imageUrl, capturedAt: p.capturedAt });
-          igPostsByComp.set(p.competitorId, list);
-        }
-      }
+      const igPostsByComp = await loadBoundedInstagramFallbackPosts(needIgFallbackIds);
 
       const build = (row: (typeof rows)[number], outlet: SanghyangOutlet | "all"): OutletGalleryPlace => {
         const placeId = row.placeId ?? slug(row.name);

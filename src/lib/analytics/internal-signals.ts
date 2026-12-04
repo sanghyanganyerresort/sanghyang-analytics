@@ -246,6 +246,7 @@ async function computeInternalOutletSignals(
             select max(movement_date)::text as max_mov_day
             from public.sheet_hk_movements
             where property_id = ${propertyId}::uuid
+              and store in ('hk', 'main', 'bev', 'eng')
               and period_month = ${currMonthDate}::date
               and movement_date <= ${asOfDay}::date
           `
@@ -253,6 +254,7 @@ async function computeInternalOutletSignals(
             select max(movement_date)::text as max_mov_day
             from public.sheet_hk_movements
             where property_id = ${propertyId}::uuid
+              and store in ('hk', 'main', 'bev', 'eng')
               and period_month = ${currMonthDate}::date
           `,
     ]);
@@ -264,7 +266,7 @@ async function computeInternalOutletSignals(
     const purchasePrev = samePeriodLastMonth(purchaseCurrStart, purchaseCurrEnd);
 
     const maxMovDay = invBoundsRow[0]?.max_mov_day ?? null;
-    const invEnd = asOfDay ?? (maxMovDay && maxMovDay > currEnd ? maxMovDay : currEnd);
+    const invEnd = maxMovDay && maxMovDay > currEnd ? maxMovDay : currEnd;
     const invPrev = samePeriodLastMonth(currStart, invEnd);
     const invPrevMonthDate = `${invPrev.start.slice(0, 7)}-01`;
 
@@ -459,6 +461,7 @@ async function computeInternalOutletSignals(
           stock_value::float8 as stock_value
         from public.sheet_hk_items
         where property_id = ${propertyId}::uuid
+          and store in ('hk', 'main', 'bev', 'eng')
           and period_month in (${currMonthDate}::date, ${invPrevMonthDate}::date)
       `,
       client.$queryRaw<(HkMovementRow & { store: StockStore })[]>`
@@ -473,6 +476,7 @@ async function computeInternalOutletSignals(
           location
         from public.sheet_hk_movements
         where property_id = ${propertyId}::uuid
+          and store in ('hk', 'main', 'bev', 'eng')
           and period_month in (${currMonthDate}::date, ${invPrevMonthDate}::date)
           and movement_date <= ${invEnd}::date
       `,

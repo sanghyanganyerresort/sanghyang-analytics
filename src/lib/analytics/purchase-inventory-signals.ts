@@ -163,7 +163,7 @@ function computeStoreConsumptionBreakdown(
   for (const m of movementsInPeriod) {
     if (!m.qty_out || m.qty_out <= 0) continue;
     const price = priceMap.get(m.item_code);
-    if (price === null || price === undefined) continue;
+    if (price === null || price === undefined || price < 0) continue;
     for (const { key, label, share } of sharesFn(m.location)) {
       const cost = m.qty_out * price * share;
       if (movedIntoHkCodes && label === "HK" && movedIntoHkCodes.has(m.item_code)) {

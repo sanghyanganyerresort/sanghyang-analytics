@@ -11,6 +11,7 @@ import {
   type CarryOverTargetItem,
 } from "./hk-web-input";
 import { downloadSheetXlsx, isOutletStore, sheetFileId, SHEET_SOURCES, tabKey, type SheetSource, type StockStore } from "./source";
+import { previousMonth } from "./month-name";
 import { parseOutletTab } from "./outlet-sheets";
 import { dropImplausibleValues, nameUnnamedStockTab, parseBeverageStore, priceTabRows, withPriceTab } from "./store-sheets";
 import { readWorkbookRows } from "./workbook-reader";
@@ -97,31 +98,118 @@ function hkMovementPayload(m: HkMonth) {
 interface PullContext {
   today: string;
   priceRows: SheetRow[] | null;
-  /** Workbooks already read in this pull: several outlet stores share one file. */
-  workbooks?: Map<string, Map<string, SheetRow[]>>;
+  /** Workbooks (including failed fetches) cached per fileId for this pull so shared files are fetched once. */
+  workbookPromises?: Map<string, Promise<Map<string, SheetRow[]>>>;
 }
 
 async function workbookRows(ctx: PullContext, fileId: string): Promise<Map<string, SheetRow[]>> {
-  ctx.workbooks ??= new Map();
-  const cached = ctx.workbooks.get(fileId);
-  if (cached) return cached;
-  const sheets = await readWorkbookRows(await downloadSheetXlsx(fileId), () => true);
-  ctx.workbooks.set(fileId, sheets);
-  return sheets;
+  ctx.workbookPromises ??= new Map();
+  let pending = ctx.workbookPromises.get(fileId);
+  if (!pending) {
+    pending = downloadSheetXlsx(fileId).then((buf) => readWorkbookRows(buf, () => true));
+    // Prevent unhandled rejection warnings when callers await later or skip on error.
+    pending.catch(() => {});
+    ctx.workbookPromises.set(fileId, pending);
+  }
+  return pending;
+}
+
+/**
+ * Resolves the pre-web archive month ("YYYY-MM") for undated single-tab sheets so that once a store
+ * transitions to web input (or on day 8+ when an archive tab has not moved on), pulls stay anchored
+ * to the archive month instead of colliding with or deleting prior months.
+ */
+export function resolveArchiveAnchorMonth(
+  storedRows: ReadonlyArray<{ period_month: string; input_mode?: string }>,
+  store: StockStore,
+  today: string,
+): string | null {
+  const webMonths = storedRows
+    .filter((r) => r.input_mode === "web")
+    .map((r) => String(r.period_month).slice(0, 7))
+    .sort();
+  const sheetMonths = storedRows
+    .filter((r) => r.input_mode !== "web")
+    .map((r) => String(r.period_month).slice(0, 7))
+    .sort();
+
+  if (webMonths.length > 0) {
+    const earliestWeb = webMonths[0];
+    const latestSheetBeforeWeb = [...sheetMonths].reverse().find((m) => m < earliestWeb);
+    return latestSheetBeforeWeb ?? previousMonth(earliestWeb);
+  }
+
+  const todayMonth = today.slice(0, 7);
+  if (isOutletStore(store)) {
+    const latestArchive = [...sheetMonths].reverse().find((m) => m < todayMonth);
+    if (latestArchive) return latestArchive;
+  }
+  return null;
+}
+
+export function monthContentHash(m: HkMonth): string {
+  return sha256({ s: m.sheetName, i: m.items, mv: m.movements, w: m.warnings });
+}
+
+/**
+ * Parses a store workbook against stored month metadata and prevents untouched undated single-tab
+ * archives (e.g. tab LH / Sheet1 whose calendar clock crossed day 25+) from fabricating duplicate
+ * future months when the spreadsheet content is byte-for-byte identical to the latest stored archive.
+ */
+export function parseStoreForSync(
+  store: StockStore,
+  sheets: Map<string, SheetRow[]>,
+  ctx: Pick<PullContext, "today" | "priceRows">,
+  storedRows: ReadonlyArray<{ period_month: string; content_hash: string; input_mode?: string }>,
+): { parsed: HkParseResult; undated: boolean; hashes: Map<string, string> } {
+  const anchorArchiveMonth = resolveArchiveAnchorMonth(storedRows, store, ctx.today);
+  const { parsed: rawParsed, undated } = parseStore(store, sheets, ctx, anchorArchiveMonth);
+  let parsed = dropImplausibleValues(rawParsed);
+
+  const hasWebMonth = storedRows.some((r) => r.input_mode === "web");
+  const sheetRowsSorted = storedRows
+    .filter((r) => r.input_mode !== "web")
+    .sort((a, b) => String(a.period_month).localeCompare(String(b.period_month)));
+  const latestSheetRow = sheetRowsSorted[sheetRowsSorted.length - 1];
+
+  if (undated && !hasWebMonth && latestSheetRow && parsed.months.length === 1) {
+    const latestMonth = String(latestSheetRow.period_month).slice(0, 7);
+    if (parsed.months[0].month > latestMonth) {
+      const anchored = dropImplausibleValues(parseStore(store, sheets, ctx, latestMonth).parsed);
+      if (anchored.months.length === 1 && monthContentHash(anchored.months[0]) === latestSheetRow.content_hash) {
+        parsed = anchored;
+      }
+    }
+  }
+
+  const hashes = new Map(parsed.months.map((m) => [m.month, monthContentHash(m)]));
+  return { parsed, undated, hashes };
 }
 
 /** Reads one stock sheet into month tabs; Main Store, Engineering and the beverage store differ from HK (store-sheets.ts). */
-function parseStore(store: StockStore, sheets: Map<string, SheetRow[]>, ctx: PullContext): HkParseResult {
+function parseStore(
+  store: StockStore,
+  sheets: Map<string, SheetRow[]>,
+  ctx: PullContext,
+  anchorArchiveMonth: string | null,
+): { parsed: HkParseResult; undated: boolean } {
   if (isOutletStore(store)) {
     const wanted = SHEET_SOURCES.find((s) => s.source === store)!.tab!;
     const entry = [...sheets].find(([name]) => tabKey(name) === tabKey(wanted));
     if (!entry) throw new Error(`Tab "${wanted}" tidak ditemukan di sheet. Tab yang ada: ${[...sheets.keys()].join(", ")}.`);
-    return parseOutletTab(entry[0], entry[1], ctx.today);
+    const result = parseOutletTab(entry[0], entry[1], ctx.today, { anchorArchiveMonth });
+    return { parsed: result, undated: Boolean(result.undated) };
   }
-  if (store === "bev") return parseBeverageStore(sheets, ctx.today);
-  const named = store === "hk" ? { sheets, warnings: [] } : nameUnnamedStockTab(sheets, ctx.today);
+  if (store === "bev") {
+    const result = parseBeverageStore(sheets, ctx.today, anchorArchiveMonth);
+    return { parsed: result, undated: Boolean(result.undated) };
+  }
+  const named = store === "hk" ? { sheets, warnings: [] } : nameUnnamedStockTab(sheets, ctx.today, anchorArchiveMonth);
   const parsed = parseHkWorkbook(store === "eng" ? withPriceTab(named.sheets, ctx.priceRows) : named.sheets);
-  return { ...parsed, warnings: [...named.warnings, ...parsed.warnings] };
+  return {
+    parsed: { ...parsed, warnings: [...named.warnings, ...parsed.warnings] },
+    undated: named.warnings.length > 0,
+  };
 }
 
 export interface OpeningCarryOverSummary {
@@ -281,7 +369,10 @@ async function carryOverSheetClosingToWebOpening(
           stock_akhir: item.stock_awal,
           average_price: item.average_price,
           last_price: item.last_price,
-          stock_value: item.average_price !== null ? item.stock_awal * item.average_price : null,
+          stock_value:
+            item.average_price !== null && item.average_price >= 0 && item.stock_awal >= 0
+              ? item.stock_awal * item.average_price
+              : null,
           version: 1,
         })),
       );
@@ -388,12 +479,9 @@ async function syncStore(
   const sheets = await workbookRows(ctx, fileId);
   // Engineering has no VHP price tab: it borrows the first one met (HK, then Main Store).
   if (!ctx.priceRows) ctx.priceRows = priceTabRows(sheets);
-  const parsed = dropImplausibleValues(parseStore(store, sheets, ctx));
-  const hashes = new Map(
-    parsed.months.map((m) => [m.month, sha256({ s: m.sheetName, i: m.items, mv: m.movements, w: m.warnings })]),
-  );
 
-  // Baca juga input_mode agar bulan mode 'web' (misal Desember 2026) tidak pernah dianggap berubah/dihapus oleh tarikan sheet.
+  // Baca bulan tersimpan & input_mode lebih dulu agar tab tak bertanggal (SG Bev, Bistro, Bar, DBC, LH, Sheet1)
+  // tetap berjangkar ke bulan arsip sebelum mode web, dan bulan mode 'web' tidak pernah ditimpa/dihapus.
   let storedRows: Array<{ period_month: string; content_hash: string; input_mode?: string }> = [];
   const storedWithMode = await admin
     .from("sheet_hk_months")
@@ -416,6 +504,8 @@ async function syncStore(
     storedRows = (storedWithMode.data ?? []) as typeof storedRows;
   }
 
+  const { parsed, undated, hashes } = parseStoreForSync(store, sheets, ctx, storedRows);
+
   const webMonths = new Set(
     storedRows.filter((r) => r.input_mode === "web").map((r) => String(r.period_month).slice(0, 7)),
   );
@@ -425,16 +515,16 @@ async function syncStore(
       .map((r) => [String(r.period_month).slice(0, 7), r.content_hash]),
   );
 
-  // Bulan yang sudah dikelola di web tidak pernah ditimpa; begitu ada bulan web, arsip bulan sheet lama juga tidak pernah dihapus.
+  // Bulan yang sudah dikelola di web tidak pernah ditimpa; begitu ada bulan web atau tab tunggal tak bertanggal
+  // bergeser bulan, arsip bulan sheet lama juga tidak pernah dihapus.
   const sheetParsedMonths = parsed.months.filter((m) => !webMonths.has(m.month));
   const sheetParsedSet = new Set(sheetParsedMonths.map((m) => m.month));
   const changed = sheetParsedMonths.filter((m) => storedSheetHash.get(m.month) !== hashes.get(m.month));
-  const removed =
-    webMonths.size > 0 ? [] : [...storedSheetHash.keys()].filter((month) => !sheetParsedSet.has(month));
-  const presentMonths =
-    webMonths.size > 0
-      ? [...new Set([...storedSheetHash.keys(), ...sheetParsedMonths.map((m) => m.month)])]
-      : sheetParsedMonths.map((m) => m.month);
+  const preserveArchives = webMonths.size > 0 || undated;
+  const removed = preserveArchives ? [] : [...storedSheetHash.keys()].filter((month) => !sheetParsedSet.has(month));
+  const presentMonths = preserveArchives
+    ? [...new Set([...storedSheetHash.keys(), ...sheetParsedMonths.map((m) => m.month)])]
+    : sheetParsedMonths.map((m) => m.month);
 
   if (changed.length > 0 || removed.length > 0) {
     const { error } = await admin.rpc("apply_store_months", {

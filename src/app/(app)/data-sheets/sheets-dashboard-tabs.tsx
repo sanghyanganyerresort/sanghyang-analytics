@@ -67,6 +67,7 @@ const STORE_SPLIT_NOTE = 'Tujuan yang ditulis gabung (misal "kicen5,sg1") dibagi
 /** The Google Sheets: HK, the other stock sheets, and DML, one tab each. */
 export function SheetsDashboardTabs({
   initialTab = "hk",
+  initialPart,
   allowHk = true,
   allowDml = true,
   canEdit = false,
@@ -89,6 +90,7 @@ export function SheetsDashboardTabs({
   stores = [],
 }: {
   initialTab?: string;
+  initialPart?: string;
   allowHk?: boolean;
   allowDml?: boolean;
   canEdit?: boolean;
@@ -128,7 +130,31 @@ export function SheetsDashboardTabs({
   const [groupPick, setGroupPick] = useState<Record<string, string>>(
     initialStore?.group ? { [initialStore.group.id]: initialStore.id } : {},
   );
-  const [partPick, setPartPick] = useState<Record<string, string>>({});
+  const basePart =
+    initialStore && initialPart && initialStore.parts?.some((p) => p.id === initialPart)
+      ? initialPart
+      : "";
+  const basePartKey = `${initialTab}|${basePart}`;
+  const [partState, setPartState] = useState<{ base: string; picks: Record<string, string> }>(() => ({
+    base: basePartKey,
+    picks: initialStore && basePart ? { [initialStore.id]: basePart } : {},
+  }));
+  const activePartPicks =
+    partState.base === basePartKey
+      ? partState.picks
+      : initialStore && basePart
+        ? { [initialStore.id]: basePart }
+        : {};
+  const pickPart = (storeId: string, nextPartId: string) =>
+    setPartState((cur) => {
+      const basePicks =
+        cur.base === basePartKey
+          ? cur.picks
+          : initialStore && basePart
+            ? { [initialStore.id]: basePart }
+            : {};
+      return { base: basePartKey, picks: { ...basePicks, [storeId]: nextPartId } };
+    });
   const tab = override && override.base === baseTab && tabs.some((t) => t.id === override.tab) ? override.tab : baseTab;
   const synced = (source: string) => states.find((s) => s.source === source)?.last_checked_at ?? null;
   const groupStores = stores.filter((s) => s.group?.id === tab);
@@ -136,14 +162,14 @@ export function SheetsDashboardTabs({
     groupStores.length > 0
       ? (groupStores.find((s) => s.id === groupPick[tab]) ?? groupStores[0])
       : stores.find((s) => s.id === tab);
-  const part = store?.parts?.find((p) => p.id === partPick[store.id]);
+  const part = store?.parts?.find((p) => p.id === activePartPicks[store.id]);
   const subButtons: { id: string; label: string; active: boolean; pick: () => void }[] =
     groupStores.length > 0
       ? groupStores.map((s) => ({ id: s.id, label: s.label, active: s.id === store?.id, pick: () => setGroupPick((g) => ({ ...g, [tab]: s.id })) }))
       : store?.parts
         ? [
-            { id: "", label: "Semua", active: !part, pick: () => setPartPick((p) => ({ ...p, [store.id]: "" })) },
-            ...store.parts.map((p) => ({ id: p.id, label: p.label, active: p.id === part?.id, pick: () => setPartPick((x) => ({ ...x, [store.id]: p.id })) })),
+            { id: "", label: "Semua", active: !part, pick: () => pickPart(store.id, "") },
+            ...store.parts.map((p) => ({ id: p.id, label: p.label, active: p.id === part?.id, pick: () => pickPart(store.id, p.id) })),
           ]
         : [];
 
@@ -201,7 +227,7 @@ export function SheetsDashboardTabs({
           </p>
         ) : (
           <HkSection
-            key={`${store.id}:${part?.id ?? ""}`}
+            key={store.id}
             store={isWebStockStore(store.id) ? store.id : "hk"}
             items={(part ?? store).items}
             movements={(part ?? store).movements ?? []}
@@ -210,7 +236,14 @@ export function SheetsDashboardTabs({
             months={store.months}
             activeMonth={store.activeMonth ?? null}
             tab={store.id}
-            short={store.group ? `${store.group.label} ${store.label}` : store.label}
+            partId={part?.id}
+            short={
+              part
+                ? `${store.label} ${part.label}`
+                : store.group
+                  ? `${store.group.label} ${store.label}`
+                  : store.label
+            }
             title={part ? `${store.title} · ${part.label}` : store.title}
             sheetName={store.sheetName}
             splitNote={store.freeTextDestinations ? STORE_SPLIT_NOTE : ""}

@@ -244,3 +244,33 @@ test("Backend C7: Endpoint GET /api/admin/scraping/status menolak tanpa login (4
   const jsonInvalid = await resInvalid.json();
   assert.ok(jsonInvalid.error.includes("tidak valid"));
 });
+
+test("Backend C7: getAllJobsStatusSummary mengenali target produksi pada pooler.supabase.com di Vercel tanpa ALLOW_PRODUCTION_WRITE", async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevDirectUrl = process.env.DIRECT_URL;
+  const prevAllow = process.env.ALLOW_PRODUCTION_WRITE;
+  const prevVercel = process.env.VERCEL;
+  try {
+    process.env.DATABASE_URL =
+      "postgresql://postgres.prodref:secret@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?pgbouncer=true";
+    delete process.env.DIRECT_URL;
+    delete process.env.ALLOW_PRODUCTION_WRITE;
+    process.env.VERCEL = "1";
+
+    const status = await getAllJobsStatusSummary();
+    assert.equal(
+      status.databaseTarget,
+      "produksi",
+      "Host pooler.supabase.com di Vercel harus terdeteksi sebagai target produksi meski ALLOW_PRODUCTION_WRITE kosong",
+    );
+  } finally {
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+    if (prevDirectUrl === undefined) delete process.env.DIRECT_URL;
+    else process.env.DIRECT_URL = prevDirectUrl;
+    if (prevAllow === undefined) delete process.env.ALLOW_PRODUCTION_WRITE;
+    else process.env.ALLOW_PRODUCTION_WRITE = prevAllow;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+  }
+});

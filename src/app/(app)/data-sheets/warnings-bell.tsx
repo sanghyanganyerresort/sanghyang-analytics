@@ -59,7 +59,7 @@ export function WarningsBell({ groups }: { groups: WarningGroup[] }) {
         <div
           role="dialog"
           aria-label="Daftar peringatan catatan sheet"
-          className="absolute right-0 z-40 mt-2 w-[min(92vw,28rem)] rounded-2xl border border-amber-200 bg-white p-4 shadow-xl"
+          className="max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:top-20 max-sm:w-auto sm:absolute sm:right-0 sm:w-[min(92vw,28rem)] z-40 mt-2 rounded-2xl border border-amber-200 bg-white p-4 shadow-xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
             <div className="flex items-center gap-2">

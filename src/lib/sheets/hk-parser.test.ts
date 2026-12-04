@@ -107,6 +107,18 @@ describe("parseHkWorkbook", () => {
     expect(m.movements).toEqual([]);
     expect(m.warnings).toEqual(expect.arrayContaining([expect.stringContaining("tanggal 29")]));
   });
+
+  it("leaves stockValue null when stockAkhir or averagePrice is negative", () => {
+    const negTab = rows([
+      ...HEADER,
+      [1107005, "Gula Sachet", "Pack", 250, 2, 0, 5, -3, null, 5, "Room"],
+      [3306213, "Acrylic 15 x 21cm", "Pcs", 1, 4, 0, 0, 4],
+    ]);
+    const m = parseHkWorkbook(new Map([["Nov 2026", negTab], ["Sheet2", priceTab]])).months[0];
+    expect(m.items[0].stockAkhir).toBe(-3);
+    expect(m.items[0].stockValue).toBeNull();
+    expect(m.stats.totalValue).toBe(4 * 24000);
+  });
 });
 
 describe("piecesCounted", () => {

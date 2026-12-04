@@ -1175,3 +1175,36 @@ COMMIT;
 
 
 
+
+---
+
+## Tambahan 4 Des 2026: Audit Daily Inventory (`0096`) dan Penjagaan Nilai Rupiah Stok Minus (`0097`)
+
+> [!NOTE]
+> **Status 4 Des 2026:**
+> - Migrasi `0096_daily_inventory_outlet_stores.sql` telah terpasang di produksi (3 Des 2026, ledger `20261203000500`) dan disinkronkan ke PostgreSQL lokal (`127.0.0.1:55432`).
+> - Migrasi `0097_negative_stock_value_guard.sql` telah diterapkan dan diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`), **menunggu penerapan pemilik ke Supabase produksi (`omuqbpxierdlfjascngz`)**.
+> - Variabel lingkungan `GOOGLE_SHEET_FNB_ID` wajib ditambahkan di Vercel, `.env.local`, dan `.env.development.local` (ID workbook Google Sheets F&B yang berisi tab Kitchen, SG Food, SG Bev, dan Bistro).
+
+### 1. Ringkasan perbaikan audit
+
+- **Migrasi `supabase/migrations/0097_negative_stock_value_guard.sql`**:
+  - Memperbarui `public.recalc_web_stock_month` dan `public.open_web_stock_month` agar `stock_value` bernilai `NULL` bila `stock_akhir < 0` atau `average_price < 0` (selaras dengan aturan `outlet-sheets.ts` agar baris stok minus seperti Minyak Goreng `-3360,86` atau Tequila `-1` tidak menyuntikkan nilai rupiah negatif ke bulan web Desember maupun `sheet_hk_months.total_value`).
+  - Membersihkan baris bulan mode `web` yang sudah terlanjur memiliki `stock_value < 0` dan menghitung ulang `sheet_hk_months.total_value` secara idempoten.
+- **Lapisan aplikasi (`sync.ts`, `outlet-sheets.ts`, `store-sheets.ts`, `hk-parser.ts`, `source.ts`, `data-sheets/*`, `internal-signals.ts`, `purchase-inventory-signals.ts`)**:
+  - Menjangkarkan tab Google Sheets tak bertanggal (SG Beverage, Bistro, Bar, DBC, LH, Main/Eng) ke bulan arsip sebelum mode web, mencegah duplikasi bulan Desember/Januari dari tab tak tersentuh (verifikasi identitas hash `parseStoreForSync` + `guardFarFuture`), menjaga tab outlet kosong tak bertanggal (`BISTRO-2026- bistro`) selalu terbaca sebagai bulan sebelumnya di seluruh tanggal kalender 1–31 (termasuk 28–31 Des dan 28 Feb) agar tidak mengunci bulan berjalan, membaca seluruh tab LH bernama bulan di `parseBeverageStore` (terurut kronologis dengan penjagaan duplikat bulan dan `undated = false` hanya bila seluruh tab LH bernama bulan valid), serta mencegah penghapusan arsip bulan lalu atau penguncian bulan berjalan.
+  - Menyaring kolom tanggal lintas bulan di `outlet-sheets.ts`, mensyaratkan mayoritas kolom bertanggal di `majorityDatedMonth`, menyaring baris subheader `barLayout` agar barang pertama tidak tertelan pada layout 1-subheader, memecah multi-lokasi web (`&`) pada `outletDestinationShares`, menjaga konsistensi larangan harga/stok minus di `hk-parser.ts`, `usageByLocation`, `Summary.topItems`, dan `purchase-inventory-signals.ts`, serta menghindari unduh ulang workbook gagal berulang kali dalam satu siklus sinkronisasi.
+  - Menjaga `view`, sinkronisasi URL `?part=`, reset halaman & pembersihan permanen konfirmasi stok minus (`pendingNegativeConfirm`) saat berpindah bagian `partScope` maupun mengganti tanggal input, menempelkan banner konfirmasi stok minus ke dalam bilah bawah `sticky bottom-0` agar selalu terlihat pada tabel panjang non-fullscreen, penanda draf di bagian Main Store lain, penutupan `Escape` terpisah untuk `Lainnya` vs Layar Penuh, memperbaiki sticky header tabel layar penuh, mencegah pemotongan menu `Lainnya`/popover di ponsel (termasuk `max-h-[75vh] max-sm:max-h-[min(75dvh,calc(100dvh-6.5rem))] overflow-y-auto` serta pembersihan hasil lama saat galat di `SyncButton`), serta menyaring seluruh kueri `internal-signals.ts` (termasuk `invBoundsRow` `max(movement_date)`) khusus ke 4 gudang departemen dan memastikan `invEnd` memakai `maxMovDay` di dalam `activeMonth` (tidak tertimpa `asOfDay` mentah lintas bulan).
+
+### 2. Langkah penerapan ke produksi (dijalankan pemilik)
+
+1. Tambahkan variabel `GOOGLE_SHEET_FNB_ID` di pengaturan proyek Vercel (Production & Preview) dan di berkas `.env.local` / `.env.development.local` bila ingin menarik tab Kitchen/SG/Bistro dari lokal.
+2. Terapkan `supabase/migrations/0097_negative_stock_value_guard.sql` lewat `apply_migration` Supabase dengan nama `0097_negative_stock_value_guard`.
+3. Verifikasi pasca-rollout di produksi (baca-saja):
+   ```sql
+   SELECT store, period_month, item_code, stock_akhir, average_price, stock_value
+   FROM public.sheet_hk_items
+   WHERE (stock_akhir < 0 OR average_price < 0 OR stock_value < 0)
+     AND stock_value IS NOT NULL;
+   -- Kriteria lulus: 0 baris untuk seluruh bulan mode web.
+   ```

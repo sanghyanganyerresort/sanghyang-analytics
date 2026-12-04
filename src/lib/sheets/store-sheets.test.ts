@@ -117,6 +117,52 @@ describe("parseBeverageStore (tab LH)", () => {
       { itemCode: "2200001", day: 2, date: "2026-11-02", qtyIn: null, qtyOut: 528, location: "DBC" },
     ]);
     expect(m.warnings.join(" ")).toContain('Tab "LH" tidak bernama bulan');
+    expect(r.undated).toBe(true);
+  });
+  it("menandai tab gudang minuman bernama bulan valid sebagai undated=false tanpa peringatan nama tab", () => {
+    const r = parseBeverageStore(new Map([["Des 2026", lh]]), "2026-12-10");
+    expect(r.undated).toBe(false);
+    expect(r.months[0].month).toBe("2026-12");
+    expect(r.months[0].warnings.some((w) => w.includes("tidak bernama bulan"))).toBe(false);
+  });
+  it("membaca seluruh tab LH bernama bulan (terurut kronologis) agar tidak ada bulan yang hilang/terhapus di syncStore", () => {
+    const rReverse = parseBeverageStore(
+      new Map([
+        ["Des 2026", lh],
+        ["Nov 2026", lh],
+      ]),
+      "2026-12-10",
+    );
+    expect(rReverse.undated).toBe(false);
+    expect(rReverse.months.map((m) => m.month)).toEqual(["2026-11", "2026-12"]);
+
+    // Campuran tab bernama bulan dan tab LH tak bernama bulan menandai undated=true agar arsip tetap terlindungi.
+    const lhDec5 = [
+      row(1, ["Art No", "Description", "D-Unit", "Cont", "SAW", "Total IN", "Total TF", "SAK", "IN", 5]),
+      row(2, [null, null, null, null, null, null, null, null, null, "Transfer"]),
+      row(3, [null, null, null, null, null, null, null, null, null, "BAR", "DBC", "SG", "Bistro"]),
+      row(5, [2200001, "Air Mineral 330 Ml", "Carton", 1333, 96, 10, 4, 102, 10, 4]),
+    ];
+    const rMixed = parseBeverageStore(
+      new Map([
+        ["Nov 2026", lh],
+        ["LH", lhDec5],
+      ]),
+      "2026-12-10",
+    );
+    expect(rMixed.undated).toBe(true);
+    expect(rMixed.months.map((m) => m.month)).toEqual(["2026-11", "2026-12"]);
+
+    // Dua tab LH yang mengarah ke bulan yang sama wajib ditolak secara eksplisit.
+    expect(() =>
+      parseBeverageStore(
+        new Map([
+          ["Nov 2026", lh],
+          ["November 2026", lh],
+        ]),
+        "2026-12-10",
+      ),
+    ).toThrow(/sama-sama bulan 2026-11/);
   });
   it("says so when the LH tab is missing", () => {
     expect(() => parseBeverageStore(new Map([["DBC", lh.slice(0, 1)]]), "2026-11-26")).toThrow(/LH/);

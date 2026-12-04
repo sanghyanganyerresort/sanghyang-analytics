@@ -792,4 +792,193 @@ describe("HkDailyInput & WarningsBell", () => {
     expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Tambah Barang"))).toBeNull();
     expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Simpan Catatan"))).toBeNull();
   });
+
+  it("mereset halaman ke 1 dan menampilkan penanda draf di bagian lain saat berpindah partId Main Store", () => {
+    const foodItems = Array.from({ length: 55 }, (_, i) => ({
+      period_month: "2026-12-01",
+      item_code: `11${String(i + 1).padStart(5, "0")}`,
+      item_name: `Bahan Makanan ${String(i + 1).padStart(2, "0")}`,
+      unit: "Kg",
+      stock_awal: 10,
+      total_in: 0,
+      total_out: 0,
+      stock_akhir: 10,
+      average_price: 10000,
+      stock_value: 100000,
+    }));
+    const bevItems = Array.from({ length: 55 }, (_, i) => ({
+      period_month: "2026-12-01",
+      item_code: `22${String(i + 1).padStart(5, "0")}`,
+      item_name: `Minuman ${String(i + 1).padStart(2, "0")}`,
+      unit: "Btl",
+      stock_awal: 10,
+      total_in: 0,
+      total_out: 0,
+      stock_akhir: 10,
+      average_price: 15000,
+      stock_value: 150000,
+    }));
+    const meta = {
+      schemaReady: true,
+      monthModes: { "2026-12-01": "web" as const, "2026-11-01": "sheet" as const },
+      monthUpdatedAt: {},
+      itemVersions: {},
+      movementNotes: {},
+    };
+    const renderPart = (partId: string, items: typeof foodItems) => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "main",
+        storeShort: `Main Store ${partId}`,
+        tab: "main",
+        partId,
+        items,
+        movements: [],
+        months: ["2026-12-01", "2026-11-01"],
+        activeMonth: "2026-12-01",
+        webMeta: meta,
+        todayIso: "2026-12-04",
+        canEdit: true,
+      });
+    };
+
+    const treeFood1 = renderPart("makanan", foodItems);
+    // Isi draf pada barang pertama makanan dan pindah ke halaman 2.
+    const qtyInInput = findElement(
+      treeFood1,
+      (el) => el.type === "input" && el.props["aria-label"] === "Masuk Bahan Makanan 01",
+    );
+    expect(qtyInInput).not.toBeNull();
+    (qtyInInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "5" } });
+
+    const nextPageBtn = findElement(
+      treeFood1,
+      (el) => el.type === "button" && el.props["aria-label"] === "Halaman berikutnya",
+    );
+    expect(nextPageBtn).not.toBeNull();
+    (nextPageBtn!.props.onClick as () => void)();
+
+    const treeFoodPage2 = renderPart("makanan", foodItems);
+    expect(textOf(treeFoodPage2)).toContain("Menampilkan 51-55 dari 55 barang");
+
+    // Pindah ke Minuman tanpa remount: halaman kembali ke 1-50 dan penanda draf bagian lain tampil.
+    const treeBev = renderPart("minuman", bevItems);
+    const bevText = textOf(treeBev);
+    expect(bevText).toContain("Menampilkan 1-50 dari 55 barang");
+    expect(bevText).toContain("+1 draf di bagian lain");
+  });
+
+  it("mengikat konfirmasi stok minus (pendingNegativeConfirm) ke partScope sehingga tidak terbawa saat berpindah bagian Main Store", () => {
+    const foodItems = [
+      {
+        period_month: "2026-12-01",
+        item_code: "1100001",
+        item_name: "Beras Premium",
+        unit: "Kg",
+        stock_awal: 10,
+        total_in: 0,
+        total_out: 0,
+        stock_akhir: 10,
+        average_price: 15000,
+        stock_value: 150000,
+      },
+    ];
+    const bevItems = [
+      {
+        period_month: "2026-12-01",
+        item_code: "2200001",
+        item_name: "Air Mineral 600 Ml",
+        unit: "Btl",
+        stock_awal: 10,
+        total_in: 0,
+        total_out: 0,
+        stock_akhir: 10,
+        average_price: 5000,
+        stock_value: 50000,
+      },
+    ];
+    const allItems = [...foodItems, ...bevItems];
+    const meta = {
+      schemaReady: true,
+      monthModes: { "2026-12-01": "web" as const, "2026-11-01": "sheet" as const },
+      monthUpdatedAt: {},
+      itemVersions: {},
+      movementNotes: {},
+    };
+    const renderPart = (partId: string | undefined, items: typeof foodItems) => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "main",
+        storeShort: partId ? `Main Store ${partId}` : "Main Store",
+        tab: "main",
+        partId,
+        items,
+        movements: [],
+        months: ["2026-12-01", "2026-11-01"],
+        activeMonth: "2026-12-01",
+        webMeta: meta,
+        todayIso: "2026-12-04",
+        canEdit: true,
+      });
+    };
+
+    // Isi draf stok minus di bagian Minuman lebih dulu (belum menekan Simpan).
+    const treeBev1 = renderPart("minuman", bevItems);
+    const bevOut = findElement(treeBev1, (el) => el.type === "input" && el.props["aria-label"] === "Keluar Air Mineral 600 Ml");
+    (bevOut?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "20" } });
+    const treeBev2 = renderPart("minuman", bevItems);
+    const bevLoc = findElement(treeBev2, (el) => el.type === "select" && el.props["aria-label"] === "Lokasi pemakaian Air Mineral 600 Ml");
+    (bevLoc?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Kitchen" } });
+
+    // Pindah ke Makanan, isi draf stok minus, lalu klik Simpan untuk memunculkan konfirmasi stok minus.
+    const treeFood1 = renderPart("makanan", foodItems);
+    const foodOut = findElement(treeFood1, (el) => el.type === "input" && el.props["aria-label"] === "Keluar Beras Premium");
+    (foodOut?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "15" } });
+    const treeFood2 = renderPart("makanan", foodItems);
+    const foodLoc = findElement(treeFood2, (el) => el.type === "select" && el.props["aria-label"] === "Lokasi pemakaian Beras Premium");
+    (foodLoc?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Kitchen" } });
+
+    const treeFood3 = renderPart("makanan", foodItems);
+    const saveFoodBtn = findElement(treeFood3, (el) => el.type === "button" && textOf(el).includes("Simpan 1 Barang"));
+    expect(saveFoodBtn).not.toBeNull();
+    (saveFoodBtn?.props.onClick as () => void)();
+
+    const treeFoodConfirm = renderPart("makanan", foodItems);
+    expect(textOf(treeFoodConfirm)).toContain("Tetap Simpan (Stok Minus)");
+
+    // Di mode non-fullscreen, banner konfirmasi stok minus wajib berada di dalam bilah sticky bottom-0 agar selalu tampak tanpa gulir ke bawah 50 baris.
+    const stickyFooter = findElement(
+      treeFoodConfirm,
+      (el) => el.type === "div" && typeof el.props.className === "string" && el.props.className.includes("sticky bottom-0"),
+    );
+    expect(stickyFooter).not.toBeNull();
+    expect(textOf(stickyFooter)).toContain("Tetap Simpan (Stok Minus)");
+
+    // Pindah ke Minuman tanpa remount: banner konfirmasi dari Makanan tidak boleh terbawa ke Minuman.
+    const treeBevSwitched = renderPart("minuman", bevItems);
+    expect(textOf(treeBevSwitched)).not.toContain("Tetap Simpan (Stok Minus)");
+
+    // Kembali lagi ke Makanan: konfirmasi lama tidak boleh muncul kembali secara diam-diam.
+    const treeFoodReturned = renderPart("makanan", foodItems);
+    expect(textOf(treeFoodReturned)).not.toContain("Tetap Simpan (Stok Minus)");
+
+    // Pindah ke Semua (partId=undefined): banner konfirmasi juga tidak boleh terbawa.
+    const treeAllSwitched = renderPart(undefined, allItems);
+    expect(textOf(treeAllSwitched)).not.toContain("Tetap Simpan (Stok Minus)");
+
+    // Menekan Simpan di Minuman memunculkan konfirmasi khusus untuk Minuman, dan mengganti tanggal membatalkannya.
+    const treeBevAgain = renderPart("minuman", bevItems);
+    const saveBevBtn = findElement(treeBevAgain, (el) => el.type === "button" && textOf(el).includes("Simpan 1 Barang"));
+    expect(saveBevBtn).not.toBeNull();
+    (saveBevBtn?.props.onClick as () => void)();
+    const treeBevConfirm = renderPart("minuman", bevItems);
+    expect(textOf(treeBevConfirm)).toContain("Tetap Simpan (Stok Minus)");
+    expect(textOf(treeBevConfirm)).toContain("Air Mineral 600 Ml");
+
+    const prevDateBtn = findElement(treeBevConfirm, (el) => el.type === "button" && el.props["aria-label"] === "Tanggal sebelumnya");
+    expect(prevDateBtn).not.toBeNull();
+    (prevDateBtn?.props.onClick as () => void)();
+    const treeBevDateChanged = renderPart("minuman", bevItems);
+    expect(textOf(treeBevDateChanged)).not.toContain("Tetap Simpan (Stok Minus)");
+  });
 });

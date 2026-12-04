@@ -25,6 +25,7 @@ import {
 } from "@/lib/sheets/queries";
 import { isOutletStore, SHEET_SOURCES, type StockStore } from "@/lib/sheets/source";
 import { MAIN_STORE_PARTS, mainStorePart } from "@/lib/sheets/main-store-parts";
+import { outletDestinationShares } from "@/lib/sheets/outlet-sheets";
 import { storeDestinationShares } from "@/lib/sheets/store-sheets";
 import { SyncButton } from "./sync-button";
 import { AutoOpenWebMonths } from "./auto-open-web-months";
@@ -51,12 +52,6 @@ const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: 
   { store: "bistro", label: "Bistro", title: "Bistro", sheetName: "Google Sheets F&B, tab BISTRO-2026- bistro" },
   { store: "eng", label: "Engineering", title: "Engineering", sheetName: "Google Sheets Engineering" },
 ];
-
-/** Outlet opname rows already carry a plain destination (Pemakaian, Transfer, Terjual botol ...). */
-function outletDestinationShares(raw: string | null): { key: string; label: string; share: number }[] {
-  const label = raw?.trim() || "Tanpa tujuan";
-  return [{ key: label.toLowerCase(), label, share: 1 }];
-}
 
 const EMPTY_STORE_WEB_META: StoreWebMeta = {
   schemaReady: true,
@@ -161,7 +156,8 @@ function usageByLocation(
   for (const m of movements) {
     if (!m.qty_out) continue;
     const item = itemLookup.get(m.item_code);
-    const p = item?.average_price ?? null;
+    const rawPrice = item?.average_price ?? null;
+    const p = rawPrice !== null && rawPrice >= 0 ? rawPrice : null;
     // Same location rules as the dashboard: names as written (typos folded), combined entries split equally.
     for (const { key, label, share } of shares(m.location)) {
       let g = groups.get(key);
@@ -212,7 +208,7 @@ function LoadError({ message }: { message: string }) {
 export default async function DataSheetsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ dml?: string; tab?: string; hk?: string }>;
+  searchParams: Promise<{ dml?: string; tab?: string; hk?: string; part?: string }>;
 }) {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
@@ -322,14 +318,26 @@ export default async function DataSheetsPage({
     );
   }
 
+  const defaultTab = allowHk ? "hk" : (allowedStoreDefs[0]?.store ?? (allowDml ? "dml" : "hk"));
+  const resolvedInitialTab = (() => {
+    const requested = params.tab?.trim();
+    if (!requested) return defaultTab;
+    if (requested === "hk" && allowHk) return "hk";
+    if (requested === "dml" && allowDml) return "dml";
+    if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
+    const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
+    if (groupedMatch) return groupedMatch.store;
+    return defaultTab;
+  })();
+
   const { states, dmlSheets, lines } = data;
   // Gabungkan bulan dari sheet_hk_items dan sheet_hk_months (monthModes) agar bulan web kosong tidak hilang.
   const months = hkMonths(data.hkItems, Object.keys(data.hkWebMeta.monthModes));
-  const hkMonth = chooseHkMonth(months, params.tab === "hk" || !params.tab ? params.hk : undefined);
+  const hkMonth = chooseHkMonth(months, resolvedInitialTab === "hk" ? params.hk : undefined);
   const storeTabs: StoreTab[] = data.stores.map(({ store, items, movements, webMeta, auditLogs }) => {
     const meta = STORE_TABS.find((t) => t.store === store)!;
     const storeMonths = hkMonths(items, Object.keys(webMeta.monthModes));
-    const month = chooseHkMonth(storeMonths, params.tab === store ? params.hk : undefined);
+    const month = chooseHkMonth(storeMonths, resolvedInitialTab === store ? params.hk : undefined);
     const its = items.filter((i) => i.period_month === month);
     const mvs = movements.filter((m) => m.period_month === month);
     const shares = isOutletStore(store) ? outletDestinationShares : storeDestinationShares;
@@ -396,8 +404,7 @@ export default async function DataSheetsPage({
       : null;
 
   const visibleStates = states.filter((s) => allowedTabs.has(s.source));
-  const defaultTab = allowHk ? "hk" : (allowedStoreDefs[0]?.store ?? (allowDml ? "dml" : "hk"));
-  const initialTab = params.tab && allowedTabs.has(params.tab) ? params.tab : defaultTab;
+  const initialTab = resolvedInitialTab;
   const visibleSheetSources = SHEET_SOURCES.filter((s) => allowedTabs.has(s.source));
   const warningGroups: WarningGroup[] = [
     ...(allowHk && data.hkWebMeta.monthModes[hkMonth ?? ""] !== "web"
@@ -406,7 +413,7 @@ export default async function DataSheetsPage({
     ...data.stores.flatMap(({ store, items, webMeta }) => {
       const meta = STORE_TABS.find((t) => t.store === store)!;
       const storeMonths = hkMonths(items, Object.keys(webMeta.monthModes));
-      const month = chooseHkMonth(storeMonths, params.tab === store ? params.hk : undefined);
+      const month = chooseHkMonth(storeMonths, resolvedInitialTab === store ? params.hk : undefined);
       if (webMeta.monthModes[month ?? ""] === "web") return [];
       return [{ title: meta.title, items: visibleStates.find((x) => x.source === store)?.warnings ?? [] }];
     }),
@@ -440,6 +447,7 @@ export default async function DataSheetsPage({
       <SheetsDashboardTabs
         key={initialTab}
         initialTab={initialTab}
+        initialPart={params.part}
         allowHk={allowHk}
         allowDml={allowDml}
         canEdit={canEdit}

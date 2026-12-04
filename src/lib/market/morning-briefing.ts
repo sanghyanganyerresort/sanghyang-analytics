@@ -165,8 +165,9 @@ export function formatMorningBriefingMessage(stats: MorningBriefingStats): strin
   }
 
   lines.push(`━━━━━━━━━━━━━━━━━━━━━━━━━━`);
+  const appUrl = (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://analytics.sanghyang.com").replace(/\/+$/, "");
   lines.push(`💡 *Fokus Hari Ini:* Maksimalkan promosi Hot Spring Aquamedic & Sunset Grill untuk mengimbangi lonjakan harga akhir pekan kompetitor.`);
-  lines.push(`🔗 Dashboard: https://sanghyang-analytics.vercel.app/marketing?bagian=insight-pasar`);
+  lines.push(`🔗 Dashboard: ${appUrl}/marketing?bagian=insight-pasar`);
 
   return lines.join("\n");
 }

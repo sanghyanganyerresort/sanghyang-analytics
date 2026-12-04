@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  loadBoundedInstagramFallbackPosts,
   loadPlaceSpecsMap,
+  MAX_IG_FALLBACK_CANDIDATES_PER_COMPETITOR,
   pickInstagramFallbackPhotos,
   resolvePlacePhotoUrls,
   type InstagramFallbackPost,
 } from "../../src/lib/market/place-specs";
+import { db } from "../../src/lib/db";
 import { loadGalleryByOutlet } from "../../src/lib/market/gallery-outlets";
 import type { GalleryPhoto } from "../../src/lib/market/competitor-gallery";
 
@@ -223,5 +226,22 @@ test("Integrasi DB lokal: Star Queen bebas foto warteg, memakai foto Instagram o
     "upper_circle_novus",
   ]) {
     assert.equal(dbarMap.has(mismatched), false, `${mismatched} tidak boleh lagi masuk pembanding D'Bar & Karaoke`);
+  }
+});
+
+test("loadBoundedInstagramFallbackPosts: membatasi jumlah kandidat IG per kompetitor dan memangkas payload description di SQL", async () => {
+  assert.ok(MAX_IG_FALLBACK_CANDIDATES_PER_COMPETITOR >= 30 && MAX_IG_FALLBACK_CANDIDATES_PER_COMPETITOR <= 100);
+  const myPisita = await db.competitor.findFirst({
+    where: { placeId: "my_pisita_anyer" },
+    select: { id: true },
+  });
+  assert.ok(myPisita, "my_pisita_anyer tersedia di DB lokal untuk uji batas egress");
+
+  const limit = 20;
+  const bounded = await loadBoundedInstagramFallbackPosts([myPisita.id], limit);
+  const posts = bounded.get(myPisita.id) ?? [];
+  assert.equal(posts.length, limit, `kueri harus membatasi tepat ${limit} postingan terbaru, bukan menarik seluruh 267 arsip`);
+  for (const post of posts) {
+    assert.ok((post.description?.length ?? 0) <= 500, "description JSON harus dipangkas hanya memuat cuplikan caption di PostgreSQL");
   }
 });

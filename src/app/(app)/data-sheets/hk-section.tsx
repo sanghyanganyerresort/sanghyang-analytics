@@ -47,6 +47,7 @@ export function HkSection({
   months = [],
   activeMonth = null,
   tab = "hk",
+  partId,
   short = "HK",
   title = "HK Housekeeping",
   sheetName = "Google Sheets HK",
@@ -65,6 +66,7 @@ export function HkSection({
   months?: string[];
   activeMonth?: string | null;
   tab?: string;
+  partId?: string;
   short?: string;
   title?: string;
   sheetName?: string;
@@ -95,15 +97,16 @@ export function HkSection({
   const monthUpdated = month ? (webMeta?.monthUpdatedAt[month] ?? null) : null;
   const pickMonth = (m: string) =>
     startTransition(() =>
-      router.push(`/data-sheets?tab=${tab}&hk=${m}`, { scroll: false }),
+      router.push(`/data-sheets?tab=${tab}${partId ? `&part=${encodeURIComponent(partId)}` : ""}&hk=${m}`, { scroll: false }),
     );
-  const value = (q: number | null, p: number | null) =>
-    q !== null && p !== null ? q * p : 0;
+  // Stok atau harga negatif adalah kesalahan pencatatan/satuan, bukan nilai aset rupiah.
+  const positiveValue = (q: number | null, p: number | null) =>
+    q !== null && q > 0 && p !== null && p >= 0 ? q * p : 0;
   const totals = {
-    awal: items.reduce((s, i) => s + value(i.stock_awal, i.average_price), 0),
-    masuk: items.reduce((s, i) => s + value(i.total_in, i.average_price), 0),
-    keluar: items.reduce((s, i) => s + value(i.total_out, i.average_price), 0),
-    akhir: items.reduce((s, i) => s + (i.stock_value ?? 0), 0),
+    awal: items.reduce((s, i) => s + positiveValue(i.stock_awal, i.average_price), 0),
+    masuk: items.reduce((s, i) => s + positiveValue(i.total_in, i.average_price), 0),
+    keluar: items.reduce((s, i) => s + positiveValue(i.total_out, i.average_price), 0),
+    akhir: items.reduce((s, i) => s + (i.stock_value !== null && i.stock_value > 0 ? i.stock_value : 0), 0),
   };
 
   return (
@@ -182,6 +185,7 @@ export function HkSection({
           store={store}
           storeShort={short}
           tab={tab}
+          partId={partId}
           items={items}
           movements={movements}
           months={months}
@@ -193,7 +197,7 @@ export function HkSection({
         />
       )}
       {view === "hk" && <Summary totals={totals} items={items} usage={usage} />}
-      {view === "pemakaian" && <Usage usage={usage} splitNote={splitNote} />}
+      {view === "pemakaian" && <Usage key={partId ?? "all"} usage={usage} splitNote={splitNote} />}
       {view === "stock" && (
         <Stock items={items} monthLabel={monthLabel} short={short} />
       )}
@@ -222,7 +226,10 @@ function Summary({
     .filter((i) => (i.total_out ?? 0) > 0)
     .map((i) => ({
       ...i,
-      cost: i.average_price !== null ? (i.total_out ?? 0) * i.average_price : null,
+      cost:
+        i.average_price !== null && i.average_price >= 0
+          ? (i.total_out ?? 0) * i.average_price
+          : null,
     }))
     .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || (b.total_out ?? 0) - (a.total_out ?? 0))
     .slice(0, 5);

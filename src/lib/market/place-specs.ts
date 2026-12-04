@@ -433,6 +433,96 @@ export function resolvePlacePhotoUrls(input: {
   return { origin: "none", photoUrls: [], instagramPicked: [] };
 }
 
+export const MAX_IG_FALLBACK_CANDIDATES_PER_COMPETITOR = 60;
+
+/**
+ * Memuat kandidat foto fallback Instagram secara berbatas per kompetitor (`ROW_NUMBER()` di PostgreSQL)
+ * dan hanya memproyeksikan cuplikan `caption` agar kueri galeri/spesifikasi tetap hemat egress (<50 KB)
+ * walau akun kompetitor memiliki ribuan postingan tersinkron.
+ */
+export async function loadBoundedInstagramFallbackPosts(
+  competitorIds: readonly string[],
+  limitPerCompetitor = MAX_IG_FALLBACK_CANDIDATES_PER_COMPETITOR,
+): Promise<Map<string, InstagramFallbackPost[]>> {
+  const byComp = new Map<string, InstagramFallbackPost[]>();
+  const uniqueIds = [...new Set(competitorIds.filter(Boolean))];
+  if (uniqueIds.length === 0 || limitPerCompetitor <= 0) return byComp;
+
+  const rows =
+    typeof db.$queryRaw === "function"
+      ? await db.$queryRaw<
+          Array<{
+            id: string;
+            competitorId: string;
+            title: string;
+            description: string | null;
+            sourceUrl: string | null;
+            imageUrl: string | null;
+            capturedAt: Date | string;
+          }>
+        >`
+          SELECT id::text AS id, "competitorId"::text AS "competitorId", title, description, "sourceUrl", "imageUrl", "capturedAt"
+          FROM (
+            SELECT
+              id,
+              "competitorId",
+              title,
+              CASE
+                WHEN description IS NOT NULL
+                  AND left(btrim(description, E' \t\r\n'), 1) = '{'
+                  AND pg_input_is_valid(description, 'jsonb')
+                THEN jsonb_build_object('caption', left(coalesce((description::jsonb)->>'caption', ''), 400))::text
+                ELSE NULL
+              END AS description,
+              "sourceUrl",
+              "imageUrl",
+              "capturedAt",
+              ROW_NUMBER() OVER (PARTITION BY "competitorId" ORDER BY "capturedAt" DESC, id DESC) AS rn
+            FROM "CompetitorPromotion"
+            WHERE "competitorId" = ANY(${uniqueIds}::uuid[])
+              AND category IN (${SOCIAL_POST_CATEGORY}, ${OWN_SOCIAL_POST_CATEGORY})
+              AND "sourceUrl" IS NOT NULL
+              AND strpos("sourceUrl", 'instagram.com') > 0
+          ) ranked
+          WHERE rn <= ${limitPerCompetitor}
+          ORDER BY "competitorId", "capturedAt" DESC, id DESC
+        `
+      : await db.competitorPromotion.findMany({
+          where: {
+            competitorId: { in: uniqueIds },
+            category: { in: [SOCIAL_POST_CATEGORY, OWN_SOCIAL_POST_CATEGORY] },
+            sourceUrl: { contains: "instagram.com" },
+          },
+          orderBy: { capturedAt: "desc" },
+          take: uniqueIds.length * limitPerCompetitor,
+          select: {
+            id: true,
+            competitorId: true,
+            title: true,
+            description: true,
+            sourceUrl: true,
+            imageUrl: true,
+            capturedAt: true,
+          },
+        });
+
+  for (const row of rows) {
+    if (!row.sourceUrl) continue;
+    const list = byComp.get(row.competitorId) ?? [];
+    if (list.length >= limitPerCompetitor) continue;
+    list.push({
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      sourceUrl: row.sourceUrl,
+      imageUrl: row.imageUrl,
+      capturedAt: row.capturedAt instanceof Date ? row.capturedAt : new Date(row.capturedAt),
+    });
+    byComp.set(row.competitorId, list);
+  }
+  return byComp;
+}
+
 async function fetchPlaceSpecsMap(outletKey?: OutletKey | string): Promise<Map<string, PlaceSpecs>> {
   const where: Record<string, unknown> = {
     active: true,
@@ -459,39 +549,7 @@ async function fetchPlaceSpecsMap(outletKey?: OutletKey | string): Promise<Map<s
     if (shown.length === 0) missingPhotoCompIds.push(c.id);
   }
 
-  const instagramPostsByCompetitor = new Map<string, InstagramFallbackPost[]>();
-  if (missingPhotoCompIds.length > 0) {
-    const igRows = await db.competitorPromotion.findMany({
-      where: {
-        competitorId: { in: missingPhotoCompIds },
-        category: { in: [SOCIAL_POST_CATEGORY, OWN_SOCIAL_POST_CATEGORY] },
-        sourceUrl: { contains: "instagram.com" },
-      },
-      orderBy: { capturedAt: "desc" },
-      select: {
-        id: true,
-        competitorId: true,
-        title: true,
-        description: true,
-        sourceUrl: true,
-        imageUrl: true,
-        capturedAt: true,
-      },
-    });
-    for (const row of igRows) {
-      if (!row.sourceUrl) continue;
-      const list = instagramPostsByCompetitor.get(row.competitorId) ?? [];
-      list.push({
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        sourceUrl: row.sourceUrl,
-        imageUrl: row.imageUrl,
-        capturedAt: row.capturedAt,
-      });
-      instagramPostsByCompetitor.set(row.competitorId, list);
-    }
-  }
+  const instagramPostsByCompetitor = await loadBoundedInstagramFallbackPosts(missingPhotoCompIds);
 
   const resultMap = new Map<string, PlaceSpecs>();
 

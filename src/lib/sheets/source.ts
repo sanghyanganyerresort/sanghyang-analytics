@@ -30,7 +30,7 @@ export const SHEET_SOURCES: { source: SheetSource; label: string; env: string; t
   { source: "eng", label: "Inventory Engineering", env: "GOOGLE_SHEET_ENG_ID" },
   { source: "kitchen", label: "Opname Kitchen", env: "GOOGLE_SHEET_FNB_ID", tab: "KITCHEN- 2026- gita" },
   { source: "sg_food", label: "Opname SG Food", env: "GOOGLE_SHEET_FNB_ID", tab: "SG FOOD-2026- sg" },
-  { source: "sg_bev", label: "Opname SG Bev", env: "GOOGLE_SHEET_FNB_ID", tab: "SG BEV-2026- AJO" },
+  { source: "sg_bev", label: "Opname SG Beverage", env: "GOOGLE_SHEET_FNB_ID", tab: "SG BEV-2026- AJO" },
   { source: "bar", label: "Opname Bar", env: "GOOGLE_SHEET_BEV_ID", tab: "dbar" },
   { source: "dbc", label: "Opname DBC", env: "GOOGLE_SHEET_BEV_ID", tab: "DBC" },
   { source: "bistro", label: "Opname Bistro", env: "GOOGLE_SHEET_FNB_ID", tab: "BISTRO-2026- bistro" },

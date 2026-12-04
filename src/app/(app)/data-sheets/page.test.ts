@@ -75,6 +75,7 @@ vi.mock("./hk-section", () => ({ HkSection: () => null }));
 vi.mock("./dml-section", () => ({ DmlSection: () => null }));
 
 import DataSheetsPage from "./page";
+import { HkSection } from "./hk-section";
 import { SheetsDashboardTabs } from "./sheets-dashboard-tabs";
 import { SyncButton } from "./sync-button";
 
@@ -266,5 +267,108 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     authRuntime.user = { id: "u-empty", role: "staff", propertyId: "prop-1", username: "" };
     const emptyUserTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
     expect(findElements(emptyUserTree, (el) => el.type === SheetsDashboardTabs)).toHaveLength(0);
+  });
+
+  it("mendukung ?tab=sg ke sg_food, menolak ?tab=bev yang dihapus dari Daily Inventory, dan menjaga key HkSection serta ?part= Main Store", async () => {
+    const sgTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "sg" }) });
+    const [sgTabs] = findElements(sgTree, (el) => el.type === SheetsDashboardTabs);
+    expect(sgTabs.key).toBe("sg_food");
+    expect(sgTabs.props.initialTab).toBe("sg_food");
+
+    // ?tab=bev tidak lagi ada di STORE_TABS sehingga jatuh balik ke tab bawaan hk (bukan key phantom "bev").
+    const bevTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "bev" }) });
+    const [bevTabs] = findElements(bevTree, (el) => el.type === SheetsDashboardTabs);
+    expect(bevTabs.key).toBe("hk");
+
+    // Devita tetap ditolak mengakses ?tab=sg.
+    authRuntime.user = { id: "u-devita", role: "staff", propertyId: "prop-1", username: "devita" };
+    const devitaSgTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "sg" }) });
+    const [devitaSgTabs] = findElements(devitaSgTree, (el) => el.type === SheetsDashboardTabs);
+    expect(devitaSgTabs.key).toBe("hk");
+
+    // ?tab=main&part=makanan mempertahankan key HkSection="main" agar view & draf tidak terhapus saat ganti bagian.
+    const empty = { items: [], usage: [], months: [] };
+    const mainStores = [
+      {
+        id: "main",
+        label: "Main Store",
+        title: "Main Store",
+        sheetName: "Main",
+        ...empty,
+        webMeta: {
+          schemaReady: true,
+          monthModes: {},
+          monthUpdatedAt: {},
+          itemVersions: {},
+          lockedItems: {},
+          lockedPrices: {},
+          movementNotes: {},
+        },
+        parts: [
+          { id: "makanan", label: "Makanan", items: [], movements: [], usage: [] },
+          { id: "minuman", label: "Minuman", items: [], movements: [], usage: [] },
+          { id: "lain", label: "Lain-lain", items: [], movements: [], usage: [] },
+        ],
+      },
+    ];
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const partTree = SheetsDashboardTabs({
+      initialTab: "main",
+      initialPart: "makanan",
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: mainStores,
+    });
+    const pressed = findElements(partTree, (el) => el.type === "button")
+      .filter((b) => b.props["aria-pressed"])
+      .map((b) => b.props.children);
+    expect(pressed).toEqual(["Main Store", "Makanan"]);
+    const [hkSectionEl] = findElements(partTree, (el) => el.type === HkSection);
+    expect(hkSectionEl.key).toBe("main");
+    expect(hkSectionEl.props.partId).toBe("makanan");
+    expect(hkSectionEl.props.short).toBe("Main Store Makanan");
+
+    // Re-render dengan initialTab tetap "main" namun initialPart berubah dari URL ("minuman" lalu undefined) wajib ikut tersinkron.
+    hookState.cursor = 0;
+    const partTreeMinuman = SheetsDashboardTabs({
+      initialTab: "main",
+      initialPart: "minuman",
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: mainStores,
+    });
+    const pressedMinuman = findElements(partTreeMinuman, (el) => el.type === "button")
+      .filter((b) => b.props["aria-pressed"])
+      .map((b) => b.props.children);
+    expect(pressedMinuman).toEqual(["Main Store", "Minuman"]);
+
+    hookState.cursor = 0;
+    const partTreeSemua = SheetsDashboardTabs({
+      initialTab: "main",
+      initialPart: undefined,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: mainStores,
+    });
+    const pressedSemua = findElements(partTreeSemua, (el) => el.type === "button")
+      .filter((b) => b.props["aria-pressed"])
+      .map((b) => b.props.children);
+    expect(pressedSemua).toEqual(["Main Store", "Semua"]);
   });
 });

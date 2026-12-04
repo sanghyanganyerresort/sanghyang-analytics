@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
+import { getDatabaseTarget } from "../db";
 import type {
   ScrapeError,
   ScrapeJob,
@@ -388,12 +389,8 @@ export function createScrapeLog(client: ScrapeLogClient) {
         client.scrapeRun.findFirst({ orderBy: { createdAt: "desc" }, select: { createdAt: true } }),
       ]);
 
-      const isProduction =
-        Boolean(process.env.DATABASE_URL?.includes("supabase.co")) &&
-        process.env.ALLOW_PRODUCTION_WRITE === "1";
-
       return {
-        databaseTarget: isProduction ? "produksi" : "lokal",
+        databaseTarget: getDatabaseTarget(),
         updatedAt: new Date().toISOString(),
         overall: {
           totalRuns,

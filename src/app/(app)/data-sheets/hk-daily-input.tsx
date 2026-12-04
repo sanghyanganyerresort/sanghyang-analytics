@@ -181,6 +181,7 @@ export function HkDailyInput({
   store = "hk",
   storeShort = "HK",
   tab,
+  partId,
   items,
   movements,
   months,
@@ -193,6 +194,7 @@ export function HkDailyInput({
   store?: WebStockStore;
   storeShort?: string;
   tab?: string;
+  partId?: string;
   items: HkItemRow[];
   movements: HkMovementRow[];
   months: string[];
@@ -208,8 +210,8 @@ export function HkDailyInput({
   const scrollRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDetailsElement>(null);
   const closeMoreMenu = () => moreMenuRef.current?.removeAttribute("open");
-
   const activeTab = tab ?? store;
+  const partQuery = partId ? `&part=${encodeURIComponent(partId)}` : "";
   const storeLocations = useMemo(() => getStoreLocations(store), [store]);
 
   const suggestedMonth = suggestNextWebMonth(months, todayIso);
@@ -247,14 +249,29 @@ export function HkDailyInput({
   const defaultDate = periodWindow?.defaultDate ?? bounds.min;
   const prevEnd = activeMonth ? previousMonthEndLabel(activeMonth) : { full: "bulan sebelumnya", short: "Awal" };
 
+  const partScope = partId ?? "";
   const [movementDate, setMovementDate] = useState<string>(defaultDate);
   const [search, setSearch] = useState<string>("");
   const [stockFilter, setStockFilter] = useState<"all" | "in_stock" | "filled">("all");
-  const [page, setPage] = useState<number>(1);
+  const [pageState, setPageState] = useState<{ scope: string; num: number }>({ scope: partScope, num: 1 });
+  const page = pageState.scope === partScope ? pageState.num : 1;
+  const setPage = (nextPage: number) => setPageState({ scope: partScope, num: nextPage });
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
   const [multiLocCode, setMultiLocCode] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [pendingNegativeConfirm, setPendingNegativeConfirm] = useState<boolean>(false);
+  const [prevPartScope, setPrevPartScope] = useState<string>(partScope);
+  const [negativeConfirmScope, setNegativeConfirmScope] = useState<string | null>(null);
+  const partScopeChanged = prevPartScope !== partScope;
+  if (partScopeChanged) {
+    setPrevPartScope(partScope);
+    if (negativeConfirmScope !== null) setNegativeConfirmScope(null);
+  }
+  const pendingNegativeConfirm = !partScopeChanged && negativeConfirmScope === partScope;
+  const setPendingNegativeConfirm = (next: boolean) => setNegativeConfirmScope(next ? partScope : null);
+  const changeMovementDate = (nextDate: string) => {
+    setMovementDate(nextDate);
+    setNegativeConfirmScope(null);
+  };
 
   // Modal riwayat transaksi harian
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
@@ -272,7 +289,31 @@ export function HkDailyInput({
   // Modal log audit permanen
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
 
-  const anyModalOpen = Boolean(itemEditor || showHistoryModal || showAuditModal || multiLocCode || isFullscreen);
+  const itemByCode = useMemo(() => new Map(items.map((i) => [i.item_code, i])), [items]);
+  const activeMultiLocCode = multiLocCode && itemByCode.has(multiLocCode) ? multiLocCode : null;
+  const anyModalOpen = Boolean(itemEditor || showHistoryModal || showAuditModal || activeMultiLocCode || isFullscreen);
+
+  useEffect(() => {
+    function onDocPointerDown(e: MouseEvent) {
+      const details = moreMenuRef.current;
+      if (details?.open && !details.contains(e.target as Node)) {
+        details.removeAttribute("open");
+      }
+    }
+    function onDocKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && moreMenuRef.current?.open) {
+        moreMenuRef.current.removeAttribute("open");
+        // Consume Escape so closing the Lainnya menu does not also exit Fullscreen on the same keypress.
+        e.stopPropagation();
+      }
+    }
+    document.addEventListener("mousedown", onDocPointerDown);
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocPointerDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     if (!anyModalOpen) return;
@@ -280,10 +321,14 @@ export function HkDailyInput({
     if (isFullscreen) document.body.style.overflow = "hidden";
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (moreMenuRef.current?.open) {
+          moreMenuRef.current.removeAttribute("open");
+          return;
+        }
         if (showAuditModal) setShowAuditModal(false);
         else if (itemEditor) setItemEditor(null);
         else if (showHistoryModal) setShowHistoryModal(false);
-        else if (multiLocCode) setMultiLocCode(null);
+        else if (activeMultiLocCode) setMultiLocCode(null);
         else if (isFullscreen) setIsFullscreen(false);
       }
     }
@@ -292,7 +337,7 @@ export function HkDailyInput({
       if (isFullscreen) document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [anyModalOpen, isFullscreen, itemEditor, showHistoryModal, showAuditModal, multiLocCode]);
+  }, [anyModalOpen, isFullscreen, itemEditor, showHistoryModal, showAuditModal, activeMultiLocCode]);
 
   const prevDate =
     periodWindow?.inputMinDate && periodWindow?.inputMaxDate
@@ -304,7 +349,10 @@ export function HkDailyInput({
       : null;
 
   const orderedItems = useMemo(() => sortHkItemsForInput(items), [items]);
-  const itemByCode = useMemo(() => new Map(items.map((i) => [i.item_code, i])), [items]);
+  const otherPartDraftCount = useMemo(
+    () => Object.entries(drafts).filter(([code, d]) => !itemByCode.has(code) && hasDraftInput(d)).length,
+    [drafts, itemByCode],
+  );
 
   const inStockCount = useMemo(
     () => orderedItems.filter((i) => (i.stock_akhir ?? 0) > 0).length,
@@ -589,8 +637,13 @@ export function HkDailyInput({
     startTransition(async () => {
       const res = await recordHkDailyMovements({ store, movementDate, entries });
       if (res.ok) {
+        const savedCodes = new Set(entries.map((entry) => entry.itemCode));
         setFeedback({ ok: res.message });
-        setDrafts({});
+        setDrafts((prev) => {
+          const next = { ...prev };
+          for (const code of savedCodes) delete next[code];
+          return next;
+        });
         setMultiLocCode(null);
         setPendingNegativeConfirm(false);
         if (stockFilter === "filled") setStockFilter("all");
@@ -862,7 +915,7 @@ export function HkDailyInput({
                 {firstWebMonth && (
                   <button
                     type="button"
-                    onClick={() => router.push(`/data-sheets?tab=${activeTab}&hk=${firstWebMonth}`, { scroll: false })}
+                    onClick={() => router.push(`/data-sheets?tab=${activeTab}${partQuery}&hk=${firstWebMonth}`, { scroll: false })}
                     className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2.5 text-base font-bold text-white hover:bg-navy-900"
                   >
                     Pindah ke {monthNameId(firstWebMonth)}
@@ -898,7 +951,7 @@ export function HkDailyInput({
               {firstWebMonth && firstWebMonth !== activeMonth && (
                 <button
                   type="button"
-                  onClick={() => router.push(`/data-sheets?tab=${activeTab}&hk=${firstWebMonth}`, { scroll: false })}
+                  onClick={() => router.push(`/data-sheets?tab=${activeTab}${partQuery}&hk=${firstWebMonth}`, { scroll: false })}
                   className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2.5 text-base font-bold text-white hover:bg-navy-900"
                 >
                   Pindah ke {monthNameId(firstWebMonth)}
@@ -945,7 +998,7 @@ export function HkDailyInput({
               {firstWebMonth && firstWebMonth !== activeMonth && (
                 <button
                   type="button"
-                  onClick={() => router.push(`/data-sheets?tab=${activeTab}&hk=${firstWebMonth}`, { scroll: false })}
+                  onClick={() => router.push(`/data-sheets?tab=${activeTab}${partQuery}&hk=${firstWebMonth}`, { scroll: false })}
                   className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2.5 text-base font-bold text-white hover:bg-navy-900"
                 >
                   Pindah ke {monthNameId(firstWebMonth)}
@@ -959,11 +1012,11 @@ export function HkDailyInput({
           className={
             isFullscreen
               ? "fixed inset-0 z-50 flex flex-col bg-slate-100"
-              : "flex flex-col overflow-clip rounded-2xl border border-slate-200 bg-white shadow-sm"
+              : "flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm"
           }
         >
           {/* Bilah kontrol atas */}
-          <div className="shrink-0 border-b border-slate-200 bg-white px-5 py-4 shadow-sm">
+          <div className={`shrink-0 border-b border-slate-200 bg-white px-5 py-4 shadow-sm ${isFullscreen ? "" : "rounded-t-2xl"}`}>
             <div className="w-full space-y-3.5">
               {/* Baris 1: Judul besar, patokan stok akhir bulan lalu, dan tombol aksi */}
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1002,7 +1055,7 @@ export function HkDailyInput({
                       <MoreHorizontal className="h-5 w-5" aria-hidden />
                       Lainnya
                     </summary>
-                    <div className="absolute right-0 z-40 mt-2 flex w-64 flex-col gap-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl">
+                    <div className="max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:bottom-20 max-sm:w-auto sm:absolute sm:right-0 sm:w-64 z-40 mt-2 flex flex-col gap-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl">
                       <button
                         type="button"
                         onClick={() => {
@@ -1117,7 +1170,7 @@ export function HkDailyInput({
                   <button
                     type="button"
                     disabled={!prevDate}
-                    onClick={() => prevDate && setMovementDate(prevDate)}
+                    onClick={() => prevDate && changeMovementDate(prevDate)}
                     aria-label="Tanggal sebelumnya"
                     title={
                       prevDate
@@ -1138,7 +1191,7 @@ export function HkDailyInput({
                       max={inputMaxDate}
                       aria-label="Tanggal input stok"
                       onChange={(e) => {
-                        if (e.target.value) setMovementDate(e.target.value);
+                        if (e.target.value) changeMovementDate(e.target.value);
                       }}
                       className="min-h-11 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-lg font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
                     />
@@ -1146,7 +1199,7 @@ export function HkDailyInput({
                   <button
                     type="button"
                     disabled={!nextDate}
-                    onClick={() => nextDate && setMovementDate(nextDate)}
+                    onClick={() => nextDate && changeMovementDate(nextDate)}
                     aria-label="Tanggal berikutnya"
                     title={
                       nextDate
@@ -1228,7 +1281,7 @@ export function HkDailyInput({
             <div
               className={
                 isFullscreen
-                  ? "w-full overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm"
+                  ? "min-w-full w-fit rounded-2xl border border-slate-200 bg-white shadow-sm"
                   : "w-full overflow-x-auto min-[1440px]:overflow-visible"
               }
             >
@@ -1269,7 +1322,7 @@ export function HkDailyInput({
                           d.selectedLocations.length === 1 &&
                           !d.customLocation &&
                           storeLocations.includes(d.selectedLocations[0]);
-                        const multiOpen = multiLocCode === item.item_code;
+                        const multiOpen = activeMultiLocCode === item.item_code;
                         const savedToday = savedDayTotalsByCode.get(item.item_code);
                         const isLockedOpname = Boolean(
                           activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
@@ -1612,6 +1665,8 @@ export function HkDailyInput({
                                 step="any"
                                 value={d.qtyIn}
                                 onChange={(e) => patchDraft(item.item_code, { qtyIn: e.target.value })}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onWheel={(e) => e.currentTarget.blur()}
                                 placeholder="0"
                                 className="mt-1 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-lg font-bold tabular-nums"
                               />
@@ -1625,6 +1680,8 @@ export function HkDailyInput({
                                 step="any"
                                 value={d.qtyOut}
                                 onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onWheel={(e) => e.currentTarget.blur()}
                                 placeholder="0"
                                 className="mt-1 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-lg font-bold tabular-nums"
                               />
@@ -1695,53 +1752,61 @@ export function HkDailyInput({
             </div>
           </div>
 
-          {/* Konfirmasi sebelum menyimpan stok yang menghasilkan sisa minus */}
-          {pendingNegativeConfirm && negativeEntries.length > 0 && (
-            <div
-              role="alert"
-              className="shrink-0 border-t-2 border-amber-300 bg-amber-50 px-5 py-4"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex items-start gap-2.5 text-amber-950">
-                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
-                  <div>
-                    <p className="text-base font-bold">
-                      {`Perhatian: ${negativeEntries.length} barang akan menjadi stok MINUS setelah disimpan`}
-                    </p>
-                    <p className="mt-1 text-sm text-amber-900">
-                      {negativeEntries
-                        .slice(0, 5)
-                        .map((e) => `${e.itemName} (${fmtQty(e.currentStock)} -> ${fmtQty(e.nextClosing)} ${e.unit ?? ""})`)
-                        .join(", ")}
-                      {negativeEntries.length > 5 ? `, dan ${negativeEntries.length - 5} barang lain` : ""}. Periksa apakah salah ketik angka Keluar.
-                    </p>
+          {/* Bilah bawah menempel (termasuk banner konfirmasi stok minus agar tidak tersembunyi di bawah 50 baris) */}
+          <div
+            className={`shrink-0 ${
+              isFullscreen
+                ? ""
+                : "sticky bottom-0 z-30 rounded-b-2xl shadow-[0_-6px_16px_-8px_rgba(15,23,42,0.25)]"
+            }`}
+          >
+            {/* Konfirmasi sebelum menyimpan stok yang menghasilkan sisa minus */}
+            {pendingNegativeConfirm && negativeEntries.length > 0 && (
+              <div
+                role="alert"
+                className="border-t-2 border-amber-300 bg-amber-50 px-5 py-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-amber-950">
+                    <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
+                    <div>
+                      <p className="text-base font-bold">
+                        {`Perhatian: ${negativeEntries.length} barang akan menjadi stok MINUS setelah disimpan`}
+                      </p>
+                      <p className="mt-1 text-sm text-amber-900">
+                        {negativeEntries
+                          .slice(0, 5)
+                          .map((e) => `${e.itemName} (${fmtQty(e.currentStock)} -> ${fmtQty(e.nextClosing)} ${e.unit ?? ""})`)
+                          .join(", ")}
+                        {negativeEntries.length > 5 ? `, dan ${negativeEntries.length - 5} barang lain` : ""}. Periksa apakah salah ketik angka Keluar.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingNegativeConfirm(false)}
+                      className="min-h-11 rounded-xl border border-amber-400 bg-white px-4 py-2 text-sm font-bold text-amber-950 hover:bg-amber-100"
+                    >
+                      Periksa Kembali
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => handleSaveAll(true)}
+                      className="min-h-11 rounded-xl bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                    >
+                      {pending ? "Menyimpan..." : "Tetap Simpan (Stok Minus)"}
+                    </button>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPendingNegativeConfirm(false)}
-                    className="min-h-11 rounded-xl border border-amber-400 bg-white px-4 py-2 text-sm font-bold text-amber-950 hover:bg-amber-100"
-                  >
-                    Periksa Kembali
-                  </button>
-                  <button
-                    type="button"
-                    disabled={pending}
-                    onClick={() => handleSaveAll(true)}
-                    className="min-h-11 rounded-xl bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-50"
-                  >
-                    {pending ? "Menyimpan..." : "Tetap Simpan (Stok Minus)"}
-                  </button>
-                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {/* Bilah bawah: Pagination 50 item/halaman + tombol Simpan selalu terlihat */}
-          <div
-            className={`shrink-0 border-t border-slate-200 bg-white px-5 py-3.5 shadow-sm ${isFullscreen ? "" : "sticky bottom-0 z-30 shadow-[0_-6px_16px_-8px_rgba(15,23,42,0.25)]"}`}
-          >
+            {/* Bilah bawah: Pagination 50 item/halaman + tombol Simpan selalu terlihat */}
+            <div
+              className={`border-t border-slate-200 bg-white px-5 py-3.5 shadow-sm ${isFullscreen ? "" : "rounded-b-2xl"}`}
+            >
             <div className="flex w-full flex-wrap items-center justify-between gap-3">
               {/* Pagination 50 barang per halaman */}
               <div className="flex flex-wrap items-center gap-3">
@@ -1791,6 +1856,11 @@ export function HkDailyInput({
 
               {/* Status & tombol simpan */}
               <div className="flex flex-wrap items-center gap-3">
+                {otherPartDraftCount > 0 && (
+                  <span className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-sm font-semibold text-amber-900">
+                    {`+${otherPartDraftCount} draf di bagian lain (pindah ke "Semua" untuk simpan sekaligus)`}
+                  </span>
+                )}
                 {filledEntries.length > 0 && (
                   <span className="text-base font-bold text-slate-900">
                     {`${filledEntries.length} barang siap disimpan (${formatDateID(movementDate)})`}
@@ -1806,7 +1876,12 @@ export function HkDailyInput({
                     type="button"
                     disabled={pending}
                     onClick={() => {
-                      setDrafts({});
+                      const visibleCodes = new Set(orderedItems.map((i) => i.item_code));
+                      setDrafts((prev) => {
+                        const next = { ...prev };
+                        for (const code of visibleCodes) delete next[code];
+                        return next;
+                      });
                       setMultiLocCode(null);
                       setPendingNegativeConfirm(false);
                     }}
@@ -1830,6 +1905,7 @@ export function HkDailyInput({
                       : "Simpan Catatan"}
                 </button>
               </div>
+            </div>
             </div>
           </div>
         </div>
@@ -2226,6 +2302,11 @@ export function HkDailyInput({
                     placeholder="Kosong = otomatis"
                     className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base disabled:bg-slate-100 disabled:text-slate-600"
                   />
+                  {store === "main" && itemEditor.mode === "create" && (
+                    <span className="mt-1 block text-xs font-medium text-slate-500">
+                      Kode awalan 11 masuk Makanan, 22 masuk Minuman, selain itu (termasuk kode otomatis MSW) masuk Lain-lain.
+                    </span>
+                  )}
                 </label>
 
                 <label className="text-base font-bold text-slate-700">

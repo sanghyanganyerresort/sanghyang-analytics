@@ -241,6 +241,31 @@ describe("buildInventorySignalsByOutlet (Zero Rupiah Leak)", () => {
     expect(json).not.toContain("375000");
     expect(json).not.toContain("250000");
   });
+
+  it("mengabaikan average_price negatif pada pemakaian lokasi agar tidak mengurangi biaya lokasi yang sah", () => {
+    const out = buildInventorySignalsByOutlet({
+      activeMonth: "2026-11",
+      prevMonth: "2026-10",
+      periodStart: "2026-11-01",
+      periodEnd: "2026-11-24",
+      prevStart: "2026-10-01",
+      prevEnd: "2026-10-24",
+      itemsByStore: {
+        hk: [
+          hkItem("2026-11-01", "3304004", "Shower Cap", 1_000, 100, 90),
+          hkItem("2026-11-01", "3304099", "Salah Harga", -50_000, 100, 90),
+        ],
+      },
+      movementsByStore: {
+        hk: [
+          hkMove("2026-11-01", "2026-11-05", "3304004", 10, "Room"),
+          hkMove("2026-11-01", "2026-11-05", "3304099", 10, "Room"),
+        ],
+      },
+    });
+    const hkStore = out.resort?.stores.find((s) => s.key === "hk");
+    expect(hkStore?.topUsageLocations).toEqual([{ location: "Room", sharePct: 100, itemCount: 1 }]);
+  });
 });
 
 describe("Integrasi Knowledge Graph, AI Grounding & Rekomendasi (Pembelian & Stok Gudang)", () => {

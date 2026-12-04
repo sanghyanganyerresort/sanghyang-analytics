@@ -52,17 +52,42 @@ function lastFilledDay(rows: SheetRow[], days: { day: number; col: number }[], w
   return last;
 }
 
+/** Max days ahead a running-month entry can plausibly be written; beyond this an undated tab is still last month's. */
+const MAX_AHEAD_DAYS = 3;
+
+function resolveUnnamedMonth(
+  last: number | null,
+  today: string,
+  anchorArchiveMonth?: string | null,
+  guardFarFuture = false,
+): string {
+  let month = monthForUnnamedTab(last, today);
+  const todayMonth = today.slice(0, 7);
+  const todayDay = Number(today.slice(8, 10));
+  if (guardFarFuture && month === todayMonth && last !== null && last > todayDay + MAX_AHEAD_DAYS) {
+    month = previousMonth(todayMonth);
+  }
+  if (anchorArchiveMonth && month > anchorArchiveMonth) {
+    return anchorArchiveMonth;
+  }
+  return month;
+}
+
 /**
  * Gives a month name ("2026-11") to the one stock tab that has none, so the HK reader accepts it,
  * and says so: the team should name the tab after its month, as on the HK sheet.
  */
-export function nameUnnamedStockTab(sheets: Map<string, SheetRow[]>, today: string): { sheets: Map<string, SheetRow[]>; warnings: string[] } {
+export function nameUnnamedStockTab(
+  sheets: Map<string, SheetRow[]>,
+  today: string,
+  anchorArchiveMonth?: string | null,
+): { sheets: Map<string, SheetRow[]>; warnings: string[] } {
   const unnamed = [...sheets].filter(([name, rows]) => parseMonthName(name) === null && findStockLayout(rows) !== null);
   if (unnamed.length !== 1) return { sheets, warnings: [] };
   const [name, rows] = unnamed[0];
   const layout = findStockLayout(rows)!;
   const last = lastFilledDay(rows, layout.days, 3);
-  const month = monthForUnnamedTab(last, today);
+  const month = resolveUnnamedMonth(last, today, anchorArchiveMonth, true);
   const out = new Map<string, SheetRow[]>();
   for (const [n, r] of sheets) out.set(n === name ? month : n, r);
   return {
@@ -87,103 +112,128 @@ export function priceTabRows(sheets: Map<string, SheetRow[]>): SheetRow[] | null
 const LH_OUTLETS = ["BAR", "DBC", "SG", "Bistro"] as const;
 
 /**
- * The "LH" tab of the Beverages sheet. Stock value uses the VHP average price when the item is in
+ * The "LH" tab(s) of the Beverages sheet. Stock value uses the VHP average price when the item is in
  * the workbook's price list, else the tab's own "Cont" column, which holds the unit price.
+ * Reads every matching LH tab (chronologically, rejecting duplicate months) so month-named multi-tab
+ * workbooks never drop or delete sibling months during sync.
  */
-export function parseBeverageStore(sheets: Map<string, SheetRow[]>, today: string): HkParseResult {
-  const entry = [...sheets].find(([, rows]) => isLhTab(rows));
-  if (!entry) throw new Error('Tab gudang minuman (LH) tidak ditemukan: butuh kolom "SAW", "Total IN", "Total TF", "SAK" dan tujuan BAR/DBC/SG/Bistro.');
-  const [sheetName, rows] = entry;
-  const header = rows[0].values;
-  const days: { day: number; col: number }[] = [];
-  for (let col = 10; col < header.length; col++) {
-    const d = cellNumber(header[col]);
-    if (d.kind === "number" && Number.isInteger(d.value) && d.value >= 1 && d.value <= 31) days.push({ day: d.value, col });
+export function parseBeverageStore(
+  sheets: Map<string, SheetRow[]>,
+  today: string,
+  anchorArchiveMonth?: string | null,
+): HkParseResult & { undated?: boolean } {
+  const lhEntries = [...sheets].filter(([, rows]) => isLhTab(rows));
+  if (lhEntries.length === 0) {
+    throw new Error('Tab gudang minuman (LH) tidak ditemukan: butuh kolom "SAW", "Total IN", "Total TF", "SAK" dan tujuan BAR/DBC/SG/Bistro.');
   }
-  // A day block is IN (one column before the day number) and the four destinations from the day number on.
-  const last = lastFilledDay(rows, days.map((d) => ({ day: d.day, col: d.col - 1 })), 5);
-  const month = parseMonthName(sheetName) ?? monthForUnnamedTab(last, today);
   const priceRows = priceTabRows(sheets);
   const prices: PriceMap | null = priceRows ? readPrices(priceRows, findPriceColumns(priceRows)!) : null;
-  const lastDay = daysInMonth(month);
-
-  const warnings: string[] = [...(parseMonthName(sheetName) ? [] : [`Tab "${sheetName}" tidak bernama bulan; dibaca sebagai ${monthLabel(month)}.`]), ...aheadWarning(month, last, today)];
-  const items: HkItem[] = [];
-  const movements: HkMovement[] = [];
   const close = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
 
-  for (const row of rows) {
-    if (row.number <= 4) continue;
-    const v = row.values;
-    const code = cellText(v[1]);
-    if (!ITEM_CODE.test(code)) continue;
-    const itemName = cellText(v[2]);
-    const where = `Baris ${row.number} (${code} ${itemName})`;
-    const num = (col: number, label: string): number | null => {
-      const c = cellNumber(v[col]);
-      if (c.kind === "number") return c.value;
-      if (c.kind === "invalid") warnings.push(`${where}: kolom ${label} berisi "${c.text}".`);
-      return null;
-    };
-    const unitPrice = num(4, "Cont");
-    const stockAwal = num(5, "SAW");
-    const totalIn = num(6, "Total IN");
-    const totalOut = num(7, "Total TF");
-    const stockAkhir = num(8, "SAK");
-    if (stockAkhir !== null && !close((stockAwal ?? 0) + (totalIn ?? 0) - (totalOut ?? 0), stockAkhir)) {
-      warnings.push(`${where}: SAK ${stockAkhir}, seharusnya SAW + IN − TF = ${(stockAwal ?? 0) + (totalIn ?? 0) - (totalOut ?? 0)}.`);
+  let undated = false;
+  const months: HkMonth[] = lhEntries.map(([sheetName, rows]) => {
+    const header = rows[0].values;
+    const days: { day: number; col: number }[] = [];
+    for (let col = 10; col < header.length; col++) {
+      const d = cellNumber(header[col]);
+      if (d.kind === "number" && Number.isInteger(d.value) && d.value >= 1 && d.value <= 31) days.push({ day: d.value, col });
     }
+    // A day block is IN (one column before the day number) and the four destinations from the day number on.
+    const last = lastFilledDay(rows, days.map((d) => ({ day: d.day, col: d.col - 1 })), 5);
+    const namedMonth = parseMonthName(sheetName);
+    if (namedMonth === null) undated = true;
+    const month = namedMonth ?? resolveUnnamedMonth(last, today, anchorArchiveMonth, true);
+    const lastDay = daysInMonth(month);
 
-    let dailyIn = 0;
-    let dailyOut = 0;
-    for (const { day, col } of days) {
-      if (day > lastDay) continue;
-      const date = dateInMonth(month, day);
-      const qtyIn = num(col - 1, `IN tgl ${day}`);
-      if (qtyIn) {
-        dailyIn += qtyIn;
-        movements.push({ itemCode: code, day, date, qtyIn, qtyOut: null, location: null });
+    const warnings: string[] = [...(namedMonth ? [] : [`Tab "${sheetName}" tidak bernama bulan; dibaca sebagai ${monthLabel(month)}.`]), ...aheadWarning(month, last, today)];
+    const items: HkItem[] = [];
+    const movements: HkMovement[] = [];
+
+    for (const row of rows) {
+      if (row.number <= 4) continue;
+      const v = row.values;
+      const code = cellText(v[1]);
+      if (!ITEM_CODE.test(code)) continue;
+      const itemName = cellText(v[2]);
+      const where = `Baris ${row.number} (${code} ${itemName})`;
+      const num = (col: number, label: string): number | null => {
+        const c = cellNumber(v[col]);
+        if (c.kind === "number") return c.value;
+        if (c.kind === "invalid") warnings.push(`${where}: kolom ${label} berisi "${c.text}".`);
+        return null;
+      };
+      const unitPrice = num(4, "Cont");
+      const stockAwal = num(5, "SAW");
+      const totalIn = num(6, "Total IN");
+      const totalOut = num(7, "Total TF");
+      const stockAkhir = num(8, "SAK");
+      if (stockAkhir !== null && !close((stockAwal ?? 0) + (totalIn ?? 0) - (totalOut ?? 0), stockAkhir)) {
+        warnings.push(`${where}: SAK ${stockAkhir}, seharusnya SAW + IN − TF = ${(stockAwal ?? 0) + (totalIn ?? 0) - (totalOut ?? 0)}.`);
       }
-      LH_OUTLETS.forEach((outlet, k) => {
-        const qty = num(col + k, `${outlet} tgl ${day}`);
-        if (!qty) return;
-        dailyOut += qty;
-        movements.push({ itemCode: code, day, date, qtyIn: null, qtyOut: qty, location: outlet });
+
+      let dailyIn = 0;
+      let dailyOut = 0;
+      for (const { day, col } of days) {
+        if (day > lastDay) continue;
+        const date = dateInMonth(month, day);
+        const qtyIn = num(col - 1, `IN tgl ${day}`);
+        if (qtyIn) {
+          dailyIn += qtyIn;
+          movements.push({ itemCode: code, day, date, qtyIn, qtyOut: null, location: null });
+        }
+        LH_OUTLETS.forEach((outlet, k) => {
+          const qty = num(col + k, `${outlet} tgl ${day}`);
+          if (!qty) return;
+          dailyOut += qty;
+          movements.push({ itemCode: code, day, date, qtyIn: null, qtyOut: qty, location: outlet });
+        });
+      }
+      if (totalIn !== null && !close(totalIn, dailyIn)) warnings.push(`${where}: Total IN ${totalIn}, jumlah harian ${dailyIn}.`);
+      if (totalOut !== null && !close(totalOut, dailyOut)) warnings.push(`${where}: Total TF ${totalOut}, jumlah harian ${dailyOut}.`);
+
+      const p = prices?.get(code);
+      const averagePrice = p?.average ?? unitPrice;
+      items.push({
+        rowNo: row.number,
+        itemCode: code,
+        itemName,
+        unit: cellText(v[3]) || null,
+        content: null,
+        stockAwal,
+        totalIn,
+        totalOut,
+        stockAkhir,
+        averagePrice,
+        lastPrice: p?.last ?? null,
+        stockValue:
+          stockAkhir !== null && stockAkhir >= 0 && averagePrice !== null && averagePrice >= 0
+            ? stockAkhir * averagePrice
+            : null,
       });
     }
-    if (totalIn !== null && !close(totalIn, dailyIn)) warnings.push(`${where}: Total IN ${totalIn}, jumlah harian ${dailyIn}.`);
-    if (totalOut !== null && !close(totalOut, dailyOut)) warnings.push(`${where}: Total TF ${totalOut}, jumlah harian ${dailyOut}.`);
 
-    const p = prices?.get(code);
-    const averagePrice = p?.average ?? unitPrice;
-    items.push({
-      rowNo: row.number,
-      itemCode: code,
-      itemName,
-      unit: cellText(v[3]) || null,
-      content: null,
-      stockAwal,
-      totalIn,
-      totalOut,
-      stockAkhir,
-      averagePrice,
-      lastPrice: p?.last ?? null,
-      stockValue: stockAkhir !== null && averagePrice !== null ? stockAkhir * averagePrice : null,
-    });
+    const missingOpening = items.filter((i) => i.stockAwal === null).length;
+    if (missingOpening > 0) warnings.push(`${missingOpening} dari ${items.length} minuman belum ada stok awal (SAW): nilai stok baru dari barang masuk bulan ini.`);
+    const priced = items.filter((i) => i.stockValue !== null);
+    return {
+      month,
+      sheetName,
+      items,
+      movements,
+      warnings,
+      stats: { itemCount: items.length, pricedCount: priced.length, totalValue: priced.reduce((s, i) => s + (i.stockValue ?? 0), 0) },
+    };
+  });
+
+  months.sort((a, b) => a.month.localeCompare(b.month));
+  const seen = new Map<string, string>();
+  for (const m of months) {
+    const dup = seen.get(m.month);
+    if (dup) throw new Error(`Tab "${dup}" dan "${m.sheetName}" sama-sama bulan ${m.month}.`);
+    seen.set(m.month, m.sheetName);
   }
 
-  const missingOpening = items.filter((i) => i.stockAwal === null).length;
-  if (missingOpening > 0) warnings.push(`${missingOpening} dari ${items.length} minuman belum ada stok awal (SAW): nilai stok baru dari barang masuk bulan ini.`);
-  const priced = items.filter((i) => i.stockValue !== null);
-  const result: HkMonth = {
-    month,
-    sheetName,
-    items,
-    movements,
-    warnings,
-    stats: { itemCount: items.length, pricedCount: priced.length, totalValue: priced.reduce((s, i) => s + (i.stockValue ?? 0), 0) },
-  };
-  return { priceSheet: priceRows ? "Output File" : null, months: [result], warnings: [] };
+  return { priceSheet: priceRows ? "Output File" : null, months, warnings: [], undated };
 }
 
 function isLhTab(rows: SheetRow[]): boolean {

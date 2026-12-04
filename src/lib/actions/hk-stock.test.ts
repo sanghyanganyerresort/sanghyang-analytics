@@ -458,4 +458,30 @@ describe("hk-stock server actions", () => {
     if (!bad.ok) expect(bad.error).toMatch(/Tanggal catatan tidak valid/i);
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
+
+  it("menerjemahkan INVALID_STORE ke pesan migrasi 0096 dan menegakkan RBAC devita untuk 6 outlet Daily Inventory", async () => {
+    mocks.currentUser.mockResolvedValue({
+      id: "u-devita",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "devita",
+    });
+    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"] as const) {
+      const blocked = await openHkWebMonth("2026-12-01", outlet);
+      expect(blocked.ok, outlet).toBe(false);
+      if (!blocked.ok) expect(blocked.error).toMatch(/tidak memiliki izin/i);
+    }
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    mocks.currentUser.mockResolvedValue({
+      id: "u-trian",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "trian",
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "INVALID_STORE" } });
+    const missing0096 = await openHkWebMonth("2026-12-01", "kitchen");
+    expect(missing0096.ok).toBe(false);
+    if (!missing0096.ok) expect(missing0096.error).toMatch(/0096_daily_inventory_outlet_stores\.sql/);
+  });
 });

@@ -1,7 +1,7 @@
 import { cellNumber, cellText, headerKey, type RawCell } from "./cell";
 import type { SheetRow } from "./dml-parser";
 import type { HkItem, HkMonth, HkMovement, HkParseResult } from "./hk-parser";
-import { dateInMonth, daysInMonth } from "./month-name";
+import { dateInMonth, daysInMonth, previousMonth } from "./month-name";
 import { monthForUnnamedTab } from "./store-sheets";
 
 /**
@@ -24,6 +24,28 @@ function outLocation(label: string): string | null {
   const tf = /^tf (.+)$/.exec(label);
   if (tf) return `Transfer ${tf[1].toUpperCase()}`;
   return null;
+}
+
+/**
+ * Outlet opname destinations: sheet rows carry a single label ("Pemakaian", "Transfer SG",
+ * "Terjual botol"), while web daily input may combine several with " & " via "+ Lain".
+ * Splits on "&", collapses whitespace, and merges duplicate normalized labels equally.
+ */
+export function outletDestinationShares(raw: string | null): { key: string; label: string; share: number }[] {
+  const parts = (raw ?? "")
+    .split("&")
+    .map((p) => p.trim().replace(/\s+/g, " "))
+    .filter(Boolean);
+  if (parts.length === 0) return [{ key: "tanpa tujuan", label: "Tanpa tujuan", share: 1 }];
+  const merged = new Map<string, { key: string; label: string; share: number }>();
+  const share = 1 / parts.length;
+  for (const label of parts) {
+    const key = label.toLowerCase();
+    const cur = merged.get(key) ?? { key, label, share: 0 };
+    cur.share += share;
+    merged.set(key, cur);
+  }
+  return [...merged.values()];
 }
 
 interface DayColumn {
@@ -59,14 +81,60 @@ function findDays(header: RawCell[], fromCol: number): DayColumn[] {
 }
 
 /**
- * A tab without dates is last month's in the first week of a month when it already has later days, as
- * for the other stock sheets; an empty one (Bistro, Nov 2026) is treated the same way, since the team
- * starts the new month on the web rather than in this tab.
+ * Majority month across dated day headers (immune to a single day-1 header typo).
+ * Requires dated columns to be at least half of all detected day columns so one stray
+ * date cell (e.g. an opname date column) cannot override 30 undated 1..31 day headers.
  */
-function outletMonth(days: DayColumn[], lastFilledDay: number | null, today: string): string {
-  const dated = days.find((d) => d.month !== null);
-  if (dated) return dated.month!;
-  return monthForUnnamedTab(lastFilledDay ?? 31, today);
+function majorityDatedMonth(days: DayColumn[]): string | null {
+  const counts = new Map<string, number>();
+  let datedTotal = 0;
+  for (const d of days) {
+    if (d.month !== null) {
+      datedTotal += 1;
+      counts.set(d.month, (counts.get(d.month) ?? 0) + 1);
+    }
+  }
+  if (datedTotal === 0 || datedTotal * 2 < days.length) return null;
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [m, count] of counts) {
+    if (count > bestCount) {
+      best = m;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/** Max days ahead a running-month entry can plausibly be written; beyond this an undated tab is still last month's. */
+const MAX_AHEAD_DAYS = 3;
+
+/**
+ * Resolves which YYYY-MM month an outlet opname tab belongs to.
+ * - Dated tabs use the majority month from their date headers.
+ * - Undated tabs (day numbers 1..31): anchored to `anchorArchiveMonth` when the store has already moved
+ *   to web input (so "Tarik Final" and cron on/after day 8 keep updating the pre-web archive instead of
+ *   colliding with the active web month), and treated as last month when entries sit >3 days in the future.
+ */
+function outletMonth(
+  days: DayColumn[],
+  lastFilledDay: number | null,
+  today: string,
+  anchorArchiveMonth?: string | null,
+): { month: string; undated: boolean } {
+  const dated = majorityDatedMonth(days);
+  if (dated) return { month: dated, undated: false };
+
+  const todayMonth = today.slice(0, 7);
+  const todayDay = Number(today.slice(8, 10));
+  let guessed = lastFilledDay === null ? previousMonth(todayMonth) : monthForUnnamedTab(lastFilledDay, today);
+  if (guessed === todayMonth && lastFilledDay !== null && lastFilledDay > todayDay + MAX_AHEAD_DAYS) {
+    guessed = previousMonth(todayMonth);
+  }
+  if (anchorArchiveMonth && guessed > anchorArchiveMonth) {
+    return { month: anchorArchiveMonth, undated: true };
+  }
+  return { month: guessed, undated: true };
 }
 
 interface Movement {
@@ -119,7 +187,7 @@ function fnbLayout(rows: SheetRow[]): Layout | null {
 
   const dayCols = findDays(header, akhirCol + 1);
   const days = dayCols.map((day, i) => {
-    const end = dayCols[i + 1]?.col ?? day.col + (i > 0 ? day.col - dayCols[i - 1].col : 1);
+    const end = dayCols[i + 1]?.col ?? (i > 0 ? day.col + (day.col - dayCols[i - 1].col) : Math.max(header.length, subKeys.length));
     const columns: Movement[] = [];
     for (let col = day.col; col < end; col++) {
       const l = subKeys[col] ?? "";
@@ -129,8 +197,10 @@ function fnbLayout(rows: SheetRow[]): Layout | null {
     return { day, columns };
   });
 
+  const nextRow = rows[h + 1];
+  const hasSubHeader = Boolean(nextRow && !ITEM_CODE.test(cellText(nextRow.values[codeCol])));
   return {
-    firstDataRow: rows[h + 1]?.number ?? rows[h].number,
+    firstDataRow: hasSubHeader ? nextRow!.number : rows[h].number,
     codeCol,
     nameCol: find((k) => k === "item") ?? codeCol + 1,
     unitCol: find((k) => k === "d-unit"),
@@ -163,11 +233,26 @@ function barLayout(rows: SheetRow[]): Layout | null {
   const dayRow = top.find((r) => findDays(Array.from(r.values), akhirCol + 1).length > 0);
   if (!dayRow) return null;
   const dayCols = findDays(Array.from(dayRow.values), akhirCol + 1);
-  const below = rows.filter((r) => r.number > dayRow.number).slice(0, 2);
-  const labelAt = (col: number) => below.map((r) => headerKey(r.values[col])).find((k) => k !== "") ?? "";
+  const BAR_SUBHEADERS = new Set(["in", "tf", "sales", "botol", "mixing"]);
+  // Only treat rows immediately below dayRow that are not item rows and actually hold bar subheader labels.
+  const below = rows
+    .filter((r) => {
+      if (r.number <= dayRow.number || r.number > dayRow.number + 2) return false;
+      if (ITEM_CODE.test(cellText(r.values[code.col]))) return false;
+      for (let col = akhirCol + 1; col < r.values.length; col++) {
+        if (BAR_SUBHEADERS.has(headerKey(r.values[col]))) return true;
+      }
+      return false;
+    });
+  // Read subheaders bottom-up so leaf labels ("Botol", "Mixing") take precedence over merged parent ("Sales").
+  const labelAt = (col: number) => [...below].reverse().map((r) => headerKey(r.values[col])).find((k) => k !== "") ?? "";
 
   const days = dayCols.map((day, i) => {
-    const end = dayCols[i + 1]?.col ?? day.col + (i > 0 ? day.col - dayCols[i - 1].col : 1);
+    const end =
+      dayCols[i + 1]?.col ??
+      (i > 0
+        ? day.col + (day.col - dayCols[i - 1].col)
+        : Math.max(dayRow.values.length, ...below.map((r) => r.values.length)));
     const columns: Movement[] = [];
     for (let col = day.col; col < end; col++) {
       const l = labelAt(col);
@@ -181,7 +266,7 @@ function barLayout(rows: SheetRow[]): Layout | null {
 
   const keysOf = (key: string) => locate(key)?.col ?? null;
   return {
-    firstDataRow: Math.max(...top.slice(0, 3).map((r) => r.number)),
+    firstDataRow: Math.max(dayRow.number, code.row.number, tIn.row.number, ...below.map((r) => r.number)),
     codeCol: code.col,
     nameCol: keysOf("description") ?? code.col + 1,
     unitCol: keysOf("d-unit"),
@@ -214,12 +299,23 @@ const close = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
 const fmt = (n: number) => Number(n.toFixed(4)).toLocaleString("id-ID");
 
 /** Reads one outlet opname tab; throws when neither layout is recognised. */
-export function parseOutletTab(sheetName: string, rows: SheetRow[], today: string): HkParseResult {
+export function parseOutletTab(
+  sheetName: string,
+  rows: SheetRow[],
+  today: string,
+  options?: { anchorArchiveMonth?: string | null },
+): HkParseResult & { undated?: boolean } {
   const layout = fnbLayout(rows) ?? barLayout(rows);
   if (!layout) {
     throw new Error(`Tab "${sheetName}" tidak dikenali: butuh kolom "No Art", "Stok Awal", "Stok Akhir" (atau "Total IN", "Total TF", "Total Sales").`);
   }
-  const month = outletMonth(layout.days.map((d) => d.day), lastFilledDay(rows, layout), today);
+  const resolved = outletMonth(
+    layout.days.map((d) => d.day),
+    lastFilledDay(rows, layout),
+    today,
+    options?.anchorArchiveMonth,
+  );
+  const { month, undated } = resolved;
   const lastDay = daysInMonth(month);
   const warnings: string[] = [];
   const byCode = new Map<string, HkItem & { rows: number[] }>();
@@ -258,6 +354,16 @@ export function parseOutletTab(sheetName: string, rows: SheetRow[], today: strin
     let dailyIn = 0;
     let dailyOut = 0;
     for (const { day, columns } of layout.days) {
+      if (day.month !== null && day.month !== month) {
+        const hasOutOfMonthValue = columns.some((m) => {
+          const c = cellNumber(v[m.col]);
+          return c.kind === "number" && c.value !== 0;
+        });
+        if (hasOutOfMonthValue) {
+          warnings.push(`${where}: ada isian di kolom tanggal ${day.day} (${day.month}) di luar bulan ${month} (tidak dihitung).`);
+        }
+        continue;
+      }
       if (day.day > lastDay) continue;
       const date = dateInMonth(month, day.day);
       for (const m of columns) {
@@ -279,7 +385,11 @@ export function parseOutletTab(sheetName: string, rows: SheetRow[], today: strin
       prev.totalIn = add(prev.totalIn, totalIn);
       prev.totalOut = add(prev.totalOut, totalOut);
       prev.stockAkhir = add(prev.stockAkhir, stockAkhir);
-      prev.averagePrice ??= price;
+      if ((prev.averagePrice === null || prev.averagePrice <= 0) && price !== null && price > 0) {
+        prev.averagePrice = price;
+      } else {
+        prev.averagePrice ??= price;
+      }
       continue;
     }
     byCode.set(code, {
@@ -302,6 +412,10 @@ export function parseOutletTab(sheetName: string, rows: SheetRow[], today: strin
 
   const items: HkItem[] = [...byCode.values()].map(({ rows: at, ...item }) => {
     if (at.length > 1) warnings.push(`Nomor barang ${item.itemCode} (${item.itemName}) tercatat ${at.length} kali (baris ${at.join(", ")}); angkanya dijumlahkan.`);
+    if (item.averagePrice !== null && item.averagePrice < 0) {
+      warnings.push(`Baris ${item.rowNo} (${item.itemCode} ${item.itemName}): harga minus ${fmt(item.averagePrice)}; tidak dihitung ke nilai stok sampai dibetulkan.`);
+      return item;
+    }
     // A negative count is a unit or entry mistake, not stock: it gets no Rupiah value until fixed.
     if (item.stockAkhir !== null && item.stockAkhir < 0) {
       warnings.push(`Baris ${item.rowNo} (${item.itemCode} ${item.itemName}): stok akhir minus ${fmt(item.stockAkhir)} ${item.unit ?? ""}; tidak dihitung ke nilai stok sampai dibetulkan.`.replace(/ ;/, ";"));
@@ -319,5 +433,5 @@ export function parseOutletTab(sheetName: string, rows: SheetRow[], today: strin
     warnings,
     stats: { itemCount: items.length, pricedCount: priced.length, totalValue: priced.reduce((s, i) => s + (i.stockValue ?? 0), 0) },
   };
-  return { priceSheet: null, months: [result], warnings: [] };
+  return { priceSheet: null, months: [result], warnings: [], undated };
 }
