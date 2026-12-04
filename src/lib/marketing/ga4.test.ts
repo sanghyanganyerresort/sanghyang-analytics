@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
-import { ga4ReportSection, summarizeGa4 } from "./ga4.ts";
+import { ga4ReportSection, summarizeGa4, summarizeSourceQuality } from "./ga4.ts";
 
 const row = (event: string, source: string, count: number, value = 0) => ({ dimensionValues: [{ value: event }, { value: source }], metricValues: [{ value: String(count) }, { value: String(value) }] });
 
@@ -37,4 +37,22 @@ test("ga4ReportSection returns nothing when not configured and an error line whe
   const down: typeof fetch = async () => new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
   const failed = await ga4ReportSection(env, new Date("2026-11-16T04:00:00Z"), "Asia/Jakarta", down);
   assert.match(failed.join("\n"), /gagal dibaca: GA4 token refresh failed: 400 invalid_grant/);
+});
+
+// GA4 216046044, 4 Nov-3 Dec 2026, read 4 Dec (data/raw/ads-ga4_fullcheck_20261204.json): tiktok / paid
+// had 834 sessions, 401 engaged, 13.7 s average and no WhatsApp, phone or checkout events; google / cpc
+// had 34 WhatsApp, 2 phone and 12 begin_checkout events.
+test("kualitas pengunjung per sumber: TikTok tanpa kontak, Google dengan kontak", () => {
+  const tiktok = summarizeSourceQuality([{ metricValues: [{ value: "834" }, { value: "401" }, { value: "13.686765354916067" }] }], []);
+  assert.deepEqual(tiktok, { sessions: 834, engagedSessions: 401, avgSessionSeconds: 14, whatsapp: 0, phone: 0, checkout: 0 });
+  const google = summarizeSourceQuality(
+    [{ metricValues: [{ value: "2914" }, { value: "1248" }, { value: "122.4" }] }],
+    [
+      { dimensionValues: [{ value: "whatsapp_click" }], metricValues: [{ value: "34" }] },
+      { dimensionValues: [{ value: "phone_click" }], metricValues: [{ value: "2" }] },
+      { dimensionValues: [{ value: "begin_checkout" }], metricValues: [{ value: "12" }] },
+    ],
+  );
+  assert.deepEqual(google, { sessions: 2914, engagedSessions: 1248, avgSessionSeconds: 122, whatsapp: 34, phone: 2, checkout: 12 });
+  assert.equal(summarizeSourceQuality([], []).avgSessionSeconds, null);
 });

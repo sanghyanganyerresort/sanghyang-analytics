@@ -7,6 +7,7 @@ import { StatusPill } from "@/components/skeuo/ui";
 import { syncTikTokAdsFromApi, uploadTikTokAdsReport } from "@/lib/actions/tiktok-ads";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeWIB, rangeText } from "@/lib/format-date";
+import type { Ga4SourceQuality } from "@/lib/marketing/ga4";
 import type { TikTokAdsDashboardData, TikTokCampaignPeriodStat } from "@/lib/marketing/tiktok-ads";
 import { cn } from "@/lib/utils";
 
@@ -35,7 +36,48 @@ function scheduleLabel(start: string | null, end: string | null): string | null 
   return null;
 }
 
-export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
+type WebsiteQuality = { data: Ga4SourceQuality } | { error: string } | null;
+
+/** TikTok counts clicks; the website's own Analytics says whether those visitors stayed and got in touch. */
+function WebsiteFromTikTok({ website, period }: { website: WebsiteQuality; period: string }) {
+  if (!website) return null;
+  return (
+    <section className="border-t border-cream-200 pt-4">
+      <h3 className="text-lg font-semibold text-navy-900">Pengunjung iklan TikTok di website</h3>
+      <p className="text-sm text-navy-600">Dicatat Google Analytics website sanghyang.com, {period}.</p>
+      {"error" in website ? (
+        <p role="alert" className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
+          Data website belum bisa dibaca: {website.error}
+        </p>
+      ) : website.data.sessions === 0 ? (
+        <p className="mt-3 text-base font-semibold text-navy-500">Belum ada data</p>
+      ) : (
+        <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-xl border border-cream-200 bg-cream-50 p-3.5">
+            <p className="text-xs font-medium text-navy-600">Kunjungan ke website</p>
+            <p className="mt-1 text-2xl font-bold tabular-nums text-navy-900">{fmtInt(website.data.sessions)}</p>
+          </div>
+          <div className="rounded-xl border border-cream-200 bg-cream-50 p-3.5">
+            <p className="text-xs font-medium text-navy-600">Rata-rata lama di website</p>
+            <p className="mt-1 text-2xl font-bold tabular-nums text-navy-900">
+              {website.data.avgSessionSeconds === null ? "-" : `${fmtInt(website.data.avgSessionSeconds)} detik`}
+            </p>
+          </div>
+          <div className="rounded-xl border border-cream-200 bg-cream-50 p-3.5">
+            <p className="text-xs font-medium text-navy-600">Klik WhatsApp + telepon</p>
+            <p className="mt-1 text-2xl font-bold tabular-nums text-navy-900">{fmtInt(website.data.whatsapp + website.data.phone)}</p>
+          </div>
+          <div className="rounded-xl border border-cream-200 bg-cream-50 p-3.5">
+            <p className="text-xs font-medium text-navy-600">Mulai pesan kamar</p>
+            <p className="mt-1 text-2xl font-bold tabular-nums text-navy-900">{fmtInt(website.data.checkout)}</p>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function TikTokAdsView({ data, website = null }: { data: TikTokAdsDashboardData; website?: WebsiteQuality }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
@@ -233,6 +275,8 @@ export function TikTokAdsView({ data }: { data: TikTokAdsDashboardData }) {
           </>
         )}
       </section>
+
+      <WebsiteFromTikTok website={website} period={rangeText(summary.periodStart, summary.periodEnd)} />
 
       {/* Daftar kampanye */}
       <section className="border-t border-cream-200 pt-4">

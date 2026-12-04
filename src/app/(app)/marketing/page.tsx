@@ -18,6 +18,7 @@ import {
 import { OUTLET_TABS, type OutletChoice } from "@/lib/marketing/market-intelligence-types";
 import { PageHeader, SkeuoCard } from "@/components/skeuo/ui";
 import { loadTikTokAdsDashboardData } from "@/lib/marketing/tiktok-ads-data";
+import { ga4SourceQuality, type Ga4SourceQuality } from "@/lib/marketing/ga4";
 import { adsBalanceData, marketingAccess } from "@/lib/marketing/web";
 import { loadOutletPromoAudit } from "@/lib/marketing/outlet-promo-audit-data";
 import { dayLabel } from "@/lib/marketing/ads-report";
@@ -183,10 +184,17 @@ export default async function MarketingPage({
     allowRestrictedTabs && section === "strategy" && me?.propertyId
       ? await loadOutletPromoAudit(me.propertyId, startDate, endDate, strategyOutlet)
       : { panels: [], dataUntil: null, problem: null };
-  const tiktokAdsData =
-    allowRestrictedTabs && section === "iklan" && adsView === "tiktok" && me?.propertyId
-      ? await loadTikTokAdsDashboardData(me.propertyId, startDate, endDate)
-      : null;
+  const tiktokPropertyId = allowRestrictedTabs && section === "iklan" && adsView === "tiktok" ? me?.propertyId : undefined;
+  const [tiktokAdsData, tiktokWebsite] = tiktokPropertyId
+    ? await Promise.all([
+        loadTikTokAdsDashboardData(tiktokPropertyId, startDate, endDate),
+        // The TikTok utm on the ad is tiktok / paid; a GA4 failure is shown on the tab, not hidden.
+        ga4SourceQuality(process.env, "tiktok / paid", startDate, endDate).then(
+          (data): { data: Ga4SourceQuality } | { error: string } => ({ data }),
+          (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+        ),
+      ])
+    : [null, null];
 
   const unifiedTabs = buildUnifiedMarketingTabs({
     outlet: carriedOutlet,
@@ -272,7 +280,7 @@ export default async function MarketingPage({
               <Frame src={reportSrc} title="Perbandingan iklan Google" />
             </div>
           ) : (
-            tiktokAdsData && <TikTokAdsView data={tiktokAdsData} />
+            tiktokAdsData && <TikTokAdsView data={tiktokAdsData} website={tiktokWebsite} />
           )}
         </SkeuoCard>
       )}

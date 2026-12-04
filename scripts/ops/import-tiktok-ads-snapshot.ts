@@ -7,6 +7,9 @@
  * Untuk menulis ke lingkungan lokal (`127.0.0.1:55432` / Supabase lokal):
  *   node --env-file=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/import-tiktok-ads-snapshot.ts --apply
  *
+ * Snapshot terbaru hasil tarikan MCP agen (kampanye, ad group, iklan, laporan harian per kampanye):
+ *   ... scripts/ops/import-tiktok-ads-snapshot.ts --mcp-file data/raw/tiktok/mcp_YYYYMMDD/app_snapshot_HHMM.json [--apply]
+ *
  * Untuk menulis ke Supabase produksi (butuh izin eksplisit pemilik + migrasi 0089 sudah terpasang):
  *   ALLOW_PRODUCTION_WRITE=1 node --env-file=.env.local node_modules/tsx/dist/cli.mjs scripts/ops/import-tiktok-ads-snapshot.ts --apply --produksi
  */
@@ -15,6 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createClient } from "@supabase/supabase-js";
+import { tiktokRowsFromMcp, type TikTokMcpRawSnapshot, type TikTokMcpSnapshotRows } from "../../src/lib/marketing/tiktok-mcp-snapshot";
 import { assertLocalWorkDatabase } from "./local-db-guard";
 
 interface RawResponsesJson {
@@ -275,11 +279,20 @@ function isLocalSupabaseUrl(url: string): boolean {
 async function main() {
   const apply = process.argv.includes("--apply");
   const allowProd = process.argv.includes("--produksi");
-  const payload = buildTikTokSnapshotFromRawDir();
+  const mcpFileIndex = process.argv.indexOf("--mcp-file");
+  const mcpFile = mcpFileIndex >= 0 ? process.argv[mcpFileIndex + 1] : undefined;
+  if (mcpFileIndex >= 0 && !mcpFile) throw new Error("--mcp-file butuh path berkas snapshot MCP.");
+  const payload: TikTokSnapshotPayload | TikTokMcpSnapshotRows = mcpFile
+    ? tiktokRowsFromMcp(readJsonFile<TikTokMcpRawSnapshot>(path.resolve(mcpFile)))
+    : buildTikTokSnapshotFromRawDir();
 
+  const balanceText = payload.account.balance === null ? "saldo belum diketahui" : `saldo Rp${payload.account.balance.toLocaleString("id-ID")}`;
   console.log(
-    `[tiktok-snapshot] Akun ${payload.account.advertiser_id} (${payload.account.advertiser_name}), saldo Rp${payload.account.balance.toLocaleString("id-ID")}, pixel ${payload.account.pixel_count}.`,
+    `[tiktok-snapshot] Akun ${payload.account.advertiser_id} (${payload.account.advertiser_name}), ${balanceText}, pixel ${payload.account.pixel_count}.`,
   );
+  for (const c of payload.campaigns) {
+    console.log(`[tiktok-snapshot]   ${c.status} ${c.campaign_name}: ${c.budget_mode} Rp${c.budget.toLocaleString("id-ID")}, ${c.schedule_start ?? "-"} s.d. ${c.schedule_end ?? "-"}, tujuan ${c.destination || "-"}`);
+  }
   console.log(
     `[tiktok-snapshot] ${payload.campaigns.length} kampanye, ${payload.daily.length} baris harian (${payload.daily.map((d) => d.ad_date).join(", ")}).`,
   );

@@ -177,3 +177,56 @@ export async function ga4ReportSection(env: Record<string, string | undefined> =
     return ["SANGHYANG — WEBSITE (GA4)", `Data GA4 gagal dibaca: ${(error as Error).message}`];
   }
 }
+
+/** What visitors from one paid source did on the website: TikTok reports clicks, GA4 says whether they stayed and asked. */
+export type Ga4SourceQuality = { sessions: number; engagedSessions: number; avgSessionSeconds: number | null; whatsapp: number; phone: number; checkout: number };
+
+export function summarizeSourceQuality(trafficRows: readonly Row[], eventRows: readonly Row[]): Ga4SourceQuality {
+  const [sessions = 0, engagedSessions = 0, avg = 0] = (trafficRows[0]?.metricValues ?? []).map((m) => Number(m.value ?? 0));
+  const events: Record<string, number> = {};
+  for (const row of eventRows) {
+    const name = row.dimensionValues?.[0]?.value ?? "";
+    events[name] = (events[name] ?? 0) + Number(row.metricValues?.[0]?.value ?? 0);
+  }
+  return {
+    sessions,
+    engagedSessions,
+    avgSessionSeconds: sessions > 0 ? Math.round(avg) : null,
+    whatsapp: events.whatsapp_click ?? 0,
+    phone: events.phone_click ?? 0,
+    checkout: events.begin_checkout ?? 0,
+  };
+}
+
+export async function ga4SourceQuality(
+  env: Record<string, string | undefined>,
+  sourceMedium: string,
+  since: string,
+  until: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Ga4SourceQuality> {
+  const credentialsFile = env.GOOGLE_OAUTH_CLIENT_JSON?.trim() || env.GA4_CREDENTIALS_FILE?.trim();
+  const propertyId = env.GA4_PROPERTY_ID?.trim();
+  if (!credentialsFile || !propertyId) throw new Error("GOOGLE_OAUTH_CLIENT_JSON or GA4_CREDENTIALS_FILE / GA4_PROPERTY_ID missing");
+  const token = await accessToken(googleCredentials(env), fetchImpl);
+  const source = { filter: { fieldName: "sessionSourceMedium", stringFilter: { matchType: "EXACT", value: sourceMedium } } };
+  const report = async (body: Record<string, unknown>): Promise<Row[]> => {
+    const res = await fetchImpl(`${DATA_API}/properties/${encodeURIComponent(propertyId)}:runReport`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ dateRanges: [{ startDate: since, endDate: until }], ...body }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { rows?: Row[]; error?: { message?: string } };
+    if (!res.ok) throw new Error(`GA4 runReport failed: ${res.status} ${json.error?.message ?? ""}`.trim());
+    return json.rows ?? [];
+  };
+  const [traffic, events] = await Promise.all([
+    report({ metrics: [{ name: "sessions" }, { name: "engagedSessions" }, { name: "averageSessionDuration" }], dimensionFilter: source }),
+    report({
+      dimensions: [{ name: "eventName" }],
+      metrics: [{ name: "eventCount" }],
+      dimensionFilter: { andGroup: { expressions: [source, { filter: { fieldName: "eventName", inListFilter: { values: ["whatsapp_click", "phone_click", "begin_checkout"] } } }] } },
+    }),
+  ]);
+  return summarizeSourceQuality(traffic, events);
+}
