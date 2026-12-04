@@ -1181,10 +1181,13 @@ COMMIT;
 ## Tambahan 4 Des 2026: Audit Daily Inventory (`0096`) dan Penjagaan Nilai Rupiah Stok Minus (`0097`)
 
 > [!NOTE]
-> **Status 4 Des 2026:**
-> - Migrasi `0096_daily_inventory_outlet_stores.sql` telah terpasang di produksi (3 Des 2026, ledger `20261203000500`) dan disinkronkan ke PostgreSQL lokal (`127.0.0.1:55432`).
-> - Migrasi `0097_negative_stock_value_guard.sql` telah diterapkan dan diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`), **menunggu penerapan pemilik ke Supabase produksi (`omuqbpxierdlfjascngz`)**.
-> - Variabel lingkungan `GOOGLE_SHEET_FNB_ID` wajib ditambahkan di Vercel, `.env.local`, dan `.env.development.local` (ID workbook Google Sheets F&B yang berisi tab Kitchen, SG Food, SG Bev, dan Bistro).
+> **Status 4 Des 2026 (SELESAI — migrasi penuh ke `sanghyanganyerresort` / `fckrcmjcnfzqmyhdstwm`):**
+> - Migrasi `0096_daily_inventory_outlet_stores.sql` (`20261203000500`) dan `0097_negative_stock_value_guard.sql` (`20261204000100`) telah diterapkan dan diverifikasi pada PostgreSQL lokal (`127.0.0.1:55432`) serta Supabase produksi baru (`fckrcmjcnfzqmyhdstwm`, `ap-southeast-1`). Hasil verifikasi pasca-`0097`: `0` baris `stock_value < 0` pada bulan web, `kitchen` Des 2026 positif (`23.964.899,229`), `eng` Des 2026 utuh (`61.849.174,8`).
+> - Seluruh layanan produksi telah bermigrasi ke akun `sanghyanganyerresort`:
+>   - **GitHub**: repositori publik `https://github.com/sanghyanganyerresort/sanghyang-analytics` (cabang bawaan `main`, 16 GitHub Actions Secrets + 2 Variables `PRIMARY_MODEL`/`PRIMARY_THINKING_LEVEL`; uji nyata `weekly-forecast-train.yml` run `#47306450560` lulus `success`).
+>   - **Supabase**: organisasi `Sanghyang Resort Anyer` (`iuezdfyozzwxulvnbqzk`), proyek `sanghyang-analytics` (ref `fckrcmjcnfzqmyhdstwm`, `ap-southeast-1`, pooler `aws-0-ap-southeast-1.pooler.supabase.com`, 46/46 tabel ber-RLS aktif, paritas grant 0 selisih, 6 akun aktif + hash sandi identik tanpa `lie011009@gmail.com`, trigger `on_auth_user_created` aktif, bucket privat `source-files` terisi artefak model forecast `revenue-forecast-model.json`).
+>   - **Vercel & Domain**: tim `sanghyanganyerresort`, proyek `prj_NM1dPtk7Pqjl2RJrjoclhYrfn0ZA` (Node.js `24.x`, region `sin1`, Fluid Compute aktif, 35 variabel lingkungan termasuk `GOOGLE_SHEET_FNB_ID` dan `NEXT_PUBLIC_APP_URL=https://analytics.sanghyang.com`, cron `/api/cron/sync-sheets` Senin 01:00 WIB aktif). Domain `analytics.sanghyang.com` sudah dipindahkan melalui Zone Editor cPanel (`TXT _vercel` baru dan `CNAME cname.vercel-dns.com`), berstatus `Valid Configuration` dengan TLS Let's Encrypt aktif dan `GET https://analytics.sanghyang.com/api/health/ready` mengembalikan `HTTP/2 200`.
+>   - **Cadangan dingin**: proyek Supabase lama (`omuqbpxierdlfjascngz`) disimpan sebagai cadangan dingin dan tidak lagi menjadi target produksi.
 
 ### 1. Ringkasan perbaikan audit
 
