@@ -1,15 +1,15 @@
 # Catatan rilis 5 Desember 2026: TikTok Ads dan Engineering
 
-Untuk yang menarik kode ini dari GitHub dan menerbitkan aplikasinya. Migrasi 0098 dan 0099 **sudah dipasang** di Supabase
-produksi (`fckrcmjcnfzqmyhdstwm`). Migrasi 0100 (pengetatan foto dan tanggal MR) **belum dipasang** saat catatan ini ditulis;
-aplikasi tetap berjalan tanpanya, tetapi sebaiknya dipasang (lihat bagian Database). Selebihnya cukup `git pull` lalu deploy.
+Untuk yang menarik kode ini dari GitHub dan menerbitkan aplikasinya. Migrasi 0098, 0099, dan 0100 **sudah dipasang** di
+Supabase produksi (`fckrcmjcnfzqmyhdstwm`), jadi cukup `git pull` lalu deploy seperti biasa.
 
 ## Ringkasan yang sudah di-push
 
 | Commit | Isi |
 |---|---|
 | `9a5b2e3` (4 Des) | Tab TikTok Ads terisi data kampanye dan bagian "Pengunjung iklan TikTok di website" |
-| commit ini (5 Des) | Bagian baru **Engineering** (WO, MR, RAB, SPK, BAPP), hak akses Engineering di Pengaturan, catatan ini |
+| `1c895e7` (5 Des) | Bagian baru **Engineering** (WO, MR, RAB, SPK, BAPP), hak akses Engineering di Pengaturan, catatan ini |
+| `da6b2d7`, `0fa8434` (5 Des) | Pengetatan keamanan Engineering: jalur foto, tanggal MR, unggah foto hanya untuk akun Engineering |
 
 Tidak ada variabel env baru.
 
@@ -82,10 +82,10 @@ Nomor dokumen dibuat otomatis: `WO/2026/12/0001`, `MR/...`, `RAB/...`, `SPK/...`
 - `supabase/migrations/0099_engineering_helper_lockdown.sql`: menutup fungsi bantu `_eng_set_status`,
   `_eng_next_number`, `_eng_lock_job` dari akun login (temuan tinjauan keamanan).
 - Tercatat di `supabase_migrations.schema_migrations` sebagai `20261205000100` dan `20261205000200`.
-- `supabase/migrations/0100_engineering_photo_and_date_guards.sql` (**belum terpasang**): jalur foto wajib di folder
-  pekerjaan itu sendiri, tanggal MR tidak boleh di masa depan atau sebelum WO/RAB, lama menunggu barang dihitung dari
-  waktu server. Pasang dengan `apply_migration` bernama `0100_engineering_photo_and_date_guards`, lalu catat di
-  `schema_migrations` sebagai `20261205000300`.
+- `supabase/migrations/0100_engineering_photo_and_date_guards.sql`: jalur foto wajib di folder pekerjaan itu sendiri,
+  tanggal MR tidak boleh di masa depan atau sebelum WO/RAB, lama menunggu barang dihitung dari waktu server. Tercatat
+  sebagai `20261205000300`.
+- Unggah foto (MR ACC wajib, BAPP sebelum/sesudah boleh kosong) hanya untuk akun Engineering dan pekerjaan yang sah.
 
 ### Sudah diuji
 
