@@ -1223,4 +1223,6 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
    select count(*) from public.eng_jobs; -- 0 sebelum dipakai
    select id, public from storage.buckets where id = 'engineering-files'; -- public = false
    ```
-3. Kode aplikasi (menu Engineering, halaman `/engineering`, cetak `/cetak/engineering/...`, Pengaturan → Hak akses Engineering) baru di-push setelah pemilik mencoba di localhost.
+3. Terapkan `supabase/migrations/0100_engineering_photo_and_date_guards.sql` (pengetatan hasil tinjauan keamanan: jalur
+   foto, tanggal MR, lama menunggu dari waktu server). 0098 dan 0099 sudah terpasang 5 Des 2026; 0100 menunggu izin pemilik.
+4. Kode aplikasi (menu Engineering, halaman `/engineering`, cetak `/cetak/engineering/...`, Pengaturan → Hak akses Engineering) baru di-push setelah pemilik mencoba di localhost.

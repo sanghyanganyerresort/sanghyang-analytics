@@ -1,7 +1,8 @@
 # Catatan rilis 5 Desember 2026: TikTok Ads dan Engineering
 
-Untuk yang menarik kode ini dari GitHub dan menerbitkan aplikasinya. Semua perubahan database di bawah **sudah dipasang** di
-Supabase produksi (`fckrcmjcnfzqmyhdstwm`), jadi cukup `git pull` lalu deploy seperti biasa.
+Untuk yang menarik kode ini dari GitHub dan menerbitkan aplikasinya. Migrasi 0098 dan 0099 **sudah dipasang** di Supabase
+produksi (`fckrcmjcnfzqmyhdstwm`). Migrasi 0100 (pengetatan foto dan tanggal MR) **belum dipasang** saat catatan ini ditulis;
+aplikasi tetap berjalan tanpanya, tetapi sebaiknya dipasang (lihat bagian Database). Selebihnya cukup `git pull` lalu deploy.
 
 ## Ringkasan yang sudah di-push
 
@@ -10,7 +11,7 @@ Supabase produksi (`fckrcmjcnfzqmyhdstwm`), jadi cukup `git pull` lalu deploy se
 | `9a5b2e3` (4 Des) | Tab TikTok Ads terisi data kampanye dan bagian "Pengunjung iklan TikTok di website" |
 | commit ini (5 Des) | Bagian baru **Engineering** (WO, MR, RAB, SPK, BAPP), hak akses Engineering di Pengaturan, catatan ini |
 
-Tidak ada variabel env baru. Tidak perlu menjalankan migrasi lagi.
+Tidak ada variabel env baru.
 
 ## TikTok Ads
 
@@ -81,6 +82,10 @@ Nomor dokumen dibuat otomatis: `WO/2026/12/0001`, `MR/...`, `RAB/...`, `SPK/...`
 - `supabase/migrations/0099_engineering_helper_lockdown.sql`: menutup fungsi bantu `_eng_set_status`,
   `_eng_next_number`, `_eng_lock_job` dari akun login (temuan tinjauan keamanan).
 - Tercatat di `supabase_migrations.schema_migrations` sebagai `20261205000100` dan `20261205000200`.
+- `supabase/migrations/0100_engineering_photo_and_date_guards.sql` (**belum terpasang**): jalur foto wajib di folder
+  pekerjaan itu sendiri, tanggal MR tidak boleh di masa depan atau sebelum WO/RAB, lama menunggu barang dihitung dari
+  waktu server. Pasang dengan `apply_migration` bernama `0100_engineering_photo_and_date_guards`, lalu catat di
+  `schema_migrations` sebagai `20261205000300`.
 
 ### Sudah diuji
 

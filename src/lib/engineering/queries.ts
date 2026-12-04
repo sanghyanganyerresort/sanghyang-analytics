@@ -239,10 +239,13 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   type SpkRow = Omit<EngSpk, "lines"> & { eng_spk_lines: EngSpkLine[] };
   const mrRows = (mrs.data ?? []) as MrRow[];
   const bappRow = bapp.data as Omit<EngBapp, "photoBeforeUrl" | "photoAfterUrl"> | null;
+  // Only files inside this job's own folder are signed, so a stored path can never expose another job's photo.
+  const ownFolder = `${propertyId}/${id}/`;
+  const own = (p: string | null | undefined): string | null => (p && p.startsWith(ownFolder) && !p.includes("..") ? p : null);
   const urls = await signedUrls([
-    ...mrRows.map((m) => m.approval_photo_path),
-    bappRow?.photo_before_path ?? null,
-    bappRow?.photo_after_path ?? null,
+    ...mrRows.map((m) => own(m.approval_photo_path)),
+    own(bappRow?.photo_before_path),
+    own(bappRow?.photo_after_path),
   ]);
   const spkRow = spk.data as SpkRow | null;
 

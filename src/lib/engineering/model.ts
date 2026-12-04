@@ -212,6 +212,8 @@ export function engineeringErrorMessage(raw: string): string {
     [/TOO_MANY_(LINES|ENTRIES)/, "Barisnya terlalu banyak untuk sekali simpan."],
     [/FUTURE_DATE_NOT_ALLOWED/, "Tanggal tidak boleh melebihi hari ini."],
     [/DUE_BEFORE_START/, "Target selesai tidak boleh sebelum tanggal RAB."],
+    [/MR_BEFORE_JOB/, "Tanggal MR tidak boleh sebelum tanggal WO atau RAB-nya."],
+    [/INVALID_PHOTO_PATH/, "Foto tidak valid. Unggah ulang fotonya."],
     [/INVALID_DATE/, "Tanggal tidak valid."],
     [/REQUESTED_BY_REQUIRED/, "Isi nama yang meminta barang."],
     [/VENDOR_REQUIRED/, "Isi nama vendor."],
