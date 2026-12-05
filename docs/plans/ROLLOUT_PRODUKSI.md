@@ -1229,3 +1229,12 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
 5. Terapkan `supabase/migrations/0101_engineering_bapp_lines_pph23.sql` (BAPP mengikuti formulir kertas: tabel
    `eng_bapp_lines`, centang PPh 23, nama dan jabatan tiga penanda tangan). Terpasang 5 Des 2026 atas izin pemilik,
    tercatat 20261205000400, setelah diuji dalam transaksi yang dibatalkan. Saat itu `eng_bapp` masih 0 baris.
+6. **Belum terpasang di produksi (menunggu eksekusi pemilik):** terapkan `supabase/migrations/0102_engineering_logic_fixes.sql`
+   lewat `apply_migration` Supabase dengan nama `0102_engineering_logic_fixes`. Migrasi ini hanya memperbarui fungsi RPC
+   `eng_*` (tanpa menambah/mengubah kolom atau tabel), sehingga kode aplikasi tetap kompatibel penuh sebelum maupun sesudah
+   migrasi diterapkan. Isinya:
+   - Penegakan OCC ketat (`p_version >= 1` wajib) pada 6 RPC berversi;
+   - Pencegahan stok minus pada `eng_use_stock` (kunci advisory gudang, pembukaan otomatis bulan web, penggabungan item ganda, dan pemeriksaan `stock_akhir >= total_qty`);
+   - Larangan menerbitkan SPK pada tahap `masuk` atau `menunggu_acc_mr`, larangan mengubah pekerjaan ber-SPK kembali ke `sendiri` (`SPK_EXISTS`), serta jalur pembatalan pilihan vendor ke `sendiri` sebelum SPK terbit agar tidak buntu;
+   - Validasi kronologi tanggal SPK dan BAPP terhadap `job_date` dan `spk_date`, rentang `workDays` (1..365) / `paymentDays` (0..365), `volume > 0` dan departemen opsional pada RAB, serta penolakan `pph23 = true` pada BAPP tanpa biaya.
+   Sudah diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`) dalam transaksi `BEGIN ... ROLLBACK` (`ALL_0102_POSTGRES_VERIFICATION_TESTS_PASSED_100_PERCENT`).

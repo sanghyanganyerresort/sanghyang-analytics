@@ -46,7 +46,7 @@ export default async function PrintEngineeringDoc({
       body = <RabSheet d={detail} />;
       break;
     case "mr": {
-      const mr = detail.mrs.find((m) => m.id === mrId) ?? detail.mrs.at(-1);
+      const mr = mrId ? detail.mrs.find((m) => m.id === mrId) : detail.mrs.at(-1);
       if (!mr) notFound();
       title = `Material Request ${mr.number}`;
       body = <MrSheet d={detail} mrId={mr.id} />;
@@ -120,7 +120,7 @@ function WoSheet({ d }: { d: EngJobDetail }) {
         <span className="w-28 shrink-0">PROBLEMS</span>
         <span>:</span>
         <div className="flex-1 space-y-2">
-          {[...problems, "", ""].slice(0, Math.max(5, problems.length)).map((p, i) => (
+          {[...problems, ...Array.from({ length: Math.max(0, 5 - problems.length) }, () => "")].map((p, i) => (
             <p key={i} className={`${LINE} min-h-5 px-1`}>
               {p ? `- ${p}` : ""}
             </p>
@@ -158,7 +158,7 @@ function MrSheet({ d, mrId }: { d: EngJobDetail; mrId: string }) {
         <Row label="TIME" value={timeOf(mr.created_at)} />
       </div>
       <div className="mt-3">
-        <Row label="WORK ORDER NO" wide value={`${d.job.number} · ${d.job.title}`} />
+        <Row label={d.job.kind === "rab" ? "RAB NO" : "WORK ORDER NO"} wide value={`${d.job.number} · ${d.job.title}`} />
       </div>
       <table className="mt-5 w-full border-collapse border-2 border-black">
         <thead>
@@ -252,7 +252,7 @@ function RabSheet({ d }: { d: EngJobDetail }) {
         <tbody>
           {sections.map((s, si) => (
             <tr key={s}>
-              <td className="border border-black px-1.5 py-0.5">Subtotal {LETTERS[si]}</td>
+              <td className="border border-black px-1.5 py-0.5">Subtotal {LETTERS[si] ?? String(si + 1)}</td>
               <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{subtotals[si].toLocaleString("id-ID")}</td>
             </tr>
           ))}
@@ -403,7 +403,10 @@ function SpkSheet({ d }: { d: EngJobDetail }) {
 }
 
 const HARI = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
-const hariDari = (iso: string) => HARI[new Date(`${iso.slice(0, 10)}T00:00:00Z`).getUTCDay()];
+const hariDari = (iso: string) => {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? "" : HARI[d.getUTCDay()];
+};
 const rupiah = (n: number) => n.toLocaleString("id-ID");
 
 /** Mengikuti formulir kertas "Berita Acara Penyelesaian Pekerjaan" Sanghyang (contoh BAPP Pembuatan Grill SG, 30 Okt 2026). */
@@ -418,7 +421,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
   const signers = [
     { label: "Dibuat Oleh", name: b.maker_name ?? b.engineering_signer, title: b.maker_title ?? "Engineering" },
     { label: "Mengetahui", name: b.checker_name, title: b.checker_title },
-    { label: "", name: b.manager_name ?? b.requester_signer, title: b.manager_title ?? (job.kind === "wo" ? `Dept. ${departmentLabel(job.department)}` : null) },
+    { label: "", name: b.manager_name ?? b.requester_signer, title: b.manager_title ?? (job.department ? `Dept. ${departmentLabel(job.department)}` : null) },
   ];
   return (
     <article className={SHEET}>
@@ -458,7 +461,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
             {b.lines.map((l, i) => (
               <tr key={l.line_no}>
                 <td className="border border-black px-1.5 py-0.5 text-center">{i + 1}</td>
-                <td className="border border-black px-1.5 py-0.5 text-center">{l.scope}</td>
+                <td className="border border-black px-1.5 py-0.5 text-left">{l.scope}</td>
                 <td className="border border-black px-1.5 py-0.5 text-center tabular-nums">{l.quantity.toLocaleString("id-ID")}</td>
                 <td className="border border-black px-1.5 py-0.5 text-center">{l.unit}</td>
                 <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }))}</td>
@@ -487,7 +490,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
         </section>
       )}
 
-      {b.lines.length > 0 && (
+      {b.lines.length > 0 && pay.total > 0 && (
         <section className="mt-4">
           <p>Berdasarkan perhitungan diatas yang harus dibayarkan adalah :</p>
           <dl className="mt-2 grid w-[120mm] grid-cols-[1fr_auto] gap-x-6 pl-3">

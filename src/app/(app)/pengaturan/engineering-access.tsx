@@ -13,10 +13,12 @@ const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
 ];
 
 function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
-  const [flags, setFlags] = useState<Flags>(initial);
-  const [saved, setSaved] = useState<Flags>(initial);
+  const normalize = (f: Flags): Flags => ({ ...f, canView: f.canView || f.canCreateWo || f.canEngineer });
+  const [flags, setFlags] = useState<Flags>(() => normalize(initial));
+  const [saved, setSaved] = useState<Flags>(() => normalize(initial));
   const [result, setResult] = useState<EngActionResult | null>(null);
   const [pending, startTransition] = useTransition();
+  const viewImplied = flags.canCreateWo || flags.canEngineer;
   const dirty = COLUMNS.some((c) => flags[c.key] !== saved[c.key]);
 
   return (
@@ -25,18 +27,27 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
         {username}
         {isAdmin && <span className="ml-2 text-sm font-normal text-slate-500">(admin, selalu penuh)</span>}
       </td>
-      {COLUMNS.map((c) => (
-        <td key={c.key} className="px-3 py-2.5 text-center">
-          <input
-            type="checkbox"
-            aria-label={`${c.label} untuk ${username}`}
-            checked={isAdmin || flags[c.key]}
-            disabled={isAdmin || pending}
-            onChange={(e) => setFlags((f) => ({ ...f, [c.key]: e.target.checked }))}
-            className="h-5 w-5 accent-navy-800"
-          />
-        </td>
-      ))}
+      {COLUMNS.map((c) => {
+        const implied = c.key === "canView" && viewImplied;
+        return (
+          <td key={c.key} className="px-3 py-2.5 text-center">
+            <input
+              type="checkbox"
+              aria-label={`${c.label} untuk ${username}`}
+              title={implied ? "Otomatis aktif karena akun punya hak Buat WO atau Engineering" : undefined}
+              checked={isAdmin || flags[c.key] || implied}
+              disabled={isAdmin || pending || implied}
+              onChange={(e) =>
+                setFlags((f) => {
+                  const next = { ...f, [c.key]: e.target.checked };
+                  return c.key === "canView" ? next : normalize(next);
+                })
+              }
+              className="h-5 w-5 accent-navy-800"
+            />
+          </td>
+        );
+      })}
       <td className="px-3 py-2.5">
         {!isAdmin && (
           <div className="flex flex-wrap items-center gap-2">
@@ -45,9 +56,13 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
               disabled={!dirty || pending}
               onClick={() =>
                 startTransition(async () => {
-                  const res = await setEngUserAccess({ username, ...flags });
+                  const payload = normalize(flags);
+                  const res = await setEngUserAccess({ username, ...payload });
                   setResult(res);
-                  if (res.ok) setSaved(flags);
+                  if (res.ok) {
+                    setFlags(payload);
+                    setSaved(payload);
+                  }
                 })
               }
               className="h-9 rounded-lg border border-slate-300 px-3 text-base font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"

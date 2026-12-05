@@ -7,6 +7,7 @@ import {
   DEPARTMENTS,
   departmentLabel,
   dueText,
+  isCompletedInMonthWib,
   isOverdue,
   scheduleBucket,
   SCHEDULE_LABEL,
@@ -20,7 +21,7 @@ import { KindTag, MiniProgress, UrgentTag } from "./parts";
 
 type View = "berjalan" | "terlambat" | "selesai" | "semua";
 
-const BUCKET_ORDER: ScheduleBucket[] = ["terlambat", "hari_ini", "besok", "minggu_ini", "nanti", "tanpa_batas", "selesai"];
+const BUCKET_ORDER: ScheduleBucket[] = ["terlambat", "hari_ini", "besok", "minggu_ini", "menunggu_mr", "nanti", "tanpa_batas", "selesai"];
 
 export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
   const [view, setView] = useState<View>("berjalan");
@@ -33,7 +34,7 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
     () => ({
       berjalan: jobs.filter((j) => j.status !== "selesai").length,
       terlambat: jobs.filter((j) => isOverdue(j, today)).length,
-      selesai: jobs.filter((j) => j.status === "selesai" && (j.completed_at ?? "").slice(0, 7) === monthPrefix).length,
+      selesai: jobs.filter((j) => isCompletedInMonthWib(j, monthPrefix)).length,
       semua: jobs.length,
     }),
     [jobs, today, monthPrefix],
@@ -44,13 +45,13 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
     return jobs.filter((j) => {
       if (view === "berjalan" && j.status === "selesai") return false;
       if (view === "terlambat" && !isOverdue(j, today)) return false;
-      if (view === "selesai" && j.status !== "selesai") return false;
+      if (view === "selesai" && !isCompletedInMonthWib(j, monthPrefix)) return false;
       if (kind !== "semua" && j.kind !== kind) return false;
       if (dept && j.department !== dept) return false;
       if (q && ![j.number, j.title, j.location, j.details ?? "", j.requested_by ?? ""].some((t) => t.toLowerCase().includes(q))) return false;
       return true;
     });
-  }, [jobs, view, kind, dept, query, today]);
+  }, [jobs, view, kind, dept, query, today, monthPrefix]);
 
   const groups = useMemo(() => {
     const map = new Map<ScheduleBucket, EngJob[]>();
@@ -58,8 +59,12 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
       const b = scheduleBucket(j, today);
       map.set(b, [...(map.get(b) ?? []), j]);
     }
-    for (const list of map.values()) {
-      list.sort((a, b) => (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999") || b.created_at.localeCompare(a.created_at));
+    for (const [bucket, list] of map.entries()) {
+      if (bucket === "selesai") {
+        list.sort((a, b) => (b.completed_at ?? b.updated_at).localeCompare(a.completed_at ?? a.updated_at));
+      } else {
+        list.sort((a, b) => (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999") || b.created_at.localeCompare(a.created_at));
+      }
     }
     return BUCKET_ORDER.filter((b) => map.has(b)).map((b) => ({ bucket: b, jobs: map.get(b)! }));
   }, [visible, today]);
@@ -182,7 +187,7 @@ function JobRow({ job, today }: { job: EngJob; today: string }) {
             {job.title}
           </p>
           <p className="truncate text-sm text-navy-500">
-            {job.kind === "wo" ? `${departmentLabel(job.department)} · ` : ""}
+            {job.department ? `${departmentLabel(job.department)} · ` : ""}
             {job.location}
           </p>
         </div>

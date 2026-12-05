@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { AlertCircle, Plus, Trash2 } from "lucide-react";
 import { createEngJob } from "@/lib/actions/engineering";
-import { lineTotal, parseLocalNumber } from "@/lib/engineering/model";
+import { DEPARTMENTS, lineTotal, parseLocalNumber } from "@/lib/engineering/model";
 import { formatRp } from "@/lib/format-currency";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
@@ -16,6 +16,7 @@ let nextKey = 1;
 const newRow = (): Row => ({ key: nextKey++, description: "", specification: "", volume: "", unit: "", unitPrice: "" });
 const newSection = (): Section => ({ key: nextKey++, name: "", rows: [newRow()] });
 const SECTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const sectionCode = (si: number) => SECTION_LETTERS[si] ?? String(si + 1);
 
 const CELL = "min-h-10 w-full rounded-lg border border-cream-300 bg-white px-2.5 text-sm text-navy-900 outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-100";
 
@@ -30,6 +31,7 @@ export function RabForm({ today }: { today: string }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
+  const [department, setDepartment] = useState("");
   const [drawingCode, setDrawingCode] = useState("");
   const [dimension, setDimension] = useState("");
   const [location, setLocation] = useState("");
@@ -47,27 +49,36 @@ export function RabForm({ today }: { today: string }) {
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (!title.trim()) return setError("Isi nama pekerjaan.");
+    if (!location.trim()) return setError("Isi lokasi pekerjaan.");
+    if (!jobDate) return setError("Isi tanggal RAB.");
     const lines: Record<string, unknown>[] = [];
+    const seenSections = new Set<string>();
     for (const [si, s] of sections.entries()) {
-      const label = `Kelompok ${SECTION_LETTERS[si] ?? si + 1}`;
-      if (!s.name.trim()) return setError(`${label}: isi nama kelompok pekerjaan.`);
+      const label = `Kelompok ${sectionCode(si)}`;
+      const sectionName = s.name.trim();
+      if (!sectionName) return setError(`${label}: isi nama kelompok pekerjaan.`);
+      const normName = sectionName.toLowerCase();
+      if (seenSections.has(normName)) return setError(`${label}: nama kelompok "${sectionName}" sudah dipakai kelompok lain.`);
+      seenSections.add(normName);
+      let sectionCount = 0;
       for (const [ri, r] of s.rows.entries()) {
         const blank = !r.description.trim() && !r.volume.trim() && !r.unit.trim() && !r.unitPrice.trim() && !r.specification.trim();
         if (blank) continue;
         const volume = parseLocalNumber(r.volume);
         const unitPrice = parseLocalNumber(r.unitPrice);
-        if (!r.description.trim() || !r.unit.trim() || volume === null || unitPrice === null) {
-          return setError(`${label} baris ${ri + 1}: isi uraian, volume, satuan, dan harga satuan (angka saja).`);
+        if (!r.description.trim() || !r.unit.trim() || volume === null || volume <= 0 || unitPrice === null || unitPrice < 0) {
+          return setError(`${label} baris ${ri + 1}: isi uraian, volume (> 0), satuan, dan harga satuan (angka saja).`);
         }
-        lines.push({ section: s.name.trim(), description: r.description, specification: r.specification, volume, unit: r.unit, unitPrice });
+        lines.push({ section: sectionName, description: r.description, specification: r.specification, volume, unit: r.unit, unitPrice });
+        sectionCount += 1;
       }
+      if (sectionCount === 0) return setError(`${label}: isi minimal satu baris material atau hapus kelompok yang kosong.`);
     }
-    if (!title.trim()) return setError("Isi nama pekerjaan.");
-    if (!location.trim()) return setError("Isi lokasi pekerjaan.");
     if (lines.length === 0) return setError("Tambahkan minimal satu baris material.");
     setError(null);
     startTransition(async () => {
-      const res = await createEngJob("rab", { title, drawingCode, dimension, location, jobDate, dueDate, details, lines });
+      const res = await createEngJob("rab", { title, department, drawingCode, dimension, location, jobDate, dueDate, details, lines });
       if (!res.ok) {
         setError(res.error);
         return;
@@ -112,13 +123,26 @@ export function RabForm({ today }: { today: string }) {
             </span>
             <input type="date" value={dueDate} min={jobDate} onChange={(e) => setDueDate(e.target.value)} className={cn(INPUT, "mt-1.5")} />
           </label>
+          <label className="block">
+            <span className={FIELD_LABEL}>
+              Departemen <span className="font-normal text-navy-400">(boleh kosong)</span>
+            </span>
+            <select value={department} onChange={(e) => setDepartment(e.target.value)} className={cn(INPUT, "mt-1.5")}>
+              <option value="">Umum / tidak khusus</option>
+              {DEPARTMENTS.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </section>
 
       {sections.map((s, si) => (
-        <section key={s.key} className="skeuo-card p-4 md:p-5" aria-label={`Kelompok ${SECTION_LETTERS[si]}`}>
+        <section key={s.key} className="skeuo-card p-4 md:p-5" aria-label={`Kelompok ${sectionCode(si)}`}>
           <div className="flex flex-wrap items-end gap-3">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-navy-900 text-base font-bold text-white">{SECTION_LETTERS[si]}</span>
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-navy-900 text-base font-bold text-white">{sectionCode(si)}</span>
             <label className="min-w-56 flex-1">
               <span className={FIELD_LABEL}>Kelompok pekerjaan</span>
               <input
@@ -206,7 +230,7 @@ export function RabForm({ today }: { today: string }) {
               Tambah baris
             </button>
             <p className="text-base text-navy-700">
-              Subtotal {SECTION_LETTERS[si]}: <strong className="tabular-nums text-navy-900">{formatRp(subtotals[si])}</strong>
+              Subtotal {sectionCode(si)}: <strong className="tabular-nums text-navy-900">{formatRp(subtotals[si])}</strong>
             </p>
           </div>
         </section>
@@ -223,7 +247,7 @@ export function RabForm({ today }: { today: string }) {
           {sections.map((s, si) => (
             <div key={s.key} className="flex items-center justify-between gap-3 px-4 py-2.5 text-base">
               <dt className="min-w-0 truncate text-navy-700">
-                Subtotal {SECTION_LETTERS[si]}
+                Subtotal {sectionCode(si)}
                 {s.name.trim() ? ` · ${s.name.trim()}` : ""}
               </dt>
               <dd className="shrink-0 tabular-nums text-navy-900">{formatRp(subtotals[si])}</dd>

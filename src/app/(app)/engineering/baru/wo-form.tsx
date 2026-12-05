@@ -22,6 +22,7 @@ export function WoForm({ today }: { today: string }) {
 
   const missing = [
     !department && "departemen",
+    !jobDate && "tanggal",
     !location.trim() && "lokasi",
     !title.trim() && "masalah",
     !classification && "Urgent atau Normal",
@@ -132,7 +133,7 @@ export function WoForm({ today }: { today: string }) {
             </label>
           ))}
         </div>
-        {classification && (
+        {classification && woDueDate(jobDate, classification) && (
           <p className="mt-2 text-sm text-navy-600">
             Batas selesai: <strong className="text-navy-900">{formatTanggal(woDueDate(jobDate, classification))}</strong>
           </p>

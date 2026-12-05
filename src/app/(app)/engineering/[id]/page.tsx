@@ -13,12 +13,13 @@ import {
   departmentLabel,
   dueText,
   formatTanggal,
+  isoDateWib,
   isOverdue,
   lineTotal,
   MR_STATUS_LABEL,
   statusLabel,
 } from "@/lib/engineering/model";
-import { getBappSignerDefaults, getEngAccess, getEngStockItems, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
+import { getBappSignerDefaults, getEngAccess, getEngStockSnapshot, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
 import { cn } from "@/lib/utils";
 import { KindTag, ProgressStepper, UrgentTag } from "../parts";
 import { JobActions, MrRowActions, type BappPrep } from "./job-actions";
@@ -42,23 +43,32 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   const { job, mrs, spk, bapp } = detail;
   const hasOpenMr = mrs.some((m) => m.status !== "barang_datang");
   const actions = access.canEngineer ? availableActions({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, hasSpk: !!spk }) : [];
-  const stockItems = access.canEngineer && actions.includes("use_stock") ? await getEngStockItems(me.propertyId, today) : [];
+  const needStock = access.canEngineer && (actions.includes("use_stock") || (actions.includes("create_bapp") && !spk && detail.stockUsage.length > 0));
+  const stockSnapshot = needStock ? await getEngStockSnapshot(me.propertyId, today) : null;
+  const stockItems = actions.includes("use_stock") ? (stockSnapshot?.items ?? []) : [];
+  const stockMonthOpened = stockSnapshot?.monthOpened ?? true;
   const bappPrep: BappPrep | null = actions.includes("create_bapp")
     ? {
         hasSpk: !!spk,
         spkNumber: spk?.number ?? null,
+        spkDate: spk?.spk_date ?? null,
         workTitle: spk?.work_title ?? job.title,
         workerName: spk?.vendor_name ?? "Team Engineering",
         spkLines: (spk?.lines ?? []).map((l) => ({ scope: l.scope, quantity: l.quantity, unit: l.unit, unitPrice: l.unit_price })),
-        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris, Engineering tinggal mengisi harga.
+        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris; harga gudang terisi otomatis bila tercatat di Daily Inventory.
         suggestedLines: spk
           ? []
           : [
-              ...mrs.flatMap((m) => m.lines.map((l) => ({ scope: l.description, quantity: l.quantity, unit: l.unit }))),
-              ...detail.stockUsage.map((u) => ({ scope: u.item_name, quantity: u.quantity, unit: u.unit ?? "Pcs" })),
+              ...mrs.flatMap((m) => m.lines.map((l) => ({ scope: l.description, quantity: l.quantity, unit: l.unit, unitPrice: null as number | null }))),
+              ...detail.stockUsage.map((u) => ({
+                scope: u.item_name,
+                quantity: u.quantity,
+                unit: u.unit ?? "Pcs",
+                unitPrice: stockSnapshot?.priceByCode[u.item_code] ?? null,
+              })),
             ],
         signers: await getBappSignerDefaults(me.propertyId, job.department),
-        departmentLabel: job.kind === "wo" ? departmentLabel(job.department) : null,
+        departmentLabel: job.department ? departmentLabel(job.department) : null,
       }
     : null;
   const late = isOverdue(job, today);
@@ -80,14 +90,14 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
             </div>
             <h1 className="mt-2 text-2xl font-bold tracking-tight text-navy-900 md:text-3xl">{job.title}</h1>
             <p className="mt-1 text-base text-navy-600">
-              {job.kind === "wo" ? `${departmentLabel(job.department)} · ` : ""}
+              {job.department ? `${departmentLabel(job.department)} · ` : ""}
               {job.location}
             </p>
           </div>
           <div className="text-left sm:text-right">
             <p className="text-sm text-navy-500">{job.status === "selesai" ? "Selesai" : job.kind === "wo" ? "Batas selesai" : "Target selesai"}</p>
             <p className={cn("text-lg font-bold", late ? "text-ember-700" : "text-navy-900")}>
-              {job.status === "selesai" ? formatTanggal(bapp?.completed_date ?? job.completed_at?.slice(0, 10)) : dueText(job, today)}
+              {job.status === "selesai" ? formatTanggal(bapp?.completed_date ?? isoDateWib(job.completed_at)) : dueText(job, today)}
             </p>
             <Link href={`/cetak/engineering/${job.kind}/${job.id}`} target="_blank" className={cn(PRINT_LINK, "mt-2")}>
               <Printer className="h-4 w-4" aria-hidden />
@@ -115,9 +125,19 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
               <p className="mt-1 text-sm text-navy-600">Sekarang: {statusLabel(job.kind, job.status)}</p>
               {blocker && <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{blocker}</p>}
               <JobActions
-                job={{ id: job.id, version: job.version, kind: job.kind, status: job.status, title: job.title, location: job.location }}
+                job={{
+                  id: job.id,
+                  version: job.version,
+                  kind: job.kind,
+                  status: job.status,
+                  jobDate: job.job_date,
+                  title: job.title,
+                  location: job.location,
+                  hasSpk: !!spk,
+                }}
                 actions={actions}
                 stockItems={stockItems}
+                stockMonthOpened={stockMonthOpened}
                 today={today}
                 username={me.username}
                 bappPrep={bappPrep}
@@ -162,6 +182,7 @@ function Rincian({ detail }: { detail: EngJobDetail }) {
           </>
         ) : (
           <>
+            {job.department && <Field label="Departemen">{departmentLabel(job.department)}</Field>}
             <Field label="Kode gambar">{job.drawing_code ?? "-"}</Field>
             <Field label="Dimensi">{job.dimension ?? "-"}</Field>
           </>

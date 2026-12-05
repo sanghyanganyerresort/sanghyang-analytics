@@ -4,7 +4,10 @@ import {
   bappBlocker,
   bappDefaultPph23,
   bappPayment,
+  dueText,
   engineeringErrorMessage,
+  formatTanggal,
+  isCompletedInMonthWib,
   isOverdue,
   parseLocalNumber,
   scheduleBucket,
@@ -130,5 +133,81 @@ describe("BAPP: pembayaran dan terbilang (contoh kertas BAPP Pembuatan Grill SG,
   it("PPh 23 tercentang otomatis bila ada SPK (vendor), kosong untuk tim sendiri", () => {
     expect(bappDefaultPph23({ hasSpk: true })).toBe(true);
     expect(bappDefaultPph23({ hasSpk: false })).toBe(false);
+  });
+});
+
+describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
+  it("pekerjaan yang menunggu ACC MR atau barang masuk kelompok menunggu_mr, tidak pernah ke hari_ini", () => {
+    const today = "2026-12-05";
+    expect(scheduleBucket({ status: "menunggu_acc_mr", due_date: "2026-12-01" }, today)).toBe("menunggu_mr");
+    expect(scheduleBucket({ status: "menunggu_barang", due_date: "2026-12-05" }, today)).toBe("menunggu_mr");
+    expect(scheduleBucket({ status: "menunggu_barang", due_date: "2026-12-08" }, today)).toBe("menunggu_mr");
+    expect(scheduleBucket({ status: "menunggu_acc_mr", due_date: null }, today)).toBe("menunggu_mr");
+    expect(dueText({ status: "menunggu_acc_mr", due_date: "2026-12-05" }, today)).toBe("Ditunda, menunggu ACC MR");
+    expect(dueText({ status: "menunggu_barang", due_date: "2026-12-01" }, today)).toBe("Ditunda, menunggu barang");
+    expect(dueText({ status: "menunggu_barang", due_date: "2026-12-10" }, today)).toBe("Ditunda, menunggu barang");
+    expect(dueText({ status: "menunggu_acc_mr", due_date: null }, today)).toBe("Tanpa batas waktu");
+  });
+
+  it("parseLocalNumber tidak menganggap desimal awalan 0 (0.500, 0.125) sebagai ribuan", () => {
+    expect(parseLocalNumber("0.500")).toBe(0.5);
+    expect(parseLocalNumber("0.125")).toBe(0.125);
+    expect(parseLocalNumber("0.250")).toBe(0.25);
+    expect(parseLocalNumber("0,500")).toBe(0.5);
+    expect(parseLocalNumber("1.500")).toBe(1500);
+    expect(parseLocalNumber("1.500,25")).toBe(1500.25);
+    expect(parseLocalNumber("10.000.000")).toBe(10000000);
+    expect(parseLocalNumber("-5")).toBeNull();
+  });
+
+  it("woDueDate, formatTanggal, dan terbilang aman terhadap input kosong atau tidak valid", () => {
+    expect(woDueDate("", "normal")).toBe("");
+    expect(woDueDate("bukan-tanggal", "urgent")).toBe("");
+    expect(formatTanggal("2026-13-01")).toBe("-");
+    expect(formatTanggal("2026-00-10")).toBe("-");
+    expect(terbilang(Number.NaN)).toBe("Nol Rupiah");
+    expect(terbilang(Number.POSITIVE_INFINITY)).toBe("Nol Rupiah");
+  });
+
+  it("SPK dan pelaksana tidak saling bertentangan, dan vendor tanpa SPK tidak buntu", () => {
+    // WO diterima yang sudah punya SPK tidak boleh menawarkan kerjakan sendiri
+    const woWithSpk = availableActions({ kind: "wo", status: "diterima", executor: "vendor", hasOpenMr: false, hasSpk: true });
+    expect(woWithSpk).not.toContain("start_self");
+    expect(woWithSpk).toContain("start_vendor");
+
+    // Vendor tanpa SPK pada tahap dikerjakan boleh kembali ke dikerjakan sendiri (mencegah deadlock)
+    const vendorNoSpk = availableActions({ kind: "wo", status: "dikerjakan", executor: "vendor", hasOpenMr: false, hasSpk: false });
+    expect(vendorNoSpk).toContain("switch_self");
+    expect(vendorNoSpk).not.toContain("create_bapp");
+
+    // Begitu SPK terbit, tidak boleh lagi kembali ke dikerjakan sendiri
+    const vendorWithSpk = availableActions({ kind: "wo", status: "dikerjakan", executor: "vendor", hasOpenMr: false, hasSpk: true });
+    expect(vendorWithSpk).not.toContain("switch_self");
+    expect(vendorWithSpk).toContain("create_bapp");
+
+    // RAB baru (masuk) dan pekerjaan yang masih menunggu ACC MR tidak boleh menerbitkan SPK sebelum ACC MR
+    expect(availableActions({ kind: "rab", status: "masuk", executor: null, hasOpenMr: false, hasSpk: false })).not.toContain("create_spk");
+    expect(availableActions({ kind: "wo", status: "menunggu_acc_mr", executor: null, hasOpenMr: true, hasSpk: false })).not.toContain("create_spk");
+    expect(availableActions({ kind: "rab", status: "menunggu_acc_mr", executor: null, hasOpenMr: true, hasSpk: false })).not.toContain("create_spk");
+
+    // Setelah MR di-ACC (menunggu_barang), SPK boleh disiapkan
+    expect(availableActions({ kind: "rab", status: "menunggu_barang", executor: null, hasOpenMr: true, hasSpk: false })).toContain("create_spk");
+  });
+
+  it("bulan selesai dihitung menurut tanggal WIB, bukan potongan string UTC", () => {
+    // 2026-12-31T18:00:00Z = 2027-01-01 01:00 WIB -> bulan 2027-01, bukan 2026-12
+    expect(isCompletedInMonthWib({ status: "selesai", completed_at: "2026-12-31T18:00:00.000Z" }, "2027-01")).toBe(true);
+    expect(isCompletedInMonthWib({ status: "selesai", completed_at: "2026-12-31T18:00:00.000Z" }, "2026-12")).toBe(false);
+    expect(isCompletedInMonthWib({ status: "dikerjakan", completed_at: "2026-12-05T10:00:00.000Z" }, "2026-12")).toBe(false);
+    expect(isCompletedInMonthWib({ status: "selesai", completed_at: null }, "2026-12")).toBe(false);
+  });
+
+  it("pesan galat baru dari database dipetakan ke bahasa Indonesia", () => {
+    expect(engineeringErrorMessage("INSUFFICIENT_STOCK:Lampu LED:2")).toBe("Stok Lampu LED tinggal 2; tidak cukup untuk jumlah ini.");
+    expect(engineeringErrorMessage("SPK_BEFORE_JOB")).toMatch(/SPK/);
+    expect(engineeringErrorMessage("BAPP_BEFORE_JOB")).toMatch(/BAPP/);
+    expect(engineeringErrorMessage("BAPP_BEFORE_SPK")).toMatch(/SPK/);
+    expect(engineeringErrorMessage("INVALID_WORK_DAYS")).toMatch(/365/);
+    expect(engineeringErrorMessage("INVALID_PAYMENT_DAYS")).toMatch(/365/);
   });
 });

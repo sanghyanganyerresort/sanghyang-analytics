@@ -7,17 +7,32 @@ import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { engineeringErrorMessage, type Executor, type JobKind } from "@/lib/engineering/model";
 import { ENGINEERING_BUCKET, getEngAccess } from "@/lib/engineering/queries";
+import { todayISO } from "@/lib/format-date";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
 export type EngActionResult = { ok: true; message: string; id?: string } | { ok: false; error: string };
 
 const MAX_PHOTO_BYTES = 6 * 1024 * 1024;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PHOTO_TYPES = new Map([
   ["image/jpeg", "jpg"],
   ["image/png", "png"],
   ["image/webp", "webp"],
 ]);
+
+const isValidVersion = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1;
+
+function parseOptionalIsoDate(raw: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false };
+  const s = raw.trim();
+  if (!s) return { ok: true, value: null };
+  if (!ISO_DATE_RE.test(s)) return { ok: false };
+  const d = new Date(`${s}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return { ok: false };
+  return { ok: true, value: s };
+}
 
 async function signedIn() {
   const me = await currentUser();
@@ -37,7 +52,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * The upload uses the service-role client, so it must not trust anything from the form: only Engineering accounts may
- * upload, the job must be readable by this user (RLS, same property), and an MR must belong to that job.
+ * upload, the job must be readable by this user (RLS, same property), and stage/MR must match before storing files.
  */
 async function assertCanUploadFor(
   me: { username: string; role: string; propertyId: string | null },
@@ -48,13 +63,22 @@ async function assertCanUploadFor(
   const access = await getEngAccess(me);
   if (!access.canEngineer) throw new Error(engineeringErrorMessage("FORBIDDEN_ENG"));
   const supabase = await createClient();
-  const { data: job, error } = await supabase.from("eng_jobs").select("id").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle();
+  const { data: job, error } = await supabase.from("eng_jobs").select("id, status").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle();
   if (error) throw new Error(`Pekerjaan gagal diperiksa: ${error.message}`);
   if (!job) throw new Error("Pekerjaan tidak ditemukan. Muat ulang halaman.");
   if (mrId !== undefined) {
-    const { data: mr, error: mrError } = await supabase.from("eng_material_requests").select("id").eq("id", mrId).eq("job_id", jobId).maybeSingle();
+    if (job.status !== "menunggu_acc_mr") throw new Error(engineeringErrorMessage("INVALID_STEP"));
+    const { data: mr, error: mrError } = await supabase
+      .from("eng_material_requests")
+      .select("id, status")
+      .eq("id", mrId)
+      .eq("job_id", jobId)
+      .maybeSingle();
     if (mrError) throw new Error(`MR gagal diperiksa: ${mrError.message}`);
     if (!mr) throw new Error("MR tidak ditemukan pada pekerjaan ini. Muat ulang halaman.");
+    if (mr.status !== "menunggu_acc") throw new Error(engineeringErrorMessage("INVALID_STEP"));
+  } else if (job.status !== "dikerjakan") {
+    throw new Error(engineeringErrorMessage("INVALID_STEP"));
   }
 }
 
@@ -88,8 +112,29 @@ const photoFrom = (formData: FormData, key: string): File | null => {
 export async function createEngJob(kind: JobKind, payload: Record<string, unknown>): Promise<EngActionResult> {
   const me = await signedIn();
   if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const today = todayISO();
+  const parsedDate = parseOptionalIsoDate(payload.jobDate);
+  if (!parsedDate.ok) return fail("INVALID_DATE");
+  const jobDate = parsedDate.value ?? today;
+  if (jobDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
+  if (kind === "rab") {
+    const parsedDue = parseOptionalIsoDate(payload.dueDate);
+    if (!parsedDue.ok) return fail("INVALID_DATE");
+    if (parsedDue.value && parsedDue.value < jobDate) return fail("DUE_BEFORE_START");
+    const lines = payload.lines;
+    if (!Array.isArray(lines) || lines.length === 0) return fail("LINES_REQUIRED");
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i] as Record<string, unknown> | null;
+      const vol = Number(l?.volume);
+      const price = Number(l?.unitPrice);
+      if (!Number.isFinite(vol) || vol <= 0 || !Number.isFinite(price) || price < 0) {
+        return fail(`LINE_NEGATIVE:${i + 1}`);
+      }
+    }
+  }
+  const normalizedPayload = { ...payload, jobDate };
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("eng_create_job", { p_kind: kind, p_payload: payload });
+  const { data, error } = await supabase.rpc("eng_create_job", { p_kind: kind, p_payload: normalizedPayload });
   if (error) return fail(error.message);
   const res = data as { id: string; number: string };
   refresh(res.id);
@@ -98,6 +143,8 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
 
 export async function receiveEngJob(jobId: string, version: number): Promise<EngActionResult> {
   if (!(await signedIn())) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
+  if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   const supabase = await createClient();
   const { error } = await supabase.rpc("eng_receive_job", { p_job: jobId, p_version: version });
   if (error) return fail(error.message);
@@ -106,32 +153,91 @@ export async function receiveEngJob(jobId: string, version: number): Promise<Eng
 }
 
 export async function startEngWork(jobId: string, version: number, executor: Executor): Promise<EngActionResult> {
-  if (!(await signedIn())) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const me = await signedIn();
+  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
+  if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   const supabase = await createClient();
+  if (executor === "sendiri") {
+    const { data: spk, error: spkErr } = await supabase.from("eng_spk").select("id").eq("job_id", jobId).maybeSingle();
+    if (spkErr) return fail(spkErr.message);
+    if (spk) return fail("SPK_EXISTS");
+  }
   const { error } = await supabase.rpc("eng_start_work", { p_job: jobId, p_version: version, p_executor: executor });
   if (error) return fail(error.message);
   refresh(jobId);
-  return { ok: true, message: executor === "vendor" ? "Pekerjaan diserahkan ke vendor. Buat SPK sebelum BAPP." : "Pekerjaan mulai dikerjakan." };
+  return { ok: true, message: executor === "vendor" ? "Pekerjaan diserahkan ke vendor. Buat SPK sebelum BAPP." : "Pekerjaan dikerjakan oleh tim Engineering." };
 }
 
 export async function consumeEngStock(jobId: string, version: number, entries: { itemCode: string; qty: number }[]): Promise<EngActionResult> {
   const me = await signedIn();
   if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
+  if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   if (entries.length === 0) return { ok: false, error: "Pilih minimal satu barang." };
+
+  // Gabungkan itemCode ganda agar batas stok diperiksa terhadap total jumlah yang diambil.
+  const merged = new Map<string, number>();
+  for (const e of entries) {
+    const code = e.itemCode.trim();
+    if (!code || !Number.isFinite(e.qty) || e.qty <= 0) return fail("INVALID_QTY");
+    merged.set(code, (merged.get(code) ?? 0) + e.qty);
+  }
+  const aggregated = [...merged.entries()].map(([itemCode, qty]) => ({ itemCode, qty }));
+
   const supabase = await createClient();
-  const { error } = await supabase.rpc("eng_use_stock", { p_job: jobId, p_version: version, p_entries: entries });
+  const month = `${todayISO().slice(0, 7)}-01`;
+  const { data: stockRows, error: stockErr } = await supabase
+    .from("sheet_hk_items")
+    .select("item_code, item_name, stock_akhir")
+    .eq("property_id", me.propertyId!)
+    .eq("store", "eng")
+    .eq("period_month", month)
+    .in("item_code", aggregated.map((a) => a.itemCode));
+  if (stockErr) return fail(stockErr.message);
+  const byCode = new Map((stockRows ?? []).map((r) => [r.item_code as string, { name: String(r.item_name ?? r.item_code), stock: Number(r.stock_akhir ?? 0) }]));
+  for (const req of aggregated) {
+    const row = byCode.get(req.itemCode);
+    if (row && row.stock < req.qty) {
+      return fail(`INSUFFICIENT_STOCK:${row.name}:${row.stock}`);
+    }
+  }
+
+  const { error } = await supabase.rpc("eng_use_stock", { p_job: jobId, p_version: version, p_entries: aggregated });
   if (error) return fail(error.message);
   // Stok Engineering di Daily Inventory ikut berubah.
   invalidateTags(INVALIDATION_GROUPS.forSheetsMutation(me.propertyId!));
   revalidatePath("/data-sheets");
   refresh(jobId);
-  return { ok: true, message: `${entries.length} barang dipakai dari gudang Engineering. Stok Daily Inventory sudah berkurang.` };
+  return { ok: true, message: `${aggregated.length} barang dipakai dari gudang Engineering. Stok Daily Inventory sudah berkurang.` };
 }
 
 export async function createEngMr(jobId: string, version: number, payload: Record<string, unknown>): Promise<EngActionResult> {
-  if (!(await signedIn())) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const me = await signedIn();
+  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
+  if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+  const today = todayISO();
+  const parsedDate = parseOptionalIsoDate(payload.mrDate);
+  if (!parsedDate.ok) return fail("INVALID_DATE");
+  const mrDate = parsedDate.value ?? today;
+  if (mrDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("eng_create_mr", { p_job: jobId, p_version: version, p_payload: payload });
+  const { data: job, error: jobErr } = await supabase
+    .from("eng_jobs")
+    .select("job_date")
+    .eq("id", jobId)
+    .eq("property_id", me.propertyId!)
+    .maybeSingle();
+  if (jobErr) return fail(jobErr.message);
+  if (!job) return fail("JOB_NOT_FOUND");
+  if (mrDate < String(job.job_date)) return fail("MR_BEFORE_JOB");
+
+  const { data, error } = await supabase.rpc("eng_create_mr", {
+    p_job: jobId,
+    p_version: version,
+    p_payload: { ...payload, mrDate },
+  });
   if (error) return fail(error.message);
   const res = data as { id: string; number: string };
   refresh(jobId);
@@ -164,6 +270,7 @@ export async function approveEngMr(formData: FormData): Promise<EngActionResult>
 
 export async function markEngMrArrived(mrId: string, jobId: string): Promise<EngActionResult> {
   if (!(await signedIn())) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!UUID_RE.test(mrId) || !UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   const supabase = await createClient();
   const { error } = await supabase.rpc("eng_mr_arrived", { p_mr: mrId });
   if (error) return fail(error.message);
@@ -172,9 +279,41 @@ export async function markEngMrArrived(mrId: string, jobId: string): Promise<Eng
 }
 
 export async function createEngSpk(jobId: string, version: number, payload: Record<string, unknown>): Promise<EngActionResult> {
-  if (!(await signedIn())) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const me = await signedIn();
+  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
+  if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+
+  const today = todayISO();
+  const parsedDate = parseOptionalIsoDate(payload.spkDate);
+  if (!parsedDate.ok) return fail("INVALID_DATE");
+  const spkDate = parsedDate.value ?? today;
+  if (spkDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
+
+  const workDays = Number(payload.workDays);
+  const paymentDays = Number(payload.paymentDays);
+  if (!Number.isFinite(workDays) || Math.round(workDays) < 1 || Math.round(workDays) > 365) return fail("INVALID_WORK_DAYS");
+  if (!Number.isFinite(paymentDays) || Math.round(paymentDays) < 0 || Math.round(paymentDays) > 365) return fail("INVALID_PAYMENT_DAYS");
+
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("eng_create_spk", { p_job: jobId, p_version: version, p_payload: payload });
+  const { data: job, error: jobErr } = await supabase
+    .from("eng_jobs")
+    .select("kind, status, job_date")
+    .eq("id", jobId)
+    .eq("property_id", me.propertyId!)
+    .maybeSingle();
+  if (jobErr) return fail(jobErr.message);
+  if (!job) return fail("JOB_NOT_FOUND");
+  const spkAllowed =
+    (job.kind === "wo" && job.status === "diterima") || job.status === "menunggu_barang" || job.status === "dikerjakan";
+  if (!spkAllowed) return fail("INVALID_STEP");
+  if (spkDate < String(job.job_date)) return fail("SPK_BEFORE_JOB");
+
+  const { data, error } = await supabase.rpc("eng_create_spk", {
+    p_job: jobId,
+    p_version: version,
+    p_payload: { ...payload, spkDate, workDays: Math.round(workDays), paymentDays: Math.round(paymentDays) },
+  });
   if (error) return fail(error.message);
   const res = data as { id: string; number: string };
   refresh(jobId);
@@ -186,6 +325,15 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
   const jobId = String(formData.get("jobId") ?? "");
   const version = Number(formData.get("version"));
+  if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
+  if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+
+  const today = todayISO();
+  const parsedDate = parseOptionalIsoDate(formData.get("completedDate"));
+  if (!parsedDate.ok) return fail("INVALID_DATE");
+  const completedDate = parsedDate.value ?? today;
+  if (completedDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
+
   const uploaded: string[] = [];
   let lines: unknown = undefined;
   const linesJson = formData.get("lines");
@@ -196,12 +344,26 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
       return { ok: false, error: "Rincian biaya tidak terbaca. Muat ulang halaman, lalu coba lagi." };
     }
   }
+
+  const supabase = await createClient();
+  const [{ data: job, error: jobErr }, { data: spk, error: spkErr }] = await Promise.all([
+    supabase.from("eng_jobs").select("status, job_date").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
+    supabase.from("eng_spk").select("id, spk_date").eq("job_id", jobId).maybeSingle(),
+  ]);
+  if (jobErr) return fail(jobErr.message);
+  if (spkErr) return fail(spkErr.message);
+  if (!job) return fail("JOB_NOT_FOUND");
+  if (job.status !== "dikerjakan") return fail("INVALID_STEP");
+  if (completedDate < String(job.job_date)) return fail("BAPP_BEFORE_JOB");
+  if (spk?.spk_date && completedDate < String(spk.spk_date)) return fail("BAPP_BEFORE_SPK");
+
+  const hasCostLines = Boolean(spk) || (Array.isArray(lines) && lines.length > 0);
   const text = (key: string) => String(formData.get(key) ?? "");
   const payload: Record<string, unknown> = {
-    completedDate: text("completedDate"),
+    completedDate,
     workDone: text("workDone"),
     workerName: text("workerName"),
-    pph23: formData.get("pph23") === "true",
+    pph23: hasCostLines && formData.get("pph23") === "true",
     makerName: text("makerName"),
     makerTitle: text("makerTitle"),
     checkerName: text("checkerName"),
@@ -225,7 +387,6 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
     await removePhotos(uploaded);
     return { ok: false, error: (e as Error).message };
   }
-  const supabase = await createClient();
   const { data, error } = await supabase.rpc("eng_create_bapp", { p_job: jobId, p_version: version, p_payload: payload });
   if (error) {
     await removePhotos(uploaded);
@@ -250,7 +411,7 @@ export async function setEngUserAccess(input: {
     p_username: input.username,
     p_can_create_wo: input.canCreateWo,
     p_can_engineer: input.canEngineer,
-    p_can_view: input.canView,
+    p_can_view: input.canView || input.canCreateWo || input.canEngineer,
   });
   if (error) return fail(error.message);
   revalidatePath("/pengaturan");

@@ -165,6 +165,13 @@ export interface EngStockItem {
   item_name: string;
   unit: string | null;
   stock_akhir: number;
+  average_price: number | null;
+}
+
+export interface EngStockSnapshot {
+  items: EngStockItem[];
+  monthOpened: boolean;
+  priceByCode: Record<string, number>;
 }
 
 const JOB_COLUMNS =
@@ -262,7 +269,6 @@ export async function getBappSignerDefaults(propertyId: string, department: stri
     .from("eng_bapp")
     .select(`${BAPP_SIGNER_COLUMNS}, created_at, eng_jobs!inner(department)`)
     .eq("property_id", propertyId)
-    .not("maker_name", "is", null)
     .order("created_at", { ascending: false })
     .limit(50);
   if (error) {
@@ -272,14 +278,14 @@ export async function getBappSignerDefaults(propertyId: string, department: stri
   type Row = EngBappSigners & { eng_jobs: { department: string | null } | { department: string | null }[] | null };
   const rows = (data ?? []) as unknown as Row[];
   const deptOf = (r: Row) => (Array.isArray(r.eng_jobs) ? r.eng_jobs[0]?.department : r.eng_jobs?.department) ?? null;
-  const last = rows[0];
+  const lastMaker = rows.find((r) => r.maker_name || r.maker_title);
+  const lastChecker = rows.find((r) => r.checker_name || r.checker_title);
   const sameDept = department ? rows.find((r) => deptOf(r) === department && r.manager_name) : undefined;
-  if (!last) return empty;
   return {
-    maker_name: last.maker_name,
-    maker_title: last.maker_title,
-    checker_name: last.checker_name,
-    checker_title: last.checker_title,
+    maker_name: lastMaker?.maker_name ?? null,
+    maker_title: lastMaker?.maker_title ?? null,
+    checker_name: lastChecker?.checker_name ?? null,
+    checker_title: lastChecker?.checker_title ?? null,
     manager_name: sameDept?.manager_name ?? null,
     manager_title: sameDept?.manager_title ?? null,
   };
@@ -297,8 +303,10 @@ async function signedUrls(paths: (string | null)[]): Promise<Map<string, string>
 
 const num = (v: unknown): number => Number(v ?? 0);
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function getJobDetail(propertyId: string, id: string): Promise<EngJobDetail | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  if (!UUID_RE.test(id)) return null;
   const supabase = await createClient();
   const { data: job, error } = await supabase.from("eng_jobs").select(JOB_COLUMNS).eq("property_id", propertyId).eq("id", id).maybeSingle();
   if (error) throw new Error(`Pekerjaan gagal dibaca: ${error.message}`);
@@ -365,14 +373,34 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   };
 }
 
+/** Snapshot stok gudang Engineering bulan berjalan beserta status apakah bulan sudah dibuka dan harga rata-rata item. */
+export async function getEngStockSnapshot(propertyId: string, todayIso: string): Promise<EngStockSnapshot> {
+  const month = `${todayIso.slice(0, 7)}-01`;
+  const all = await getHkItems(propertyId, "eng");
+  const currentMonthItems = all.filter((i) => i.period_month === month);
+  const priceByCode: Record<string, number> = {};
+  for (const i of all) {
+    const p = i.average_price;
+    if (p !== null && Number.isFinite(Number(p)) && Number(p) >= 0) {
+      priceByCode[i.item_code] = Number(p);
+    }
+  }
+  const items = currentMonthItems
+    .filter((i) => (i.stock_akhir ?? 0) > 0)
+    .map((i) => ({
+      item_code: i.item_code,
+      item_name: i.item_name,
+      unit: i.unit,
+      stock_akhir: Number(i.stock_akhir ?? 0),
+      average_price: i.average_price !== null && Number(i.average_price) >= 0 ? Number(i.average_price) : null,
+    }))
+    .sort((a, b) => a.item_name.localeCompare(b.item_name, "id-ID"));
+  return { items, monthOpened: currentMonthItems.length > 0, priceByCode };
+}
+
 /** Barang gudang Engineering bulan berjalan yang masih ada stoknya (sumber sama dengan Daily Inventory). */
 export async function getEngStockItems(propertyId: string, todayIso: string): Promise<EngStockItem[]> {
-  const month = `${todayIso.slice(0, 7)}-01`;
-  const items = await getHkItems(propertyId, "eng");
-  return items
-    .filter((i) => i.period_month === month && (i.stock_akhir ?? 0) > 0)
-    .map((i) => ({ item_code: i.item_code, item_name: i.item_name, unit: i.unit, stock_akhir: Number(i.stock_akhir ?? 0) }))
-    .sort((a, b) => a.item_name.localeCompare(b.item_name, "id-ID"));
+  return (await getEngStockSnapshot(propertyId, todayIso)).items;
 }
 
 export interface EngAccessRow {

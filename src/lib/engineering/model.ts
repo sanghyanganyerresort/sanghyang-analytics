@@ -1,8 +1,9 @@
 /**
  * Engineering (WO, RAB, MR, SPK, BAPP): tahap progres, batas waktu, dan pemeriksaan isian.
  * Keputusan pemilik 5 Des 2026 ada di docs/plans/specs/2026-12-05-engineering-wo-rab.md; database memeriksa ulang
- * semua aturan ini (supabase/migrations/0098_engineering_work_orders.sql), di sini untuk tampilan dan pesan yang jelas.
+ * semua aturan ini (supabase/migrations/0098..0102), di sini untuk tampilan dan pesan yang jelas.
  */
+import { todayISO } from "@/lib/format-date";
 
 export type JobKind = "wo" | "rab";
 export type JobStatus = "masuk" | "diterima" | "menunggu_acc_mr" | "menunggu_barang" | "dikerjakan" | "selesai";
@@ -67,22 +68,39 @@ export const MR_STATUS_LABEL: Record<MrStatus, string> = {
   barang_datang: "Barang datang",
 };
 
-export type ScheduleBucket = "terlambat" | "hari_ini" | "besok" | "minggu_ini" | "nanti" | "tanpa_batas" | "selesai";
+export type ScheduleBucket = "terlambat" | "hari_ini" | "besok" | "minggu_ini" | "menunggu_mr" | "nanti" | "tanpa_batas" | "selesai";
 
 export const SCHEDULE_LABEL: Record<ScheduleBucket, string> = {
   terlambat: "Terlambat",
   hari_ini: "Hari ini",
   besok: "Besok",
   minggu_ini: "7 hari ke depan",
+  menunggu_mr: "Menunggu MR",
   nanti: "Lebih dari 7 hari",
   tanpa_batas: "Tanpa batas waktu",
   selesai: "Selesai",
 };
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const dayNumber = (iso: string): number => Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / 86_400_000;
 
 export function daysBetween(fromIso: string, toIso: string): number {
   return Math.round(dayNumber(toIso) - dayNumber(fromIso));
+}
+
+/** Tanggal YYYY-MM-DD (zona Asia/Jakarta) dari timestamp ISO tersimpan, atau null bila tidak valid. */
+export function isoDateWib(timestampIso: string | null | undefined): string | null {
+  if (!timestampIso) return null;
+  const d = new Date(timestampIso);
+  if (Number.isNaN(d.getTime())) return null;
+  return todayISO(d);
+}
+
+/** True bila pekerjaan selesai pada bulan WIB tertentu (`YYYY-MM`). */
+export function isCompletedInMonthWib(job: { status: JobStatus; completed_at: string | null }, monthPrefix: string): boolean {
+  if (job.status !== "selesai") return false;
+  const day = isoDateWib(job.completed_at);
+  return day !== null && day.slice(0, 7) === monthPrefix;
 }
 
 /** Pekerjaan yang belum ada BAPP dan sudah lewat batas waktunya. Saat menunggu ACC MR atau barang, hitungan berhenti. */
@@ -94,6 +112,7 @@ export function isOverdue(job: { status: JobStatus; due_date: string | null }, t
 
 export function scheduleBucket(job: { status: JobStatus; due_date: string | null }, todayIso: string): ScheduleBucket {
   if (job.status === "selesai") return "selesai";
+  if (job.status === "menunggu_acc_mr" || job.status === "menunggu_barang") return "menunggu_mr";
   if (!job.due_date) return "tanpa_batas";
   if (isOverdue(job, todayIso)) return "terlambat";
   const d = daysBetween(todayIso, job.due_date);
@@ -105,14 +124,16 @@ export function scheduleBucket(job: { status: JobStatus; due_date: string | null
 
 /** Batas waktu WO menurut keputusan pemilik: URGENT di hari WO masuk, NORMAL paling lambat 3 hari. */
 export function woDueDate(jobDateIso: string, classification: Classification): string {
-  if (classification === "urgent") return jobDateIso;
+  if (!ISO_DATE_RE.test(jobDateIso)) return "";
   const d = new Date(`${jobDateIso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return "";
+  if (classification === "urgent") return jobDateIso;
   d.setUTCDate(d.getUTCDate() + 3);
   return d.toISOString().slice(0, 10);
 }
 
 /** Langkah yang bisa diambil Engineering pada tahap ini; dipakai tombol di halaman detail. */
-export type JobAction = "receive" | "use_stock" | "start_self" | "start_vendor" | "create_mr" | "create_spk" | "create_bapp";
+export type JobAction = "receive" | "use_stock" | "start_self" | "start_vendor" | "switch_self" | "create_mr" | "create_spk" | "create_bapp";
 
 export function availableActions(job: {
   kind: JobKind;
@@ -126,11 +147,18 @@ export function availableActions(job: {
   if (kind === "wo" && status === "masuk") return ["receive"];
   const out: JobAction[] = [];
   if (kind === "wo" && (status === "diterima" || status === "dikerjakan")) out.push("use_stock");
-  if (kind === "wo" && status === "diterima") out.push("start_self", "start_vendor");
+  if (kind === "wo" && status === "diterima") {
+    if (!job.hasSpk) out.push("start_self");
+    out.push("start_vendor");
+  }
+  if (status === "dikerjakan" && job.executor === "vendor" && !job.hasSpk) {
+    out.push("switch_self");
+  }
   const mrAllowed = (kind === "wo" && status === "diterima") || (kind === "rab" && status === "masuk") || status === "dikerjakan";
   if (mrAllowed && !job.hasOpenMr) out.push("create_mr");
-  // SPK boleh disiapkan kapan saja sebelum selesai; WO baru bisa setelah diterima Engineering.
-  if (!job.hasSpk) out.push("create_spk");
+  // SPK tidak boleh terbit sebelum WO diterima atau saat pekerjaan (WO/RAB) belum mendapat ACC MR.
+  const spkAllowed = (kind === "wo" && status === "diterima") || status === "menunggu_barang" || status === "dikerjakan";
+  if (spkAllowed && !job.hasSpk) out.push("create_spk");
   if (status === "dikerjakan" && (job.executor !== "vendor" || job.hasSpk)) out.push("create_bapp");
   return out;
 }
@@ -152,17 +180,19 @@ export function formatTanggal(iso: string | null | undefined, style: "short" | "
   const y = iso.slice(0, 4);
   const m = Number(iso.slice(5, 7)) - 1;
   const d = iso.slice(8, 10);
-  return style === "long" ? `${d} ${MONTH_LONG[m]} ${y}` : `${Number(d)} ${MONTH_SHORT[m]} ${y}`;
+  const dayNum = Number(d);
+  if (m < 0 || m > 11 || dayNum < 1 || dayNum > 31) return "-";
+  return style === "long" ? `${d} ${MONTH_LONG[m]} ${y}` : `${dayNum} ${MONTH_SHORT[m]} ${y}`;
 }
 
 /** Kapan batas waktunya, ditulis relatif terhadap hari ini: "Hari ini", "Besok", "Terlambat 2 hari", "7 Des 2026". */
 export function dueText(job: { status: JobStatus; due_date: string | null }, todayIso: string): string {
   if (!job.due_date) return "Tanpa batas waktu";
   if (job.status === "selesai") return formatTanggal(job.due_date);
+  if (job.status === "menunggu_acc_mr") return "Ditunda, menunggu ACC MR";
+  if (job.status === "menunggu_barang") return "Ditunda, menunggu barang";
   const d = daysBetween(todayIso, job.due_date);
   if (isOverdue(job, todayIso)) return `Terlambat ${-d} hari`;
-  // Saat menunggu ACC MR atau barang hitungan berhenti; batasnya digeser ketika barang datang.
-  if (d < 0) return "Ditunda, menunggu MR";
   if (d === 0) return "Hari ini";
   if (d === 1) return "Besok";
   return formatTanggal(job.due_date);
@@ -204,8 +234,11 @@ function spellBelow1000(n: number): string {
 
 /** 481180 menjadi "Empat Ratus Delapan Puluh Satu Ribu Seratus Delapan Puluh Rupiah", seperti baris Terbilang di BAPP. */
 export function terbilang(amount: number): string {
-  let n = Math.round(Math.abs(amount));
-  if (n === 0) return "Nol Rupiah";
+  if (!Number.isFinite(amount)) return "Nol Rupiah";
+  const rounded = Math.round(Math.abs(amount));
+  if (rounded === 0) return "Nol Rupiah";
+  if (rounded >= 1e15) return `${rounded.toLocaleString("id-ID")} Rupiah`;
+  let n = rounded;
   const scales = ["", "Ribu", "Juta", "Miliar", "Triliun"];
   const parts: string[] = [];
   for (let i = 0; n > 0 && i < scales.length; i++, n = Math.floor(n / 1000)) {
@@ -216,12 +249,13 @@ export function terbilang(amount: number): string {
   return `${parts.join(" ")} Rupiah`;
 }
 
-/** Angka yang diketik orang Indonesia: "1.500.000", "1,5", "12". Null bila bukan angka. */
+/** Angka yang diketik orang Indonesia: "1.500.000", "1,5", "0.500", "12". Null bila bukan angka. */
 export function parseLocalNumber(text: string): number | null {
   const t = text.trim().replace(/\s/g, "");
   if (!t) return null;
   let normalized: string;
-  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) normalized = t.replace(/\./g, "").replace(",", ".");
+  // Pemisah ribuan tidak pernah diawali 0 (mis. "0.500" adalah desimal 0,5, bukan 500).
+  if (/^[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(t)) normalized = t.replace(/\./g, "").replace(",", ".");
   else if (/^\d+(,\d+)?$/.test(t)) normalized = t.replace(",", ".");
   else if (/^\d+(\.\d+)?$/.test(t)) normalized = t;
   else return null;
@@ -229,7 +263,7 @@ export function parseLocalNumber(text: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Kode galat dari fungsi database (0098) menjadi kalimat untuk pemakai. */
+/** Kode galat dari fungsi database (0098..0102) menjadi kalimat untuk pemakai. */
 export function engineeringErrorMessage(raw: string): string {
   const rules: [RegExp, string][] = [
     [/FORBIDDEN_ENG/, "Akun Anda belum diberi hak untuk langkah ini. Minta admin mengaturnya di Pengaturan, bagian Hak akses Engineering."],
@@ -238,7 +272,7 @@ export function engineeringErrorMessage(raw: string): string {
     [/INVALID_STEP/, "Langkah ini tidak bisa dilakukan pada tahap sekarang. Muat ulang halaman untuk melihat tahap terbaru."],
     [/RAB_STOCK_NOT_ALLOWED/, "RAB tidak boleh memakai stok gudang. Buat MR untuk barangnya."],
     [/MR_STILL_OPEN/, "Masih ada MR yang belum selesai (belum di-ACC atau barang belum datang)."],
-    [/SPK_EXISTS/, "SPK untuk pekerjaan ini sudah ada."],
+    [/SPK_EXISTS/, "SPK untuk pekerjaan ini sudah ada, sehingga tidak bisa diubah ke dikerjakan sendiri."],
     [/SPK_REQUIRED/, "Pekerjaan oleh vendor wajib melampirkan SPK sebelum BAPP."],
     [/PHOTO_REQUIRED/, "Foto lembar MR yang sudah ditandatangani wajib diunggah."],
     [/DEPARTMENT_REQUIRED/, "Pilih departemen yang meminta."],
@@ -253,12 +287,19 @@ export function engineeringErrorMessage(raw: string): string {
     [/FUTURE_DATE_NOT_ALLOWED/, "Tanggal tidak boleh melebihi hari ini."],
     [/DUE_BEFORE_START/, "Target selesai tidak boleh sebelum tanggal RAB."],
     [/MR_BEFORE_JOB/, "Tanggal MR tidak boleh sebelum tanggal WO atau RAB-nya."],
+    [/SPK_BEFORE_JOB/, "Tanggal SPK tidak boleh sebelum tanggal WO atau RAB-nya."],
+    [/BAPP_BEFORE_JOB/, "Tanggal selesai BAPP tidak boleh sebelum tanggal WO atau RAB-nya."],
+    [/BAPP_BEFORE_SPK/, "Tanggal selesai BAPP tidak boleh sebelum tanggal SPK."],
+    [/INVALID_WORK_DAYS/, "Waktu pengerjaan SPK harus antara 1 sampai 365 hari."],
+    [/INVALID_PAYMENT_DAYS/, "Tempo pembayaran SPK harus antara 0 sampai 365 hari."],
     [/INVALID_PHOTO_PATH/, "Foto tidak valid. Unggah ulang fotonya."],
     [/INVALID_DATE/, "Tanggal tidak valid."],
+    [/TEXT_TOO_LONG/, "Ada isian teks yang melebihi batas panjang."],
     [/REQUESTED_BY_REQUIRED/, "Isi nama yang meminta barang."],
     [/VENDOR_REQUIRED/, "Isi nama vendor."],
     [/WORK_DONE_REQUIRED/, "Tulis pekerjaan yang sudah diselesaikan."],
     [/WORKER_REQUIRED/, "Isi nama pelaksana."],
+    [/INSUFFICIENT_STOCK:([^:]+):([^\s]+)/, "Stok $1 tinggal $2; tidak cukup untuk jumlah ini."],
     [/ITEM_NOT_FOUND:([^\s]+)/, "Barang $1 tidak ada di stok Engineering bulan ini."],
     [/INVALID_QTY/, "Jumlah barang harus lebih dari 0."],
     [/FORBIDDEN_STORE_ACCESS/, "Akun Anda tidak punya hak mengubah stok Engineering di Daily Inventory."],
@@ -268,7 +309,7 @@ export function engineeringErrorMessage(raw: string): string {
   ];
   for (const [re, msg] of rules) {
     const m = re.exec(raw);
-    if (m) return msg.replace("$1", m[1] ?? "");
+    if (m) return msg.replace("$1", m[1] ?? "").replace("$2", m[2] ?? "");
   }
   return `Gagal menyimpan: ${raw}`;
 }

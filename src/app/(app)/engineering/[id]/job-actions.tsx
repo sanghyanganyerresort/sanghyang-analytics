@@ -31,16 +31,26 @@ import { formatRp } from "@/lib/format-currency";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
 
-type JobInfo = { id: string; version: number; kind: JobKind; status: JobStatus; title: string; location: string };
+type JobInfo = {
+  id: string;
+  version: number;
+  kind: JobKind;
+  status: JobStatus;
+  jobDate: string;
+  title: string;
+  location: string;
+  hasSpk: boolean;
+};
 
 /** Bahan formulir BAPP yang disiapkan server: rincian SPK, barang dari MR dan gudang, dan penanda tangan terakhir. */
 export type BappPrep = {
   hasSpk: boolean;
   spkNumber: string | null;
+  spkDate: string | null;
   workTitle: string;
   workerName: string;
   spkLines: { scope: string; quantity: number; unit: string; unitPrice: number }[];
-  suggestedLines: { scope: string; quantity: number; unit: string }[];
+  suggestedLines: { scope: string; quantity: number; unit: string; unitPrice: number | null }[];
   signers: EngBappSigners;
   departmentLabel: string | null;
 };
@@ -72,6 +82,7 @@ export function JobActions({
   job,
   actions,
   stockItems,
+  stockMonthOpened,
   today,
   username,
   bappPrep,
@@ -79,6 +90,7 @@ export function JobActions({
   job: JobInfo;
   actions: JobAction[];
   stockItems: EngStockItem[];
+  stockMonthOpened: boolean;
   today: string;
   username: string;
   bappPrep: BappPrep | null;
@@ -87,6 +99,11 @@ export function JobActions({
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<EngActionResult | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
+
+  const switchPanel = (next: Panel) => {
+    setResult(null);
+    setPanel(next);
+  };
 
   const run = (fn: () => Promise<EngActionResult>) =>
     startTransition(async () => {
@@ -98,18 +115,30 @@ export function JobActions({
       }
     });
 
-  if (actions.length === 0) return <p className="mt-3 text-sm text-navy-600">Tidak ada langkah untuk tahap ini.</p>;
+  if (actions.length === 0) {
+    return (
+      <p className="mt-3 text-sm text-navy-600">
+        {job.status === "menunggu_acc_mr"
+          ? "Lanjutkan dengan menekan \"Sudah di-ACC GM dan direksi\" pada kartu MR di samping."
+          : job.status === "menunggu_barang"
+            ? "Lanjutkan dengan menekan \"Barang sudah datang\" pada kartu MR di samping."
+            : "Tidak ada langkah untuk tahap ini."}
+      </p>
+    );
+  }
 
   if (panel) {
     return (
       <div className="mt-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-base font-bold text-navy-900">{PANEL_TITLE[panel]}</h3>
-          <button type="button" onClick={() => setPanel(null)} className="text-sm font-semibold text-navy-600 underline-offset-4 hover:underline">
+          <button type="button" onClick={() => switchPanel(null)} className="text-sm font-semibold text-navy-600 underline-offset-4 hover:underline">
             Batal
           </button>
         </div>
-        {panel === "use_stock" && <UseStockForm items={stockItems} pending={pending} onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))} />}
+        {panel === "use_stock" && (
+          <UseStockForm items={stockItems} monthOpened={stockMonthOpened} pending={pending} onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))} />
+        )}
         {panel === "create_mr" && <MrForm job={job} today={today} username={username} pending={pending} onSubmit={(p) => run(() => createEngMr(job.id, job.version, p))} />}
         {panel === "create_spk" && <SpkForm job={job} today={today} pending={pending} onSubmit={(p) => run(() => createEngSpk(job.id, job.version, p))} />}
         {panel === "create_bapp" && bappPrep && (
@@ -128,12 +157,12 @@ export function JobActions({
         </button>
       )}
       {actions.includes("use_stock") && (
-        <button type="button" onClick={() => setPanel("use_stock")} className={cn(BTN_DARK, "w-full")}>
+        <button type="button" onClick={() => switchPanel("use_stock")} className={cn(BTN_DARK, "w-full")}>
           Stok ada: pakai dari gudang
         </button>
       )}
       {actions.includes("create_mr") && (
-        <button type="button" onClick={() => setPanel("create_mr")} className={cn(job.kind === "rab" ? BTN_DARK : BTN_LIGHT, "w-full")}>
+        <button type="button" onClick={() => switchPanel("create_mr")} className={cn(job.kind === "rab" ? BTN_DARK : BTN_LIGHT, "w-full")}>
           {job.kind === "wo" && job.status === "diterima" ? "Stok tidak ada: buat MR" : "Buat MR"}
         </button>
       )}
@@ -144,16 +173,21 @@ export function JobActions({
       )}
       {actions.includes("start_vendor") && (
         <button type="button" disabled={pending} onClick={() => run(() => startEngWork(job.id, job.version, "vendor"))} className={cn(BTN_LIGHT, "w-full")}>
-          Serahkan ke vendor
+          {job.hasSpk ? "Mulai dikerjakan vendor" : "Serahkan ke vendor"}
+        </button>
+      )}
+      {actions.includes("switch_self") && (
+        <button type="button" disabled={pending} onClick={() => run(() => startEngWork(job.id, job.version, "sendiri"))} className={cn(BTN_LIGHT, "w-full")}>
+          Batal pakai vendor: kerjakan sendiri
         </button>
       )}
       {actions.includes("create_spk") && (
-        <button type="button" onClick={() => setPanel("create_spk")} className={cn(BTN_LIGHT, "w-full")}>
+        <button type="button" onClick={() => switchPanel("create_spk")} className={cn(BTN_LIGHT, "w-full")}>
           Buat SPK (vendor)
         </button>
       )}
       {actions.includes("create_bapp") && (
-        <button type="button" onClick={() => setPanel("create_bapp")} className={cn(BTN_DARK, "w-full")}>
+        <button type="button" onClick={() => switchPanel("create_bapp")} className={cn(BTN_DARK, "w-full")}>
           Selesai: buat BAPP
         </button>
       )}
@@ -162,17 +196,34 @@ export function JobActions({
   );
 }
 
-function UseStockForm({ items, pending, onSubmit }: { items: EngStockItem[]; pending: boolean; onSubmit: (e: { itemCode: string; qty: number }[]) => void }) {
+function UseStockForm({
+  items,
+  monthOpened,
+  pending,
+  onSubmit,
+}: {
+  items: EngStockItem[];
+  monthOpened: boolean;
+  pending: boolean;
+  onSubmit: (e: { itemCode: string; qty: number }[]) => void;
+}) {
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const filtered = useMemo(() => {
+  const matched = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (q ? items.filter((i) => i.item_name.toLowerCase().includes(q) || i.item_code.toLowerCase().includes(q)) : items).slice(0, 60);
+    return q ? items.filter((i) => i.item_name.toLowerCase().includes(q) || i.item_code.toLowerCase().includes(q)) : items;
   }, [items, query]);
+  const filtered = matched.slice(0, 60);
 
   if (items.length === 0) {
-    return <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">Belum ada barang dengan stok di gudang Engineering bulan ini. Buat MR untuk barangnya.</p>;
+    return (
+      <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
+        {monthOpened
+          ? "Belum ada barang dengan stok di gudang Engineering bulan ini. Buat MR untuk barangnya."
+          : "Stok Engineering bulan ini belum dibuka di Daily Inventory. Buka tab Engineering di Daily Inventory dulu agar stok bulan lalu terbawa."}
+      </p>
+    );
   }
 
   function submit() {
@@ -216,6 +267,11 @@ function UseStockForm({ items, pending, onSubmit }: { items: EngStockItem[]; pen
           </li>
         ))}
       </ul>
+      {matched.length > filtered.length && (
+        <p className="text-xs text-navy-500">
+          Menampilkan {filtered.length} dari {matched.length} barang. Ketik nama atau kode untuk mencari sisanya.
+        </p>
+      )}
       {error && <p role="alert" className="text-sm font-medium text-red-700">{error}</p>}
       <button type="button" disabled={pending} onClick={submit} className={cn(BTN_DARK, "w-full")}>
         {pending ? "Menyimpan..." : chosen > 0 ? `Pakai ${chosen} barang` : "Pakai barang"}
@@ -245,14 +301,17 @@ function MrForm({
   const [mrDate, setMrDate] = useState(today);
   const [requestedBy, setRequestedBy] = useState(username);
   const [checkedBy, setCheckedBy] = useState("");
-  const [lines, setLines] = useState<MrLine[]>([{ ...emptyMrLine(), description: `Untuk ${job.title}` }]);
+  const [lines, setLines] = useState<MrLine[]>([emptyMrLine()]);
   const [error, setError] = useState<string | null>(null);
   const update = (key: number, patch: Partial<MrLine>) => setLines((all) => all.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   function submit() {
+    if (!mrDate) return setError("Isi tanggal MR.");
+    if (mrDate < job.jobDate) return setError("Tanggal MR tidak boleh sebelum tanggal WO atau RAB-nya.");
+    if (mrDate > today) return setError("Tanggal MR tidak boleh melebihi hari ini.");
     const out: Record<string, unknown>[] = [];
     for (const [i, l] of lines.entries()) {
-      if (!l.description.trim() && !l.quantity.trim()) continue;
+      if (!l.description.trim() && !l.artNo.trim() && !l.quantity.trim() && !l.unit.trim()) continue;
       const quantity = parseLocalNumber(l.quantity);
       if (!l.description.trim() || !l.unit.trim() || quantity === null || quantity <= 0) return setError(`Baris ${i + 1}: isi nama barang, jumlah, dan satuan.`);
       out.push({ description: l.description, artNo: l.artNo, quantity, unit: l.unit });
@@ -268,7 +327,7 @@ function MrForm({
       <div className="grid grid-cols-2 gap-2">
         <label className="block">
           <span className={FIELD_LABEL}>Tanggal</span>
-          <input type="date" value={mrDate} max={today} onChange={(e) => setMrDate(e.target.value)} className={cn(INPUT, "mt-1")} />
+          <input type="date" value={mrDate} min={job.jobDate} max={today} onChange={(e) => setMrDate(e.target.value)} className={cn(INPUT, "mt-1")} />
         </label>
         <label className="block">
           <span className={FIELD_LABEL}>Diminta oleh</span>
@@ -344,12 +403,16 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
   }, 0);
 
   function submit() {
+    if (!f.spkDate) return setError("Isi tanggal SPK.");
+    if (f.spkDate < job.jobDate) return setError("Tanggal SPK tidak boleh sebelum tanggal WO atau RAB-nya.");
+    if (f.spkDate > today) return setError("Tanggal SPK tidak boleh melebihi hari ini.");
+    if (!f.workTitle.trim()) return setError("Isi nama pekerjaan.");
     const out: Record<string, unknown>[] = [];
     for (const [i, l] of lines.entries()) {
-      if (!l.scope.trim() && !l.quantity.trim()) continue;
+      if (!l.scope.trim() && !l.quantity.trim() && !l.unit.trim() && !l.unitPrice.trim()) continue;
       const quantity = parseLocalNumber(l.quantity);
       const unitPrice = parseLocalNumber(l.unitPrice);
-      if (!l.scope.trim() || !l.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null) {
+      if (!l.scope.trim() || !l.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
         return setError(`Baris ${i + 1}: isi pekerjaan, jumlah, satuan, dan harga satuan.`);
       }
       out.push({ scope: l.scope, quantity, unit: l.unit, unitPrice });
@@ -357,20 +420,24 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
     if (!f.vendorName.trim()) return setError("Isi nama vendor.");
     const workDays = parseLocalNumber(f.workDays);
     const paymentDays = parseLocalNumber(f.paymentDays);
-    if (workDays === null || workDays < 1) return setError("Waktu pengerjaan minimal 1 hari.");
-    if (paymentDays === null || paymentDays < 0) return setError("Tempo pembayaran harus angka hari.");
+    if (workDays === null || Math.round(workDays) < 1 || Math.round(workDays) > 365) return setError("Waktu pengerjaan harus antara 1 sampai 365 hari.");
+    if (paymentDays === null || Math.round(paymentDays) < 0 || Math.round(paymentDays) > 365) return setError("Tempo pembayaran harus antara 0 sampai 365 hari.");
     if (out.length === 0) return setError("Tambahkan minimal satu baris pekerjaan.");
     setError(null);
     onSubmit({ ...f, workDays: Math.round(workDays), paymentDays: Math.round(paymentDays), lines: out });
   }
 
-  const field = (k: keyof typeof f, label: string, opts: { placeholder?: string; inputMode?: "numeric"; optional?: boolean; type?: string } = {}) => (
+  const field = (
+    k: keyof typeof f,
+    label: string,
+    opts: { placeholder?: string; inputMode?: "numeric"; optional?: boolean; type?: string; min?: string; max?: string } = {},
+  ) => (
     <label className="block">
       <span className={FIELD_LABEL}>
         {label}
         {opts.optional && <span className="font-normal text-navy-400"> (boleh kosong)</span>}
       </span>
-      <input type={opts.type ?? "text"} value={f[k]} onChange={set(k)} inputMode={opts.inputMode} placeholder={opts.placeholder} className={cn(INPUT, "mt-1")} />
+      <input type={opts.type ?? "text"} min={opts.min} max={opts.max} value={f[k]} onChange={set(k)} inputMode={opts.inputMode} placeholder={opts.placeholder} className={cn(INPUT, "mt-1")} />
     </label>
   );
 
@@ -379,7 +446,7 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
       {field("vendorName", "Nama vendor", { placeholder: "Penerima order" })}
       <div className="grid grid-cols-2 gap-2">
         {field("vendorPhone", "No. HP", { optional: true })}
-        {field("spkDate", "Tanggal SPK", { type: "date" })}
+        {field("spkDate", "Tanggal SPK", { type: "date", min: job.jobDate, max: today })}
       </div>
       {field("vendorAddress", "Alamat vendor", { optional: true })}
       {field("workTitle", "Pekerjaan")}
@@ -443,7 +510,7 @@ function PhotoPicker({ label, file, onChange }: { label: string; file: File | nu
 
 type BappLine = { key: number; scope: string; quantity: string; unit: string; unitPrice: string };
 
-const fmtQty = (n: number) => n.toLocaleString("id-ID");
+const fmtQty = (n: number) => n.toLocaleString("id-ID", { maximumFractionDigits: 6 });
 
 function BappForm({
   job,
@@ -460,12 +527,19 @@ function BappForm({
   pending: boolean;
   onSubmit: (fd: FormData) => void;
 }) {
+  const minDate = prep.spkDate && prep.spkDate > job.jobDate ? prep.spkDate : job.jobDate;
   const [completedDate, setCompletedDate] = useState(today);
   const [workDone, setWorkDone] = useState(prep.workTitle);
   const [workerName, setWorkerName] = useState(prep.workerName);
   const [lines, setLines] = useState<BappLine[]>(() =>
     prep.suggestedLines.length > 0
-      ? prep.suggestedLines.map((l) => ({ key: lineKey++, scope: l.scope, quantity: fmtQty(l.quantity), unit: l.unit, unitPrice: "" }))
+      ? prep.suggestedLines.map((l) => ({
+          key: lineKey++,
+          scope: l.scope,
+          quantity: fmtQty(l.quantity),
+          unit: l.unit,
+          unitPrice: l.unitPrice !== null ? fmtQty(l.unitPrice) : "",
+        }))
       : [{ key: lineKey++, scope: "", quantity: "", unit: "", unitPrice: "" }],
   );
   const [pph23, setPph23] = useState(bappDefaultPph23({ hasSpk: prep.hasSpk }));
@@ -495,12 +569,16 @@ function BappForm({
   const pay = bappPayment(moneyLines, pph23);
 
   async function submit() {
+    if (!completedDate) return setError("Isi tanggal selesai.");
+    if (completedDate > today) return setError("Tanggal selesai tidak boleh melebihi hari ini.");
+    if (completedDate < job.jobDate) return setError("Tanggal selesai tidak boleh sebelum tanggal WO atau RAB-nya.");
+    if (prep.spkDate && completedDate < prep.spkDate) return setError("Tanggal selesai tidak boleh sebelum tanggal SPK.");
     if (workDone.trim().length < 3) return setError("Tulis nama pekerjaan yang sudah diselesaikan.");
     if (!workerName.trim()) return setError("Isi siapa yang mengerjakan.");
     const out: Record<string, unknown>[] = [];
     if (!prep.hasSpk) {
       for (const [i, l] of lines.entries()) {
-        if (!l.scope.trim() && !l.quantity.trim() && !l.unitPrice.trim()) continue;
+        if (!l.scope.trim() && !l.quantity.trim() && !l.unit.trim() && !l.unitPrice.trim()) continue;
         const quantity = parseLocalNumber(l.quantity);
         const unitPrice = parseLocalNumber(l.unitPrice);
         if (!l.scope.trim() || !l.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
@@ -509,6 +587,7 @@ function BappForm({
         out.push({ scope: l.scope, quantity, unit: l.unit, unitPrice });
       }
     }
+    const effectivePph23 = (prep.hasSpk || out.length > 0) && pph23;
     setError(null);
     setBusy(true);
     try {
@@ -518,7 +597,7 @@ function BappForm({
       fd.set("completedDate", completedDate);
       fd.set("workDone", workDone);
       fd.set("workerName", workerName);
-      fd.set("pph23", String(pph23));
+      fd.set("pph23", String(effectivePph23));
       for (const [k, v] of Object.entries(signers)) fd.set(k, v);
       if (!prep.hasSpk) fd.set("lines", JSON.stringify(out));
       if (before) fd.set("photoBefore", await compressImage(before));
@@ -545,7 +624,7 @@ function BappForm({
     <div className="mt-3 space-y-3">
       <label className="block">
         <span className={FIELD_LABEL}>Tanggal selesai</span>
-        <input type="date" value={completedDate} max={today} onChange={(e) => setCompletedDate(e.target.value)} className={cn(INPUT, "mt-1")} />
+        <input type="date" value={completedDate} min={minDate} max={today} onChange={(e) => setCompletedDate(e.target.value)} className={cn(INPUT, "mt-1")} />
       </label>
       <label className="block">
         <span className={FIELD_LABEL}>Pekerjaan yang selesai</span>
