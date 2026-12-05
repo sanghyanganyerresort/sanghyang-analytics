@@ -1256,7 +1256,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
           outlets: ["resort"],
           weight: 3.4,
           modules: ["operasional", "marketing-sosmed", "omset-strategi"],
-          href: "/marketing?bagian=google",
+          href: "/marketing?bagian=iklan&lihat=google",
         });
         link("outlet:resort", aid, "akuisisi & closing reservasi", {
           weight: clampScore(60 + (acq.waClosingRatePct ?? 20) * 0.4),
@@ -1417,7 +1417,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
             outlets: ["resort"],
             weight: 1.8,
             modules: ["operasional", "marketing-sosmed"],
-            href: "/marketing?bagian=google",
+            href: "/marketing?bagian=iklan&lihat=google",
           });
           link(acquisitionId, id, "kampanye iklan", { weight: 60, modules: ["operasional", "marketing-sosmed"] });
         }

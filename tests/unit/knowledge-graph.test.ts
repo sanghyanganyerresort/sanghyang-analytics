@@ -649,3 +649,86 @@ test("egress guard: buildGraphPromoWhere memakai recency startsAt/endsAt (bukan 
   ]);
   assert.ok(filteredCount < totalCount * 0.25, `kueri promo graf tanpa range (${filteredCount}) wajib jauh lebih kecil dari total tabel (${totalCount})`);
 });
+
+test("assembleGraph: simpul akuisisi & kampanye iklan memakai tautan kanonis /marketing?bagian=iklan&lihat=google", () => {
+  const input: GraphInput = {
+    now: new Date("2026-12-06T03:00:00Z"),
+    range: { from: "2026-11-01", to: "2026-11-30", label: "1 Nov 2026 – 30 Nov 2026" },
+    ownOutlets: [
+      { outletKey: "resort", competitorName: "Sanghyang Indah Spa Resort", label: "Sanghyang Resort" },
+    ],
+    competitors: [
+      {
+        id: "own-resort",
+        name: "Sanghyang Indah Spa Resort",
+        category: "resort",
+        outlets: ["resort"],
+        placeId: "resort",
+        roadKm: 0,
+        starRating: 4,
+        rating: 4.5,
+        reviewCount: 1000,
+        ratingSource: "Google Maps",
+        ratingSourceUrl: "https://maps.google.com/?cid=100",
+        websiteUrl: "https://sanghyang.com/",
+        mapsUrl: "https://maps.google.com/?cid=100",
+        compsetRole: "inti",
+        active: true,
+        retiredReason: null,
+        observedAt: new Date("2026-11-24T00:00:00Z"),
+        parentId: null,
+        parentMapsUrl: null,
+      },
+    ],
+    promos: [],
+    reviews: [],
+    articles: [],
+    tpk: null,
+    marketSize: {
+      daysPerMonth: 30,
+      tpk: null,
+      marketCapMonthly: null,
+      sanghyang: { actual: null, estimatedShare: null },
+      rows: [],
+    } as unknown as GraphInput["marketSize"],
+    ratesCapturedAt: "2026-11-24",
+    rates: [],
+    socialAccounts: [],
+    socialPosts: [],
+    internalSignals: {
+      resort: {
+        outletKey: "resort",
+        outletLabel: "Sanghyang Indah Spa Resort",
+        source: "vhp",
+        dataThrough: "2026-12-04",
+        performance: null,
+        resortStay: null,
+        menuHealth: null,
+        promoAudit: null,
+        purchase: null,
+        inventory: null,
+        acquisition: {
+          waClosingCount: 18,
+          waClosingRatePct: 24.5,
+          periodRange: { from: "2026-11-01", to: "2026-11-30" },
+          campaignVerdicts: [
+            { campaign: "Search Anyer Weekend", guests: 12, verdict: "efektif" },
+          ],
+        },
+      },
+    } as unknown as GraphInput["internalSignals"],
+  };
+
+  const graph = assembleGraph(input);
+  const acqNode = graph.nodes.find((n) => n.id === "operasional:akuisisi:resort");
+  assert.ok(acqNode, "simpul operasional:akuisisi:resort wajib terbentuk");
+  assert.equal(acqNode.href, "/marketing?bagian=iklan&lihat=google");
+
+  const campaignNodes = graph.nodes.filter((n) => n.id.startsWith("operasional:kampanye:"));
+  assert.equal(campaignNodes.length, 1);
+  assert.equal(campaignNodes[0].href, "/marketing?bagian=iklan&lihat=google");
+
+  for (const node of graph.nodes) {
+    assert.notEqual(node.href, "/marketing?bagian=google", `simpul ${node.id} tidak boleh memakai tautan lama /marketing?bagian=google`);
+  }
+});

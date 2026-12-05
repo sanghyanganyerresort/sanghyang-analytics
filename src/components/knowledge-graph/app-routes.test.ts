@@ -84,4 +84,25 @@ describe("appRoute: links in the graph data point at pages of the old app", () =
       "/marketing?bagian=strategy",
     ]);
   });
+
+  it("normalizes legacy ads sections (google, tiktok, meta) to canonical /marketing|iklan|* keys", () => {
+    expect(appRouteSectionKey("/marketing?bagian=google")).toBe("/marketing|iklan|google");
+    expect(appRouteSectionKey("/marketing?bagian=iklan&lihat=google")).toBe("/marketing|iklan|google");
+    expect(appRouteSectionKey("/marketing?bagian=iklan")).toBe("/marketing|iklan|google");
+    expect(appRouteSectionKey("/marketing?bagian=tiktok")).toBe("/marketing|iklan|tiktok");
+    expect(appRouteSectionKey("/marketing?bagian=iklan&lihat=tiktok")).toBe("/marketing|iklan|tiktok");
+    expect(appRouteSectionKey("/marketing?bagian=meta")).toBe("/marketing|iklan|tiktok");
+    expect(appRouteSectionKey("/marketing?bagian=iklan&lihat=meta")).toBe("/marketing|iklan|tiktok");
+
+    const pages = nodeDestinations({
+      href: "/marketing?bagian=iklan&lihat=google",
+      modules: ["operasional", "marketing-sosmed", "omset-strategi"],
+    });
+    expect(pages.map((p) => p.href)).toEqual([
+      "/marketing?bagian=iklan&lihat=google",
+      "/",
+      "/marketing?bagian=media-sosial",
+      "/marketing?bagian=strategy",
+    ]);
+  });
 });

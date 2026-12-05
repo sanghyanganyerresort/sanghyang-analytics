@@ -37,7 +37,13 @@ export function appRouteSectionKey(href: string): string {
     return `/marketing|${section}|${view}`;
   }
   if (section === "iklan") {
-    return `/marketing|iklan|${view === "tiktok" ? "tiktok" : "google"}`;
+    return `/marketing|iklan|${view === "tiktok" || view === "meta" ? "tiktok" : "google"}`;
+  }
+  if (section === "google") {
+    return "/marketing|iklan|google";
+  }
+  if (section === "tiktok" || section === "meta") {
+    return "/marketing|iklan|tiktok";
   }
   return `/marketing|${section}|`;
 }

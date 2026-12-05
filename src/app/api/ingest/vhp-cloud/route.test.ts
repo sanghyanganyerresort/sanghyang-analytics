@@ -202,4 +202,47 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
     expect(body.status).toBe("ok");
     expect(body.version).toBe(3);
   });
+
+  it("GET menolak sesi akun terbatas Data Sheets (devita) dengan HTTP 403 + Cache-Control: no-store", async () => {
+    mocks.currentUser.mockResolvedValue({
+      id: "aca5b36b-fb5b-4475-b5cf-8ce214204c06",
+      role: "staff",
+      propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "devita",
+    });
+    const res = await GET(new NextRequest("http://localhost:3001/api/ingest/vhp-cloud"));
+    expect(res.status).toBe(403);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.getVhpCloudSyncOverview).not.toHaveBeenCalled();
+    const body = (await res.json()) as { ok: boolean; error: string };
+    expect(body.ok).toBe(false);
+    expect(body.error).toMatch(/tidak memiliki izin/i);
+  });
+
+  it("GET mengizinkan sesi pengguna operasional (mis. farras dan awi) membaca status sinkronisasi", async () => {
+    mocks.getVhpCloudSyncOverview.mockResolvedValue({
+      propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      source: "vhp_cloud_readonly",
+      status: "ok",
+      version: 4,
+      businessDate: "2026-12-06",
+      lastSyncedAt: "2026-12-06T02:00:00Z",
+      streams: {},
+    });
+    for (const username of ["farras", "awi"]) {
+      mocks.getVhpCloudSyncOverview.mockClear();
+      mocks.currentUser.mockResolvedValue({
+        id: "0bae28ab-7477-485b-b61c-9eebf2b1b72a",
+        role: username === "farras" ? "admin" : "staff",
+        propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+        propertyName: "Sanghyang Indah Spa Resort",
+        username,
+      });
+      const res = await GET(new NextRequest("http://localhost:3001/api/ingest/vhp-cloud"));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(mocks.getVhpCloudSyncOverview).toHaveBeenCalledWith("2e439433-e59f-4e56-93eb-32f6ee129bf1");
+    }
+  });
 });

@@ -397,3 +397,60 @@ test("ingestVhpCloudPayload: OCC 409 pada properti baru (expected_version != 1) 
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }
 });
+
+test("RLS public.vhp_cloud_sync_state: akun terbatas Data Sheets (devita) melihat 0 baris, akun operasional melihat baris properti, anon ditolak", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP (supabase/migrations) tidak terpasang di DB uji Prisma-only.");
+    return;
+  }
+
+  const users = await db.$queryRaw<{ id: string; email: string; property_id: string | null }[]>`
+    SELECT p.id::text AS id, lower(u.email) AS email, p.property_id::text AS property_id
+    FROM public.profiles p
+    JOIN auth.users u ON u.id = p.id
+    WHERE lower(u.email) IN ('devita@sanghyang-analytics.local', 'farras@sanghyang-analytics.local', 'awi@sanghyang-analytics.local')
+  `;
+  const devita = users.find((u) => u.email === "devita@sanghyang-analytics.local");
+  const farras = users.find((u) => u.email === "farras@sanghyang-analytics.local");
+  const awi = users.find((u) => u.email === "awi@sanghyang-analytics.local");
+  if (!devita?.property_id || !farras?.property_id) {
+    t.skip("Akun profil lokal devita/farras belum tersedia di auth.users.");
+    return;
+  }
+
+  const totalRows = await db.$queryRaw<{ c: number }[]>`
+    SELECT count(*)::int AS c FROM public.vhp_cloud_sync_state WHERE property_id = ${farras.property_id}::uuid
+  `;
+  assert.ok(totalRows[0].c > 0, "DB lokal wajib memiliki minimal 1 baris vhp_cloud_sync_state untuk uji RLS");
+
+  const countAsAuthenticated = async (uid: string): Promise<number> =>
+    db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL ROLE authenticated`;
+      await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${uid}, true)`;
+      const rows = await tx.$queryRaw<{ c: number }[]>`
+        SELECT count(*)::int AS c FROM public.vhp_cloud_sync_state
+      `;
+      return rows[0].c;
+    });
+
+  const devitaVisible = await countAsAuthenticated(devita.id);
+  assert.equal(devitaVisible, 0, "devita (DataSheetsOnly) wajib melihat 0 baris vhp_cloud_sync_state melalui RLS");
+
+  const farrasVisible = await countAsAuthenticated(farras.id);
+  assert.equal(farrasVisible, totalRows[0].c, "farras (akun operasional) wajib melihat seluruh baris vhp_cloud_sync_state propertinya");
+
+  if (awi?.property_id === farras.property_id) {
+    const awiVisible = await countAsAuthenticated(awi.id);
+    assert.equal(awiVisible, totalRows[0].c, "awi (akun operasional non-admin) wajib melihat baris vhp_cloud_sync_state propertinya");
+  }
+
+  await assert.rejects(
+    async () =>
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE anon`;
+        await tx.$queryRaw`SELECT count(*)::int AS c FROM public.vhp_cloud_sync_state`;
+      }),
+    /permission denied|42501/i,
+    "peran anon wajib ditolak membaca public.vhp_cloud_sync_state",
+  );
+});

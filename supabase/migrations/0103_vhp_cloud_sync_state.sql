@@ -34,7 +34,10 @@ alter table public.vhp_cloud_sync_state enable row level security;
 drop policy if exists vhp_cloud_sync_state_read on public.vhp_cloud_sync_state;
 create policy vhp_cloud_sync_state_read on public.vhp_cloud_sync_state
   for select to authenticated
-  using (property_id = (select public.auth_property_id()));
+  using (
+    property_id = (select public.auth_property_id())
+    and public._can_access_operational_data((select public._current_app_username()))
+  );
 
 revoke all on table public.vhp_cloud_sync_state from public, anon, authenticated;
 grant select on table public.vhp_cloud_sync_state to authenticated;
