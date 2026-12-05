@@ -163,8 +163,11 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
   it("woDueDate, formatTanggal, dan terbilang aman terhadap input kosong atau tidak valid", () => {
     expect(woDueDate("", "normal")).toBe("");
     expect(woDueDate("bukan-tanggal", "urgent")).toBe("");
+    expect(woDueDate("2026-02-31", "urgent")).toBe("");
+    expect(woDueDate("2026-02-31", "normal")).toBe("");
     expect(formatTanggal("2026-13-01")).toBe("-");
     expect(formatTanggal("2026-00-10")).toBe("-");
+    expect(formatTanggal("2026-02-31")).toBe("-");
     expect(terbilang(Number.NaN)).toBe("Nol Rupiah");
     expect(terbilang(Number.POSITIVE_INFINITY)).toBe("Nol Rupiah");
   });
@@ -185,6 +188,11 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
     expect(vendorWithSpk).not.toContain("switch_self");
     expect(vendorWithSpk).toContain("create_bapp");
 
+    // Jika masih ada MR terbuka pada tahap dikerjakan, BAPP tetap diblokir
+    const openMrInWork = availableActions({ kind: "wo", status: "dikerjakan", executor: "sendiri", hasOpenMr: true, hasSpk: false });
+    expect(openMrInWork).not.toContain("create_bapp");
+    expect(bappBlocker({ status: "dikerjakan", executor: "sendiri", hasSpk: false, hasOpenMr: true })).toMatch(/MR/);
+
     // RAB baru (masuk) dan pekerjaan yang masih menunggu ACC MR tidak boleh menerbitkan SPK sebelum ACC MR
     expect(availableActions({ kind: "rab", status: "masuk", executor: null, hasOpenMr: false, hasSpk: false })).not.toContain("create_spk");
     expect(availableActions({ kind: "wo", status: "menunggu_acc_mr", executor: null, hasOpenMr: true, hasSpk: false })).not.toContain("create_spk");
@@ -194,19 +202,24 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
     expect(availableActions({ kind: "rab", status: "menunggu_barang", executor: null, hasOpenMr: true, hasSpk: false })).toContain("create_spk");
   });
 
-  it("bulan selesai dihitung menurut tanggal WIB, bukan potongan string UTC", () => {
+  it("bulan selesai dihitung menurut tanggal BAPP lalu fallback WIB, bukan potongan string UTC", () => {
     // 2026-12-31T18:00:00Z = 2027-01-01 01:00 WIB -> bulan 2027-01, bukan 2026-12
     expect(isCompletedInMonthWib({ status: "selesai", completed_at: "2026-12-31T18:00:00.000Z" }, "2027-01")).toBe(true);
     expect(isCompletedInMonthWib({ status: "selesai", completed_at: "2026-12-31T18:00:00.000Z" }, "2026-12")).toBe(false);
+    // Tanggal BAPP 30 Nov yang diinput 1 Des harus dihitung selesai di November (selaras dengan halaman detail)
+    expect(isCompletedInMonthWib({ status: "selesai", completed_at: "2026-12-01T02:00:00.000Z", bapp_completed_date: "2026-11-30" }, "2026-11")).toBe(true);
+    expect(isCompletedInMonthWib({ status: "selesai", completed_at: "2026-12-01T02:00:00.000Z", bapp_completed_date: "2026-11-30" }, "2026-12")).toBe(false);
     expect(isCompletedInMonthWib({ status: "dikerjakan", completed_at: "2026-12-05T10:00:00.000Z" }, "2026-12")).toBe(false);
     expect(isCompletedInMonthWib({ status: "selesai", completed_at: null }, "2026-12")).toBe(false);
   });
 
-  it("pesan galat baru dari database dipetakan ke bahasa Indonesia", () => {
+  it("pesan galat baru dari database dipetakan ke bahasa Indonesia (termasuk nama barang bertitik dua)", () => {
     expect(engineeringErrorMessage("INSUFFICIENT_STOCK:Lampu LED:2")).toBe("Stok Lampu LED tinggal 2; tidak cukup untuk jumlah ini.");
+    expect(engineeringErrorMessage("INSUFFICIENT_STOCK:Kabel NYM: 2x1.5:3")).toBe("Stok Kabel NYM: 2x1.5 tinggal 3; tidak cukup untuk jumlah ini.");
     expect(engineeringErrorMessage("SPK_BEFORE_JOB")).toMatch(/SPK/);
     expect(engineeringErrorMessage("BAPP_BEFORE_JOB")).toMatch(/BAPP/);
     expect(engineeringErrorMessage("BAPP_BEFORE_SPK")).toMatch(/SPK/);
+    expect(engineeringErrorMessage("BAPP_BEFORE_MR")).toMatch(/MR/);
     expect(engineeringErrorMessage("INVALID_WORK_DAYS")).toMatch(/365/);
     expect(engineeringErrorMessage("INVALID_PAYMENT_DAYS")).toMatch(/365/);
   });

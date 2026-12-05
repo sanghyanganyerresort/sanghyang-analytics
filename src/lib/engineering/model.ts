@@ -84,6 +84,12 @@ export const SCHEDULE_LABEL: Record<ScheduleBucket, string> = {
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const dayNumber = (iso: string): number => Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / 86_400_000;
 
+function isValidIsoDate(iso: string): boolean {
+  if (!ISO_DATE_RE.test(iso)) return false;
+  const d = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+}
+
 export function daysBetween(fromIso: string, toIso: string): number {
   return Math.round(dayNumber(toIso) - dayNumber(fromIso));
 }
@@ -96,10 +102,13 @@ export function isoDateWib(timestampIso: string | null | undefined): string | nu
   return todayISO(d);
 }
 
-/** True bila pekerjaan selesai pada bulan WIB tertentu (`YYYY-MM`). */
-export function isCompletedInMonthWib(job: { status: JobStatus; completed_at: string | null }, monthPrefix: string): boolean {
+/** True bila pekerjaan selesai pada bulan WIB tertentu (`YYYY-MM`); tanggal BAPP diprioritaskan agar daftar dan detail selalu selaras. */
+export function isCompletedInMonthWib(
+  job: { status: JobStatus; completed_at: string | null; bapp_completed_date?: string | null },
+  monthPrefix: string,
+): boolean {
   if (job.status !== "selesai") return false;
-  const day = isoDateWib(job.completed_at);
+  const day = job.bapp_completed_date && isValidIsoDate(job.bapp_completed_date) ? job.bapp_completed_date : isoDateWib(job.completed_at);
   return day !== null && day.slice(0, 7) === monthPrefix;
 }
 
@@ -124,10 +133,9 @@ export function scheduleBucket(job: { status: JobStatus; due_date: string | null
 
 /** Batas waktu WO menurut keputusan pemilik: URGENT di hari WO masuk, NORMAL paling lambat 3 hari. */
 export function woDueDate(jobDateIso: string, classification: Classification): string {
-  if (!ISO_DATE_RE.test(jobDateIso)) return "";
-  const d = new Date(`${jobDateIso}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return "";
+  if (!isValidIsoDate(jobDateIso)) return "";
   if (classification === "urgent") return jobDateIso;
+  const d = new Date(`${jobDateIso}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + 3);
   return d.toISOString().slice(0, 10);
 }
@@ -159,14 +167,15 @@ export function availableActions(job: {
   // SPK tidak boleh terbit sebelum WO diterima atau saat pekerjaan (WO/RAB) belum mendapat ACC MR.
   const spkAllowed = (kind === "wo" && status === "diterima") || status === "menunggu_barang" || status === "dikerjakan";
   if (spkAllowed && !job.hasSpk) out.push("create_spk");
-  if (status === "dikerjakan" && (job.executor !== "vendor" || job.hasSpk)) out.push("create_bapp");
+  if (status === "dikerjakan" && !job.hasOpenMr && (job.executor !== "vendor" || job.hasSpk)) out.push("create_bapp");
   return out;
 }
 
 /** Alasan BAPP belum bisa dibuat, ditulis untuk pemakai. Null bila sudah boleh. */
-export function bappBlocker(job: { status: JobStatus; executor: Executor | null; hasSpk: boolean }): string | null {
+export function bappBlocker(job: { status: JobStatus; executor: Executor | null; hasSpk: boolean; hasOpenMr?: boolean }): string | null {
   if (job.status === "selesai") return "Pekerjaan ini sudah selesai.";
   if (job.status !== "dikerjakan") return "BAPP dibuat setelah pekerjaan berjalan (tahap Sedang dikerjakan).";
+  if (job.hasOpenMr) return "Selesaikan MR yang masih berjalan sebelum membuat BAPP.";
   if (job.executor === "vendor" && !job.hasSpk) return "Pekerjaan oleh vendor wajib melampirkan SPK sebelum BAPP.";
   return null;
 }
@@ -176,12 +185,13 @@ const MONTH_LONG = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Jul
 
 /** "2026-12-02" menjadi "2 Des 2026" (layar) atau "02 Desember 2026" (cetak, seperti formulir kertas). */
 export function formatTanggal(iso: string | null | undefined, style: "short" | "long" = "short"): string {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "-";
-  const y = iso.slice(0, 4);
-  const m = Number(iso.slice(5, 7)) - 1;
-  const d = iso.slice(8, 10);
+  if (!iso || iso.length < 10) return "-";
+  const dayPart = iso.slice(0, 10);
+  if (!isValidIsoDate(dayPart)) return "-";
+  const y = dayPart.slice(0, 4);
+  const m = Number(dayPart.slice(5, 7)) - 1;
+  const d = dayPart.slice(8, 10);
   const dayNum = Number(d);
-  if (m < 0 || m > 11 || dayNum < 1 || dayNum > 31) return "-";
   return style === "long" ? `${d} ${MONTH_LONG[m]} ${y}` : `${dayNum} ${MONTH_SHORT[m]} ${y}`;
 }
 
@@ -290,8 +300,9 @@ export function engineeringErrorMessage(raw: string): string {
     [/SPK_BEFORE_JOB/, "Tanggal SPK tidak boleh sebelum tanggal WO atau RAB-nya."],
     [/BAPP_BEFORE_JOB/, "Tanggal selesai BAPP tidak boleh sebelum tanggal WO atau RAB-nya."],
     [/BAPP_BEFORE_SPK/, "Tanggal selesai BAPP tidak boleh sebelum tanggal SPK."],
-    [/INVALID_WORK_DAYS/, "Waktu pengerjaan SPK harus antara 1 sampai 365 hari."],
-    [/INVALID_PAYMENT_DAYS/, "Tempo pembayaran SPK harus antara 0 sampai 365 hari."],
+    [/BAPP_BEFORE_MR/, "Tanggal selesai BAPP tidak boleh sebelum tanggal MR."],
+    [/INVALID_WORK_DAYS/, "Waktu pengerjaan SPK harus bilangan bulat antara 1 sampai 365 hari."],
+    [/INVALID_PAYMENT_DAYS/, "Tempo pembayaran SPK harus bilangan bulat antara 0 sampai 365 hari."],
     [/INVALID_PHOTO_PATH/, "Foto tidak valid. Unggah ulang fotonya."],
     [/INVALID_DATE/, "Tanggal tidak valid."],
     [/TEXT_TOO_LONG/, "Ada isian teks yang melebihi batas panjang."],
@@ -299,7 +310,7 @@ export function engineeringErrorMessage(raw: string): string {
     [/VENDOR_REQUIRED/, "Isi nama vendor."],
     [/WORK_DONE_REQUIRED/, "Tulis pekerjaan yang sudah diselesaikan."],
     [/WORKER_REQUIRED/, "Isi nama pelaksana."],
-    [/INSUFFICIENT_STOCK:([^:]+):([^\s]+)/, "Stok $1 tinggal $2; tidak cukup untuk jumlah ini."],
+    [/INSUFFICIENT_STOCK:(.+):([^\s:]+)/, "Stok $1 tinggal $2; tidak cukup untuk jumlah ini."],
     [/ITEM_NOT_FOUND:([^\s]+)/, "Barang $1 tidak ada di stok Engineering bulan ini."],
     [/INVALID_QTY/, "Jumlah barang harus lebih dari 0."],
     [/FORBIDDEN_STORE_ACCESS/, "Akun Anda tidak punya hak mengubah stok Engineering di Daily Inventory."],

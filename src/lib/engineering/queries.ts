@@ -2,7 +2,7 @@ import "server-only";
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
-import { getHkItems } from "@/lib/sheets/queries";
+import { getHkItems, getStoreWebMeta } from "@/lib/sheets/queries";
 import type { Classification, Department, Executor, JobKind, JobStatus, MrStatus } from "./model";
 
 export const ENGINEERING_BUCKET = "engineering-files";
@@ -32,6 +32,7 @@ export interface EngJob {
   executor: Executor | null;
   due_date: string | null;
   completed_at: string | null;
+  bapp_completed_date?: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -171,6 +172,7 @@ export interface EngStockItem {
 export interface EngStockSnapshot {
   items: EngStockItem[];
   monthOpened: boolean;
+  monthMode: "web" | "sheet" | null;
   priceByCode: Record<string, number>;
 }
 
@@ -218,12 +220,16 @@ export async function listJobs(propertyId: string): Promise<EngJob[]> {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("eng_jobs")
-    .select(JOB_COLUMNS)
+    .select(`${JOB_COLUMNS}, eng_bapp(completed_date)`)
     .eq("property_id", propertyId)
     .order("created_at", { ascending: false })
     .limit(1000);
   if (error) throw new Error(`Daftar pekerjaan Engineering gagal dibaca: ${error.message}`);
-  return (data ?? []) as EngJob[];
+  type Row = EngJob & { eng_bapp: { completed_date: string } | { completed_date: string }[] | null };
+  return ((data ?? []) as unknown as Row[]).map(({ eng_bapp, ...job }) => ({
+    ...job,
+    bapp_completed_date: (Array.isArray(eng_bapp) ? eng_bapp[0]?.completed_date : eng_bapp?.completed_date) ?? null,
+  }));
 }
 
 type BappRow = Omit<EngBapp, "photoBeforeUrl" | "photoAfterUrl">;
@@ -373,11 +379,12 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   };
 }
 
-/** Snapshot stok gudang Engineering bulan berjalan beserta status apakah bulan sudah dibuka dan harga rata-rata item. */
+/** Snapshot stok gudang Engineering bulan berjalan beserta status mode bulan (web/sheet/belum dibuka) dan harga rata-rata item. */
 export async function getEngStockSnapshot(propertyId: string, todayIso: string): Promise<EngStockSnapshot> {
   const month = `${todayIso.slice(0, 7)}-01`;
-  const all = await getHkItems(propertyId, "eng");
+  const [all, webMeta] = await Promise.all([getHkItems(propertyId, "eng"), getStoreWebMeta(propertyId, "eng")]);
   const currentMonthItems = all.filter((i) => i.period_month === month);
+  const monthMode: "web" | "sheet" | null = webMeta.monthModes[month] ?? (currentMonthItems.length > 0 ? "web" : null);
   const priceByCode: Record<string, number> = {};
   for (const i of all) {
     const p = i.average_price;
@@ -395,7 +402,7 @@ export async function getEngStockSnapshot(propertyId: string, todayIso: string):
       average_price: i.average_price !== null && Number(i.average_price) >= 0 ? Number(i.average_price) : null,
     }))
     .sort((a, b) => a.item_name.localeCompare(b.item_name, "id-ID"));
-  return { items, monthOpened: currentMonthItems.length > 0, priceByCode };
+  return { items, monthOpened: monthMode !== null, monthMode, priceByCode };
 }
 
 /** Barang gudang Engineering bulan berjalan yang masih ada stoknya (sumber sama dengan Daily Inventory). */

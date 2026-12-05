@@ -34,6 +34,10 @@ export function WoForm({ today }: { today: string }) {
       setError(`Lengkapi dulu: ${missing.join(", ")}.`);
       return;
     }
+    if (jobDate > today) {
+      setError("Tanggal WO tidak boleh melebihi hari ini.");
+      return;
+    }
     setError(null);
     startTransition(async () => {
       const res = await createEngJob("wo", { jobDate, department, location, title, details, classification, requestedBy });

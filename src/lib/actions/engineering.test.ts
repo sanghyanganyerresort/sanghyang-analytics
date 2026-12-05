@@ -8,8 +8,10 @@ const state = vi.hoisted(() => ({
     propertyId: string | null;
     propertyName: string | null;
   } | null,
+  canEngineer: true,
   jobRow: null as Record<string, unknown> | null,
   spkRow: null as Record<string, unknown> | null,
+  mrRows: [] as Record<string, unknown>[],
   stockRows: [] as Record<string, unknown>[],
   rpcCalls: [] as { fn: string; args: Record<string, unknown> }[],
   rpcError: null as { message: string } | null,
@@ -28,7 +30,7 @@ vi.mock("@/lib/auth/role", () => ({
 }));
 vi.mock("@/lib/engineering/queries", () => ({
   ENGINEERING_BUCKET: "engineering-files",
-  getEngAccess: async () => ({ schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: true, canView: true }),
+  getEngAccess: async () => ({ schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: state.canEngineer, canView: true }),
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({
@@ -55,6 +57,8 @@ vi.mock("@/lib/supabase/server", () => ({
           if (table === "eng_spk") return { data: state.spkRow, error: null };
           return { data: null, error: null };
         },
+        then: (resolve: (val: unknown) => unknown) =>
+          Promise.resolve({ data: table === "eng_material_requests" ? state.mrRows : [], error: null }).then(resolve),
       };
       return chain;
     },
@@ -81,8 +85,10 @@ const JOB_ID = "11111111-1111-4111-8111-111111111111";
 describe("engineering server actions: penjagaan logika dan OCC", () => {
   beforeEach(() => {
     state.user = { id: "u-1", username: "devita", role: "staff", propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1", propertyName: "Sanghyang" };
-    state.jobRow = { id: JOB_ID, kind: "wo", status: "dikerjakan", job_date: "2026-12-02" };
+    state.canEngineer = true;
+    state.jobRow = { id: JOB_ID, kind: "wo", status: "dikerjakan", job_date: "2026-12-02", executor: "sendiri", version: 3 };
     state.spkRow = null;
+    state.mrRows = [];
     state.stockRows = [];
     state.rpcCalls = [];
     state.rpcError = null;
@@ -148,12 +154,20 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     const badDays = await createEngSpk(JOB_ID, 2, { spkDate: "2026-12-03", workDays: 500, paymentDays: 7 });
     expect(badDays.ok).toBe(false);
     if (!badDays.ok) expect(badDays.error).toMatch(/365/);
+
+    const fracDays = await createEngSpk(JOB_ID, 2, { spkDate: "2026-12-03", workDays: 2.5, paymentDays: 7 });
+    expect(fracDays.ok).toBe(false);
+    if (!fracDays.ok) expect(fracDays.error).toMatch(/bilangan bulat/);
+
+    const emptyPayDays = await createEngSpk(JOB_ID, 2, { spkDate: "2026-12-03", workDays: 3, paymentDays: "" });
+    expect(emptyPayDays.ok).toBe(false);
+    if (!emptyPayDays.ok) expect(emptyPayDays.error).toMatch(/Tempo pembayaran/);
     expect(state.rpcCalls).toHaveLength(0);
   });
 
-  it("menolak BAPP sebelum tanggal WO atau sebelum tanggal SPK, dan mematikan PPh 23 pada BAPP tanpa biaya", async () => {
-    state.jobRow = { status: "dikerjakan", job_date: "2026-12-02" };
-    state.spkRow = { id: "22222222-2222-4222-8222-222222222222", spk_date: "2026-12-04" };
+  it("menolak BAPP sebelum tanggal WO/SPK/MR, mematikan PPh 23 pada total Rp 0, dan memblokir unggah foto palsu", async () => {
+    state.jobRow = { status: "dikerjakan", job_date: "2026-12-02", executor: "vendor", version: 3 };
+    state.spkRow = { id: "22222222-2222-4222-8222-222222222222", spk_date: "2026-12-04", eng_spk_lines: [{ quantity: 1, unit_price: 500000 }] };
     const beforeSpk = new FormData();
     beforeSpk.set("jobId", JOB_ID);
     beforeSpk.set("version", "3");
@@ -164,18 +178,57 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     expect(r1.ok).toBe(false);
     if (!r1.ok) expect(r1.error).toMatch(/SPK/);
 
+    // BAPP sebelum tanggal MR ditolak sebelum unggah foto
+    state.jobRow = { status: "dikerjakan", job_date: "2026-12-01", executor: "sendiri", version: 3 };
     state.spkRow = null;
-    const noCost = new FormData();
-    noCost.set("jobId", JOB_ID);
-    noCost.set("version", "3");
-    noCost.set("completedDate", "2026-12-04");
-    noCost.set("workDone", "Reset panel listrik");
-    noCost.set("workerName", "Team Engineering");
-    noCost.set("pph23", "true");
-    noCost.set("lines", "[]");
-    const r2 = await createEngBapp(noCost);
+    state.mrRows = [{ mr_date: "2026-12-04", status: "barang_datang" }];
+    const beforeMr = new FormData();
+    beforeMr.set("jobId", JOB_ID);
+    beforeMr.set("version", "3");
+    beforeMr.set("completedDate", "2026-12-02");
+    beforeMr.set("workDone", "Ganti lampu");
+    beforeMr.set("workerName", "Team Engineering");
+    beforeMr.set("photoBefore", new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "ok.jpg", { type: "image/jpeg" }));
+    const rMr = await createEngBapp(beforeMr);
+    expect(rMr.ok).toBe(false);
+    if (!rMr.ok) expect(rMr.error).toMatch(/MR/);
+    expect(state.uploadCalled).toBe(false);
+
+    // File menyamar image/jpeg tetapi isi bukan JPEG ditolak oleh magic bytes
+    state.mrRows = [];
+    const fakeImg = new FormData();
+    fakeImg.set("jobId", JOB_ID);
+    fakeImg.set("version", "3");
+    fakeImg.set("completedDate", "2026-12-04");
+    fakeImg.set("workDone", "Reset panel listrik");
+    fakeImg.set("workerName", "Team Engineering");
+    fakeImg.set("photoBefore", new File(["<html>not-jpeg</html>"], "fake.jpg", { type: "image/jpeg" }));
+    const rFake = await createEngBapp(fakeImg);
+    expect(rFake.ok).toBe(false);
+    if (!rFake.ok) expect(rFake.error).toMatch(/format JPG, PNG, atau WEBP/);
+    expect(state.uploadCalled).toBe(false);
+
+    // Baris harga Rp 0 + pph23=true tetap disimpan pph23=false
+    const zeroCost = new FormData();
+    zeroCost.set("jobId", JOB_ID);
+    zeroCost.set("version", "3");
+    zeroCost.set("completedDate", "2026-12-04");
+    zeroCost.set("workDone", "Reset panel listrik");
+    zeroCost.set("workerName", "Team Engineering");
+    zeroCost.set("pph23", "true");
+    zeroCost.set("lines", JSON.stringify([{ scope: "Cek panel", quantity: 1, unit: "ls", unitPrice: 0 }]));
+    const r2 = await createEngBapp(zeroCost);
     expect(r2.ok).toBe(true);
     expect((state.rpcCalls[0]?.args.p_payload as Record<string, unknown>).pph23).toBe(false);
+  });
+
+  it("consumeEngStock menolak non-engineer sebelum membaca stok gudang", async () => {
+    state.canEngineer = false;
+    state.stockRows = [{ item_code: "ENG-01", item_name: "Lampu LED", stock_akhir: 2 }];
+    const res = await consumeEngStock(JOB_ID, 2, [{ itemCode: "ENG-01", qty: 99 }]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(/hak untuk langkah ini/);
+    expect(state.rpcCalls).toHaveLength(0);
   });
 
   it("menolak RAB dengan volume <= 0 sebelum memanggil RPC", async () => {

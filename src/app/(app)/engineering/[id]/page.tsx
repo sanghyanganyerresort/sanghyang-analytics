@@ -46,33 +46,38 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   const needStock = access.canEngineer && (actions.includes("use_stock") || (actions.includes("create_bapp") && !spk && detail.stockUsage.length > 0));
   const stockSnapshot = needStock ? await getEngStockSnapshot(me.propertyId, today) : null;
   const stockItems = actions.includes("use_stock") ? (stockSnapshot?.items ?? []) : [];
-  const stockMonthOpened = stockSnapshot?.monthOpened ?? true;
+  const stockMonthMode = stockSnapshot?.monthMode ?? null;
+  const latestMrDate = mrs.reduce<string | null>((max, m) => (!max || m.mr_date > max ? m.mr_date : max), null);
   const bappPrep: BappPrep | null = actions.includes("create_bapp")
     ? {
         hasSpk: !!spk,
         spkNumber: spk?.number ?? null,
         spkDate: spk?.spk_date ?? null,
+        latestMrDate,
         workTitle: spk?.work_title ?? job.title,
         workerName: spk?.vendor_name ?? "Team Engineering",
         spkLines: (spk?.lines ?? []).map((l) => ({ scope: l.scope, quantity: l.quantity, unit: l.unit, unitPrice: l.unit_price })),
-        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris; harga gudang terisi otomatis bila tercatat di Daily Inventory.
+        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris; harga gudang dibulatkan ke rupiah terdekat bila tercatat di Daily Inventory.
         suggestedLines: spk
           ? []
           : [
               ...mrs.flatMap((m) => m.lines.map((l) => ({ scope: l.description, quantity: l.quantity, unit: l.unit, unitPrice: null as number | null }))),
-              ...detail.stockUsage.map((u) => ({
-                scope: u.item_name,
-                quantity: u.quantity,
-                unit: u.unit ?? "Pcs",
-                unitPrice: stockSnapshot?.priceByCode[u.item_code] ?? null,
-              })),
+              ...detail.stockUsage.map((u) => {
+                const avg = stockSnapshot?.priceByCode[u.item_code];
+                return {
+                  scope: u.item_name,
+                  quantity: u.quantity,
+                  unit: u.unit ?? "Pcs",
+                  unitPrice: avg !== undefined ? Math.round(avg) : null,
+                };
+              }),
             ],
         signers: await getBappSignerDefaults(me.propertyId, job.department),
         departmentLabel: job.department ? departmentLabel(job.department) : null,
       }
     : null;
   const late = isOverdue(job, today);
-  const blocker = job.status === "dikerjakan" ? bappBlocker({ status: job.status, executor: job.executor, hasSpk: !!spk }) : null;
+  const blocker = job.status === "dikerjakan" ? bappBlocker({ status: job.status, executor: job.executor, hasSpk: !!spk, hasOpenMr }) : null;
 
   return (
     <div className="w-full space-y-5">
@@ -137,7 +142,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
                 }}
                 actions={actions}
                 stockItems={stockItems}
-                stockMonthOpened={stockMonthOpened}
+                stockMonthMode={stockMonthMode}
                 today={today}
                 username={me.username}
                 bappPrep={bappPrep}
@@ -359,6 +364,9 @@ function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: b
             {bapp.lines.length > 0 &&
               (() => {
                 const pay = bappPayment(bapp.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price })), bapp.pph23);
+                if (pay.total <= 0) {
+                  return <p className="mt-2 text-sm text-navy-600">Tanpa biaya (Rp 0)</p>;
+                }
                 return (
                   <p className="mt-2 text-sm text-navy-700">
                     Total {formatRp(pay.total)}

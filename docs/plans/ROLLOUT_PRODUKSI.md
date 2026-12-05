@@ -1235,6 +1235,6 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
    migrasi diterapkan. Isinya:
    - Penegakan OCC ketat (`p_version >= 1` wajib) pada 6 RPC berversi;
    - Pencegahan stok minus pada `eng_use_stock` (kunci advisory gudang, pembukaan otomatis bulan web, penggabungan item ganda, dan pemeriksaan `stock_akhir >= total_qty`);
-   - Larangan menerbitkan SPK pada tahap `masuk` atau `menunggu_acc_mr`, larangan mengubah pekerjaan ber-SPK kembali ke `sendiri` (`SPK_EXISTS`), serta jalur pembatalan pilihan vendor ke `sendiri` sebelum SPK terbit agar tidak buntu;
-   - Validasi kronologi tanggal SPK dan BAPP terhadap `job_date` dan `spk_date`, rentang `workDays` (1..365) / `paymentDays` (0..365), `volume > 0` dan departemen opsional pada RAB, serta penolakan `pph23 = true` pada BAPP tanpa biaya.
-   Sudah diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`) dalam transaksi `BEGIN ... ROLLBACK` (`ALL_0102_POSTGRES_VERIFICATION_TESTS_PASSED_100_PERCENT`).
+   - Larangan menerbitkan SPK pada tahap `masuk` atau `menunggu_acc_mr`, transisi langsung WO `diterima` menjadi `dikerjakan` saat SPK terbit, larangan mengubah pekerjaan ber-SPK kembali ke `sendiri` (`SPK_EXISTS`), serta jalur pembatalan pilihan vendor ke `sendiri` sebelum SPK terbit agar tidak buntu;
+   - Validasi kronologi tanggal SPK dan BAPP terhadap `job_date`, `spk_date`, dan `mr_date` (`BAPP_BEFORE_MR`), bilangan bulat `workDays` (1..365) / `paymentDays` (0..365) anti-overflow, `volume > 0` dan departemen opsional pada RAB, `pph23` hanya aktif bila total BAPP > 0, serta normalisasi `can_view` pada `eng_set_user_access`.
+   Sudah diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`) dalam transaksi `BEGIN ... ROLLBACK`.

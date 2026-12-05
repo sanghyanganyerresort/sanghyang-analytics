@@ -3,8 +3,13 @@
  * Vercel (4,5 MB per permintaan) dan kuota transfer Supabase tidak cepat habis (kejadian 4 Des 2026).
  */
 export async function compressImage(file: File, maxSide = 1600, quality = 0.82): Promise<File> {
-  if (!file.type.startsWith("image/")) throw new Error("File yang dipilih bukan foto.");
-  const bitmap = await createImageBitmap(file);
+  if (file.type && !file.type.startsWith("image/")) throw new Error("File yang dipilih bukan foto.");
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("Foto tidak bisa dibaca peramban. Pakai format JPG, PNG, atau WEBP.");
+  }
   const canvas = document.createElement("canvas");
   try {
     const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));

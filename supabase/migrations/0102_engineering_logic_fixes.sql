@@ -7,9 +7,10 @@
 --    - eng_mr_approved / eng_mr_arrived memeriksa status pekerjaan yang sesuai; eng_create_bapp memastikan tidak ada MR terbuka.
 -- 3. Pencegahan stok gudang Engineering minus: eng_use_stock mengunci gudang, membuka bulan web bila belum terbuka,
 --    menggabungkan item duplikat, dan menolak pemakaian melebihi stock_akhir (INSUFFICIENT_STOCK).
--- 4. Kronologi tanggal dan rentang angka: SPK/BAPP menolak tanggal sebelum WO/RAB (dan BAPP sebelum SPK) serta tanggal
---    masa depan; workDays (1..365), paymentDays (0..365), volume RAB > 0, dan departemen opsional pada RAB.
--- 5. Penguatan helper internal: _eng_set_status khusus engineer; _eng_valid_photo_path memakai starts_with dan regex UUID penuh.
+-- 4. Kronologi tanggal dan rentang angka: SPK/BAPP menolak tanggal sebelum WO/RAB (dan BAPP sebelum SPK/MR) serta tanggal
+--    masa depan; workDays (1..365 bulat), paymentDays (0..365 bulat), volume RAB > 0, dan departemen opsional pada RAB.
+-- 5. Konsistensi status SPK pada WO diterima (langsung dikerjakan), PPh 23 hanya aktif saat total BAPP > 0, normalisasi
+--    can_view di eng_set_user_access, dan penguatan helper internal (_eng_set_status khusus engineer; _eng_valid_photo_path).
 
 set local lock_timeout = '5s';
 
@@ -545,6 +546,8 @@ declare
   v_line jsonb;
   v_no int := 0;
   v_date date;
+  v_work_days_num numeric;
+  v_payment_days_num numeric;
   v_work_days int;
   v_payment_days int;
   v_user text := coalesce(public._current_app_username(), 'sistem');
@@ -590,14 +593,16 @@ begin
     raise exception 'SPK_BEFORE_JOB';
   end if;
 
-  v_work_days := round(public._eng_num(p_payload, 'workDays'))::int;
-  if v_work_days < 1 or v_work_days > 365 then
+  v_work_days_num := public._eng_num(p_payload, 'workDays');
+  if v_work_days_num <> trunc(v_work_days_num) or v_work_days_num < 1 or v_work_days_num > 365 then
     raise exception 'INVALID_WORK_DAYS';
   end if;
-  v_payment_days := round(public._eng_num(p_payload, 'paymentDays'))::int;
-  if v_payment_days < 0 or v_payment_days > 365 then
+  v_work_days := v_work_days_num::int;
+  v_payment_days_num := public._eng_num(p_payload, 'paymentDays');
+  if v_payment_days_num <> trunc(v_payment_days_num) or v_payment_days_num < 0 or v_payment_days_num > 365 then
     raise exception 'INVALID_PAYMENT_DAYS';
   end if;
+  v_payment_days := v_payment_days_num::int;
 
   v_number := public._eng_next_number(v_job.property_id, 'SPK');
   insert into public.eng_spk (
@@ -639,9 +644,17 @@ begin
     );
   end loop;
 
-  update public.eng_jobs set executor = 'vendor', updated_at = now(), version = version + 1 where id = v_job.id;
-  insert into public.eng_job_events (property_id, job_id, from_status, to_status, message, username)
-  values (v_job.property_id, v_job.id, v_job.status, v_job.status, left('SPK ' || v_number || ' terbit untuk vendor ' || public._eng_text(p_payload, 'vendorName', 120), 500), v_user);
+  if v_job.kind = 'wo' and v_job.status = 'diterima' then
+    update public.eng_jobs set executor = 'vendor' where id = v_job.id;
+    perform public._eng_set_status(
+      v_job, 'dikerjakan',
+      'SPK ' || v_number || ' terbit untuk vendor ' || public._eng_text(p_payload, 'vendorName', 120)
+    );
+  else
+    update public.eng_jobs set executor = 'vendor', updated_at = now(), version = version + 1 where id = v_job.id;
+    insert into public.eng_job_events (property_id, job_id, from_status, to_status, message, username)
+    values (v_job.property_id, v_job.id, v_job.status, v_job.status, left('SPK ' || v_number || ' terbit untuk vendor ' || public._eng_text(p_payload, 'vendorName', 120), 500), v_user);
+  end if;
   return jsonb_build_object('id', v_id, 'number', v_number);
 end;
 $$;
@@ -658,9 +671,10 @@ declare
   v_id uuid;
   v_spk uuid;
   v_spk_date date;
+  v_latest_mr_date date;
   v_executor text;
   v_date date;
-  v_has_lines boolean := false;
+  v_total numeric := 0;
   v_line jsonb;
   v_no int := 0;
   v_user text := coalesce(public._current_app_username(), 'sistem');
@@ -703,20 +717,37 @@ begin
   if v_spk_date is not null and v_date < v_spk_date then
     raise exception 'BAPP_BEFORE_SPK';
   end if;
+  select max(mr_date) into v_latest_mr_date from public.eng_material_requests where job_id = v_job.id;
+  if v_latest_mr_date is not null and v_date < v_latest_mr_date then
+    raise exception 'BAPP_BEFORE_MR';
+  end if;
   if not public._eng_valid_photo_path(public._eng_text(p_payload, 'photoBeforePath', 300), v_job)
     or not public._eng_valid_photo_path(public._eng_text(p_payload, 'photoAfterPath', 300), v_job) then
     raise exception 'INVALID_PHOTO_PATH';
   end if;
-  if v_spk is null and p_payload -> 'lines' is not null then
+  if v_spk is not null then
+    select coalesce(sum(round(quantity * unit_price)), 0) into v_total
+    from public.eng_spk_lines
+    where spk_id = v_spk;
+  elsif p_payload -> 'lines' is not null then
     if jsonb_typeof(p_payload -> 'lines') <> 'array' then
       raise exception 'LINES_REQUIRED';
     end if;
     if jsonb_array_length(p_payload -> 'lines') > 100 then
       raise exception 'TOO_MANY_LINES';
     end if;
-    v_has_lines := jsonb_array_length(p_payload -> 'lines') > 0;
-  elsif v_spk is not null then
-    v_has_lines := true;
+    for v_line in select value from jsonb_array_elements(p_payload -> 'lines')
+    loop
+      v_no := v_no + 1;
+      if public._eng_text(v_line, 'scope', 200) is null or public._eng_text(v_line, 'unit', 30) is null then
+        raise exception 'LINE_INCOMPLETE:%', v_no;
+      end if;
+      if public._eng_num(v_line, 'quantity') <= 0 or public._eng_num(v_line, 'unitPrice') < 0 then
+        raise exception 'LINE_NEGATIVE:%', v_no;
+      end if;
+      v_total := v_total + round(public._eng_num(v_line, 'quantity') * public._eng_num(v_line, 'unitPrice'));
+    end loop;
+    v_no := 0;
   end if;
 
   v_number := public._eng_next_number(v_job.property_id, 'BAPP');
@@ -735,7 +766,7 @@ begin
     public._eng_text(p_payload, 'photoBeforePath', 300),
     public._eng_text(p_payload, 'photoAfterPath', 300),
     v_user,
-    case when v_has_lines then coalesce(p_payload -> 'pph23' = 'true'::jsonb, false) else false end,
+    case when v_total > 0 then coalesce(p_payload -> 'pph23' = 'true'::jsonb, false) else false end,
     public._eng_text(p_payload, 'makerName', 120),
     public._eng_text(p_payload, 'makerTitle', 80),
     public._eng_text(p_payload, 'checkerName', 120),
@@ -754,12 +785,6 @@ begin
     for v_line in select value from jsonb_array_elements(p_payload -> 'lines')
     loop
       v_no := v_no + 1;
-      if public._eng_text(v_line, 'scope', 200) is null or public._eng_text(v_line, 'unit', 30) is null then
-        raise exception 'LINE_INCOMPLETE:%', v_no;
-      end if;
-      if public._eng_num(v_line, 'quantity') <= 0 or public._eng_num(v_line, 'unitPrice') < 0 then
-        raise exception 'LINE_NEGATIVE:%', v_no;
-      end if;
       insert into public.eng_bapp_lines (bapp_id, property_id, line_no, scope, quantity, unit, unit_price)
       values (
         v_id, v_job.property_id, v_no,
@@ -780,6 +805,40 @@ begin
 end;
 $$;
 
+create or replace function public.eng_set_user_access(
+  p_username text,
+  p_can_create_wo boolean,
+  p_can_engineer boolean,
+  p_can_view boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_prop uuid := public.auth_property_id();
+  v_wo boolean := coalesce(p_can_create_wo, false);
+  v_eng boolean := coalesce(p_can_engineer, false);
+  v_view boolean := coalesce(p_can_view, false) or v_wo or v_eng;
+begin
+  if v_prop is null or coalesce((select role from public.profiles where id = auth.uid()), '') <> 'admin' then
+    raise exception 'FORBIDDEN_ENG';
+  end if;
+  if nullif(trim(coalesce(p_username, '')), '') is null or length(p_username) > 120 then
+    raise exception 'INVALID_USERNAME';
+  end if;
+  insert into public.eng_user_access (property_id, username, can_create_wo, can_engineer, can_view, updated_at, updated_by)
+  values (v_prop, lower(trim(p_username)), v_wo, v_eng, v_view, now(), public._current_app_username())
+  on conflict (property_id, username) do update
+  set can_create_wo = excluded.can_create_wo,
+      can_engineer = excluded.can_engineer,
+      can_view = excluded.can_view,
+      updated_at = now(),
+      updated_by = excluded.updated_by;
+end;
+$$;
+
 revoke all on function public._eng_valid_photo_path(text, public.eng_jobs) from public, anon, authenticated;
 revoke all on function public._eng_set_status(public.eng_jobs, text, text) from public, anon, authenticated;
 
@@ -796,7 +855,8 @@ begin
     'public.eng_mr_approved(uuid, text)',
     'public.eng_mr_arrived(uuid)',
     'public.eng_create_spk(uuid, int, jsonb)',
-    'public.eng_create_bapp(uuid, int, jsonb)'
+    'public.eng_create_bapp(uuid, int, jsonb)',
+    'public.eng_set_user_access(text, boolean, boolean, boolean)'
   ]
   loop
     execute format('revoke all on function %s from public, anon', f);

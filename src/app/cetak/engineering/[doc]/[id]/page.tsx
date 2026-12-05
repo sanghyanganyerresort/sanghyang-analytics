@@ -203,7 +203,8 @@ function RabSheet({ d }: { d: EngJobDetail }) {
         </p>
         {job.dimension && <p className="italic">Dimensi: {job.dimension}</p>}
         <p className="mt-1 text-[11px]">
-          {job.number} · {formatTanggal(job.job_date, "long")} · Lokasi: {job.location}
+          {job.number} · {formatTanggal(job.job_date, "long")}
+          {job.department ? ` · Dept: ${departmentLabel(job.department)}` : ""} · Lokasi: {job.location}
         </p>
       </header>
       <table className="mt-4 w-full border-collapse text-[11.5px]">
@@ -370,7 +371,7 @@ function SpkSheet({ d }: { d: EngJobDetail }) {
               <li>
                 Pembayaran akan dilakukan via transfer
                 {spk.bank_name || spk.bank_account
-                  ? ` ke Rekening ${spk.bank_name ?? ""}, No rekening ${spk.bank_account ?? "-"}${spk.bank_holder ? ` atas nama ${spk.bank_holder}` : ""}`
+                  ? ` ke Rekening${spk.bank_name ? ` ${spk.bank_name}` : ""}, No rekening ${spk.bank_account ?? "-"}${spk.bank_holder ? ` atas nama ${spk.bank_holder}` : ""}`
                   : ""}
               </li>
             </ol>

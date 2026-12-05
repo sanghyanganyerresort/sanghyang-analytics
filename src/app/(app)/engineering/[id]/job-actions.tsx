@@ -47,6 +47,7 @@ export type BappPrep = {
   hasSpk: boolean;
   spkNumber: string | null;
   spkDate: string | null;
+  latestMrDate: string | null;
   workTitle: string;
   workerName: string;
   spkLines: { scope: string; quantity: number; unit: string; unitPrice: number }[];
@@ -82,7 +83,7 @@ export function JobActions({
   job,
   actions,
   stockItems,
-  stockMonthOpened,
+  stockMonthMode,
   today,
   username,
   bappPrep,
@@ -90,7 +91,7 @@ export function JobActions({
   job: JobInfo;
   actions: JobAction[];
   stockItems: EngStockItem[];
-  stockMonthOpened: boolean;
+  stockMonthMode: "web" | "sheet" | null;
   today: string;
   username: string;
   bappPrep: BappPrep | null;
@@ -115,16 +116,15 @@ export function JobActions({
       }
     });
 
+  const waitingHint =
+    job.status === "menunggu_acc_mr"
+      ? "Lanjutkan dengan menekan \"Sudah di-ACC GM dan direksi\" pada kartu MR di samping."
+      : job.status === "menunggu_barang"
+        ? "Lanjutkan dengan menekan \"Barang sudah datang\" pada kartu MR di samping."
+        : null;
+
   if (actions.length === 0) {
-    return (
-      <p className="mt-3 text-sm text-navy-600">
-        {job.status === "menunggu_acc_mr"
-          ? "Lanjutkan dengan menekan \"Sudah di-ACC GM dan direksi\" pada kartu MR di samping."
-          : job.status === "menunggu_barang"
-            ? "Lanjutkan dengan menekan \"Barang sudah datang\" pada kartu MR di samping."
-            : "Tidak ada langkah untuk tahap ini."}
-      </p>
-    );
+    return <p className="mt-3 text-sm text-navy-600">{waitingHint ?? "Tidak ada langkah untuk tahap ini."}</p>;
   }
 
   if (panel) {
@@ -137,7 +137,7 @@ export function JobActions({
           </button>
         </div>
         {panel === "use_stock" && (
-          <UseStockForm items={stockItems} monthOpened={stockMonthOpened} pending={pending} onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))} />
+          <UseStockForm items={stockItems} monthMode={stockMonthMode} pending={pending} onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))} />
         )}
         {panel === "create_mr" && <MrForm job={job} today={today} username={username} pending={pending} onSubmit={(p) => run(() => createEngMr(job.id, job.version, p))} />}
         {panel === "create_spk" && <SpkForm job={job} today={today} pending={pending} onSubmit={(p) => run(() => createEngSpk(job.id, job.version, p))} />}
@@ -151,6 +151,7 @@ export function JobActions({
 
   return (
     <div className="mt-4 space-y-2.5">
+      {waitingHint && <p className="rounded-xl bg-cream-100 px-3 py-2.5 text-sm text-navy-700">{waitingHint}</p>}
       {actions.includes("receive") && (
         <button type="button" disabled={pending} onClick={() => run(() => receiveEngJob(job.id, job.version))} className={cn(BTN_DARK, "w-full")}>
           {pending ? "Menyimpan..." : "Terima WO"}
@@ -198,12 +199,12 @@ export function JobActions({
 
 function UseStockForm({
   items,
-  monthOpened,
+  monthMode,
   pending,
   onSubmit,
 }: {
   items: EngStockItem[];
-  monthOpened: boolean;
+  monthMode: "web" | "sheet" | null;
   pending: boolean;
   onSubmit: (e: { itemCode: string; qty: number }[]) => void;
 }) {
@@ -216,10 +217,18 @@ function UseStockForm({
   }, [items, query]);
   const filtered = matched.slice(0, 60);
 
+  if (monthMode === "sheet") {
+    return (
+      <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
+        Stok Engineering bulan ini masih arsip Google Sheet (baca-saja). Buka mode input web-nya dulu di Daily Inventory.
+      </p>
+    );
+  }
+
   if (items.length === 0) {
     return (
       <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
-        {monthOpened
+        {monthMode === "web"
           ? "Belum ada barang dengan stok di gudang Engineering bulan ini. Buat MR untuk barangnya."
           : "Stok Engineering bulan ini belum dibuka di Daily Inventory. Buka tab Engineering di Daily Inventory dulu agar stok bulan lalu terbawa."}
       </p>
@@ -420,11 +429,11 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
     if (!f.vendorName.trim()) return setError("Isi nama vendor.");
     const workDays = parseLocalNumber(f.workDays);
     const paymentDays = parseLocalNumber(f.paymentDays);
-    if (workDays === null || Math.round(workDays) < 1 || Math.round(workDays) > 365) return setError("Waktu pengerjaan harus antara 1 sampai 365 hari.");
-    if (paymentDays === null || Math.round(paymentDays) < 0 || Math.round(paymentDays) > 365) return setError("Tempo pembayaran harus antara 0 sampai 365 hari.");
+    if (workDays === null || !Number.isInteger(workDays) || workDays < 1 || workDays > 365) return setError("Waktu pengerjaan harus bilangan bulat antara 1 sampai 365 hari.");
+    if (paymentDays === null || !Number.isInteger(paymentDays) || paymentDays < 0 || paymentDays > 365) return setError("Tempo pembayaran harus bilangan bulat antara 0 sampai 365 hari.");
     if (out.length === 0) return setError("Tambahkan minimal satu baris pekerjaan.");
     setError(null);
-    onSubmit({ ...f, workDays: Math.round(workDays), paymentDays: Math.round(paymentDays), lines: out });
+    onSubmit({ ...f, workDays, paymentDays, lines: out });
   }
 
   const field = (
@@ -527,7 +536,7 @@ function BappForm({
   pending: boolean;
   onSubmit: (fd: FormData) => void;
 }) {
-  const minDate = prep.spkDate && prep.spkDate > job.jobDate ? prep.spkDate : job.jobDate;
+  const minDate = [job.jobDate, prep.spkDate, prep.latestMrDate].filter((d): d is string => Boolean(d)).sort().at(-1) ?? job.jobDate;
   const [completedDate, setCompletedDate] = useState(today);
   const [workDone, setWorkDone] = useState(prep.workTitle);
   const [workerName, setWorkerName] = useState(prep.workerName);
@@ -573,10 +582,14 @@ function BappForm({
     if (completedDate > today) return setError("Tanggal selesai tidak boleh melebihi hari ini.");
     if (completedDate < job.jobDate) return setError("Tanggal selesai tidak boleh sebelum tanggal WO atau RAB-nya.");
     if (prep.spkDate && completedDate < prep.spkDate) return setError("Tanggal selesai tidak boleh sebelum tanggal SPK.");
+    if (prep.latestMrDate && completedDate < prep.latestMrDate) return setError("Tanggal selesai tidak boleh sebelum tanggal MR.");
     if (workDone.trim().length < 3) return setError("Tulis nama pekerjaan yang sudah diselesaikan.");
     if (!workerName.trim()) return setError("Isi siapa yang mengerjakan.");
     const out: Record<string, unknown>[] = [];
-    if (!prep.hasSpk) {
+    let submittedTotal = 0;
+    if (prep.hasSpk) {
+      submittedTotal = prep.spkLines.reduce((s, l) => s + lineTotal({ quantity: l.quantity, unitPrice: l.unitPrice }), 0);
+    } else {
       for (const [i, l] of lines.entries()) {
         if (!l.scope.trim() && !l.quantity.trim() && !l.unit.trim() && !l.unitPrice.trim()) continue;
         const quantity = parseLocalNumber(l.quantity);
@@ -584,10 +597,11 @@ function BappForm({
         if (!l.scope.trim() || !l.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
           return setError(`Rincian baris ${i + 1}: isi nama barang/pekerjaan, jumlah, satuan, dan harga.`);
         }
+        submittedTotal += lineTotal({ quantity, unitPrice });
         out.push({ scope: l.scope, quantity, unit: l.unit, unitPrice });
       }
     }
-    const effectivePph23 = (prep.hasSpk || out.length > 0) && pph23;
+    const effectivePph23 = submittedTotal > 0 && pph23;
     setError(null);
     setBusy(true);
     try {
@@ -678,29 +692,33 @@ function BappForm({
         )}
       </div>
 
-      <div className="rounded-xl bg-cream-100 p-3">
-        <label className="flex min-h-10 cursor-pointer items-center gap-2.5 text-sm font-semibold text-navy-900">
-          <input type="checkbox" checked={pph23} onChange={(e) => setPph23(e.target.checked)} className="h-5 w-5 accent-navy-800" />
-          Potong PPh 23 (2%)
-        </label>
-        <dl className="mt-2 space-y-1 text-sm">
-          <div className="flex justify-between">
-            <dt className="text-navy-600">Total</dt>
-            <dd className="tabular-nums text-navy-900">{formatRp(pay.total)}</dd>
-          </div>
-          {pph23 && (
+      {pay.total > 0 ? (
+        <div className="rounded-xl bg-cream-100 p-3">
+          <label className="flex min-h-10 cursor-pointer items-center gap-2.5 text-sm font-semibold text-navy-900">
+            <input type="checkbox" checked={pph23} onChange={(e) => setPph23(e.target.checked)} className="h-5 w-5 accent-navy-800" />
+            Potong PPh 23 (2%)
+          </label>
+          <dl className="mt-2 space-y-1 text-sm">
             <div className="flex justify-between">
-              <dt className="text-navy-600">PPh 23 (2%)</dt>
-              <dd className="tabular-nums text-navy-900">- {formatRp(pay.pph23)}</dd>
+              <dt className="text-navy-600">Total</dt>
+              <dd className="tabular-nums text-navy-900">{formatRp(pay.total)}</dd>
             </div>
-          )}
-          <div className="flex justify-between border-t border-cream-300 pt-1 font-bold">
-            <dt className="text-navy-900">Dibayar</dt>
-            <dd className="tabular-nums text-navy-900">{formatRp(pay.net)}</dd>
-          </div>
-        </dl>
-        <p className="mt-1 text-xs italic text-navy-600">{terbilang(pay.net)}</p>
-      </div>
+            {pph23 && (
+              <div className="flex justify-between">
+                <dt className="text-navy-600">PPh 23 (2%)</dt>
+                <dd className="tabular-nums text-navy-900">- {formatRp(pay.pph23)}</dd>
+              </div>
+            )}
+            <div className="flex justify-between border-t border-cream-300 pt-1 font-bold">
+              <dt className="text-navy-900">Dibayar</dt>
+              <dd className="tabular-nums text-navy-900">{formatRp(pay.net)}</dd>
+            </div>
+          </dl>
+          <p className="mt-1 text-xs italic text-navy-600">{terbilang(pay.net)}</p>
+        </div>
+      ) : (
+        <p className="rounded-xl bg-cream-100 px-3 py-2.5 text-sm text-navy-600">Tanpa biaya (Rp 0).</p>
+      )}
 
       <div className="space-y-2">
         <p className={FIELD_LABEL}>Tanda tangan</p>

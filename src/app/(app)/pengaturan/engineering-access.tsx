@@ -13,13 +13,19 @@ const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
 ];
 
 function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
-  const normalize = (f: Flags): Flags => ({ ...f, canView: f.canView || f.canCreateWo || f.canEngineer });
-  const [flags, setFlags] = useState<Flags>(() => normalize(initial));
-  const [saved, setSaved] = useState<Flags>(() => normalize(initial));
+  const effective = (f: Flags): Flags => ({ ...f, canView: f.canView || f.canCreateWo || f.canEngineer });
+  // Simpan pilihan eksplisit canView terpisah dari implied agar batal mencentang Buat WO/Engineering tidak meninggalkan Lihat progres menyala.
+  const [flags, setFlags] = useState<Flags>(() => ({
+    canCreateWo: initial.canCreateWo,
+    canEngineer: initial.canEngineer,
+    canView: initial.canView && !initial.canCreateWo && !initial.canEngineer,
+  }));
+  const [saved, setSaved] = useState<Flags>(() => effective(initial));
   const [result, setResult] = useState<EngActionResult | null>(null);
   const [pending, startTransition] = useTransition();
   const viewImplied = flags.canCreateWo || flags.canEngineer;
-  const dirty = COLUMNS.some((c) => flags[c.key] !== saved[c.key]);
+  const currentEffective = effective(flags);
+  const dirty = COLUMNS.some((c) => currentEffective[c.key] !== saved[c.key]);
 
   return (
     <tr className="border-b border-slate-100 last:border-0">
@@ -35,14 +41,9 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
               type="checkbox"
               aria-label={`${c.label} untuk ${username}`}
               title={implied ? "Otomatis aktif karena akun punya hak Buat WO atau Engineering" : undefined}
-              checked={isAdmin || flags[c.key] || implied}
+              checked={isAdmin || currentEffective[c.key]}
               disabled={isAdmin || pending || implied}
-              onChange={(e) =>
-                setFlags((f) => {
-                  const next = { ...f, [c.key]: e.target.checked };
-                  return c.key === "canView" ? next : normalize(next);
-                })
-              }
+              onChange={(e) => setFlags((f) => ({ ...f, [c.key]: e.target.checked }))}
               className="h-5 w-5 accent-navy-800"
             />
           </td>
@@ -56,11 +57,10 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
               disabled={!dirty || pending}
               onClick={() =>
                 startTransition(async () => {
-                  const payload = normalize(flags);
+                  const payload = effective(flags);
                   const res = await setEngUserAccess({ username, ...payload });
                   setResult(res);
                   if (res.ok) {
-                    setFlags(payload);
                     setSaved(payload);
                   }
                 })

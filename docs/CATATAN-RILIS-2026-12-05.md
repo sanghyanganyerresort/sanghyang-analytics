@@ -89,7 +89,7 @@ Nomor dokumen dibuat otomatis: `WO/2026/12/0001`, `MR/...`, `RAB/...`, `SPK/...`
 - Unggah foto (MR ACC wajib, BAPP sebelum/sesudah boleh kosong) hanya untuk akun Engineering dan pekerjaan yang sah.
 - `supabase/migrations/0101_engineering_bapp_lines_pph23.sql`: rincian BAPP (`eng_bapp_lines`), kolom `pph23`, nama dan
   jabatan penanda tangan. Tercatat sebagai `20261205000400`.
-- `supabase/migrations/0102_engineering_logic_fixes.sql` (**menunggu pemasangan pemilik di produksi**, lihat `docs/plans/ROLLOUT_PRODUKSI.md` butir 6): penegakan OCC ketat, pencegahan stok gudang minus di `eng_use_stock`, konsistensi tahap SPK/pelaksana (termasuk pembatalan vendor sebelum SPK), kronologi tanggal SPK/BAPP, dan `volume > 0` + departemen opsional pada RAB. Penjagaan setara sudah aktif di lapisan Server Action sehingga aman di-deploy lebih dulu.
+- `supabase/migrations/0102_engineering_logic_fixes.sql` (**menunggu pemasangan pemilik di produksi**, lihat `docs/plans/ROLLOUT_PRODUKSI.md` butir 6): penegakan OCC ketat, pencegahan stok gudang minus di `eng_use_stock`, konsistensi tahap SPK/pelaksana (termasuk WO `diterima` langsung `dikerjakan` saat SPK terbit dan pembatalan vendor sebelum SPK), kronologi tanggal SPK/BAPP (termasuk `BAPP_BEFORE_MR`), `workDays`/`paymentDays` bilangan bulat anti-overflow, `pph23` hanya saat total BAPP > 0, normalisasi `can_view` di `eng_set_user_access`, dan `volume > 0` + departemen opsional pada RAB. Penjagaan setara sudah aktif di lapisan Server Action sehingga aman di-deploy lebih dulu.
 
 ### BAPP (mengikuti contoh kertas "BAPP Pembuatan Grill SG")
 

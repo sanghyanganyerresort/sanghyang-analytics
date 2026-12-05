@@ -7,7 +7,9 @@ import {
   DEPARTMENTS,
   departmentLabel,
   dueText,
+  formatTanggal,
   isCompletedInMonthWib,
+  isoDateWib,
   isOverdue,
   scheduleBucket,
   SCHEDULE_LABEL,
@@ -61,7 +63,11 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
     }
     for (const [bucket, list] of map.entries()) {
       if (bucket === "selesai") {
-        list.sort((a, b) => (b.completed_at ?? b.updated_at).localeCompare(a.completed_at ?? a.updated_at));
+        list.sort(
+          (a, b) =>
+            (b.bapp_completed_date ?? isoDateWib(b.completed_at) ?? "").localeCompare(a.bapp_completed_date ?? isoDateWib(a.completed_at) ?? "") ||
+            (b.completed_at ?? b.updated_at).localeCompare(a.completed_at ?? a.updated_at),
+        );
       } else {
         list.sort((a, b) => (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999") || b.created_at.localeCompare(a.created_at));
       }
@@ -193,7 +199,7 @@ function JobRow({ job, today }: { job: EngJob; today: string }) {
         </div>
         <MiniProgress index={pos.index} total={pos.total} label={statusLabel(job.kind, job.status)} late={late} />
         <p className={cn("text-sm md:text-right", late ? "font-bold text-ember-700" : "text-navy-600")}>
-          {job.status === "selesai" ? "Selesai" : dueText(job, today)}
+          {job.status === "selesai" ? `Selesai ${formatTanggal(job.bapp_completed_date ?? isoDateWib(job.completed_at))}` : dueText(job, today)}
         </p>
       </Link>
     </li>

@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
-import { engineeringErrorMessage, type Executor, type JobKind } from "@/lib/engineering/model";
+import { engineeringErrorMessage, lineTotal, type Executor, type JobKind } from "@/lib/engineering/model";
 import { ENGINEERING_BUCKET, getEngAccess } from "@/lib/engineering/queries";
 import { todayISO } from "@/lib/format-date";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -22,6 +22,20 @@ const PHOTO_TYPES = new Map([
 ]);
 
 const isValidVersion = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1;
+
+function parseStrictNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function matchesImageMagicBytes(buf: Buffer, ext: string): boolean {
+  if (ext === "jpg") return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === "png") return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  if (ext === "webp") return buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
+  return false;
+}
 
 function parseOptionalIsoDate(raw: unknown): { ok: true; value: string | null } | { ok: false } {
   if (raw === undefined || raw === null) return { ok: true, value: null };
@@ -89,10 +103,12 @@ async function uploadPhoto(propertyId: string, jobId: string, label: string, fil
   if (!ext) throw new Error("Foto harus berformat JPG, PNG, atau WEBP.");
   if (file.size === 0) throw new Error("File foto kosong.");
   if (file.size > MAX_PHOTO_BYTES) throw new Error("Ukuran foto maksimal 6 MB.");
+  const buf = Buffer.from(await file.arrayBuffer());
+  if (!matchesImageMagicBytes(buf, ext)) throw new Error("Isi berkas tidak sesuai format JPG, PNG, atau WEBP.");
   const path = `${propertyId}/${jobId}/${label}-${randomUUID()}.${ext}`;
   const { error } = await createAdminClient()
     .storage.from(ENGINEERING_BUCKET)
-    .upload(path, Buffer.from(await file.arrayBuffer()), { contentType: file.type, upsert: false });
+    .upload(path, buf, { contentType: file.type, upsert: false });
   if (error) throw new Error(`Foto gagal diunggah: ${error.message}`);
   return path;
 }
@@ -117,22 +133,24 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
   if (!parsedDate.ok) return fail("INVALID_DATE");
   const jobDate = parsedDate.value ?? today;
   if (jobDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
+  let normalizedDueDate: string | undefined;
   if (kind === "rab") {
     const parsedDue = parseOptionalIsoDate(payload.dueDate);
     if (!parsedDue.ok) return fail("INVALID_DATE");
     if (parsedDue.value && parsedDue.value < jobDate) return fail("DUE_BEFORE_START");
+    normalizedDueDate = parsedDue.value ?? "";
     const lines = payload.lines;
     if (!Array.isArray(lines) || lines.length === 0) return fail("LINES_REQUIRED");
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i] as Record<string, unknown> | null;
-      const vol = Number(l?.volume);
-      const price = Number(l?.unitPrice);
-      if (!Number.isFinite(vol) || vol <= 0 || !Number.isFinite(price) || price < 0) {
+      const vol = parseStrictNumber(l?.volume);
+      const price = parseStrictNumber(l?.unitPrice);
+      if (vol === null || vol <= 0 || price === null || price < 0) {
         return fail(`LINE_NEGATIVE:${i + 1}`);
       }
     }
   }
-  const normalizedPayload = { ...payload, jobDate };
+  const normalizedPayload = { ...payload, jobDate, ...(normalizedDueDate !== undefined ? { dueDate: normalizedDueDate } : {}) };
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("eng_create_job", { p_kind: kind, p_payload: normalizedPayload });
   if (error) return fail(error.message);
@@ -158,13 +176,24 @@ export async function startEngWork(jobId: string, version: number, executor: Exe
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   const supabase = await createClient();
+  let switchingFromVendor = false;
   if (executor === "sendiri") {
-    const { data: spk, error: spkErr } = await supabase.from("eng_spk").select("id").eq("job_id", jobId).maybeSingle();
+    const [{ data: jobRow, error: jobErr }, { data: spk, error: spkErr }] = await Promise.all([
+      supabase.from("eng_jobs").select("status, executor").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
+      supabase.from("eng_spk").select("id").eq("job_id", jobId).maybeSingle(),
+    ]);
+    if (jobErr) return fail(jobErr.message);
     if (spkErr) return fail(spkErr.message);
     if (spk) return fail("SPK_EXISTS");
+    switchingFromVendor = jobRow?.status === "dikerjakan" && jobRow?.executor === "vendor";
   }
   const { error } = await supabase.rpc("eng_start_work", { p_job: jobId, p_version: version, p_executor: executor });
-  if (error) return fail(error.message);
+  if (error) {
+    if (switchingFromVendor && /INVALID_STEP/.test(error.message)) {
+      return { ok: false, error: "Pembatalan pilihan vendor membutuhkan migrasi 0102_engineering_logic_fixes.sql di database." };
+    }
+    return fail(error.message);
+  }
   refresh(jobId);
   return { ok: true, message: executor === "vendor" ? "Pekerjaan diserahkan ke vendor. Buat SPK sebelum BAPP." : "Pekerjaan dikerjakan oleh tim Engineering." };
 }
@@ -175,6 +204,8 @@ export async function consumeEngStock(jobId: string, version: number, entries: {
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   if (entries.length === 0) return { ok: false, error: "Pilih minimal satu barang." };
+  const access = await getEngAccess(me);
+  if (!access.canEngineer) return fail("FORBIDDEN_ENG");
 
   // Gabungkan itemCode ganda agar batas stok diperiksa terhadap total jumlah yang diambil.
   const merged = new Map<string, number>();
@@ -290,10 +321,10 @@ export async function createEngSpk(jobId: string, version: number, payload: Reco
   const spkDate = parsedDate.value ?? today;
   if (spkDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
 
-  const workDays = Number(payload.workDays);
-  const paymentDays = Number(payload.paymentDays);
-  if (!Number.isFinite(workDays) || Math.round(workDays) < 1 || Math.round(workDays) > 365) return fail("INVALID_WORK_DAYS");
-  if (!Number.isFinite(paymentDays) || Math.round(paymentDays) < 0 || Math.round(paymentDays) > 365) return fail("INVALID_PAYMENT_DAYS");
+  const workDays = parseStrictNumber(payload.workDays);
+  const paymentDays = parseStrictNumber(payload.paymentDays);
+  if (workDays === null || !Number.isInteger(workDays) || workDays < 1 || workDays > 365) return fail("INVALID_WORK_DAYS");
+  if (paymentDays === null || !Number.isInteger(paymentDays) || paymentDays < 0 || paymentDays > 365) return fail("INVALID_PAYMENT_DAYS");
 
   const supabase = await createClient();
   const { data: job, error: jobErr } = await supabase
@@ -312,7 +343,7 @@ export async function createEngSpk(jobId: string, version: number, payload: Reco
   const { data, error } = await supabase.rpc("eng_create_spk", {
     p_job: jobId,
     p_version: version,
-    p_payload: { ...payload, spkDate, workDays: Math.round(workDays), paymentDays: Math.round(paymentDays) },
+    p_payload: { ...payload, spkDate, workDays, paymentDays },
   });
   if (error) return fail(error.message);
   const res = data as { id: string; number: string };
@@ -345,25 +376,59 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
     }
   }
 
+  const text = (key: string) => String(formData.get(key) ?? "");
+  const workDone = text("workDone");
+  const workerName = text("workerName");
+  if (workDone.trim().length < 3) return fail("WORK_DONE_REQUIRED");
+  if (!workerName.trim()) return fail("WORKER_REQUIRED");
+
   const supabase = await createClient();
-  const [{ data: job, error: jobErr }, { data: spk, error: spkErr }] = await Promise.all([
-    supabase.from("eng_jobs").select("status, job_date").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
-    supabase.from("eng_spk").select("id, spk_date").eq("job_id", jobId).maybeSingle(),
+  const [{ data: job, error: jobErr }, { data: spk, error: spkErr }, { data: mrRows, error: mrErr }] = await Promise.all([
+    supabase.from("eng_jobs").select("status, job_date, executor, version").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
+    supabase.from("eng_spk").select("id, spk_date, eng_spk_lines(quantity, unit_price)").eq("job_id", jobId).maybeSingle(),
+    supabase.from("eng_material_requests").select("mr_date, status").eq("job_id", jobId),
   ]);
   if (jobErr) return fail(jobErr.message);
   if (spkErr) return fail(spkErr.message);
+  if (mrErr) return fail(mrErr.message);
   if (!job) return fail("JOB_NOT_FOUND");
+  if (typeof job.version === "number" && job.version !== version) return fail("JOB_CONFLICT");
   if (job.status !== "dikerjakan") return fail("INVALID_STEP");
+  const mrs = (mrRows ?? []) as { mr_date: string; status: string }[];
+  if (mrs.some((m) => m.status !== "barang_datang")) return fail("MR_STILL_OPEN");
+  if (job.executor === "vendor" && !spk) return fail("SPK_REQUIRED");
   if (completedDate < String(job.job_date)) return fail("BAPP_BEFORE_JOB");
   if (spk?.spk_date && completedDate < String(spk.spk_date)) return fail("BAPP_BEFORE_SPK");
+  let latestMrDate: string | null = null;
+  for (const m of mrs) {
+    if (m.mr_date && (!latestMrDate || m.mr_date > latestMrDate)) latestMrDate = m.mr_date;
+  }
+  if (latestMrDate && completedDate < latestMrDate) return fail("BAPP_BEFORE_MR");
 
-  const hasCostLines = Boolean(spk) || (Array.isArray(lines) && lines.length > 0);
-  const text = (key: string) => String(formData.get(key) ?? "");
+  let effectiveTotal = 0;
+  if (spk) {
+    const spkLines = ((spk as { eng_spk_lines?: { quantity: unknown; unit_price: unknown }[] }).eng_spk_lines ?? []);
+    effectiveTotal = spkLines.reduce((sum, l) => sum + lineTotal({ quantity: Number(l.quantity ?? 0), unitPrice: Number(l.unit_price ?? 0) }), 0);
+  } else if (lines !== undefined) {
+    if (!Array.isArray(lines)) return fail("LINES_REQUIRED");
+    if (lines.length > 100) return fail("TOO_MANY_LINES");
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i] as Record<string, unknown> | null;
+      const scope = typeof l?.scope === "string" ? l.scope.trim() : "";
+      const unit = typeof l?.unit === "string" ? l.unit.trim() : "";
+      const qty = parseStrictNumber(l?.quantity);
+      const price = parseStrictNumber(l?.unitPrice);
+      if (!scope || !unit) return fail(`LINE_INCOMPLETE:${i + 1}`);
+      if (qty === null || qty <= 0 || price === null || price < 0) return fail(`LINE_NEGATIVE:${i + 1}`);
+      effectiveTotal += lineTotal({ quantity: qty, unitPrice: price });
+    }
+  }
+
   const payload: Record<string, unknown> = {
     completedDate,
-    workDone: text("workDone"),
-    workerName: text("workerName"),
-    pph23: hasCostLines && formData.get("pph23") === "true",
+    workDone,
+    workerName,
+    pph23: effectiveTotal > 0 && formData.get("pph23") === "true",
     makerName: text("makerName"),
     makerTitle: text("makerTitle"),
     checkerName: text("checkerName"),

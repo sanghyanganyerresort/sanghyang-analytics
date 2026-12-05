@@ -52,6 +52,8 @@ export function RabForm({ today }: { today: string }) {
     if (!title.trim()) return setError("Isi nama pekerjaan.");
     if (!location.trim()) return setError("Isi lokasi pekerjaan.");
     if (!jobDate) return setError("Isi tanggal RAB.");
+    if (jobDate > today) return setError("Tanggal RAB tidak boleh melebihi hari ini.");
+    if (dueDate && dueDate < jobDate) return setError("Target selesai tidak boleh sebelum tanggal RAB.");
     const lines: Record<string, unknown>[] = [];
     const seenSections = new Set<string>();
     for (const [si, s] of sections.entries()) {
@@ -76,6 +78,7 @@ export function RabForm({ today }: { today: string }) {
       if (sectionCount === 0) return setError(`${label}: isi minimal satu baris material atau hapus kelompok yang kosong.`);
     }
     if (lines.length === 0) return setError("Tambahkan minimal satu baris material.");
+    if (lines.length > 200) return setError("Jumlah baris RAB maksimal 200 baris.");
     setError(null);
     startTransition(async () => {
       const res = await createEngJob("rab", { title, department, drawingCode, dimension, location, jobDate, dueDate, details, lines });
