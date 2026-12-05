@@ -35,6 +35,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
     "src/lib/marketing/outlet-promo-audit-data.ts",
     "src/lib/marketing/tiktok-ads-data.ts",
     "src/lib/forecast/pipeline.ts",
+    "src/lib/vhp-cloud/status.ts",
   ];
 
   it("melarang pemanggilan cookies(), headers(), atau createClient() sesi di dalam modul kueri ter-cache", () => {
@@ -67,6 +68,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       { file: "src/app/api/cron/scrape/route.ts", expectedGroup: "forMarketRefreshMutation" },
       { file: "src/app/api/admin/scraping/route.ts", expectedGroup: "forMarketRefreshMutation" },
       { file: "src/app/api/competitors/route.ts", expectedGroup: "forMarketRefreshMutation" },
+      { file: "src/app/api/ingest/vhp-cloud/route.ts", expectedGroup: "forVhpMutation" },
     ];
 
     for (const { file, expectedGroup } of mutationModules) {
@@ -166,6 +168,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       "src/app/api/competitors/route.ts",
       "src/app/api/cron/train-forecast/route.ts",
       "src/app/api/cron/sync-sheets/route.ts",
+      "src/app/api/ingest/vhp-cloud/route.ts",
     ];
     for (const rel of apiRoutes) {
       const code = readSrc(rel);

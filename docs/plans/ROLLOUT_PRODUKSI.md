@@ -1238,3 +1238,50 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
    - Larangan menerbitkan SPK pada tahap `masuk` atau `menunggu_acc_mr`, transisi langsung WO `diterima` menjadi `dikerjakan` saat SPK terbit, larangan mengubah pekerjaan ber-SPK kembali ke `sendiri` (`SPK_EXISTS`), serta jalur pembatalan pilihan vendor ke `sendiri` sebelum SPK terbit agar tidak buntu;
    - Validasi kronologi tanggal SPK dan BAPP terhadap `job_date`, `spk_date`, dan `mr_date` (`BAPP_BEFORE_MR`), bilangan bulat `workDays` (1..365) / `paymentDays` (0..365) anti-overflow, `volume > 0` dan departemen opsional pada RAB, `pph23` hanya aktif bila total BAPP > 0, serta normalisasi `can_view` pada `eng_set_user_access`.
    Sudah diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`) dalam transaksi `BEGIN ... ROLLBACK`.
+
+---
+
+## Tambahan 6 Des 2026: Aliran Otomatis VHP Cloud Read-Only (`0103`) & Pembaruan Knowledge Graph
+
+### 1. Ringkasan perubahan
+
+- **Migrasi `supabase/migrations/0103_vhp_cloud_sync_state.sql`**: menambah tabel `public.vhp_cloud_sync_state` (ber-RLS, OCC `version`, provenans `vhp_cloud_readonly`, bebas PII) dan indeks `idx_weekly_meetings_prop_period` pada `public.weekly_meetings`. Tidak mengubah atau menghapus data historis manual Jan–Okt 2026 maupun pembelian awal Desember yang belum ditransfer ke GL.
+- **Endpoint Ingest Vercel (`/api/ingest/vhp-cloud`)**: `POST` & `GET` terautentikasi `Authorization: Bearer <VHP_INGEST_SECRET | CRON_SECRET>` (waktu-konstan `timingSafeEqual`), header `Cache-Control: no-store`, validasi ketat Zod (mewajibkan `readonly_enforced: true` dan `pii_masked: true` pada `occupancy`/`finance`), OCC `expected_version` -> `409 Conflict`, idempoten (aman dijalankan ulang tanpa duplikasi baris), serta invalidasi cache tag (`INVALIDATION_GROUPS.forVhpMutation`), memo AI grounding Knowledge Graph, dan `revalidatePath`.
+- **Worker Headless & Cloud Runner 24/7**:
+  - `scripts/ops/vhp-cloud-sync-worker.py` (mode headless murni, 100% read-only via `vhp-linux/`, retry terbatas khusus gangguan transportasi/sesi sementara AppServer OpenEdge).
+  - `.github/workflows/vhp-cloud-stream.yml` (`*/15 * * * *` + `workflow_dispatch`): berjalan 24/7 di runner Ubuntu GitHub Actions (gratis untuk repo publik) tanpa ketergantungan laptop menyala, menarik biner proprietary `o4glrt.jar` & `messages.jar` dari Private Supabase Storage (`source-files/vhp-runtime/`).
+  - Templat opsional `systemd` (`vhp-linux/systemd/vhp-cloud-sync.service`, `vhp-cloud-sync.timer`, `vhp-cloud-watch.service`).
+- **Dasbor & Knowledge Graph**:
+  - `src/lib/dashboard/data-status.ts` & `src/lib/dashboard/dashboard-data.ts`: menonaktifkan banner peringatan kuning unggah manual saat aliran otomatis VHP Cloud aktif dan sehat.
+  - `src/lib/knowledge-graph/` & `src/components/knowledge-graph/app-routes.ts`: mengganti label usang `Untuk Direksi` menjadi `Evaluasi Harga` (`/marketing?bagian=insight-pasar&lihat=harga`), memperbarui tautan modul (`/laporan-resort`, `/marketing?bagian=insight-pasar&lihat=kompetitor`, `/marketing?bagian=media-sosial`), serta menambahkan simpul `operasional:vhp-cloud-live` & status aliran okupansi real-time (bebas rupiah & bebas PII) ke grounding AI.
+
+### 2. Langkah penerapan ke produksi (dijalankan pemilik)
+
+1. **Terapkan migrasi `0103_vhp_cloud_sync_state.sql`** ke Supabase produksi (`fckrcmjcnfzqmyhdstwm`) melalui `apply_migration` dengan nama `0103_vhp_cloud_sync_state`.
+2. **Unggah biner proprietary Progress OpenEdge (sekali saja)** ke Private Supabase Storage (`source-files/vhp-runtime/`):
+   ```bash
+   node --env-file=.env.local scripts/ops/upload-vhp-runtime-to-storage.mjs
+   ```
+3. **Konfigurasi variabel lingkungan Vercel** (Production & Preview):
+   - `VHP_INGEST_SECRET` (opsional jika ingin token terpisah; bila kosong otomatis memakai `CRON_SECRET` yang sudah terpasang).
+   - Pastikan `SHEETS_PROPERTY_ID` sudah terisi (`2e439433-e59f-4e56-93eb-32f6ee129bf1`).
+4. **Konfigurasi GitHub Actions Secrets** pada repo `sanghyanganyerresort/sanghyang-analytics`:
+   - `VHP_CLOUD_USERNAME`, `VHP_CLOUD_PASSWORD`
+   - `VHP_CLOUD_HOST` (`54.151.254.231`), `VHP_CLOUD_PORT` (`3101`)
+   - `VHP_INGEST_SECRET` (atau pastikan `CRON_SECRET` sudah sama dengan Vercel)
+   - `VHP_VERCEL_INGEST_URL` (`https://analytics.sanghyang.com/api/ingest/vhp-cloud`)
+   - Pastikan secret Supabase (`NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET`, `SHEETS_PROPERTY_ID`) sudah terpasang.
+5. **Jalankan backfill pertama kali lewat `workflow_dispatch`** pada workflow `VHP Cloud Live Stream (Read-Only)` dengan input `date_from=2026-11-01`, `date_to=` (kosong), `chunk_by_month=true`, `force_full=true` (data historis Jan–Okt 2026 tidak tersentuh).
+6. **Verifikasi pasca-rollout (baca-saja)**:
+   ```sql
+   SELECT stream, status, business_date, period_start, period_end, version, last_synced_at
+   FROM public.vhp_cloud_sync_state
+   ORDER BY stream;
+
+   -- Pastikan data historis Jan-Okt 2026 utuh 100%
+   SELECT to_char(sale_date, 'YYYY-MM') AS ym, count(*) AS rows
+   FROM public.weekly_sales_lines
+   WHERE sale_date < '2026-11-01'
+   GROUP BY 1 ORDER BY 1;
+   ```
+   Dan periksa `GET https://analytics.sanghyang.com/api/ingest/vhp-cloud` dengan Bearer token (`HTTP 200`, `status: "ok"`).

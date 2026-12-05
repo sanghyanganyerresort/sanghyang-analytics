@@ -1,0 +1,267 @@
+import crypto from "node:crypto";
+import { z } from "zod";
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const isoDateSchema = z
+  .string()
+  .regex(ISO_DATE_RE, "Format tanggal wajib YYYY-MM-DD.")
+  .refine((v) => {
+    const parsed = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === v;
+  }, "Tanggal kalender tidak valid.");
+
+const finiteNumber = z.number().finite();
+
+export const foTurnoverArticleSchema = z.object({
+  art_no: z.union([z.number().int(), z.string().min(1)]),
+  description: z.string().min(1),
+  day_net: finiteNumber.optional().default(0),
+  day_gross: finiteNumber.optional().default(0),
+  mtd_net: finiteNumber.optional().default(0),
+  mtd_gross: finiteNumber,
+});
+
+export const foTurnoverDepartmentSchema = z.object({
+  dept_no: z.union([z.number().int(), z.string().min(1)]),
+  name: z.string().min(1),
+  day_net: finiteNumber.optional().default(0),
+  day_gross: finiteNumber.optional().default(0),
+  mtd_net: finiteNumber.optional().default(0),
+  mtd_gross: finiteNumber,
+  articles: z.array(foTurnoverArticleSchema).optional().default([]),
+});
+
+export const foTurnoverGrandTotalSchema = z.object({
+  day_net: finiteNumber.optional().default(0),
+  day_gross: finiteNumber.optional().default(0),
+  mtd_net: finiteNumber.optional().default(0),
+  mtd_gross: finiteNumber,
+});
+
+export const foTurnoverStreamSchema = z.object({
+  report_date: isoDateSchema,
+  grand_total_turnover: foTurnoverGrandTotalSchema.nullable().optional(),
+  departments_turnover: z.array(foTurnoverDepartmentSchema).min(1),
+  finance_recapitulation: z.record(z.string(), z.unknown()).optional(),
+  segments_ytd: z.array(z.record(z.string(), z.unknown())).optional(),
+});
+
+export const posJournalItemSchema = z.object({
+  tx_date: isoDateSchema,
+  dept_no: z.number().int().optional(),
+  department: z.string().min(1),
+  room_no: z.string().optional().default(""),
+  table_no: z.string().optional().default(""),
+  bill_no: z.string().optional().default(""),
+  art_no: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  qty: finiteNumber,
+  description: z.string(),
+  amount: finiteNumber,
+  tx_time: z.string().optional(),
+  operator_id: z.string().optional(),
+  category: z.string().nullable().optional(),
+});
+
+export const posJournalStreamSchema = z.object({
+  date_from: isoDateSchema,
+  date_to: isoDateSchema,
+  items: z.array(posJournalItemSchema),
+  cancellations: z.array(posJournalItemSchema).optional().default([]),
+  summary: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const foJournalItemSchema = z.object({
+  tx_date: isoDateSchema,
+  dept_no: z.number().int().optional(),
+  department: z.string().min(1),
+  room_no: z.string().optional().default(""),
+  bill_no: z.string().optional().default(""),
+  art_no: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  qty: finiteNumber,
+  description: z.string(),
+  amount: finiteNumber,
+  tx_time: z.string().optional(),
+  operator_id: z.string().optional(),
+  segment: z.string().nullable().optional(),
+});
+
+export const foJournalStreamSchema = z.object({
+  date_from: isoDateSchema,
+  date_to: isoDateSchema,
+  items: z.array(foJournalItemSchema),
+  cancellations: z.array(foJournalItemSchema).optional().default([]),
+  summary: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const receivingItemSchema = z.object({
+  receive_date: isoDateSchema,
+  store_no: z.string().optional(),
+  art_no: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  description: z.string().min(1),
+  unit: z.string().optional().default("PCS"),
+  unit_price: finiteNumber.optional(),
+  qty: finiteNumber.optional().default(1),
+  value: finiteNumber,
+  doc_no: z.string().optional(),
+  delivery_note: z.string().optional(),
+  supplier_name: z.string().min(1),
+  main_group: z.string().optional(),
+  gl_account: z.string().optional(),
+  gl_jnr: z.number().int().optional(),
+  rcv_kind: z.enum(["INVENTORY", "FIXED_ASSET", "GL_FALLBACK"]).optional().default("INVENTORY"),
+});
+
+export const receivingStreamSchema = z.object({
+  date_from: isoDateSchema.nullable().optional(),
+  date_to: isoDateSchema.nullable().optional(),
+  items: z.array(receivingItemSchema),
+  summary: z
+    .object({
+      journal_count: z.number().int().nonnegative().optional(),
+      line_count: z.number().int().nonnegative().optional(),
+      matched_inventory: z.number().int().nonnegative().optional(),
+      matched_fixed_asset: z.number().int().nonnegative().optional(),
+      fallback_gl_articles: z.number().int().nonnegative().optional(),
+      total_debit: finiteNumber.optional(),
+      total_credit: finiteNumber.optional(),
+      reconciled: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+/** Stream ekspansi okupansi: mewajibkan pii_masked = true sesuai UU PDP. */
+export const occupancyStreamSchema = z.object({
+  pii_masked: z.literal(true, {
+    error: "Stream occupancy wajib menyamarkan PII tamu (pii_masked=true) sesuai UU PDP.",
+  }),
+  business_date: isoDateSchema,
+  summary: z.object({
+    total_rooms_registered: z.number().int().nonnegative(),
+    sleeping_rooms: z.number().int().nonnegative(),
+    room_categories: z.number().int().nonnegative(),
+    hk_status_counts: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    active_reservations: z.number().int().nonnegative(),
+    in_house: z.number().int().nonnegative(),
+    reserved_future: z.number().int().nonnegative(),
+  }),
+  categories: z
+    .array(
+      z.object({
+        zikatnr: z.number().int(),
+        code: z.string(),
+        description: z.string(),
+        max_rooms: z.number().int().nonnegative(),
+      }),
+    )
+    .optional(),
+});
+
+/** Stream ekspansi keuangan GL/AR: mewajibkan pii_masked = true sesuai UU PDP. */
+export const financeStreamSchema = z.object({
+  pii_masked: z.literal(true, {
+    error: "Stream finance wajib menyamarkan PII (pii_masked=true) sesuai UU PDP.",
+  }),
+  business_date: isoDateSchema,
+  ar_report_date: isoDateSchema.optional(),
+  summary: z.object({
+    gl_main_groups_count: z.number().int().nonnegative(),
+    gl_fstype_count: z.number().int().nonnegative(),
+    gl_acct_samples_count: z.number().int().nonnegative().optional(),
+    gl_journal_headers_total: z.number().int().nonnegative(),
+    gl_journals_by_jtype: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    ar_group_balance_lines: z.number().int().nonnegative().optional(),
+    ar_transferred_journal_lines: z.number().int().nonnegative().optional(),
+  }),
+});
+
+export const vhpCloudIngestPayloadSchema = z
+  .object({
+    source: z.literal("vhp_cloud_readonly"),
+    readonly_enforced: z.literal(true),
+    property_id: z.string().uuid().optional(),
+    expected_version: z.number().int().min(1).optional(),
+    period_start: isoDateSchema,
+    period_end: isoDateSchema,
+    business_date: isoDateSchema.optional(),
+    fetched_at: z.string().datetime({ offset: true }).optional(),
+    dry_run: z.boolean().optional().default(false),
+    streams: z.object({
+      fo_turnover: foTurnoverStreamSchema.optional(),
+      pos_journal: posJournalStreamSchema.optional(),
+      fo_journal: foJournalStreamSchema.optional(),
+      receiving: receivingStreamSchema.optional(),
+      occupancy: occupancyStreamSchema.optional(),
+      finance: financeStreamSchema.optional(),
+    }),
+  })
+  .superRefine((val, ctx) => {
+    if (val.period_end < val.period_start) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["period_end"],
+        message: "period_end tidak boleh lebih awal dari period_start.",
+      });
+    }
+    const hasAnyStream = Boolean(
+      val.streams.fo_turnover ||
+        val.streams.pos_journal ||
+        val.streams.fo_journal ||
+        val.streams.receiving ||
+        val.streams.occupancy ||
+        val.streams.finance,
+    );
+    if (!hasAnyStream) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["streams"],
+        message: "Minimal satu stream VHP Cloud wajib disertakan.",
+      });
+    }
+  });
+
+export type FoTurnoverStream = z.infer<typeof foTurnoverStreamSchema>;
+export type PosJournalStream = z.infer<typeof posJournalStreamSchema>;
+export type FoJournalStream = z.infer<typeof foJournalStreamSchema>;
+export type ReceivingStream = z.infer<typeof receivingStreamSchema>;
+export type OccupancyStream = z.infer<typeof occupancyStreamSchema>;
+export type FinanceStream = z.infer<typeof financeStreamSchema>;
+export type VhpCloudIngestPayload = z.infer<typeof vhpCloudIngestPayloadSchema>;
+export type VhpCloudIngestPayloadInput = z.input<typeof vhpCloudIngestPayloadSchema>;
+
+/** Hash SHA-256 deterministik atas isi stream (mengabaikan metadata waktu fetched_at). */
+export function computePayloadContentHash(payload: VhpCloudIngestPayload): string {
+  const canonical = {
+    source: payload.source,
+    period_start: payload.period_start,
+    period_end: payload.period_end,
+    business_date: payload.business_date ?? null,
+    streams: payload.streams,
+  };
+  return crypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+/** Hash khusus stream receiving bila memiliki baris (dipakai idempotensi smart-pulse tanpa menulis ulang meeting penuh). */
+export function computeReceivingContentHash(payload: VhpCloudIngestPayload): string | null {
+  const rcv = payload.streams.receiving;
+  if (!rcv || rcv.items.length === 0) return null;
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify({ period_start: payload.period_start, period_end: payload.period_end, receiving: rcv }))
+    .digest("hex");
+}
+
+/** Hash khusus stream operasional (weekly_*) agar perubahan okupansi live tidak menulis ulang weekly_sales_lines. */
+export function computeOperationalContentHash(payload: VhpCloudIngestPayload): string | null {
+  const hasReceiving = Boolean(payload.streams.receiving && payload.streams.receiving.items.length > 0);
+  const op = {
+    period_start: payload.period_start,
+    period_end: payload.period_end,
+    fo_turnover: payload.streams.fo_turnover ?? null,
+    pos_journal: payload.streams.pos_journal ?? null,
+    fo_journal: payload.streams.fo_journal ?? null,
+    receiving: hasReceiving ? payload.streams.receiving : null,
+  };
+  if (!op.fo_turnover && !op.pos_journal && !op.fo_journal && !op.receiving) return null;
+  return crypto.createHash("sha256").update(JSON.stringify(op)).digest("hex");
+}

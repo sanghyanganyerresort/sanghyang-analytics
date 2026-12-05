@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>e1-VHP Ubuntu — Sanghyang Indah Spa Resort</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Navigasi modul VHP">
+      <div class="brand">
+        <img src="/assets/VHP-LOGO.jpg" alt="Logo VHP" class="brand-logo" onerror="this.style.display='none'" />
+        <div class="brand-text">
+          <span class="brand-title">e1-VHP Ubuntu</span>
+          <span class="brand-sub">Sanghyang Indah Spa Resort</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="tablist" aria-orientation="vertical">
+        <button class="nav-item active" data-view="dashboard" role="tab" aria-selected="true">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10.5L10 4l7 6.5V17a1 1 0 01-1 1h-4v-5H8v5H4a1 1 0 01-1-1v-6.5z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>Ikhtisar &amp; DRR</span>
+        </button>
+        <button class="nav-item" data-view="frontoffice" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 8h14M7 2v4M13 2v4" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>Front Office &amp; Reservasi</span>
+        </button>
+        <button class="nav-item" data-view="rooms" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="6" height="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="11.5" y="3.5" width="6" height="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="2.5" y="11" width="6" height="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="11.5" y="11" width="6" height="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>Room Rack &amp; Housekeeping</span>
+        </button>
+        <button class="nav-item" data-view="folios" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10v14l-2.5-1.5L10 17l-2.5-1.5L5 17V3z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 7h5M7.5 10.5h5" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>Kasir &amp; Guest Folio</span>
+        </button>
+        <button class="nav-item" data-view="pos" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14l-1.5 8h-11L3 5z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="7.5" cy="16" r="1.2" fill="currentColor"/><circle cx="13.5" cy="16" r="1.2" fill="currentColor"/></svg>
+          <span>POS &amp; Restaurant</span>
+        </button>
+        <button class="nav-item" data-view="inventory" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.5L10 3l7 3.5v7L10 17l-7-3.5v-7z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 6.5L10 10l7-3.5M10 10v7" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>Inventory &amp; Receiving</span>
+        </button>
+        <button class="nav-item" data-view="rea" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="15" cy="5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="10" cy="15" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.8 6.4L9 13M13.2 6.4L11 13M7.2 5h5.6" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span>REA Skema &amp; Relasi</span>
+        </button>
+        <button class="nav-item" data-view="owner" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><ellipse cx="10" cy="5" rx="6.5" ry="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 5v5c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5V5M3.5 10v5c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5v-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>Data Owner &amp; API v1</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="mode-pill" id="sidebarModePill">Mode Owner Lokal (Tanpa Login)</div>
+        <div class="meta-line" id="sidebarBusinessDate">Tanggal Bisnis: -</div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-toggle" id="menuToggle" aria-label="Buka navigasi">Menu</button>
+          <div>
+            <h1 id="pageTitle">Ikhtisar &amp; Daily Revenue Report</h1>
+            <p class="topbar-sub" id="hotelMeta">Memuat profil hotel...</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <a class="btn btn-secondary btn-link" href="/docs" target="_blank" rel="noopener">API Docs (/docs)</a>
+          <button class="btn btn-secondary" id="btnPrintCurrent">Pratinjau Cetak VHPPrint</button>
+          <button class="btn btn-primary" id="btnNightAudit">Jalankan Night Audit</button>
+        </div>
+      </header>
+
+      <div id="toastArea" class="toast-area" aria-live="polite"></div>
+
+      <!-- VIEW: DASHBOARD & DRR -->
+      <section class="view active" id="view-dashboard">
+        <div class="notice-banner" id="dataBoundaryNotice"></div>
+
+        <div class="kpi-strip" id="dashboardKpis"></div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Daily Revenue Report (DRR)</h2>
+              <p class="panel-sub" id="drrMeta">Sumber: VHP Cloud Read-Only / Night Audit Linux</p>
+            </div>
+            <div class="toolbar">
+              <label class="sr-only" for="drrSnapshotSelect">Snapshot DRR</label>
+              <select id="drrSnapshotSelect"></select>
+              <div class="seg-tabs" id="drrSheetTabs"></div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Bagian</th>
+                  <th>Kode</th>
+                  <th>Keterangan</th>
+                  <th class="num">Today Actual</th>
+                  <th class="num">MTD Actual</th>
+                  <th class="num">YTD Actual</th>
+                </tr>
+              </thead>
+              <tbody id="drrTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: FRONT OFFICE & RESERVATIONS -->
+      <section class="view" id="view-frontoffice">
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Buat Reservasi Baru</h2>
+            </div>
+            <form id="reservationForm" class="form-grid">
+              <label>Nama Tamu<input type="text" name="guest_name" required placeholder="Nama lengkap tamu" /></label>
+              <label>Telepon / Perusahaan<input type="text" name="company" placeholder="Individu / PT / Travel Agent" /></label>
+              <label>Tanggal Check-In<input type="date" name="arrival_date" required /></label>
+              <label>Tanggal Check-Out<input type="date" name="departure_date" required /></label>
+              <label>Kategori Kamar<select name="category_code" id="resCatSelect" required></select></label>
+              <label>Nomor Kamar (Opsional)<select name="room_no" id="resRoomSelect"><option value="">Tetapkan saat Check-In</option></select></label>
+              <label>Segmen Pasar<select name="segment_code" id="resSegSelect" required></select></label>
+              <label>Tarif Kamar / Malam (Nett Rp)<input type="number" name="room_rate" min="0" step="0.01" required /></label>
+              <label>Dewasa<input type="number" name="adults" min="1" value="2" required /></label>
+              <label>Anak<input type="number" name="children" min="0" value="0" /></label>
+              <label class="span-2">Catatan<input type="text" name="notes" placeholder="Permintaan khusus / referensi OTA" /></label>
+              <div class="span-2 form-actions">
+                <button type="submit" class="btn btn-primary">Simpan Reservasi</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Daftar Reservasi &amp; In-House</h2>
+              <div class="toolbar">
+                <select id="resFilterStatus">
+                  <option value="">Semua Status</option>
+                  <option value="RESERVED">RESERVED</option>
+                  <option value="CHECKED_IN">CHECKED_IN</option>
+                  <option value="CHECKED_OUT">CHECKED_OUT</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#Res</th>
+                    <th>Tamu</th>
+                    <th>Kamar / Cat</th>
+                    <th>Periode</th>
+                    <th class="num">Tarif</th>
+                    <th>Status</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="reservationTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: ROOM RACK & HOUSEKEEPING -->
+      <section class="view" id="view-rooms">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Room Rack &amp; Status Housekeeping</h2>
+              <p class="panel-sub" id="roomRackSub">Memuat daftar kamar terdaftar...</p>
+            </div>
+            <div class="toolbar">
+              <select id="roomFilterHk">
+                <option value="">Semua Status HK</option>
+                <option value="VC">VC — Vacant Clean</option>
+                <option value="VD">VD — Vacant Dirty</option>
+                <option value="OC">OC — Occupied Clean</option>
+                <option value="OD">OD — Occupied Dirty</option>
+                <option value="OOO">OOO — Out of Order</option>
+                <option value="OS">OS — Out of Service</option>
+              </select>
+              <select id="roomFilterCat"><option value="">Semua Kategori</option></select>
+            </div>
+          </div>
+
+          <div class="room-grid" id="roomRackGrid"></div>
+        </div>
+
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header"><h2>Tambah Kamar Baru (zimmer)</h2></div>
+            <form id="addRoomForm" class="form-grid">
+              <label>Nomor Kamar<input type="text" name="room_no" required placeholder="Misal: 104" /></label>
+              <label>Kategori<select name="category_code" id="addRoomCatSelect" required></select></label>
+              <label>Lantai / Blok<input type="text" name="floor" placeholder="Lantai/Blok 1" /></label>
+              <label>Catatan<input type="text" name="notes" placeholder="Pemandangan taman / pantai" /></label>
+              <div class="span-2 form-actions"><button type="submit" class="btn btn-primary">Tambah Kamar</button></div>
+            </form>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><h2>Master Kategori Kamar (zimkateg)</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Kode</th><th>Deskripsi</th><th class="num">Tarif Dasar</th><th class="num">Jumlah Kamar</th></tr>
+                </thead>
+                <tbody id="catTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: FOLIOS / CASHIER -->
+      <section class="view" id="view-folios">
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Daftar Guest Folio (bill)</h2>
+              <select id="folioFilterStatus">
+                <option value="">Semua</option>
+                <option value="OPEN">OPEN</option>
+                <option value="CLOSED">CLOSED</option>
+              </select>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>#Folio</th><th>Kamar</th><th>Tamu</th><th>Status</th><th class="num">Saldo</th><th></th></tr>
+                </thead>
+                <tbody id="folioListBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" id="folioDetailPanel">
+            <div class="panel-header">
+              <div>
+                <h2 id="folioDetailTitle">Pilih Folio untuk Rincian</h2>
+                <p class="panel-sub" id="folioDetailMeta">Aturan pajak otomatis Sanghyang: 10% Service Charge + 10% PB1 (21% majemuk).</p>
+              </div>
+              <button class="btn btn-secondary" id="btnPrintFolio" disabled>Cetak Folio ESC/P</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Tanggal</th><th>ArtNo</th><th>Keterangan</th><th>Jenis</th><th class="num">Nominal</th></tr>
+                </thead>
+                <tbody id="folioLinesBody"></tbody>
+              </table>
+            </div>
+
+            <form id="folioPostForm" class="form-grid mt-16 hidden">
+              <label>Mode Posting
+                <select name="mode" id="folioPostMode">
+                  <option value="CHARGE">CHARGE (Tagihan + Pajak)</option>
+                  <option value="PAYMENT">PAYMENT (Pembayaran)</option>
+                </select>
+              </label>
+              <label>Artikel<select name="art_no" id="folioArticleSelect" required></select></label>
+              <label>Keterangan<input type="text" name="description" placeholder="Opsional (otomatis dari artikel)" /></label>
+              <label>Nominal / Harga Satuan (Rp)<input type="number" name="amount" min="0.01" step="0.01" required /></label>
+              <label>Qty (khusus Charge)<input type="number" name="qty" min="0.01" value="1" step="0.01" /></label>
+              <label>Referensi<input type="text" name="reference_no" placeholder="No. kartu / kuitansi" /></label>
+              <div class="span-2 form-actions">
+                <button type="button" class="btn btn-secondary" id="btnFillFolioBalance">Isi Sisa Saldo (Bayar Lunas)</button>
+                <button type="submit" class="btn btn-primary">Posting ke Folio</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: POS & RESTAURANT -->
+      <section class="view" id="view-pos">
+        <div class="kpi-strip" id="posKpis"></div>
+
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header"><h2>Ringkasan per Outlet (VHP Cloud ReadOnly + Linux)</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Outlet</th><th class="num">Baris</th><th class="num">Qty</th><th class="num">Penjualan</th><th class="num">Settlement</th><th class="num">Netto</th></tr>
+                </thead>
+                <tbody id="posDeptBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header"><h2>Catat Transaksi POS Baru</h2></div>
+            <form id="posForm" class="form-grid">
+              <label>Outlet<select name="department" id="posDeptSelect" required></select></label>
+              <label>Kode Artikel<input type="text" name="art_no" required placeholder="Misal: 1621" /></label>
+              <label>Deskripsi Menu / Item<input type="text" name="description" required placeholder="Nama menu / paket" /></label>
+              <label>Meja<input type="text" name="table_no" value="1" /></label>
+              <label>Qty<input type="number" name="qty" value="1" step="1" required /></label>
+              <label>Nominal Total (Rp)<input type="number" name="amount" step="0.01" required /></label>
+              <label>Nomor Kamar (Opsional)<input type="text" name="room_no" placeholder="Isi jika transfer ke Folio" /></label>
+              <label class="check-row"><input type="checkbox" name="transfer_to_room" /> Transfer langsung ke Guest Folio kamar</label>
+              <div class="span-2 form-actions"><button type="submit" class="btn btn-primary">Simpan Transaksi POS</button></div>
+            </form>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 id="posTableHeading">Jurnal Transaksi Restaurant</h2>
+            <div class="toolbar">
+              <select id="posFilterDept"><option value="">Semua Outlet</option></select>
+              <input type="search" id="posSearch" placeholder="Cari bill, artikel, menu, kamar..." />
+              <label class="check-inline"><input type="checkbox" id="posRevealPii" /> Tampilkan nama tamu (UU PDP)</label>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Tanggal</th><th>Jam</th><th>Bill</th><th>Outlet</th><th>Art</th><th>Deskripsi</th><th class="num">Qty</th><th class="num">Nominal</th><th>Kamar</th><th>Tamu</th></tr>
+              </thead>
+              <tbody id="posTableBody"></tbody>
+            </table>
+          </div>
+          <div class="pagination-bar" id="posPagination">
+            <span class="panel-sub" id="posPageInfo"></span>
+            <div class="toolbar">
+              <button type="button" class="btn btn-secondary btn-sm" id="posPrevBtn">Sebelumnya</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="posNextBtn">Berikutnya</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: INVENTORY & RECEIVING -->
+      <section class="view" id="view-inventory">
+        <div class="kpi-strip" id="invKpis"></div>
+
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header"><h2>Rekapitulasi Pemasok (VHP Cloud RCV To GL)</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Pemasok</th><th class="num">Baris</th><th class="num">Qty</th><th class="num">Nilai (Rp)</th></tr>
+                </thead>
+                <tbody id="invSupplierBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header"><h2>Catat Penerimaan Barang (l-op)</h2></div>
+            <form id="invForm" class="form-grid">
+              <label>Pemasok<input type="text" name="supplier_name" list="supplierDatalist" required /></label>
+              <datalist id="supplierDatalist"></datalist>
+              <label>No. Dokumen PO<input type="text" name="doc_no" required placeholder="P261123001" /></label>
+              <label>Kode Barang<input type="text" name="art_no" required placeholder="2200001" /></label>
+              <label>Nama Barang<input type="text" name="description" required /></label>
+              <label>Satuan<input type="text" name="unit" value="Pcs" required /></label>
+              <label>Grup Utama<input type="text" name="main_group" value="FOOD" required /></label>
+              <label>Harga Satuan (Rp)<input type="number" name="unit_price" min="0.01" step="0.01" required /></label>
+              <label>Jumlah Diterima<input type="number" name="qty" min="0.01" step="0.01" required /></label>
+              <div class="span-2 form-actions"><button type="submit" class="btn btn-primary">Simpan Penerimaan</button></div>
+            </form>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 id="invTableHeading">Daftar Receiving Inventory</h2>
+            <div class="toolbar">
+              <select id="invFilterSupplier"><option value="">Semua Pemasok</option></select>
+              <input type="search" id="invSearch" placeholder="Cari barang, kode, dokumen PO..." />
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Tanggal</th><th>Pemasok</th><th>ArtNo</th><th>Deskripsi</th><th>Unit</th><th class="num">Harga</th><th class="num">Qty</th><th class="num">Nilai</th><th>Doc-No</th></tr>
+              </thead>
+              <tbody id="invTableBody"></tbody>
+            </table>
+          </div>
+          <div class="pagination-bar" id="invPagination">
+            <span class="panel-sub" id="invPageInfo"></span>
+            <div class="toolbar">
+              <button type="button" class="btn btn-secondary btn-sm" id="invPrevBtn">Sebelumnya</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="invNextBtn">Berikutnya</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: REA SCHEMA & PROVENANCE -->
+      <section class="view" id="view-rea">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Provenans Salinan Data Windows VHP (Verifikasi SHA-256)</h2>
+              <p class="panel-sub">Seluruh berkas sumber Windows hanya dibaca. Tidak ada data Windows VHP yang diubah atau dihapus.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Sumber Windows VHP</th><th>SHA-256 (16 hex)</th><th class="num">Jumlah Baris/Objek</th><th>Rekonsiliasi</th><th>Rincian</th></tr>
+              </thead>
+              <tbody id="provenanceBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Katalog 354 Tabel Progress OpenEdge (localDB/vhp.d1)</h2>
+              <input type="search" id="reaTableSearch" placeholder="Cari tabel (guest, res-line, bill, zimmer)..." />
+            </div>
+            <div class="table-wrap tall-table">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Tabel</th><th>Deskripsi</th><th class="num">Kolom</th><th class="num">Indeks</th><th class="num">Baris d1</th></tr>
+                </thead>
+                <tbody id="reaTablesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" id="reaTableDetailPanel">
+            <div class="panel-header">
+              <h2 id="reaDetailTitle">Detail Relasi &amp; Kolom Tabel</h2>
+            </div>
+            <div id="reaDetailContent" class="rea-detail-box">
+              <p class="panel-sub">Klik salah satu nama tabel di sisi kiri untuk melihat seluruh kolom OpenEdge, indeks, dan relasi foreign key hasil REA.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header"><h2>Hub Relasi Utama (355 Foreign Key Terinferensi)</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Tabel Target</th><th class="num">Tabel Perujuk</th><th>Kunci Penghubung</th></tr></thead>
+                <tbody id="reaHubsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header"><h2>31 Pustaka Modul e1-VHP (vhplib/*.pl)</h2></div>
+            <div class="table-wrap tall-table">
+              <table class="data-table">
+                <thead><tr><th>Pustaka</th><th>Domain Fungsional</th><th class="num">Anggota</th><th class="num">Ukuran</th></tr></thead>
+                <tbody id="reaLibsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- VIEW: OWNER DATA & MODERN API V1 -->
+      <section class="view" id="view-owner">
+        <div class="notice-banner" id="ownerBoundaryNotice">Memuat status akses owner lokal...</div>
+        <div class="kpi-strip" id="ownerKpis"></div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Konektor VHP Cloud AppServer (54.151.254.231:3101 · Read-Only)</h2>
+              <p class="panel-sub" id="ownerCloudMeta">Memeriksa jangkauan TCP, OpenJDK, o4glrt.jar, dan 139 kontrak prosedur read-*bl.p...</p>
+            </div>
+            <div class="toolbar">
+              <button type="button" class="btn btn-secondary" id="btnCloudTest">Uji Koneksi Cloud</button>
+              <button type="button" class="btn btn-primary" id="btnCloudSync">Sinkron Cloud (Read-Only)</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Komponen Konektor Cloud</th><th>Status Nyata</th></tr>
+              </thead>
+              <tbody id="ownerCloudStatusBody"></tbody>
+            </table>
+          </div>
+          <pre class="escp-preview mt-16 hidden" id="ownerCloudNotice"></pre>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Konfigurasi API Modern Aktif (.env)</h2>
+              <p class="panel-sub" id="ownerEnvPath">Membaca berkas .env aktif...</p>
+            </div>
+            <div class="toolbar">
+              <a class="btn btn-secondary btn-link" href="/openapi.json" target="_blank" rel="noopener">OpenAPI 3.1 JSON</a>
+              <a class="btn btn-secondary btn-link" href="/docs" target="_blank" rel="noopener">Uji API Interaktif (/docs)</a>
+              <button type="button" class="btn btn-primary" id="btnOwnerSync">Sinkron Ulang Data Asli Lokal</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Kunci Konfigurasi</th><th>Nilai Aktif</th></tr>
+              </thead>
+              <tbody id="ownerConfigBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Katalog Penuh Dataset Lokal VHP (Seluruh Tabel SQLite)</h2>
+              <p class="panel-sub">Klik Lihat untuk membuka seluruh baris tabel secara langsung, atau unduh salinan penuh JSON/CSV.</p>
+            </div>
+          </div>
+          <div class="table-wrap tall-table">
+            <table class="data-table">
+              <thead>
+                <tr><th>Tabel</th><th>Keterangan</th><th>Sumber Asli VHP</th><th class="num">Baris</th><th class="num">Kolom</th><th>Akses &amp; Ekspor</th></tr>
+              </thead>
+              <tbody id="ownerDatasetsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel" id="ownerDatasetViewerPanel">
+          <div class="panel-header">
+            <div>
+              <h2 id="ownerViewerTitle">Penjelajah Baris Tabel</h2>
+              <p class="panel-sub" id="ownerViewerMeta">Pilih salah satu tabel di katalog atas untuk memeriksa seluruh datanya.</p>
+            </div>
+            <div class="toolbar">
+              <input type="search" id="ownerTableSearch" placeholder="Cari di semua kolom tabel..." />
+            </div>
+          </div>
+          <div class="table-wrap tall-table">
+            <table class="data-table">
+              <thead id="ownerViewerHead"></thead>
+              <tbody id="ownerViewerBody"></tbody>
+            </table>
+          </div>
+          <div class="pagination-bar">
+            <span class="panel-sub" id="ownerViewerPageInfo"></span>
+            <div class="toolbar">
+              <button type="button" class="btn btn-secondary btn-sm" id="ownerPrevBtn" disabled>Sebelumnya</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ownerNextBtn" disabled>Berikutnya</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Profil Konfigurasi Windows VHP (.pf, .ini, XML)</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Berkas</th><th>Jenis</th><th>Lokasi</th><th>Aksi</th></tr></thead>
+                <tbody id="ownerProfilesBody"></tbody>
+              </table>
+            </div>
+            <pre class="escp-preview mt-16 hidden" id="ownerProfileRaw"></pre>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 id="ownerLnlHeading">Katalog Templat Laporan LNL/</h2>
+              <input type="search" id="ownerLnlSearch" placeholder="Cari berkas templat..." />
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Nama Berkas</th><th>Kategori</th><th>Ekstensi</th><th class="num">Ukuran</th></tr></thead>
+                <tbody id="ownerLnlBody"></tbody>
+              </table>
+            </div>
+            <div class="pagination-bar">
+              <span class="panel-sub" id="ownerLnlPageInfo"></span>
+              <div class="toolbar">
+                <button type="button" class="btn btn-secondary btn-sm" id="ownerLnlPrevBtn" disabled>Sebelumnya</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="ownerLnlNextBtn" disabled>Berikutnya</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL CHECK-IN PILIH KAMAR -->
+  <div class="modal-backdrop hidden" id="checkinModal" role="dialog" aria-modal="true" aria-labelledby="checkinModalTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h2 id="checkinModalTitle">Tetapkan Kamar Check-In</h2>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseCheckinModal">Tutup</button>
+      </div>
+      <form id="checkinModalForm" class="form-grid modal-body">
+        <p class="panel-sub span-2" id="checkinModalInfo">Pilih kamar berstatus Vacant Clean (VC) untuk tamu ini.</p>
+        <label class="span-2">Kamar Siap Huni (VC)
+          <select name="room_no" id="checkinRoomSelect" required></select>
+        </label>
+        <div class="span-2 form-actions">
+          <button type="button" class="btn btn-secondary" id="btnCancelCheckinModal">Batal</button>
+          <button type="submit" class="btn btn-primary">Proses Check-In</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL PRINT PREVIEW -->
+  <div class="modal-backdrop hidden" id="printModal" role="dialog" aria-modal="true" aria-labelledby="printModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="printModalTitle">Pratinjau Cetak VHPPrint (Kompatibel EPSON LX-310 / CUPS)</h2>
+        <div class="toolbar">
+          <button class="btn btn-secondary" id="btnTriggerBrowserPrint">Cetak</button>
+          <button class="btn btn-primary" id="btnCloseModal">Tutup</button>
+        </div>
+      </div>
+      <pre class="escp-preview" id="printPreviewContent"></pre>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

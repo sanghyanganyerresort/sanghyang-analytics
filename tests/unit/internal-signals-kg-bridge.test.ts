@@ -86,8 +86,9 @@ after(async () => {
   }
 });
 
-test("jembatan VHP internal-signals: memetakan 6 outlet nyata dari 82.062 baris weekly_sales_lines tanpa 1 pun nominal rupiah", async () => {
-  const signals = await loadInternalOutletSignals({ client: analyticsDb, tpkPercent: 52.4 });
+test("jembatan VHP internal-signals: memetakan 6 outlet nyata dari weekly_sales_lines (snapshot 2026-11-24 & live terbaru) tanpa 1 pun nominal rupiah", async () => {
+  // 1. Uji deterministik pada snapshot 2026-11-24 memakai parameter asOf (tetap konsisten saat aliran live VHP Cloud berjalan)
+  const signals = await loadInternalOutletSignals({ client: analyticsDb, tpkPercent: 52.4, asOf: "2026-11-24" });
   assert.ok(signals, "DB sanghyang_analytics wajib menghasilkan sinyal operasional VHP untuk 6 outlet");
 
   for (const key of OUTLET_KEYS) {
@@ -95,7 +96,7 @@ test("jembatan VHP internal-signals: memetakan 6 outlet nyata dari 82.062 baris 
     assert.ok(s, `outlet ${key} wajib tersedia`);
     assert.equal(s.outletKey, key);
     assert.equal(s.source, "vhp");
-    assert.equal(s.dataThrough, "2026-11-24", `${key}: data VHP terbaru di DB lokal adalah 2026-11-24`);
+    assert.equal(s.dataThrough, "2026-11-24", `${key}: snapshot asOf 2026-11-24 wajib berhenti di 2026-11-24`);
     assert.ok(s.performance, `${key}: sinyal kinerja (performance) wajib terisi`);
     assert.equal(s.performance.month, "2026-11");
     assert.equal(s.performance.dataThrough, "2026-11-24");
@@ -161,6 +162,20 @@ test("jembatan VHP internal-signals: memetakan 6 outlet nyata dari 82.062 baris 
   for (const raw of RAW_VHP_RUPIAH_FRAGMENTS) {
     assert.ok(!serialized.includes(raw), `InternalOutletSignals membocorkan nominal VHP: ${raw}`);
   }
+
+  // 5. Uji live head (tanpa asOf): mengikuti MAX(sale_date) aktual di DB lokal & tetap 0 kebocoran rupiah
+  const liveMaxRow = await analyticsDb.$queryRaw<{ max_date: string | null }[]>`
+    SELECT MAX(sale_date)::text AS max_date FROM public.weekly_sales_lines
+  `;
+  const expectedLiveDate = liveMaxRow[0]?.max_date?.slice(0, 10) ?? null;
+  assert.ok(expectedLiveDate && expectedLiveDate >= "2026-11-24", `MAX(sale_date) lokal wajib >= 2026-11-24, dapat ${expectedLiveDate}`);
+  const liveSignals = await loadInternalOutletSignals({ client: analyticsDb, tpkPercent: 52.4 });
+  assert.ok(liveSignals, "live loadInternalOutletSignals wajib terisi");
+  for (const key of OUTLET_KEYS) {
+    assert.equal(liveSignals[key].dataThrough, expectedLiveDate, `${key}: live dataThrough wajib sama dengan MAX(sale_date) DB`);
+  }
+  assert.deepEqual(collectForbiddenKeys(liveSignals), [], "live InternalOutletSignals dilarang memuat field rupiah");
+  assert.doesNotMatch(JSON.stringify(liveSignals), /\bRp\.?\s*[\d.,]+/i, "live InternalOutletSignals bebas teks Rp");
 });
 
 test("jembatan VHP -> Knowledge Graph: modul operasional, 5 keluarga simpul operasional, digestHash dinamis, dan 0 kebocoran rupiah", async () => {

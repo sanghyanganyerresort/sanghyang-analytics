@@ -1,0 +1,11 @@
+[Unit]
+Description=Sanghyang Analytics — Jadwal Sinkronisasi VHP Cloud Read-Only (Tiap 15 Menit + Pasca Night Audit)
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=20s
+Persistent=true
+Unit=vhp-cloud-sync.service
+
+[Install]
+WantedBy=timers.target

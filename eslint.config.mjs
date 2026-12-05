@@ -19,6 +19,7 @@ const eslintConfig = defineConfig([
     "data/**",
     "backups/**",
     "artifacts/**",
+    "vhp-linux/**",
   ]),
 ]);
 

@@ -31,6 +31,7 @@ import { getDbarSplit, getDivisionBudgets, getMenuRules, getRoomRevenue, getRoom
 import type { DbarSplit } from "./dbar-split";
 import { loadDashboardRevenueForecast } from "@/lib/forecast/pipeline";
 import type { RevenueForecastPayload } from "@/lib/forecast/types";
+import { getVhpCloudSyncIndicator } from "@/lib/vhp-cloud/status";
 import {
   calculateDmlPurchases,
   calculateHkLocationUsage,
@@ -211,7 +212,7 @@ export async function getUnifiedDashboardData(params: {
     (max, m) => (max === null || m.period_end > max ? m.period_end : max),
     null,
   );
-  const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, purchaseCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast] = await Promise.all([
+  const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, purchaseCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast, vhpCloudSync] = await Promise.all([
     sheets,
     attempt("Revenue bulan berjalan", errors, () => monthToDateRevenue(propertyId, raw.allMeetings, period_end, () => 1)),
     attempt("Grafik revenue", errors, () => loadRevenueCharts(propertyId, foNames, period_start, period_end, ratio)),
@@ -240,6 +241,7 @@ export async function getUnifiedDashboardData(params: {
     canViewForecast(me.username)
       ? attempt("Prediksi revenue", errors, () => loadDashboardRevenueForecast(propertyId, latestDataUntil))
       : Promise.resolve(null),
+    attempt("Status sinkron VHP Cloud", errors, () => getVhpCloudSyncIndicator(propertyId)),
   ]);
   const previousRevenue = revenueCharts ? previousRevenueFrom(revenueCharts, period_start, period_end) : null;
   const menuActivity = menuRows ? { ...classifyMenus(menuRows.rows, menuRows.lastDay, menuRows.rules), lastDay: menuRows.lastDay } : null;
@@ -305,6 +307,14 @@ export async function getUnifiedDashboardData(params: {
       meetings: raw.allMeetings,
       notConnected: inventory.notConnected.map((n) => n.replace(/^Inventory /, "")),
       hkThrough: (hkMovements ?? []).reduce<string | null>((max, m) => (max === null || m.movement_date > max ? m.movement_date : max), null),
+      vhpCloudSync: vhpCloudSync
+        ? {
+            status: vhpCloudSync.status,
+            lastSyncedAt: vhpCloudSync.lastSyncedAt,
+            businessDate: vhpCloudSync.businessDate,
+            latestAuditDate: vhpCloudSync.latestAuditDate,
+          }
+        : null,
     }),
   };
 }

@@ -147,3 +147,68 @@ test("formatKnowledgeGraphGrounding merangkum pengaruh promo & event sosmed (% p
   assert.doesNotMatch(text, /—/, "grounding tidak boleh memuat em dash");
   assert.doesNotMatch(text, /\b(gemini|flash-lite|claude|openai|chatgpt|llm)\b/i);
 });
+
+test("Knowledge Graph bebas label lama 'Untuk Direksi'/rute mati dan memuat status aliran VHP Cloud live tanpa rupiah/PII", () => {
+  const graph = assembleGraph({
+    now: new Date("2026-12-06T02:00:00Z"),
+    range: { from: "2026-11-01", to: "2026-12-05", label: "1 Nov 2026 – 5 Des 2026" },
+    ownOutlets: [{ outletKey: "resort", competitorName: "Sanghyang Indah Spa Resort", label: "Kamar & Resort" }],
+    competitors: [],
+    promos: [],
+    reviews: [],
+    articles: [],
+    tpk: null,
+    marketSize: {
+      daysPerMonth: 30,
+      tpk: null,
+      marketCapMonthly: null,
+      sanghyang: { actual: null, estimatedShare: null },
+      rows: [],
+    } as unknown as GraphInput["marketSize"],
+    ratesCapturedAt: "2026-12-05",
+    rates: [],
+    roomCorridors: [
+      { kind: "deluxe", room: "Deluxe", weekdaySanghyang: 1_200_000, weekdayFloor: 1_050_000, weekdayMedian: 1_250_000, weekendSanghyang: 1_500_000, weekendFloor: 1_350_000, weekendMedian: 1_550_000, positionWeekday: "koridor", positionWeekend: "koridor" },
+    ],
+    vhpCloudSync: {
+      status: "ok",
+      lastSyncedAt: "2026-12-06T01:55:00Z",
+      businessDate: "2026-12-06",
+      latestAuditDate: "2026-12-04",
+      occupancySummary: {
+        businessDate: "2026-12-06",
+        totalRoomsRegistered: 80,
+        sleepingRooms: 69,
+        inHouse: 34,
+        reservedFuture: 43,
+        activeReservations: 77,
+      },
+    },
+  });
+
+  // 1. Tidak boleh ada lagi label "Untuk Direksi" atau "(Direksi)" ataupun tautan pre-ADR-014 yang mati.
+  const visibleLabels = [
+    ...(graph.moduleSummary ?? []).map((m) => `${m.label} ${m.shortLabel}`),
+    ...graph.nodes.map((n) => `${n.label} ${n.detail.join(" ")}`),
+    ...graph.links.map((l) => l.label),
+  ].join("\n");
+  assert.doesNotMatch(visibleLabels, /Untuk Direksi|\(Direksi\)|setara direksi/i);
+  for (const href of [...(graph.moduleSummary ?? []).map((m) => m.href), ...graph.nodes.map((n) => n.href).filter(Boolean)]) {
+    assert.doesNotMatch(
+      href as string,
+      /^\/(?:direksi|dashboard|market-intelligence|galeri-kompetitor|marketing-sosmed)(?:\?|$)/,
+      `tautan modul/simpul lama tidak boleh tersisa: ${href}`,
+    );
+  }
+
+  // 2. Simpul VHP Cloud Live dan grounding AI memuat status aliran + okupansi tanpa Rp dan tanpa em dash.
+  const vhpNode = graph.nodes.find((n) => n.id === "operasional:vhp-cloud-live");
+  assert.ok(vhpNode, "simpul operasional:vhp-cloud-live wajib terbentuk saat vhpCloudSync tersedia");
+  const contexts = [buildOutletKnowledgeContext(graph, "resort", "1 Nov 2026 – 5 Des 2026")];
+  const grounding = formatKnowledgeGraphGrounding(contexts, "6 Desember 2026 09.00", graph.vhpCloudSync);
+  assert.match(grounding, /Aliran Operasional VHP Cloud Real-Time:/);
+  assert.match(grounding, /Night Audit terakhir 2026-12-04/);
+  assert.match(grounding, /34\/69 kamar tidur/);
+  assert.doesNotMatch(grounding, /\bRp\b|Rp\s?\d/i);
+  assert.doesNotMatch(grounding, /—/);
+});

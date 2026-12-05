@@ -1,0 +1,25 @@
+[Unit]
+Description=Sanghyang Analytics — VHP Cloud Read-Only Continuous Headless Streamer (Daemon)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sanghyang-analytics
+Environment=VHP_HEADLESS_MODE=true
+Environment=VHP_DATA_MODE=cloud_readonly_pure
+Environment=VHP_CLOUD_READONLY=true
+Environment=VHP_CLOUD_SYNC_ENABLED=true
+EnvironmentFile=/etc/sanghyang-analytics/vhp-cloud-sync.env
+ExecStart=/opt/sanghyang-analytics/vhp-linux/.venv/bin/python /opt/sanghyang-analytics/scripts/ops/vhp-cloud-sync-worker.py --chunk-by-month --smart-incremental --watch-seconds 900 --retries 3
+Restart=on-failure
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/sanghyang-analytics/vhp-linux/data
+
+[Install]
+WantedBy=multi-user.target

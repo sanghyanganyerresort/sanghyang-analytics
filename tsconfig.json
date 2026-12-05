@@ -45,6 +45,7 @@
     "crawler",
     "extension",
     ".agents",
-    "graphify-out"
+    "graphify-out",
+    "vhp-linux"
   ]
 }

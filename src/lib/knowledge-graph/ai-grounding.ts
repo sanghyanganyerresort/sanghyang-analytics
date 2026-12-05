@@ -9,7 +9,7 @@ import { humanizeDashes } from "../humanize-text";
 import { presetRange, rangeLabel } from "../market/date-range";
 import { buildKnowledgeGraph } from "./build";
 import { buildOutletKnowledgeContext, type OutletKnowledgeContext } from "./context";
-import type { OutletPromoImpactSignal } from "./types";
+import type { OutletPromoImpactSignal, VhpCloudLiveSummary } from "./types";
 
 const OWN_OUTLETS = ["resort", "sunset-grill", "dragon-beach-club", "dbistro", "dbar", "dspa"] as const;
 /** Kompetitor, promo, dampak promo sosmed, dan menu per outlet yang ikut dikirim; cukup untuk latar belakang tanpa membengkakkan tiap permintaan. */
@@ -134,16 +134,33 @@ function competitorLine(ctx: OutletKnowledgeContext): string | null {
 }
 
 /** Teks ringkasan dari konteks per outlet; fungsi murni supaya isinya bisa diuji tanpa basis data. */
-export function formatKnowledgeGraphGrounding(contexts: OutletKnowledgeContext[], builtAtWib: string): string {
+export function formatKnowledgeGraphGrounding(
+  contexts: OutletKnowledgeContext[],
+  builtAtWib: string,
+  vhpCloudSync?: VhpCloudLiveSummary | null,
+): string {
   const first = contexts[0];
   const macro = first?.macro;
   const promoImpactLines = contexts.map(promoImpactLine).filter((l): l is string => l !== null);
+  const vhpSyncLine = vhpCloudSync
+    ? cleanGroundingText(
+        joinParts([
+          `status ${vhpCloudSync.status === "ok" ? "aktif normal" : vhpCloudSync.status === "partial" ? "aktif dengan catatan" : "gangguan"}`,
+          vhpCloudSync.businessDate && `tanggal bisnis VHP ${vhpCloudSync.businessDate}`,
+          vhpCloudSync.latestAuditDate && `Night Audit terakhir ${vhpCloudSync.latestAuditDate}`,
+          vhpCloudSync.occupancySummary &&
+            vhpCloudSync.occupancySummary.sleepingRooms > 0 &&
+            `okupansi live ${vhpCloudSync.occupancySummary.inHouse}/${vhpCloudSync.occupancySummary.sleepingRooms} kamar tidur (${pct((vhpCloudSync.occupancySummary.inHouse / vhpCloudSync.occupancySummary.sleepingRooms) * 100)}), ${vhpCloudSync.occupancySummary.reservedFuture} reservasi mendatang`,
+        ]),
+      )
+    : null;
   const lines = [
     `KONTEKS KNOWLEDGE GRAPH SANGHYANG (periode ${first?.rangeLabel ?? "belum ada data"}; dibangun ${builtAtWib} WIB).`,
     "Pakai sebagai latar belakang tentang Sanghyang Indah Spa Resort, enam unit bisnisnya, kompetitor, dan pasar Anyer–Carita. " +
       "Bila tugas meminta isi dari teks, halaman, atau gambar sumber, jawaban tetap hanya berisi hal yang tertulis di sumber itu; " +
       "jangan memindahkan fakta dari konteks ini ke jawaban. Konteks ini tidak memuat nominal omset rupiah Sanghyang.",
     "Untuk teks yang kamu tulis sendiri (bukan kutipan sumber): Bahasa Indonesia baku yang wajar seperti catatan staf, tanpa em dash, tanpa panah, tanpa pujian kosong, dan tanpa menyebut nama mesin AI.",
+    ...(vhpSyncLine ? ["", `Aliran Operasional VHP Cloud Real-Time: ${vhpSyncLine}.`] : []),
     "",
     "Unit bisnis Sanghyang:",
     ...contexts.map(outletLine).filter((l): l is string => l !== null),
@@ -176,7 +193,11 @@ export function knowledgeGraphGrounding(now: Date = new Date()): Promise<string>
     const graph = await buildKnowledgeGraph(range);
     const label = rangeLabel(range);
     const builtAt = new Intl.DateTimeFormat("id-ID", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Jakarta" }).format(now);
-    return formatKnowledgeGraphGrounding(OWN_OUTLETS.map((key) => buildOutletKnowledgeContext(graph, key, label)), builtAt);
+    return formatKnowledgeGraphGrounding(
+      OWN_OUTLETS.map((key) => buildOutletKnowledgeContext(graph, key, label)),
+      builtAt,
+      graph.vhpCloudSync,
+    );
   })();
   memo = { at: now.getTime(), day, text };
   // Pembangunan yang gagal tidak boleh tersimpan sebagai memo; panggilan berikutnya mencoba membangun lagi.

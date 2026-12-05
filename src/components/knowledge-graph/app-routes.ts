@@ -41,10 +41,21 @@ export function appRoute(href: string): AppRoute {
       return { href: isOutlet(outlet) ? `/marketing?bagian=media-sosial&lihat=${outlet}` : "/marketing?bagian=media-sosial", label: "Media Sosial" };
     case "/":
       return { href, label: "Dashboard" };
+    case "/laporan-resort":
+      return { href, label: "Laporan Resort" };
+    case "/data-sheets":
+      return { href, label: "Data Sheets" };
     case "/pengaturan":
       return { href, label: "Pengaturan" };
     case "/marketing": {
       const section = url.searchParams.get("bagian");
+      const view = url.searchParams.get("lihat");
+      if (section === "insight-pasar" && view === "harga") {
+        return { href, label: "Insight Pasar · Harga" };
+      }
+      if (section === "insight-pasar" && view === "kompetitor") {
+        return { href, label: "Insight Pasar · Kompetitor" };
+      }
       return { href, label: (section && CURRENT_LABEL[section]) || "Marketing" };
     }
     default:

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vhp-linux"
+version = "0.1.0"
+description = "Rekreasi native Ubuntu untuk sistem PMS e1-VHP Sanghyang Indah Spa Resort berbasis bukti rekayasa balik (REA)."
+requires-python = ">=3.11"
+dependencies = [
+    "starlette",
+    "uvicorn",
+    "pydantic",
+    "pydantic-settings",
+    "olefile",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "httpx",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

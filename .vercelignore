@@ -19,6 +19,7 @@ config/marketing/google-oauth-client.json
 /.mcp/
 /.mcp.json
 /crawler/
+/vhp-linux/
 /pipelines/
 /supabase/
 /tests/

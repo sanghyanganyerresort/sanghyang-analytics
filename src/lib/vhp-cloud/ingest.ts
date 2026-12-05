@@ -1,0 +1,998 @@
+import "server-only";
+
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { db } from "@/lib/db";
+import { buildWeeklyComparison, type PreviousMeetingBaseline } from "@/lib/comparison/weekly-aggregator";
+import { printedDay, supersededProvisional } from "@/lib/dashboard/data-status";
+import { NO_FILE } from "@/lib/dashboard/range-report";
+import {
+  computeOperationalContentHash,
+  computePayloadContentHash,
+  computeReceivingContentHash,
+  type VhpCloudIngestPayload,
+} from "./schema";
+import {
+  transformFoJournalStream,
+  transformFoTurnoverStream,
+  transformPosJournalStream,
+  transformReceivingStream,
+  type TransformedSalesLine,
+} from "./transform";
+
+export const VHP_CLOUD_PROVENANCE = "vhp_cloud_readonly" as const;
+
+export type VhpStreamName =
+  | "all"
+  | "fo-turnover"
+  | "pos-journal"
+  | "fo-journal"
+  | "receiving"
+  | "occupancy"
+  | "finance";
+
+export type VhpCloudIngestResult =
+  | {
+      ok: true;
+      status: 200;
+      propertyId: string;
+      source: typeof VHP_CLOUD_PROVENANCE;
+      version: number;
+      contentHash: string;
+      idempotentHit: boolean;
+      dryRun: boolean;
+      meetingId: string | null;
+      replacedMeetings: number;
+      streamsApplied: VhpStreamName[];
+      counts: {
+        outlets: number;
+        posSalesLines: number;
+        foSalesLines: number;
+        purchaseLines: number;
+        excludedFixedAssets: number;
+      };
+      warnings: string[];
+    }
+  | {
+      ok: false;
+      status: 409 | 422 | 500;
+      error: string;
+      currentVersion?: number;
+    };
+
+export interface VhpCloudSyncOverview {
+  propertyId: string;
+  source: typeof VHP_CLOUD_PROVENANCE;
+  status: "ok" | "partial" | "error" | "never_synced";
+  version: number;
+  businessDate: string | null;
+  periodStart: string | null;
+  periodEnd: string | null;
+  lastSyncedAt: string | null;
+  lastChangedAt: string | null;
+  error: string | null;
+  streams: Record<
+    string,
+    {
+      status: string;
+      businessDate: string | null;
+      periodStart: string | null;
+      periodEnd: string | null;
+      lastSyncedAt: string;
+      version: number;
+      summary: Record<string, unknown>;
+    }
+  >;
+}
+
+const INSERT_CHUNK = 500;
+
+function streamFilename(stream: string, start: string, end: string): string {
+  return `${VHP_CLOUD_PROVENANCE}:${stream}:${start}_${end}`;
+}
+
+function addOneDay(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Untuk data NiteHist yang sudah tutup hari (periodEnd < businessDate), pastikan cap `exported_at`
+ * jatuh setelah `periodEnd` di zona WIB agar dasbor mengakui hari tersebut final, bukan "belum tutup".
+ */
+function resolveExportedAtIso(fetchedAtIso: string, periodEnd: string, businessDate?: string): string {
+  if (businessDate && businessDate > periodEnd) {
+    const pDay = printedDay(fetchedAtIso);
+    if (pDay && pDay <= periodEnd) {
+      return `${addOneDay(periodEnd)}T00:05:00+07:00`;
+    }
+  }
+  return fetchedAtIso;
+}
+
+async function insertSalesLinesChunked(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  meetingId: string,
+  lines: TransformedSalesLine[],
+): Promise<void> {
+  for (let i = 0; i < lines.length; i += INSERT_CHUNK) {
+    const batch = lines.slice(i, i + INSERT_CHUNK);
+    const values = batch.map(
+      (r) =>
+        Prisma.sql`(
+          ${propertyId}::uuid,
+          ${meetingId}::uuid,
+          ${r.sale_date}::date,
+          ${r.outlet_name},
+          ${r.art_no},
+          ${r.description},
+          ${r.qty}::numeric,
+          ${r.sales_amount}::numeric,
+          ${r.coupon_amount}::numeric,
+          ${r.source},
+          ${r.category},
+          ${r.segment},
+          ${r.room_no},
+          ${r.bill_no}
+        )`,
+    );
+    await tx.$executeRaw`
+      INSERT INTO public.weekly_sales_lines (
+        property_id, meeting_id, sale_date, outlet_name, art_no, description,
+        qty, sales_amount, coupon_amount, source, category, segment, room_no, bill_no
+      )
+      VALUES ${Prisma.join(values)}
+    `;
+  }
+}
+
+async function insertPurchaseLinesChunked(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  meetingId: string,
+  rows: {
+    receive_date: string;
+    supplier_name: string;
+    art_no: string | null;
+    description: string;
+    unit: string | null;
+    qty: number;
+    amount: number;
+  }[],
+): Promise<void> {
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+    const batch = rows.slice(i, i + INSERT_CHUNK);
+    const values = batch.map(
+      (r) =>
+        Prisma.sql`(
+          ${propertyId}::uuid,
+          ${meetingId}::uuid,
+          ${r.receive_date}::date,
+          ${r.supplier_name},
+          ${r.art_no},
+          ${r.description},
+          ${r.unit},
+          ${r.qty}::numeric,
+          ${r.amount}::numeric
+        )`,
+    );
+    await tx.$executeRaw`
+      INSERT INTO public.weekly_purchase_lines (
+        property_id, meeting_id, receive_date, supplier_name, art_no, description, unit, qty, amount
+      )
+      VALUES ${Prisma.join(values)}
+    `;
+  }
+}
+
+async function upsertSyncStateRow(
+  tx: Prisma.TransactionClient,
+  input: {
+    propertyId: string;
+    stream: VhpStreamName;
+    status: "ok" | "partial" | "error";
+    businessDate: string | null;
+    periodStart: string | null;
+    periodEnd: string | null;
+    contentHash: string;
+    changed: boolean;
+    summary: Record<string, unknown>;
+    error: string | null;
+    expectedVersion?: number;
+  },
+): Promise<{ ok: true; version: number } | { ok: false; currentVersion: number }> {
+  const existing = await tx.$queryRaw<{ version: number }[]>`
+    SELECT version::int AS version
+    FROM public.vhp_cloud_sync_state
+    WHERE property_id = ${input.propertyId}::uuid AND stream = ${input.stream}
+    FOR UPDATE
+  `;
+
+  const currentVersion = existing[0]?.version ?? 0;
+  if (input.expectedVersion !== undefined && currentVersion > 0 && currentVersion !== input.expectedVersion) {
+    return { ok: false, currentVersion };
+  }
+  if (input.expectedVersion !== undefined && currentVersion === 0 && input.expectedVersion !== 1) {
+    return { ok: false, currentVersion: 0 };
+  }
+
+  const summaryJson = JSON.stringify(input.summary);
+  if (currentVersion === 0) {
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_cloud_sync_state (
+        property_id, stream, source, status, business_date, period_start, period_end,
+        content_hash, last_synced_at, last_changed_at, summary, error, version, created_at, updated_at
+      )
+      VALUES (
+        ${input.propertyId}::uuid,
+        ${input.stream},
+        ${VHP_CLOUD_PROVENANCE},
+        ${input.status},
+        ${input.businessDate}::date,
+        ${input.periodStart}::date,
+        ${input.periodEnd}::date,
+        ${input.contentHash},
+        now(),
+        CASE WHEN ${input.changed} THEN now() ELSE NULL END,
+        ${summaryJson}::jsonb,
+        ${input.error},
+        1,
+        now(),
+        now()
+      )
+    `;
+    return { ok: true, version: 1 };
+  }
+
+  const updated = await tx.$queryRaw<{ version: number }[]>`
+    UPDATE public.vhp_cloud_sync_state
+    SET status = ${input.status},
+        business_date = COALESCE(${input.businessDate}::date, business_date),
+        period_start = COALESCE(${input.periodStart}::date, period_start),
+        period_end = COALESCE(${input.periodEnd}::date, period_end),
+        content_hash = ${input.contentHash},
+        last_synced_at = now(),
+        last_changed_at = CASE WHEN ${input.changed} THEN now() ELSE last_changed_at END,
+        summary = ${summaryJson}::jsonb,
+        error = ${input.error},
+        version = version + 1,
+        updated_at = now()
+    WHERE property_id = ${input.propertyId}::uuid
+      AND stream = ${input.stream}
+      AND version = ${currentVersion}
+    RETURNING version::int AS version
+  `;
+
+  if (updated.length === 0) {
+    return { ok: false, currentVersion };
+  }
+  return { ok: true, version: updated[0].version };
+}
+
+/**
+ * Menyimpan stream baca-saja VHP Cloud secara atomik, idempoten, dan dilindungi OCC
+ * ke tabel operasional `weekly_*` + `vhp_cloud_sync_state` tanpa merusak riwayat manual.
+ */
+export async function ingestVhpCloudPayload(
+  payload: VhpCloudIngestPayload,
+  defaultPropertyId: string,
+  client: PrismaClient = db,
+): Promise<VhpCloudIngestResult> {
+  const propertyId = payload.property_id ?? defaultPropertyId;
+  const contentHash = computePayloadContentHash(payload);
+  const operationalHash = computeOperationalContentHash(payload);
+  const receivingHash = computeReceivingContentHash(payload);
+  const fetchedAt = payload.fetched_at ?? new Date().toISOString();
+  const { period_start: periodStart, period_end: periodEnd, streams } = payload;
+
+  const warnings: string[] = [];
+  const streamsApplied: VhpStreamName[] = [];
+
+  const foParsed = streams.fo_turnover
+    ? transformFoTurnoverStream(streams.fo_turnover, periodStart, periodEnd)
+    : null;
+  if (foParsed?.fatal) {
+    return { ok: false, status: 422, error: foParsed.error ?? "Stream fo-turnover tidak valid." };
+  }
+  if (foParsed) {
+    streamsApplied.push("fo-turnover");
+    warnings.push(...foParsed.warnings);
+  }
+
+  const existingOutletsRows = await client.$queryRaw<{ outlet_name: string }[]>`
+    SELECT DISTINCT m.outlet_name
+    FROM public.weekly_outlet_metrics m
+    INNER JOIN public.weekly_meetings w ON w.id = m.meeting_id
+    WHERE w.property_id = ${propertyId}::uuid
+  `;
+  const knownOutlets = foParsed
+    ? foParsed.departments.map((d) => d.departmentName)
+    : existingOutletsRows.map((r) => r.outlet_name);
+
+  const posTransformed = streams.pos_journal
+    ? transformPosJournalStream(streams.pos_journal, periodStart, periodEnd, knownOutlets)
+    : null;
+  if (posTransformed) {
+    streamsApplied.push("pos-journal");
+  }
+
+  const foJournalTransformed = streams.fo_journal
+    ? transformFoJournalStream(streams.fo_journal, periodStart, periodEnd, knownOutlets)
+    : null;
+  if (foJournalTransformed) {
+    streamsApplied.push("fo-journal");
+  }
+
+  const receivingTransformed = streams.receiving
+    ? transformReceivingStream(streams.receiving, periodStart, periodEnd)
+    : null;
+  if (receivingTransformed) {
+    streamsApplied.push("receiving");
+    warnings.push(...receivingTransformed.warnings);
+  }
+
+  if (streams.occupancy) streamsApplied.push("occupancy");
+  if (streams.finance) streamsApplied.push("finance");
+
+  const hasOperationalData = Boolean(
+    foParsed ||
+      posTransformed ||
+      foJournalTransformed ||
+      (receivingTransformed && receivingTransformed.purchaseRows.length > 0),
+  );
+
+  // Hitung perbandingan mingguan/periode persis seperti saveWeeklyMeeting.
+  const prevRows = await client.$queryRaw<
+    {
+      id: string;
+      meeting_date: string;
+      period_start: string;
+      period_end: string;
+      total_revenue: string;
+      total_purchase: string;
+      total_inventory: string;
+    }[]
+  >`
+    SELECT id::text, meeting_date::text, period_start::text, period_end::text,
+           total_revenue::text, total_purchase::text, total_inventory::text
+    FROM public.weekly_meetings
+    WHERE property_id = ${propertyId}::uuid AND period_end < ${periodStart}::date
+    ORDER BY period_end DESC
+    LIMIT 1
+  `;
+
+  let previousMeeting: PreviousMeetingBaseline | null = null;
+  if (prevRows[0]) {
+    const prev = prevRows[0];
+    const prevOutlets = await client.$queryRaw<{ outlet_name: string; revenue_amount: string }[]>`
+      SELECT outlet_name, revenue_amount::text
+      FROM public.weekly_outlet_metrics
+      WHERE meeting_id = ${prev.id}::uuid
+    `;
+    const outletRevenues: Record<string, number> = {};
+    for (const o of prevOutlets) outletRevenues[o.outlet_name] = Number(o.revenue_amount);
+    previousMeeting = {
+      meetingDate: prev.meeting_date.slice(0, 10),
+      periodStart: prev.period_start.slice(0, 10),
+      periodEnd: prev.period_end.slice(0, 10),
+      totalRevenue: Number(prev.total_revenue),
+      totalPurchase: Number(prev.total_purchase),
+      totalInventory: Number(prev.total_inventory),
+      outletRevenues,
+    };
+  }
+
+  const report = hasOperationalData
+    ? buildWeeklyComparison({
+        periodStart,
+        periodEnd,
+        foTurnover: foParsed,
+        journalRows: foParsed
+          ? []
+          : [
+              ...(posTransformed?.salesLines ?? []).map((r, i) => ({
+                lineNo: i + 1,
+                saleDate: r.sale_date,
+                billNo: r.bill_no ?? "",
+                department: r.outlet_name,
+                artNo: r.art_no ?? "",
+                description: r.description,
+                qty: r.qty,
+                sales: r.sales_amount,
+                payment: r.coupon_amount > 0 ? -r.coupon_amount : 0,
+                isComplimentary: r.coupon_amount > 0,
+              })),
+              ...(foJournalTransformed?.salesLines ?? []).map((r, i) => ({
+                lineNo: i + 1,
+                saleDate: r.sale_date,
+                billNo: r.bill_no ?? "",
+                department: r.outlet_name,
+                artNo: r.art_no ?? "",
+                description: r.description,
+                qty: 0,
+                sales: r.sales_amount,
+                payment: 0,
+                isComplimentary: false,
+              })),
+            ],
+        knownOutlets,
+        purchaseRows: receivingTransformed?.purchaseRows ?? [],
+        inventoryResult: null,
+        previousMeeting,
+      })
+    : null;
+
+  const counts = {
+    outlets: report?.outlets.length ?? 0,
+    posSalesLines: posTransformed?.salesLines.length ?? 0,
+    foSalesLines: foJournalTransformed?.salesLines.length ?? 0,
+    purchaseLines: receivingTransformed?.purchaseRows.length ?? 0,
+    excludedFixedAssets: receivingTransformed?.excludedFixedAssets ?? 0,
+  };
+
+  if (payload.dry_run) {
+    const existingAll = await client.$queryRaw<{ version: number }[]>`
+      SELECT version::int AS version
+      FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    const curVer = existingAll[0]?.version ?? 0;
+    if (payload.expected_version !== undefined && curVer > 0 && curVer !== payload.expected_version) {
+      return {
+        ok: false,
+        status: 409,
+        error: `OCC Conflict (409): versi sinkronisasi saat ini ${curVer}, bukan ${payload.expected_version}.`,
+        currentVersion: curVer,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      propertyId,
+      source: VHP_CLOUD_PROVENANCE,
+      version: curVer,
+      contentHash,
+      idempotentHit: false,
+      dryRun: true,
+      meetingId: null,
+      replacedMeetings: 0,
+      streamsApplied,
+      counts,
+      warnings,
+    };
+  }
+
+  try {
+    return await client.$transaction(
+      async (tx) => {
+        const prevState = await tx.$queryRaw<
+          { version: number; content_hash: string | null; summary: Record<string, unknown> | null }[]
+        >`
+          SELECT version::int AS version, content_hash, summary
+          FROM public.vhp_cloud_sync_state
+          WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+          FOR UPDATE
+        `;
+        const curVersion = prevState[0]?.version ?? 0;
+        if (payload.expected_version !== undefined && curVersion > 0 && curVersion !== payload.expected_version) {
+          return {
+            ok: false as const,
+            status: 409 as const,
+            error: `OCC Conflict (409): versi sinkronisasi saat ini ${curVersion}, bukan ${payload.expected_version}.`,
+            currentVersion: curVersion,
+          };
+        }
+
+        const isSameContent = prevState[0]?.content_hash === contentHash;
+        const prevOperationalHash =
+          typeof prevState[0]?.summary?.operational_hash === "string"
+            ? prevState[0].summary.operational_hash
+            : null;
+        const prevReceivingHash =
+          typeof prevState[0]?.summary?.receiving_hash === "string"
+            ? prevState[0].summary.receiving_hash
+            : null;
+        const isReceivingOnlyOp = Boolean(!foParsed && !posTransformed && !foJournalTransformed && receivingHash);
+        const isSameOperational = isReceivingOnlyOp
+          ? Boolean(prevReceivingHash && prevReceivingHash === receivingHash)
+          : Boolean(operationalHash && prevOperationalHash === operationalHash);
+        let meetingId: string | null = null;
+        let replacedMeetings = 0;
+
+        if (hasOperationalData && report && !isSameContent && !isSameOperational) {
+          const exportedAtIso = resolveExportedAtIso(fetchedAt, periodEnd, payload.business_date);
+          const hasPurchases = Boolean(receivingTransformed && receivingTransformed.purchaseRows.length > 0);
+          const revFilename = foParsed ? streamFilename("fo-turnover", periodStart, periodEnd) : NO_FILE;
+          const purFilename = hasPurchases ? streamFilename("receiving", periodStart, periodEnd) : NO_FILE;
+          const jnlFilename = posTransformed ? streamFilename("pos-journal", periodStart, periodEnd) : null;
+          const foJnlFilename = foJournalTransformed ? streamFilename("fo-journal", periodStart, periodEnd) : null;
+          const revenueSource = foParsed ? "fo" : posTransformed ? "journal" : null;
+          const revenueOpenDay = foParsed?.lastDayLodging === 0;
+          const provenanceNote = JSON.stringify({
+            source: VHP_CLOUD_PROVENANCE,
+            business_date: payload.business_date ?? null,
+            streams: streamsApplied,
+            content_hash: contentHash,
+          });
+          const title = `VHP Cloud Auto-Sync ${periodStart} s.d. ${periodEnd}`;
+
+          const inserted = await tx.$queryRaw<{ id: string }[]>`
+            INSERT INTO public.weekly_meetings (
+              property_id, meeting_date, period_start, period_end, title, notes,
+              revenue_filename, purchase_filename, inventory_filename, journal_filename,
+              revenue_source, revenue_exported_at, revenue_open_day,
+              journal_exported_at, purchase_exported_at,
+              fo_journal_filename, fo_journal_exported_at,
+              total_revenue, total_purchase, total_inventory,
+              purchase_to_revenue_pct, inventory_to_revenue_ratio, has_outlet_inventory,
+              version, created_by
+            )
+            VALUES (
+              ${propertyId}::uuid,
+              ${periodEnd}::date,
+              ${periodStart}::date,
+              ${periodEnd}::date,
+              ${title},
+              ${provenanceNote},
+              ${revFilename},
+              ${purFilename},
+              ${NO_FILE},
+              ${jnlFilename},
+              ${revenueSource},
+              ${foParsed ? exportedAtIso : null}::timestamptz,
+              ${revenueOpenDay},
+              ${posTransformed ? exportedAtIso : null}::timestamptz,
+              ${hasPurchases ? exportedAtIso : null}::timestamptz,
+              ${foJnlFilename},
+              ${foJournalTransformed ? exportedAtIso : null}::timestamptz,
+              ${report.totalRevenue}::numeric,
+              ${report.totalPurchase}::numeric,
+              0::numeric,
+              ${report.purchaseToRevenuePct}::numeric,
+              0::numeric,
+              false,
+              1,
+              NULL
+            )
+            RETURNING id::text AS id
+          `;
+          meetingId = inserted[0].id;
+
+          if (report.outlets.length > 0) {
+            const vals = report.outlets.map((o) => {
+              const nett = foParsed?.departments.find((d) => d.departmentName === o.outletName)?.mtdNett ?? null;
+              return Prisma.sql`(
+                ${meetingId}::uuid,
+                ${o.outletName},
+                ${o.revenueAmount}::numeric,
+                ${nett}::numeric,
+                ${o.revenueQty}::numeric,
+                ${o.revenueSharePct}::numeric,
+                NULL
+              )`;
+            });
+            await tx.$executeRaw`
+              INSERT INTO public.weekly_outlet_metrics (
+                meeting_id, outlet_name, revenue_amount, revenue_nett, revenue_qty, revenue_share_pct, inventory_amount
+              )
+              VALUES ${Prisma.join(vals)}
+            `;
+          }
+
+          if (report.suppliers.length > 0) {
+            const vals = report.suppliers.map(
+              (s) =>
+                Prisma.sql`(${meetingId}::uuid, ${s.supplierName}, ${s.purchaseAmount}::numeric, ${s.lineCount}::int)`,
+            );
+            await tx.$executeRaw`
+              INSERT INTO public.weekly_purchase_suppliers (meeting_id, supplier_name, purchase_amount, line_count)
+              VALUES ${Prisma.join(vals)}
+            `;
+          }
+
+          if (report.topPurchaseItems.length > 0) {
+            const vals = report.topPurchaseItems.map(
+              (it) =>
+                Prisma.sql`(${meetingId}::uuid, ${it.ingredientCode}, ${it.description}, ${it.unit}, ${it.totalQty}::numeric, ${it.totalAmount}::numeric)`,
+            );
+            await tx.$executeRaw`
+              INSERT INTO public.weekly_purchase_items (meeting_id, ingredient_code, description, unit, total_qty, total_amount)
+              VALUES ${Prisma.join(vals)}
+            `;
+          }
+
+          if (foParsed) {
+            const foItems = foParsed.departments.flatMap((d) =>
+              (d.articles ?? []).map((a) => ({
+                outlet_name: d.departmentName,
+                art_no: a.artNo,
+                description: a.description,
+                total_qty: 0,
+                total_amount: a.mtdGros,
+              })),
+            );
+            for (let i = 0; i < foItems.length; i += INSERT_CHUNK) {
+              const batch = foItems.slice(i, i + INSERT_CHUNK);
+              const vals = batch.map(
+                (it) =>
+                  Prisma.sql`(${meetingId}::uuid, ${it.outlet_name}, ${it.art_no}, ${it.description}, ${it.total_qty}::numeric, ${it.total_amount}::numeric)`,
+              );
+              await tx.$executeRaw`
+                INSERT INTO public.weekly_outlet_items (meeting_id, outlet_name, art_no, description, total_qty, total_amount)
+                VALUES ${Prisma.join(vals)}
+              `;
+            }
+          }
+
+          if (posTransformed && posTransformed.salesLines.length > 0) {
+            await insertSalesLinesChunked(tx, propertyId, meetingId, posTransformed.salesLines);
+          }
+          if (foJournalTransformed && foJournalTransformed.salesLines.length > 0) {
+            await insertSalesLinesChunked(tx, propertyId, meetingId, foJournalTransformed.salesLines);
+          }
+          if (hasPurchases && receivingTransformed) {
+            const purchaseLines = receivingTransformed.purchaseRows.map((r) => ({
+              receive_date: r.businessDate,
+              supplier_name: r.supplier?.trim() || "Supplier Tidak Tercatat",
+              art_no: r.ingredientCode || null,
+              description: r.description,
+              unit: r.unit || null,
+              qty: r.qty,
+              amount: r.value ?? r.price * r.qty,
+            }));
+            await insertPurchaseLinesChunked(tx, propertyId, meetingId, purchaseLines);
+          }
+
+          // Penggantian baris harian secara ketat pada rentang tanggal yang disinkronkan (tanpa menyentuh riwayat Jan–Okt).
+          if (posTransformed && streams.pos_journal) {
+            const posFrom = streams.pos_journal.date_from > periodStart ? streams.pos_journal.date_from : periodStart;
+            const posTo = streams.pos_journal.date_to < periodEnd ? streams.pos_journal.date_to : periodEnd;
+            await tx.$executeRaw`
+              DELETE FROM public.weekly_sales_lines
+              WHERE property_id = ${propertyId}::uuid
+                AND meeting_id <> ${meetingId}::uuid
+                AND source = 'pos'
+                AND sale_date >= ${posFrom}::date
+                AND sale_date <= ${posTo}::date
+            `;
+          }
+          if (foJournalTransformed && streams.fo_journal) {
+            const foFrom = streams.fo_journal.date_from > periodStart ? streams.fo_journal.date_from : periodStart;
+            const foTo = streams.fo_journal.date_to < periodEnd ? streams.fo_journal.date_to : periodEnd;
+            await tx.$executeRaw`
+              DELETE FROM public.weekly_sales_lines
+              WHERE property_id = ${propertyId}::uuid
+                AND meeting_id <> ${meetingId}::uuid
+                AND source = 'fo'
+                AND sale_date >= ${foFrom}::date
+                AND sale_date <= ${foTo}::date
+            `;
+          }
+          if (hasPurchases && receivingTransformed && receivingTransformed.coveredDates.length > 0) {
+            // Hanya ganti tanggal yang benar-benar sudah terbukukan di RCV To GL; tanggal tanpa GL (mis. awal bulan) tidak dihapus.
+            await tx.$executeRaw`
+              DELETE FROM public.weekly_purchase_lines
+              WHERE property_id = ${propertyId}::uuid
+                AND meeting_id <> ${meetingId}::uuid
+                AND receive_date = ANY(${receivingTransformed.coveredDates}::date[])
+            `;
+          }
+
+          // Ganti sesi periode yang persis sama yang sudah dicakup penuh oleh sinkronisasi ini (idempoten),
+          // tanpa pernah menghapus sesi manual yang membawa data inventory spreadsheet.
+          const kinds = (m: {
+            revenue_filename: string | null;
+            journal_filename: string | null;
+            purchase_filename: string | null;
+            fo_journal_filename: string | null;
+          }) => ({
+            revenue: Boolean(m.revenue_filename && m.revenue_filename !== NO_FILE),
+            journal: Boolean(m.journal_filename && m.journal_filename !== NO_FILE),
+            purchase: Boolean(m.purchase_filename && m.purchase_filename !== NO_FILE),
+            foJournal: Boolean(m.fo_journal_filename && m.fo_journal_filename !== NO_FILE),
+          });
+          const hasInventory = (name: string | null) => Boolean(name && name !== NO_FILE);
+          const mine = kinds({
+            revenue_filename: revFilename,
+            journal_filename: jnlFilename,
+            purchase_filename: purFilename,
+            fo_journal_filename: foJnlFilename,
+          });
+          const samePeriod = await tx.$queryRaw<
+            {
+              id: string;
+              revenue_filename: string | null;
+              journal_filename: string | null;
+              purchase_filename: string | null;
+              fo_journal_filename: string | null;
+              inventory_filename: string | null;
+            }[]
+          >`
+            SELECT id::text, revenue_filename, journal_filename, purchase_filename, fo_journal_filename, inventory_filename
+            FROM public.weekly_meetings
+            WHERE property_id = ${propertyId}::uuid
+              AND id <> ${meetingId}::uuid
+              AND period_start = ${periodStart}::date
+              AND period_end = ${periodEnd}::date
+          `;
+          const superseded = samePeriod
+            .filter(
+              (m) =>
+                !hasInventory(m.inventory_filename) &&
+                Object.entries(kinds(m)).every(([k, has]) => !has || mine[k as keyof typeof mine]),
+            )
+            .map((m) => m.id);
+
+          const shorter = await tx.$queryRaw<
+            {
+              id: string;
+              period_start: string;
+              period_end: string;
+              revenue_filename: string | null;
+              journal_filename: string | null;
+              purchase_filename: string | null;
+              fo_journal_filename: string | null;
+              inventory_filename: string | null;
+              revenue_exported_at: string | null;
+              journal_exported_at: string | null;
+              purchase_exported_at: string | null;
+              fo_journal_exported_at: string | null;
+              revenue_open_day: boolean;
+            }[]
+          >`
+            SELECT id::text, period_start::text, period_end::text,
+                   revenue_filename, journal_filename, purchase_filename, fo_journal_filename, inventory_filename,
+                   revenue_exported_at::text, journal_exported_at::text, purchase_exported_at::text,
+                   fo_journal_exported_at::text, revenue_open_day
+            FROM public.weekly_meetings
+            WHERE property_id = ${propertyId}::uuid
+              AND id <> ${meetingId}::uuid
+              AND period_start = ${periodStart}::date
+              AND period_end < ${periodEnd}::date
+          `;
+          const firstPrinted = (days: (string | null | undefined)[]) =>
+            days
+              .map(printedDay)
+              .filter((d): d is string => Boolean(d))
+              .sort()[0] ?? null;
+          const provisional = supersededProvisional(
+            {
+              start: periodStart,
+              end: periodEnd,
+              printed: firstPrinted([exportedAtIso]),
+              kinds: mine,
+            },
+            shorter
+              .filter((m) => !hasInventory(m.inventory_filename))
+              .map((m) => ({
+                id: m.id,
+                start: m.period_start.slice(0, 10),
+                end: m.period_end.slice(0, 10),
+                printed: firstPrinted([m.revenue_exported_at, m.journal_exported_at, m.purchase_exported_at, m.fo_journal_exported_at]),
+                kinds: kinds(m),
+                open: Boolean(m.revenue_open_day),
+              })),
+          );
+
+          const toDelete = [...new Set([...superseded, ...provisional])];
+          if (toDelete.length > 0) {
+            await tx.$executeRaw`
+              DELETE FROM public.weekly_meetings
+              WHERE property_id = ${propertyId}::uuid
+                AND id = ANY(${toDelete}::uuid[])
+            `;
+            replacedMeetings = toDelete.length;
+          }
+        }
+
+        // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy & finance bebas PII)
+        const streamSummaries: Array<{ stream: VhpStreamName; summary: Record<string, unknown> }> = [];
+        if (foParsed) {
+          streamSummaries.push({
+            stream: "fo-turnover",
+            summary: {
+              report_date: streams.fo_turnover!.report_date,
+              departments_count: foParsed.departments.length,
+              revenue_open_day: foParsed.lastDayLodging === 0,
+              warnings_count: foParsed.warnings.length,
+            },
+          });
+        }
+        if (posTransformed) {
+          streamSummaries.push({
+            stream: "pos-journal",
+            summary: {
+              date_from: streams.pos_journal!.date_from,
+              date_to: streams.pos_journal!.date_to,
+              rows_ingested: posTransformed.salesLines.length,
+              cancellations_applied: posTransformed.cancellationCount,
+              excluded_transfers: posTransformed.excludedTransferCount,
+            },
+          });
+        }
+        if (foJournalTransformed) {
+          streamSummaries.push({
+            stream: "fo-journal",
+            summary: {
+              date_from: streams.fo_journal!.date_from,
+              date_to: streams.fo_journal!.date_to,
+              rows_ingested: foJournalTransformed.salesLines.length,
+              cancellations_applied: foJournalTransformed.cancellationCount,
+              excluded_transfers: foJournalTransformed.excludedTransferCount,
+            },
+          });
+        }
+        if (receivingTransformed) {
+          streamSummaries.push({
+            stream: "receiving",
+            summary: {
+              date_from: streams.receiving!.date_from ?? periodStart,
+              date_to: streams.receiving!.date_to ?? periodEnd,
+              inventory_rows: receivingTransformed.purchaseRows.length,
+              covered_days: receivingTransformed.coveredDates.length,
+              excluded_fixed_assets: receivingTransformed.excludedFixedAssets,
+              reconciled: streams.receiving!.summary?.reconciled ?? null,
+            },
+          });
+        }
+        if (streams.occupancy) {
+          streamSummaries.push({
+            stream: "occupancy",
+            summary: {
+              pii_masked: true,
+              business_date: streams.occupancy.business_date,
+              ...streams.occupancy.summary,
+              categories: streams.occupancy.categories ?? [],
+            },
+          });
+        }
+        if (streams.finance) {
+          streamSummaries.push({
+            stream: "finance",
+            summary: {
+              pii_masked: true,
+              business_date: streams.finance.business_date,
+              ar_report_date: streams.finance.ar_report_date ?? null,
+              ...streams.finance.summary,
+            },
+          });
+        }
+
+        const effectiveStatus: "ok" | "partial" = warnings.length > 0 ? "partial" : "ok";
+        for (const item of streamSummaries) {
+          await upsertSyncStateRow(tx, {
+            propertyId,
+            stream: item.stream,
+            status: effectiveStatus,
+            businessDate: payload.business_date ?? null,
+            periodStart,
+            periodEnd,
+            contentHash,
+            changed: !isSameContent,
+            summary: item.summary,
+            error: null,
+          });
+        }
+
+        const effectiveOperationalHash =
+          !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
+        const effectiveReceivingHash = receivingHash ?? prevReceivingHash;
+        const allUpsert = await upsertSyncStateRow(tx, {
+          propertyId,
+          stream: "all",
+          status: effectiveStatus,
+          businessDate: payload.business_date ?? null,
+          periodStart,
+          periodEnd,
+          contentHash,
+          changed: !isSameContent,
+          summary: {
+            streams_applied: streamsApplied,
+            counts,
+            latest_audit_date:
+              streams.fo_turnover?.report_date ??
+              (typeof prevState[0]?.summary?.latest_audit_date === "string"
+                ? prevState[0].summary.latest_audit_date
+                : periodEnd),
+            operational_hash: effectiveOperationalHash,
+            receiving_hash: effectiveReceivingHash,
+            warnings,
+          },
+          error: null,
+          expectedVersion: payload.expected_version,
+        });
+        if (!allUpsert.ok) {
+          return {
+            ok: false as const,
+            status: 409 as const,
+            error: `OCC Conflict (409): versi sinkronisasi saat ini ${allUpsert.currentVersion}.`,
+            currentVersion: allUpsert.currentVersion,
+          };
+        }
+
+        return {
+          ok: true as const,
+          status: 200 as const,
+          propertyId,
+          source: VHP_CLOUD_PROVENANCE,
+          version: allUpsert.version,
+          contentHash,
+          idempotentHit: isSameContent,
+          dryRun: false,
+          meetingId,
+          replacedMeetings,
+          streamsApplied,
+          counts,
+          warnings,
+        };
+      },
+      { maxWait: 10_000, timeout: 45_000 },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      status: 500,
+      error: `Gagal menyimpan sinkronisasi VHP Cloud: ${msg}`,
+    };
+  }
+}
+
+/** Membaca status sinkronisasi terakhir dari `vhp_cloud_sync_state` (bebas PII, bebas nominal rupiah). */
+export async function getVhpCloudSyncOverview(
+  propertyId: string,
+  client: PrismaClient = db,
+): Promise<VhpCloudSyncOverview> {
+  const rows = await client.$queryRaw<
+    {
+      stream: string;
+      status: string;
+      business_date: string | null;
+      period_start: string | null;
+      period_end: string | null;
+      last_synced_at: string;
+      last_changed_at: string | null;
+      summary: Record<string, unknown>;
+      error: string | null;
+      version: number;
+    }[]
+  >`
+    SELECT stream, status,
+           business_date::text, period_start::text, period_end::text,
+           last_synced_at::text, last_changed_at::text,
+           summary, error, version::int AS version
+    FROM public.vhp_cloud_sync_state
+    WHERE property_id = ${propertyId}::uuid
+    ORDER BY stream ASC
+  `;
+
+  const allRow = rows.find((r) => r.stream === "all");
+  const streams: VhpCloudSyncOverview["streams"] = {};
+  for (const r of rows) {
+    if (r.stream === "all") continue;
+    streams[r.stream] = {
+      status: r.status,
+      businessDate: r.business_date ? r.business_date.slice(0, 10) : null,
+      periodStart: r.period_start ? r.period_start.slice(0, 10) : null,
+      periodEnd: r.period_end ? r.period_end.slice(0, 10) : null,
+      lastSyncedAt: r.last_synced_at,
+      version: r.version,
+      summary: (r.summary && typeof r.summary === "object" ? r.summary : {}) as Record<string, unknown>,
+    };
+  }
+
+  return {
+    propertyId,
+    source: VHP_CLOUD_PROVENANCE,
+    status: (allRow?.status as "ok" | "partial" | "error") ?? "never_synced",
+    version: allRow?.version ?? 0,
+    businessDate: allRow?.business_date ? allRow.business_date.slice(0, 10) : null,
+    periodStart: allRow?.period_start ? allRow.period_start.slice(0, 10) : null,
+    periodEnd: allRow?.period_end ? allRow.period_end.slice(0, 10) : null,
+    lastSyncedAt: allRow?.last_synced_at ?? null,
+    lastChangedAt: allRow?.last_changed_at ?? null,
+    error: allRow?.error ?? null,
+    streams,
+  };
+}

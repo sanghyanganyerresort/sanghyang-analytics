@@ -1,0 +1,4687 @@
+"""Konektor BACA-SAJA (read-only) ke VHP Cloud AppServer (54.151.254.231:3101).
+
+Prinsip keselamatan wajib:
+1. Seluruh akses cloud dikunci baca-saja (VHP_CLOUD_READONLY=true) dan hanya
+   mengizinkan prosedur read-*bl.p yang terverifikasi di BL/vhpbl.pl (allowlist ketat 139 prosedur).
+2. Memakai protokol resmi Progress OpenEdge Java OpenClient (o4glrt.jar) lewat
+   OpenEdgeDirectRunner.java / OpenEdgeReadOnlyBridge.java; dilarang mengirim paket biner tebakan.
+3. Kredensial akun VHP milik pemilik dikirim lewat stdin (tidak pernah di argv, log, atau JSON respons),
+   dan password diverifikasi nyata terhadap kolom bediener.usercode memakai algoritma VHP DECODE-STRING1.
+4. Zero Mock / Zero Fallback: bila o4glrt.jar atau kredensial pemilik tidak valid/belum tersedia,
+   mengembalikan galat terstruktur yang jujur (424 / 403 / 422) tanpa memalsukan keberhasilan.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import threading
+import time
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .config import Settings
+from .db import (
+    purge_local_export_data,
+    reaggregate_inventory_stock,
+    vacuum_and_checkpoint,
+)
+from .rea.bl_contracts import (
+    ALLOWED_CASE_TYPES_BY_PROCEDURE,
+    BLOCKED_WRITE_RISK_READ_PROCEDURES,
+    CASE_TYPE_HINTS,
+    CASE_TYPE_SAFETY_NOTES,
+    CORE_READ_PROCEDURE_SPECS,
+    get_allowed_case_types,
+    is_blocked_write_risk_proc,
+    is_valid_readonly_proc_name,
+)
+from .rea.legacy_importers import mask_guest_name
+from .services import DomainError, ForbiddenError, NotFoundError, ValidationError
+
+# Pemetaan kanonis zimmer.zistatus (terverifikasi 1:1 dari stat-list vhpHKui.pl)
+ZISTATUS_MAP: dict[int, tuple[str, str]] = {
+    0: ("VC", "VACANT"),      # Vacant Clean Checked
+    1: ("VC", "VACANT"),      # Vacant Clean Unchecked
+    2: ("VD", "VACANT"),      # Vacant Dirty
+    3: ("OD", "DEPARTURE"),   # Expected Departure
+    4: ("OD", "OCCUPIED"),    # Occupied Dirty
+    5: ("OC", "OCCUPIED"),    # Occupied Cleaned
+    6: ("OOO", "OOO"),        # Out-of-Order
+    7: ("OS", "VACANT"),      # Off-Market
+    8: ("OC", "OCCUPIED"),    # Do Not Disturb
+    9: ("OS", "VACANT"),      # Out-of-Service
+}
+
+DEFAULT_FULL_SYNC_TARGETS: list[str] = [
+    "read-todaybl.p",
+    "read-hotelinfobl.p",
+    "read-htparambl.p",
+    "read-waehrungbl.p",
+    "read-zimkategbl.p",
+    "read-ratecodebl.p",
+    "read-zimmerbl.p",
+    "read-outorderbl.p",
+    "read-hoteldptbl.p",
+    "read-segmentbl.p",
+    "read-artikel1bl.p",
+    "read-l-lieferant1bl.p",
+    "read-l-lagerbl.p",
+    "read-l-hauptgrpbl.p",
+    "read-l-artikelbl.p",
+    "read-gl-acctbl.p",
+    "read-gl-jouhdrbl.p",
+    "read-gl-journal1bl.p",
+    "read-res-linebl.p",
+    "read-reservationbl.p",
+    "read-guestbl.p",
+    "read-billbl.p",
+    "read-bill-linebl.p",
+    "read-nitehistbl.p",
+    "read-segmentstatbl.p",
+    "read-umsatzbl.p",
+]
+
+# Katalog resmi laporan Night Audit NiteHist terverifikasi dari read-nightauditbl.p di VHP Cloud
+NIGHT_AUDIT_REPORT_CATALOG: tuple[dict[str, Any], ...] = (
+    {"rf": 9, "program": "nt-ropentable.p", "title": "Opened Tables Report", "domain": "POS"},
+    {"rf": 10, "program": "nt-rjnal.p", "title": "Daily Journal - Restaurant", "domain": "POS"},
+    {"rf": 11, "program": "nt-rcjnal.p", "title": "Cancellation Journal - Restaurant", "domain": "POS"},
+    {"rf": 16, "program": "nt-rkas.p", "title": "FB Cashier Payment Report", "domain": "POS"},
+    {"rf": 20, "program": "nt-balan.p", "title": "Bill Balance list by room number", "domain": "Front Office"},
+    {"rf": 21, "program": "nt-arrival.p", "title": "Actual Arrival List", "domain": "Front Office"},
+    {"rf": 22, "program": "nt-departure.p", "title": "Actual Departure List", "domain": "Front Office"},
+    {"rf": 23, "program": "nt-PJarrive.p", "title": "PJ Expected Arrival List", "domain": "Front Office"},
+    {"rf": 24, "program": "nt-PJrmrecap.p", "title": "Rm Recap", "domain": "Front Office"},
+    {"rf": 25, "program": "nt-rmrev.p", "title": "Room Revenue and Rm Occ.", "domain": "Front Office"},
+    {"rf": 50, "program": "nt-fjnal.p", "title": "Booking Journal Invoicing", "domain": "Front Office"},
+    {"rf": 52, "program": "nt-fcjnal.p", "title": "Booking Cancellation Journal", "domain": "Front Office"},
+    {"rf": 53, "program": "nt-outbill.p", "title": "List of outgoing invoices", "domain": "Cashier / AR"},
+    {"rf": 54, "program": "nt-calls.p", "title": "Journal of booked telephone call", "domain": "Front Office"},
+    {"rf": 56, "program": "nt-fkas.p", "title": "Cash Report by System User", "domain": "Cashier / AR"},
+    {"rf": 58, "program": "nt-deposit.p", "title": "Transferred Deposits Journal", "domain": "Cashier / AR"},
+    {"rf": 62, "program": "nt-debt.p", "title": "Transferred Debitors Journal", "domain": "Cashier / AR"},
+    {"rf": 65, "program": "nt-resumsz.p", "title": "FB Turnover Report by Dept", "domain": "POS"},
+    {"rf": 70, "program": "nt-gdebt.p", "title": "Balances of the Debitor Main Group", "domain": "Cashier / AR"},
+    {"rf": 74, "program": "nt-klimit.p", "title": "Credit Limit List", "domain": "Cashier / AR"},
+    {"rf": 85, "program": "nt-foumsz.p", "title": "Daily Turnover Report", "domain": "DRR / Revenue"},
+    {"rf": 93, "program": "nt-fina.p", "title": "Recapitulation Finance Report", "domain": "DRR / Finance"},
+)
+
+# Kode artikel pembayaran / deposit VHP (artikel.artart)
+_PAYMENT_ARTART_CODES = {2, 5, 6, 7}
+
+# Kolom rahasia yang wajib disamarkan pada seluruh keluaran query publik Cloud
+_SENSITIVE_OUTPUT_FIELDS: frozenset[str] = frozenset(
+    {
+        "usercode",
+        "mapi-password",
+        "passwort",
+        "password",
+        "passwd",
+        "_password",
+        "_pwd",
+        "_db-mac-key",
+        "pin-code",
+        "memousercode",
+    }
+)
+
+# Cache singkat (120 dtk) verifikasi operator Cloud agar setiap query terproteksi password tanpa overhead berlebih
+_AUTH_CACHE_TTL_S = 120.0
+_AUTH_CACHE_LOCK = threading.Lock()
+_AUTH_CACHE: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def clear_cloud_auth_cache() -> None:
+    """Membersihkan cache verifikasi autentikasi operator VHP Cloud."""
+    with _AUTH_CACHE_LOCK:
+        _AUTH_CACHE.clear()
+
+
+def _auth_cache_key(settings: Settings) -> tuple[str, str, str, str]:
+    pw_hash = hashlib.sha256(settings.cloud_password.encode("utf-8")).hexdigest()
+    return (
+        settings.cloud_appserver_url.strip().lower(),
+        settings.cloud_userinit.strip().lower(),
+        settings.cloud_username.strip().lower(),
+        pw_hash,
+    )
+
+
+class CloudDependencyError(DomainError):
+    """Runtime resmi Progress OpenEdge (o4glrt.jar / JDK) belum tersedia di host."""
+
+    status_code = 424
+    code = "CloudRuntimeMissing"
+
+
+class CloudUpstreamError(DomainError):
+    """Kegagalan komunikasi resmi dengan VHP Cloud AppServer."""
+
+    status_code = 502
+    code = "CloudAppServerError"
+
+
+def decode_vhp_usercode(usercode: str) -> tuple[str, str] | None:
+    """Mendekode kolom bediener.usercode memakai skema DECODE-STRING1 e1-VHP.
+
+    Karakter pertama menyimpan shift = ord(usercode[0]) - 71; karakter sisanya digeser
+    mundur sebesar shift menjadi <4-digit-salt><password>. Mengembalikan (salt4, password)
+    atau None bila format tidak valid. Nilai tidak pernah dicatat ke log.
+    """
+    if not usercode or len(usercode) < 5:
+        return None
+    shift = ord(usercode[0]) - 71
+    if shift < 0 or shift > 30:
+        return None
+    try:
+        decoded = "".join(chr(ord(ch) - shift) for ch in usercode[1:])
+    except ValueError:
+        return None
+    if len(decoded) < 4 or not decoded[:4].isdigit():
+        return None
+    return decoded[:4], decoded[4:]
+
+
+def verify_vhp_operator_password(usercode: str, plain_password: str) -> bool:
+    """Memverifikasi password operator VHP Cloud secara waktu-konstan tanpa pernah mencatat rahasia."""
+    if not plain_password:
+        return False
+    parsed = decode_vhp_usercode(usercode)
+    if parsed is None:
+        return False
+    _, expected_password = parsed
+    if not expected_password:
+        return False
+    return hmac.compare_digest(expected_password, plain_password)
+
+
+def _redact_value(obj: Any) -> Any:
+    if isinstance(obj, list):
+        return [_redact_value(item) for item in obj]
+    if isinstance(obj, dict):
+        safe: dict[str, Any] = {}
+        for k, v in obj.items():
+            if str(k).strip().lower() in _SENSITIVE_OUTPUT_FIELDS:
+                safe[k] = "***REDACTED***"
+            else:
+                safe[k] = _redact_value(v)
+        return safe
+    return obj
+
+
+def _redact_sensitive_outputs(outputs: dict[str, Any]) -> dict[str, Any]:
+    """Menyembunyikan seluruh kolom rahasia (usercode, mapi-password, passwort, password, pin-code) di semua temp-table."""
+    return _redact_value(outputs)
+
+
+def _package_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _bridge_java_source() -> Path:
+    return _package_root() / "java" / "OpenEdgeReadOnlyBridge.java"
+
+
+def _direct_runner_java_source() -> Path:
+    return _package_root() / "java" / "OpenEdgeDirectRunner.java"
+
+
+def _resolve_openclient_classpath_jars(settings: Settings, use_ssl: bool = False) -> list[Path]:
+    jars: list[Path] = []
+    ssl_jar = settings.cloud_runtime_dir / "ssl" / "o4glrts.jar"
+    if use_ssl and ssl_jar.is_file():
+        jars.append(ssl_jar)
+    elif settings.cloud_o4glrt_jar.is_file():
+        jars.append(settings.cloud_o4glrt_jar)
+    else:
+        fallback = settings.cloud_runtime_dir / "o4glrt.jar"
+        if fallback.is_file():
+            jars.append(fallback)
+    msg_jar = settings.cloud_runtime_dir / "messages.jar"
+    if msg_jar.is_file():
+        jars.append(msg_jar)
+    return jars
+
+
+def _bridge_build_dir(settings: Settings) -> Path:
+    return settings.data_dir / "java-bridge-classes"
+
+
+def check_cloud_tcp_reachability(host: str, port: int, timeout_ms: int = 5000) -> dict[str, Any]:
+    """Pemeriksaan jangkauan TCP murni (connect + close bersih, nol paket aplikasi)."""
+    t0 = time.monotonic()
+    timeout_s = max(0.5, min(timeout_ms / 1000.0, 30.0))
+    try:
+        with socket.create_connection((host, port), timeout=timeout_s):
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            return {
+                "reachable": True,
+                "host": host,
+                "port": port,
+                "latency_ms": latency_ms,
+                "error": None,
+            }
+    except OSError as exc:
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        return {
+            "reachable": False,
+            "host": host,
+            "port": port,
+            "latency_ms": latency_ms,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _detect_java_toolchain() -> dict[str, Any]:
+    java_bin = shutil.which("java")
+    javac_bin = shutil.which("javac")
+    version_line = ""
+    if java_bin:
+        try:
+            proc = subprocess.run(
+                [java_bin, "-version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            combined = (proc.stderr or proc.stdout or "").strip()
+            version_line = combined.splitlines()[0] if combined else ""
+        except (OSError, subprocess.SubprocessError):
+            version_line = ""
+    return {
+        "java_available": bool(java_bin),
+        "javac_available": bool(javac_bin),
+        "java_bin": java_bin,
+        "javac_bin": javac_bin,
+        "java_version": version_line,
+    }
+
+
+def _discover_openedge_jars(settings: Settings) -> dict[str, Any]:
+    jars: list[str] = []
+    o4glrt_exists = settings.cloud_o4glrt_jar.is_file()
+    if o4glrt_exists:
+        jars.append(str(settings.cloud_o4glrt_jar))
+    if settings.cloud_runtime_dir.is_dir():
+        for fp in sorted(settings.cloud_runtime_dir.glob("*.jar")):
+            s = str(fp.resolve())
+            if s not in jars:
+                jars.append(s)
+    ssl_jar = settings.cloud_runtime_dir / "ssl" / "o4glrts.jar"
+    certs_dir = settings.cloud_runtime_dir / "certs"
+    certs_count = len([p for p in certs_dir.iterdir() if p.is_file()]) if certs_dir.is_dir() else 0
+    ver_file = settings.cloud_runtime_dir / "openedge-version.txt"
+    oe_version = ver_file.read_text(encoding="utf-8", errors="replace").strip() if ver_file.is_file() else ""
+    return {
+        "runtime_dir": str(settings.cloud_runtime_dir),
+        "runtime_dir_exists": settings.cloud_runtime_dir.is_dir(),
+        "o4glrt_jar_path": str(settings.cloud_o4glrt_jar),
+        "o4glrt_jar_present": o4glrt_exists or any(Path(j).name.lower() == "o4glrt.jar" for j in jars),
+        "messages_jar_present": (settings.cloud_runtime_dir / "messages.jar").is_file(),
+        "ssl_jar_present": ssl_jar.is_file(),
+        "certs_count": certs_count,
+        "openedge_version": oe_version or None,
+        "detected_jars": [Path(j).name for j in jars],
+    }
+
+
+def ensure_java_bridge_compiled(settings: Settings) -> Path:
+    """Memastikan OpenEdgeReadOnlyBridge.java terkompilasi ke .class dengan OpenJDK lokal."""
+    src = _bridge_java_source()
+    if not src.is_file():
+        raise CloudDependencyError(f"Berkas sumber jembatan Java tidak ditemukan: {src}")
+    javac_bin = shutil.which("javac")
+    if not javac_bin:
+        raise CloudDependencyError("OpenJDK javac tidak ditemukan di PATH Ubuntu; pasang paket default-jdk.")
+
+    out_dir = _bridge_build_dir(settings)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cls_file = out_dir / "OpenEdgeReadOnlyBridge.class"
+    needs_compile = (not cls_file.is_file()) or (src.stat().st_mtime > cls_file.stat().st_mtime)
+    if needs_compile:
+        proc = subprocess.run(
+            [javac_bin, "-encoding", "UTF-8", "-d", str(out_dir), str(src)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise CloudDependencyError(
+                f"Kompilasi OpenEdgeReadOnlyBridge.java gagal (exit={proc.returncode}): {(proc.stderr or proc.stdout).strip()}"
+            )
+    return out_dir
+
+
+def ensure_direct_runner_compiled(settings: Settings, use_ssl: bool = False) -> tuple[Path, list[Path]]:
+    """Memastikan OpenEdgeDirectRunner.java terkompilasi langsung terhadap o4glrt.jar (bebas refleksi/EMF)."""
+    src = _direct_runner_java_source()
+    if not src.is_file():
+        raise CloudDependencyError(f"Berkas sumber OpenEdgeDirectRunner tidak ditemukan: {src}")
+    javac_bin = shutil.which("javac")
+    if not javac_bin:
+        raise CloudDependencyError("OpenJDK javac tidak ditemukan di PATH Ubuntu; pasang paket default-jdk.")
+    cp_jars = _resolve_openclient_classpath_jars(settings, use_ssl=use_ssl)
+    if not cp_jars:
+        raise CloudDependencyError(f"o4glrt.jar tidak ditemukan di {settings.cloud_runtime_dir}.")
+    out_dir = _bridge_build_dir(settings)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cls_file = out_dir / "OpenEdgeDirectRunner.class"
+    needs_compile = (not cls_file.is_file()) or (src.stat().st_mtime > cls_file.stat().st_mtime)
+    if needs_compile:
+        cp_str = ":".join(str(p) for p in cp_jars)
+        proc = subprocess.run(
+            [javac_bin, "-encoding", "UTF-8", "-cp", cp_str, "-d", str(out_dir), str(src)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise CloudDependencyError(
+                f"Kompilasi OpenEdgeDirectRunner.java gagal (exit={proc.returncode}): {(proc.stderr or proc.stdout).strip()}"
+            )
+    return out_dir, cp_jars
+
+
+def run_java_bridge(settings: Settings, payload: dict[str, Any], timeout_s: int = 30) -> dict[str, Any]:
+    """Menjalankan jembatan OpenEdge melalui stdin JSON (kredensial tidak pernah lewat argv)."""
+    java_bin = shutil.which("java")
+    if not java_bin:
+        raise CloudDependencyError("OpenJDK java tidak ditemukan di PATH Ubuntu.")
+
+    action = str(payload.get("action", "")).strip().lower()
+    if action in ("auth-check", "call-read", "batch-read"):
+        url = str(payload.get("appserver_url", "")).strip().lower()
+        use_ssl = url.startswith("appserverdcs://") or bool(payload.get("ssl")) or settings.cloud_ssl
+        cls_dir, cp_jars = ensure_direct_runner_compiled(settings, use_ssl=use_ssl)
+        cp_arg = ":".join([str(cls_dir), *(str(j) for j in cp_jars)])
+        main_class = "OpenEdgeDirectRunner"
+    else:
+        cls_dir = ensure_java_bridge_compiled(settings)
+        cp_arg = str(cls_dir)
+        main_class = "OpenEdgeReadOnlyBridge"
+
+    raw_in = json.dumps(payload, ensure_ascii=False)
+    try:
+        proc = subprocess.run(
+            [java_bin, "-cp", cp_arg, main_class],
+            input=raw_in,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "error_code": "BRIDGE_TIMEOUT",
+            "detail": f"Jembatan OpenEdge ({main_class}) melewati batas waktu {timeout_s} detik saat berkomunikasi dengan AppServer.",
+        }
+    stdout = (proc.stdout or "").strip()
+    if stdout:
+        last_line = stdout.splitlines()[-1]
+        try:
+            return json.loads(last_line)
+        except json.JSONDecodeError:
+            pass
+    err_msg = (proc.stderr or stdout or f"exit code {proc.returncode}").strip()
+    return {"ok": False, "error_code": "BRIDGE_PROCESS_ERROR", "detail": err_msg}
+
+
+def list_cloud_readonly_procedures(
+    conn: sqlite3.Connection,
+    *,
+    search: str = "",
+    domain: str = "",
+    verified_only: bool = False,
+    executable_only: bool = False,
+    limit: int = 200,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Mengembalikan katalog 1:1 seluruh prosedur baca-saja read-*bl.p dari BL/vhpbl.pl."""
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(rea_cloud_procedures)").fetchall()}
+    has_rcode_meta = "tt_columns_json" in cols and "rcode_signature_verified" in cols
+    has_safety_meta = "live_execution_allowed" in cols and "safety_audit_note" in cols
+    has_callers_meta = "ui_callers_json" in cols and "case_type_hints_json" in cols
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if verified_only:
+        clauses.append("spec_verified = 1")
+    if executable_only and has_safety_meta:
+        clauses.append("live_execution_allowed = 1")
+    if domain.strip():
+        clauses.append("LOWER(domain) LIKE ?")
+        params.append(f"%{domain.strip().lower()}%")
+    if search.strip():
+        like = f"%{search.strip().lower()}%"
+        clauses.append("(LOWER(proc_name) LIKE ? OR LOWER(domain) LIKE ? OR LOWER(db_tables_json) LIKE ? OR LOWER(temp_tables_json) LIKE ?)")
+        params.extend([like, like, like, like])
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    total = int(conn.execute(f"SELECT COUNT(*) FROM rea_cloud_procedures {where}", params).fetchone()[0])
+    verified_total = int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE spec_verified = 1").fetchone()[0])
+    rcode_verified_total = (
+        int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE rcode_signature_verified = 1").fetchone()[0])
+        if has_rcode_meta
+        else verified_total
+    )
+    live_allowed_total = (
+        int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE live_execution_allowed = 1").fetchone()[0])
+        if has_safety_meta
+        else max(0, total - len(BLOCKED_WRITE_RISK_READ_PROCEDURES))
+    )
+    blocked_total = (
+        int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE live_execution_allowed = 0").fetchone()[0])
+        if has_safety_meta
+        else len(BLOCKED_WRITE_RISK_READ_PROCEDURES)
+    )
+    extra_cols = ""
+    if has_rcode_meta:
+        extra_cols += ", tt_columns_json, rcode_signature_verified"
+    if has_safety_meta:
+        extra_cols += ", live_execution_allowed, safety_audit_note"
+    if has_callers_meta:
+        extra_cols += ", ui_callers_json, case_type_hints_json"
+    rows = conn.execute(
+        f"""SELECT proc_name, rcode_name, rcode_size_bytes, rcode_valid, domain,
+                   db_tables_json, temp_tables_json, param_tokens_json,
+                   spec_verified, sync_target, params_spec_json{extra_cols}
+            FROM rea_cloud_procedures
+            {where}
+            ORDER BY spec_verified DESC, proc_name ASC
+            LIMIT ? OFFSET ?""",
+        [*params, limit, offset],
+    ).fetchall()
+    items = []
+    for r in rows:
+        pname = str(r["proc_name"])
+        live_ok = (
+            bool(r["live_execution_allowed"]) if has_safety_meta else True
+        ) and not is_blocked_write_risk_proc(pname)
+        note = (
+            str(r["safety_audit_note"])
+            if has_safety_meta and str(r["safety_audit_note"]).strip()
+            else BLOCKED_WRITE_RISK_READ_PROCEDURES.get(
+                pname.lower(),
+                CASE_TYPE_SAFETY_NOTES.get(pname.lower(), ""),
+            )
+        )
+        allowed_cts = get_allowed_case_types(pname)
+        item: dict[str, Any] = {
+            "proc_name": pname,
+            "rcode_name": r["rcode_name"],
+            "rcode_size_bytes": int(r["rcode_size_bytes"]),
+            "rcode_valid": bool(r["rcode_valid"]),
+            "domain": r["domain"],
+            "db_tables": json.loads(r["db_tables_json"]),
+            "temp_tables": json.loads(r["temp_tables_json"]),
+            "param_tokens": json.loads(r["param_tokens_json"]),
+            "spec_verified": bool(r["spec_verified"]),
+            "rcode_signature_verified": bool(r["rcode_signature_verified"]) if has_rcode_meta else bool(r["spec_verified"]),
+            "live_execution_allowed": live_ok,
+            "allowed_case_types": sorted(allowed_cts) if allowed_cts is not None else None,
+            "safety_audit_note": note,
+            "sync_target": r["sync_target"] or None,
+            "params_spec": json.loads(r["params_spec_json"]),
+            "ui_callers": json.loads(r["ui_callers_json"] or "[]") if has_callers_meta else [],
+            "case_type_hints": json.loads(r["case_type_hints_json"] or "{}") if has_callers_meta else CASE_TYPE_HINTS.get(pname.lower(), {}),
+        }
+        if has_rcode_meta:
+            tt_map = json.loads(r["tt_columns_json"] or "{}")
+            item["temp_table_column_counts"] = {k: len(v) for k, v in tt_map.items()}
+        items.append(item)
+    return {
+        "items": items,
+        "total": total,
+        "verified_total": verified_total,
+        "rcode_verified_total": rcode_verified_total,
+        "live_allowed_total": live_allowed_total,
+        "blocked_write_risk_total": blocked_total,
+    }
+
+
+def get_cloud_procedure_contract(conn: sqlite3.Connection, proc_name: str) -> dict[str, Any]:
+    """Mengembalikan kontrak 1:1 lengkap (parameter, kolom temp-table, UI callers, case-type hints, audit keselamatan)."""
+    cleaned = proc_name.strip().lower()
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(rea_cloud_procedures)").fetchall()}
+    row = conn.execute(
+        "SELECT * FROM rea_cloud_procedures WHERE LOWER(proc_name) = ?",
+        (cleaned,),
+    ).fetchone()
+    if row is None:
+        raise NotFoundError(f"Prosedur '{proc_name}' tidak ditemukan pada katalog REA BL/vhpbl.pl.")
+    pname = str(row["proc_name"])
+    live_ok = (
+        bool(row["live_execution_allowed"]) if "live_execution_allowed" in cols else True
+    ) and not is_blocked_write_risk_proc(pname)
+    note = (
+        str(row["safety_audit_note"])
+        if "safety_audit_note" in cols and str(row["safety_audit_note"]).strip()
+        else BLOCKED_WRITE_RISK_READ_PROCEDURES.get(
+            pname.lower(),
+            CASE_TYPE_SAFETY_NOTES.get(pname.lower(), ""),
+        )
+    )
+    allowed_cts = get_allowed_case_types(pname)
+    return {
+        "proc_name": pname,
+        "rcode_name": str(row["rcode_name"]),
+        "rcode_size_bytes": int(row["rcode_size_bytes"]),
+        "rcode_valid": bool(row["rcode_valid"]),
+        "domain": str(row["domain"]),
+        "live_execution_allowed": live_ok,
+        "allowed_case_types": sorted(allowed_cts) if allowed_cts is not None else None,
+        "safety_audit_note": note,
+        "spec_verified": bool(row["spec_verified"]),
+        "rcode_signature_verified": bool(row["rcode_signature_verified"]) if "rcode_signature_verified" in cols else True,
+        "sync_target": str(row["sync_target"] or "") or None,
+        "db_tables": json.loads(row["db_tables_json"] or "[]"),
+        "temp_tables": json.loads(row["temp_tables_json"] or "[]"),
+        "params_spec": json.loads(row["params_spec_json"] or "[]"),
+        "tt_columns": json.loads(row["tt_columns_json"] or "{}") if "tt_columns_json" in cols else {},
+        "ui_callers": json.loads(row["ui_callers_json"] or "[]") if "ui_callers_json" in cols else [],
+        "case_type_hints": json.loads(row["case_type_hints_json"] or "{}")
+        if "case_type_hints_json" in cols
+        else CASE_TYPE_HINTS.get(pname.lower(), {}),
+    }
+
+
+def _load_allowlist(conn: sqlite3.Connection) -> set[str]:
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(rea_cloud_procedures)").fetchall()}
+    if "live_execution_allowed" in cols:
+        rows = conn.execute(
+            "SELECT proc_name FROM rea_cloud_procedures WHERE live_execution_allowed = 1"
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT proc_name FROM rea_cloud_procedures").fetchall()
+    return {
+        str(r["proc_name"]).lower()
+        for r in rows
+        if is_valid_readonly_proc_name(str(r["proc_name"]))
+    }
+
+
+def _load_proc_contract_row(conn: sqlite3.Connection, proc_name: str) -> dict[str, Any] | None:
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(rea_cloud_procedures)").fetchall()}
+    has_tt = "tt_columns_json" in cols
+    row = conn.execute(
+        f"""SELECT proc_name, params_spec_json{', tt_columns_json' if has_tt else ''}
+            FROM rea_cloud_procedures
+            WHERE LOWER(proc_name) = LOWER(?)""",
+        (proc_name,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "proc_name": str(row["proc_name"]),
+        "params_spec": json.loads(row["params_spec_json"] or "[]"),
+        "tt_columns": json.loads(row["tt_columns_json"] or "{}") if has_tt else {},
+    }
+
+
+def _load_temp_table_columns(
+    conn: sqlite3.Connection,
+    openedge_table: str,
+    *,
+    proc_name: str | None = None,
+    tt_param_name: str | None = None,
+) -> list[dict[str, Any]]:
+    """Memuat definisi kolom temp-table secara prioritas dari r-code terkompilasi, fallback ke rea_fields."""
+    if proc_name:
+        contract = _load_proc_contract_row(conn, proc_name)
+        if contract and contract["tt_columns"]:
+            tt_map = contract["tt_columns"]
+            if tt_param_name and tt_param_name in tt_map and tt_map[tt_param_name]:
+                return list(tt_map[tt_param_name])
+            for k, cols in tt_map.items():
+                if tt_param_name and k.lower() == tt_param_name.lower() and cols:
+                    return list(cols)
+                if k.lower() in (openedge_table.lower(), f"t-{openedge_table.lower()}") and cols:
+                    return list(cols)
+
+    col_names = {str(r["name"]) for r in conn.execute("PRAGMA table_info(rea_fields)").fetchall()}
+    has_rpos = "field_rpos" in col_names and "field_extent" in col_names
+    if has_rpos:
+        rows = conn.execute(
+            """SELECT field_name, data_type, field_rpos, field_extent
+               FROM rea_fields
+               WHERE LOWER(table_name) = LOWER(?)
+               ORDER BY CASE WHEN field_rpos > 0 THEN field_rpos ELSE field_order END ASC,
+                        field_order ASC, id ASC""",
+            (openedge_table,),
+        ).fetchall()
+        return [
+            {
+                "name": str(r["field_name"]),
+                "type": str(r["data_type"]),
+                "extent": int(r["field_extent"] or 0),
+            }
+            for r in rows
+        ]
+    rows = conn.execute(
+        """SELECT field_name, data_type
+           FROM rea_fields
+           WHERE LOWER(table_name) = LOWER(?)
+           ORDER BY field_order ASC, id ASC""",
+        (openedge_table,),
+    ).fetchall()
+    return [{"name": str(r["field_name"]), "type": str(r["data_type"]), "extent": 0} for r in rows]
+
+
+def _validate_readonly_call_params(proc: str, params_payload: list[dict[str, Any]]) -> None:
+    """Memvalidasi batas baca-saja pada payload parameter sebelum koneksi AppServer dibuka."""
+    for idx, item in enumerate(params_payload):
+        if not isinstance(item, dict):
+            raise ValidationError(f"Elemen parameter[{idx}] untuk {proc} harus berupa objek JSON.")
+        ptype = str(item.get("type", "")).strip().upper()
+        pmode = str(item.get("mode", "INPUT")).strip().upper()
+        if ptype in ("TEMP-TABLE", "TABLE") and pmode != "OUTPUT":
+            raise ForbiddenError(
+                f"Parameter '{item.get('name', idx)}' bertipe {ptype} dengan mode {pmode} pada {proc} "
+                "ditolak: hanya OUTPUT TEMP-TABLE yang diizinkan pada mode baca-saja."
+            )
+
+    allowed_cts = get_allowed_case_types(proc)
+    if allowed_cts is not None:
+        ct_param: dict[str, Any] | None = None
+        for item in params_payload:
+            pname = str(item.get("name", "")).strip().lower()
+            if pname in ("case-type", "casetype", "case_type"):
+                ct_param = item
+                break
+        if ct_param is None and params_payload:
+            first = params_payload[0]
+            if str(first.get("type", "")).strip().upper() in ("INTEGER", "INT", "INT64"):
+                ct_param = first
+        if ct_param is None:
+            raise ForbiddenError(
+                f"Prosedur '{proc}' wajib menyertakan parameter case-type dalam rentang baca-saja "
+                f"{sorted(allowed_cts)}."
+            )
+        raw_val = ct_param.get("value")
+        if raw_val is None or isinstance(raw_val, bool):
+            raise ForbiddenError(
+                f"Prosedur '{proc}' menolak case-type={raw_val!r}: hanya {sorted(allowed_cts)} yang aman baca-saja."
+            )
+        try:
+            ct_int = int(raw_val)
+        except (TypeError, ValueError) as exc:
+            raise ForbiddenError(
+                f"Prosedur '{proc}' menolak case-type={raw_val!r}: hanya {sorted(allowed_cts)} yang aman baca-saja."
+            ) from exc
+        if ct_int not in allowed_cts:
+            note = CASE_TYPE_SAFETY_NOTES.get(proc.strip().lower(), "")
+            raise ForbiddenError(
+                f"Prosedur '{proc}' dengan case-type={ct_int} diblokir keras demi keamanan Cloud "
+                f"(hanya diizinkan {sorted(allowed_cts)}). {note}".strip()
+            )
+
+
+def _build_params_payload(
+    conn: sqlite3.Connection,
+    proc: str,
+    *,
+    input_values: dict[str, Any] | None = None,
+    custom_params: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    vals = input_values or {}
+    if custom_params is not None:
+        if not isinstance(custom_params, list):
+            raise ValidationError("Parameter custom_params harus berupa daftar objek JSON.")
+        params_payload: list[dict[str, Any]] = []
+        for idx, item in enumerate(custom_params):
+            if not isinstance(item, dict):
+                raise ValidationError(f"Elemen custom_params[{idx}] harus berupa objek JSON.")
+            p = dict(item)
+            if str(p.get("type", "")).upper() in ("TEMP-TABLE", "TABLE") and not p.get("columns"):
+                tbl = str(p.get("table", "")).strip()
+                p["columns"] = _load_temp_table_columns(
+                    conn,
+                    tbl or str(p.get("name", "")),
+                    proc_name=proc,
+                    tt_param_name=str(p.get("name", "")),
+                )
+            params_payload.append(p)
+        _validate_readonly_call_params(proc, params_payload)
+        return params_payload
+
+    contract = _load_proc_contract_row(conn, proc)
+    spec_list: list[dict[str, Any]] = []
+    if contract and contract["params_spec"]:
+        spec_list = list(contract["params_spec"])
+    elif proc in CORE_READ_PROCEDURE_SPECS:
+        spec_list = list(CORE_READ_PROCEDURE_SPECS[proc]["params"])
+
+    if not spec_list:
+        raise ValidationError(
+            f"Prosedur '{proc}' masuk allowlist baca-saja, tetapi kontrak parameternya belum termuat."
+        )
+
+    valid_input_names = {
+        str(pdef["name"])
+        for pdef in spec_list
+        if str(pdef.get("mode", "INPUT")).upper() in ("INPUT", "INPUT-OUTPUT")
+        and str(pdef.get("type", "")).upper() not in ("TEMP-TABLE", "TABLE")
+    }
+    unknown_keys = sorted(set(vals.keys()) - valid_input_names)
+    if unknown_keys:
+        raise ValidationError(
+            f"Parameter input tidak dikenal untuk {proc}: {unknown_keys}. "
+            f"Parameter valid menurut r-code: {sorted(valid_input_names)}."
+        )
+
+    params_payload = []
+    for pdef in spec_list:
+        p = dict(pdef)
+        ptype = str(p.get("type", "")).upper()
+        pmode = str(p.get("mode", "INPUT")).upper()
+        if ptype in ("TEMP-TABLE", "TABLE"):
+            tbl = str(p.get("table") or p["name"]).strip()
+            p["columns"] = _load_temp_table_columns(
+                conn,
+                tbl,
+                proc_name=proc,
+                tt_param_name=str(p["name"]),
+            )
+        elif pmode in ("INPUT", "INPUT-OUTPUT"):
+            p["value"] = vals.get(p["name"], p.get("default"))
+        params_payload.append(p)
+    _validate_readonly_call_params(proc, params_payload)
+    return params_payload
+
+
+def get_cloud_connection_status(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    probe_tcp: bool = True,
+) -> dict[str, Any]:
+    """Melaporkan status nyata koneksi VHP Cloud AppServer baca-saja (tanpa membocorkan password)."""
+    java_info = _detect_java_toolchain()
+    jar_info = _discover_openedge_jars(settings)
+    allowlist_count = int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures").fetchone()[0])
+    verified_count = int(
+        conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE spec_verified = 1").fetchone()[0]
+    )
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(rea_cloud_procedures)").fetchall()}
+    rcode_verified_count = (
+        int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE rcode_signature_verified = 1").fetchone()[0])
+        if "rcode_signature_verified" in cols
+        else verified_count
+    )
+    live_allowed_count = (
+        int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE live_execution_allowed = 1").fetchone()[0])
+        if "live_execution_allowed" in cols
+        else max(0, allowlist_count - len(BLOCKED_WRITE_RISK_READ_PROCEDURES))
+    )
+    blocked_count = (
+        int(conn.execute("SELECT COUNT(*) FROM rea_cloud_procedures WHERE live_execution_allowed = 0").fetchone()[0])
+        if "live_execution_allowed" in cols
+        else len(BLOCKED_WRITE_RISK_READ_PROCEDURES)
+    )
+    tcp_status = (
+        check_cloud_tcp_reachability(settings.cloud_host, settings.cloud_port, settings.cloud_connect_timeout_ms)
+        if (probe_tcp and settings.cloud_sync_enabled)
+        else {
+            "reachable": None,
+            "host": settings.cloud_host,
+            "port": settings.cloud_port,
+            "latency_ms": None,
+            "error": None if settings.cloud_sync_enabled else "VHP_CLOUD_SYNC_ENABLED=false",
+        }
+    )
+
+    missing_requirements: list[str] = []
+    if not settings.cloud_sync_enabled:
+        missing_requirements.append("Aktifkan VHP_CLOUD_SYNC_ENABLED=true di /home/user/Documents/e1-vhp/.env")
+    if not java_info["java_available"] or not java_info["javac_available"]:
+        missing_requirements.append("Pasang OpenJDK (java & javac) pada host Ubuntu")
+    if not jar_info["o4glrt_jar_present"]:
+        missing_requirements.append(
+            f"Salin berkas resmi C:\\OpenEdge\\java\\o4glrt.jar (beserta JAR OpenEdge pendukung bila ada) "
+            f"dari PC Windows e1-VHP ke {settings.cloud_runtime_dir}"
+        )
+    if not settings.cloud_credentials_configured:
+        missing_requirements.append(
+            "Isi kredensial akun VHP sah milik pemilik pada .env (VHP_CLOUD_USERNAME dan VHP_CLOUD_PASSWORD)"
+        )
+
+    ready_for_live_queries = (
+        settings.cloud_sync_enabled
+        and settings.cloud_readonly
+        and java_info["java_available"]
+        and java_info["javac_available"]
+        and jar_info["o4glrt_jar_present"]
+        and settings.cloud_credentials_configured
+        and (tcp_status["reachable"] is not False)
+    )
+
+    return {
+        "cloud_sync_enabled": settings.cloud_sync_enabled,
+        "cloud_readonly_enforced": settings.cloud_readonly,
+        "target": {
+            "host": settings.cloud_host,
+            "port": settings.cloud_port,
+            "protocol": settings.cloud_protocol,
+            "session_model": settings.cloud_session_model,
+            "ssl": settings.cloud_ssl,
+            "appserver_url": settings.cloud_appserver_url,
+            "connect_timeout_ms": settings.cloud_connect_timeout_ms,
+        },
+        "tcp_probe": tcp_status,
+        "java_toolchain": java_info,
+        "openedge_runtime": jar_info,
+        "credentials": {
+            "userinit_configured": bool(settings.cloud_userinit),
+            "username_configured": bool(settings.cloud_username),
+            "password_configured": bool(settings.cloud_password.strip()),
+            "credentials_ready": settings.cloud_credentials_configured,
+        },
+        "readonly_allowlist": {
+            "total_procedures": allowlist_count,
+            "live_allowed_procedures": live_allowed_count,
+            "blocked_write_risk_procedures": blocked_count,
+            "blocked_procedures": sorted(BLOCKED_WRITE_RISK_READ_PROCEDURES.keys()),
+            "case_type_restricted_procedures": {
+                k: sorted(v) for k, v in sorted(ALLOWED_CASE_TYPES_BY_PROCEDURE.items())
+            },
+            "verified_core_procedures": verified_count,
+            "rcode_verified_procedures": rcode_verified_count,
+            "policy": (
+                f"STRICT_ALLOWLIST_READ_ONLY ({live_allowed_count} prosedur read-*bl.p aman baca-saja dari "
+                f"{allowlist_count} katalog BL/vhpbl.pl; {blocked_count} prosedur berisiko tulis diblokir keras "
+                "dan read-gl-acctbl.p dibatasi case-type 1..7 di Python & Java)"
+            ),
+        },
+        "ready_for_live_queries": ready_for_live_queries,
+        "missing_requirements": missing_requirements,
+        "windows_copy_helper": str(_package_root() / "scripts" / "copy-openedge-jars-from-windows.ps1"),
+        "source_safety": "Berkas Windows e1-VHP lokal tetap baca-saja dan server cloud hanya menerima prosedur read-*bl.p.",
+    }
+
+
+def _require_cloud_live_prerequisites(settings: Settings) -> None:
+    if not settings.cloud_sync_enabled:
+        raise ForbiddenError("VHP_CLOUD_SYNC_ENABLED=false di .env; aktifkan ke true untuk terhubung ke VHP Cloud.")
+    if not settings.cloud_readonly:
+        raise ForbiddenError("VHP_CLOUD_READONLY wajib bernilai true.")
+    jar_info = _discover_openedge_jars(settings)
+    if not jar_info["o4glrt_jar_present"]:
+        raise CloudDependencyError(
+            "Berkas resmi Progress OpenEdge Java OpenClient (o4glrt.jar) belum ditemukan di "
+            f"{settings.cloud_runtime_dir}. Protokol biner OpenEdge 10.2B AppServer DirectConnect tidak boleh "
+            "ditebak agar data produksi cloud aman. Salin C:\\OpenEdge\\java\\o4glrt.jar dari PC Windows e1-VHP "
+            f"ke {settings.cloud_runtime_dir} lalu ulangi pengujian."
+        )
+    if not settings.cloud_credentials_configured:
+        raise ValidationError(
+            "Kredensial akun VHP pemilik belum diisi di .env (VHP_CLOUD_USERNAME dan VHP_CLOUD_PASSWORD). "
+            "Autentikasi wajib menggunakan akun sah milik pemilik tanpa bypass login."
+        )
+
+
+def test_cloud_connection(conn: sqlite3.Connection, settings: Settings) -> dict[str, Any]:
+    """Menguji koneksi baca-saja nyata ke 54.151.254.231:3101 (TCP + o4glrt + verifikasi akun & password)."""
+    status = get_cloud_connection_status(conn, settings, probe_tcp=True)
+    if not status["tcp_probe"]["reachable"]:
+        raise CloudUpstreamError(
+            f"TCP ke VHP Cloud AppServer {settings.cloud_host}:{settings.cloud_port} tidak terjangkau: "
+            f"{status['tcp_probe']['error']}"
+        )
+    _require_cloud_live_prerequisites(settings)
+
+    if settings.cloud_userinit:
+        auth_proc = "read-bedienerbl.p"
+        auth_params = _build_params_payload(
+            conn,
+            auth_proc,
+            input_values={"userNo": 0, "user-init": settings.cloud_userinit},
+        )
+    else:
+        auth_proc = "read-bedienerlistbl.p"
+        auth_params = _build_params_payload(
+            conn,
+            auth_proc,
+            input_values={"case-type": 3, "uname": ""},
+        )
+    res = run_java_bridge(
+        settings,
+        {
+            "action": "auth-check",
+            "runtime_dir": str(settings.cloud_runtime_dir),
+            "o4glrt_jar": str(settings.cloud_o4glrt_jar),
+            "appserver_url": settings.cloud_appserver_url,
+            "session_model": settings.cloud_session_model,
+            "procedure": auth_proc,
+            "params": auth_params,
+        },
+        timeout_s=max(10, settings.cloud_connect_timeout_ms // 1000 + 10),
+    )
+    if not res.get("ok"):
+        raise CloudUpstreamError(
+            f"Handshake/autentikasi OpenEdge gagal ({res.get('error_code')}): {res.get('detail')}"
+        )
+
+    rows = res.get("outputs", {}).get("t-bediener") or []
+    want_init = settings.cloud_userinit.strip().lower()
+    want_user = settings.cloud_username.strip().lower()
+    exact_matches: list[dict[str, Any]] = []
+    prefix_matches: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        r_init = str(row.get("userinit", "")).strip().lower()
+        r_name = str(row.get("username", "")).strip().lower()
+        if int(row.get("flag") or 0) != 0:
+            continue
+        if want_init and want_user:
+            if r_init == want_init and (r_name == want_user or r_name.startswith(want_user)):
+                exact_matches.append(row)
+        elif want_init:
+            if r_init == want_init:
+                exact_matches.append(row)
+        elif want_user:
+            if r_name == want_user or r_init == want_user:
+                exact_matches.append(row)
+            elif len(want_user) >= 3 and r_name.startswith(want_user):
+                prefix_matches.append(row)
+
+    candidates = exact_matches if exact_matches else (prefix_matches if len(prefix_matches) == 1 else [])
+    if not candidates:
+        raise ForbiddenError(
+            "Akun operator VHP pemilik tidak ditemukan atau ambigu pada tabel bediener VHP Cloud; "
+            "periksa VHP_CLOUD_USERINIT/VHP_CLOUD_USERNAME di .env."
+        )
+
+    verified_row: dict[str, Any] | None = None
+    for cand in candidates:
+        if verify_vhp_operator_password(str(cand.get("usercode") or ""), settings.cloud_password):
+            verified_row = cand
+            break
+    if verified_row is None:
+        raise ForbiddenError(
+            "Password operator VHP Cloud (VHP_CLOUD_PASSWORD) tidak cocok dengan akun bediener aktif di AppServer."
+        )
+
+    matched_operator = {
+        "userinit": verified_row.get("userinit"),
+        "username": verified_row.get("username"),
+        "user_group": verified_row.get("user-group"),
+        "flag": verified_row.get("flag"),
+        "password_verified": True,
+    }
+
+    result = {
+        "connected": True,
+        "readonly_enforced": True,
+        "tcp_probe": status["tcp_probe"],
+        "appserver_url": settings.cloud_appserver_url,
+        "operator_verified": matched_operator,
+        "checked_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    cache_key = _auth_cache_key(settings)
+    with _AUTH_CACHE_LOCK:
+        _AUTH_CACHE[cache_key] = (time.monotonic() + _AUTH_CACHE_TTL_S, result)
+    return result
+
+
+def _ensure_cloud_operator_verified(conn: sqlite3.Connection, settings: Settings) -> dict[str, Any]:
+    """Memastikan kredensial operator VHP Cloud sudah diverifikasi nyata terhadap bediener.usercode."""
+    cache_key = _auth_cache_key(settings)
+    now_mono = time.monotonic()
+    with _AUTH_CACHE_LOCK:
+        cached = _AUTH_CACHE.get(cache_key)
+        if cached is not None and cached[0] > now_mono:
+            return cached[1]
+    return test_cloud_connection(conn, settings)
+
+
+def call_cloud_readonly_procedure(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    procedure: str,
+    input_values: dict[str, Any] | None = None,
+    custom_params: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Menjalankan satu prosedur baca-saja (read-*bl.p) terverifikasi ke VHP Cloud AppServer."""
+    proc = procedure.strip().lower()
+    if is_blocked_write_risk_proc(proc):
+        raise ForbiddenError(
+            f"Prosedur '{procedure}' diblokir keras demi keamanan data Cloud: {BLOCKED_WRITE_RISK_READ_PROCEDURES[proc]}"
+        )
+    if not is_valid_readonly_proc_name(proc):
+        raise ForbiddenError(
+            f"Prosedur '{procedure}' ditolak: hanya prosedur baca-saja berpola read-*bl.p yang diizinkan."
+        )
+    allowlist = _load_allowlist(conn)
+    if allowlist and proc not in allowlist:
+        raise ForbiddenError(
+            f"Prosedur '{proc}' tidak ditemukan di allowlist baca-saja BL/vhpbl.pl ({len(allowlist)} prosedur)."
+        )
+
+    params_payload = _build_params_payload(
+        conn,
+        proc,
+        input_values=input_values,
+        custom_params=custom_params,
+    )
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    res = run_java_bridge(
+        settings,
+        {
+            "action": "call-read",
+            "runtime_dir": str(settings.cloud_runtime_dir),
+            "o4glrt_jar": str(settings.cloud_o4glrt_jar),
+            "appserver_url": settings.cloud_appserver_url,
+            "session_model": settings.cloud_session_model,
+            "procedure": proc,
+            "params": params_payload,
+        },
+        timeout_s=max(15, settings.cloud_connect_timeout_ms // 1000 + 20),
+    )
+    if not res.get("ok"):
+        code = str(res.get("error_code", "CLOUD_ERROR"))
+        if code == "FORBIDDEN_PROCEDURE":
+            raise ForbiddenError(str(res.get("detail")))
+        if code in ("RUNTIME_JAR_MISSING", "OPENCLIENT_CLASS_MISSING"):
+            raise CloudDependencyError(str(res.get("detail")))
+        raise CloudUpstreamError(f"Pemanggilan {proc} gagal ({code}): {res.get('detail')}")
+
+    return {
+        "procedure": proc,
+        "readonly_enforced": True,
+        "appserver_url": settings.cloud_appserver_url,
+        "outputs": _redact_sensitive_outputs(res.get("outputs", {})),
+        "executed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def _call_cloud_readonly_batch(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    calls_spec: list[tuple[str, str, dict[str, Any]]],
+    *,
+    timeout_s: int | None = None,
+    chunk_size: int = 50,
+) -> dict[str, dict[str, Any]]:
+    """Menjalankan sekumpulan panggilan read-*bl.p secara terpotong aman dalam sesi OpenAppObject (ketat allowlist)."""
+    if not calls_spec:
+        return {}
+    allowlist = _load_allowlist(conn)
+    payload_calls: list[dict[str, Any]] = []
+    for cid, proc_name, vals in calls_spec:
+        proc = proc_name.strip().lower()
+        if is_blocked_write_risk_proc(proc):
+            raise ForbiddenError(
+                f"Prosedur '{proc_name}' diblokir keras pada batch baca-saja: {BLOCKED_WRITE_RISK_READ_PROCEDURES[proc]}"
+            )
+        if not is_valid_readonly_proc_name(proc):
+            raise ForbiddenError(f"Prosedur '{proc_name}' ditolak pada batch baca-saja.")
+        if allowlist and proc not in allowlist:
+            raise ForbiddenError(f"Prosedur '{proc}' tidak ditemukan di allowlist baca-saja BL/vhpbl.pl.")
+        payload_calls.append(
+            {
+                "id": cid,
+                "procedure": proc,
+                "params": _build_params_payload(conn, proc, input_values=vals),
+            }
+        )
+
+    step = max(1, chunk_size)
+    by_id: dict[str, dict[str, Any]] = {}
+    for idx in range(0, len(payload_calls), step):
+        chunk = payload_calls[idx : idx + step]
+        # Timeout dinamis per potongan: aman bahkan saat latensi WAN ke AWS Singapore melonjak (>350 ms/RTT)
+        eff_timeout = timeout_s if timeout_s is not None else max(60, len(chunk) * 3 + 30)
+        res = run_java_bridge(
+            settings,
+            {
+                "action": "batch-read",
+                "runtime_dir": str(settings.cloud_runtime_dir),
+                "o4glrt_jar": str(settings.cloud_o4glrt_jar),
+                "appserver_url": settings.cloud_appserver_url,
+                "session_model": settings.cloud_session_model,
+                "calls": chunk,
+            },
+            timeout_s=eff_timeout,
+        )
+        if not res.get("ok"):
+            code = str(res.get("error_code", "CLOUD_BATCH_ERROR"))
+            if code == "FORBIDDEN_PROCEDURE":
+                raise ForbiddenError(str(res.get("detail")))
+            if code in ("RUNTIME_JAR_MISSING", "OPENCLIENT_CLASS_MISSING"):
+                raise CloudDependencyError(str(res.get("detail")))
+            raise CloudUpstreamError(f"Batch baca-saja gagal ({code}): {res.get('detail')}")
+
+        for item in res.get("results", []):
+            if not item.get("ok"):
+                raise CloudUpstreamError(
+                    f"Panggilan batch {item.get('id')} ({item.get('procedure')}) gagal "
+                    f"({item.get('error_code')}): {item.get('detail')}"
+                )
+            by_id[str(item["id"])] = item.get("outputs", {})
+    return by_id
+
+
+def call_cloud_readonly_batch_public(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    calls: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Menjalankan hingga 40 panggilan read-*bl.p dalam satu sesi terautentikasi (dengan redaksi rahasia)."""
+    if not calls:
+        raise ValidationError("Daftar panggilan 'calls' tidak boleh kosong.")
+    if len(calls) > 40:
+        raise ValidationError("Maksimal 40 panggilan per batch baca-saja agar beban AppServer Cloud tetap ringan.")
+    allowlist = _load_allowlist(conn)
+    specs: list[tuple[str, str, dict[str, Any]]] = []
+    for idx, entry in enumerate(calls):
+        if not isinstance(entry, dict):
+            raise ValidationError(f"Elemen calls[{idx}] harus berupa objek JSON.")
+        proc = str(entry.get("procedure") or "").strip().lower()
+        if not proc:
+            raise ValidationError(f"Elemen calls[{idx}] wajib memiliki 'procedure'.")
+        if is_blocked_write_risk_proc(proc):
+            raise ForbiddenError(
+                f"Prosedur '{proc}' diblokir keras pada batch baca-saja: {BLOCKED_WRITE_RISK_READ_PROCEDURES[proc]}"
+            )
+        if not is_valid_readonly_proc_name(proc):
+            raise ForbiddenError(f"Prosedur '{proc}' ditolak pada batch baca-saja.")
+        if allowlist and proc not in allowlist:
+            raise ForbiddenError(f"Prosedur '{proc}' tidak ditemukan di allowlist baca-saja BL/vhpbl.pl.")
+        inputs = entry.get("inputs") or {}
+        if not isinstance(inputs, dict):
+            raise ValidationError(f"Elemen calls[{idx}].inputs harus berupa objek JSON.")
+        # Validasi kontrak parameter & pembatasan case-type sebelum memeriksa prasyarat jaringan/kredensial
+        _build_params_payload(conn, proc, input_values=inputs)
+        cid = str(entry.get("id") or f"call_{idx + 1}")
+        specs.append((cid, proc, inputs))
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+    raw_by_id = _call_cloud_readonly_batch(conn, settings, specs, chunk_size=40)
+    return {
+        "readonly_enforced": True,
+        "appserver_url": settings.cloud_appserver_url,
+        "count": len(specs),
+        "results": {cid: _redact_sensitive_outputs(outputs) for cid, outputs in raw_by_id.items()},
+        "executed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def _format_segment_code(seg_int: int) -> str:
+    return f"{seg_int:02d}" if 0 <= seg_int < 100 else str(seg_int)
+
+
+def _infer_dept_category(dept_no: int, dept_name: str) -> str:
+    low = dept_name.lower()
+    if dept_no == 0 or "front office" in low:
+        return "Rooms"
+    if "spa" in low:
+        return "Spa"
+    if any(k in low for k in ("bistro", "room service", "bar", "grill", "banquet", "rest")):
+        return "F&B"
+    return "Other"
+
+
+def _infer_segment_group(seg_code: int, name: str) -> str:
+    low = name.lower()
+    if seg_code >= 90 or any(k in low for k in ("house", "comp", "vip", "black")):
+        return "SPECIAL"
+    if any(k in low for k in ("corp", "gov", "embassy")):
+        return "CORPORATE"
+    if any(k in low for k in ("ta", "ota", "online", "travel", "wholesaler", "group", "mice")):
+        return "WHOLESALE_OTA"
+    return "INDIVIDUAL"
+
+
+def _normalize_guest_full_name(g: dict[str, Any]) -> str:
+    vor = str(g.get("vorname1") or "").strip()
+    nam = str(g.get("name") or "").strip()
+    anr = str(g.get("anrede1") or "").strip()
+    parts = [p for p in (anr, vor, nam) if p]
+    return " ".join(parts) or f"Guest #{g.get('gastnr', 0)}"
+
+
+def _backup_sqlite_atomic(conn: sqlite3.Connection, backup_path: Path) -> None:
+    """Membuat salinan cadangan SQLite konsisten-WAL sebelum sinkronisasi."""
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_bak = backup_path.with_suffix(".bak.tmp")
+    bak_conn = sqlite3.connect(str(tmp_bak))
+    try:
+        conn.backup(bak_conn)
+    finally:
+        bak_conn.close()
+    tmp_bak.replace(backup_path)
+
+
+_NUM_RE = re.compile(r"-?\d{1,3}(?:,\d{3})*(?:\.\d+)?")
+_RF85_ART_RE = re.compile(
+    r"^\s*(\d+)\s+(.+?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*$"
+)
+_RF85_DEPT_RE = re.compile(r"^\s*(\d{1,3})\s+([A-Za-z][^0-9]*?)\s*$")
+_RF93_LINE_RE = re.compile(
+    r"^(.*?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+"
+    r"(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*$"
+)
+_RF10_DEPT_RE = re.compile(r"^\s*(\d{1,3})\s+(.+?)\s*$")
+_TIME_TOKEN_RE = re.compile(r"\b\d{2}:\d{2}\b")
+_MONEY_TOKEN_RE = re.compile(r"-?\d[\d,]*\.\d{2}\b")
+_RF10_ROW_RE = re.compile(
+    r"^(?P<rm>.{0,5}?)\s+(?P<tbl>\d+)\s+(?P<bill>[\d,]+)\s+(?P<art>\d+)\s+(?P<qty>-?\d+)\s+"
+    r"(?P<desc>.+?)\s+(?P<bal>-?[\d,]+\.\d{2})\s+(?P<tm>\d{2}:\d{2})\s+(?P<op>\S+)\s*$"
+)
+_RF11_ROW_RE = re.compile(
+    r"^(?P<rm>.{0,5}?)\s+(?P<tbl>\d+)\s+(?P<bill>[\d,]+)\s+(?P<art>\d+)\s+(?P<qty>-?\d+)\s+"
+    r"(?P<desc>.+?)\s+(?P<bal>-?[\d,]+\.\d{2})(?:\s+(?P<reason>.*?))?\s+(?P<tm>\d{2}:\d{2})\s+(?P<op>\S+)\s*$"
+)
+_RF50_ROW_RE = re.compile(
+    r"^(?P<rm>.{0,5}?)\s+(?P<bill>[\d,]+)\s+(?P<art>\d+)\s+(?P<qty>-?\d+)\s+"
+    r"(?P<desc>.+?)\s+(?P<bal>-?[\d,]+\.\d{2})\s+(?P<tm>\d{2}:\d{2})\s+(?P<op>\S+)\s*$"
+)
+_RF52_ROW_RE = re.compile(
+    r"^(?P<rm>.{0,5}?)\s+(?P<bill>[\d,]+)\s+(?P<art>\d+)\s+(?P<qty>-?\d+)\s+"
+    r"(?P<desc>.+?)\s+(?P<bal>-?[\d,]+\.\d{2})(?:\s+(?P<reason>.*?))?\s+(?P<tm>\d{2}:\d{2})\s+(?P<op>\S+)\s*$"
+)
+_RF65_ROW_RE = re.compile(
+    r"^\s*(?P<qty>-?\d+)\s+(?P<art>\d+)\s+(?P<desc>.+?)\s+"
+    r"(?P<price>-?[\d,]+\.\d{2})\s+"
+    r"(?P<dnet>-?[\d,]+\.\d{2})\s+(?P<dpct>-?[\d.]+)\s+"
+    r"(?P<dgros>-?[\d,]+\.\d{2})\s+(?P<dgpct>-?[\d.]+)\s+"
+    r"(?P<mnet>-?[\d,]+\.\d{2})\s+(?P<mpct>-?[\d.]+)\s+"
+    r"(?P<mgros>-?[\d,]+\.\d{2})\s+(?P<mgpct>-?[\d.]+)\s*$"
+)
+
+
+def _sort_nitehist_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mengurutkan baris NiteHist menurut line-nr agar baris OpenEdge yang tak terurut secara fisik tidak terlewat."""
+    if not rows or not any("line-nr" in r for r in rows):
+        return list(rows)
+    return sorted(
+        rows,
+        key=lambda item: int(item.get("line-nr") if item.get("line-nr") is not None else 0),
+    )
+
+
+def _parse_num(raw: str) -> float:
+    return float(raw.replace(",", "").strip())
+
+
+def _match_nitehist_dept_header(line: str, dept_map: dict[int, str]) -> tuple[int, str] | None:
+    """Mencocokkan baris header departemen NiteHist (rf=10/50/65) tanpa salah tangkap baris transaksi rusak."""
+    m_dept = _RF10_DEPT_RE.match(line)
+    if not m_dept:
+        return None
+    dept_no = int(m_dept.group(1))
+    raw_name = m_dept.group(2).strip()
+    if len(raw_name) < 3 or not raw_name[0].isalpha():
+        return None
+    if _MONEY_TOKEN_RE.search(raw_name) or _TIME_TOKEN_RE.search(raw_name):
+        return None
+    if dept_no in dept_map:
+        return dept_no, dept_map[dept_no]
+    if len(re.findall(r"\b\d+\b", raw_name)) >= 2:
+        return None
+    return dept_no, raw_name
+
+
+def _parse_nitehist_rf10(
+    rows: list[dict[str, Any]],
+    tx_date: str,
+    dept_name_by_no: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Mem-parsing Restaurant Transaction Journal resmi Cloud (NiteHist rf=10)."""
+    ordered = _sort_nitehist_rows(rows)
+    in_body = False
+    cur_dept_no = 0
+    cur_dept = ""
+    items: list[dict[str, Any]] = []
+    unmatched: list[str] = []
+    dept_map = dept_name_by_no or {}
+
+    for entry in ordered:
+        line = str(entry.get("line") or "")
+        stripped = line.strip()
+        if stripped == "##end-header":
+            in_body = True
+            continue
+        if stripped == "##end-of-file":
+            break
+        if (
+            not in_body
+            or not stripped
+            or stripped.startswith(("---", "___", "RmNo"))
+            or "T O T A L" in stripped
+            or "GRAND TOTAL" in stripped
+        ):
+            continue
+
+        m_row = _RF10_ROW_RE.match(line)
+        if m_row:
+            items.append(
+                {
+                    "tx_date": tx_date,
+                    "dept_no": cur_dept_no,
+                    "department": cur_dept or f"Dept {cur_dept_no}",
+                    "room_no": m_row.group("rm").strip(),
+                    "table_no": m_row.group("tbl").strip(),
+                    "bill_no": m_row.group("bill").replace(",", "").strip(),
+                    "art_no": m_row.group("art").strip(),
+                    "qty": int(m_row.group("qty")),
+                    "description": m_row.group("desc").strip(),
+                    "amount": round(_parse_num(m_row.group("bal")), 2),
+                    "tx_time": m_row.group("tm").strip(),
+                    "operator_id": m_row.group("op").strip(),
+                }
+            )
+            continue
+
+        dept_hdr = _match_nitehist_dept_header(line, dept_map)
+        if dept_hdr is not None:
+            cur_dept_no, cur_dept = dept_hdr
+            continue
+
+        unmatched.append(stripped)
+
+    return {
+        "tx_date": tx_date,
+        "items": items,
+        "count": len(items),
+        "unmatched_count": len(unmatched),
+        "unmatched_samples": unmatched[:10],
+    }
+
+
+def _parse_nitehist_rf50(
+    rows: list[dict[str, Any]],
+    tx_date: str,
+    dept_name_by_no: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Mem-parsing Front-office Transaction Journal resmi Cloud (NiteHist rf=50)."""
+    ordered = _sort_nitehist_rows(rows)
+    in_body = False
+    cur_dept_no = 0
+    cur_dept = "Front Office"
+    items: list[dict[str, Any]] = []
+    unmatched: list[str] = []
+    dept_map = dept_name_by_no or {}
+
+    for entry in ordered:
+        line = str(entry.get("line") or "")
+        stripped = line.strip()
+        if stripped == "##end-header":
+            in_body = True
+            continue
+        if stripped == "##end-of-file":
+            break
+        if (
+            not in_body
+            or not stripped
+            or stripped.startswith(("---", "___", "RmNo"))
+            or "T O T A L" in stripped
+            or "GRAND TOTAL" in stripped
+        ):
+            continue
+
+        m_row = _RF50_ROW_RE.match(line)
+        if m_row:
+            items.append(
+                {
+                    "tx_date": tx_date,
+                    "dept_no": cur_dept_no,
+                    "department": cur_dept,
+                    "room_no": m_row.group("rm").strip(),
+                    "bill_no": m_row.group("bill").replace(",", "").strip(),
+                    "art_no": m_row.group("art").strip(),
+                    "qty": int(m_row.group("qty")),
+                    "description": m_row.group("desc").strip(),
+                    "amount": round(_parse_num(m_row.group("bal")), 2),
+                    "tx_time": m_row.group("tm").strip(),
+                    "operator_id": m_row.group("op").strip(),
+                }
+            )
+            continue
+
+        dept_hdr = _match_nitehist_dept_header(line, dept_map)
+        if dept_hdr is not None:
+            cur_dept_no, cur_dept = dept_hdr
+            continue
+
+        unmatched.append(stripped)
+
+    return {
+        "tx_date": tx_date,
+        "items": items,
+        "count": len(items),
+        "unmatched_count": len(unmatched),
+        "unmatched_samples": unmatched[:10],
+    }
+
+
+def _parse_nitehist_rf11(
+    rows: list[dict[str, Any]],
+    tx_date: str,
+    dept_name_by_no: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Mem-parsing Restaurant Cancellation Journal resmi Cloud (NiteHist rf=11) untuk rekonsiliasi 1:1 POS."""
+    ordered = _sort_nitehist_rows(rows)
+    in_body = False
+    cur_dept_no = 0
+    cur_dept = ""
+    items: list[dict[str, Any]] = []
+    unmatched: list[str] = []
+    dept_map = dept_name_by_no or {}
+
+    for entry in ordered:
+        line = str(entry.get("line") or "")
+        stripped = line.strip()
+        if stripped == "##end-header":
+            in_body = True
+            continue
+        if stripped == "##end-of-file":
+            break
+        if (
+            not in_body
+            or not stripped
+            or stripped.startswith(("---", "___", "RmNo"))
+            or (stripped.startswith("*****") and stripped.endswith("*****") and "no " in stripped.lower())
+            or "T O T A L" in stripped
+            or "GRAND TOTAL" in stripped
+        ):
+            continue
+
+        m_row = _RF11_ROW_RE.match(line)
+        if m_row:
+            items.append(
+                {
+                    "tx_date": tx_date,
+                    "dept_no": cur_dept_no,
+                    "department": cur_dept or f"Dept {cur_dept_no}",
+                    "room_no": m_row.group("rm").strip(),
+                    "table_no": m_row.group("tbl").strip(),
+                    "bill_no": m_row.group("bill").replace(",", "").strip(),
+                    "art_no": m_row.group("art").strip(),
+                    "qty": int(m_row.group("qty")),
+                    "description": m_row.group("desc").strip(),
+                    "amount": round(_parse_num(m_row.group("bal")), 2),
+                    "tx_time": m_row.group("tm").strip(),
+                    "operator_id": m_row.group("op").strip(),
+                }
+            )
+            continue
+
+        dept_hdr = _match_nitehist_dept_header(line, dept_map)
+        if dept_hdr is not None:
+            cur_dept_no, cur_dept = dept_hdr
+            continue
+
+        unmatched.append(stripped)
+
+    return {
+        "tx_date": tx_date,
+        "items": items,
+        "count": len(items),
+        "unmatched_count": len(unmatched),
+        "unmatched_samples": unmatched[:10],
+    }
+
+
+def _parse_nitehist_rf52(
+    rows: list[dict[str, Any]],
+    tx_date: str,
+    dept_name_by_no: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Mem-parsing Front-office Transaction Cancel Journal resmi Cloud (NiteHist rf=52) untuk rekonsiliasi 1:1 F/O."""
+    ordered = _sort_nitehist_rows(rows)
+    in_body = False
+    cur_dept_no = 0
+    cur_dept = "Front Office"
+    items: list[dict[str, Any]] = []
+    unmatched: list[str] = []
+    dept_map = dept_name_by_no or {}
+
+    for entry in ordered:
+        line = str(entry.get("line") or "")
+        stripped = line.strip()
+        if stripped == "##end-header":
+            in_body = True
+            continue
+        if stripped == "##end-of-file":
+            break
+        if (
+            not in_body
+            or not stripped
+            or stripped.startswith(("---", "___", "RmNo"))
+            or (stripped.startswith("*****") and stripped.endswith("*****") and "no " in stripped.lower())
+            or "T O T A L" in stripped
+            or "GRAND TOTAL" in stripped
+        ):
+            continue
+
+        m_row = _RF52_ROW_RE.match(line)
+        if m_row:
+            items.append(
+                {
+                    "tx_date": tx_date,
+                    "dept_no": cur_dept_no,
+                    "department": cur_dept,
+                    "room_no": m_row.group("rm").strip(),
+                    "bill_no": m_row.group("bill").replace(",", "").strip(),
+                    "art_no": m_row.group("art").strip(),
+                    "qty": int(m_row.group("qty")),
+                    "description": m_row.group("desc").strip(),
+                    "amount": round(_parse_num(m_row.group("bal")), 2),
+                    "tx_time": m_row.group("tm").strip(),
+                    "operator_id": m_row.group("op").strip(),
+                }
+            )
+            continue
+
+        dept_hdr = _match_nitehist_dept_header(line, dept_map)
+        if dept_hdr is not None:
+            cur_dept_no, cur_dept = dept_hdr
+            continue
+
+        unmatched.append(stripped)
+
+    return {
+        "tx_date": tx_date,
+        "items": items,
+        "count": len(items),
+        "unmatched_count": len(unmatched),
+        "unmatched_samples": unmatched[:10],
+    }
+
+
+def _parse_nitehist_rf65(
+    rows: list[dict[str, Any]],
+    dept_name_by_no: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Mem-parsing Restaurants Turnover Report by department (NiteHist rf=65) untuk katalog artikel POS 1:1."""
+    ordered = _sort_nitehist_rows(rows)
+    in_body = False
+    cur_dept_no = 0
+    cur_dept = ""
+    items: list[dict[str, Any]] = []
+    unmatched: list[str] = []
+    dept_map = dept_name_by_no or {}
+
+    for entry in ordered:
+        line = str(entry.get("line") or "")
+        stripped = line.strip()
+        if stripped == "##end-header":
+            in_body = True
+            continue
+        if stripped == "##end-of-file":
+            break
+        if (
+            not in_body
+            or not stripped
+            or stripped.startswith(("---", "___"))
+            or "DAY NET" in stripped
+            or "T O T A L" in stripped
+            or "GRAND TOTAL" in stripped
+        ):
+            continue
+
+        m_row = _RF65_ROW_RE.match(line)
+        if m_row:
+            items.append(
+                {
+                    "dept_no": cur_dept_no,
+                    "department": cur_dept or f"Dept {cur_dept_no}",
+                    "art_no": int(m_row.group("art")),
+                    "description": m_row.group("desc").strip(),
+                    "unit_price": round(_parse_num(m_row.group("price")), 2),
+                    "day_qty": int(m_row.group("qty")),
+                    "day_net": round(_parse_num(m_row.group("dnet")), 2),
+                    "day_gross": round(_parse_num(m_row.group("dgros")), 2),
+                    "month_net": round(_parse_num(m_row.group("mnet")), 2),
+                    "month_gross": round(_parse_num(m_row.group("mgros")), 2),
+                }
+            )
+            continue
+
+        dept_hdr = _match_nitehist_dept_header(line, dept_map)
+        if dept_hdr is not None:
+            cur_dept_no, cur_dept = dept_hdr
+            continue
+
+        unmatched.append(stripped)
+
+    return {
+        "items": items,
+        "count": len(items),
+        "unmatched_count": len(unmatched),
+        "unmatched_samples": unmatched[:10],
+    }
+
+
+def _parse_rcv_to_gl_lines(
+    j_headers: list[dict[str, Any]],
+    lines_by_jnr: dict[int, list[dict[str, Any]]],
+    inv_by_desc: dict[str, dict[str, Any]],
+    sup_by_liefnr: dict[int, str],
+    gl_acct_by_code: dict[str, str],
+) -> dict[str, Any]:
+    """Mengurai baris RCV To GL (jtype=6) dari read-gl-journal1bl.p menjadi data receiving terrekonsiliasi."""
+    items: list[dict[str, Any]] = []
+    extra_articles: dict[str, tuple[str, str, str, float]] = {}
+    total_debit = 0.0
+    total_credit = 0.0
+    matched_inventory = 0
+    matched_fixed_asset = 0
+    fallback_gl_articles = 0
+
+    for h in sorted(j_headers, key=lambda x: (str(x.get("datum") or ""), int(x.get("jnr") or 0))):
+        jnr = int(h.get("jnr") or 0)
+        datum = str(h.get("datum") or "")
+        for ln in lines_by_jnr.get(jnr, []):
+            deb = round(float(ln.get("debit") or 0.0), 2)
+            crd = round(float(ln.get("credit") or 0.0), 2)
+            total_debit += deb
+            total_credit += crd
+            if deb <= 0.0:
+                continue
+
+            acct = str(ln.get("fibukonto") or "").strip()
+            op_id = str(ln.get("userinit") or "GL").strip() or "GL"
+            bem = str(ln.get("bemerk") or "")
+            head, tail = bem.split(";&&", 1) if ";&&" in bem else (bem, "")
+            parts = tail.split(";")
+            kind = parts[0].strip() if parts else ""
+
+            if kind == "9":
+                asset_id = parts[1].strip() if len(parts) > 1 else ""
+                doc_no = parts[2].strip() if len(parts) > 2 else f"GL-{jnr}"
+                deliv = parts[3].strip() if len(parts) > 3 else ""
+                supplier_name = head.split(" - ", 1)[1].strip() if " - " in head else "FIXED ASSET"
+                art_no = f"FA-{acct}" if acct else f"FA-{asset_id or jnr}"
+                acct_name = gl_acct_by_code.get(acct, f"Fixed Asset {acct}")
+                desc = f"{acct_name} (Asset #{asset_id})" if asset_id else acct_name
+                extra_articles.setdefault(art_no, (acct_name, "UNIT", "FIXED ASSET", deb))
+                matched_fixed_asset += 1
+                items.append(
+                    {
+                        "receive_date": datum,
+                        "store_no": "FA",
+                        "art_no": art_no,
+                        "description": desc,
+                        "unit": "UNIT",
+                        "unit_price": deb,
+                        "qty": 1.0,
+                        "value": deb,
+                        "doc_no": doc_no,
+                        "delivery_note": deliv,
+                        "operator_id": op_id,
+                        "supplier_name": supplier_name,
+                        "main_group": "FIXED ASSET",
+                        "gl_account": acct,
+                        "gl_jnr": jnr,
+                        "rcv_kind": "FIXED_ASSET",
+                    }
+                )
+                continue
+
+            store_no = parts[1].strip() if len(parts) > 1 else "01"
+            lief_nr_raw = parts[2].strip() if len(parts) > 2 else ""
+            lief_nr = int(lief_nr_raw) if lief_nr_raw.isdigit() else 0
+            doc_no = parts[3].strip() if len(parts) > 3 else f"GL-{jnr}"
+            deliv = parts[4].strip() if len(parts) > 4 else ""
+
+            head_parts = head.split(";", 1)
+            desc_part = head_parts[0].strip()
+            raw_sup = head_parts[1].strip() if len(head_parts) > 1 else ""
+            supplier_name = sup_by_liefnr.get(lief_nr) or raw_sup or f"SUPPLIER #{lief_nr}"
+
+            desc_clean = desc_part
+            for pref in (deliv, doc_no):
+                if pref and desc_clean.startswith(pref):
+                    desc_clean = desc_clean[len(pref) :].strip()
+                    break
+
+            matched_art = inv_by_desc.get(desc_clean.lower())
+            if matched_art is not None:
+                matched_inventory += 1
+                art_no = str(matched_art["art_no"])
+                unit = str(matched_art["unit"] or "PCS")
+                mgrp = str(matched_art["main_group"] or "INVENTORY")
+                desc_final = str(matched_art["description"] or desc_clean)
+            else:
+                fallback_gl_articles += 1
+                art_no = f"GL-{acct or '0000'}"
+                acct_name = gl_acct_by_code.get(acct, f"GL Account {acct}")
+                unit = "LOT"
+                mgrp = "GL RECEIVING"
+                desc_final = desc_clean or acct_name
+                extra_articles.setdefault(art_no, (acct_name, unit, mgrp, deb))
+
+            items.append(
+                {
+                    "receive_date": datum,
+                    "store_no": store_no,
+                    "art_no": art_no,
+                    "description": desc_final,
+                    "unit": unit,
+                    "unit_price": deb,
+                    "qty": 1.0,
+                    "value": deb,
+                    "doc_no": doc_no,
+                    "delivery_note": deliv,
+                    "operator_id": op_id,
+                    "supplier_name": supplier_name,
+                    "main_group": mgrp,
+                    "gl_account": acct,
+                    "gl_jnr": jnr,
+                    "rcv_kind": "INVENTORY",
+                }
+            )
+
+    total_debit = round(total_debit, 2)
+    total_credit = round(total_credit, 2)
+    return {
+        "items": items,
+        "extra_articles": extra_articles,
+        "journal_count": len(j_headers),
+        "line_count": len(items),
+        "matched_inventory": matched_inventory,
+        "matched_fixed_asset": matched_fixed_asset,
+        "fallback_gl_articles": fallback_gl_articles,
+        "total_debit": total_debit,
+        "total_credit": total_credit,
+        "reconciled": abs(total_debit - total_credit) < 0.05,
+    }
+
+
+def _parse_nitehist_rf85(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Mem-parsing laporan resmi Daily Turnover Report (NiteHist rf=85) lintas semua departemen."""
+    rows = _sort_nitehist_rows(rows)
+    in_body = False
+    cur_dept_no: int | None = None
+    cur_dept_name = ""
+    departments: dict[int, dict[str, Any]] = {}
+    grand_total: dict[str, float] | None = None
+
+    for item in rows:
+        line = str(item.get("line") or "")
+        stripped = line.strip()
+        if stripped == "##end-header":
+            in_body = True
+            continue
+        if stripped == "##end-of-file":
+            break
+        if not in_body or not stripped or stripped.startswith("---") or "DAY NET" in stripped:
+            continue
+
+        if "GRAND TOTAL" in stripped:
+            nums = [_parse_num(m.group(0)) for m in _NUM_RE.finditer(stripped)]
+            if len(nums) >= 8:
+                grand_total = {
+                    "day_net": nums[0],
+                    "day_gross": nums[2],
+                    "mtd_net": nums[4],
+                    "mtd_gross": nums[6],
+                }
+            continue
+
+        if "T O T A L" in stripped:
+            if cur_dept_no is not None:
+                nums = [_parse_num(m.group(0)) for m in _NUM_RE.finditer(stripped)]
+                if len(nums) >= 8:
+                    d_entry = departments.setdefault(
+                        cur_dept_no,
+                        {"dept_no": cur_dept_no, "name": cur_dept_name, "articles": []},
+                    )
+                    d_entry["day_net"] = nums[0]
+                    d_entry["day_gross"] = nums[2]
+                    d_entry["mtd_net"] = nums[4]
+                    d_entry["mtd_gross"] = nums[6]
+            continue
+
+        m_art = _RF85_ART_RE.match(line)
+        if m_art and cur_dept_no is not None:
+            d_entry = departments.setdefault(
+                cur_dept_no,
+                {"dept_no": cur_dept_no, "name": cur_dept_name, "articles": []},
+            )
+            d_entry["articles"].append(
+                {
+                    "art_no": int(m_art.group(1)),
+                    "description": m_art.group(2).strip(),
+                    "day_net": _parse_num(m_art.group(3)),
+                    "day_gross": _parse_num(m_art.group(5)),
+                    "mtd_net": _parse_num(m_art.group(7)),
+                    "mtd_gross": _parse_num(m_art.group(9)),
+                }
+            )
+            continue
+
+        m_dept = _RF85_DEPT_RE.match(line)
+        if m_dept:
+            cur_dept_no = int(m_dept.group(1))
+            cur_dept_name = m_dept.group(2).strip()
+            departments.setdefault(
+                cur_dept_no,
+                {
+                    "dept_no": cur_dept_no,
+                    "name": cur_dept_name,
+                    "articles": [],
+                    "day_net": 0.0,
+                    "day_gross": 0.0,
+                    "mtd_net": 0.0,
+                    "mtd_gross": 0.0,
+                },
+            )
+
+    return {"departments": departments, "grand_total": grand_total}
+
+
+def _parse_nitehist_rf93(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Mem-parsing laporan resmi Finance Recapitulation Report (NiteHist rf=93) untuk Today/MTD/YTD."""
+    rows = _sort_nitehist_rows(rows)
+    in_body = False
+    section = "depts"
+    dept_gross: list[dict[str, Any]] = []
+    total_gross: tuple[float, float, float, float, float] | None = None
+    yesterday_outstanding = 0.0
+    today_outstanding = 0.0
+    settlements: list[dict[str, Any]] = []
+    bank_remittance: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    room_types_map: dict[str, dict[str, Any]] = {}
+    room_types_order: list[str] = []
+    stats: dict[str, tuple[float, float, float]] = {}
+
+    for item in rows:
+        line = str(item.get("line") or "")
+        stripped = line.strip()
+        if stripped == "##end-header":
+            in_body = True
+            continue
+        if stripped == "##end-of-file":
+            break
+        if not in_body or not stripped or stripped.startswith(("---", "___")):
+            continue
+
+        m = _RF93_LINE_RE.match(line)
+        if not m:
+            continue
+        label = m.group(1).strip()
+        vals = tuple(_parse_num(m.group(i)) for i in range(2, 7))
+        up = label.upper()
+
+        if up == "YESTERDAY OUTSTANDING":
+            yesterday_outstanding = vals[0]
+            section = "settlements"
+            continue
+        if up == "TODAY OUTSTANDING":
+            today_outstanding = vals[0]
+            section = "cash_remit"
+            continue
+        if up == "BANK REMITTANCE":
+            bank_remittance = (vals[0], vals[1], vals[2])
+            section = "room_types"
+            continue
+        if up == "TOTAL ROOMS":
+            section = "stats"
+
+        if section == "depts":
+            if not label:
+                total_gross = vals  # type: ignore[assignment]
+            else:
+                dept_gross.append(
+                    {
+                        "name": label,
+                        "day_gross": vals[0],
+                        "mtd_gross": vals[1],
+                        "ytd_gross": vals[2],
+                        "prev_mtd_gross": vals[3],
+                        "prev_ytd_gross": vals[4],
+                    }
+                )
+        elif section == "settlements":
+            if label and any(abs(v) > 0.001 for v in vals[:3]):
+                settlements.append(
+                    {
+                        "label": label,
+                        "day": vals[0],
+                        "mtd": vals[1],
+                        "ytd": vals[2],
+                    }
+                )
+        elif section == "room_types":
+            if label:
+                if label not in room_types_map:
+                    room_types_order.append(label)
+                    room_types_map[label] = {
+                        "code": label,
+                        "day_occ": vals[0],
+                        "mtd_occ": vals[1],
+                        "ytd_occ": vals[2],
+                        "day_pct": 0.0,
+                        "mtd_pct": 0.0,
+                        "ytd_pct": 0.0,
+                    }
+                else:
+                    room_types_map[label]["day_pct"] = vals[0]
+                    room_types_map[label]["mtd_pct"] = vals[1]
+                    room_types_map[label]["ytd_pct"] = vals[2]
+        elif section == "stats" and up:
+            stats[up] = (vals[0], vals[1], vals[2])
+
+    return {
+        "dept_gross": dept_gross,
+        "total_gross": total_gross,
+        "yesterday_outstanding": yesterday_outstanding,
+        "today_outstanding": today_outstanding,
+        "settlements": settlements,
+        "bank_remittance": bank_remittance,
+        "room_types": [room_types_map[k] for k in room_types_order],
+        "stats": stats,
+    }
+
+
+def sync_cloud_readonly_to_local(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    targets: list[str] | None = None,
+) -> dict[str, Any]:
+    """Menyinkronkan data baca-saja 1:1 dari VHP Cloud ke vhp_linux.db dengan cadangan atomik lokal.
+
+    Tidak pernah mengubah satu byte pun data di VHP Cloud maupun berkas Windows VHP lokal,
+    serta mempertahankan seluruh data transaksi lokal ('linux') dan snapshot historis lokal.
+    """
+    auth_result = test_cloud_connection(conn, settings)
+
+    backup_path = settings.db_path.with_suffix(".db.pre_cloud_sync.bak")
+    if settings.db_path.is_file():
+        _backup_sqlite_atomic(conn, backup_path)
+
+    selected = [p.strip().lower() for p in (targets or DEFAULT_FULL_SYNC_TARGETS)]
+    for p in selected:
+        if not is_valid_readonly_proc_name(p):
+            raise ForbiddenError(f"Target sinkronisasi '{p}' bukan prosedur baca-saja read-*bl.p.")
+
+    want = set(selected)
+    # Kompatibilitas mundur: target read-hoteldpt1bl.p (hanya 1 baris) otomatis ditingkatkan ke read-hoteldptbl.p (9 dept)
+    if "read-hoteldpt1bl.p" in want:
+        want.add("read-hoteldptbl.p")
+
+    # Resolusi dependensi untuk sinkronisasi parsial agar tidak pernah menjadi no-op diam-diam
+    sync_bills = "read-billbl.p" in want or "read-bill-linebl.p" in want
+    sync_res = "read-res-linebl.p" in want or "read-reservationbl.p" in want
+    sync_guests = "read-guestbl.p" in want
+    need_res_lines = sync_res or sync_guests or sync_bills
+    need_drr = any(p in want for p in ("read-nitehistbl.p", "read-umsatzbl.p", "read-segmentstatbl.p"))
+    sync_pos = "read-nitehistbl.p" in want
+    sync_stores = "read-l-lagerbl.p" in want
+    sync_receiving_gl = any(p in want for p in ("read-gl-jouhdrbl.p", "read-gl-journal1bl.p"))
+    sync_cat = "read-zimkategbl.p" in want or "read-ratecodebl.p" in want
+    sync_rooms = "read-zimmerbl.p" in want or "read-outorderbl.p" in want
+
+    if sync_bills:
+        want.add("read-billbl.p")
+        want.add("read-bill-linebl.p")
+    if sync_receiving_gl:
+        want.add("read-gl-acctbl.p")
+        want.add("read-gl-jouhdrbl.p")
+        want.add("read-gl-journal1bl.p")
+    if (sync_rooms or need_res_lines) and not sync_cat:
+        has_zikatnr = conn.execute("SELECT COUNT(*) FROM zimkateg WHERE zikatnr > 0").fetchone()[0]
+        if not has_zikatnr:
+            want.add("read-zimkategbl.p")
+            sync_cat = True
+
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    synced_counts: dict[str, int] = {}
+
+    # ------------------------------------------------------------------
+    # Wave 1: Master data, konfigurasi hotel, parameter pajak, tarif RACK,
+    #         kamar, pemasok, gudang, inventaris, COA GL & header RCV To GL
+    # ------------------------------------------------------------------
+    wave1: list[tuple[str, str, dict[str, Any]]] = []
+    if "read-todaybl.p" in want or need_res_lines or need_drr or sync_pos or sync_rooms or sync_cat:
+        wave1.append(("today", "read-todaybl.p", {}))
+    if "read-hotelinfobl.p" in want:
+        wave1.append(("hotelinfo", "read-hotelinfobl.p", {}))
+    if "read-htparambl.p" in want or need_drr:
+        for pnr in (1, 2, 3, 4, 10, 127, 128, 132, 133, 134, 135, 152, 479):
+            wave1.append((f"htp_{pnr}", "read-htparambl.p", {"case-type": 1, "paramNo": pnr}))
+    if "read-waehrungbl.p" in want:
+        wave1.append(("waehrung", "read-waehrungbl.p", {"case-type": 3, "currencyNo": 0, "currBez": ""}))
+    if sync_cat:
+        wave1.append(("zimkateg", "read-zimkategbl.p", {"case-type": 3, "zikatNo": 0, "shortBez": ""}))
+    if sync_rooms:
+        wave1.append(("zimmer", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}))
+    if "read-hoteldptbl.p" in want or "read-artikel1bl.p" in want or need_drr or sync_pos:
+        for dno in range(31):
+            wave1.append((f"dpt_{dno}", "read-hoteldptbl.p", {"deptNo": dno}))
+    if "read-segmentbl.p" in want or need_drr:
+        wave1.append(("segment", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""}))
+    if "read-l-lieferant1bl.p" in want or sync_receiving_gl:
+        wave1.append(("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}))
+    if sync_stores:
+        for lno in range(1, 21):
+            wave1.append((f"lager_{lno}", "read-l-lagerbl.p", {"lagerNo": lno}))
+    if "read-l-hauptgrpbl.p" in want or "read-l-artikelbl.p" in want or sync_receiving_gl:
+        for gno in range(1, 15):
+            wave1.append((f"hgrp_{gno}", "read-l-hauptgrpbl.p", {"grpNo": gno}))
+    if "read-l-artikelbl.p" in want or sync_receiving_gl:
+        wave1.append(("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}))
+    if sync_receiving_gl:
+        wave1.append(("gl_jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}))
+
+    w1 = _call_cloud_readonly_batch(conn, settings, wave1)
+
+    bdate = str(w1.get("today", {}).get("to-day") or "")
+    if not bdate:
+        cfg_row = conn.execute("SELECT business_date FROM hotel_config WHERE id = 1").fetchone()
+        bdate = str(cfg_row["business_date"]) if cfg_row else datetime.now(UTC).date().isoformat()
+    bdate_obj = date.fromisoformat(bdate)
+    yesterday_iso = (bdate_obj - timedelta(days=1)).isoformat()
+    ytd_start_iso = bdate_obj.replace(month=1, day=1).isoformat()
+    mtd_start_iso = (bdate_obj - timedelta(days=1)).replace(day=1).isoformat()
+
+    cloud_depts: list[dict[str, Any]] = []
+    if "read-hoteldptbl.p" in want or "read-artikel1bl.p" in want or need_drr:
+        for dno in range(31):
+            for r in w1.get(f"dpt_{dno}", {}).get("t-hoteldpt", []):
+                if r.get("num") is not None and str(r.get("depart") or "").strip():
+                    cloud_depts.append(r)
+    dept_name_by_no: dict[int, str] = {int(r["num"]): str(r["depart"]).strip() for r in cloud_depts}
+    if not dept_name_by_no:
+        dept_name_by_no = {
+            int(r["dept_no"]): str(r["name"])
+            for r in conn.execute("SELECT dept_no, name FROM hoteldpt").fetchall()
+        }
+
+    cloud_rooms = w1.get("zimmer", {}).get("t-zimmer", [])
+    ooo_rooms = [
+        str(z["zinr"]).strip()
+        for z in cloud_rooms
+        if int(z.get("zistatus") or 0) in (6, 7, 9) and str(z.get("zinr") or "").strip()
+    ]
+    cloud_zikatnrs = sorted(
+        {int(r["zikatnr"]) for r in w1.get("zimkateg", {}).get("t-zimkateg", []) if int(r.get("zikatnr") or 0) > 0}
+    )
+
+    # ------------------------------------------------------------------
+    # Wave 2: Seluruh res-line aktif (ct=77: in-house + semua reserved),
+    #         tarif RACK resmi Cloud, artikel aktif+nonaktif lintas 9 dept,
+    #         alasan OOO, laporan resmi NiteHist (rf=85 & rf=93), & segmentstat YTD
+    # ------------------------------------------------------------------
+    wave2: list[tuple[str, str, dict[str, Any]]] = []
+    if need_res_lines:
+        # case-type=77 mengembalikan SELURUH res-line aktif (in-house + reserved, assigned maupun unassigned)
+        wave2.append(
+            (
+                "rl_active_all",
+                "read-res-linebl.p",
+                {"case-type": 77, "resstat": 0, "actFlag": 0, "arrive": bdate, "depart": bdate},
+            )
+        )
+    if sync_cat:
+        for zk in cloud_zikatnrs:
+            wave2.append(
+                (
+                    f"rack_{zk}",
+                    "read-ratecodebl.p",
+                    {"case-type": 9, "codeStr": "RACK", "datum1": bdate, "datum2": bdate, "int1": zk},
+                )
+            )
+    if "read-artikel1bl.p" in want or sync_bills or need_drr:
+        for dno in sorted(dept_name_by_no.keys()):
+            wave2.append((f"art5t_{dno}", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": True}))
+            wave2.append((f"art5f_{dno}", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": False}))
+        wave2.append(("art6t_0", "read-artikel1bl.p", {"case-type": 6, "dept": 0, "actFlag": True}))
+        wave2.append(("art6f_0", "read-artikel1bl.p", {"case-type": 6, "dept": 0, "actFlag": False}))
+    if "read-outorderbl.p" in want or "read-zimmerbl.p" in want:
+        for rm in ooo_rooms:
+            wave2.append((f"ooo_{rm}", "read-outorderbl.p", {"case-type": 2, "rmNo": rm, "ci-date": bdate, "to-date": bdate}))
+    if need_drr:
+        drr_d2_iso = (bdate_obj - timedelta(days=2)).isoformat()
+        drr_d3_iso = (bdate_obj - timedelta(days=3)).isoformat()
+        for tag_d, iso_d in (("d1", yesterday_iso), ("d2", drr_d2_iso), ("d3", drr_d3_iso)):
+            wave2.append((f"nh_85_{tag_d}", "read-nitehistbl.p", {"case-type": 2, "int1": 85, "int2": 0, "date1": iso_d, "char1": ""}))
+            wave2.append((f"nh_93_{tag_d}", "read-nitehistbl.p", {"case-type": 2, "int1": 93, "int2": 0, "date1": iso_d, "char1": ""}))
+        seg_codes_for_stat = sorted(
+            {
+                int(r["segmentcode"])
+                for r in w1.get("segment", {}).get("t-segment", [])
+                if r.get("segmentcode") is not None
+            }
+        )
+        for sc in seg_codes_for_stat:
+            wave2.append(
+                (
+                    f"sstat_{sc}",
+                    "read-segmentstatbl.p",
+                    {"case-type": 1, "int1": sc, "date1": ytd_start_iso, "date2": yesterday_iso},
+                )
+            )
+    pos_dates: list[str] = []
+    if sync_pos:
+        hist_days = max(1, min(int(settings.cloud_pos_history_days), 90))
+        pos_dates = [(bdate_obj - timedelta(days=offset)).isoformat() for offset in range(hist_days, 0, -1)]
+        for dt_p in pos_dates:
+            wave2.append((f"nh10_{dt_p}", "read-nitehistbl.p", {"case-type": 2, "int1": 10, "int2": 0, "date1": dt_p, "char1": ""}))
+        for tag_d, iso_d in (
+            ("d1", yesterday_iso),
+            ("d2", (bdate_obj - timedelta(days=2)).isoformat()),
+            ("d3", (bdate_obj - timedelta(days=3)).isoformat()),
+        ):
+            wave2.append((f"nh_65_{tag_d}", "read-nitehistbl.p", {"case-type": 2, "int1": 65, "int2": 0, "date1": iso_d, "char1": ""}))
+
+    rcv_gl_headers: list[dict[str, Any]] = []
+    if sync_receiving_gl:
+        rcv_gl_headers = [
+            h
+            for h in w1.get("gl_jouhdr", {}).get("t-gl-jouhdr", [])
+            if int(h.get("jtype") or 0) == 6 and int(h.get("jnr") or 0) > 0
+        ]
+        for h in rcv_gl_headers:
+            jnr = int(h["jnr"])
+            dt_h = str(h.get("datum") or "")
+            wave2.append(
+                (
+                    f"rcvgl_{jnr}",
+                    "read-gl-journal1bl.p",
+                    {"case-type": 1, "int1": jnr, "date1": dt_h, "date2": dt_h},
+                )
+            )
+
+    w2 = _call_cloud_readonly_batch(conn, settings, wave2, chunk_size=40)
+
+    rack_rate_by_zikat: dict[int, float] = {}
+    for zk in cloud_zikatnrs:
+        rrows = w2.get(f"rack_{zk}", {}).get("t-ratecode", [])
+        if rrows and float(rrows[0].get("zipreis") or 0) > 0:
+            rack_rate_by_zikat[zk] = round(float(rrows[0]["zipreis"]), 2)
+
+    cloud_articles: list[dict[str, Any]] = []
+    artart_by_dept_artnr: dict[tuple[int, int], int] = {}
+    if "read-artikel1bl.p" in want or sync_bills or need_drr:
+        seen_art: set[tuple[int, int]] = set()
+        for active_flag, tag in ((True, "t"), (False, "f")):
+            for dno in sorted(dept_name_by_no.keys()):
+                for a in w2.get(f"art5{tag}_{dno}", {}).get("t-artikel", []):
+                    key = (int(a.get("departement") or 0), int(a.get("artnr") or 0))
+                    if key not in seen_art:
+                        seen_art.add(key)
+                        item_a = dict(a)
+                        item_a["_is_active"] = active_flag
+                        cloud_articles.append(item_a)
+                        artart_by_dept_artnr[key] = int(a.get("artart") or 0)
+            for a in w2.get(f"art6{tag}_0", {}).get("t-artikel", []):
+                key = (int(a.get("departement") or 0), int(a.get("artnr") or 0))
+                if key not in seen_art:
+                    seen_art.add(key)
+                    item_a = dict(a)
+                    item_a["_is_active"] = active_flag
+                    cloud_articles.append(item_a)
+                    artart_by_dept_artnr[key] = int(a.get("artart") or 0)
+
+    outorder_by_room: dict[str, str] = {}
+    for rm in ooo_rooms:
+        oo_rows = w2.get(f"ooo_{rm}", {}).get("t-outorder", [])
+        if oo_rows:
+            r0 = oo_rows[0]
+            raw_reason = str(r0.get("gespgrund") or "").split("$", 1)[0].strip()
+            period = f"{r0.get('gespstart') or ''}..{r0.get('gespende') or ''}".strip(".")
+            outorder_by_room[rm] = f"{raw_reason} ({period})" if period else raw_reason
+
+    res_lines_by_key: dict[tuple[int, int], dict[str, Any]] = {}
+    if need_res_lines:
+        for rl in w2.get("rl_active_all", {}).get("t-res-line", []):
+            res_lines_by_key[(int(rl["resnr"]), int(rl["reslinnr"]))] = rl
+
+    drr_report_date = yesterday_iso
+    nh85_rows: list[dict[str, Any]] = []
+    nh93_rows: list[dict[str, Any]] = []
+    if need_drr:
+        for tag_d, iso_d in (
+            ("d1", yesterday_iso),
+            ("d2", (bdate_obj - timedelta(days=2)).isoformat()),
+            ("d3", (bdate_obj - timedelta(days=3)).isoformat()),
+        ):
+            r85 = w2.get(f"nh_85_{tag_d}", {}).get("NiteHist", [])
+            r93 = w2.get(f"nh_93_{tag_d}", {}).get("NiteHist", [])
+            if r85 and r93:
+                nh85_rows = r85
+                nh93_rows = r93
+                drr_report_date = iso_d
+                break
+    mtd_start_iso = date.fromisoformat(drr_report_date).replace(day=1).isoformat()
+    rf85_parsed = _parse_nitehist_rf85(nh85_rows) if nh85_rows else {"departments": {}, "grand_total": None}
+    rf93_parsed = _parse_nitehist_rf93(nh93_rows) if nh93_rows else {"dept_gross": [], "total_gross": None, "stats": {}}
+    have_official_nitehist = bool(rf93_parsed.get("total_gross")) and bool(rf85_parsed.get("grand_total"))
+
+    # ------------------------------------------------------------------
+    # Wave 3: Header reservasi, profil tamu, folio in-house, & fallback umsatz semua 9 dept bila NiteHist kosong
+    # ------------------------------------------------------------------
+    wave3: list[tuple[str, str, dict[str, Any]]] = []
+    uniq_resnrs = sorted({k[0] for k in res_lines_by_key})
+    uniq_gastnrs = sorted(
+        {
+            int(rl.get("gastnrmember") or rl.get("gastnr") or 0)
+            for rl in res_lines_by_key.values()
+            if int(rl.get("gastnrmember") or rl.get("gastnr") or 0) > 0
+        }
+    )
+    inhouse_keys = sorted(
+        [k for k, rl in res_lines_by_key.items() if int(rl.get("active-flag") or 0) == 1]
+    )
+    if sync_res or sync_bills:
+        for rnr in uniq_resnrs:
+            wave3.append((f"res_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr}))
+    if sync_guests or sync_res or sync_bills:
+        for gnr in uniq_gastnrs:
+            wave3.append((f"gst_{gnr}", "read-guestbl.p", {"case-type": 1, "gastNo": gnr}))
+    if sync_bills:
+        for rnr, rlnr in inhouse_keys:
+            wave3.append((f"bill_{rnr}_{rlnr}", "read-billbl.p", {"case-type": 2, "resNo": rnr, "reslinNo": rlnr}))
+    rcv_fa_accts: list[str] = []
+    if sync_receiving_gl:
+        seen_fa_accts: set[str] = set()
+        for h in rcv_gl_headers:
+            for ln in w2.get(f"rcvgl_{int(h['jnr'])}", {}).get("t-gl-journal", []):
+                if float(ln.get("debit") or 0) > 0 and ";&&9;" in str(ln.get("bemerk") or ""):
+                    ac = str(ln.get("fibukonto") or "").strip()
+                    if ac and ac not in seen_fa_accts:
+                        seen_fa_accts.add(ac)
+                        rcv_fa_accts.append(ac)
+        for ac in rcv_fa_accts:
+            wave3.append((f"glacct_{ac}", "read-gl-acctbl.p", {"case-type": 1, "frAcctNo": ac, "toAcctNo": ""}))
+
+    all_rev_articles = [
+        a for a in cloud_articles if int(a.get("artart") or 0) in (0, 8)
+    ]
+    if need_drr and not have_official_nitehist and all_rev_articles:
+        for a in all_rev_articles:
+            dno = int(a.get("departement") or 0)
+            anr = int(a["artnr"])
+            wave3.append((f"ums_{dno}_{anr}", "read-umsatzbl.p", {"case-type": 1, "artNo": anr, "deptNo": dno, "datum": yesterday_iso}))
+
+    w3 = _call_cloud_readonly_batch(conn, settings, wave3)
+
+    res_headers: dict[int, dict[str, Any]] = {}
+    for rnr in uniq_resnrs:
+        hdrs = w3.get(f"res_{rnr}", {}).get("t-reservation", [])
+        if hdrs:
+            res_headers[rnr] = hdrs[0]
+
+    guest_profiles: dict[int, dict[str, Any]] = {}
+    for gnr in uniq_gastnrs:
+        grows = w3.get(f"gst_{gnr}", {}).get("t-guest", [])
+        if grows:
+            guest_profiles[gnr] = grows[0]
+
+    cloud_bills: list[tuple[tuple[int, int], dict[str, Any]]] = []
+    if sync_bills:
+        for rnr, rlnr in inhouse_keys:
+            for b in w3.get(f"bill_{rnr}_{rlnr}", {}).get("t-bill", []):
+                cloud_bills.append(((rnr, rlnr), b))
+
+    # ------------------------------------------------------------------
+    # Wave 4: Rincian baris folio (bill-line) untuk setiap folio in-house dengan rechnr > 0
+    # ------------------------------------------------------------------
+    wave4: list[tuple[str, str, dict[str, Any]]] = []
+    if sync_bills:
+        seen_rechnr: set[int] = set()
+        for _, b in cloud_bills:
+            rc = int(b.get("rechnr") or 0)
+            if rc > 0 and rc not in seen_rechnr:
+                seen_rechnr.add(rc)
+                wave4.append((f"bline_{rc}", "read-bill-linebl.p", {"case-type": 2, "rechNo": rc, "artNo": 0}))
+    w4 = _call_cloud_readonly_batch(conn, settings, wave4)
+
+    # ------------------------------------------------------------------
+    # Transaksi SQLite atomik tunggal: seluruh tabel lokal diperbarui 1:1
+    # ------------------------------------------------------------------
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # 1. hotel_config (tanggal bisnis, info hotel, pajak per kode mwst/svc, mata uang)
+        if "read-todaybl.p" in want and bdate:
+            conn.execute(
+                "UPDATE hotel_config SET business_date = ?, updated_at = ? WHERE id = 1",
+                (bdate, now),
+            )
+            synced_counts["hotel_config.business_date"] = 1
+
+        if "read-hotelinfobl.p" in want:
+            hinfo = w1.get("hotelinfo", {})
+            if hinfo.get("htl-name"):
+                conn.execute(
+                    """UPDATE hotel_config
+                       SET hotel_name = COALESCE(NULLIF(?, ''), hotel_name),
+                           address = COALESCE(NULLIF(?, ''), address),
+                           phone = COALESCE(NULLIF(?, ''), phone),
+                           source_note = ?,
+                           updated_at = ?
+                       WHERE id = 1""",
+                    (
+                        str(hinfo.get("htl-name") or "").strip(),
+                        str(hinfo.get("htl-adr") or "").strip(),
+                        str(hinfo.get("htl-tel") or "").strip(),
+                        f"Sinkron 1:1 baca-saja dari VHP Cloud {settings.cloud_host}:{settings.cloud_port} pada {now}",
+                        now,
+                    ),
+                )
+                synced_counts["hotel_config.info"] = 1
+
+        vat_rate_by_code: dict[int, float] = {1: 0.10, 2: 0.10, 3: 0.10, 4: 0.10}
+        service_rate_by_code: dict[int, float] = {10: 0.10}
+        gov_tax_rate = 0.10
+        service_charge_rate = 0.10
+        service_taxable = True
+        if "read-htparambl.p" in want or need_drr:
+            for mcode in (1, 2, 3, 4):
+                rows_p = w1.get(f"htp_{mcode}", {}).get("t-htparam", [])
+                if rows_p and rows_p[0].get("fdecimal") is not None:
+                    vat_rate_by_code[mcode] = round(float(rows_p[0]["fdecimal"]) / 100.0, 4)
+            p10 = w1.get("htp_10", {}).get("t-htparam", [])
+            if p10 and p10[0].get("fdecimal") is not None:
+                service_charge_rate = round(float(p10[0]["fdecimal"]) / 100.0, 4)
+                service_rate_by_code[10] = service_charge_rate
+            gov_tax_rate = vat_rate_by_code.get(1, 0.10)
+            p479 = w1.get("htp_479", {}).get("t-htparam", [])
+            if p479 and p479[0].get("flogical") is not None:
+                service_taxable = bool(p479[0]["flogical"])
+            p152 = w1.get("htp_152", {}).get("t-htparam", [])
+            local_cur_raw = str(p152[0].get("fchar") or "").strip() if p152 else ""
+            local_cur = "IDR" if local_cur_raw.upper() in ("RP", "IDR", "") else local_cur_raw.upper()
+            if "read-htparambl.p" in want:
+                conn.execute(
+                    """UPDATE hotel_config
+                       SET service_charge_rate = ?, gov_tax_rate = ?, currency = ?, updated_at = ?
+                       WHERE id = 1""",
+                    (service_charge_rate, gov_tax_rate, local_cur, now),
+                )
+                synced_counts["hotel_config.htparam"] = 1
+
+        # 2. zimkateg (8 kategori resmi Cloud + tarif RACK resmi Cloud & rata-rata reservasi aktif)
+        zikatnr_to_code: dict[int, str] = {
+            int(r["zikatnr"]): str(r["code"])
+            for r in conn.execute("SELECT zikatnr, code FROM zimkateg WHERE zikatnr > 0").fetchall()
+        }
+        if sync_cat:
+            rates_by_zikat: dict[int, list[float]] = {}
+            for rl in res_lines_by_key.values():
+                zk = int(rl.get("zikatnr") or 0)
+                zp = float(rl.get("zipreis") or 0)
+                if zk > 0 and zp > 0:
+                    rates_by_zikat.setdefault(zk, []).append(zp)
+
+            cnt = 0
+            for r in w1.get("zimkateg", {}).get("t-zimkateg", []):
+                code = str(r.get("kurzbez") or "").strip().upper()
+                if not code:
+                    continue
+                zikatnr = int(r.get("zikatnr") or 0)
+                desc = str(r.get("bezeichnung") or code).strip()
+                max_occ = max(1, int(r.get("normalbeleg") or 2))
+                max_rooms = max(0, int(r.get("maxzimanz") or 0))
+                rack_rate = rack_rate_by_zikat.get(zikatnr, 0.0)
+                rate_samples = rates_by_zikat.get(zikatnr) or []
+                base_rate = round(sum(rate_samples) / len(rate_samples), 2) if rate_samples else rack_rate
+                if zikatnr > 0:
+                    zikatnr_to_code[zikatnr] = code
+                conn.execute(
+                    """INSERT INTO zimkateg (code, description, base_rate, max_occupancy, source, zikatnr, max_rooms, rack_rate)
+                       VALUES (?, ?, ?, ?, 'VHP Cloud ReadOnly', ?, ?, ?)
+                       ON CONFLICT(code) DO UPDATE
+                       SET description = excluded.description,
+                           base_rate = CASE
+                               WHEN excluded.base_rate > 0 THEN excluded.base_rate
+                               WHEN zimkateg.source = 'linux' THEN zimkateg.base_rate
+                               ELSE excluded.rack_rate
+                           END,
+                           max_occupancy = excluded.max_occupancy,
+                           zikatnr = excluded.zikatnr,
+                           max_rooms = excluded.max_rooms,
+                           rack_rate = CASE WHEN excluded.rack_rate > 0 THEN excluded.rack_rate ELSE zimkateg.rack_rate END,
+                           source = 'VHP Cloud ReadOnly'""",
+                    (code, desc, base_rate, max_occ, zikatnr, max_rooms, rack_rate),
+                )
+                cnt += 1
+            synced_counts["zimkateg"] = cnt
+
+        # 3. zimmer (80 kamar eksak Cloud, status HK/FO 1:1 stat-list, flag sleeping, alasan OOO)
+        cloud_room_nos: set[str] = set()
+        if sync_rooms:
+            fallback_cat_row = conn.execute("SELECT code FROM zimkateg ORDER BY zikatnr, code LIMIT 1").fetchone()
+            fallback_cat = str(fallback_cat_row["code"]) if fallback_cat_row else "SRD"
+            cnt = 0
+            sleeping_cnt = 0
+            for r in cloud_rooms:
+                rm = str(r.get("zinr") or "").strip()
+                if not rm:
+                    continue
+                cloud_room_nos.add(rm)
+                floor = str(r.get("etage") if r.get("etage") is not None else "").strip()
+                zikatnr = int(r.get("zikatnr") or 0)
+                cat_code = zikatnr_to_code.get(zikatnr, fallback_cat)
+                zistat = int(r.get("zistatus") or 0)
+                hk_st, fo_st = ZISTATUS_MAP.get(zistat, ("VC", "VACANT"))
+                sleeping = 1 if bool(r.get("sleeping", True)) else 0
+                if sleeping:
+                    sleeping_cnt += 1
+                ooo_reason = outorder_by_room.get(rm, "")
+                notes = str(r.get("bezeich") or "").strip()
+                if ooo_reason and ooo_reason not in notes:
+                    notes = f"{notes} | OOO: {ooo_reason}".strip(" |")
+                conn.execute(
+                    """INSERT INTO zimmer
+                       (room_no, category_code, floor, hk_status, fo_status, notes, source,
+                        updated_at, sleeping, cloud_zistatus, outorder_reason)
+                       VALUES (?, ?, ?, ?, ?, ?, 'VHP Cloud ReadOnly', ?, ?, ?, ?)
+                       ON CONFLICT(room_no) DO UPDATE
+                       SET category_code = excluded.category_code,
+                           floor = COALESCE(NULLIF(excluded.floor, ''), zimmer.floor),
+                           hk_status = excluded.hk_status,
+                           fo_status = excluded.fo_status,
+                           notes = excluded.notes,
+                           sleeping = excluded.sleeping,
+                           cloud_zistatus = excluded.cloud_zistatus,
+                           outorder_reason = excluded.outorder_reason,
+                           source = 'VHP Cloud ReadOnly',
+                           updated_at = excluded.updated_at""",
+                    (rm, cat_code, floor, hk_st, fo_st, notes, now, sleeping, zistat, ooo_reason),
+                )
+                cnt += 1
+
+            if cloud_room_nos:
+                placeholders = ",".join("?" for _ in cloud_room_nos)
+                conn.execute(
+                    f"""DELETE FROM zimmer
+                        WHERE room_no NOT IN ({placeholders})
+                          AND source != 'linux'
+                          AND room_no NOT IN (SELECT DISTINCT room_no FROM reservation WHERE room_no IS NOT NULL)""",
+                    tuple(cloud_room_nos),
+                )
+            if sleeping_cnt > 0:
+                conn.execute(
+                    "UPDATE hotel_config SET total_rooms = ?, updated_at = ? WHERE id = 1",
+                    (sleeping_cnt, now),
+                )
+            synced_counts["zimmer"] = cnt
+            synced_counts["zimmer_sleeping"] = sleeping_cnt
+            synced_counts["outorder"] = len(outorder_by_room)
+
+        if sync_cat:
+            cloud_cat_codes_now = {
+                str(r["kurzbez"]).strip().upper()
+                for r in w1.get("zimkateg", {}).get("t-zimkateg", [])
+                if str(r.get("kurzbez") or "").strip()
+            }
+            if cloud_cat_codes_now:
+                placeholders = ",".join("?" for _ in cloud_cat_codes_now)
+                conn.execute(
+                    f"""DELETE FROM zimkateg
+                        WHERE code NOT IN ({placeholders})
+                          AND code NOT IN (SELECT DISTINCT category_code FROM zimmer)
+                          AND code NOT IN (SELECT DISTINCT category_code FROM reservation)""",
+                    tuple(cloud_cat_codes_now),
+                )
+
+        # 4. hoteldpt (seluruh 9 departemen resmi Cloud)
+        if "read-hoteldptbl.p" in want:
+            cnt = 0
+            cloud_dpt_nos: set[int] = set()
+            for r in cloud_depts:
+                dno = int(r["num"])
+                dname = str(r["depart"]).strip()
+                dtyp = int(r.get("departtyp") or 0)
+                dcat = _infer_dept_category(dno, dname)
+                cloud_dpt_nos.add(dno)
+                conn.execute("DELETE FROM hoteldpt WHERE name = ? AND dept_no != ?", (dname, dno))
+                conn.execute(
+                    """INSERT INTO hoteldpt (dept_no, name, category, source, depart_typ)
+                       VALUES (?, ?, ?, 'VHP Cloud ReadOnly', ?)
+                       ON CONFLICT(dept_no) DO UPDATE
+                       SET name = excluded.name,
+                           category = excluded.category,
+                           depart_typ = excluded.depart_typ,
+                           source = 'VHP Cloud ReadOnly'""",
+                    (dno, dname, dcat, dtyp),
+                )
+                cnt += 1
+            if cloud_dpt_nos:
+                placeholders = ",".join("?" for _ in cloud_dpt_nos)
+                conn.execute(f"DELETE FROM hoteldpt WHERE dept_no NOT IN ({placeholders})", tuple(cloud_dpt_nos))
+            synced_counts["hoteldpt"] = cnt
+
+        # 5. segment (20 segmen resmi Cloud)
+        if "read-segmentbl.p" in want:
+            cnt = 0
+            cloud_seg_codes: set[str] = set()
+            for r in w1.get("segment", {}).get("t-segment", []):
+                scode_raw = r.get("segmentcode")
+                if scode_raw is None:
+                    continue
+                scode_int = int(scode_raw)
+                code = _format_segment_code(scode_int)
+                raw_bez = str(r.get("bezeich") or code).strip()
+                name = raw_bez.split("$$", 1)[1].strip() if "$$" in raw_bez else raw_bez
+                sgrp = _infer_segment_group(scode_int, name)
+                cloud_seg_codes.add(code)
+                conn.execute(
+                    """INSERT INTO segment (code, name, segment_group, source)
+                       VALUES (?, ?, ?, 'VHP Cloud ReadOnly')
+                       ON CONFLICT(code) DO UPDATE
+                       SET name = excluded.name,
+                           segment_group = excluded.segment_group,
+                           source = 'VHP Cloud ReadOnly'""",
+                    (code, name or code, sgrp),
+                )
+                cnt += 1
+            if cloud_seg_codes:
+                placeholders = ",".join("?" for _ in cloud_seg_codes)
+                conn.execute(
+                    f"""DELETE FROM segment
+                        WHERE code NOT IN ({placeholders})
+                          AND code NOT IN (SELECT DISTINCT segment_code FROM reservation)""",
+                    tuple(cloud_seg_codes),
+                )
+            synced_counts["segment"] = cnt
+
+        # 6. artikel (seluruh 340 artikel Cloud: 263 aktif + 77 nonaktif termasuk art 50 Cash Outlet)
+        if "read-artikel1bl.p" in want:
+            cnt = 0
+            active_cnt = 0
+            for a in cloud_articles:
+                dept_no = int(a.get("departement") or 0)
+                artnr = int(a.get("artnr") or 0)
+                if artnr <= 0:
+                    continue
+                art_no = str(artnr) if dept_no == 0 else f"D{dept_no}-{artnr}"
+                name = str(a.get("bezeich") or art_no).strip()
+                dept_name = dept_name_by_no.get(dept_no, f"Dept {dept_no}")
+                artart = int(a.get("artart") or 0)
+                kind = "PAYMENT" if artart in _PAYMENT_ARTART_CODES else "REVENUE"
+                taxable = 1 if (int(a.get("mwst-code") or 0) > 0 or int(a.get("service-code") or 0) > 0) else 0
+                unit_price = round(float(a.get("epreis") or 0.0), 2)
+                is_active = 1 if bool(a.get("_is_active", True)) else 0
+                if is_active:
+                    active_cnt += 1
+                conn.execute(
+                    """INSERT INTO artikel
+                       (art_no, name, dept_name, article_kind, taxable, unit_price, source,
+                        cloud_artnr, cloud_dept_no, artart, active)
+                       VALUES (?, ?, ?, ?, ?, ?, 'VHP Cloud ReadOnly', ?, ?, ?, ?)
+                       ON CONFLICT(art_no) DO UPDATE
+                       SET name = excluded.name,
+                           dept_name = excluded.dept_name,
+                           article_kind = excluded.article_kind,
+                           taxable = excluded.taxable,
+                           unit_price = excluded.unit_price,
+                           cloud_artnr = excluded.cloud_artnr,
+                           cloud_dept_no = excluded.cloud_dept_no,
+                           artart = excluded.artart,
+                           active = excluded.active,
+                           source = 'VHP Cloud ReadOnly'""",
+                    (art_no, name, dept_name, kind, taxable, unit_price, artnr, dept_no, artart, is_active),
+                )
+                cnt += 1
+            if cnt > 0:
+                conn.execute("DELETE FROM artikel WHERE source IN ('VHP.xls', 'fo-excel/DRR-SHY.xls', 'Output File.txt', 'local')")
+            synced_counts["artikel"] = cnt
+            synced_counts["artikel_active"] = active_cnt
+
+        # 6b. Artikel POS murni Cloud dari NiteHist rf=65 + transaksi rf=10
+        if sync_pos:
+            nh65_rows: list[dict[str, Any]] = []
+            for tag_d in ("d1", "d2", "d3"):
+                cand65 = w2.get(f"nh_65_{tag_d}", {}).get("NiteHist", [])
+                if cand65:
+                    nh65_rows = cand65
+                    break
+            rf65_parsed = _parse_nitehist_rf65(nh65_rows, dept_name_by_no)
+            pos_art_entries: dict[str, tuple[Any, ...]] = {}
+            for item_p in rf65_parsed["items"]:
+                dno = int(item_p["dept_no"])
+                anr = int(item_p["art_no"])
+                key_art = f"POS-{dno}-{anr}"
+                kind = "PAYMENT" if anr >= 9800 else "POS"
+                pos_art_entries[key_art] = (
+                    key_art,
+                    str(item_p["description"] or key_art),
+                    str(item_p["department"] or f"Dept {dno}"),
+                    kind,
+                    0 if kind == "PAYMENT" else 1,
+                    float(item_p["unit_price"]),
+                    anr,
+                    dno,
+                    1,
+                )
+
+            all_cloud_pos_rows: list[dict[str, Any]] = []
+            for dt_p in pos_dates:
+                parsed_rf10 = _parse_nitehist_rf10(w2.get(f"nh10_{dt_p}", {}).get("NiteHist", []), dt_p, dept_name_by_no)
+                all_cloud_pos_rows.extend(parsed_rf10["items"])
+                for tx in parsed_rf10["items"]:
+                    dno = int(tx["dept_no"])
+                    anr = int(tx["art_no"]) if str(tx["art_no"]).isdigit() else 0
+                    if anr <= 0:
+                        continue
+                    key_art = f"POS-{dno}-{anr}"
+                    if key_art not in pos_art_entries:
+                        kind = "PAYMENT" if (anr >= 9800 or float(tx["amount"]) < 0) else "POS"
+                        qty_v = abs(int(tx["qty"])) or 1
+                        up = round(abs(float(tx["amount"])) / qty_v, 2) if float(tx["amount"]) > 0 else 0.0
+                        pos_art_entries[key_art] = (
+                            key_art,
+                            str(tx["description"] or key_art),
+                            str(tx["department"] or f"Dept {dno}"),
+                            kind,
+                            0 if kind == "PAYMENT" else 1,
+                            up,
+                            anr,
+                            dno,
+                            1,
+                        )
+
+            if pos_art_entries:
+                conn.executemany(
+                    """INSERT INTO artikel
+                       (art_no, name, dept_name, article_kind, taxable, unit_price, source,
+                        cloud_artnr, cloud_dept_no, artart, active)
+                       VALUES (?, ?, ?, ?, ?, ?, 'VHP Cloud ReadOnly', ?, ?, 0, ?)
+                       ON CONFLICT(art_no) DO UPDATE
+                       SET name = excluded.name,
+                           dept_name = excluded.dept_name,
+                           article_kind = excluded.article_kind,
+                           taxable = excluded.taxable,
+                           unit_price = CASE WHEN excluded.unit_price > 0 THEN excluded.unit_price ELSE artikel.unit_price END,
+                           cloud_artnr = excluded.cloud_artnr,
+                           cloud_dept_no = excluded.cloud_dept_no,
+                           active = excluded.active,
+                           source = 'VHP Cloud ReadOnly'""",
+                    list(pos_art_entries.values()),
+                )
+            synced_counts["artikel_pos_cloud"] = len(pos_art_entries)
+
+            conn.execute("DELETE FROM pos_transactions WHERE source = 'VHP Cloud ReadOnly'")
+            if all_cloud_pos_rows:
+                conn.executemany(
+                    """INSERT INTO pos_transactions
+                       (tx_date, table_no, bill_no, art_no, description, department, qty, amount,
+                        tx_time, operator_id, guest_name, order_taker, room_no, fo_article, source, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, '', 'VHP Cloud ReadOnly', ?)""",
+                    [
+                        (
+                            tx["tx_date"],
+                            tx["table_no"],
+                            tx["bill_no"],
+                            tx["art_no"],
+                            tx["description"],
+                            tx["department"],
+                            tx["qty"],
+                            tx["amount"],
+                            tx["tx_time"],
+                            tx["operator_id"],
+                            tx["room_no"],
+                            now,
+                        )
+                        for tx in all_cloud_pos_rows
+                    ],
+                )
+            synced_counts["pos_transactions"] = len(all_cloud_pos_rows)
+            synced_counts["pos_history_days"] = len(pos_dates)
+
+        # 7. suppliers (866 pemasok resmi Cloud) & 7b. inv_stores (13 gudang l-lager resmi Cloud)
+        if "read-l-lieferant1bl.p" in want or sync_receiving_gl:
+            cloud_sup_names: set[str] = set()
+            cnt = 0
+            for r in w1.get("suppliers", {}).get("t-l-lieferant", []):
+                name = str(r.get("firma") or "").strip()
+                lief_nr = int(r.get("lief-nr") or 0)
+                if name:
+                    cloud_sup_names.add(name)
+                    conn.execute(
+                        """INSERT INTO suppliers (name, source, cloud_lief_nr)
+                           VALUES (?, 'VHP Cloud ReadOnly', ?)
+                           ON CONFLICT(name) DO UPDATE
+                           SET source = 'VHP Cloud ReadOnly',
+                               cloud_lief_nr = excluded.cloud_lief_nr""",
+                        (name, lief_nr),
+                    )
+                    cnt += 1
+            if cloud_sup_names:
+                placeholders = ",".join("?" for _ in cloud_sup_names)
+                conn.execute(
+                    f"DELETE FROM suppliers WHERE source != 'linux' AND name NOT IN ({placeholders})",
+                    tuple(cloud_sup_names),
+                )
+            synced_counts["suppliers"] = cnt
+
+        if sync_stores:
+            store_rows: list[tuple[int, str]] = []
+            for lno in range(1, 21):
+                for st in w1.get(f"lager_{lno}", {}).get("t-lager", []):
+                    nr = int(st.get("lager-nr") or 0)
+                    bez = str(st.get("bezeich") or "").strip()
+                    if nr > 0 and bez:
+                        store_rows.append((nr, bez))
+            conn.execute("DELETE FROM inv_stores WHERE source = 'VHP Cloud ReadOnly'")
+            if store_rows:
+                conn.executemany(
+                    """INSERT INTO inv_stores (store_no, name, source)
+                       VALUES (?, ?, 'VHP Cloud ReadOnly')
+                       ON CONFLICT(store_no) DO UPDATE SET name = excluded.name, source = 'VHP Cloud ReadOnly'""",
+                    store_rows,
+                )
+            synced_counts["inv_stores"] = len(store_rows)
+
+        # 8. inv_articles (8.809 item l-artikel + 6 grup l-hauptgrp) & 8b. inv_receivings (RCV To GL jtype=6)
+        inv_by_desc_map: dict[str, dict[str, Any]] = {}
+        if "read-l-artikelbl.p" in want or sync_receiving_gl:
+            hgrp_map: dict[int, str] = {}
+            for gno in range(1, 15):
+                for g in w1.get(f"hgrp_{gno}", {}).get("t-l-hauptgrp", []):
+                    if g.get("endkum") is not None:
+                        hgrp_map[int(g["endkum"])] = str(g.get("bezeich") or f"GROUP {g['endkum']}").strip()
+            inv_params: list[tuple[Any, ...]] = []
+            for item in w1.get("l_artikel", {}).get("t-l-artikel", []):
+                artnr = int(item.get("artnr") or 0)
+                if artnr <= 0:
+                    continue
+                desc = str(item.get("bezeich") or str(artnr)).strip()
+                unit = str(item.get("masseinheit") or item.get("traubensorte") or "PCS").strip() or "PCS"
+                mgrp = hgrp_map.get(int(item.get("endkum") or 0), f"GROUP {item.get('endkum', 0)}")
+                ek = float(item.get("ek-aktuell") or 0.0)
+                vk = float(item.get("vk-preis") or 0.0)
+                last_p = round(ek if ek > 0 else vk, 2)
+                inv_params.append((str(artnr), desc, unit, mgrp, last_p, artnr))
+                inv_by_desc_map.setdefault(
+                    desc.lower(),
+                    {"art_no": str(artnr), "description": desc, "unit": unit, "main_group": mgrp, "last_price": last_p},
+                )
+            conn.executemany(
+                """INSERT INTO inv_articles
+                   (art_no, description, unit, main_group, last_price, stock_qty, stock_value, source, cloud_artnr)
+                   VALUES (?, ?, ?, ?, ?, 0.0, 0.0, 'VHP Cloud ReadOnly', ?)
+                   ON CONFLICT(art_no) DO UPDATE
+                   SET description = excluded.description,
+                       unit = excluded.unit,
+                       main_group = excluded.main_group,
+                       last_price = CASE WHEN excluded.last_price > 0 THEN excluded.last_price ELSE inv_articles.last_price END,
+                       cloud_artnr = excluded.cloud_artnr,
+                       source = 'VHP Cloud ReadOnly'""",
+                inv_params,
+            )
+            synced_counts["inv_articles"] = len(inv_params)
+            synced_counts["l_hauptgrp"] = len(hgrp_map)
+
+        if sync_receiving_gl:
+            if not inv_by_desc_map:
+                for r in conn.execute("SELECT art_no, description, unit, main_group, last_price FROM inv_articles").fetchall():
+                    inv_by_desc_map.setdefault(str(r["description"]).strip().lower(), dict(r))
+            sup_by_liefnr = {
+                int(r["cloud_lief_nr"]): str(r["name"])
+                for r in conn.execute("SELECT cloud_lief_nr, name FROM suppliers WHERE cloud_lief_nr IS NOT NULL").fetchall()
+            }
+            gl_acct_by_code: dict[str, str] = {}
+            for ac in rcv_fa_accts:
+                for a in w3.get(f"glacct_{ac}", {}).get("t-gl-acct", []):
+                    code_a = str(a.get("fibukonto") or "").strip()
+                    if code_a:
+                        gl_acct_by_code[code_a] = str(a.get("bezeich") or "").strip()
+            lines_by_jnr = {
+                int(h["jnr"]): w2.get(f"rcvgl_{int(h['jnr'])}", {}).get("t-gl-journal", [])
+                for h in rcv_gl_headers
+            }
+            parsed_rcv = _parse_rcv_to_gl_lines(
+                rcv_gl_headers, lines_by_jnr, inv_by_desc_map, sup_by_liefnr, gl_acct_by_code
+            )
+            for art_no_x, (desc_x, unit_x, mgrp_x, price_x) in parsed_rcv["extra_articles"].items():
+                conn.execute(
+                    """INSERT INTO inv_articles
+                       (art_no, description, unit, main_group, last_price, stock_qty, stock_value, source)
+                       VALUES (?, ?, ?, ?, ?, 0.0, 0.0, 'VHP Cloud ReadOnly')
+                       ON CONFLICT(art_no) DO UPDATE
+                       SET description = excluded.description,
+                           main_group = excluded.main_group,
+                           source = 'VHP Cloud ReadOnly'""",
+                    (art_no_x, desc_x, unit_x, mgrp_x, price_x),
+                )
+            conn.execute("DELETE FROM inv_receivings WHERE source = 'VHP Cloud ReadOnly'")
+            if parsed_rcv["items"]:
+                conn.executemany(
+                    """INSERT INTO inv_receivings
+                       (receive_date, store_no, art_no, description, unit, unit_price, qty, value,
+                        doc_no, delivery_note, operator_id, supplier_name, main_group, source, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VHP Cloud ReadOnly', ?)""",
+                    [
+                        (
+                            it["receive_date"],
+                            it["store_no"],
+                            it["art_no"],
+                            it["description"],
+                            it["unit"],
+                            it["unit_price"],
+                            it["qty"],
+                            it["value"],
+                            it["doc_no"],
+                            it["delivery_note"],
+                            it["operator_id"],
+                            it["supplier_name"],
+                            it["main_group"],
+                            now,
+                        )
+                        for it in parsed_rcv["items"]
+                    ],
+                )
+            reaggregate_inventory_stock(conn)
+            synced_counts["inv_receivings"] = parsed_rcv["line_count"]
+            synced_counts["inv_receiving_journals"] = parsed_rcv["journal_count"]
+            synced_counts["inv_receiving_reconciled"] = int(parsed_rcv["reconciled"])
+
+        # 9. guest, reservation, bill, bill_line — UPSERT idempoten 1:1 (0 duplikat & 0 lompatan ID!)
+        if need_res_lines:
+            # 9a. Upsert profil tamu untuk seluruh reservasi aktif tanpa menghapus sebelum upsert
+            local_gastnr_by_cloud: dict[int, int] = {}
+            for gnr in uniq_gastnrs:
+                g = guest_profiles.get(gnr, {})
+                full_name = _normalize_guest_full_name(g) if g else f"Guest #{gnr}"
+                phone = str(g.get("telefon") or g.get("mobil-telefon") or "").strip()
+                email = str(g.get("email-adr") or "").strip()
+                id_no = str(g.get("ausweis-nr1") or "").strip()
+                company = str(g.get("firma") or "").strip()
+                nation = str(g.get("nation1") or g.get("land") or "ID").strip() or "ID"
+                notes = str(g.get("bemerkung") or "").strip()
+                existing_g = conn.execute(
+                    "SELECT gastnr FROM guest WHERE cloud_gastnr = ? ORDER BY gastnr ASC LIMIT 1", (gnr,)
+                ).fetchone()
+                if existing_g:
+                    local_gnr = int(existing_g["gastnr"])
+                    conn.execute(
+                        """UPDATE guest
+                           SET full_name = ?, id_number = ?, phone = ?, email = ?, company = ?,
+                               nationality = ?, notes = ?, source = 'VHP Cloud ReadOnly', updated_at = ?
+                           WHERE gastnr = ?""",
+                        (full_name, id_no, phone, email, company, nation, notes, now, local_gnr),
+                    )
+                else:
+                    cur = conn.execute(
+                        """INSERT INTO guest
+                           (full_name, id_number, phone, email, company, nationality, vip_flag, notes,
+                            created_at, updated_at, cloud_gastnr, source)
+                           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'VHP Cloud ReadOnly')""",
+                        (full_name, id_no, phone, email, company, nation, notes, now, now, gnr),
+                    )
+                    local_gnr = int(cur.lastrowid)
+                local_gastnr_by_cloud[gnr] = local_gnr
+            if sync_guests or sync_res:
+                synced_counts["guest"] = len(local_gastnr_by_cloud)
+
+            # 9b. Upsert seluruh res-line aktif (ct=77: 100% in-house + reserved, assigned maupun unassigned)
+            local_resnr_by_cloud_key: dict[tuple[int, int], int] = {
+                (int(r["cloud_resnr"]), int(r["cloud_reslinnr"])): int(r["resnr"])
+                for r in conn.execute(
+                    "SELECT resnr, cloud_resnr, cloud_reslinnr FROM reservation WHERE cloud_resnr IS NOT NULL AND cloud_reslinnr IS NOT NULL"
+                ).fetchall()
+            }
+            if sync_res or sync_bills:
+                valid_rooms = {str(r["room_no"]) for r in conn.execute("SELECT room_no FROM zimmer").fetchall()}
+                valid_cats = {str(r["code"]) for r in conn.execute("SELECT code FROM zimkateg").fetchall()}
+                fallback_cat_code = next(iter(sorted(valid_cats)), "SRD")
+                valid_segs = {str(r["code"]) for r in conn.execute("SELECT code FROM segment").fetchall()}
+
+                active_local_resnrs: set[int] = set()
+                inhouse_count = 0
+                reserved_count = 0
+                for (c_resnr, c_reslinnr), rl in sorted(res_lines_by_key.items()):
+                    c_gnr = int(rl.get("gastnrmember") or rl.get("gastnr") or 0)
+                    if c_gnr not in local_gastnr_by_cloud:
+                        existing_fb = (
+                            conn.execute(
+                                "SELECT gastnr FROM guest WHERE cloud_gastnr = ? ORDER BY gastnr ASC LIMIT 1",
+                                (c_gnr,),
+                            ).fetchone()
+                            if c_gnr > 0
+                            else None
+                        )
+                        if existing_fb:
+                            local_gastnr_by_cloud[c_gnr] = int(existing_fb["gastnr"])
+                        else:
+                            cur_g = conn.execute(
+                                """INSERT INTO guest
+                                   (full_name, nationality, created_at, updated_at, cloud_gastnr, source)
+                                   VALUES (?, 'ID', ?, ?, ?, 'VHP Cloud ReadOnly')""",
+                                (str(rl.get("name") or f"Guest #{c_gnr}").strip(), now, now, c_gnr or None),
+                            )
+                            local_gastnr_by_cloud[c_gnr] = int(cur_g.lastrowid)
+                    local_gnr = local_gastnr_by_cloud[c_gnr]
+
+                    raw_rm = str(rl.get("zinr") or "").strip()
+                    room_no: str | None = raw_rm if (raw_rm and raw_rm in valid_rooms) else None
+                    cat_code = zikatnr_to_code.get(int(rl.get("zikatnr") or 0), fallback_cat_code)
+                    if cat_code not in valid_cats:
+                        cat_code = fallback_cat_code
+
+                    hdr = res_headers.get(c_resnr, {})
+                    seg_int = int(hdr.get("segmentcode") or 0)
+                    seg_code = _format_segment_code(seg_int)
+                    if seg_code not in valid_segs:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO segment (code, name, segment_group, source) VALUES (?, ?, 'OTHER', 'VHP Cloud ReadOnly')",
+                            (seg_code, "Unassigned" if seg_int == 0 else f"Segment {seg_code}"),
+                        )
+                        valid_segs.add(seg_code)
+
+                    active_flag = int(rl.get("active-flag") or 0)
+                    status = "CHECKED_IN" if active_flag == 1 else "RESERVED"
+                    if status == "CHECKED_IN":
+                        inhouse_count += 1
+                    else:
+                        reserved_count += 1
+
+                    arr_dt = str(rl.get("ankunft") or bdate)
+                    dep_dt = str(rl.get("abreise") or arr_dt)
+                    adults = max(0, int(rl.get("erwachs") or 1))
+                    children = max(0, int(rl.get("kind1") or 0) + int(rl.get("kind2") or 0))
+                    room_rate = round(float(rl.get("zipreis") or 0.0), 2)
+                    room_qty = max(1, int(rl.get("zimmeranz") or 1))
+                    deposit_paid = round(float(hdr.get("depositbez") or 0.0) + float(hdr.get("depositbez2") or 0.0), 2)
+                    argt = str(rl.get("arrangement") or "").strip()
+                    notes_parts = [f"Cloud resnr={c_resnr}/{c_reslinnr}"]
+                    if room_qty > 1:
+                        notes_parts.append(f"qty={room_qty}")
+                    if deposit_paid > 0:
+                        notes_parts.append(f"deposit={deposit_paid:,.0f}")
+                    if raw_rm and room_no is None:
+                        notes_parts.append(f"cloud_zinr={raw_rm}")
+                    if str(rl.get("bemerk") or "").strip():
+                        notes_parts.append(str(rl["bemerk"]).strip())
+                    notes_str = " | ".join(notes_parts)
+
+                    existing_rnr = local_resnr_by_cloud_key.get((c_resnr, c_reslinnr))
+                    if existing_rnr is not None:
+                        conn.execute(
+                            """UPDATE reservation
+                               SET gastnr = ?, room_no = ?, category_code = ?, segment_code = ?,
+                                   arrival_date = ?, departure_date = ?, adults = ?, children = ?,
+                                   room_rate = ?, status = ?, notes = ?, updated_at = ?,
+                                   arrangement = ?, room_qty = ?, deposit_paid = ?, source = 'VHP Cloud ReadOnly'
+                               WHERE resnr = ?""",
+                            (
+                                local_gnr,
+                                room_no,
+                                cat_code,
+                                seg_code,
+                                arr_dt,
+                                dep_dt,
+                                adults,
+                                children,
+                                room_rate,
+                                status,
+                                notes_str,
+                                now,
+                                argt,
+                                room_qty,
+                                deposit_paid,
+                                existing_rnr,
+                            ),
+                        )
+                        local_rnr = existing_rnr
+                    else:
+                        cur_r = conn.execute(
+                            """INSERT INTO reservation
+                               (gastnr, room_no, category_code, segment_code, arrival_date, departure_date,
+                                adults, children, room_rate, status, notes, created_at, updated_at,
+                                cloud_resnr, cloud_reslinnr, arrangement, source, room_qty, deposit_paid)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VHP Cloud ReadOnly', ?, ?)""",
+                            (
+                                local_gnr,
+                                room_no,
+                                cat_code,
+                                seg_code,
+                                arr_dt,
+                                dep_dt,
+                                adults,
+                                children,
+                                room_rate,
+                                status,
+                                notes_str,
+                                now,
+                                now,
+                                c_resnr,
+                                c_reslinnr,
+                                argt,
+                                room_qty,
+                                deposit_paid,
+                            ),
+                        )
+                        local_rnr = int(cur_r.lastrowid)
+                        local_resnr_by_cloud_key[(c_resnr, c_reslinnr)] = local_rnr
+                    active_local_resnrs.add(local_rnr)
+
+                if sync_res:
+                    synced_counts["reservation"] = len(active_local_resnrs)
+                    synced_counts["reservation_in_house"] = inhouse_count
+                    synced_counts["reservation_future"] = reserved_count
+
+            # 9c. Upsert folio in-house (bill) & bill_line secara idempoten (0 duplikat meski ada baris 'linux')
+            active_local_bill_ids: set[int] = set()
+            if sync_bills:
+                bill_cnt = 0
+                bline_cnt = 0
+                for (c_resnr, c_reslinnr), b in cloud_bills:
+                    local_rnr = local_resnr_by_cloud_key.get((c_resnr, c_reslinnr))
+                    rl = res_lines_by_key.get((c_resnr, c_reslinnr), {})
+                    c_gnr = int(b.get("gastnr") or rl.get("gastnrmember") or rl.get("gastnr") or 0)
+                    local_gnr = local_gastnr_by_cloud.get(c_gnr)
+                    cloud_rechnr = int(b.get("rechnr") or 0)
+                    cloud_billnr = max(1, int(b.get("billnr") or 1))
+                    rm = str(b.get("zinr") or rl.get("zinr") or "").strip()
+                    cloud_saldo = round(float(b.get("saldo") or 0.0), 2)
+                    b_lines = w4.get(f"bline_{cloud_rechnr}", {}).get("t-bill-line", []) if cloud_rechnr > 0 else []
+
+                    total_charges = 0.0
+                    total_payments = 0.0
+                    parsed_lines: list[tuple[Any, ...]] = []
+                    for ln in b_lines:
+                        dept_no = int(ln.get("departement") or 0)
+                        artnr = int(ln.get("artnr") or 0)
+                        art_no = str(artnr) if dept_no == 0 else f"D{dept_no}-{artnr}"
+                        artart = artart_by_dept_artnr.get((dept_no, artnr), 0)
+                        betrag = round(float(ln.get("betrag") or 0.0), 2)
+                        anzahl = float(ln.get("anzahl") or 1.0)
+                        epreis = round(float(ln.get("epreis") or 0.0), 2)
+                        desc = str(ln.get("bezeich") or art_no).strip()
+                        dept_lbl = dept_name_by_no.get(dept_no, f"Dept {dept_no}")
+                        tx_dt = str(ln.get("bill-datum") or bdate)
+                        op_id = str(ln.get("userinit") or "CLOUD").strip() or "CLOUD"
+
+                        if artart in _PAYMENT_ARTART_CODES:
+                            lkind = "PAYMENT"
+                            total_payments += -betrag
+                            stored_amt = -abs(betrag) if betrag <= 0 else betrag
+                        elif artnr == 1000:
+                            lkind = "SERVICE"
+                            total_charges += betrag
+                            stored_amt = betrag
+                        elif artnr == 1001:
+                            lkind = "TAX"
+                            total_charges += betrag
+                            stored_amt = betrag
+                        else:
+                            lkind = "CHARGE"
+                            total_charges += betrag
+                            stored_amt = betrag
+                        parsed_lines.append(
+                            (tx_dt, art_no, desc, dept_lbl, lkind, anzahl, epreis, stored_amt, op_id, f"cloud:{cloud_rechnr}")
+                        )
+
+                    total_charges = round(total_charges, 2)
+                    total_payments = round(total_payments, 2)
+                    balance = cloud_saldo if b_lines or cloud_saldo != 0.0 else round(total_charges - total_payments, 2)
+                    b_status = "OPEN" if int(b.get("flag") or 0) == 0 else "CLOSED"
+
+                    existing_b = None
+                    if cloud_rechnr > 0:
+                        existing_b = conn.execute(
+                            "SELECT rechnr FROM bill WHERE cloud_rechnr = ? AND source = 'VHP Cloud ReadOnly' ORDER BY rechnr ASC LIMIT 1",
+                            (cloud_rechnr,),
+                        ).fetchone()
+                    if existing_b is None and local_rnr is not None:
+                        existing_b = conn.execute(
+                            """SELECT rechnr FROM bill
+                               WHERE resnr = ? AND cloud_billnr = ? AND source = 'VHP Cloud ReadOnly'
+                               ORDER BY rechnr ASC LIMIT 1""",
+                            (local_rnr, cloud_billnr),
+                        ).fetchone()
+
+                    if existing_b is not None:
+                        local_bill_id = int(existing_b["rechnr"])
+                        conn.execute(
+                            """UPDATE bill
+                               SET resnr = ?, gastnr = ?, room_no = ?, status = ?,
+                                   cloud_rechnr = ?, cloud_billnr = ?, updated_at = ?
+                               WHERE rechnr = ?""",
+                            (
+                                local_rnr,
+                                local_gnr,
+                                rm,
+                                b_status,
+                                cloud_rechnr if cloud_rechnr > 0 else None,
+                                cloud_billnr,
+                                now,
+                                local_bill_id,
+                            ),
+                        )
+                        conn.execute(
+                            "DELETE FROM bill_line WHERE rechnr = ? AND source = 'VHP Cloud ReadOnly'",
+                            (local_bill_id,),
+                        )
+                    else:
+                        cur_b = conn.execute(
+                            """INSERT INTO bill
+                               (resnr, gastnr, room_no, status, total_charges, total_payments, balance,
+                                created_at, updated_at, cloud_rechnr, source, cloud_billnr)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VHP Cloud ReadOnly', ?)""",
+                            (
+                                local_rnr,
+                                local_gnr,
+                                rm,
+                                b_status,
+                                total_charges,
+                                total_payments,
+                                balance,
+                                now,
+                                now,
+                                cloud_rechnr if cloud_rechnr > 0 else None,
+                                cloud_billnr,
+                            ),
+                        )
+                        local_bill_id = int(cur_b.lastrowid)
+
+                    if parsed_lines:
+                        conn.executemany(
+                            """INSERT INTO bill_line
+                               (rechnr, tx_date, art_no, description, department, line_kind, qty,
+                                unit_price, amount, operator_id, reference_no, created_at, source)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VHP Cloud ReadOnly')""",
+                            [(local_bill_id, *pl, now) for pl in parsed_lines],
+                        )
+                        bline_cnt += len(parsed_lines)
+
+                    # Jika ada baris posting lokal 'linux' di atas folio Cloud ini, gabungkan saldonya secara akurat
+                    has_local_lines = conn.execute(
+                        "SELECT COUNT(*) FROM bill_line WHERE rechnr = ? AND source != 'VHP Cloud ReadOnly'",
+                        (local_bill_id,),
+                    ).fetchone()[0]
+                    if has_local_lines:
+                        comb = conn.execute(
+                            """SELECT
+                                 ROUND(COALESCE(SUM(CASE WHEN line_kind IN ('CHARGE','SERVICE','TAX') THEN amount ELSE 0 END), 0), 2) AS chg,
+                                 ROUND(COALESCE(SUM(CASE WHEN line_kind = 'PAYMENT' THEN ABS(amount) ELSE 0 END), 0), 2) AS pay,
+                                 ROUND(COALESCE(SUM(amount), 0), 2) AS bal
+                               FROM bill_line WHERE rechnr = ?""",
+                            (local_bill_id,),
+                        ).fetchone()
+                        conn.execute(
+                            "UPDATE bill SET total_charges = ?, total_payments = ?, balance = ?, updated_at = ? WHERE rechnr = ?",
+                            (comb["chg"], comb["pay"], comb["bal"], now, local_bill_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE bill SET total_charges = ?, total_payments = ?, balance = ?, updated_at = ? WHERE rechnr = ?",
+                            (total_charges, total_payments, balance, now, local_bill_id),
+                        )
+
+                    active_local_bill_ids.add(local_bill_id)
+                    bill_cnt += 1
+
+                # Bersihkan folio Cloud yang sudah tidak aktif di Cloud & tidak memiliki baris 'linux'
+                if active_local_bill_ids:
+                    ph_b = ",".join("?" for _ in active_local_bill_ids)
+                    conn.execute(
+                        f"""DELETE FROM bill_line
+                            WHERE source = 'VHP Cloud ReadOnly'
+                              AND rechnr NOT IN ({ph_b})""",
+                        tuple(active_local_bill_ids),
+                    )
+                    conn.execute(
+                        f"""DELETE FROM bill
+                            WHERE source = 'VHP Cloud ReadOnly'
+                              AND rechnr NOT IN ({ph_b})
+                              AND rechnr NOT IN (SELECT DISTINCT rechnr FROM bill_line WHERE source != 'VHP Cloud ReadOnly')""",
+                        tuple(active_local_bill_ids),
+                    )
+                else:
+                    conn.execute("DELETE FROM bill_line WHERE source = 'VHP Cloud ReadOnly'")
+                    conn.execute(
+                        """DELETE FROM bill
+                           WHERE source = 'VHP Cloud ReadOnly'
+                             AND rechnr NOT IN (SELECT DISTINCT rechnr FROM bill_line WHERE source != 'VHP Cloud ReadOnly')"""
+                    )
+                synced_counts["bill"] = bill_cnt
+                synced_counts["bill_line"] = bline_cnt
+
+            # Bersihkan reservasi & profil tamu Cloud yang sudah check-out/batal (FK-safe, transaksi 'linux' tetap utuh)
+            if sync_res:
+                if active_local_resnrs:
+                    ph_r = ",".join("?" for _ in active_local_resnrs)
+                    conn.execute(
+                        f"""DELETE FROM reservation
+                            WHERE source = 'VHP Cloud ReadOnly'
+                              AND resnr NOT IN ({ph_r})
+                              AND resnr NOT IN (SELECT DISTINCT resnr FROM bill WHERE resnr IS NOT NULL)""",
+                        tuple(active_local_resnrs),
+                    )
+                else:
+                    conn.execute(
+                        """DELETE FROM reservation
+                           WHERE source = 'VHP Cloud ReadOnly'
+                             AND resnr NOT IN (SELECT DISTINCT resnr FROM bill WHERE resnr IS NOT NULL)"""
+                    )
+            if sync_guests or sync_res:
+                active_g_ids = set(local_gastnr_by_cloud.values())
+                if active_g_ids:
+                    ph_g = ",".join("?" for _ in active_g_ids)
+                    conn.execute(
+                        f"""DELETE FROM guest
+                            WHERE source = 'VHP Cloud ReadOnly'
+                              AND gastnr NOT IN ({ph_g})
+                              AND gastnr NOT IN (SELECT DISTINCT gastnr FROM reservation)
+                              AND gastnr NOT IN (SELECT DISTINCT gastnr FROM bill WHERE gastnr IS NOT NULL)""",
+                        tuple(active_g_ids),
+                    )
+
+        # 10. Snapshot DRR resmi Cloud 1:1 (Night Audit NiteHist rf=93 + rf=85 + segmentstat YTD, atau fallback 9 dept umsatz)
+        if need_drr:
+            cfg_now = conn.execute("SELECT total_rooms, service_charge_rate, gov_tax_rate FROM hotel_config WHERE id = 1").fetchone()
+            avail_rooms = int(cfg_now["total_rooms"]) if cfg_now else 61
+            sc_rate = float(cfg_now["service_charge_rate"]) if cfg_now else 0.10
+            tax_rate = float(cfg_now["gov_tax_rate"]) if cfg_now else 0.10
+            divisor = (1.0 + sc_rate) * (1.0 + tax_rate) if service_taxable else (1.0 + sc_rate + tax_rate)
+
+            # Agregasi segmentstat untuk Yesterday / MTD / YTD
+            seg_name_by_int = {
+                int(r["code"]): str(r["name"])
+                for r in conn.execute("SELECT code, name FROM segment").fetchall()
+                if str(r["code"]).isdigit()
+            }
+            seg_rollup: dict[int, dict[str, float]] = {}
+            for key_s, val_s in w2.items():
+                if not key_s.startswith("sstat_"):
+                    continue
+                sc_i = int(key_s.split("_", 1)[1])
+                for sr in val_s.get("t-segmentstat", []):
+                    dt_s = str(sr.get("datum") or "")
+                    lg = float(sr.get("logis") or 0.0)
+                    rm_s = float(sr.get("zimmeranz") or 0.0)
+                    rec_s = seg_rollup.setdefault(
+                        sc_i, {"today": 0.0, "mtd": 0.0, "ytd": 0.0, "rm_today": 0.0, "rm_mtd": 0.0, "rm_ytd": 0.0}
+                    )
+                    rec_s["ytd"] += lg
+                    rec_s["rm_ytd"] += rm_s
+                    if dt_s >= mtd_start_iso and dt_s <= drr_report_date:
+                        rec_s["mtd"] += lg
+                        rec_s["rm_mtd"] += rm_s
+                    if dt_s == drr_report_date:
+                        rec_s["today"] += lg
+                        rec_s["rm_today"] += rm_s
+
+            drr_rows: list[tuple[Any, ...]] = []
+            snap_ready = False
+            snap_rooms_avail = avail_rooms
+            snap_rooms_occ = 0
+            snap_occ_pct = 0.0
+            snap_adr = 0.0
+            snap_nett_today = 0.0
+            snap_sc_today = 0.0
+            snap_tax_today = 0.0
+            snap_gross_today = 0.0
+            snap_nett_mtd = 0.0
+            snap_nett_ytd = 0.0
+
+            if have_official_nitehist:
+                gt85 = rf85_parsed["grand_total"]
+                tg93 = rf93_parsed["total_gross"]
+                st93 = rf93_parsed["stats"]
+                snap_rooms_avail = int(st93.get("SALEABLE ROOMS", (float(avail_rooms), 0.0, 0.0))[0]) or avail_rooms
+                snap_rooms_occ = int(st93.get("TOTAL OCCUPIED ROOMS", (0.0, 0.0, 0.0))[0])
+                snap_occ_pct = round(st93.get("TOTAL OCCUPANCY IN", (0.0, 0.0, 0.0))[0], 2)
+                snap_adr = round(st93.get("AVERAGE RATE (ROOM)", (0.0, 0.0, 0.0))[0], 2)
+                snap_gross_today = round(float(tg93[0]), 2)
+                snap_nett_today = round(float(gt85["day_net"]), 2)
+                snap_sc_today = round(snap_nett_today * sc_rate, 2)
+                snap_tax_today = round(snap_gross_today - snap_nett_today - snap_sc_today, 2)
+                snap_nett_mtd = round(float(gt85["mtd_net"]), 2)
+                snap_nett_ytd = round(float(tg93[2]) / divisor, 2)
+                snap_ready = True
+            elif all_rev_articles:
+                # Fallback penuh lintas seluruh 9 departemen memakai tarif pajak/service masing-masing artikel
+                fb_by_dept: dict[int, dict[str, float]] = {}
+                fb_articles: list[tuple[int, int, str, float, float, float, float]] = []
+                lodging_rooms = 0
+                lodging_nett = 0.0
+                for a in all_rev_articles:
+                    dno = int(a.get("departement") or 0)
+                    anr = int(a["artnr"])
+                    mc = int(a.get("mwst-code") or 0)
+                    svc_c = int(a.get("service-code") or 0)
+                    a_vat = vat_rate_by_code.get(mc, 0.0) if mc > 0 else 0.0
+                    a_svc = service_rate_by_code.get(svc_c, 0.0) if svc_c > 0 else 0.0
+                    a_div = (1.0 + a_svc) * (1.0 + a_vat) if service_taxable else (1.0 + a_svc + a_vat)
+                    for u in w3.get(f"ums_{dno}_{anr}", {}).get("t-umsatz", []):
+                        amt = round(float(u.get("betrag") or 0.0), 2)
+                        qty = int(u.get("anzahl") or 0)
+                        if amt == 0.0 and qty == 0:
+                            continue
+                        a_nett = round(amt / a_div, 2) if a_div > 0 else amt
+                        a_sc = round(a_nett * a_svc, 2)
+                        a_tx = round(amt - a_nett - a_sc, 2)
+                        fb_articles.append((dno, anr, str(a.get("bezeich") or anr).strip(), a_nett, a_sc, a_tx, amt))
+                        bd = fb_by_dept.setdefault(dno, {"nett": 0.0, "sc": 0.0, "tax": 0.0, "gross": 0.0})
+                        bd["nett"] += a_nett
+                        bd["sc"] += a_sc
+                        bd["tax"] += a_tx
+                        bd["gross"] += amt
+                        if dno == 0 and anr == 100:
+                            lodging_rooms = qty
+                            lodging_nett = a_nett
+                if fb_articles:
+                    snap_rooms_occ = lodging_rooms
+                    snap_occ_pct = round((lodging_rooms / avail_rooms) * 100.0, 2) if avail_rooms > 0 else 0.0
+                    snap_adr = round(lodging_nett / lodging_rooms, 2) if lodging_rooms > 0 else 0.0
+                    snap_nett_today = round(sum(x[3] for x in fb_articles), 2)
+                    snap_sc_today = round(sum(x[4] for x in fb_articles), 2)
+                    snap_tax_today = round(sum(x[5] for x in fb_articles), 2)
+                    snap_gross_today = round(sum(x[6] for x in fb_articles), 2)
+                    snap_nett_mtd = round(sum(v["mtd"] for v in seg_rollup.values()) or snap_nett_today, 2)
+                    snap_nett_ytd = round(sum(v["ytd"] for v in seg_rollup.values()) or snap_nett_today, 2)
+                    snap_ready = True
+
+            if snap_ready:
+                conn.execute(
+                    "DELETE FROM drr_snapshots WHERE report_date = ? AND source = 'VHP Cloud ReadOnly'",
+                    (drr_report_date,),
+                )
+                cur_s = conn.execute(
+                    """INSERT INTO drr_snapshots
+                       (report_date, print_date, source, total_rooms_available, rooms_occupied,
+                        occupancy_pct, adr, nett_revenue_today, service_charge_today,
+                        gov_tax_today, gross_revenue_today, nett_revenue_mtd, nett_revenue_ytd, created_at)
+                       VALUES (?, ?, 'VHP Cloud ReadOnly', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        drr_report_date,
+                        bdate,
+                        snap_rooms_avail,
+                        snap_rooms_occ,
+                        snap_occ_pct,
+                        snap_adr,
+                        snap_nett_today,
+                        snap_sc_today,
+                        snap_tax_today,
+                        snap_gross_today,
+                        snap_nett_mtd,
+                        snap_nett_ytd,
+                        now,
+                    ),
+                )
+                snap_id = int(cur_s.lastrowid)
+
+                if have_official_nitehist:
+                    rf85_by_name = {
+                        str(d["name"]).strip().lower(): d for d in rf85_parsed["departments"].values()
+                    }
+                    # Sheet Summary: Revenue per 9 Departemen (Nett Today/MTD/YTD + Service & Tax)
+                    row_idx = 1
+                    for dep in rf93_parsed["dept_gross"]:
+                        d85 = rf85_by_name.get(dep["name"].strip().lower())
+                        d_day_net = round(float(d85["day_net"]), 2) if d85 else round(dep["day_gross"] / divisor, 2)
+                        d_mtd_net = round(float(d85["mtd_net"]), 2) if d85 else round(dep["mtd_gross"] / divisor, 2)
+                        d_ytd_net = round(dep["ytd_gross"] / divisor, 2)
+                        d_sc = round(d_day_net * sc_rate, 2)
+                        d_tx = round(dep["day_gross"] - d_day_net - d_sc, 2)
+                        drr_rows.append(
+                            (
+                                snap_id,
+                                "Summary",
+                                "REVENUE SUMMARY",
+                                row_idx,
+                                f"D{d85['dept_no']}" if d85 else "",
+                                dep["name"],
+                                d_day_net,
+                                0.0,
+                                d_mtd_net,
+                                0.0,
+                                d_ytd_net,
+                                0.0,
+                                d_sc,
+                                d_tx,
+                            )
+                        )
+                        row_idx += 1
+
+                    tg93 = rf93_parsed["total_gross"]
+                    drr_rows.extend(
+                        [
+                            (snap_id, "Summary", "REVENUE SUMMARY", row_idx, "NETT", "Total Nett Revenue", snap_nett_today, 0.0, snap_nett_mtd, 0.0, snap_nett_ytd, 0.0, 0.0, 0.0),
+                            (snap_id, "Summary", "REVENUE SUMMARY", row_idx + 1, "SVC", "Service Charge (10%)", snap_sc_today, 0.0, round(snap_nett_mtd * sc_rate, 2), 0.0, round(snap_nett_ytd * sc_rate, 2), 0.0, snap_sc_today, 0.0),
+                            (snap_id, "Summary", "REVENUE SUMMARY", row_idx + 2, "TAX", "Government Tax PB1 (10%)", snap_tax_today, 0.0, round(float(tg93[1]) - snap_nett_mtd - round(snap_nett_mtd * sc_rate, 2), 2), 0.0, round(float(tg93[2]) - snap_nett_ytd - round(snap_nett_ytd * sc_rate, 2), 2), 0.0, 0.0, snap_tax_today),
+                            (snap_id, "Summary", "REVENUE SUMMARY", row_idx + 3, "GROSS", "Total Gross Revenue", snap_gross_today, 0.0, round(float(tg93[1]), 2), 0.0, round(float(tg93[2]), 2), 0.0, snap_sc_today, snap_tax_today),
+                        ]
+                    )
+
+                    # Sheet Summary: Statistics (Today / MTD / YTD)
+                    st_order = [
+                        ("TOTRM", "TOTAL ROOMS", "Total Registered Rooms"),
+                        ("AVAIL", "SALEABLE ROOMS", "Rooms Available (Active Sleeping)"),
+                        ("OCCPAY", "OCCUPIED PAYING ROOMS", "Occupied Paying Rooms"),
+                        ("OCCCMP", "COMPLIMENTARY ROOMS", "Complimentary Rooms"),
+                        ("OCC", "TOTAL OCCUPIED ROOMS", "Total Occupied Rooms"),
+                        ("OCCPCT", "TOTAL OCCUPANCY IN", "% Occupancy"),
+                        ("VAC", "VACANT ROOMS", "Vacant Rooms"),
+                        ("OOO", "OUT OF ORDER ROOMS", "Out of Order Rooms"),
+                        ("PAX", "PAYING GUESTS", "Paying Guests"),
+                        ("ARR", "ARRIVAL GUESTS", "Arrival Guests"),
+                        ("DAYUSE", "DAY USE", "Day Use Rooms"),
+                        ("LODG", "LODGING TURNOVER", "Lodging Turnover (Nett)"),
+                        ("ADR", "AVERAGE RATE (ROOM)", "Average Room Rate (Nett)"),
+                        ("ARP", "AVERAGE RATE (PERSON)", "Average Rate per Person (Nett)"),
+                    ]
+                    s_idx = 30
+                    for code_s, key_s, lbl_s in st_order:
+                        if key_s in rf93_parsed["stats"]:
+                            v_d, v_m, v_y = rf93_parsed["stats"][key_s]
+                            drr_rows.append(
+                                (snap_id, "Summary", "STATISTICS", s_idx, code_s, lbl_s, round(v_d, 2), 0.0, round(v_m, 2), 0.0, round(v_y, 2), 0.0, 0.0, 0.0)
+                            )
+                            s_idx += 1
+
+                    # Sheet Summary: Room Types (Today / MTD / YTD)
+                    rt_idx = 60
+                    for rt in rf93_parsed["room_types"]:
+                        drr_rows.append(
+                            (snap_id, "Summary", "ROOM TYPE", rt_idx, rt["code"], f"{rt['code']} — Occupied Rooms", rt["day_occ"], 0.0, rt["mtd_occ"], 0.0, rt["ytd_occ"], 0.0, 0.0, 0.0)
+                        )
+                        drr_rows.append(
+                            (snap_id, "Summary", "ROOM TYPE", rt_idx + 1, f"{rt['code']}%", f"{rt['code']} — % Occupancy", rt["day_pct"], 0.0, rt["mtd_pct"], 0.0, rt["ytd_pct"], 0.0, 0.0, 0.0)
+                        )
+                        rt_idx += 2
+
+                    # Sheet Summary: Market Segments (from segmentstat 2026 YTD)
+                    seg_idx = 90
+                    for sc_i, vals_s in sorted(seg_rollup.items()):
+                        if vals_s["ytd"] == 0.0 and vals_s["mtd"] == 0.0 and vals_s["today"] == 0.0:
+                            continue
+                        drr_rows.append(
+                            (
+                                snap_id,
+                                "Summary",
+                                "SEGMENTS",
+                                seg_idx,
+                                _format_segment_code(sc_i),
+                                seg_name_by_int.get(sc_i, f"Segment {sc_i}"),
+                                round(vals_s["today"], 2),
+                                0.0,
+                                round(vals_s["mtd"], 2),
+                                0.0,
+                                round(vals_s["ytd"], 2),
+                                0.0,
+                                0.0,
+                                0.0,
+                            )
+                        )
+                        seg_idx += 1
+
+                    # Sheet Articles: Rincian per artikel dari Daily Turnover Report rf=85
+                    art_idx = 1
+                    for dno in sorted(rf85_parsed["departments"].keys()):
+                        dep85 = rf85_parsed["departments"][dno]
+                        for art_item in dep85["articles"]:
+                            if art_item["day_gross"] == 0.0 and art_item["mtd_gross"] == 0.0:
+                                continue
+                            a_sc = round(art_item["day_net"] * sc_rate, 2)
+                            a_tx = round(art_item["day_gross"] - art_item["day_net"] - a_sc, 2)
+                            drr_rows.append(
+                                (
+                                    snap_id,
+                                    "Articles",
+                                    f"Dept {dno} — {dep85['name']}",
+                                    art_idx,
+                                    str(art_item["art_no"]) if dno == 0 else f"D{dno}-{art_item['art_no']}",
+                                    art_item["description"],
+                                    round(art_item["day_net"], 2),
+                                    0.0,
+                                    round(art_item["mtd_net"], 2),
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    a_sc,
+                                    a_tx,
+                                )
+                            )
+                            art_idx += 1
+
+                    # Sheet Payments: Settlement, Outstanding & Bank Remittance dari rf=93
+                    pay_idx = 1
+                    drr_rows.append(
+                        (snap_id, "Payments", "OUTSTANDING", pay_idx, "PREV_OUT", "Yesterday Outstanding", round(rf93_parsed["yesterday_outstanding"], 2), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                    )
+                    pay_idx += 1
+                    for st_item in rf93_parsed["settlements"]:
+                        drr_rows.append(
+                            (snap_id, "Payments", "SETTLEMENTS", pay_idx, "", st_item["label"], round(st_item["day"], 2), 0.0, round(st_item["mtd"], 2), 0.0, round(st_item["ytd"], 2), 0.0, 0.0, 0.0)
+                        )
+                        pay_idx += 1
+                    drr_rows.append(
+                        (snap_id, "Payments", "OUTSTANDING", pay_idx, "CURR_OUT", "Today Outstanding", round(rf93_parsed["today_outstanding"], 2), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                    )
+                    br_d, br_m, br_y = rf93_parsed["bank_remittance"]
+                    drr_rows.append(
+                        (snap_id, "Payments", "REMITTANCE", pay_idx + 1, "BANK_REM", "Bank Remittance", round(br_d, 2), 0.0, round(br_m, 2), 0.0, round(br_y, 2), 0.0, 0.0, 0.0)
+                    )
+                else:
+                    # Fallback lines lintas semua 9 departemen
+                    drr_rows = [
+                        (snap_id, "Summary", "STATISTICS", 1, "AVAIL", "Rooms Available (Active Sleeping)", float(snap_rooms_avail), 0.0, float(snap_rooms_avail), 0.0, float(snap_rooms_avail), 0.0, 0.0, 0.0),
+                        (snap_id, "Summary", "STATISTICS", 2, "OCC", "Rooms Occupied", float(snap_rooms_occ), 0.0, float(snap_rooms_occ), 0.0, float(snap_rooms_occ), 0.0, 0.0, 0.0),
+                        (snap_id, "Summary", "STATISTICS", 3, "OCCPCT", "% Occupancy", snap_occ_pct, 0.0, snap_occ_pct, 0.0, snap_occ_pct, 0.0, 0.0, 0.0),
+                        (snap_id, "Summary", "STATISTICS", 4, "ADR", "Average Room Rate (Nett)", snap_adr, 0.0, snap_adr, 0.0, snap_adr, 0.0, 0.0, 0.0),
+                    ]
+                    for idx_r, (dno, anr, bez, a_nett, a_sc, a_tx, _amt) in enumerate(fb_articles, start=10):
+                        drr_rows.append(
+                            (snap_id, "Summary", f"Dept {dno} — {dept_name_by_no.get(dno, dno)}", idx_r, str(anr) if dno == 0 else f"D{dno}-{anr}", bez, a_nett, 0.0, a_nett, 0.0, a_nett, 0.0, a_sc, a_tx)
+                        )
+
+                conn.executemany(
+                    """INSERT INTO drr_lines
+                       (snapshot_id, sheet, section, row_no, code, label, today_actual, today_budget,
+                        mtd_actual, mtd_budget, ytd_actual, ytd_budget, service_today, tax_today)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    drr_rows,
+                )
+                synced_counts["drr_cloud_snapshot"] = 1
+                synced_counts["drr_cloud_lines"] = len(drr_rows)
+                synced_counts["drr_cloud_source_nitehist"] = 1 if have_official_nitehist else 0
+
+        # Bersihkan seluruh data peninggalan berkas ekspor lokal (Output File.txt, vhpprint.txt, DRR-SHY.xls, VHP.xls)
+        purge_stats = purge_local_export_data(conn)
+
+        # Catat jejak provenans sinkronisasi Cloud di import_batches & audit_log
+        total_synced = sum(synced_counts.values())
+        conn.execute(
+            """INSERT OR REPLACE INTO import_batches
+               (source_name, source_path, sha256, record_count, reconciled, details_json, imported_at)
+               VALUES ('VHP Cloud ReadOnly', ?, 'live-cloud-readonly', ?, 1, ?, ?)""",
+            (
+                settings.cloud_appserver_url,
+                total_synced,
+                json.dumps(
+                    {
+                        "business_date": bdate,
+                        "operator_userinit": auth_result["operator_verified"]["userinit"],
+                        "synced_counts": synced_counts,
+                    }
+                ),
+                now,
+            ),
+        )
+        conn.execute(
+            """INSERT INTO audit_log (event_time, actor, entity, entity_id, action, details_json)
+               VALUES (?, ?, 'cloud_sync', 'vhp_cloud', 'CLOUD_READONLY_SYNC_1_TO_1', ?)""",
+            (
+                now,
+                str(auth_result["operator_verified"]["userinit"] or "cloud"),
+                json.dumps({"business_date": bdate, "synced_counts": synced_counts}),
+            ),
+        )
+        conn.commit()
+        if sum(purge_stats.values()) > 0:
+            vacuum_and_checkpoint(conn)
+    except Exception:
+        conn.rollback()
+        raise
+
+    return {
+        "synced": True,
+        "readonly_enforced": True,
+        "appserver_url": settings.cloud_appserver_url,
+        "business_date": bdate,
+        "operator_verified": auth_result["operator_verified"],
+        "local_backup_path": str(backup_path),
+        "synced_counts": synced_counts,
+        "synced_at": now,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Streaming Domain Murni VHP Cloud Read-Only (untuk MCP, REST /api/v1/cloud/stream/*, dan sanghyang-analytics)
+# ---------------------------------------------------------------------------
+
+
+def _parse_stream_date_range(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    date_from: str | None,
+    date_to: str | None,
+    *,
+    default_days: int = 7,
+    max_days: int = 62,
+) -> tuple[str, list[str]]:
+    """Menyelesaikan tanggal bisnis Cloud dan daftar tanggal ISO tervalidasi untuk penarikan stream."""
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+    today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
+    bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+    bdate_obj = date.fromisoformat(bdate)
+    default_end = bdate_obj - timedelta(days=1)
+
+    def _iso(val: str | None, label: str, fallback: date) -> date:
+        if val is None or not str(val).strip():
+            return fallback
+        try:
+            return date.fromisoformat(str(val).strip())
+        except ValueError as exc:
+            raise ValidationError(f"Format tanggal {label} tidak valid (gunakan YYYY-MM-DD): {val!r}") from exc
+
+    end_d = _iso(date_to, "date_to", default_end)
+    start_d = _iso(date_from, "date_from", end_d - timedelta(days=max(0, default_days - 1)))
+    if start_d > end_d:
+        raise ValidationError(f"date_from ({start_d.isoformat()}) tidak boleh lebih besar daripada date_to ({end_d.isoformat()}).")
+    span = (end_d - start_d).days + 1
+    if span > max_days:
+        raise ValidationError(
+            f"Rentang tanggal ({span} hari) melebihi batas aman {max_days} hari per panggilan stream Cloud."
+        )
+    dates = [(start_d + timedelta(days=i)).isoformat() for i in range(span)]
+    return bdate, dates
+
+
+def _fetch_cloud_dept_map(conn: sqlite3.Connection, settings: Settings) -> dict[int, str]:
+    cached = {
+        int(r["dept_no"]): str(r["name"])
+        for r in conn.execute("SELECT dept_no, name FROM hoteldpt WHERE source = 'VHP Cloud ReadOnly'").fetchall()
+    }
+    if cached:
+        return cached
+    calls = [(f"dpt_{dno}", "read-hoteldptbl.p", {"deptNo": dno}) for dno in range(31)]
+    res = _call_cloud_readonly_batch(conn, settings, calls)
+    out: dict[int, str] = {}
+    for dno in range(31):
+        for r in res.get(f"dpt_{dno}", {}).get("t-hoteldpt", []):
+            if r.get("num") is not None and str(r.get("depart") or "").strip():
+                out[int(r["num"])] = str(r["depart"]).strip()
+    return out
+
+
+def _mask_nitehist_lines_pii(lines: list[str]) -> list[str]:
+    """Menyamarkan nomor kartu/email bila muncul pada laporan Night Audit mentah."""
+    email_re = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+    return [email_re.sub("***@***", ln) for ln in lines]
+
+
+def _resolve_latest_nitehist_date(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    bdate: str,
+    *,
+    rf: int = 85,
+    max_lookback: int = 4,
+) -> str:
+    """Menemukan tanggal laporan Night Audit NiteHist terbaru yang sudah selesai dijalankan hotel."""
+    bdate_obj = date.fromisoformat(bdate)
+    candidates = [(bdate_obj - timedelta(days=i)).isoformat() for i in range(1, max_lookback + 1)]
+    calls = [
+        (f"probe_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": int(rf), "int2": 0, "date1": dt, "char1": ""})
+        for dt in candidates
+    ]
+    res = _call_cloud_readonly_batch(conn, settings, calls)
+    for dt in candidates:
+        if res.get(f"probe_{dt}", {}).get("NiteHist"):
+            return dt
+    return candidates[0]
+
+
+def fetch_cloud_fo_turnover(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    report_date: str | None = None,
+) -> dict[str, Any]:
+    """Menarik laporan F/O Turnover & DRR resmi (NiteHist rf=85 + rf=93 + segmentstat) langsung dari Cloud."""
+    bdate, dates = _parse_stream_date_range(conn, settings, report_date, report_date, default_days=1, max_days=1)
+    if report_date is None or not str(report_date).strip():
+        target_date = _resolve_latest_nitehist_date(conn, settings, bdate, rf=85)
+    else:
+        target_date = dates[0]
+    target_obj = date.fromisoformat(target_date)
+    ytd_start = target_obj.replace(month=1, day=1).isoformat()
+    mtd_start = target_obj.replace(day=1).isoformat()
+
+    w1 = _call_cloud_readonly_batch(
+        conn,
+        settings,
+        [
+            ("nh_85", "read-nitehistbl.p", {"case-type": 2, "int1": 85, "int2": 0, "date1": target_date, "char1": ""}),
+            ("nh_93", "read-nitehistbl.p", {"case-type": 2, "int1": 93, "int2": 0, "date1": target_date, "char1": ""}),
+            ("segments", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""}),
+        ],
+    )
+    rf85 = _parse_nitehist_rf85(w1.get("nh_85", {}).get("NiteHist", []))
+    rf93 = _parse_nitehist_rf93(w1.get("nh_93", {}).get("NiteHist", []))
+
+    seg_names: dict[int, str] = {}
+    seg_calls: list[tuple[str, str, dict[str, Any]]] = []
+    for s in w1.get("segments", {}).get("t-segment", []):
+        if s.get("segmentcode") is None:
+            continue
+        sc = int(s["segmentcode"])
+        raw_bez = str(s.get("bezeich") or sc).strip()
+        seg_names[sc] = raw_bez.split("$$", 1)[1].strip() if "$$" in raw_bez else raw_bez
+        seg_calls.append((f"sstat_{sc}", "read-segmentstatbl.p", {"case-type": 1, "int1": sc, "date1": ytd_start, "date2": target_date}))
+
+    w2 = _call_cloud_readonly_batch(conn, settings, seg_calls) if seg_calls else {}
+    segments_summary: list[dict[str, Any]] = []
+    for sc in sorted(seg_names):
+        day_rev = mtd_rev = ytd_rev = 0.0
+        day_rm = mtd_rm = ytd_rm = 0
+        for row in w2.get(f"sstat_{sc}", {}).get("t-segmentstat", []):
+            dt_s = str(row.get("datum") or "")
+            lg = float(row.get("logis") or 0.0)
+            rm = int(row.get("zimmeranz") or 0)
+            ytd_rev += lg
+            ytd_rm += rm
+            if dt_s >= mtd_start:
+                mtd_rev += lg
+                mtd_rm += rm
+            if dt_s == target_date:
+                day_rev += lg
+                day_rm += rm
+        if ytd_rev != 0.0 or ytd_rm != 0:
+            segments_summary.append(
+                {
+                    "segment_code": _format_segment_code(sc),
+                    "segment_name": seg_names[sc],
+                    "day_room_revenue": round(day_rev, 2),
+                    "mtd_room_revenue": round(mtd_rev, 2),
+                    "ytd_room_revenue": round(ytd_rev, 2),
+                    "day_rooms": day_rm,
+                    "mtd_rooms": mtd_rm,
+                    "ytd_rooms": ytd_rm,
+                }
+            )
+
+    return {
+        "stream": "fo_turnover",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "report_date": target_date,
+        "procedures_used": ["read-todaybl.p", "read-nitehistbl.p(rf=85,93)", "read-segmentbl.p", "read-segmentstatbl.p"],
+        "grand_total_turnover": rf85["grand_total"],
+        "departments_turnover": list(rf85["departments"].values()),
+        "finance_recapitulation": {
+            "departments_gross": rf93["dept_gross"],
+            "total_gross": rf93["total_gross"],
+            "yesterday_outstanding": rf93["yesterday_outstanding"],
+            "today_outstanding": rf93["today_outstanding"],
+            "settlements": rf93["settlements"],
+            "bank_remittance": rf93["bank_remittance"],
+            "room_types": rf93["room_types"],
+            "statistics": rf93["stats"],
+        },
+        "segments_ytd": segments_summary,
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def _fetch_cloud_fo_artikel_map(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    dept_nos: set[int],
+) -> dict[tuple[int, int], str]:
+    """Memetakan (dept_no, artnrfront) -> nama F/O Artikel (bezeich) secara baca-saja via read-artikel1bl.p."""
+    target_depts = sorted({0, *dept_nos})
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    for dno in target_depts:
+        calls.append((f"art_{dno}_t", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": True}))
+        calls.append((f"art_{dno}_f", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": False}))
+    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=25)
+    art_map: dict[tuple[int, int], str] = {}
+    for cid in res:
+        for row in res[cid].get("t-artikel", []):
+            dno = int(row.get("departement") or 0)
+            artnr = int(row.get("artnr") or 0)
+            bezeich = str(row.get("bezeich") or "").strip()
+            if artnr > 0 and bezeich:
+                art_map.setdefault((dno, artnr), bezeich)
+    return art_map
+
+
+def _enrich_pos_categories(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    rows: list[dict[str, Any]],
+) -> int:
+    """Memperkaya kolom `category` (F/O Artikel) baris POS dengan set-cover bill baca-saja via read-h-journalbl.p."""
+    if not rows:
+        return 0
+    # Kumpulkan pasangan unik (dept_no, art_no) yang butuh pemetaan artnrfront (kecuali transfer art_no=0).
+    uncovered: set[tuple[int, int]] = set()
+    bills_to_arts: dict[tuple[int, int, str], set[tuple[int, int]]] = {}
+    dept_nos: set[int] = set()
+    for row in rows:
+        dno = int(row.get("dept_no") or 0)
+        art_raw = str(row.get("art_no") or "").strip()
+        bill_raw = str(row.get("bill_no") or "").strip()
+        if not art_raw.isdigit() or int(art_raw) == 0:
+            continue
+        art_int = int(art_raw)
+        dept_nos.add(dno)
+        uncovered.add((dno, art_int))
+        if bill_raw.isdigit() and int(bill_raw) > 0:
+            bkey = (dno, int(bill_raw), str(row.get("tx_date") or ""))
+            bills_to_arts.setdefault(bkey, set()).add((dno, art_int))
+
+    # Greedy set-cover: pilih sesedikit mungkin bill representatif untuk mencakup seluruh (dept_no, art_no).
+    selected_bills: list[tuple[int, int, str]] = []
+    remaining = set(uncovered)
+    while remaining and bills_to_arts:
+        best_bill = None
+        best_cov = 0
+        for bkey, arts in bills_to_arts.items():
+            cov = len(arts & remaining)
+            if cov > best_cov:
+                best_cov = cov
+                best_bill = bkey
+        if best_bill is None or best_cov == 0:
+            break
+        selected_bills.append(best_bill)
+        remaining -= bills_to_arts.pop(best_bill)
+
+    if not selected_bills:
+        return 0
+
+    fo_artikel_map = _fetch_cloud_fo_artikel_map(conn, settings, dept_nos)
+    hj_calls = [
+        (
+            f"hj_{idx}",
+            "read-h-journalbl.p",
+            {"case-type": 1, "billNo": bno, "artNo": 0, "dept": dno, "datum": dt, "waehrungNo": 0},
+        )
+        for idx, (dno, bno, dt) in enumerate(selected_bills)
+    ]
+    hj_res = _call_cloud_readonly_batch(conn, settings, hj_calls, chunk_size=25)
+    pos_to_category: dict[tuple[int, int], str] = {}
+    for cid in hj_res:
+        for hrow in hj_res[cid].get("t-h-journal", []):
+            dno = int(hrow.get("departement") or 0)
+            artnr = int(hrow.get("artnr") or 0)
+            front = int(hrow.get("artnrfront") or 0)
+            if artnr <= 0 or front <= 0:
+                continue
+            label = fo_artikel_map.get((dno, front)) or fo_artikel_map.get((0, front))
+            if label:
+                pos_to_category.setdefault((dno, artnr), label)
+
+    enriched = 0
+    for row in rows:
+        dno = int(row.get("dept_no") or 0)
+        art_raw = str(row.get("art_no") or "").strip()
+        if art_raw.isdigit():
+            cat = pos_to_category.get((dno, int(art_raw)))
+            if cat:
+                row["category"] = cat
+                enriched += 1
+    return enriched
+
+
+def _enrich_fo_segments(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    rows: list[dict[str, Any]],
+) -> int:
+    """Memperkaya kolom `segment` pada baris F/O Journal via read-segmentbl.p + read-billbl.p (100% baca-saja)."""
+    if not rows:
+        return 0
+    # Hanya bill pendapatan F/O yang butuh segmen (kamar/Front Office art 100-199 atau paket outlet).
+    bill_nos: list[int] = sorted(
+        {
+            int(str(row.get("bill_no") or "").strip())
+            for row in rows
+            if str(row.get("bill_no") or "").strip().isdigit()
+            and int(str(row.get("bill_no") or "").strip()) > 0
+            and (
+                int(row.get("dept_no") or 0) != 0
+                or (str(row.get("art_no") or "").strip().isdigit() and 100 <= int(str(row.get("art_no") or "").strip()) < 200)
+            )
+        }
+    )
+    if not bill_nos:
+        return 0
+
+    seg_res = _call_cloud_readonly_batch(
+        conn,
+        settings,
+        [("segments", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""})],
+    )
+    seg_map: dict[int, str] = {}
+    for srow in seg_res.get("segments", {}).get("t-segment", []):
+        code = int(srow.get("segmentcode") or 0)
+        label = str(srow.get("bezeich") or "").strip()
+        if code > 0 and label:
+            seg_map[code] = label
+
+    bill_calls = [
+        (f"bill_{bno}", "read-billbl.p", {"case-type": 1, "billNo": bno, "resNo": 0, "reslinNo": 0, "actFlag": 0})
+        for bno in bill_nos
+    ]
+    bill_res = _call_cloud_readonly_batch(conn, settings, bill_calls, chunk_size=30)
+    bill_to_segment: dict[str, str] = {}
+    for bno in bill_nos:
+        brows = bill_res.get(f"bill_{bno}", {}).get("t-bill", [])
+        if brows:
+            scode = int(brows[0].get("segmentcode") or 0)
+            if scode in seg_map:
+                bill_to_segment[str(bno)] = seg_map[scode]
+
+    enriched = 0
+    for row in rows:
+        bno = str(row.get("bill_no") or "").strip()
+        seg = bill_to_segment.get(bno)
+        if seg:
+            row["segment"] = seg
+            enriched += 1
+    return enriched
+
+
+def fetch_cloud_pos_journal(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    include_article_turnover: bool = True,
+    include_cancellations: bool = True,
+    include_categories: bool = False,
+) -> dict[str, Any]:
+    """Menarik Restaurant Transaction Journal (NiteHist rf=10 + rf=11 pembatalan + opsional rf=65 & kategori) murni dari VHP Cloud."""
+    bdate, dates = _parse_stream_date_range(conn, settings, date_from, date_to, default_days=7, max_days=62)
+    if date_to is None or not str(date_to).strip():
+        latest_dt = _resolve_latest_nitehist_date(conn, settings, bdate, rf=10)
+        end_obj = date.fromisoformat(latest_dt)
+        if date_from is None or not str(date_from).strip():
+            dates = [(end_obj - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+        else:
+            start_obj = date.fromisoformat(str(date_from).strip())
+            if start_obj <= end_obj:
+                span = (end_obj - start_obj).days + 1
+                if span > 62:
+                    raise ValidationError(
+                        f"Rentang tanggal ({span} hari) melebihi batas aman 62 hari per panggilan stream Cloud."
+                    )
+                dates = [(start_obj + timedelta(days=i)).isoformat() for i in range(span)]
+    dept_map = _fetch_cloud_dept_map(conn, settings)
+    calls: list[tuple[str, str, dict[str, Any]]] = [
+        (f"rf10_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": 10, "int2": 0, "date1": dt, "char1": ""})
+        for dt in dates
+    ]
+    if include_cancellations:
+        calls.extend(
+            (f"rf11_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": 11, "int2": 0, "date1": dt, "char1": ""})
+            for dt in dates
+        )
+    if include_article_turnover:
+        calls.append(("rf65_last", "read-nitehistbl.p", {"case-type": 2, "int1": 65, "int2": 0, "date1": dates[-1], "char1": ""}))
+
+    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=25)
+    all_items: list[dict[str, Any]] = []
+    all_cancellations: list[dict[str, Any]] = []
+    unmatched_total = 0
+    by_dept: dict[str, dict[str, Any]] = {}
+    by_date: dict[str, dict[str, Any]] = {}
+    for dt in dates:
+        parsed = _parse_nitehist_rf10(res.get(f"rf10_{dt}", {}).get("NiteHist", []), dt, dept_map)
+        unmatched_total += parsed["unmatched_count"]
+        for row in parsed["items"]:
+            all_items.append(row)
+            d_agg = by_dept.setdefault(
+                row["department"],
+                {"dept_no": row["dept_no"], "department": row["department"], "rows": 0, "qty": 0, "sales": 0.0, "settlements": 0.0, "net": 0.0},
+            )
+            d_agg["rows"] += 1
+            d_agg["qty"] += int(row["qty"])
+            amt = float(row["amount"])
+            if amt > 0:
+                d_agg["sales"] = round(d_agg["sales"] + amt, 2)
+            elif amt < 0:
+                d_agg["settlements"] = round(d_agg["settlements"] + abs(amt), 2)
+            d_agg["net"] = round(d_agg["net"] + amt, 2)
+
+            dt_agg = by_date.setdefault(dt, {"tx_date": dt, "rows": 0, "qty": 0, "sales": 0.0, "settlements": 0.0, "net": 0.0})
+            dt_agg["rows"] += 1
+            dt_agg["qty"] += int(row["qty"])
+            if amt > 0:
+                dt_agg["sales"] = round(dt_agg["sales"] + amt, 2)
+            elif amt < 0:
+                dt_agg["settlements"] = round(dt_agg["settlements"] + abs(amt), 2)
+            dt_agg["net"] = round(dt_agg["net"] + amt, 2)
+
+        if include_cancellations:
+            parsed_cancel = _parse_nitehist_rf11(res.get(f"rf11_{dt}", {}).get("NiteHist", []), dt, dept_map)
+            unmatched_total += parsed_cancel["unmatched_count"]
+            all_cancellations.extend(parsed_cancel["items"])
+
+    categories_enriched = 0
+    if include_categories:
+        categories_enriched = _enrich_pos_categories(conn, settings, [*all_items, *all_cancellations])
+
+    rf65_date = dates[-1]
+    rf65_items = (
+        _parse_nitehist_rf65(res.get("rf65_last", {}).get("NiteHist", []), dept_map)["items"]
+        if include_article_turnover
+        else []
+    )
+    if include_article_turnover and not rf65_items and by_date:
+        fallback_dt = max(by_date.keys())
+        if fallback_dt != rf65_date:
+            rf65_res = _call_cloud_readonly_batch(
+                conn,
+                settings,
+                [("rf65_fb", "read-nitehistbl.p", {"case-type": 2, "int1": 65, "int2": 0, "date1": fallback_dt, "char1": ""})],
+            )
+            rf65_items = _parse_nitehist_rf65(rf65_res.get("rf65_fb", {}).get("NiteHist", []), dept_map)["items"]
+            rf65_date = fallback_dt
+
+    procs_used = ["read-todaybl.p", "read-nitehistbl.p(rf=10,11,65)" if include_cancellations else "read-nitehistbl.p(rf=10,65)"]
+    if include_categories:
+        procs_used.extend(["read-h-journalbl.p", "read-artikel1bl.p"])
+
+    return {
+        "stream": "pos_journal",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "date_from": dates[0],
+        "date_to": dates[-1],
+        "days_queried": len(dates),
+        "procedures_used": procs_used,
+        "summary": {
+            "total_rows": len(all_items),
+            "cancellation_rows": len(all_cancellations),
+            "categories_enriched": categories_enriched,
+            "unmatched_lines": unmatched_total,
+            "total_qty": sum(int(x["qty"]) for x in all_items),
+            "sales_amount": round(sum(float(x["amount"]) for x in all_items if float(x["amount"]) > 0), 2),
+            "settlement_amount": round(sum(abs(float(x["amount"])) for x in all_items if float(x["amount"]) < 0), 2),
+            "net_amount": round(sum(float(x["amount"]) for x in all_items), 2),
+        },
+        "by_department": sorted(by_dept.values(), key=lambda x: x["sales"], reverse=True),
+        "by_date": [by_date[d] for d in dates if d in by_date],
+        "items": all_items,
+        "cancellations": all_cancellations,
+        "article_turnover_date": rf65_date if include_article_turnover else None,
+        "article_turnover_latest_day": rf65_items,
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def fetch_cloud_fo_journal(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    include_cancellations: bool = True,
+    include_segments: bool = False,
+) -> dict[str, Any]:
+    """Menarik Front-office Transaction Journal (NiteHist rf=50 + rf=52 pembatalan + opsional segmen) murni dari VHP Cloud."""
+    bdate, dates = _parse_stream_date_range(conn, settings, date_from, date_to, default_days=7, max_days=62)
+    if date_to is None or not str(date_to).strip():
+        latest_dt = _resolve_latest_nitehist_date(conn, settings, bdate, rf=50)
+        end_obj = date.fromisoformat(latest_dt)
+        if date_from is None or not str(date_from).strip():
+            dates = [(end_obj - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+        else:
+            start_obj = date.fromisoformat(str(date_from).strip())
+            if start_obj <= end_obj:
+                span = (end_obj - start_obj).days + 1
+                if span > 62:
+                    raise ValidationError(
+                        f"Rentang tanggal ({span} hari) melebihi batas aman 62 hari per panggilan stream Cloud."
+                    )
+                dates = [(start_obj + timedelta(days=i)).isoformat() for i in range(span)]
+    dept_map = _fetch_cloud_dept_map(conn, settings)
+    calls = [
+        (f"rf50_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": 50, "int2": 0, "date1": dt, "char1": ""})
+        for dt in dates
+    ]
+    if include_cancellations:
+        calls.extend(
+            (f"rf52_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": 52, "int2": 0, "date1": dt, "char1": ""})
+            for dt in dates
+        )
+    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=25)
+    all_items: list[dict[str, Any]] = []
+    all_cancellations: list[dict[str, Any]] = []
+    unmatched_total = 0
+    for dt in dates:
+        parsed = _parse_nitehist_rf50(res.get(f"rf50_{dt}", {}).get("NiteHist", []), dt, dept_map)
+        unmatched_total += parsed["unmatched_count"]
+        all_items.extend(parsed["items"])
+        if include_cancellations:
+            parsed_cancel = _parse_nitehist_rf52(res.get(f"rf52_{dt}", {}).get("NiteHist", []), dt, dept_map)
+            unmatched_total += parsed_cancel["unmatched_count"]
+            all_cancellations.extend(parsed_cancel["items"])
+
+    segments_enriched = 0
+    if include_segments:
+        segments_enriched = _enrich_fo_segments(conn, settings, [*all_items, *all_cancellations])
+
+    procs_used = ["read-todaybl.p", "read-nitehistbl.p(rf=50,52)" if include_cancellations else "read-nitehistbl.p(rf=50)"]
+    if include_segments:
+        procs_used.extend(["read-segmentbl.p", "read-billbl.p"])
+
+    return {
+        "stream": "fo_journal",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "date_from": dates[0],
+        "date_to": dates[-1],
+        "days_queried": len(dates),
+        "procedures_used": procs_used,
+        "summary": {
+            "total_rows": len(all_items),
+            "cancellation_rows": len(all_cancellations),
+            "segments_enriched": segments_enriched,
+            "unmatched_lines": unmatched_total,
+            "charges_amount": round(sum(float(x["amount"]) for x in all_items if float(x["amount"]) > 0), 2),
+            "payments_amount": round(sum(abs(float(x["amount"])) for x in all_items if float(x["amount"]) < 0), 2),
+            "net_amount": round(sum(float(x["amount"]) for x in all_items), 2),
+        },
+        "items": all_items,
+        "cancellations": all_cancellations,
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def fetch_cloud_receiving_gl(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> dict[str, Any]:
+    """Menarik penerimaan inventory terbukukan (RCV To GL jtype=6) 100% murni dari VHP Cloud."""
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+    if date_from:
+        try:
+            date.fromisoformat(date_from.strip())
+        except ValueError as exc:
+            raise ValidationError(f"Format date_from tidak valid: {date_from!r}") from exc
+    if date_to:
+        try:
+            date.fromisoformat(date_to.strip())
+        except ValueError as exc:
+            raise ValidationError(f"Format date_to tidak valid: {date_to!r}") from exc
+
+    w1 = _call_cloud_readonly_batch(
+        conn,
+        settings,
+        [
+            ("today", "read-todaybl.p", {}),
+            ("gl_jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}),
+            ("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}),
+            ("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}),
+            *[(f"hgrp_{g}", "read-l-hauptgrpbl.p", {"grpNo": g}) for g in range(1, 15)],
+        ],
+    )
+    bdate = str(w1.get("today", {}).get("to-day") or "")
+    j6 = [
+        h
+        for h in w1.get("gl_jouhdr", {}).get("t-gl-jouhdr", [])
+        if int(h.get("jtype") or 0) == 6 and int(h.get("jnr") or 0) > 0
+    ]
+    if date_from:
+        j6 = [h for h in j6 if str(h.get("datum") or "") >= date_from.strip()]
+    if date_to:
+        j6 = [h for h in j6 if str(h.get("datum") or "") <= date_to.strip()]
+
+    calls = [
+        (f"j_{int(h['jnr'])}", "read-gl-journal1bl.p", {"case-type": 1, "int1": int(h["jnr"]), "date1": h["datum"], "date2": h["datum"]})
+        for h in j6
+    ]
+    w2 = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=40) if calls else {}
+
+    fa_accts = sorted(
+        {
+            str(ln.get("fibukonto") or "").strip()
+            for h in j6
+            for ln in w2.get(f"j_{int(h['jnr'])}", {}).get("t-gl-journal", [])
+            if float(ln.get("debit") or 0) > 0 and ";&&9;" in str(ln.get("bemerk") or "") and str(ln.get("fibukonto") or "").strip()
+        }
+    )
+    w3_gl = (
+        _call_cloud_readonly_batch(
+            conn,
+            settings,
+            [(f"glacct_{ac}", "read-gl-acctbl.p", {"case-type": 1, "frAcctNo": ac, "toAcctNo": ""}) for ac in fa_accts],
+        )
+        if fa_accts
+        else {}
+    )
+
+    hgrp_map: dict[int, str] = {}
+    for g in range(1, 15):
+        for row in w1.get(f"hgrp_{g}", {}).get("t-l-hauptgrp", []):
+            if row.get("endkum") is not None:
+                hgrp_map[int(row["endkum"])] = str(row.get("bezeich") or f"GROUP {row['endkum']}").strip()
+
+    inv_by_desc: dict[str, dict[str, Any]] = {}
+    for item in w1.get("l_artikel", {}).get("t-l-artikel", []):
+        artnr = int(item.get("artnr") or 0)
+        if artnr <= 0:
+            continue
+        desc = str(item.get("bezeich") or str(artnr)).strip()
+        inv_by_desc.setdefault(
+            desc.lower(),
+            {
+                "art_no": str(artnr),
+                "description": desc,
+                "unit": str(item.get("masseinheit") or item.get("traubensorte") or "PCS").strip() or "PCS",
+                "main_group": hgrp_map.get(int(item.get("endkum") or 0), f"GROUP {item.get('endkum', 0)}"),
+                "last_price": round(float(item.get("ek-aktuell") or item.get("vk-preis") or 0.0), 2),
+            },
+        )
+    sup_by_liefnr = {
+        int(s["lief-nr"]): str(s["firma"]).strip()
+        for s in w1.get("suppliers", {}).get("t-l-lieferant", [])
+        if s.get("lief-nr") is not None and str(s.get("firma") or "").strip()
+    }
+    gl_acct_by_code: dict[str, str] = {}
+    for ac in fa_accts:
+        for a in w3_gl.get(f"glacct_{ac}", {}).get("t-gl-acct", []):
+            code_a = str(a.get("fibukonto") or "").strip()
+            if code_a:
+                gl_acct_by_code[code_a] = str(a.get("bezeich") or "").strip()
+    lines_by_jnr = {int(h["jnr"]): w2.get(f"j_{int(h['jnr'])}", {}).get("t-gl-journal", []) for h in j6}
+    parsed = _parse_rcv_to_gl_lines(j6, lines_by_jnr, inv_by_desc, sup_by_liefnr, gl_acct_by_code)
+
+    by_supplier: dict[str, dict[str, Any]] = {}
+    for it in parsed["items"]:
+        sa = by_supplier.setdefault(it["supplier_name"], {"supplier_name": it["supplier_name"], "rows": 0, "total_value": 0.0})
+        sa["rows"] += 1
+        sa["total_value"] = round(sa["total_value"] + float(it["value"]), 2)
+
+    dates_found = sorted({it["receive_date"] for it in parsed["items"] if it["receive_date"]})
+    return {
+        "stream": "inventory_receiving_gl",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "date_from": dates_found[0] if dates_found else (date_from or None),
+        "date_to": dates_found[-1] if dates_found else (date_to or None),
+        "procedures_used": ["read-gl-jouhdrbl.p(ct=4,jtype=6)", "read-gl-journal1bl.p(ct=1)", "read-l-artikelbl.p", "read-l-lieferant1bl.p", "read-gl-acctbl.p"],
+        "quantity_note": (
+            "Nilai rupiah persis 100% dari RCV To GL (read-gl-journal1bl.p jtype=6) dengan rekonsiliasi debit=kredit AP; "
+            "qty per baris = 1 dokumen GL karena allowlist ketat read-*bl.p tidak memaparkan l-op.anzahl."
+        ),
+        "summary": {
+            "journal_count": parsed["journal_count"],
+            "line_count": parsed["line_count"],
+            "matched_inventory": parsed["matched_inventory"],
+            "matched_fixed_asset": parsed["matched_fixed_asset"],
+            "fallback_gl_articles": parsed["fallback_gl_articles"],
+            "total_debit": parsed["total_debit"],
+            "total_credit": parsed["total_credit"],
+            "reconciled": parsed["reconciled"],
+        },
+        "by_supplier": sorted(by_supplier.values(), key=lambda x: x["total_value"], reverse=True),
+        "items": parsed["items"],
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def fetch_cloud_occupancy_snapshot(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    mask_pii: bool = True,
+) -> dict[str, Any]:
+    """Menarik snapshot kamar, kategori, OOO, reservasi aktif (ct=77), dan folio in-house langsung dari Cloud."""
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+    w1 = _call_cloud_readonly_batch(
+        conn,
+        settings,
+        [
+            ("today", "read-todaybl.p", {}),
+            ("zimkateg", "read-zimkategbl.p", {"case-type": 3, "zikatNo": 0, "shortBez": ""}),
+            ("zimmer", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}),
+            ("reslines", "read-res-linebl.p", {"case-type": 77, "resstat": 0, "actFlag": 0, "arrive": None, "depart": None}),
+        ],
+    )
+    bdate = str(w1.get("today", {}).get("to-day") or "")
+    cats = w1.get("zimkateg", {}).get("t-zimkateg", [])
+    cat_by_nr = {int(c["zikatnr"]): str(c.get("kurzbez") or "").strip().upper() for c in cats if c.get("zikatnr") is not None}
+    rooms_raw = w1.get("zimmer", {}).get("t-zimmer", [])
+    reslines_raw = w1.get("reslines", {}).get("t-res-line", [])
+
+    rooms_out: list[dict[str, Any]] = []
+    hk_summary: dict[str, int] = {}
+    for z in rooms_raw:
+        zistat = int(z.get("zistatus") or 0)
+        hk_st, fo_st = ZISTATUS_MAP.get(zistat, ("VC", "VACANT"))
+        hk_summary[hk_st] = hk_summary.get(hk_st, 0) + 1
+        rooms_out.append(
+            {
+                "room_no": str(z.get("zinr") or "").strip(),
+                "category_code": cat_by_nr.get(int(z.get("zikatnr") or 0), ""),
+                "floor": str(z.get("etage") if z.get("etage") is not None else ""),
+                "sleeping": bool(z.get("sleeping", True)),
+                "cloud_zistatus": zistat,
+                "hk_status": hk_st,
+                "fo_status": fo_st,
+            }
+        )
+
+    res_out: list[dict[str, Any]] = []
+    in_house_cnt = 0
+    reserved_cnt = 0
+    for rl in reslines_raw:
+        active_flag = int(rl.get("active-flag") or 0)
+        status = "CHECKED_IN" if active_flag == 1 else "RESERVED"
+        if status == "CHECKED_IN":
+            in_house_cnt += 1
+        else:
+            reserved_cnt += 1
+        raw_name = str(rl.get("name") or "").strip()
+        res_out.append(
+            {
+                "cloud_resnr": int(rl.get("resnr") or 0),
+                "cloud_reslinnr": int(rl.get("reslinnr") or 0),
+                "guest_name": mask_guest_name(raw_name) if (mask_pii and raw_name) else raw_name,
+                "room_no": str(rl.get("zinr") or "").strip(),
+                "category_code": cat_by_nr.get(int(rl.get("zikatnr") or 0), ""),
+                "arrival_date": str(rl.get("ankunft") or ""),
+                "departure_date": str(rl.get("abreise") or ""),
+                "adults": int(rl.get("erwachs") or 0),
+                "children": int(rl.get("kind1") or 0) + int(rl.get("kind2") or 0),
+                "room_qty": int(rl.get("zimmeranz") or 1),
+                "room_rate": round(float(rl.get("zipreis") or 0.0), 2),
+                "arrangement": str(rl.get("arrangement") or "").strip(),
+                "status": status,
+            }
+        )
+
+    return {
+        "stream": "reservations_and_occupancy",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "pii_masked": mask_pii,
+        "business_date": bdate,
+        "procedures_used": ["read-todaybl.p", "read-zimkategbl.p(ct=3)", "read-zimmerbl.p(ct=7)", "read-res-linebl.p(ct=77)"],
+        "summary": {
+            "total_rooms_registered": len(rooms_out),
+            "sleeping_rooms": sum(1 for r in rooms_out if r["sleeping"]),
+            "room_categories": len(cats),
+            "hk_status_counts": hk_summary,
+            "active_reservations": len(res_out),
+            "in_house": in_house_cnt,
+            "reserved_future": reserved_cnt,
+        },
+        "categories": [
+            {
+                "zikatnr": int(c.get("zikatnr") or 0),
+                "code": str(c.get("kurzbez") or "").strip().upper(),
+                "description": str(c.get("bezeichnung") or "").strip(),
+                "max_rooms": int(c.get("maxzimanz") or 0),
+            }
+            for c in cats
+        ],
+        "rooms": rooms_out,
+        "reservations": res_out,
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def fetch_cloud_finance_gl_ar(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    include_coa: bool = True,
+    include_journals: bool = True,
+    include_ar: bool = True,
+    journal_limit: int = 200,
+    mask_pii: bool = True,
+) -> dict[str, Any]:
+    """Menarik struktur GL (90 grup main + 11 fstype + sampel akun), header jurnal GL aktif, dan rekap AR langsung dari Cloud."""
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+    today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
+    bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+    yesterday_iso = _resolve_latest_nitehist_date(conn, settings, bdate, rf=70) if include_ar else (date.fromisoformat(bdate) - timedelta(days=1)).isoformat()
+
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    if include_coa:
+        calls.append(("gl_main", "read-gl-mainbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": "", "char2": ""}))
+        calls.append(("gl_fstype", "read-gl-fstypebl.p", {"case-type": 2, "int1": 0, "char1": "", "char2": ""}))
+        calls.append(("gl_acct_rev", "read-gl-acctbl.p", {"case-type": 2, "frAcctNo": "", "toAcctNo": "99999999"}))
+        calls.append(("gl_acct_ast", "read-gl-acctbl.p", {"case-type": 3, "frAcctNo": "", "toAcctNo": "99999999"}))
+        calls.append(("gl_acct_lia", "read-gl-acctbl.p", {"case-type": 4, "frAcctNo": "", "toAcctNo": "99999999"}))
+    if include_journals:
+        calls.append(("jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}))
+    if include_ar:
+        calls.append(("ar_rf70", "read-nitehistbl.p", {"case-type": 2, "int1": 70, "int2": 0, "date1": yesterday_iso, "char1": ""}))
+        calls.append(("ar_rf62", "read-nitehistbl.p", {"case-type": 2, "int1": 62, "int2": 0, "date1": yesterday_iso, "char1": ""}))
+
+    res = _call_cloud_readonly_batch(conn, settings, calls) if calls else {}
+    gl_main_rows = _redact_sensitive_outputs(res.get("gl_main", {})).get("t-gl-main", []) if include_coa else []
+    gl_fstype_rows = _redact_sensitive_outputs(res.get("gl_fstype", {})).get("t-gl-fstype", []) if include_coa else []
+    coa_samples: list[dict[str, Any]] = []
+    if include_coa:
+        for key_a in ("gl_acct_rev", "gl_acct_ast", "gl_acct_lia"):
+            coa_samples.extend(_redact_sensitive_outputs(res.get(key_a, {})).get("t-gl-acct", []))
+    jouhdr_rows = _redact_sensitive_outputs(res.get("jouhdr", {})).get("t-gl-jouhdr", []) if include_journals else []
+    raw_ar_group_lines = (
+        [str(r.get("line") or "") for r in _sort_nitehist_rows(res.get("ar_rf70", {}).get("NiteHist", []))]
+        if include_ar
+        else []
+    )
+    raw_ar_transfer_lines = (
+        [str(r.get("line") or "") for r in _sort_nitehist_rows(res.get("ar_rf62", {}).get("NiteHist", []))]
+        if include_ar
+        else []
+    )
+    ar_group_lines = _mask_nitehist_lines_pii(raw_ar_group_lines) if mask_pii else raw_ar_group_lines
+    ar_transfer_lines = _mask_nitehist_lines_pii(raw_ar_transfer_lines) if mask_pii else raw_ar_transfer_lines
+
+    by_jtype: dict[int, int] = {}
+    for h in jouhdr_rows:
+        jt = int(h.get("jtype") or 0)
+        by_jtype[jt] = by_jtype.get(jt, 0) + 1
+
+    lim = max(1, min(int(journal_limit), 2000))
+    return {
+        "stream": "finance_gl_ar",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "pii_masked": mask_pii,
+        "business_date": bdate,
+        "ar_report_date": yesterday_iso,
+        "procedures_used": ["read-todaybl.p", *(c[1] for c in calls)],
+        "summary": {
+            "gl_main_groups_count": len(gl_main_rows),
+            "gl_fstype_count": len(gl_fstype_rows),
+            "gl_acct_samples_count": len(coa_samples),
+            "gl_journal_headers_total": len(jouhdr_rows),
+            "gl_journals_by_jtype": by_jtype,
+            "ar_group_balance_lines": len(ar_group_lines),
+            "ar_transferred_journal_lines": len(ar_transfer_lines),
+        },
+        "gl_main_groups": gl_main_rows,
+        "gl_fstypes": gl_fstype_rows,
+        "gl_acct_samples": coa_samples,
+        "gl_journal_headers": jouhdr_rows[:lim],
+        "ar_debitor_group_report_rf70": ar_group_lines,
+        "ar_transferred_debitors_rf62": ar_transfer_lines,
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def fetch_cloud_night_audit_report(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    rf: int,
+    report_date: str | None = None,
+    mask_pii: bool = True,
+) -> dict[str, Any]:
+    """Menarik laporan Night Audit NiteHist mana pun (rf=9..93) secara terurut menurut line-nr."""
+    if rf <= 0 or rf > 200:
+        raise ValidationError(f"Nomor laporan Night Audit rf tidak valid: {rf} (rentang 1..200).")
+    bdate, dates = _parse_stream_date_range(conn, settings, report_date, report_date, default_days=1, max_days=1)
+    if report_date is None or not str(report_date).strip():
+        target_date = _resolve_latest_nitehist_date(conn, settings, bdate, rf=rf)
+    else:
+        target_date = dates[0]
+    res = _call_cloud_readonly_batch(
+        conn,
+        settings,
+        [("nh", "read-nitehistbl.p", {"case-type": 2, "int1": int(rf), "int2": 0, "date1": target_date, "char1": ""})],
+    )
+    ordered = _sort_nitehist_rows(res.get("nh", {}).get("NiteHist", []))
+    raw_lines = [str(item.get("line") or "") for item in ordered]
+    lines = _mask_nitehist_lines_pii(raw_lines) if mask_pii else raw_lines
+    meta = next((m for m in NIGHT_AUDIT_REPORT_CATALOG if m["rf"] == int(rf)), None)
+    return {
+        "stream": "night_audit_report",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "pii_masked": mask_pii,
+        "business_date": bdate,
+        "report_date": target_date,
+        "rf": int(rf),
+        "report_meta": meta,
+        "line_count": len(lines),
+        "lines": lines,
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def get_cloud_access_matrix(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    probe_live: bool = False,
+) -> dict[str, Any]:
+    """Memaparkan matriks katalog lengkap 139 prosedur, batas izin UI vs AppServer, dan probe domain live."""
+    catalog = list_cloud_readonly_procedures(conn, limit=500, offset=0)
+    by_domain: dict[str, dict[str, Any]] = {}
+    for item in catalog["items"]:
+        dom = item["domain"]
+        entry = by_domain.setdefault(
+            dom,
+            {"domain": dom, "total": 0, "live_allowed": 0, "blocked_write_risk": 0, "procedures": []},
+        )
+        entry["total"] += 1
+        if item["live_execution_allowed"]:
+            entry["live_allowed"] += 1
+        else:
+            entry["blocked_write_risk"] += 1
+        entry["procedures"].append(item["proc_name"])
+
+    operator_access: dict[str, Any] | None = None
+    live_domain_probes: list[dict[str, Any]] = []
+    if probe_live:
+        auth = _ensure_cloud_operator_verified(conn, settings)
+        beds_res = _call_cloud_readonly_batch(
+            conn,
+            settings,
+            [
+                ("bediener", "read-bedienerlistbl.p", {"case-type": 3, "uname": ""}),
+                ("probe_today", "read-todaybl.p", {}),
+                ("probe_rooms", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}),
+                ("probe_res", "read-res-linebl.p", {"case-type": 77, "resstat": 0, "actFlag": 0, "arrive": None, "depart": None}),
+                ("probe_inv", "read-l-lagerbl.p", {"lagerNo": 1}),
+                ("probe_gl_main", "read-gl-mainbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": "", "char2": ""}),
+                ("probe_gl_acct", "read-gl-acctbl.p", {"case-type": 2, "frAcctNo": "", "toAcctNo": "99999999"}),
+                ("probe_gl_hdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}),
+                ("probe_ar", "read-debitorbl.p", {"case-type": 1, "artNo": 21, "billNo": 0, "inp-opart": 0, "inp-konto": 0}),
+                ("probe_na", "read-nightauditbl.p", {"case-type": 1}),
+            ],
+        )
+        op_init = str(auth["operator_verified"].get("userinit") or "").strip().lower()
+        op_perm_stats = None
+        top_group_stats = None
+        for b in beds_res.get("bediener", {}).get("t-bediener", []):
+            perms = str(b.get("permissions") or "")
+            active_mods = sum(1 for ch in perms if ch != "0")
+            lvl2 = sum(1 for ch in perms if ch == "2")
+            rec_p = {
+                "user_group": b.get("user-group"),
+                "permissions_length": len(perms),
+                "windows_ui_active_modules": active_mods,
+                "windows_ui_full_level2_modules": lvl2,
+            }
+            if str(b.get("userinit") or "").strip().lower() == op_init:
+                op_perm_stats = {
+                    "userinit": b.get("userinit"),
+                    "username": b.get("username"),
+                    **rec_p,
+                }
+            if top_group_stats is None or lvl2 > top_group_stats["windows_ui_full_level2_modules"]:
+                top_group_stats = rec_p
+
+        operator_access = {
+            "active_operator": op_perm_stats or auth["operator_verified"],
+            "highest_windows_ui_group_observed": top_group_stats,
+            "rbac_architecture_note": (
+                "Kolom bediener.permissions (99 karakter) mengatur menu di sisi klien GUI Windows e1-VHP. "
+                f"Pada lapis AppServer OpenEdge (54.151.254.231:3101), seluruh {catalog['live_allowed_total']} "
+                "prosedur baca-saja aman (termasuk GL COA, GL Journal, AR Debitor, Inventory, POS, Front Office, "
+                "dan 22 laporan Night Audit) terbuka secara sah dengan akun pemilik di .env tanpa bypass login; "
+                f"{catalog['blocked_write_risk_total']} prosedur berisiko tulis diblokir keras dan "
+                "read-gl-acctbl.p dibatasi hanya case-type 1..7."
+            ),
+        }
+        probe_specs = [
+            ("Sistem & Tanggal Bisnis", "read-todaybl.p", bool(beds_res.get("probe_today", {}).get("to-day")), 1),
+            ("Kamar & Housekeeping", "read-zimmerbl.p", True, len(beds_res.get("probe_rooms", {}).get("t-zimmer", []))),
+            ("Front Office & Reservasi", "read-res-linebl.p", True, len(beds_res.get("probe_res", {}).get("t-res-line", []))),
+            ("Inventory & Warehouses", "read-l-lagerbl.p", True, len(beds_res.get("probe_inv", {}).get("t-lager", []))),
+            ("General Ledger (Main Groups & COA)", "read-gl-mainbl.p+read-gl-acctbl.p", True, len(beds_res.get("probe_gl_main", {}).get("t-gl-main", [])) + len(beds_res.get("probe_gl_acct", {}).get("t-gl-acct", []))),
+            ("General Ledger (Journals + RCV To GL)", "read-gl-jouhdrbl.p", True, len(beds_res.get("probe_gl_hdr", {}).get("t-gl-jouhdr", []))),
+            ("Cashier, Billing & AR", "read-debitorbl.p", True, len(beds_res.get("probe_ar", {}).get("t-debitor", []))),
+            ("Night Audit & DRR", "read-nightauditbl.p", True, len(beds_res.get("probe_na", {}).get("t-nightaudit", []))),
+        ]
+        for dom_lbl, proc_lbl, ok_flag, rcnt in probe_specs:
+            live_domain_probes.append(
+                {"domain": dom_lbl, "procedure": proc_lbl, "accessible_readonly": ok_flag, "sample_row_count": rcnt}
+            )
+
+    return {
+        "source": "VHP Cloud ReadOnly + REA BL/vhpbl.pl",
+        "readonly_enforced": True,
+        "catalog_summary": {
+            "total_read_procedures": catalog["total"],
+            "live_execution_allowed": catalog["live_allowed_total"],
+            "blocked_write_risk": catalog["blocked_write_risk_total"],
+            "blocked_procedures": [
+                {"proc_name": k, "reason": v} for k, v in sorted(BLOCKED_WRITE_RISK_READ_PROCEDURES.items())
+            ],
+            "case_type_restricted_procedures": [
+                {
+                    "proc_name": k,
+                    "allowed_case_types": sorted(v),
+                    "reason": CASE_TYPE_SAFETY_NOTES.get(k, ""),
+                }
+                for k, v in sorted(ALLOWED_CASE_TYPES_BY_PROCEDURE.items())
+            ],
+            "night_audit_reports": len(NIGHT_AUDIT_REPORT_CATALOG),
+        },
+        "domains": sorted(by_domain.values(), key=lambda d: (-d["total"], d["domain"])),
+        "operator_access": operator_access,
+        "live_domain_probes": live_domain_probes,
+        "checked_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }

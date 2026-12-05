@@ -25,36 +25,36 @@ export const APP_MODULE_META: Record<
     label: "Operasional VHP",
     shortLabel: "Operasional",
     href: "/",
-    description: "Sinyal kinerja harian VHP (capaian target %, MoM %, okupansi OCC, kesehatan menu, dan audit promo) tanpa nominal rupiah",
+    description: "Sinyal kinerja & okupansi real-time VHP Cloud baca-saja (capaian target %, MoM %, okupansi OCC, kesehatan menu, pembelian, dan audit promo) tanpa nominal rupiah",
   },
   dashboard: {
-    label: "Ringkasan",
-    shortLabel: "Ringkasan",
-    href: "/dashboard",
-    description: "Ikhtisar performa 6 outlet, ulasan tamu, berita kawasan, dan sinyal pasar",
+    label: "Laporan Resort",
+    shortLabel: "Laporan",
+    href: "/laporan-resort",
+    description: "Ringkasan performa resort, ulasan tamu, berita kawasan, dan sinyal pasar",
   },
   direksi: {
-    label: "Untuk Direksi",
-    shortLabel: "Direksi",
-    href: "/direksi",
+    label: "Evaluasi Harga",
+    shortLabel: "Harga",
+    href: "/marketing?bagian=insight-pasar&lihat=harga",
     description: "Evaluasi tarif kamar OTA + status sarapan, koridor P25/median, dan perbandingan harga menu",
   },
   "market-intelligence": {
     label: "Insight Pasar",
     shortLabel: "Insight Pasar",
-    href: "/market-intelligence",
+    href: "/marketing?bagian=insight-pasar",
     description: "Daftar kompetitor holistik 6 outlet, ulasan, matriks harga, dan radar promo & event",
   },
   "galeri-kompetitor": {
-    label: "Galeri Kompetitor",
-    shortLabel: "Galeri",
-    href: "/galeri-kompetitor",
-    description: "Wawasan visual, galeri foto terverifikasi, gaya desain, dan fasilitas fisik",
+    label: "Kompetitor & Galeri",
+    shortLabel: "Kompetitor",
+    href: "/marketing?bagian=insight-pasar&lihat=kompetitor",
+    description: "Wawasan visual, galeri foto terverifikasi, gaya desain, dan fasilitas fisik kompetitor",
   },
   "marketing-sosmed": {
     label: "Media Sosial",
     shortLabel: "Sosmed",
-    href: "/marketing-sosmed",
+    href: "/marketing?bagian=media-sosial",
     description: "Performa akun resmi Instagram & TikTok, interaksi, dan kualitas konten",
   },
   "omset-strategi": {
@@ -236,6 +236,22 @@ export interface KnowledgeGraphModuleSummary {
   avgLinkWeight: number | null;
 }
 
+/** Ringkasan kesegaran aliran baca-saja VHP Cloud (bebas nominal rupiah dan bebas PII tamu). */
+export interface VhpCloudLiveSummary {
+  status: "ok" | "partial" | "error";
+  lastSyncedAt: string;
+  businessDate: string | null;
+  latestAuditDate: string | null;
+  occupancySummary: {
+    businessDate: string | null;
+    totalRoomsRegistered: number;
+    sleepingRooms: number;
+    inHouse: number;
+    reservedFuture: number;
+    activeReservations: number;
+  } | null;
+}
+
 export interface KnowledgeGraph {
   generatedAt: string;
   range?: { from: string; to: string; label: string } | null;
@@ -247,4 +263,6 @@ export interface KnowledgeGraph {
   internalSignals?: InternalOutletSignalsMap | null;
   /** Sinyal pengaruh promo & event media sosial/situs resmi terhadap penjualan VHP (tanpa nominal rupiah). */
   outletPromoSignals?: OutletPromoImpactSignal[] | null;
+  /** Status aliran otomatis VHP Cloud real-time & ringkasan okupansi bebas PII. */
+  vhpCloudSync?: VhpCloudLiveSummary | null;
 }

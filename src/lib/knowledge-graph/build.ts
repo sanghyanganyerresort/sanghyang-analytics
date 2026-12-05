@@ -45,7 +45,7 @@ import officialMenuData from "../market/official-menu.data.json";
 import competitorMenuData from "../market/competitor-menu.data.json";
 import socialData from "../market/marketing-sosmed.data.json";
 import { assembleGraph, type GraphInput, type HolisticScoreInput, type RateInput } from "./assemble";
-import type { KnowledgeGraph, OutletPromoImpactSignal } from "./types";
+import type { KnowledgeGraph, OutletPromoImpactSignal, VhpCloudLiveSummary } from "./types";
 
 const DAY_MS = 86_400_000;
 const NEWS_WINDOW_DAYS = 30;
@@ -230,6 +230,88 @@ async function loadOwnSocialGraphRollup(
   };
 }
 
+function isMissingVhpSyncTable(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; meta?: { code?: unknown; message?: unknown }; message?: unknown };
+  if (err.meta?.code === "42P01") return true;
+  const msg = `${typeof err.message === "string" ? err.message : ""} ${typeof err.meta?.message === "string" ? err.meta.message : ""}`;
+  return err.code === "P2010" && /(42P01|vhp_cloud_sync_state|does not exist)/i.test(msg);
+}
+
+/** Membaca status kesegaran & ringkasan okupansi live VHP Cloud (bebas rupiah & bebas PII). */
+async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudLiveSummary | null> {
+  const propertyId = (process.env.SHEETS_PROPERTY_ID ?? process.env.MARKETING_PROPERTY_ID ?? "").trim();
+  try {
+    const rows = propertyId
+      ? await client.$queryRaw<
+          {
+            stream: string;
+            status: string;
+            business_date: string | null;
+            period_end: string | null;
+            last_synced_at: string;
+            summary: Record<string, unknown>;
+          }[]
+        >`
+          SELECT stream, status, business_date::text, period_end::text, last_synced_at::text, summary
+          FROM public.vhp_cloud_sync_state
+          WHERE property_id = ${propertyId}::uuid
+            AND stream IN ('all', 'fo-turnover', 'occupancy')
+        `
+      : await client.$queryRaw<
+          {
+            stream: string;
+            status: string;
+            business_date: string | null;
+            period_end: string | null;
+            last_synced_at: string;
+            summary: Record<string, unknown>;
+          }[]
+        >`
+          SELECT DISTINCT ON (stream)
+                 stream, status, business_date::text, period_end::text, last_synced_at::text, summary
+          FROM public.vhp_cloud_sync_state
+          WHERE stream IN ('all', 'fo-turnover', 'occupancy')
+          ORDER BY stream, last_synced_at DESC
+        `;
+    const allRow = rows.find((r) => r.stream === "all");
+    if (!allRow) return null;
+    const foRow = rows.find((r) => r.stream === "fo-turnover");
+    const occRow = rows.find((r) => r.stream === "occupancy");
+    const allSummary = (allRow.summary && typeof allRow.summary === "object" ? allRow.summary : {}) as Record<string, unknown>;
+    const foSummary = (foRow?.summary && typeof foRow.summary === "object" ? foRow.summary : {}) as Record<string, unknown>;
+    const occSummary = (occRow?.summary && typeof occRow.summary === "object" ? occRow.summary : null) as Record<string, unknown> | null;
+
+    const latestAuditDate =
+      (typeof foSummary.report_date === "string" ? foSummary.report_date : null) ??
+      (typeof allSummary.latest_audit_date === "string" ? allSummary.latest_audit_date : null) ??
+      (foRow?.period_end ? foRow.period_end.slice(0, 10) : null) ??
+      (allRow.period_end ? allRow.period_end.slice(0, 10) : null);
+
+    return {
+      status: (allRow.status as "ok" | "partial" | "error") ?? "ok",
+      lastSyncedAt: allRow.last_synced_at,
+      businessDate: allRow.business_date ? allRow.business_date.slice(0, 10) : null,
+      latestAuditDate,
+      occupancySummary:
+        occSummary && typeof occSummary.sleeping_rooms === "number"
+          ? {
+              businessDate: occRow?.business_date ? occRow.business_date.slice(0, 10) : null,
+              totalRoomsRegistered: Number(occSummary.total_rooms_registered ?? 0),
+              sleepingRooms: Number(occSummary.sleeping_rooms ?? 0),
+              inHouse: Number(occSummary.in_house ?? 0),
+              reservedFuture: Number(occSummary.reserved_future ?? 0),
+              activeReservations: Number(occSummary.active_reservations ?? 0),
+            }
+          : null,
+    };
+  } catch (error) {
+    // ZERO-FALLBACK: hanya mengembalikan null bila migrasi 0103 tidak ada pada DB uji parsial Prisma-only.
+    if (isMissingVhpSyncTable(error)) return null;
+    throw error;
+  }
+}
+
 export interface BuildKnowledgeGraphOptions {
   client?: PrismaClient;
   marketSize?: ResortMarketSize;
@@ -268,6 +350,7 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     facts,
     roomTypesMap,
     specsMap,
+    vhpCloudSync,
   ] = await Promise.all([
     client.competitor.findMany({
       where: { OR: [{ active: true }, { active: false, retiredReason: { not: null } }] },
@@ -371,6 +454,7 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     }),
     options?.roomTypesMap ? Promise.resolve(options.roomTypesMap) : loadDynamicHotelRoomTypes(),
     options?.specsMap ? Promise.resolve(options.specsMap) : loadPlaceSpecsMap(),
+    loadVhpCloudSyncForGraph(client),
   ]);
   const internalSignals = attachTpkGap(rawInternalSignals, marketSize.tpk?.percent ?? null);
 
@@ -606,6 +690,9 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     })),
     holisticScores,
     outletPromoSignals,
+    vhpCloudSync,
+    visualObservedAt: typeof visualInsightsData.readAt === "string" ? visualInsightsData.readAt : null,
+    officialMenuObservedAt: typeof officialMenuData.source?.capturedAt === "string" ? officialMenuData.source.capturedAt : null,
   };
 }
 

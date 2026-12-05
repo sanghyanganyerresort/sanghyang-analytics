@@ -1,0 +1,192 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+const mocks = vi.hoisted(() => ({
+  ingestVhpCloudPayload: vi.fn(),
+  getVhpCloudSyncOverview: vi.fn(),
+  currentUser: vi.fn(),
+  invalidateTags: vi.fn(),
+  revalidatePath: vi.fn(),
+  clearKnowledgeGraphGroundingMemo: vi.fn(),
+}));
+
+vi.mock("@/lib/vhp-cloud/ingest", () => ({
+  ingestVhpCloudPayload: (...args: unknown[]) => mocks.ingestVhpCloudPayload(...args),
+  getVhpCloudSyncOverview: (...args: unknown[]) => mocks.getVhpCloudSyncOverview(...args),
+}));
+vi.mock("@/lib/auth/role", () => ({
+  currentUser: () => mocks.currentUser(),
+}));
+vi.mock("@/lib/cache/cached", () => ({
+  invalidateTags: (...args: unknown[]) => mocks.invalidateTags(...args),
+}));
+vi.mock("next/cache", () => ({
+  revalidatePath: (...args: unknown[]) => mocks.revalidatePath(...args),
+}));
+vi.mock("@/lib/knowledge-graph/ai-grounding", () => ({
+  clearKnowledgeGraphGroundingMemo: () => mocks.clearKnowledgeGraphGroundingMemo(),
+}));
+
+import { GET, POST } from "./route";
+
+const VALID_PAYLOAD = {
+  source: "vhp_cloud_readonly",
+  readonly_enforced: true,
+  period_start: "2026-11-01",
+  period_end: "2026-11-30",
+  business_date: "2026-12-06",
+  fetched_at: "2026-12-06T02:00:00Z",
+  streams: {
+    fo_turnover: {
+      report_date: "2026-11-30",
+      grand_total_turnover: { day_net: 7_682_102, day_gross: 9_295_343, mtd_net: 835_418_895, mtd_gross: 1_010_856_863 },
+      departments_turnover: [
+        { dept_no: 0, name: "Front Office", day_net: 2_828_961, day_gross: 3_423_043, mtd_net: 274_356_204, mtd_gross: 331_971_003, articles: [] },
+      ],
+    },
+  },
+};
+
+describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache invalidation", () => {
+  const prevIngest = process.env.VHP_INGEST_SECRET;
+  const prevCron = process.env.CRON_SECRET;
+  const prevProp = process.env.SHEETS_PROPERTY_ID;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.VHP_INGEST_SECRET = "dummy-ingest-value";
+    process.env.CRON_SECRET = "dummy-cron-value";
+    process.env.SHEETS_PROPERTY_ID = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
+    mocks.currentUser.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    if (prevIngest === undefined) delete process.env.VHP_INGEST_SECRET;
+    else process.env.VHP_INGEST_SECRET = prevIngest;
+    if (prevCron === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = prevCron;
+    if (prevProp === undefined) delete process.env.SHEETS_PROPERTY_ID;
+    else process.env.SHEETS_PROPERTY_ID = prevProp;
+  });
+
+  it("menolak POST tanpa Bearer atau dengan token salah (HTTP 401 + Cache-Control: no-store)", async () => {
+    const r1 = await POST(new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", { method: "POST", body: JSON.stringify(VALID_PAYLOAD) }));
+    expect(r1.status).toBe(401);
+    expect(r1.headers.get("cache-control")).toBe("no-store");
+
+    const r2 = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer wrong-token" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(r2.status).toBe(401);
+    expect(mocks.ingestVhpCloudPayload).not.toHaveBeenCalled();
+  });
+
+  it("menerima Bearer VHP_INGEST_SECRET maupun fallback CRON_SECRET secara timing-safe", async () => {
+    mocks.ingestVhpCloudPayload.mockResolvedValue({
+      ok: true,
+      status: 200,
+      propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      source: "vhp_cloud_readonly",
+      version: 2,
+      idempotentHit: false,
+      meetingId: "m-1",
+      replacedMeetings: 1,
+      streamsApplied: ["fo-turnover"],
+      warnings: [],
+    });
+
+    const r1 = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(r1.status).toBe(200);
+    expect(r1.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.invalidateTags).toHaveBeenCalledTimes(1);
+    expect(mocks.clearKnowledgeGraphGroundingMemo).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/knowledge-graph");
+
+    const r2 = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-cron-value", "content-type": "application/json" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(r2.status).toBe(200);
+  });
+
+  it("mengembalikan HTTP 422 pada payload tidak valid (termasuk pelanggaran PII pii_masked=false)", async () => {
+    const res = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify({
+          ...VALID_PAYLOAD,
+          streams: {
+            occupancy: {
+              pii_masked: false,
+              business_date: "2026-12-06",
+              summary: { total_rooms_registered: 80, sleeping_rooms: 61, room_categories: 7, active_reservations: 1, in_house: 1, reserved_future: 0 },
+            },
+          },
+        }),
+      }),
+    );
+    expect(res.status).toBe(422);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.ingestVhpCloudPayload).not.toHaveBeenCalled();
+  });
+
+  it("mengembalikan HTTP 409 Conflict saat OCC expected_version tidak cocok dan tidak menginvalidasi cache", async () => {
+    mocks.ingestVhpCloudPayload.mockResolvedValue({
+      ok: false,
+      status: 409,
+      error: "OCC Conflict (409): versi sinkronisasi saat ini 5, bukan 2.",
+      currentVersion: 5,
+    });
+    const res = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify({ ...VALID_PAYLOAD, expected_version: 2 }),
+      }),
+    );
+    expect(res.status).toBe(409);
+    expect(mocks.invalidateTags).not.toHaveBeenCalled();
+  });
+
+  it("GET menolak permintaan tak terautentikasi (401) dan mengembalikan status sinkronisasi untuk Bearer sah", async () => {
+    const unauth = await GET(new NextRequest("http://localhost:3001/api/ingest/vhp-cloud"));
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("cache-control")).toBe("no-store");
+
+    mocks.getVhpCloudSyncOverview.mockResolvedValue({
+      propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      source: "vhp_cloud_readonly",
+      status: "ok",
+      version: 3,
+      businessDate: "2026-12-06",
+      lastSyncedAt: "2026-12-06T02:00:00Z",
+      streams: {},
+    });
+    const ok = await GET(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        headers: { authorization: "Bearer dummy-ingest-value" },
+      }),
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("cache-control")).toBe("no-store");
+    const body = (await ok.json()) as { ok: boolean; status: string; version: number };
+    expect(body.ok).toBe(true);
+    expect(body.status).toBe("ok");
+    expect(body.version).toBe(3);
+  });
+});

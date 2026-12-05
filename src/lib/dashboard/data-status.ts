@@ -90,37 +90,75 @@ export function compactDays(dates: string[]): string {
   return runs.map(([a, b]) => (a === b ? day(a) : `${a.slice(0, 7) === b.slice(0, 7) ? Number(a.slice(8, 10)) : day(a)}–${day(b)}`)).join(", ");
 }
 
+/** Ringkasan status sinkronisasi otomatis VHP Cloud untuk menonaktifkan pengingat unggah manual. */
+export interface VhpCloudSyncBannerStatus {
+  status: "ok" | "partial" | "error";
+  lastSyncedAt: string;
+  businessDate?: string | null;
+  latestAuditDate?: string | null;
+}
+
 /**
  * Status of every data source from the 1st of the month up to yesterday (today's VHP day is
  * still open); on the 1st the whole previous month is checked. Every source is listed: `missing`
  * is null when complete, else the days (or "belum tersambung"). `hkThrough` is the last day the
  * HK Google Sheet has movements for.
  */
-export function dataReminders(input: { today: string; meetings: UploadPeriod[]; notConnected: string[]; hkThrough?: string | null }) {
+export function dataReminders(input: {
+  today: string;
+  meetings: UploadPeriod[];
+  notConnected: string[];
+  hkThrough?: string | null;
+  vhpCloudSync?: VhpCloudSyncBannerStatus | null;
+}) {
   const through = addDays(input.today, -1);
   const from = `${through.slice(0, 7)}-01`;
   const c = uploadCoverage(input.meetings);
+
+  const syncDay = printedDay(input.vhpCloudSync?.lastSyncedAt);
+  const vhpAutoSyncActive = Boolean(
+    input.vhpCloudSync &&
+      input.vhpCloudSync.status !== "error" &&
+      syncDay !== null &&
+      syncDay >= addDays(input.today, -1),
+  );
+  // Bila Night Audit hari kemarin belum selesai di VHP Cloud (mis. pukul 02.00 WIB), batas audit
+  // yang sah mundur maksimal 1 hari ke latestAuditDate agar tidak memunculkan peringatan palsu.
+  const latestAudit = input.vhpCloudSync?.latestAuditDate ?? null;
+  const vhpThrough =
+    vhpAutoSyncActive && latestAudit && latestAudit < through && latestAudit >= addDays(through, -1)
+      ? latestAudit
+      : through;
+
   // Missing days, then days covered only by reports printed on or before that day (not closed yet).
   const gap = (spans: CoveredSpan[], a = from, b = through) => {
+    if (b < a) return null;
     const covering = (d: string) => spans.filter((sp) => sp.start <= d && sp.end >= d);
     const missing = missingDays(spans, a, b);
     const open = missingDays([], a, b).filter((d) => {
-      const c = covering(d);
-      return c.length > 0 && c.every((sp) => sp.printed != null && sp.printed <= d);
+      const cov = covering(d);
+      return cov.length > 0 && cov.every((sp) => sp.printed != null && sp.printed <= d);
     });
     const parts = [compactDays(missing), open.length ? `${compactDays(open)} belum tutup` : ""].filter(Boolean);
     return parts.length ? parts.join(" · ") : null;
   };
+  const revenueMissing = gap([...c.revenue, ...c.foJournal], from, vhpThrough);
+  const purchaseMissing = vhpAutoSyncActive
+    ? revenueMissing === null
+      ? null
+      : gap(c.purchase, from, vhpThrough)
+    : [gap(c.purchase), purchaseReexport(c.purchase, input.today)].filter(Boolean).join(" · ") || null;
+
   const groups: { name: string; items: { label: string; missing: string | null }[] }[] = [
     {
       name: "VHP",
       items: [
         // Daily revenue comes from Turnover, or from F/O Journal + Penjualan per Artikel (same figure).
-        { label: "Revenue", missing: gap([...c.revenue, ...c.foJournal]) },
-        { label: "Penjualan per Artikel", missing: gap(c.sales) },
-        { label: "Pembelian", missing: [gap(c.purchase), purchaseReexport(c.purchase, input.today)].filter(Boolean).join(" · ") || null },
+        { label: "Revenue", missing: revenueMissing },
+        { label: "Penjualan per Artikel", missing: gap(c.sales, from, vhpThrough) },
+        { label: "Pembelian", missing: purchaseMissing },
         // Shown on its own as well: the user tracks how far the F/O Journal is complete (2026-11-18).
-        { label: "F/O Journal", missing: gap(c.foJournal) },
+        { label: "F/O Journal", missing: gap(c.foJournal, from, vhpThrough) },
       ],
     },
     {
@@ -140,13 +178,13 @@ export function dataReminders(input: { today: string; meetings: UploadPeriod[]; 
     coversToday(c.purchase) ? "Pembelian" : "",
     coversToday(c.foJournal) ? "F/O Journal" : "",
   ].filter(Boolean);
-  // Days since the last day with revenue, up to yesterday: the headline "sudah N hari belum diimport".
+  // Days since the last day with revenue, up to yesterday (or latest Night Audit when auto-sync active).
   const lastRevenue = [...c.revenue, ...c.foJournal].map((sp) => sp.end).sort().pop() ?? null;
   let behind: { days: number; from: string; to: string; text: string } | null = null;
-  if (lastRevenue && lastRevenue < through) {
+  if (lastRevenue && lastRevenue < vhpThrough) {
     const start = addDays(lastRevenue, 1);
-    const days = missingDays([], start, through).length;
-    behind = { days, from: start, to: through, text: compactDays(missingDays([], start, through)) };
+    const days = missingDays([], start, vhpThrough).length;
+    behind = { days, from: start, to: vhpThrough, text: compactDays(missingDays([], start, vhpThrough)) };
   }
   // Last month must be uploaded complete (the official figures) once the admin had until the 5th
   // to finish corrections (owner, 2026-11-22). Revenue is the measure: every day in and closed.
@@ -157,7 +195,14 @@ export function dataReminders(input: { today: string; meetings: UploadPeriod[]; 
     const missing = gap([...c.revenue, ...c.foJournal], lmFrom, lmTo);
     if (missing) lastMonth = { label: `${MONTHS[Number(lmTo.slice(5, 7)) - 1]} ${lmTo.slice(0, 4)}`, from: lmFrom, to: lmTo, missing };
   }
-  return { today: input.today, from, through, groups, complete, behind, provisional, lastMonth };
+  const vhpAutoSync = input.vhpCloudSync
+    ? {
+        active: vhpAutoSyncActive,
+        status: input.vhpCloudSync.status,
+        lastSyncedAt: input.vhpCloudSync.lastSyncedAt,
+      }
+    : null;
+  return { today: input.today, from, through, groups, complete, behind, provisional, lastMonth, vhpAutoSync };
 }
 
 export type DataReminders = ReturnType<typeof dataReminders>;
@@ -184,12 +229,30 @@ export function dataBanner(reminders: DataReminders | null) {
       return parts.length ? { label: i.label, missing: parts.join(" · ") } : null;
     })
     .filter((i): i is { label: string; missing: string } => i !== null);
+  if (reminders.vhpAutoSync?.status === "error") {
+    return {
+      tone: "red" as const,
+      title: "Sinkronisasi otomatis VHP Cloud mengalami gangguan.",
+      items,
+    };
+  }
   const b = reminders.behind;
   if (b && b.days >= BEHIND_ALERT_DAYS) return { tone: "red" as const, title: `Sudah ${b.days} hari data VHP belum diimport (${b.text}).`, items };
   const lm = reminders.lastMonth;
   if (lm) {
     const range = `${Number(lm.from.slice(8, 10))}–${compactDays([lm.to])}`;
     return { tone: "red" as const, title: `Data ${lm.label} belum lengkap (${lm.missing}). Upload ulang ${range} dari VHP untuk angka resmi bulan lalu.`, items };
+  }
+  if (reminders.vhpAutoSync?.active) {
+    const vhpItems = reminders.groups
+      .filter((g) => g.name === "VHP")
+      .flatMap((g) => g.items)
+      .map((i) => (i.missing !== null ? { label: i.label, missing: i.missing } : null))
+      .filter((i): i is { label: string; missing: string } => i !== null);
+    if (vhpItems.length > 0) {
+      return { tone: "amber" as const, title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:", items: vhpItems };
+    }
+    return null;
   }
   if (items.length > 0) return { tone: "amber" as const, title: "Data belum lengkap. Yang belum diunggah:", items };
   const month = reminders.through.slice(0, 7);

@@ -2,8 +2,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { isPathAllowedForUser } from "@/lib/auth/capabilities";
 
-// /api/cron memvalidasi Authorization: Bearer <CRON_SECRET> sendiri; tanpa sesi browser.
-const PUBLIC_PATHS = ["/login", "/api/health", "/api/cron"] as const;
+// /api/cron dan /api/ingest/vhp-cloud memvalidasi Authorization: Bearer sendiri (timingSafeEqual); tanpa sesi browser.
+const PUBLIC_PATHS = ["/login", "/api/health", "/api/cron", "/api/ingest/vhp-cloud"] as const;
 
 function matchesPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));

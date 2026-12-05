@@ -45,6 +45,10 @@ data/raw/
 !/crawler/data/
 /crawler/data/*
 !/crawler/data/sample_articles.json
+# Katalog REA struktural portabel vhp-linux (0 PII, 0 rahasia), sementara SQLite/log/bytecode runtime tetap diabaikan.
+!/vhp-linux/data/
+/vhp-linux/data/*
+!/vhp-linux/data/rea_catalog_readonly.json
 fixtures/*.txt
 fixtures/**/*.txt
 fixtures/**/*.xlsx
@@ -64,6 +68,9 @@ docs/marketing/*
 artifacts/
 *.tar.gz
 *.sha256
+# Biner runtime proprietary Progress OpenEdge 10.2B (o4glrt.jar, messages.jar, ssl/, certs/) tetap lokal, tidak di repo.
+/vhp-linux/runtime/openedge/*
+!/vhp-linux/runtime/openedge/README.txt
 
 # 5. Monorepo / Graphify & AI Agent local caches
 /graphify-out/
@@ -100,6 +107,11 @@ __pycache__/
 crawler/.venv/
 crawler/**/__pycache__/
 crawler/**/.pytest_cache/
+vhp-linux/.env
+vhp-linux/.venv/
+vhp-linux/**/__pycache__/
+vhp-linux/**/.pytest_cache/
+vhp-linux/**/.ruff_cache/
 
 # 7. Native / mobile build caches
 .expo/

@@ -1,0 +1,209 @@
+"""Tes unit offline untuk parser pembatalan rf=11/rf=52 dan worker headless VHP Cloud."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import urllib.error
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from vhp_linux.cloud_client import (
+    _parse_nitehist_rf11,
+    _parse_nitehist_rf52,
+    is_blocked_write_risk_proc,
+    is_valid_readonly_proc_name,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKER_PATH = REPO_ROOT / "scripts" / "ops" / "vhp-cloud-sync-worker.py"
+
+
+def _load_worker_module() -> Any:
+    spec = importlib.util.spec_from_file_location("vhp_cloud_sync_worker", WORKER_PATH)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_parse_nitehist_rf11_real_cancellation_lines() -> None:
+    rows = [
+        {"line-nr": 1, "line": "##header"},
+        {"line-nr": 2, "line": "Restaurant Cancellation Journal"},
+        {"line-nr": 3, "line": "##end-header"},
+        {"line-nr": 4, "line": "3 d'Bar Karaoke & DBC"},
+        {"line-nr": 5, "line": "RmNo   Table    BillNo ArtNo  Qty Description                    Balance Cancel Reason             Time  No"},
+        {"line-nr": 6, "line": "-----------------------------------------------------------------------------------------------------------"},
+        {"line-nr": 7, "line": "         47     66,032  6852   -1 TP CHIVAS REGAL 12 YO    -3,520,000.00 GANTI PAKET CR 12        22:51 111"},
+        {"line-nr": 8, "line": "4 Sunset Grill"},
+        {"line-nr": 9, "line": "         55     82,781  4517   -1 LYCHEE MOJITO               -30,000.00                          21:53 560"},
+        {"line-nr": 10, "line": "##end-of-file"},
+    ]
+    parsed = _parse_nitehist_rf11(rows, "2026-11-05", {3: "d'Bar Karaoke & DBC", 4: "Sunset Grill"})
+    assert parsed["count"] == 2
+    assert parsed["unmatched_count"] == 0
+    assert parsed["items"][0]["bill_no"] == "66032"
+    assert parsed["items"][0]["art_no"] == "6852"
+    assert parsed["items"][0]["qty"] == -1
+    assert parsed["items"][0]["amount"] == -3520000.0
+    assert parsed["items"][1]["department"] == "Sunset Grill"
+    assert parsed["items"][1]["amount"] == -30000.0
+
+
+def test_parse_nitehist_rf52_real_fo_cancellation_lines() -> None:
+    rows = [
+        {"line-nr": 1, "line": "##header"},
+        {"line-nr": 2, "line": "Transaction Cancel Journal"},
+        {"line-nr": 3, "line": "##end-header"},
+        {"line-nr": 4, "line": "0 Front Office"},
+        {"line-nr": 5, "line": "RmNo      BillNo ArtNo  Qty Description                    Balance Cancel Reason             Time ID"},
+        {"line-nr": 6, "line": "----------------------------------------------------------------------------------------------------"},
+        {"line-nr": 7, "line": "    79,170   116   -1 No Show Fee/CORRECTION     -346,831.00 tamu datang, late c in   08:50 26"},
+        {"line-nr": 8, "line": "101  79,172   100   -1 Lodging (Room Revenue)     -344,831.00                          09:10 12"},
+        {"line-nr": 9, "line": "##end-of-file"},
+    ]
+    parsed = _parse_nitehist_rf52(rows, "2026-11-13", {0: "Front Office"})
+    assert parsed["count"] == 2
+    assert parsed["unmatched_count"] == 0
+    assert parsed["items"][0]["bill_no"] == "79170"
+    assert parsed["items"][0]["art_no"] == "116"
+    assert parsed["items"][0]["amount"] == -346831.0
+    assert parsed["items"][1]["room_no"] == "101"
+    assert parsed["items"][1]["bill_no"] == "79172"
+    assert parsed["items"][1]["amount"] == -344831.0
+
+    # Hari tanpa pembatalan menampilkan banner "***** No Cancel-Bookings found *****" yang wajib diabaikan bersih (0 unmatched).
+    empty_cancel_rows = [
+        {"line-nr": 1, "line": "##header"},
+        {"line-nr": 2, "line": "##end-header"},
+        {"line-nr": 3, "line": "***** No Cancel-Bookings found *****"},
+        {"line-nr": 4, "line": "##end-of-file"},
+    ]
+    assert _parse_nitehist_rf11(empty_cancel_rows, "2026-12-03", {})["unmatched_count"] == 0
+    assert _parse_nitehist_rf52(empty_cancel_rows, "2026-12-03", {})["unmatched_count"] == 0
+
+
+def test_worker_split_month_chunks_and_pii_sanitization() -> None:
+    worker = _load_worker_module()
+    assert worker.split_month_chunks("2026-11-01", "2026-12-05") == [
+        ("2026-11-01", "2026-11-30"),
+        ("2026-12-01", "2026-12-05"),
+    ]
+    assert worker.split_month_chunks("2026-11-10", "2026-11-20") == [("2026-11-10", "2026-11-20")]
+    with pytest.raises(ValueError):
+        worker.split_month_chunks("2026-12-05", "2026-11-01")
+
+    sanitized_occ = worker._sanitize_occupancy(
+        {
+            "business_date": "2026-12-06",
+            "guest_names": ["SENSITIVE PII"],
+            "reservations": [{"guest_name": "SENSITIVE PII", "phone": "+628123"}],
+            "summary": {
+                "total_rooms_registered": 80,
+                "sleeping_rooms": 69,
+                "room_categories": 11,
+                "active_reservations": 77,
+                "in_house": 30,
+                "reserved_future": 47,
+            },
+            "categories": [{"zikatnr": 1, "code": "DLX", "description": "Deluxe", "max_rooms": 20}],
+        }
+    )
+    assert sanitized_occ["pii_masked"] is True
+    assert "SENSITIVE PII" not in json.dumps(sanitized_occ)
+
+
+def test_worker_http_does_not_retry_401_or_409() -> None:
+    worker = _load_worker_module()
+    calls = 0
+
+    class FakeOpener:
+        def open(self, req: Any, timeout: int = 60) -> Any:
+            nonlocal calls
+            calls += 1
+            raise urllib.error.HTTPError(
+                req.full_url,
+                409,
+                "Conflict",
+                {},
+                io.BytesIO(b'{"ok":false,"error":"OCC Conflict"}'),
+            )
+
+    with patch.object(worker, "_build_url_opener", return_value=FakeOpener()):
+        code, body = worker._http_json_request(
+            url="http://127.0.0.1:3001/api/ingest/vhp-cloud",
+            method="POST",
+            bearer_secret="secret-test-value",
+            payload={"hello": "world"},
+            retries=3,
+        )
+    assert code == 409
+    assert body["ok"] is False
+    assert calls == 1, "HTTP 409 OCC Conflict tidak boleh di-retry otomatis"
+
+
+def test_readonly_guard_blocks_all_write_procedures() -> None:
+    for blocked in (
+        "read-checklistbl.p",
+        "read-onlinetaxbl.p",
+        "read-bill-line1bl.p",
+        "read-mc1-btn-exitbl.p",
+        "read-countersbl.p",
+        "read-akt-custbl.p",
+    ):
+        assert is_blocked_write_risk_proc(blocked) is True
+    assert is_valid_readonly_proc_name("write-billbl.p") is False
+    assert is_valid_readonly_proc_name("update-glbl.p") is False
+    assert is_valid_readonly_proc_name("read-nitehistbl.p") is True
+
+
+def test_worker_retries_transient_cloud_upstream_error_only() -> None:
+    from vhp_linux.cloud_client import CloudUpstreamError
+    from vhp_linux.services import ForbiddenError
+
+    worker = _load_worker_module()
+    attempts = 0
+
+    def flaky_call() -> dict[str, Any]:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise CloudUpstreamError(
+                "Batch baca-saja gagal (OPENEDGE_DIRECT_ERROR): NoAvailableSessionsException: "
+                "SessionPool : NoAvailableSessions[Could not connect to the AppServer: General Error: No route to host. (7203)]"
+            )
+        return {"ok": True}
+
+    with patch.object(worker.time, "sleep"):
+        res = worker._call_with_cloud_retry("occupancy", flaky_call, retries=3)
+    assert res == {"ok": True}
+    assert attempts == 3
+
+    # ForbiddenError / pelanggaran allowlist atau sandi salah tidak boleh di-retry.
+    forbidden_calls = 0
+
+    def forbidden_call() -> dict[str, Any]:
+        nonlocal forbidden_calls
+        forbidden_calls += 1
+        raise ForbiddenError("Sandi operator VHP tidak cocok.")
+
+    with patch.object(worker.time, "sleep"), pytest.raises(ForbiddenError):
+        worker._call_with_cloud_retry("occupancy", forbidden_call, retries=3)
+    assert forbidden_calls == 1
+
+    # CloudUpstreamError non-transien (bukan kegagalan jaringan/sesi) gagal cepat tanpa retry.
+    non_transient_calls = 0
+
+    def non_transient_call() -> dict[str, Any]:
+        nonlocal non_transient_calls
+        non_transient_calls += 1
+        raise CloudUpstreamError("Prosedur mengembalikan kesalahan skema temp-table permanen.")
+
+    with patch.object(worker.time, "sleep"), pytest.raises(CloudUpstreamError):
+        worker._call_with_cloud_retry("fo-turnover", non_transient_call, retries=3)
+    assert non_transient_calls == 1

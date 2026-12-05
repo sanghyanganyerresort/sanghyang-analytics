@@ -1,0 +1,24 @@
+[Unit]
+Description=Sanghyang Analytics — VHP Cloud Read-Only Headless Sync (One-Shot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sanghyang-analytics
+Environment=VHP_HEADLESS_MODE=true
+Environment=VHP_DATA_MODE=cloud_readonly_pure
+Environment=VHP_CLOUD_READONLY=true
+Environment=VHP_CLOUD_SYNC_ENABLED=true
+EnvironmentFile=/etc/sanghyang-analytics/vhp-cloud-sync.env
+ExecStart=/opt/sanghyang-analytics/vhp-linux/.venv/bin/python /opt/sanghyang-analytics/scripts/ops/vhp-cloud-sync-worker.py --chunk-by-month --smart-incremental --retries 3
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/sanghyang-analytics/vhp-linux/data
+
+[Install]
+WantedBy=multi-user.target

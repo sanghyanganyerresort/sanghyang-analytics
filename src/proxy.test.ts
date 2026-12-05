@@ -58,6 +58,7 @@ describe("proxy auth guard", () => {
       "http://localhost:3001/api/health",
       "http://localhost:3001/api/health/ready",
       "http://localhost:3001/api/cron/sync-sheets",
+      "http://localhost:3001/api/ingest/vhp-cloud",
     ];
 
     for (const url of publicApis) {

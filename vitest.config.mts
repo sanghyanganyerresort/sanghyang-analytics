@@ -24,6 +24,7 @@ export default defineConfig({
       "**/.claude/**",
       "**/crawler/**",
       "**/graphify-out/**",
+      "**/vhp-linux/**",
     ],
   },
 });

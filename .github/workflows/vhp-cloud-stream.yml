@@ -1,0 +1,148 @@
+name: VHP Cloud Live Stream (Read-Only)
+
+# Aliran otomatis 24/7 tanpa ketergantungan laptop: berjalan di runner Ubuntu GitHub Actions
+# (gratis tanpa batas menit untuk repositori publik) menggunakan OpenJDK + Progress o4glrt.jar
+# yang disimpan privat di Supabase Storage (source-files/vhp-runtime/), lalu mendorong payload
+# baca-saja ke endpoint terautentikasi Vercel POST /api/ingest/vhp-cloud -> Supabase Postgres.
+on:
+  schedule:
+    # Setiap 15 menit: pulse okupansi real-time & deteksi instan begitu Night Audit VHP selesai.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      date_from:
+        description: "Tanggal awal YYYY-MM-DD (kosong = tanggal 1 bulan audit aktif)"
+        required: false
+        default: ""
+      date_to:
+        description: "Tanggal akhir YYYY-MM-DD (kosong = Night Audit terakhir di Cloud)"
+        required: false
+        default: ""
+      streams:
+        description: "Daftar stream (bawaan: fo-turnover,pos-journal,fo-journal,receiving,occupancy)"
+        required: false
+        default: "fo-turnover,pos-journal,fo-journal,receiving,occupancy"
+      chunk_by_month:
+        description: "Pecah rentang lintas bulan per bulan kalender"
+        type: boolean
+        required: false
+        default: true
+      force_full:
+        description: "Paksa tarik penuh 4 stream operasional (abaikan mode smart pulse)"
+        type: boolean
+        required: false
+        default: false
+      dry_run:
+        description: "Uji tarik baca-saja tanpa mengirim POST ke produksi"
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: vhp-cloud-stream
+  cancel-in-progress: false
+
+jobs:
+  stream-vhp-cloud:
+    name: Stream VHP Cloud Read-Only -> Vercel Ingest API
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify OpenJDK toolchain (java & javac)
+        run: |
+          java -version
+          javac -version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.23"
+          enable-cache: true
+
+      - name: Install vhp-linux Python dependencies
+        run: |
+          uv venv vhp-linux/.venv --python 3.12
+          uv pip install --python vhp-linux/.venv/bin/python -e vhp-linux
+
+      # Unduh biner runtime proprietary Progress OpenEdge dari Private Supabase Storage (TIDAK pernah di Git).
+      - name: Download OpenEdge runtime JARs from Private Supabase Storage
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_STORAGE_BUCKET: ${{ secrets.SUPABASE_STORAGE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUCKET="${SUPABASE_STORAGE_BUCKET:-source-files}"
+          mkdir -p vhp-linux/runtime/openedge
+          for jar in o4glrt.jar messages.jar; do
+            curl --fail --silent --show-error \
+              -H "Authorization: Bearer ${SUPABASE_SECRET_KEY}" \
+              -H "apikey: ${SUPABASE_SECRET_KEY}" \
+              "${NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/${BUCKET}/vhp-runtime/${jar}" \
+              -o "vhp-linux/runtime/openedge/${jar}"
+          done
+          ls -lh vhp-linux/runtime/openedge/o4glrt.jar vhp-linux/runtime/openedge/messages.jar
+
+      - name: Stream VHP Cloud Read-Only to Vercel Ingest API
+        env:
+          VHP_HEADLESS_MODE: "true"
+          VHP_DATA_MODE: "cloud_readonly_pure"
+          VHP_CLOUD_READONLY: "true"
+          VHP_CLOUD_SYNC_ENABLED: "true"
+          VHP_CLOUD_HOST: ${{ secrets.VHP_CLOUD_HOST }}
+          VHP_CLOUD_PORT: ${{ secrets.VHP_CLOUD_PORT }}
+          VHP_CLOUD_USERNAME: ${{ secrets.VHP_CLOUD_USERNAME }}
+          VHP_CLOUD_PASSWORD: ${{ secrets.VHP_CLOUD_PASSWORD }}
+          VHP_INGEST_SECRET: ${{ secrets.VHP_INGEST_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          VHP_VERCEL_INGEST_URL: ${{ secrets.VHP_VERCEL_INGEST_URL }}
+          SHEETS_PROPERTY_ID: ${{ secrets.SHEETS_PROPERTY_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DATE_FROM: ${{ inputs.date_from }}
+          INPUT_DATE_TO: ${{ inputs.date_to }}
+          INPUT_STREAMS: ${{ inputs.streams }}
+          INPUT_CHUNK_BY_MONTH: ${{ inputs.chunk_by_month }}
+          INPUT_FORCE_FULL: ${{ inputs.force_full }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export VHP_CLOUD_HOST="${VHP_CLOUD_HOST:-54.151.254.231}"
+          export VHP_CLOUD_PORT="${VHP_CLOUD_PORT:-3101}"
+          export VHP_VERCEL_INGEST_URL="${VHP_VERCEL_INGEST_URL:-https://analytics.sanghyang.com/api/ingest/vhp-cloud}"
+
+          ARGS=(
+            "--streams" "${INPUT_STREAMS:-fo-turnover,pos-journal,fo-journal,receiving,occupancy}"
+            "--retries" "3"
+          )
+
+          if [ -n "${INPUT_DATE_FROM:-}" ]; then
+            ARGS+=("--date-from" "${INPUT_DATE_FROM}")
+          fi
+          if [ -n "${INPUT_DATE_TO:-}" ]; then
+            ARGS+=("--date-to" "${INPUT_DATE_TO}")
+          fi
+          if [ "${INPUT_CHUNK_BY_MONTH:-true}" = "true" ]; then
+            ARGS+=("--chunk-by-month")
+          fi
+          if [ "${EVENT_NAME}" = "schedule" ] || [ "${INPUT_FORCE_FULL:-false}" != "true" ]; then
+            if [ -z "${INPUT_DATE_FROM:-}" ] && [ -z "${INPUT_DATE_TO:-}" ]; then
+              ARGS+=("--smart-incremental")
+            fi
+          fi
+          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+            ARGS+=("--dry-run")
+          fi
+
+          vhp-linux/.venv/bin/python scripts/ops/vhp-cloud-sync-worker.py "${ARGS[@]}"

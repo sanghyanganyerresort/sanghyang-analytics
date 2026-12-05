@@ -248,3 +248,56 @@ describe("day not closed in VHP (owner 22 Nov: room revenue 0 on the last day al
     expect(r.groups[0].items[0]).toEqual({ label: "Revenue", missing: "21 Nov belum tutup" });
   });
 });
+
+describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran sehat", () => {
+  it("menghilangkan banner kuning unggah manual saat Nov lengkap dan Des tersinkron sampai Night Audit terakhir", () => {
+    const meetings = [
+      m("2026-11-01", "2026-11-30", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+        revenue_exported_at: "2026-12-01T00:05:00+07:00",
+        journal_exported_at: "2026-12-01T00:05:00+07:00",
+        fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+        purchase_exported_at: "2026-12-01T00:05:00+07:00",
+      }),
+      m("2026-12-01", "2026-12-04", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-04",
+        revenue_exported_at: "2026-12-05T00:05:00+07:00",
+        journal_exported_at: "2026-12-05T00:05:00+07:00",
+        fo_journal_exported_at: "2026-12-05T00:05:00+07:00",
+      }),
+    ];
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings,
+      notConnected: [],
+      hkThrough: "2026-11-30",
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-05T19:00:00Z", // 2026-12-06 02:00 WIB
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-04",
+      },
+    });
+    expect(r.vhpAutoSync?.active).toBe(true);
+    expect(r.behind).toBeNull();
+    expect(r.lastMonth).toBeNull();
+    expect(dataBanner(r)).toBeNull();
+  });
+
+  it("menampilkan peringatan merah jujur bila status sinkronisasi otomatis VHP Cloud error", () => {
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings: [],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "error",
+        lastSyncedAt: "2026-12-05T19:00:00Z",
+        businessDate: "2026-12-06",
+      },
+    });
+    const b = dataBanner(r);
+    expect(b?.tone).toBe("red");
+    expect(b?.title).toMatch(/VHP Cloud mengalami gangguan/i);
+  });
+});

@@ -28,6 +28,7 @@ import {
   type KnowledgeGraphModuleSummary,
   type NodeKind,
   type OutletPromoImpactSignal,
+  type VhpCloudLiveSummary,
 } from "./types";
 
 export interface CompetitorInput {
@@ -230,6 +231,11 @@ export interface GraphInput {
   holisticScores?: HolisticScoreInput[];
   /** Sinyal pengaruh promo & event media sosial/situs resmi terhadap penjualan kasir VHP (bebas rupiah). */
   outletPromoSignals?: OutletPromoImpactSignal[];
+  /** Status aliran otomatis VHP Cloud real-time & okupansi bebas PII. */
+  vhpCloudSync?: VhpCloudLiveSummary | null;
+  /** Waktu pembacaan dataset gaya visual & menu resmi (menghindari tanggal statis). */
+  visualObservedAt?: string | null;
+  officialMenuObservedAt?: string | null;
 }
 
 const GENERIC_WORDS = new Set(["hotel", "resort", "villas", "villa", "beach", "anyer", "carita", "banten", "family", "suites", "place", "convention", "spa"]);
@@ -284,6 +290,9 @@ function sanitizeVisibleText(raw: string): string {
     .replace(/\bSitus resmi pesaing\b/g, "Situs resmi kompetitor")
     .replace(/\bPesaing\b/g, "Kompetitor")
     .replace(/\bpesaing\b/g, "kompetitor")
+    .replace(/\bhalaman\s+Untuk\s+Direksi\b/gi, "Insight Pasar · Harga")
+    .replace(/\bUntuk\s+Direksi\b/gi, "Evaluasi Harga")
+    .replace(/\s*\(\s*Direksi\s*\)/gi, "")
     .replace(/\(\s*,?\s*\)/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
@@ -458,7 +467,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       outlets: [own.outletKey],
       weight: 10,
       modules: ["operasional", "dashboard", "direksi", "market-intelligence", "galeri-kompetitor", "marketing-sosmed", "omset-strategi"],
-      href: `/market-intelligence?outlet=${own.outletKey}`,
+      href: `/marketing?bagian=insight-pasar&outlet=${own.outletKey}`,
     });
     link(id, area, "berada di", { weight: 90, modules: ["dashboard", "market-intelligence", "operasional"] });
     placeName.set(id, own.competitorName);
@@ -498,7 +507,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         outlets: ["resort"],
         weight: 3.8,
         modules: ["direksi", "market-intelligence", "dashboard"],
-        href: "/direksi?outlet=resort",
+        href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
       });
       const completeness =
         (rt.areaLabel && rt.areaLabel !== "Belum ada data" ? 30 : 0) +
@@ -587,7 +596,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       outlets,
       weight: nodeWeight,
       modules: compModules,
-      href: `/market-intelligence?outlet=${outlets[0]}`,
+      href: `/marketing?bagian=insight-pasar&outlet=${outlets[0]}`,
       holisticScore: tracked ? (bestHolistic?.score ?? null) : null,
       holisticFactors: tracked ? bestHolistic?.factors : undefined,
     });
@@ -676,7 +685,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       outlets: nodes.get(holder)?.outlets ?? [],
       weight: 3.5,
       modules: ["direksi", "market-intelligence", "dashboard"],
-      href: "/direksi?outlet=resort",
+      href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
     });
     const rateWeight = clampScore(55 + Math.min(30, sorted.length * 2.5) + (bfLines.length > 0 ? 15 : 0));
     link(holder, id, "tarif kamar", {
@@ -810,7 +819,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       outlets,
       weight: 2 + Math.log2(1 + t.total),
       modules: ["market-intelligence", "dashboard"],
-      href: outlets[0] ? `/market-intelligence?outlet=${outlets[0]}` : "/dashboard",
+      href: outlets[0] ? `/marketing?bagian=insight-pasar&outlet=${outlets[0]}` : "/marketing?bagian=insight-pasar",
     });
     for (const [holder, h] of t.holders) {
       const volScore = clampScore(Math.min(100, Math.log2(1 + h.n) * 28));
@@ -843,7 +852,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       outlets,
       weight: matched.length ? 2.2 : 1.6,
       modules: ["dashboard", "market-intelligence"],
-      href: "/dashboard",
+      href: "/laporan-resort",
     });
     if (matched.length) {
       for (const m of matched) {
@@ -870,7 +879,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       outlets: ["resort"],
       weight: 6,
       modules: ["dashboard", "direksi", "market-intelligence"],
-      href: "/direksi?outlet=resort",
+      href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
     });
     link(tpk, platform("BPS", ["dashboard", "direksi"]), "dirilis oleh", { weight: 95, modules: ["dashboard", "direksi"] });
     const ms = input.marketSize;
@@ -888,7 +897,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         outlets: ["resort"],
         weight: 7,
         modules: ["dashboard", "direksi", "market-intelligence"],
-        href: "/direksi?outlet=resort",
+        href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
       });
       link(tpk, cap, "dipakai menghitung", { weight: 90, modules: ["dashboard", "direksi"] });
       link(cap, platform("Google Travel", ["direksi", "market-intelligence"]), "tarif dibaca dari", {
@@ -918,7 +927,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     }
   }
 
-  // 9. Strategi, Evaluasi Harga Direksi, Target Bulanan, Potret & Sinyal Operasional VHP
+  // 9. Strategi, Evaluasi Harga, Target Bulanan, Potret & Sinyal Operasional VHP
   if (input.roomCorridors?.length && nodes.has("outlet:resort")) {
     const corridorDetails = input.roomCorridors.map((c) => {
       const wd = c.weekdayFloor !== null ? `Lantai P25 hari biasa ${money(c.weekdayFloor, "IDR")} (median ${c.weekdayMedian ? money(c.weekdayMedian, "IDR") : "—"})` : "Koridor hari biasa belum cukup sampel";
@@ -929,19 +938,19 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     if (input.executiveBreakfastNote) {
       corridorDetails.push(input.executiveBreakfastNote.slice(0, 220));
     } else if (bfCount > 0) {
-      corridorDetails.push(`${bfCount} pasangan tarif dengan vs tanpa sarapan terpantau untuk evaluasi setara direksi`);
+      corridorDetails.push(`${bfCount} pasangan tarif dengan vs tanpa sarapan terpantau pada evaluasi harga`);
     }
     const sid = add({
       id: "strategi:direksi:resort",
       kind: "strategi",
-      label: "Evaluasi Harga Kamar & Sarapan (Direksi)",
+      label: "Evaluasi Harga Kamar & Sarapan",
       detail: corridorDetails.slice(0, 6),
       sources: [{ label: `Evaluasi Tarif OTA (${input.ratesCapturedAt})`, url: null }],
       observedAt: input.now.toISOString(),
       outlets: ["resort"],
       weight: 5.5,
       modules: ["direksi", "dashboard", "omset-strategi", "operasional"],
-      href: "/direksi?outlet=resort",
+      href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
     });
     link("outlet:resort", sid, "evaluasi koridor harga", {
       weight: 92,
@@ -952,7 +961,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       modules: ["direksi", "dashboard", "operasional"],
     });
     if (nodes.has("statistik:tarif:outlet:resort")) {
-      link("statistik:tarif:outlet:resort", sid, "dasar evaluasi direksi", {
+      link("statistik:tarif:outlet:resort", sid, "dasar evaluasi harga", {
         weight: 88,
         modules: ["direksi"],
       });
@@ -1001,7 +1010,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       outlets: [snap.outletKey],
       weight: 3.5,
       modules: ["dashboard", "omset-strategi"],
-      href: `/dashboard?outlet=${snap.outletKey}`,
+      href: `/marketing?bagian=insight-pasar&outlet=${snap.outletKey}`,
     });
     link(outletId, sid, "potret performa bulanan", { weight: 76, modules: ["dashboard", "omset-strategi"] });
   }
@@ -1680,7 +1689,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         outlets: holderOutlets,
         weight: 3.5,
         modules: ["market-intelligence", "galeri-kompetitor", "direksi"],
-        href: holderOutlets[0] ? `/market-intelligence?outlet=${holderOutlets[0]}` : "/market-intelligence",
+        href: holderOutlets[0] ? `/marketing?bagian=insight-pasar&lihat=kompetitor&outlet=${holderOutlets[0]}` : "/marketing?bagian=insight-pasar&lihat=kompetitor",
       });
       const facWeight = clampScore(50 + Math.min(45, detailLines.length * 7));
       link(holder, fid, "fasilitas & kamar", {
@@ -1715,11 +1724,11 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
           ...(insight.keyVisualElements ?? []).slice(0, 3),
         ],
         sources: [{ label: `Galeri foto Google Maps (${shownPhotos} foto)`, url: galleryUrl }],
-        observedAt: "2026-11-15T00:00:00.000Z",
+        observedAt: input.visualObservedAt ?? input.now.toISOString(),
         outlets: nodes.get(holder)?.outlets ?? [],
         weight: 3.2,
         modules: ["galeri-kompetitor", "market-intelligence"],
-        href: "/galeri-kompetitor",
+        href: "/marketing?bagian=insight-pasar&lihat=kompetitor",
       });
       const visWeight = clampScore(45 + Math.min(50, shownPhotos * 5));
       link(holder, vid, "gaya visual & suasana", {
@@ -1752,11 +1761,11 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
           ...menu.items.slice(0, 3).map((i) => `${i.name}: Rp ${i.price.toLocaleString("id-ID")}${i.unit ? ` (${i.unit})` : ""}`),
         ],
         sources: [{ label: "Situs resmi Sanghyang", url: "https://sanghyang.com/" }],
-        observedAt: "2026-11-14T09:55:00.000Z",
+        observedAt: input.officialMenuObservedAt ?? input.now.toISOString(),
         outlets: [key],
         weight: 3.5,
         modules: ["direksi", "market-intelligence", "dashboard"],
-        href: `/direksi?outlet=${key}`,
+        href: `/marketing?bagian=insight-pasar&lihat=harga&outlet=${key}`,
       });
       link(outletId, mid, "menu resmi", { weight: 90, modules: ["direksi", "market-intelligence"] });
       link(mid, platform("Situs resmi Sanghyang", ["direksi", "market-intelligence"]), "dipublikasikan di", {
@@ -1795,7 +1804,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         outlets: holderOutlets,
         weight: 2.8,
         modules: ["direksi", "market-intelligence"],
-        href: holderOutlets[0] ? `/direksi?outlet=${holderOutlets[0]}` : "/direksi",
+        href: holderOutlets[0] ? `/marketing?bagian=insight-pasar&lihat=harga&outlet=${holderOutlets[0]}` : "/marketing?bagian=insight-pasar&lihat=harga",
       });
       const menuWeight = clampScore(45 + Math.min(50, (p.items?.length ?? 0) * 3) + (p.perPerson ? 10 : 0));
       link(holder, mid, "daftar harga menu", {
@@ -1854,7 +1863,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         outlets: [own.outletKey],
         weight: 3.4,
         modules: ["marketing-sosmed", "dashboard", "market-intelligence"],
-        href: `/marketing-sosmed?outlet=${own.outletKey}`,
+        href: `/marketing?bagian=media-sosial&lihat=${own.outletKey}`,
       });
       const channelScore = hasIg && hasTt ? 92 : 68;
       const activityScore = clampScore(Math.min(100, posts.length * 10 + (totalFollowers > 0 ? 35 : 0)));
@@ -2074,6 +2083,42 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     }
   }
 
+  // 14b. Simpul Aliran VHP Cloud Real-Time (kesegaran Night Audit & okupansi bebas PII, 0 nominal rupiah)
+  if (input.vhpCloudSync && nodes.has("outlet:resort")) {
+    const sync = input.vhpCloudSync;
+    const occ = sync.occupancySummary;
+    const syncDetails: string[] = [
+      `Status aliran otomatis VHP Cloud baca-saja: ${sync.status === "ok" ? "aktif normal" : sync.status === "partial" ? "aktif dengan catatan" : "gangguan"}`,
+      ...(sync.businessDate ? [`Tanggal bisnis VHP Cloud: ${sync.businessDate}`] : []),
+      ...(sync.latestAuditDate ? [`Night Audit terakhir tersinkron: ${sync.latestAuditDate}`] : []),
+      ...(occ && occ.sleepingRooms > 0
+        ? [
+            `Okupansi live: ${occ.inHouse} kamar terisi dari ${occ.sleepingRooms} kamar tidur (${Math.round((occ.inHouse / occ.sleepingRooms) * 1000) / 10}%), ${occ.reservedFuture} reservasi mendatang (${occ.activeReservations} total aktif, bebas PII)`,
+          ]
+        : []),
+    ];
+    const vhpLiveId = add({
+      id: "operasional:vhp-cloud-live",
+      kind: "operasional",
+      label: "Aliran Otomatis VHP Cloud (Live)",
+      detail: syncDetails,
+      sources: [{ label: "VHP Cloud Read-Only Stream", url: null }],
+      observedAt: sync.lastSyncedAt,
+      outlets: ["resort"],
+      weight: 5.2,
+      modules: ["operasional", "dashboard"],
+      href: "/",
+    });
+    link("outlet:resort", vhpLiveId, "aliran data VHP Cloud", {
+      weight: 94,
+      modules: ["operasional", "dashboard"],
+    });
+    link(vhpLiveId, platform("VHP Cloud (Baca-Saja)", ["operasional", "dashboard"]), "disinkronkan otomatis dari", {
+      weight: 96,
+      modules: ["operasional"],
+    });
+  }
+
   // Sanitasi akhir seluruh teks yang tampil ke pengguna: 0 mesin AI, 0 Crawl4AI/Playwright, 0 registri, 0 pesaing
   for (const n of nodes.values()) {
     if (n.kind === "dampak-promo") {
@@ -2129,5 +2174,6 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     moduleSummary,
     internalSignals: input.internalSignals ?? null,
     outletPromoSignals: cleanedPromoSignals,
+    vhpCloudSync: input.vhpCloudSync ?? null,
   };
 }
