@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { appRoute } from "./app-routes";
+import { appRoute, appRouteSectionKey } from "./app-routes";
+import { nodeDestinations } from "./node-panel";
 
 describe("appRoute: links in the graph data point at pages of the old app", () => {
   it("opens Insight Pasar for old Insight Pasar and Ringkasan links, keeping the outlet", () => {
@@ -49,5 +50,38 @@ describe("appRoute: links in the graph data point at pages of the old app", () =
 
   it("drops an outlet value that is not one of the six outlets", () => {
     expect(appRoute("/direksi?outlet=semua")).toEqual({ href: "/marketing?bagian=insight-pasar&lihat=harga", label: "Insight Pasar · Harga" });
+  });
+
+  it("maps /engineering and /marketing?bagian=iklan views accurately", () => {
+    expect(appRoute("/engineering")).toEqual({ href: "/engineering", label: "Engineering" });
+    expect(appRoute("/marketing?bagian=iklan&lihat=google")).toEqual({ href: "/marketing?bagian=iklan&lihat=google", label: "Google Ads" });
+    expect(appRoute("/marketing?bagian=iklan&lihat=tiktok")).toEqual({ href: "/marketing?bagian=iklan&lihat=tiktok", label: "TikTok Ads" });
+  });
+
+  it("preserves all 5 distinct Marketing tabs in NodePanel destinations without collapsing on /marketing pathname", () => {
+    expect(appRouteSectionKey("/marketing?bagian=insight-pasar&outlet=resort")).not.toBe(
+      appRouteSectionKey("/marketing?bagian=insight-pasar&lihat=harga"),
+    );
+    const pages = nodeDestinations({
+      href: "/marketing?bagian=insight-pasar&outlet=resort",
+      modules: [
+        "operasional",
+        "dashboard",
+        "direksi",
+        "market-intelligence",
+        "galeri-kompetitor",
+        "marketing-sosmed",
+        "omset-strategi",
+      ],
+    });
+    expect(pages.map((p) => p.href)).toEqual([
+      "/marketing?bagian=insight-pasar&outlet=resort",
+      "/",
+      "/laporan-resort",
+      "/marketing?bagian=insight-pasar&lihat=harga",
+      "/marketing?bagian=insight-pasar&lihat=kompetitor",
+      "/marketing?bagian=media-sosial",
+      "/marketing?bagian=strategy",
+    ]);
   });
 });

@@ -313,6 +313,8 @@ export async function getUnifiedDashboardData(params: {
             lastSyncedAt: vhpCloudSync.lastSyncedAt,
             businessDate: vhpCloudSync.businessDate,
             latestAuditDate: vhpCloudSync.latestAuditDate,
+            receivingStatus: vhpCloudSync.receivingStatus,
+            receivingLastSyncedAt: vhpCloudSync.receivingLastSyncedAt,
           }
         : null,
     }),

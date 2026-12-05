@@ -83,14 +83,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SUPABASE_URL="${NEXT_PUBLIC_SUPABASE_URL%/}"
           BUCKET="${SUPABASE_STORAGE_BUCKET:-source-files}"
           mkdir -p vhp-linux/runtime/openedge
           for jar in o4glrt.jar messages.jar; do
             curl --fail --silent --show-error \
               -H "Authorization: Bearer ${SUPABASE_SECRET_KEY}" \
               -H "apikey: ${SUPABASE_SECRET_KEY}" \
-              "${NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/${BUCKET}/vhp-runtime/${jar}" \
+              "${SUPABASE_URL}/storage/v1/object/${BUCKET}/vhp-runtime/${jar}" \
               -o "vhp-linux/runtime/openedge/${jar}"
+            test -s "vhp-linux/runtime/openedge/${jar}"
+            jar tf "vhp-linux/runtime/openedge/${jar}" >/dev/null
           done
           ls -lh vhp-linux/runtime/openedge/o4glrt.jar vhp-linux/runtime/openedge/messages.jar
 

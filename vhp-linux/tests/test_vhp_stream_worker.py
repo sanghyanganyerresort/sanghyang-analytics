@@ -207,3 +207,41 @@ def test_worker_retries_transient_cloud_upstream_error_only() -> None:
     with patch.object(worker.time, "sleep"), pytest.raises(CloudUpstreamError):
         worker._call_with_cloud_retry("fo-turnover", non_transient_call, retries=3)
     assert non_transient_calls == 1
+
+
+def test_worker_smart_pulse_requires_all_audit_streams_final() -> None:
+    worker = _load_worker_module()
+    requested = ["fo-turnover", "pos-journal", "fo-journal", "receiving", "occupancy"]
+
+    # Hanya fo-turnover yang cocok (pos-journal & fo-journal tertinggal) -> WAJIB full chunk, bukan pulse
+    partial_status = {
+        "ok": True,
+        "streams": {
+            "fo-turnover": {"status": "ok", "periodEnd": "2026-12-04", "summary": {"revenue_open_day": False}},
+            "pos-journal": {"status": "ok", "periodEnd": "2026-12-03", "summary": {}},
+            "fo-journal": {"status": "ok", "periodEnd": "2026-12-04", "summary": {}},
+        },
+    }
+    assert worker._should_use_smart_pulse(partial_status, "2026-12-04", requested) is False
+
+    # fo-turnover masih open-day -> WAJIB full chunk ulang
+    open_day_status = {
+        "ok": True,
+        "streams": {
+            "fo-turnover": {"status": "ok", "periodEnd": "2026-12-04", "summary": {"revenue_open_day": True}},
+            "pos-journal": {"status": "ok", "periodEnd": "2026-12-04", "summary": {}},
+            "fo-journal": {"status": "ok", "periodEnd": "2026-12-04", "summary": {}},
+        },
+    }
+    assert worker._should_use_smart_pulse(open_day_status, "2026-12-04", requested) is False
+
+    # Seluruh 3 stream Night Audit sudah ok & tutup hari sampai resolved_to -> pulse ringan diizinkan
+    complete_status = {
+        "ok": True,
+        "streams": {
+            "fo-turnover": {"status": "ok", "periodEnd": "2026-12-04", "summary": {"revenue_open_day": False}},
+            "pos-journal": {"status": "ok", "periodEnd": "2026-12-04", "summary": {}},
+            "fo-journal": {"status": "ok", "periodEnd": "2026-12-04", "summary": {}},
+        },
+    }
+    assert worker._should_use_smart_pulse(complete_status, "2026-12-04", requested) is True

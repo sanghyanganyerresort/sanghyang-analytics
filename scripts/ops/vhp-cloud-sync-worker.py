@@ -549,6 +549,33 @@ def _read_dotenv_fallback(env_file: Path | None) -> dict[str, str]:
     return out
 
 
+def _should_use_smart_pulse(
+    status_body: dict[str, Any],
+    resolved_to: str,
+    requested_streams: list[str],
+) -> bool:
+    """Hanya izinkan mode pulse ringan bila seluruh stream Night Audit yang diminta sudah final sampai resolved_to."""
+    if not status_body.get("ok"):
+        return False
+    streams_map = status_body.get("streams") or {}
+    if not isinstance(streams_map, dict):
+        return False
+    required_audit_streams = [s for s in ("fo-turnover", "pos-journal", "fo-journal") if s in requested_streams]
+    if not required_audit_streams:
+        return False
+    for name in required_audit_streams:
+        st = streams_map.get(name) or {}
+        if not isinstance(st, dict):
+            return False
+        if str(st.get("periodEnd") or "") != resolved_to or st.get("status") != "ok":
+            return False
+        if name == "fo-turnover":
+            summary = st.get("summary") or {}
+            if isinstance(summary, dict) and summary.get("revenue_open_day") is True:
+                return False
+    return True
+
+
 def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
     settings = load_settings()
     _ensure_metadata_catalog(settings)
@@ -573,9 +600,11 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         )
         chunks = split_month_chunks(resolved_from, resolved_to) if args.chunk_by_month else [(resolved_from, resolved_to)]
 
-        # Mode cerdas untuk jadwal berkala (mis. tiap 15 menit di GitHub Actions): bila Night Audit terbaru
-        # sudah tersimpan di server, kirim pulse ringan occupancy + receiving agar latensi < 10 detik.
+        # Mode cerdas untuk jadwal berkala (mis. tiap 15 menit di GitHub Actions): bila seluruh stream Night Audit
+        # terbaru sudah final tersimpan di server, kirim pulse ringan occupancy + receiving agar latensi < 10 detik,
+        # sekaligus membawa expected_version dari GET untuk menegakkan OCC.
         smart_pulse_only = False
+        discovered_version: int | None = None
         if args.smart_incremental and not args.dry_run and target_url and bearer_secret and len(chunks) == 1:
             st_code, st_body = _http_json_request(
                 url=target_url,
@@ -586,10 +615,12 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 no_proxy=args.no_proxy,
             )
             if st_code == 200 and st_body.get("ok"):
-                fo_state = (st_body.get("streams") or {}).get("fo-turnover") or {}
-                synced_end = str(fo_state.get("periodEnd") or "")
-                if synced_end == resolved_to and fo_state.get("status") == "ok":
-                    smart_pulse_only = True
+                raw_ver = st_body.get("version")
+                if isinstance(raw_ver, int) and raw_ver >= 1:
+                    discovered_version = raw_ver
+                smart_pulse_only = _should_use_smart_pulse(st_body, resolved_to, requested_streams)
+
+        first_expected_version = args.expected_version if args.expected_version is not None else discovered_version
 
         results: list[dict[str, Any]] = []
         for idx, (c_start, c_end) in enumerate(chunks):
@@ -614,7 +645,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 property_id=property_id,
                 include_enrichment=not args.skip_enrichment,
                 dry_run=bool(args.remote_dry_run),
-                expected_version=args.expected_version if idx == 0 else None,
+                expected_version=first_expected_version if idx == 0 else None,
                 cloud_retries=args.retries,
             )
 

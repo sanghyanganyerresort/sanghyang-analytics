@@ -15,6 +15,7 @@ import {
   type GraphLinkFactor,
   type KnowledgeGraph,
   type OutletPromoImpactSignal,
+  type VhpCloudLiveSummary,
 } from "./types";
 import { OWN_TEAM_SOURCE } from "../market/own-promos";
 
@@ -134,6 +135,7 @@ export interface OutletKnowledgeContext {
   competitors: CompetitorContextProfile[];
   citations: CitationItem[];
   macro: MacroIndicators;
+  vhpCloudSync?: VhpCloudLiveSummary | null;
   weightedSynthesis: WeightedSynthesisSummary;
   digestHash: string;
   summaryStats: {
@@ -450,6 +452,16 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
       promos: titlesInOrder(c.activePromos.map((p) => p.title)),
     })),
     macro,
+    ...(graph.vhpCloudSync
+      ? {
+          vhpCloudSync: {
+            status: graph.vhpCloudSync.status,
+            businessDate: graph.vhpCloudSync.businessDate,
+            latestAuditDate: graph.vhpCloudSync.latestAuditDate,
+            occupancySummary: graph.vhpCloudSync.occupancySummary,
+          },
+        }
+      : {}),
     moduleCoverage,
     citationsCount: citations.length,
   };
@@ -467,6 +479,7 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
     competitors,
     citations,
     macro,
+    vhpCloudSync: graph.vhpCloudSync ?? null,
     weightedSynthesis,
     digestHash,
     summaryStats: {

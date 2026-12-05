@@ -300,4 +300,39 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
     expect(b?.tone).toBe("red");
     expect(b?.title).toMatch(/VHP Cloud mengalami gangguan/i);
   });
+
+  it("tetap menandai Pembelian belum lengkap bila stream receiving error atau belum pernah sinkron meski fo-turnover ok", () => {
+    const meetings = [
+      m("2026-11-01", "2026-11-30", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+        revenue_exported_at: "2026-12-01T00:05:00+07:00",
+        journal_exported_at: "2026-12-01T00:05:00+07:00",
+        fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+        purchase_exported_at: "2026-12-01T00:05:00+07:00",
+      }),
+      m("2026-12-01", "2026-12-04", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-04",
+        revenue_exported_at: "2026-12-05T00:05:00+07:00",
+        journal_exported_at: "2026-12-05T00:05:00+07:00",
+        fo_journal_exported_at: "2026-12-05T00:05:00+07:00",
+      }),
+    ];
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings,
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-05T19:00:00Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-04",
+        receivingStatus: "error",
+        receivingLastSyncedAt: "2026-12-05T19:00:00Z",
+      },
+    });
+    const b = dataBanner(r);
+    expect(b?.tone).toBe("amber");
+    expect(b?.items).toEqual([{ label: "Pembelian", missing: "1–4 Des" }]);
+  });
 });

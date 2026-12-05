@@ -47,4 +47,25 @@ describe("needs: the 'Perlu Anda' box", () => {
     expect(needs({ ...base, waImport: "2026-11-20T05:00:00Z" }).items).toEqual([]);
     expect(needs(base).items, "not read (no Marketing access): nothing asked").toEqual([]);
   });
+
+  it("uses VHP Cloud auto-sync title and manual fallback action when auto-sync is waiting for data", () => {
+    const autoReminders = dataReminders({
+      today: "2026-12-06",
+      meetings: [upload("2026-11-01", "2026-11-30", "2026-12-01T00:05:00+07:00"), upload("2026-12-01", "2026-12-02", "2026-12-03T00:05:00+07:00")],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-05T19:00:00Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-04",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-05T19:00:00Z",
+      },
+    });
+    const r = needs({ ...base, today: "2026-12-06", reminders: autoReminders });
+    expect(r.items[0]).toMatchObject({
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      action: "Unggah manual",
+    });
+  });
 });

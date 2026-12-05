@@ -244,12 +244,155 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     `;
     assert.equal(Number(decPurchases[0].total), 29_141_414, "pembelian 1-2 Des wajib tidak terhapus saat RCV To GL Des masih 0 baris");
 
-    // 7. Cek status overview (GET)
+    // 7. Cek status overview (GET) + verifikasi format timestamp ketat ISO-8601 (aman di Safari/WebKit)
     const overview = await getVhpCloudSyncOverview(propertyId, db);
     assert.equal(overview.status, "ok");
     assert.equal(overview.version, 4);
     assert.equal(overview.businessDate, "2026-12-06");
     assert.ok(overview.streams["occupancy"], "stream occupancy tersimpan di status overview");
+    assert.match(overview.lastSyncedAt ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+    // 8. Regresi Bug 2 (CASCADE protection): receiving parsial (hanya 4 Des) saat ada manual provisional 1-2 Des
+    //    tidak boleh menghapus weekly_purchase_lines 2 Des (Rp 29.141.414) lewat ON DELETE CASCADE.
+    await db.$executeRaw`
+      UPDATE public.weekly_meetings
+      SET revenue_exported_at = '2026-12-02T10:00:00+07:00'::timestamptz,
+          purchase_exported_at = '2026-12-02T10:00:00+07:00'::timestamptz,
+          revenue_open_day = true
+      WHERE id = ${decManual[0].id}::uuid
+    `;
+    const decPartialRcv = vhpCloudIngestPayloadSchema.parse({
+      ...decPayload,
+      expected_version: 4,
+      fetched_at: "2026-12-06T02:20:00Z",
+      streams: {
+        fo_turnover: decPayload.streams.fo_turnover,
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-04",
+          items: [
+            { receive_date: "2026-12-04", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 5_000_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+      },
+    });
+    const partialRes = await ingestVhpCloudPayload(decPartialRcv, propertyId, db);
+    assert.equal(partialRes.ok, true);
+    if (!partialRes.ok) return;
+    assert.equal(partialRes.version, 5);
+
+    const dec2Surviving = await db.$queryRaw<{ total: string }[]>`
+      SELECT COALESCE(SUM(amount), 0)::text AS total FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date = '2026-12-02'::date
+    `;
+    assert.equal(Number(dec2Surviving[0].total), 29_141_414, "pembelian 2 Des wajib bertahan dari ON DELETE CASCADE");
+
+    const decAllPurchases = await db.$queryRaw<{ total: string }[]>`
+      SELECT COALESCE(SUM(amount), 0)::text AS total FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date >= '2026-12-01'::date
+    `;
+    assert.equal(Number(decAllPurchases[0].total), 34_141_414, "total pembelian Des = manual 2 Des + GL 4 Des");
+
+    // 9. Regresi Bug 3 (Monotonic sync state): backfill historis Nov sesudah Des tidak memundurkan periodEnd
+    const novBackfill = vhpCloudIngestPayloadSchema.parse({
+      ...novPayload,
+      expected_version: 5,
+      fetched_at: "2026-12-06T02:30:00Z",
+    });
+    const backfillRes = await ingestVhpCloudPayload(novBackfill, propertyId, db);
+    assert.equal(backfillRes.ok, true);
+    const ovAfterBackfill = await getVhpCloudSyncOverview(propertyId, db);
+    assert.equal(ovAfterBackfill.periodEnd, "2026-12-04", "backfill Nov tidak boleh memundurkan overview periodEnd");
+    assert.equal(ovAfterBackfill.streams["fo-turnover"]?.periodEnd, "2026-12-04", "backfill Nov tidak boleh memundurkan fo-turnover periodEnd");
+
+    // 10. Regresi Bug 4 (smart_pulse in-place update): pembaruan receiving via smart-pulse tidak melahirkan meeting 0-revenue
+    const decPulseRcv = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: ovAfterBackfill.version,
+      period_start: "2026-12-01",
+      period_end: "2026-12-04",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T02:45:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-04",
+          items: [
+            { receive_date: "2026-12-04", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 7_500_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+        occupancy: {
+          pii_masked: true,
+          business_date: "2026-12-06",
+          summary: { total_rooms_registered: 80, sleeping_rooms: 61, room_categories: 8, active_reservations: 103, in_house: 52, reserved_future: 51 },
+        },
+      },
+    });
+    const pulseRcvRes = await ingestVhpCloudPayload(decPulseRcv, propertyId, db);
+    assert.equal(pulseRcvRes.ok, true);
+    const decVhpMeetings = await db.$queryRaw<{ total_revenue: string; total_purchase: string }[]>`
+      SELECT total_revenue::text, total_purchase::text
+      FROM public.weekly_meetings
+      WHERE property_id = ${propertyId}::uuid
+        AND period_start = '2026-12-01'::date
+        AND period_end = '2026-12-04'::date
+    `;
+    assert.equal(decVhpMeetings.length, 1, "smart-pulse receiving wajib memperbarui meeting in-place tanpa baris duplikat");
+    assert.equal(Number(decVhpMeetings[0].total_revenue), 104_268_361, "total_revenue tidak boleh tertimpa menjadi 0");
+    assert.equal(Number(decVhpMeetings[0].total_purchase), 7_500_000, "total_purchase wajib diperbarui");
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});
+
+test("ingestVhpCloudPayload: OCC 409 pada properti baru (expected_version != 1) wajib ROLLBACK 100% tanpa commit parsial", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP (supabase/migrations) tidak terpasang di DB uji Prisma-only.");
+    return;
+  }
+
+  const code = `TEST-VHP-OCC-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_occ_rollback__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+  try {
+    const badVersionPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: 5,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T02:00:00Z",
+      streams: {
+        fo_turnover: {
+          report_date: "2026-11-30",
+          grand_total_turnover: { day_net: 100, day_gross: 121, mtd_net: 1000, mtd_gross: 1210 },
+          departments_turnover: [{ dept_no: 0, name: "Front Office", day_net: 100, day_gross: 121, mtd_net: 1000, mtd_gross: 1210 }],
+        },
+      },
+    });
+    const res = await ingestVhpCloudPayload(badVersionPayload, propertyId, db);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.status, 409);
+      assert.equal(res.currentVersion, 0);
+    }
+
+    const [{ c: meetingCount }] = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.weekly_meetings WHERE property_id = ${propertyId}::uuid
+    `;
+    const [{ c: syncCount }] = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.vhp_cloud_sync_state WHERE property_id = ${propertyId}::uuid
+    `;
+    assert.equal(meetingCount, 0, "OCC 409 tidak boleh menyisakan baris weekly_meetings");
+    assert.equal(syncCount, 0, "OCC 409 tidak boleh menyisakan baris vhp_cloud_sync_state");
   } finally {
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }

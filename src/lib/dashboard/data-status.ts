@@ -96,6 +96,9 @@ export interface VhpCloudSyncBannerStatus {
   lastSyncedAt: string;
   businessDate?: string | null;
   latestAuditDate?: string | null;
+  /** Status stream `receiving` tersendiri (null = belum pernah sinkron, error = gagal). */
+  receivingStatus?: "ok" | "partial" | "error" | null;
+  receivingLastSyncedAt?: string | null;
 }
 
 /**
@@ -143,8 +146,18 @@ export function dataReminders(input: {
     return parts.length ? parts.join(" · ") : null;
   };
   const revenueMissing = gap([...c.revenue, ...c.foJournal], from, vhpThrough);
+  const rcvDay = printedDay(input.vhpCloudSync?.receivingLastSyncedAt);
+  const receivingAutoSyncHealthy = Boolean(
+    vhpAutoSyncActive &&
+      (input.vhpCloudSync?.receivingStatus === undefined
+        ? true
+        : input.vhpCloudSync.receivingStatus !== null &&
+          input.vhpCloudSync.receivingStatus !== "error" &&
+          (input.vhpCloudSync.receivingLastSyncedAt === undefined ||
+            (rcvDay !== null && rcvDay >= addDays(input.today, -1)))),
+  );
   const purchaseMissing = vhpAutoSyncActive
-    ? revenueMissing === null
+    ? receivingAutoSyncHealthy && revenueMissing === null
       ? null
       : gap(c.purchase, from, vhpThrough)
     : [gap(c.purchase), purchaseReexport(c.purchase, input.today)].filter(Boolean).join(" · ") || null;

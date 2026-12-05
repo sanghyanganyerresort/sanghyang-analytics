@@ -15,11 +15,32 @@ function insightPasar(view: "harga" | "kompetitor" | null, outlet: string | null
 const CURRENT_LABEL: Record<string, string> = {
   "insight-pasar": "Insight Pasar",
   "media-sosial": "Media Sosial",
+  iklan: "Google Ads",
   strategy: "Strategy",
   google: "Google Ads",
   tiktok: "TikTok Ads",
   meta: "TikTok Ads",
 };
+
+/**
+ * Kunci bagian/tab kanonis suatu tautan aplikasi agar `NodePanel` tidak menggabungkan semua
+ * sub-tab `/marketing?bagian=...` (Insight Pasar, Harga, Kompetitor, Media Sosial, Strategy)
+ * menjadi satu tautan tunggal hanya karena pathname-nya sama-sama `/marketing`.
+ */
+export function appRouteSectionKey(href: string): string {
+  const canonical = appRoute(href).href;
+  const url = new URL(canonical, "http://app.invalid");
+  if (url.pathname !== "/marketing") return url.pathname;
+  const section = url.searchParams.get("bagian") ?? "insight-pasar";
+  const view = url.searchParams.get("lihat") ?? "";
+  if (section === "insight-pasar" && (view === "harga" || view === "kompetitor" || view === "kata-tamu" || view === "promo" || view === "berita")) {
+    return `/marketing|${section}|${view}`;
+  }
+  if (section === "iklan") {
+    return `/marketing|iklan|${view === "tiktok" ? "tiktok" : "google"}`;
+  }
+  return `/marketing|${section}|`;
+}
 
 /**
  * Page in this app for a link in the graph data. The graph API still names the pages of the app before ADR-014
@@ -45,6 +66,8 @@ export function appRoute(href: string): AppRoute {
       return { href, label: "Laporan Resort" };
     case "/data-sheets":
       return { href, label: "Data Sheets" };
+    case "/engineering":
+      return { href, label: "Engineering" };
     case "/pengaturan":
       return { href, label: "Pengaturan" };
     case "/marketing": {
@@ -55,6 +78,9 @@ export function appRoute(href: string): AppRoute {
       }
       if (section === "insight-pasar" && view === "kompetitor") {
         return { href, label: "Insight Pasar · Kompetitor" };
+      }
+      if (section === "iklan") {
+        return { href, label: view === "tiktok" ? "TikTok Ads" : "Google Ads" };
       }
       return { href, label: (section && CURRENT_LABEL[section]) || "Marketing" };
     }

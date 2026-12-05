@@ -10,6 +10,7 @@ export function DataBanner({ reminders }: { reminders: DataReminders | null }) {
   const b = dataBanner(reminders);
   if (!b) return null;
   const red = b.tone === "red";
+  const autoSyncPresent = Boolean(reminders?.vhpAutoSync);
   return (
     <div
       role={red ? "alert" : "status"}
@@ -31,7 +32,7 @@ export function DataBanner({ reminders }: { reminders: DataReminders | null }) {
         )}
       </div>
       <Link href="/upload-mingguan" className={cn("rounded-full px-4 py-1.5 font-semibold text-white", red ? "bg-red-800 hover:bg-red-900" : "bg-amber-800 hover:bg-amber-900")}>
-        Unggah sekarang
+        {autoSyncPresent ? "Unggah manual" : "Unggah sekarang"}
       </Link>
     </div>
   );

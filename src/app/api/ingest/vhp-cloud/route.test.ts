@@ -163,6 +163,19 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
     expect(mocks.invalidateTags).not.toHaveBeenCalled();
   });
 
+  it("menolak HTTP 403 bila property_id payload berbeda dari SHEETS_PROPERTY_ID server (isolasi penyewa)", async () => {
+    const res = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify({ ...VALID_PAYLOAD, property_id: "11111111-1111-4111-8111-111111111111" }),
+      }),
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.ingestVhpCloudPayload).not.toHaveBeenCalled();
+  });
+
   it("GET menolak permintaan tak terautentikasi (401) dan mengembalikan status sinkronisasi untuk Bearer sah", async () => {
     const unauth = await GET(new NextRequest("http://localhost:3001/api/ingest/vhp-cloud"));
     expect(unauth.status).toBe(401);

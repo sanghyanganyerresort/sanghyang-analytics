@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ArrowUpRight, ExternalLink, X } from "lucide-react";
 import { APP_MODULE_META, NODE_KIND_LABEL, type GraphLink, type GraphNode } from "@/lib/knowledge-graph/types";
-import { appRoute, type AppRoute } from "./app-routes";
+import { appRoute, appRouteSectionKey, type AppRoute } from "./app-routes";
 import { KIND_TOKEN } from "./kind-colors";
 
 const PANEL = "skeuo-card p-5 lg:max-h-[62vh] lg:overflow-y-auto";
@@ -12,16 +12,15 @@ const SUBHEAD = "text-sm font-semibold text-navy-600";
 const observed = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Jakarta" }) : "Belum ada data";
 
-const pathOf = (href: string) => href.split("?")[0];
-
 /** Pages of this app for the node: its own link first, then each part of the app that uses it, without repeats. */
-function destinations(node: GraphNode): AppRoute[] {
+export function nodeDestinations(node: Pick<GraphNode, "href" | "modules">): AppRoute[] {
+  const nodeSection = node.href ? appRouteSectionKey(node.href) : null;
   const hrefs = [
     ...(node.href ? [node.href] : []),
     ...(node.modules ?? []).map((m) => {
       const moduleHref = APP_MODULE_META[m].href;
-      // The node's own link is more precise (it carries the outlet) when it opens the same page as the module.
-      return node.href && pathOf(node.href) === pathOf(moduleHref) ? node.href : moduleHref;
+      // Tautan milik simpul (yang membawa parameter ?outlet=...) hanya menggantikan modul untuk bagian/tab yang sama.
+      return node.href && nodeSection === appRouteSectionKey(moduleHref) ? node.href : moduleHref;
     }),
   ];
   const unique = new Map<string, AppRoute>();
@@ -58,7 +57,7 @@ export function NodePanel({
       return other ? [{ other, label: l.label, weight: l.weight, outgoing: l.source === node.id }] : [];
     })
     .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0));
-  const pages = destinations(node);
+  const pages = nodeDestinations(node);
 
   return (
     <aside className={`${PANEL} space-y-5`} aria-live="polite" aria-labelledby="kg-node-title">

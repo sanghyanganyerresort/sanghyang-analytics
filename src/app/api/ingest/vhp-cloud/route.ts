@@ -111,6 +111,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Batasi lingkup penyewa: token Bearer hanya sah untuk properti yang terkonfigurasi di server.
+  if (parsed.data.property_id && parsed.data.property_id !== defaultPropertyId) {
+    return NextResponse.json(
+      { ok: false, error: "property_id payload tidak cocok dengan properti yang diizinkan server." },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
+
   const result = await ingestVhpCloudPayload(parsed.data, defaultPropertyId);
   if (!result.ok) {
     return NextResponse.json(

@@ -4,12 +4,15 @@ import { cache } from "react";
 import { withCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
+import { toIsoTimestamp } from "./ingest";
 
 export interface VhpCloudSyncIndicator {
   status: "ok" | "partial" | "error";
   lastSyncedAt: string;
   businessDate: string | null;
   latestAuditDate: string | null;
+  receivingStatus: "ok" | "partial" | "error" | null;
+  receivingLastSyncedAt: string | null;
   version: number;
   occupancySummary: {
     businessDate: string | null;
@@ -38,20 +41,21 @@ async function querySyncIndicator(propertyId: string): Promise<VhpCloudSyncIndic
         status: string;
         business_date: string | null;
         period_end: string | null;
-        last_synced_at: string;
+        last_synced_at: Date | string;
         summary: Record<string, unknown>;
         version: number;
       }[]
     >`
-      SELECT stream, status, business_date::text, period_end::text, last_synced_at::text, summary, version::int AS version
+      SELECT stream, status, business_date::text, period_end::text, last_synced_at, summary, version::int AS version
       FROM public.vhp_cloud_sync_state
       WHERE property_id = ${propertyId}::uuid
-        AND stream IN ('all', 'fo-turnover', 'occupancy')
+        AND stream IN ('all', 'fo-turnover', 'receiving', 'occupancy')
     `;
     const allRow = rows.find((r) => r.stream === "all");
     if (!allRow) return null;
 
     const foRow = rows.find((r) => r.stream === "fo-turnover");
+    const rcvRow = rows.find((r) => r.stream === "receiving");
     const occRow = rows.find((r) => r.stream === "occupancy");
     const allSummary = (allRow.summary && typeof allRow.summary === "object" ? allRow.summary : {}) as Record<string, unknown>;
     const foSummary = (foRow?.summary && typeof foRow.summary === "object" ? foRow.summary : {}) as Record<string, unknown>;
@@ -77,9 +81,11 @@ async function querySyncIndicator(propertyId: string): Promise<VhpCloudSyncIndic
 
     return {
       status: (allRow.status as "ok" | "partial" | "error") ?? "ok",
-      lastSyncedAt: allRow.last_synced_at,
+      lastSyncedAt: toIsoTimestamp(allRow.last_synced_at) ?? "",
       businessDate: allRow.business_date ? allRow.business_date.slice(0, 10) : null,
       latestAuditDate,
+      receivingStatus: rcvRow ? ((rcvRow.status as "ok" | "partial" | "error") ?? "ok") : null,
+      receivingLastSyncedAt: toIsoTimestamp(rcvRow?.last_synced_at),
       version: allRow.version,
       occupancySummary,
     };

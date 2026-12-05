@@ -44,6 +44,7 @@ import visualInsightsData from "../market/competitor-visual-insights.data.json";
 import officialMenuData from "../market/official-menu.data.json";
 import competitorMenuData from "../market/competitor-menu.data.json";
 import socialData from "../market/marketing-sosmed.data.json";
+import { toIsoTimestamp } from "../vhp-cloud/ingest";
 import { assembleGraph, type GraphInput, type HolisticScoreInput, type RateInput } from "./assemble";
 import type { KnowledgeGraph, OutletPromoImpactSignal, VhpCloudLiveSummary } from "./types";
 
@@ -249,11 +250,11 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
             status: string;
             business_date: string | null;
             period_end: string | null;
-            last_synced_at: string;
+            last_synced_at: Date | string;
             summary: Record<string, unknown>;
           }[]
         >`
-          SELECT stream, status, business_date::text, period_end::text, last_synced_at::text, summary
+          SELECT stream, status, business_date::text, period_end::text, last_synced_at, summary
           FROM public.vhp_cloud_sync_state
           WHERE property_id = ${propertyId}::uuid
             AND stream IN ('all', 'fo-turnover', 'occupancy')
@@ -264,12 +265,12 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
             status: string;
             business_date: string | null;
             period_end: string | null;
-            last_synced_at: string;
+            last_synced_at: Date | string;
             summary: Record<string, unknown>;
           }[]
         >`
           SELECT DISTINCT ON (stream)
-                 stream, status, business_date::text, period_end::text, last_synced_at::text, summary
+                 stream, status, business_date::text, period_end::text, last_synced_at, summary
           FROM public.vhp_cloud_sync_state
           WHERE stream IN ('all', 'fo-turnover', 'occupancy')
           ORDER BY stream, last_synced_at DESC
@@ -290,7 +291,7 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
 
     return {
       status: (allRow.status as "ok" | "partial" | "error") ?? "ok",
-      lastSyncedAt: allRow.last_synced_at,
+      lastSyncedAt: toIsoTimestamp(allRow.last_synced_at) ?? "",
       businessDate: allRow.business_date ? allRow.business_date.slice(0, 10) : null,
       latestAuditDate,
       occupancySummary:

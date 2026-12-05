@@ -218,8 +218,9 @@ export function KnowledgeGraphView() {
       {graph && (
         <p className="text-sm text-navy-600">
           Periode: {graph.range ? graph.range.label : "semua data berjalan"} · {visible.nodes.length} dari {graph.nodes.length} titik tampil ·{" "}
-          {visible.links.length} dari {graph.links.length} hubungan · data terakhir diperbarui{" "}
-          {graph.dataUpdatedAt ? wib(graph.dataUpdatedAt) : "Belum ada data"} · peta dimuat {wib(graph.generatedAt)}
+          {visible.links.length} dari {graph.links.length} hubungan · data pasar diperbarui{" "}
+          {graph.dataUpdatedAt ? wib(graph.dataUpdatedAt) : "Belum ada data"}
+          {graph.vhpCloudSync?.lastSyncedAt ? ` · VHP Cloud sinkron ${wib(graph.vhpCloudSync.lastSyncedAt)}` : ""} · peta dimuat {wib(graph.generatedAt)}
         </p>
       )}
 

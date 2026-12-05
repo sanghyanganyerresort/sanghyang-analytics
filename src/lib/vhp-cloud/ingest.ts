@@ -54,10 +54,41 @@ export type VhpCloudIngestResult =
     }
   | {
       ok: false;
-      status: 409 | 422 | 500;
+      status: 403 | 409 | 422 | 500;
       error: string;
       currentVersion?: number;
     };
+
+/** Galat OCC khusus agar Prisma $transaction melakukan ROLLBACK atomik, bukan COMMIT parsial. */
+class OccConflictError extends Error {
+  readonly currentVersion: number;
+  constructor(message: string, currentVersion: number) {
+    super(message);
+    this.name = "OccConflictError";
+    this.currentVersion = currentVersion;
+  }
+}
+
+/** Menormalkan nilai timestamp (Date atau teks Postgres) menjadi RFC 3339 ketat (aman di Safari/WebKit). */
+export function toIsoTimestamp(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed
+    .replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/, "$1T$2")
+    .replace(/([+-]\d{2})$/, "$1:00");
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString();
+}
+
+function isExpectedVersionMismatch(currentVersion: number, expectedVersion: number | undefined): boolean {
+  if (expectedVersion === undefined) return false;
+  if (currentVersion > 0) return currentVersion !== expectedVersion;
+  return expectedVersion !== 1;
+}
 
 export interface VhpCloudSyncOverview {
   propertyId: string;
@@ -202,19 +233,33 @@ async function upsertSyncStateRow(
     expectedVersion?: number;
   },
 ): Promise<{ ok: true; version: number } | { ok: false; currentVersion: number }> {
-  const existing = await tx.$queryRaw<{ version: number }[]>`
-    SELECT version::int AS version
+  const existing = await tx.$queryRaw<
+    {
+      version: number;
+      status: string;
+      business_date: string | null;
+      period_start: string | null;
+      period_end: string | null;
+      content_hash: string | null;
+      summary: Record<string, unknown> | null;
+    }[]
+  >`
+    SELECT version::int AS version,
+           status,
+           business_date::text,
+           period_start::text,
+           period_end::text,
+           content_hash,
+           summary
     FROM public.vhp_cloud_sync_state
     WHERE property_id = ${input.propertyId}::uuid AND stream = ${input.stream}
     FOR UPDATE
   `;
 
-  const currentVersion = existing[0]?.version ?? 0;
-  if (input.expectedVersion !== undefined && currentVersion > 0 && currentVersion !== input.expectedVersion) {
+  const row = existing[0];
+  const currentVersion = row?.version ?? 0;
+  if (isExpectedVersionMismatch(currentVersion, input.expectedVersion)) {
     return { ok: false, currentVersion };
-  }
-  if (input.expectedVersion !== undefined && currentVersion === 0 && input.expectedVersion !== 1) {
-    return { ok: false, currentVersion: 0 };
   }
 
   const summaryJson = JSON.stringify(input.summary);
@@ -245,16 +290,45 @@ async function upsertSyncStateRow(
     return { ok: true, version: 1 };
   }
 
+  // Backfill periode historis (periodEnd lebih lama dari head aktif) tidak boleh memundurkan
+  // period_end / content_hash / latest_audit_date yang sudah melangkah lebih maju.
+  const prevPeriodEnd = row?.period_end ? row.period_end.slice(0, 10) : null;
+  const prevBusinessDate = row?.business_date ? row.business_date.slice(0, 10) : null;
+  const isHistoricalBackfill = Boolean(prevPeriodEnd && input.periodEnd && input.periodEnd < prevPeriodEnd);
+  const nextBusinessDate =
+    input.businessDate && prevBusinessDate
+      ? input.businessDate > prevBusinessDate
+        ? input.businessDate
+        : prevBusinessDate
+      : input.businessDate ?? prevBusinessDate;
+
+  const effectiveStatus = isHistoricalBackfill ? (row?.status ?? input.status) : input.status;
+  const effectivePeriodStart = isHistoricalBackfill ? (row?.period_start ? row.period_start.slice(0, 10) : null) : input.periodStart;
+  const effectivePeriodEnd = isHistoricalBackfill ? prevPeriodEnd : input.periodEnd;
+  const effectiveContentHash = isHistoricalBackfill ? (row?.content_hash ?? input.contentHash) : input.contentHash;
+  const existingSummary = row?.summary && typeof row.summary === "object" ? row.summary : {};
+  const effectiveSummary = isHistoricalBackfill
+    ? {
+        ...existingSummary,
+        last_backfill: {
+          period_start: input.periodStart,
+          period_end: input.periodEnd,
+          synced_at: new Date().toISOString(),
+        },
+      }
+    : input.summary;
+  const effectiveSummaryJson = JSON.stringify(effectiveSummary);
+
   const updated = await tx.$queryRaw<{ version: number }[]>`
     UPDATE public.vhp_cloud_sync_state
-    SET status = ${input.status},
-        business_date = COALESCE(${input.businessDate}::date, business_date),
-        period_start = COALESCE(${input.periodStart}::date, period_start),
-        period_end = COALESCE(${input.periodEnd}::date, period_end),
-        content_hash = ${input.contentHash},
+    SET status = ${effectiveStatus},
+        business_date = COALESCE(${nextBusinessDate}::date, business_date),
+        period_start = COALESCE(${effectivePeriodStart}::date, period_start),
+        period_end = COALESCE(${effectivePeriodEnd}::date, period_end),
+        content_hash = ${effectiveContentHash},
         last_synced_at = now(),
         last_changed_at = CASE WHEN ${input.changed} THEN now() ELSE last_changed_at END,
-        summary = ${summaryJson}::jsonb,
+        summary = ${effectiveSummaryJson}::jsonb,
         error = ${input.error},
         version = version + 1,
         updated_at = now()
@@ -358,7 +432,7 @@ export async function ingestVhpCloudPayload(
            total_revenue::text, total_purchase::text, total_inventory::text
     FROM public.weekly_meetings
     WHERE property_id = ${propertyId}::uuid AND period_end < ${periodStart}::date
-    ORDER BY period_end DESC
+    ORDER BY period_end DESC, (revenue_source IS NOT NULL) DESC, created_at DESC
     LIMIT 1
   `;
 
@@ -438,7 +512,7 @@ export async function ingestVhpCloudPayload(
       WHERE property_id = ${propertyId}::uuid AND stream = 'all'
     `;
     const curVer = existingAll[0]?.version ?? 0;
-    if (payload.expected_version !== undefined && curVer > 0 && curVer !== payload.expected_version) {
+    if (isExpectedVersionMismatch(curVer, payload.expected_version)) {
       return {
         ok: false,
         status: 409,
@@ -467,21 +541,19 @@ export async function ingestVhpCloudPayload(
     return await client.$transaction(
       async (tx) => {
         const prevState = await tx.$queryRaw<
-          { version: number; content_hash: string | null; summary: Record<string, unknown> | null }[]
+          { version: number; period_end: string | null; content_hash: string | null; summary: Record<string, unknown> | null }[]
         >`
-          SELECT version::int AS version, content_hash, summary
+          SELECT version::int AS version, period_end::text, content_hash, summary
           FROM public.vhp_cloud_sync_state
           WHERE property_id = ${propertyId}::uuid AND stream = 'all'
           FOR UPDATE
         `;
         const curVersion = prevState[0]?.version ?? 0;
-        if (payload.expected_version !== undefined && curVersion > 0 && curVersion !== payload.expected_version) {
-          return {
-            ok: false as const,
-            status: 409 as const,
-            error: `OCC Conflict (409): versi sinkronisasi saat ini ${curVersion}, bukan ${payload.expected_version}.`,
-            currentVersion: curVersion,
-          };
+        if (isExpectedVersionMismatch(curVersion, payload.expected_version)) {
+          throw new OccConflictError(
+            `OCC Conflict (409): versi sinkronisasi saat ini ${curVersion}, bukan ${payload.expected_version}.`,
+            curVersion,
+          );
         }
 
         const isSameContent = prevState[0]?.content_hash === contentHash;
@@ -517,6 +589,81 @@ export async function ingestVhpCloudPayload(
           });
           const title = `VHP Cloud Auto-Sync ${periodStart} s.d. ${periodEnd}`;
 
+          // Pada smart-pulse khusus receiving, perbarui baris VHP Cloud yang sudah ada untuk periode persis sama
+          // secara in-place agar tidak melahirkan baris weekly_meetings duplikat ber-total_revenue = 0.
+          const existingVhpPeriod =
+            isReceivingOnlyOp && hasPurchases
+              ? await tx.$queryRaw<{ id: string; total_revenue: string }[]>`
+                  SELECT id::text AS id, total_revenue::text AS total_revenue
+                  FROM public.weekly_meetings
+                  WHERE property_id = ${propertyId}::uuid
+                    AND period_start = ${periodStart}::date
+                    AND period_end = ${periodEnd}::date
+                    AND (
+                      revenue_filename LIKE ${`${VHP_CLOUD_PROVENANCE}:%`}
+                      OR purchase_filename LIKE ${`${VHP_CLOUD_PROVENANCE}:%`}
+                    )
+                  ORDER BY (revenue_source IS NOT NULL) DESC, created_at DESC
+                  LIMIT 1
+                `
+              : [];
+
+          if (existingVhpPeriod[0] && receivingTransformed) {
+            meetingId = existingVhpPeriod[0].id;
+            const existingRev = Number(existingVhpPeriod[0].total_revenue ?? 0);
+            const purPct = existingRev > 0 ? Math.round((report.totalPurchase / existingRev) * 10000) / 100 : 0;
+
+            await tx.$executeRaw`
+              UPDATE public.weekly_meetings
+              SET purchase_filename = ${purFilename},
+                  purchase_exported_at = ${exportedAtIso}::timestamptz,
+                  total_purchase = ${report.totalPurchase}::numeric,
+                  purchase_to_revenue_pct = ${purPct}::numeric,
+                  version = version + 1
+              WHERE id = ${meetingId}::uuid
+                AND property_id = ${propertyId}::uuid
+            `;
+            await tx.$executeRaw`DELETE FROM public.weekly_purchase_suppliers WHERE meeting_id = ${meetingId}::uuid`;
+            await tx.$executeRaw`DELETE FROM public.weekly_purchase_items WHERE meeting_id = ${meetingId}::uuid`;
+            if (receivingTransformed.coveredDates.length > 0) {
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_purchase_lines
+                WHERE property_id = ${propertyId}::uuid
+                  AND receive_date = ANY(${receivingTransformed.coveredDates}::date[])
+              `;
+            }
+
+            if (report.suppliers.length > 0) {
+              const vals = report.suppliers.map(
+                (s) =>
+                  Prisma.sql`(${meetingId}::uuid, ${s.supplierName}, ${s.purchaseAmount}::numeric, ${s.lineCount}::int)`,
+              );
+              await tx.$executeRaw`
+                INSERT INTO public.weekly_purchase_suppliers (meeting_id, supplier_name, purchase_amount, line_count)
+                VALUES ${Prisma.join(vals)}
+              `;
+            }
+            if (report.topPurchaseItems.length > 0) {
+              const vals = report.topPurchaseItems.map(
+                (it) =>
+                  Prisma.sql`(${meetingId}::uuid, ${it.ingredientCode}, ${it.description}, ${it.unit}, ${it.totalQty}::numeric, ${it.totalAmount}::numeric)`,
+              );
+              await tx.$executeRaw`
+                INSERT INTO public.weekly_purchase_items (meeting_id, ingredient_code, description, unit, total_qty, total_amount)
+                VALUES ${Prisma.join(vals)}
+              `;
+            }
+            const purchaseLines = receivingTransformed.purchaseRows.map((r) => ({
+              receive_date: r.businessDate,
+              supplier_name: r.supplier?.trim() || "Supplier Tidak Tercatat",
+              art_no: r.ingredientCode || null,
+              description: r.description,
+              unit: r.unit || null,
+              qty: r.qty,
+              amount: r.value ?? r.price * r.qty,
+            }));
+            await insertPurchaseLinesChunked(tx, propertyId, meetingId, purchaseLines);
+          } else {
           const inserted = await tx.$queryRaw<{ id: string }[]>`
             INSERT INTO public.weekly_meetings (
               property_id, meeting_date, period_start, period_end, title, notes,
@@ -680,7 +827,8 @@ export async function ingestVhpCloudPayload(
           }
 
           // Ganti sesi periode yang persis sama yang sudah dicakup penuh oleh sinkronisasi ini (idempoten),
-          // tanpa pernah menghapus sesi manual yang membawa data inventory spreadsheet.
+          // tanpa pernah menghapus sesi manual yang membawa data inventory spreadsheet ATAU masih memiliki
+          // baris weekly_sales_lines / weekly_purchase_lines yang bertahan (mencegah kehilangan data akibat ON DELETE CASCADE).
           const kinds = (m: {
             revenue_filename: string | null;
             journal_filename: string | null;
@@ -775,14 +923,59 @@ export async function ingestVhpCloudPayload(
               })),
           );
 
-          const toDelete = [...new Set([...superseded, ...provisional])];
-          if (toDelete.length > 0) {
-            await tx.$executeRaw`
-              DELETE FROM public.weekly_meetings
-              WHERE property_id = ${propertyId}::uuid
-                AND id = ANY(${toDelete}::uuid[])
+          const candidateDeletes = [...new Set([...superseded, ...provisional])];
+          if (candidateDeletes.length > 0) {
+            // Lindungi baris weekly_purchase_lines / weekly_sales_lines yang belum dicakup tanggal RCV To GL
+            // dari penghapusan berantai (ON DELETE CASCADE) saat induk weekly_meetings diganti.
+            const lineCounts = await tx.$queryRaw<{ id: string; sales_cnt: number; purchase_cnt: number }[]>`
+              SELECT m.id::text AS id,
+                     (SELECT count(*)::int FROM public.weekly_sales_lines s WHERE s.meeting_id = m.id) AS sales_cnt,
+                     (SELECT count(*)::int FROM public.weekly_purchase_lines p WHERE p.meeting_id = m.id) AS purchase_cnt
+              FROM public.weekly_meetings m
+              WHERE m.property_id = ${propertyId}::uuid
+                AND m.id = ANY(${candidateDeletes}::uuid[])
             `;
-            replacedMeetings = toDelete.length;
+            const safeToDelete = lineCounts
+              .filter((r) => r.sales_cnt === 0 && r.purchase_cnt === 0)
+              .map((r) => r.id);
+            const preservePurchaseOnly = mine.revenue
+              ? lineCounts.filter((r) => r.sales_cnt === 0 && r.purchase_cnt > 0).map((r) => r.id)
+              : [];
+
+            if (safeToDelete.length > 0) {
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_meetings
+                WHERE property_id = ${propertyId}::uuid
+                  AND id = ANY(${safeToDelete}::uuid[])
+              `;
+              replacedMeetings = safeToDelete.length;
+            }
+            if (preservePurchaseOnly.length > 0) {
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_outlet_metrics
+                WHERE meeting_id = ANY(${preservePurchaseOnly}::uuid[])
+              `;
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_outlet_items
+                WHERE meeting_id = ANY(${preservePurchaseOnly}::uuid[])
+              `;
+              await tx.$executeRaw`
+                UPDATE public.weekly_meetings
+                SET revenue_filename = ${NO_FILE},
+                    revenue_source = NULL,
+                    revenue_exported_at = NULL,
+                    revenue_open_day = false,
+                    journal_filename = NULL,
+                    journal_exported_at = NULL,
+                    fo_journal_filename = NULL,
+                    fo_journal_exported_at = NULL,
+                    total_revenue = 0,
+                    purchase_to_revenue_pct = 0
+                WHERE property_id = ${propertyId}::uuid
+                  AND id = ANY(${preservePurchaseOnly}::uuid[])
+              `;
+            }
+          }
           }
         }
 
@@ -875,6 +1068,13 @@ export async function ingestVhpCloudPayload(
           });
         }
 
+        const prevLatestAudit =
+          typeof prevState[0]?.summary?.latest_audit_date === "string"
+            ? prevState[0].summary.latest_audit_date
+            : null;
+        const incomingAudit = streams.fo_turnover?.report_date ?? periodEnd;
+        const nextLatestAudit =
+          prevLatestAudit && prevLatestAudit > incomingAudit ? prevLatestAudit : incomingAudit;
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
         const effectiveReceivingHash = receivingHash ?? prevReceivingHash;
@@ -890,11 +1090,7 @@ export async function ingestVhpCloudPayload(
           summary: {
             streams_applied: streamsApplied,
             counts,
-            latest_audit_date:
-              streams.fo_turnover?.report_date ??
-              (typeof prevState[0]?.summary?.latest_audit_date === "string"
-                ? prevState[0].summary.latest_audit_date
-                : periodEnd),
+            latest_audit_date: nextLatestAudit,
             operational_hash: effectiveOperationalHash,
             receiving_hash: effectiveReceivingHash,
             warnings,
@@ -903,12 +1099,10 @@ export async function ingestVhpCloudPayload(
           expectedVersion: payload.expected_version,
         });
         if (!allUpsert.ok) {
-          return {
-            ok: false as const,
-            status: 409 as const,
-            error: `OCC Conflict (409): versi sinkronisasi saat ini ${allUpsert.currentVersion}.`,
-            currentVersion: allUpsert.currentVersion,
-          };
+          throw new OccConflictError(
+            `OCC Conflict (409): versi sinkronisasi saat ini ${allUpsert.currentVersion}.`,
+            allUpsert.currentVersion,
+          );
         }
 
         return {
@@ -930,6 +1124,14 @@ export async function ingestVhpCloudPayload(
       { maxWait: 10_000, timeout: 45_000 },
     );
   } catch (err) {
+    if (err instanceof OccConflictError) {
+      return {
+        ok: false,
+        status: 409,
+        error: err.message,
+        currentVersion: err.currentVersion,
+      };
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
@@ -951,8 +1153,8 @@ export async function getVhpCloudSyncOverview(
       business_date: string | null;
       period_start: string | null;
       period_end: string | null;
-      last_synced_at: string;
-      last_changed_at: string | null;
+      last_synced_at: Date | string;
+      last_changed_at: Date | string | null;
       summary: Record<string, unknown>;
       error: string | null;
       version: number;
@@ -960,7 +1162,7 @@ export async function getVhpCloudSyncOverview(
   >`
     SELECT stream, status,
            business_date::text, period_start::text, period_end::text,
-           last_synced_at::text, last_changed_at::text,
+           last_synced_at, last_changed_at,
            summary, error, version::int AS version
     FROM public.vhp_cloud_sync_state
     WHERE property_id = ${propertyId}::uuid
@@ -976,7 +1178,7 @@ export async function getVhpCloudSyncOverview(
       businessDate: r.business_date ? r.business_date.slice(0, 10) : null,
       periodStart: r.period_start ? r.period_start.slice(0, 10) : null,
       periodEnd: r.period_end ? r.period_end.slice(0, 10) : null,
-      lastSyncedAt: r.last_synced_at,
+      lastSyncedAt: toIsoTimestamp(r.last_synced_at) ?? "",
       version: r.version,
       summary: (r.summary && typeof r.summary === "object" ? r.summary : {}) as Record<string, unknown>,
     };
@@ -990,8 +1192,8 @@ export async function getVhpCloudSyncOverview(
     businessDate: allRow?.business_date ? allRow.business_date.slice(0, 10) : null,
     periodStart: allRow?.period_start ? allRow.period_start.slice(0, 10) : null,
     periodEnd: allRow?.period_end ? allRow.period_end.slice(0, 10) : null,
-    lastSyncedAt: allRow?.last_synced_at ?? null,
-    lastChangedAt: allRow?.last_changed_at ?? null,
+    lastSyncedAt: toIsoTimestamp(allRow?.last_synced_at),
+    lastChangedAt: toIsoTimestamp(allRow?.last_changed_at),
     error: allRow?.error ?? null,
     streams,
   };

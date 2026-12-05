@@ -41,7 +41,13 @@ export function needs(input: {
   const banner = dataBanner(input.reminders);
   const missing = banner?.items.map((i) => `${i.label} (${i.missing})`).join(", ");
   if (banner && (banner.tone === "red" || banner.items.length > 0)) {
-    const need = { title: banner.tone === "red" ? banner.title : "Unggah data yang belum ada", detail: missing || "Unggah dari VHP.", href: "/upload-mingguan", action: "Unggah" };
+    const autoSync = Boolean(input.reminders?.vhpAutoSync);
+    const need = {
+      title: banner.tone === "red" || autoSync ? banner.title : "Unggah data yang belum ada",
+      detail: missing || (autoSync ? "Periksa aliran otomatis VHP Cloud atau gunakan unggah manual." : "Unggah dari VHP."),
+      href: "/upload-mingguan",
+      action: autoSync ? "Unggah manual" : "Unggah",
+    };
     if (banner.tone === "red") items.unshift(need);
     else items.push(need);
   }

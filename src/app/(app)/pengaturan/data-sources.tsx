@@ -1,16 +1,25 @@
 import { listWeeklyMeetings } from "@/lib/actions/weekly-meeting";
 import { coveredDays, uploadCoverage } from "@/lib/dashboard/data-status";
 import { getSyncStates } from "@/lib/sheets/queries";
+import { getVhpCloudSyncIndicator } from "@/lib/vhp-cloud/status";
 
 const when = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short" }) : "Belum ditarik";
 
 /** Where the dashboard figures come from and which days each source covers (moved off the dashboard). */
 export async function DataSources({ propertyId }: { propertyId: string }) {
-  const [meetings, states] = await Promise.all([listWeeklyMeetings(), getSyncStates(propertyId).catch(() => [])]);
+  const [meetings, states, vhpSync] = await Promise.all([
+    listWeeklyMeetings(),
+    getSyncStates(propertyId).catch(() => []),
+    getVhpCloudSyncIndicator(propertyId).catch(() => null),
+  ]);
   const c = uploadCoverage(meetings);
   const state = (source: string) => states.find((s) => s.source === source);
+  const vhpSyncDetail = vhpSync
+    ? `${vhpSync.status === "ok" ? "Aktif normal" : vhpSync.status === "partial" ? "Aktif dengan catatan" : "Gangguan"} · ${when(vhpSync.lastSyncedAt)} WIB${vhpSync.latestAuditDate ? ` (Night Audit s.d. ${vhpSync.latestAuditDate})` : ""}`
+    : "Belum tersambung";
   const rows = [
+    { name: "Aliran otomatis VHP Cloud", detail: vhpSyncDetail },
     { name: "Laporan revenue VHP", detail: coveredDays(c.revenue) || "Belum ada" },
     { name: "Penjualan per Artikel (VHP)", detail: coveredDays(c.sales) || "Belum ada" },
     { name: "F/O Journal (VHP)", detail: coveredDays(c.foJournal) || "Belum ada" },
