@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth/role";
-import { departmentLabel, formatTanggal, lineTotal } from "@/lib/engineering/model";
+import { bappPayment, departmentLabel, formatTanggal, lineTotal, terbilang } from "@/lib/engineering/model";
 import { getEngAccess, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
 import { PrintToolbar } from "./print-toolbar";
 
@@ -402,52 +402,125 @@ function SpkSheet({ d }: { d: EngJobDetail }) {
   );
 }
 
+const HARI = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+const hariDari = (iso: string) => HARI[new Date(`${iso.slice(0, 10)}T00:00:00Z`).getUTCDay()];
+const rupiah = (n: number) => n.toLocaleString("id-ID");
+
+/** Mengikuti formulir kertas "Berita Acara Penyelesaian Pekerjaan" Sanghyang (contoh BAPP Pembuatan Grill SG, 30 Okt 2026). */
 function BappSheet({ d }: { d: EngJobDetail }) {
   const { job, bapp, spk } = d;
   const b = bapp!;
+  const pay = bappPayment(
+    b.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price })),
+    b.pph23,
+  );
+  // BAPP sebelum migrasi 0101 belum punya nama dan jabatan terpisah; pakai kolom lamanya.
+  const signers = [
+    { label: "Dibuat Oleh", name: b.maker_name ?? b.engineering_signer, title: b.maker_title ?? "Engineering" },
+    { label: "Mengetahui", name: b.checker_name, title: b.checker_title },
+    { label: "", name: b.manager_name ?? b.requester_signer, title: b.manager_title ?? (job.kind === "wo" ? `Dept. ${departmentLabel(job.department)}` : null) },
+  ];
   return (
     <article className={SHEET}>
       <header className="text-center">
-        <h1 className="text-lg font-bold underline underline-offset-2">BERITA ACARA PENYELESAIAN PEKERJAAN (BAPP)</h1>
-        <p>{b.number}</p>
+        {/* eslint-disable-next-line @next/next/no-img-element -- lembar cetak; ukuran tetap tanpa optimasi gambar */}
+        <img src="/brand/sanghyang-logo-color.webp" alt="Sanghyang Indah Spa Resort" className="mx-auto h-auto w-56" />
+        <h1 className="mt-4 text-[14px] font-bold uppercase leading-tight">
+          Berita Acara
+          <br />
+          Penyelesaian Pekerjaan
+          <br />
+          {spk?.work_title ?? job.title}
+        </h1>
+        <p className="mt-1 text-[11px] text-neutral-600">
+          {b.number} · {job.number}
+        </p>
       </header>
-      <div className="mt-6 space-y-3">
-        <Row label="Tanggal selesai" wide value={formatTanggal(b.completed_date, "long")} />
-        <Row label={job.kind === "wo" ? "No. Work Order" : "No. RAB"} wide value={`${job.number} · ${job.title}`} />
-        <Row label="Lokasi" wide value={`${job.kind === "wo" ? `${departmentLabel(job.department)} · ` : ""}${job.location}`} />
-        <Row label="Dikerjakan oleh" wide value={b.executor === "vendor" ? `Vendor${spk ? ` (${spk.vendor_name}, SPK ${spk.number})` : ""}` : "Sendiri (Engineering)"} />
-        <Row label="Pelaksana" wide value={b.worker_name} />
-      </div>
-      <div className="mt-4">
-        <p>Pekerjaan yang sudah diselesaikan:</p>
-        <p className="mt-1 min-h-24 whitespace-pre-line border border-black p-2">{b.work_done}</p>
-      </div>
-      {(b.photoBeforeUrl || b.photoAfterUrl) && (
-        <div className="mt-4 grid grid-cols-2 gap-4">
-          {[
-            { url: b.photoBeforeUrl, label: "Sebelum" },
-            { url: b.photoAfterUrl, label: "Sesudah" },
-          ].map((p) => (
-            <figure key={p.label} className="border border-black p-1">
-              {p.url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={p.url} alt={`Foto ${p.label.toLowerCase()}`} className="aspect-[4/3] w-full object-cover" />
-              ) : (
-                <div className="flex aspect-[4/3] items-center justify-center text-neutral-500">Tidak ada foto</div>
-              )}
-              <figcaption className="mt-1 text-center">{p.label}</figcaption>
-            </figure>
-          ))}
-        </div>
+
+      <p className="mt-8">
+        Pada hari, {hariDari(b.completed_date)} {formatTanggal(b.completed_date, "long").replace(/^0/, "")}
+        {spk ? `, berdasarkan Surat Perintah Kerja Nomor ${spk.number}` : ""}, telah selesai pekerjaan {b.work_done} oleh {b.worker_name}
+        {b.lines.length > 0 ? " dengan rincian:" : "."}
+      </p>
+
+      {b.lines.length > 0 && (
+        <table className="mt-3 w-full border-collapse">
+          <thead>
+            <tr className="font-bold">
+              <th className="w-10 border border-black px-1.5 py-0.5">No</th>
+              <th className="border border-black px-1.5 py-0.5 text-left">Scope Pekerjaan yang harus dilaksanakan</th>
+              <th className="w-24 border border-black px-1.5 py-0.5">Jumlah</th>
+              <th className="w-24 border border-black px-1.5 py-0.5">Satuan</th>
+              <th className="w-28 border border-black px-1.5 py-0.5">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {b.lines.map((l, i) => (
+              <tr key={l.line_no}>
+                <td className="border border-black px-1.5 py-0.5 text-center">{i + 1}</td>
+                <td className="border border-black px-1.5 py-0.5 text-center">{l.scope}</td>
+                <td className="border border-black px-1.5 py-0.5 text-center tabular-nums">{l.quantity.toLocaleString("id-ID")}</td>
+                <td className="border border-black px-1.5 py-0.5 text-center">{l.unit}</td>
+                <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }))}</td>
+              </tr>
+            ))}
+            <tr>
+              <td colSpan={2} className="border border-black" />
+              <td colSpan={2} className="border border-black px-1.5 py-0.5 text-center text-[14px] font-semibold">
+                Total
+              </td>
+              <td className="border border-black px-1.5 py-0.5 text-right font-bold tabular-nums">{rupiah(pay.total)}</td>
+            </tr>
+          </tbody>
+        </table>
       )}
-      <p className="mt-4">Dengan ini pekerjaan di atas dinyatakan selesai dan dapat diterima.</p>
-      <Signatures
-        cols={[
-          { label: "Pelaksana,", name: b.worker_name },
-          { label: "Dept. Peminta,", name: b.requester_signer },
-          { label: "Engineering,", name: b.engineering_signer },
-        ]}
-      />
+
+      {(b.photoBeforeUrl || b.photoAfterUrl) && (
+        <section className="mt-4">
+          <p>Terlampir Dokumentasi Penyelesaian Pekerjaan</p>
+          <div className="mt-1 flex gap-3">
+            {[b.photoBeforeUrl, b.photoAfterUrl].filter(Boolean).map((url, i) => (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img key={i} src={url!} alt={i === 0 && b.photoBeforeUrl ? "Foto sebelum dikerjakan" : "Foto sesudah selesai"} className="aspect-[4/3] w-[62mm] border border-black object-cover" />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {b.lines.length > 0 && (
+        <section className="mt-4">
+          <p>Berdasarkan perhitungan diatas yang harus dibayarkan adalah :</p>
+          <dl className="mt-2 grid w-[120mm] grid-cols-[1fr_auto] gap-x-6 pl-3">
+            <dt>Total Penyelesaian</dt>
+            <dd className="text-right tabular-nums">{rupiah(pay.total)}</dd>
+            {b.pph23 && (
+              <>
+                <dt>PPH 23 (2%)</dt>
+                <dd className="border-b border-black text-right tabular-nums">- {rupiah(pay.pph23)}</dd>
+              </>
+            )}
+            <dt className="font-bold">Total</dt>
+            <dd className="text-right font-bold tabular-nums">{rupiah(pay.net)}</dd>
+          </dl>
+          <p className="mt-1 pl-3">
+            <span className="font-semibold italic">Terbilang :</span> <span className="italic">( {terbilang(pay.net)} )</span>
+          </p>
+          <p className="mt-3">yang akan dibayarkan</p>
+        </section>
+      )}
+
+      <p className="mt-3">Demikian Berita acara ini dibuat untuk diketahui bersama dan digunakan sebenar benarnya.</p>
+      <p className="mt-4 font-semibold">Anyer, {formatTanggal(b.completed_date, "long").replace(/^0/, "")}</p>
+      <div className="mt-2 grid grid-cols-3 gap-6 text-center">
+        {signers.map((s, i) => (
+          <div key={i}>
+            <p className="min-h-5 font-semibold">{s.label}</p>
+            <div className="h-16" />
+            <p className="font-semibold">{s.name ?? ""}</p>
+            <p className="font-semibold">{s.title ?? ""}</p>
+          </div>
+        ))}
+      </div>
     </article>
   );
 }

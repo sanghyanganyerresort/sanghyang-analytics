@@ -15,13 +15,35 @@ import {
   type EngActionResult,
 } from "@/lib/actions/engineering";
 import { compressImage } from "@/lib/engineering/compress-image";
-import { lineTotal, parseLocalNumber, type JobAction, type JobKind, type JobStatus, type MrStatus } from "@/lib/engineering/model";
-import type { EngStockItem } from "@/lib/engineering/queries";
+import {
+  bappDefaultPph23,
+  bappPayment,
+  lineTotal,
+  parseLocalNumber,
+  terbilang,
+  type JobAction,
+  type JobKind,
+  type JobStatus,
+  type MrStatus,
+} from "@/lib/engineering/model";
+import type { EngBappSigners, EngStockItem } from "@/lib/engineering/queries";
 import { formatRp } from "@/lib/format-currency";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
 
 type JobInfo = { id: string; version: number; kind: JobKind; status: JobStatus; title: string; location: string };
+
+/** Bahan formulir BAPP yang disiapkan server: rincian SPK, barang dari MR dan gudang, dan penanda tangan terakhir. */
+export type BappPrep = {
+  hasSpk: boolean;
+  spkNumber: string | null;
+  workTitle: string;
+  workerName: string;
+  spkLines: { scope: string; quantity: number; unit: string; unitPrice: number }[];
+  suggestedLines: { scope: string; quantity: number; unit: string }[];
+  signers: EngBappSigners;
+  departmentLabel: string | null;
+};
 type Panel = "use_stock" | "create_mr" | "create_spk" | "create_bapp" | null;
 
 const PANEL_TITLE: Record<Exclude<Panel, null>, string> = {
@@ -52,12 +74,14 @@ export function JobActions({
   stockItems,
   today,
   username,
+  bappPrep,
 }: {
   job: JobInfo;
   actions: JobAction[];
   stockItems: EngStockItem[];
   today: string;
   username: string;
+  bappPrep: BappPrep | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -88,7 +112,9 @@ export function JobActions({
         {panel === "use_stock" && <UseStockForm items={stockItems} pending={pending} onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))} />}
         {panel === "create_mr" && <MrForm job={job} today={today} username={username} pending={pending} onSubmit={(p) => run(() => createEngMr(job.id, job.version, p))} />}
         {panel === "create_spk" && <SpkForm job={job} today={today} pending={pending} onSubmit={(p) => run(() => createEngSpk(job.id, job.version, p))} />}
-        {panel === "create_bapp" && <BappForm job={job} today={today} username={username} pending={pending} onSubmit={(fd) => run(() => createEngBapp(fd))} />}
+        {panel === "create_bapp" && bappPrep && (
+          <BappForm job={job} prep={bappPrep} today={today} username={username} pending={pending} onSubmit={(fd) => run(() => createEngBapp(fd))} />
+        )}
         <Feedback result={result} />
       </div>
     );
@@ -415,32 +441,74 @@ function PhotoPicker({ label, file, onChange }: { label: string; file: File | nu
   );
 }
 
+type BappLine = { key: number; scope: string; quantity: string; unit: string; unitPrice: string };
+
+const fmtQty = (n: number) => n.toLocaleString("id-ID");
+
 function BappForm({
   job,
+  prep,
   today,
   username,
   pending,
   onSubmit,
 }: {
   job: JobInfo;
+  prep: BappPrep;
   today: string;
   username: string;
   pending: boolean;
   onSubmit: (fd: FormData) => void;
 }) {
   const [completedDate, setCompletedDate] = useState(today);
-  const [workDone, setWorkDone] = useState("");
-  const [workerName, setWorkerName] = useState("");
-  const [requesterSigner, setRequesterSigner] = useState("");
-  const [engineeringSigner, setEngineeringSigner] = useState(username);
+  const [workDone, setWorkDone] = useState(prep.workTitle);
+  const [workerName, setWorkerName] = useState(prep.workerName);
+  const [lines, setLines] = useState<BappLine[]>(() =>
+    prep.suggestedLines.length > 0
+      ? prep.suggestedLines.map((l) => ({ key: lineKey++, scope: l.scope, quantity: fmtQty(l.quantity), unit: l.unit, unitPrice: "" }))
+      : [{ key: lineKey++, scope: "", quantity: "", unit: "", unitPrice: "" }],
+  );
+  const [pph23, setPph23] = useState(bappDefaultPph23({ hasSpk: prep.hasSpk }));
+  const s = prep.signers;
+  const [signers, setSigners] = useState({
+    makerName: s.maker_name ?? username,
+    makerTitle: s.maker_title ?? "Admin Engineering",
+    checkerName: s.checker_name ?? "",
+    checkerTitle: s.checker_title ?? "Chief Engineering",
+    managerName: s.manager_name ?? "",
+    managerTitle: s.manager_title ?? (prep.departmentLabel && prep.departmentLabel !== "Other" ? `${prep.departmentLabel} Manager` : "Manager"),
+  });
   const [before, setBefore] = useState<File | null>(null);
   const [after, setAfter] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const update = (key: number, patch: Partial<BappLine>) => setLines((all) => all.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  const setSigner = (k: keyof typeof signers) => (e: React.ChangeEvent<HTMLInputElement>) => setSigners((x) => ({ ...x, [k]: e.target.value }));
+
+  const moneyLines = prep.hasSpk
+    ? prep.spkLines.map((l) => ({ quantity: l.quantity, unitPrice: l.unitPrice }))
+    : lines.flatMap((l) => {
+        const q = parseLocalNumber(l.quantity);
+        const p = parseLocalNumber(l.unitPrice);
+        return q !== null && p !== null ? [{ quantity: q, unitPrice: p }] : [];
+      });
+  const pay = bappPayment(moneyLines, pph23);
 
   async function submit() {
-    if (workDone.trim().length < 3) return setError("Tulis pekerjaan yang sudah diselesaikan.");
-    if (!workerName.trim()) return setError("Isi nama pelaksana.");
+    if (workDone.trim().length < 3) return setError("Tulis nama pekerjaan yang sudah diselesaikan.");
+    if (!workerName.trim()) return setError("Isi siapa yang mengerjakan.");
+    const out: Record<string, unknown>[] = [];
+    if (!prep.hasSpk) {
+      for (const [i, l] of lines.entries()) {
+        if (!l.scope.trim() && !l.quantity.trim() && !l.unitPrice.trim()) continue;
+        const quantity = parseLocalNumber(l.quantity);
+        const unitPrice = parseLocalNumber(l.unitPrice);
+        if (!l.scope.trim() || !l.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
+          return setError(`Rincian baris ${i + 1}: isi nama barang/pekerjaan, jumlah, satuan, dan harga.`);
+        }
+        out.push({ scope: l.scope, quantity, unit: l.unit, unitPrice });
+      }
+    }
     setError(null);
     setBusy(true);
     try {
@@ -450,8 +518,9 @@ function BappForm({
       fd.set("completedDate", completedDate);
       fd.set("workDone", workDone);
       fd.set("workerName", workerName);
-      fd.set("requesterSigner", requesterSigner);
-      fd.set("engineeringSigner", engineeringSigner);
+      fd.set("pph23", String(pph23));
+      for (const [k, v] of Object.entries(signers)) fd.set(k, v);
+      if (!prep.hasSpk) fd.set("lines", JSON.stringify(out));
       if (before) fd.set("photoBefore", await compressImage(before));
       if (after) fd.set("photoAfter", await compressImage(after));
       onSubmit(fd);
@@ -462,6 +531,16 @@ function BappForm({
     }
   }
 
+  const signerPair = (nameKey: keyof typeof signers, titleKey: keyof typeof signers, label: string) => (
+    <fieldset className="rounded-xl border border-cream-200 bg-white p-2.5">
+      <legend className={cn(FIELD_LABEL, "px-1")}>{label}</legend>
+      <div className="grid grid-cols-2 gap-2">
+        <input aria-label={`${label}: nama`} value={signers[nameKey]} onChange={setSigner(nameKey)} maxLength={120} placeholder="Nama" className={cn(INPUT, "min-h-10 text-sm")} />
+        <input aria-label={`${label}: jabatan`} value={signers[titleKey]} onChange={setSigner(titleKey)} maxLength={80} placeholder="Jabatan" className={cn(INPUT, "min-h-10 text-sm")} />
+      </div>
+    </fieldset>
+  );
+
   return (
     <div className="mt-3 space-y-3">
       <label className="block">
@@ -469,26 +548,91 @@ function BappForm({
         <input type="date" value={completedDate} max={today} onChange={(e) => setCompletedDate(e.target.value)} className={cn(INPUT, "mt-1")} />
       </label>
       <label className="block">
-        <span className={FIELD_LABEL}>Pekerjaan yang sudah dikerjakan</span>
-        <textarea value={workDone} onChange={(e) => setWorkDone(e.target.value)} rows={4} maxLength={2000} placeholder="Contoh: Ganti 2 lampu kamar Mess Dancer dan lampu ruang tengah" className={cn(TEXTAREA, "mt-1")} />
+        <span className={FIELD_LABEL}>Pekerjaan yang selesai</span>
+        <textarea value={workDone} onChange={(e) => setWorkDone(e.target.value)} rows={2} maxLength={2000} className={cn(TEXTAREA, "mt-1")} />
       </label>
       <label className="block">
-        <span className={FIELD_LABEL}>Pelaksana</span>
-        <input value={workerName} onChange={(e) => setWorkerName(e.target.value)} maxLength={120} placeholder="Nama teknisi atau vendor" className={cn(INPUT, "mt-1")} />
+        <span className={FIELD_LABEL}>Dikerjakan oleh</span>
+        <input value={workerName} onChange={(e) => setWorkerName(e.target.value)} maxLength={120} className={cn(INPUT, "mt-1")} />
       </label>
-      <div className="grid grid-cols-2 gap-2">
-        <label className="block">
-          <span className={FIELD_LABEL}>Dept. peminta</span>
-          <input value={requesterSigner} onChange={(e) => setRequesterSigner(e.target.value)} maxLength={120} placeholder="Nama" className={cn(INPUT, "mt-1")} />
-        </label>
-        <label className="block">
-          <span className={FIELD_LABEL}>Engineering</span>
-          <input value={engineeringSigner} onChange={(e) => setEngineeringSigner(e.target.value)} maxLength={120} className={cn(INPUT, "mt-1")} />
-        </label>
+
+      <div className="space-y-2">
+        <p className={FIELD_LABEL}>Rincian biaya</p>
+        {prep.hasSpk ? (
+          <div className="rounded-xl border border-cream-200 bg-white p-3">
+            <p className="text-sm text-navy-600">Diambil dari SPK {prep.spkNumber}, tidak perlu diketik ulang.</p>
+            <ul className="mt-2 divide-y divide-cream-200 text-sm">
+              {prep.spkLines.map((l, i) => (
+                <li key={i} className="flex justify-between gap-3 py-1.5">
+                  <span className="min-w-0 text-navy-800">
+                    {l.scope} <span className="text-navy-500">· {fmtQty(l.quantity)} {l.unit}</span>
+                  </span>
+                  <span className="shrink-0 tabular-nums text-navy-900">{formatRp(lineTotal({ quantity: l.quantity, unitPrice: l.unitPrice }))}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <>
+            {prep.suggestedLines.length > 0 && <p className="text-sm text-navy-600">Barang dari MR dan gudang sudah masuk. Isi harganya.</p>}
+            {lines.map((l, i) => (
+              <div key={l.key} className="rounded-xl border border-cream-200 bg-white p-2.5">
+                <div className="flex items-center gap-2">
+                  <input aria-label={`Rincian baris ${i + 1}`} value={l.scope} onChange={(e) => update(l.key, { scope: e.target.value })} maxLength={200} placeholder="Barang atau pekerjaan, contoh: Semen" className={cn(INPUT, "min-h-10 text-sm")} />
+                  <button type="button" aria-label={`Hapus baris ${i + 1}`} onClick={() => setLines((all) => all.filter((x) => x.key !== l.key))} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-navy-500 hover:bg-red-50 hover:text-red-700">
+                    <Trash2 className="h-4 w-4" aria-hidden />
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  <input aria-label={`Jumlah baris ${i + 1}`} inputMode="decimal" value={l.quantity} onChange={(e) => update(l.key, { quantity: e.target.value })} placeholder="Jumlah" className={cn(INPUT, "min-h-10 text-right text-sm tabular-nums")} />
+                  <input aria-label={`Satuan baris ${i + 1}`} value={l.unit} onChange={(e) => update(l.key, { unit: e.target.value })} maxLength={30} placeholder="Zak" className={cn(INPUT, "min-h-10 text-sm")} />
+                  <input aria-label={`Harga satuan baris ${i + 1}`} inputMode="numeric" value={l.unitPrice} onChange={(e) => update(l.key, { unitPrice: e.target.value })} placeholder="Harga" className={cn(INPUT, "min-h-10 text-right text-sm tabular-nums")} />
+                </div>
+              </div>
+            ))}
+            <button type="button" onClick={() => setLines((all) => [...all, { key: lineKey++, scope: "", quantity: "", unit: "", unitPrice: "" }])} className={cn(BTN_LIGHT, "w-full")}>
+              <Plus className="h-4 w-4" aria-hidden />
+              Tambah baris
+            </button>
+            <p className="text-xs text-navy-500">Boleh dikosongkan bila pekerjaan ini tanpa biaya.</p>
+          </>
+        )}
       </div>
+
+      <div className="rounded-xl bg-cream-100 p-3">
+        <label className="flex min-h-10 cursor-pointer items-center gap-2.5 text-sm font-semibold text-navy-900">
+          <input type="checkbox" checked={pph23} onChange={(e) => setPph23(e.target.checked)} className="h-5 w-5 accent-navy-800" />
+          Potong PPh 23 (2%)
+        </label>
+        <dl className="mt-2 space-y-1 text-sm">
+          <div className="flex justify-between">
+            <dt className="text-navy-600">Total</dt>
+            <dd className="tabular-nums text-navy-900">{formatRp(pay.total)}</dd>
+          </div>
+          {pph23 && (
+            <div className="flex justify-between">
+              <dt className="text-navy-600">PPh 23 (2%)</dt>
+              <dd className="tabular-nums text-navy-900">- {formatRp(pay.pph23)}</dd>
+            </div>
+          )}
+          <div className="flex justify-between border-t border-cream-300 pt-1 font-bold">
+            <dt className="text-navy-900">Dibayar</dt>
+            <dd className="tabular-nums text-navy-900">{formatRp(pay.net)}</dd>
+          </div>
+        </dl>
+        <p className="mt-1 text-xs italic text-navy-600">{terbilang(pay.net)}</p>
+      </div>
+
+      <div className="space-y-2">
+        <p className={FIELD_LABEL}>Tanda tangan</p>
+        {signerPair("makerName", "makerTitle", "Dibuat oleh")}
+        {signerPair("checkerName", "checkerTitle", "Mengetahui")}
+        {signerPair("managerName", "managerTitle", "Manager departemen")}
+      </div>
+
       <div className="grid gap-2">
         <span className={FIELD_LABEL}>
-          Foto <span className="font-normal text-navy-400">(boleh kosong)</span>
+          Foto dokumentasi <span className="font-normal text-navy-400">(boleh kosong)</span>
         </span>
         <PhotoPicker label="Foto sebelum dikerjakan" file={before} onChange={setBefore} />
         <PhotoPicker label="Foto sesudah selesai" file={after} onChange={setAfter} />

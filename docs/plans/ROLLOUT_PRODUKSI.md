@@ -1226,3 +1226,6 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
 3. Terapkan `supabase/migrations/0100_engineering_photo_and_date_guards.sql` (pengetatan hasil tinjauan keamanan: jalur
    foto, tanggal MR, lama menunggu dari waktu server). 0098, 0099, dan 0100 terpasang 5 Des 2026 (0100 tercatat 20261205000300).
 4. Kode aplikasi (menu Engineering, halaman `/engineering`, cetak `/cetak/engineering/...`, Pengaturan → Hak akses Engineering) baru di-push setelah pemilik mencoba di localhost.
+5. Terapkan `supabase/migrations/0101_engineering_bapp_lines_pph23.sql` (BAPP mengikuti formulir kertas: tabel
+   `eng_bapp_lines`, centang PPh 23, nama dan jabatan tiga penanda tangan). Terpasang 5 Des 2026 atas izin pemilik,
+   tercatat 20261205000400, setelah diuji dalam transaksi yang dibatalkan. Saat itu `eng_bapp` masih 0 baris.

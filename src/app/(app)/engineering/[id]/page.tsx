@@ -9,6 +9,7 @@ import { formatDateTimeWIB, todayISO } from "@/lib/format-date";
 import {
   availableActions,
   bappBlocker,
+  bappPayment,
   departmentLabel,
   dueText,
   formatTanggal,
@@ -17,10 +18,10 @@ import {
   MR_STATUS_LABEL,
   statusLabel,
 } from "@/lib/engineering/model";
-import { getEngAccess, getEngStockItems, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
+import { getBappSignerDefaults, getEngAccess, getEngStockItems, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
 import { cn } from "@/lib/utils";
 import { KindTag, ProgressStepper, UrgentTag } from "../parts";
-import { JobActions, MrRowActions } from "./job-actions";
+import { JobActions, MrRowActions, type BappPrep } from "./job-actions";
 
 export const metadata = { title: "Detail pekerjaan Engineering" };
 
@@ -42,6 +43,24 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   const hasOpenMr = mrs.some((m) => m.status !== "barang_datang");
   const actions = access.canEngineer ? availableActions({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, hasSpk: !!spk }) : [];
   const stockItems = access.canEngineer && actions.includes("use_stock") ? await getEngStockItems(me.propertyId, today) : [];
+  const bappPrep: BappPrep | null = actions.includes("create_bapp")
+    ? {
+        hasSpk: !!spk,
+        spkNumber: spk?.number ?? null,
+        workTitle: spk?.work_title ?? job.title,
+        workerName: spk?.vendor_name ?? "Team Engineering",
+        spkLines: (spk?.lines ?? []).map((l) => ({ scope: l.scope, quantity: l.quantity, unit: l.unit, unitPrice: l.unit_price })),
+        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris, Engineering tinggal mengisi harga.
+        suggestedLines: spk
+          ? []
+          : [
+              ...mrs.flatMap((m) => m.lines.map((l) => ({ scope: l.description, quantity: l.quantity, unit: l.unit }))),
+              ...detail.stockUsage.map((u) => ({ scope: u.item_name, quantity: u.quantity, unit: u.unit ?? "Pcs" })),
+            ],
+        signers: await getBappSignerDefaults(me.propertyId, job.department),
+        departmentLabel: job.kind === "wo" ? departmentLabel(job.department) : null,
+      }
+    : null;
   const late = isOverdue(job, today);
   const blocker = job.status === "dikerjakan" ? bappBlocker({ status: job.status, executor: job.executor, hasSpk: !!spk }) : null;
 
@@ -101,6 +120,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
                 stockItems={stockItems}
                 today={today}
                 username={me.username}
+                bappPrep={bappPrep}
               />
             </section>
           )}
@@ -315,6 +335,17 @@ function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: b
               Selesai {formatTanggal(bapp.completed_date)} · pelaksana {bapp.worker_name}
             </p>
             <p className="mt-2 whitespace-pre-line text-sm text-navy-800">{bapp.work_done}</p>
+            {bapp.lines.length > 0 &&
+              (() => {
+                const pay = bappPayment(bapp.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price })), bapp.pph23);
+                return (
+                  <p className="mt-2 text-sm text-navy-700">
+                    Total {formatRp(pay.total)}
+                    {bapp.pph23 ? ` · PPh 23 ${formatRp(pay.pph23)} · dibayar ` : " · tanpa PPh 23 · dibayar "}
+                    <strong className="tabular-nums text-navy-900">{formatRp(pay.net)}</strong>
+                  </p>
+                );
+              })()}
             {(bapp.photoBeforeUrl || bapp.photoAfterUrl) && (
               <div className="mt-3 grid grid-cols-2 gap-3">
                 {[

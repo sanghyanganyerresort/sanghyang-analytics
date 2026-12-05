@@ -106,7 +106,24 @@ export interface EngSpk {
   lines: EngSpkLine[];
 }
 
-export interface EngBapp {
+export interface EngBappLine {
+  line_no: number;
+  scope: string;
+  quantity: number;
+  unit: string;
+  unit_price: number;
+}
+
+export interface EngBappSigners {
+  maker_name: string | null;
+  maker_title: string | null;
+  checker_name: string | null;
+  checker_title: string | null;
+  manager_name: string | null;
+  manager_title: string | null;
+}
+
+export interface EngBapp extends EngBappSigners {
   id: string;
   number: string;
   completed_date: string;
@@ -119,6 +136,9 @@ export interface EngBapp {
   photo_after_path: string | null;
   photoBeforeUrl: string | null;
   photoAfterUrl: string | null;
+  /** Kolom 0101; BAPP lama (sebelum 0101) bernilai false dan tanpa baris rincian. */
+  pph23: boolean;
+  lines: EngBappLine[];
 }
 
 export interface EngStockUsage {
@@ -149,6 +169,12 @@ export interface EngStockItem {
 
 const JOB_COLUMNS =
   "id, kind, number, job_date, department, location, title, details, classification, requested_by, drawing_code, dimension, status, executor, due_date, completed_at, created_by, created_at, updated_at, version";
+
+const BAPP_SIGNER_COLUMNS = "maker_name, maker_title, checker_name, checker_title, manager_name, manager_title";
+
+/** Kolom 0101 belum terpasang (database lama): baca BAPP dengan kolom lama saja. */
+const isMissingColumn = (err: { code?: string | null; message?: string | null } | null): boolean =>
+  !!err && (err.code === "42703" || err.code === "PGRST204" || /column .* does not exist|eng_bapp_lines/i.test(err.message ?? ""));
 
 const isMissingSchema = (err: { code?: string | null; message?: string | null } | null): boolean =>
   !!err && (err.code === "42P01" || err.code === "PGRST205" || /eng_[a-z_]+.*(does not exist|could not find)/i.test(err.message ?? ""));
@@ -193,6 +219,72 @@ export async function listJobs(propertyId: string): Promise<EngJob[]> {
   return (data ?? []) as EngJob[];
 }
 
+type BappRow = Omit<EngBapp, "photoBeforeUrl" | "photoAfterUrl">;
+const BAPP_BASE_COLUMNS = "id, number, completed_date, work_done, executor, worker_name, requester_signer, engineering_signer, photo_before_path, photo_after_path";
+
+async function readBapp(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  jobId: string,
+): Promise<{ data: BappRow | null; error: { message: string } | null }> {
+  const full = await supabase
+    .from("eng_bapp")
+    .select(`${BAPP_BASE_COLUMNS}, pph23, ${BAPP_SIGNER_COLUMNS}, eng_bapp_lines(line_no, scope, quantity, unit, unit_price)`)
+    .eq("job_id", jobId)
+    .maybeSingle();
+  if (!full.error) {
+    if (!full.data) return { data: null, error: null };
+    const { eng_bapp_lines, ...row } = full.data as unknown as Omit<BappRow, "lines"> & { eng_bapp_lines: EngBappLine[] | null };
+    return {
+      data: {
+        ...row,
+        lines: [...(eng_bapp_lines ?? [])]
+          .sort((a, b) => a.line_no - b.line_no)
+          .map((l) => ({ ...l, quantity: num(l.quantity), unit_price: num(l.unit_price) })),
+      },
+      error: null,
+    };
+  }
+  if (!isMissingColumn(full.error)) return { data: null, error: full.error };
+  const old = await supabase.from("eng_bapp").select(BAPP_BASE_COLUMNS).eq("job_id", jobId).maybeSingle();
+  if (old.error || !old.data) return { data: null, error: old.error };
+  const none = { maker_name: null, maker_title: null, checker_name: null, checker_title: null, manager_name: null, manager_title: null };
+  return { data: { ...(old.data as Omit<BappRow, "lines" | "pph23" | keyof EngBappSigners>), ...none, pph23: false, lines: [] }, error: null };
+}
+
+/**
+ * Nama dan jabatan penanda tangan dari BAPP terakhir, supaya tidak diketik ulang. Manager diambil dari BAPP terakhir
+ * departemen yang sama, karena tiap departemen punya manager sendiri.
+ */
+export async function getBappSignerDefaults(propertyId: string, department: string | null): Promise<EngBappSigners> {
+  const empty: EngBappSigners = { maker_name: null, maker_title: null, checker_name: null, checker_title: null, manager_name: null, manager_title: null };
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("eng_bapp")
+    .select(`${BAPP_SIGNER_COLUMNS}, created_at, eng_jobs!inner(department)`)
+    .eq("property_id", propertyId)
+    .not("maker_name", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) {
+    if (isMissingColumn(error) || isMissingSchema(error)) return empty;
+    throw new Error(`Penanda tangan BAPP terakhir gagal dibaca: ${error.message}`);
+  }
+  type Row = EngBappSigners & { eng_jobs: { department: string | null } | { department: string | null }[] | null };
+  const rows = (data ?? []) as unknown as Row[];
+  const deptOf = (r: Row) => (Array.isArray(r.eng_jobs) ? r.eng_jobs[0]?.department : r.eng_jobs?.department) ?? null;
+  const last = rows[0];
+  const sameDept = department ? rows.find((r) => deptOf(r) === department && r.manager_name) : undefined;
+  if (!last) return empty;
+  return {
+    maker_name: last.maker_name,
+    maker_title: last.maker_title,
+    checker_name: last.checker_name,
+    checker_title: last.checker_title,
+    manager_name: sameDept?.manager_name ?? null,
+    manager_title: sameDept?.manager_title ?? null,
+  };
+}
+
 async function signedUrls(paths: (string | null)[]): Promise<Map<string, string>> {
   const wanted = [...new Set(paths.filter((p): p is string => Boolean(p)))];
   const out = new Map<string, string>();
@@ -225,11 +317,7 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
       .select("id, number, spk_date, vendor_name, vendor_phone, vendor_address, work_title, work_days, payment_days, bank_name, bank_account, bank_holder, contact_person, giver_name, eng_spk_lines(line_no, scope, quantity, unit, unit_price)")
       .eq("job_id", id)
       .maybeSingle(),
-    supabase
-      .from("eng_bapp")
-      .select("id, number, completed_date, work_done, executor, worker_name, requester_signer, engineering_signer, photo_before_path, photo_after_path")
-      .eq("job_id", id)
-      .maybeSingle(),
+    readBapp(supabase, id),
     supabase.from("eng_stock_usage").select("item_code, item_name, unit, quantity, movement_date, created_by").eq("job_id", id).order("created_at"),
   ]);
   const firstError = events.error ?? rab.error ?? mrs.error ?? spk.error ?? bapp.error ?? usage.error;
@@ -238,7 +326,7 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   type MrRow = Omit<EngMr, "lines" | "photoUrl"> & { eng_mr_lines: EngMrLine[] };
   type SpkRow = Omit<EngSpk, "lines"> & { eng_spk_lines: EngSpkLine[] };
   const mrRows = (mrs.data ?? []) as MrRow[];
-  const bappRow = bapp.data as Omit<EngBapp, "photoBeforeUrl" | "photoAfterUrl"> | null;
+  const bappRow = bapp.data;
   // Only files inside this job's own folder are signed, so a stored path can never expose another job's photo.
   const ownFolder = `${propertyId}/${id}/`;
   const own = (p: string | null | undefined): string | null => (p && p.startsWith(ownFolder) && !p.includes("..") ? p : null);

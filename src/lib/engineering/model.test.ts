@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   availableActions,
   bappBlocker,
+  bappDefaultPph23,
+  bappPayment,
   engineeringErrorMessage,
   isOverdue,
   parseLocalNumber,
   scheduleBucket,
   stepPosition,
   sumLines,
+  terbilang,
   woDueDate,
 } from "./model";
 
@@ -92,5 +95,40 @@ describe("pesan galat", () => {
     expect(engineeringErrorMessage("SPK_REQUIRED")).toMatch(/SPK/);
     expect(engineeringErrorMessage("LINE_INCOMPLETE:3")).toBe("Baris 3 belum lengkap.");
     expect(engineeringErrorMessage("ITEM_NOT_FOUND:ENG-12")).toBe("Barang ENG-12 tidak ada di stok Engineering bulan ini.");
+  });
+});
+
+describe("BAPP: pembayaran dan terbilang (contoh kertas BAPP Pembuatan Grill SG, 30 Okt 2026)", () => {
+  const grill = [
+    { quantity: 0.5, unitPrice: 590000 },
+    { quantity: 4, unitPrice: 44000 },
+    { quantity: 1, unitPrice: 5000 },
+    { quantity: 1, unitPrice: 15000 },
+  ];
+
+  it("dengan centang PPh 23: total 491.000, potong 9.820, dibayar 481.180", () => {
+    expect(bappPayment(grill, true)).toEqual({ total: 491000, pph23: 9820, net: 481180 });
+  });
+
+  it("tanpa centang PPh 23: dibayar sama dengan total", () => {
+    expect(bappPayment(grill, false)).toEqual({ total: 491000, pph23: 0, net: 491000 });
+  });
+
+  it("terbilang sama dengan tulisan di kertas", () => {
+    expect(terbilang(481180)).toBe("Empat Ratus Delapan Puluh Satu Ribu Seratus Delapan Puluh Rupiah");
+  });
+
+  it("terbilang untuk bentuk khusus bahasa Indonesia", () => {
+    expect(terbilang(0)).toBe("Nol Rupiah");
+    expect(terbilang(11)).toBe("Sebelas Rupiah");
+    expect(terbilang(1000)).toBe("Seribu Rupiah");
+    expect(terbilang(1115)).toBe("Seribu Seratus Lima Belas Rupiah");
+    expect(terbilang(2_000_100)).toBe("Dua Juta Seratus Rupiah");
+    expect(terbilang(1_250_000_000)).toBe("Satu Miliar Dua Ratus Lima Puluh Juta Rupiah");
+  });
+
+  it("PPh 23 tercentang otomatis bila ada SPK (vendor), kosong untuk tim sendiri", () => {
+    expect(bappDefaultPph23({ hasSpk: true })).toBe(true);
+    expect(bappDefaultPph23({ hasSpk: false })).toBe(false);
   });
 });

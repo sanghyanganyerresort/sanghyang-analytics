@@ -1,6 +1,6 @@
 # Catatan rilis 5 Desember 2026: TikTok Ads dan Engineering
 
-Untuk yang menarik kode ini dari GitHub dan menerbitkan aplikasinya. Migrasi 0098, 0099, dan 0100 **sudah dipasang** di
+Untuk yang menarik kode ini dari GitHub dan menerbitkan aplikasinya. Migrasi 0098, 0099, 0100, dan 0101 **sudah dipasang** di
 Supabase produksi (`fckrcmjcnfzqmyhdstwm`), jadi cukup `git pull` lalu deploy seperti biasa.
 
 ## Ringkasan yang sudah di-push
@@ -10,6 +10,7 @@ Supabase produksi (`fckrcmjcnfzqmyhdstwm`), jadi cukup `git pull` lalu deploy se
 | `9a5b2e3` (4 Des) | Tab TikTok Ads terisi data kampanye dan bagian "Pengunjung iklan TikTok di website" |
 | `1c895e7` (5 Des) | Bagian baru **Engineering** (WO, MR, RAB, SPK, BAPP), hak akses Engineering di Pengaturan, catatan ini |
 | `da6b2d7`, `0fa8434` (5 Des) | Pengetatan keamanan Engineering: jalur foto, tanggal MR, unggah foto hanya untuk akun Engineering |
+| BAPP sesuai kertas (5 Des sore) | BAPP mengikuti formulir kertas Sanghyang: rincian biaya, centang PPh 23, terbilang, tiga tanda tangan dengan jabatan |
 
 Tidak ada variabel env baru.
 
@@ -86,6 +87,18 @@ Nomor dokumen dibuat otomatis: `WO/2026/12/0001`, `MR/...`, `RAB/...`, `SPK/...`
   tanggal MR tidak boleh di masa depan atau sebelum WO/RAB, lama menunggu barang dihitung dari waktu server. Tercatat
   sebagai `20261205000300`.
 - Unggah foto (MR ACC wajib, BAPP sebelum/sesudah boleh kosong) hanya untuk akun Engineering dan pekerjaan yang sah.
+- `supabase/migrations/0101_engineering_bapp_lines_pph23.sql`: rincian BAPP (`eng_bapp_lines`), kolom `pph23`, nama dan
+  jabatan penanda tangan. Tercatat sebagai `20261205000400`.
+
+### BAPP (mengikuti contoh kertas "BAPP Pembuatan Grill SG")
+
+- **Rincian biaya**: bila pekerjaan punya SPK, baris disalin dari SPK saat BAPP dibuat (database mengabaikan baris dari
+  layar). Tanpa SPK, Engineering mengisi baris sendiri; barang dari MR dan pemakaian gudang sudah terisi, tinggal harga.
+- **Centang PPh 23 (2%)**: tercentang otomatis bila ada SPK, kosong untuk pekerjaan tim sendiri; tetap bisa diubah.
+  Dicetak Total Penyelesaian, PPH 23, Total dibayar, dan Terbilang.
+- **Tanda tangan**: Dibuat oleh (Admin Engineering), Mengetahui (Chief Engineering), dan manager departemen peminta,
+  masing-masing dengan nama dan jabatan. Terisi dari BAPP terakhir (manager dari BAPP terakhir departemen yang sama).
+- Lembar cetak memakai logo `public/brand/sanghyang-logo-color.webp`.
 
 ### Sudah diuji
 

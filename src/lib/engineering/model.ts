@@ -176,6 +176,46 @@ export interface MoneyLine {
 export const lineTotal = (l: MoneyLine): number => Math.round(l.quantity * l.unitPrice);
 export const sumLines = (lines: readonly MoneyLine[]): number => lines.reduce((s, l) => s + lineTotal(l), 0);
 
+/** PPh 23 untuk jasa, dipotong dari total BAPP bila dicentang (keputusan pemilik 5 Des 2026). */
+export const PPH23_RATE = 0.02;
+
+export function bappPayment(lines: readonly MoneyLine[], pph23: boolean): { total: number; pph23: number; net: number } {
+  const total = sumLines(lines);
+  const cut = pph23 ? Math.round(total * PPH23_RATE) : 0;
+  return { total, pph23: cut, net: total - cut };
+}
+
+/** Vendor biasanya kena PPh 23; pekerjaan tim sendiri tidak. Pemakai tetap bisa mengubah centangnya. */
+export const bappDefaultPph23 = (job: { hasSpk: boolean }): boolean => job.hasSpk;
+
+const SATUAN = ["", "Satu", "Dua", "Tiga", "Empat", "Lima", "Enam", "Tujuh", "Delapan", "Sembilan", "Sepuluh", "Sebelas"];
+
+function spellBelow1000(n: number): string {
+  const words: string[] = [];
+  const hundreds = Math.floor(n / 100);
+  const rest = n % 100;
+  if (hundreds === 1) words.push("Seratus");
+  else if (hundreds > 1) words.push(`${SATUAN[hundreds]} Ratus`);
+  if (rest < 12) words.push(SATUAN[rest]);
+  else if (rest < 20) words.push(`${SATUAN[rest - 10]} Belas`);
+  else words.push(`${SATUAN[Math.floor(rest / 10)]} Puluh`, SATUAN[rest % 10]);
+  return words.filter(Boolean).join(" ");
+}
+
+/** 481180 menjadi "Empat Ratus Delapan Puluh Satu Ribu Seratus Delapan Puluh Rupiah", seperti baris Terbilang di BAPP. */
+export function terbilang(amount: number): string {
+  let n = Math.round(Math.abs(amount));
+  if (n === 0) return "Nol Rupiah";
+  const scales = ["", "Ribu", "Juta", "Miliar", "Triliun"];
+  const parts: string[] = [];
+  for (let i = 0; n > 0 && i < scales.length; i++, n = Math.floor(n / 1000)) {
+    const chunk = n % 1000;
+    if (chunk === 0) continue;
+    parts.unshift(i === 1 && chunk === 1 ? "Seribu" : [spellBelow1000(chunk), scales[i]].filter(Boolean).join(" "));
+  }
+  return `${parts.join(" ")} Rupiah`;
+}
+
 /** Angka yang diketik orang Indonesia: "1.500.000", "1,5", "12". Null bila bukan angka. */
 export function parseLocalNumber(text: string): number | null {
   const t = text.trim().replace(/\s/g, "");

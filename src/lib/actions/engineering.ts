@@ -187,12 +187,29 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   const jobId = String(formData.get("jobId") ?? "");
   const version = Number(formData.get("version"));
   const uploaded: string[] = [];
+  let lines: unknown = undefined;
+  const linesJson = formData.get("lines");
+  if (typeof linesJson === "string" && linesJson) {
+    try {
+      lines = JSON.parse(linesJson);
+    } catch {
+      return { ok: false, error: "Rincian biaya tidak terbaca. Muat ulang halaman, lalu coba lagi." };
+    }
+  }
+  const text = (key: string) => String(formData.get(key) ?? "");
   const payload: Record<string, unknown> = {
-    completedDate: String(formData.get("completedDate") ?? ""),
-    workDone: String(formData.get("workDone") ?? ""),
-    workerName: String(formData.get("workerName") ?? ""),
-    requesterSigner: String(formData.get("requesterSigner") ?? ""),
-    engineeringSigner: String(formData.get("engineeringSigner") ?? ""),
+    completedDate: text("completedDate"),
+    workDone: text("workDone"),
+    workerName: text("workerName"),
+    pph23: formData.get("pph23") === "true",
+    makerName: text("makerName"),
+    makerTitle: text("makerTitle"),
+    checkerName: text("checkerName"),
+    checkerTitle: text("checkerTitle"),
+    managerName: text("managerName"),
+    managerTitle: text("managerTitle"),
+    // Bila pekerjaan punya SPK, database menyalin rincian dari SPK dan mengabaikan baris ini.
+    ...(lines !== undefined ? { lines } : {}),
   };
   try {
     if (photoFrom(formData, "photoBefore") || photoFrom(formData, "photoAfter")) await assertCanUploadFor(me, jobId);
