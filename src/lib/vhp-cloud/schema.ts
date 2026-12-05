@@ -265,3 +265,13 @@ export function computeOperationalContentHash(payload: VhpCloudIngestPayload): s
   if (!op.fo_turnover && !op.pos_journal && !op.fo_journal && !op.receiving) return null;
   return crypto.createHash("sha256").update(JSON.stringify(op)).digest("hex");
 }
+
+/** Mendeteksi galat PostgreSQL 42P01 (tabel vhp_cloud_sync_state belum ada sebelum migrasi 0103). */
+export function isMissingSyncStateTableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; meta?: { code?: unknown; message?: unknown }; message?: unknown };
+  const pgCode = typeof err.meta?.code === "string" ? err.meta.code : "";
+  if (pgCode === "42P01") return true;
+  const msg = `${typeof err.message === "string" ? err.message : ""} ${typeof err.meta?.message === "string" ? err.meta.message : ""}`;
+  return err.code === "P2010" && /(42P01|vhp_cloud_sync_state|does not exist)/i.test(msg);
+}

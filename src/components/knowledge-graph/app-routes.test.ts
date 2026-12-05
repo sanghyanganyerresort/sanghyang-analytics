@@ -56,6 +56,7 @@ describe("appRoute: links in the graph data point at pages of the old app", () =
     expect(appRoute("/engineering")).toEqual({ href: "/engineering", label: "Engineering" });
     expect(appRoute("/marketing?bagian=iklan&lihat=google")).toEqual({ href: "/marketing?bagian=iklan&lihat=google", label: "Google Ads" });
     expect(appRoute("/marketing?bagian=iklan&lihat=tiktok")).toEqual({ href: "/marketing?bagian=iklan&lihat=tiktok", label: "TikTok Ads" });
+    expect(appRoute("/marketing?bagian=iklan&lihat=meta")).toEqual({ href: "/marketing?bagian=iklan&lihat=meta", label: "TikTok Ads" });
   });
 
   it("preserves all 5 distinct Marketing tabs in NodePanel destinations without collapsing on /marketing pathname", () => {

@@ -245,3 +245,50 @@ def test_worker_smart_pulse_requires_all_audit_streams_final() -> None:
         },
     }
     assert worker._should_use_smart_pulse(complete_status, "2026-12-04", requested) is True
+
+
+def test_worker_preserves_fractional_qty_and_computes_receiving_unit_price() -> None:
+    worker = _load_worker_module()
+
+    pos = worker._sanitize_pos_journal(
+        {
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-04",
+            "items": [
+                {"tx_date": "2026-12-04", "dept_no": 4, "department": "Sunset Grill", "art_no": "101", "qty": 0.5, "description": "IKAN BAKAR KG", "amount": 75000},
+                {"tx_date": "2026-12-04", "dept_no": 4, "department": "Sunset Grill", "art_no": "102", "qty": 2, "description": "ES KELAPA", "amount": 60000},
+            ],
+            "cancellations": [
+                {"tx_date": "2026-12-04", "dept_no": 4, "department": "Sunset Grill", "art_no": "101", "qty": -0.5, "description": "IKAN BAKAR KG", "amount": -75000},
+            ],
+        }
+    )
+    assert pos["items"][0]["qty"] == 0.5
+    assert pos["items"][1]["qty"] == 2
+    assert isinstance(pos["items"][1]["qty"], int)
+    assert pos["cancellations"][0]["qty"] == -0.5
+
+    fo = worker._sanitize_fo_journal(
+        {
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-04",
+            "items": [
+                {"tx_date": "2026-12-04", "dept_no": 0, "department": "Front Office", "art_no": "100", "qty": 1.5, "description": "Half-day Extension", "amount": 450000},
+            ],
+            "cancellations": [],
+        }
+    )
+    assert fo["items"][0]["qty"] == 1.5
+
+    rcv = worker._sanitize_receiving(
+        {
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-04",
+            "items": [
+                {"receive_date": "2026-12-04", "art_no": "1100005", "description": "Ayam Fillet", "unit": "Kg", "unit_price": None, "qty": 10, "value": 500000, "supplier_name": "CASH ANYER"},
+                {"receive_date": "2026-12-04", "art_no": "1100006", "description": "Beras", "unit": "Kg", "unit_price": 15000, "qty": 20, "value": 300000, "supplier_name": "CASH ANYER"},
+            ],
+        }
+    )
+    assert rcv["items"][0]["unit_price"] == 50000.0
+    assert rcv["items"][1]["unit_price"] == 15000.0

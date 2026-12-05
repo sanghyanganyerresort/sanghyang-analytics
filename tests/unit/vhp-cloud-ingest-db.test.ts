@@ -342,6 +342,121 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     assert.equal(decVhpMeetings.length, 1, "smart-pulse receiving wajib memperbarui meeting in-place tanpa baris duplikat");
     assert.equal(Number(decVhpMeetings[0].total_revenue), 104_268_361, "total_revenue tidak boleh tertimpa menjadi 0");
     assert.equal(Number(decVhpMeetings[0].total_purchase), 7_500_000, "total_purchase wajib diperbarui");
+
+    // 11. Regresi: smart-pulse in-place receiving wajib menghapus baris lama milik meeting VHP yang tanggalnya dibatalkan di GL,
+    //     sambil tetap melindungi baris manual (2 Des = Rp 29.141.414) milik meeting lain.
+    const decTwoDaysRcv = vhpCloudIngestPayloadSchema.parse({
+      ...decPulseRcv,
+      expected_version: pulseRcvRes.ok ? pulseRcvRes.version : undefined,
+      fetched_at: "2026-12-06T02:50:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-04",
+          items: [
+            { receive_date: "2026-12-03", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 3_000_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+            { receive_date: "2026-12-04", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 7_500_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+        occupancy: decPulseRcv.streams.occupancy,
+      },
+    });
+    const twoDaysRes = await ingestVhpCloudPayload(decTwoDaysRcv, propertyId, db);
+    assert.equal(twoDaysRes.ok, true);
+    if (!twoDaysRes.ok) return;
+
+    const decVoidedDay3Rcv = vhpCloudIngestPayloadSchema.parse({
+      ...decPulseRcv,
+      expected_version: twoDaysRes.version,
+      fetched_at: "2026-12-06T02:55:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-04",
+          items: [
+            { receive_date: "2026-12-04", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 7_500_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+        occupancy: decPulseRcv.streams.occupancy,
+      },
+    });
+    const voidedRes = await ingestVhpCloudPayload(decVoidedDay3Rcv, propertyId, db);
+    assert.equal(voidedRes.ok, true);
+    if (!voidedRes.ok) return;
+    const dec3Orphan = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date = '2026-12-03'::date
+    `;
+    assert.equal(dec3Orphan[0].c, 0, "baris 3 Des milik meeting VHP yang dibatalkan di GL tidak boleh tertinggal sebagai yatim");
+    const dec2StillSafe = await db.$queryRaw<{ total: string }[]>`
+      SELECT COALESCE(SUM(amount), 0)::text AS total FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date = '2026-12-02'::date
+    `;
+    assert.equal(Number(dec2StillSafe[0].total), 29_141_414, "pembelian manual 2 Des milik meeting manual tetap utuh");
+
+    // 12. Regresi: peringatan pada stream receiving (reconciled=false) tidak boleh meracuni status fo-turnover/occupancy menjadi partial,
+    //     dan pulse occupancy-only dengan period_end lebih maju tidak boleh memalsukan latest_audit_date.
+    const mixedWarnPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: voidedRes.version,
+      period_start: "2026-12-01",
+      period_end: "2026-12-04",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T03:00:00Z",
+      streams: {
+        fo_turnover: decPayload.streams.fo_turnover,
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-04",
+          summary: { reconciled: false, total_debit: 100, total_credit: 90 },
+          items: [],
+        },
+        occupancy: decPulseRcv.streams.occupancy,
+      },
+    });
+    const mixedWarnRes = await ingestVhpCloudPayload(mixedWarnPayload, propertyId, db);
+    assert.equal(mixedWarnRes.ok, true);
+    if (!mixedWarnRes.ok) return;
+    const ovWarn = await getVhpCloudSyncOverview(propertyId, db);
+    assert.equal(ovWarn.status, "partial", "status agregat 'all' wajib partial saat receiving belum seimbang");
+    assert.equal(ovWarn.streams["receiving"]?.status, "partial", "stream receiving wajib partial");
+    assert.equal(ovWarn.streams["fo-turnover"]?.status, "ok", "stream fo-turnover yang bersih tidak boleh diracuni jadi partial");
+    assert.equal(ovWarn.streams["occupancy"]?.status, "ok", "stream occupancy yang bersih tidak boleh diracuni jadi partial");
+
+    const allRowAfterEmptyRcv = await db.$queryRaw<{ summary: Record<string, unknown> }[]>`
+      SELECT summary FROM public.vhp_cloud_sync_state WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    assert.equal(
+      allRowAfterEmptyRcv[0].summary.receiving_hash,
+      null,
+      "receiving_hash wajib null saat stream receiving dikirim kosong pada periode aktif (tidak mewarisi hash lama)",
+    );
+
+    const occOnlyFutureEnd = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: mixedWarnRes.version,
+      period_start: "2026-12-01",
+      period_end: "2026-12-05",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T03:05:00Z",
+      streams: {
+        occupancy: decPulseRcv.streams.occupancy,
+      },
+    });
+    const occOnlyRes = await ingestVhpCloudPayload(occOnlyFutureEnd, propertyId, db);
+    assert.equal(occOnlyRes.ok, true);
+    const allRowAfterOcc = await db.$queryRaw<{ summary: Record<string, unknown> }[]>`
+      SELECT summary FROM public.vhp_cloud_sync_state WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    assert.equal(
+      allRowAfterOcc[0].summary.latest_audit_date,
+      "2026-12-04",
+      "pulse occupancy-only tanpa fo_turnover tidak boleh memajukan latest_audit_date ke 2026-12-05",
+    );
   } finally {
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }
@@ -453,4 +568,66 @@ test("RLS public.vhp_cloud_sync_state: akun terbatas Data Sheets (devita) meliha
     /permission denied|42501/i,
     "peran anon wajib ditolak membaca public.vhp_cloud_sync_state",
   );
+
+  // Sesi authenticated tanpa klaim sub (fail-closed) wajib melihat 0 baris.
+  const emptySubVisible = await db.$transaction(async (tx) => {
+    await tx.$executeRaw`SET LOCAL ROLE authenticated`;
+    await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', '', true)`;
+    const rows = await tx.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.vhp_cloud_sync_state
+    `;
+    return rows[0].c;
+  });
+  assert.equal(emptySubVisible, 0, "authenticated tanpa sub wajib melihat 0 baris (fail-closed)");
+
+  // Peran authenticated (termasuk admin operasional farras) wajib ditolak melakukan INSERT/UPDATE/DELETE langsung.
+  await assert.rejects(
+    async () =>
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE authenticated`;
+        await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${farras.id}, true)`;
+        await tx.$executeRaw`
+          UPDATE public.vhp_cloud_sync_state
+          SET status = 'error'
+          WHERE property_id = ${farras.property_id}::uuid
+        `;
+      }),
+    /permission denied|42501/i,
+    "authenticated (termasuk admin) wajib ditolak mengubah public.vhp_cloud_sync_state langsung",
+  );
+
+  // Isolasi lintas-properti: baris milik properti lain (B) wajib tidak terlihat oleh farras (properti A).
+  const otherCode = `TEST-VHP-RLS-${Date.now()}`;
+  const otherProp = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_rls_other_tenant__', ${otherCode})
+    RETURNING id::text AS id
+  `;
+  const otherPropertyId = otherProp[0].id;
+  try {
+    await db.$executeRaw`
+      INSERT INTO public.vhp_cloud_sync_state (
+        property_id, stream, source, status, business_date, period_start, period_end,
+        content_hash, summary, version
+      )
+      VALUES (
+        ${otherPropertyId}::uuid, 'all', 'vhp_cloud_readonly', 'ok',
+        '2026-12-06'::date, '2026-12-01'::date, '2026-12-04'::date,
+        'other-tenant-hash', '{}'::jsonb, 1
+      )
+    `;
+
+    const crossTenantVisible = await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL ROLE authenticated`;
+      await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${farras.id}, true)`;
+      const rows = await tx.$queryRaw<{ c: number }[]>`
+        SELECT count(*)::int AS c FROM public.vhp_cloud_sync_state
+        WHERE property_id = ${otherPropertyId}::uuid
+      `;
+      return rows[0].c;
+    });
+    assert.equal(crossTenantVisible, 0, "farras (properti A) wajib melihat 0 baris milik properti B (isolasi lintas-penyewa)");
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${otherPropertyId}::uuid`;
+  }
 });

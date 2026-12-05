@@ -7,7 +7,7 @@ import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { getVhpCloudSyncOverview, ingestVhpCloudPayload } from "@/lib/vhp-cloud/ingest";
-import { vhpCloudIngestPayloadSchema } from "@/lib/vhp-cloud/schema";
+import { isMissingSyncStateTableError, vhpCloudIngestPayloadSchema } from "@/lib/vhp-cloud/schema";
 
 export const maxDuration = 60;
 
@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
     if (!me?.propertyId) {
       return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401, headers: NO_STORE_HEADERS });
     }
-    if (isDataSheetsOnlyUser(me.username)) {
+    if (!me.username?.trim() || isDataSheetsOnlyUser(me.username)) {
       return NextResponse.json(
         { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." },
         { status: 403, headers: NO_STORE_HEADERS },
@@ -68,9 +68,15 @@ export async function GET(request: NextRequest) {
     const overview = await getVhpCloudSyncOverview(propertyId);
     return NextResponse.json({ ok: true, ...overview }, { status: 200, headers: NO_STORE_HEADERS });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
+    if (isMissingSyncStateTableError(error)) {
+      return NextResponse.json(
+        { ok: false, error: "Tabel vhp_cloud_sync_state belum tersedia di basis data (migrasi 0103 belum diterapkan)." },
+        { status: 503, headers: NO_STORE_HEADERS },
+      );
+    }
+    console.error("[vhp-cloud] Gagal membaca status sinkronisasi:", error instanceof Error ? error.message : String(error));
     return NextResponse.json(
-      { ok: false, error: `Gagal membaca status sinkronisasi VHP Cloud: ${msg}` },
+      { ok: false, error: "Gagal membaca status sinkronisasi VHP Cloud." },
       { status: 500, headers: NO_STORE_HEADERS },
     );
   }

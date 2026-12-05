@@ -5,6 +5,7 @@ import { withCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
 import { toIsoTimestamp } from "./ingest";
+import { isMissingSyncStateTableError } from "./schema";
 
 export interface VhpCloudSyncIndicator {
   status: "ok" | "partial" | "error";
@@ -22,15 +23,6 @@ export interface VhpCloudSyncIndicator {
     reservedFuture: number;
     activeReservations: number;
   } | null;
-}
-
-function isMissingSyncStateTableError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const err = error as { code?: unknown; meta?: { code?: unknown; message?: unknown }; message?: unknown };
-  const pgCode = typeof err.meta?.code === "string" ? err.meta.code : "";
-  if (pgCode === "42P01") return true;
-  const msg = `${typeof err.message === "string" ? err.message : ""} ${typeof err.meta?.message === "string" ? err.meta.message : ""}`;
-  return err.code === "P2010" && /(42P01|vhp_cloud_sync_state|does not exist)/i.test(msg);
 }
 
 async function querySyncIndicator(propertyId: string): Promise<VhpCloudSyncIndicator | null> {

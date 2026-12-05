@@ -85,6 +85,10 @@ jobs:
           set -euo pipefail
           SUPABASE_URL="${NEXT_PUBLIC_SUPABASE_URL%/}"
           BUCKET="${SUPABASE_STORAGE_BUCKET:-source-files}"
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_SECRET_KEY}" ]; then
+            echo "::error::Secret NEXT_PUBLIC_SUPABASE_URL atau SUPABASE_SECRET_KEY belum dikonfigurasi di GitHub Actions Secrets (lihat docs/plans/ROLLOUT_PRODUKSI.md)." >&2
+            exit 1
+          fi
           mkdir -p vhp-linux/runtime/openedge
           for jar in o4glrt.jar messages.jar; do
             curl --fail --silent --show-error \
@@ -121,6 +125,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ -z "${VHP_CLOUD_USERNAME}" ] || [ -z "${VHP_CLOUD_PASSWORD}" ]; then
+            echo "::error::Secret VHP_CLOUD_USERNAME atau VHP_CLOUD_PASSWORD belum dikonfigurasi di GitHub Actions Secrets." >&2
+            exit 1
+          fi
+          if [ "${INPUT_DRY_RUN:-false}" != "true" ] && [ -z "${VHP_INGEST_SECRET}" ] && [ -z "${CRON_SECRET}" ]; then
+            echo "::error::Secret VHP_INGEST_SECRET atau CRON_SECRET wajib dikonfigurasi untuk mengirim payload ke Vercel." >&2
+            exit 1
+          fi
           export VHP_CLOUD_HOST="${VHP_CLOUD_HOST:-54.151.254.231}"
           export VHP_CLOUD_PORT="${VHP_CLOUD_PORT:-3101}"
           export VHP_VERCEL_INGEST_URL="${VHP_VERCEL_INGEST_URL:-https://analytics.sanghyang.com/api/ingest/vhp-cloud}"

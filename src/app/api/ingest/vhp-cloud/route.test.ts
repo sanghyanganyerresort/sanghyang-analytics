@@ -245,4 +245,75 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
       expect(mocks.getVhpCloudSyncOverview).toHaveBeenCalledWith("2e439433-e59f-4e56-93eb-32f6ee129bf1");
     }
   });
+
+  it("GET bersifat fail-closed (HTTP 403) bila username sesi kosong atau masuk override DATA_SHEETS_ONLY_USERNAMES", async () => {
+    mocks.currentUser.mockResolvedValue({
+      id: "00000000-0000-4000-8000-000000000099",
+      role: "staff",
+      propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "",
+    });
+    const emptyUserRes = await GET(new NextRequest("http://localhost:3001/api/ingest/vhp-cloud"));
+    expect(emptyUserRes.status).toBe(403);
+    expect(emptyUserRes.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.getVhpCloudSyncOverview).not.toHaveBeenCalled();
+
+    const prevOverride = process.env.DATA_SHEETS_ONLY_USERNAMES;
+    process.env.DATA_SHEETS_ONLY_USERNAMES = "devita,trian";
+    try {
+      mocks.currentUser.mockResolvedValue({
+        id: "00000000-0000-4000-8000-000000000098",
+        role: "staff",
+        propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+        propertyName: "Sanghyang Indah Spa Resort",
+        username: "trian",
+      });
+      const overrideRes = await GET(new NextRequest("http://localhost:3001/api/ingest/vhp-cloud"));
+      expect(overrideRes.status).toBe(403);
+      expect(overrideRes.headers.get("cache-control")).toBe("no-store");
+      expect(mocks.getVhpCloudSyncOverview).not.toHaveBeenCalled();
+    } finally {
+      if (prevOverride === undefined) delete process.env.DATA_SHEETS_ONLY_USERNAMES;
+      else process.env.DATA_SHEETS_ONLY_USERNAMES = prevOverride;
+    }
+  });
+
+  it("GET mengembalikan HTTP 503 bersih bila migrasi 0103 belum diterapkan (42P01) dan tidak membocorkan detail SQL mentah saat 500", async () => {
+    const missingTableErr = Object.assign(
+      new Error('Invalid `prisma.$queryRaw()` invocation: relation "public.vhp_cloud_sync_state" does not exist'),
+      { code: "P2010", meta: { code: "42P01", message: 'ERROR: relation "public.vhp_cloud_sync_state" does not exist' } },
+    );
+    mocks.getVhpCloudSyncOverview.mockRejectedValueOnce(missingTableErr);
+    const r503 = await GET(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        headers: { authorization: "Bearer dummy-ingest-value" },
+      }),
+    );
+    expect(r503.status).toBe(503);
+    expect(r503.headers.get("cache-control")).toBe("no-store");
+    const b503 = (await r503.json()) as { ok: boolean; error: string };
+    expect(b503.ok).toBe(false);
+    expect(b503.error).toMatch(/0103/i);
+    expect(b503.error).not.toMatch(/prisma\.\$queryRaw/i);
+
+    mocks.getVhpCloudSyncOverview.mockRejectedValueOnce(
+      new Error("Invalid prisma.$queryRaw(): SELECT secret_col FROM pg_internal failed"),
+    );
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r500 = await GET(
+        new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+          headers: { authorization: "Bearer dummy-ingest-value" },
+        }),
+      );
+      expect(r500.status).toBe(500);
+      expect(r500.headers.get("cache-control")).toBe("no-store");
+      const b500 = (await r500.json()) as { ok: boolean; error: string };
+      expect(b500.ok).toBe(false);
+      expect(b500.error).not.toMatch(/SELECT secret_col|prisma\.\$queryRaw/i);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

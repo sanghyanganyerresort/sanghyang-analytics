@@ -86,7 +86,7 @@ export function appRoute(href: string): AppRoute {
         return { href, label: "Insight Pasar · Kompetitor" };
       }
       if (section === "iklan") {
-        return { href, label: view === "tiktok" ? "TikTok Ads" : "Google Ads" };
+        return { href, label: view === "tiktok" || view === "meta" ? "TikTok Ads" : "Google Ads" };
       }
       return { href, label: (section && CURRENT_LABEL[section]) || "Marketing" };
     }

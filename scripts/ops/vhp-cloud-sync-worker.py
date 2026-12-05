@@ -241,6 +241,12 @@ def _sanitize_fo_turnover(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _clean_qty(raw_val: Any) -> int | float:
+    """Mempertahankan kuantitas pecahan (mis. 0.5 kg) sambil menjaga bilangan bulat tetap bertipe int."""
+    val = float(raw_val or 0)
+    return int(val) if val.is_integer() else val
+
+
 def _sanitize_pos_journal(raw: dict[str, Any]) -> dict[str, Any]:
     def map_row(r: dict[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -249,7 +255,7 @@ def _sanitize_pos_journal(raw: dict[str, Any]) -> dict[str, Any]:
             "department": str(r.get("department") or "").strip(),
             "bill_no": str(r.get("bill_no") or "").strip(),
             "art_no": str(r.get("art_no") or "").strip(),
-            "qty": int(r.get("qty") or 0),
+            "qty": _clean_qty(r.get("qty")),
             "description": str(r.get("description") or "").strip(),
             "amount": float(r.get("amount") or 0),
         }
@@ -274,7 +280,7 @@ def _sanitize_fo_journal(raw: dict[str, Any]) -> dict[str, Any]:
             "room_no": str(r.get("room_no") or "").strip(),
             "bill_no": str(r.get("bill_no") or "").strip(),
             "art_no": str(r.get("art_no") or "").strip(),
-            "qty": int(r.get("qty") or 0),
+            "qty": _clean_qty(r.get("qty")),
             "description": str(r.get("description") or "").strip(),
             "amount": float(r.get("amount") or 0),
         }
@@ -296,15 +302,23 @@ def _sanitize_receiving(raw: dict[str, Any]) -> dict[str, Any]:
         desc = str(r.get("description") or "").strip()
         if not desc:
             continue
+        qty_val = float(r.get("qty") or 1)
+        val_amt = float(r.get("value") or 0)
+        raw_unit_price = r.get("unit_price")
+        unit_price = (
+            float(raw_unit_price)
+            if raw_unit_price not in (None, "", 0, 0.0)
+            else (round(val_amt / qty_val, 2) if qty_val != 0 else val_amt)
+        )
         items.append(
             {
                 "receive_date": str(r.get("receive_date") or ""),
                 "art_no": str(r.get("art_no") or "").strip(),
                 "description": desc,
                 "unit": str(r.get("unit") or "PCS").strip(),
-                "unit_price": float(r.get("unit_price") or r.get("value") or 0),
-                "qty": float(r.get("qty") or 1),
-                "value": float(r.get("value") or 0),
+                "unit_price": unit_price,
+                "qty": qty_val,
+                "value": val_amt,
                 "doc_no": str(r.get("doc_no") or "").strip(),
                 "delivery_note": str(r.get("delivery_note") or "").strip(),
                 "supplier_name": str(r.get("supplier_name") or "Supplier Tidak Tercatat").strip(),

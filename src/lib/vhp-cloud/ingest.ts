@@ -9,6 +9,7 @@ import {
   computeOperationalContentHash,
   computePayloadContentHash,
   computeReceivingContentHash,
+  isMissingSyncStateTableError,
   type VhpCloudIngestPayload,
 } from "./schema";
 import {
@@ -54,7 +55,7 @@ export type VhpCloudIngestResult =
     }
   | {
       ok: false;
-      status: 403 | 409 | 422 | 500;
+      status: 403 | 409 | 422 | 500 | 503;
       error: string;
       currentVersion?: number;
     };
@@ -625,10 +626,18 @@ export async function ingestVhpCloudPayload(
             `;
             await tx.$executeRaw`DELETE FROM public.weekly_purchase_suppliers WHERE meeting_id = ${meetingId}::uuid`;
             await tx.$executeRaw`DELETE FROM public.weekly_purchase_items WHERE meeting_id = ${meetingId}::uuid`;
+            // Hapus baris pembelian lama milik meeting VHP Cloud ini sendiri agar tanggal yang dibatalkan di GL tidak yatim,
+            // lalu ganti tanggal coveredDates pada meeting lain tanpa menyentuh baris manual di luar coveredDates.
+            await tx.$executeRaw`
+              DELETE FROM public.weekly_purchase_lines
+              WHERE property_id = ${propertyId}::uuid
+                AND meeting_id = ${meetingId}::uuid
+            `;
             if (receivingTransformed.coveredDates.length > 0) {
               await tx.$executeRaw`
                 DELETE FROM public.weekly_purchase_lines
                 WHERE property_id = ${propertyId}::uuid
+                  AND meeting_id <> ${meetingId}::uuid
                   AND receive_date = ANY(${receivingTransformed.coveredDates}::date[])
               `;
             }
@@ -980,10 +989,15 @@ export async function ingestVhpCloudPayload(
         }
 
         // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy & finance bebas PII)
-        const streamSummaries: Array<{ stream: VhpStreamName; summary: Record<string, unknown> }> = [];
+        const streamSummaries: Array<{
+          stream: VhpStreamName;
+          status: "ok" | "partial";
+          summary: Record<string, unknown>;
+        }> = [];
         if (foParsed) {
           streamSummaries.push({
             stream: "fo-turnover",
+            status: foParsed.warnings.length > 0 ? "partial" : "ok",
             summary: {
               report_date: streams.fo_turnover!.report_date,
               departments_count: foParsed.departments.length,
@@ -995,6 +1009,7 @@ export async function ingestVhpCloudPayload(
         if (posTransformed) {
           streamSummaries.push({
             stream: "pos-journal",
+            status: "ok",
             summary: {
               date_from: streams.pos_journal!.date_from,
               date_to: streams.pos_journal!.date_to,
@@ -1007,6 +1022,7 @@ export async function ingestVhpCloudPayload(
         if (foJournalTransformed) {
           streamSummaries.push({
             stream: "fo-journal",
+            status: "ok",
             summary: {
               date_from: streams.fo_journal!.date_from,
               date_to: streams.fo_journal!.date_to,
@@ -1019,6 +1035,7 @@ export async function ingestVhpCloudPayload(
         if (receivingTransformed) {
           streamSummaries.push({
             stream: "receiving",
+            status: receivingTransformed.warnings.length > 0 ? "partial" : "ok",
             summary: {
               date_from: streams.receiving!.date_from ?? periodStart,
               date_to: streams.receiving!.date_to ?? periodEnd,
@@ -1032,6 +1049,7 @@ export async function ingestVhpCloudPayload(
         if (streams.occupancy) {
           streamSummaries.push({
             stream: "occupancy",
+            status: "ok",
             summary: {
               pii_masked: true,
               business_date: streams.occupancy.business_date,
@@ -1043,6 +1061,7 @@ export async function ingestVhpCloudPayload(
         if (streams.finance) {
           streamSummaries.push({
             stream: "finance",
+            status: "ok",
             summary: {
               pii_masked: true,
               business_date: streams.finance.business_date,
@@ -1057,7 +1076,7 @@ export async function ingestVhpCloudPayload(
           await upsertSyncStateRow(tx, {
             propertyId,
             stream: item.stream,
-            status: effectiveStatus,
+            status: item.status,
             businessDate: payload.business_date ?? null,
             periodStart,
             periodEnd,
@@ -1072,12 +1091,15 @@ export async function ingestVhpCloudPayload(
           typeof prevState[0]?.summary?.latest_audit_date === "string"
             ? prevState[0].summary.latest_audit_date
             : null;
-        const incomingAudit = streams.fo_turnover?.report_date ?? periodEnd;
-        const nextLatestAudit =
-          prevLatestAudit && prevLatestAudit > incomingAudit ? prevLatestAudit : incomingAudit;
+        const incomingAudit = streams.fo_turnover?.report_date ?? null;
+        const nextLatestAudit = incomingAudit
+          ? prevLatestAudit && prevLatestAudit > incomingAudit
+            ? prevLatestAudit
+            : incomingAudit
+          : prevLatestAudit;
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
-        const effectiveReceivingHash = receivingHash ?? prevReceivingHash;
+        const effectiveReceivingHash = streams.receiving !== undefined ? receivingHash : prevReceivingHash;
         const allUpsert = await upsertSyncStateRow(tx, {
           propertyId,
           stream: "all",
@@ -1132,11 +1154,18 @@ export async function ingestVhpCloudPayload(
         currentVersion: err.currentVersion,
       };
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    if (isMissingSyncStateTableError(err)) {
+      return {
+        ok: false,
+        status: 503,
+        error: "Tabel vhp_cloud_sync_state belum tersedia di basis data (migrasi 0103 belum diterapkan).",
+      };
+    }
+    console.error("[vhp-cloud] Gagal menyimpan sinkronisasi:", err instanceof Error ? err.message : String(err));
     return {
       ok: false,
       status: 500,
-      error: `Gagal menyimpan sinkronisasi VHP Cloud: ${msg}`,
+      error: "Gagal menyimpan sinkronisasi VHP Cloud.",
     };
   }
 }

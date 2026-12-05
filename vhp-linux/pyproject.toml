@@ -21,6 +21,9 @@ dev = [
     "httpx",
 ]
 
+[tool.setuptools.packages.find]
+include = ["vhp_linux*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v"
