@@ -26,9 +26,11 @@ async function runAsUser<T>(
   fn: (tx: Omit<PrismaClient, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">) => Promise<T>,
 ): Promise<T> {
   return db.$transaction(async (tx) => {
+    const claimsJson = JSON.stringify({ sub: user.id, email: user.email, role: "authenticated" });
     await tx.$executeRaw`SET LOCAL ROLE authenticated`;
     await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${user.id}, true)`;
     await tx.$executeRaw`SELECT set_config('request.jwt.claim.email', ${user.email}, true)`;
+    await tx.$executeRaw`SELECT set_config('request.jwt.claims', ${claimsJson}, true)`;
     return fn(tx);
   });
 }

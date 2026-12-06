@@ -138,17 +138,18 @@ set can_create_wo = false,
 
 -- Statement-level trigger defense-in-depth: memblokir seluruh INSERT/UPDATE/DELETE dari sesi JWT
 -- akun baca-saja (termasuk yang lewat RPC SECURITY DEFINER Daily Inventory), tanpa menghalangi
--- cron/service_role/postgres (di mana request.jwt.claim.sub kosong).
+-- cron/service_role/postgres (di mana auth.uid() adalah NULL).
+-- Memakai auth.uid() (bukan request.jwt.claim.sub saja) agar kompatibel dengan PostgREST v12+ (request.jwt.claims JSON).
 create or replace function public._block_readonly_user_write()
 returns trigger
 language plpgsql
 set search_path = ''
 as $$
 declare
-  v_sub text := nullif(trim(coalesce(current_setting('request.jwt.claim.sub', true), '')), '');
+  v_uid uuid := auth.uid();
   v_username text;
 begin
-  if v_sub is null then
+  if v_uid is null then
     return null;
   end if;
   v_username := public._current_app_username();
