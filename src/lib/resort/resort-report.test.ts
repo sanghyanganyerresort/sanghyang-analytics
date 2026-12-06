@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderReports } from "../marketing/weekly-report.ts";
-import { outletTotals, renderResort, resortReport, type ResortSide } from "./resort-report.ts";
+import { outletTotals, renderResort, resolveSidePurchaseCoverage, resortReport, type ResortSide } from "./resort-report.ts";
 
 const side = (over: Partial<ResortSide> = {}): ResortSide => ({
   outlets: { "Front Office": 234_640_886, "d'Bar Karaoke & DBC": 200_000_000, "Sunset Grill": 110_000_000, "d'Bistro": 100_000_000 },
@@ -97,6 +97,26 @@ describe("resortReport (owner, 25 Nov 2026: one report for the whole resort)", (
     const html = renderResort(x, new Date("2026-12-06T03:00:00Z"));
     expect(html).not.toContain("Turun 64%");
     expect(html).toContain("03/12");
+  });
+
+  it("resolveSidePurchaseCoverage menolak total tak terverifikasi saat cakupan gagal dibaca (null) dan menandai celah saat cakupan kosong ([])", () => {
+    const p = { since: "2026-12-01", until: "2026-12-05" };
+    expect(resolveSidePurchaseCoverage(29_141_414, p, null)).toEqual({
+      purchase: null,
+      purchaseGapFrom: null,
+    });
+    expect(resolveSidePurchaseCoverage(0, p, [])).toEqual({
+      purchase: 0,
+      purchaseGapFrom: "2026-12-01",
+    });
+    expect(resolveSidePurchaseCoverage(29_141_414, p, [{ start: "2026-12-01", end: "2026-12-03" }])).toEqual({
+      purchase: 29_141_414,
+      purchaseGapFrom: "2026-12-04",
+    });
+    expect(resolveSidePurchaseCoverage(332_811_461, { since: "2026-11-01", until: "2026-11-30" }, [{ start: "2026-11-01", end: "2026-11-30" }])).toEqual({
+      purchase: 332_811_461,
+      purchaseGapFrom: null,
+    });
   });
 });
 

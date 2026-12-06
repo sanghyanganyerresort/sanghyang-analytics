@@ -601,6 +601,46 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
       null,
       "backfill receiving Nov identik pasca pulse Des wajib mengenai idempotensi hash (meetingId=null, 0 tulis ulang)",
     );
+
+    // 16. Regresi: saat receiving parsial (hanya sampai 3 Des dalam rentang 1..5 Des), summary stream receiving wajib
+    //     mencatat max_receive_date = '2026-12-03' dan purchase_filename meeting wajib berakhir di _2026-12-03 (bukan _2026-12-05).
+    const decPartialTailPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: novGraceRepeatRes.version,
+      period_start: "2026-12-01",
+      period_end: "2026-12-05",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T10:00:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-05",
+          items: [
+            { receive_date: "2026-12-03", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 4_000_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+      },
+    });
+    const decPartialTailRes = await ingestVhpCloudPayload(decPartialTailPayload, propertyId, db);
+    assert.equal(decPartialTailRes.ok, true);
+    if (!decPartialTailRes.ok) return;
+    const ovPartialTail = await getVhpCloudSyncOverview(propertyId, db);
+    const rcvPartialSummary = ovPartialTail.streams["receiving"]?.summary as Record<string, unknown> | undefined;
+    assert.equal(rcvPartialSummary?.max_receive_date, "2026-12-03", "summary receiving wajib mencatat max_receive_date aktual (2026-12-03)");
+    const decMeetingRow = await db.$queryRaw<{ purchase_filename: string }[]>`
+      SELECT purchase_filename FROM public.weekly_meetings
+      WHERE property_id = ${propertyId}::uuid
+        AND period_start = '2026-12-01'::date
+        AND period_end = '2026-12-05'::date
+      LIMIT 1
+    `;
+    assert.equal(
+      decMeetingRow[0]?.purchase_filename,
+      "vhp_cloud_readonly:receiving:2026-12-01_2026-12-03",
+      "purchase_filename wajib merekam tanggal akhir RCV To GL aktual agar celah 4-5 Des tidak tersembunyi",
+    );
   } finally {
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }

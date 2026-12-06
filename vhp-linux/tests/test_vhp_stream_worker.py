@@ -549,6 +549,17 @@ def test_worker_previous_month_grace_window_receiving_detection() -> None:
         )
         is False
     )
+    # Lewat hari ke-5 bulan baru (LAST_MONTH_GRACE_DAYS = 5, mis. 6 Des terhadap patokan Nov) -> bulan lalu terkunci
+    assert (
+        worker._should_check_prev_month_receiving(
+            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2026-12-05", "summary": {}}}},
+            resolved_to="2026-12-05",
+            business_date="2026-12-06",
+            requested_streams=["fo-turnover", "receiving", "occupancy"],
+            now_utc=worker.datetime(2026, 12, 6, 9, 0, tzinfo=worker.UTC),
+        )
+        is False
+    )
     # Lewat hari ke-7 bulan baru -> tidak perlu cek bulan sebelumnya lagi
     assert (
         worker._should_check_prev_month_receiving(

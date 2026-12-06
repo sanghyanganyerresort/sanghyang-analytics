@@ -73,4 +73,20 @@ describe("buildReportSheet (owner 22 Nov: one-page report for a date range, card
     ]);
     expect(sheet.inactive).toMatchObject({ deadFrom: "2026-08-24", slowFrom: "2026-10-23", lastDay: "2026-11-21" });
   });
+
+  it("meneruskan catatan celah pembelian VHP ke kartu Pembelian laporan cetak", () => {
+    const partial = buildReportSheet({
+      from: "2026-12-01",
+      to: "2026-12-05",
+      outlets: [],
+      totalPurchase: 29_141_414,
+      purchaseGroups: [],
+      suppliers: [],
+      purchaseNotes: ["Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst."],
+      inventory: [],
+      outletItems: [],
+      menuActivity: null,
+    });
+    expect(partial.purchases.notes).toEqual(["Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst."]);
+  });
 });

@@ -6,6 +6,7 @@ import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
 import { toIsoTimestamp } from "./ingest";
 import { isMissingSyncStateTableError } from "./schema";
+import { resolveReceivingDateTo } from "./transform";
 
 export interface VhpCloudSyncIndicator {
   status: "ok" | "partial" | "error";
@@ -58,10 +59,7 @@ async function querySyncIndicator(propertyId: string): Promise<VhpCloudSyncIndic
 
     const receivingInventoryRows =
       rcvSummary && typeof rcvSummary.inventory_rows === "number" ? rcvSummary.inventory_rows : null;
-    const receivingDateTo =
-      receivingInventoryRows !== null && receivingInventoryRows > 0 && typeof rcvSummary?.date_to === "string"
-        ? rcvSummary.date_to.slice(0, 10)
-        : null;
+    const receivingDateTo = resolveReceivingDateTo(rcvSummary, receivingInventoryRows);
 
     const latestAuditDate =
       (typeof foSummary.report_date === "string" ? foSummary.report_date : null) ??

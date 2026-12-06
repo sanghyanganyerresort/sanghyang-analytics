@@ -77,6 +77,7 @@ export default async function DashboardPage({
     totalPurchase: query.data.purchaseGroups ? query.data.purchaseGroups.reduce((s, g) => s + g.total, 0) : meeting.total_purchase,
     purchaseGroups: query.data.purchaseGroups ?? [],
     suppliers: query.data.suppliers,
+    purchaseNotes: query.data.range?.purchaseNotes ?? [],
     inventory: d.inventory.departments,
     outletItems: query.data.outletItems ?? [],
     menuActivity: d.menuActivity,

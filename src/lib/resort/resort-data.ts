@@ -8,12 +8,12 @@ import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { uploadCoverage, type UploadPeriod } from "@/lib/dashboard/data-status";
 import { occupancy } from "@/lib/dashboard/occupancy";
 import { getNights } from "@/lib/dashboard/occupancy-query";
-import { firstGap, type DateSpan } from "@/lib/dashboard/range-report";
+import type { DateSpan } from "@/lib/dashboard/range-report";
 import { type ReportQuery, reportPeriods, reportPicker } from "@/lib/marketing/ads-report";
 import { lastVhpDay } from "@/lib/marketing/vhp-load";
 import { hotelPeriods } from "@/lib/marketing/vhp-week";
 import type { Period } from "@/lib/marketing/weekly-report";
-import { outletTotals, renderResort, resortReport, type ResortSide } from "./resort-report";
+import { outletTotals, renderResort, resolveSidePurchaseCoverage, resortReport, type ResortSide } from "./resort-report";
 
 async function paged<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
   const out: T[] = [];
@@ -118,7 +118,7 @@ const getResortPurchaseCoverage = cache(async (propertyId: string): Promise<Date
   }),
 );
 
-async function side(propertyId: string, p: Period, names: string[], purchaseCoverage: DateSpan[]): Promise<ResortSide> {
+async function side(propertyId: string, p: Period, names: string[], purchaseCoverage: DateSpan[] | null): Promise<ResortSide> {
   const [days, segments, nights, purchase] = await Promise.all([
     getResortRevenueDays(propertyId, p.since, p.until),
     getResortRoomSegments(propertyId, p.since, p.until),
@@ -126,13 +126,13 @@ async function side(propertyId: string, p: Period, names: string[], purchaseCove
     getNights(propertyId, p.since, p.until).catch(() => null),
     getResortPurchaseTotal(propertyId, p.since, p.until).catch(() => null),
   ]);
-  const purchaseGapFrom = purchaseCoverage.length > 0 ? firstGap(p.since, p.until, purchaseCoverage) : null;
+  const resolvedPurchase = resolveSidePurchaseCoverage(purchase, p, purchaseCoverage);
   return {
     outlets: outletTotals(days, names),
     segments,
     stay: nights ? occupancy(nights) : null,
-    purchase,
-    purchaseGapFrom,
+    purchase: resolvedPurchase.purchase,
+    purchaseGapFrom: resolvedPurchase.purchaseGapFrom,
   };
 }
 
@@ -145,7 +145,8 @@ export async function resortReportPage(q: ReportQuery): Promise<string> {
   const [last, names, purchaseCoverage] = await Promise.all([
     lastVhpDay(me.propertyId),
     getKnownOutletNames(me.propertyId),
-    getResortPurchaseCoverage(me.propertyId).catch(() => [] as DateSpan[]),
+    // ZERO-FALLBACK: bila cakupan pembelian gagal dibaca, kembalikan null agar total pembelian tidak tampil tanpa verifikasi cakupan.
+    getResortPurchaseCoverage(me.propertyId).catch(() => null),
   ]);
   const h = hotelPeriods(periods.current, periods.previous, last);
   const [curr, prev] = await Promise.all([

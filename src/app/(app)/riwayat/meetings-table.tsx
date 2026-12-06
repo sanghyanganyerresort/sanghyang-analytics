@@ -9,8 +9,8 @@ import { NO_FILE } from "@/lib/dashboard/range-report";
 import { DataTable } from "@/components/ui/data-table";
 import { DeleteMeetingButton } from "./delete-button";
 
-/** What one upload holds, from the files it had: "Revenue + penjualan", "Pembelian", … */
-function uploadContent(m: SavedWeeklyMeeting): string {
+/** What one VHP session holds: "Revenue + penjualan", "Pembelian", … */
+function sessionContent(m: SavedWeeklyMeeting): string {
   const parts = [
     m.revenue_filename !== NO_FILE ? "Revenue" : null,
     m.journal_filename ? "penjualan" : null,
@@ -21,7 +21,7 @@ function uploadContent(m: SavedWeeklyMeeting): string {
   return text ? text[0].toUpperCase() + text.slice(1) : "—";
 }
 
-/** Saved uploads, newest first, 10 per page; every header sorts. */
+/** Saved VHP sessions, newest first, 10 per page; every header sorts. */
 export function MeetingsTable({ meetings }: { meetings: SavedWeeklyMeeting[] }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -30,7 +30,7 @@ export function MeetingsTable({ meetings }: { meetings: SavedWeeklyMeeting[] }) 
         rowKey={(m) => m.id}
         initialSort={{ key: "period", dir: "desc" }}
         columns={[
-          { key: "content", header: "Isi upload", sort: (m) => uploadContent(m), render: (m) => <span className="font-semibold text-slate-900">{uploadContent(m)}</span> },
+          { key: "content", header: "Cakupan data", sort: (m) => sessionContent(m), render: (m) => <span className="font-semibold text-slate-900">{sessionContent(m)}</span> },
           {
             key: "period",
             header: "Periode",

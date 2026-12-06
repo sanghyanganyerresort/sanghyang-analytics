@@ -14,6 +14,7 @@ export function buildReportSheet(input: {
   totalPurchase: number | null;
   purchaseGroups: { main: string; total: number }[];
   suppliers: { supplier_name: string; purchase_amount: number }[];
+  purchaseNotes?: string[];
   inventory: { name: string; connected: boolean; usage: number | null; usageBy: { location: string; totalCost: number }[] }[];
   outletItems: { outlet_name: string; description: string; total_qty: number; total_amount: number; source?: "journal" | "fo" }[];
   menuActivity: {
@@ -57,6 +58,7 @@ export function buildReportSheet(input: {
         .sort((a, b) => b.purchase_amount - a.purchase_amount)
         .slice(0, 5)
         .map((s) => ({ name: s.supplier_name, amount: s.purchase_amount })),
+      notes: input.purchaseNotes ?? [],
     },
     inventory: { rows: inventoryRows, total: usages.length ? usages.reduce((s, v) => s + v, 0) : null },
     topMenus: topMenus(input.outletItems, 10).map((m) => ({ name: m.description, outlet: revenueOutletFor(m.outlet_name), qty: m.total_qty, amount: m.total_amount })),

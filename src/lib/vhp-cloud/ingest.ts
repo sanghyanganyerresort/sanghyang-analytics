@@ -601,8 +601,9 @@ export async function ingestVhpCloudPayload(
         if (hasOperationalData && report && !isSameContent && !isSameOperational) {
           const exportedAtIso = resolveExportedAtIso(fetchedAt, periodEnd, payload.business_date);
           const hasPurchases = Boolean(receivingTransformed && receivingTransformed.purchaseRows.length > 0);
+          const maxReceiveDate = receivingTransformed?.coveredDates.at(-1) ?? null;
           const revFilename = foParsed ? streamFilename("fo-turnover", periodStart, periodEnd) : NO_FILE;
-          const purFilename = hasPurchases ? streamFilename("receiving", periodStart, periodEnd) : NO_FILE;
+          const purFilename = hasPurchases ? streamFilename("receiving", periodStart, maxReceiveDate ?? periodEnd) : NO_FILE;
           const jnlFilename = posTransformed ? streamFilename("pos-journal", periodStart, periodEnd) : null;
           const foJnlFilename = foJournalTransformed ? streamFilename("fo-journal", periodStart, periodEnd) : null;
           const revenueSource = foParsed ? "fo" : posTransformed ? "journal" : null;
@@ -1111,6 +1112,8 @@ export async function ingestVhpCloudPayload(
             summary: {
               date_from: streams.receiving!.date_from ?? periodStart,
               date_to: streams.receiving!.date_to ?? periodEnd,
+              min_receive_date: receivingTransformed.coveredDates[0] ?? null,
+              max_receive_date: receivingTransformed.coveredDates.at(-1) ?? null,
               inventory_rows: receivingTransformed.purchaseRows.length,
               covered_days: receivingTransformed.coveredDates.length,
               excluded_fixed_assets: receivingTransformed.excludedFixedAssets,

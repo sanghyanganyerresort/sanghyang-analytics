@@ -290,3 +290,21 @@ export function transformReceivingStream(
     warnings,
   };
 }
+
+/**
+ * Mengambil tanggal terakhir aktual baris RCV To GL dari summary stream `receiving`.
+ * Memprioritaskan `max_receive_date` (tanggal transaksi GL terakhir) daripada `date_to` (ujung jendela kueri).
+ */
+export function resolveReceivingDateTo(
+  summary: Record<string, unknown> | null | undefined,
+  inventoryRows: number | null,
+): string | null {
+  if (!summary || inventoryRows === null || inventoryRows <= 0) return null;
+  if (typeof summary.max_receive_date === "string" && /^\d{4}-\d{2}-\d{2}/.test(summary.max_receive_date)) {
+    return summary.max_receive_date.slice(0, 10);
+  }
+  if (typeof summary.date_to === "string" && /^\d{4}-\d{2}-\d{2}/.test(summary.date_to)) {
+    return summary.date_to.slice(0, 10);
+  }
+  return null;
+}

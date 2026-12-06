@@ -571,19 +571,35 @@ def _previous_month_window(iso_date: str) -> tuple[str, str]:
     return prev_start.isoformat(), prev_end.isoformat()
 
 
+LAST_MONTH_GRACE_DAYS = 5  # Selaras dengan LAST_MONTH_GRACE_DAYS di src/lib/dashboard/data-status.ts
+
+
 def _should_check_prev_month_receiving(
     status_body: dict[str, Any],
     resolved_to: str,
     requested_streams: list[str],
     *,
+    business_date: str | None = None,
     now_utc: datetime | None = None,
     interval_hours: int = 6,
+    grace_days: int = LAST_MONTH_GRACE_DAYS,
 ) -> bool:
-    """Pada hari 1..7 bulan baru (masa tenggang tutup buku RCV To GL), periksa ulang receiving bulan lalu tiap 6 jam."""
+    """Pada hari 1..5 bulan baru (masa tenggang tutup buku RCV To GL), periksa ulang receiving bulan lalu tiap 6 jam.
+
+    Setelah melewati hari ke-5 (`business_date` atau `resolved_to` > 5), bulan lalu terkunci agar angka patokan
+    bulan yang sudah ditutup tidak berubah oleh sinkronisasi terjadwal.
+    """
     if not status_body.get("ok") or "receiving" not in requested_streams:
         return False
-    to_obj = date.fromisoformat(resolved_to)
-    if to_obj.day > 7:
+    ref_day = date.fromisoformat(resolved_to)
+    if business_date:
+        try:
+            b_obj = date.fromisoformat(business_date)
+            if b_obj > ref_day:
+                ref_day = b_obj
+        except ValueError:
+            pass
+    if ref_day.day > grace_days:
         return False
     prev_start, prev_end = _previous_month_window(resolved_to)
     streams_map = status_body.get("streams") or {}
@@ -686,7 +702,12 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     if date.fromisoformat(resolved_to).day <= 7 and fo_period_end and fo_period_end < prev_end:
                         chunks = [(prev_start, prev_end), *chunks]
                         smart_pulse_only = False
-                    elif _should_check_prev_month_receiving(st_body, resolved_to, requested_streams):
+                    elif _should_check_prev_month_receiving(
+                        st_body,
+                        resolved_to,
+                        requested_streams,
+                        business_date=bdate,
+                    ):
                         check_prev_month_receiving = True
 
         next_expected_version: int | None = args.expected_version if args.expected_version is not None else discovered_version
@@ -759,8 +780,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
             if isinstance(resp_body.get("version"), int):
                 next_expected_version = resp_body["version"]
 
-        # Masa tenggang awal bulan (hari 1..7): periksa ulang RCV To GL bulan lalu tiap 6 jam agar koreksi/transfer
-        # tutup buku Accounting di awal bulan otomatis masuk tanpa intervensi manual.
+        # Masa tenggang awal bulan (hari 1..5): periksa ulang RCV To GL bulan lalu tiap 6 jam agar koreksi/transfer
+        # tutup buku Accounting di awal bulan otomatis masuk tanpa mengubah bulan yang sudah terkunci pasca tanggal 5.
         if check_prev_month_receiving and not args.dry_run and status_body.get("ok"):
             prev_start, prev_end = _previous_month_window(resolved_to)
             prev_payload = fetch_chunk_payload(

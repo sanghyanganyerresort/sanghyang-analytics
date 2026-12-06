@@ -11,6 +11,7 @@ import {
   type VhpCloudIngestPayloadInput,
 } from "./schema";
 import {
+  resolveReceivingDateTo,
   transformFoJournalStream,
   transformFoTurnoverStream,
   transformPosJournalStream,
@@ -324,5 +325,18 @@ describe("rekonsiliasi 1:1 transformasi VHP Cloud terhadap parser ekspor eksisti
     expect(cloud.purchaseRows[0].ingredientCode).toBe("001100005");
     expect(articleGroup(cloud.purchaseRows[0].ingredientCode).main).toBe("Food");
     expect(articleGroup(cloud.purchaseRows[1].ingredientCode).main).toBe("Engineering");
+  });
+
+  it("resolveReceivingDateTo memprioritaskan max_receive_date aktual di atas date_to jendela kueri dan null saat 0 baris", () => {
+    expect(
+      resolveReceivingDateTo({ date_to: "2026-12-05", max_receive_date: "2026-12-03" }, 42),
+    ).toBe("2026-12-03");
+    expect(
+      resolveReceivingDateTo({ date_to: "2026-12-05", max_receive_date: null }, 12),
+    ).toBe("2026-12-05");
+    expect(
+      resolveReceivingDateTo({ date_to: "2026-12-05", max_receive_date: "2026-12-03" }, 0),
+    ).toBeNull();
+    expect(resolveReceivingDateTo(null, 10)).toBeNull();
   });
 });

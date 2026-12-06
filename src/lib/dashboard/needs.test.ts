@@ -34,7 +34,7 @@ describe("needs: the 'Perlu Anda' box", () => {
 
   it("puts data that is more than a week behind first", () => {
     const r = needs({ ...base, reminders: reminders("2026-11-24", "2026-11-10"), balance: { remaining: 1e6, daysLeft: 4 } });
-    expect(r.items[0].title).toMatch(/^Sudah 13 hari data VHP belum diimport/);
+    expect(r.items[0].title).toMatch(/^Sudah 13 hari data VHP belum tersinkron/);
     expect(r.items[0].href).toBeUndefined();
   });
 

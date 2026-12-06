@@ -3,7 +3,7 @@
 // service and tax), as on the dashboard. Pure: the data is read in resort-data.ts.
 import type { Occupancy } from "../dashboard/occupancy.ts";
 import { revenueOutletFor } from "../dashboard/outlet-match.ts";
-import { resolveJournalOutlet } from "../dashboard/range-report.ts";
+import { firstGap, resolveJournalOutlet, type DateSpan } from "../dashboard/range-report.ts";
 import { type Period, REPORT_CSS, type ReportRow, shortRange, type WeeklyReport } from "../marketing/weekly-report.ts";
 
 export type ResortSide = {
@@ -17,6 +17,25 @@ export type ResortSide = {
   /** Tanggal pertama (YYYY-MM-DD) yang belum tercakup cakupan pembelian dalam periode ini (null = lengkap). */
   purchaseGapFrom?: string | null;
 };
+/**
+ * Memastikan total pembelian pada Laporan Resort tidak pernah menampilkan angka 0 palsu atau total parsial:
+ * - `coverage === null` (gagal baca DB): kembalikan `purchase: null` (tidak bisa dibaca).
+ * - `coverage` kosong `[]` atau berlubang: tandai `purchaseGapFrom` dari tanggal bolong pertama.
+ */
+export function resolveSidePurchaseCoverage(
+  purchase: number | null,
+  period: Period,
+  coverage: DateSpan[] | null,
+): { purchase: number | null; purchaseGapFrom: string | null } {
+  if (coverage === null) {
+    return { purchase: null, purchaseGapFrom: null };
+  }
+  return {
+    purchase,
+    purchaseGapFrom: firstGap(period.since, period.until, coverage),
+  };
+}
+
 /** Revenue per outlet under the dashboard's names: VHP cuts a department to 12 characters in some journal lines. */
 export function outletTotals(rows: { outlet_name: string; revenue: unknown }[], names: string[]): Record<string, number> {
   const out: Record<string, number> = {};

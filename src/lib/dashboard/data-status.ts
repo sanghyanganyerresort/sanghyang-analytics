@@ -32,17 +32,25 @@ export const printedDay = (iso: string | null | undefined) =>
 /** A covered span plus the day its report was printed (null: unknown, taken as final). */
 type CoveredSpan = DateSpan & { printed?: string | null };
 
-/** Days each kind of VHP data exists for, across every saved upload. */
+const VHP_RECEIVING_SPAN_RE = /^vhp_cloud_readonly:receiving:\d{4}-\d{2}-\d{2}_(\d{4}-\d{2}-\d{2})$/;
+
+/** Days each kind of VHP data exists for, across every saved session. */
 export function uploadCoverage(meetings: UploadPeriod[]): { revenue: CoveredSpan[]; sales: CoveredSpan[]; foJournal: CoveredSpan[]; purchase: CoveredSpan[] } {
   // A last day not closed in VHP (room revenue still 0) counts as pulled on that day, so it stays
   // "belum tutup" for every sales file of that upload; purchases do not depend on closing the day.
-  const span = (m: UploadPeriod, printed?: string | null, closing = true) => ({
+  const span = (m: UploadPeriod, printed?: string | null, closing = true, endOverride?: string) => ({
     start: m.period_start,
-    end: m.period_end,
+    end: endOverride ?? m.period_end,
     printed: closing && m.revenue_open_day ? m.period_end : printedDay(printed),
   });
   // A file name is data only when it is a real name, never the "(Belum diunggah)" placeholder.
   const has = (name: string | null | undefined) => Boolean(name && name !== NO_FILE);
+  const purchaseEnd = (m: UploadPeriod) => {
+    const match = m.purchase_filename?.match(VHP_RECEIVING_SPAN_RE);
+    if (!match) return m.period_end;
+    const actualEnd = match[1];
+    return actualEnd >= m.period_start && actualEnd < m.period_end ? actualEnd : m.period_end;
+  };
   return {
     revenue: meetings.filter((m) => m.revenue_source === "fo").map((m) => span(m, m.revenue_exported_at)),
     sales: meetings.filter((m) => has(m.journal_filename)).map((m) => span(m, m.journal_exported_at)),
@@ -50,7 +58,7 @@ export function uploadCoverage(meetings: UploadPeriod[]): { revenue: CoveredSpan
     // Uploads from before daily lines (no revenue_source, but a revenue file) have no purchase lines.
     purchase: meetings
       .filter((m) => has(m.purchase_filename) && (m.revenue_source || m.revenue_filename === NO_FILE))
-      .map((m) => span(m, m.purchase_exported_at, false)),
+      .map((m) => span(m, m.purchase_exported_at, false, purchaseEnd(m))),
   };
 }
 
@@ -68,13 +76,14 @@ export function missingDays(spans: DateSpan[], from: string, to: string): string
 }
 
 /**
- * Receiving entries can be keyed in later for past dates, so the month's purchases are re-exported
- * at least once a week (user rule 2026-11-18). Due when the newest export is 7+ days old or unknown.
+ * Status kesegaran data pembelian saat sinkronisasi VHP Cloud belum aktif atau tertunda 7+ hari.
  */
 function purchaseReexport(spans: CoveredSpan[], today: string): string | null {
   const printed = spans.map((sp) => sp.printed).filter((d): d is string => Boolean(d)).sort().pop();
   if (printed && addDays(printed, 7) > today) return null;
-  return printed ? `ekspor ulang dari tgl 1 (terakhir ${compactDays([printed])})` : "ekspor ulang dari tgl 1";
+  return printed
+    ? `sinkronisasi pembelian belum diperbarui (terakhir ${compactDays([printed])})`
+    : "menunggu sinkronisasi pembelian VHP Cloud";
 }
 
 /** "1–3 Nov, 17 Nov": runs of consecutive days joined. */
@@ -169,12 +178,17 @@ export function dataReminders(input: {
       ? true
       : rcvRows !== null && rcvRows > 0 && (rcvDateTo == null || rcvDateTo >= vhpThrough);
   const vhpPurchaseGap = gap(c.purchase, from, vhpThrough);
+  const rcvTrailingGap =
+    !vhpPurchaseGap && receivingAutoSyncHealthy && !receivingCoversPeriod && rcvDateTo && rcvDateTo < vhpThrough
+      ? compactDays(missingDays([], addDays(rcvDateTo, 1), vhpThrough)) || null
+      : null;
+  const effectiveVhpPurchaseGap = vhpPurchaseGap ?? rcvTrailingGap;
   const purchaseMissing = vhpAutoSyncActive
     ? receivingAutoSyncHealthy && receivingCoversPeriod && revenueMissing === null
       ? null
-      : vhpPurchaseGap && receivingAutoSyncHealthy && rcvRows === 0
-        ? `${vhpPurchaseGap} · menunggu RCV To GL`
-        : vhpPurchaseGap
+      : effectiveVhpPurchaseGap && receivingAutoSyncHealthy && (rcvRows === 0 || !receivingCoversPeriod)
+        ? `${effectiveVhpPurchaseGap} · menunggu RCV To GL`
+        : effectiveVhpPurchaseGap
     : [gap(c.purchase), purchaseReexport(c.purchase, input.today)].filter(Boolean).join(" · ") || null;
 
   const groups: { name: string; items: { label: string; missing: string | null }[] }[] = [
@@ -249,7 +263,7 @@ export const LAST_MONTH_GRACE_DAYS = 5;
  */
 export function dataBanner(reminders: DataReminders | null) {
   if (!reminders) return null;
-  const note = `${compactDays([reminders.today])} sementara, tarik ulang besok`;
+  const note = `${compactDays([reminders.today])} sementara, diperbarui otomatis besok`;
   const items = reminders.groups
     .flatMap((g) => g.items)
     .map((i) => {
@@ -265,7 +279,7 @@ export function dataBanner(reminders: DataReminders | null) {
     };
   }
   const b = reminders.behind;
-  if (b && b.days >= BEHIND_ALERT_DAYS) return { tone: "red" as const, title: `Sudah ${b.days} hari data VHP belum diimport (${b.text}).`, items };
+  if (b && b.days >= BEHIND_ALERT_DAYS) return { tone: "red" as const, title: `Sudah ${b.days} hari data VHP belum tersinkron (${b.text}).`, items };
   const lm = reminders.lastMonth;
   if (lm) {
     const range = `${Number(lm.from.slice(8, 10))}–${compactDays([lm.to])}`;

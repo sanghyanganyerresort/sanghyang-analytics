@@ -1,18 +1,75 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
-import { dataReminders } from "@/lib/dashboard/data-status";
-import { needs } from "@/lib/dashboard/needs";
-import { DataBanner } from "./upload-reminder";
-import { NotificationBell } from "./notification-bell";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const hookState = vi.hoisted(() => ({
+  slots: [] as unknown[],
+  cursor: 0,
+}));
+
+vi.mock("react", async () => {
+  const actual = await vi.importActual<typeof import("react")>("react");
+  return {
+    ...actual,
+    useState: <T,>(initial: T | (() => T)) => {
+      const idx = hookState.cursor++;
+      if (!(idx in hookState.slots)) {
+        hookState.slots[idx] = typeof initial === "function" ? (initial as () => T)() : initial;
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        const prev = hookState.slots[idx] as T;
+        hookState.slots[idx] = typeof next === "function" ? (next as (p: T) => T)(prev) : next;
+      };
+      return [hookState.slots[idx] as T, setState] as const;
+    },
+    useEffect: () => {},
+    useRef: <T,>(v: T) => ({ current: v }),
+    useId: () => "notif-panel-test",
+    useSyncExternalStore: <T,>(_sub: () => () => void, _snap: () => T, serverSnap: () => T) => serverSnap(),
+  };
+});
 
 vi.mock("next/link", () => ({
   default: (props: { href: string; children: ReactNode; className?: string }) =>
     createElement("a", { href: props.href, className: props.className }, props.children),
 }));
 
+import { dataReminders } from "@/lib/dashboard/data-status";
+import { needs } from "@/lib/dashboard/needs";
+import { DataBanner } from "./upload-reminder";
+import { NotificationBell } from "./notification-bell";
+
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  out: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (!isValidElement(node)) return out;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (predicate(el)) out.push(el);
+  const children = el.props.children as ReactNode;
+  if (Array.isArray(children)) {
+    for (const c of children) findElements(c, predicate, out);
+  } else if (children !== undefined && children !== null) {
+    findElements(children, predicate, out);
+  }
+  return out;
+}
+
+function textContent(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textContent).join(" ");
+  if (!isValidElement(node)) return "";
+  return textContent((node as ReactElement<{ children?: ReactNode }>).props.children);
+}
+
 describe("DataBanner dan NotificationBell pasca-penghapusan /upload-mingguan", () => {
-  it("merender peringatan VHP Cloud tanpa tautan /upload-mingguan maupun tombol unggah manual", () => {
+  beforeEach(() => {
+    hookState.slots = [];
+    hookState.cursor = 0;
+  });
+
+  it("merender peringatan VHP Cloud pada DataBanner dan dialog terbuka NotificationBell tanpa tautan /upload-mingguan", () => {
     const reminders = dataReminders({
       today: "2026-12-06",
       meetings: [
@@ -61,12 +118,35 @@ describe("DataBanner dan NotificationBell pasca-penghapusan /upload-mingguan", (
     expect(html).not.toContain("Unggah sekarang");
     expect(html).not.toContain("<a ");
 
-    const needResult = needs({ today: "2026-12-06", reminders, balance: null, waImport: undefined });
-    expect(needResult.items).toHaveLength(1);
-    expect(needResult.items[0].href).toBeUndefined();
-    const bellHtml = renderToStaticMarkup(createElement(NotificationBell, { items: needResult.items, note: needResult.note }));
-    expect(bellHtml).toContain("Notifikasi: 1 perlu dikerjakan");
-    expect(bellHtml).not.toContain("/upload-mingguan");
+    const needResult = needs({
+      today: "2026-12-06",
+      reminders,
+      balance: { remaining: 1_000_000, daysLeft: 4 },
+      waImport: undefined,
+    });
+    expect(needResult.items).toHaveLength(2);
+    expect(needResult.items[0].href).toBe("/marketing?bagian=google");
+    expect(needResult.items[1].href).toBeUndefined();
+
+    // Klik tombol lonceng agar dialog notifikasi benar-benar terbuka dan isi daftarnya terverifikasi.
+    hookState.cursor = 0;
+    let tree = NotificationBell({ items: needResult.items, note: needResult.note });
+    const [toggleBtn] = findElements(tree, (el) => el.type === "button");
+    expect(toggleBtn.props["aria-expanded"]).toBe(false);
+    (toggleBtn.props.onClick as () => void)();
+
+    hookState.cursor = 0;
+    tree = NotificationBell({ items: needResult.items, note: needResult.note });
+    const [dialog] = findElements(tree, (el) => el.props.role === "dialog");
+    expect(dialog).toBeDefined();
+    const dialogText = textContent(dialog);
+    expect(dialogText).toContain("Sinkronisasi otomatis VHP Cloud masih menunggu data:");
+    expect(dialogText).toContain("menunggu RCV To GL");
+    expect(dialogText).not.toContain("Unggah manual");
+
+    const dialogLinks = findElements(dialog, (el) => typeof el.props.href === "string");
+    expect(dialogLinks.map((l) => l.props.href)).toEqual(["/marketing?bagian=google"]);
+    expect(dialogLinks.some((l) => l.props.href === "/upload-mingguan")).toBe(false);
   });
 
   it("merender null saat aliran VHP Cloud lengkap tanpa celah", () => {

@@ -47,6 +47,18 @@ describe("uploadCoverage", () => {
     expect(c.sales).toEqual([]);
     expect(c.foJournal).toEqual([]);
   });
+
+  it("membatasi cakupan pembelian VHP Cloud hingga tanggal akhir RCV To GL aktual di purchase_filename", () => {
+    const c = uploadCoverage([
+      m("2026-12-01", "2026-12-05", {
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-12-01_2026-12-03",
+        purchase_exported_at: "2026-12-06T02:31:20Z",
+      }),
+    ]);
+    expect(c.purchase.map(({ start, end }) => ({ start, end }))).toEqual([
+      { start: "2026-12-01", end: "2026-12-03" },
+    ]);
+  });
 });
 
 describe("dataReminders", () => {
@@ -65,8 +77,8 @@ describe("dataReminders", () => {
         items: [
           { label: "Revenue", missing: null },
           { label: "Penjualan per Artikel", missing: null },
-          // No print time known for these uploads, so the weekly re-export is due.
-          { label: "Pembelian", missing: "17 Nov · ekspor ulang dari tgl 1" },
+          // No sync/print time known for these rows, so VHP Cloud sync refresh status is shown without manual export instructions.
+          { label: "Pembelian", missing: "17 Nov · menunggu sinkronisasi pembelian VHP Cloud" },
           { label: "F/O Journal", missing: "1–17 Nov" },
         ],
       },
@@ -99,7 +111,7 @@ describe("dataReminders", () => {
     ]);
   });
 
-  it("asks for a weekly re-export of purchases", () => {
+  it("marks stale purchase sync after 7 days without manual export instructions", () => {
     const upload = (printed: string) => ({
       ...m("2026-11-01", "2026-11-17", { purchase_filename: "p.txt", revenue_source: null, journal_filename: null }),
       revenue_filename: "(Belum diunggah)",
@@ -108,7 +120,8 @@ describe("dataReminders", () => {
     const fresh = dataReminders({ today: "2026-11-24", meetings: [upload("2026-11-18T08:21:01+00:00")], notConnected: [] });
     expect(fresh.groups[0].items[2]).toEqual({ label: "Pembelian", missing: "18–23 Nov" });
     const stale = dataReminders({ today: "2026-11-25", meetings: [upload("2026-11-18T08:21:01+00:00")], notConnected: [] });
-    expect(stale.groups[0].items[2].missing).toBe("18–24 Nov · ekspor ulang dari tgl 1 (terakhir 18 Nov)");
+    expect(stale.groups[0].items[2].missing).toBe("18–24 Nov · sinkronisasi pembelian belum diperbarui (terakhir 18 Nov)");
+    expect(stale.groups[0].items[2].missing).not.toMatch(/ekspor ulang/i);
   });
 
   it("on the 1st checks the whole previous month", () => {
@@ -143,9 +156,9 @@ describe("dataBanner (owner 21–22 Nov: one banner; weekly uploads are provisio
   // October uploaded complete, so last month never turns the banner red unless a test says so.
   const oct = m("2026-10-01", "2026-10-31", full({ purchase_exported_at: "2026-11-02T01:00:00Z" }));
 
-  it("is red only when revenue is more than 7 days behind, and lists everything still to upload", () => {
+  it("is red only when revenue is more than 7 days behind, and lists everything still missing", () => {
     const b = dataBanner(dataReminders({ today: "2026-11-26", meetings: [oct, m("2026-11-01", "2026-11-17", full())], notConnected: ["Liquor"], hkThrough: "2026-11-25" }));
-    expect(b).toMatchObject({ tone: "red", title: "Sudah 8 hari data VHP belum diimport (18–25 Nov)." });
+    expect(b).toMatchObject({ tone: "red", title: "Sudah 8 hari data VHP belum tersinkron (18–25 Nov)." });
     expect(b?.items.map((i) => i.label)).toEqual(["Revenue", "Penjualan per Artikel", "Pembelian", "F/O Journal"]);
     expect(b?.items[0]).toEqual({ label: "Revenue", missing: "18–25 Nov" });
   });
@@ -167,7 +180,7 @@ describe("dataBanner (owner 21–22 Nov: one banner; weekly uploads are provisio
     );
     expect(b).toMatchObject({ tone: "amber", title: "Data belum lengkap:" });
     expect(b?.items).toEqual([
-      { label: "Pembelian", missing: "18–20 Nov · ekspor ulang dari tgl 1 (terakhir 2 Nov)" },
+      { label: "Pembelian", missing: "18–20 Nov · sinkronisasi pembelian belum diperbarui (terakhir 2 Nov)" },
       { label: "HK", missing: "20 Nov" },
     ]);
   });
@@ -197,17 +210,17 @@ describe("provisional days (owner 21 Nov: pulling through today is allowed, mark
     const b = dataBanner(r);
     expect(b?.tone).toBe("amber");
     expect(b?.items).toEqual([
-      { label: "Revenue", missing: "21 Nov sementara, tarik ulang besok" },
-      { label: "Penjualan per Artikel", missing: "21 Nov sementara, tarik ulang besok" },
-      { label: "Pembelian", missing: "21 Nov sementara, tarik ulang besok" },
-      { label: "F/O Journal", missing: "21 Nov sementara, tarik ulang besok" },
+      { label: "Revenue", missing: "21 Nov sementara, diperbarui otomatis besok" },
+      { label: "Penjualan per Artikel", missing: "21 Nov sementara, diperbarui otomatis besok" },
+      { label: "Pembelian", missing: "21 Nov sementara, diperbarui otomatis besok" },
+      { label: "F/O Journal", missing: "21 Nov sementara, diperbarui otomatis besok" },
     ]);
   });
 
   it("adds the note to a source that is also missing days", () => {
     const meetings = [m("2026-10-01", "2026-10-31", { fo_journal_filename: "fo.txt", purchase_filename: "P.txt" }), m("2026-11-01", "2026-11-17", { fo_journal_filename: "fo.txt", purchase_filename: "P.txt" }), m("2026-11-21", "2026-11-21", { journal_filename: null, revenue_exported_at: "2026-11-21T11:02:00Z" })];
     const b = dataBanner(dataReminders({ today: "2026-11-21", meetings, notConnected: [] }));
-    expect(b?.items.find((i) => i.label === "Revenue")).toEqual({ label: "Revenue", missing: "18–20 Nov · 21 Nov sementara, tarik ulang besok" });
+    expect(b?.items.find((i) => i.label === "Revenue")).toEqual({ label: "Revenue", missing: "18–20 Nov · 21 Nov sementara, diperbarui otomatis besok" });
   });
 });
 
@@ -417,5 +430,67 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
       },
     });
     expect(dataBanner(r)).toBeNull();
+  });
+
+  it("tetap menampilkan celah Pembelian saat RCV To GL baru terposting sebagian (receivingDateTo < latestAuditDate), bahkan pada nama berkas meeting lama", () => {
+    const nov = m("2026-11-01", "2026-11-30", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+      revenue_exported_at: "2026-12-06T02:29:11Z",
+      journal_exported_at: "2026-12-06T02:29:11Z",
+      fo_journal_exported_at: "2026-12-06T02:29:11Z",
+      purchase_exported_at: "2026-12-06T02:29:11Z",
+    });
+    // Kasus A: purchase_filename sudah merekam tanggal akhir GL aktual (2026-12-03)
+    const decPartialNamed = m("2026-12-01", "2026-12-05", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-05",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-12-01_2026-12-03",
+      revenue_exported_at: "2026-12-06T02:31:20Z",
+      journal_exported_at: "2026-12-06T02:31:20Z",
+      fo_journal_exported_at: "2026-12-06T02:31:20Z",
+      purchase_exported_at: "2026-12-06T02:31:20Z",
+    });
+    const rNamed = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decPartialNamed],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+        receivingInventoryRows: 42,
+        receivingDateTo: "2026-12-03",
+      },
+    });
+    const bNamed = dataBanner(rNamed);
+    expect(bNamed?.tone).toBe("amber");
+    expect(bNamed?.items).toEqual([{ label: "Pembelian", missing: "4–5 Des · menunggu RCV To GL" }]);
+
+    // Kasus B: baris meeting lama masih berlabel _2026-12-05 sementara status.receivingDateTo = 2026-12-03
+    const decLegacyNamed = {
+      ...decPartialNamed,
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-12-01_2026-12-05",
+    };
+    const rLegacy = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decLegacyNamed],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+        receivingInventoryRows: 42,
+        receivingDateTo: "2026-12-03",
+      },
+    });
+    const bLegacy = dataBanner(rLegacy);
+    expect(bLegacy?.tone).toBe("amber");
+    expect(bLegacy?.items).toEqual([{ label: "Pembelian", missing: "4–5 Des · menunggu RCV To GL" }]);
   });
 });

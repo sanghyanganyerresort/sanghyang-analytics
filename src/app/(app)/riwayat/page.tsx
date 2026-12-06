@@ -24,7 +24,7 @@ export default async function RiwayatPage() {
 
       {meetings.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-base text-slate-500">
-          Belum ada riwayat meeting yang tersimpan.
+          Belum ada riwayat data VHP yang tersimpan.
         </div>
       ) : (
         <MeetingsTable meetings={meetings} />
