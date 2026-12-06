@@ -278,4 +278,25 @@ describe("buildRangeReport purchases", () => {
     expect(r.purchase.items[0]).toMatchObject({ ingredient_code: "2200001", total_qty: 480, total_amount: 640000 });
     expect(r.purchase.covered).toBe(true);
   });
+
+  it("menandai qty_is_doc_count pada barang dari VHP Cloud RCV To GL dan membiarkan unggahan manual tetap utuh", () => {
+    const r = buildRangeReport({
+      ...base,
+      start: "2026-11-01",
+      end: "2026-12-02",
+      snapshots: [],
+      purchaseLines: [
+        { receive_date: "2026-11-20", supplier_name: "CASH", art_no: "003316012", description: "Bath Mat", unit: "Pcs", qty: 1, amount: 7_992_000, qty_is_doc_count: true },
+        { receive_date: "2026-12-02", supplier_name: "DARUS", art_no: "001104065", description: "Selada", unit: "Kg", qty: 3, amount: 93_000 },
+      ],
+      purchaseCoverage: [
+        { start: "2026-11-01", end: "2026-11-30" },
+        { start: "2026-12-01", end: "2026-12-02" },
+      ],
+    });
+    const bathMat = r.purchase.items.find((i) => i.ingredient_code === "003316012");
+    const selada = r.purchase.items.find((i) => i.ingredient_code === "001104065");
+    expect(bathMat?.qty_is_doc_count).toBe(true);
+    expect(selada?.qty_is_doc_count).toBeFalsy();
+  });
 });

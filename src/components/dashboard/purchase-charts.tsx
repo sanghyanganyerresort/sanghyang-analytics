@@ -447,7 +447,15 @@ export function PurchaseDivisionDetail({
 
         {part === "barang" && (
           <div>
-            <PartHead title={`Barang dibeli (${division})`} range={range} />
+            <PartHead
+              title={`Barang dibeli (${division})`}
+              range={range}
+              note={
+                itemRows.some((it) => it.qty_is_doc_count)
+                  ? "Data pembelian dari VHP Cloud (RCV To GL) tidak memuat kuantitas fisik per satuan; nilai rupiah, divisi, dan supplier akurat."
+                  : undefined
+              }
+            />
             <DataTable
               key={`items-${division}`}
               className="mt-3"
@@ -459,7 +467,13 @@ export function PurchaseDivisionDetail({
               columns={[
                 { key: "name", header: "Barang", sort: (it) => it.description, render: (it) => <span className="font-semibold text-navy-900">{it.description}</span> },
                 { key: "sub", header: "Kelompok", sort: (it) => it.sub, render: (it) => <span className="text-navy-600">{it.sub}</span> },
-                { key: "qty", header: "Jumlah", align: "right", sort: (it) => it.total_qty, render: (it) => `${formatQty(it.total_qty)} ${it.unit}`.trim() },
+                {
+                  key: "qty",
+                  header: "Jumlah",
+                  align: "right",
+                  sort: (it) => (it.qty_is_doc_count ? null : it.total_qty),
+                  render: (it) => (it.qty_is_doc_count ? "-" : `${formatQty(it.total_qty)} ${it.unit}`.trim()),
+                },
                 { key: "value", header: "Nilai", align: "right", sort: (it) => it.total_amount, render: (it) => <span className="font-semibold text-red-900">{formatRp(it.total_amount)}</span> },
                 {
                   key: "share",

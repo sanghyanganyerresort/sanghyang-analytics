@@ -14,7 +14,6 @@ interface RouteConfig {
 const ROUTES: RouteConfig[] = [
   { path: "/login", name: "login", needsAuth: false },
   { path: "/", name: "dashboard", needsAuth: true },
-  { path: "/upload-mingguan", name: "upload-mingguan", needsAuth: true },
   { path: "/data-sheets", name: "data-sheets", needsAuth: true },
   { path: "/marketing?bagian=google", name: "marketing-google", needsAuth: true },
   { path: "/marketing?bagian=insight-pasar", name: "marketing-insight-pasar", needsAuth: true },

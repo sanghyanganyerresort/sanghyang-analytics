@@ -30,7 +30,7 @@ export async function DataSources({ propertyId }: { propertyId: string }) {
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-6">
       <h2 className="text-xl font-bold text-slate-900">Sumber data</h2>
-      <p className="mt-1 text-base text-slate-600">Tanggal yang sudah diunggah per jenis data, dan waktu terakhir Google Sheets ditarik.</p>
+      <p className="mt-1 text-base text-slate-600">Cakupan tanggal data VHP (sinkronisasi otomatis VHP Cloud dan arsip), serta waktu terakhir Google Sheets ditarik.</p>
       <dl className="mt-4 divide-y divide-slate-100">
         {rows.map((r) => (
           <div key={r.name} className="flex flex-wrap items-baseline justify-between gap-2 py-2.5">

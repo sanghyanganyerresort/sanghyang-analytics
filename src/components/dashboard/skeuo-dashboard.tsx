@@ -154,7 +154,7 @@ export function SkeuoDashboard(props: SkeuoDashboardProps) {
 /* ----------------------------- Ringkasan ----------------------------- */
 
 /** One of the four figures beside revenue. */
-function Figure({ icon, label, value }: { icon: typeof Store; label: string; value: string }) {
+function Figure({ icon, label, value, note }: { icon: typeof Store; label: string; value: string; note?: string }) {
   return (
     <SkeuoCard>
       <div className="flex items-center gap-2.5">
@@ -162,6 +162,7 @@ function Figure({ icon, label, value }: { icon: typeof Store; label: string; val
         <p className="text-base leading-tight text-navy-700">{label}</p>
       </div>
       <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-navy-900">{value}</p>
+      {note && <p className="mt-1 text-xs font-medium text-amber-800">{note}</p>}
     </SkeuoCard>
   );
 }
@@ -328,7 +329,7 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Figure icon={FileSpreadsheet} label="Permintaan belanja" value={dmlValue === null ? "—" : formatRp(dmlValue)} />
-        <Figure icon={ShoppingCart} label="Purchase" value={formatRp(meeting.total_purchase)} />
+        <Figure icon={ShoppingCart} label="Purchase" value={formatRp(meeting.total_purchase)} note={range?.purchaseNotes?.[0]} />
         <Figure icon={Package} label="Stok inventory" value={inventory.stockTotal === null ? "—" : formatRp(inventory.stockTotal)} />
         <Figure icon={PackageMinus} label="Pemakaian inventory" value={inventory.usageTotal === null ? "—" : formatRp(inventory.usageTotal)} />
       </div>
@@ -633,6 +634,11 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
           ))}
         </div>
       )}
+      {rows.some((it) => it.qty_is_doc_count) && (
+        <p className="mt-2 text-xs text-navy-600">
+          Data pembelian dari VHP Cloud (RCV To GL) tidak memuat kuantitas fisik per satuan; nilai rupiah, divisi, dan supplier akurat.
+        </p>
+      )}
       <DataTable
         key={selected}
         className="mt-3"
@@ -644,7 +650,13 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
         columns={[
           { key: "name", header: "Barang", sort: (it) => it.description, render: (it) => <span className="font-semibold text-navy-900">{it.description}</span> },
           { key: "sub", header: "Kelompok", sort: (it) => it.sub, render: (it) => <span className="text-navy-600">{it.sub}</span> },
-          { key: "qty", header: "Jumlah", align: "right", sort: (it) => it.total_qty, render: (it) => `${qty(it.total_qty)} ${it.unit}` },
+          {
+            key: "qty",
+            header: "Jumlah",
+            align: "right",
+            sort: (it) => (it.qty_is_doc_count ? null : it.total_qty),
+            render: (it) => (it.qty_is_doc_count ? "-" : `${qty(it.total_qty)} ${it.unit}`),
+          },
           { key: "value", header: "Nilai", align: "right", sort: (it) => it.total_amount, render: (it) => <span className="font-semibold text-red-900">{formatRp(it.total_amount)}</span> },
           { key: "share", header: "% dari total", align: "right", sort: (it) => it.total_amount, render: (it) => (total > 0 ? formatPct((it.total_amount / total) * 100) : "—") },
         ]}
@@ -703,8 +715,26 @@ function DivisionBudgetCard({ budgets, monthToDate }: { budgets: DivisionBudget[
 }
 
 function PurchaseTab(props: SkeuoDashboardProps) {
+  const purchaseNotes = props.data.range?.purchaseNotes ?? [];
   return (
     <div className="space-y-4">
+      {purchaseNotes.length > 0 && (
+        <div
+          role="status"
+          className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 print:hidden"
+        >
+          <div className="space-y-0.5">
+            {purchaseNotes.map((note) => (
+              <p key={note} className="font-semibold">
+                {note}
+              </p>
+            ))}
+            <p className="text-xs text-amber-900">
+              Pembelian otomatis dari VHP Cloud menunggu Accounting menjalankan Transfer Receiving to GL di VHP.
+            </p>
+          </div>
+        </div>
+      )}
       {props.purchaseCharts && <PurchaseTrend charts={props.purchaseCharts} />}
       <PurchaseDivisionDetail data={props.data} purchaseCharts={props.purchaseCharts ?? null} />
       <DivisionBudgetCard budgets={props.divisionBudgets ?? []} monthToDate={props.monthToDate} />

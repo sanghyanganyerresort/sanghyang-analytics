@@ -85,6 +85,8 @@ export interface PurchaseItem {
   unit: string;
   total_qty: number;
   total_amount: number;
+  /** True bila baris berasal dari RCV To GL VHP Cloud (qty hanya hitung dokumen GL, bukan unit fisik). */
+  qty_is_doc_count?: boolean;
 }
 
 export interface PurchaseGroup {

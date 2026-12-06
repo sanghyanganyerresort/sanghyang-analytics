@@ -55,4 +55,4 @@ Seluruh skrip operasional dijalankan dengan menunjuk ke basis data lokal (`.env.
 node --env-file=.env.development.local node_modules/tsx/dist/cli.mjs scripts/ops/<nama-skrip>.ts
 ```
 
-Dilarang menjalankan skrip tulis ke basis data produksi tanpa izin eksplisit pemilik (`ALLOW_PRODUCTION_WRITE=1`), dan dilarang menulis langsung ke tabel operasional VHP (`weekly_*`) di luar halaman Upload aplikasi (`/upload-mingguan`).
+Dilarang menjalankan skrip tulis ke basis data produksi tanpa izin eksplisit pemilik (`ALLOW_PRODUCTION_WRITE=1`), dan dilarang menulis langsung ke tabel operasional VHP (`weekly_*`) di luar endpoint ingest resmi VHP Cloud (`/api/ingest/vhp-cloud`).

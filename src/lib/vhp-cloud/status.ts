@@ -14,6 +14,8 @@ export interface VhpCloudSyncIndicator {
   latestAuditDate: string | null;
   receivingStatus: "ok" | "partial" | "error" | null;
   receivingLastSyncedAt: string | null;
+  receivingInventoryRows: number | null;
+  receivingDateTo: string | null;
   version: number;
   occupancySummary: {
     businessDate: string | null;
@@ -51,7 +53,15 @@ async function querySyncIndicator(propertyId: string): Promise<VhpCloudSyncIndic
     const occRow = rows.find((r) => r.stream === "occupancy");
     const allSummary = (allRow.summary && typeof allRow.summary === "object" ? allRow.summary : {}) as Record<string, unknown>;
     const foSummary = (foRow?.summary && typeof foRow.summary === "object" ? foRow.summary : {}) as Record<string, unknown>;
+    const rcvSummary = (rcvRow?.summary && typeof rcvRow.summary === "object" ? rcvRow.summary : null) as Record<string, unknown> | null;
     const occSummaryRaw = (occRow?.summary && typeof occRow.summary === "object" ? occRow.summary : null) as Record<string, unknown> | null;
+
+    const receivingInventoryRows =
+      rcvSummary && typeof rcvSummary.inventory_rows === "number" ? rcvSummary.inventory_rows : null;
+    const receivingDateTo =
+      receivingInventoryRows !== null && receivingInventoryRows > 0 && typeof rcvSummary?.date_to === "string"
+        ? rcvSummary.date_to.slice(0, 10)
+        : null;
 
     const latestAuditDate =
       (typeof foSummary.report_date === "string" ? foSummary.report_date : null) ??
@@ -78,6 +88,8 @@ async function querySyncIndicator(propertyId: string): Promise<VhpCloudSyncIndic
       latestAuditDate,
       receivingStatus: rcvRow ? ((rcvRow.status as "ok" | "partial" | "error") ?? "ok") : null,
       receivingLastSyncedAt: toIsoTimestamp(rcvRow?.last_synced_at),
+      receivingInventoryRows,
+      receivingDateTo,
       version: allRow.version,
       occupancySummary,
     };

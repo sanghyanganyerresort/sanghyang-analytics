@@ -44,6 +44,8 @@ export interface PurchaseLine {
   unit: string | null;
   qty: number;
   amount: number;
+  /** True bila berasal dari VHP Cloud RCV To GL (tidak membawa kuantitas fisik l-op.anzahl). */
+  qty_is_doc_count?: boolean;
 }
 
 export interface DateSpan {
@@ -70,7 +72,7 @@ export interface RangeReport {
     total: number;
     covered: boolean;
     suppliers: { supplier_name: string; purchase_amount: number; line_count: number }[];
-    items: { ingredient_code: string; description: string; unit: string; total_qty: number; total_amount: number }[];
+    items: { ingredient_code: string; description: string; unit: string; total_qty: number; total_amount: number; qty_is_doc_count?: boolean }[];
     notes: string[];
   };
 }
@@ -96,7 +98,7 @@ export function resolveJournalOutlet(raw: string, foNames: string[]): string {
 }
 
 /** First day in [start, end] that no span covers, or null when fully covered. */
-function firstGap(start: string, end: string, spans: DateSpan[]): string | null {
+export function firstGap(start: string, end: string, spans: DateSpan[]): string | null {
   let day = start;
   const sorted = [...spans].sort((a, b) => a.start.localeCompare(b.start));
   for (const s of sorted) {
@@ -268,7 +270,7 @@ export function buildRangeReport(input: {
     // Penjualan per Artikel lacks the room-package breakfast (d'Bistro) and welcome drink
     // (Sunset Grill) that Front Office posts to the room bill; the F/O Journal has them, and the
     // two together match Turnover to the rupiah (every day of 1-17 Nov 2026).
-    if (foGap) notes.push("Sarapan dan welcome drink paket kamar (d'Bistro, Sunset Grill) dan revenue Front Office ada di laporan F/O Journal, yang belum diunggah untuk seluruh rentang ini.");
+    if (foGap) notes.push("Sarapan dan welcome drink paket kamar (d'Bistro, Sunset Grill) dan revenue Front Office ada di laporan F/O Journal, yang belum tersedia untuk seluruh rentang ini.");
     if (missing.length) notes.push(`Belum termasuk ${missing.join(", ")}: butuh laporan revenue atau F/O Journal untuk ${fmt(start)}–${fmt(end)}.`);
   } else {
     revenue = { source: "none", foMeetingIds: [], outlets: [], total: 0, missingOutlets: foNames, notes };
@@ -295,10 +297,11 @@ export function buildRangeReport(input: {
     const it = pItems.get(k) ?? { ingredient_code: l.art_no ?? "", description: l.description, unit: l.unit ?? "", total_qty: 0, total_amount: 0 };
     it.total_qty += l.qty;
     it.total_amount += l.amount;
+    if (l.qty_is_doc_count) it.qty_is_doc_count = true;
     pItems.set(k, it);
   }
   const pGap = firstGap(start, end, input.purchaseCoverage);
-  const purchaseNotes = pGap && input.purchaseCoverage.length > 0 ? [`Pembelian VHP belum diunggah untuk tanggal ${fmt(pGap)} dst.`] : [];
+  const purchaseNotes = pGap && input.purchaseCoverage.length > 0 ? [`Pembelian VHP belum tersedia untuk tanggal ${fmt(pGap)} dst.`] : [];
 
   return {
     revenue,

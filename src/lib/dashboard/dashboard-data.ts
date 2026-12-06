@@ -315,6 +315,8 @@ export async function getUnifiedDashboardData(params: {
             latestAuditDate: vhpCloudSync.latestAuditDate,
             receivingStatus: vhpCloudSync.receivingStatus,
             receivingLastSyncedAt: vhpCloudSync.receivingLastSyncedAt,
+            receivingInventoryRows: vhpCloudSync.receivingInventoryRows,
+            receivingDateTo: vhpCloudSync.receivingDateTo,
           }
         : null,
     }),

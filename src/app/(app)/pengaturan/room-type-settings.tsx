@@ -21,7 +21,7 @@ export function RoomTypeSettings({ rooms }: { rooms: RoomSetting[] }) {
         {missing > 0 ? `, ${missing} belum diatur (kotak kuning).` : ", semua sudah diatur."} Lihat jenisnya di VHP: F/O Cashier → Accounting → Room Revenue Breakdown, kolom RmType.
       </p>
       {rooms.length === 0 ? (
-        <p className="mt-3 text-base text-slate-500">Belum ada data kamar. Unggah F/O Journal dulu.</p>
+        <p className="mt-3 text-base text-slate-500">Belum ada data kamar. Menunggu sinkronisasi F/O Journal dari VHP Cloud.</p>
       ) : (
         <form key={formKey} action={action} className="mt-4 space-y-4">
           {blocks.map((b) => (

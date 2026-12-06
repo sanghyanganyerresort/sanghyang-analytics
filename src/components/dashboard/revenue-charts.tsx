@@ -357,7 +357,7 @@ export function DbarSplitBars({ split }: { split: DbarSplit }) {
         </div>
       ))}
       {split.unsplit !== 0 && (
-        <p className="text-sm text-navy-600">Yang belum dibagi: bon berisi menu kedua bagian, atau data yang diunggah sebelum nomor bon disimpan. Unggah ulang Penjualan per Artikel bulan itu supaya terbagi.</p>
+        <p className="text-sm text-navy-600">Yang belum dibagi: bon berisi menu kedua bagian, atau data historis sebelum nomor bon dicatat.</p>
       )}
       <p className="border-t border-cream-200 pt-2 text-base font-semibold tabular-nums text-navy-900">Total {formatRp(split.total)}</p>
     </div>

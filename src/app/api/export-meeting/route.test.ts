@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 const authState = vi.hoisted(() => ({
   user: null as { id: string; role: string; propertyId: string | null; propertyName: string | null; username: string } | null,
   meetingData: null as Record<string, unknown> | null,
+  lastSheets: null as Array<{ name: string; headers: string[]; rows: unknown[][] }> | null,
 }));
 
 vi.mock("@/lib/auth/role", () => ({
@@ -15,7 +16,10 @@ vi.mock("@/lib/actions/weekly-meeting", () => ({
 }));
 
 vi.mock("@/lib/export/spreadsheet", () => ({
-  buildWorkbook: async () => Buffer.from("PK-xlsx-test"),
+  buildWorkbook: async (sheets: Array<{ name: string; headers: string[]; rows: unknown[][] }>) => {
+    authState.lastSheets = sheets;
+    return Buffer.from("PK-xlsx-test");
+  },
 }));
 
 import { GET } from "./route";
@@ -24,6 +28,7 @@ describe("GET /api/export-meeting", () => {
   beforeEach(() => {
     authState.user = null;
     authState.meetingData = null;
+    authState.lastSheets = null;
   });
 
   it("returns 401 JSON with Cache-Control: no-store when user is not signed in", async () => {
@@ -68,5 +73,42 @@ describe("GET /api/export-meeting", () => {
     expect(res.headers.get("content-type")).toBe(
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );
+  });
+
+  it("mengosongkan Total Qty pada Top Item Pembelian dan menulis Catatan Pembelian saat sumbernya VHP Cloud RCV To GL", async () => {
+    authState.user = {
+      id: "user-1",
+      role: "admin",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang",
+      username: "farras",
+    };
+    authState.meetingData = {
+      meeting: {
+        title: "VHP Cloud Auto-Sync 2026-11-01 s.d. 2026-11-30",
+        meeting_date: "2026-11-30",
+        period_start: "2026-11-01",
+        period_end: "2026-11-30",
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+        total_revenue: 1_010_856_863,
+        total_purchase: 332_811_460.72,
+        total_inventory: 0,
+        purchase_to_revenue_pct: 32.92,
+        inventory_to_revenue_ratio: 0,
+      },
+      outlets: [],
+      suppliers: [],
+      purchaseItems: [
+        { ingredient_code: "003316012", description: "Bath Mat", unit: "Pcs", total_qty: 1, total_amount: 7_992_000, qty_is_doc_count: true },
+      ],
+      inventoryItems: [],
+    };
+
+    const res = await GET(new NextRequest("http://localhost:3001/api/export-meeting"));
+    expect(res.status).toBe(200);
+    const summarySheet = authState.lastSheets?.find((s) => s.name === "Ringkasan Global");
+    const itemsSheet = authState.lastSheets?.find((s) => s.name === "Top Item Pembelian");
+    expect(summarySheet?.rows.some((r) => r[0] === "Catatan Pembelian" && String(r[1]).includes("RCV To GL"))).toBe(true);
+    expect(itemsSheet?.rows[0]).toEqual(["003316012", "Bath Mat", "Pcs", null, 7_992_000]);
   });
 });

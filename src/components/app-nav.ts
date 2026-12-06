@@ -1,6 +1,6 @@
 // Items of the left rail and the switch that adds Knowledge Graph. Plain module (no "use client"), so the server layout
 // and Pengaturan can read the cookie name while the rail itself stays a client component.
-import { FileSpreadsheet, FileText, LayoutDashboard, Megaphone, Network, Settings, UploadCloud, Wrench, type LucideIcon } from "lucide-react";
+import { FileSpreadsheet, FileText, LayoutDashboard, Megaphone, Network, Settings, Wrench, type LucideIcon } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; adminOnly?: boolean };
 
@@ -9,7 +9,6 @@ export const ENGINEERING_HREF = "/engineering";
 
 const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/upload-mingguan", label: "Upload Data", icon: UploadCloud },
   { href: "/data-sheets", label: "Daily Inventory", icon: FileSpreadsheet },
   // Owner, 5 Dec 2026: WO, MR, RAB, SPK, BAPP; only for accounts given Engineering access in Pengaturan.
   { href: ENGINEERING_HREF, label: "Engineering", icon: Wrench },

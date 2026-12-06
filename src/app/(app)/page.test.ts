@@ -279,6 +279,9 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     expect(dashboard.props.revenueForecast).toBe(mockForecast);
     expect(dashboard.props.allowForecast).toBe(true);
     expect(dashboard.props.purchaseCharts).toBe(mockPurchaseCharts);
+    // Pastikan tidak ada tautan mati ke /upload-mingguan pada headerActions setelah penghapusan halaman upload manual
+    const headerLinks = findElements(dashboard.props.headerActions as ReactNode, (el) => el.props.href === "/upload-mingguan");
+    expect(headerLinks).toHaveLength(0);
 
     // Non-farras (fadil, demon, awi, trian) tidak boleh menerima payload revenueForecast maupun flag allowForecast
     for (const username of ["fadil", "demon", "awi", "trian"]) {

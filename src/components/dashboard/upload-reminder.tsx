@@ -1,16 +1,14 @@
-import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { dataBanner, type DataReminders } from "@/lib/dashboard/data-status";
 
 /**
- * The one data banner (owner, 2026-11-21): red while VHP revenue is 2+ days behind, then amber
- * with what is still to upload until the data is complete; nothing when everything is in.
+ * The one data banner: red when VHP Cloud sync fails or data is 8+ days behind, amber while
+ * waiting for automatic VHP Cloud streams (e.g. Accounting RCV To GL), nothing when complete.
  */
 export function DataBanner({ reminders }: { reminders: DataReminders | null }) {
   const b = dataBanner(reminders);
   if (!b) return null;
   const red = b.tone === "red";
-  const autoSyncPresent = Boolean(reminders?.vhpAutoSync);
   return (
     <div
       role={red ? "alert" : "status"}
@@ -31,9 +29,6 @@ export function DataBanner({ reminders }: { reminders: DataReminders | null }) {
           </ul>
         )}
       </div>
-      <Link href="/upload-mingguan" className={cn("rounded-full px-4 py-1.5 font-semibold text-white", red ? "bg-red-800 hover:bg-red-900" : "bg-amber-800 hover:bg-amber-900")}>
-        {autoSyncPresent ? "Unggah manual" : "Unggah sekarang"}
-      </Link>
     </div>
   );
 }

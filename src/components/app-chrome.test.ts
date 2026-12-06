@@ -38,13 +38,13 @@ describe("IconRail Knowledge Graph item", () => {
     const links = railLinks({ isAdmin: true, showKnowledgeGraph: true });
     expect(links.map((l) => l.label)).toEqual([
       "Dashboard",
-      "Upload Data",
       "Daily Inventory",
       "Laporan Resort",
       "Marketing",
       "Pengaturan",
       "Knowledge Graph",
     ]);
+    expect(links.map((l) => l.href)).not.toContain("/upload-mingguan");
     expect(links.at(-1)?.href).toBe("/knowledge-graph");
     const html = renderToStaticMarkup(createElement(IconRail, { isAdmin: true, showKnowledgeGraph: true }));
     expect(html).toMatch(/<span[^>]*md:group-hover:block[^>]*>Knowledge Graph<\/span>/);

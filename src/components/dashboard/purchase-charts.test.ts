@@ -521,6 +521,43 @@ describe("PurchaseDivisionDetail: Ringkasan per kelompok, Barang dibeli, dan Sup
     expect(pager).toBeDefined();
     expect(String(pager.props.className)).toContain("flex-wrap");
   });
+
+  it("menyembunyikan kuantitas fisik palsu ('1 Pcs') untuk barang dari VHP Cloud RCV To GL dan menampilkan catatan jujur", () => {
+    const glData = makeMeetingData({
+      meeting: { ...makeMeetingData().meeting, purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30" },
+      purchaseGroups: [
+        {
+          main: "Operating Supplies",
+          total: 7_992_000,
+          subs: [
+            {
+              name: "Linen",
+              total: 7_992_000,
+              items: [
+                {
+                  ingredient_code: "003316012",
+                  description: "Bath Mat",
+                  unit: "Pcs",
+                  total_qty: 1,
+                  total_amount: 7_992_000,
+                  qty_is_doc_count: true,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    let tree = renderExpanded(PurchaseDivisionDetail, { data: glData, purchaseCharts: null });
+    const barangTab = findElements(tree, (el) => el.type === "button" && el.props.role === "tab" && textContent(el) === "Barang dibeli")[0];
+    (barangTab.props.onClick as () => void)();
+    tree = renderExpanded(PurchaseDivisionDetail, { data: glData, purchaseCharts: null });
+    const txt = textContent(tree);
+    expect(txt).toContain("Bath Mat");
+    expect(txt).toContain("Rp 7.992.000");
+    expect(txt).not.toContain("1 Pcs");
+    expect(txt).toContain("RCV To GL");
+  });
 });
 
 describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan dan urutan tab Purchase", () => {
@@ -619,5 +656,74 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
     expect(nilaiTile).toBeDefined();
     expect(String(nilaiTile.props.className)).toContain("col-span-2");
     expect(String(nilaiTile.props.className)).toContain("min-w-0");
+  });
+
+  it("menampilkan catatan pembelian belum lengkap di Ringkasan dan tab Purchase serta tidak menampilkan qty fisik palsu di PurchaseItemsFeed", () => {
+    const data = makeMeetingData({
+      meeting: { ...makeMeetingData().meeting, period_start: "2026-12-01", period_end: "2026-12-05", total_purchase: 29_141_414 },
+      purchaseGroups: [
+        {
+          main: "Operating Supplies",
+          total: 7_992_000,
+          subs: [
+            {
+              name: "Linen",
+              total: 7_992_000,
+              items: [
+                {
+                  ingredient_code: "003316012",
+                  description: "Bath Mat",
+                  unit: "Pcs",
+                  total_qty: 1,
+                  total_amount: 7_992_000,
+                  qty_is_doc_count: true,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      range: {
+        revenueSource: "fo",
+        revenueNotes: [],
+        missingOutlets: [],
+        purchaseNotes: ["Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst."],
+        salesCoverage: [{ start: "2026-12-01", end: "2026-12-05" }],
+        purchaseCoverage: [{ start: "2026-12-01", end: "2026-12-02" }],
+        journalFilename: "vhp_cloud_readonly:pos-journal:2026-12-01_2026-12-05",
+      },
+    });
+    const props: SkeuoDashboardProps = {
+      data,
+      hkLedger: null,
+      hkLocations: [],
+      hkUnpricedEntries: 0,
+      hkSyncedAt: null,
+      dmlPurchases: [],
+      dmlTotalAmount: 0,
+      dmlSheetsUsed: [],
+      revenueMerged: [],
+      monthToDate: null,
+      inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
+      subtitle: "Periode 1–5 Des 2026",
+      headerActions: null,
+      banner: null,
+      filter: null,
+      notices: null,
+    };
+
+    let tree = renderExpanded(SkeuoDashboard, props);
+    expect(textContent(tree)).toContain("Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst.");
+
+    const purchaseTabBtn = findElements(tree, (el) => el.type === "button" && textContent(el) === "Purchase")[0];
+    (purchaseTabBtn.props.onClick as () => void)();
+    tree = renderExpanded(SkeuoDashboard, props);
+    const pTxt = textContent(tree);
+    expect(pTxt).toContain("Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst.");
+    expect(pTxt).not.toContain("1 Pcs");
+    expect(pTxt).not.toContain("Unggah manual");
+    expect(pTxt).toContain("Transfer Receiving to GL");
+    expect(findElements(tree, (el) => el.props.href === "/upload-mingguan")).toHaveLength(0);
+    expect(pTxt).toContain("RCV To GL");
   });
 });

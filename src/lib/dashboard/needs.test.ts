@@ -23,16 +23,19 @@ describe("needs: the 'Perlu Anda' box", () => {
     expect(needs({ ...base, balance: { remaining: 1000, daysLeft: 0 } }).items[0].detail).toContain("Isi sekarang");
   });
 
-  it("lists the missing data after the balance, with what is missing", () => {
+  it("lists the missing data after the balance, with what is missing and without dead upload links", () => {
     const r = needs({ ...base, reminders: reminders("2026-11-24", "2026-11-22"), balance: { remaining: 1e6, daysLeft: 4 } });
-    expect(r.items.map((i) => i.title)).toEqual(["Saldo iklan habis sekitar Sabtu 28 Nov", "Unggah data yang belum ada"]);
+    expect(r.items.map((i) => i.title)).toEqual(["Saldo iklan habis sekitar Sabtu 28 Nov", "Data VHP belum lengkap"]);
     expect(r.items[1].detail).toContain("Revenue (23 Nov)");
+    expect(r.items[1].href).toBeUndefined();
+    expect(r.items[1].action).toBeUndefined();
     expect(r.note).toBeNull();
   });
 
   it("puts data that is more than a week behind first", () => {
     const r = needs({ ...base, reminders: reminders("2026-11-24", "2026-11-10"), balance: { remaining: 1e6, daysLeft: 4 } });
     expect(r.items[0].title).toMatch(/^Sudah 13 hari data VHP belum diimport/);
+    expect(r.items[0].href).toBeUndefined();
   });
 
   it("complete but provisional data is a note, not a task", () => {
@@ -48,7 +51,7 @@ describe("needs: the 'Perlu Anda' box", () => {
     expect(needs(base).items, "not read (no Marketing access): nothing asked").toEqual([]);
   });
 
-  it("uses VHP Cloud auto-sync title and manual fallback action when auto-sync is waiting for data", () => {
+  it("uses VHP Cloud auto-sync title without manual upload link when auto-sync is waiting for data", () => {
     const autoReminders = dataReminders({
       today: "2026-12-06",
       meetings: [upload("2026-11-01", "2026-11-30", "2026-12-01T00:05:00+07:00"), upload("2026-12-01", "2026-12-02", "2026-12-03T00:05:00+07:00")],
@@ -65,7 +68,9 @@ describe("needs: the 'Perlu Anda' box", () => {
     const r = needs({ ...base, today: "2026-12-06", reminders: autoReminders });
     expect(r.items[0]).toMatchObject({
       title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
-      action: "Unggah manual",
     });
+    expect(r.items[0].href).toBeUndefined();
+    expect(r.items[0].action).toBeUndefined();
+    expect(r.items.some((it) => it.href === "/upload-mingguan")).toBe(false);
   });
 });

@@ -14,6 +14,8 @@ export type ResortSide = {
   stay: Occupancy | null;
   /** null = could not be read */
   purchase: number | null;
+  /** Tanggal pertama (YYYY-MM-DD) yang belum tercakup cakupan pembelian dalam periode ini (null = lengkap). */
+  purchaseGapFrom?: string | null;
 };
 /** Revenue per outlet under the dashboard's names: VHP cuts a department to 12 characters in some journal lines. */
 export function outletTotals(rows: { outlet_name: string; revenue: unknown }[], names: string[]): Record<string, number> {
@@ -63,10 +65,18 @@ export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev
     ...GUESTS.map(([name, codes]): ReportRow => ({ better: "up", metric: name, sub: "revenue kamar", prev: roomOf(b, codes), curr: roomOf(a, codes), fmt: "rp", note: name === "OTA" ? "FIT-TA di VHP" : "" })),
     ...(other(a) || other(b) ? [{ metric: "Lainnya", sub: "revenue kamar", prev: other(b), curr: other(a), fmt: "rp" as const, note: "Jenis tamu lain atau tidak diisi" }] : []),
   ];
-  const share = (s: ResortSide, total: number) => (s.purchase === null || total <= 0 ? null : (s.purchase / total) * 100);
+  const shortDdMm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+  const currPurchase = a.purchase !== null && !a.purchaseGapFrom ? a.purchase : null;
+  const prevPurchase = b.purchase !== null && !b.purchaseGapFrom ? b.purchase : null;
+  const purchaseSub = a.purchaseGapFrom
+    ? `belum lengkap sejak ${shortDdMm(a.purchaseGapFrom)}`
+    : b.purchaseGapFrom
+      ? `pembanding belum lengkap sejak ${shortDdMm(b.purchaseGapFrom)}`
+      : undefined;
+  const share = (amount: number | null, total: number) => (amount === null || total <= 0 ? null : (amount / total) * 100);
   const purchase: ReportRow[] = [
-    { metric: "Total pembelian", prev: b.purchase, curr: a.purchase, fmt: "rp", note: "Barang diterima dari supplier" },
-    { better: "down", metric: "Pembelian dibanding revenue", prev: share(b, totalB), curr: share(a, totalA), fmt: "pct", points: true, note: "Makin kecil makin hemat" },
+    { metric: "Total pembelian", ...(purchaseSub ? { sub: purchaseSub } : {}), prev: prevPurchase, curr: currPurchase, fmt: "rp", note: "Barang diterima dari supplier" },
+    { better: "down", metric: "Pembelian dibanding revenue", prev: share(prevPurchase, totalB), curr: share(currPurchase, totalA), fmt: "pct", points: true, note: "Makin kecil makin hemat" },
   ];
 
   const highlights = [`Total revenue resort ${word(change(totalA, totalB))}: ${rp(totalB)} → ${rp(totalA)}.`];
@@ -89,7 +99,7 @@ export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev
     title: p.title,
     subtitle: "Revenue semua outlet, kamar, dan pembelian",
     business: "Sanghyang Indah Spa Resort",
-    url: "Data VHP yang diunggah ke Sanghyang Analytics",
+    url: "Data VHP Sanghyang Analytics",
     period: p.current,
     previous: p.previous,
     ...(p.note ? { periodNote: p.note } : {}),
@@ -99,7 +109,7 @@ export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev
       { label: "Total revenue resort", value: rp(totalA), sub: kpiChange(totalA, totalB) },
       { label: "Revenue kamar", value: rp(roomOf(a)), sub: kpiChange(roomOf(a), roomOf(b)) },
       { label: "OCC", value: a.stay ? pct1(a.stay.occ) : "–", sub: a.stay ? `${a.stay.rooms} kamar terjual` : "Belum ada data" },
-      { label: "Total pembelian", value: a.purchase === null ? "–" : rp(a.purchase), sub: kpiChange(a.purchase, b.purchase) },
+      { label: "Total pembelian", value: currPurchase === null ? "–" : rp(currPurchase), sub: a.purchaseGapFrom ? `Belum lengkap sejak ${shortDdMm(a.purchaseGapFrom)}` : kpiChange(currPurchase, prevPurchase) },
     ],
     groups: [
       { title: "1. Revenue per outlet", source: "Laporan revenue VHP", rows: revenue },
@@ -112,7 +122,15 @@ export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev
       "Revenue = laporan revenue VHP (kotor, termasuk service dan pajak), sama dengan dasbor. d'Bistro termasuk Banquet dan Room Service.",
       x.cut && x.lastDataDay ? `Data VHP baru sampai ${x.lastDataDay.slice(8, 10)}/${x.lastDataDay.slice(5, 7)}: kedua periode dipotong sampai hari yang sama.` : "",
       !a.stay || !b.stay ? "Kamar terjual, OCC, atau ARR tidak bisa dibaca untuk salah satu periode: dikosongkan, bukan nol." : "",
-      a.purchase === null || b.purchase === null ? "Pembelian tidak bisa dibaca untuk salah satu periode: dikosongkan, bukan nol." : "",
+      a.purchaseGapFrom
+        ? `Pembelian periode ini belum mencakup tanggal ${shortDdMm(a.purchaseGapFrom)} dst. (menunggu transfer RCV To GL oleh Accounting di VHP): total pembelian dan rasionya dikosongkan agar tidak dibandingkan dengan periode penuh.`
+        : "",
+      b.purchaseGapFrom
+        ? `Pembelian periode pembanding belum mencakup tanggal ${shortDdMm(b.purchaseGapFrom)} dst.: pembandingan pembelian dikosongkan.`
+        : "",
+      (a.purchase === null && !a.purchaseGapFrom) || (b.purchase === null && !b.purchaseGapFrom)
+        ? "Pembelian tidak bisa dibaca untuk salah satu periode: dikosongkan, bukan nol."
+        : "",
     ].filter(Boolean),
   };
 }

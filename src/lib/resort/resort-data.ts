@@ -5,8 +5,10 @@ import { cache } from "react";
 import { currentUser } from "@/lib/auth/role";
 import { withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
+import { uploadCoverage, type UploadPeriod } from "@/lib/dashboard/data-status";
 import { occupancy } from "@/lib/dashboard/occupancy";
 import { getNights } from "@/lib/dashboard/occupancy-query";
+import { firstGap, type DateSpan } from "@/lib/dashboard/range-report";
 import { type ReportQuery, reportPeriods, reportPicker } from "@/lib/marketing/ads-report";
 import { lastVhpDay } from "@/lib/marketing/vhp-load";
 import { hotelPeriods } from "@/lib/marketing/vhp-week";
@@ -96,7 +98,27 @@ const getResortPurchaseTotal = cache(async (propertyId: string, since: string, u
   }),
 );
 
-async function side(propertyId: string, p: Period, names: string[]): Promise<ResortSide> {
+const getResortPurchaseCoverage = cache(async (propertyId: string): Promise<DateSpan[]> =>
+  withPropertySupabaseCache({
+    propertyId,
+    keyParts: ["resort-purchase-coverage"],
+    tags: [CACHE_TAGS.vhpResortReport(propertyId), CACHE_TAGS.vhpMeetings(propertyId), CACHE_TAGS.vhpDashboard(propertyId)],
+    revalidate: CACHE_TTL.vhp,
+    query: async (supabase) => {
+      const rows = await paged<UploadPeriod>((a, b) =>
+        supabase
+          .from("weekly_meetings")
+          .select("period_start, period_end, revenue_source, purchase_filename, revenue_filename, purchase_exported_at")
+          .eq("property_id", propertyId)
+          .order("period_end", { ascending: false })
+          .range(a, b),
+      );
+      return uploadCoverage(rows).purchase.map(({ start, end }) => ({ start, end }));
+    },
+  }),
+);
+
+async function side(propertyId: string, p: Period, names: string[], purchaseCoverage: DateSpan[]): Promise<ResortSide> {
   const [days, segments, nights, purchase] = await Promise.all([
     getResortRevenueDays(propertyId, p.since, p.until),
     getResortRoomSegments(propertyId, p.since, p.until),
@@ -104,11 +126,13 @@ async function side(propertyId: string, p: Period, names: string[]): Promise<Res
     getNights(propertyId, p.since, p.until).catch(() => null),
     getResortPurchaseTotal(propertyId, p.since, p.until).catch(() => null),
   ]);
+  const purchaseGapFrom = purchaseCoverage.length > 0 ? firstGap(p.since, p.until, purchaseCoverage) : null;
   return {
     outlets: outletTotals(days, names),
     segments,
     stay: nights ? occupancy(nights) : null,
     purchase,
+    purchaseGapFrom,
   };
 }
 
@@ -118,9 +142,16 @@ export async function resortReportPage(q: ReportQuery): Promise<string> {
   if (!me?.propertyId) throw new Error("Silakan login.");
   const periods = reportPeriods({ ...q, mode: q.mode || "bulan" });
   const title = periods.title.replace("Perbandingan iklan Google", "Laporan Resort");
-  const [last, names] = await Promise.all([lastVhpDay(me.propertyId), getKnownOutletNames(me.propertyId)]);
+  const [last, names, purchaseCoverage] = await Promise.all([
+    lastVhpDay(me.propertyId),
+    getKnownOutletNames(me.propertyId),
+    getResortPurchaseCoverage(me.propertyId).catch(() => [] as DateSpan[]),
+  ]);
   const h = hotelPeriods(periods.current, periods.previous, last);
-  const [curr, prev] = await Promise.all([side(me.propertyId, h.curr, names), side(me.propertyId, h.prev, names)]);
+  const [curr, prev] = await Promise.all([
+    side(me.propertyId, h.curr, names, purchaseCoverage),
+    side(me.propertyId, h.prev, names, purchaseCoverage),
+  ]);
   const report = resortReport({ periods: { ...periods, title, current: h.curr, previous: h.prev }, curr, prev, lastDataDay: last, cut: h.cut });
   // The refresh button reads Google again; this report has no Google data.
   const picker = reportPicker(q.mode ? q : { ...q, mode: "bulan" }, periods).replace(/<button type="submit" name="refresh"[^>]*>[^<]*<\/button>/, "");

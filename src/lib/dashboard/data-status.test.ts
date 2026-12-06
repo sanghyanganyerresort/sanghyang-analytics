@@ -152,7 +152,7 @@ describe("dataBanner (owner 21–22 Nov: one banner; weekly uploads are provisio
 
   it("is amber up to 7 days behind (weekly uploads)", () => {
     const b = dataBanner(dataReminders({ today: "2026-11-21", meetings: [oct, m("2026-11-01", "2026-11-17", full())], notConnected: [], hkThrough: "2026-11-20" }));
-    expect(b).toMatchObject({ tone: "amber", title: "Data belum lengkap. Yang belum diunggah:" });
+    expect(b).toMatchObject({ tone: "amber", title: "Data belum lengkap:" });
     expect(b?.items[0]).toEqual({ label: "Revenue", missing: "18–20 Nov" });
   });
 
@@ -165,7 +165,7 @@ describe("dataBanner (owner 21–22 Nov: one banner; weekly uploads are provisio
         hkThrough: "2026-11-19",
       }),
     );
-    expect(b).toMatchObject({ tone: "amber", title: "Data belum lengkap. Yang belum diunggah:" });
+    expect(b).toMatchObject({ tone: "amber", title: "Data belum lengkap:" });
     expect(b?.items).toEqual([
       { label: "Pembelian", missing: "18–20 Nov · ekspor ulang dari tgl 1 (terakhir 2 Nov)" },
       { label: "HK", missing: "20 Nov" },
@@ -175,15 +175,15 @@ describe("dataBanner (owner 21–22 Nov: one banner; weekly uploads are provisio
   it("when everything is in, still says this month is provisional; sheets without a link never count", () => {
     const meetings = [oct, m("2026-11-01", "2026-11-20", full({ purchase_exported_at: "2026-11-21T01:00:00Z" }))];
     const b = dataBanner(dataReminders({ today: "2026-11-21", meetings, notConnected: ["Liquor"], hkThrough: "2026-11-20" }));
-    expect(b).toEqual({ tone: "amber", title: "Data Nov 2026 masih sementara. Angka resmi setelah upload bulan lengkap (1–30 Nov) di awal Desember.", items: [] });
+    expect(b).toEqual({ tone: "amber", title: "Data Nov 2026 masih sementara. Angka resmi mengikuti sinkronisasi penuh VHP Cloud (1–30 Nov) di awal Desember.", items: [] });
     expect(dataBanner(null)).toBeNull();
   });
 
-  it("turns red after the 5th when last month was not uploaded complete", () => {
+  it("turns red after the 5th when last month was not synced complete", () => {
     const octShort = m("2026-10-01", "2026-10-30", full({ purchase_exported_at: "2026-11-02T01:00:00Z" }));
     const nov = m("2026-11-01", "2026-11-05", full({ purchase_exported_at: "2026-11-06T01:00:00Z" }));
     const b = dataBanner(dataReminders({ today: "2026-11-06", meetings: [octShort, nov], notConnected: [] }));
-    expect(b).toMatchObject({ tone: "red", title: "Data Okt 2026 belum lengkap (31 Okt). Upload ulang 1–31 Okt dari VHP untuk angka resmi bulan lalu." });
+    expect(b).toMatchObject({ tone: "red", title: "Data Okt 2026 belum lengkap (31 Okt). Periksa sinkronisasi VHP Cloud untuk periode 1–31 Okt." });
     // Up to the 5th the admin may still be correcting last month: not red yet.
     expect(dataBanner(dataReminders({ today: "2026-11-05", meetings: [octShort, nov], notConnected: [] }))?.tone).toBe("amber");
   });
@@ -334,5 +334,88 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
     const b = dataBanner(r);
     expect(b?.tone).toBe("amber");
     expect(b?.items).toEqual([{ label: "Pembelian", missing: "1–4 Des" }]);
+  });
+
+  it("tetap menandai Pembelian belum lengkap saat stream receiving ok tetapi inventory_rows = 0 (belum posting RCV To GL di VHP)", () => {
+    const meetings = [
+      m("2026-11-01", "2026-11-30", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+        revenue_exported_at: "2026-12-06T02:29:11Z",
+        journal_exported_at: "2026-12-06T02:29:11Z",
+        fo_journal_exported_at: "2026-12-06T02:29:11Z",
+        purchase_exported_at: "2026-12-06T02:29:11Z",
+      }),
+      m("2026-12-01", "2026-12-02", {
+        fo_journal_filename: "3 fo journal 01-02 Des.txt",
+        purchase_filename: "4 pembelian 01-02 Des.txt",
+        revenue_exported_at: "2026-12-03T09:06:28Z",
+        journal_exported_at: "2026-12-03T09:06:28Z",
+        fo_journal_exported_at: "2026-12-03T09:06:28Z",
+        purchase_exported_at: "2026-12-03T09:38:46Z",
+      }),
+      m("2026-12-01", "2026-12-05", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-05",
+        purchase_filename: "(Belum diunggah)",
+        revenue_exported_at: "2026-12-06T02:31:20Z",
+        journal_exported_at: "2026-12-06T02:31:20Z",
+        fo_journal_exported_at: "2026-12-06T02:31:20Z",
+      }),
+    ];
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings,
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+        receivingInventoryRows: 0,
+        receivingDateTo: null,
+      },
+    });
+    const b = dataBanner(r);
+    expect(b?.tone).toBe("amber");
+    expect(b?.items).toEqual([{ label: "Pembelian", missing: "3–5 Des · menunggu RCV To GL" }]);
+  });
+
+  it("menghilangkan banner bila stream receiving sudah memuat baris RCV To GL sampai latestAuditDate", () => {
+    const meetings = [
+      m("2026-11-01", "2026-11-30", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+        revenue_exported_at: "2026-12-06T02:29:11Z",
+        journal_exported_at: "2026-12-06T02:29:11Z",
+        fo_journal_exported_at: "2026-12-06T02:29:11Z",
+        purchase_exported_at: "2026-12-06T02:29:11Z",
+      }),
+      m("2026-12-01", "2026-12-05", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-05",
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-12-01_2026-12-05",
+        revenue_exported_at: "2026-12-06T02:31:20Z",
+        journal_exported_at: "2026-12-06T02:31:20Z",
+        fo_journal_exported_at: "2026-12-06T02:31:20Z",
+        purchase_exported_at: "2026-12-06T02:31:20Z",
+      }),
+    ];
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings,
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+        receivingInventoryRows: 120,
+        receivingDateTo: "2026-12-05",
+      },
+    });
+    expect(dataBanner(r)).toBeNull();
   });
 });

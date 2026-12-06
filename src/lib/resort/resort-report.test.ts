@@ -31,7 +31,7 @@ describe("resortReport (owner, 25 Nov 2026: one report for the whole resort)", (
   it("names the resort and Sanghyang Analytics, not hotel or VRP", () => {
     expect(r.title).toBe("Laporan Resort per bulan");
     expect(r.business).toBe("Sanghyang Indah Spa Resort");
-    expect(r.url).toBe("Data VHP yang diunggah ke Sanghyang Analytics");
+    expect(r.url).toBe("Data VHP Sanghyang Analytics");
     expect(JSON.stringify(r)).not.toMatch(/hotel/i);
     expect(JSON.stringify(r)).not.toMatch(/\bVRP\b/);
   });
@@ -69,6 +69,34 @@ describe("resortReport (owner, 25 Nov 2026: one report for the whole resort)", (
     expect(g("2.", "OCC").curr).toBeNull();
     expect(g("3.", "Total pembelian").curr).toBeNull();
     expect(renderReports([x]).includes("Laporan Resort per bulan")).toBe(true);
+  });
+
+  it("mengosongkan total pembelian dan rasio bila pembelian periode berjalan belum mencakup akhir periode (mis. Des 3-5 belum RCV To GL)", () => {
+    const x = resortReport({
+      periods: {
+        current: { since: "2026-12-01", until: "2026-12-05" },
+        previous: { since: "2026-11-01", until: "2026-11-05" },
+        labels: { prev: "November 2026", curr: "Desember 2026" },
+        title: "Laporan Resort per bulan",
+      },
+      curr: side({ purchase: 29_141_414, purchaseGapFrom: "2026-12-03" }),
+      prev: before,
+      lastDataDay: "2026-12-05",
+      cut: true,
+    });
+    const g = (t: string, m: string) => x.groups.find((gr) => gr.title.startsWith(t))!.rows.find((y) => y.metric === m)!;
+    expect(g("3.", "Total pembelian").curr).toBeNull();
+    expect(g("3.", "Total pembelian").sub).toContain("03/12");
+    expect(g("3.", "Pembelian dibanding revenue").curr).toBeNull();
+    expect(x.kpis.find((k) => k.label === "Total pembelian")?.value).toBe("–");
+    expect(x.limits.join(" ")).toContain("03/12");
+    expect(x.limits.join(" ")).toContain("RCV To GL");
+    expect(x.limits.join(" ")).not.toMatch(/unggah Receiving List/i);
+    expect(JSON.stringify(x)).not.toMatch(/hotel/i);
+    expect(JSON.stringify(x)).not.toMatch(/\bVRP\b/);
+    const html = renderResort(x, new Date("2026-12-06T03:00:00Z"));
+    expect(html).not.toContain("Turun 64%");
+    expect(html).toContain("03/12");
   });
 });
 

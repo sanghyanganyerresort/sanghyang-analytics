@@ -24,7 +24,7 @@ const DEFAULT_DATA_SHEETS_EDIT_USERNAMES = ["trian", "demon", "farras"] as const
 
 /**
  * Daftar bawaan username yang ruang aksesnya dibatasi khusus ke `/data-sheets`
- * (tanpa akses ke Dashboard utama, Upload VHP, Laporan Resort, Marketing, Pengaturan, maupun API non-sheets).
+ * (tanpa akses ke Dashboard utama, Laporan Resort, Marketing, Pengaturan, maupun API non-sheets).
  * Dapat dikonfigurasi lewat env `DATA_SHEETS_ONLY_USERNAMES` (dipisah koma) bila diperlukan.
  */
 const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = ["devita"] as const;
@@ -89,7 +89,7 @@ export interface UserCapabilities {
   canAccessRestrictedMarketing: boolean;
   /** Akses ke fitur Prediksi/Forecast di Dasbor Sanghyang Analytics (/). */
   canViewForecast: boolean;
-  /** True bila akun hanya diizinkan mengakses `/data-sheets` (tanpa Dashboard/Upload/Marketing/Pengaturan). */
+  /** True bila akun hanya diizinkan mengakses `/data-sheets` (tanpa Dashboard/Marketing/Pengaturan). */
   dataSheetsOnly: boolean;
   /** Akses edit/hapus data tersimpan di `/data-sheets` (ikon pensil, opname, ubah/hapus riwayat & DML). */
   canEditDataSheets: boolean;

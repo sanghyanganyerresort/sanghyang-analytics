@@ -1,11 +1,10 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { UploadCloud } from "lucide-react";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
 import { DashboardFilterBar } from "@/components/dashboard-filter-bar";
 import { dashboardFilterKey } from "@/lib/dashboard/filter-range";
-import { PageHeader, PillLink, SkeuoCard } from "@/components/skeuo/ui";
+import { PageHeader, SkeuoCard } from "@/components/skeuo/ui";
 import { NeedsBell, NeedsBellLoading } from "@/components/dashboard/needs-box";
 import { DataBanner } from "@/components/dashboard/upload-reminder";
 import { ReportButton } from "@/components/dashboard/report-sheet";
@@ -38,15 +37,10 @@ export default async function DashboardPage({
   if (query.allMeetings.length === 0) {
     return (
       <div className="mx-auto max-w-2xl py-10 text-center">
-        <PageHeader title="Belum ada data meeting" />
+        <PageHeader title="Belum ada data VHP" />
         <p className="mt-3 text-navy-500">
-          Unggah Revenue VHP dan Pembelian VHP periode ini untuk mulai membandingkan revenue, pembelian, dan inventory.
+          Data revenue, penjualan, F/O Journal, dan pembelian ditarik otomatis dari VHP Cloud setelah tutup hari selesai.
         </p>
-        <div className="mt-6 flex justify-center">
-          <PillLink href="/upload-mingguan" icon={UploadCloud}>
-            Upload data mingguan
-          </PillLink>
-        </div>
       </div>
     );
   }
@@ -63,7 +57,7 @@ export default async function DashboardPage({
   if (!query.data) {
     return (
       <div className="space-y-4">
-        <PageHeader title="Dashboard Sanghyang Analytics" actions={<PillLink href="/upload-mingguan" icon={UploadCloud}>Upload baru</PillLink>} />
+        <PageHeader title="Dashboard Sanghyang Analytics" />
         {filter}
         <SkeuoCard className="py-10 text-center">
           <p className="text-xl font-semibold text-navy-800">
@@ -94,9 +88,6 @@ export default async function DashboardPage({
         <NeedsBell reminders={d.reminders} />
       </Suspense>
       <ReportButton sheet={reportSheet} />
-      <PillLink href="/upload-mingguan" icon={UploadCloud}>
-        Upload baru
-      </PillLink>
     </>
   );
 

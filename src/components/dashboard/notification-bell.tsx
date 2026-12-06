@@ -61,9 +61,11 @@ export function NotificationBell({ items, note }: { items: Need[] | null; note: 
             <li key={it.title} className={cn("rounded-2xl p-3", i === 0 ? "border-2 border-navy-900 bg-white" : "skeuo-inset")}>
               <p className="text-sm font-semibold text-navy-900">{it.title}</p>
               <p className="text-sm text-navy-700">{it.detail}</p>
-              <Link href={it.href} prefetch={false} onClick={() => setOpen(false)} className={cn("mt-2 inline-flex min-h-9 items-center rounded-full px-4 text-sm font-semibold", i === 0 ? "skeuo-pill-dark" : "skeuo-pill-light")}>
-                {it.action}
-              </Link>
+              {it.href && it.action && (
+                <Link href={it.href} prefetch={false} onClick={() => setOpen(false)} className={cn("mt-2 inline-flex min-h-9 items-center rounded-full px-4 text-sm font-semibold", i === 0 ? "skeuo-pill-dark" : "skeuo-pill-light")}>
+                  {it.action}
+                </Link>
+              )}
             </li>
           ))}
         </ul>

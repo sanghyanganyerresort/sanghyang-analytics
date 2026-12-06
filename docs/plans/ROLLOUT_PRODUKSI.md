@@ -1306,3 +1306,19 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
    GROUP BY 1 ORDER BY 1;
    ```
    Dan periksa `GET https://analytics.sanghyang.com/api/ingest/vhp-cloud` dengan Bearer token (`HTTP 200`, `status: "ok"`).
+
+---
+
+## Tambahan 6 Des 2026 (Lanjutan): Penghapusan `/upload-mingguan` & Penguatan Transparansi Pembelian VHP Cloud
+
+Atas keputusan pemilik (6 Des 2026) setelah aliran VHP Cloud read-only terbukti 0 selisih terhadap patokan November 2026 (`Rp 1.010.856.863` revenue, `Rp 332.811.461` pembelian, seluruh outlet, segmen, dan 55 kamar):
+
+- **Penghapusan rute dan aksi unggah manual**:
+  - Menghapus total rute `src/app/(app)/upload-mingguan/` beserta item navigasi sidebar (`Upload Data`), tombol `Upload baru` di Dasbor & Riwayat, tautan `/upload-mingguan` di `DataBanner`, `NotificationBell` (`needs.ts`), dan tab `Purchase`.
+  - Menghapus Server Actions unggah manual mati (`saveWeeklyMeeting`, `previewWeeklyUpload`) dari `src/lib/actions/weekly-meeting.ts` sambil mempertahankan seluruh fungsi baca (`listWeeklyMeetings`, `getWeeklyMeetingData`, `getPresentationData`) serta `deleteWeeklyMeeting` (OCC + invalidasi `forVhpMutation`).
+  - Memperbarui salinan antarmuka agar mencerminkan aliran otomatis VHP Cloud tanpa tautan mati.
+- **Transparansi celah Pembelian & kuantitas RCV To GL**:
+  - `src/lib/vhp-cloud/status.ts`, `src/lib/dashboard/data-status.ts`, `src/lib/dashboard/dashboard-data.ts`, `src/components/dashboard/skeuo-dashboard.tsx`: menampilkan catatan jujur ketika `receivingInventoryRows = 0` (Accounting belum menjalankan Transfer Receiving to GL di VHP untuk bulan berjalan).
+  - `src/lib/resort/resort-data.ts`, `src/lib/resort/resort-report.ts`: mengosongkan total pembelian dan rasio pada `/laporan-resort` bila cakupan pembelian belum lengkap sampai akhir periode agar tidak membandingkan periode parsial dengan periode penuh.
+  - `src/lib/dashboard/range-data.ts`, `src/lib/dashboard/range-report.ts`, `src/lib/dashboard/purchase-groups.ts`, `src/components/dashboard/purchase-charts.tsx`, `src/app/api/export-meeting/route.ts`: menyembunyikan kuantitas fisik palsu (`qty = 1` dokumen jurnal) untuk baris pembelian dari VHP Cloud RCV To GL sambil menjaga nilai rupiah, divisi, dan supplier tetap akurat.
+- **Tanpa migrasi DB dan nol mutasi data**: seluruh data patokan November 2026, historis Jan–Okt 2026, serta Des 2026 di Supabase produksi tetap utuh tidak tersentuh.

@@ -99,6 +99,10 @@ export interface VhpCloudSyncBannerStatus {
   /** Status stream `receiving` tersendiri (null = belum pernah sinkron, error = gagal). */
   receivingStatus?: "ok" | "partial" | "error" | null;
   receivingLastSyncedAt?: string | null;
+  /** Jumlah baris inventory RCV To GL pada bulan aktif (0 berarti Accounting belum posting jtype=6 di VHP). */
+  receivingInventoryRows?: number | null;
+  /** Tanggal terakhir yang tercakup oleh baris RCV To GL pada bulan aktif (null bila 0 baris). */
+  receivingDateTo?: string | null;
 }
 
 /**
@@ -147,6 +151,8 @@ export function dataReminders(input: {
   };
   const revenueMissing = gap([...c.revenue, ...c.foJournal], from, vhpThrough);
   const rcvDay = printedDay(input.vhpCloudSync?.receivingLastSyncedAt);
+  const rcvRows = input.vhpCloudSync?.receivingInventoryRows;
+  const rcvDateTo = input.vhpCloudSync?.receivingDateTo;
   const receivingAutoSyncHealthy = Boolean(
     vhpAutoSyncActive &&
       (input.vhpCloudSync?.receivingStatus === undefined
@@ -156,10 +162,19 @@ export function dataReminders(input: {
           (input.vhpCloudSync.receivingLastSyncedAt === undefined ||
             (rcvDay !== null && rcvDay >= addDays(input.today, -1)))),
   );
+  // Bila stream receiving ok namun belum ada baris RCV To GL untuk bulan aktif (inventory_rows = 0)
+  // atau tanggal akhir GL tertinggal di belakang vhpThrough, jangan menyembunyikan celah Pembelian.
+  const receivingCoversPeriod =
+    rcvRows === undefined
+      ? true
+      : rcvRows !== null && rcvRows > 0 && (rcvDateTo == null || rcvDateTo >= vhpThrough);
+  const vhpPurchaseGap = gap(c.purchase, from, vhpThrough);
   const purchaseMissing = vhpAutoSyncActive
-    ? receivingAutoSyncHealthy && revenueMissing === null
+    ? receivingAutoSyncHealthy && receivingCoversPeriod && revenueMissing === null
       ? null
-      : gap(c.purchase, from, vhpThrough)
+      : vhpPurchaseGap && receivingAutoSyncHealthy && rcvRows === 0
+        ? `${vhpPurchaseGap} · menunggu RCV To GL`
+        : vhpPurchaseGap
     : [gap(c.purchase), purchaseReexport(c.purchase, input.today)].filter(Boolean).join(" · ") || null;
 
   const groups: { name: string; items: { label: string; missing: string | null }[] }[] = [
@@ -254,7 +269,7 @@ export function dataBanner(reminders: DataReminders | null) {
   const lm = reminders.lastMonth;
   if (lm) {
     const range = `${Number(lm.from.slice(8, 10))}–${compactDays([lm.to])}`;
-    return { tone: "red" as const, title: `Data ${lm.label} belum lengkap (${lm.missing}). Upload ulang ${range} dari VHP untuk angka resmi bulan lalu.`, items };
+    return { tone: "red" as const, title: `Data ${lm.label} belum lengkap (${lm.missing}). Periksa sinkronisasi VHP Cloud untuk periode ${range}.`, items };
   }
   if (reminders.vhpAutoSync?.active) {
     const vhpItems = reminders.groups
@@ -267,7 +282,7 @@ export function dataBanner(reminders: DataReminders | null) {
     }
     return null;
   }
-  if (items.length > 0) return { tone: "amber" as const, title: "Data belum lengkap. Yang belum diunggah:", items };
+  if (items.length > 0) return { tone: "amber" as const, title: "Data belum lengkap:", items };
   const month = reminders.through.slice(0, 7);
   const end = addDays(`${addDays(`${month}-28`, 4).slice(0, 7)}-01`, -1);
   const next = addDays(end, 1);
@@ -275,7 +290,7 @@ export function dataBanner(reminders: DataReminders | null) {
   const long = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"][Number(next.slice(5, 7)) - 1];
   return {
     tone: "amber" as const,
-    title: `Data ${name(month)} ${month.slice(0, 4)} masih sementara. Angka resmi setelah upload bulan lengkap (1–${compactDays([end])}) di awal ${long}.`,
+    title: `Data ${name(month)} ${month.slice(0, 4)} masih sementara. Angka resmi mengikuti sinkronisasi penuh VHP Cloud (1–${compactDays([end])}) di awal ${long}.`,
     items,
   };
 }

@@ -20,19 +20,18 @@ describe("visibleNavItems", () => {
   it("puts Knowledge Graph directly under Pengaturan for an admin who switched it on", () => {
     expect(hrefs({ isAdmin: true, showKnowledgeGraph: true })).toEqual([
       "/",
-      "/upload-mingguan",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
       "/pengaturan",
       "/knowledge-graph",
     ]);
+    expect(hrefs({ isAdmin: true, showKnowledgeGraph: true })).not.toContain("/upload-mingguan");
   });
 
   it("hides Knowledge Graph when the switch is off, leaving the rail as before", () => {
     expect(hrefs({ isAdmin: true, showKnowledgeGraph: false })).toEqual([
       "/",
-      "/upload-mingguan",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
@@ -43,13 +42,13 @@ describe("visibleNavItems", () => {
   it("still hides Pengaturan from staff, so Knowledge Graph closes the list when the browser has it on", () => {
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: true })).toEqual([
       "/",
-      "/upload-mingguan",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
       "/knowledge-graph",
     ]);
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: false })).not.toContain("/knowledge-graph");
+    expect(hrefs({ isAdmin: false, showKnowledgeGraph: false })).not.toContain("/upload-mingguan");
   });
 
   it("labels the new item the way the tooltip and screen readers show it", () => {

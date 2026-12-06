@@ -82,6 +82,11 @@ describe("proxy auth guard", () => {
     const authRes = await proxy(new NextRequest("http://localhost:3001/auth/callback"));
     expect(authRes.status).toBe(307);
     expect(new URL(authRes.headers.get("location")!).pathname).toBe("/login");
+
+    // Rute /upload-mingguan sudah dihapus; akses tanpa sesi tetap fail-closed dialihkan ke /login
+    const removedUploadRes = await proxy(new NextRequest("http://localhost:3001/upload-mingguan"));
+    expect(removedUploadRes.status).toBe(307);
+    expect(new URL(removedUploadRes.headers.get("location")!).pathname).toBe("/login");
   });
 
   it("passes through private /api/* routes when user session is valid", async () => {

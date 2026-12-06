@@ -101,10 +101,10 @@ const computeRangeByKey = cache(async (propertyId: string, start: string, end: s
             .order("id")
             .range(from, to),
         ),
-        fetchAll<PurchaseLine>((from, to) =>
+        fetchAll<PurchaseLine & { meeting_id?: string | null }>((from, to) =>
           supabase
             .from("weekly_purchase_lines")
-            .select("receive_date, supplier_name, art_no, description, unit, qty, amount", { count: "exact" })
+            .select("meeting_id, receive_date, supplier_name, art_no, description, unit, qty, amount", { count: "exact" })
             .eq("property_id", propertyId)
             .gte("receive_date", start)
             .lte("receive_date", end)
@@ -114,7 +114,19 @@ const computeRangeByKey = cache(async (propertyId: string, start: string, end: s
       ]);
       // numeric columns arrive as strings from PostgREST
       const sales = salesLines.map((l) => ({ ...l, qty: Number(l.qty), sales_amount: Number(l.sales_amount), coupon_amount: Number(l.coupon_amount) }));
-      const purchases = purchaseLines.map((l) => ({ ...l, qty: Number(l.qty), amount: Number(l.amount) }));
+      const vhpPurchaseMeetingIds = new Set(
+        meetings.filter((m) => m.purchase_filename?.startsWith("vhp_cloud_readonly:")).map((m) => m.id),
+      );
+      const purchases: PurchaseLine[] = purchaseLines.map((l) => ({
+        receive_date: l.receive_date,
+        supplier_name: l.supplier_name,
+        art_no: l.art_no,
+        description: l.description,
+        unit: l.unit,
+        qty: Number(l.qty),
+        amount: Number(l.amount),
+        ...(l.meeting_id && vhpPurchaseMeetingIds.has(l.meeting_id) ? { qty_is_doc_count: true } : {}),
+      }));
 
       // Uploads made since daily lines exist carry revenue_source; older ones have no lines.
       const salesCoverage = meetings.filter((m) => m.journal_filename).map((m) => ({ start: m.period_start, end: m.period_end }));
@@ -132,7 +144,7 @@ const computeRangeByKey = cache(async (propertyId: string, start: string, end: s
         purchaseLines: purchases,
         purchaseCoverage,
       });
-      if (purchaseCoverage.length === 0) report.purchase.notes.push("Belum ada baris pembelian harian. Unggah ulang file Pembelian VHP agar pembelian bisa dipilih per tanggal.");
+      if (purchaseCoverage.length === 0) report.purchase.notes.push("Belum ada baris pembelian harian dari VHP Cloud untuk rentang ini.");
       return { ...report, salesCoverage, purchaseCoverage };
     },
   });

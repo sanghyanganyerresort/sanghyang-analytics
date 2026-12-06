@@ -5,8 +5,8 @@ import { dayName } from "./day-series";
 export interface Need {
   title: string;
   detail: string;
-  href: string;
-  action: string;
+  href?: string;
+  action?: string;
 }
 
 const addDays = (iso: string, n: number) => {
@@ -42,11 +42,13 @@ export function needs(input: {
   const missing = banner?.items.map((i) => `${i.label} (${i.missing})`).join(", ");
   if (banner && (banner.tone === "red" || banner.items.length > 0)) {
     const autoSync = Boolean(input.reminders?.vhpAutoSync);
-    const need = {
-      title: banner.tone === "red" || autoSync ? banner.title : "Unggah data yang belum ada",
-      detail: missing || (autoSync ? "Periksa aliran otomatis VHP Cloud atau gunakan unggah manual." : "Unggah dari VHP."),
-      href: "/upload-mingguan",
-      action: autoSync ? "Unggah manual" : "Unggah",
+    const need: Need = {
+      title: banner.tone === "red" || autoSync ? banner.title : "Data VHP belum lengkap",
+      detail:
+        missing ||
+        (autoSync
+          ? "Data ditarik otomatis dari VHP Cloud. Pembelian menunggu Transfer Receiving to GL oleh Accounting."
+          : "Menunggu sinkronisasi otomatis VHP Cloud."),
     };
     if (banner.tone === "red") items.unshift(need);
     else items.push(need);
