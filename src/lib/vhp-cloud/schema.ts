@@ -241,6 +241,33 @@ export function computePayloadContentHash(payload: VhpCloudIngestPayload): strin
   return crypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
+/** Format angka ke tepat 2 desimal (konsisten dengan Decimal ROUND_HALF_UP di worker Python). */
+function formatFingerprintAmount(value: number | null | undefined): string {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num)) return "0.00";
+  const normalized = Object.is(num, -0) || Math.abs(num) < 0.0000005 ? 0 : num;
+  return normalized.toFixed(2);
+}
+
+/**
+ * Sidik jari SHA-256 deterministik atas total & per-departemen MTD fo-turnover (tanpa memaparkan nominal rupiah).
+ * Dipakai worker Python untuk mendeteksi perubahan angka VHP di bulan sebelumnya pada tanggal berapa pun.
+ */
+export function computeFoTurnoverFingerprint(fo: {
+  report_date: string;
+  grand_total_turnover?: { mtd_gross?: number; mtd_net?: number } | null;
+  departments_turnover: ReadonlyArray<{ dept_no: number | string; mtd_gross?: number; mtd_net?: number }>;
+}): string {
+  const reportDate = String(fo.report_date ?? "").trim();
+  const gtGross = formatFingerprintAmount(fo.grand_total_turnover?.mtd_gross);
+  const gtNet = formatFingerprintAmount(fo.grand_total_turnover?.mtd_net);
+  const depts = [...(fo.departments_turnover ?? [])]
+    .sort((a, b) => Number(a.dept_no) - Number(b.dept_no))
+    .map((d) => `${Number(d.dept_no)}:${formatFingerprintAmount(d.mtd_gross)}:${formatFingerprintAmount(d.mtd_net)}`)
+    .join(",");
+  return crypto.createHash("sha256").update(`${reportDate}|${gtGross}|${gtNet}|${depts}`).digest("hex");
+}
+
 /** Hash khusus stream receiving bila memiliki baris (dipakai idempotensi smart-pulse tanpa menulis ulang meeting penuh). */
 export function computeReceivingContentHash(payload: VhpCloudIngestPayload): string | null {
   const rcv = payload.streams.receiving;

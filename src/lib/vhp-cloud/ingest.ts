@@ -6,6 +6,7 @@ import { buildWeeklyComparison, type PreviousMeetingBaseline } from "@/lib/compa
 import { printedDay, supersededProvisional } from "@/lib/dashboard/data-status";
 import { NO_FILE } from "@/lib/dashboard/range-report";
 import {
+  computeFoTurnoverFingerprint,
   computeOperationalContentHash,
   computePayloadContentHash,
   computeReceivingContentHash,
@@ -308,21 +309,32 @@ async function upsertSyncStateRow(
   const effectivePeriodEnd = isHistoricalBackfill ? prevPeriodEnd : input.periodEnd;
   const effectiveContentHash = isHistoricalBackfill ? (row?.content_hash ?? input.contentHash) : input.contentHash;
   const existingSummary = row?.summary && typeof row.summary === "object" ? row.summary : {};
-  const preservedBackfill =
+  const existingBackfill =
     existingSummary.last_backfill && typeof existingSummary.last_backfill === "object"
-      ? { last_backfill: existingSummary.last_backfill }
-      : {};
+      ? (existingSummary.last_backfill as Record<string, unknown>)
+      : null;
+  const sameBackfillPeriod = Boolean(
+    existingBackfill &&
+      existingBackfill.period_start === input.periodStart &&
+      existingBackfill.period_end === input.periodEnd,
+  );
+  const nextBackfill: Record<string, unknown> = {
+    ...(sameBackfillPeriod ? existingBackfill : {}),
+    period_start: input.periodStart,
+    period_end: input.periodEnd,
+    synced_at: new Date().toISOString(),
+  };
+  if (typeof input.summary.receiving_hash === "string") {
+    nextBackfill.receiving_hash = input.summary.receiving_hash;
+  }
+  if (typeof input.summary.fo_fingerprint === "string") {
+    nextBackfill.fo_fingerprint = input.summary.fo_fingerprint;
+  }
+  const preservedBackfill = existingBackfill ? { last_backfill: existingBackfill } : {};
   const effectiveSummary = isHistoricalBackfill
     ? {
         ...existingSummary,
-        last_backfill: {
-          period_start: input.periodStart,
-          period_end: input.periodEnd,
-          synced_at: new Date().toISOString(),
-          ...(typeof input.summary.receiving_hash === "string"
-            ? { receiving_hash: input.summary.receiving_hash }
-            : {}),
-        },
+        last_backfill: nextBackfill,
       }
     : {
         ...preservedBackfill,
@@ -368,6 +380,9 @@ export async function ingestVhpCloudPayload(
   const contentHash = computePayloadContentHash(payload);
   const operationalHash = computeOperationalContentHash(payload);
   const receivingHash = computeReceivingContentHash(payload);
+  const foFingerprint = payload.streams.fo_turnover
+    ? computeFoTurnoverFingerprint(payload.streams.fo_turnover)
+    : null;
   const fetchedAt = payload.fetched_at ?? new Date().toISOString();
   const { period_start: periodStart, period_end: periodEnd, streams } = payload;
 
@@ -1020,8 +1035,8 @@ export async function ingestVhpCloudPayload(
             const safeToDelete = lineCounts
               .filter((r) => r.sales_cnt === 0 && r.purchase_cnt === 0)
               .map((r) => r.id);
-            const preservePurchaseOnly = mine.revenue
-              ? lineCounts.filter((r) => r.sales_cnt === 0 && r.purchase_cnt > 0).map((r) => r.id)
+            const preserveWithRemainingLines = mine.revenue
+              ? lineCounts.filter((r) => r.sales_cnt > 0 || r.purchase_cnt > 0).map((r) => r.id)
               : [];
 
             if (safeToDelete.length > 0) {
@@ -1032,14 +1047,14 @@ export async function ingestVhpCloudPayload(
               `;
               replacedMeetings = safeToDelete.length;
             }
-            if (preservePurchaseOnly.length > 0) {
+            if (preserveWithRemainingLines.length > 0) {
               await tx.$executeRaw`
                 DELETE FROM public.weekly_outlet_metrics
-                WHERE meeting_id = ANY(${preservePurchaseOnly}::uuid[])
+                WHERE meeting_id = ANY(${preserveWithRemainingLines}::uuid[])
               `;
               await tx.$executeRaw`
                 DELETE FROM public.weekly_outlet_items
-                WHERE meeting_id = ANY(${preservePurchaseOnly}::uuid[])
+                WHERE meeting_id = ANY(${preserveWithRemainingLines}::uuid[])
               `;
               await tx.$executeRaw`
                 UPDATE public.weekly_meetings
@@ -1047,14 +1062,14 @@ export async function ingestVhpCloudPayload(
                     revenue_source = NULL,
                     revenue_exported_at = NULL,
                     revenue_open_day = false,
-                    journal_filename = NULL,
-                    journal_exported_at = NULL,
-                    fo_journal_filename = NULL,
-                    fo_journal_exported_at = NULL,
+                    journal_filename = CASE WHEN ${mine.journal} THEN NULL ELSE journal_filename END,
+                    journal_exported_at = CASE WHEN ${mine.journal} THEN NULL ELSE journal_exported_at END,
+                    fo_journal_filename = CASE WHEN ${mine.foJournal} THEN NULL ELSE fo_journal_filename END,
+                    fo_journal_exported_at = CASE WHEN ${mine.foJournal} THEN NULL ELSE fo_journal_exported_at END,
                     total_revenue = 0,
                     purchase_to_revenue_pct = 0
                 WHERE property_id = ${propertyId}::uuid
-                  AND id = ANY(${preservePurchaseOnly}::uuid[])
+                  AND id = ANY(${preserveWithRemainingLines}::uuid[])
               `;
             }
           }
@@ -1076,6 +1091,7 @@ export async function ingestVhpCloudPayload(
               departments_count: foParsed.departments.length,
               revenue_open_day: foParsed.lastDayLodging === 0,
               warnings_count: foParsed.warnings.length,
+              ...(foFingerprint ? { fo_fingerprint: foFingerprint } : {}),
             },
           });
         }
@@ -1118,6 +1134,7 @@ export async function ingestVhpCloudPayload(
               covered_days: receivingTransformed.coveredDates.length,
               excluded_fixed_assets: receivingTransformed.excludedFixedAssets,
               reconciled: streams.receiving!.summary?.reconciled ?? null,
+              ...(receivingHash ? { receiving_hash: receivingHash } : {}),
             },
           });
         }
@@ -1175,6 +1192,15 @@ export async function ingestVhpCloudPayload(
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
         const effectiveReceivingHash = streams.receiving !== undefined ? receivingHash : prevReceivingHash;
+        const prevFoFingerprint =
+          typeof prevState[0]?.summary?.fo_fingerprint === "string"
+            ? prevState[0].summary.fo_fingerprint
+            : null;
+        const effectiveFoFingerprint = foFingerprint ?? prevFoFingerprint;
+        // Untuk backfill historis, hanya teruskan hash/fingerprint yang benar-benar berasal dari payload historis ini
+        // agar last_backfill bulan lalu tidak pernah tercemari hash milik head bulan berjalan.
+        const allSummaryReceivingHash = isHistoricalPeriod ? receivingHash : effectiveReceivingHash;
+        const allSummaryFoFingerprint = isHistoricalPeriod ? foFingerprint : effectiveFoFingerprint;
         const allUpsert = await upsertSyncStateRow(tx, {
           propertyId,
           stream: "all",
@@ -1189,7 +1215,8 @@ export async function ingestVhpCloudPayload(
             counts,
             latest_audit_date: nextLatestAudit,
             operational_hash: effectiveOperationalHash,
-            receiving_hash: effectiveReceivingHash,
+            receiving_hash: allSummaryReceivingHash,
+            ...(allSummaryFoFingerprint ? { fo_fingerprint: allSummaryFoFingerprint } : {}),
             warnings,
           },
           error: null,

@@ -641,6 +641,106 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
       "vhp_cloud_readonly:receiving:2026-12-01_2026-12-03",
       "purchase_filename wajib merekam tanggal akhir RCV To GL aktual agar celah 4-5 Des tidak tersembunyi",
     );
+
+    // 17. Regresi (tanpa kunci tutup buku di aplikasi): revisi historis fo-turnover + receiving bulan lalu (Nov)
+    //     setelah head sudah di bulan baru (Des) wajib memperbarui angka Nov tanpa duplikat, menyimpan fo_fingerprint
+    //     + receiving_hash di last_backfill, menjaga periodEnd tetap di Des, serta melestarikan fo_fingerprint saat
+    //     receiving-only check bulan lalu berjalan sesudahnya.
+    const novPostCloseAdjustment = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: decPartialTailRes.version,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-15",
+      fetched_at: "2026-12-15T08:00:00Z",
+      streams: {
+        fo_turnover: {
+          report_date: "2026-11-30",
+          grand_total_turnover: { day_net: 7_682_102, day_gross: 9_295_343, mtd_net: 840_000_000, mtd_gross: 1_016_400_000 },
+          departments_turnover: [
+            { dept_no: 0, name: "Front Office", day_net: 2_828_961, day_gross: 3_423_043, mtd_net: 278_937_309, mtd_gross: 337_514_140 },
+            { dept_no: 3, name: "d'Bar Karaoke & DBC", day_net: 1_462_810, day_gross: 1_770_000, mtd_net: 288_766_109, mtd_gross: 349_407_000 },
+            { dept_no: 1, name: "d'Bistro", day_net: 3_390_331, day_gross: 4_102_300, mtd_net: 272_296_582, mtd_gross: 329_478_860 },
+          ],
+        },
+        pos_journal: {
+          date_from: "2026-11-01",
+          date_to: "2026-11-30",
+          items: [
+            { tx_date: "2026-11-10", dept_no: 3, department: "d'Bar Karaoke & DBC", bill_no: "66001", art_no: "6805", qty: 1, description: "CR 12 PACKAGE", amount: 4_392_000, category: "Beverage" },
+          ],
+          cancellations: [],
+        },
+        fo_journal: {
+          date_from: "2026-11-01",
+          date_to: "2026-11-30",
+          items: [
+            { tx_date: "2026-11-10", dept_no: 0, department: "Front Office", room_no: "101", bill_no: "79001", art_no: "100", qty: 1, description: "Lodging (Room Revenue) Penyesuaian", amount: 6_543_137, segment: "FIT-TA" },
+          ],
+          cancellations: [],
+        },
+        receiving: {
+          date_from: "2026-11-01",
+          date_to: "2026-11-30",
+          summary: { reconciled: true, total_debit: 335_000_000, total_credit: 335_000_000, line_count: 1, journal_count: 1 },
+          items: [
+            { receive_date: "2026-11-12", art_no: "1100005", description: "Ayam Fillet Penyesuaian", unit: "Kg", qty: 100, value: 335_000_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+      },
+    });
+    const novAdjRes = await ingestVhpCloudPayload(novPostCloseAdjustment, propertyId, db);
+    assert.equal(novAdjRes.ok, true);
+    if (!novAdjRes.ok) return;
+
+    const novMeetingsAfterAdj = await db.$queryRaw<{ total_revenue: string; total_purchase: string }[]>`
+      SELECT total_revenue::text, total_purchase::text
+      FROM public.weekly_meetings
+      WHERE property_id = ${propertyId}::uuid
+        AND period_start = '2026-11-01'::date
+        AND period_end = '2026-11-30'::date
+    `;
+    assert.equal(novMeetingsAfterAdj.length, 1, "revisi bulan lalu tidak boleh menggandakan baris weekly_meetings");
+    assert.equal(Number(novMeetingsAfterAdj[0].total_revenue), 1_016_400_000, "revenue bulan lalu wajib mengikuti penyesuaian VHP");
+    assert.equal(Number(novMeetingsAfterAdj[0].total_purchase), 335_000_000, "purchase bulan lalu wajib mengikuti penyesuaian VHP");
+
+    const ovAfterAdj = await getVhpCloudSyncOverview(propertyId, db);
+    assert.equal(ovAfterAdj.periodEnd, "2026-12-05", "revisi bulan lalu tetap menjaga periodEnd bulan aktif monotonik");
+    const foBf = (ovAfterAdj.streams["fo-turnover"]?.summary as Record<string, unknown> | undefined)?.last_backfill as
+      | Record<string, unknown>
+      | undefined;
+    assert.equal(typeof foBf?.fo_fingerprint, "string", "last_backfill fo-turnover wajib menyimpan fo_fingerprint");
+    assert.equal((foBf?.fo_fingerprint as string).length, 64);
+
+    // Pemeriksaan receiving-only bulan lalu sesudahnya tidak boleh menghapus fo_fingerprint di last_backfill milik 'all'.
+    const novRcvOnlyCheck = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: novAdjRes.version,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-15",
+      fetched_at: "2026-12-15T14:00:00Z",
+      streams: {
+        receiving: novPostCloseAdjustment.streams.receiving,
+      },
+    });
+    const novRcvCheckRes = await ingestVhpCloudPayload(novRcvOnlyCheck, propertyId, db);
+    assert.equal(novRcvCheckRes.ok, true);
+    if (!novRcvCheckRes.ok) return;
+    assert.equal(novRcvCheckRes.meetingId, null, "receiving identik tetap idempoten (0 tulis operasional)");
+    const allRowAfterAdjCheck = await db.$queryRaw<{ summary: Record<string, unknown> }[]>`
+      SELECT summary FROM public.vhp_cloud_sync_state WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    const allBf = allRowAfterAdjCheck[0].summary.last_backfill as Record<string, unknown> | undefined;
+    assert.equal(
+      allBf?.fo_fingerprint,
+      foBf?.fo_fingerprint,
+      "receiving-only backfill pada periode sama wajib melestarikan fo_fingerprint di last_backfill",
+    );
   } finally {
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }

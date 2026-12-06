@@ -510,63 +510,306 @@ def test_enrich_fo_segments_prefers_reservation_segment_over_bill_segment() -> N
     assert rows[2]["segment"] == "WALK IN", "Bill tanpa resnr (0) jatuh ke bill.segmentcode"
 
 
-def test_worker_previous_month_grace_window_receiving_detection() -> None:
+def test_worker_previous_month_reconciliation_has_no_book_closing_lock() -> None:
     worker = _load_worker_module()
 
-    # Pada tanggal 2-7 bulan baru tanpa backfill bulan lalu -> wajib cek receiving bulan sebelumnya
-    assert worker._previous_month_window("2027-01-03") == ("2026-12-01", "2026-12-31")
+    assert worker._previous_month_window("2027-01-15") == ("2026-12-01", "2026-12-31")
     assert worker._previous_month_window("2026-03-05") == ("2026-02-01", "2026-02-28")
+
+    # Tidak ada kunci tutup buku hari ke-5: pada 15 Januari 2027 (atau 6 Des 2026) bulan lalu tetap diperiksa
+    # bila penyesuaian di VHP terjadi setelah bulan lewat (asal >= 2026-11-01 agar Jan-Okt ekspor lama utuh).
     assert (
-        worker._should_check_prev_month_receiving(
-            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2027-01-02", "summary": {}}}},
-            resolved_to="2027-01-03",
-            requested_streams=["fo-turnover", "receiving", "occupancy"],
-            now_utc=worker.datetime(2027, 1, 4, 8, 0, tzinfo=worker.UTC),
+        worker._should_reconcile_prev_month(
+            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2027-01-14", "summary": {}}}},
+            resolved_to="2027-01-14",
+            requested_streams=["fo-turnover", "pos-journal", "fo-journal", "receiving", "occupancy"],
+            now_utc=worker.datetime(2027, 1, 15, 8, 0, tzinfo=worker.UTC),
         )
         is True
     )
-    # Bila backfill bulan lalu baru saja diperiksa < 6 jam lalu -> tidak perlu ditarik ulang tiap 15 menit
     assert (
-        worker._should_check_prev_month_receiving(
+        worker._should_reconcile_prev_month(
+            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2026-12-05", "summary": {}}}},
+            resolved_to="2026-12-05",
+            requested_streams=["fo-turnover", "receiving", "occupancy"],
+            now_utc=worker.datetime(2026, 12, 6, 9, 0, tzinfo=worker.UTC),
+        )
+        is True
+    )
+
+    # Bulan sebelum 2026-11-01 (ekspor manual Jan-Okt 2026) tidak pernah disentuh sinkronisasi otomatis.
+    assert (
+        worker._should_reconcile_prev_month(
+            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2026-11-15", "summary": {}}}},
+            resolved_to="2026-11-15",
+            requested_streams=["fo-turnover", "receiving", "occupancy"],
+            now_utc=worker.datetime(2026, 11, 16, 8, 0, tzinfo=worker.UTC),
+        )
+        is False
+    )
+
+    # Bila bulan lalu baru saja diperiksa < 6 jam lalu -> tidak perlu ditarik ulang tiap 15 menit.
+    assert (
+        worker._should_reconcile_prev_month(
             status_body={
                 "ok": True,
                 "streams": {
                     "receiving": {
-                        "periodEnd": "2027-01-02",
+                        "periodEnd": "2027-01-14",
                         "summary": {
                             "last_backfill": {
                                 "period_start": "2026-12-01",
                                 "period_end": "2026-12-31",
-                                "synced_at": "2027-01-04T06:00:00.000Z",
+                                "synced_at": "2027-01-15T06:00:00.000Z",
                             }
                         },
                     }
                 },
             },
-            resolved_to="2027-01-03",
+            resolved_to="2027-01-14",
             requested_streams=["fo-turnover", "receiving", "occupancy"],
-            now_utc=worker.datetime(2027, 1, 4, 8, 0, tzinfo=worker.UTC),
+            now_utc=worker.datetime(2027, 1, 15, 8, 0, tzinfo=worker.UTC),
         )
         is False
     )
-    # Lewat hari ke-5 bulan baru (LAST_MONTH_GRACE_DAYS = 5, mis. 6 Des terhadap patokan Nov) -> bulan lalu terkunci
+
+    # Setelah >= 6 jam pada 15 Januari -> pemeriksaan ulang berjalan lagi agar revisi VHP Desember langsung masuk.
     assert (
-        worker._should_check_prev_month_receiving(
-            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2026-12-05", "summary": {}}}},
-            resolved_to="2026-12-05",
-            business_date="2026-12-06",
+        worker._should_reconcile_prev_month(
+            status_body={
+                "ok": True,
+                "streams": {
+                    "receiving": {
+                        "periodEnd": "2027-01-14",
+                        "summary": {
+                            "last_backfill": {
+                                "period_start": "2026-12-01",
+                                "period_end": "2026-12-31",
+                                "synced_at": "2027-01-15T01:00:00.000Z",
+                            }
+                        },
+                    }
+                },
+            },
+            resolved_to="2027-01-14",
             requested_streams=["fo-turnover", "receiving", "occupancy"],
-            now_utc=worker.datetime(2026, 12, 6, 9, 0, tzinfo=worker.UTC),
+            now_utc=worker.datetime(2027, 1, 15, 8, 0, tzinfo=worker.UTC),
         )
-        is False
+        is True
     )
-    # Lewat hari ke-7 bulan baru -> tidak perlu cek bulan sebelumnya lagi
-    assert (
-        worker._should_check_prev_month_receiving(
-            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2027-01-08", "summary": {}}}},
-            resolved_to="2027-01-08",
-            requested_streams=["fo-turnover", "receiving", "occupancy"],
-            now_utc=worker.datetime(2027, 1, 9, 8, 0, tzinfo=worker.UTC),
-        )
-        is False
+
+    # Fingerprint fo-turnover peka terhadap koreksi sekecil Rp 1 pada departemen mana pun tanpa memaparkan nominal.
+    fo_a = {
+        "report_date": "2026-12-31",
+        "grand_total_turnover": {"mtd_gross": 1000000000.0, "mtd_net": 826446281.0},
+        "departments_turnover": [
+            {"dept_no": 4, "mtd_gross": 150000000.0, "mtd_net": 123966942.0},
+            {"dept_no": 0, "mtd_gross": 350000000.0, "mtd_net": 289256198.0},
+        ],
+    }
+    fo_b = {
+        "report_date": "2026-12-31",
+        "grand_total_turnover": {"mtd_gross": 1000000001.0, "mtd_net": 826446282.0},
+        "departments_turnover": [
+            {"dept_no": 0, "mtd_gross": 350000001.0, "mtd_net": 289256199.0},
+            {"dept_no": 4, "mtd_gross": 150000000.0, "mtd_net": 123966942.0},
+        ],
+    }
+    fp_a = worker._compute_fo_turnover_fingerprint(fo_a)
+    fp_b = worker._compute_fo_turnover_fingerprint(fo_b)
+    assert fp_a == "ca115592048e7e92334c9d441f28d381175fff7fe41886d7081a8b104865d1e1"
+    assert len(fp_a) == 64
+    assert fp_a != fp_b
+    assert "1000000000" not in fp_a
+
+
+def test_worker_jan15_detects_december_vhp_adjustment_and_triggers_full_reconcile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulasi 15 Jan 2027: revisi fo-turnover Des 2026 di VHP memicu full reconcile 4 stream tanpa kunci tutup buku."""
+    worker = _load_worker_module()
+
+    class _DummyConn:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(worker, "load_settings", lambda: type("S", (), {"db_path": ":memory:", "env_file": None})())
+    monkeypatch.setattr(worker, "_ensure_metadata_catalog", lambda _s: None)
+    monkeypatch.setattr(worker, "connect_db", lambda _p: _DummyConn())
+    monkeypatch.setattr(worker, "_utc_now", lambda: worker.datetime(2027, 1, 15, 8, 0, tzinfo=worker.UTC))
+    monkeypatch.setattr(
+        worker,
+        "_resolve_default_window",
+        lambda _c, _s, _df, _dt, cloud_retries=3: ("2027-01-15", "2027-01-01", "2027-01-14"),
     )
+
+    fo_dec_old = {
+        "report_date": "2026-12-31",
+        "grand_total_turnover": {"day_net": 1000, "day_gross": 1210, "mtd_net": 800_000_000, "mtd_gross": 968_000_000},
+        "departments_turnover": [
+            {"dept_no": 0, "name": "Front Office", "day_net": 1000, "day_gross": 1210, "mtd_net": 800_000_000, "mtd_gross": 968_000_000},
+        ],
+    }
+    fo_dec_revised = {
+        "report_date": "2026-12-31",
+        "grand_total_turnover": {"day_net": 1000, "day_gross": 1210, "mtd_net": 805_000_000, "mtd_gross": 974_050_000},
+        "departments_turnover": [
+            {"dept_no": 0, "name": "Front Office", "day_net": 1000, "day_gross": 1210, "mtd_net": 805_000_000, "mtd_gross": 974_050_000},
+        ],
+    }
+    old_fp = worker._compute_fo_turnover_fingerprint(fo_dec_old)
+
+    posted_payloads: list[dict[str, object]] = []
+
+    def _fake_http(*, url: str, method: str, bearer_secret: str, payload: dict[str, object] | None = None, **_kw: object) -> tuple[int, dict[str, object]]:
+        if method == "GET":
+            return 200, {
+                "ok": True,
+                "version": 12,
+                "streams": {
+                    "fo-turnover": {
+                        "status": "ok",
+                        "periodEnd": "2027-01-14",
+                        "summary": {
+                            "revenue_open_day": False,
+                            "last_backfill": {
+                                "period_start": "2026-12-01",
+                                "period_end": "2026-12-31",
+                                "synced_at": "2027-01-14T10:00:00.000Z",
+                                "fo_fingerprint": old_fp,
+                            },
+                        },
+                    },
+                    "pos-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                    "fo-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                    "receiving": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                },
+            }
+        assert payload is not None
+        posted_payloads.append(payload)
+        return 200, {"ok": True, "version": 12 + len(posted_payloads)}
+
+    monkeypatch.setattr(worker, "_http_json_request", _fake_http)
+    monkeypatch.setattr(worker, "fetch_cloud_fo_turnover", lambda _c, _s, report_date: fo_dec_revised)
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_pos_journal",
+        lambda _c, _s, **kw: {"date_from": kw["date_from"], "date_to": kw["date_to"], "items": [], "cancellations": []},
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_fo_journal",
+        lambda _c, _s, **kw: {"date_from": kw["date_from"], "date_to": kw["date_to"], "items": [], "cancellations": []},
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_receiving_gl",
+        lambda _c, _s, **kw: {"date_from": kw["date_from"], "date_to": kw["date_to"], "summary": {"reconciled": True}, "items": []},
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_occupancy_snapshot",
+        lambda _c, _s, **_kw: {
+            "pii_masked": True,
+            "business_date": "2027-01-15",
+            "summary": {"total_rooms_registered": 80, "sleeping_rooms": 61, "room_categories": 8, "active_reservations": 10, "in_house": 5, "reserved_future": 5},
+        },
+    )
+
+    monkeypatch.setenv("VHP_INGEST_SECRET", "test-secret-123456")
+    args = worker.build_arg_parser().parse_args(
+        ["--smart-incremental", "--target-url", "https://example.test/api/ingest/vhp-cloud"]
+    )
+    results = worker.run_sync_cycle(args)
+    assert len(results) == 2
+    assert results[0]["mode"] == "smart_pulse"
+    assert results[1]["mode"] == "prev_month_full_reconcile"
+    assert results[1]["period_start"] == "2026-12-01"
+    assert results[1]["period_end"] == "2026-12-31"
+    assert set(results[1]["streams"]) == {"fo_turnover", "pos_journal", "fo_journal", "receiving"}
+    assert posted_payloads[1]["expected_version"] == 13
+
+
+def test_worker_jan15_unchanged_december_fo_uses_lightweight_receiving_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bila fo-turnover Des 2026 sama persis dengan sidik jari tersimpan, hanya receiving ringan yang dipanggil."""
+    worker = _load_worker_module()
+
+    class _DummyConn:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(worker, "load_settings", lambda: type("S", (), {"db_path": ":memory:", "env_file": None})())
+    monkeypatch.setattr(worker, "_ensure_metadata_catalog", lambda _s: None)
+    monkeypatch.setattr(worker, "connect_db", lambda _p: _DummyConn())
+    monkeypatch.setattr(worker, "_utc_now", lambda: worker.datetime(2027, 1, 15, 8, 0, tzinfo=worker.UTC))
+    monkeypatch.setattr(
+        worker,
+        "_resolve_default_window",
+        lambda _c, _s, _df, _dt, cloud_retries=3: ("2027-01-15", "2027-01-01", "2027-01-14"),
+    )
+
+    fo_dec = {
+        "report_date": "2026-12-31",
+        "grand_total_turnover": {"day_net": 1000, "day_gross": 1210, "mtd_net": 800_000_000, "mtd_gross": 968_000_000},
+        "departments_turnover": [
+            {"dept_no": 0, "name": "Front Office", "day_net": 1000, "day_gross": 1210, "mtd_net": 800_000_000, "mtd_gross": 968_000_000},
+        ],
+    }
+    same_fp = worker._compute_fo_turnover_fingerprint(fo_dec)
+    pos_called = {"count": 0}
+
+    def _fake_http(*, url: str, method: str, bearer_secret: str, payload: dict[str, object] | None = None, **_kw: object) -> tuple[int, dict[str, object]]:
+        if method == "GET":
+            return 200, {
+                "ok": True,
+                "version": 20,
+                "streams": {
+                    "fo-turnover": {
+                        "status": "ok",
+                        "periodEnd": "2027-01-14",
+                        "summary": {
+                            "revenue_open_day": False,
+                            "last_backfill": {
+                                "period_start": "2026-12-01",
+                                "period_end": "2026-12-31",
+                                "synced_at": "2027-01-14T10:00:00.000Z",
+                                "fo_fingerprint": same_fp,
+                            },
+                        },
+                    },
+                    "pos-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                    "fo-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                    "receiving": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                },
+            }
+        return 200, {"ok": True, "version": 21}
+
+    monkeypatch.setattr(worker, "_http_json_request", _fake_http)
+    monkeypatch.setattr(worker, "fetch_cloud_fo_turnover", lambda _c, _s, report_date: fo_dec)
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_pos_journal",
+        lambda *_a, **_kw: pos_called.__setitem__("count", pos_called["count"] + 1) or {},
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_receiving_gl",
+        lambda _c, _s, **kw: {"date_from": kw["date_from"], "date_to": kw["date_to"], "summary": {"reconciled": True}, "items": []},
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_occupancy_snapshot",
+        lambda _c, _s, **_kw: {
+            "pii_masked": True,
+            "business_date": "2027-01-15",
+            "summary": {"total_rooms_registered": 80, "sleeping_rooms": 61, "room_categories": 8, "active_reservations": 10, "in_house": 5, "reserved_future": 5},
+        },
+    )
+
+    monkeypatch.setenv("VHP_INGEST_SECRET", "test-secret-123456")
+    args = worker.build_arg_parser().parse_args(
+        ["--smart-incremental", "--target-url", "https://example.test/api/ingest/vhp-cloud"]
+    )
+    results = worker.run_sync_cycle(args)
+    assert len(results) == 2
+    assert results[1]["mode"] == "prev_month_receiving_reconcile"
+    assert results[1]["streams"] == ["receiving"]
+    assert pos_called["count"] == 0, "pos-journal tidak boleh ditarik saat fo-turnover bulan lalu tidak berubah"

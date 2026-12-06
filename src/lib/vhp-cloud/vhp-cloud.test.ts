@@ -5,6 +5,7 @@ import { parseFoJournal } from "@/lib/sales/fo-journal-parser";
 import { parseClosedReceiving } from "@/lib/parsers/closed-receiving";
 import { articleGroup } from "@/lib/dashboard/purchase-groups";
 import {
+  computeFoTurnoverFingerprint,
   computePayloadContentHash,
   posJournalStreamSchema,
   vhpCloudIngestPayloadSchema,
@@ -338,5 +339,38 @@ describe("rekonsiliasi 1:1 transformasi VHP Cloud terhadap parser ekspor eksisti
       resolveReceivingDateTo({ date_to: "2026-12-05", max_receive_date: "2026-12-03" }, 0),
     ).toBeNull();
     expect(resolveReceivingDateTo(null, 10)).toBeNull();
+  });
+
+  it("computeFoTurnoverFingerprint: menghasilkan SHA-256 identik lintas TS-Python, invarian urutan departemen, peka Rp 1, bebas rupiah", () => {
+    const fpA = computeFoTurnoverFingerprint({
+      report_date: "2026-12-31",
+      grand_total_turnover: { mtd_net: 826_446_281, mtd_gross: 1_000_000_000 },
+      departments_turnover: [
+        { dept_no: 4, mtd_net: 123_966_942, mtd_gross: 150_000_000 },
+        { dept_no: 0, mtd_net: 289_256_198, mtd_gross: 350_000_000 },
+      ],
+    });
+    expect(fpA).toBe("ca115592048e7e92334c9d441f28d381175fff7fe41886d7081a8b104865d1e1");
+    expect(fpA).not.toContain("1000000000");
+
+    const fpReordered = computeFoTurnoverFingerprint({
+      report_date: "2026-12-31",
+      grand_total_turnover: { mtd_net: 826_446_281, mtd_gross: 1_000_000_000 },
+      departments_turnover: [
+        { dept_no: 0, mtd_net: 289_256_198, mtd_gross: 350_000_000 },
+        { dept_no: 4, mtd_net: 123_966_942, mtd_gross: 150_000_000 },
+      ],
+    });
+    expect(fpReordered).toBe(fpA);
+
+    const fpChanged = computeFoTurnoverFingerprint({
+      report_date: "2026-12-31",
+      grand_total_turnover: { mtd_net: 826_446_282, mtd_gross: 1_000_000_001 },
+      departments_turnover: [
+        { dept_no: 0, mtd_net: 289_256_199, mtd_gross: 350_000_001 },
+        { dept_no: 4, mtd_net: 123_966_942, mtd_gross: 150_000_000 },
+      ],
+    });
+    expect(fpChanged).not.toBe(fpA);
   });
 });
