@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-05T16:21:59.076Z",
+  "observedAt": "2026-12-06T16:46:27.328Z",
   "checkInWeekday": "2026-12-08",
   "checkInWeekend": "2026-12-12",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-05 23:20 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-06 23:43 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -151,10 +151,10 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 690525,
+            "price": 742500,
             "breakfastIncluded": false,
-            "ratePlan": "Early Bird Deal",
-            "ratePlanId": "WEC628ROO",
+            "ratePlan": "Room Only",
+            "ratePlanId": "ROO",
             "mealPlanCode": null,
             "roomsLeft": 3,
             "unavailableReason": null,
@@ -179,10 +179,10 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 940500,
+            "price": 960300,
             "breakfastIncluded": true,
-            "ratePlan": "Early Bird Deal",
-            "ratePlanId": "WEC628BAR",
+            "ratePlan": "Exclusive Weekend Offer",
+            "ratePlanId": "ISQ903BAR",
             "mealPlanCode": null,
             "roomsLeft": 1,
             "unavailableReason": null,
@@ -207,10 +207,10 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 1504800,
+            "price": 1536480,
             "breakfastIncluded": true,
-            "ratePlan": "Early Bird Deal",
-            "ratePlanId": "WEC628BAR",
+            "ratePlan": "Exclusive Weekend Offer",
+            "ratePlanId": "ISQ903BAR",
             "mealPlanCode": null,
             "roomsLeft": 1,
             "unavailableReason": null,
@@ -286,12 +286,12 @@
       "bookUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA",
       "rooms": [
         {
-          "roomName": "Boutique Suite",
-          "engineRoomName": "BOUTIQUE SUITE",
+          "roomName": "Samudra Pasifik (3 Bedroom)",
+          "engineRoomName": "SAMUDRA PASIFIK",
           "weekday": {
             "checkIn": "2026-12-08",
             "checkOut": "2026-12-09",
-            "price": 1099000,
+            "price": 2999000,
             "breakfastIncluded": true,
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
@@ -303,19 +303,19 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 1099000,
+            "price": 2999000,
             "breakfastIncluded": true,
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 5,
+            "roomsLeft": 2,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-12&checkout=2026-12-13&adults=2"
           }
         },
         {
-          "roomName": "Samudra Pasifik (3 Bedroom)",
-          "engineRoomName": "SAMUDRA PASIFIK",
+          "roomName": "Boutique Suite",
+          "engineRoomName": "BOUTIQUE SUITE",
           "weekday": {
             "checkIn": "2026-12-08",
             "checkOut": "2026-12-09",
@@ -331,12 +331,12 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 2999000,
+            "price": 1099000,
             "breakfastIncluded": true,
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 2,
+            "roomsLeft": 4,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-12&checkout=2026-12-13&adults=2"
           }

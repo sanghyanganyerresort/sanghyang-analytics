@@ -5,7 +5,7 @@
   "sourceLabel": "Situs resmi sanghyang.com/book",
   "sourceMethod": "Booking engine resmi hotel (Exely) lewat Exely Connect Search API kanal metasearch hotel: harga per malam termasuk pajak, rate plan termurah per tipe kamar, tanpa diskon member",
   "bookUrl": "https://sanghyang.com/book",
-  "observedAt": "2026-12-05T16:21:58.392Z",
+  "observedAt": "2026-12-06T16:46:26.878Z",
   "request": {
     "api": "Exely Connect Search API",
     "contentPath": "/api/content/v1/properties/{EXELY_PROPERTY_ID}?languageCode=en",
@@ -15,7 +15,7 @@
     "nights": 1,
     "checkInWeekday": "2026-12-08",
     "checkInWeekend": "2026-12-12",
-    "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-05 23:20 WIB)"
+    "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-06 23:43 WIB)"
   },
   "hotels": [
     {
@@ -92,7 +92,7 @@
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
-            "roomsLeft": 4,
+            "roomsLeft": 3,
             "unavailableReason": null,
             "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004759&tl-offer=10005437&tl-nights=1&tl-date=2026-12-08"
           },
