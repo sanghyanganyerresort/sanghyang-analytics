@@ -294,7 +294,7 @@ def test_worker_preserves_fractional_qty_and_computes_receiving_unit_price() -> 
     assert rcv["items"][1]["unit_price"] == 15000.0
 
 
-def test_reconcile_fo_journal_with_umsatz_catches_backdated_adjustments() -> None:
+def test_reconcile_fo_journal_with_umsatz_recovers_backdated_bill_line_room_and_bill_no() -> None:
     from vhp_linux.cloud_client import _reconcile_fo_journal_with_umsatz
 
     items = [
@@ -302,12 +302,25 @@ def test_reconcile_fo_journal_with_umsatz_catches_backdated_adjustments() -> Non
             "tx_date": "2026-11-02",
             "dept_no": 0,
             "department": "Front Office",
+            "room_no": "115",
+            "bill_no": "78969",
+            "art_no": "100",
+            "qty": 1,
+            "description": "Lodging (Room Revenue)",
+            "amount": 1048000.0,
+            "tx_time": "07:59",
+            "operator_id": "$$",
+        },
+        {
+            "tx_date": "2026-11-02",
+            "dept_no": 0,
+            "department": "Front Office",
             "room_no": "101",
             "bill_no": "78973",
             "art_no": "100",
-            "qty": 22,
+            "qty": 21,
             "description": "Lodging (Room Revenue)",
-            "amount": 8474815.0,
+            "amount": 7426815.0,
             "tx_time": "07:59",
             "operator_id": "$$",
         },
@@ -344,13 +357,45 @@ def test_reconcile_fo_journal_with_umsatz_catches_backdated_adjustments() -> Non
     def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for key, proc, params in calls:
-            assert proc == "read-umsatzbl.p"
-            if params["datum"] == "2026-11-02" and params["artNo"] == 100:
-                out[key] = {"t-umsatz": [{"datum": "2026-11-02", "departement": 0, "artnr": 100, "anzahl": 21, "betrag": 7774815.0}]}
-            elif params["datum"] == "2026-11-03" and params["artNo"] == 100:
-                out[key] = {"t-umsatz": [{"datum": "2026-11-03", "departement": 0, "artnr": 100, "anzahl": 10, "betrag": 5477014.0}]}
+            if proc == "read-umsatzbl.p":
+                if params["datum"] == "2026-11-02" and params["artNo"] == 100:
+                    out[key] = {"t-umsatz": [{"datum": "2026-11-02", "departement": 0, "artnr": 100, "anzahl": 21, "betrag": 7774815.0}]}
+                elif params["datum"] == "2026-11-03" and params["artNo"] == 100:
+                    out[key] = {"t-umsatz": [{"datum": "2026-11-03", "departement": 0, "artnr": 100, "anzahl": 10, "betrag": 5477014.0}]}
+                else:
+                    out[key] = {"t-umsatz": []}
+            elif proc == "read-bill-linebl.p":
+                if params["rechNo"] == 78969:
+                    out[key] = {
+                        "t-bill-line": [
+                            {
+                                "bill-datum": "2026-11-02",
+                                "sysdate": "2026-11-02",
+                                "zinr": "115",
+                                "rechnr": 78969,
+                                "artnr": 100,
+                                "anzahl": 1,
+                                "bezeich": "Lodging (Room Revenue)",
+                                "betrag": 1048000.0,
+                                "departement": 0,
+                            },
+                            {
+                                "bill-datum": "2026-11-02",
+                                "sysdate": "2026-11-04",
+                                "zinr": "101",
+                                "rechnr": 78969,
+                                "artnr": 100,
+                                "anzahl": -1,
+                                "bezeich": "Lodging (Room Revenue)",
+                                "betrag": -700000.0,
+                                "departement": 0,
+                            },
+                        ]
+                    }
+                else:
+                    out[key] = {"t-bill-line": []}
             else:
-                out[key] = {"t-umsatz": []}
+                raise AssertionError(f"Prosedur tidak terduga: {proc}")
         return out
 
     with patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch):
@@ -372,4 +417,145 @@ def test_reconcile_fo_journal_with_umsatz_catches_backdated_adjustments() -> Non
     assert adj["qty"] == -1
     assert adj["amount"] == -700000.0
     assert adj["description"] == "Lodging (Room Revenue)"
-    assert adj["room_no"] == ""
+    assert adj["room_no"] == "101", "Wajib memulihkan room_no asli dari read-bill-linebl.p"
+    assert adj["bill_no"] == "78969", "Wajib memulihkan bill_no asli agar segmen tamu ikut terisi"
+
+
+def test_reconcile_fo_journal_with_umsatz_falls_back_when_no_backdated_bill_line() -> None:
+    from vhp_linux.cloud_client import _reconcile_fo_journal_with_umsatz
+
+    items = [
+        {
+            "tx_date": "2026-11-02",
+            "dept_no": 0,
+            "department": "Front Office",
+            "room_no": "101",
+            "bill_no": "78973",
+            "art_no": "100",
+            "qty": 1,
+            "description": "Lodging (Room Revenue)",
+            "amount": 1000000.0,
+            "tx_time": "07:59",
+            "operator_id": "$$",
+        },
+    ]
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, _params in calls:
+            if proc == "read-umsatzbl.p":
+                out[key] = {"t-umsatz": [{"datum": "2026-11-02", "departement": 0, "artnr": 100, "anzahl": 1, "betrag": 800000.0}]}
+            elif proc == "read-bill-linebl.p":
+                out[key] = {"t-bill-line": []}
+        return out
+
+    with patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch):
+        adjustments = _reconcile_fo_journal_with_umsatz(
+            None,
+            None,
+            dates=["2026-11-02"],
+            items=items,
+            cancellations=[],
+            dept_map={0: "Front Office"},
+        )
+
+    assert len(adjustments) == 1
+    assert adjustments[0]["amount"] == -200000.0
+    assert adjustments[0]["room_no"] == ""
+
+
+def test_enrich_fo_segments_prefers_reservation_segment_over_bill_segment() -> None:
+    from vhp_linux.cloud_client import _enrich_fo_segments
+
+    rows = [
+        {"dept_no": 0, "art_no": "100", "bill_no": "79191", "description": "Lodging (Room Revenue)"},
+        {"dept_no": 0, "art_no": "100", "bill_no": "78967", "description": "Lodging (Room Revenue)"},
+        {"dept_no": 0, "art_no": "114", "bill_no": "79999", "description": "Non-stay bill"},
+    ]
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, params in calls:
+            if proc == "read-segmentbl.p":
+                out[key] = {
+                    "t-segment": [
+                        {"segmentcode": 2, "bezeich": "WALK IN"},
+                        {"segmentcode": 3, "bezeich": "FIT-TA"},
+                        {"segmentcode": 6, "bezeich": "FIT-CORP"},
+                        {"segmentcode": 7, "bezeich": "GIT-CORP"},
+                    ]
+                }
+            elif proc == "read-billbl.p":
+                if params["billNo"] == 79191:
+                    out[key] = {"t-bill": [{"rechnr": 79191, "resnr": 58590, "segmentcode": 6}]}
+                elif params["billNo"] == 78967:
+                    out[key] = {"t-bill": [{"rechnr": 78967, "resnr": 58576, "segmentcode": 3}]}
+                elif params["billNo"] == 79999:
+                    out[key] = {"t-bill": [{"rechnr": 79999, "resnr": 0, "segmentcode": 2}]}
+            elif proc == "read-reservationbl.p":
+                if params["rsvNo"] == 58590:
+                    out[key] = {"t-reservation": [{"resnr": 58590, "segmentcode": 7}]}
+                elif params["rsvNo"] == 58576:
+                    out[key] = {"t-reservation": [{"resnr": 58576, "segmentcode": 2}]}
+            else:
+                raise AssertionError(f"Prosedur tidak terduga: {proc}")
+        return out
+
+    with patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch):
+        count = _enrich_fo_segments(None, None, rows)
+
+    assert count == 3
+    assert rows[0]["segment"] == "GIT-CORP", "Wajib memakai reservation.segmentcode bukan bill.segmentcode basi"
+    assert rows[1]["segment"] == "WALK IN", "Wajib memakai reservation.segmentcode untuk bill 78967"
+    assert rows[2]["segment"] == "WALK IN", "Bill tanpa resnr (0) jatuh ke bill.segmentcode"
+
+
+def test_worker_previous_month_grace_window_receiving_detection() -> None:
+    worker = _load_worker_module()
+
+    # Pada tanggal 2-7 bulan baru tanpa backfill bulan lalu -> wajib cek receiving bulan sebelumnya
+    assert worker._previous_month_window("2027-01-03") == ("2026-12-01", "2026-12-31")
+    assert worker._previous_month_window("2026-03-05") == ("2026-02-01", "2026-02-28")
+    assert (
+        worker._should_check_prev_month_receiving(
+            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2027-01-02", "summary": {}}}},
+            resolved_to="2027-01-03",
+            requested_streams=["fo-turnover", "receiving", "occupancy"],
+            now_utc=worker.datetime(2027, 1, 4, 8, 0, tzinfo=worker.UTC),
+        )
+        is True
+    )
+    # Bila backfill bulan lalu baru saja diperiksa < 6 jam lalu -> tidak perlu ditarik ulang tiap 15 menit
+    assert (
+        worker._should_check_prev_month_receiving(
+            status_body={
+                "ok": True,
+                "streams": {
+                    "receiving": {
+                        "periodEnd": "2027-01-02",
+                        "summary": {
+                            "last_backfill": {
+                                "period_start": "2026-12-01",
+                                "period_end": "2026-12-31",
+                                "synced_at": "2027-01-04T06:00:00.000Z",
+                            }
+                        },
+                    }
+                },
+            },
+            resolved_to="2027-01-03",
+            requested_streams=["fo-turnover", "receiving", "occupancy"],
+            now_utc=worker.datetime(2027, 1, 4, 8, 0, tzinfo=worker.UTC),
+        )
+        is False
+    )
+    # Lewat hari ke-7 bulan baru -> tidak perlu cek bulan sebelumnya lagi
+    assert (
+        worker._should_check_prev_month_receiving(
+            status_body={"ok": True, "streams": {"receiving": {"periodEnd": "2027-01-08", "summary": {}}}},
+            resolved_to="2027-01-08",
+            requested_streams=["fo-turnover", "receiving", "occupancy"],
+            now_utc=worker.datetime(2027, 1, 9, 8, 0, tzinfo=worker.UTC),
+        )
+        is False
+    )

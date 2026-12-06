@@ -457,6 +457,150 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
       "2026-12-04",
       "pulse occupancy-only tanpa fo_turnover tidak boleh memajukan latest_audit_date ke 2026-12-05",
     );
+
+    // 13. Regresi Bug 3a (daily weekly_meetings bloat): saat Night Audit maju ke hari berikutnya (Des 1-4 -> Des 1-5)
+    //     dengan kedua sesi tutup hari (printed > period_end, revenue_open_day = false), sesi VHP Cloud lebih pendek
+    //     wajib digantikan bersih agar tidak menumpuk 30 baris/bulan, sementara unggahan manual 1-2 Des tetap utuh.
+    const decDay5Payload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: occOnlyRes.ok ? occOnlyRes.version : undefined,
+      period_start: "2026-12-01",
+      period_end: "2026-12-05",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T03:10:00Z",
+      streams: {
+        fo_turnover: {
+          report_date: "2026-12-05",
+          grand_total_turnover: { day_net: 20_000_000, day_gross: 24_200_000, mtd_net: 106_172_199, mtd_gross: 128_468_361 },
+          departments_turnover: [
+            { dept_no: 0, name: "Front Office", day_net: 20_000_000, day_gross: 24_200_000, mtd_net: 106_172_199, mtd_gross: 128_468_361 },
+          ],
+        },
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-05",
+          items: [
+            { receive_date: "2026-12-05", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 9_000_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+      },
+    });
+    const decDay5Res = await ingestVhpCloudPayload(decDay5Payload, propertyId, db);
+    assert.equal(decDay5Res.ok, true);
+    if (!decDay5Res.ok) return;
+
+    const decVhpRowsAfterDay5 = await db.$queryRaw<{ period_end: string }[]>`
+      SELECT period_end::text
+      FROM public.weekly_meetings
+      WHERE property_id = ${propertyId}::uuid
+        AND period_start = '2026-12-01'::date
+        AND revenue_filename LIKE 'vhp_cloud_readonly:%'
+    `;
+    assert.equal(
+      decVhpRowsAfterDay5.length,
+      1,
+      "hanya boleh ada 1 baris weekly_meetings VHP Cloud aktif per bulan (sesi Des 1-4 wajib terbersihkan)",
+    );
+    assert.equal(decVhpRowsAfterDay5[0].period_end.slice(0, 10), "2026-12-05");
+
+    // Regresi Bug 3b (ghost voided purchase date pada full chunk): saat Des 1-5 menggantikan Des 1-4 dan
+    // tanggal 4 Des sebelumnya sudah dibatalkan di GL (hanya 5 Des tersisa), baris 4 Des milik sesi VHP lama
+    // wajib terhapus bersih, sementara baris manual 2 Des (Rp 29.141.414) wajib tetap terlindungi.
+    const dec4Ghost = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date = '2026-12-04'::date
+    `;
+    assert.equal(dec4Ghost[0].c, 0, "baris 4 Des yang hilang di full chunk receiving baru tidak boleh tertinggal sebagai data hantu");
+
+    const dec2Protected = await db.$queryRaw<{ total: string }[]>`
+      SELECT COALESCE(SUM(amount), 0)::text AS total FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date = '2026-12-02'::date
+    `;
+    assert.equal(Number(dec2Protected[0].total), 29_141_414, "baris pembelian manual 2 Des wajib tetap utuh");
+
+    // 14. Regresi Bug 4 (receiving-only backfill bulan lalu pada masa tenggang awal bulan):
+    //     harus memperbarui meeting Nov 1-30 in-place tanpa memundurkan periodEnd Des 1-5.
+    const novGraceRcv = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: decDay5Res.version,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T03:15:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-11-01",
+          date_to: "2026-11-30",
+          summary: { reconciled: true, total_debit: 330_000_000, total_credit: 330_000_000, line_count: 1, journal_count: 1 },
+          items: [
+            { receive_date: "2026-11-12", art_no: "1100005", description: "Ayam Fillet Koreksi", unit: "Kg", qty: 100, value: 330_000_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+      },
+    });
+    const novGraceRes = await ingestVhpCloudPayload(novGraceRcv, propertyId, db);
+    assert.equal(novGraceRes.ok, true);
+    if (!novGraceRes.ok) return;
+    const novPurSum = await db.$queryRaw<{ total: string }[]>`
+      SELECT COALESCE(SUM(amount), 0)::text AS total FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date BETWEEN '2026-11-01'::date AND '2026-11-30'::date
+    `;
+    assert.equal(Number(novPurSum[0].total), 330_000_000, "backfill receiving bulan lalu wajib memperbarui Nov in-place (termasuk menghapus tanggal 10 Nov yang hilang)");
+    const ovAfterNovGrace = await getVhpCloudSyncOverview(propertyId, db);
+    assert.equal(ovAfterNovGrace.periodEnd, "2026-12-05", "backfill receiving Nov tidak boleh memundurkan periodEnd Des");
+
+    // 15. Regresi: smart-pulse bulan berjalan (Des) berikutnya TIDAK boleh menghapus metadata `last_backfill`
+    //     pada stream `receiving` maupun `all` agar throttle 6 jam dan idempotensi hash backfill bulan lalu tetap bekerja.
+    const decPulseAfterNovGrace = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: novGraceRes.version,
+      period_start: "2026-12-01",
+      period_end: "2026-12-05",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T03:30:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-05",
+          items: [
+            { receive_date: "2026-12-05", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", qty: 1, value: 9_000_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY" },
+          ],
+        },
+        occupancy: decPulseRcv.streams.occupancy,
+      },
+    });
+    const decPulseAfterRes = await ingestVhpCloudPayload(decPulseAfterNovGrace, propertyId, db);
+    assert.equal(decPulseAfterRes.ok, true);
+    if (!decPulseAfterRes.ok) return;
+
+    const ovAfterDecPulse = await getVhpCloudSyncOverview(propertyId, db);
+    const rcvSummaryAfterPulse = ovAfterDecPulse.streams["receiving"]?.summary as Record<string, unknown> | undefined;
+    const preservedRcvBf = rcvSummaryAfterPulse?.last_backfill as Record<string, unknown> | undefined;
+    assert.equal(preservedRcvBf?.period_start, "2026-11-01", "smart-pulse Des wajib melestarikan last_backfill.period_start pada stream receiving");
+    assert.equal(preservedRcvBf?.period_end, "2026-11-30", "smart-pulse Des wajib melestarikan last_backfill.period_end pada stream receiving");
+
+    const novGraceRepeatRes = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({
+        ...novGraceRcv,
+        expected_version: decPulseAfterRes.version,
+        fetched_at: "2026-12-06T09:30:00Z",
+      }),
+      propertyId,
+      db,
+    );
+    assert.equal(novGraceRepeatRes.ok, true);
+    if (!novGraceRepeatRes.ok) return;
+    assert.equal(
+      novGraceRepeatRes.meetingId,
+      null,
+      "backfill receiving Nov identik pasca pulse Des wajib mengenai idempotensi hash (meetingId=null, 0 tulis ulang)",
+    );
   } finally {
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }

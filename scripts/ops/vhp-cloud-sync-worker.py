@@ -563,6 +563,47 @@ def _read_dotenv_fallback(env_file: Path | None) -> dict[str, str]:
     return out
 
 
+def _previous_month_window(iso_date: str) -> tuple[str, str]:
+    """Mengembalikan rentang kalender penuh (YYYY-MM-01, YYYY-MM-akhir) bulan sebelum `iso_date`."""
+    d = date.fromisoformat(iso_date)
+    prev_end = date(d.year, d.month, 1) - timedelta(days=1)
+    prev_start = date(prev_end.year, prev_end.month, 1)
+    return prev_start.isoformat(), prev_end.isoformat()
+
+
+def _should_check_prev_month_receiving(
+    status_body: dict[str, Any],
+    resolved_to: str,
+    requested_streams: list[str],
+    *,
+    now_utc: datetime | None = None,
+    interval_hours: int = 6,
+) -> bool:
+    """Pada hari 1..7 bulan baru (masa tenggang tutup buku RCV To GL), periksa ulang receiving bulan lalu tiap 6 jam."""
+    if not status_body.get("ok") or "receiving" not in requested_streams:
+        return False
+    to_obj = date.fromisoformat(resolved_to)
+    if to_obj.day > 7:
+        return False
+    prev_start, prev_end = _previous_month_window(resolved_to)
+    streams_map = status_body.get("streams") or {}
+    rcv_st = streams_map.get("receiving") if isinstance(streams_map, dict) else None
+    summary = rcv_st.get("summary") if isinstance(rcv_st, dict) else None
+    last_bf = summary.get("last_backfill") if isinstance(summary, dict) else None
+    if isinstance(last_bf, dict):
+        if str(last_bf.get("period_start") or "") == prev_start and str(last_bf.get("period_end") or "") == prev_end:
+            raw_ts = str(last_bf.get("synced_at") or "").strip()
+            if raw_ts:
+                try:
+                    synced_dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                    ref_now = now_utc or datetime.now(UTC)
+                    if (ref_now - synced_dt) < timedelta(hours=interval_hours):
+                        return False
+                except ValueError:
+                    pass
+    return True
+
+
 def _should_use_smart_pulse(
     status_body: dict[str, Any],
     resolved_to: str,
@@ -619,6 +660,9 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         # sekaligus membawa expected_version dari GET untuk menegakkan OCC.
         smart_pulse_only = False
         discovered_version: int | None = None
+        status_body: dict[str, Any] = {}
+        check_prev_month_receiving = False
+        explicit_dates = bool((args.date_from and args.date_from.strip()) or (args.date_to and args.date_to.strip()))
         if args.smart_incremental and not args.dry_run and target_url and bearer_secret and len(chunks) == 1:
             st_code, st_body = _http_json_request(
                 url=target_url,
@@ -629,12 +673,23 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 no_proxy=args.no_proxy,
             )
             if st_code == 200 and st_body.get("ok"):
+                status_body = st_body
                 raw_ver = st_body.get("version")
                 if isinstance(raw_ver, int) and raw_ver >= 1:
                     discovered_version = raw_ver
                 smart_pulse_only = _should_use_smart_pulse(st_body, resolved_to, requested_streams)
+                if not explicit_dates:
+                    prev_start, prev_end = _previous_month_window(resolved_to)
+                    fo_period_end = str(((st_body.get("streams") or {}).get("fo-turnover") or {}).get("periodEnd") or "")
+                    # Bila perpindahan bulan melewatkan hari akhir bulan lalu (mis. 31 Des belum tersinkron),
+                    # tarik bulan lalu secara penuh lebih dulu sebelum bulan berjalan.
+                    if date.fromisoformat(resolved_to).day <= 7 and fo_period_end and fo_period_end < prev_end:
+                        chunks = [(prev_start, prev_end), *chunks]
+                        smart_pulse_only = False
+                    elif _should_check_prev_month_receiving(st_body, resolved_to, requested_streams):
+                        check_prev_month_receiving = True
 
-        first_expected_version = args.expected_version if args.expected_version is not None else discovered_version
+        next_expected_version: int | None = args.expected_version if args.expected_version is not None else discovered_version
 
         results: list[dict[str, Any]] = []
         for idx, (c_start, c_end) in enumerate(chunks):
@@ -659,7 +714,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 property_id=property_id,
                 include_enrichment=not args.skip_enrichment,
                 dry_run=bool(args.remote_dry_run),
-                expected_version=first_expected_version if idx == 0 else None,
+                expected_version=next_expected_version,
                 cloud_retries=args.retries,
             )
 
@@ -701,6 +756,53 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 raise RuntimeError(
                     f"Ingest gagal untuk {c_start}..{c_end} (HTTP {status_code}): {resp_body.get('error', resp_body)}"
                 )
+            if isinstance(resp_body.get("version"), int):
+                next_expected_version = resp_body["version"]
+
+        # Masa tenggang awal bulan (hari 1..7): periksa ulang RCV To GL bulan lalu tiap 6 jam agar koreksi/transfer
+        # tutup buku Accounting di awal bulan otomatis masuk tanpa intervensi manual.
+        if check_prev_month_receiving and not args.dry_run and status_body.get("ok"):
+            prev_start, prev_end = _previous_month_window(resolved_to)
+            prev_payload = fetch_chunk_payload(
+                conn,
+                settings,
+                period_start=prev_start,
+                period_end=prev_end,
+                business_date=bdate,
+                streams=["receiving"],
+                property_id=property_id,
+                include_enrichment=False,
+                dry_run=bool(args.remote_dry_run),
+                expected_version=next_expected_version,
+                cloud_retries=args.retries,
+            )
+            prev_items = (prev_payload["streams"].get("receiving") or {}).get("items", [])
+            if prev_items:
+                p_code, p_body = _http_json_request(
+                    url=target_url,
+                    method="POST",
+                    bearer_secret=bearer_secret,
+                    payload=prev_payload,
+                    timeout_s=90,
+                    retries=args.retries,
+                    no_proxy=args.no_proxy,
+                )
+                results.append(
+                    {
+                        "period_start": prev_start,
+                        "period_end": prev_end,
+                        "business_date": bdate,
+                        "mode": "prev_month_receiving_grace",
+                        "streams": ["receiving"],
+                        "receiving_items": len(prev_items),
+                        "http_status": p_code,
+                        "response": p_body,
+                    }
+                )
+                if p_code != 200 or not p_body.get("ok"):
+                    raise RuntimeError(
+                        f"Ingest receiving bulan lalu gagal ({prev_start}..{prev_end}, HTTP {p_code}): {p_body.get('error', p_body)}"
+                    )
         return results
     finally:
         conn.close()

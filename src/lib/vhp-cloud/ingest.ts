@@ -308,6 +308,10 @@ async function upsertSyncStateRow(
   const effectivePeriodEnd = isHistoricalBackfill ? prevPeriodEnd : input.periodEnd;
   const effectiveContentHash = isHistoricalBackfill ? (row?.content_hash ?? input.contentHash) : input.contentHash;
   const existingSummary = row?.summary && typeof row.summary === "object" ? row.summary : {};
+  const preservedBackfill =
+    existingSummary.last_backfill && typeof existingSummary.last_backfill === "object"
+      ? { last_backfill: existingSummary.last_backfill }
+      : {};
   const effectiveSummary = isHistoricalBackfill
     ? {
         ...existingSummary,
@@ -315,9 +319,15 @@ async function upsertSyncStateRow(
           period_start: input.periodStart,
           period_end: input.periodEnd,
           synced_at: new Date().toISOString(),
+          ...(typeof input.summary.receiving_hash === "string"
+            ? { receiving_hash: input.summary.receiving_hash }
+            : {}),
         },
       }
-    : input.summary;
+    : {
+        ...preservedBackfill,
+        ...input.summary,
+      };
   const effectiveSummaryJson = JSON.stringify(effectiveSummary);
 
   const updated = await tx.$queryRaw<{ version: number }[]>`
@@ -557,7 +567,9 @@ export async function ingestVhpCloudPayload(
           );
         }
 
-        const isSameContent = prevState[0]?.content_hash === contentHash;
+        const prevHeadPeriodEnd = prevState[0]?.period_end ? prevState[0].period_end.slice(0, 10) : null;
+        const isHistoricalPeriod = Boolean(prevHeadPeriodEnd && periodEnd < prevHeadPeriodEnd);
+        const isSameContent = !isHistoricalPeriod && prevState[0]?.content_hash === contentHash;
         const prevOperationalHash =
           typeof prevState[0]?.summary?.operational_hash === "string"
             ? prevState[0].summary.operational_hash
@@ -566,10 +578,23 @@ export async function ingestVhpCloudPayload(
           typeof prevState[0]?.summary?.receiving_hash === "string"
             ? prevState[0].summary.receiving_hash
             : null;
+        const prevLastBackfill =
+          prevState[0]?.summary?.last_backfill && typeof prevState[0].summary.last_backfill === "object"
+            ? (prevState[0].summary.last_backfill as Record<string, unknown>)
+            : null;
+        const prevBackfillReceivingHash =
+          prevLastBackfill &&
+          prevLastBackfill.period_start === periodStart &&
+          prevLastBackfill.period_end === periodEnd &&
+          typeof prevLastBackfill.receiving_hash === "string"
+            ? prevLastBackfill.receiving_hash
+            : null;
         const isReceivingOnlyOp = Boolean(!foParsed && !posTransformed && !foJournalTransformed && receivingHash);
         const isSameOperational = isReceivingOnlyOp
-          ? Boolean(prevReceivingHash && prevReceivingHash === receivingHash)
-          : Boolean(operationalHash && prevOperationalHash === operationalHash);
+          ? isHistoricalPeriod
+            ? Boolean(prevBackfillReceivingHash && prevBackfillReceivingHash === receivingHash)
+            : Boolean(prevReceivingHash && prevReceivingHash === receivingHash)
+          : !isHistoricalPeriod && Boolean(operationalHash && prevOperationalHash === operationalHash);
         let meetingId: string | null = null;
         let replacedMeetings = 0;
 
@@ -825,17 +850,54 @@ export async function ingestVhpCloudPayload(
                 AND sale_date <= ${foTo}::date
             `;
           }
-          if (hasPurchases && receivingTransformed && receivingTransformed.coveredDates.length > 0) {
-            // Hanya ganti tanggal yang benar-benar sudah terbukukan di RCV To GL; tanggal tanpa GL (mis. awal bulan) tidak dihapus.
-            await tx.$executeRaw`
-              DELETE FROM public.weekly_purchase_lines
-              WHERE property_id = ${propertyId}::uuid
-                AND meeting_id <> ${meetingId}::uuid
-                AND receive_date = ANY(${receivingTransformed.coveredDates}::date[])
-            `;
+          const vhpPrefix = `${VHP_CLOUD_PROVENANCE}:%`;
+          const priorVhpMeetings = await tx.$queryRaw<
+            {
+              id: string;
+              revenue_filename: string | null;
+              journal_filename: string | null;
+              purchase_filename: string | null;
+              fo_journal_filename: string | null;
+              inventory_filename: string | null;
+            }[]
+          >`
+            SELECT id::text, revenue_filename, journal_filename, purchase_filename, fo_journal_filename, inventory_filename
+            FROM public.weekly_meetings
+            WHERE property_id = ${propertyId}::uuid
+              AND id <> ${meetingId}::uuid
+              AND period_start = ${periodStart}::date
+              AND period_end <= ${periodEnd}::date
+              AND (
+                revenue_filename LIKE ${vhpPrefix}
+                OR purchase_filename LIKE ${vhpPrefix}
+                OR journal_filename LIKE ${vhpPrefix}
+                OR fo_journal_filename LIKE ${vhpPrefix}
+              )
+          `;
+          if (hasPurchases && receivingTransformed) {
+            // Hapus baris pembelian lama milik sesi VHP Cloud bulan yang sama agar tanggal yang dibatalkan di GL
+            // tidak tertinggal sebagai data hantu, lalu ganti tanggal coveredDates pada unggahan manual tanpa menghapus
+            // baris manual di luar coveredDates.
+            const priorVhpIds = priorVhpMeetings.map((m) => m.id);
+            if (priorVhpIds.length > 0) {
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_purchase_lines
+                WHERE property_id = ${propertyId}::uuid
+                  AND meeting_id = ANY(${priorVhpIds}::uuid[])
+              `;
+            }
+            if (receivingTransformed.coveredDates.length > 0) {
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_purchase_lines
+                WHERE property_id = ${propertyId}::uuid
+                  AND meeting_id <> ${meetingId}::uuid
+                  AND receive_date = ANY(${receivingTransformed.coveredDates}::date[])
+              `;
+            }
           }
 
           // Ganti sesi periode yang persis sama yang sudah dicakup penuh oleh sinkronisasi ini (idempoten),
+          // serta ganti sesi VHP Cloud kumulatif bulan berjalan yang lebih pendek (mencegah penumpukan 30 baris/bulan),
           // tanpa pernah menghapus sesi manual yang membawa data inventory spreadsheet ATAU masih memiliki
           // baris weekly_sales_lines / weekly_purchase_lines yang bertahan (mencegah kehilangan data akibat ON DELETE CASCADE).
           const kinds = (m: {
@@ -856,6 +918,16 @@ export async function ingestVhpCloudPayload(
             purchase_filename: purFilename,
             fo_journal_filename: foJnlFilename,
           });
+          const priorVhpSuperseded = priorVhpMeetings
+            .filter((m) => {
+              if (hasInventory(m.inventory_filename)) return false;
+              const mk = kinds(m);
+              return (
+                Object.entries(mk).every(([k, has]) => !has || mine[k as keyof typeof mine]) ||
+                (mine.revenue && mk.revenue)
+              );
+            })
+            .map((m) => m.id);
           const samePeriod = await tx.$queryRaw<
             {
               id: string;
@@ -932,7 +1004,7 @@ export async function ingestVhpCloudPayload(
               })),
           );
 
-          const candidateDeletes = [...new Set([...superseded, ...provisional])];
+          const candidateDeletes = [...new Set([...priorVhpSuperseded, ...superseded, ...provisional])];
           if (candidateDeletes.length > 0) {
             // Lindungi baris weekly_purchase_lines / weekly_sales_lines yang belum dicakup tanggal RCV To GL
             // dari penghapusan berantai (ON DELETE CASCADE) saat induk weekly_meetings diganti.

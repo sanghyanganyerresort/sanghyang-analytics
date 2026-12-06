@@ -2093,7 +2093,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       ...(sync.latestAuditDate ? [`Night Audit terakhir tersinkron: ${sync.latestAuditDate}`] : []),
       ...(occ && occ.sleepingRooms > 0
         ? [
-            `Okupansi live: ${occ.inHouse} kamar terisi dari ${occ.sleepingRooms} kamar tidur (${Math.round((occ.inHouse / occ.sleepingRooms) * 1000) / 10}%), ${occ.reservedFuture} reservasi mendatang (${occ.activeReservations} total aktif, bebas PII)`,
+            `Okupansi live: ${occ.inHouse} kamar terisi dari ${occ.sleepingRooms} kamar tidur (${((occ.inHouse / occ.sleepingRooms) * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%), ${occ.reservedFuture} reservasi mendatang (${occ.activeReservations} total aktif, bebas PII)`,
           ]
         : []),
     ];

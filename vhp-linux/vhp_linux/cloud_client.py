@@ -3939,7 +3939,11 @@ def _enrich_fo_segments(
     settings: Settings,
     rows: list[dict[str, Any]],
 ) -> int:
-    """Memperkaya kolom `segment` pada baris F/O Journal via read-segmentbl.p + read-billbl.p (100% baca-saja)."""
+    """Memperkaya kolom `segment` pada baris F/O Journal via read-segmentbl.p + read-billbl.p + read-reservationbl.p (100% baca-saja).
+
+    Mengutamakan `reservation.segmentcode` (jika bill terhubung ke reservasi `resnr > 0`) agar cocok 1:1
+    dengan laporan resmi F/O Journal Transaction VHP, lalu jatuh ke `bill.segmentcode` untuk bill non-stay.
+    """
     if not rows:
         return 0
     # Hanya bill pendapatan F/O yang butuh segmen (kamar/Front Office art 100-199 atau paket outlet).
@@ -3975,13 +3979,37 @@ def _enrich_fo_segments(
         for bno in bill_nos
     ]
     bill_res = _call_cloud_readonly_batch(conn, settings, bill_calls, chunk_size=30)
-    bill_to_segment: dict[str, str] = {}
+    bill_meta: dict[int, tuple[int, int]] = {}
+    rsv_nos: set[int] = set()
     for bno in bill_nos:
         brows = bill_res.get(f"bill_{bno}", {}).get("t-bill", [])
         if brows:
-            scode = int(brows[0].get("segmentcode") or 0)
-            if scode in seg_map:
-                bill_to_segment[str(bno)] = seg_map[scode]
+            resnr = int(brows[0].get("resnr") or 0)
+            bcode = int(brows[0].get("segmentcode") or 0)
+            bill_meta[bno] = (resnr, bcode)
+            if resnr > 0:
+                rsv_nos.add(resnr)
+
+    rsv_seg_code: dict[int, int] = {}
+    if rsv_nos:
+        rsv_calls = [
+            (f"rsv_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr, "gastNo": 0, "voucherNo": ""})
+            for rnr in sorted(rsv_nos)
+        ]
+        rsv_res = _call_cloud_readonly_batch(conn, settings, rsv_calls, chunk_size=30)
+        for rnr in rsv_nos:
+            rrows = rsv_res.get(f"rsv_{rnr}", {}).get("t-reservation", [])
+            if rrows:
+                rcode = int(rrows[0].get("segmentcode") or 0)
+                if rcode > 0:
+                    rsv_seg_code[rnr] = rcode
+
+    bill_to_segment: dict[str, str] = {}
+    for bno, (resnr, bcode) in bill_meta.items():
+        preferred = rsv_seg_code.get(resnr, 0) if resnr > 0 else 0
+        scode = preferred if preferred in seg_map else bcode
+        if scode in seg_map:
+            bill_to_segment[str(bno)] = seg_map[scode]
 
     enriched = 0
     for row in rows:
@@ -4137,8 +4165,8 @@ def _reconcile_fo_journal_with_umsatz(
     dept_map: dict[int, str],
 ) -> list[dict[str, Any]]:
     """Merekonsiliasi F/O Journal NiteHist (rf=50+52) terhadap `umsatz` harian (`read-umsatzbl.p`)
-    agar koreksi backdated pasca Night Audit (mis. pembatalan Lodging hari sebelumnya) cocok 1:1
-    dengan F/O Turnover tanpa memutasi VHP Cloud.
+    dan memulihkan baris asli koreksi backdated pasca Night Audit lewat `read-bill-linebl.p`
+    (lengkap dengan room_no & bill_no agar room/segment/occupancy tetap akurat 1:1).
     """
     if not dates:
         return []
@@ -4146,12 +4174,17 @@ def _reconcile_fo_journal_with_umsatz(
     rf_totals: dict[tuple[str, int], list[float]] = {}
     desc_by_art: dict[int, str] = {100: "Lodging (Room Revenue)"}
     pairs: set[tuple[str, int]] = {(dt, 100) for dt in dates}
+    bills_by_date: dict[str, set[int]] = {}
 
     for row in [*items, *cancellations]:
         dept_no = int(row.get("dept_no") or 0)
         dept_name = str(row.get("department") or "").strip().lower()
         if dept_no != 0 and dept_name != "front office":
             continue
+        dt = str(row.get("tx_date") or "").strip()
+        bill_raw = str(row.get("bill_no") or "").strip()
+        if dt and bill_raw.isdigit() and int(bill_raw) > 0:
+            bills_by_date.setdefault(dt, set()).add(int(bill_raw))
         art_raw = str(row.get("art_no") or "").strip().lstrip("0") or "0"
         if not art_raw.isdigit():
             continue
@@ -4161,7 +4194,6 @@ def _reconcile_fo_journal_with_umsatz(
         desc = str(row.get("description") or "").strip()
         if _FO_BILL_TRANSFER_RE.match(desc):
             continue
-        dt = str(row.get("tx_date") or "").strip()
         if not dt:
             continue
         if desc and art_no not in desc_by_art:
@@ -4178,8 +4210,7 @@ def _reconcile_fo_journal_with_umsatz(
     ]
     res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=40)
 
-    fo_name = dept_map.get(0, "Front Office")
-    adjustments: list[dict[str, Any]] = []
+    mismatches: list[tuple[str, int, float, int]] = []
     for dt, art_no in ordered_pairs:
         u_rows = [
             r
@@ -4197,21 +4228,92 @@ def _reconcile_fo_journal_with_umsatz(
         if abs(amt_delta) < 1.0:
             continue
         qty_delta = u_qty - int(round(rf_qty))
-        adjustments.append(
-            {
-                "tx_date": dt,
-                "dept_no": 0,
-                "department": fo_name,
-                "room_no": "",
-                "bill_no": "",
-                "art_no": str(art_no),
-                "qty": qty_delta,
-                "description": desc_by_art.get(art_no, f"Front Office Art {art_no}"),
-                "amount": amt_delta,
-                "tx_time": "23:59",
-                "operator_id": "UMSATZ",
-            }
-        )
+        mismatches.append((dt, art_no, amt_delta, qty_delta))
+
+    if not mismatches:
+        return []
+
+    # Pulihkan baris asli koreksi backdated (`sysdate > bill-datum`) melalui read-bill-linebl.p
+    # agar room_no, bill_no, dan segment asli ikut tersimpan persis seperti F/O Journal resmi.
+    candidate_bills: set[int] = set()
+    for dt, _art_no, _amt_delta, _qty_delta in mismatches:
+        candidate_bills.update(bills_by_date.get(dt, set()))
+
+    bill_lines_by_bno: dict[int, list[dict[str, Any]]] = {}
+    if candidate_bills:
+        bl_calls = [
+            (f"bl_{bno}", "read-bill-linebl.p", {"case-type": 2, "rechNo": bno, "artNo": 0})
+            for bno in sorted(candidate_bills)
+        ]
+        bl_res = _call_cloud_readonly_batch(conn, settings, bl_calls, chunk_size=30)
+        for bno in candidate_bills:
+            bill_lines_by_bno[bno] = bl_res.get(f"bl_{bno}", {}).get("t-bill-line", [])
+
+    fo_name = dept_map.get(0, "Front Office")
+    adjustments: list[dict[str, Any]] = []
+    for dt, art_no, amt_delta, qty_delta in mismatches:
+        remaining_amt = amt_delta
+        remaining_qty = qty_delta
+
+        backdated_rows: list[dict[str, Any]] = []
+        for bno in sorted(bills_by_date.get(dt, set())):
+            for bl in bill_lines_by_bno.get(bno, []):
+                if int(bl.get("departement") or 0) != 0:
+                    continue
+                if int(bl.get("artnr") or 0) != art_no:
+                    continue
+                bdate_str = str(bl.get("bill-datum") or "").strip()
+                sysdate_str = str(bl.get("sysdate") or "").strip()
+                if bdate_str != dt or not sysdate_str or sysdate_str <= dt:
+                    continue
+                desc = str(bl.get("bezeich") or desc_by_art.get(art_no, f"Front Office Art {art_no}")).strip()
+                if _FO_BILL_TRANSFER_RE.match(desc):
+                    continue
+                betrag = round(float(bl.get("betrag") or 0.0), 2)
+                if abs(betrag) < 0.01:
+                    continue
+                raw_qty = float(bl.get("anzahl") or 0.0)
+                qty_val: int | float = int(raw_qty) if raw_qty.is_integer() else raw_qty
+                backdated_rows.append(
+                    {
+                        "tx_date": dt,
+                        "dept_no": 0,
+                        "department": fo_name,
+                        "room_no": str(bl.get("zinr") or "").strip(),
+                        "bill_no": str(int(bl.get("rechnr") or bno)),
+                        "art_no": str(art_no),
+                        "qty": qty_val,
+                        "description": desc,
+                        "amount": betrag,
+                        "tx_time": "23:59",
+                        "operator_id": "BILLLINE",
+                    }
+                )
+
+        if backdated_rows:
+            bl_sum = round(sum(float(r["amount"]) for r in backdated_rows), 2)
+            bl_qty = int(round(sum(float(r["qty"]) for r in backdated_rows)))
+            if abs(remaining_amt - bl_sum) < abs(remaining_amt):
+                adjustments.extend(backdated_rows)
+                remaining_amt = round(remaining_amt - bl_sum, 2)
+                remaining_qty -= bl_qty
+
+        if abs(remaining_amt) >= 1.0:
+            adjustments.append(
+                {
+                    "tx_date": dt,
+                    "dept_no": 0,
+                    "department": fo_name,
+                    "room_no": "",
+                    "bill_no": "",
+                    "art_no": str(art_no),
+                    "qty": remaining_qty,
+                    "description": desc_by_art.get(art_no, f"Front Office Art {art_no}"),
+                    "amount": remaining_amt,
+                    "tx_time": "23:59",
+                    "operator_id": "UMSATZ",
+                }
+            )
     return adjustments
 
 
@@ -4283,8 +4385,10 @@ def fetch_cloud_fo_journal(
     procs_used = ["read-todaybl.p", "read-nitehistbl.p(rf=50,52)" if include_cancellations else "read-nitehistbl.p(rf=50)"]
     if reconcile_umsatz and include_cancellations:
         procs_used.append("read-umsatzbl.p")
+        if any(a.get("operator_id") == "BILLLINE" for a in umsatz_adjustments):
+            procs_used.append("read-bill-linebl.p")
     if include_segments:
-        procs_used.extend(["read-segmentbl.p", "read-billbl.p"])
+        procs_used.extend(["read-segmentbl.p", "read-billbl.p", "read-reservationbl.p"])
 
     return {
         "stream": "fo_journal",
