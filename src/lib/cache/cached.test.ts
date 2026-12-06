@@ -209,6 +209,7 @@ describe("modul cache native Next.js 16.4.6", () => {
     const sampleProperty = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
     const allTags = [
       ...INVALIDATION_GROUPS.forVhpMutation(sampleProperty),
+      ...INVALIDATION_GROUPS.forVhpSyncStateOnly(sampleProperty),
       ...INVALIDATION_GROUPS.forSheetsMutation(sampleProperty),
       ...INVALIDATION_GROUPS.forTargetsMutation(sampleProperty),
       ...INVALIDATION_GROUPS.forBudgetsMutation(sampleProperty),

@@ -673,3 +673,61 @@ test("morning-briefing & knowledge-graph: menyaring kompetitor nonaktif dan pena
   const kgBuildSrc = readFileSync(path.resolve(process.cwd(), "src/lib/knowledge-graph/build.ts"), "utf8");
   assert.match(kgBuildSrc, /\bisUndatedWebsiteOffer\b/, "knowledge-graph/build.ts wajib menyaring isUndatedWebsiteOffer");
 });
+
+test("workflow VHP Cloud: jadwal malam tergabung di nightly-market-scrape.yml dengan actions/cache & tanpa cron */15", () => {
+  const nightlyYaml = readFileSync(
+    path.resolve(process.cwd(), ".github/workflows/nightly-market-scrape.yml"),
+    "utf8",
+  );
+  const manualVhpYaml = readFileSync(
+    path.resolve(process.cwd(), ".github/workflows/vhp-cloud-stream.yml"),
+    "utf8",
+  );
+
+  // 1. vhp-cloud-stream.yml wajib bebas cron terjadwal (khusus workflow_dispatch manual backfill/dry-run).
+  assert.doesNotMatch(manualVhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml tidak boleh lagi memiliki schedule cron");
+  assert.doesNotMatch(manualVhpYaml, /\bcron\s*:/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
+  assert.match(manualVhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch");
+
+  // 2. nightly-market-scrape.yml wajib memuat job vhp-cloud-sync berdampingan dengan scrape & room-rates.
+  const vhpJobStart = nightlyYaml.indexOf("  vhp-cloud-sync:");
+  assert.ok(vhpJobStart > 0, "nightly-market-scrape.yml wajib memiliki job vhp-cloud-sync");
+  const vhpJob = nightlyYaml.slice(vhpJobStart);
+  assert.match(vhpJob, /group:\s*vhp-cloud-stream/, "vhp-cloud-sync wajib berbagi grup concurrency vhp-cloud-stream");
+  assert.match(vhpJob, /contents:\s*read/, "vhp-cloud-sync wajib memakai izin minimal contents: read");
+  assert.match(vhpJob, /scripts\/ops\/vhp-cloud-sync-worker\.py/, "vhp-cloud-sync wajib memanggil worker resmi");
+  assert.match(vhpJob, /--smart-incremental/, "vhp-cloud-sync wajib memakai --smart-incremental");
+  assert.match(vhpJob, /--chunk-by-month/, "vhp-cloud-sync wajib memakai --chunk-by-month");
+
+  // 3. Kedua workflow wajib meng-cache OpenEdge runtime JARs dengan SHA-pinned actions/cache & kunci identik.
+  for (const [label, content] of [
+    ["nightly-market-scrape.yml (vhp-cloud-sync)", vhpJob],
+    ["vhp-cloud-stream.yml", manualVhpYaml],
+  ] as const) {
+    assert.match(
+      content,
+      /uses:\s*actions\/cache@[0-9a-f]{40}/,
+      `${label} wajib memakai actions/cache terpin SHA-40`,
+    );
+    assert.match(
+      content,
+      /key:\s*vhp-openedge-jars-v1-\$\{\{\s*runner\.os\s*\}\}/,
+      `${label} wajib berbagi kunci cache vhp-openedge-jars-v1`,
+    );
+    assert.match(
+      content,
+      /if:\s*steps\.openedge-cache\.outputs\.cache-hit\s*!=\s*'true'/,
+      `${label} hanya boleh mengunduh JAR dari Supabase Storage saat cache miss`,
+    );
+    assert.match(
+      content,
+      /jar tf "vhp-linux\/runtime\/openedge\/\$\{jar\}"/,
+      `${label} wajib memverifikasi integritas JAR baik dari cache maupun unduhan`,
+    );
+    assert.match(
+      content,
+      /--connect-timeout\s+\d+[\s\S]*--max-time\s+\d+/,
+      `${label} wajib memasang batas waktu curl (--connect-timeout & --max-time) saat mengunduh JAR dari Supabase Storage`,
+    );
+  }
+});

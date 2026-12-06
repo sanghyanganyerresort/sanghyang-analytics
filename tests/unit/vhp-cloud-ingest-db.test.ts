@@ -162,6 +162,50 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     `;
     assert.equal(salesCount[0].c, 2, "idempotent resync tidak boleh menggandakan baris penjualan");
 
+    // 3b. Regresi: smart-pulse bulan berjalan tepat setelah full sync dengan receiving & occupancy IDENTIK
+    //     wajib mengembalikan idempotentHit=true & tidak memajukan last_changed_at meski subset stream berbeda (2 vs 5).
+    const changedBeforeUnchangedPulse = (
+      await db.$queryRaw<{ last_changed_at: Date | null }[]>`
+        SELECT last_changed_at FROM public.vhp_cloud_sync_state WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+      `
+    )[0]?.last_changed_at?.toISOString();
+    const unchangedPulsePayload: VhpCloudIngestPayloadInput = {
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-06",
+      fetched_at: "2026-12-06T02:02:00Z",
+      streams: {
+        receiving: novPayload.streams.receiving,
+        occupancy: novPayload.streams.occupancy,
+      },
+    };
+    const unchangedPulseRes = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse(unchangedPulsePayload),
+      propertyId,
+      db,
+    );
+    assert.equal(unchangedPulseRes.ok, true);
+    if (!unchangedPulseRes.ok) return;
+    assert.equal(unchangedPulseRes.meetingId, null, "smart-pulse identik pasca full sync wajib 0 mutasi meeting");
+    assert.equal(
+      unchangedPulseRes.idempotentHit,
+      true,
+      "smart-pulse dengan receiving & occupancy identik pasca full sync wajib idempotentHit=true (0 invalidasi cache)",
+    );
+    const changedAfterUnchangedPulse = (
+      await db.$queryRaw<{ last_changed_at: Date | null }[]>`
+        SELECT last_changed_at FROM public.vhp_cloud_sync_state WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+      `
+    )[0]?.last_changed_at?.toISOString();
+    assert.equal(
+      changedAfterUnchangedPulse,
+      changedBeforeUnchangedPulse,
+      "smart-pulse identik tidak boleh memajukan last_changed_at",
+    );
+
     // 4. Uji smart-pulse (occupancy berubah + receiving sama) -> tidak membuat meeting baru & tidak menduplikasi baris pembelian
     const pulsePayload: VhpCloudIngestPayloadInput = {
       source: "vhp_cloud_readonly",
@@ -191,14 +235,15 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     assert.equal(pulseRes.ok, true);
     if (!pulseRes.ok) return;
     assert.equal(pulseRes.meetingId, null, "smart-pulse dengan receiving identik tidak boleh membuat meeting duplikat");
-    assert.equal(pulseRes.version, 3);
+    assert.equal(pulseRes.idempotentHit, false, "smart-pulse saat occupancy berubah wajib idempotentHit=false");
+    assert.equal(pulseRes.version, 4);
 
     // 5. Uji OCC Conflict (409) saat expected_version basi
     const stale = await ingestVhpCloudPayload({ ...parsedNov, expected_version: 1 }, propertyId, db);
     assert.equal(stale.ok, false);
     if (!stale.ok) {
       assert.equal(stale.status, 409);
-      assert.equal(stale.currentVersion, 3);
+      assert.equal(stale.currentVersion, 4);
     }
 
     // 6. Ingest Des 1-4 dengan receiving kosong (belum RCV To GL) -> pembelian manual 1-2 Des Rp 29.141.414 WAJIB UTUH!
@@ -210,7 +255,7 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
       period_end: "2026-12-04",
       business_date: "2026-12-06",
       fetched_at: "2026-12-06T02:10:00Z",
-      expected_version: 3,
+      expected_version: 4,
       streams: {
         fo_turnover: {
           report_date: "2026-12-04",
@@ -229,7 +274,7 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     const decRes = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(decPayload), propertyId, db);
     assert.equal(decRes.ok, true);
     if (!decRes.ok) return;
-    assert.equal(decRes.version, 4);
+    assert.equal(decRes.version, 5);
 
     // Pastikan data Oktober & pembelian manual 1-2 Des tetap utuh 100%
     const octLines = await db.$queryRaw<{ c: number }[]>`
@@ -247,7 +292,7 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     // 7. Cek status overview (GET) + verifikasi format timestamp ketat ISO-8601 (aman di Safari/WebKit)
     const overview = await getVhpCloudSyncOverview(propertyId, db);
     assert.equal(overview.status, "ok");
-    assert.equal(overview.version, 4);
+    assert.equal(overview.version, 5);
     assert.equal(overview.businessDate, "2026-12-06");
     assert.ok(overview.streams["occupancy"], "stream occupancy tersimpan di status overview");
     assert.match(overview.lastSyncedAt ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
@@ -263,7 +308,7 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     `;
     const decPartialRcv = vhpCloudIngestPayloadSchema.parse({
       ...decPayload,
-      expected_version: 4,
+      expected_version: decRes.version,
       fetched_at: "2026-12-06T02:20:00Z",
       streams: {
         fo_turnover: decPayload.streams.fo_turnover,
@@ -279,7 +324,7 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     const partialRes = await ingestVhpCloudPayload(decPartialRcv, propertyId, db);
     assert.equal(partialRes.ok, true);
     if (!partialRes.ok) return;
-    assert.equal(partialRes.version, 5);
+    assert.equal(partialRes.version, decRes.version + 1);
 
     const dec2Surviving = await db.$queryRaw<{ total: string }[]>`
       SELECT COALESCE(SUM(amount), 0)::text AS total FROM public.weekly_purchase_lines
@@ -296,7 +341,7 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     // 9. Regresi Bug 3 (Monotonic sync state): backfill historis Nov sesudah Des tidak memundurkan periodEnd
     const novBackfill = vhpCloudIngestPayloadSchema.parse({
       ...novPayload,
-      expected_version: 5,
+      expected_version: partialRes.version,
       fetched_at: "2026-12-06T02:30:00Z",
     });
     const backfillRes = await ingestVhpCloudPayload(novBackfill, propertyId, db);
@@ -601,6 +646,11 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
       null,
       "backfill receiving Nov identik pasca pulse Des wajib mengenai idempotensi hash (meetingId=null, 0 tulis ulang)",
     );
+    assert.equal(
+      novGraceRepeatRes.idempotentHit,
+      true,
+      "backfill receiving bulan lalu yang tidak berubah wajib menandai idempotentHit=true agar cache tidak diinvalidasi sia-sia",
+    );
 
     // 16. Regresi: saat receiving parsial (hanya sampai 3 Des dalam rentang 1..5 Des), summary stream receiving wajib
     //     mencatat max_receive_date = '2026-12-03' dan purchase_filename meeting wajib berakhir di _2026-12-03 (bukan _2026-12-05).
@@ -694,6 +744,8 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     const novAdjRes = await ingestVhpCloudPayload(novPostCloseAdjustment, propertyId, db);
     assert.equal(novAdjRes.ok, true);
     if (!novAdjRes.ok) return;
+    assert.equal(novAdjRes.idempotentHit, false, "revisi aktual bulan lalu wajib menandai idempotentHit=false");
+    assert.ok(novAdjRes.meetingId, "revisi aktual bulan lalu wajib mengembalikan meetingId non-null");
 
     const novMeetingsAfterAdj = await db.$queryRaw<{ total_revenue: string; total_purchase: string }[]>`
       SELECT total_revenue::text, total_purchase::text
@@ -732,6 +784,7 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
     assert.equal(novRcvCheckRes.ok, true);
     if (!novRcvCheckRes.ok) return;
     assert.equal(novRcvCheckRes.meetingId, null, "receiving identik tetap idempoten (0 tulis operasional)");
+    assert.equal(novRcvCheckRes.idempotentHit, true, "receiving identik bulan lalu wajib idempotentHit=true");
     const allRowAfterAdjCheck = await db.$queryRaw<{ summary: Record<string, unknown> }[]>`
       SELECT summary FROM public.vhp_cloud_sync_state WHERE property_id = ${propertyId}::uuid AND stream = 'all'
     `;
@@ -740,6 +793,50 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
       allBf?.fo_fingerprint,
       foBf?.fo_fingerprint,
       "receiving-only backfill pada periode sama wajib melestarikan fo_fingerprint di last_backfill",
+    );
+
+    // 18. Regresi: backfill historis (Nov) dengan receiving identik + occupancy saat occupancy sudah berada di head Des
+    //     tidak mengubah ringkasan aktif occupancy -> wajib idempotentHit=true & tidak menimpa occupancy aktif.
+    const occBeforeHist = (await getVhpCloudSyncOverview(propertyId, db)).streams["occupancy"]?.summary;
+    const novHistWithOcc = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: novRcvCheckRes.version,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-15",
+      fetched_at: "2026-12-15T14:15:00Z",
+      streams: {
+        receiving: novPostCloseAdjustment.streams.receiving,
+        occupancy: {
+          pii_masked: true,
+          business_date: "2026-12-15",
+          summary: {
+            total_rooms_registered: 80,
+            sleeping_rooms: 69,
+            room_categories: 11,
+            active_reservations: 12,
+            in_house: 5,
+            reserved_future: 7,
+          },
+        },
+      },
+    });
+    const novHistWithOccRes = await ingestVhpCloudPayload(novHistWithOcc, propertyId, db);
+    assert.equal(novHistWithOccRes.ok, true);
+    if (!novHistWithOccRes.ok) return;
+    assert.equal(novHistWithOccRes.meetingId, null);
+    assert.equal(
+      novHistWithOccRes.idempotentHit,
+      true,
+      "backfill historis yang hanya memperbarui last_backfill (tanpa menimpa occupancy aktif) wajib idempotentHit=true",
+    );
+    const occAfterHist = (await getVhpCloudSyncOverview(propertyId, db)).streams["occupancy"]?.summary;
+    assert.equal(
+      occAfterHist?.in_house,
+      occBeforeHist?.in_house,
+      "backfill historis tidak boleh menimpa angka occupancy aktif bulan berjalan",
     );
   } finally {
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;

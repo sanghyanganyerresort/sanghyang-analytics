@@ -1,13 +1,9 @@
-name: VHP Cloud Live Stream (Read-Only)
+name: VHP Cloud Manual Sync & Backfill (Read-Only)
 
-# Aliran otomatis 24/7 tanpa ketergantungan laptop: berjalan di runner Ubuntu GitHub Actions
-# (gratis tanpa batas menit untuk repositori publik) menggunakan OpenJDK + Progress o4glrt.jar
-# yang disimpan privat di Supabase Storage (source-files/vhp-runtime/), lalu mendorong payload
-# baca-saja ke endpoint terautentikasi Vercel POST /api/ingest/vhp-cloud -> Supabase Postgres.
+# Pemicu manual (workflow_dispatch) untuk backfill rentang tanggal khusus, uji kering, atau tarik paksa.
+# Sinkronisasi otomatis harian VHP Cloud telah digabung ke `.github/workflows/nightly-market-scrape.yml`
+# (job `vhp-cloud-sync`, 1x/malam) agar hemat kuota gratis Supabase Storage Egress dan Vercel Hobby.
 on:
-  schedule:
-    # Setiap 15 menit: pulse okupansi real-time & deteksi instan begitu Night Audit VHP selesai.
-    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       date_from:
@@ -48,7 +44,7 @@ jobs:
   stream-vhp-cloud:
     name: Stream VHP Cloud Read-Only -> Vercel Ingest API
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -74,8 +70,18 @@ jobs:
           uv venv vhp-linux/.venv --python 3.12
           uv pip install --python vhp-linux/.venv/bin/python -e vhp-linux
 
-      # Unduh biner runtime proprietary Progress OpenEdge dari Private Supabase Storage (TIDAK pernah di Git).
+      - name: Cache OpenEdge runtime JARs
+        id: openedge-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vhp-linux/runtime/openedge/o4glrt.jar
+            vhp-linux/runtime/openedge/messages.jar
+          key: vhp-openedge-jars-v1-${{ runner.os }}
+
+      # Unduh biner runtime proprietary Progress OpenEdge dari Private Supabase Storage hanya saat cache miss (TIDAK pernah di Git).
       - name: Download OpenEdge runtime JARs from Private Supabase Storage
+        if: steps.openedge-cache.outputs.cache-hit != 'true'
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
@@ -92,10 +98,18 @@ jobs:
           mkdir -p vhp-linux/runtime/openedge
           for jar in o4glrt.jar messages.jar; do
             curl --fail --silent --show-error \
+              --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2 \
               -H "Authorization: Bearer ${SUPABASE_SECRET_KEY}" \
               -H "apikey: ${SUPABASE_SECRET_KEY}" \
               "${SUPABASE_URL}/storage/v1/object/${BUCKET}/vhp-runtime/${jar}" \
               -o "vhp-linux/runtime/openedge/${jar}"
+          done
+
+      - name: Verify OpenEdge runtime JARs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for jar in o4glrt.jar messages.jar; do
             test -s "vhp-linux/runtime/openedge/${jar}"
             jar tf "vhp-linux/runtime/openedge/${jar}" >/dev/null
           done
@@ -115,7 +129,6 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           VHP_VERCEL_INGEST_URL: ${{ secrets.VHP_VERCEL_INGEST_URL }}
           SHEETS_PROPERTY_ID: ${{ secrets.SHEETS_PROPERTY_ID }}
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_DATE_FROM: ${{ inputs.date_from }}
           INPUT_DATE_TO: ${{ inputs.date_to }}
           INPUT_STREAMS: ${{ inputs.streams }}
@@ -151,7 +164,7 @@ jobs:
           if [ "${INPUT_CHUNK_BY_MONTH:-true}" = "true" ]; then
             ARGS+=("--chunk-by-month")
           fi
-          if [ "${EVENT_NAME}" = "schedule" ] || [ "${INPUT_FORCE_FULL:-false}" != "true" ]; then
+          if [ "${INPUT_FORCE_FULL:-false}" != "true" ]; then
             if [ -z "${INPUT_DATE_FROM:-}" ] && [ -z "${INPUT_DATE_TO:-}" ]; then
               ARGS+=("--smart-incremental")
             fi

@@ -62,8 +62,9 @@ NO_PROXY=127.0.0.1,localhost PYTHONPATH=vhp-linux pytest -v vhp-linux/tests
 
 Pipeline produksi mendukung dua mode headless (tanpa antarmuka web `127.0.0.1:8090` dan nol ketergantungan laptop):
 
-1. **Mode Cloud 24/7 tanpa laptop (GitHub Actions `*/15 * * * *`)**:
-   - Workflow `.github/workflows/vhp-cloud-stream.yml` berjalan di runner Ubuntu GitHub Actions (gratis untuk repo publik) tiap 15 menit dan mendukung `workflow_dispatch`.
+1. **Mode Cloud malam harian tanpa laptop (GitHub Actions `nightly-market-scrape.yml` + manual `vhp-cloud-stream.yml`)**:
+   - Job `vhp-cloud-sync` di `.github/workflows/nightly-market-scrape.yml` berjalan 1x tiap malam bersama scrape data pasar (gratis untuk repo publik) dengan cache biner OpenEdge (`actions/cache`) agar hemat kuota gratis Supabase Storage Egress dan Vercel Hobby.
+   - Workflow `.github/workflows/vhp-cloud-stream.yml` khusus pemicu manual (`workflow_dispatch`) untuk backfill rentang tanggal tertentu, tarik paksa (`force_full`), atau uji kering (`dry_run`).
    - Biner proprietary `o4glrt.jar` dan `messages.jar` diunggah satu kali oleh pemilik ke Private Supabase Storage (`source-files/vhp-runtime/`) menggunakan:
      ```bash
      node --env-file=.env.local scripts/ops/upload-vhp-runtime-to-storage.mjs

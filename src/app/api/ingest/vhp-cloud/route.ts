@@ -144,15 +144,24 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!result.dryRun) {
-    invalidateTags(INVALIDATION_GROUPS.forVhpMutation(result.propertyId));
-    clearKnowledgeGraphGroundingMemo();
-    revalidatePath("/");
-    revalidatePath("/riwayat");
-    revalidatePath("/pengaturan");
-    revalidatePath("/marketing");
-    revalidatePath("/laporan-resort");
-    revalidatePath("/knowledge-graph");
+  // Hemat kuota ISR/Runtime Cache Vercel: lewati semua invalidasi saat dryRun atau idempotentHit (0 perubahan).
+  // Invalidasi penuh (14 tag + 6 rute) hanya bila data operasional weekly_* berubah (meetingId !== null);
+  // perubahan status/okupansi non-operasional cukup menyegarkan tag bedah sync-state + Knowledge Graph.
+  if (!result.dryRun && !result.idempotentHit) {
+    if (result.meetingId !== null) {
+      invalidateTags(INVALIDATION_GROUPS.forVhpMutation(result.propertyId));
+      clearKnowledgeGraphGroundingMemo();
+      revalidatePath("/");
+      revalidatePath("/riwayat");
+      revalidatePath("/pengaturan");
+      revalidatePath("/marketing");
+      revalidatePath("/laporan-resort");
+      revalidatePath("/knowledge-graph");
+    } else {
+      invalidateTags(INVALIDATION_GROUPS.forVhpSyncStateOnly(result.propertyId));
+      clearKnowledgeGraphGroundingMemo();
+      revalidatePath("/knowledge-graph");
+    }
   }
 
   return NextResponse.json(result, { status: 200, headers: NO_STORE_HEADERS });

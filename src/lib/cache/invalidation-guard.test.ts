@@ -90,6 +90,20 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
     expect(cachedHelper).toContain("revalidateTag(tag, { expire: 0 })");
   });
 
+  it("memastikan forVhpSyncStateOnly bersifat bedah (hanya vhpSyncState + knowledgeGraph, tidak membongkar cache berat weekly_*)", () => {
+    const propId = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
+    const syncOnlyTags = INVALIDATION_GROUPS.forVhpSyncStateOnly(propId);
+    expect(syncOnlyTags).toContain(CACHE_TAGS.vhpSyncState(propId));
+    expect(syncOnlyTags).toContain(CACHE_TAGS.knowledgeGraph);
+    expect(syncOnlyTags).not.toContain(CACHE_TAGS.vhpDashboard(propId));
+    expect(syncOnlyTags).not.toContain(CACHE_TAGS.vhpOccupancy(propId));
+    expect(syncOnlyTags).not.toContain(CACHE_TAGS.vhpMeetings(propId));
+    expect(syncOnlyTags).not.toContain(CACHE_TAGS.vhpSales(propId));
+
+    expect(INVALIDATION_GROUPS.forVhpMutation(propId)).toContain(CACHE_TAGS.vhpSyncState(propId));
+    expect(readSrc("src/lib/vhp-cloud/status.ts")).toContain("CACHE_TAGS.vhpSyncState(propertyId)");
+  });
+
   it("mengunci invalidasi penuh Perbarui Semua Data untuk Audit Promo Outlet dan Knowledge Graph", () => {
     const propId = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
     const marketTags = INVALIDATION_GROUPS.forMarketRefreshMutation(propId);

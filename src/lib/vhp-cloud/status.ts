@@ -101,7 +101,7 @@ async function querySyncIndicator(propertyId: string): Promise<VhpCloudSyncIndic
 /** Status sinkronisasi VHP Cloud ter-cache per properti (dipakai Dasbor & Knowledge Graph). */
 export const getVhpCloudSyncIndicator = cache(async (propertyId: string): Promise<VhpCloudSyncIndicator | null> =>
   withCache(() => querySyncIndicator(propertyId), ["vhp-cloud-sync-indicator", propertyId], {
-    tags: [CACHE_TAGS.vhpMeetings(propertyId), CACHE_TAGS.vhpDashboard(propertyId)],
+    tags: [CACHE_TAGS.vhpSyncState(propertyId), CACHE_TAGS.vhpMeetings(propertyId), CACHE_TAGS.vhpDashboard(propertyId)],
     revalidate: CACHE_TTL.vhp,
   }),
 );

@@ -119,6 +119,31 @@ export interface VhpCloudSyncOverview {
 
 const INSERT_CHUNK = 500;
 
+/** Serialisasi JSON deterministik dengan kunci objek terurut agar perbandingan tidak peka urutan kunci JSONB Postgres. */
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Menghilangkan metadata heartbeat `last_backfill` sebelum membandingkan perubahan ringkasan aktif stream. */
+function stripBackfillMetadata(summary: Record<string, unknown>): Record<string, unknown> {
+  if (!("last_backfill" in summary)) return summary;
+  const copy: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(summary)) {
+    if (k !== "last_backfill") copy[k] = v;
+  }
+  return copy;
+}
+
 function streamFilename(stream: string, start: string, end: string): string {
   return `${VHP_CLOUD_PROVENANCE}:${stream}:${start}_${end}`;
 }
@@ -229,12 +254,12 @@ async function upsertSyncStateRow(
     periodStart: string | null;
     periodEnd: string | null;
     contentHash: string;
-    changed: boolean;
+    changed?: boolean;
     summary: Record<string, unknown>;
     error: string | null;
     expectedVersion?: number;
   },
-): Promise<{ ok: true; version: number } | { ok: false; currentVersion: number }> {
+): Promise<{ ok: true; version: number; stateChanged: boolean } | { ok: false; currentVersion: number }> {
   const existing = await tx.$queryRaw<
     {
       version: number;
@@ -244,6 +269,7 @@ async function upsertSyncStateRow(
       period_end: string | null;
       content_hash: string | null;
       summary: Record<string, unknown> | null;
+      error: string | null;
     }[]
   >`
     SELECT version::int AS version,
@@ -252,7 +278,8 @@ async function upsertSyncStateRow(
            period_start::text,
            period_end::text,
            content_hash,
-           summary
+           summary,
+           error
     FROM public.vhp_cloud_sync_state
     WHERE property_id = ${input.propertyId}::uuid AND stream = ${input.stream}
     FOR UPDATE
@@ -266,6 +293,7 @@ async function upsertSyncStateRow(
 
   const summaryJson = JSON.stringify(input.summary);
   if (currentVersion === 0) {
+    const effectiveChanged = input.changed ?? true;
     await tx.$executeRaw`
       INSERT INTO public.vhp_cloud_sync_state (
         property_id, stream, source, status, business_date, period_start, period_end,
@@ -281,7 +309,7 @@ async function upsertSyncStateRow(
         ${input.periodEnd}::date,
         ${input.contentHash},
         now(),
-        CASE WHEN ${input.changed} THEN now() ELSE NULL END,
+        CASE WHEN ${effectiveChanged} THEN now() ELSE NULL END,
         ${summaryJson}::jsonb,
         ${input.error},
         1,
@@ -289,13 +317,16 @@ async function upsertSyncStateRow(
         now()
       )
     `;
-    return { ok: true, version: 1 };
+    return { ok: true, version: 1, stateChanged: true };
   }
 
   // Backfill periode historis (periodEnd lebih lama dari head aktif) tidak boleh memundurkan
   // period_end / content_hash / latest_audit_date yang sudah melangkah lebih maju.
+  const prevStatus = row?.status ?? null;
+  const prevPeriodStart = row?.period_start ? row.period_start.slice(0, 10) : null;
   const prevPeriodEnd = row?.period_end ? row.period_end.slice(0, 10) : null;
   const prevBusinessDate = row?.business_date ? row.business_date.slice(0, 10) : null;
+  const prevError = row?.error ?? null;
   const isHistoricalBackfill = Boolean(prevPeriodEnd && input.periodEnd && input.periodEnd < prevPeriodEnd);
   const nextBusinessDate =
     input.businessDate && prevBusinessDate
@@ -305,7 +336,7 @@ async function upsertSyncStateRow(
       : input.businessDate ?? prevBusinessDate;
 
   const effectiveStatus = isHistoricalBackfill ? (row?.status ?? input.status) : input.status;
-  const effectivePeriodStart = isHistoricalBackfill ? (row?.period_start ? row.period_start.slice(0, 10) : null) : input.periodStart;
+  const effectivePeriodStart = isHistoricalBackfill ? prevPeriodStart : input.periodStart;
   const effectivePeriodEnd = isHistoricalBackfill ? prevPeriodEnd : input.periodEnd;
   const effectiveContentHash = isHistoricalBackfill ? (row?.content_hash ?? input.contentHash) : input.contentHash;
   const existingSummary = row?.summary && typeof row.summary === "object" ? row.summary : {};
@@ -341,6 +372,15 @@ async function upsertSyncStateRow(
         ...input.summary,
       };
   const effectiveSummaryJson = JSON.stringify(effectiveSummary);
+  const rowStateChanged = isHistoricalBackfill
+    ? false
+    : prevStatus !== effectiveStatus ||
+      prevBusinessDate !== nextBusinessDate ||
+      prevPeriodStart !== effectivePeriodStart ||
+      prevPeriodEnd !== effectivePeriodEnd ||
+      prevError !== input.error ||
+      canonicalJson(stripBackfillMetadata(existingSummary)) !== canonicalJson(stripBackfillMetadata(effectiveSummary));
+  const effectiveChanged = input.changed ?? rowStateChanged;
 
   const updated = await tx.$queryRaw<{ version: number }[]>`
     UPDATE public.vhp_cloud_sync_state
@@ -350,7 +390,7 @@ async function upsertSyncStateRow(
         period_end = COALESCE(${effectivePeriodEnd}::date, period_end),
         content_hash = ${effectiveContentHash},
         last_synced_at = now(),
-        last_changed_at = CASE WHEN ${input.changed} THEN now() ELSE last_changed_at END,
+        last_changed_at = CASE WHEN ${effectiveChanged} THEN now() ELSE last_changed_at END,
         summary = ${effectiveSummaryJson}::jsonb,
         error = ${input.error},
         version = version + 1,
@@ -364,7 +404,7 @@ async function upsertSyncStateRow(
   if (updated.length === 0) {
     return { ok: false, currentVersion };
   }
-  return { ok: true, version: updated[0].version };
+  return { ok: true, version: updated[0].version, stateChanged: rowStateChanged };
 }
 
 /**
@@ -567,9 +607,18 @@ export async function ingestVhpCloudPayload(
     return await client.$transaction(
       async (tx) => {
         const prevState = await tx.$queryRaw<
-          { version: number; period_end: string | null; content_hash: string | null; summary: Record<string, unknown> | null }[]
+          {
+            version: number;
+            status: string;
+            business_date: string | null;
+            period_start: string | null;
+            period_end: string | null;
+            content_hash: string | null;
+            summary: Record<string, unknown> | null;
+            error: string | null;
+          }[]
         >`
-          SELECT version::int AS version, period_end::text, content_hash, summary
+          SELECT version::int AS version, status, business_date::text, period_start::text, period_end::text, content_hash, summary, error
           FROM public.vhp_cloud_sync_state
           WHERE property_id = ${propertyId}::uuid AND stream = 'all'
           FOR UPDATE
@@ -1164,8 +1213,9 @@ export async function ingestVhpCloudPayload(
         }
 
         const effectiveStatus: "ok" | "partial" = warnings.length > 0 ? "partial" : "ok";
+        let anyStreamStateChanged = false;
         for (const item of streamSummaries) {
-          await upsertSyncStateRow(tx, {
+          const streamRes = await upsertSyncStateRow(tx, {
             propertyId,
             stream: item.stream,
             status: item.status,
@@ -1173,10 +1223,13 @@ export async function ingestVhpCloudPayload(
             periodStart,
             periodEnd,
             contentHash,
-            changed: !isSameContent,
+            changed: meetingId !== null ? true : undefined,
             summary: item.summary,
             error: null,
           });
+          if (streamRes.ok && streamRes.stateChanged) {
+            anyStreamStateChanged = true;
+          }
         }
 
         const prevLatestAudit =
@@ -1189,6 +1242,29 @@ export async function ingestVhpCloudPayload(
             ? prevLatestAudit
             : incomingAudit
           : prevLatestAudit;
+        const prevAllBusinessDate = prevState[0]?.business_date ? prevState[0].business_date.slice(0, 10) : null;
+        const nextAllBusinessDate =
+          payload.business_date && prevAllBusinessDate
+            ? payload.business_date > prevAllBusinessDate
+              ? payload.business_date
+              : prevAllBusinessDate
+            : payload.business_date ?? prevAllBusinessDate;
+        const prevAllPeriodStart = prevState[0]?.period_start ? prevState[0].period_start.slice(0, 10) : null;
+        const prevAllWarnings = Array.isArray(prevState[0]?.summary?.warnings) ? prevState[0].summary.warnings : [];
+        const allHeaderChanged =
+          curVersion === 0 ||
+          prevAllBusinessDate !== nextAllBusinessDate ||
+          (!isHistoricalPeriod &&
+            (prevState[0]?.status !== effectiveStatus ||
+              prevAllPeriodStart !== periodStart ||
+              prevHeadPeriodEnd !== periodEnd ||
+              prevLatestAudit !== nextLatestAudit ||
+              canonicalJson(prevAllWarnings) !== canonicalJson(warnings) ||
+              (prevState[0]?.error ?? null) !== null));
+        // No-op sejati: 0 mutasi tabel weekly_*, 0 perubahan ringkasan aktif stream (termasuk smart-pulse
+        // dengan subset stream lebih kecil maupun backfill historis yang hanya memperbarui last_backfill),
+        // serta 0 perubahan status/tanggal/warning pada baris 'all'.
+        const isNoOp = meetingId === null && !anyStreamStateChanged && !allHeaderChanged;
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
         const effectiveReceivingHash = streams.receiving !== undefined ? receivingHash : prevReceivingHash;
@@ -1209,7 +1285,7 @@ export async function ingestVhpCloudPayload(
           periodStart,
           periodEnd,
           contentHash,
-          changed: !isSameContent,
+          changed: !isNoOp,
           summary: {
             streams_applied: streamsApplied,
             counts,
@@ -1236,7 +1312,7 @@ export async function ingestVhpCloudPayload(
           source: VHP_CLOUD_PROVENANCE,
           version: allUpsert.version,
           contentHash,
-          idempotentHit: isSameContent,
+          idempotentHit: isNoOp,
           dryRun: false,
           meetingId,
           replacedMeetings,

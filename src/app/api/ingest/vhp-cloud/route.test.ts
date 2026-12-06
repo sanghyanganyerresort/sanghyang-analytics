@@ -27,6 +27,7 @@ vi.mock("@/lib/knowledge-graph/ai-grounding", () => ({
   clearKnowledgeGraphGroundingMemo: () => mocks.clearKnowledgeGraphGroundingMemo(),
 }));
 
+import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { GET, POST } from "./route";
 
 const VALID_PAYLOAD = {
@@ -121,6 +122,75 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
       }),
     );
     expect(r2.status).toBe(200);
+  });
+
+  it("melewati seluruh invalidasi cache & revalidatePath pada dryRun atau idempotentHit (0 perubahan data)", async () => {
+    for (const variant of [
+      { dryRun: true, idempotentHit: false, meetingId: null },
+      { dryRun: false, idempotentHit: true, meetingId: null },
+    ]) {
+      vi.clearAllMocks();
+      mocks.ingestVhpCloudPayload.mockResolvedValue({
+        ok: true,
+        status: 200,
+        propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+        source: "vhp_cloud_readonly",
+        version: 4,
+        contentHash: "abc",
+        dryRun: variant.dryRun,
+        idempotentHit: variant.idempotentHit,
+        meetingId: variant.meetingId,
+        replacedMeetings: 0,
+        streamsApplied: ["receiving", "occupancy"],
+        counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+        warnings: [],
+      });
+
+      const res = await POST(
+        new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+          method: "POST",
+          headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+          body: JSON.stringify(VALID_PAYLOAD),
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(mocks.invalidateTags).not.toHaveBeenCalled();
+      expect(mocks.clearKnowledgeGraphGroundingMemo).not.toHaveBeenCalled();
+      expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    }
+  });
+
+  it("hanya menginvalidasi tag ringan sync-state (tanpa 6 revalidatePath penuh) saat non-idempotent tanpa mutasi weekly_* (meetingId=null)", async () => {
+    const propId = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
+    mocks.ingestVhpCloudPayload.mockResolvedValue({
+      ok: true,
+      status: 200,
+      propertyId: propId,
+      source: "vhp_cloud_readonly",
+      version: 5,
+      contentHash: "occ-change",
+      dryRun: false,
+      idempotentHit: false,
+      meetingId: null,
+      replacedMeetings: 0,
+      streamsApplied: ["occupancy"],
+      counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+      warnings: [],
+    });
+
+    const res = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(mocks.invalidateTags).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpSyncStateOnly(propId));
+    expect(mocks.clearKnowledgeGraphGroundingMemo).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidatePath).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/knowledge-graph");
   });
 
   it("mengembalikan HTTP 422 pada payload tidak valid (termasuk pelanggaran PII pii_masked=false)", async () => {

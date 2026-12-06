@@ -813,3 +813,40 @@ def test_worker_jan15_unchanged_december_fo_uses_lightweight_receiving_only(monk
     assert results[1]["mode"] == "prev_month_receiving_reconcile"
     assert results[1]["streams"] == ["receiving"]
     assert pos_called["count"] == 0, "pos-journal tidak boleh ditarik saat fo-turnover bulan lalu tidak berubah"
+
+
+def test_worker_stdout_summary_never_leaks_raw_rupiah_revenue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ringkasan stdout worker (terlihat di log GitHub Actions repo publik) tidak boleh mencetak nominal omset rupiah."""
+    worker = _load_worker_module()
+
+    class _DummyConn:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(worker, "load_settings", lambda: type("S", (), {"db_path": ":memory:", "env_file": None})())
+    monkeypatch.setattr(worker, "_ensure_metadata_catalog", lambda _s: None)
+    monkeypatch.setattr(worker, "connect_db", lambda _p: _DummyConn())
+    monkeypatch.setattr(
+        worker,
+        "_resolve_default_window",
+        lambda _c, _s, _df, _dt, cloud_retries=3: ("2026-12-06", "2026-12-01", "2026-12-05"),
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_fo_turnover",
+        lambda _c, _s, report_date: {
+            "report_date": report_date,
+            "grand_total_turnover": {"day_net": 9_000_000, "day_gross": 10_890_000, "mtd_net": 180_000_000, "mtd_gross": 217_800_000},
+            "departments_turnover": [
+                {"dept_no": 0, "name": "Front Office", "day_net": 9_000_000, "day_gross": 10_890_000, "mtd_net": 180_000_000, "mtd_gross": 217_800_000},
+            ],
+        },
+    )
+
+    args = worker.build_arg_parser().parse_args(["--streams", "fo-turnover", "--dry-run"])
+    results = worker.run_sync_cycle(args)
+    assert len(results) == 1
+    row = results[0]
+    assert "fo_mtd_gross" not in row, "fo_mtd_gross (omset rupiah) dilarang dicetak ke log publik"
+    assert "fo_day_gross" not in row, "fo_day_gross (omset rupiah) dilarang dicetak ke log publik"
+    assert row["fo_departments"] == 1

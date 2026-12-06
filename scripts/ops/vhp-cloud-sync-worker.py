@@ -736,7 +736,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         )
         chunks = split_month_chunks(resolved_from, resolved_to) if args.chunk_by_month else [(resolved_from, resolved_to)]
 
-        # Mode cerdas untuk jadwal berkala (mis. tiap 15 menit di GitHub Actions): bila seluruh stream Night Audit
+        # Mode cerdas untuk jadwal malam harian (GitHub Actions nightly-market-scrape.yml): bila seluruh stream Night Audit
         # terbaru sudah final tersimpan di server, kirim pulse ringan occupancy + receiving agar latensi < 10 detik,
         # sekaligus membawa expected_version dari GET untuk menegakkan OCC.
         smart_pulse_only = False
@@ -803,15 +803,15 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 cloud_retries=args.retries,
             )
 
-            fo_gt = (payload["streams"].get("fo_turnover") or {}).get("grand_total_turnover") or {}
+            fo_stream = payload["streams"].get("fo_turnover") or {}
             summary_row: dict[str, Any] = {
                 "period_start": payload["period_start"],
                 "period_end": payload["period_end"],
                 "business_date": bdate,
                 "mode": "smart_pulse" if smart_pulse_only else "full_chunk",
                 "streams": list(payload["streams"].keys()),
-                "fo_mtd_gross": fo_gt.get("mtd_gross"),
-                "fo_day_gross": fo_gt.get("day_gross"),
+                # Bebas nominal omset rupiah: log stdout GitHub Actions pada repo publik dapat dibaca umum.
+                "fo_departments": len(fo_stream.get("departments_turnover") or []),
                 "pos_items": len((payload["streams"].get("pos_journal") or {}).get("items", [])),
                 "pos_cancellations": len((payload["streams"].get("pos_journal") or {}).get("cancellations", [])),
                 "fo_items": len((payload["streams"].get("fo_journal") or {}).get("items", [])),

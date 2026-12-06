@@ -1327,3 +1327,23 @@ Atas keputusan pemilik (6 Des 2026) setelah aliran VHP Cloud read-only terbukti 
   - **Zero Fallback cakupan pembelian `/laporan-resort`**: `src/lib/resort/resort-data.ts` + `resolveSidePurchaseCoverage` tidak lagi menyamarkan galat baca cakupan sebagai `[]` maupun menampilkan `Rp 0` palsu saat cakupan kosong.
   - **Penguncian bulan tutup buku pasca hari ke-5**: `scripts/ops/vhp-cloud-sync-worker.py` menyelaraskan masa tenggang `receiving` bulan lalu ke `LAST_MONTH_GRACE_DAYS = 5` (memeriksa `max(resolved_to, business_date)`), sehingga patokan November 2026 (`Rp 1.010.856.863` revenue, `Rp 332.811.461` pembelian) langsung terkunci dari pembaruan otomatis pasca 5 Des.
   - **Pembersihan sisa salinan unggah manual**: menghapus teks fallback `ekspor ulang dari tgl 1`, `tarik ulang besok`, `belum diimport`, dan header tabel `Isi upload` (`src/app/(app)/riwayat/meetings-table.tsx`), serta memperbarui `AGENTS.md`.
+
+---
+
+## Tambahan 6 Des 2026 (Efisiensi Kuota Gratis): Konsolidasi Jadwal Malam VHP Cloud + Cache JAR + Invalidasi Bedah
+
+Atas arahan pemilik untuk menjaga pemakaian bulanan tetap jauh di bawah kuota gratis Supabase Free (5 GB Uncached Egress) dan Vercel Hobby (1 juta invocations, 4 jam Active CPU):
+
+- **Konsolidasi jadwal cron (pemangkasan ~96,9% frekuensi run)**:
+  - Menghapus `schedule: cron "*/15 * * * *"` dari `.github/workflows/vhp-cloud-stream.yml` sehingga berkas tersebut khusus pemicu manual `workflow_dispatch` (backfill rentang tanggal, `force_full`, `dry_run`).
+  - Menambahkan job `vhp-cloud-sync` ke `.github/workflows/nightly-market-scrape.yml` (`cron: "23 15 * * *"` = 22:23 WIB, aktual berjalan ~23:23–02:20 WIB mengikuti antrean GitHub Actions) dengan izin minimal `contents: read`, `timeout-minutes: 20`, dan `concurrency: group: vhp-cloud-stream` agar tidak bertabrakan OCC dengan pemicu manual.
+- **Cache biner OpenEdge & ketahanan jaringan**:
+  - Memasang `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9` (`v6.1.0`, kunci bersama `vhp-openedge-jars-v1-${{ runner.os }}`) pada kedua workflow sehingga `o4glrt.jar` + `messages.jar` (~3,02 MB) hanya diunduh dari Private Supabase Storage saat cache miss, diikuti `curl --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2` dan verifikasi `test -s` + `jar tf`.
+- **Invalidasi cache bedah & idempotensi sejati**:
+  - `src/lib/vhp-cloud/ingest.ts`: mendeteksi `isNoOp` berdasarkan perbandingan perubahan tabel operasional (`meetingId`) dan perubahan nyata ringkasan aktif `vhp_cloud_sync_state` (termasuk `smart-pulse` identik pasca full sync serta backfill historis yang hanya mencatat `last_backfill`).
+  - `src/lib/cache/tags.ts`, `src/lib/vhp-cloud/status.ts`, `src/app/api/ingest/vhp-cloud/route.ts`: melewati seluruh invalidasi saat `dryRun` / `idempotentHit`, dan hanya menginvalidasi 2 tag bedah (`vhpSyncState` + `knowledgeGraph`) saat mutasi non-operasional (`meetingId === null`) tanpa membongkar cache berat kueri `weekly_*`.
+- **Kebersihan log repo publik**:
+  - `scripts/ops/vhp-cloud-sync-worker.py`: mengganti pencetakan nominal rupiah (`fo_mtd_gross`/`fo_day_gross`) pada stdout ringkasan dengan jumlah departemen (`fo_departments`) agar omset tidak tampil di log publik GitHub Actions.
+- **Verifikasi pemilik pasca commit & push ke `main`**:
+  1. Jalankan 1x `workflow_dispatch` pada `VHP Cloud Manual Sync & Backfill (Read-Only)` untuk mengisi cache `vhp-openedge-jars-v1-Linux` (cache miss pertama ~3,02 MB, langkah `Verify OpenEdge runtime JARs` hijau).
+  2. Jalankan uji kedua (atau amati jadwal malam `Nightly market data scrape`) dan pastikan langkah `Download OpenEdge runtime JARs from Private Supabase Storage` berstatus `skipped` (`cache-hit: true`, 0 byte egress Supabase Storage).

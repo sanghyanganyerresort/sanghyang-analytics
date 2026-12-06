@@ -11,6 +11,7 @@ export const CACHE_TAGS = {
   vhpMeetings: (propertyId: string) => `vhp:meetings:${propertyId}`,
   vhpSales: (propertyId: string) => `vhp:sales:${propertyId}`,
   vhpDashboard: (propertyId: string) => `vhp:dashboard:${propertyId}`,
+  vhpSyncState: (propertyId: string) => `vhp:sync-state:${propertyId}`,
   vhpOccupancy: (propertyId: string) => `vhp:occupancy:${propertyId}`,
   vhpResortReport: (propertyId: string) => `vhp:resort-report:${propertyId}`,
   revenueForecast: (propertyId: string) => `vhp:forecast:${propertyId}`,
@@ -73,6 +74,7 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.vhpMeetings(propertyId),
     CACHE_TAGS.vhpSales(propertyId),
     CACHE_TAGS.vhpDashboard(propertyId),
+    CACHE_TAGS.vhpSyncState(propertyId),
     CACHE_TAGS.vhpOccupancy(propertyId),
     CACHE_TAGS.vhpResortReport(propertyId),
     CACHE_TAGS.revenueForecast(propertyId),
@@ -82,6 +84,12 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.internalSignals,
     CACHE_TAGS.marketSize,
     CACHE_TAGS.marketSummary,
+    CACHE_TAGS.knowledgeGraph,
+  ],
+
+  /** Invalidasi bedah saat hanya status/okupansi sinkronisasi VHP Cloud berubah tanpa mutasi tabel weekly_*. */
+  forVhpSyncStateOnly: (propertyId: string): readonly string[] => [
+    CACHE_TAGS.vhpSyncState(propertyId),
     CACHE_TAGS.knowledgeGraph,
   ],
 
@@ -199,6 +207,7 @@ export const INVALIDATION_GROUPS = {
             CACHE_TAGS.vhpMeetings(pid),
             CACHE_TAGS.vhpSales(pid),
             CACHE_TAGS.vhpDashboard(pid),
+            CACHE_TAGS.vhpSyncState(pid),
             CACHE_TAGS.revenueForecast(pid),
             CACHE_TAGS.socialPromos(pid),
             CACHE_TAGS.tiktokAds(pid),
