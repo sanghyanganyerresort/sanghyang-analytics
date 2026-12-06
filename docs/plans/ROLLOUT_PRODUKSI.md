@@ -1243,6 +1243,21 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
 
 ## Tambahan 6 Des 2026: Aliran Otomatis VHP Cloud Read-Only (`0103`) & Pembaruan Knowledge Graph
 
+> [!NOTE]
+> **Status 6 Des 2026 (SELESAI — aktif 24/7 di produksi `analytics.sanghyang.com` / Supabase `fckrcmjcnfzqmyhdstwm`):**
+> - Migrasi `0103_vhp_cloud_sync_state.sql` telah diterapkan atomik ke produksi (`supabase_migrations.schema_migrations` mencatat `version = 20261206000100`, `name = 0103_vhp_cloud_sync_state`; RLS aktif, 1 policy baca operasional, `anon` 0 hak akses).
+> - Biner runtime proprietary `o4glrt.jar` (515 KB) dan `messages.jar` (2.431 KB) terunggah ke Private Supabase Storage (`source-files/vhp-runtime/`; akses publik ditolak HTTP `400`, akses `service_role` lulus HTTP `200`).
+> - Seluruh 6 GitHub Actions Secrets VHP Cloud (`VHP_CLOUD_USERNAME`, `VHP_CLOUD_PASSWORD`, `VHP_CLOUD_HOST`, `VHP_CLOUD_PORT`, `CRON_SECRET`, `VHP_VERCEL_INGEST_URL`; total 22 secrets) telah terpasang di `sanghyanganyerresort/sanghyang-analytics`.
+> - Perbaikan rekonsiliasi koreksi backdated F/O Journal terhadap `umsatz` harian (`read-umsatzbl.p`, commit `1dd4215`) memastikan rekonsiliasi 100,00% 0 selisih rupiah terhadap F/O Turnover.
+> - Uji produksi penuh di runner cloud GitHub Actions (tanpa laptop):
+>   - **Backfill `2026-11-01` s.d. `2026-12-05`** (run `#47592241971`, `conclusion: success`, 0 peringatan):
+>     - Jan–Okt 2026 (`weekly_sales_lines` & `weekly_purchase_lines`) utuh 100% tidak tersentuh.
+>     - Nov 1–30, 2026: Revenue = `Rp 1.010.856.863` (selisih `0` terhadap ekspor manual; seluruh 8 outlet & hari sampel 2/7/14/28/30 Nov identik 100%), Pembelian = `Rp 332.811.460,72` (884 baris RCV To GL per 6 Des 2026: 23/28 hari identik dengan ekspor 3 Des `Rp 327.206.182`, 5 hari memuat penghapusan duplikat 10 Nov & posting CC Corporate susulan pasca 3 Des oleh Accounting di VHP).
+>     - Des 1–5, 2026: Revenue = `Rp 221.636.817` (1.158 baris; 5 Des = `Rp 117.368.456`), Pembelian manual 1–2 Des (`Rp 29.141.414`, 98 baris) terlindungi utuh menunggu posting RCV To GL `jtype=6` Desember.
+>   - **Smart-Pulse Live Mode** (run `#47592963550`, `conclusion: success`, selesai dalam `17,15 detik`): OCC `version 2 -> 3`, stream `occupancy` (`53/61` kamar tidur in-house, `54` reservasi mendatang, `pii_masked: true`) & `receiving` aktif tanpa menulis ulang `weekly_sales_lines`.
+> - Verifikasi dasbor & Knowledge Graph produksi: `GET https://analytics.sanghyang.com/api/ingest/vhp-cloud` -> HTTP `200` (`status: ok`, `Cache-Control: no-store`, unauth HTTP `401`), `dataBanner(reminders)` = `null` (spanduk peringatan kuning hilang), simpul `operasional:vhp-cloud-live` & grounding AI aktif dengan `0` teks usang `"Untuk Direksi"` dan `0` kebocoran nominal rupiah.
+> - Catatan terpisah: migrasi `0102_engineering_logic_fixes.sql` tetap belum diterapkan di produksi (menunggu keputusan/eksekusi tersendiri untuk modul Engineering).
+
 ### 1. Ringkasan perubahan
 
 - **Migrasi `supabase/migrations/0103_vhp_cloud_sync_state.sql`**: menambah tabel `public.vhp_cloud_sync_state` (ber-RLS, OCC `version`, provenans `vhp_cloud_readonly`, bebas PII) dan indeks `idx_weekly_meetings_prop_period` pada `public.weekly_meetings`. Tidak mengubah atau menghapus data historis manual Jan–Okt 2026 maupun pembelian awal Desember yang belum ditransfer ke GL.
