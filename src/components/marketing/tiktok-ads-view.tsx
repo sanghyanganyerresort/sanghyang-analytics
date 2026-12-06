@@ -77,7 +77,16 @@ function WebsiteFromTikTok({ website, period }: { website: WebsiteQuality; perio
   );
 }
 
-export function TikTokAdsView({ data, website = null }: { data: TikTokAdsDashboardData; website?: WebsiteQuality }) {
+export function TikTokAdsView({
+  data,
+  website = null,
+  readOnly = false,
+}: {
+  data: TikTokAdsDashboardData;
+  website?: WebsiteQuality;
+  /** True untuk akun baca-saja (gm/owner): menyembunyikan tombol tarik API dan formulir unggah laporan. */
+  readOnly?: boolean;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
@@ -92,6 +101,7 @@ export function TikTokAdsView({ data, website = null }: { data: TikTokAdsDashboa
 
   function handleUpload(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (readOnly) return;
     const formEl = e.currentTarget;
     const formData = new FormData(formEl);
     setFeedback(null);
@@ -107,6 +117,7 @@ export function TikTokAdsView({ data, website = null }: { data: TikTokAdsDashboa
   }
 
   function handleApiSync() {
+    if (readOnly) return;
     setFeedback(null);
     startTransition(async () => {
       const res = await syncTikTokAdsFromApi();
@@ -194,21 +205,22 @@ export function TikTokAdsView({ data, website = null }: { data: TikTokAdsDashboa
               {activeNoAdsCount > 0 ? ` · ${activeNoAdsCount} kampanye aktif belum punya iklan.` : ""}
             </p>
           </div>
-          {data.apiConfigured ? (
-            <button
-              type="button"
-              onClick={handleApiSync}
-              disabled={pending}
-              className="skeuo-pill-dark inline-flex min-h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold hover:brightness-110 disabled:opacity-60"
-            >
-              <RefreshCw className={cn("h-4 w-4", pending && "animate-spin")} aria-hidden />
-              Tarik langsung dari TikTok
-            </button>
-          ) : (
-            <span className="inline-flex items-center rounded-full border border-cream-300 bg-white px-3 py-1 text-xs font-medium text-navy-700">
-              Pembaruan via unggah laporan
-            </span>
-          )}
+          {!readOnly &&
+            (data.apiConfigured ? (
+              <button
+                type="button"
+                onClick={handleApiSync}
+                disabled={pending}
+                className="skeuo-pill-dark inline-flex min-h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold hover:brightness-110 disabled:opacity-60"
+              >
+                <RefreshCw className={cn("h-4 w-4", pending && "animate-spin")} aria-hidden />
+                Tarik langsung dari TikTok
+              </button>
+            ) : (
+              <span className="inline-flex items-center rounded-full border border-cream-300 bg-white px-3 py-1 text-xs font-medium text-navy-700">
+                Pembaruan via unggah laporan
+              </span>
+            ))}
         </div>
       </div>
 
@@ -229,8 +241,12 @@ export function TikTokAdsView({ data, website = null }: { data: TikTokAdsDashboa
             <p className="text-xl font-semibold text-navy-500">Belum ada data</p>
             <p className="mt-1 text-sm text-navy-700">
               {data.latestDataDay
-                ? `Belum ada tayangan atau biaya iklan TikTok pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}. Unggah file ekspor laporan harian dari TikTok Ads Manager di bawah, atau geser periode tanggal ke sekitar ${formatDateID(data.latestDataDay)} untuk melihat hasil kampanye terakhir yang tercatat.`
-                : `Belum ada tayangan atau biaya iklan TikTok pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}. Unggah file ekspor laporan harian dari TikTok Ads Manager di bawah untuk mulai mencatat kinerja iklan.`}
+                ? readOnly
+                  ? `Belum ada tayangan atau biaya iklan TikTok pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}. Geser periode tanggal ke sekitar ${formatDateID(data.latestDataDay)} untuk melihat hasil kampanye terakhir yang tercatat.`
+                  : `Belum ada tayangan atau biaya iklan TikTok pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}. Unggah file ekspor laporan harian dari TikTok Ads Manager di bawah, atau geser periode tanggal ke sekitar ${formatDateID(data.latestDataDay)} untuk melihat hasil kampanye terakhir yang tercatat.`
+                : readOnly
+                  ? `Belum ada tayangan atau biaya iklan TikTok yang tercatat pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}.`
+                  : `Belum ada tayangan atau biaya iklan TikTok pada rentang ${rangeText(summary.periodStart, summary.periodEnd)}. Unggah file ekspor laporan harian dari TikTok Ads Manager di bawah untuk mulai mencatat kinerja iklan.`}
             </p>
           </div>
         ) : (
@@ -463,27 +479,29 @@ export function TikTokAdsView({ data, website = null }: { data: TikTokAdsDashboa
       )}
 
       {/* Formulir unggah laporan ekspor TikTok Ads Manager: terlipat saat data kampanye sudah ada */}
-      <section className="border-t border-cream-200 pt-4">
-        {hasCampaignData ? (
-          <details className="group">
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold text-navy-900">
-              <span className="inline-flex items-center gap-2">
-                <Upload className="h-4 w-4 text-navy-700" aria-hidden />
-                Unggah Laporan TikTok Ads Manager
-              </span>
-              <span className="text-xs font-medium text-navy-600 underline-offset-2 group-hover:underline">
-                Buka formulir (.csv / .xlsx)
-              </span>
-            </summary>
-            <div className="mt-3">{uploadFormBody}</div>
-          </details>
-        ) : (
-          <div>
-            <h3 className="text-lg font-semibold text-navy-900">Unggah Laporan TikTok Ads Manager</h3>
-            <div className="mt-1">{uploadFormBody}</div>
-          </div>
-        )}
-      </section>
+      {!readOnly && (
+        <section className="border-t border-cream-200 pt-4">
+          {hasCampaignData ? (
+            <details className="group">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold text-navy-900">
+                <span className="inline-flex items-center gap-2">
+                  <Upload className="h-4 w-4 text-navy-700" aria-hidden />
+                  Unggah Laporan TikTok Ads Manager
+                </span>
+                <span className="text-xs font-medium text-navy-600 underline-offset-2 group-hover:underline">
+                  Buka formulir (.csv / .xlsx)
+                </span>
+              </summary>
+              <div className="mt-3">{uploadFormBody}</div>
+            </details>
+          ) : (
+            <div>
+              <h3 className="text-lg font-semibold text-navy-900">Unggah Laporan TikTok Ads Manager</h3>
+              <div className="mt-1">{uploadFormBody}</div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

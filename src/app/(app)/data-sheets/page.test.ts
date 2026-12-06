@@ -75,6 +75,8 @@ vi.mock("./hk-section", () => ({ HkSection: () => null }));
 vi.mock("./dml-section", () => ({ DmlSection: () => null }));
 
 import DataSheetsPage from "./page";
+import { AutoOpenWebMonths } from "./auto-open-web-months";
+import { DmlSection } from "./dml-section";
 import { HkSection } from "./hk-section";
 import { SheetsDashboardTabs } from "./sheets-dashboard-tabs";
 import { SyncButton } from "./sync-button";
@@ -370,5 +372,74 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       .filter((b) => b.props["aria-pressed"])
       .map((b) => b.props.children);
     expect(pressedSemua).toEqual(["Main Store", "Semua"]);
+  });
+
+  it("menjalankan mode read-only bersih untuk gm dan owner: tanpa AutoOpenWebMonths, tanpa SyncButton, dan menonaktifkan input web", async () => {
+    for (const username of ["gm", "owner"]) {
+      authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+      expect(findElements(tree, (el) => el.type === AutoOpenWebMonths), username).toHaveLength(0);
+      expect(findElements(tree, (el) => el.type === SyncButton), username).toHaveLength(0);
+
+      const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+      expect(tabs, username).toBeDefined();
+      expect(tabs.props.readOnly, username).toBe(true);
+      expect(tabs.props.canEdit, username).toBe(false);
+      expect(tabs.props.autoOpeningDml, username).toBe(false);
+      expect(tabs.props.allowHk, username).toBe(true);
+      expect(tabs.props.allowDml, username).toBe(true);
+      expect((tabs.props.stores as Array<{ id: string }>).map((s) => s.id), username).toEqual([
+        "main",
+        "kitchen",
+        "sg_food",
+        "sg_bev",
+        "bar",
+        "dbc",
+        "bistro",
+        "eng",
+      ]);
+    }
+
+    // Pastikan SheetsDashboardTabs meneruskan readOnly=true dan enableWebInput=false ke HkSection serta readOnly=true ke DmlSection.
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const hkReadOnlyTree = SheetsDashboardTabs({
+      initialTab: "hk",
+      allowHk: true,
+      allowDml: true,
+      canEdit: false,
+      readOnly: true,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      todayIso: "2026-12-06",
+    });
+    const [hkEl] = findElements(hkReadOnlyTree, (el) => el.type === HkSection);
+    expect(hkEl.props.readOnly).toBe(true);
+    expect(hkEl.props.enableWebInput).toBe(false);
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const dmlReadOnlyTree = SheetsDashboardTabs({
+      initialTab: "dml",
+      allowHk: true,
+      allowDml: true,
+      canEdit: false,
+      readOnly: true,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      todayIso: "2026-12-06",
+    });
+    const [dmlEl] = findElements(dmlReadOnlyTree, (el) => el.type === DmlSection);
+    expect(dmlEl.props.readOnly).toBe(true);
   });
 });

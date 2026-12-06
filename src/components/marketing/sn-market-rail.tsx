@@ -37,6 +37,8 @@ export interface SnMarketRailProps {
   onOpenMethodology: () => void;
   canOpenMethodology?: boolean;
   actionMsg?: string | null;
+  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel ekstensi & tombol Perbarui Semua Data. */
+  readOnly?: boolean;
   className?: string;
 }
 
@@ -71,6 +73,7 @@ export function SnMarketRail({
   onOpenMethodology,
   canOpenMethodology = true,
   actionMsg,
+  readOnly = false,
   className,
 }: SnMarketRailProps) {
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -218,7 +221,7 @@ export function SnMarketRail({
 
         {/* 4. Status Data & Ekstensi (1 lokasi terpusat) */}
         <section className="min-w-0 space-y-2.5 border-b border-cream-200 pb-3.5 text-xs">
-          <h4 className="font-semibold text-navy-900">Status Data &amp; Ekstensi</h4>
+          <h4 className="font-semibold text-navy-900">{readOnly ? "Status Data" : "Status Data & Ekstensi"}</h4>
           <div className="space-y-0.5 text-[11px] text-navy-600">
             <p>
               Diperbarui: <strong className="font-semibold text-navy-900">{cleanText(lastSyncText, "Belum ada catatan")}</strong>
@@ -226,7 +229,7 @@ export function SnMarketRail({
             {totalReviewsText && <p>{cleanText(totalReviewsText)}</p>}
           </div>
           <SnLastUpdateDetails />
-          {extSync && (
+          {!readOnly && extSync && (
             <SnExtensionPanel
               sync={extSync}
               compact
@@ -238,9 +241,11 @@ export function SnMarketRail({
 
         {/* 5. Aksi Cepat */}
         <section className="space-y-2">
-          <div className="[&>div]:w-full [&>div>button]:w-full [&>div>button]:justify-center">
-            <SnUpdateAllButton onFinished={onReloadData} />
-          </div>
+          {!readOnly && (
+            <div className="[&>div]:w-full [&>div>button]:w-full [&>div>button]:justify-center">
+              <SnUpdateAllButton onFinished={onReloadData} />
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <button

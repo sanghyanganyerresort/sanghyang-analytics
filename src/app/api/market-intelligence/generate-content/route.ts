@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { fullMarketingAccess } from "@/lib/auth/rbac";
+import { requireFullMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import { failureReason } from "@/lib/ai/market-analyst";
 import { generateSocialContentDrafts, parseGenerateContentPayload } from "@/lib/market/ai-content-generator";
@@ -9,7 +9,9 @@ export function createGenerateContentPost(deps?: {
   generate?: typeof generateSocialContentDrafts;
 }) {
   return async function POST(request: Request) {
-    const refused = await requireMarketingApiAccess(deps?.checkAccess ?? fullMarketingAccess);
+    const refused = deps?.checkAccess
+      ? await requireMarketingApiAccess(deps.checkAccess)
+      : await requireFullMarketingMutationApiAccess();
     if (refused) return refused;
 
     try {

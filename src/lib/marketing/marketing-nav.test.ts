@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildMarketingFilterParams } from "@/components/marketing/marketing-filter-bar";
+import { canAccessRestrictedMarketing, isReadOnlyUser } from "@/lib/auth/capabilities";
 import {
   activeUnifiedMarketingTabKey,
   buildUnifiedMarketingTabs,
@@ -214,5 +215,61 @@ describe("buildUnifiedMarketingTabs: 9 tab Marketing terpadu ala Pluang", () => 
     // Pengguna farras (allowRestrictedTabs=true) tidak pernah dialihkan
     expect(restrictedMarketingFallbackHref({ bagian: "iklan", lihat: "tiktok" }, true)).toBeNull();
     expect(restrictedMarketingFallbackHref({ tab: "strategy" }, true)).toBeNull();
+  });
+
+  it("akun baca-saja gm dan owner mendapatkan seluruh 9 tab Marketing (termasuk Kompetitor, Berita, Iklan, Strategy) tanpa pengalihan", () => {
+    for (const username of ["gm", "owner"]) {
+      expect(isReadOnlyUser(username), username).toBe(true);
+      const allowRestrictedTabs = canAccessRestrictedMarketing(username);
+      expect(allowRestrictedTabs, username).toBe(true);
+
+      const tabs = buildUnifiedMarketingTabs({
+        outlet: "resort",
+        isCustomRange: true,
+        startDate: "2026-11-01",
+        endDate: "2026-11-30",
+        allowRestrictedTabs,
+      });
+
+      expect(tabs.map((t) => t.key), username).toEqual([
+        "insight:ringkasan",
+        "insight:kata-tamu",
+        "insight:kompetitor",
+        "insight:harga",
+        "insight:promo",
+        "insight:berita",
+        "media-sosial",
+        "iklan",
+        "strategy",
+      ]);
+      expect(tabs.map((t) => t.label), username).toEqual([
+        "Ringkasan",
+        "Kata Tamu",
+        "Kompetitor",
+        "Harga",
+        "Promo & Event",
+        "Berita",
+        "Media Sosial",
+        "Iklan",
+        "Strategy",
+      ]);
+
+      expect(
+        restrictedMarketingFallbackHref({ bagian: "insight-pasar", lihat: "kompetitor" }, allowRestrictedTabs),
+        username,
+      ).toBeNull();
+      expect(
+        restrictedMarketingFallbackHref({ bagian: "insight-pasar", lihat: "berita" }, allowRestrictedTabs),
+        username,
+      ).toBeNull();
+      expect(
+        restrictedMarketingFallbackHref({ bagian: "iklan", lihat: "tiktok" }, allowRestrictedTabs),
+        username,
+      ).toBeNull();
+      expect(
+        restrictedMarketingFallbackHref({ bagian: "strategy", outlet: "resort" }, allowRestrictedTabs),
+        username,
+      ).toBeNull();
+    }
   });
 });

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { withCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
+import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import { getMetaConfig, loadAllInstagramPosts, META_RECENT_POSTS_PER_ACCOUNT } from "@/lib/marketing/meta-instagram";
 import { instagramShortcodeFromUrl } from "@/lib/market/browser-social-sync";
@@ -254,7 +255,9 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
     },
 
     async POST() {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = checkAccess
+        ? await requireMarketingApiAccess(checkAccess)
+        : await requireMarketingMutationApiAccess();
       if (refused) return refused;
       return NextResponse.json(
         {

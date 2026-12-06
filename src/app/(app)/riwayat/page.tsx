@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { listWeeklyMeetings } from "@/lib/actions/weekly-meeting";
-import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
@@ -10,6 +10,7 @@ export default async function RiwayatPage() {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
   if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
+  const readOnly = isReadOnlyUser(me?.username);
 
   const meetings = await listWeeklyMeetings();
 
@@ -27,7 +28,7 @@ export default async function RiwayatPage() {
           Belum ada riwayat data VHP yang tersimpan.
         </div>
       ) : (
-        <MeetingsTable meetings={meetings} />
+        <MeetingsTable meetings={meetings} readOnly={readOnly} />
       )}
     </div>
   );

@@ -6,7 +6,7 @@ import { MediaSosialView } from "@/components/marketing/media-sosial-view";
 import { SnUnderlineTabs } from "@/components/marketing/sn-underline-tabs";
 import { StrategyView } from "@/components/marketing/strategy-view";
 import { TikTokAdsView } from "@/components/marketing/tiktok-ads-view";
-import { canAccessRestrictedMarketing, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessRestrictedMarketing, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { rangeText, todayISO } from "@/lib/format-date";
 import {
@@ -133,6 +133,7 @@ export default async function MarketingPage({
   if (refused) return <p className="rounded-xl border border-cream-300 bg-white p-6 text-base text-navy-700">{await refused.text()}</p>;
   const [q, me] = await Promise.all([searchParams, currentUser()]);
   const allowRestrictedTabs = canAccessRestrictedMarketing(me?.username);
+  const readOnly = isReadOnlyUser(me?.username);
 
   const restrictedFallback = restrictedMarketingFallbackHref(q, allowRestrictedTabs);
   if (restrictedFallback) redirect(restrictedFallback);
@@ -244,7 +245,9 @@ export default async function MarketingPage({
               <p className="mt-0.5 text-xs text-navy-600">
                 {adsView === "google"
                   ? "Saldo prabayar dan perbandingan kinerja kampanye iklan Google Sanghyang."
-                  : "Ringkasan kampanye, biaya iklan, dan unggah laporan TikTok Ads Manager."}
+                  : readOnly
+                    ? "Ringkasan kampanye dan biaya iklan TikTok Ads Manager."
+                    : "Ringkasan kampanye, biaya iklan, dan unggah laporan TikTok Ads Manager."}
               </p>
             </div>
             <SnUnderlineTabs items={unifiedTabs} activeKey="iklan" ariaLabel="Navigasi Marketing" />
@@ -280,7 +283,7 @@ export default async function MarketingPage({
               <Frame src={reportSrc} title="Perbandingan iklan Google" />
             </div>
           ) : (
-            tiktokAdsData && <TikTokAdsView data={tiktokAdsData} website={tiktokWebsite} />
+            tiktokAdsData && <TikTokAdsView data={tiktokAdsData} website={tiktokWebsite} readOnly={readOnly} />
           )}
         </SkeuoCard>
       )}
@@ -293,6 +296,7 @@ export default async function MarketingPage({
           activeSubTab={insightView}
           initialOutlet={validOutlet}
           allowRestrictedTabs={allowRestrictedTabs}
+          readOnly={readOnly}
         />
       )}
 
@@ -304,6 +308,7 @@ export default async function MarketingPage({
           activeOutlet={mediaSosialView}
           initialTab={mediaSosialTab}
           allowRestrictedTabs={allowRestrictedTabs}
+          readOnly={readOnly}
         />
       )}
 
@@ -323,7 +328,9 @@ export default async function MarketingPage({
             <div className="border-t border-cream-200 pt-3">
               <h2 className="text-xl font-semibold tracking-tight text-navy-900 sm:text-2xl">Strategy Pemasaran</h2>
               <p className="mt-0.5 text-xs text-navy-600">
-                Kinerja menu dan promo VHP, rekomendasi prioritas, serta generator konten promo Sanghyang.
+                {readOnly
+                  ? "Kinerja menu dan promo VHP serta rekomendasi prioritas pemasaran Sanghyang."
+                  : "Kinerja menu dan promo VHP, rekomendasi prioritas, serta generator konten promo Sanghyang."}
               </p>
             </div>
             <SnUnderlineTabs items={unifiedTabs} activeKey="strategy" ariaLabel="Navigasi Marketing" />
@@ -335,6 +342,7 @@ export default async function MarketingPage({
             isCustomRange={hasValidRange}
             initialOutlet={validOutlet}
             outletPromo={outletPromo}
+            readOnly={readOnly}
           />
         </SkeuoCard>
       )}

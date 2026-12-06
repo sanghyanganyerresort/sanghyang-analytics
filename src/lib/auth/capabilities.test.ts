@@ -7,12 +7,16 @@ import {
   canAccessDataSheetTab,
   canAccessDml,
   canAccessRestrictedMarketing,
+  canAccessSettings,
   canEditDataSheets,
+  canMutateAppData,
   canViewForecast,
   defaultHomePathForUser,
   getUserCapabilities,
   isDataSheetsOnlyUser,
   isPathAllowedForUser,
+  isReadOnlyAllowedPostPath,
+  isReadOnlyUser,
   isRestrictedMarketingQuery,
   isRestrictedMarketingTabKey,
   normalizeCapabilityUsername,
@@ -25,6 +29,12 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     expect(normalizeCapabilityUsername("farras@sanghyang-analytics.local")).toBe("farras");
     expect(normalizeCapabilityUsername("FARRAS@SANGHYANG-ANALYTICS.LOCAL")).toBe("farras");
     expect(normalizeCapabilityUsername("devita@sanghyang-analytics.local")).toBe("devita");
+    expect(normalizeCapabilityUsername("gm")).toBe("gm");
+    expect(normalizeCapabilityUsername("GM")).toBe("gm");
+    expect(normalizeCapabilityUsername("gm@sanghyang-analytics.local")).toBe("gm");
+    expect(normalizeCapabilityUsername("Owner")).toBe("owner");
+    expect(normalizeCapabilityUsername("owner@sanghyang-analytics.local")).toBe("owner");
+    expect(normalizeCapabilityUsername("gm@gmail.com")).toBe("gm@gmail.com");
     expect(normalizeCapabilityUsername("demon@gmail.com")).toBe("demon");
     expect(normalizeCapabilityUsername("farras@gmail.com")).toBe("farras@gmail.com");
     expect(normalizeCapabilityUsername("")).toBe("");
@@ -37,6 +47,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       const caps = getUserCapabilities(allowed);
       expect(caps, allowed).toEqual({
         username: "farras",
+        isReadOnly: false,
+        canMutate: true,
+        canAccessSettings: true,
         canAccessRestrictedMarketing: true,
         canViewForecast: true,
         dataSheetsOnly: false,
@@ -44,6 +57,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
         defaultHomePath: "/",
       });
+      expect(isReadOnlyUser(allowed), allowed).toBe(false);
+      expect(canMutateAppData(allowed), allowed).toBe(true);
+      expect(canAccessSettings(allowed), allowed).toBe(true);
       expect(canAccessRestrictedMarketing(allowed), allowed).toBe(true);
       expect(canViewForecast(allowed), allowed).toBe(true);
       expect(canEditDataSheets(allowed), allowed).toBe(true);
@@ -56,6 +72,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       const caps = getUserCapabilities(id);
       expect(caps, id).toEqual({
         username: "demon",
+        isReadOnly: false,
+        canMutate: true,
+        canAccessSettings: true,
         canAccessRestrictedMarketing: true,
         canViewForecast: false,
         dataSheetsOnly: false,
@@ -63,6 +82,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
         defaultHomePath: "/",
       });
+      expect(isReadOnlyUser(id), id).toBe(false);
+      expect(canMutateAppData(id), id).toBe(true);
+      expect(canAccessSettings(id), id).toBe(true);
       expect(canAccessRestrictedMarketing(id), id).toBe(true);
       expect(canViewForecast(id), id).toBe(false);
     }
@@ -71,6 +93,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       const caps = getUserCapabilities(id);
       expect(caps, id).toEqual({
         username: "fadil",
+        isReadOnly: false,
+        canMutate: true,
+        canAccessSettings: true,
         canAccessRestrictedMarketing: true,
         canViewForecast: false,
         dataSheetsOnly: false,
@@ -78,6 +103,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
         defaultHomePath: "/",
       });
+      expect(isReadOnlyUser(id), id).toBe(false);
+      expect(canMutateAppData(id), id).toBe(true);
+      expect(canAccessSettings(id), id).toBe(true);
       expect(canAccessRestrictedMarketing(id), id).toBe(true);
       expect(canViewForecast(id), id).toBe(false);
       expect(canEditDataSheets(id), id).toBe(false);
@@ -119,6 +147,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       const caps = getUserCapabilities(id);
       expect(caps, id).toEqual({
         username: "devita",
+        isReadOnly: false,
+        canMutate: true,
+        canAccessSettings: false,
         canAccessRestrictedMarketing: false,
         canViewForecast: false,
         dataSheetsOnly: true,
@@ -126,6 +157,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         allowedDataSheetTabs: ["hk", "eng"],
         defaultHomePath: "/data-sheets",
       });
+      expect(isReadOnlyUser(id), id).toBe(false);
+      expect(canMutateAppData(id), id).toBe(true);
+      expect(canAccessSettings(id), id).toBe(false);
       expect(isDataSheetsOnlyUser(id), id).toBe(true);
       expect(defaultHomePathForUser(id), id).toBe("/data-sheets");
       expect(canAccessDataSheetTab(id, "hk"), id).toBe(true);
@@ -170,6 +204,119 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     expect(isPathAllowedForUser("trian", "/")).toBe(true);
     expect(isPathAllowedForUser("awi", "/marketing")).toBe(true);
     expect(defaultHomePathForUser("trian")).toBe("/");
+  });
+
+  it("menetapkan gm dan owner sebagai akun baca-saja penuh: buka semua tab operasional & Marketing, blokir Pengaturan, /engineering/baru, Forecast, dan semua mutasi", () => {
+    const readOnlyInputs: Array<{ raw: string; expected: "gm" | "owner" }> = [
+      { raw: "gm", expected: "gm" },
+      { raw: "GM", expected: "gm" },
+      { raw: "  Gm ", expected: "gm" },
+      { raw: "gm@sanghyang-analytics.local", expected: "gm" },
+      { raw: "GM@SANGHYANG-ANALYTICS.LOCAL", expected: "gm" },
+      { raw: "owner", expected: "owner" },
+      { raw: "Owner", expected: "owner" },
+      { raw: "  OWNER ", expected: "owner" },
+      { raw: "owner@sanghyang-analytics.local", expected: "owner" },
+      { raw: "OWNER@SANGHYANG-ANALYTICS.LOCAL", expected: "owner" },
+    ];
+
+    for (const { raw, expected } of readOnlyInputs) {
+      const caps = getUserCapabilities(raw);
+      expect(caps, raw).toEqual({
+        username: expected,
+        isReadOnly: true,
+        canMutate: false,
+        canAccessSettings: false,
+        canAccessRestrictedMarketing: true,
+        canViewForecast: false,
+        dataSheetsOnly: false,
+        canEditDataSheets: false,
+        allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
+        defaultHomePath: "/",
+      });
+      expect(isReadOnlyUser(raw), raw).toBe(true);
+      expect(canMutateAppData(raw), raw).toBe(false);
+      expect(canAccessSettings(raw), raw).toBe(false);
+      expect(canAccessRestrictedMarketing(raw), raw).toBe(true);
+      expect(canViewForecast(raw), raw).toBe(false);
+      expect(canEditDataSheets(raw), raw).toBe(false);
+      expect(isDataSheetsOnlyUser(raw), raw).toBe(false);
+      expect(defaultHomePathForUser(raw), raw).toBe("/");
+      expect(allowedDataSheetTabsForUser(raw), raw).toEqual(ALL_DATA_SHEET_TABS);
+      expect(canAccessDml(raw), raw).toBe(true);
+
+      // Rute tertutup bagi akun baca-saja
+      for (const blockedPath of [
+        "/pengaturan",
+        "/pengaturan/users",
+        "/engineering/baru",
+        "/engineering/baru/wo",
+      ]) {
+        expect(isPathAllowedForUser(raw, blockedPath), `${raw} ${blockedPath}`).toBe(false);
+      }
+
+      // Rute operasional, Marketing, Data Sheets, dan Engineering baca tetap terbuka
+      for (const allowedPath of [
+        "/",
+        "/laporan-resort",
+        "/riwayat",
+        "/data-sheets",
+        "/engineering",
+        "/engineering/job-123",
+        "/cetak/engineering/mr/abc",
+        "/marketing",
+        "/marketing/laporan",
+        "/marketing/sanghyang",
+        "/knowledge-graph",
+        "/api/market-intelligence/summary",
+        "/api/export-meeting",
+        "/api/knowledge-graph",
+      ]) {
+        expect(isPathAllowedForUser(raw, allowedPath), `${raw} ${allowedPath}`).toBe(true);
+      }
+    }
+
+    // Email eksternal gm/owner tidak diperlakukan sebagai akun baca-saja aplikasi maupun mendapat akses Marketing terbatas
+    for (const external of ["gm@gmail.com", "owner@evil.com"]) {
+      expect(isReadOnlyUser(external), external).toBe(false);
+      expect(canAccessRestrictedMarketing(external), external).toBe(false);
+      expect(canViewForecast(external), external).toBe(false);
+    }
+
+    // Hanya POST /api/market-intelligence/export-pdf yang dikecualikan untuk akun read-only
+    expect(isReadOnlyAllowedPostPath("/api/market-intelligence/export-pdf")).toBe(true);
+    for (const blockedPost of [
+      "/api/competitors",
+      "/api/admin/scraping",
+      "/api/market-intelligence/goals",
+      "/api/market-intelligence/generate-content",
+      "/api/market-intelligence/insights",
+      "/api/market-intelligence/refresh",
+      "/api/marketing-sosmed/browser-sync",
+      "/marketing/laporan",
+    ]) {
+      expect(isReadOnlyAllowedPostPath(blockedPost), blockedPost).toBe(false);
+    }
+
+    // Akun non-read-only dan sesi kosong (fail-closed)
+    for (const regular of ["farras", "demon", "fadil", "awi", "trian", "devita"]) {
+      expect(isReadOnlyUser(regular), regular).toBe(false);
+      expect(canMutateAppData(regular), regular).toBe(true);
+    }
+    for (const empty of ["", "   ", null, undefined]) {
+      expect(isReadOnlyUser(empty), String(empty)).toBe(false);
+      expect(canMutateAppData(empty), String(empty)).toBe(false);
+      expect(canAccessSettings(empty), String(empty)).toBe(false);
+    }
+
+    // Override READ_ONLY_USERNAMES lewat env selalu mendominasi hak mutasi/Forecast/Pengaturan
+    const readOnlyOverrideEnv = { READ_ONLY_USERNAMES: "gm,owner,farras" };
+    expect(isReadOnlyUser("farras", readOnlyOverrideEnv)).toBe(true);
+    expect(canMutateAppData("farras", readOnlyOverrideEnv)).toBe(false);
+    expect(canAccessSettings("farras", readOnlyOverrideEnv)).toBe(false);
+    expect(canViewForecast("farras", readOnlyOverrideEnv)).toBe(false);
+    expect(canEditDataSheets("farras", readOnlyOverrideEnv)).toBe(false);
+    expect(canAccessRestrictedMarketing("farras", readOnlyOverrideEnv)).toBe(true);
   });
 
   it("menutup akses fitur terbatas untuk awi, trian, devita, email luar, dan sesi kosong (fail-closed)", () => {

@@ -186,3 +186,33 @@ test("sameOrigin only accepts a form sent from the app itself", () => {
   assert.equal(sameOrigin(req({ origin: "null", host: "analytics.example" })), false);
   assert.equal(sameOrigin(req({ host: "analytics.example" })), false, "no origin header: refused");
 });
+
+test("reportPicker & addAdsExtras mode readOnly menyembunyikan tombol Ambil ulang data dan arahan import WA", () => {
+  const mon = new Date("2026-11-23T03:00:00Z");
+  const periods = reportPeriods({ mode: "bulan" }, sun);
+  const rwHtml = reportPicker({ mode: "bulan" }, periods, mon);
+  assert.ok(rwHtml.includes('name="refresh" value="1"') && rwHtml.includes("Ambil ulang data"));
+
+  const roHtml = reportPicker({ mode: "bulan" }, periods, mon, { readOnly: true });
+  assert.ok(roHtml.includes('method="get"') && roHtml.includes(">Tampilkan</button>"));
+  assert.ok(!roHtml.includes('name="refresh"') && !roHtml.includes("Ambil ulang data"));
+
+  const r = googleWeeklyReport(gweek("2026-11-01", 900000, 10), gweek("2026-10-01", 600000, 5));
+  addAdsExtras(r, {
+    periods,
+    campaigns: [],
+    conversions: [],
+    networks: { curr: null, prev: null },
+    wa: {
+      importedAt: null,
+      curr: { closing: 0, nights: 0, revenue: 0, bySegment: {}, missing: [] },
+      prev: { closing: 0, nights: 0, revenue: 0, bySegment: {}, missing: [] },
+    },
+    google: { chats: 10, webClicks: 3, cost: 900000, prevCost: 600000, perContact: 90000, prevPerContact: 120000, comparable: true },
+    readOnly: true,
+  });
+  const waRow = r.groups.flatMap((g) => g.rows).find((x) => x.metric === "Booking WA (closing)");
+  assert.equal(waRow?.note, "Belum ada file booking WA yang diimport");
+  assert.ok(r.highlights.includes("File BOOKING BY WA belum diimport."));
+  assert.ok(!r.highlights.some((h) => h.includes("tombol di atas laporan")));
+});

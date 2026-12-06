@@ -38,6 +38,8 @@ export interface StrategyViewProps {
   activeSubTab?: StrategySubTab;
   initialOutlet?: string;
   outletPromo?: OutletPromoAuditData;
+  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel Buat Draf Konten dan tombol Buat promo. */
+  readOnly?: boolean;
 }
 
 const FORMAT_OPTIONS: readonly { key: ContentDraftFormat; label: string }[] = [
@@ -126,6 +128,7 @@ export interface StrategyViewContentProps {
   onCloseModal: () => void;
   onChangeDraftTab: (fmt: ContentDraftFormat) => void;
   onCopyText: (text: string, id: string) => void;
+  readOnly?: boolean;
 }
 
 /**
@@ -165,6 +168,7 @@ export function StrategyViewContent({
   onCloseModal,
   onChangeDraftTab,
   onCopyText,
+  readOnly = false,
 }: StrategyViewContentProps) {
   const seeds = extractVhpContentSeeds(summary?.internalSignals, selectedOutlet);
   const activeSeed = seeds.find((s) => s.id === selectedSeedId) ?? null;
@@ -223,7 +227,7 @@ export function StrategyViewContent({
             selectedOutlet={selectedOutlet}
             outletLabel={outletLabel}
             internalSignals={summary.internalSignals}
-            onPickVhpTopic={onPickSeed}
+            onPickVhpTopic={readOnly ? undefined : onPickSeed}
             onSelectOutlet={onSelectOutlet}
           />
 
@@ -240,8 +244,12 @@ export function StrategyViewContent({
       )}
 
       {/* FOKUS 2: REKOMENDASI PRIORITAS + PANEL BUAT KONTEN PROMO SANGHYANG */}
-      {summary && (
-        <section aria-labelledby="fokus-aksi-heading" className="space-y-5 border-t border-cream-200 pt-5">
+      {summary && (selectedOutlet !== "all" || !readOnly) && (
+        <section
+          aria-labelledby={readOnly ? undefined : "fokus-aksi-heading"}
+          aria-label={readOnly ? `Rekomendasi ${outletLabel}` : undefined}
+          className="space-y-5 border-t border-cream-200 pt-5"
+        >
           {selectedOutlet !== "all" && (
             <SnKnowledgeRecommendations
               analysis={sanitizeOutletAnalysisForStrategy(summary.outletAnalyses?.[selectedOutlet])}
@@ -250,6 +258,7 @@ export function StrategyViewContent({
           )}
 
           {/* Panel Buat Konten Promo Kita (berbasis sinyal VHP nyata + opsi celah kompetitor opsional) */}
+          {!readOnly && (
           <div id="buat-konten-promo" className="space-y-4 rounded-2xl border border-cream-300 bg-white p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-cream-200 pb-3">
               <div>
@@ -409,11 +418,12 @@ export function StrategyViewContent({
               </button>
             </div>
           </div>
+          )}
         </section>
       )}
 
       {/* Modal Draf Konten 2 Format (Reels, TikTok) */}
-      {draftModal && (
+      {!readOnly && draftModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -552,6 +562,7 @@ export function StrategyView({
   isCustomRange,
   initialOutlet,
   outletPromo,
+  readOnly = false,
 }: StrategyViewProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -655,6 +666,7 @@ export function StrategyView({
   };
 
   const handlePickSeed = (seed: VhpContentSeed) => {
+    if (readOnly) return;
     setSelectedSeed(seed);
     setPromoTitle(seed.promoTitle);
     setPromoCategory(seed.promoCategory);
@@ -684,6 +696,7 @@ export function StrategyView({
   };
 
   const handleSubmitGenerate = async () => {
+    if (readOnly) return;
     const cleanTitle = promoTitle.trim();
     const cleanAngle = promoAngle.trim();
     if (!cleanTitle || !cleanAngle) {
@@ -773,6 +786,7 @@ export function StrategyView({
       onCloseModal={() => setDraftModal(null)}
       onChangeDraftTab={setDraftTab}
       onCopyText={(text, id) => void handleCopy(text, id)}
+      readOnly={readOnly}
     />
   );
 }

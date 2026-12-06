@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isReadOnlyUser } from "@/lib/auth/capabilities";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getHkItems, getStoreWebMeta } from "@/lib/sheets/queries";
@@ -188,11 +189,15 @@ const isMissingColumn = (err: { code?: string | null; message?: string | null } 
 const isMissingSchema = (err: { code?: string | null; message?: string | null } | null): boolean =>
   !!err && (err.code === "42P01" || err.code === "PGRST205" || /eng_[a-z_]+.*(does not exist|could not find)/i.test(err.message ?? ""));
 
-/** Hak Engineering akun yang sedang masuk. Admin selalu penuh; tabel yang belum terpasang berarti tanpa akses. */
+/** Hak Engineering akun yang sedang masuk. Admin selalu penuh; akun baca-saja selalu canView saja. */
 export async function getEngAccess(user: { username: string; role: string; propertyId: string | null }): Promise<EngAccess> {
-  const isAdmin = user.role === "admin";
+  const readOnly = isReadOnlyUser(user.username);
+  const isAdmin = !readOnly && user.role === "admin";
   const none = { canCreateWo: false, canEngineer: false, canView: false };
-  if (!user.propertyId || !user.username) return { schemaReady: true, isAdmin, ...(isAdmin ? { canCreateWo: true, canEngineer: true, canView: true } : none) };
+  if (!user.propertyId || !user.username) {
+    if (readOnly) return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: Boolean(user.propertyId) };
+    return { schemaReady: true, isAdmin, ...(isAdmin ? { canCreateWo: true, canEngineer: true, canView: true } : none) };
+  }
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("eng_user_access")
@@ -204,6 +209,7 @@ export async function getEngAccess(user: { username: string; role: string; prope
     if (isMissingSchema(error)) return { schemaReady: false, isAdmin, ...none };
     throw new Error(`Hak akses Engineering gagal dibaca: ${error.message}`);
   }
+  if (readOnly) return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
   if (isAdmin) return { schemaReady: true, isAdmin, canCreateWo: true, canEngineer: true, canView: true };
   const row = data as { can_create_wo: boolean; can_engineer: boolean; can_view: boolean } | null;
   if (!row) return { schemaReady: true, isAdmin, ...none };

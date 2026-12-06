@@ -1,4 +1,6 @@
-import { fullMarketingAccess } from "@/lib/auth/rbac";
+import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { fullMarketingAccess, fullMarketingMutationAccess } from "@/lib/auth/rbac";
+import { currentUser } from "@/lib/auth/role";
 import { chatReturnUrl, sameOrigin } from "@/lib/marketing/ads-report";
 import { HTML_HEADERS, importWaBookings, weeklyReportPage } from "@/lib/marketing/web";
 
@@ -8,9 +10,17 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const refused = await fullMarketingAccess();
   if (refused) return refused;
+  const me = await currentUser();
+  const readOnly = isReadOnlyUser(me?.username);
   const q = new URL(request.url).searchParams;
   try {
-    return new Response(await weeklyReportPage(Object.fromEntries(["mode", "since", "until", "since2", "until2", "bulan", "bulan2", "pekan", "pekan2", "hari", "hari2", "refresh"].map((k) => [k, q.get(k) || undefined]))), { headers: HTML_HEADERS });
+    return new Response(
+      await weeklyReportPage(
+        Object.fromEntries(["mode", "since", "until", "since2", "until2", "bulan", "bulan2", "pekan", "pekan2", "hari", "hari2", "refresh"].map((k) => [k, q.get(k) || undefined])),
+        { readOnly },
+      ),
+      { headers: HTML_HEADERS },
+    );
   } catch (error) {
     return new Response(`Laporan tidak bisa dibuat: ${(error as Error).message}`, { status: 400 });
   }
@@ -18,7 +28,7 @@ export async function GET(request: Request) {
 
 /** CS's file BOOKING BY WA, imported from the box above the report; then back to the same report. */
 export async function POST(request: Request) {
-  const refused = await fullMarketingAccess();
+  const refused = await fullMarketingMutationAccess();
   if (refused) return refused;
   if (!sameOrigin(request)) return new Response("Permintaan ditolak. Buka halaman Marketing lalu isi lagi.", { status: 403 });
   const form = await request.formData();

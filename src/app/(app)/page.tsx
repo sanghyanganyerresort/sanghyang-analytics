@@ -11,7 +11,7 @@ import { ReportButton } from "@/components/dashboard/report-sheet";
 import { buildReportSheet } from "@/lib/dashboard/report-sheet";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { rangeText } from "@/lib/format-date";
-import { canViewForecast, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { canViewForecast, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { getUnifiedDashboardData } from "@/lib/dashboard/dashboard-data";
 
@@ -25,6 +25,7 @@ export default async function DashboardPage({
   const [params, me] = await Promise.all([searchParams, currentUser()]);
   if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
   const allowForecast = canViewForecast(me?.username);
+  const readOnly = isReadOnlyUser(me?.username);
   const d = await getUnifiedDashboardData({
     mode: params.mode,
     meetingId: params.meeting,
@@ -86,7 +87,7 @@ export default async function DashboardPage({
   const headerActions = (
     <>
       <Suspense fallback={<NeedsBellLoading />}>
-        <NeedsBell reminders={d.reminders} />
+        <NeedsBell reminders={d.reminders} readOnly={readOnly} />
       </Suspense>
       <ReportButton sheet={reportSheet} />
     </>

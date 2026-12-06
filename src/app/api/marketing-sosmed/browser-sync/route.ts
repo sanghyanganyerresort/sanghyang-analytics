@@ -13,6 +13,7 @@ import {
 } from "@/lib/market/browser-social-sync";
 import { loadExtensionManifestInfo } from "@/lib/market/extension-zip";
 import { getJobStatusSummary } from "@/lib/market/scrape-log";
+import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 export const dynamic = "force-dynamic";
@@ -94,6 +95,7 @@ function isSameOriginAllowed(request: NextRequest): boolean {
 
 export interface BrowserSyncHandlerDeps {
   invalidateCaches?: () => void;
+  checkMutationAccess?: MarketingApiAccessGuard;
 }
 
 export function createBrowserSyncHandlers(
@@ -135,7 +137,11 @@ export function createBrowserSyncHandlers(
     },
 
     async POST(request: NextRequest) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = deps?.checkMutationAccess
+        ? await requireMarketingApiAccess(deps.checkMutationAccess)
+        : checkAccess
+          ? await requireMarketingApiAccess(checkAccess)
+          : await requireMarketingMutationApiAccess();
       if (refused) return refused;
 
       if (!isSameOriginAllowed(request)) {

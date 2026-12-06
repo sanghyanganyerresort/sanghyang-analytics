@@ -1347,3 +1347,25 @@ Atas arahan pemilik untuk menjaga pemakaian bulanan tetap jauh di bawah kuota gr
 - **Verifikasi pemilik pasca commit & push ke `main`**:
   1. Jalankan 1x `workflow_dispatch` pada `VHP Cloud Manual Sync & Backfill (Read-Only)` untuk mengisi cache `vhp-openedge-jars-v1-Linux` (cache miss pertama ~3,02 MB, langkah `Verify OpenEdge runtime JARs` hijau).
   2. Jalankan uji kedua (atau amati jadwal malam `Nightly market data scrape`) dan pastikan langkah `Download OpenEdge runtime JARs from Private Supabase Storage` berstatus `skipped` (`cache-hit: true`, 0 byte egress Supabase Storage).
+
+---
+
+## Tambahan 6 Des 2026: Akun Baca-Saja (`GM` dan `Owner`) & Migrasi `0104_readonly_gm_owner_rls.sql`
+
+Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.local`) dan `Owner` (`owner@sanghyang-analytics.local`) dengan akses **semua tab kecuali Pengaturan** dalam mode **read-only total** (tanpa kemampuan mengubah data):
+
+- **Pertahanan berlapis (5 lapisan)**:
+  1. **RBAC & Proxy**: `src/lib/auth/capabilities.ts` (`DEFAULT_READ_ONLY_USERNAMES = ["gm", "owner"]`, override via `READ_ONLY_USERNAMES`), `src/lib/auth/rbac.ts` (`marketingMutationAccess`, `fullMarketingMutationAccess`), dan `src/proxy.ts` (redirect `/pengaturan` & `/engineering/baru` ke `/`, tolak HTTP `403` seluruh `POST`/`PUT`/`PATCH`/`DELETE` pada `/api/**` dan `/marketing/laporan`, kecuali `POST /api/market-intelligence/export-pdf` yang murni baca/unduh PDF).
+  2. **API & Server Actions**: seluruh 10 endpoint API mutasi dan 11 berkas Server Actions mutasi (36 fungsi) menolak akun baca-saja secara eksplisit, sementara `signIn`/`signOut`, unduh Excel/PDF, dan seluruh pembacaan tetap terbuka.
+  3. **UI Read-Only**: menyembunyikan tab `Pengaturan`, semua tombol tambah/ubah/hapus/impor/tarik-data/generate-AI di Dashboard (`NeedsBell`), Daily Inventory (termasuk menonaktifkan `AutoOpenWebMonths`), Engineering (`canView: true`, tanpa buat/edit), Riwayat, dan Marketing (termasuk isolasi cache key `ro`/`rw` di laporan Google Ads/WA), serta menampilkan label `GM`/`Owner` dan peran `Read-only`.
+  4. **Database RLS & Trigger (`supabase/migrations/0104_readonly_gm_owner_rls.sql`)**: fungsi `_is_readonly_user` dan `_can_mutate_operational_data`, memperbarui `_eng_access` (otomatis `view = true`, `create_wo = false`, `engineer = false` + seed `eng_user_access`), memperketat 14 policy RLS (`SELECT` vs `INSERT/UPDATE/DELETE`), serta memasang statement-level trigger `_block_readonly_user_write` (SQLSTATE `42501`) pada seluruh tabel operasional, Daily Inventory (melindungi 5 RPC `SECURITY DEFINER`), Engineering, Marketing, dan Pengaturan tanpa menghalangi cron/`service_role`.
+- **Urutan rollout produksi yang wajib berurutan (mencegah celah tulis sebelum guard aktif)**:
+  1. Commit & push kode ke `main` dan pastikan deploy Vercel (`https://analytics.sanghyang.com`) berstatus `READY` (seluruh guard aplikasi, proxy, API, Server Actions, dan UI read-only aktif lebih dulu).
+  2. Terapkan migrasi `supabase/migrations/0104_readonly_gm_owner_rls.sql` ke Supabase produksi (`fckrcmjcnfzqmyhdstwm`) sehingga RLS, trigger `42501`, dan hak baca Engineering aktif di PostgreSQL produksi.
+  3. Provision akun `gm` dan `owner` (role `staff`, sandi dikirim lewat stdin tanpa pernah masuk repo/argv) menggunakan skrip resmi:
+     ```bash
+     printf '%s\n' '[{"username":"gm","password":"<SANDI_DARI_PEMILIK>","role":"staff"},{"username":"owner","password":"<SANDI_DARI_PEMILIK>","role":"staff"}]' | \
+       ALLOW_PRODUCTION_WRITE=1 node --env-file=.env.local node_modules/tsx/dist/cli.mjs \
+       scripts/ops/provision-auth-users.ts --target supabase-auth --confirm-supabase-auth --mirror-local --from-stdin
+     ```
+  4. Uji login `GM` dan `Owner` di `https://analytics.sanghyang.com`: pastikan semua tab tampil kecuali Pengaturan, tidak ada tombol edit/simpan/unggah/hapus, dan panggilan API mutasi menjawab HTTP `403`.

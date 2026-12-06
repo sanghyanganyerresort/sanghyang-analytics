@@ -22,7 +22,7 @@ vi.mock("@/lib/engineering/queries", () => ({
 }));
 
 import AppLayout from "./layout";
-import { IconRail } from "@/components/app-chrome";
+import { IconRail, TopBar } from "@/components/app-chrome";
 import { visibleNavItems } from "@/components/app-nav";
 
 function findElementByType<P>(node: ReactNode, targetType: unknown): ReactElement<P> | null {
@@ -75,5 +75,36 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     const props = await railProps();
     expect(props).toMatchObject({ dataSheetsOnly: true, showEngineering: true });
     expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets", "/engineering"]);
+  });
+
+  it("menampilkan seluruh tab operasional dan Marketing tanpa tab Pengaturan untuk akun read-only gm dan owner", async () => {
+    eng.canView = true;
+    for (const [username, role] of [
+      ["gm", "staff"],
+      ["owner", "admin"],
+    ] as const) {
+      auth.user = { id: `u-${username}`, role, propertyId: "prop-1", propertyName: "Sanghyang", username };
+      const tree = await AppLayout({ children: null });
+      const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean; showEngineering?: boolean }>(tree, IconRail);
+      const topBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(tree, TopBar);
+      expect(rail, username).not.toBeNull();
+      expect(topBar, username).not.toBeNull();
+      expect(rail!.props, username).toEqual({
+        isAdmin: false,
+        showKnowledgeGraph: false,
+        dataSheetsOnly: false,
+        showEngineering: true,
+      });
+      expect(topBar!.props.readOnly, username).toBe(true);
+      const items = visibleNavItems(rail!.props);
+      expect(items.map((i) => i.label), username).toEqual([
+        "Dashboard",
+        "Daily Inventory",
+        "Engineering",
+        "Laporan Resort",
+        "Marketing",
+      ]);
+      expect(items.map((i) => i.href), username).not.toContain("/pengaturan");
+    }
   });
 });

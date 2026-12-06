@@ -148,6 +148,7 @@ export function InsightPasarView({
   initialOutlet,
   socialCompareInitialData,
   allowRestrictedTabs = true,
+  readOnly = false,
 }: {
   startDate: string;
   endDate: string;
@@ -158,6 +159,8 @@ export function InsightPasarView({
   socialCompareInitialData?: CompetitorSocialComparison | null;
   /** False bagi pengguna non-farras: menghapus tab Kompetitor, Berita, Iklan, dan Strategy dari DOM. */
   allowRestrictedTabs?: boolean;
+  /** True untuk akun baca-saja (gm/owner): menyembunyikan aksi refresh/sync mutasi sambil mempertahankan Unduh PDF. */
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -1351,7 +1354,7 @@ export function InsightPasarView({
         executiveSummary={data?.executiveSummary ?? null}
         lastSyncText={lastSyncText}
         totalReviewsText={totalReviewsText}
-        extSync={extSync}
+        extSync={readOnly ? undefined : extSync}
         onReloadData={reloadData}
         onDownloadPdf={() => void handleDownloadPdf()}
         exportingPdf={exportingPdf}
@@ -1359,6 +1362,7 @@ export function InsightPasarView({
         onOpenMethodology={() => setMainView("methodology")}
         canOpenMethodology={Boolean(data?.outletMarketShare)}
         actionMsg={actionMsg}
+        readOnly={readOnly}
       />
     </div>
   );

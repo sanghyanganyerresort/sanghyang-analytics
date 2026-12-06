@@ -2,7 +2,7 @@
 
 import { revalidatePath, revalidateTag } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { usernameToEmail } from "@/lib/auth/username";
 import { LOGIN_USERS_TAG } from "@/lib/auth/login-users";
@@ -17,8 +17,12 @@ const MIN_PASSWORD = 6;
  * Every action re-checks the role. Gating only the page would leave the actions
  * callable directly by any signed-in user, which is the whole attack.
  */
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
+
 async function adminOnly() {
   const me = await currentUser();
+  if (me && isReadOnlyUser(me.username)) return { me: null, denied: { error: READ_ONLY_FORBIDDEN_MESSAGE } };
   if (me?.role !== "admin" || isDataSheetsOnlyUser(me.username)) return { me: null, denied: { error: "Hanya admin yang boleh mengelola user." } };
   return { me, denied: null };
 }

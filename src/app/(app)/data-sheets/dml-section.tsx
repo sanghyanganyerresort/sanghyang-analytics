@@ -32,6 +32,7 @@ export function DmlSection({
   autoOpening = false,
   todayIso,
   canEdit = false,
+  readOnly = false,
 }: {
   sheets: DmlSheetSummary[];
   selected: DmlSheetSummary | undefined;
@@ -43,6 +44,7 @@ export function DmlSection({
   autoOpening?: boolean;
   todayIso?: string;
   canEdit?: boolean;
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -82,7 +84,8 @@ export function DmlSection({
   const hasMr = selected?.outlets.some((o) => o.outlet === "MR") ?? false;
   const selectedUpdated = selected ? (webMeta?.sheetUpdatedAt[selected.sheet_name] ?? null) : null;
 
-  const activeTab: "input" | "ringkasan" | "daftar" = isWebSheet
+  const canEditWebSheet = isWebSheet && !readOnly;
+  const activeTab: "input" | "ringkasan" | "daftar" = canEditWebSheet
     ? sheetView === "ringkasan"
       ? "ringkasan"
       : "input"
@@ -123,7 +126,7 @@ export function DmlSection({
 
   function handleOpenDate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!newDate) return;
+    if (readOnly || !newDate) return;
     setFeedback(null);
     startTransition(async () => {
       const res = await createDmlWebSheet({
@@ -151,7 +154,7 @@ export function DmlSection({
 
   return (
     <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5" aria-busy={pending}>
-      {webMeta && !webMeta.schemaReady && webMeta.schemaMessage && (
+      {!readOnly && webMeta && !webMeta.schemaReady && webMeta.schemaMessage && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
           <div className="flex items-start gap-2.5">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
@@ -218,7 +221,7 @@ export function DmlSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {webMeta?.schemaReady && (
+          {!readOnly && webMeta?.schemaReady && (
             <form onSubmit={handleOpenDate} className="inline-flex flex-wrap items-center gap-2">
               <input
                 type="date"
@@ -274,11 +277,13 @@ export function DmlSection({
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-base text-slate-700">
             <p className="font-bold text-slate-900">Belum ada lembar DML aktif.</p>
             <p className="mt-1 text-sm text-slate-600">
-              {webMeta?.schemaReady
-                ? 'Pilih tanggal pada kotak di atas lalu klik "Buka Tanggal" untuk membuat lembar DML web baru.'
-                : canEdit
-                  ? 'Tekan "Tarik Data Sekarang" untuk menarik arsip Google Sheet atau aktifkan migrasi DML web.'
-                  : "Hubungi admin untuk menarik arsip Google Sheet atau mengaktifkan migrasi DML web."}
+              {readOnly
+                ? "Belum ada data lembar DML yang tersedia untuk ditampilkan."
+                : webMeta?.schemaReady
+                  ? 'Pilih tanggal pada kotak di atas lalu klik "Buka Tanggal" untuk membuat lembar DML web baru.'
+                  : canEdit
+                    ? 'Tekan "Tarik Data Sekarang" untuk menarik arsip Google Sheet atau aktifkan migrasi DML web.'
+                    : "Hubungi admin untuk menarik arsip Google Sheet atau mengaktifkan migrasi DML web."}
             </p>
           </div>
         )
@@ -376,7 +381,7 @@ export function DmlSection({
 
           <div>
             <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
-              {isWebSheet ? (
+              {canEditWebSheet ? (
                 <>
                   <button
                     type="button"
@@ -418,7 +423,7 @@ export function DmlSection({
             </div>
 
             <div className="mt-4">
-              {activeTab === "input" && isWebSheet && webMeta ? (
+              {activeTab === "input" && canEditWebSheet && webMeta ? (
                 <DmlWebEditor
                   key={selected.sheet_name}
                   sheet={selected}
@@ -427,7 +432,7 @@ export function DmlSection({
                   catalogRows={catalogRows}
                   canEdit={canEdit}
                 />
-              ) : activeTab === "daftar" && !isWebSheet ? (
+              ) : activeTab === "daftar" && !canEditWebSheet ? (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -454,7 +459,7 @@ export function DmlSection({
                   </div>
                   <DataTable
                     rows={archiveLines}
-                    rowKey={(r) => `${r.outlet}-${r.row_no}-${r.item_name}`}
+                    rowKey={(r) => r.id ?? `${r.outlet}-${r.row_no}-${r.item_name}`}
                     empty="Belum ada barang pada lembar ini."
                     initialSort={{ key: "total", dir: "desc" }}
                     columns={[

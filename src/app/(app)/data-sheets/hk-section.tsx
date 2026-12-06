@@ -57,6 +57,7 @@ export function HkSection({
   auditLogs,
   todayIso,
   canEdit = false,
+  readOnly = false,
 }: {
   store?: WebStockStore;
   items: HkItemRow[];
@@ -76,16 +77,20 @@ export function HkSection({
   auditLogs?: SheetAuditLogsResult;
   todayIso?: string;
   canEdit?: boolean;
+  readOnly?: boolean;
 }) {
+  const showWebInput = enableWebInput && !readOnly;
+  const hasWebMode = enableWebInput || Boolean(webMeta);
   const VIEWS: { id: View; label: string }[] = [
-    ...(enableWebInput ?
+    ...(showWebInput ?
       [{ id: "input" as const, label: "Input Harian" }]
     : []),
     { id: "hk", label: "Ringkasan" },
     { id: "pemakaian", label: "Pemakaian" },
     { id: "stock", label: "Stok Terakhir" },
   ];
-  const [view, setView] = useState<View>(enableWebInput ? "input" : "hk");
+  const [view, setView] = useState<View>(showWebInput ? "input" : "hk");
+  const activeView: View = showWebInput ? view : view === "input" ? "hk" : view;
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -117,7 +122,7 @@ export function HkSection({
             <h2 className="text-2xl font-bold text-slate-900">
               {title} {monthLabel}
             </h2>
-            {enableWebInput && (
+            {hasWebMode && (
               <span
                 className={`rounded-full px-3 py-0.5 text-sm font-bold ${
                   isWebMonth ?
@@ -131,7 +136,7 @@ export function HkSection({
           <p className="mt-0.5 text-base text-slate-600">
             {isWebMonth ?
               `Terakhir diubah ${monthUpdated ? formatDateTimeWIB(monthUpdated) : "-"}`
-            : enableWebInput ?
+            : hasWebMode ?
               `Arsip ${monthLabel} dari Google Sheets`
             : `Dari ${sheetName} · terakhir diperbarui: ${syncedAt ? formatDateTimeWIB(syncedAt) : "-"}`
             }
@@ -160,13 +165,13 @@ export function HkSection({
                 key={v.id}
                 type="button"
                 onClick={() => setView(v.id)}
-                aria-pressed={view === v.id}
-                className={`min-h-11 rounded-lg px-4 py-2 text-base font-bold transition ${view === v.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}>
+                aria-pressed={activeView === v.id}
+                className={`min-h-11 rounded-lg px-4 py-2 text-base font-bold transition ${activeView === v.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}>
                 {v.label}
               </button>
             ))}
           </div>
-          {view !== "input" && auditLogs && (
+          {activeView !== "input" && auditLogs && (
             <button
               type="button"
               onClick={() => setShowAuditModal(true)}
@@ -179,7 +184,7 @@ export function HkSection({
         </div>
       </div>
 
-      {view === "input" && enableWebInput && webMeta && todayIso && (
+      {activeView === "input" && showWebInput && webMeta && todayIso && (
         <HkDailyInput
           key={`${store}|${month ?? "none"}|${isWebMonth ? "web" : "sheet"}|${todayIso}`}
           store={store}
@@ -196,9 +201,9 @@ export function HkSection({
           canEdit={canEdit}
         />
       )}
-      {view === "hk" && <Summary totals={totals} items={items} usage={usage} />}
-      {view === "pemakaian" && <Usage key={partId ?? "all"} usage={usage} splitNote={splitNote} />}
-      {view === "stock" && (
+      {activeView === "hk" && <Summary totals={totals} items={items} usage={usage} />}
+      {activeView === "pemakaian" && <Usage key={partId ?? "all"} usage={usage} splitNote={splitNote} />}
+      {activeView === "stock" && (
         <Stock items={items} monthLabel={monthLabel} short={short} />
       )}
       <AuditLogModal

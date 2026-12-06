@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canAccessDataSheetStore, canEditDataSheets, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessDataSheetStore, canEditDataSheets, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -34,6 +34,8 @@ const CONFLICT_MESSAGE = "Data barang ini baru saja diubah di tempat lain. Muat 
 const FORBIDDEN_STORE_MESSAGE = "Anda tidak memiliki izin untuk mengakses divisi stok ini.";
 const FORBIDDEN_EDIT_MESSAGE =
   "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Trian, Demon, dan Farras.";
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 
 function resolveStore(store?: string): WebStockStore | null {
   const s = store ?? "hk";
@@ -126,6 +128,7 @@ export async function openHkWebMonth(
 ): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   const validStore = resolveStore(store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
   if (!canAccessDataSheetStore(me.username, validStore)) {
@@ -180,6 +183,7 @@ export async function ensureCurrentWebStockMonths(
 ): Promise<HkStockActionResult & { openedStores?: WebStockStore[] }> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!/^\d{4}-\d{2}-01$/.test(targetMonth)) {
     return { ok: false, error: "Format bulan tidak valid." };
   }
@@ -226,6 +230,7 @@ export async function recordHkDailyMovements(input: {
 }): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   const validStore = resolveStore(input.store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
   if (!canAccessDataSheetStore(me.username, validStore)) {
@@ -274,6 +279,7 @@ export async function updateHkMovement(input: {
 }): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canEditDataSheets(me.username)) {
     return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   }
@@ -321,6 +327,7 @@ export async function updateHkMovement(input: {
 export async function deleteHkMovement(id: string, changeNote: string): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canEditDataSheets(me.username)) {
     return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   }
@@ -346,6 +353,7 @@ export async function saveHkWebItem(
 ): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   const validStore = resolveStore(input.store);
   if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
   if (!canAccessDataSheetStore(me.username, validStore)) {
@@ -405,6 +413,7 @@ export async function deleteHkWebItem(input: {
 }): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canEditDataSheets(me.username)) {
     return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   }
@@ -467,6 +476,7 @@ export async function pullStoreSheetAndRefreshOpening(
 ): Promise<HkStockActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (isDataSheetsOnlyUser(me.username) || !canEditDataSheets(me.username)) {
     return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   }

@@ -26,6 +26,8 @@ export function needs(input: {
   balance: { remaining: number; daysLeft: number | null } | null;
   /** Last import of CS's file BOOKING BY WA: null = never, undefined = not read (no Marketing access). */
   waImport: string | null | undefined;
+  /** True untuk akun baca-saja (GM / Owner): ajakan mutasi seperti import file WA disembunyikan. */
+  readOnly?: boolean;
 }): { items: Need[]; note: string | null } {
   const items: Need[] = [];
   const b = input.balance;
@@ -54,7 +56,10 @@ export function needs(input: {
     else items.push(need);
   }
   const imported = input.waImport;
-  if (imported === null || (imported !== undefined && addDays(new Date(Date.parse(imported) + 7 * 3_600_000).toISOString().slice(0, 10), WA_IMPORT_DAYS) <= input.today)) {
+  if (
+    !input.readOnly &&
+    (imported === null || (imported !== undefined && addDays(new Date(Date.parse(imported) + 7 * 3_600_000).toISOString().slice(0, 10), WA_IMPORT_DAYS) <= input.today))
+  ) {
     items.push({
       title: "Import file BOOKING BY WA",
       detail: imported ? `Terakhir diimport ${shortDay(imported)}.` : "Belum pernah diimport.",

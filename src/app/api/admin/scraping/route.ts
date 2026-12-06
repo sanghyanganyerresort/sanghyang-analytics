@@ -17,6 +17,9 @@ import {
 import type { StepRecord } from "@/lib/market/refresh-outcome";
 import { HOTEL_PACKAGE_NAME, RATE_BATCH_WINDOW_MS } from "@/lib/market/collect-rates";
 import { ProductionWriteBlockedError } from "@/lib/db";
+import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
+import { currentUser } from "@/lib/auth/role";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 type RunNewsNow = () => Promise<{ runId: string; status: ScrapeRunStatus }>;
@@ -97,6 +100,8 @@ export function createAdminScrapingHandlers({
   syncCompetitorSocialPromoEvents,
   scrapeWebsitePromos,
   checkAccess,
+  checkMutationAccess,
+  getUser,
 }: {
   runNewsNow?: RunNewsNow;
   collectHotelRates?: () => Promise<Array<{ hotel: string; price: number; currency: string; sourceUrl: string }>>;
@@ -108,6 +113,8 @@ export function createAdminScrapingHandlers({
   syncCompetitorSocialPromoEvents?: () => Promise<unknown>;
   scrapeWebsitePromos?: () => Promise<unknown>;
   checkAccess?: MarketingApiAccessGuard;
+  checkMutationAccess?: MarketingApiAccessGuard;
+  getUser?: typeof currentUser;
 } = {}) {
   // ponytail: status di memori proses; hilang bila aplikasi lokal ditutup, cukup untuk satu komputer.
   let localRefresh: LocalRefresh | null = null;
@@ -118,7 +125,8 @@ export function createAdminScrapingHandlers({
       const refused = await requireMarketingApiAccess(checkAccess);
       if (refused) return refused;
 
-      if (consumePendingRefreshRevalidation()) {
+      const me = checkAccess && !getUser ? null : await (getUser ?? currentUser)();
+      if (!isReadOnlyUser(me?.username) && consumePendingRefreshRevalidation()) {
         invalidateMarketRefreshCaches();
       }
 
@@ -205,7 +213,11 @@ export function createAdminScrapingHandlers({
     },
 
     async POST(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = checkMutationAccess
+        ? await requireMarketingApiAccess(checkMutationAccess)
+        : checkAccess
+          ? await requireMarketingApiAccess(checkAccess)
+          : await requireMarketingMutationApiAccess();
       if (refused) return refused;
 
       const body: unknown = await request.json().catch(() => undefined);

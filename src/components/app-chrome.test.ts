@@ -18,7 +18,7 @@ vi.mock("next/link", () => ({
 }));
 vi.mock("@/lib/actions/auth", () => ({ signOut: async () => {} }));
 
-import { IconRail } from "./app-chrome";
+import { IconRail, TopBar } from "./app-chrome";
 
 function railLinks(props: { isAdmin: boolean; showKnowledgeGraph: boolean }) {
   const html = renderToStaticMarkup(createElement(IconRail, props));
@@ -60,5 +60,21 @@ describe("IconRail Knowledge Graph item", () => {
     route.pathname = "/knowledge-graph";
     const links = railLinks({ isAdmin: true, showKnowledgeGraph: true });
     expect(links.filter((l) => l.current).map((l) => l.label)).toEqual(["Knowledge Graph"]);
+  });
+});
+
+describe("TopBar role and username display", () => {
+  it("formats gm/owner cleanly with Read-only role label while keeping Keluar active", () => {
+    const gmHtml = renderToStaticMarkup(createElement(TopBar, { username: "gm", role: "staff", propertyName: "Sanghyang", readOnly: true }));
+    expect(gmHtml).toContain("Selamat datang, GM · Read-only");
+    expect(gmHtml).toContain(">G</div>");
+    expect(gmHtml).toContain("Keluar");
+
+    const ownerHtml = renderToStaticMarkup(createElement(TopBar, { username: "owner", role: "staff", propertyName: "Sanghyang", readOnly: true }));
+    expect(ownerHtml).toContain("Selamat datang, Owner · Read-only");
+    expect(ownerHtml).toContain(">O</div>");
+
+    const staffHtml = renderToStaticMarkup(createElement(TopBar, { username: "awi", role: "staff", propertyName: "Sanghyang" }));
+    expect(staffHtml).toContain("Selamat datang, awi · Staff");
   });
 });

@@ -3,7 +3,7 @@ import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { competitorRepository } from "@/lib/market/competitor-repository";
 import { db } from "@/lib/db";
-import { fullMarketingAccess } from "@/lib/auth/rbac";
+import { fullMarketingAccess, requireFullMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 const url = (value: unknown) =>
@@ -23,10 +23,21 @@ const date = (value: unknown) =>
       ? new Date(value)
       : undefined;
 
-export function createCompetitorsHandlers(checkAccess: MarketingApiAccessGuard = fullMarketingAccess) {
+export function createCompetitorsHandlers(
+  checkAccess?: MarketingApiAccessGuard,
+  checkMutationAccess?: MarketingApiAccessGuard,
+) {
+  const readGuard = checkAccess ?? fullMarketingAccess;
+  const requireMutation = () =>
+    checkMutationAccess
+      ? requireMarketingApiAccess(checkMutationAccess)
+      : checkAccess
+        ? requireMarketingApiAccess(checkAccess)
+        : requireFullMarketingMutationApiAccess();
+
   return {
     async GET(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = await requireMarketingApiAccess(readGuard);
       if (refused) return refused;
 
       const searchParams = new URL(request.url).searchParams;
@@ -48,7 +59,7 @@ export function createCompetitorsHandlers(checkAccess: MarketingApiAccessGuard =
     },
 
     async POST(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = await requireMutation();
       if (refused) return refused;
 
       let body: Record<string, unknown>;
@@ -285,7 +296,7 @@ export function createCompetitorsHandlers(checkAccess: MarketingApiAccessGuard =
     },
 
     async PATCH(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = await requireMutation();
       if (refused) return refused;
 
       const id = new URL(request.url).searchParams.get("id");
@@ -336,7 +347,7 @@ export function createCompetitorsHandlers(checkAccess: MarketingApiAccessGuard =
     },
 
     async DELETE(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = await requireMutation();
       if (refused) return refused;
 
       const id = new URL(request.url).searchParams.get("id");

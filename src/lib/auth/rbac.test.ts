@@ -1,4 +1,5 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const runtime = vi.hoisted(() => ({
@@ -28,6 +29,16 @@ vi.mock("next/cache", () => ({
   revalidatePath: vi.fn(),
   revalidateTag: vi.fn(),
   unstable_cache: <T extends (...args: unknown[]) => unknown>(fn: T) => fn,
+}));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    set: vi.fn(),
+    get: vi.fn(),
+    getAll: () => [],
+  }),
+}));
+vi.mock("@/lib/market/refresh-heartbeat", () => ({
+  lastRefreshAt: async () => "2026-12-01T00:00:00Z",
 }));
 vi.mock("react", async () => {
   const actual = await vi.importActual<typeof import("react")>("react");
@@ -147,9 +158,16 @@ import MarketingPage from "@/app/(app)/marketing/page";
 import { GET as GET_LAPORAN, POST as POST_LAPORAN } from "@/app/(app)/marketing/laporan/route";
 import { GET as GET_SANGHYANG } from "@/app/(app)/marketing/sanghyang/route";
 import { createGenerateContentPost } from "@/app/api/market-intelligence/generate-content/route";
+import { createAdminScrapingHandlers } from "@/app/api/admin/scraping/route";
+import { createExtensionDownloadGet } from "@/app/api/admin/social-extension/download/route";
 import { createCompetitorsHandlers } from "@/app/api/competitors/route";
+import { createBrowserSyncHandlers } from "@/app/api/marketing-sosmed/browser-sync/route";
+import { createMarketingSosmedHandlers } from "@/app/api/marketing-sosmed/route";
+import { createGoalsHandlers } from "@/app/api/market-intelligence/goals/route";
 import { createMarketIntelligenceHandlers } from "@/app/api/market-intelligence/route";
 import { createInsightsGet, createInsightsPost } from "@/app/api/market-intelligence/insights/route";
+import { createRefreshHandlers } from "@/app/api/market-intelligence/refresh/route";
+import { saveKnowledgeGraphNav } from "@/app/(app)/pengaturan/knowledge-graph-nav-action";
 import { InsightPasarView } from "@/components/marketing/insight-pasar-view";
 import { MediaSosialView } from "@/components/marketing/media-sosial-view";
 import { SnInsightOverview } from "@/components/marketing/sn-insight-overview";
@@ -157,12 +175,56 @@ import { SnMarketRail } from "@/components/marketing/sn-market-rail";
 import { SnUnderlineTabs } from "@/components/marketing/sn-underline-tabs";
 import { TikTokAdsView } from "@/components/marketing/tiktok-ads-view";
 import { SkeuoDashboard, type SkeuoDashboardProps } from "@/components/dashboard/skeuo-dashboard";
-import { syncTikTokAdsFromApi, uploadTikTokAdsReport } from "@/lib/actions/tiktok-ads";
 import {
+  createDmlWebSheet,
+  deleteDmlWebLine,
+  deleteDmlWebSheet,
+  saveDmlWebLine,
+} from "@/lib/actions/dml-web";
+import {
+  approveEngMr,
+  consumeEngStock,
+  createEngBapp,
+  createEngJob,
+  createEngMr,
+  createEngSpk,
+  markEngMrArrived,
+  receiveEngJob,
+  setEngUserAccess,
+  startEngWork,
+} from "@/lib/actions/engineering";
+import {
+  deleteHkMovement,
+  deleteHkWebItem,
+  ensureCurrentWebStockMonths,
+  openHkWebMonth,
+  pullStoreSheetAndRefreshOpening,
+  recordHkDailyMovements,
+  saveHkWebItem,
+  updateHkMovement,
+} from "@/lib/actions/hk-stock";
+import { saveDivisionBudgets, saveMenuRules, saveRoomTypes } from "@/lib/actions/settings";
+import { syncSheetsNow } from "@/lib/actions/sheets";
+import { ignorePromoEvent, pullPromos } from "@/lib/actions/social-promo";
+import { saveOutletTargets } from "@/lib/actions/targets";
+import { syncTikTokAdsFromApi, uploadTikTokAdsReport } from "@/lib/actions/tiktok-ads";
+import { createUser, resetPassword, setUserActive } from "@/lib/actions/users";
+import { deleteWeeklyMeeting } from "@/lib/actions/weekly-meeting";
+import {
+  beginRefresh,
+  consumePendingRefreshRevalidation,
+  endRefresh,
+} from "@/lib/market/refresh-progress";
+import {
+  READ_ONLY_FORBIDDEN_MESSAGE,
   RESTRICTED_FEATURE_FORBIDDEN_MESSAGE,
   forecastAccess,
   fullMarketingAccess,
+  fullMarketingMutationAccess,
+  marketingMutationAccess,
   requireFullMarketingApiAccess,
+  requireFullMarketingMutationApiAccess,
+  requireMarketingMutationApiAccess,
 } from "./rbac";
 
 function setUser(username: string | null, role = "staff") {
@@ -358,6 +420,379 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
       const uploadRes = await uploadTikTokAdsReport(undefined, new FormData());
       expect(uploadRes?.error, allowed).not.toBe(RESTRICTED_FEATURE_FORBIDDEN_MESSAGE);
       expect(uploadRes?.error, allowed).toContain("Pilih file laporan TikTok Ads");
+    }
+  });
+
+  it("requireMarketingMutationApiAccess dan requireFullMarketingMutationApiAccess menolak gm/owner (403) dan meloloskan farras/demon/fadil", async () => {
+    setUser(null);
+    expect((await marketingMutationAccess())?.status).toBe(401);
+    expect((await fullMarketingMutationAccess())?.status).toBe(401);
+    expect((await requireMarketingMutationApiAccess())?.status).toBe(401);
+    expect((await requireFullMarketingMutationApiAccess())?.status).toBe(401);
+
+    for (const readOnlyUser of ["gm", "owner"]) {
+      // Bahkan bila role di DB suatu saat dinaikkan ke admin, akun read-only tetap ditolak di semua mutasi
+      setUser(readOnlyUser, "admin");
+      // Akses baca Marketing penuh tetap terbuka
+      expect(await fullMarketingAccess(), `read fullMarketing ${readOnlyUser}`).toBeNull();
+      expect(await requireFullMarketingApiAccess(), `read api fullMarketing ${readOnlyUser}`).toBeNull();
+      // Forecast tetap ditolak
+      expect((await forecastAccess())?.status, `forecast ${readOnlyUser}`).toBe(403);
+
+      const mMut = await marketingMutationAccess();
+      expect(mMut?.status, `marketingMutationAccess ${readOnlyUser}`).toBe(403);
+      expect(await mMut?.text(), `marketingMutationAccess text ${readOnlyUser}`).toBe(READ_ONLY_FORBIDDEN_MESSAGE);
+
+      const fMut = await fullMarketingMutationAccess();
+      expect(fMut?.status, `fullMarketingMutationAccess ${readOnlyUser}`).toBe(403);
+      expect(await fMut?.text(), `fullMarketingMutationAccess text ${readOnlyUser}`).toBe(READ_ONLY_FORBIDDEN_MESSAGE);
+
+      const apiMut = await requireMarketingMutationApiAccess();
+      expect(apiMut?.status, `requireMarketingMutationApiAccess ${readOnlyUser}`).toBe(403);
+      expect(await apiMut?.json(), `requireMarketingMutationApiAccess json ${readOnlyUser}`).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      const fullApiMut = await requireFullMarketingMutationApiAccess();
+      expect(fullApiMut?.status, `requireFullMarketingMutationApiAccess ${readOnlyUser}`).toBe(403);
+      expect(await fullApiMut?.json(), `requireFullMarketingMutationApiAccess json ${readOnlyUser}`).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+    }
+
+    // awi/trian boleh mutasi Marketing standar, tetapi tetap ditolak di mutasi Marketing terbatas
+    for (const stdUser of ["awi", "trian"]) {
+      setUser(stdUser, "staff");
+      expect(await marketingMutationAccess(), `std mut ${stdUser}`).toBeNull();
+      expect(await requireMarketingMutationApiAccess(), `std api mut ${stdUser}`).toBeNull();
+      const fullRefused = await requireFullMarketingMutationApiAccess();
+      expect(fullRefused?.status, `full api mut ${stdUser}`).toBe(403);
+      expect(await fullRefused?.json(), `full api mut json ${stdUser}`).toEqual({
+        ok: false,
+        error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE,
+      });
+    }
+
+    // farras/demon/fadil lolos kedua penjaga mutasi
+    for (const allowed of ["farras", "demon", "fadil"]) {
+      setUser(allowed, allowed === "fadil" ? "staff" : "admin");
+      expect(await marketingMutationAccess(), `mut ${allowed}`).toBeNull();
+      expect(await fullMarketingMutationAccess(), `full mut ${allowed}`).toBeNull();
+      expect(await requireMarketingMutationApiAccess(), `api mut ${allowed}`).toBeNull();
+      expect(await requireFullMarketingMutationApiAccess(), `full api mut ${allowed}`).toBeNull();
+    }
+  });
+
+  it("seluruh 10 API mutasi Marketing menolak gm/owner (403) dan GET scraping/refresh tidak memicu revalidasi untuk gm/owner", async () => {
+    const scrapingHandlers = createAdminScrapingHandlers();
+    const extDownload = createExtensionDownloadGet();
+    const compHandlers = createCompetitorsHandlers();
+    const browserSyncHandlers = createBrowserSyncHandlers();
+    const sosmedHandlers = createMarketingSosmedHandlers();
+    const genContentPost = createGenerateContentPost({
+      generate: async () => ({ headline: "Uji", drafts: [] } as never),
+    });
+    const goalsHandlers = createGoalsHandlers();
+    const refreshHandlers = createRefreshHandlers();
+    const miHandlers = createMarketIntelligenceHandlers();
+
+    for (const readOnlyUser of ["gm", "owner"]) {
+      setUser(readOnlyUser, "admin");
+      const expectedBody = { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+
+      const checks: Array<{ label: string; res: Response }> = [
+        {
+          label: "POST /api/admin/scraping",
+          res: await scrapingHandlers.POST(
+            new Request("http://localhost:3001/api/admin/scraping", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ job: "remote" }),
+            }),
+          ),
+        },
+        {
+          label: "GET /api/admin/social-extension/download",
+          res: await extDownload(),
+        },
+        {
+          label: "POST /api/competitors",
+          res: await compHandlers.POST(
+            new Request("http://localhost:3001/api/competitors", { method: "POST", body: "{}" }),
+          ),
+        },
+        {
+          label: "PATCH /api/competitors",
+          res: await compHandlers.PATCH(
+            new Request("http://localhost:3001/api/competitors?id=11111111-1111-4111-8111-111111111111", {
+              method: "PATCH",
+              body: "{}",
+            }),
+          ),
+        },
+        {
+          label: "DELETE /api/competitors",
+          res: await compHandlers.DELETE(
+            new Request("http://localhost:3001/api/competitors?id=11111111-1111-4111-8111-111111111111", {
+              method: "DELETE",
+            }),
+          ),
+        },
+        {
+          label: "POST /api/marketing-sosmed/browser-sync",
+          res: await browserSyncHandlers.POST(
+            new NextRequest("http://localhost:3001/api/marketing-sosmed/browser-sync", {
+              method: "POST",
+              body: "{}",
+            }),
+          ),
+        },
+        {
+          label: "POST /api/marketing-sosmed",
+          res: await sosmedHandlers.POST(),
+        },
+        {
+          label: "POST /api/market-intelligence/generate-content",
+          res: await genContentPost(
+            new Request("http://localhost:3001/api/market-intelligence/generate-content", {
+              method: "POST",
+              body: "{}",
+            }),
+          ),
+        },
+        {
+          label: "PUT /api/market-intelligence/goals",
+          res: await goalsHandlers.PUT(
+            new Request("http://localhost:3001/api/market-intelligence/goals", {
+              method: "PUT",
+              body: "{}",
+            }),
+          ),
+        },
+        {
+          label: "POST /api/market-intelligence/insights",
+          res: await createInsightsPost(
+            new Request("http://localhost:3001/api/market-intelligence/insights", { method: "POST" }),
+          ),
+        },
+        {
+          label: "POST /api/market-intelligence/refresh",
+          res: await refreshHandlers.POST(
+            new Request("http://localhost:3001/api/market-intelligence/refresh", { method: "POST" }),
+          ),
+        },
+        {
+          label: "POST /api/market-intelligence",
+          res: await miHandlers.POST(
+            new Request("http://localhost:3001/api/market-intelligence", { method: "POST", body: "{}" }),
+          ),
+        },
+      ];
+
+      for (const { label, res } of checks) {
+        expect(res.status, `${readOnlyUser} ${label}`).toBe(403);
+        expect(await res.json(), `${readOnlyUser} ${label}`).toEqual(expectedBody);
+      }
+
+      // GET /api/admin/scraping?lite=1 dan GET /api/market-intelligence/refresh?revalidate=1 tetap 200 tetapi tidak mengonsumsi/memicu revalidasi
+      beginRefresh("lokal");
+      endRefresh(false);
+      const liteRes = await scrapingHandlers.GET(new Request("http://localhost:3001/api/admin/scraping?lite=1"));
+      expect(liteRes.status, `${readOnlyUser} scraping GET lite`).toBe(200);
+      const refRes = await refreshHandlers.GET(
+        new Request("http://localhost:3001/api/market-intelligence/refresh?revalidate=1"),
+      );
+      expect(refRes.status, `${readOnlyUser} refresh GET revalidate=1`).toBe(200);
+      const refBody = (await refRes.json()) as { revalidated: boolean };
+      expect(refBody.revalidated, `${readOnlyUser} refresh revalidated`).toBe(false);
+      expect(
+        consumePendingRefreshRevalidation(),
+        `${readOnlyUser} pending revalidation tidak boleh dikonsumsi akun read-only`,
+      ).toBe(true);
+    }
+  });
+
+  it("seluruh 11 berkas Server Actions mutasi menolak gm/owner meskipun role admin", async () => {
+    const jobId = "11111111-1111-4111-8111-111111111111";
+    const mrId = "22222222-2222-4222-8222-222222222222";
+
+    for (const readOnlyUser of ["gm", "owner"]) {
+      setUser(readOnlyUser, "admin");
+
+      // 1. dml-web.ts (4 aksi)
+      expect(await createDmlWebSheet({ listDate: "2026-12-06" }), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(
+        await saveDmlWebLine({ sheetName: "06-12-26", outlet: "MAIN KITCHEN", itemName: "Telur", qtyReq: 1 }),
+        readOnlyUser,
+      ).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(await deleteDmlWebLine("line-1", "Alasan uji"), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await deleteDmlWebSheet("06-12-26", "Alasan uji"), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      // 2. hk-stock.ts (8 aksi)
+      expect(await openHkWebMonth("2026-12-01", "hk"), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await ensureCurrentWebStockMonths("2026-12-01", ["hk"]), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(
+        await recordHkDailyMovements({
+          store: "hk",
+          movementDate: "2026-12-06",
+          entries: [{ itemCode: "2200003", qtyIn: 1, qtyOut: 0, location: "" }],
+        }),
+        readOnlyUser,
+      ).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(
+        await saveHkWebItem({
+          store: "hk",
+          periodMonth: "2026-12-01",
+          mode: "create",
+          itemCode: "",
+          itemName: "Sabun",
+          unit: "Pcs",
+          stockAwal: 1,
+          averagePrice: 1000,
+        }),
+        readOnlyUser,
+      ).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(
+        await updateHkMovement({
+          id: "mov-1",
+          movementDate: "2026-12-06",
+          qtyIn: 1,
+          qtyOut: 0,
+          location: "",
+          changeNote: "Alasan uji",
+        }),
+        readOnlyUser,
+      ).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(await deleteHkMovement("mov-1", "Alasan uji"), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(
+        await deleteHkWebItem({
+          store: "hk",
+          periodMonth: "2026-12-01",
+          itemCode: "2200003",
+          changeNote: "Alasan uji",
+        }),
+        readOnlyUser,
+      ).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(await pullStoreSheetAndRefreshOpening("hk"), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      // 3. engineering.ts (10 aksi)
+      expect(await createEngJob("wo", { title: "Uji", location: "Lobby" }), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await receiveEngJob(jobId, 1), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await startEngWork(jobId, 1, "sendiri"), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await consumeEngStock(jobId, 1, [{ itemCode: "ENG-01", qty: 1 }]), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await createEngMr(jobId, 1, { lines: [] }), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await approveEngMr(new FormData()), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await markEngMrArrived(mrId, jobId), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await createEngSpk(jobId, 1, { workDays: 1, paymentDays: 7 }), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await createEngBapp(new FormData()), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(
+        await setEngUserAccess({ username: "devita", canCreateWo: true, canEngineer: true, canView: true }),
+        readOnlyUser,
+      ).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
+
+      // 4. social-promo.ts (2 aksi)
+      expect(await pullPromos(), readOnlyUser).toEqual({ error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(await ignorePromoEvent("promo-1"), readOnlyUser).toEqual({ error: READ_ONLY_FORBIDDEN_MESSAGE });
+
+      // 5. tiktok-ads.ts (2 aksi)
+      expect(await uploadTikTokAdsReport(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await syncTikTokAdsFromApi(), readOnlyUser).toEqual({ error: READ_ONLY_FORBIDDEN_MESSAGE });
+
+      // 6. weekly-meeting.ts (deleteWeeklyMeeting saja)
+      expect(await deleteWeeklyMeeting("meeting-1", 1), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      // 7. settings.ts (3 aksi)
+      expect(await saveRoomTypes(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await saveDivisionBudgets(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await saveMenuRules(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      // 8. targets.ts (1 aksi)
+      expect(await saveOutletTargets(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      // 9. users.ts (3 aksi)
+      expect(await createUser(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await resetPassword(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+      expect(await setUserActive(undefined, new FormData()), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      // 10. sheets.ts (1 aksi)
+      expect(await syncSheetsNow(), readOnlyUser).toEqual({
+        ok: false,
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
+
+      // 11. knowledge-graph-nav-action.ts (1 aksi)
+      expect(await saveKnowledgeGraphNav(true), readOnlyUser).toEqual({
+        error: READ_ONLY_FORBIDDEN_MESSAGE,
+      });
     }
   });
 });

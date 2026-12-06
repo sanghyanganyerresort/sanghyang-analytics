@@ -2,6 +2,7 @@ import { invalidateTags, withCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { OUTLET_KEYS } from "@/lib/market/outlet-filters";
 import { OUTLET_MARKET_SHARE_DATA } from "@/lib/market/pricing-benchmark";
+import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import {
   GoalConflict,
@@ -41,10 +42,12 @@ export function createGoalsHandlers({
   repo = prismaGoalRepository,
   now = () => new Date(),
   checkAccess,
+  checkMutationAccess,
 }: {
   repo?: () => Promise<GoalRepository>;
   now?: () => Date;
   checkAccess?: MarketingApiAccessGuard;
+  checkMutationAccess?: MarketingApiAccessGuard;
 } = {}) {
   return {
     async GET(request: Request) {
@@ -94,7 +97,11 @@ export function createGoalsHandlers({
     },
 
     async PUT(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = checkMutationAccess
+        ? await requireMarketingApiAccess(checkMutationAccess)
+        : checkAccess
+          ? await requireMarketingApiAccess(checkAccess)
+          : await requireMarketingMutationApiAccess();
       if (refused) return refused;
 
       const parsed = parseGoalInput(await request.json().catch(() => undefined));

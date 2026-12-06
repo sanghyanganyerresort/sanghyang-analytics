@@ -1,17 +1,21 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canEditDataSheets, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { canEditDataSheets, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { syncAllSheets, type SourceSyncResult } from "@/lib/sheets/sync";
 
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
+
 /** "Tarik Data Sekarang": the same pull the cron job runs, for the signed-in user's property. */
 export async function syncSheetsNow(): Promise<{ ok: true; results: SourceSyncResult[] } | { ok: false; error: string }> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Sesi atau properti belum tersedia." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (isDataSheetsOnlyUser(me.username) || !canEditDataSheets(me.username)) {
     return { ok: false, error: "Akses tarik seluruh Google Sheets hanya diizinkan untuk akun Trian, Demon, dan Farras." };
   }

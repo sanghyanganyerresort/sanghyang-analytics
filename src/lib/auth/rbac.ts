@@ -1,11 +1,14 @@
 import "server-only";
-import { canAccessRestrictedMarketing, canViewForecast } from "@/lib/auth/capabilities";
+import { canAccessRestrictedMarketing, canViewForecast, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import { marketingAccess } from "@/lib/marketing/web";
 
 export const RESTRICTED_FEATURE_FORBIDDEN_MESSAGE =
   "Anda tidak memiliki izin untuk mengakses fitur ini.";
+
+export const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 
 export type CurrentUserReader = typeof currentUser;
 
@@ -52,4 +55,52 @@ export async function requireFullMarketingApiAccess(
   deps: RbacGuardDeps = {},
 ): Promise<Response | null> {
   return requireMarketingApiAccess(() => fullMarketingAccess(deps));
+}
+
+/**
+ * Penjaga mutasi untuk endpoint Marketing standar: menolak akun read-only (`gm`, `owner`) dengan 403.
+ */
+export async function marketingMutationAccess(deps: RbacGuardDeps = {}): Promise<Response | null> {
+  const baseRefused = await (deps.checkBaseAccess ?? marketingAccess)();
+  if (baseRefused) return baseRefused;
+
+  const me = await (deps.getUser ?? currentUser)();
+  if (!me) return new Response("Silakan login.", { status: 401 });
+  if (isReadOnlyUser(me.username)) {
+    return new Response(READ_ONLY_FORBIDDEN_MESSAGE, { status: 403 });
+  }
+  return null;
+}
+
+/**
+ * Penjaga mutasi untuk endpoint Marketing tingkat lanjut (Kompetitor, Berita, Iklan, Strategy).
+ */
+export async function fullMarketingMutationAccess(deps: RbacGuardDeps = {}): Promise<Response | null> {
+  const refused = await fullMarketingAccess(deps);
+  if (refused) return refused;
+
+  const me = await (deps.getUser ?? currentUser)();
+  if (!me) return new Response("Silakan login.", { status: 401 });
+  if (isReadOnlyUser(me.username)) {
+    return new Response(READ_ONLY_FORBIDDEN_MESSAGE, { status: 403 });
+  }
+  return null;
+}
+
+/**
+ * Pembungkus JSON 401/403 untuk API Marketing yang bermutasi (POST/PUT/PATCH/DELETE).
+ */
+export async function requireMarketingMutationApiAccess(
+  deps: RbacGuardDeps = {},
+): Promise<Response | null> {
+  return requireMarketingApiAccess(() => marketingMutationAccess(deps));
+}
+
+/**
+ * Pembungkus JSON 401/403 untuk API Marketing tingkat lanjut yang bermutasi.
+ */
+export async function requireFullMarketingMutationApiAccess(
+  deps: RbacGuardDeps = {},
+): Promise<Response | null> {
+  return requireMarketingApiAccess(() => fullMarketingMutationAccess(deps));
 }

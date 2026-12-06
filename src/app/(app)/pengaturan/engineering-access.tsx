@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { setEngUserAccess, type EngActionResult } from "@/lib/actions/engineering";
+import { isReadOnlyUser } from "@/lib/auth/capabilities";
 import type { EngAccessRow } from "@/lib/engineering/queries";
 
 type Flags = { canCreateWo: boolean; canEngineer: boolean; canView: boolean };
@@ -13,6 +14,8 @@ const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
 ];
 
 function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
+  const isReadOnly = isReadOnlyUser(username);
+  const effectiveAdmin = isAdmin && !isReadOnly;
   const effective = (f: Flags): Flags => ({ ...f, canView: f.canView || f.canCreateWo || f.canEngineer });
   // Simpan pilihan eksplisit canView terpisah dari implied agar batal mencentang Buat WO/Engineering tidak meninggalkan Lihat progres menyala.
   const [flags, setFlags] = useState<Flags>(() => ({
@@ -31,18 +34,33 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
     <tr className="border-b border-slate-100 last:border-0">
       <td className="px-3 py-2.5 font-medium text-slate-900">
         {username}
-        {isAdmin && <span className="ml-2 text-sm font-normal text-slate-500">(admin, selalu penuh)</span>}
+        {isReadOnly ? (
+          <span className="ml-2 text-sm font-normal text-slate-500">Read-only (Lihat progres)</span>
+        ) : effectiveAdmin ? (
+          <span className="ml-2 text-sm font-normal text-slate-500">(admin, selalu penuh)</span>
+        ) : null}
       </td>
       {COLUMNS.map((c) => {
-        const implied = c.key === "canView" && viewImplied;
+        const implied = !isReadOnly && c.key === "canView" && viewImplied;
+        const lockedWrite = isReadOnly && (c.key === "canCreateWo" || c.key === "canEngineer");
+        const lockedReadOnlyView = isReadOnly && c.key === "canView";
+        const checked = isReadOnly ? c.key === "canView" : effectiveAdmin || currentEffective[c.key];
+        const disabled = isReadOnly || effectiveAdmin || pending || implied;
+        const title = lockedWrite
+          ? "Akun read-only tidak dapat diberi hak tulis"
+          : lockedReadOnlyView
+            ? "Otomatis aktif untuk akun read-only"
+            : implied
+              ? "Otomatis aktif karena akun punya hak Buat WO atau Engineering"
+              : undefined;
         return (
           <td key={c.key} className="px-3 py-2.5 text-center">
             <input
               type="checkbox"
               aria-label={`${c.label} untuk ${username}`}
-              title={implied ? "Otomatis aktif karena akun punya hak Buat WO atau Engineering" : undefined}
-              checked={isAdmin || currentEffective[c.key]}
-              disabled={isAdmin || pending || implied}
+              title={title}
+              checked={checked}
+              disabled={disabled}
               onChange={(e) => setFlags((f) => ({ ...f, [c.key]: e.target.checked }))}
               className="h-5 w-5 accent-navy-800"
             />
@@ -50,7 +68,7 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
         );
       })}
       <td className="px-3 py-2.5">
-        {!isAdmin && (
+        {!effectiveAdmin && !isReadOnly && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

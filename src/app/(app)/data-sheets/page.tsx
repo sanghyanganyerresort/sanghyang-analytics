@@ -228,6 +228,7 @@ export default async function DataSheetsPage({
   const allowHk = allowedTabs.has("hk");
   const allowDml = allowedTabs.has("dml");
   const canEdit = caps.canEditDataSheets;
+  const readOnly = caps.isReadOnly;
   const dataSheetsOnly = caps.dataSheetsOnly;
   const allowedStoreDefs = STORE_TABS.filter((t) => allowedTabs.has(t.store));
 
@@ -375,17 +376,19 @@ export default async function DataSheetsPage({
   const hkUsageGroups = usageByLocation(hkItems, hkMovements);
   const configured = Object.fromEntries(SHEET_SOURCES.map((s) => [s.source, Boolean(process.env[s.env]?.trim())]));
   const todayIso = todayISO();
-  const autoOpen = findStoresNeedingAutoOpen(
-    [
-      ...(allowHk ? [{ store: "hk" as const, months, schemaReady: data.hkWebMeta.schemaReady }] : []),
-      ...data.stores.map(({ store, items, webMeta }) => ({
-        store,
-        months: hkMonths(items, Object.keys(webMeta.monthModes)),
-        schemaReady: webMeta.schemaReady,
-      })),
-    ],
-    todayIso,
-  );
+  const autoOpen = readOnly
+    ? null
+    : findStoresNeedingAutoOpen(
+        [
+          ...(allowHk ? [{ store: "hk" as const, months, schemaReady: data.hkWebMeta.schemaReady }] : []),
+          ...data.stores.map(({ store, items, webMeta }) => ({
+            store,
+            months: hkMonths(items, Object.keys(webMeta.monthModes)),
+            schemaReady: webMeta.schemaReady,
+          })),
+        ],
+        todayIso,
+      );
 
   const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
   const todayDmlName = formatDmlSheetName(todayIso);
@@ -399,7 +402,7 @@ export default async function DataSheetsPage({
   // Hanya buka lembar DML web otomatis bila belum ada lembar web, tanggal hari ini tidak bentrok arsip sheet,
   // dan lembar hari ini tidak baru saja sengaja dihapus pengguna.
   const ensureDmlDate =
-    allowDml && data.dmlWebMeta.schemaReady && !hasWebDmlSheet && !todayDmlAlreadyExists && !todayDmlDeletedByUser
+    !readOnly && allowDml && data.dmlWebMeta.schemaReady && !hasWebDmlSheet && !todayDmlAlreadyExists && !todayDmlDeletedByUser
       ? todayIso
       : null;
 
@@ -427,7 +430,7 @@ export default async function DataSheetsPage({
       <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
       <TopBarActions>
         <WarningsBell groups={warningGroups} />
-        {!dataSheetsOnly && canEdit && <SyncButton />}
+        {!dataSheetsOnly && !readOnly && canEdit && <SyncButton />}
       </TopBarActions>
 
       {/* A sheet that cannot be pulled (no ID, or the last pull failed) is the only status worth a card. */}
@@ -441,7 +444,9 @@ export default async function DataSheetsPage({
         </div>
       )}
 
-      <AutoOpenWebMonths targetMonth={autoOpen.targetMonth} stores={autoOpen.stores} ensureDmlDate={ensureDmlDate} />
+      {!readOnly && autoOpen && (
+        <AutoOpenWebMonths targetMonth={autoOpen.targetMonth} stores={autoOpen.stores} ensureDmlDate={ensureDmlDate} />
+      )}
 
       {/* Interactive Tabs: HK, Store Sheets & DML Sections */}
       <SheetsDashboardTabs
@@ -451,6 +456,7 @@ export default async function DataSheetsPage({
         allowHk={allowHk}
         allowDml={allowDml}
         canEdit={canEdit}
+        readOnly={readOnly}
         states={visibleStates}
         dmlSheets={dmlSheets}
         selectedDmlSheet={selectedDmlSheet}
@@ -458,7 +464,7 @@ export default async function DataSheetsPage({
         dmlWebMeta={data.dmlWebMeta}
         dmlAuditLogs={data.dmlAuditLogs}
         dmlCatalogRows={data.dmlCatalogRows}
-        autoOpeningDml={Boolean(ensureDmlDate)}
+        autoOpeningDml={!readOnly && Boolean(ensureDmlDate)}
         hkItems={hkItems}
         hkMovements={hkMovements}
         hkUsageGroups={hkUsageGroups}

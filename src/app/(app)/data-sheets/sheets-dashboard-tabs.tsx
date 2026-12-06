@@ -71,6 +71,7 @@ export function SheetsDashboardTabs({
   allowHk = true,
   allowDml = true,
   canEdit = false,
+  readOnly = false,
   states,
   dmlSheets,
   selectedDmlSheet,
@@ -94,6 +95,7 @@ export function SheetsDashboardTabs({
   allowHk?: boolean;
   allowDml?: boolean;
   canEdit?: boolean;
+  readOnly?: boolean;
   states: SyncState[];
   dmlSheets: DmlSheetSummary[];
   selectedDmlSheet: DmlSheetSummary | undefined;
@@ -219,11 +221,12 @@ export function SheetsDashboardTabs({
           autoOpening={autoOpeningDml}
           todayIso={todayIso}
           canEdit={canEdit}
+          readOnly={readOnly}
         />
       ) : store ? (
         store.items.length === 0 && !store.webMeta ? (
           <p className="rounded-xl border border-slate-200 bg-white p-6 text-base text-slate-600">
-            {canEdit ? "Belum ada data. Tekan Tarik Data Sekarang." : "Belum ada data stok untuk divisi ini."}
+            {canEdit && !readOnly ? "Belum ada data. Tekan Tarik Data Sekarang." : "Belum ada data stok untuk divisi ini."}
           </p>
         ) : (
           <HkSection
@@ -247,11 +250,12 @@ export function SheetsDashboardTabs({
             title={part ? `${store.title} · ${part.label}` : store.title}
             sheetName={store.sheetName}
             splitNote={store.freeTextDestinations ? STORE_SPLIT_NOTE : ""}
-            enableWebInput={Boolean(store.webMeta && todayIso && isWebStockStore(store.id))}
+            enableWebInput={!readOnly && Boolean(store.webMeta && todayIso && isWebStockStore(store.id))}
             webMeta={store.webMeta}
             auditLogs={store.auditLogs}
             todayIso={todayIso}
             canEdit={canEdit}
+            readOnly={readOnly}
           />
         )
       ) : allowHk ? (
@@ -263,11 +267,12 @@ export function SheetsDashboardTabs({
           syncedAt={synced("hk")}
           months={hkMonths}
           activeMonth={hkActiveMonth}
-          enableWebInput
+          enableWebInput={!readOnly}
           webMeta={hkWebMeta}
           auditLogs={hkAuditLogs}
           todayIso={todayIso}
           canEdit={canEdit}
+          readOnly={readOnly}
         />
       ) : null}
     </div>

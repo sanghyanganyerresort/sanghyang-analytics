@@ -3,7 +3,7 @@
 // and are served under /marketing/* after login. Read-only: nothing here changes the Google Ads account.
 import "server-only";
 import { cache } from "react";
-import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withCache, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -26,6 +26,9 @@ import { bookingsIn, parseWaBookings, type WaNight, waNightsIn } from "./wa-book
 import { createClient } from "@/lib/supabase/server";
 
 const TZ = "Asia/Jakarta";
+// Salinan pesan dari rbac.ts untuk mencegah siklus impor (rbac.ts mengimpor marketingAccess dari berkas ini).
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 let client: GoogleAdsClient | null = null;
 // Settings are read on first use, so a missing key shows inside the page instead of breaking the app.
 const ads = () => (client ??= new GoogleAdsClient(googleAdsSettingsFromEnv(process.env)));
@@ -81,7 +84,11 @@ export const loadPromoAuditsCached = cache(
  * Marketing → Google Ads → Laporan: per minggu, per bulan (same number of days) or bebas (A vs B), live from
  * Google Ads + GA4, with campaign functions, click sources and WhatsApp bookings from CS's file.
  */
-export async function weeklyReportPage(q: ReportQuery & { refresh?: string }): Promise<string> {
+export async function weeklyReportPage(
+  q: ReportQuery & { refresh?: string; readOnly?: boolean },
+  options?: { readOnly?: boolean },
+): Promise<string> {
+  const explicitReadOnly = options?.readOnly ?? q.readOnly;
   let periods: ReturnType<typeof reportPeriods>;
   let problem = "";
   try {
@@ -94,16 +101,18 @@ export async function weeklyReportPage(q: ReportQuery & { refresh?: string }): P
   }
   // The report holds one property's data: resolve propertyId outside unstable_cache.
   const me = await currentUser();
+  const readOnly = explicitReadOnly ?? isReadOnlyUser(me?.username);
   const propertyId = me?.propertyId ?? process.env.MARKETING_PROPERTY_ID?.trim() ?? "";
   // The last import is part of the key: a file CS just imported shows at once, on every server.
   const waInfo = propertyId ? await waImportInfo(propertyId).catch(() => undefined) : undefined;
-  if (q.refresh === "1") {
-    return buildReportPage(q, periods, problem, propertyId, waInfo);
+  if (!readOnly && q.refresh === "1") {
+    return buildReportPage(q, periods, problem, propertyId, waInfo, readOnly);
   }
   const cacheProp = propertyId || "unknown";
   const keyParts = [
     "marketing-weekly-report",
     cacheProp,
+    readOnly ? "ro" : "rw",
     periods.mode,
     periods.current.since,
     periods.current.until,
@@ -112,7 +121,7 @@ export async function weeklyReportPage(q: ReportQuery & { refresh?: string }): P
     problem,
     waInfo === undefined ? "unreadable" : JSON.stringify(waInfo),
   ];
-  return withCache(() => buildReportPage(q, periods, problem, propertyId, waInfo), keyParts, {
+  return withCache(() => buildReportPage(q, periods, problem, propertyId, waInfo, readOnly), keyParts, {
     tags: [
       CACHE_TAGS.marketingAds(cacheProp),
       CACHE_TAGS.vhpSales(cacheProp),
@@ -129,6 +138,7 @@ async function buildReportPage(
   problem: string,
   propertyId: string,
   waInfo: WaImportInfo | null | undefined,
+  readOnly: boolean,
 ): Promise<string> {
   const c = ads();
   const softly = <T,>(job: Promise<T>) => job.catch(() => null);
@@ -150,12 +160,17 @@ async function buildReportPage(
     networks: { curr: netCurr, prev: netPrev },
     wa,
     google: { chats: a.chats, webClicks: a.webTracked ? a.web : null, cost: a.cost, prevCost: b.cost, perContact: a.perContact, prevPerContact: b.perContact, comparable: a.webTracked === b.webTracked },
+    readOnly,
   });
   // Whether room revenue went up decides the comparison: it opens the conclusions (owner, 24 Nov).
   if (roomVerdict) report.highlights.unshift(roomVerdict);
-  if (periods.mode === "bulan") await addImpact(report, q.refresh === "1");
+  if (periods.mode === "bulan") await addImpact(report, !readOnly && q.refresh === "1");
   const notice = problem ? `<p style="color:#C62F1D;font-weight:600;margin:0">Pilihan tadi tidak bisa dipakai: ${escapeHtml(problem)}. Ditampilkan pilihan bawaan.</p>` : "";
-  return underMarketing(renderReports([report], new Date(), { toolbar: true, picker: notice + reportPicker(q, periods) + (waInfo === undefined ? "" : bookingForm(periods, waInfo)), title: `${report.title} · ${periods.current.since}` }));
+  const pickerHtml =
+    notice +
+    reportPicker(q, periods, new Date(), { readOnly }) +
+    (readOnly || waInfo === undefined ? "" : bookingForm(periods, waInfo));
+  return underMarketing(renderReports([report], new Date(), { toolbar: true, picker: pickerHtml, title: `${report.title} · ${periods.current.since}` }));
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
@@ -171,6 +186,7 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
   const me = await currentUser();
   if (!me?.propertyId) return "Silakan login.";
   if (isDataSheetsOnlyUser(me.username)) return "Anda tidak memiliki izin untuk mengakses fitur ini.";
+  if (isReadOnlyUser(me.username)) return READ_ONLY_FORBIDDEN_MESSAGE;
   const file = form.get("booking");
   if (!(file instanceof File) || file.size === 0) return "Pilih file BOOKING BY WA dulu.";
   if (file.size > MAX_BOOKING_FILE) return "File terlalu besar untuk daftar booking (maksimal 2 MB).";

@@ -10,6 +10,11 @@ import { cn } from "@/lib/utils";
 import { TOPBAR_ACTIONS_ID } from "@/components/topbar-actions";
 
 const ROLE_LABEL: Record<string, string> = { admin: "Admin", manager: "Manager", staff: "Staff" };
+const DISPLAY_USERNAME: Record<string, string> = { gm: "GM", owner: "Owner" };
+
+function formatDisplayUsername(username: string): string {
+  return DISPLAY_USERNAME[username.trim().toLowerCase()] ?? username;
+}
 
 function isActive(pathname: string, href: string) {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
@@ -23,16 +28,28 @@ function NavPending() {
 }
 
 /** Who is signed in, and for which hotel; one quiet line above the page. */
-export function TopBar({ username, role, propertyName }: { username: string; role: string; propertyName: string | null }) {
+export function TopBar({
+  username,
+  role,
+  propertyName,
+  readOnly = false,
+}: {
+  username: string;
+  role: string;
+  propertyName: string | null;
+  readOnly?: boolean;
+}) {
+  const displayName = formatDisplayUsername(username);
+  const roleLabel = readOnly ? "Read-only" : (ROLE_LABEL[role] ?? role);
   return (
     <header className="mb-5 flex items-center gap-3 print:hidden">
       <div aria-hidden className="skeuo-knob flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lg font-bold">
-        {username.slice(0, 1).toUpperCase() || "?"}
+        {displayName.slice(0, 1).toUpperCase() || "?"}
       </div>
       <div className="min-w-0 flex-1">
         <p className="truncate text-base font-semibold leading-tight text-navy-900">{propertyName ?? "Sanghyang Analytics"}</p>
         <p className="truncate text-sm text-navy-600">
-          Selamat datang, {username || "tamu"} · {ROLE_LABEL[role] ?? role}
+          Selamat datang, {displayName || "tamu"} · {roleLabel}
         </p>
       </div>
       <div id={TOPBAR_ACTIONS_ID} className="flex items-center gap-2 empty:hidden" />

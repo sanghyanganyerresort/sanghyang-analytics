@@ -1,8 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canAccessRestrictedMarketing } from "@/lib/auth/capabilities";
-import { RESTRICTED_FEATURE_FORBIDDEN_MESSAGE } from "@/lib/auth/rbac";
+import { canAccessRestrictedMarketing, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { READ_ONLY_FORBIDDEN_MESSAGE, RESTRICTED_FEATURE_FORBIDDEN_MESSAGE } from "@/lib/auth/rbac";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -30,6 +30,7 @@ export async function uploadTikTokAdsReport(
   if (await marketingAccess()) return { error: "Tidak ada akses ke Marketing." };
   const me = await currentUser();
   if (!me?.propertyId) return { error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canAccessRestrictedMarketing(me.username)) return { error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE };
 
   const file = formData.get("report");
@@ -97,6 +98,7 @@ export async function syncTikTokAdsFromApi(): Promise<TikTokAdsActionState> {
   if (await marketingAccess()) return { error: "Tidak ada akses ke Marketing." };
   const me = await currentUser();
   if (!me?.propertyId) return { error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canAccessRestrictedMarketing(me.username)) return { error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE };
 
   if (!hasTikTokApiCredentials(process.env)) {

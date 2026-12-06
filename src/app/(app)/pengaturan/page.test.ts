@@ -1,15 +1,22 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const authRuntime = vi.hoisted(() => ({
+  user: { id: "admin-1", role: "admin", propertyId: "prop-1", username: "admin" as string | undefined },
+}));
+
 vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
+  redirect: (url: string) => {
+    throw new Error(`NEXT_REDIRECT:${url}`);
+  },
 }));
 vi.mock("@/lib/config", () => ({ isSupabaseConfigured: () => true }));
 vi.mock("@/lib/auth/role", () => ({
-  currentUser: async () => ({ id: "admin-1", role: "admin", propertyId: "prop-1" }),
+  currentUser: async () => authRuntime.user,
 }));
 
 const browserCookies = vi.hoisted(() => new Map<string, string>());
@@ -68,6 +75,7 @@ function findElementByType<P>(node: ReactNode, targetType: unknown): ReactElemen
 
 describe("PengaturanPage user filtering", () => {
   beforeEach(() => {
+    authRuntime.user = { id: "admin-1", role: "admin", propertyId: "prop-1", username: "admin" };
     authUsers.users = [
       { id: "u1", email: "awi@sanghyang-analytics.local", created_at: "2026-11-01T00:00:00Z", banned_until: null },
       { id: "u2", email: "demon@gmail.com", created_at: "2026-11-02T00:00:00Z", banned_until: null },
@@ -89,10 +97,17 @@ describe("PengaturanPage user filtering", () => {
     expect(userAdminEl!.props.users.map((u) => u.username)).toEqual(["awi", "demon"]);
     expect(userAdminEl!.props.users.map((u) => u.id)).toEqual(["u1", "u2"]);
   });
+  it("menolak akses Pengaturan dengan notFound untuk akun read-only gm dan owner meski role admin", async () => {
+    for (const username of ["gm", "owner"]) {
+      authRuntime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", username };
+      await expect(PengaturanPage()).rejects.toThrow("NEXT_NOT_FOUND");
+    }
+  });
 });
 
 describe("PengaturanPage Knowledge Graph switch", () => {
   beforeEach(() => {
+    authRuntime.user = { id: "admin-1", role: "admin", propertyId: "prop-1", username: "admin" };
     browserCookies.clear();
     authUsers.users = [];
     authUsers.profiles = [];

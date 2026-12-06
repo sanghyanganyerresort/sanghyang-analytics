@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { buildExtensionZipArchive } from "@/lib/market/extension-zip";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
@@ -6,7 +7,9 @@ export const dynamic = "force-dynamic";
 
 export function createExtensionDownloadGet(checkAccess?: MarketingApiAccessGuard) {
   return async function GET() {
-    const refused = await requireMarketingApiAccess(checkAccess);
+    const refused = checkAccess
+      ? await requireMarketingApiAccess(checkAccess)
+      : await requireMarketingMutationApiAccess();
     if (refused) return refused;
 
     try {

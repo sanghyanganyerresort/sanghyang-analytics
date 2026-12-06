@@ -269,6 +269,8 @@ export type AdsExtras = {
   wa: { importedAt: string | null; curr: WaPeriod; prev: WaPeriod } | null;
   /** Google's own counts for the CS comparison line. */
   google: { chats: number; webClicks: number | null; cost: number; prevCost: number; perContact: number | null; prevPerContact: number | null; /** false when website clicks were tracked in only one period */ comparable: boolean };
+  /** True untuk akun baca-saja (gm/owner): catatan tidak mengarahkan ke form import. */
+  readOnly?: boolean;
 };
 
 /** Spend going up or down is neither good nor bad by itself, so this sentence carries no verdict. */
@@ -303,7 +305,13 @@ export function addAdsExtras(report: WeeklyReport, x: AdsExtras): WeeklyReport {
         curr: known ? wa.curr.closing : null,
         fmt: "int",
         empty,
-        note: known ? `Dihitung menurut tanggal check-in. Diimport ${wib(wa.importedAt!)}` : wa === null ? "File booking WA tidak bisa dibaca dari database" : "Import file di atas laporan",
+        note: known
+          ? `Dihitung menurut tanggal check-in. Diimport ${wib(wa.importedAt!)}`
+          : wa === null
+            ? "File booking WA tidak bisa dibaca dari database"
+            : x.readOnly
+              ? "Belum ada file booking WA yang diimport"
+              : "Import file di atas laporan",
       },
       {
         better: "up",
@@ -354,7 +362,7 @@ export function addAdsExtras(report: WeeklyReport, x: AdsExtras): WeeklyReport {
     const google = `Google mencatat ${int(g.chats)} chat WA dimulai dari iklan${g.webClicks === null ? "" : ` dan ${int(g.webClicks)} klik WA/telepon di website dari iklan`}`;
     lines.push(`Booking WA dari file CS: ${int(w.curr.closing)} booking dengan check-in di periode ini, revenue kamar ${rp(w.curr.revenue)} dari ${int(w.curr.nights)} malam. ${google}.`);
   } else if (w) {
-    lines.push("File BOOKING BY WA belum diimport (tombol di atas laporan).");
+    lines.push(x.readOnly ? "File BOOKING BY WA belum diimport." : "File BOOKING BY WA belum diimport (tombol di atas laporan).");
   }
   report.highlights = [...report.highlights.slice(0, 1), ...lines, ...report.highlights.slice(1)].filter(Boolean);
   return report;
@@ -368,7 +376,12 @@ const esc = (s: unknown): string => String(s ?? "").replace(/[&<>"']/g, (c) => (
  * Period picker above the report (hidden when printing), owner 23 Nov: "Bandingkan" per bulan / per
  * minggu / tanggal bebas, then two dropdowns (A dengan B). Changing "Bandingkan" reloads with that choice.
  */
-export function reportPicker(q: ReportQuery, p: ReportPeriods, now = new Date()): string {
+export function reportPicker(
+  q: ReportQuery,
+  p: ReportPeriods,
+  now = new Date(),
+  opts?: { readOnly?: boolean },
+): string {
   // A chosen value outside the list (e.g. an older day) is added, so the dropdown never shows a wrong choice.
   const select = (name: string, list: { value: string; label: string }[], value: string, label: string, options = list.some((o) => o.value === value) ? list : [...list, { value, label: value }]) =>
     `<select name="${name}" aria-label="${esc(label)}">${options.map((o) => `<option value="${esc(o.value)}"${o.value === value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
@@ -394,7 +407,10 @@ export function reportPicker(q: ReportQuery, p: ReportPeriods, now = new Date())
   }
   // Switching "Bandingkan" submits only the new choice, so the other dropdowns start from their defaults.
   const modeSelect = `<label>Bandingkan <select name="mode" onchange="location.search='?mode='+this.value">${modes.map((m) => `<option value="${m.value}"${m.value === p.mode ? " selected" : ""}>${m.label}</option>`).join("")}</select></label>`;
-  return `<form method="get" class="range">${modeSelect} ${fields}<button type="submit">Tampilkan</button><button type="submit" name="refresh" value="1" title="Data disimpan 10 menit; tekan untuk ambil yang terbaru dari Google">Ambil ulang data</button></form>`;
+  const refreshButton = opts?.readOnly
+    ? ""
+    : `<button type="submit" name="refresh" value="1" title="Data disimpan 10 menit; tekan untuk ambil yang terbaru dari Google">Ambil ulang data</button>`;
+  return `<form method="get" class="range">${modeSelect} ${fields}<button type="submit">Tampilkan</button>${refreshButton}</form>`;
 }
 
 // ------------------------------------------------------------------ import file booking WA

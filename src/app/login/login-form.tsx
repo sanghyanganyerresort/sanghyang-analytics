@@ -6,6 +6,12 @@ import { useRouter } from "next/navigation";
 import { signIn } from "@/lib/actions/auth";
 import styles from "./login.module.css";
 
+const DISPLAY_USERNAME: Record<string, string> = { gm: "GM", owner: "Owner" };
+
+function formatLoginUsername(username: string): string {
+  return DISPLAY_USERNAME[username.trim().toLowerCase()] ?? username;
+}
+
 export function LoginForm({ usernames }: { usernames: string[] }) {
   const router = useRouter();
   const [state, formAction, pending] = useActionState(signIn, undefined);
@@ -56,7 +62,7 @@ export function LoginForm({ usernames }: { usernames: string[] }) {
                   </option>
                   {usernames.map((u) => (
                     <option key={u} value={u}>
-                      {u}
+                      {formatLoginUsername(u)}
                     </option>
                   ))}
                 </select>

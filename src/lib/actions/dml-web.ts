@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canAccessDml, canEditDataSheets } from "@/lib/auth/capabilities";
+import { canAccessDml, canEditDataSheets, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -18,6 +18,8 @@ export type DmlWebActionResult =
 const FORBIDDEN_DML_MESSAGE = "Anda tidak memiliki izin untuk mengakses tab DML.";
 const FORBIDDEN_EDIT_MESSAGE =
   "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Trian, Demon, dan Farras.";
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 
 function translateDmlError(message: string): string {
   if (/FORBIDDEN_EDIT_ACCESS/.test(message)) return FORBIDDEN_EDIT_MESSAGE;
@@ -72,6 +74,7 @@ export async function createDmlWebSheet(input: {
 }): Promise<DmlWebActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canAccessDml(me.username)) return { ok: false, error: FORBIDDEN_DML_MESSAGE };
   if (!isValidIsoDate(input.listDate)) {
     return { ok: false, error: "Tanggal DML tidak valid." };
@@ -120,6 +123,7 @@ export async function createDmlWebSheet(input: {
 export async function saveDmlWebLine(input: DmlLineInput): Promise<DmlWebActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canAccessDml(me.username)) return { ok: false, error: FORBIDDEN_DML_MESSAGE };
 
   const validated = validateDmlLineInput(input);
@@ -163,6 +167,7 @@ export async function saveDmlWebLine(input: DmlLineInput): Promise<DmlWebActionR
 export async function deleteDmlWebLine(lineId: string, changeNote: string): Promise<DmlWebActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canAccessDml(me.username)) return { ok: false, error: FORBIDDEN_DML_MESSAGE };
   if (!canEditDataSheets(me.username)) return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   if (!lineId?.trim()) return { ok: false, error: "ID baris DML tidak valid." };
@@ -190,6 +195,7 @@ export async function deleteDmlWebLine(lineId: string, changeNote: string): Prom
 export async function deleteDmlWebSheet(sheetName: string, changeNote: string): Promise<DmlWebActionResult> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (!canAccessDml(me.username)) return { ok: false, error: FORBIDDEN_DML_MESSAGE };
   if (!canEditDataSheets(me.username)) return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   if (!sheetName?.trim()) return { ok: false, error: "Nama lembar DML tidak valid." };

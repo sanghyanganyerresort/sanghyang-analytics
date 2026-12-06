@@ -1,9 +1,16 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { isPathAllowedForUser } from "@/lib/auth/capabilities";
+import {
+  defaultHomePathForUser,
+  isPathAllowedForUser,
+  isReadOnlyAllowedPostPath,
+  isReadOnlyUser,
+} from "@/lib/auth/capabilities";
 
 // /api/cron dan /api/ingest/vhp-cloud memvalidasi Authorization: Bearer sendiri (timingSafeEqual); tanpa sesi browser.
 const PUBLIC_PATHS = ["/login", "/api/health", "/api/cron", "/api/ingest/vhp-cloud"] as const;
+const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const READ_ONLY_ROUTE_MUTATION_PATHS = new Set(["/marketing/laporan"]);
 
 function matchesPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
@@ -81,9 +88,24 @@ export async function proxy(request: NextRequest) {
         );
       }
       const url = request.nextUrl.clone();
-      url.pathname = "/data-sheets";
+      url.pathname = defaultHomePathForUser(email);
       url.search = "";
       return NextResponse.redirect(url);
+    }
+
+    // Sabuk pengaman lapisan edge untuk akun baca-saja (gm/owner): tolak semua HTTP mutasi ke /api/** dan
+    // /marketing/laporan selain endpoint POST ekspor PDF baca-saja. Server Actions (Next-Action pada halaman)
+    // dijaga eksplisit di tiap fungsi "use server" agar signOut tetap berfungsi.
+    if (
+      isReadOnlyUser(email) &&
+      MUTATION_METHODS.has(request.method.toUpperCase()) &&
+      ((isApiRoute && !(request.method.toUpperCase() === "POST" && isReadOnlyAllowedPostPath(pathname))) ||
+        READ_ONLY_ROUTE_MUTATION_PATHS.has(pathname))
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan." },
+        { status: 403 },
+      );
     }
   }
 

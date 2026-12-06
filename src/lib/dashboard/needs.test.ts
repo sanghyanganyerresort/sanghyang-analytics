@@ -51,6 +51,22 @@ describe("needs: the 'Perlu Anda' box", () => {
     expect(needs(base).items, "not read (no Marketing access): nothing asked").toEqual([]);
   });
 
+  it("hides the BOOKING BY WA import prompt for read-only accounts while keeping informational items", () => {
+    const r = needs({
+      ...base,
+      reminders: reminders("2026-11-24", "2026-11-22"),
+      balance: { remaining: 1_500_000, daysLeft: 4 },
+      waImport: null,
+      readOnly: true,
+    });
+    expect(r.items.map((i) => i.title)).toEqual([
+      "Saldo iklan habis sekitar Sabtu 28 Nov",
+      "Data VHP belum lengkap",
+    ]);
+    expect(r.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(false);
+    expect(needs({ ...base, waImport: "2026-11-10T05:00:00Z", readOnly: true }).items).toEqual([]);
+  });
+
   it("uses VHP Cloud auto-sync title without manual upload link when auto-sync is waiting for data", () => {
     const autoReminders = dataReminders({
       today: "2026-12-06",

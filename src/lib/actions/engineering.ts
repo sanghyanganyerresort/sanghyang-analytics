@@ -2,6 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -48,9 +49,18 @@ function parseOptionalIsoDate(raw: unknown): { ok: true; value: string | null } 
   return { ok: true, value: s };
 }
 
-async function signedIn() {
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
+
+type MutableUser = NonNullable<Awaited<ReturnType<typeof currentUser>>> & { propertyId: string };
+
+async function requireMutableUser(): Promise<
+  { me: MutableUser; denied: null } | { me: null; denied: EngActionResult }
+> {
   const me = await currentUser();
-  return me?.propertyId ? me : null;
+  if (!me?.propertyId) return { me: null, denied: { ok: false, error: "Silakan login terlebih dahulu." } };
+  if (isReadOnlyUser(me.username)) return { me: null, denied: { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE } };
+  return { me: { ...me, propertyId: me.propertyId }, denied: null };
 }
 
 function refresh(jobId?: string) {
@@ -73,6 +83,7 @@ async function assertCanUploadFor(
   jobId: string,
   mrId?: string,
 ): Promise<void> {
+  if (isReadOnlyUser(me.username)) throw new Error(READ_ONLY_FORBIDDEN_MESSAGE);
   if (!UUID_RE.test(jobId) || (mrId !== undefined && !UUID_RE.test(mrId))) throw new Error("Pekerjaan tidak dikenali. Muat ulang halaman.");
   const access = await getEngAccess(me);
   if (!access.canEngineer) throw new Error(engineeringErrorMessage("FORBIDDEN_ENG"));
@@ -126,8 +137,8 @@ const photoFrom = (formData: FormData, key: string): File | null => {
 };
 
 export async function createEngJob(kind: JobKind, payload: Record<string, unknown>): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { denied } = await requireMutableUser();
+  if (denied) return denied;
   const today = todayISO();
   const parsedDate = parseOptionalIsoDate(payload.jobDate);
   if (!parsedDate.ok) return fail("INVALID_DATE");
@@ -160,7 +171,8 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
 }
 
 export async function receiveEngJob(jobId: string, version: number): Promise<EngActionResult> {
-  if (!(await signedIn())) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { denied } = await requireMutableUser();
+  if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   const supabase = await createClient();
@@ -171,8 +183,8 @@ export async function receiveEngJob(jobId: string, version: number): Promise<Eng
 }
 
 export async function startEngWork(jobId: string, version: number, executor: Executor): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   const supabase = await createClient();
@@ -199,8 +211,8 @@ export async function startEngWork(jobId: string, version: number, executor: Exe
 }
 
 export async function consumeEngStock(jobId: string, version: number, entries: { itemCode: string; qty: number }[]): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   if (entries.length === 0) return { ok: false, error: "Pilih minimal satu barang." };
@@ -244,8 +256,8 @@ export async function consumeEngStock(jobId: string, version: number, entries: {
 }
 
 export async function createEngMr(jobId: string, version: number, payload: Record<string, unknown>): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
   const today = todayISO();
@@ -276,8 +288,8 @@ export async function createEngMr(jobId: string, version: number, payload: Recor
 }
 
 export async function approveEngMr(formData: FormData): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
   const mrId = String(formData.get("mrId") ?? "");
   const jobId = String(formData.get("jobId") ?? "");
   const photo = photoFrom(formData, "photo");
@@ -300,7 +312,8 @@ export async function approveEngMr(formData: FormData): Promise<EngActionResult>
 }
 
 export async function markEngMrArrived(mrId: string, jobId: string): Promise<EngActionResult> {
-  if (!(await signedIn())) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { denied } = await requireMutableUser();
+  if (denied) return denied;
   if (!UUID_RE.test(mrId) || !UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   const supabase = await createClient();
   const { error } = await supabase.rpc("eng_mr_arrived", { p_mr: mrId });
@@ -310,8 +323,8 @@ export async function markEngMrArrived(mrId: string, jobId: string): Promise<Eng
 }
 
 export async function createEngSpk(jobId: string, version: number, payload: Record<string, unknown>): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
 
@@ -352,8 +365,8 @@ export async function createEngSpk(jobId: string, version: number, payload: Reco
 }
 
 export async function createEngBapp(formData: FormData): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
   const jobId = String(formData.get("jobId") ?? "");
   const version = Number(formData.get("version"));
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
@@ -468,8 +481,8 @@ export async function setEngUserAccess(input: {
   canEngineer: boolean;
   canView: boolean;
 }): Promise<EngActionResult> {
-  const me = await signedIn();
-  if (!me) return { ok: false, error: "Silakan login terlebih dahulu." };
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
   if (me.role !== "admin") return { ok: false, error: "Hanya admin yang bisa mengatur hak akses." };
   const supabase = await createClient();
   const { error } = await supabase.rpc("eng_set_user_access", {

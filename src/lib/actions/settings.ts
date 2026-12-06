@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -15,6 +15,8 @@ import { createClient } from "@/lib/supabase/server";
 export type SettingsActionState = { ok?: string; error?: string } | undefined;
 
 const CONFLICT = "Data ini baru saja diubah di tempat lain. Muat ulang halaman, lalu simpan lagi.";
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 const versionOf = (v: string) => {
   const n = Number(v);
   return Number.isInteger(n) && n >= 0 ? n : null;
@@ -23,6 +25,7 @@ const versionOf = (v: string) => {
 /** Pengaturan → Jenis kamar: saves the type of every room in one go (admin only). */
 export async function saveRoomTypes(_prev: SettingsActionState, formData: FormData): Promise<SettingsActionState> {
   const me = await currentUser();
+  if (me && isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah jenis kamar." };
   const rooms = formData.getAll("room").map(String);
   const types = formData.getAll("type").map(String);
@@ -49,6 +52,7 @@ export async function saveRoomTypes(_prev: SettingsActionState, formData: FormDa
 /** Pengaturan → Budget belanja: saves the monthly budget of every division (admin only). */
 export async function saveDivisionBudgets(_prev: SettingsActionState, formData: FormData): Promise<SettingsActionState> {
   const me = await currentUser();
+  if (me && isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah budget." };
   const divisions = formData.getAll("division").map(String);
   const budgets = formData.getAll("budget").map(String);
@@ -78,6 +82,7 @@ export async function saveDivisionBudgets(_prev: SettingsActionState, formData: 
 /** Pengaturan → Aturan menu tidak laku: days for a dead menu, and the month and portions for a rarely sold one. */
 export async function saveMenuRules(_prev: SettingsActionState, formData: FormData): Promise<SettingsActionState> {
   const me = await currentUser();
+  if (me && isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah aturan menu." };
   const whole = (v: FormDataEntryValue | null) => (typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : null);
   const L = MENU_RULE_LIMITS;

@@ -4,16 +4,20 @@ import { INVALIDATION_GROUPS, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
 import { marketItemRepository } from "@/lib/market/market-item-repository";
 import type { MarketItemKind } from "@/lib/db-types";
-import { fullMarketingAccess } from "@/lib/auth/rbac";
+import { fullMarketingAccess, requireFullMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 const kinds = new Set(["fnb", "event", "entertainment", "destination"]);
 const isoDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
-export function createMarketIntelligenceHandlers(checkAccess: MarketingApiAccessGuard = fullMarketingAccess) {
+export function createMarketIntelligenceHandlers(
+  checkAccess?: MarketingApiAccessGuard,
+  checkMutationAccess?: MarketingApiAccessGuard,
+) {
+  const readGuard = checkAccess ?? fullMarketingAccess;
   return {
     async GET(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = await requireMarketingApiAccess(readGuard);
       if (refused) return refused;
 
       const url = new URL(request.url);
@@ -27,7 +31,11 @@ export function createMarketIntelligenceHandlers(checkAccess: MarketingApiAccess
     },
 
     async POST(request: Request) {
-      const refused = await requireMarketingApiAccess(checkAccess);
+      const refused = checkMutationAccess
+        ? await requireMarketingApiAccess(checkMutationAccess)
+        : checkAccess
+          ? await requireMarketingApiAccess(checkAccess)
+          : await requireFullMarketingMutationApiAccess();
       if (refused) return refused;
 
       let body: Record<string, unknown>;

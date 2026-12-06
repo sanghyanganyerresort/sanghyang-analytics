@@ -1,6 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { READ_ONLY_FORBIDDEN_MESSAGE } from "@/lib/auth/rbac";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -22,6 +24,7 @@ export async function pullPromos(): Promise<PromoActionState> {
   if (await marketingAccess()) return { error: "Tidak ada akses ke Marketing." };
   const me = await currentUser();
   if (!me?.propertyId) return { error: "Silakan login." };
+  if (isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   const supabase = await createClient();
   const { posts, problem } = await loadAllInstagramPosts(process.env, { fresh: true, limit: 50 });
   if (posts.length === 0) return { error: problem ?? "Tidak ada postingan yang terbaca dari Instagram." };
@@ -69,6 +72,7 @@ export async function ignorePromoEvent(id: string): Promise<PromoActionState> {
   if (await marketingAccess()) return { error: "Tidak ada akses ke Marketing." };
   const me = await currentUser();
   if (!me?.propertyId) return { error: "Silakan login." };
+  if (isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   const supabase = await createClient();
   const { data, error } = await supabase.from("social_promo_events").update({ ignored: true }).eq("id", id).eq("property_id", me.propertyId).select("id");
   if (error || !data?.length) return { error: "Gagal mengabaikan. Muat ulang halaman lalu coba lagi." };

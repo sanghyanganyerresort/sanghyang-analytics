@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS, PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { db } from "@/lib/db";
-import { fullMarketingAccess } from "@/lib/auth/rbac";
+import { fullMarketingAccess, requireFullMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import { generateInsights, INSIGHT_STATUSES, INSIGHT_TYPES } from "@/lib/market/insights";
 import type { GeneratedInsight } from "@/lib/market/insights";
@@ -94,7 +94,9 @@ export async function createInsightsPost(
     findData: () => loadInsightsSourceData(),
   },
 ) {
-  const refused = await requireMarketingApiAccess(deps.checkAccess ?? fullMarketingAccess);
+  const refused = deps.checkAccess
+    ? await requireMarketingApiAccess(deps.checkAccess)
+    : await requireFullMarketingMutationApiAccess();
   if (refused) return refused;
 
   const { items, prices, promotions, reviews } = await deps.findData();

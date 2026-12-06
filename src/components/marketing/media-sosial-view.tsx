@@ -99,6 +99,7 @@ function PlatformSummaryPanel({
   activeOutlet,
   outletLabel,
   extSync,
+  readOnly = false,
   className,
 }: {
   platform: "instagram" | "tiktok";
@@ -109,6 +110,7 @@ function PlatformSummaryPanel({
   activeOutlet: OutletChoice;
   outletLabel: string;
   extSync: UseSocialExtensionSyncResult;
+  readOnly?: boolean;
   className?: string;
 }) {
   const metrics = [
@@ -135,7 +137,7 @@ function PlatformSummaryPanel({
     extSync.savingBatch ||
     extSync.state?.status === "running" ||
     extSync.state?.status === "needs_human_action";
-  const canQuickSync = hasAccount && extSync.extensionInstalled && !extSync.needsUpdate && !syncBusy;
+  const canQuickSync = !readOnly && hasAccount && extSync.extensionInstalled && !extSync.needsUpdate && !syncBusy;
   const syncButton = (text: string) =>
     canQuickSync ? (
       <button
@@ -206,7 +208,8 @@ function PlatformSummaryPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-900">
           <span>
             Tersinkron {fmtInt(stats.syncedAccountPosts)} dari {fmtInt(stats.profilePostsTotal!)} postingan profil ({syncPct}%
-            {stats.latestSyncedPostAt ? `, terbaru ${fmtDateShort(stats.latestSyncedPostAt)}` : ""}). Sinkronkan lewat Chrome biasa yang sudah login agar seluruh riwayat terbaca.
+            {stats.latestSyncedPostAt ? `, terbaru ${fmtDateShort(stats.latestSyncedPostAt)}` : ""}).
+            {!readOnly && " Sinkronkan lewat Chrome biasa yang sudah login agar seluruh riwayat terbaca."}
           </span>
           {syncButton(`Sinkron ulang ${label}`)}
         </div>
@@ -215,7 +218,7 @@ function PlatformSummaryPanel({
           Cakupan profil lengkap: {fmtInt(stats.syncedAccountPosts)} / {fmtInt(stats.profilePostsTotal!)} postingan tersinkron
           {latestSuffix}.
         </p>
-      ) : stats.syncedAccountPosts > 0 ? (
+      ) : !readOnly && stats.syncedAccountPosts > 0 ? (
         <div className="flex justify-end">{syncButton(`Sinkron ulang ${label}`)}</div>
       ) : null}
     </section>
@@ -387,6 +390,7 @@ export function MediaSosialView({
   initialTab = "akun",
   socialCompareInitialData,
   allowRestrictedTabs = true,
+  readOnly = false,
 }: {
   startDate: string;
   endDate: string;
@@ -402,6 +406,8 @@ export function MediaSosialView({
   socialCompareInitialData?: CompetitorSocialComparison | null;
   /** False bagi pengguna non-farras: menghapus tab Kompetitor, Berita, Iklan, dan Strategy dari DOM. */
   allowRestrictedTabs?: boolean;
+  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel ekstensi dan tombol sinkronisasi. */
+  readOnly?: boolean;
 }) {
   const normalizedInitial = normalizeMediaTab(initialTab);
   const [prevInitialTab, setPrevInitialTab] = useState<MediaSosialSubTab>(normalizedInitial);
@@ -667,7 +673,7 @@ export function MediaSosialView({
                 {latestDay ? `Postingan akun Instagram & TikTok resmi terakhir tercatat ${fmtDateShort(latestDay)}` : "Postingan akun resmi belum terbaca"}
                 {" "}(postingan akun induk masuk ke unit bisnis yang disebut di keterangannya). Suka dan komentar Instagram dibaca dari Meta untuk akun yang tersambung; views, shares, dan TikTok dibaca dari Ekstensi Chrome.
               </p>
-              <SnExtensionPanel sync={extSync} compact outletKey={activeOutlet} outletLabel={outletLabel} />
+              {!readOnly && <SnExtensionPanel sync={extSync} compact outletKey={activeOutlet} outletLabel={outletLabel} />}
             </div>
 
             {/* Ringkasan Instagram & TikTok datar tanpa nested card */}
@@ -681,6 +687,7 @@ export function MediaSosialView({
                 activeOutlet={activeOutlet}
                 outletLabel={outletLabel}
                 extSync={extSync}
+                readOnly={readOnly}
                 className="pb-4 sm:pb-0 sm:pr-5"
               />
               <PlatformSummaryPanel
@@ -692,6 +699,7 @@ export function MediaSosialView({
                 activeOutlet={activeOutlet}
                 outletLabel={outletLabel}
                 extSync={extSync}
+                readOnly={readOnly}
                 className="pt-4 sm:pl-5 sm:pt-0"
               />
             </div>

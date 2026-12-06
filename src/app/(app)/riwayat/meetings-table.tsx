@@ -22,7 +22,7 @@ function sessionContent(m: SavedWeeklyMeeting): string {
 }
 
 /** Saved VHP sessions, newest first, 10 per page; every header sorts. */
-export function MeetingsTable({ meetings }: { meetings: SavedWeeklyMeeting[] }) {
+export function MeetingsTable({ meetings, readOnly = false }: { meetings: SavedWeeklyMeeting[]; readOnly?: boolean }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4">
       <DataTable
@@ -63,7 +63,7 @@ export function MeetingsTable({ meetings }: { meetings: SavedWeeklyMeeting[] }) 
                 <a href={`/api/export-meeting?meetingId=${m.id}`} title="Export Excel" className="rounded-lg border border-slate-200 p-1.5 text-emerald-700 hover:bg-emerald-50">
                   <Download className="h-4 w-4" />
                 </a>
-                <DeleteMeetingButton meetingId={m.id} version={m.version} />
+                {!readOnly && <DeleteMeetingButton meetingId={m.id} version={m.version} />}
               </div>
             ),
           },

@@ -3,7 +3,7 @@
 import { cache } from "react";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -219,9 +219,13 @@ export async function getWeeklyMeetingData(meetingId?: string): Promise<FullWeek
   return getWeeklyMeetingDataForProperty(me.propertyId, meetingId ?? "__latest__");
 }
 
+const READ_ONLY_FORBIDDEN_MESSAGE =
+  "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
+
 export async function deleteWeeklyMeeting(meetingId: string, expectedVersion: number): Promise<{ ok: boolean; error?: string }> {
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Sesi tidak valid." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
   if (isDataSheetsOnlyUser(me.username)) return { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." };
   const supabase = await createClient();
 

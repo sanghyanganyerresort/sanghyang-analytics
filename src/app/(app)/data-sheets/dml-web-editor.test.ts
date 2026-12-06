@@ -356,4 +356,45 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
     expect(findElement(tree, (el) => el.type === "button" && textOf(el).trim() === "Hapus")).toBeNull();
     expect(findElement(tree, (el) => el.type === "button" && textOf(el).includes("Hapus Lembar"))).toBeNull();
   });
+
+  it("menyembunyikan Buka Tanggal dan DmlWebEditor saat readOnly=true serta menampilkan tab baca-saja Ringkasan + Daftar Barang", () => {
+    const renderReadOnly = () => {
+      stateRuntime.cursor = 0;
+      return DmlSection({
+        sheets: [SAMPLE_SHEET],
+        selected: SAMPLE_SHEET,
+        lines: SAMPLE_LINES,
+        webMeta: {
+          schemaReady: true,
+          sheetModes: { "02-12-26": "web" },
+          sheetUpdatedAt: { "02-12-26": "2026-12-02T09:00:00Z" },
+          lineVersions: { "line-1": 1 },
+        },
+        auditLogs: { schemaReady: true, logs: [], totalCount: 12 },
+        todayIso: "2026-12-02",
+        canEdit: false,
+        readOnly: true,
+      });
+    };
+
+    const tree1 = renderReadOnly();
+    expect(findElement(tree1, (el) => el.type === "form")).toBeNull();
+    expect(findElement(tree1, (el) => el.type === DmlWebEditor)).toBeNull();
+    const text1 = textOf(tree1);
+    expect(text1).not.toContain("Buka Tanggal");
+    expect(text1).not.toContain("Input & Kelola Barang");
+    expect(text1).toContain("Ringkasan per Outlet");
+    expect(text1).toMatch(/Daftar Barang \(\s*1\s*\)/);
+    expect(text1).toContain("Unduh CSV");
+    expect(text1).toContain("Log Permanen (12)");
+
+    // Pindah ke tab Daftar Barang menampilkan tabel read-only tanpa DmlWebEditor.
+    const listBtn = findElement(tree1, (el) => el.type === "button" && textOf(el).includes("Daftar Barang"));
+    expect(listBtn).not.toBeNull();
+    (listBtn?.props.onClick as () => void)();
+
+    const tree2 = renderReadOnly();
+    expect(findElement(tree2, (el) => el.type === DmlWebEditor)).toBeNull();
+    expect(textOf(tree2)).toContain("Ayam Fillet Segar");
+  });
 });
