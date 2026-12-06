@@ -4124,6 +4124,97 @@ def fetch_cloud_pos_journal(
     }
 
 
+_FO_BILL_TRANSFER_RE = re.compile(r"^\*\d+;\s*\d{2}/\d{2}/\d{2}")
+
+
+def _reconcile_fo_journal_with_umsatz(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    dates: list[str],
+    items: list[dict[str, Any]],
+    cancellations: list[dict[str, Any]],
+    dept_map: dict[int, str],
+) -> list[dict[str, Any]]:
+    """Merekonsiliasi F/O Journal NiteHist (rf=50+52) terhadap `umsatz` harian (`read-umsatzbl.p`)
+    agar koreksi backdated pasca Night Audit (mis. pembatalan Lodging hari sebelumnya) cocok 1:1
+    dengan F/O Turnover tanpa memutasi VHP Cloud.
+    """
+    if not dates:
+        return []
+
+    rf_totals: dict[tuple[str, int], list[float]] = {}
+    desc_by_art: dict[int, str] = {100: "Lodging (Room Revenue)"}
+    pairs: set[tuple[str, int]] = {(dt, 100) for dt in dates}
+
+    for row in [*items, *cancellations]:
+        dept_no = int(row.get("dept_no") or 0)
+        dept_name = str(row.get("department") or "").strip().lower()
+        if dept_no != 0 and dept_name != "front office":
+            continue
+        art_raw = str(row.get("art_no") or "").strip().lstrip("0") or "0"
+        if not art_raw.isdigit():
+            continue
+        art_no = int(art_raw)
+        if not (100 <= art_no < 200):
+            continue
+        desc = str(row.get("description") or "").strip()
+        if _FO_BILL_TRANSFER_RE.match(desc):
+            continue
+        dt = str(row.get("tx_date") or "").strip()
+        if not dt:
+            continue
+        if desc and art_no not in desc_by_art:
+            desc_by_art[art_no] = desc
+        pairs.add((dt, art_no))
+        acc = rf_totals.setdefault((dt, art_no), [0.0, 0.0])
+        acc[0] += float(row.get("amount") or 0.0)
+        acc[1] += float(row.get("qty") or 0.0)
+
+    ordered_pairs = sorted(pairs)
+    calls = [
+        (f"ums_{dt}_{art_no}", "read-umsatzbl.p", {"case-type": 1, "artNo": art_no, "deptNo": 0, "datum": dt})
+        for dt, art_no in ordered_pairs
+    ]
+    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=40)
+
+    fo_name = dept_map.get(0, "Front Office")
+    adjustments: list[dict[str, Any]] = []
+    for dt, art_no in ordered_pairs:
+        u_rows = [
+            r
+            for r in res.get(f"ums_{dt}_{art_no}", {}).get("t-umsatz", [])
+            if int(r.get("departement") or 0) == 0
+            and int(r.get("artnr") or 0) == art_no
+            and str(r.get("datum") or "") == dt
+        ]
+        if not u_rows:
+            continue
+        u_amt = round(sum(float(r.get("betrag") or 0.0) for r in u_rows), 2)
+        u_qty = int(round(sum(float(r.get("anzahl") or 0.0) for r in u_rows)))
+        rf_amt, rf_qty = rf_totals.get((dt, art_no), [0.0, 0.0])
+        amt_delta = round(u_amt - rf_amt, 2)
+        if abs(amt_delta) < 1.0:
+            continue
+        qty_delta = u_qty - int(round(rf_qty))
+        adjustments.append(
+            {
+                "tx_date": dt,
+                "dept_no": 0,
+                "department": fo_name,
+                "room_no": "",
+                "bill_no": "",
+                "art_no": str(art_no),
+                "qty": qty_delta,
+                "description": desc_by_art.get(art_no, f"Front Office Art {art_no}"),
+                "amount": amt_delta,
+                "tx_time": "23:59",
+                "operator_id": "UMSATZ",
+            }
+        )
+    return adjustments
+
+
 def fetch_cloud_fo_journal(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -4132,8 +4223,9 @@ def fetch_cloud_fo_journal(
     date_to: str | None = None,
     include_cancellations: bool = True,
     include_segments: bool = False,
+    reconcile_umsatz: bool = True,
 ) -> dict[str, Any]:
-    """Menarik Front-office Transaction Journal (NiteHist rf=50 + rf=52 pembatalan + opsional segmen) murni dari VHP Cloud."""
+    """Menarik Front-office Transaction Journal (NiteHist rf=50 + rf=52 pembatalan + rekonsiliasi umsatz + opsional segmen) murni dari VHP Cloud."""
     bdate, dates = _parse_stream_date_range(conn, settings, date_from, date_to, default_days=7, max_days=62)
     if date_to is None or not str(date_to).strip():
         latest_dt = _resolve_latest_nitehist_date(conn, settings, bdate, rf=50)
@@ -4172,11 +4264,25 @@ def fetch_cloud_fo_journal(
             unmatched_total += parsed_cancel["unmatched_count"]
             all_cancellations.extend(parsed_cancel["items"])
 
+    umsatz_adjustments: list[dict[str, Any]] = []
+    if reconcile_umsatz and include_cancellations:
+        umsatz_adjustments = _reconcile_fo_journal_with_umsatz(
+            conn,
+            settings,
+            dates=dates,
+            items=all_items,
+            cancellations=all_cancellations,
+            dept_map=dept_map,
+        )
+        all_cancellations.extend(umsatz_adjustments)
+
     segments_enriched = 0
     if include_segments:
         segments_enriched = _enrich_fo_segments(conn, settings, [*all_items, *all_cancellations])
 
     procs_used = ["read-todaybl.p", "read-nitehistbl.p(rf=50,52)" if include_cancellations else "read-nitehistbl.p(rf=50)"]
+    if reconcile_umsatz and include_cancellations:
+        procs_used.append("read-umsatzbl.p")
     if include_segments:
         procs_used.extend(["read-segmentbl.p", "read-billbl.p"])
 
@@ -4192,6 +4298,7 @@ def fetch_cloud_fo_journal(
         "summary": {
             "total_rows": len(all_items),
             "cancellation_rows": len(all_cancellations),
+            "umsatz_adjustments": len(umsatz_adjustments),
             "segments_enriched": segments_enriched,
             "unmatched_lines": unmatched_total,
             "charges_amount": round(sum(float(x["amount"]) for x in all_items if float(x["amount"]) > 0), 2),

@@ -292,3 +292,84 @@ def test_worker_preserves_fractional_qty_and_computes_receiving_unit_price() -> 
     )
     assert rcv["items"][0]["unit_price"] == 50000.0
     assert rcv["items"][1]["unit_price"] == 15000.0
+
+
+def test_reconcile_fo_journal_with_umsatz_catches_backdated_adjustments() -> None:
+    from vhp_linux.cloud_client import _reconcile_fo_journal_with_umsatz
+
+    items = [
+        {
+            "tx_date": "2026-11-02",
+            "dept_no": 0,
+            "department": "Front Office",
+            "room_no": "101",
+            "bill_no": "78973",
+            "art_no": "100",
+            "qty": 22,
+            "description": "Lodging (Room Revenue)",
+            "amount": 8474815.0,
+            "tx_time": "07:59",
+            "operator_id": "$$",
+        },
+        # Transfer antar-bill (*bill;dd/mm/yy) wajib diabaikan saat membandingkan dengan umsatz.
+        {
+            "tx_date": "2026-11-02",
+            "dept_no": 0,
+            "department": "Front Office",
+            "room_no": "102",
+            "bill_no": "78974",
+            "art_no": "100",
+            "qty": 0,
+            "description": "*78973; 02/11/26 RmNo 1",
+            "amount": 500000.0,
+            "tx_time": "10:00",
+            "operator_id": "26",
+        },
+        {
+            "tx_date": "2026-11-03",
+            "dept_no": 0,
+            "department": "Front Office",
+            "room_no": "101",
+            "bill_no": "78969",
+            "art_no": "100",
+            "qty": 10,
+            "description": "Lodging (Room Revenue)",
+            "amount": 5477014.0,
+            "tx_time": "07:10",
+            "operator_id": "$$",
+        },
+    ]
+    cancellations: list[dict[str, Any]] = []
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, params in calls:
+            assert proc == "read-umsatzbl.p"
+            if params["datum"] == "2026-11-02" and params["artNo"] == 100:
+                out[key] = {"t-umsatz": [{"datum": "2026-11-02", "departement": 0, "artnr": 100, "anzahl": 21, "betrag": 7774815.0}]}
+            elif params["datum"] == "2026-11-03" and params["artNo"] == 100:
+                out[key] = {"t-umsatz": [{"datum": "2026-11-03", "departement": 0, "artnr": 100, "anzahl": 10, "betrag": 5477014.0}]}
+            else:
+                out[key] = {"t-umsatz": []}
+        return out
+
+    with patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch):
+        adjustments = _reconcile_fo_journal_with_umsatz(
+            None,
+            None,
+            dates=["2026-11-02", "2026-11-03"],
+            items=items,
+            cancellations=cancellations,
+            dept_map={0: "Front Office"},
+        )
+
+    assert len(adjustments) == 1
+    adj = adjustments[0]
+    assert adj["tx_date"] == "2026-11-02"
+    assert adj["dept_no"] == 0
+    assert adj["department"] == "Front Office"
+    assert adj["art_no"] == "100"
+    assert adj["qty"] == -1
+    assert adj["amount"] == -700000.0
+    assert adj["description"] == "Lodging (Room Revenue)"
+    assert adj["room_no"] == ""
