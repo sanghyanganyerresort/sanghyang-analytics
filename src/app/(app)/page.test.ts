@@ -314,4 +314,55 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
     expect(hookState.redirects).toEqual(["/data-sheets"]);
   });
+
+  it("mengosongkan totalPurchase pada ReportButton (null, bukan Rp 0) saat periode berjalan belum memiliki baris RCV To GL", async () => {
+    dashboardQueryState.mode = "month";
+    dashboardQueryState.startDate = "2026-12-01";
+    dashboardQueryState.endDate = "2026-12-06";
+    dashboardQueryState.data = {
+      meeting: {
+        id: "m-dec",
+        meeting_date: "2026-12-06",
+        period_start: "2026-12-01",
+        period_end: "2026-12-06",
+        total_revenue: 150_000_000,
+        total_purchase: 0,
+        total_inventory: 0,
+        purchase_filename: "(Belum diunggah)",
+        inventory_filename: "(Belum diunggah)",
+      },
+      outlets: [
+        {
+          outlet_name: "Front Office",
+          revenue_amount: 150_000_000,
+          revenue_available: true,
+          revenue_share_pct: 100,
+        },
+      ],
+      suppliers: [],
+      purchaseGroups: [],
+      outletItems: [],
+      previous: null,
+      range: {
+        revenueSource: "fo",
+        revenueNotes: [],
+        missingOutlets: [],
+        purchaseNotes: ["Pembelian VHP belum tersedia untuk tanggal 01/12/2026 dst."],
+        salesCoverage: [{ start: "2026-12-01", end: "2026-12-06" }],
+        purchaseCoverage: [{ start: "2026-11-01", end: "2026-11-30" }],
+        journalFilename: "vhp_cloud_readonly:pos-journal:2026-12-01_2026-12-06",
+      },
+    };
+
+    const tree = await DashboardPage({ searchParams: Promise.resolve({}) });
+    const [dashboard] = findElements(tree, (el) => el.type === SkeuoDashboard);
+    const [reportBtn] = findElements(
+      dashboard.props.headerActions as ReactNode,
+      (el) => typeof el.props.sheet === "object" && el.props.sheet !== null,
+    );
+    expect(reportBtn).toBeDefined();
+    const sheet = reportBtn.props.sheet as { purchases: { total: number | null; notes: string[] } };
+    expect(sheet.purchases.total).toBeNull();
+    expect(sheet.purchases.notes).toEqual(["Pembelian VHP belum tersedia untuk tanggal 01/12/2026 dst."]);
+  });
 });

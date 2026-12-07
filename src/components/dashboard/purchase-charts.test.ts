@@ -703,7 +703,15 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
       dmlTotalAmount: 0,
       dmlSheetsUsed: [],
       revenueMerged: [],
-      monthToDate: null,
+      monthToDate: {
+        month: "2026-12",
+        through: "2026-12-05",
+        meetingCount: 1,
+        outlets: [],
+        purchases: [{ division: "Housekeeping", total: 7_992_000 }],
+        purchaseNotes: ["Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst."],
+      },
+      divisionBudgets: [{ division: "Housekeeping", monthlyBudget: 30_000_000, version: 1 }],
       inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
       subtitle: "Periode 1–5 Des 2026",
       headerActions: null,
@@ -723,7 +731,147 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
     expect(pTxt).not.toContain("1 Pcs");
     expect(pTxt).not.toContain("Unggah manual");
     expect(pTxt).toContain("Transfer Receiving to GL");
+    expect(pTxt).toContain("bukan berarti tidak ada pembelian");
     expect(findElements(tree, (el) => el.props.href === "/upload-mingguan")).toHaveLength(0);
     expect(pTxt).toContain("RCV To GL");
+
+    // Keterangan di tab Purchase memakai gaya netral (bukan banner kuning/amber peringatan).
+    const statusBox = findElements(tree, (el) => el.props.role === "status")[0];
+    expect(statusBox).toBeDefined();
+    expect(String(statusBox.props.className ?? "")).not.toContain("bg-amber-50");
+    expect(String(statusBox.props.className ?? "")).not.toContain("border-amber-300");
+
+    // Kartu Budget belanja juga menampilkan catatan netral celah RCV To GL agar sisa budget tidak terbaca penuh 1-5 Des.
+    const budgetCard = findElements(
+      tree,
+      (el) => el.type === "section" && textContent(el).includes("Budget belanja Des 2026"),
+    )[0];
+    expect(budgetCard).toBeDefined();
+    expect(textContent(budgetCard)).toContain("Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst.");
+    expect(textContent(budgetCard)).toContain("RCV To GL");
+  });
+
+  it("menampilkan keterangan netral dan tidak menampilkan Rp 0 / 'Tidak ada pembelian' saat periode berjalan belum memiliki baris RCV To GL sama sekali", () => {
+    const data = makeMeetingData({
+      meeting: {
+        ...makeMeetingData().meeting,
+        period_start: "2026-12-01",
+        period_end: "2026-12-06",
+        purchase_filename: "(Belum diunggah)",
+        total_purchase: 0,
+      },
+      purchaseGroups: [],
+      purchaseItems: [],
+      suppliers: [],
+      range: {
+        revenueSource: "fo",
+        revenueNotes: [],
+        missingOutlets: [],
+        purchaseNotes: ["Pembelian VHP belum tersedia untuk tanggal 01/12/2026 dst."],
+        salesCoverage: [{ start: "2026-12-01", end: "2026-12-06" }],
+        purchaseCoverage: [{ start: "2026-11-01", end: "2026-11-30" }],
+        journalFilename: "vhp_cloud_readonly:pos-journal:2026-12-01_2026-12-06",
+      },
+    });
+    const props: SkeuoDashboardProps = {
+      data,
+      hkLedger: null,
+      hkLocations: [],
+      hkUnpricedEntries: 0,
+      hkSyncedAt: null,
+      dmlPurchases: [],
+      dmlTotalAmount: 0,
+      dmlSheetsUsed: [],
+      revenueMerged: [],
+      monthToDate: null,
+      inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
+      subtitle: "Periode 1–6 Des 2026",
+      headerActions: null,
+      banner: null,
+      filter: null,
+      notices: null,
+    };
+
+    // Di Ringkasan: kartu Purchase menampilkan "—" (bukan Rp 0) dengan catatan netral.
+    let tree = renderExpanded(SkeuoDashboard, props);
+    const purchaseCard = findElements(
+      tree,
+      (el) => el.type === "section" && textContent(el).includes("Purchase") && textContent(el).includes("01/12/2026"),
+    )[0];
+    expect(purchaseCard).toBeDefined();
+    expect(textContent(purchaseCard)).toContain("—");
+    expect(textContent(purchaseCard)).not.toContain("Rp 0");
+
+    // Di tab Purchase: kotak info netral + kosong tabel tidak menuliskan "Tidak ada pembelian pada periode ini."
+    const purchaseTabBtn = findElements(tree, (el) => el.type === "button" && textContent(el) === "Purchase")[0];
+    (purchaseTabBtn.props.onClick as () => void)();
+    tree = renderExpanded(SkeuoDashboard, props);
+    const pTxt = textContent(tree);
+    expect(pTxt).toContain("Pembelian VHP belum tersedia untuk tanggal 01/12/2026 dst.");
+    expect(pTxt).toContain("bukan berarti tidak ada pembelian");
+    expect(pTxt).not.toContain("Tidak ada pembelian pada periode ini.");
+
+    const statusBox = findElements(tree, (el) => el.props.role === "status")[0];
+    expect(statusBox).toBeDefined();
+    expect(String(statusBox.props.className ?? "")).not.toContain("bg-amber-50");
+
+    // Tab Supplier di kartu Purchase juga memakai keterangan netral (bukan "Tidak ada pembelian pada periode ini.").
+    const supplierBtn = findElements(tree, (el) => el.type === "button" && textContent(el) === "Supplier")[0];
+    expect(supplierBtn).toBeDefined();
+    (supplierBtn.props.onClick as () => void)();
+    tree = renderExpanded(SkeuoDashboard, props);
+    const supTxt = textContent(tree);
+    expect(supTxt).toContain("Belum ada baris RCV To GL pada periode ini");
+    expect(supTxt).not.toContain("Tidak ada pembelian pada periode ini.");
+  });
+
+  it("tetap menampilkan 'Tidak ada pembelian pada periode ini.' bila periode sudah tercakup RCV To GL (tanpa purchaseNotes) namun memang 0 transaksi", () => {
+    const coveredEmpty = makeMeetingData({
+      meeting: {
+        ...makeMeetingData().meeting,
+        period_start: "2026-11-15",
+        period_end: "2026-11-15",
+        total_purchase: 0,
+      },
+      purchaseGroups: [],
+      purchaseItems: [],
+      suppliers: [],
+      range: {
+        revenueSource: "fo",
+        revenueNotes: [],
+        missingOutlets: [],
+        purchaseNotes: [],
+        salesCoverage: [{ start: "2026-11-01", end: "2026-11-30" }],
+        purchaseCoverage: [{ start: "2026-11-01", end: "2026-11-30" }],
+        journalFilename: "vhp_cloud_readonly:pos-journal:2026-11-01_2026-11-30",
+      },
+    });
+    const props: SkeuoDashboardProps = {
+      data: coveredEmpty,
+      hkLedger: null,
+      hkLocations: [],
+      hkUnpricedEntries: 0,
+      hkSyncedAt: null,
+      dmlPurchases: [],
+      dmlTotalAmount: 0,
+      dmlSheetsUsed: [],
+      revenueMerged: [],
+      monthToDate: null,
+      inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
+      subtitle: "Periode 15 Nov 2026",
+      headerActions: null,
+      banner: null,
+      filter: null,
+      notices: null,
+    };
+
+    let tree = renderExpanded(SkeuoDashboard, props);
+    const purchaseTabBtn = findElements(tree, (el) => el.type === "button" && textContent(el) === "Purchase")[0];
+    (purchaseTabBtn.props.onClick as () => void)();
+    tree = renderExpanded(SkeuoDashboard, props);
+    const pTxt = textContent(tree);
+    expect(findElements(tree, (el) => el.props.role === "status")).toHaveLength(0);
+    expect(pTxt).toContain("Tidak ada pembelian pada periode ini.");
+    expect(pTxt).not.toContain("Belum ada baris RCV To GL");
   });
 });

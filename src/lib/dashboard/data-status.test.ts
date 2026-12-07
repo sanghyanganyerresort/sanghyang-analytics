@@ -346,10 +346,10 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
     });
     const b = dataBanner(r);
     expect(b?.tone).toBe("amber");
-    expect(b?.items).toEqual([{ label: "Pembelian", missing: "1–4 Des" }]);
+    expect(b?.items).toEqual([{ label: "Pembelian", missing: "1–4 Des · sinkronisasi gagal" }]);
   });
 
-  it("tetap menandai Pembelian belum lengkap saat stream receiving ok tetapi inventory_rows = 0 (belum posting RCV To GL di VHP)", () => {
+  it("tidak memunculkan banner peringatan global saat stream receiving sehat tetapi inventory_rows = 0 (RCV To GL diposting bulanan), sambil tetap mencatat purchaseGlPending", () => {
     const meetings = [
       m("2026-11-01", "2026-11-30", {
         fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
@@ -390,12 +390,12 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
         receivingDateTo: null,
       },
     });
-    const b = dataBanner(r);
-    expect(b?.tone).toBe("amber");
-    expect(b?.items).toEqual([{ label: "Pembelian", missing: "3–5 Des · menunggu RCV To GL" }]);
+    expect(r.groups[0].items.find((i) => i.label === "Pembelian")).toEqual({ label: "Pembelian", missing: null });
+    expect(r.purchaseGlPending).toBe("3–5 Des");
+    expect(dataBanner(r)).toBeNull();
   });
 
-  it("menghilangkan banner bila stream receiving sudah memuat baris RCV To GL sampai latestAuditDate", () => {
+  it("menghilangkan banner dan mengosongkan purchaseGlPending bila stream receiving sudah memuat baris RCV To GL sampai latestAuditDate", () => {
     const meetings = [
       m("2026-11-01", "2026-11-30", {
         fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
@@ -429,10 +429,11 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
         receivingDateTo: "2026-12-05",
       },
     });
+    expect(r.purchaseGlPending).toBeNull();
     expect(dataBanner(r)).toBeNull();
   });
 
-  it("tetap menampilkan celah Pembelian saat RCV To GL baru terposting sebagian (receivingDateTo < latestAuditDate), bahkan pada nama berkas meeting lama", () => {
+  it("tetap mencatat purchaseGlPending tanpa memunculkan banner global saat RCV To GL terposting sebagian (receivingDateTo < latestAuditDate), termasuk pada nama berkas meeting lama", () => {
     const nov = m("2026-11-01", "2026-11-30", {
       fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
       purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
@@ -465,9 +466,8 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
         receivingDateTo: "2026-12-03",
       },
     });
-    const bNamed = dataBanner(rNamed);
-    expect(bNamed?.tone).toBe("amber");
-    expect(bNamed?.items).toEqual([{ label: "Pembelian", missing: "4–5 Des · menunggu RCV To GL" }]);
+    expect(rNamed.purchaseGlPending).toBe("4–5 Des");
+    expect(dataBanner(rNamed)).toBeNull();
 
     // Kasus B: baris meeting lama masih berlabel _2026-12-05 sementara status.receivingDateTo = 2026-12-03
     const decLegacyNamed = {
@@ -489,8 +489,287 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
         receivingDateTo: "2026-12-03",
       },
     });
-    const bLegacy = dataBanner(rLegacy);
-    expect(bLegacy?.tone).toBe("amber");
-    expect(bLegacy?.items).toEqual([{ label: "Pembelian", missing: "4–5 Des · menunggu RCV To GL" }]);
+    expect(rLegacy.purchaseGlPending).toBe("4–5 Des");
+    expect(dataBanner(rLegacy)).toBeNull();
+  });
+
+  it("tetap menampilkan banner global bila stream harian (F/O Journal) tertinggal, tanpa mencampurkan Pembelian menunggu RCV To GL", () => {
+    const meetings = [
+      m("2026-11-01", "2026-11-30", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+        purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+        revenue_exported_at: "2026-12-01T00:05:00+07:00",
+        journal_exported_at: "2026-12-01T00:05:00+07:00",
+        fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+        purchase_exported_at: "2026-12-05T00:05:00+07:00",
+      }),
+      m("2026-12-01", "2026-12-04", {
+        fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-04",
+        revenue_exported_at: "2026-12-05T00:05:00+07:00",
+        journal_exported_at: "2026-12-05T00:05:00+07:00",
+        fo_journal_exported_at: "2026-12-05T00:05:00+07:00",
+      }),
+      m("2026-12-01", "2026-12-05", {
+        fo_journal_filename: null,
+        revenue_exported_at: "2026-12-06T00:05:00+07:00",
+        journal_exported_at: "2026-12-06T00:05:00+07:00",
+      }),
+    ];
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings,
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+        receivingInventoryRows: 0,
+        receivingDateTo: null,
+      },
+    });
+    const b = dataBanner(r);
+    expect(b).toEqual({
+      tone: "amber",
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      items: [{ label: "F/O Journal", missing: "5 Des" }],
+    });
+    expect(r.purchaseGlPending).toBe("1–5 Des");
+  });
+
+  it("tetap memperingatkan saat stream receiving error walaupun cakupan tanggal pembelian sudah ada, atau saat receiving belum pernah sinkron / basi", () => {
+    const nov = m("2026-11-01", "2026-11-30", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+      revenue_exported_at: "2026-12-01T00:05:00+07:00",
+      journal_exported_at: "2026-12-01T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+      purchase_exported_at: "2026-12-05T00:05:00+07:00",
+    });
+    const decCovered = m("2026-12-01", "2026-12-05", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-05",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-12-01_2026-12-05",
+      revenue_exported_at: "2026-12-06T00:05:00+07:00",
+      journal_exported_at: "2026-12-06T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-06T00:05:00+07:00",
+      purchase_exported_at: "2026-12-06T00:05:00+07:00",
+    });
+    const errCovered = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decCovered],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "error",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+      },
+    });
+    expect(dataBanner(errCovered)).toEqual({
+      tone: "amber",
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      items: [{ label: "Pembelian", missing: "sinkronisasi gagal" }],
+    });
+
+    const decNoPurchase = { ...decCovered, purchase_filename: "(Belum diunggah)", purchase_exported_at: null };
+    const staleReceiving = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decNoPurchase],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-03T02:59:50Z",
+      },
+    });
+    expect(dataBanner(staleReceiving)).toEqual({
+      tone: "amber",
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      items: [{ label: "Pembelian", missing: "1–5 Des · sinkronisasi tertunda (terakhir 3 Des)" }],
+    });
+
+    const staleCovered = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decCovered],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-03T02:59:50Z",
+      },
+    });
+    expect(dataBanner(staleCovered)).toEqual({
+      tone: "amber",
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      items: [{ label: "Pembelian", missing: "sinkronisasi tertunda (terakhir 3 Des)" }],
+    });
+
+    const neverSyncedCovered = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decCovered],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: null,
+        receivingLastSyncedAt: null,
+      },
+    });
+    expect(dataBanner(neverSyncedCovered)).toEqual({
+      tone: "amber",
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      items: [{ label: "Pembelian", missing: "belum pernah tersinkron" }],
+    });
+  });
+
+  it("tetap memperingatkan saat stream receiving berstatus partial (rekonsiliasi debit/kredit RCV To GL tidak seimbang)", () => {
+    const nov = m("2026-11-01", "2026-11-30", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+      revenue_exported_at: "2026-12-01T00:05:00+07:00",
+      journal_exported_at: "2026-12-01T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+      purchase_exported_at: "2026-12-05T00:05:00+07:00",
+    });
+    const decCovered = m("2026-12-01", "2026-12-05", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-05",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-12-01_2026-12-05",
+      revenue_exported_at: "2026-12-06T00:05:00+07:00",
+      journal_exported_at: "2026-12-06T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-06T00:05:00+07:00",
+      purchase_exported_at: "2026-12-06T00:05:00+07:00",
+    });
+    const rPartial = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decCovered],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "partial",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "partial",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+        receivingInventoryRows: 42,
+        receivingDateTo: "2026-12-05",
+      },
+    });
+    expect(dataBanner(rPartial)).toEqual({
+      tone: "amber",
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      items: [{ label: "Pembelian", missing: "rekonsiliasi debit/kredit belum seimbang" }],
+    });
+  });
+
+  it("membatasi purchaseGlPending pada rentang bulan aktif saat receivingDateTo menunjuk bulan sebelumnya", () => {
+    const nov = m("2026-11-01", "2026-11-30", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+      revenue_exported_at: "2026-12-01T00:05:00+07:00",
+      journal_exported_at: "2026-12-01T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+      purchase_exported_at: "2026-12-05T00:05:00+07:00",
+    });
+    const decLegacy = m("2026-12-01", "2026-12-05", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-05",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-12-01_2026-12-05",
+      revenue_exported_at: "2026-12-06T00:05:00+07:00",
+      journal_exported_at: "2026-12-06T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-06T00:05:00+07:00",
+      purchase_exported_at: "2026-12-06T00:05:00+07:00",
+    });
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, decLegacy],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:59:50Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:59:50Z",
+        receivingInventoryRows: 10,
+        receivingDateTo: "2026-11-28",
+      },
+    });
+    expect(r.purchaseGlPending).toBe("1–5 Des");
+    expect(dataBanner(r)).toBeNull();
+  });
+
+  it("tidak mencampurkan Google Sheets HK atau teks legacy Pembelian ke banner merah gangguan VHP Cloud", () => {
+    const nov = m("2026-11-01", "2026-11-30", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+      revenue_exported_at: "2026-12-01T00:05:00+07:00",
+      journal_exported_at: "2026-12-01T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+      purchase_exported_at: "2026-12-05T00:05:00+07:00",
+    });
+    const dec = m("2026-12-01", "2026-12-04", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-04",
+      purchase_filename: "(Belum diunggah)",
+      revenue_exported_at: "2026-12-05T00:05:00+07:00",
+      journal_exported_at: "2026-12-05T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-05T00:05:00+07:00",
+    });
+    const r = dataReminders({
+      today: "2026-12-06",
+      meetings: [nov, dec],
+      notConnected: [],
+      hkThrough: "2026-11-30",
+      vhpCloudSync: {
+        status: "error",
+        lastSyncedAt: "2026-12-06T02:00:00Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-04",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:00:00Z",
+      },
+    });
+    const b = dataBanner(r);
+    expect(b?.tone).toBe("red");
+    expect(b?.items.some((i) => i.label === "HK")).toBe(false);
+    expect(b?.items.some((i) => i.label === "Pembelian")).toBe(false);
+    expect(b?.items.map((i) => i.label)).toEqual(["Revenue", "Penjualan per Artikel", "F/O Journal"]);
+  });
+
+  it("pada tanggal 1 bulan baru tidak memunculkan banner global hanya karena RCV To GL bulan lalu belum diposting Accounting", () => {
+    const novNoRcv = m("2026-11-01", "2026-11-30", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+      purchase_filename: "(Belum diunggah)",
+      revenue_exported_at: "2026-12-01T00:05:00+07:00",
+      journal_exported_at: "2026-12-01T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+    });
+    const r = dataReminders({
+      today: "2026-12-01",
+      meetings: [novNoRcv],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-01T01:00:00Z",
+        businessDate: "2026-12-01",
+        latestAuditDate: "2026-11-30",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-01T01:00:00Z",
+        receivingInventoryRows: 0,
+        receivingDateTo: null,
+      },
+    });
+    expect(r.purchaseGlPending).toBe("1–30 Nov");
+    expect(dataBanner(r)).toBeNull();
   });
 });

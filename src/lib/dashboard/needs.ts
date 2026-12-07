@@ -49,7 +49,7 @@ export function needs(input: {
       detail:
         missing ||
         (autoSync
-          ? "Data ditarik otomatis dari VHP Cloud. Pembelian menunggu Transfer Receiving to GL oleh Accounting."
+          ? "Data ditarik otomatis dari VHP Cloud. Periksa status sinkronisasi otomatis VHP Cloud."
           : "Menunggu sinkronisasi otomatis VHP Cloud."),
     };
     if (banner.tone === "red") items.unshift(need);

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileSpreadsheet,
+  Info,
   Package,
   PackageMinus,
   ShoppingCart,
@@ -67,6 +68,7 @@ export interface SkeuoDashboardProps {
     missingOutlets?: string[];
     outlets: { outlet_name: string; revenue: number }[];
     purchases?: { division: string; total: number }[];
+    purchaseNotes?: string[];
   } | null;
   inventory: InventoryOverview;
   /** Monthly target per outlet (Pengaturan); the defaults when not given. */
@@ -162,7 +164,7 @@ function Figure({ icon, label, value, note }: { icon: typeof Store; label: strin
         <p className="text-base leading-tight text-navy-700">{label}</p>
       </div>
       <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-navy-900">{value}</p>
-      {note && <p className="mt-1 text-xs font-medium text-amber-800">{note}</p>}
+      {note && <p className="mt-1 text-xs font-medium text-navy-600">{note}</p>}
     </SkeuoCard>
   );
 }
@@ -208,6 +210,8 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
   }, [revenueCharts, from, to]);
   const drops = outletDrops(data.outlets.filter((o) => o.revenue_available !== false).map((o) => ({ name: o.outlet_name, revenue: o.revenue_amount })), previousRevenue?.outlets);
   const versus = previousRevenue ? rangeText(previousRevenue.start, previousRevenue.end) : null;
+  const purchaseMissingAll =
+    (range?.purchaseNotes?.length ?? 0) > 0 && meeting.total_purchase === 0 && (data.purchaseGroups?.length ?? 0) === 0;
   return (
     <div className="space-y-4">
       <SkeuoCard className="p-5">
@@ -329,7 +333,7 @@ function OverviewTab({ data, dmlSheetsUsed, dmlTotalAmount, monthToDate, invento
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Figure icon={FileSpreadsheet} label="Permintaan belanja" value={dmlValue === null ? "—" : formatRp(dmlValue)} />
-        <Figure icon={ShoppingCart} label="Purchase" value={formatRp(meeting.total_purchase)} note={range?.purchaseNotes?.[0]} />
+        <Figure icon={ShoppingCart} label="Purchase" value={purchaseMissingAll ? "—" : formatRp(meeting.total_purchase)} note={range?.purchaseNotes?.[0]} />
         <Figure icon={Package} label="Stok inventory" value={inventory.stockTotal === null ? "—" : formatRp(inventory.stockTotal)} />
         <Figure icon={PackageMinus} label="Pemakaian inventory" value={inventory.usageTotal === null ? "—" : formatRp(inventory.usageTotal)} />
       </div>
@@ -605,6 +609,7 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
   );
   const total = rows.reduce((s, r) => s + r.total_amount, 0);
   const days = Math.round((Date.parse(data.meeting.period_end) - Date.parse(data.meeting.period_start)) / 86_400_000) + 1;
+  const hasPurchaseGap = (data.range?.purchaseNotes?.length ?? 0) > 0;
   return (
     <>
       <div className="skeuo-inset flex flex-wrap gap-1 p-1">
@@ -645,7 +650,11 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
         rows={rows}
         rowKey={(it) => `${it.ingredient_code}|${it.description}`}
         rank
-        empty="Tidak ada pembelian pada periode ini."
+        empty={
+          hasPurchaseGap
+            ? "Belum ada baris RCV To GL pada periode ini (bukan berarti tidak ada pembelian; diposting bulanan oleh Accounting di VHP)."
+            : "Tidak ada pembelian pada periode ini."
+        }
         initialSort={{ key: "value", dir: "desc" }}
         columns={[
           { key: "name", header: "Barang", sort: (it) => it.description, render: (it) => <span className="font-semibold text-navy-900">{it.description}</span> },
@@ -682,6 +691,11 @@ function DivisionBudgetCard({ budgets, monthToDate }: { budgets: DivisionBudget[
       <p className="text-sm text-navy-600">
         {monthToDate ? `Pembelian VHP 1–${Number(monthToDate.through.slice(8))} ${month} dibanding budget per bulan` : "Belum ada data bulan ini"} · budget diatur di Pengaturan
       </p>
+      {monthToDate?.purchaseNotes && monthToDate.purchaseNotes.length > 0 && (
+        <p className="mt-1 text-xs text-navy-600">
+          {monthToDate.purchaseNotes[0]} (RCV To GL diposting bulanan oleh Accounting).
+        </p>
+      )}
       {set.length === 0 ? (
         <p className="mt-3 text-base text-navy-600">Belum ada budget. Isi di Pengaturan → Budget Belanja per Divisi.</p>
       ) : (
@@ -721,16 +735,17 @@ function PurchaseTab(props: SkeuoDashboardProps) {
       {purchaseNotes.length > 0 && (
         <div
           role="status"
-          className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 print:hidden"
+          className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 px-4 py-3 text-sm text-navy-800 print:hidden"
         >
-          <div className="space-y-0.5">
+          <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-navy-500" />
+          <div className="min-w-0 space-y-0.5">
             {purchaseNotes.map((note) => (
-              <p key={note} className="font-semibold">
+              <p key={note} className="font-semibold text-navy-900">
                 {note}
               </p>
             ))}
-            <p className="text-xs text-amber-900">
-              Pembelian otomatis dari VHP Cloud menunggu Accounting menjalankan Transfer Receiving to GL di VHP.
+            <p className="text-xs text-navy-600">
+              Data pembelian VHP (RCV To GL) diposting Accounting per bulan setelah akhir bulan, sehingga tanggal yang belum terisi bukan berarti tidak ada pembelian. Data masuk otomatis setelah Accounting menjalankan Transfer Receiving to GL di VHP.
             </p>
           </div>
         </div>
@@ -746,6 +761,7 @@ function PurchaseTab(props: SkeuoDashboardProps) {
 function PurchaseMain({ data, dmlPurchases }: SkeuoDashboardProps) {
   const { meeting, outlets, suppliers } = data;
   const [view, setView] = useState<(typeof PURCHASE_VIEWS)[number]["id"]>("items");
+  const hasPurchaseGap = (data.range?.purchaseNotes?.length ?? 0) > 0;
   return (
     <SkeuoCard>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -792,7 +808,11 @@ function PurchaseMain({ data, dmlPurchases }: SkeuoDashboardProps) {
             rows={suppliers}
             rowKey={(sp) => sp.supplier_name}
             rank
-            empty="Tidak ada pembelian pada periode ini."
+            empty={
+              hasPurchaseGap
+                ? "Belum ada baris RCV To GL pada periode ini (bukan berarti tidak ada pembelian; diposting bulanan oleh Accounting di VHP)."
+                : "Tidak ada pembelian pada periode ini."
+            }
             initialSort={{ key: "value", dir: "desc" }}
             columns={[
               { key: "name", header: "Supplier", sort: (sp) => sp.supplier_name, render: (sp) => <span className="font-semibold text-navy-900">{sp.supplier_name}</span> },

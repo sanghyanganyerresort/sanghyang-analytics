@@ -75,6 +75,8 @@ export interface UnifiedDashboardData {
     outlets: { outlet_name: string; revenue: number }[];
     /** Purchases per division (VHP article group) from the 1st of the month. */
     purchases: { division: string; total: number }[];
+    /** Catatan celah RCV To GL pada bulan berjalan (kosong bila periode tercakup penuh). */
+    purchaseNotes?: string[];
   } | null;
   /** Monthly target per outlet in force (Pengaturan, else the defaults). */
   outletTargets: OutletTarget[];
@@ -368,6 +370,7 @@ async function monthToDateRevenue(propertyId: string, meetings: RangeMeeting[], 
     missingOutlets: range.revenue.missingOutlets,
     outlets: [...sums].map(([outlet_name, revenue]) => ({ outlet_name, revenue })),
     purchases: groupPurchases(range.purchase.items).map((g) => ({ division: g.main, total: g.total })),
+    purchaseNotes: range.purchase.notes,
   };
 }
 

@@ -2,8 +2,9 @@ import { cn } from "@/lib/utils";
 import { dataBanner, type DataReminders } from "@/lib/dashboard/data-status";
 
 /**
- * The one data banner: red when VHP Cloud sync fails or data is 8+ days behind, amber while
- * waiting for automatic VHP Cloud streams (e.g. Accounting RCV To GL), nothing when complete.
+ * The one data banner: red when VHP Cloud sync fails or data is 8+ days behind, amber when a daily
+ * VHP Cloud stream lags or receiving sync fails/is unreconciled/stale, nothing when daily sync is
+ * healthy (monthly RCV To GL status is shown neutrally inside the Purchase tab).
  */
 export function DataBanner({ reminders }: { reminders: DataReminders | null }) {
   const b = dataBanner(reminders);

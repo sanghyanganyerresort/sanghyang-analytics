@@ -159,37 +159,63 @@ export function dataReminders(input: {
     return parts.length ? parts.join(" · ") : null;
   };
   const revenueMissing = gap([...c.revenue, ...c.foJournal], from, vhpThrough);
+  const rcvStatus = input.vhpCloudSync?.receivingStatus;
   const rcvDay = printedDay(input.vhpCloudSync?.receivingLastSyncedAt);
   const rcvRows = input.vhpCloudSync?.receivingInventoryRows;
   const rcvDateTo = input.vhpCloudSync?.receivingDateTo;
+  const rcvFresh =
+    input.vhpCloudSync?.receivingLastSyncedAt === undefined
+      ? true
+      : rcvDay !== null && rcvDay >= addDays(input.today, -1);
   const receivingAutoSyncHealthy = Boolean(
     vhpAutoSyncActive &&
-      (input.vhpCloudSync?.receivingStatus === undefined
-        ? true
-        : input.vhpCloudSync.receivingStatus !== null &&
-          input.vhpCloudSync.receivingStatus !== "error" &&
-          (input.vhpCloudSync.receivingLastSyncedAt === undefined ||
-            (rcvDay !== null && rcvDay >= addDays(input.today, -1)))),
+      (rcvStatus === undefined ? true : rcvStatus === "ok" && rcvFresh),
   );
-  // Bila stream receiving ok namun belum ada baris RCV To GL untuk bulan aktif (inventory_rows = 0)
-  // atau tanggal akhir GL tertinggal di belakang vhpThrough, jangan menyembunyikan celah Pembelian.
+  // RCV To GL (gl-jouhdr jtype=6) diposting Accounting sekaligus per bulan setelah akhir bulan
+  // (bukan harian), sehingga celah pembelian saat stream receiving sehat dicatat sebagai status
+  // informasional (purchaseGlPending) dan tidak memicu banner peringatan global.
   const receivingCoversPeriod =
     rcvRows === undefined
       ? true
       : rcvRows !== null && rcvRows > 0 && (rcvDateTo == null || rcvDateTo >= vhpThrough);
   const vhpPurchaseGap = gap(c.purchase, from, vhpThrough);
+  const rcvTrailStart = rcvDateTo ? addDays(rcvDateTo, 1) : null;
   const rcvTrailingGap =
-    !vhpPurchaseGap && receivingAutoSyncHealthy && !receivingCoversPeriod && rcvDateTo && rcvDateTo < vhpThrough
-      ? compactDays(missingDays([], addDays(rcvDateTo, 1), vhpThrough)) || null
+    !vhpPurchaseGap && receivingAutoSyncHealthy && !receivingCoversPeriod && rcvTrailStart && rcvDateTo && rcvDateTo < vhpThrough
+      ? compactDays(missingDays([], rcvTrailStart < from ? from : rcvTrailStart, vhpThrough)) || null
       : null;
   const effectiveVhpPurchaseGap = vhpPurchaseGap ?? rcvTrailingGap;
+  const purchaseGlPending =
+    vhpAutoSyncActive && receivingAutoSyncHealthy && effectiveVhpPurchaseGap
+      ? effectiveVhpPurchaseGap
+      : null;
+  const receivingIssueDetail = (): string | null => {
+    if (rcvStatus === "error") {
+      return [effectiveVhpPurchaseGap, "sinkronisasi gagal"].filter(Boolean).join(" · ");
+    }
+    if (rcvStatus === "partial") {
+      return [effectiveVhpPurchaseGap, "rekonsiliasi debit/kredit belum seimbang"].filter(Boolean).join(" · ");
+    }
+    if (rcvStatus === null) {
+      return [effectiveVhpPurchaseGap, "belum pernah tersinkron"].filter(Boolean).join(" · ");
+    }
+    if (!rcvFresh) {
+      const staleText = rcvDay ? `sinkronisasi tertunda (terakhir ${compactDays([rcvDay])})` : "sinkronisasi tertunda";
+      return [effectiveVhpPurchaseGap, staleText].filter(Boolean).join(" · ");
+    }
+    return effectiveVhpPurchaseGap;
+  };
+  const hasReceivingIssue =
+    rcvStatus === "error" || rcvStatus === "partial" || rcvStatus === null || (rcvStatus === "ok" && !rcvFresh);
   const purchaseMissing = vhpAutoSyncActive
-    ? receivingAutoSyncHealthy && receivingCoversPeriod && revenueMissing === null
+    ? receivingAutoSyncHealthy
       ? null
-      : effectiveVhpPurchaseGap && receivingAutoSyncHealthy && (rcvRows === 0 || !receivingCoversPeriod)
-        ? `${effectiveVhpPurchaseGap} · menunggu RCV To GL`
-        : effectiveVhpPurchaseGap
-    : [gap(c.purchase), purchaseReexport(c.purchase, input.today)].filter(Boolean).join(" · ") || null;
+      : receivingIssueDetail()
+    : input.vhpCloudSync?.status === "error"
+      ? hasReceivingIssue
+        ? receivingIssueDetail()
+        : null
+      : [gap(c.purchase), purchaseReexport(c.purchase, input.today)].filter(Boolean).join(" · ") || null;
 
   const groups: { name: string; items: { label: string; missing: string | null }[] }[] = [
     {
@@ -244,7 +270,7 @@ export function dataReminders(input: {
         lastSyncedAt: input.vhpCloudSync.lastSyncedAt,
       }
     : null;
-  return { today: input.today, from, through, groups, complete, behind, provisional, lastMonth, vhpAutoSync };
+  return { today: input.today, from, through, groups, complete, behind, provisional, lastMonth, vhpAutoSync, purchaseGlPending };
 }
 
 export type DataReminders = ReturnType<typeof dataReminders>;
@@ -271,26 +297,27 @@ export function dataBanner(reminders: DataReminders | null) {
       return parts.length ? { label: i.label, missing: parts.join(" · ") } : null;
     })
     .filter((i): i is { label: string; missing: string } => i !== null);
+  const vhpItems = reminders.groups
+    .filter((g) => g.name === "VHP")
+    .flatMap((g) => g.items)
+    .map((i) => (i.missing !== null ? { label: i.label, missing: i.missing } : null))
+    .filter((i): i is { label: string; missing: string } => i !== null);
+  const alertItems = reminders.vhpAutoSync ? vhpItems : items;
   if (reminders.vhpAutoSync?.status === "error") {
     return {
       tone: "red" as const,
       title: "Sinkronisasi otomatis VHP Cloud mengalami gangguan.",
-      items,
+      items: vhpItems,
     };
   }
   const b = reminders.behind;
-  if (b && b.days >= BEHIND_ALERT_DAYS) return { tone: "red" as const, title: `Sudah ${b.days} hari data VHP belum tersinkron (${b.text}).`, items };
+  if (b && b.days >= BEHIND_ALERT_DAYS) return { tone: "red" as const, title: `Sudah ${b.days} hari data VHP belum tersinkron (${b.text}).`, items: alertItems };
   const lm = reminders.lastMonth;
   if (lm) {
     const range = `${Number(lm.from.slice(8, 10))}–${compactDays([lm.to])}`;
-    return { tone: "red" as const, title: `Data ${lm.label} belum lengkap (${lm.missing}). Periksa sinkronisasi VHP Cloud untuk periode ${range}.`, items };
+    return { tone: "red" as const, title: `Data ${lm.label} belum lengkap (${lm.missing}). Periksa sinkronisasi VHP Cloud untuk periode ${range}.`, items: alertItems };
   }
   if (reminders.vhpAutoSync?.active) {
-    const vhpItems = reminders.groups
-      .filter((g) => g.name === "VHP")
-      .flatMap((g) => g.items)
-      .map((i) => (i.missing !== null ? { label: i.label, missing: i.missing } : null))
-      .filter((i): i is { label: string; missing: string } => i !== null);
     if (vhpItems.length > 0) {
       return { tone: "amber" as const, title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:", items: vhpItems };
     }

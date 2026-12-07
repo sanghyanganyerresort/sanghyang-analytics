@@ -144,7 +144,7 @@ const computeRangeByKey = cache(async (propertyId: string, start: string, end: s
         purchaseLines: purchases,
         purchaseCoverage,
       });
-      if (purchaseCoverage.length === 0) report.purchase.notes.push("Belum ada baris pembelian harian dari VHP Cloud untuk rentang ini.");
+      if (purchaseCoverage.length === 0) report.purchase.notes.push("Belum ada baris pembelian (RCV To GL) dari VHP Cloud untuk rentang ini.");
       return { ...report, salesCoverage, purchaseCoverage };
     },
   });

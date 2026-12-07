@@ -367,12 +367,17 @@ export function PurchaseDivisionDetail({
     [purchaseCharts, division],
   );
 
+  const hasPurchaseGap = (data.range?.purchaseNotes?.length ?? 0) > 0;
   if (groups.length === 0 || !group) {
     return (
       <SkeuoCard>
         <h2 className="text-xl font-semibold text-navy-900">Detail per divisi</h2>
         <p className="text-base text-navy-600">Pilih divisi belanja, lalu pilih bagian yang ingin dilihat.</p>
-        <p className="mt-4 py-4 text-center text-base text-navy-600">Belum ada data pembelian pada periode ini.</p>
+        <p className="mt-4 py-4 text-center text-base text-navy-600">
+          {hasPurchaseGap
+            ? "Belum ada baris RCV To GL pada periode ini (bukan berarti tidak ada pembelian; diposting bulanan oleh Accounting di VHP)."
+            : "Belum ada data pembelian pada periode ini."}
+        </p>
       </SkeuoCard>
     );
   }

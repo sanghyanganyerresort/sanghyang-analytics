@@ -71,14 +71,20 @@ export default async function DashboardPage({
   }
 
   const { meeting } = query.data;
+  const purchaseNotes = query.data.range?.purchaseNotes ?? [];
+  const purchaseGroups = query.data.purchaseGroups ?? [];
+  const purchaseSum = query.data.purchaseGroups
+    ? purchaseGroups.reduce((s, g) => s + g.total, 0)
+    : meeting.total_purchase;
+  const purchaseMissingAll = purchaseNotes.length > 0 && purchaseSum === 0 && purchaseGroups.length === 0;
   const reportSheet = buildReportSheet({
     from: meeting.period_start,
     to: meeting.period_end,
     outlets: query.data.outlets,
-    totalPurchase: query.data.purchaseGroups ? query.data.purchaseGroups.reduce((s, g) => s + g.total, 0) : meeting.total_purchase,
-    purchaseGroups: query.data.purchaseGroups ?? [],
+    totalPurchase: purchaseMissingAll ? null : purchaseSum,
+    purchaseGroups,
     suppliers: query.data.suppliers,
-    purchaseNotes: query.data.range?.purchaseNotes ?? [],
+    purchaseNotes,
     inventory: d.inventory.departments,
     outletItems: query.data.outletItems ?? [],
     menuActivity: d.menuActivity,

@@ -56,7 +56,7 @@ function Sheet({ sheet, printedOn }: { sheet: ReportSheet; printedOn: string }) 
         <Card title="Pembelian" range={range}>
           <Line label="Total pembelian" value={rp(sheet.purchases.total)} strong />
           {sheet.purchases.notes.length > 0 && (
-            <p className="mt-0.5 text-[9px] font-medium text-amber-800">{sheet.purchases.notes.join(" ")}</p>
+            <p className="mt-0.5 text-[9px] font-medium text-slate-600">{sheet.purchases.notes.join(" ")}</p>
           )}
           <div className="mt-1 grid grid-cols-2 gap-x-3">
             <div>

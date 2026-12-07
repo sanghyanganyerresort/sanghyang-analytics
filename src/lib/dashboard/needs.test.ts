@@ -85,8 +85,52 @@ describe("needs: the 'Perlu Anda' box", () => {
     expect(r.items[0]).toMatchObject({
       title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
     });
+    expect(r.items[0].detail).not.toContain("Pembelian");
     expect(r.items[0].href).toBeUndefined();
     expect(r.items[0].action).toBeUndefined();
     expect(r.items.some((it) => it.href === "/upload-mingguan")).toBe(false);
+  });
+
+  it("does not add a notification when daily VHP streams are complete and only monthly RCV To GL is pending", () => {
+    const autoReminders = dataReminders({
+      today: "2026-12-06",
+      meetings: [
+        upload("2026-11-01", "2026-11-30", "2026-12-01T00:05:00+07:00"),
+        { ...upload("2026-12-01", "2026-12-05", "2026-12-06T00:05:00+07:00"), purchase_filename: "(Belum diunggah)" },
+      ],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-06T02:00:00Z",
+        businessDate: "2026-12-06",
+        latestAuditDate: "2026-12-05",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-06T02:00:00Z",
+        receivingInventoryRows: 0,
+        receivingDateTo: null,
+      },
+    });
+    const r = needs({ ...base, today: "2026-12-06", reminders: autoReminders });
+    expect(r.items).toEqual([]);
+    expect(r.note).toBeNull();
+  });
+
+  it("uses sync-check fallback detail (not RCV To GL copy) when VHP Cloud auto-sync errors with complete historical rows", () => {
+    const errReminders = dataReminders({
+      today: "2026-12-06",
+      meetings: [
+        upload("2026-11-01", "2026-11-30", "2026-12-01T00:05:00+07:00"),
+        upload("2026-12-01", "2026-12-05", "2026-12-06T00:05:00+07:00"),
+      ],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "error",
+        lastSyncedAt: "2026-12-06T02:00:00Z",
+        businessDate: "2026-12-06",
+      },
+    });
+    const r = needs({ ...base, today: "2026-12-06", reminders: errReminders });
+    expect(r.items[0].title).toContain("VHP Cloud mengalami gangguan");
+    expect(r.items[0].detail).not.toContain("Transfer Receiving to GL");
   });
 });
