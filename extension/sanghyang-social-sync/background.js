@@ -36,6 +36,7 @@ function defaultState() {
     completedTargets: 0,
     workerTabId: null,
     workerIncognito: false,
+    verifiedIncognitoSession: false,
     dashboardWindowId: null,
     dashboardTabId: null,
     pausedReason: null,
@@ -189,11 +190,436 @@ async function pickNonIncognitoWindowId() {
   try {
     if (typeof chrome?.windows?.getAll !== "function") return undefined;
     const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
-    const normal = wins.find((w) => w && !w.incognito && typeof w.id === "number");
-    return normal?.id;
+    const normals = wins.filter((w) => w && !w.incognito && typeof w.id === "number");
+    if (normals.length === 0) return undefined;
+    const visibleNormal = normals.find((w) => w.state !== "minimized");
+    return (visibleNormal || normals[0])?.id;
   } catch {
     return undefined;
   }
+}
+
+async function pickIncognitoWindowId(preferredWindowId) {
+  try {
+    if (typeof chrome?.windows?.getAll !== "function") return undefined;
+    const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    const incogs = wins.filter((w) => w && w.incognito && typeof w.id === "number");
+    if (incogs.length === 0) return undefined;
+    if (typeof preferredWindowId === "number") {
+      const preferred = incogs.find((w) => w.id === preferredWindowId);
+      if (preferred) return preferred.id;
+    }
+    const visibleIncog = incogs.find((w) => w.state !== "minimized");
+    return (visibleIncog || incogs[0])?.id;
+  } catch {
+    return undefined;
+  }
+}
+
+async function createTabInNewNormalWindow(targetUrl) {
+  if (typeof chrome?.windows?.create !== "function") return null;
+  try {
+    const win = await chrome.windows.create({
+      url: targetUrl,
+      incognito: false,
+      focused: false,
+    });
+    if (!win || win.incognito) {
+      if (win && typeof win.id === "number" && typeof chrome?.windows?.remove === "function") {
+        await chrome.windows.remove(win.id).catch(() => undefined);
+      }
+      return null;
+    }
+    const tab = Array.isArray(win.tabs) ? win.tabs[0] : null;
+    if (tab && typeof tab.id === "number" && !tab.incognito) {
+      return tab;
+    }
+    if (typeof win.id === "number" && typeof chrome?.tabs?.query === "function") {
+      const queried = await chrome.tabs.query({ windowId: win.id });
+      const first = queried.find((t) => t && typeof t.id === "number" && !t.incognito);
+      if (first) return first;
+    }
+    if (typeof win.id === "number" && typeof chrome?.windows?.remove === "function") {
+      await chrome.windows.remove(win.id).catch(() => undefined);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const INCOGNITO_SESSION_PROBE_TIMEOUT_MS = 5_000;
+
+async function probeSocialSessionInTab(platform, maxWaitMs) {
+  const isInstagram = platform === "instagram";
+  const isTikTok = platform === "tiktok";
+  const waitLimit = typeof maxWaitMs === "number" && Number.isFinite(maxWaitMs) && maxWaitMs >= 0 ? maxWaitMs : 5000;
+  const deadline = Date.now() + waitLimit;
+
+  const isVisible = (el) => {
+    if (!el || typeof el !== "object") return false;
+    let cur = el;
+    let depth = 0;
+    while (cur && depth < 25) {
+      depth++;
+      if (cur.hidden === true) return false;
+      if (typeof cur.getAttribute === "function") {
+        if (cur.getAttribute("hidden") !== null) return false;
+        if (String(cur.getAttribute("aria-hidden") || "").toLowerCase() === "true") return false;
+      }
+      if (cur.style && typeof cur.style === "object") {
+        const sd = String(cur.style.display || "").trim().toLowerCase();
+        const sv = String(cur.style.visibility || "").trim().toLowerCase();
+        const so = String(cur.style.opacity ?? "").trim();
+        if (sd === "none" || sv === "hidden" || sv === "collapse" || (so !== "" && Number(so) === 0)) return false;
+      }
+      if (typeof window?.getComputedStyle === "function") {
+        try {
+          const cs = window.getComputedStyle(cur);
+          if (cs) {
+            const d = String(cs.display || "").trim().toLowerCase();
+            const v = String(cs.visibility || "").trim().toLowerCase();
+            const o = String(cs.opacity ?? "").trim();
+            if (d === "none" || v === "hidden" || v === "collapse" || (o !== "" && Number(o) === 0)) return false;
+          }
+        } catch {
+          // Abaikan node tanpa computedStyle.
+        }
+      }
+      cur = cur.parentElement || null;
+    }
+    if (typeof el.getBoundingClientRect === "function") {
+      try {
+        const r = el.getBoundingClientRect();
+        if (!r || !Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) return false;
+      } catch {
+        // Abaikan bila getBoundingClientRect tidak tersedia.
+      }
+    }
+    return true;
+  };
+
+  const inspectOnce = () => {
+    const href = String(window?.location?.href || "").toLowerCase();
+    let pathname =
+      typeof window?.location?.pathname === "string" && window.location.pathname
+        ? window.location.pathname.toLowerCase()
+        : "";
+    if (!pathname && href) {
+      if (typeof URL === "function") {
+        try {
+          pathname = new URL(href).pathname.toLowerCase();
+        } catch {
+          pathname = href.split(/[?#]/)[0];
+        }
+      } else {
+        pathname = href.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/)[0];
+      }
+    }
+    const bodyText = String(document?.body?.innerText || "").trim();
+    const title = String(document?.title || "").toLowerCase();
+
+    if (/\bhttp error 403\b|\b403 forbidden\b|\baccess denied\b/i.test(`${title}\n${bodyText.slice(0, 1200)}`)) {
+      return { decided: true, loggedIn: false, loggedOut: true, signal: "http_error" };
+    }
+
+    if (isInstagram) {
+      if (
+        /\/accounts\/login(?:\/|$)/i.test(pathname) ||
+        /\/accounts\/emailsignup(?:\/|$)/i.test(pathname) ||
+        /\/login(?:\/|$)/i.test(pathname)
+      ) {
+        return { decided: true, loggedIn: false, loggedOut: true, signal: "ig_login_url" };
+      }
+      const hasLoginForm = Array.from(
+        document.querySelectorAll('input[name="username"], form[action*="login"]'),
+      ).some(isVisible);
+      if (hasLoginForm) {
+        return { decided: true, loggedIn: false, loggedOut: true, signal: "ig_login_form" };
+      }
+      const hasLoggedOutButton = Array.from(
+        document.querySelectorAll(
+          'header button, nav button, [role="banner"] button, header [role="button"], nav [role="button"], [role="banner"] [role="button"], [role="dialog"] button, [role="dialog"] [role="button"]',
+        ),
+      ).some((el) => {
+        if (!isVisible(el)) return false;
+        const txt = (el.innerText || el.textContent || "").trim();
+        return /^(log in|sign up|masuk|daftar)$/i.test(txt);
+      });
+      const hasLoggedInNav = Array.from(
+        document.querySelectorAll(
+          'a[href="/direct/inbox/"], a[href^="/direct/"], a[href="/accounts/activity/"], a[href="/notifications/"], a[href^="/accounts/edit"], svg[aria-label="Direct"], svg[aria-label="Messenger"], svg[aria-label="Messages"], svg[aria-label="Pesan"], svg[aria-label="Notifications"], svg[aria-label="Notifikasi"], svg[aria-label="New post"], svg[aria-label="Postingan baru"], svg[aria-label="Create"], svg[aria-label="Buat"]',
+        ),
+      ).some(isVisible);
+      if (hasLoggedInNav && !hasLoggedOutButton) {
+        return { decided: true, loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" };
+      }
+
+      const hasLoginLink = Array.from(
+        document.querySelectorAll('a[href*="/accounts/login"], a[href*="/accounts/emailsignup"]'),
+      ).some(isVisible);
+      if (hasLoginLink || hasLoggedOutButton) {
+        return { decided: true, loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+
+      const hasGuestWallText =
+        /see photos,?\s*videos and more from|sign up and never miss a post|show more posts from|log in to see more|tampilkan postingan lainnya(?:\s+dari)?|lihat postingan lainnya(?:\s+dari)?|lihat foto,?\s*video,?\s*dan (?:banyak lagi|lainnya)|daftar dan jangan lewatkan postingan|daftar untuk melihat foto dan video|log in to see photos and videos|masuk untuk melihat foto dan video|masuk untuk melihat lebih banyak/i.test(
+          bodyText,
+        );
+      if (hasGuestWallText) {
+        return { decided: true, loggedIn: false, loggedOut: true, signal: "ig_guest_wall" };
+      }
+
+      const hasDsUserCookie = /(?:^|;\s*)ds_user_id=\d+/.test(String(document?.cookie || ""));
+      const hasAppContent = Boolean(document.querySelector('main, nav, a[href*="/p/"], a[href*="/reel/"]'));
+      if (hasDsUserCookie && hasAppContent) {
+        return { decided: true, loggedIn: true, loggedOut: false, signal: "ig_ds_user_cookie" };
+      }
+      return { decided: false, loggedIn: false, loggedOut: false, signal: "ig_hydrating" };
+    }
+
+    if (isTikTok) {
+      if (/\/login(?:\/|$)/i.test(pathname)) {
+        return { decided: true, loggedIn: false, loggedOut: true, signal: "tt_login_url" };
+      }
+      const hasTtLoginUi = Array.from(
+        document.querySelectorAll(
+          '#header-login-button, [data-e2e="top-login-button"], [data-e2e="nav-login-button"], [data-e2e="login-modal"]',
+        ),
+      ).some(isVisible);
+      if (hasTtLoginUi) {
+        return { decided: true, loggedIn: false, loggedOut: true, signal: "tt_logged_out_ui" };
+      }
+
+      let rehydrationUserState = null;
+      try {
+        const uScript =
+          typeof document.getElementById === "function"
+            ? document.getElementById("__UNIVERSAL_DATA_FOR_REHYDRATION__")
+            : null;
+        if (uScript && typeof uScript.textContent === "string" && uScript.textContent.trim()) {
+          const parsed = JSON.parse(uScript.textContent);
+          const appCtx = parsed?.__DEFAULT_SCOPE__?.["webapp.app-context"];
+          if (appCtx && typeof appCtx === "object") {
+            const u = appCtx.user;
+            if (
+              u &&
+              typeof u === "object" &&
+              ((typeof u.uid === "string" && /^\d+$/.test(u.uid.trim())) ||
+                (typeof u.secUid === "string" && u.secUid.trim().length > 0) ||
+                (typeof u.uniqueId === "string" && u.uniqueId.trim().length > 0))
+            ) {
+              rehydrationUserState = "logged_in";
+            } else if (u === null || (u && typeof u === "object" && !u.uid && !u.secUid && !u.uniqueId)) {
+              rehydrationUserState = "logged_out";
+            }
+          }
+        }
+      } catch {
+        // Abaikan bila payload rehydration tidak lengkap.
+      }
+      if (rehydrationUserState === "logged_in") {
+        return { decided: true, loggedIn: true, loggedOut: false, signal: "tt_rehydration_user" };
+      }
+
+      const hasTtLoggedInNav = Array.from(
+        document.querySelectorAll(
+          '[data-e2e="profile-icon"], [data-e2e="inbox-icon"], [data-e2e="message-icon"], [data-e2e="activity-icon"], a[href*="/messages"], button[aria-label="Inbox"], button[aria-label="Kotak Masuk"], button[aria-label="Messages"], button[aria-label="Pesan"]',
+        ),
+      ).some(isVisible);
+      if (hasTtLoggedInNav) {
+        return { decided: true, loggedIn: true, loggedOut: false, signal: "tt_logged_in_nav" };
+      }
+
+      // TikTok tetap merender [data-e2e="nav-profile"] dengan href="/@" pada tamu belum login; hanya terima bila ada handle nyata.
+      const hasTtNamedProfileNav = Array.from(document.querySelectorAll('[data-e2e="nav-profile"]')).some((el) => {
+        if (!isVisible(el)) return false;
+        const directHref = typeof el.getAttribute === "function" ? String(el.getAttribute("href") || "") : "";
+        const linkEl = !directHref && typeof el.querySelector === "function" ? el.querySelector("a[href]") : null;
+        const hrefVal =
+          directHref || (linkEl && typeof linkEl.getAttribute === "function" ? String(linkEl.getAttribute("href") || "") : "");
+        return /^\/@[A-Za-z0-9._]{2,}(?:[/?#]|$)/.test(hrefVal.trim());
+      });
+      if (hasTtNamedProfileNav) {
+        return { decided: true, loggedIn: true, loggedOut: false, signal: "tt_nav_profile_named" };
+      }
+
+      if (rehydrationUserState === "logged_out") {
+        return { decided: true, loggedIn: false, loggedOut: true, signal: "tt_guest_rehydration" };
+      }
+      return { decided: false, loggedIn: false, loggedOut: false, signal: "tt_hydrating" };
+    }
+
+    return { decided: true, loggedIn: false, loggedOut: false, signal: "unknown_platform" };
+  };
+
+  while (true) {
+    const res = inspectOnce();
+    if (res.decided || Date.now() >= deadline) {
+      return { loggedIn: res.loggedIn, loggedOut: res.loggedOut, signal: res.signal };
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+function isHostMatchingPlatform(hostname, platform) {
+  const host = String(hostname || "").toLowerCase();
+  if (!ALLOWED_TARGET_HOSTS.has(host)) return false;
+  if (platform === "instagram") return host === "instagram.com" || host.endsWith(".instagram.com");
+  if (platform === "tiktok") return host === "tiktok.com" || host.endsWith(".tiktok.com");
+  return true;
+}
+
+function isLoginRedirectUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  let pathToCheck = rawUrl;
+  let host = "";
+  let parsedOk = false;
+  try {
+    const parsed = new URL(rawUrl);
+    pathToCheck = parsed.pathname || "";
+    host = parsed.hostname.toLowerCase();
+    parsedOk = true;
+  } catch {
+    pathToCheck = rawUrl.split(/[?#]/)[0];
+  }
+  if (
+    /\/accounts\/login(?:\/|$)/i.test(pathToCheck) ||
+    /\/accounts\/emailsignup(?:\/|$)/i.test(pathToCheck) ||
+    /\/login(?:\/|$)/i.test(pathToCheck)
+  ) {
+    return true;
+  }
+  if (parsedOk) {
+    if (host === "accounts.google.com" || host.endsWith(".accounts.google.com")) return true;
+    if ((host === "facebook.com" || host.endsWith(".facebook.com")) && /^\/login(?:[./]|$)/i.test(pathToCheck)) {
+      return true;
+    }
+    return false;
+  }
+  return (
+    /(?:^|[/.])accounts\.google\.com(?:[:/]|$)/i.test(pathToCheck) ||
+    /(?:^|[/.])facebook\.com\/login(?:[./]|$)/i.test(pathToCheck)
+  );
+}
+
+async function checkIncognitoTabLoggedIn(tabId, platform, probeTimeoutMs = INCOGNITO_SESSION_PROBE_TIMEOUT_MS) {
+  if (typeof tabId !== "number") return { loggedIn: false, loggedOut: false, signal: "no_tab" };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let tabUrl = "";
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      tabUrl = tab?.url || "";
+    } catch {
+      return { loggedIn: false, loggedOut: false, signal: "tab_missing" };
+    }
+    if (/^chrome-error:\/\/|^chrome:\/\/|^about:blank/i.test(tabUrl)) {
+      return { loggedIn: false, loggedOut: true, signal: "error_page" };
+    }
+    if (isLoginRedirectUrl(tabUrl)) {
+      return { loggedIn: false, loggedOut: true, signal: "login_redirect" };
+    }
+    try {
+      const parsed = new URL(tabUrl);
+      const host = parsed.hostname.toLowerCase();
+      if (!ALLOWED_TARGET_HOSTS.has(host)) {
+        return { loggedIn: false, loggedOut: true, signal: "unsupported_host" };
+      }
+      if (!isHostMatchingPlatform(host, platform)) {
+        return { loggedIn: false, loggedOut: false, signal: "platform_mismatch" };
+      }
+    } catch {
+      return { loggedIn: false, loggedOut: true, signal: "invalid_url" };
+    }
+    if (typeof chrome?.scripting?.executeScript !== "function") {
+      return { loggedIn: false, loggedOut: false, signal: "no_scripting" };
+    }
+    try {
+      const res = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: probeSocialSessionInTab,
+        args: [platform, probeTimeoutMs],
+      });
+      const payload = res?.[0]?.result;
+      if (payload && typeof payload === "object" && payload.loggedIn === true && payload.loggedOut === false) {
+        return { loggedIn: true, loggedOut: false, signal: String(payload.signal || "verified_session") };
+      }
+      if (payload && typeof payload === "object") {
+        return {
+          loggedIn: false,
+          loggedOut: Boolean(payload.loggedOut),
+          signal: String(payload.signal || "unverified"),
+        };
+      }
+      // Chrome MV3 mengembalikan result null/undefined saat tab melakukan reload/interstitial di tengah async executeScript.
+      if (attempt === 0 && payload == null) {
+        await new Promise((r) => setTimeout(r, 1200));
+        continue;
+      }
+      return { loggedIn: false, loggedOut: false, signal: "unverified" };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt === 0 && /destroyed|navigat|frame|removed/i.test(msg)) {
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      return { loggedIn: false, loggedOut: false, signal: "probe_failed" };
+    }
+  }
+  return { loggedIn: false, loggedOut: false, signal: "probe_failed" };
+}
+
+const SIBLING_INCOGNITO_PROBE_TIMEOUT_MS = 1_500;
+const SIBLING_INCOGNITO_MAX_TABS = 3;
+
+async function checkIncognitoSessionAcrossTabs(primaryTabId, platform, preferredWindowId, shouldContinue) {
+  const primary = await checkIncognitoTabLoggedIn(primaryTabId, platform);
+  if (primary.loggedIn || typeof chrome?.tabs?.query !== "function") {
+    return primary;
+  }
+  if (typeof shouldContinue === "function" && !(await shouldContinue())) {
+    return primary;
+  }
+  let allTabs = [];
+  try {
+    allTabs = await chrome.tabs.query({});
+  } catch {
+    return primary;
+  }
+  const candidates = [];
+  for (const t of Array.isArray(allTabs) ? allTabs : []) {
+    if (!t || typeof t.id !== "number" || t.id === primaryTabId || !t.incognito) continue;
+    const rawUrl = typeof t.url === "string" ? t.url : "";
+    if (!rawUrl || isLoginRedirectUrl(rawUrl)) continue;
+    try {
+      const parsed = new URL(rawUrl);
+      if (!isHostMatchingPlatform(parsed.hostname.toLowerCase(), platform)) continue;
+      candidates.push(t);
+    } catch {
+      // Abaikan tab tanpa URL valid.
+    }
+  }
+  candidates.sort((a, b) => {
+    const aSameWin = typeof preferredWindowId === "number" && a.windowId === preferredWindowId ? 1 : 0;
+    const bSameWin = typeof preferredWindowId === "number" && b.windowId === preferredWindowId ? 1 : 0;
+    if (aSameWin !== bSameWin) return bSameWin - aSameWin;
+    return Number(Boolean(b.active)) - Number(Boolean(a.active));
+  });
+  for (const cand of candidates.slice(0, SIBLING_INCOGNITO_MAX_TABS)) {
+    if (typeof shouldContinue === "function" && !(await shouldContinue())) {
+      return primary;
+    }
+    const res = await checkIncognitoTabLoggedIn(cand.id, platform, SIBLING_INCOGNITO_PROBE_TIMEOUT_MS);
+    if (res.loggedIn) {
+      return {
+        loggedIn: true,
+        loggedOut: false,
+        signal: `sibling:${res.signal}`,
+        verifiedTabId: cand.id,
+      };
+    }
+  }
+  return primary;
 }
 
 const PROFILE_NAV_TIMEOUT_MS = 35_000;
@@ -281,8 +707,8 @@ async function navigateAndWaitComplete(existingTabId, targetUrl, timeoutMs, navO
   if (!needCreate) {
     try {
       const existingTab = await chrome.tabs.get(tabId);
-      // Jika tab pekerja lama di Incognito tetapi jendela Chrome biasa kini tersedia, pindahkan ke jendela biasa.
-      if (existingTab?.incognito) {
+      // Jika tab pekerja lama di Incognito (dan bukan sesi Incognito terverifikasi) tetapi jendela Chrome biasa tersedia, pindahkan ke jendela biasa.
+      if (existingTab?.incognito && navOpts?.keepIncognitoWorker !== true) {
         const normalWindowId = await pickNonIncognitoWindowId();
         if (typeof normalWindowId === "number") {
           await closeWorkerTab(tabId);
@@ -298,6 +724,7 @@ async function navigateAndWaitComplete(existingTabId, targetUrl, timeoutMs, navO
   return new Promise(async (resolve, reject) => {
     let settled = false;
     let sawLoading = needCreate;
+    let sawTransitionToLoading = false;
     const expectedPath = normalizeUrlComparable(targetUrl);
     const startedAt = Date.now();
     const interactiveMinElapsedMs =
@@ -321,7 +748,13 @@ async function navigateAndWaitComplete(existingTabId, targetUrl, timeoutMs, navO
 
     const isCompleteMatch = (tab) => {
       if (!tab || tab.status !== "complete") return false;
-      const curPath = normalizeUrlComparable(tab.url || "");
+      const rawUrl = typeof tab.url === "string" ? tab.url.trim() : "";
+      if (expectedPath && /^about:blank(?:[/?#]|$)/i.test(rawUrl)) return false;
+      // Tanpa izin "tabs", Chrome menyembunyikan tab.url (undefined/"") baik pada about:blank awal maupun
+      // saat navigasi selesai di origin luar host_permissions (mis. chrome-error://, accounts.google.com).
+      // Wajib melihat fase loading nyata sebelum menerima URL tersembunyi agar tidak hang 70 detik pada galat/SSO.
+      if (expectedPath && !rawUrl && !sawTransitionToLoading) return false;
+      const curPath = normalizeUrlComparable(rawUrl);
       // Hindari salah cocok jalur induk (misalnya /dragonbeachclub cocok terhadap /dragonbeachclub/reels).
       if (!sawLoading && expectedPath && curPath !== expectedPath && !curPath.startsWith(`${expectedPath}/`)) return false;
       return true;
@@ -331,6 +764,7 @@ async function navigateAndWaitComplete(existingTabId, targetUrl, timeoutMs, navO
       if (typeof tabId !== "number" || updatedTabId !== tabId) return;
       if (info.status === "loading") {
         sawLoading = true;
+        sawTransitionToLoading = true;
         return;
       }
       if (info.status === "complete" && isCompleteMatch({ status: "complete", url: tab?.url || "" })) {
@@ -352,28 +786,66 @@ async function navigateAndWaitComplete(existingTabId, targetUrl, timeoutMs, navO
       chrome.tabs.onUpdated.addListener(onUpdated);
 
       if (needCreate) {
-        const normalWindowId = await pickNonIncognitoWindowId();
         const dashboardWindowId = typeof navOpts?.dashboardWindowId === "number" ? navOpts.dashboardWindowId : null;
-        // Jika tab pekerja di jendela Chrome normal berbeda dari jendela dashboard, jadikan tab aktif di jendela itu
-        // agar Chrome tidak membekukan IntersectionObserver & rAF (tidak memindahkan fokus dari jendela dashboard).
-        const activeInSeparateWindow =
-          typeof normalWindowId === "number" && dashboardWindowId !== null && normalWindowId !== dashboardWindowId;
-        const createOpts = { url: targetUrl, active: activeInSeparateWindow };
-        if (typeof normalWindowId === "number") createOpts.windowId = normalWindowId;
-        const created = await chrome.tabs.create(createOpts);
-        tabId = created?.id;
+        if (navOpts?.keepIncognitoWorker === true) {
+          const preferredIncogWinId =
+            typeof navOpts?.incognitoWindowId === "number" ? navOpts.incognitoWindowId : dashboardWindowId;
+          const incognitoWindowId = await pickIncognitoWindowId(preferredIncogWinId);
+          const createOpts = { url: targetUrl, active: false };
+          if (typeof incognitoWindowId === "number") {
+            createOpts.windowId = incognitoWindowId;
+            createOpts.active = dashboardWindowId !== null && incognitoWindowId !== dashboardWindowId;
+          }
+          const created = await chrome.tabs.create(createOpts);
+          tabId = created?.id;
+          if (created?.status === "loading") sawTransitionToLoading = true;
+        } else {
+          const normalWindowId = await pickNonIncognitoWindowId();
+          if (typeof normalWindowId === "number") {
+            // Jika tab pekerja di jendela Chrome normal berbeda dari jendela dashboard, jadikan tab aktif di jendela itu
+            // agar Chrome tidak membekukan IntersectionObserver & rAF (tidak memindahkan fokus dari jendela dashboard).
+            const activeInSeparateWindow = dashboardWindowId !== null && normalWindowId !== dashboardWindowId;
+            const created = await chrome.tabs.create({
+              url: targetUrl,
+              active: activeInSeparateWindow,
+              windowId: normalWindowId,
+            });
+            tabId = created?.id;
+            if (created?.status === "loading") sawTransitionToLoading = true;
+          } else if (navOpts?.createNormalWindow === true) {
+            const created = await createTabInNewNormalWindow(targetUrl);
+            tabId = created?.id;
+            if (created?.status === "loading") sawTransitionToLoading = true;
+            if (typeof tabId !== "number") {
+              settled = true;
+              cleanup();
+              reject(new Error("Tidak dapat membuka jendela Chrome biasa pada profil ini."));
+              return;
+            }
+          } else {
+            const created = await chrome.tabs.create({ url: targetUrl, active: false });
+            tabId = created?.id;
+            if (created?.status === "loading") sawTransitionToLoading = true;
+          }
+        }
         if (typeof tabId !== "number") {
+          settled = true;
           cleanup();
           reject(new Error("Chrome tidak dapat membuka tab pekerja."));
           return;
         }
       } else {
-        await chrome.tabs.update(tabId, { url: targetUrl });
+        const updated = await chrome.tabs.update(tabId, { url: targetUrl });
+        if (updated?.status === "loading") {
+          sawLoading = true;
+          sawTransitionToLoading = true;
+        }
       }
 
       // Periksa status tab segera setelah create/update untuk menutup race condition saat tab sudah "complete".
       try {
         const immediate = await chrome.tabs.get(tabId);
+        if (immediate?.status === "loading") sawTransitionToLoading = true;
         if (isCompleteMatch(immediate)) {
           finishSuccess();
           return;
@@ -386,6 +858,10 @@ async function navigateAndWaitComplete(existingTabId, targetUrl, timeoutMs, navO
         if (settled || typeof tabId !== "number") return;
         try {
           const cur = await chrome.tabs.get(tabId);
+          if (cur?.status === "loading") {
+            sawLoading = true;
+            sawTransitionToLoading = true;
+          }
           if (isCompleteMatch(cur)) {
             finishSuccess();
             return;
@@ -592,12 +1068,7 @@ async function runExtractorOnTab(tabId, fnName, args) {
     };
   }
 
-  if (
-    currentUrl.includes("/accounts/login") ||
-    currentUrl.includes("/login") ||
-    currentUrl.includes("accounts.google") ||
-    currentUrl.includes("facebook.com/login")
-  ) {
+  if (isLoginRedirectUrl(currentUrl)) {
     return {
       challenge: {
         blocked: true,
@@ -1147,6 +1618,8 @@ async function processQueue() {
         await writeState({
           status: "completed",
           workerTabId: null,
+          workerIncognito: false,
+          verifiedIncognitoSession: false,
           currentTargetItems: null,
           currentItemIndex: 0,
           currentLabel: "Selesai",
@@ -1174,20 +1647,37 @@ async function processQueue() {
 
       const target = state.targets[state.targetIndex];
       const resumingDetails = Array.isArray(state.currentTargetItems);
+      const runGuard = { targetIndex: state.targetIndex, runStartedAt: state.runStartedAt };
+      const isSameRunTarget = (cur) =>
+        Boolean(
+          cur &&
+            cur.status === "running" &&
+            cur.targetIndex === runGuard.targetIndex &&
+            cur.runStartedAt === runGuard.runStartedAt,
+        );
       let tabId = state.workerTabId;
+      let knownIncognitoWindowId = null;
 
       // Sebelum memulai target baru sesudah target sebelumnya selesai: rotasi tab pekerja untuk akun berat
       // (>= HEAVY_TAB_ROTATE_THRESHOLD) atau pasca rate-limit, dan beri jeda sopan antar akun Instagram.
       if (!resumingDetails && state.lastCompletedTargetMeta) {
         const prevMeta = state.lastCompletedTargetMeta;
-        await writeState({ lastCompletedTargetMeta: null });
+        await writeState((cur) => (isSameRunTarget(cur) ? { lastCompletedTargetMeta: null } : cur));
         const shouldRotateTab =
           (prevMeta.platform === "instagram" && (prevMeta.scannedCount || 0) >= HEAVY_TAB_ROTATE_THRESHOLD) ||
           prevMeta.rateLimited === true;
         if (shouldRotateTab && typeof tabId === "number") {
+          try {
+            const rotatingTab = await chrome.tabs.get(tabId);
+            if (rotatingTab?.incognito && typeof rotatingTab.windowId === "number") {
+              knownIncognitoWindowId = rotatingTab.windowId;
+            }
+          } catch {
+            // Tab pekerja lama sudah tertutup.
+          }
           await closeWorkerTab(tabId);
           tabId = null;
-          await writeState({ workerTabId: null });
+          await writeState((cur) => (isSameRunTarget(cur) ? { workerTabId: null } : cur));
         }
         let interTargetPacingMs = 0;
         if (prevMeta.rateLimited === true || (prevMeta.scannedCount || 0) >= 400) {
@@ -1198,94 +1688,260 @@ async function processQueue() {
         if (interTargetPacingMs > 0) {
           const stillRunningAfterPace = await waitInterruptible(interTargetPacingMs);
           if (!stillRunningAfterPace) break;
+          const stAfterPace = await readState();
+          if (!isSameRunTarget(stAfterPace)) {
+            if (stAfterPace.status !== "running") break;
+            continue;
+          }
         }
       }
 
-      await writeState({
-        currentLabel: `${target.name} (${target.platform})`,
-        currentTargetHandle: target.handle || null,
-        currentTargetPlatform: target.platform || null,
-        currentPhase: resumingDetails ? "details" : "profile",
-        currentDetailIndex: resumingDetails ? state.currentItemIndex : null,
-        currentDetailTotal: resumingDetails ? state.currentTargetItems.length : null,
-        currentReelsAdded: resumingDetails ? state.currentReelsAdded : null,
-        currentTargetReachedBottom: resumingDetails ? state.currentTargetReachedBottom : null,
-        currentSkippedKnown: resumingDetails ? state.currentSkippedKnown : null,
-        currentFeedSaved: resumingDetails ? state.currentFeedSaved : null,
-        currentHasNextPage: resumingDetails ? state.currentHasNextPage : null,
-        currentProfileCollected: resumingDetails
-          ? typeof state.currentProfileCollected === "number"
-            ? state.currentProfileCollected
-            : null
-          : 0,
-        currentTargetCollected: resumingDetails
-          ? typeof state.currentTargetCollected === "number"
-            ? state.currentTargetCollected
-            : state.currentTargetItems.length
-          : 0,
-        currentTargetExpected:
-          typeof target.profilePostsTotal === "number"
-            ? target.profilePostsTotal
-            : resumingDetails
-              ? state.currentTargetExpected
-              : null,
-        pausedReason: null,
-        pausedKind: null,
+      const stateAfterStartWrite = await writeState((cur) => {
+        if (!isSameRunTarget(cur)) return cur;
+        return {
+          currentLabel: `${target.name} (${target.platform})`,
+          currentTargetHandle: target.handle || null,
+          currentTargetPlatform: target.platform || null,
+          currentPhase: resumingDetails ? "details" : "profile",
+          currentDetailIndex: resumingDetails ? state.currentItemIndex : null,
+          currentDetailTotal: resumingDetails ? state.currentTargetItems.length : null,
+          currentReelsAdded: resumingDetails ? state.currentReelsAdded : null,
+          currentTargetReachedBottom: resumingDetails ? state.currentTargetReachedBottom : null,
+          currentSkippedKnown: resumingDetails ? state.currentSkippedKnown : null,
+          currentFeedSaved: resumingDetails ? state.currentFeedSaved : null,
+          currentHasNextPage: resumingDetails ? state.currentHasNextPage : null,
+          currentProfileCollected: resumingDetails
+            ? typeof state.currentProfileCollected === "number"
+              ? state.currentProfileCollected
+              : null
+            : 0,
+          currentTargetCollected: resumingDetails
+            ? typeof state.currentTargetCollected === "number"
+              ? state.currentTargetCollected
+              : state.currentTargetItems.length
+            : 0,
+          currentTargetExpected:
+            typeof target.profilePostsTotal === "number"
+              ? target.profilePostsTotal
+              : resumingDetails
+                ? state.currentTargetExpected
+                : null,
+          pausedReason: null,
+          pausedKind: null,
+        };
       });
+      if (!isSameRunTarget(stateAfterStartWrite)) {
+        if (stateAfterStartWrite.status !== "running") break;
+        continue;
+      }
 
-      const navOpts = { dashboardWindowId: state.dashboardWindowId };
+      const navOpts = {
+        dashboardWindowId: state.dashboardWindowId,
+        keepIncognitoWorker: Boolean(state.verifiedIncognitoSession),
+        ...(typeof knownIncognitoWindowId === "number" ? { incognitoWindowId: knownIncognitoWindowId } : {}),
+      };
+
+      // Sebelum menggusur tab pekerja Incognito yang masih terbuka (mis. pasca RESUME_SYNC dari jeda
+      // Incognito/login saat jendela Chrome biasa juga ada), periksa dulu apakah pengguna sudah login
+      // di tab Incognito tersebut (atau tab Incognito lain pada platform yang sama) agar sesi aktif tidak dibuang.
+      if (typeof tabId === "number") {
+        try {
+          const preNavTab = await chrome.tabs.get(tabId);
+          if (preNavTab?.incognito) {
+            if (typeof preNavTab.windowId === "number") {
+              navOpts.incognitoWindowId = preNavTab.windowId;
+            }
+            if (!navOpts.keepIncognitoWorker) {
+              const preNavSession = await checkIncognitoSessionAcrossTabs(
+                tabId,
+                target.platform,
+                preNavTab.windowId,
+                async () => isSameRunTarget(await readState()),
+              );
+              const stateAfterPreCheck = await readState();
+              if (!isSameRunTarget(stateAfterPreCheck)) {
+                if (stateAfterPreCheck.status !== "running") break;
+                continue;
+              }
+              if (preNavSession.loggedIn) {
+                const lockedAfterPreCheck = await writeState((cur) =>
+                  isSameRunTarget(cur) ? { workerIncognito: false, verifiedIncognitoSession: true } : cur,
+                );
+                if (!isSameRunTarget(lockedAfterPreCheck)) {
+                  if (lockedAfterPreCheck.status !== "running") break;
+                  continue;
+                }
+                navOpts.keepIncognitoWorker = true;
+              }
+            }
+          }
+        } catch {
+          // Tab pekerja lama sudah tertutup; navigasi akan membuat tab baru.
+        }
+      }
 
       if (!Array.isArray(state.currentTargetItems)) {
+        const prevWorkerTabId = tabId;
         try {
           tabId = await navigateWithRetry(tabId, target.profileUrl, PROFILE_NAV_TIMEOUT_MS, navOpts);
-          await writeState({ workerTabId: tabId });
+          const lockedAfterNav = await writeState((cur) => (isSameRunTarget(cur) ? { workerTabId: tabId } : cur));
+          if (!isSameRunTarget(lockedAfterNav)) {
+            if (typeof tabId === "number" && tabId !== prevWorkerTabId && tabId !== lockedAfterNav.workerTabId) {
+              await closeWorkerTab(tabId);
+            }
+            if (lockedAfterNav.status !== "running") break;
+            continue;
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          await writeState((cur) => ({
-            targetIndex: cur.targetIndex + 1,
-            completedTargets: cur.completedTargets + 1,
-            currentTargetItems: null,
-            currentItemIndex: 0,
-            targetResults: upsertTargetResult(cur.targetResults, {
-              targetKey: target.targetKey,
-              name: target.name,
-              handle: target.handle || "",
-              platform: target.platform,
-              collected: 0,
-              expected: null,
-              status: "error",
-              reason: msg,
-            }),
-            errors: [...cur.errors, `${target.name}: ${msg}`],
-          }));
+          const lockedAfterNavErr = await writeState((cur) => {
+            if (!isSameRunTarget(cur)) return cur;
+            return {
+              targetIndex: cur.targetIndex + 1,
+              completedTargets: cur.completedTargets + 1,
+              currentTargetItems: null,
+              currentItemIndex: 0,
+              targetResults: upsertTargetResult(cur.targetResults, {
+                targetKey: target.targetKey,
+                name: target.name,
+                handle: target.handle || "",
+                platform: target.platform,
+                collected: 0,
+                expected: null,
+                status: "error",
+                reason: msg,
+              }),
+              errors: [...cur.errors, `${target.name}: ${msg}`],
+            };
+          });
+          if (lockedAfterNavErr.status !== "running") break;
           continue;
         }
 
-        // Jeda segera jika tab pekerja berada di mode Incognito agar tidak membuang 20 menit mengunduh ~12 postingan saja.
+        // Jika tab pekerja berada di mode Incognito:
+        // 1. Jika pengguna sudah login Instagram/TikTok di dalam tab Incognito ini, lanjutkan langsung tanpa jeda.
+        // 2. Jika belum login, otomatis pindahkan ke jendela Chrome biasa (gunakan jendela normal yang sudah ada
+        //    atau buat jendela Chrome biasa baru di profil yang sama via chrome.windows.create({ incognito: false })).
+        // 3. Hanya jeda dengan kind="incognito" jika tab tetap Incognito tanpa login dan jendela normal tidak bisa dibuka.
+        let postNavTransition = "proceed";
         try {
           const workerTab = await chrome.tabs.get(tabId);
           if (workerTab?.incognito) {
-            await writeState({ workerIncognito: true });
-            await pauseOnChallenge(
-              tabId,
-              target,
-              {
-                blocked: true,
-                kind: "incognito",
-                reason:
-                  "Tab pekerja terbuka di mode Incognito sehingga tidak memiliki sesi login Instagram & TikTok (profil dibatasi ~12 postingan atau ditolak). Buka satu jendela Chrome biasa yang sudah masuk ke akun Instagram & TikTok (atau buka dashboard di jendela Chrome biasa), lalu klik Lanjutkan — atau klik Lewati Akun Ini.",
-              },
-              target.profileUrl,
+            if (typeof workerTab.windowId === "number") {
+              navOpts.incognitoWindowId = workerTab.windowId;
+            }
+            const sessionCheck = await checkIncognitoTabLoggedIn(tabId, target.platform);
+            const stateAfterProbe = await readState();
+            if (!isSameRunTarget(stateAfterProbe)) {
+              postNavTransition = stateAfterProbe.status !== "running" ? "break" : "continue";
+            } else if (sessionCheck.loggedIn) {
+              const lockedVerified = await writeState((cur) =>
+                isSameRunTarget(cur) ? { workerIncognito: false, verifiedIncognitoSession: true } : cur,
+              );
+              if (!isSameRunTarget(lockedVerified)) {
+                postNavTransition = lockedVerified.status !== "running" ? "break" : "continue";
+              } else {
+                navOpts.keepIncognitoWorker = true;
+              }
+            } else {
+              let upgradedTabId = null;
+              let upgradeErrorMsg = null;
+              try {
+                const candidateTabId = await navigateWithRetry(null, target.profileUrl, PROFILE_NAV_TIMEOUT_MS, {
+                  ...navOpts,
+                  keepIncognitoWorker: false,
+                  createNormalWindow: true,
+                });
+                const candidateTab = await chrome.tabs.get(candidateTabId);
+                if (candidateTab && !candidateTab.incognito) {
+                  upgradedTabId = candidateTabId;
+                } else {
+                  await closeWorkerTab(candidateTabId);
+                }
+              } catch (upgradeErr) {
+                upgradeErrorMsg = upgradeErr instanceof Error ? upgradeErr.message : String(upgradeErr);
+                if (upgradeErr && typeof upgradeErr.tabId === "number") {
+                  await closeWorkerTab(upgradeErr.tabId);
+                }
+              }
+
+              const stateAfterUpgrade = await readState();
+              if (!isSameRunTarget(stateAfterUpgrade)) {
+                if (typeof upgradedTabId === "number" && upgradedTabId !== stateAfterUpgrade.workerTabId) {
+                  await closeWorkerTab(upgradedTabId);
+                }
+                postNavTransition = stateAfterUpgrade.status !== "running" ? "break" : "continue";
+              } else if (typeof upgradedTabId === "number") {
+                const lockedUpgraded = await writeState((cur) =>
+                  isSameRunTarget(cur)
+                    ? { workerTabId: upgradedTabId, workerIncognito: false, verifiedIncognitoSession: false }
+                    : cur,
+                );
+                if (!isSameRunTarget(lockedUpgraded)) {
+                  if (upgradedTabId !== lockedUpgraded.workerTabId) {
+                    await closeWorkerTab(upgradedTabId);
+                  }
+                  postNavTransition = lockedUpgraded.status !== "running" ? "break" : "continue";
+                } else {
+                  await closeWorkerTab(tabId);
+                  tabId = upgradedTabId;
+                  navOpts.keepIncognitoWorker = false;
+                  delete navOpts.incognitoWindowId;
+                }
+              } else {
+                const normalWindowNavTimedOut =
+                  typeof upgradeErrorMsg === "string" && /Batas waktu muat halaman terlampaui/i.test(upgradeErrorMsg);
+                const pauseReason = normalWindowNavTimedOut
+                  ? "Jendela Chrome biasa berhasil dicoba dibuka tetapi pemuatan halaman melampaui batas waktu, sehingga tab pekerja masih berada di mode Incognito tanpa sesi login. Periksa koneksi, buka satu jendela Chrome biasa di profil yang sama yang sudah login Instagram & TikTok (atau klik Buka Tab Verifikasi lalu login langsung di tab ini), kemudian klik Lanjutkan — atau klik Lewati Akun Ini."
+                  : "Tab pekerja masih berada di mode Incognito tanpa sesi login Instagram & TikTok, dan tidak ada jendela Chrome biasa pada profil ini (jendela di profil atau peramban lain tidak dapat diakses ekstensi). Buka satu jendela Chrome biasa di profil yang sama (Ctrl+N) yang sudah login Instagram & TikTok, atau klik Buka Tab Verifikasi lalu login langsung di tab ini, kemudian klik Lanjutkan — atau klik Lewati Akun Ini.";
+                navOpts.keepIncognitoWorker = false;
+                const lockedPause = await writeState((cur) => {
+                  if (!isSameRunTarget(cur)) return cur;
+                  return {
+                    status: "needs_human_action",
+                    workerIncognito: true,
+                    verifiedIncognitoSession: false,
+                    pausedReason: pauseReason,
+                    pausedKind: "incognito",
+                    pausedUrl: target.profileUrl,
+                    pausedTargetName: `${target.name} (${target.platform})`,
+                    currentLabel: `${target.name} · menunggu verifikasi`,
+                  };
+                });
+                if (
+                  lockedPause.status === "needs_human_action" &&
+                  lockedPause.targetIndex === runGuard.targetIndex &&
+                  lockedPause.runStartedAt === runGuard.runStartedAt
+                ) {
+                  await focusTabForHuman(tabId);
+                  postNavTransition = "break";
+                } else {
+                  postNavTransition = lockedPause.status !== "running" ? "break" : "continue";
+                }
+              }
+            }
+          } else {
+            const lockedNormal = await writeState((cur) =>
+              isSameRunTarget(cur) ? { workerIncognito: false, verifiedIncognitoSession: false } : cur,
             );
-            break;
+            if (!isSameRunTarget(lockedNormal)) {
+              postNavTransition = lockedNormal.status !== "running" ? "break" : "continue";
+            } else {
+              navOpts.keepIncognitoWorker = false;
+              delete navOpts.incognitoWindowId;
+            }
           }
-          await writeState({ workerIncognito: false });
         } catch {
           // Lanjut ke pemeriksaan tab di runExtractorOnTab.
         }
+        if (postNavTransition === "break") break;
+        if (postNavTransition === "continue") continue;
 
         const freshAfterNav = await readState();
-        if (freshAfterNav.status !== "running") break;
+        if (!isSameRunTarget(freshAfterNav)) {
+          if (freshAfterNav.status !== "running") break;
+          continue;
+        }
 
         const ownInstagramHandles = freshAfterNav.targets
           .filter((t) => t && t.targetType === "own" && t.platform === "instagram" && t.handle)
@@ -2063,10 +2719,12 @@ async function processQueue() {
       }
 
       let targetAbortedByPauseOrStop = false;
+      let targetSwitchedMidLoop = false;
       while (true) {
         const cur = await readState();
-        if (cur.status !== "running") {
-          targetAbortedByPauseOrStop = true;
+        if (!isSameRunTarget(cur)) {
+          if (cur.status !== "running") targetAbortedByPauseOrStop = true;
+          else targetSwitchedMidLoop = true;
           break;
         }
         const items = Array.isArray(cur.currentTargetItems) ? cur.currentTargetItems : [];
@@ -2077,8 +2735,9 @@ async function processQueue() {
         if (target.platform === "tiktok" && cur.currentItemIndex > 0) {
           await new Promise((r) => setTimeout(r, TIKTOK_DETAIL_PACING_MS));
           const afterWait = await readState();
-          if (afterWait.status !== "running") {
-            targetAbortedByPauseOrStop = true;
+          if (!isSameRunTarget(afterWait)) {
+            if (afterWait.status !== "running") targetAbortedByPauseOrStop = true;
+            else targetSwitchedMidLoop = true;
             break;
           }
         }
@@ -2215,8 +2874,10 @@ async function processQueue() {
       }
 
       if (targetAbortedByPauseOrStop) break;
+      if (targetSwitchedMidLoop) continue;
 
       await writeState((cur) => {
+        if (!isSameRunTarget(cur)) return cur;
         const doneTarget = cur.targets[cur.targetIndex] || target;
         const scannedCount =
           typeof doneTarget?.scannedCount === "number"
@@ -2315,6 +2976,10 @@ async function processQueue() {
     }
   } finally {
     queueRunning = false;
+  }
+  const trailing = await readState().catch(() => null);
+  if (trailing?.status === "running" && !queueRunning) {
+    processQueue().catch(() => undefined);
   }
 }
 
@@ -2415,14 +3080,21 @@ async function handleCommand(msg, callerOrigin, senderTab) {
     return { ok: true, state: summarizeState(next) };
   }
 
+  const INCOGNITO_SESSION_RESET_PAUSE_KINDS = new Set(["incognito", "login", "error_page"]);
+
   if (type === "RESUME_SYNC") {
     const next = await writeState((cur) => {
       if (cur.status !== "needs_human_action") return cur;
       return {
         status: "running",
+        workerIncognito: false,
+        verifiedIncognitoSession: INCOGNITO_SESSION_RESET_PAUSE_KINDS.has(cur.pausedKind)
+          ? false
+          : Boolean(cur.verifiedIncognitoSession),
         pausedReason: null,
         pausedKind: null,
         pausedUrl: null,
+        pausedTargetName: null,
         dashboardWindowId: callerWindowId ?? cur.dashboardWindowId,
         dashboardTabId: callerTabId ?? cur.dashboardTabId,
         lastDashboardOrigin: callerOrigin || cur.lastDashboardOrigin,
@@ -2441,6 +3113,10 @@ async function handleCommand(msg, callerOrigin, senderTab) {
         : null;
       return {
         status: "running",
+        workerIncognito: false,
+        verifiedIncognitoSession: INCOGNITO_SESSION_RESET_PAUSE_KINDS.has(cur.pausedKind)
+          ? false
+          : Boolean(cur.verifiedIncognitoSession),
         targetIndex: cur.targetIndex + 1,
         completedTargets: Math.min(cur.targets.length, cur.completedTargets + 1),
         currentTargetItems: null,
@@ -2490,8 +3166,28 @@ async function handleCommand(msg, callerOrigin, senderTab) {
 
   if (type === "FOCUS_PAUSED_TAB") {
     const state = await readState();
+    let focusedExisting = false;
     if (typeof state.workerTabId === "number") {
-      await focusTabForHuman(state.workerTabId);
+      try {
+        await chrome.tabs.get(state.workerTabId);
+        await focusTabForHuman(state.workerTabId);
+        focusedExisting = true;
+      } catch {
+        // Tab pekerja lama sudah ditutup pengguna.
+      }
+    }
+    if (!focusedExisting && state.pausedUrl && isAllowedTargetProfileUrl(state.pausedUrl)) {
+      const targetWindowId = state.verifiedIncognitoSession
+        ? await pickIncognitoWindowId(state.dashboardWindowId)
+        : await pickNonIncognitoWindowId();
+      const createOpts = { url: state.pausedUrl, active: true };
+      if (typeof targetWindowId === "number") createOpts.windowId = targetWindowId;
+      const reopened = await chrome.tabs.create(createOpts).catch(() => null);
+      if (typeof reopened?.id === "number") {
+        const updated = await writeState({ workerTabId: reopened.id });
+        await focusTabForHuman(reopened.id);
+        return { ok: true, state: summarizeState(updated) };
+      }
     }
     return { ok: true, state: summarizeState(state) };
   }
@@ -2581,6 +3277,14 @@ globalThis.__sanghyangBackgroundTestHooks = {
   TIKTOK_UNHYDRATED_RELOAD_DELAY_MS,
   TIKTOK_UNHYDRATED_MAX_RELOADS,
   probeTabInteractiveReady,
+  pickNonIncognitoWindowId,
+  pickIncognitoWindowId,
+  createTabInNewNormalWindow,
+  probeSocialSessionInTab,
+  isLoginRedirectUrl,
+  checkIncognitoTabLoggedIn,
+  checkIncognitoSessionAcrossTabs,
+  runExtractorOnTab,
   isTikTokUnhydratedZero,
   isCompleteFeedItem,
   shouldRetryProfileScan,

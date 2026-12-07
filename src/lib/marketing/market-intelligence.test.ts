@@ -1712,6 +1712,22 @@ describe("refresh-follow SSE dan status pembaruan", () => {
     const pausedHtml = renderToStaticMarkup(createElement(SnExtensionPanel, { sync: rateLimitSync, compact: true }));
     expect(pausedHtml).toContain("Sudah Tunggu Jeda · Lanjutkan");
     expect(pausedHtml).not.toContain("Sudah Selesai Login / CAPTCHA · Lanjutkan");
+
+    const incognitoPausedSync: UseSocialExtensionSyncResult = {
+      ...baseSync,
+      isIncognito: true,
+      state: {
+        ...baseSync.state!,
+        status: "needs_human_action",
+        pausedKind: "incognito",
+        workerIncognito: true,
+        pausedTargetName: "Sunset Grill (instagram)",
+        pausedReason: "Tab pekerja masih berada di mode Incognito tanpa sesi login Instagram & TikTok.",
+      },
+    };
+    const incognitoPausedHtml = renderToStaticMarkup(createElement(SnExtensionPanel, { sync: incognitoPausedSync, compact: true }));
+    expect(incognitoPausedHtml).toContain("Buka Chrome Biasa / Sudah Login · Lanjutkan");
+    expect(incognitoPausedHtml).toContain("Buka Tab Verifikasi");
   });
 
   it("resolveDisplayRefreshSteps dan RefreshProgressPanel menyinkronkan langkah sosmed dengan Ekstensi Chrome tanpa bocor env var dan tanpa overflow", () => {

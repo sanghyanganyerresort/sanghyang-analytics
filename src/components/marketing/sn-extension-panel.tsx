@@ -118,7 +118,7 @@ export function SnExtensionPanel({
     sync.incognitoWarning ??
     s?.incognitoWarning ??
     (sync.isIncognito || s?.workerIncognito || s?.isIncognito || s?.pausedKind === "incognito"
-      ? "Peramban sedang berada di mode Incognito tanpa sesi login Instagram/TikTok, sehingga daftar postingan dibatasi sekitar 12 item per akun. Buka halaman ini di jendela Chrome biasa yang sudah masuk ke Instagram dan TikTok."
+      ? "Peramban sedang berada di mode Incognito tanpa sesi login Instagram/TikTok, sehingga daftar postingan dibatasi sekitar 12 item per akun. Buka halaman ini di jendela Chrome biasa pada profil yang sama atau login Instagram dan TikTok langsung di tab ini."
       : null);
 
   const allErrors = s?.errors ?? [];
@@ -146,7 +146,7 @@ export function SnExtensionPanel({
       : s?.pausedKind === "error_page"
         ? "Sudah Dimuat Ulang · Lanjutkan"
         : s?.pausedKind === "incognito"
-          ? "Sudah Buka Chrome Biasa · Lanjutkan"
+          ? "Buka Chrome Biasa / Sudah Login · Lanjutkan"
           : "Sudah Selesai Login / CAPTCHA · Lanjutkan";
 
   return (

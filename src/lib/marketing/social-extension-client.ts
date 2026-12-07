@@ -963,20 +963,35 @@ export const socialExtensionClient = {
     const extId = snapshot.meta?.extensionId;
     if (!extId) return;
     publish({ error: null });
-    const res = await callExtension<{ ok?: boolean; state?: SocialExtensionState }>(extId, { type: "RESUME_SYNC" });
-    if (res?.ok && res.state) publish({ state: res.state });
+    const res = await callExtensionDetailed<{ ok?: boolean; state?: SocialExtensionState }>(extId, { type: "RESUME_SYNC" });
+    if (!res.ok) {
+      publish({ error: res.reason });
+      return;
+    }
+    if (res.data.state) publish({ state: res.data.state });
   },
   skipTarget: async () => {
     const extId = snapshot.meta?.extensionId;
     if (!extId) return;
     publish({ error: null });
-    const res = await callExtension<{ ok?: boolean; state?: SocialExtensionState }>(extId, { type: "SKIP_TARGET" });
-    if (res?.ok && res.state) publish({ state: res.state });
+    const res = await callExtensionDetailed<{ ok?: boolean; state?: SocialExtensionState }>(extId, { type: "SKIP_TARGET" });
+    if (!res.ok) {
+      publish({ error: res.reason });
+      return;
+    }
+    if (res.data.state) publish({ state: res.data.state });
   },
   focusPausedTab: async () => {
     const extId = snapshot.meta?.extensionId;
     if (!extId) return;
-    await callExtension(extId, { type: "FOCUS_PAUSED_TAB" });
+    const res = await callExtensionDetailed<{ ok?: boolean; state?: SocialExtensionState }>(extId, {
+      type: "FOCUS_PAUSED_TAB",
+    });
+    if (!res.ok) {
+      publish({ error: res.reason });
+      return;
+    }
+    if (res.data.state) publish({ state: res.data.state });
   },
   cancelSync: async () => {
     const extId = snapshot.meta?.extensionId;

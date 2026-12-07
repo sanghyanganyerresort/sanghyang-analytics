@@ -1312,9 +1312,9 @@ test("v1.1.5 regresi gulir & dinding login IG: spinner height tidak memutus tung
   const parsers = require("../../extension/sanghyang-social-sync/parsers.js");
   const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
 
-  // 1. Versi manifest wajib 1.2.2 dengan key & Extension ID tetap
+  // 1. Versi manifest wajib 1.2.3 dengan key & Extension ID tetap
   const info = loadExtensionManifestInfo();
-  assert.equal(info.manifest.version, "1.2.2");
+  assert.equal(info.manifest.version, "1.2.3");
 
   // 2. Dinding login IG berbahasa Indonesia asli 2026 ("Tampilkan postingan lainnya dari", "Lihat foto, video, dan banyak lagi", "Daftar dan jangan lewatkan postingan")
   const igIdBodyWall = parsers.detectSocialChallenge({
@@ -2073,9 +2073,9 @@ test("v1.1.6 regresi background.js: TikTok 0 item dengan followers terbaca wajib
   const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
   const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
 
-  // 1. Versi manifest wajib 1.2.2 dengan Extension ID tetap
+  // 1. Versi manifest wajib 1.2.3 dengan Extension ID tetap
   const manifestInfo = loadExtensionManifestInfo();
-  assert.equal(manifestInfo.manifest.version, "1.2.2");
+  assert.equal(manifestInfo.manifest.version, "1.2.3");
   assert.equal(manifestInfo.extensionId, "kabomdcpiamnnncoifohknncamcddahl");
 
   type TabRec = { id: number; url: string; status: string; incognito: boolean; windowId: number; active: boolean };
@@ -5608,7 +5608,7 @@ test("domain produksi analytics.sanghyang.com boleh memanggil ekstensi (manifest
   assert.ok(manifest.host_permissions.includes("https://analytics.sanghyang.com/*"));
   assert.match(read("background.js"), /ALLOWED_APP_ORIGINS = new Set\(\[[^\]]*"https:\/\/analytics\.sanghyang\.com"/);
   assert.match(read("popup.js"), /https:\/\/analytics\.sanghyang\.com/);
-  assert.equal(manifest.version, "1.2.2");
+  assert.equal(manifest.version, "1.2.3");
 });
 
 test("optimasi egress Shared Pooler: POST tanpa scan CompetitorPromotion, invalidasi hanya di akhir/jeda, GET ?lite=1 0 kueri, dan paritas 100% SQL knownPostUrls", async () => {
@@ -7007,8 +7007,2379 @@ test("v1.2.2 TDD anti-false-positive CAPTCHA TikTok & retry muat ulang terbatas 
     "probeTabInteractiveReady wajib mendeteksi modal CAPTCHA sungguhan yang benar-benar terlihat di viewport",
   );
 
-  // 5. Versi ekstensi naik ke 1.2.2 dengan Extension ID tetap
+  // 5. Versi ekstensi naik ke 1.2.3 dengan Extension ID tetap
   const manifestInfo = loadExtensionManifestInfo();
-  assert.equal(manifestInfo.manifest.version, "1.2.2");
+  assert.equal(manifestInfo.manifest.version, "1.2.3");
   assert.equal(manifestInfo.extensionId, "kabomdcpiamnnncoifohknncamcddahl");
+});
+
+test("v1.2.3 TDD pemulihan mode Incognito: sesi login aktif di Incognito langsung jalan, auto-buka jendela normal via windows.create, dan RESUME_SYNC tidak macet", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const { loadExtensionManifestInfo } = await import("../../src/lib/market/extension-zip");
+  const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
+
+  type WinRec = { id: number; incognito: boolean; state?: string; type?: string };
+  type TabRec = { id: number; url: string; status: string; incognito: boolean; windowId: number; active: boolean };
+
+  function makeIncognitoBg(opts: {
+    windows: WinRec[];
+    allowWindowCreate?: boolean;
+    forceWindowCreateIncognito?: boolean;
+    initialBlankThenNavigateMs?: number;
+    fastTimers?: boolean;
+    sessionProbeResult?: () => unknown;
+    onProfileRun?: (tab: TabRec) => unknown;
+    onPostRun?: (tab: TabRec) => unknown;
+  }) {
+    const storage = new Map<string, unknown>();
+    const tabs = new Map<number, TabRec>();
+    const removedWindows: number[] = [];
+    const removedTabs: number[] = [];
+    const createdWindows: Record<string, unknown>[] = [];
+    let nextTabId = 500;
+    let nextWinId = 800;
+    const onUpdatedListeners = new Set<(tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void>();
+
+    const emitUpdated = (tabId: number, info: { status?: string; url?: string }) => {
+      const tab = tabs.get(tabId);
+      if (!tab) return;
+      if (info.status) tab.status = info.status;
+      if (info.url !== undefined) tab.url = info.url;
+      for (const fn of [...onUpdatedListeners]) fn(tabId, info, { ...tab });
+    };
+
+    const windowsApi: Record<string, unknown> = {
+      getAll: async () => opts.windows.map((w) => ({ type: "normal", state: "normal", ...w })),
+      update: async () => ({}),
+      remove: async (winId: number) => {
+        removedWindows.push(winId);
+        const idx = opts.windows.findIndex((w) => w.id === winId);
+        if (idx >= 0) opts.windows.splice(idx, 1);
+      },
+    };
+    if (opts.allowWindowCreate) {
+      windowsApi.create = async (createOpts: { url?: string; incognito?: boolean; focused?: boolean }) => {
+        createdWindows.push(createOpts);
+        const winIncog = opts.forceWindowCreateIncognito ? true : Boolean(createOpts.incognito);
+        const winId = nextWinId++;
+        const win: WinRec = { id: winId, incognito: winIncog, state: "normal", type: "normal" };
+        opts.windows.push(win);
+        const tab: TabRec = {
+          id: nextTabId++,
+          url: opts.initialBlankThenNavigateMs ? "about:blank" : String(createOpts.url || ""),
+          status: "complete",
+          incognito: winIncog,
+          windowId: winId,
+          active: true,
+        };
+        tabs.set(tab.id, tab);
+        if (opts.initialBlankThenNavigateMs) {
+          const targetHref = String(createOpts.url || "");
+          setTimeout(() => emitUpdated(tab.id, { status: "complete", url: targetHref }), opts.initialBlankThenNavigateMs);
+        }
+        return { ...win, tabs: [{ ...tab }] };
+      };
+    }
+
+    const fakeChrome = {
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: storage.get(k) }),
+          set: async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) storage.set(k, v);
+          },
+        },
+      },
+      windows: windowsApi,
+      tabs: {
+        get: async (id: number) => {
+          const t = tabs.get(id);
+          if (!t) throw new Error("No tab");
+          return { ...t };
+        },
+        query: async (q: { windowId?: number }) =>
+          Array.from(tabs.values())
+            .filter((t) => q.windowId === undefined || t.windowId === q.windowId)
+            .map((t) => ({ ...t })),
+        create: async (c: Record<string, unknown>) => {
+          const win = opts.windows.find((w) => w.id === c.windowId) ?? opts.windows[0];
+          const tab: TabRec = {
+            id: nextTabId++,
+            url: String(c.url || ""),
+            status: "complete",
+            incognito: Boolean(win?.incognito),
+            windowId: typeof c.windowId === "number" ? c.windowId : (win?.id ?? 1),
+            active: Boolean(c.active),
+          };
+          tabs.set(tab.id, tab);
+          return { ...tab };
+        },
+        update: async (tabId: number, u: Record<string, unknown>) => {
+          const tab = tabs.get(tabId);
+          if (!tab) throw new Error("No tab");
+          if (typeof u.url === "string") tab.url = u.url;
+          if (typeof u.active === "boolean") tab.active = u.active;
+          tab.status = "complete";
+          return { ...tab };
+        },
+        remove: async (tabId: number) => {
+          removedTabs.push(tabId);
+          tabs.delete(tabId);
+        },
+        onUpdated: {
+          addListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.add(fn),
+          removeListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.delete(fn),
+        },
+      },
+      scripting: {
+        executeScript: async (arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[] }) => {
+          const tab = tabs.get(arg.target.tabId);
+          if (arg.args && arg.args[0] === "__sanghyangRunProfile") {
+            return [
+              {
+                result: opts.onProfileRun
+                  ? opts.onProfileRun(tab!)
+                  : {
+                      challenge: { blocked: false, kind: null, reason: null },
+                      profile: { followers: 1200, posts: 1 },
+                      isLoggedOutNav: false,
+                      items: [
+                        {
+                          sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/IncogOk1/",
+                          postType: "feed",
+                          postedAt: "2026-12-05T08:00:00.000Z",
+                          caption: "Sunset Grill Anyer",
+                          imageUrl: "https://cdninstagram.com/ok1.jpg",
+                          gridLikes: 44,
+                          fromFeedTap: true,
+                        },
+                      ],
+                      scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+                    },
+              },
+            ];
+          }
+          if (arg.args && arg.args[0] === "__sanghyangRunPost") {
+            return [
+              {
+                result: opts.onPostRun
+                  ? opts.onPostRun(tab!)
+                  : {
+                      challenge: { blocked: false, kind: null, reason: null },
+                      post: {
+                        platform: "instagram",
+                        postType: "feed",
+                        sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/IncogOk1/",
+                        postedAt: "2026-12-05T08:00:00.000Z",
+                        caption: "Sunset Grill Anyer",
+                        imageUrl: "https://cdninstagram.com/ok1.jpg",
+                        metrics: { views: null, likes: 44, comments: 2, shares: null },
+                        comments: [],
+                      },
+                    },
+              },
+            ];
+          }
+          if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+            return [{ result: opts.sessionProbeResult ? opts.sessionProbeResult() : { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" } }];
+          }
+          return [{ result: true }];
+        },
+      },
+      runtime: {
+        getManifest: () => ({ version: "1.2.3" }),
+        getURL: (f: string) => `chrome-extension://test/${f}`,
+        onMessageExternal: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+    };
+
+    const sb: Record<string, unknown> = {
+      chrome: fakeChrome,
+      URL,
+      Set,
+      Map,
+      Array,
+      Math,
+      Date,
+      Promise,
+      Error,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      setTimeout:
+        opts.fastTimers === false
+          ? setTimeout
+          : (fn: (...a: unknown[]) => void, ms?: number) => setTimeout(fn, Math.min(Number(ms) || 0, 2)),
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      globalThis: {} as Record<string, unknown>,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(bgSrc, sb);
+    const hooks = sb.__sanghyangBackgroundTestHooks as {
+      pickNonIncognitoWindowId?: () => Promise<number | undefined>;
+      createTabInNewNormalWindow?: (url: string) => Promise<TabRec | null>;
+      probeSocialSessionInTab?: (platform: string, maxWaitMs?: number) => Promise<{ loggedIn: boolean; loggedOut: boolean; signal: string }>;
+      navigateAndWaitComplete: (
+        existingTabId: number | null,
+        targetUrl: string,
+        timeoutMs: number,
+        navOpts?: Record<string, unknown>,
+      ) => Promise<number>;
+      handleCommand: (
+        msg: Record<string, unknown>,
+        origin: string | null,
+        senderTab?: { id?: number; windowId?: number; incognito?: boolean } | null,
+      ) => Promise<Record<string, unknown>>;
+      readState: () => Promise<Record<string, unknown>>;
+    };
+    return { hooks, tabs, createdWindows, removedWindows, removedTabs, emitUpdated };
+  }
+
+  const igTarget = {
+    targetKey: "own:instagram:sunsetgrillsanghyang",
+    targetType: "own",
+    outletKey: "sunset-grill",
+    name: "Sunset Grill",
+    platform: "instagram",
+    handle: "sunsetgrillsanghyang",
+    profileUrl: "https://www.instagram.com/sunsetgrillsanghyang/",
+  };
+
+  // 1. Jika tidak ada jendela normal dan tab Incognito belum login, ekstensi otomatis membuka jendela Chrome biasa via windows.create({ incognito: false })
+  let ranOnNormalTab = false;
+  const hAuto = makeIncognitoBg({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: true,
+    sessionProbeResult: () => ({ loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" }),
+    onProfileRun: (tab) => {
+      if (!tab.incognito) ranOnNormalTab = true;
+      return {
+        challenge: { blocked: false, kind: null, reason: null },
+        profile: { followers: 1200, posts: 1 },
+        isLoggedOutNav: false,
+        items: [
+          {
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/NormalAuto1/",
+            postType: "feed",
+            postedAt: "2026-12-05T08:00:00.000Z",
+            caption: "Auto normal window",
+            imageUrl: "https://cdninstagram.com/auto1.jpg",
+            gridLikes: 20,
+            fromFeedTap: true,
+          },
+        ],
+        scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+      };
+    },
+  });
+  await hAuto.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stAuto = await hAuto.hooks.readState();
+  assert.equal(hAuto.createdWindows.length, 1, "wajib otomatis memanggil chrome.windows.create({ incognito: false }) saat belum ada jendela normal");
+  assert.equal(hAuto.createdWindows[0]?.incognito, false);
+  assert.equal(hAuto.createdWindows[0]?.focused, false);
+  assert.equal(ranOnNormalTab, true, "ekstraktor profil wajib berjalan pada tab jendela normal baru");
+  assert.equal(stAuto.status, "completed", "sinkronisasi wajib selesai tanpa macet di jeda Incognito");
+  assert.equal(stAuto.workerIncognito, false);
+  assert.equal(stAuto.pausedKind, null);
+  assert.ok(Number(stAuto.syncedPostsCount) >= 1);
+
+  // 2. Jika pengguna SUDAH login Instagram/TikTok di dalam mode Incognito, sinkronisasi langsung berjalan tanpa macet dan tanpa membuka jendela ekstra
+  let ranInLoggedInIncog = false;
+  const hLoggedInIncog = makeIncognitoBg({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: true,
+    sessionProbeResult: () => ({ loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" }),
+    onProfileRun: (tab) => {
+      if (tab.incognito) ranInLoggedInIncog = true;
+      return {
+        challenge: { blocked: false, kind: null, reason: null },
+        profile: { followers: 1200, posts: 1 },
+        isLoggedOutNav: false,
+        items: [
+          {
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/IncogLogin1/",
+            postType: "feed",
+            postedAt: "2026-12-05T08:00:00.000Z",
+            caption: "Logged in Incognito",
+            imageUrl: "https://cdninstagram.com/incog1.jpg",
+            gridLikes: 30,
+            fromFeedTap: true,
+          },
+        ],
+        scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+      };
+    },
+  });
+  await hLoggedInIncog.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stLoggedInIncog = await hLoggedInIncog.hooks.readState();
+  assert.equal(hLoggedInIncog.createdWindows.length, 0, "tidak boleh membuka jendela normal tambahan bila tab Incognito sudah login aktif");
+  assert.equal(ranInLoggedInIncog, true, "ekstraktor wajib berjalan langsung di tab Incognito yang sudah login");
+  assert.equal(stLoggedInIncog.status, "completed");
+  assert.equal(stLoggedInIncog.workerIncognito, false);
+  assert.equal(stLoggedInIncog.pausedKind, null);
+
+  // 3a. Pemulihan RESUME_SYNC saat sebelumnya terjeda Incognito (windows.create ditolak kebijakan): pengguna login di tab Incognito lalu klik Lanjutkan
+  let probeLoggedInNow = false;
+  const hResumeLogin = makeIncognitoBg({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: true,
+    forceWindowCreateIncognito: true,
+    sessionProbeResult: () =>
+      probeLoggedInNow
+        ? { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" }
+        : { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" },
+  });
+  await hResumeLogin.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 100));
+  const stPausedPolicy = await hResumeLogin.hooks.readState();
+  assert.equal(stPausedPolicy.status, "needs_human_action", "saat kebijakan memaksa Incognito dan belum login, wajib jeda jujur");
+  assert.equal(stPausedPolicy.pausedKind, "incognito");
+  assert.ok(hResumeLogin.removedWindows.length >= 1, "jendela Incognito paksa yang gagal jadi normal wajib dibersihkan");
+  assert.equal(typeof stPausedPolicy.workerTabId, "number", "tab pekerja lama harus tetap ada agar Buka Tab Verifikasi berfungsi");
+
+  // Pengguna login di tab Incognito lalu menekan Lanjutkan
+  probeLoggedInNow = true;
+  await hResumeLogin.hooks.handleCommand(
+    { type: "RESUME_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stResumedLogin = await hResumeLogin.hooks.readState();
+  assert.equal(stResumedLogin.status, "completed", "RESUME_SYNC setelah login di tab Incognito wajib melanjutkan sampai selesai");
+  assert.equal(stResumedLogin.workerIncognito, false);
+
+  // 3b. Pemulihan RESUME_SYNC saat pengguna membuka jendela Chrome biasa di profil yang sama
+  const resumeWins: WinRec[] = [{ id: 5, incognito: true, state: "normal" }];
+  const hResumeNormal = makeIncognitoBg({
+    windows: resumeWins,
+    allowWindowCreate: false,
+    sessionProbeResult: () => ({ loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" }),
+  });
+  await hResumeNormal.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 100));
+  const stBeforeNormal = await hResumeNormal.hooks.readState();
+  assert.equal(stBeforeNormal.status, "needs_human_action");
+  assert.equal(stBeforeNormal.pausedKind, "incognito");
+
+  // Pengguna membuka jendela Chrome normal (id 20) lalu klik Lanjutkan
+  resumeWins.push({ id: 20, incognito: false, state: "normal" });
+  await hResumeNormal.hooks.handleCommand(
+    { type: "RESUME_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stAfterNormal = await hResumeNormal.hooks.readState();
+  assert.equal(stAfterNormal.status, "completed", "RESUME_SYNC sesudah jendela normal tersedia wajib berpindah tab dan selesai");
+  assert.equal(stAfterNormal.workerIncognito, false);
+
+  // 4. pickNonIncognitoWindowId memilih jendela normal yang tidak diminimalkan terlebih dahulu
+  const hPick = makeIncognitoBg({
+    windows: [
+      { id: 5, incognito: true, state: "normal" },
+      { id: 10, incognito: false, state: "minimized" },
+      { id: 11, incognito: false, state: "normal" },
+    ],
+  });
+  assert.equal(typeof hPick.hooks.pickNonIncognitoWindowId, "function", "pickNonIncognitoWindowId wajib diekspos di test hooks");
+  assert.equal(await hPick.hooks.pickNonIncognitoWindowId!(), 11, "harus mengutamakan jendela normal yang tidak diminimalkan");
+
+  // 5. probeSocialSessionInTab membedakan sesi login vs guest pada DOM Instagram (EN/ID) & TikTok secara akurat
+  assert.equal(typeof hPick.hooks.probeSocialSessionInTab, "function", "probeSocialSessionInTab wajib diekspos di test hooks");
+  const runSessionProbe = async (cfg: {
+    platform: "instagram" | "tiktok";
+    href: string;
+    title?: string;
+    bodyText?: string;
+    cookie?: string;
+    selectors?: Record<string, { innerText?: string; textContent?: string; hidden?: boolean; display?: string }[]>;
+  }) => {
+    const queryAll = (sel: string) => {
+      const out: unknown[] = [];
+      for (const s of sel.split(",").map((x) => x.trim())) {
+        const list = cfg.selectors?.[s];
+        if (list) {
+          for (const item of list) {
+            out.push({
+              innerText: item.innerText ?? "",
+              textContent: item.textContent ?? item.innerText ?? "",
+              hidden: Boolean(item.hidden),
+              style: { display: item.display ?? "block", visibility: "visible", opacity: "1" },
+              getAttribute: () => null,
+            });
+          }
+        }
+      }
+      return out;
+    };
+    const probeSb: Record<string, unknown> = {
+      window: {
+        location: { href: cfg.href },
+        getComputedStyle: (el: { style?: Record<string, string> }) => el?.style ?? { display: "block", visibility: "visible", opacity: "1" },
+      },
+      document: {
+        title: cfg.title ?? "",
+        cookie: cfg.cookie ?? "",
+        body: { innerText: cfg.bodyText ?? "" },
+        querySelector: (sel: string) => queryAll(sel)[0] ?? null,
+        querySelectorAll: queryAll,
+      },
+      Date,
+      Array,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      Promise,
+      setTimeout: (fn: (...a: unknown[]) => void) => setTimeout(fn, 1),
+    };
+    return (await vm.runInNewContext(
+      `(${hPick.hooks.probeSocialSessionInTab!.toString()})(${JSON.stringify(cfg.platform)}, 10)`,
+      probeSb,
+    )) as { loggedIn: boolean; loggedOut: boolean; signal: string };
+  };
+
+  const igGuest = await runSessionProbe({
+    platform: "instagram",
+    href: "https://www.instagram.com/sunsetgrillsanghyang/",
+    bodyText: "Masuk\nDaftar\nTampilkan postingan lainnya dari sunsetgrillsanghyang",
+    selectors: { 'a[href*="/accounts/login"]': [{ innerText: "Masuk" }] },
+  });
+  assert.equal(igGuest.loggedIn, false);
+  assert.equal(igGuest.loggedOut, true);
+
+  const igLoggedIn = await runSessionProbe({
+    platform: "instagram",
+    href: "https://www.instagram.com/sunsetgrillsanghyang/",
+    bodyText: "Sunset Grill Anyer — lihat postingan lainnya di feed kami",
+    selectors: { 'a[href="/direct/inbox/"]': [{ innerText: "Direct" }] },
+  });
+  assert.equal(igLoggedIn.loggedIn, true, "navigasi Direct Instagram wajib dikenali sebagai sesi login aktif");
+  assert.equal(igLoggedIn.loggedOut, false);
+
+  const igCookieOnly = await runSessionProbe({
+    platform: "instagram",
+    href: "https://www.instagram.com/sunsetgrillsanghyang/",
+    cookie: "csrftoken=abc; ds_user_id=77889900",
+    selectors: { main: [{ innerText: "grid" }] },
+  });
+  assert.equal(igCookieOnly.loggedIn, true, "cookie ds_user_id valid + konten main tanpa tombol login wajib dikenali login");
+
+  const igExpiredCookieWithLoginForm = await runSessionProbe({
+    platform: "instagram",
+    href: "https://www.instagram.com/accounts/login/",
+    cookie: "ds_user_id=77889900",
+    selectors: { 'input[name="username"]': [{ innerText: "" }] },
+  });
+  assert.equal(igExpiredCookieWithLoginForm.loggedIn, false, "halaman /accounts/login wajib menolak meski ds_user_id masih tersisa");
+  assert.equal(igExpiredCookieWithLoginForm.loggedOut, true);
+
+  const ttGuest = await runSessionProbe({
+    platform: "tiktok",
+    href: "https://www.tiktok.com/@sunsetgrill.sanghyang",
+    selectors: { "#header-login-button": [{ innerText: "Log in" }] },
+  });
+  assert.equal(ttGuest.loggedIn, false);
+  assert.equal(ttGuest.loggedOut, true);
+
+  const ttLoggedIn = await runSessionProbe({
+    platform: "tiktok",
+    href: "https://www.tiktok.com/@sunsetgrill.sanghyang",
+    selectors: { '[data-e2e="profile-icon"]': [{ innerText: "" }] },
+  });
+  assert.equal(ttLoggedIn.loggedIn, true, "ikon profil TikTok tanpa tombol login wajib dikenali sebagai sesi login aktif");
+  assert.equal(ttLoggedIn.loggedOut, false);
+
+  const tt403 = await runSessionProbe({
+    platform: "tiktok",
+    href: "https://www.tiktok.com/@sunsetgrill.sanghyang",
+    title: "Access Denied",
+    bodyText: "HTTP Error 403 Forbidden",
+  });
+  assert.equal(tt403.loggedIn, false);
+  assert.equal(tt403.loggedOut, true);
+
+  // 5b. navigateAndWaitComplete tidak boleh selesai prematur pada about:blank saat jendela baru baru dibuka
+  const blankWins: WinRec[] = [{ id: 5, incognito: true, state: "normal" }];
+  const hBlank = makeIncognitoBg({
+    windows: blankWins,
+    allowWindowCreate: true,
+    initialBlankThenNavigateMs: 25,
+    fastTimers: false,
+  });
+  const blankTargetUrl = "https://www.instagram.com/sunsetgrillsanghyang/";
+  const resolvedNormalTabId = await hBlank.hooks.navigateAndWaitComplete(null, blankTargetUrl, 500, {
+    createNormalWindow: true,
+  });
+  assert.equal(
+    hBlank.tabs.get(resolvedNormalTabId)?.url,
+    blankTargetUrl,
+    "navigateAndWaitComplete tidak boleh menganggap about:blank sebagai halaman target selesai",
+  );
+
+  // 5c. FOCUS_PAUSED_TAB membuka ulang pausedUrl saat tab pekerja sudah ditutup pengguna
+  const hFocus = makeIncognitoBg({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: false,
+    sessionProbeResult: () => ({ loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" }),
+  });
+  await hFocus.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 100));
+  const stFocusBefore = await hFocus.hooks.readState();
+  const closedWorkerId = Number(stFocusBefore.workerTabId);
+  hFocus.tabs.delete(closedWorkerId);
+  const focusReply = await hFocus.hooks.handleCommand(
+    { type: "FOCUS_PAUSED_TAB" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  assert.equal(focusReply.ok, true);
+  const stFocusAfter = await hFocus.hooks.readState();
+  assert.notEqual(stFocusAfter.workerTabId, closedWorkerId, "FOCUS_PAUSED_TAB wajib membuka ulang tab verifikasi yang terlanjur ditutup");
+  assert.equal(hFocus.tabs.get(Number(stFocusAfter.workerTabId))?.url, igTarget.profileUrl);
+
+  // 6. Versi manifest naik ke 1.2.3 dengan Extension ID tetap kabomdcpiamnnncoifohknncamcddahl
+  const info = loadExtensionManifestInfo();
+  assert.equal(info.manifest.version, "1.2.3");
+  assert.equal(info.extensionId, "kabomdcpiamnnncoifohknncamcddahl");
+});
+
+test("v1.2.3 regresi hardening Incognito: URL tersembunyi tanpa izin tabs, nav-profile tamu TikTok, isVisible ancestor, retry frame-removed, race CANCEL_SYNC, dan sesi Incognito persisten", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
+
+  type WinRec = { id: number; incognito: boolean; state?: string; type?: string };
+  type TabRec = { id: number; url?: string; status: string; incognito: boolean; windowId: number; active: boolean };
+
+  function makeHarness(opts: {
+    windows: WinRec[];
+    allowWindowCreate?: boolean;
+    windowCreateDelayMs?: number;
+    hangWindowCreateTab?: boolean;
+    fastTimers?: boolean;
+    onExecuteScript?: (arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[] }, tab: TabRec | undefined) => unknown;
+    onTabsUpdate?: (tabId: number, u: Record<string, unknown>, tab: TabRec, emit: (id: number, info: { status?: string; url?: string }) => void) => void;
+  }) {
+    const storage = new Map<string, unknown>();
+    const tabs = new Map<number, TabRec>();
+    const removedTabs: number[] = [];
+    const createdWindows: Record<string, unknown>[] = [];
+    let nextTabId = 700;
+    let nextWinId = 900;
+    const onUpdatedListeners = new Set<(tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void>();
+
+    const emitUpdated = (tabId: number, info: { status?: string; url?: string }) => {
+      const tab = tabs.get(tabId);
+      if (!tab) return;
+      if (info.status) tab.status = info.status;
+      if (info.url !== undefined) tab.url = info.url;
+      for (const fn of [...onUpdatedListeners]) fn(tabId, info, { ...tab });
+    };
+
+    const windowsApi: Record<string, unknown> = {
+      getAll: async () => opts.windows.map((w) => ({ type: "normal", state: "normal", ...w })),
+      update: async () => ({}),
+      remove: async (winId: number) => {
+        const idx = opts.windows.findIndex((w) => w.id === winId);
+        if (idx >= 0) opts.windows.splice(idx, 1);
+      },
+    };
+    if (opts.allowWindowCreate) {
+      windowsApi.create = async (createOpts: { url?: string; incognito?: boolean; focused?: boolean }) => {
+        createdWindows.push(createOpts);
+        if (opts.windowCreateDelayMs) {
+          await new Promise((r) => setTimeout(r, opts.windowCreateDelayMs));
+        }
+        const winId = nextWinId++;
+        const win: WinRec = { id: winId, incognito: Boolean(createOpts.incognito), state: "normal", type: "normal" };
+        opts.windows.push(win);
+        const tab: TabRec = {
+          id: nextTabId++,
+          url: opts.hangWindowCreateTab ? undefined : String(createOpts.url || ""),
+          status: opts.hangWindowCreateTab ? "loading" : "complete",
+          incognito: Boolean(createOpts.incognito),
+          windowId: winId,
+          active: true,
+        };
+        tabs.set(tab.id, tab);
+        return { ...win, tabs: [{ ...tab }] };
+      };
+    }
+
+    const fakeChrome = {
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: storage.get(k) }),
+          set: async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) storage.set(k, v);
+          },
+        },
+      },
+      windows: windowsApi,
+      tabs: {
+        get: async (id: number) => {
+          const t = tabs.get(id);
+          if (!t) throw new Error("No tab");
+          return { ...t };
+        },
+        query: async (q: { windowId?: number }) =>
+          Array.from(tabs.values())
+            .filter((t) => q.windowId === undefined || t.windowId === q.windowId)
+            .map((t) => ({ ...t })),
+        create: async (c: Record<string, unknown>) => {
+          const win = opts.windows.find((w) => w.id === c.windowId) ?? opts.windows[0];
+          const tab: TabRec = {
+            id: nextTabId++,
+            url: String(c.url || ""),
+            status: "complete",
+            incognito: Boolean(win?.incognito),
+            windowId: typeof c.windowId === "number" ? c.windowId : (win?.id ?? 1),
+            active: Boolean(c.active),
+          };
+          tabs.set(tab.id, tab);
+          return { ...tab };
+        },
+        update: async (tabId: number, u: Record<string, unknown>) => {
+          const tab = tabs.get(tabId);
+          if (!tab) throw new Error("No tab");
+          if (opts.onTabsUpdate) {
+            opts.onTabsUpdate(tabId, u, tab, emitUpdated);
+            return { ...tab };
+          }
+          if (opts.hangWindowCreateTab && !tab.incognito) {
+            tab.status = "loading";
+            return { ...tab };
+          }
+          if (typeof u.url === "string") tab.url = u.url;
+          if (typeof u.active === "boolean") tab.active = u.active;
+          tab.status = "complete";
+          return { ...tab };
+        },
+        remove: async (tabId: number) => {
+          removedTabs.push(tabId);
+          tabs.delete(tabId);
+        },
+        onUpdated: {
+          addListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.add(fn),
+          removeListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.delete(fn),
+        },
+      },
+      scripting: {
+        executeScript: async (arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[] }) => {
+          const tab = tabs.get(arg.target.tabId);
+          if (opts.onExecuteScript) {
+            const val = await opts.onExecuteScript(arg, tab);
+            return [{ result: val }];
+          }
+          return [{ result: true }];
+        },
+      },
+      runtime: {
+        getManifest: () => ({ version: "1.2.3" }),
+        getURL: (f: string) => `chrome-extension://test/${f}`,
+        onMessageExternal: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+    };
+
+    const sb: Record<string, unknown> = {
+      chrome: fakeChrome,
+      URL,
+      Set,
+      Map,
+      Array,
+      Math,
+      Date,
+      Promise,
+      Error,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      JSON,
+      setTimeout:
+        opts.fastTimers === false
+          ? setTimeout
+          : (fn: (...a: unknown[]) => void, ms?: number) => setTimeout(fn, Math.min(Number(ms) || 0, 2)),
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      globalThis: {} as Record<string, unknown>,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(bgSrc, sb);
+    const hooks = sb.__sanghyangBackgroundTestHooks as {
+      probeSocialSessionInTab: (platform: string, maxWaitMs?: number) => Promise<{ loggedIn: boolean; loggedOut: boolean; signal: string }>;
+      checkIncognitoTabLoggedIn: (tabId: number, platform: string, maxWaitMs?: number) => Promise<{ loggedIn: boolean; loggedOut: boolean; signal: string }>;
+      navigateAndWaitComplete: (existingTabId: number | null, targetUrl: string, timeoutMs: number, navOpts?: Record<string, unknown>) => Promise<number>;
+      handleCommand: (msg: Record<string, unknown>, origin: string | null, senderTab?: { id?: number; windowId?: number; incognito?: boolean } | null) => Promise<Record<string, unknown>>;
+      readState: () => Promise<Record<string, unknown>>;
+    };
+    return { hooks, tabs, removedTabs, createdWindows, emitUpdated };
+  }
+
+  // 1. navigateAndWaitComplete tidak boleh hang pada chrome-error:// / redirect luar host_permissions (tab.url === undefined setelah loading -> complete)
+  const hUnpermitted = makeHarness({
+    windows: [{ id: 10, incognito: false, state: "normal" }],
+    fastTimers: false,
+    onTabsUpdate: (tabId, _u, tab, emit) => {
+      tab.url = undefined;
+      tab.status = "loading";
+      setTimeout(() => emit(tabId, { status: "loading" }), 10);
+      setTimeout(() => emit(tabId, { status: "complete" }), 25);
+    },
+  });
+  hUnpermitted.tabs.set(701, {
+    id: 701,
+    url: "https://www.instagram.com/sanghyangresort/",
+    status: "complete",
+    incognito: false,
+    windowId: 10,
+    active: true,
+  });
+  const unpermittedDoneId = await hUnpermitted.hooks.navigateAndWaitComplete(
+    701,
+    "https://www.instagram.com/sunsetgrillsanghyang/",
+    400,
+    {},
+  );
+  assert.equal(
+    unpermittedDoneId,
+    701,
+    "navigasi yang selesai di origin luar host_permissions (tab.url undefined pasca loading->complete) wajib langsung selesai tanpa timeout",
+  );
+
+  // 2. probeSocialSessionInTab hardening: TikTok nav-profile tamu href="/@", rehydration user, hidden ancestor, dan hidden login link IG
+  const runProbe = async (cfg: {
+    platform: "instagram" | "tiktok";
+    href: string;
+    title?: string;
+    bodyText?: string;
+    cookie?: string;
+    rehydrationJson?: string;
+    selectors?: Record<
+      string,
+      {
+        innerText?: string;
+        textContent?: string;
+        hidden?: boolean;
+        display?: string;
+        href?: string;
+        parentDisplay?: string;
+        parentHidden?: boolean;
+        rect?: { width: number; height: number };
+      }[]
+    >;
+  }) => {
+    const queryAll = (sel: string) => {
+      const out: unknown[] = [];
+      for (const s of sel.split(",").map((x) => x.trim())) {
+        const list = cfg.selectors?.[s];
+        if (list) {
+          for (const item of list) {
+            const parent =
+              item.parentDisplay || item.parentHidden
+                ? {
+                    hidden: Boolean(item.parentHidden),
+                    style: { display: item.parentDisplay ?? "block", visibility: "visible", opacity: "1" },
+                    getAttribute: () => null,
+                    parentElement: null,
+                  }
+                : null;
+            out.push({
+              innerText: item.innerText ?? "",
+              textContent: item.textContent ?? item.innerText ?? "",
+              hidden: Boolean(item.hidden),
+              style: { display: item.display ?? "block", visibility: "visible", opacity: "1" },
+              parentElement: parent,
+              getAttribute: (name: string) => (name === "href" && item.href !== undefined ? item.href : null),
+              ...(item.rect ? { getBoundingClientRect: () => item.rect } : {}),
+            });
+          }
+        }
+      }
+      return out;
+    };
+    const probeSb: Record<string, unknown> = {
+      window: {
+        location: { href: cfg.href },
+        getComputedStyle: (el: { style?: Record<string, string> }) => el?.style ?? { display: "block", visibility: "visible", opacity: "1" },
+      },
+      document: {
+        title: cfg.title ?? "",
+        cookie: cfg.cookie ?? "",
+        body: { innerText: cfg.bodyText ?? "" },
+        getElementById: (id: string) =>
+          id === "__UNIVERSAL_DATA_FOR_REHYDRATION__" && cfg.rehydrationJson ? { textContent: cfg.rehydrationJson } : null,
+        querySelector: (sel: string) => queryAll(sel)[0] ?? null,
+        querySelectorAll: queryAll,
+      },
+      Date,
+      Array,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      JSON,
+      Promise,
+      setTimeout: (fn: (...a: unknown[]) => void) => setTimeout(fn, 1),
+    };
+    return (await vm.runInNewContext(
+      `(${hUnpermitted.hooks.probeSocialSessionInTab.toString()})(${JSON.stringify(cfg.platform)}, 10)`,
+      probeSb,
+    )) as { loggedIn: boolean; loggedOut: boolean; signal: string };
+  };
+
+  // 2a. TikTok tamu dengan [data-e2e="nav-profile" href="/@"] (tanpa #header-login-button) TIDAK boleh false-positive login
+  const ttGuestNavProfile = await runProbe({
+    platform: "tiktok",
+    href: "https://www.tiktok.com/@sanghyangsparesort",
+    rehydrationJson: JSON.stringify({ __DEFAULT_SCOPE__: { "webapp.app-context": { user: null } } }),
+    selectors: { '[data-e2e="nav-profile"]': [{ href: "/@", innerText: "Profile" }] },
+  });
+  assert.equal(ttGuestNavProfile.loggedIn, false, "nav-profile tamu href='/@' tidak boleh dianggap login");
+  assert.equal(ttGuestNavProfile.loggedOut, true);
+
+  // 2b. TikTok login aktif terbaca lewat __UNIVERSAL_DATA_FOR_REHYDRATION__ webapp.app-context.user
+  const ttLoggedInRehydration = await runProbe({
+    platform: "tiktok",
+    href: "https://www.tiktok.com/@logindesign",
+    rehydrationJson: JSON.stringify({
+      __DEFAULT_SCOPE__: { "webapp.app-context": { user: { uid: "7123456789012345678", uniqueId: "sanghyang" } } },
+    }),
+  });
+  assert.equal(ttLoggedInRehydration.loggedIn, true, "rehydration user.uid TikTok wajib dikenali sebagai login aktif");
+  assert.equal(ttLoggedInRehydration.signal, "tt_rehydration_user");
+
+  // 2c. TikTok login aktif dengan [data-e2e="nav-profile" href="/@sanghyangsparesort"] dikenali login
+  const ttNamedProfile = await runProbe({
+    platform: "tiktok",
+    href: "https://www.tiktok.com/@sanghyangsparesort",
+    selectors: { '[data-e2e="nav-profile"]': [{ href: "/@sanghyangsparesort", innerText: "Profile" }] },
+  });
+  assert.equal(ttNamedProfile.loggedIn, true, "nav-profile dengan handle nyata wajib dikenali login");
+
+  // 2d. Instagram login dengan <a href="/accounts/login"> tersembunyi di ancestor display:none & tombol login 0x0 tetap dikenali login
+  const igHiddenLoginLink = await runProbe({
+    platform: "instagram",
+    href: "https://www.instagram.com/sunsetgrillsanghyang/",
+    selectors: {
+      'a[href*="/accounts/login"]': [{ innerText: "Log in", parentDisplay: "none" }],
+      'header button': [{ innerText: "Log in", rect: { width: 0, height: 0 } }],
+      'a[href="/direct/inbox/"]': [{ innerText: "Direct", rect: { width: 24, height: 24 } }],
+    },
+  });
+  assert.equal(igHiddenLoginLink.loggedIn, true, "tautan/tombol login tersembunyi tidak boleh menimpa navigasi Direct yang terlihat");
+  assert.equal(igHiddenLoginLink.loggedOut, false);
+
+  // 3. checkIncognitoTabLoggedIn retry 1x saat executeScript melempar "Frame with ID 0 was removed."
+  let probeAttempts = 0;
+  const hRetryFrame = makeHarness({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    onExecuteScript: (arg) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        probeAttempts++;
+        if (probeAttempts === 1) throw new Error("Frame with ID 0 was removed.");
+        return { loggedIn: true, loggedOut: false, signal: "tt_rehydration_user" };
+      }
+      return true;
+    },
+  });
+  hRetryFrame.tabs.set(710, {
+    id: 710,
+    url: "https://www.tiktok.com/@sanghyangsparesort",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: false,
+  });
+  const retryProbeRes = await hRetryFrame.hooks.checkIncognitoTabLoggedIn(710, "tiktok", 10);
+  assert.equal(probeAttempts, 2, "wajib mengulang probe 1x saat frame TikTok sempat terganti saat navigasi");
+  assert.equal(retryProbeRes.loggedIn, true);
+
+  // 3b. checkIncognitoTabLoggedIn retry 1x saat executeScript mengembalikan null (interstitial reload di tengah async executeScript MV3)
+  let nullProbeAttempts = 0;
+  const hRetryNull = makeHarness({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    onExecuteScript: (arg) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        nullProbeAttempts++;
+        if (nullProbeAttempts === 1) return null;
+        return { loggedIn: true, loggedOut: false, signal: "tt_logged_in_nav" };
+      }
+      return true;
+    },
+  });
+  hRetryNull.tabs.set(711, {
+    id: 711,
+    url: "https://www.tiktok.com/@sanghyangsparesort",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: false,
+  });
+  const retryNullRes = await hRetryNull.hooks.checkIncognitoTabLoggedIn(711, "tiktok", 10);
+  assert.equal(nullProbeAttempts, 2, "wajib mengulang probe 1x saat Chrome MV3 mengembalikan result null akibat reload interstitial");
+  assert.equal(retryNullRes.loggedIn, true);
+
+  // 4. CANCEL_SYNC saat upgrade createNormalWindow sedang berjalan tidak boleh membangkitkan status needs_human_action atau membocorkan tab baru
+  const igTarget = {
+    targetKey: "own:instagram:sunsetgrillsanghyang",
+    targetType: "own",
+    outletKey: "sunset-grill",
+    name: "Sunset Grill",
+    platform: "instagram",
+    handle: "sunsetgrillsanghyang",
+    profileUrl: "https://www.instagram.com/sunsetgrillsanghyang/",
+  };
+  const hCancelRace = makeHarness({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: true,
+    windowCreateDelayMs: 60,
+    fastTimers: false,
+    onExecuteScript: (arg) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        return { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      return true;
+    },
+  });
+  await hCancelRace.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  await hCancelRace.hooks.handleCommand(
+    { type: "CANCEL_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stCancelled = await hCancelRace.hooks.readState();
+  assert.equal(stCancelled.status, "cancelled", "CANCEL_SYNC saat upgrade jendela normal tidak boleh berubah kembali jadi needs_human_action");
+  assert.equal(hCancelRace.tabs.size, 0, "tab jendela normal yang terlanjur terbuka saat CANCEL_SYNC wajib ditutup bersih");
+
+  // 5. Timeout saat navigasi createNormalWindow wajib menutup tab baru yang bocor dan tidak meninggalkan jendela yatim
+  const hUpgradeTimeout = makeHarness({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: true,
+    hangWindowCreateTab: true,
+    fastTimers: true,
+    onExecuteScript: (arg) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        return { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      return true;
+    },
+  });
+  await hUpgradeTimeout.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const stUpgradeTimeout = await hUpgradeTimeout.hooks.readState();
+  assert.equal(stUpgradeTimeout.status, "needs_human_action");
+  assert.equal(stUpgradeTimeout.pausedKind, "incognito");
+  assert.ok(hUpgradeTimeout.removedTabs.length >= 1, "tab jendela normal yang timeout saat upgrade wajib ditutup agar tidak bocor");
+  assert.match(String(stUpgradeTimeout.pausedReason || ""), /batas waktu/i);
+
+  // 6. Sesi Incognito terverifikasi tidak tergusur saat pengguna membuka jendela normal baru di tengah sinkronisasi,
+  //    namun tetap otomatis pindah ke jendela normal bila target platform berikutnya (TikTok) belum login di Incognito.
+  const stickyWins: WinRec[] = [{ id: 5, incognito: true, state: "normal" }];
+  const targetTabIncogLog: { target: string; incognito: boolean }[] = [];
+  const ttTarget = {
+    targetKey: "own:tiktok:sanghyangsparesort",
+    targetType: "own",
+    outletKey: "resort",
+    name: "Akun induk (TikTok)",
+    platform: "tiktok",
+    handle: "sanghyangsparesort",
+    profileUrl: "https://www.tiktok.com/@sanghyangsparesort",
+  };
+  const hSticky = makeHarness({
+    windows: stickyWins,
+    allowWindowCreate: false,
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        const plat = arg.args?.[0];
+        if (plat === "instagram") return { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" };
+        return { loggedIn: false, loggedOut: true, signal: "tt_logged_out_ui" };
+      }
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        const callArgs = Array.isArray(arg.args[1]) ? (arg.args[1] as unknown[]) : [];
+        const plat = callArgs[0];
+        // Simulasikan pengguna membuka jendela normal di tengah sinkronisasi sesudah target IG pertama terverifikasi
+        if (plat === "instagram" && stickyWins.length === 1) {
+          stickyWins.push({ id: 20, incognito: false, state: "normal" });
+        }
+        targetTabIncogLog.push({ target: String(plat), incognito: Boolean(tab?.incognito) });
+        const postUrl =
+          plat === "tiktok"
+            ? "https://www.tiktok.com/@sanghyangsparesort/video/7441122334455667788"
+            : "https://www.instagram.com/sunsetgrillsanghyang/p/Sticky1/";
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          profile: { followers: 1000, posts: 1 },
+          isLoggedOutNav: false,
+          items: [
+            {
+              sourceUrl: postUrl,
+              postType: plat === "tiktok" ? "tiktok_video" : "feed",
+              postedAt: "2026-12-05T08:00:00.000Z",
+              caption: "Sticky test",
+              imageUrl: "https://cdninstagram.com/s1.jpg",
+              gridViews: 100,
+              gridLikes: 10,
+              fromFeedTap: true,
+            },
+          ],
+          scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+        };
+      }
+      if (arg.args?.[0] === "__sanghyangRunPost") {
+        const callArgs = Array.isArray(arg.args[1]) ? (arg.args[1] as unknown[]) : [];
+        const plat = callArgs[0];
+        targetTabIncogLog.push({ target: `${String(plat)}_detail`, incognito: Boolean(tab?.incognito) });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: plat,
+            postType: plat === "tiktok" ? "tiktok_video" : "feed",
+            sourceUrl: callArgs[1],
+            postedAt: "2026-12-05T08:00:00.000Z",
+            caption: "Sticky test",
+            imageUrl: "https://cdninstagram.com/s1.jpg",
+            metrics: { views: 100, likes: 10, comments: 1, shares: 0 },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  await hSticky.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget, ttTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 200));
+  const stSticky = await hSticky.hooks.readState();
+  assert.equal(stSticky.status, "completed", "sinkronisasi 2 platform wajib selesai penuh");
+  assert.equal(
+    targetTabIncogLog.find((x) => x.target === "instagram_detail")?.incognito,
+    true,
+    "detail IG dalam sesi Incognito terverifikasi tidak boleh tergusur meski jendela normal dibuka di tengah jalan",
+  );
+  assert.equal(
+    targetTabIncogLog.find((x) => x.target === "tiktok")?.incognito,
+    false,
+    "target TikTok yang belum login di Incognito wajib otomatis beralih ke jendela normal yang tersedia",
+  );
+});
+
+test("v1.2.3 regresi lanjutan: RESUME_SYNC tidak menggusur tab Incognito yang sudah login saat jendela normal ada, dan runExtractorOnTab memakai batas segmen /login", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
+
+  type WinRec = { id: number; incognito: boolean; state?: string; type?: string };
+  type TabRec = { id: number; url?: string; status: string; incognito: boolean; windowId: number; active: boolean };
+
+  function makeResumeHarness(opts: {
+    windows: WinRec[];
+    allowWindowCreate?: boolean;
+    onExecuteScript?: (arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[] }, tab: TabRec | undefined) => unknown;
+  }) {
+    const storage = new Map<string, unknown>();
+    const tabs = new Map<number, TabRec>();
+    const createdTabs: TabRec[] = [];
+    const removedTabs: number[] = [];
+    let nextTabId = 800;
+    const onUpdatedListeners = new Set<(tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void>();
+
+    const windowsApi: Record<string, unknown> = {
+      getAll: async () => opts.windows.map((w) => ({ type: "normal", state: "normal", ...w })),
+      update: async () => ({}),
+      remove: async (winId: number) => {
+        const idx = opts.windows.findIndex((w) => w.id === winId);
+        if (idx >= 0) opts.windows.splice(idx, 1);
+      },
+    };
+
+    const fakeChrome = {
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: storage.get(k) }),
+          set: async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) storage.set(k, v);
+          },
+        },
+      },
+      windows: windowsApi,
+      tabs: {
+        get: async (id: number) => {
+          const t = tabs.get(id);
+          if (!t) throw new Error("No tab");
+          return { ...t };
+        },
+        query: async (q: { windowId?: number }) =>
+          Array.from(tabs.values())
+            .filter((t) => q.windowId === undefined || t.windowId === q.windowId)
+            .map((t) => ({ ...t })),
+        create: async (c: Record<string, unknown>) => {
+          const win = opts.windows.find((w) => w.id === c.windowId) ?? opts.windows[0];
+          const tab: TabRec = {
+            id: nextTabId++,
+            url: String(c.url || ""),
+            status: "complete",
+            incognito: Boolean(win?.incognito),
+            windowId: typeof c.windowId === "number" ? c.windowId : (win?.id ?? 1),
+            active: Boolean(c.active),
+          };
+          tabs.set(tab.id, tab);
+          createdTabs.push({ ...tab });
+          return { ...tab };
+        },
+        update: async (tabId: number, u: Record<string, unknown>) => {
+          const tab = tabs.get(tabId);
+          if (!tab) throw new Error("No tab");
+          if (typeof u.url === "string") tab.url = u.url;
+          if (typeof u.active === "boolean") tab.active = u.active;
+          tab.status = "complete";
+          return { ...tab };
+        },
+        remove: async (tabId: number) => {
+          removedTabs.push(tabId);
+          tabs.delete(tabId);
+        },
+        onUpdated: {
+          addListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.add(fn),
+          removeListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.delete(fn),
+        },
+      },
+      scripting: {
+        executeScript: async (arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[] }) => {
+          const tab = tabs.get(arg.target.tabId);
+          if (opts.onExecuteScript) {
+            const val = await opts.onExecuteScript(arg, tab);
+            return [{ result: val }];
+          }
+          return [{ result: true }];
+        },
+      },
+      runtime: {
+        getManifest: () => ({ version: "1.2.3" }),
+        getURL: (f: string) => `chrome-extension://test/${f}`,
+        onMessageExternal: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+    };
+
+    const sb: Record<string, unknown> = {
+      chrome: fakeChrome,
+      URL,
+      Set,
+      Map,
+      Array,
+      Math,
+      Date,
+      Promise,
+      Error,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      JSON,
+      setTimeout: (fn: (...a: unknown[]) => void, ms?: number) => setTimeout(fn, Math.min(Number(ms) || 0, 2)),
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      globalThis: {} as Record<string, unknown>,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(bgSrc, sb);
+    const hooks = sb.__sanghyangBackgroundTestHooks as {
+      checkIncognitoTabLoggedIn: (tabId: number, platform: string, maxWaitMs?: number) => Promise<{ loggedIn: boolean; loggedOut: boolean; signal: string }>;
+      isLoginRedirectUrl?: (rawUrl: string) => boolean;
+      runExtractorOnTab?: (tabId: number, fnName: string, args: unknown[]) => Promise<{ challenge?: { blocked?: boolean; kind?: string; reason?: string }; items?: unknown[]; post?: unknown } | null>;
+      handleCommand: (msg: Record<string, unknown>, origin: string | null, senderTab?: { id?: number; windowId?: number; incognito?: boolean } | null) => Promise<Record<string, unknown>>;
+      readState: () => Promise<Record<string, unknown>>;
+      writeState: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    };
+    return { hooks, tabs, createdTabs, removedTabs };
+  }
+
+  const igTarget = {
+    targetKey: "own:instagram:sunsetgrillsanghyang",
+    targetType: "own",
+    outletKey: "sunset-grill",
+    name: "Sunset Grill",
+    platform: "instagram",
+    handle: "sunsetgrillsanghyang",
+    profileUrl: "https://www.instagram.com/sunsetgrillsanghyang/",
+  };
+
+  // 1a. Pengguna jeda Incognito, login di tab Incognito tersebut sementara jendela Chrome normal (kosong/belum login)
+  //     juga terbuka, lalu klik RESUME_SYNC -> tab Incognito wajib dipertahankan, tidak digusur ke jendela normal.
+  const wins1a: WinRec[] = [{ id: 5, incognito: true, state: "normal" }];
+  let loggedIn1a = false;
+  const execLog1a: { phase: string; tabId: number; incognito: boolean; windowId: number }[] = [];
+  const h1a = makeResumeHarness({
+    windows: wins1a,
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        if (tab?.incognito && loggedIn1a) {
+          return { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" };
+        }
+        return { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        execLog1a.push({
+          phase: "profile",
+          tabId: Number(tab?.id),
+          incognito: Boolean(tab?.incognito),
+          windowId: Number(tab?.windowId),
+        });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          profile: { followers: 500, posts: 1 },
+          isLoggedOutNav: false,
+          items: [
+            {
+              sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/ResumeIncog1/",
+              postType: "feed",
+              postedAt: "2026-12-06T08:00:00.000Z",
+              caption: "Resume Incognito test",
+              imageUrl: "https://cdninstagram.com/r1.jpg",
+              gridLikes: 15,
+              fromFeedTap: true,
+            },
+          ],
+          scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+        };
+      }
+      if (arg.args?.[0] === "__sanghyangRunPost") {
+        execLog1a.push({
+          phase: "detail",
+          tabId: Number(tab?.id),
+          incognito: Boolean(tab?.incognito),
+          windowId: Number(tab?.windowId),
+        });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "instagram",
+            postType: "feed",
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/ResumeIncog1/",
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "Resume Incognito test",
+            imageUrl: "https://cdninstagram.com/r1.jpg",
+            metrics: { views: null, likes: 15, comments: 2, shares: null },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+
+  await h1a.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  const stPaused1a = await h1a.hooks.readState();
+  assert.equal(stPaused1a.status, "needs_human_action");
+  assert.equal(stPaused1a.pausedKind, "incognito");
+  const pausedIncogTabId = Number(stPaused1a.workerTabId);
+  assert.equal(h1a.tabs.get(pausedIncogTabId)?.incognito, true);
+
+  // Jendela Chrome biasa tersedia (misal kosong/belum login), tetapi pengguna login di tab Incognito yang dijeda
+  wins1a.push({ id: 20, incognito: false, state: "normal" });
+  loggedIn1a = true;
+
+  await h1a.hooks.handleCommand(
+    { type: "RESUME_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 150));
+  const stDone1a = await h1a.hooks.readState();
+  assert.equal(stDone1a.status, "completed", "RESUME_SYNC setelah login di tab Incognito wajib selesai penuh");
+  assert.equal(stDone1a.workerIncognito, false);
+  assert.equal(
+    h1a.createdTabs.filter((t) => !t.incognito).length,
+    0,
+    "tab Incognito yang sudah login tidak boleh digusur atau membuat tab baru di jendela biasa",
+  );
+  assert.ok(execLog1a.length >= 2, "ekstraksi profil dan detail wajib berjalan");
+  assert.equal(
+    execLog1a.every((e) => e.tabId === pausedIncogTabId && e.incognito === true && e.windowId === 5),
+    true,
+    "seluruh ekstraksi pasca RESUME_SYNC wajib tetap berjalan di tab Incognito tempat pengguna login",
+  );
+
+  // 1b. Variasi: setelah login di tab Incognito, Instagram mengarahkan tab ke beranda (https://www.instagram.com/)
+  //     sementara jendela normal terbuka -> RESUME_SYNC tetap mempertahankan tab Incognito & menavigasikannya ke profil target.
+  const wins1b: WinRec[] = [{ id: 5, incognito: true, state: "normal" }];
+  let loggedIn1b = false;
+  const execLog1b: { phase: string; tabId: number; incognito: boolean }[] = [];
+  const h1b = makeResumeHarness({
+    windows: wins1b,
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        return tab?.incognito && loggedIn1b
+          ? { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" }
+          : { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        execLog1b.push({ phase: "profile", tabId: Number(tab?.id), incognito: Boolean(tab?.incognito) });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          profile: { followers: 500, posts: 1 },
+          isLoggedOutNav: false,
+          items: [
+            {
+              sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/ResumeHome1/",
+              postType: "feed",
+              postedAt: "2026-12-06T08:00:00.000Z",
+              caption: "Resume Home test",
+              imageUrl: "https://cdninstagram.com/r2.jpg",
+              gridLikes: 20,
+              fromFeedTap: true,
+            },
+          ],
+          scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+        };
+      }
+      if (arg.args?.[0] === "__sanghyangRunPost") {
+        execLog1b.push({ phase: "detail", tabId: Number(tab?.id), incognito: Boolean(tab?.incognito) });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "instagram",
+            postType: "feed",
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/ResumeHome1/",
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "Resume Home test",
+            imageUrl: "https://cdninstagram.com/r2.jpg",
+            metrics: { views: null, likes: 20, comments: 0, shares: null },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+
+  await h1b.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  const stPaused1b = await h1b.hooks.readState();
+  const pausedTab1b = Number(stPaused1b.workerTabId);
+  h1b.tabs.get(pausedTab1b)!.url = "https://www.instagram.com/";
+  wins1b.push({ id: 20, incognito: false, state: "normal" });
+  loggedIn1b = true;
+
+  await h1b.hooks.handleCommand(
+    { type: "RESUME_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 150));
+  const stDone1b = await h1b.hooks.readState();
+  assert.equal(stDone1b.status, "completed");
+  assert.equal(h1b.createdTabs.filter((t) => !t.incognito).length, 0, "tab Incognito di beranda IG yang sudah login tidak boleh digusur");
+  assert.equal(execLog1b.every((e) => e.tabId === pausedTab1b && e.incognito === true), true);
+
+  // 1c. Kontras: jika tab Incognito tetap belum login dan pengguna membuka jendela biasa, RESUME_SYNC tetap pindah ke jendela biasa.
+  const wins1c: WinRec[] = [{ id: 5, incognito: true, state: "normal" }];
+  const execLog1c: { tabId: number; incognito: boolean; windowId: number }[] = [];
+  const h1c = makeResumeHarness({
+    windows: wins1c,
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        return { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.[0] === "__sanghyangRunProfile") {
+        execLog1c.push({ tabId: Number(tab?.id), incognito: Boolean(tab?.incognito), windowId: Number(tab?.windowId) });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          profile: { followers: 500, posts: 1 },
+          isLoggedOutNav: false,
+          items: [
+            {
+              sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/ResumeNormal1/",
+              postType: "feed",
+              postedAt: "2026-12-06T08:00:00.000Z",
+              caption: "Normal switch test",
+              imageUrl: "https://cdninstagram.com/r3.jpg",
+              gridLikes: 10,
+              fromFeedTap: true,
+            },
+          ],
+          scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+        };
+      }
+      if (arg.args?.[0] === "__sanghyangRunPost") {
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "instagram",
+            postType: "feed",
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/ResumeNormal1/",
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "Normal switch test",
+            imageUrl: "https://cdninstagram.com/r3.jpg",
+            metrics: { views: null, likes: 10, comments: 0, shares: null },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  await h1c.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  wins1c.push({ id: 20, incognito: false, state: "normal" });
+  await h1c.hooks.handleCommand(
+    { type: "RESUME_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 150));
+  const stDone1c = await h1c.hooks.readState();
+  assert.equal(stDone1c.status, "completed");
+  assert.equal(execLog1c.some((e) => e.incognito === false && e.windowId === 20), true, "tab Incognito yang belum login tetap berpindah ke jendela normal");
+
+  // 1d. checkIncognitoTabLoggedIn tidak membuang waktu mem-probe tab Instagram saat platform target adalah TikTok.
+  let probeCallsMismatch = 0;
+  const hMismatch = makeResumeHarness({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    onExecuteScript: () => {
+      probeCallsMismatch++;
+      return { loggedIn: true, loggedOut: false, signal: "should_not_run" };
+    },
+  });
+  hMismatch.tabs.set(850, {
+    id: 850,
+    url: "https://www.instagram.com/sunsetgrillsanghyang/",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: false,
+  });
+  const mismatchRes = await hMismatch.hooks.checkIncognitoTabLoggedIn(850, "tiktok", 5000);
+  assert.equal(mismatchRes.loggedIn, false);
+  assert.equal(mismatchRes.loggedOut, false);
+  assert.equal(mismatchRes.signal, "platform_mismatch");
+  assert.equal(probeCallsMismatch, 0, "tab dengan host platform berbeda tidak boleh di-probe executeScript");
+
+  // 1e. CANCEL_SYNC tepat saat probe pra-navigasi Incognito berjalan pada RESUME_SYNC tidak boleh lanjut navigasi.
+  const wins1e: WinRec[] = [
+    { id: 5, incognito: true, state: "normal" },
+    { id: 20, incognito: false, state: "normal" },
+  ];
+  let resumeProfileRan1e = false;
+  let resolveSlowProbe1e: (() => void) | null = null;
+  const h1e = makeResumeHarness({
+    windows: wins1e,
+    onExecuteScript: async (arg) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        await new Promise<void>((resolve) => {
+          resolveSlowProbe1e = resolve;
+        });
+        return { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunProfile") {
+        resumeProfileRan1e = true;
+      }
+      return true;
+    },
+  });
+  h1e.tabs.set(860, {
+    id: 860,
+    url: "https://www.instagram.com/sunsetgrillsanghyang/",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: true,
+  });
+  await h1e.hooks.writeState({
+    status: "needs_human_action",
+    pausedKind: "incognito",
+    workerTabId: 860,
+    workerIncognito: true,
+    verifiedIncognitoSession: false,
+    targets: [igTarget],
+    targetIndex: 0,
+    runStartedAt: "2026-12-07T08:00:00.000Z",
+    maxPostsPerTarget: 0,
+  });
+  await h1e.hooks.handleCommand(
+    { type: "RESUME_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  await h1e.hooks.handleCommand(
+    { type: "CANCEL_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  if (resolveSlowProbe1e) (resolveSlowProbe1e as () => void)();
+  await new Promise((r) => setTimeout(r, 60));
+  const st1e = await h1e.hooks.readState();
+  assert.equal(st1e.status, "cancelled", "CANCEL_SYNC selama pre-nav probe wajib tetap cancelled");
+  assert.equal(resumeProfileRan1e, false, "ekstraktor profil tidak boleh jalan sesudah CANCEL_SYNC");
+
+  // 1f. RESUME_SYNC pada fase details di tab Incognito yang baru login saat jendela normal ada juga mempertahankan tab Incognito.
+  const wins1f: WinRec[] = [
+    { id: 5, incognito: true, state: "normal" },
+    { id: 20, incognito: false, state: "normal" },
+  ];
+  const detailExec1f: { tabId: number; incognito: boolean }[] = [];
+  const h1f = makeResumeHarness({
+    windows: wins1f,
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        return tab?.incognito
+          ? { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" }
+          : { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunPost") {
+        detailExec1f.push({ tabId: Number(tab?.id), incognito: Boolean(tab?.incognito) });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "instagram",
+            postType: "feed",
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/DetailIncog1/",
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "Detail Incognito test",
+            imageUrl: "https://cdninstagram.com/d1.jpg",
+            metrics: { views: null, likes: 12, comments: 1, shares: null },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  h1f.tabs.set(870, {
+    id: 870,
+    url: "https://www.instagram.com/sunsetgrillsanghyang/p/DetailIncog1/",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: true,
+  });
+  await h1f.hooks.writeState({
+    status: "needs_human_action",
+    pausedKind: "login",
+    workerTabId: 870,
+    workerIncognito: true,
+    verifiedIncognitoSession: false,
+    targets: [igTarget],
+    targetIndex: 0,
+    currentTargetItems: [
+      {
+        sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/DetailIncog1/",
+        postType: "feed",
+        postedAt: "2026-12-06T08:00:00.000Z",
+        caption: "Detail Incognito test",
+        imageUrl: "https://cdninstagram.com/d1.jpg",
+        gridLikes: 12,
+      },
+    ],
+    currentItemIndex: 0,
+    runStartedAt: "2026-12-07T08:05:00.000Z",
+    maxPostsPerTarget: 0,
+  });
+  await h1f.hooks.handleCommand(
+    { type: "RESUME_SYNC" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const st1f = await h1f.hooks.readState();
+  assert.equal(st1f.status, "completed");
+  assert.equal(h1f.createdTabs.filter((t) => !t.incognito).length, 0, "fase details pasca RESUME_SYNC tidak boleh menggusur tab Incognito yang sudah login");
+  assert.deepEqual(detailExec1f, [{ tabId: 870, incognito: true }]);
+
+  // 2. runExtractorOnTab memakai batas segmen /login: handle /@login... & /login... tidak salah dianggap halaman login,
+  //    sedangkan rute login asli (/login, /login?..., /login/..., /accounts/login, /accounts/emailsignup) tetap diblokir.
+  let extractorCalls = 0;
+  const hLoginMatch = makeResumeHarness({
+    windows: [{ id: 10, incognito: false, state: "normal" }],
+    onExecuteScript: (arg) => {
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunProfile") {
+        extractorCalls++;
+        return { challenge: { blocked: false }, items: [], post: null };
+      }
+      return true;
+    },
+  });
+  assert.equal(typeof hLoginMatch.hooks.runExtractorOnTab, "function", "runExtractorOnTab wajib diekspos di test hooks");
+  assert.equal(typeof hLoginMatch.hooks.isLoginRedirectUrl, "function", "isLoginRedirectUrl wajib diekspos di test hooks");
+
+  const allowedHandleUrls = [
+    "https://www.tiktok.com/@login_resort",
+    "https://www.tiktok.com/@login",
+    "https://www.tiktok.com/@login_resort/video/7441122334455667788",
+    "https://www.instagram.com/login_resort/",
+    "https://www.instagram.com/logindesign/p/Abc123/",
+    "https://www.instagram.com/sunsetgrillsanghyang/?next=/login",
+  ];
+  for (let i = 0; i < allowedHandleUrls.length; i++) {
+    const tid = 900 + i;
+    const beforeCalls = extractorCalls;
+    hLoginMatch.tabs.set(tid, {
+      id: tid,
+      url: allowedHandleUrls[i],
+      status: "complete",
+      incognito: false,
+      windowId: 10,
+      active: false,
+    });
+    const res = await hLoginMatch.hooks.runExtractorOnTab!(tid, "__sanghyangRunProfile", ["instagram", 3, "", [], {}]);
+    assert.equal(res?.challenge?.blocked, false, `URL handle sah tidak boleh dianggap halaman login: ${allowedHandleUrls[i]}`);
+    assert.equal(extractorCalls, beforeCalls + 1, `ekstraktor wajib dipanggil untuk URL sah: ${allowedHandleUrls[i]}`);
+  }
+
+  const blockedLoginUrls = [
+    "https://www.tiktok.com/login",
+    "https://www.tiktok.com/login/",
+    "https://www.tiktok.com/LOGIN",
+    "https://www.tiktok.com/login?redirect_url=https%3A%2F%2Fwww.tiktok.com%2F",
+    "https://www.tiktok.com/login/phone-or-email/email",
+    "https://www.instagram.com/accounts/login/?next=%2Fsunsetgrillsanghyang%2F",
+    "https://www.instagram.com/accounts/emailsignup/",
+    "https://www.facebook.com/login.php?next=https%3A%2F%2Fwww.instagram.com%2F",
+    "https://accounts.google.com/v3/signin",
+  ];
+  for (let i = 0; i < blockedLoginUrls.length; i++) {
+    const tid = 950 + i;
+    const beforeCalls = extractorCalls;
+    hLoginMatch.tabs.set(tid, {
+      id: tid,
+      url: blockedLoginUrls[i],
+      status: "complete",
+      incognito: false,
+      windowId: 10,
+      active: false,
+    });
+    const res = await hLoginMatch.hooks.runExtractorOnTab!(tid, "__sanghyangRunProfile", ["tiktok", 3, "", [], {}]);
+    assert.equal(res?.challenge?.blocked, true, `URL login asli wajib diblokir: ${blockedLoginUrls[i]}`);
+    assert.equal(res?.challenge?.kind, "login", `kind harus login untuk: ${blockedLoginUrls[i]}`);
+    assert.equal(extractorCalls, beforeCalls, `ekstraktor tidak boleh dijalankan pada URL login: ${blockedLoginUrls[i]}`);
+  }
+
+  assert.equal(hLoginMatch.hooks.isLoginRedirectUrl!("https://www.facebook.com/loginresort/"), false);
+  assert.equal(hLoginMatch.hooks.isLoginRedirectUrl!("/login?a=1"), true);
+  assert.equal(hLoginMatch.hooks.isLoginRedirectUrl!("/loginbeach/"), false);
+});
+
+test("v1.2.3 regresi audit putaran 2: rotasi tab Incognito saat jendela normal fokus, RESUME_SYNC details login->normal, sibling Incognito login, query ?next=/login di probe, race SKIP_TARGET upgrade, dan cleanup jendela yatim", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const bgSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sanghyang-social-sync/background.js"), "utf8");
+
+  type WinRec = { id: number; incognito: boolean; state?: string; type?: string; focused?: boolean };
+  type TabRec = { id: number; url?: string; status: string; incognito: boolean; windowId: number; active: boolean };
+
+  function makeAuditHarness(opts: {
+    windows: WinRec[];
+    allowWindowCreate?: boolean;
+    windowCreateDelayMs?: number;
+    windowCreateEmptyTabs?: boolean;
+    fastTimers?: boolean;
+    onExecuteScript?: (
+      arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[] },
+      tab: TabRec | undefined,
+    ) => unknown;
+  }) {
+    const storage = new Map<string, unknown>();
+    const tabs = new Map<number, TabRec>();
+    const createdTabs: { tab: TabRec; createOpts: Record<string, unknown> }[] = [];
+    const removedTabs: number[] = [];
+    const removedWindows: number[] = [];
+    let nextTabId = 900;
+    let nextWinId = 950;
+    const onUpdatedListeners = new Set<(tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void>();
+
+    const windowsApi: Record<string, unknown> = {
+      getAll: async () => opts.windows.map((w) => ({ type: "normal", state: "normal", ...w })),
+      update: async () => ({}),
+      remove: async (winId: number) => {
+        removedWindows.push(winId);
+        const idx = opts.windows.findIndex((w) => w.id === winId);
+        if (idx >= 0) opts.windows.splice(idx, 1);
+      },
+    };
+    if (opts.allowWindowCreate) {
+      windowsApi.create = async (createOpts: { url?: string; incognito?: boolean; focused?: boolean }) => {
+        if (opts.windowCreateDelayMs) {
+          await new Promise((r) => setTimeout(r, opts.windowCreateDelayMs));
+        }
+        const winId = nextWinId++;
+        const win: WinRec = { id: winId, incognito: Boolean(createOpts.incognito), state: "normal", type: "normal" };
+        opts.windows.push(win);
+        if (opts.windowCreateEmptyTabs) {
+          return { ...win, tabs: [] };
+        }
+        const tab: TabRec = {
+          id: nextTabId++,
+          url: String(createOpts.url || ""),
+          status: "complete",
+          incognito: Boolean(createOpts.incognito),
+          windowId: winId,
+          active: true,
+        };
+        tabs.set(tab.id, tab);
+        createdTabs.push({ tab: { ...tab }, createOpts: { ...createOpts, windowId: winId } });
+        return { ...win, tabs: [{ ...tab }] };
+      };
+    }
+
+    const fakeChrome = {
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: storage.get(k) }),
+          set: async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) storage.set(k, v);
+          },
+        },
+      },
+      windows: windowsApi,
+      tabs: {
+        get: async (id: number) => {
+          const t = tabs.get(id);
+          if (!t) throw new Error("No tab");
+          return { ...t };
+        },
+        query: async (q: { windowId?: number }) =>
+          Array.from(tabs.values())
+            .filter((t) => q.windowId === undefined || t.windowId === q.windowId)
+            .map((t) => ({ ...t })),
+        create: async (c: Record<string, unknown>) => {
+          // Simulasi Chrome nyata: bila windowId tidak diberikan, tab dibuat di jendela yang sedang focused!
+          const win =
+            typeof c.windowId === "number"
+              ? opts.windows.find((w) => w.id === c.windowId)
+              : (opts.windows.find((w) => w.focused) ?? opts.windows[0]);
+          const tab: TabRec = {
+            id: nextTabId++,
+            url: String(c.url || ""),
+            status: "complete",
+            incognito: Boolean(win?.incognito),
+            windowId: typeof c.windowId === "number" ? c.windowId : (win?.id ?? 1),
+            active: Boolean(c.active),
+          };
+          tabs.set(tab.id, tab);
+          createdTabs.push({ tab: { ...tab }, createOpts: { ...c } });
+          return { ...tab };
+        },
+        update: async (tabId: number, u: Record<string, unknown>) => {
+          const tab = tabs.get(tabId);
+          if (!tab) throw new Error("No tab");
+          if (typeof u.url === "string") tab.url = u.url;
+          if (typeof u.active === "boolean") tab.active = u.active;
+          tab.status = "complete";
+          return { ...tab };
+        },
+        remove: async (tabId: number) => {
+          removedTabs.push(tabId);
+          tabs.delete(tabId);
+        },
+        onUpdated: {
+          addListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.add(fn),
+          removeListener: (fn: (tabId: number, info: { status?: string; url?: string }, tab: TabRec) => void) =>
+            onUpdatedListeners.delete(fn),
+        },
+      },
+      scripting: {
+        executeScript: async (arg: { target: { tabId: number }; func?: (...a: unknown[]) => unknown; args?: unknown[] }) => {
+          const tab = tabs.get(arg.target.tabId);
+          if (opts.onExecuteScript) {
+            const val = await opts.onExecuteScript(arg, tab);
+            return [{ result: val }];
+          }
+          return [{ result: true }];
+        },
+      },
+      runtime: {
+        getManifest: () => ({ version: "1.2.3" }),
+        getURL: (f: string) => `chrome-extension://test/${f}`,
+        onMessageExternal: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+    };
+
+    const sb: Record<string, unknown> = {
+      chrome: fakeChrome,
+      URL,
+      Set,
+      Map,
+      Array,
+      Math,
+      Date,
+      Promise,
+      Error,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      JSON,
+      setTimeout:
+        opts.fastTimers === false
+          ? setTimeout
+          : (fn: (...a: unknown[]) => void, ms?: number) => setTimeout(fn, Math.min(Number(ms) || 0, 2)),
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      globalThis: {} as Record<string, unknown>,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(bgSrc, sb);
+    const hooks = sb.__sanghyangBackgroundTestHooks as {
+      createTabInNewNormalWindow: (url: string) => Promise<TabRec | null>;
+      probeSocialSessionInTab: (platform: string, maxWaitMs?: number) => Promise<{ loggedIn: boolean; loggedOut: boolean; signal: string }>;
+      isLoginRedirectUrl: (rawUrl: string) => boolean;
+      handleCommand: (
+        msg: Record<string, unknown>,
+        origin: string | null,
+        senderTab?: { id?: number; windowId?: number; incognito?: boolean } | null,
+      ) => Promise<Record<string, unknown>>;
+      readState: () => Promise<Record<string, unknown>>;
+      writeState: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    };
+    return { hooks, tabs, createdTabs, removedTabs, removedWindows };
+  }
+
+  const igTarget1 = {
+    targetKey: "own:instagram:sanghyangresort",
+    targetType: "own",
+    outletKey: "resort",
+    name: "Sanghyang Resort",
+    platform: "instagram",
+    handle: "sanghyangresort",
+    profileUrl: "https://www.instagram.com/sanghyangresort/",
+  };
+  const igTarget2 = {
+    targetKey: "own:instagram:sunsetgrillsanghyang",
+    targetType: "own",
+    outletKey: "sunset-grill",
+    name: "Sunset Grill",
+    platform: "instagram",
+    handle: "sunsetgrillsanghyang",
+    profileUrl: "https://www.instagram.com/sunsetgrillsanghyang/",
+  };
+  const ttTarget = {
+    targetKey: "own:tiktok:sanghyangsparesort",
+    targetType: "own",
+    outletKey: "resort",
+    name: "Sanghyang TikTok",
+    platform: "tiktok",
+    handle: "sanghyangsparesort",
+    profileUrl: "https://www.tiktok.com/@sanghyangsparesort",
+  };
+
+  // 1. Rotasi tab berat (>=200 post) saat verifiedIncognitoSession=true & jendela normal sedang fokus:
+  //    tab pengganti WAJIB dibuat di jendela Incognito (windowId: 5), bukan jatuh ke jendela normal fokus (windowId: 20).
+  const heavyItems205 = Array.from({ length: 205 }, (_, i) => ({
+    sourceUrl: `https://www.instagram.com/sanghyangresort/p/RotIncog${String(i + 1).padStart(4, "0")}/`,
+    postType: "feed",
+    postedAt: new Date(Date.UTC(2026, 11, 1) - i * 86_400_000).toISOString(),
+    caption: `Post ${i + 1}`,
+    imageUrl: "https://cdninstagram.com/rot.jpg",
+    gridLikes: 10,
+    fromFeedTap: true,
+  }));
+  const winsRot: WinRec[] = [{ id: 5, incognito: true, state: "normal", focused: true }];
+  const rotProfileLog: { handle: string; tabId: number; incognito: boolean; windowId: number }[] = [];
+  let rotProfileCall = 0;
+  const hRot = makeAuditHarness({
+    windows: winsRot,
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        return tab?.incognito
+          ? { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" }
+          : { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunProfile") {
+        rotProfileCall++;
+        const callArgs = arg.args[1] as unknown[];
+        const handle = String(callArgs[2] || "");
+        if (rotProfileCall === 1) {
+          // Setelah target 1 mulai di Incognito, pengguna membuka & memfokuskan jendela Chrome normal kosong (id: 20)
+          winsRot[0].focused = false;
+          winsRot.push({ id: 20, incognito: false, state: "normal", focused: true });
+          rotProfileLog.push({ handle, tabId: Number(tab?.id), incognito: Boolean(tab?.incognito), windowId: Number(tab?.windowId) });
+          return {
+            challenge: { blocked: false, kind: null, reason: null },
+            profile: { followers: 5000, posts: 205 },
+            isLoggedOutNav: false,
+            items: heavyItems205,
+            scan: { rounds: 5, expected: 205, collected: 205, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+          };
+        }
+        if (rotProfileCall === 2) {
+          return {
+            challenge: { blocked: false, kind: null, reason: null },
+            profile: { followers: 5000, posts: null },
+            isLoggedOutNav: false,
+            items: [],
+            scan: { rounds: 1, expected: null, collected: 0, reachedBottom: true, hasNextPage: false, stoppedBy: "end_of_feed" },
+          };
+        }
+        if (rotProfileCall === 3) {
+          rotProfileLog.push({ handle, tabId: Number(tab?.id), incognito: Boolean(tab?.incognito), windowId: Number(tab?.windowId) });
+          return {
+            challenge: { blocked: false, kind: null, reason: null },
+            profile: { followers: 1000, posts: 1 },
+            isLoggedOutNav: false,
+            items: [
+              {
+                sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/RotIncogNext1/",
+                postType: "feed",
+                postedAt: "2026-12-06T08:00:00.000Z",
+                caption: "Target 2 ok",
+                imageUrl: "https://cdninstagram.com/rot2.jpg",
+                gridLikes: 12,
+                fromFeedTap: true,
+              },
+            ],
+            scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+          };
+        }
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          profile: { followers: 1000, posts: null },
+          isLoggedOutNav: false,
+          items: [],
+          scan: { rounds: 1, expected: null, collected: 0, reachedBottom: true, hasNextPage: false, stoppedBy: "end_of_feed" },
+        };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunPost") {
+        const callArgs = arg.args[1] as unknown[];
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "instagram",
+            postType: "feed",
+            sourceUrl: String(callArgs[1] || ""),
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "Detail ok",
+            imageUrl: "https://cdninstagram.com/d.jpg",
+            metrics: { views: null, likes: 12, comments: 0, shares: null },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  await hRot.hooks.handleCommand(
+    {
+      type: "START_SYNC",
+      maxPostsPerTarget: 0,
+      knownPostUrls: heavyItems205.map((x) => x.sourceUrl),
+      targets: [igTarget1, igTarget2],
+    },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 260));
+  const stRot = await hRot.hooks.readState();
+  assert.equal(stRot.status, "completed");
+  assert.equal(rotProfileLog.length, 2);
+  assert.notEqual(rotProfileLog[0].tabId, rotProfileLog[1].tabId, "rotasi tab berat wajib membuka tab baru");
+  assert.equal(
+    rotProfileLog[1].incognito,
+    true,
+    "tab baru pasca rotasi dengan verifiedIncognitoSession=true wajib tetap di jendela Incognito walau jendela normal sedang fokus",
+  );
+  assert.equal(rotProfileLog[1].windowId, 5, "tab baru pasca rotasi wajib dibuat pada windowId Incognito 5");
+
+  // 1b. FOCUS_PAUSED_TAB dengan verifiedIncognitoSession=true ketika tab lama ditutup tetap membuka ulang di jendela Incognito (bukan jendela normal)
+  await hRot.hooks.writeState({
+    status: "needs_human_action",
+    pausedKind: "captcha",
+    pausedUrl: igTarget2.profileUrl,
+    workerTabId: 99999,
+    verifiedIncognitoSession: true,
+    dashboardWindowId: 5,
+  });
+  await hRot.hooks.handleCommand({ type: "FOCUS_PAUSED_TAB" }, "https://analytics.sanghyang.com", { id: 1, windowId: 5, incognito: true });
+  const stFocusIncog = await hRot.hooks.readState();
+  const reopenedIncogTab = hRot.tabs.get(Number(stFocusIncog.workerTabId));
+  assert.equal(reopenedIncogTab?.incognito, true, "FOCUS_PAUSED_TAB pada sesi Incognito terverifikasi wajib membuka ulang di jendela Incognito");
+  assert.equal(reopenedIncogTab?.windowId, 5);
+
+  // 2. RESUME_SYNC fase details sesudah pausedKind="login" (ketika sebelumnya verifiedIncognitoSession=true):
+  //    pengguna tidak login di Incognito, melainkan membuka jendela normal -> wajib pindah ke jendela normal, bukan loop macet di Incognito.
+  const detailRuns2: { tabId: number; incognito: boolean; windowId: number }[] = [];
+  const hDetSwitch = makeAuditHarness({
+    windows: [
+      { id: 5, incognito: true, state: "normal" },
+      { id: 20, incognito: false, state: "normal" },
+    ],
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        return { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunPost") {
+        detailRuns2.push({ tabId: Number(tab?.id), incognito: Boolean(tab?.incognito), windowId: Number(tab?.windowId) });
+        if (tab?.incognito) {
+          return { challenge: { blocked: true, kind: "login", reason: "Perlu login IG" }, post: null };
+        }
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "instagram",
+            postType: "feed",
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/DetSwitch1/",
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "Detail normal ok",
+            imageUrl: "https://cdninstagram.com/dn1.jpg",
+            metrics: { views: null, likes: 9, comments: 0, shares: null },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  hDetSwitch.tabs.set(910, {
+    id: 910,
+    url: "https://www.instagram.com/sunsetgrillsanghyang/p/DetSwitch1/",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: true,
+  });
+  await hDetSwitch.hooks.writeState({
+    status: "needs_human_action",
+    pausedKind: "login",
+    workerTabId: 910,
+    workerIncognito: false,
+    verifiedIncognitoSession: true,
+    targets: [igTarget2],
+    targetIndex: 0,
+    currentTargetItems: [
+      {
+        sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/DetSwitch1/",
+        postType: "feed",
+        postedAt: "2026-12-06T08:00:00.000Z",
+        caption: "Detail normal ok",
+        imageUrl: "https://cdninstagram.com/dn1.jpg",
+        gridLikes: 9,
+      },
+    ],
+    currentItemIndex: 0,
+    runStartedAt: "2026-12-07T08:20:00.000Z",
+    maxPostsPerTarget: 0,
+  });
+  await hDetSwitch.hooks.handleCommand({ type: "RESUME_SYNC" }, "https://analytics.sanghyang.com", { id: 1, windowId: 5, incognito: true });
+  await new Promise((r) => setTimeout(r, 150));
+  const stDetSwitch = await hDetSwitch.hooks.readState();
+  assert.equal(stDetSwitch.status, "completed", "RESUME_SYNC fase details dari jeda login saat jendela normal tersedia tidak boleh macet di Incognito");
+  assert.deepEqual(
+    detailRuns2.map((d) => ({ incognito: d.incognito, windowId: d.windowId })),
+    [{ incognito: false, windowId: 20 }],
+    "detail wajib langsung berpindah ke jendela normal 20 saat tab Incognito tidak login",
+  );
+
+  // 3. probeSocialSessionInTab & isLoginRedirectUrl hanya mencocokkan segmen pathname (bukan query ?next=/login atau ?next=/accounts/login)
+  const runProbeWithQuery = async (platform: "instagram" | "tiktok", href: string, selectorKey: string) => {
+    const queryAll = (sel: string) =>
+      sel.split(",").map((x) => x.trim()).includes(selectorKey)
+        ? [{ innerText: "ok", textContent: "ok", hidden: false, style: { display: "block", visibility: "visible", opacity: "1" }, getAttribute: () => null }]
+        : [];
+    const probeSb: Record<string, unknown> = {
+      window: {
+        location: { href },
+        getComputedStyle: (el: { style?: Record<string, string> }) => el?.style ?? { display: "block", visibility: "visible", opacity: "1" },
+      },
+      document: {
+        title: "",
+        cookie: "",
+        body: { innerText: "" },
+        querySelector: (sel: string) => queryAll(sel)[0] ?? null,
+        querySelectorAll: queryAll,
+      },
+      Date,
+      Array,
+      Boolean,
+      Number,
+      String,
+      RegExp,
+      Promise,
+      setTimeout: (fn: (...a: unknown[]) => void) => setTimeout(fn, 1),
+    };
+    return (await vm.runInNewContext(
+      `(${hRot.hooks.probeSocialSessionInTab.toString()})(${JSON.stringify(platform)}, 10)`,
+      probeSb,
+    )) as { loggedIn: boolean; loggedOut: boolean; signal: string };
+  };
+  const igQueryNext = await runProbeWithQuery(
+    "instagram",
+    "https://www.instagram.com/sunsetgrillsanghyang/?next=/accounts/login",
+    'a[href="/direct/inbox/"]',
+  );
+  assert.equal(igQueryNext.loggedIn, true, "query ?next=/accounts/login di profil IG tidak boleh dianggap halaman login oleh probeSocialSessionInTab");
+  assert.equal(igQueryNext.loggedOut, false);
+
+  const ttQueryNext = await runProbeWithQuery(
+    "tiktok",
+    "https://www.tiktok.com/@sunsetgrill.sanghyang?from=/login",
+    '[data-e2e="profile-icon"]',
+  );
+  assert.equal(ttQueryNext.loggedIn, true, "query ?from=/login di profil TikTok tidak boleh dianggap halaman login oleh probeSocialSessionInTab");
+  assert.equal(ttQueryNext.loggedOut, false);
+
+  assert.equal(hRot.hooks.isLoginRedirectUrl("/sunsetgrillsanghyang/?next=/login"), false);
+  assert.equal(hRot.hooks.isLoginRedirectUrl("facebook.com/login_resort"), false);
+  assert.equal(hRot.hooks.isLoginRedirectUrl("facebook.com/login.php"), true);
+
+  // 4. SKIP_TARGET saat upgrade createNormalWindow berjalan pada Target 0 tidak boleh membocorkan tab upgrade atau menimpa Target 1
+  const scrapedHandles4: string[] = [];
+  const hSkipUpgrade = makeAuditHarness({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: true,
+    windowCreateDelayMs: 60,
+    fastTimers: false,
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        const plat = arg.args?.[0];
+        if (plat === "tiktok") return { loggedIn: true, loggedOut: false, signal: "tt_logged_in_nav" };
+        return { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunProfile") {
+        const callArgs = arg.args[1] as unknown[];
+        scrapedHandles4.push(`${String(callArgs[0])}:${String(callArgs[2])}:${Boolean(tab?.incognito)}`);
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          profile: { followers: 800, posts: 1 },
+          isLoggedOutNav: false,
+          items: [
+            {
+              sourceUrl: "https://www.tiktok.com/@sanghyangsparesort/video/7441122334455667799",
+              postType: "tiktok_video",
+              postedAt: "2026-12-06T08:00:00.000Z",
+              caption: "TikTok target 1 ok",
+              imageUrl: "https://p16-sign-sg.tiktokcdn.com/t1.jpg",
+              gridViews: 300,
+              gridLikes: 20,
+              fromFeedTap: true,
+            },
+          ],
+          scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+        };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunPost") {
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "tiktok",
+            postType: "tiktok_video",
+            sourceUrl: "https://www.tiktok.com/@sanghyangsparesort/video/7441122334455667799",
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "TikTok target 1 ok",
+            imageUrl: "https://p16-sign-sg.tiktokcdn.com/t1.jpg",
+            metrics: { views: 300, likes: 20, comments: 0, shares: 0 },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  await hSkipUpgrade.hooks.handleCommand(
+    { type: "START_SYNC", maxPostsPerTarget: 0, targets: [igTarget2, ttTarget] },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  await hSkipUpgrade.hooks.handleCommand(
+    { type: "SKIP_TARGET" },
+    "https://analytics.sanghyang.com",
+    { id: 1, windowId: 5, incognito: true },
+  );
+  await new Promise((r) => setTimeout(r, 220));
+  const stSkipUpgrade = await hSkipUpgrade.hooks.readState();
+  assert.equal(stSkipUpgrade.status, "completed");
+  assert.equal(
+    scrapedHandles4.some((x) => x.startsWith("instagram:")),
+    false,
+    "Target 0 (Instagram) yang sudah di-SKIP saat upgrade jendela normal tidak boleh diekstrak",
+  );
+  assert.equal(
+    scrapedHandles4.some((x) => x.startsWith("tiktok:sanghyangsparesort")),
+    true,
+    "Target 1 (TikTok) wajib tetap diekstrak bersih pasca SKIP_TARGET",
+  );
+  const results4 = stSkipUpgrade.targetResults as Array<{ targetKey: string; status: string }>;
+  assert.equal(results4.find((r) => r.targetKey === igTarget2.targetKey)?.status, "skipped");
+  assert.equal(results4.find((r) => r.targetKey === ttTarget.targetKey)?.status, "ok");
+
+  // 5. Pengguna login di tab Incognito LAIN (sibling) sementara workerTabId masih di /accounts/login dan jendela normal terbuka ->
+  //    RESUME_SYNC tetap mempertahankan workerTabId di Incognito (tidak pindah ke jendela normal kosong).
+  const siblingExecLog: { tabId: number; incognito: boolean; windowId: number }[] = [];
+  const hSibling = makeAuditHarness({
+    windows: [
+      { id: 5, incognito: true, state: "normal" },
+      { id: 20, incognito: false, state: "normal" },
+    ],
+    onExecuteScript: (arg, tab) => {
+      if (arg.func && arg.func.name === "probeSocialSessionInTab") {
+        // Tab 930 masih /accounts/login sebelum navigasi, tetapi tab sibling 931 sudah login; setelah tab 930 dinavigasi ke profil, ia juga login!
+        if (tab?.incognito && tab.url && !tab.url.includes("/accounts/login")) {
+          return { loggedIn: true, loggedOut: false, signal: "ig_logged_in_nav" };
+        }
+        return { loggedIn: false, loggedOut: true, signal: "ig_logged_out_ui" };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunProfile") {
+        siblingExecLog.push({ tabId: Number(tab?.id), incognito: Boolean(tab?.incognito), windowId: Number(tab?.windowId) });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          profile: { followers: 500, posts: 1 },
+          isLoggedOutNav: false,
+          items: [
+            {
+              sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/SiblingOk1/",
+              postType: "feed",
+              postedAt: "2026-12-06T08:00:00.000Z",
+              caption: "Sibling Incognito ok",
+              imageUrl: "https://cdninstagram.com/sib1.jpg",
+              gridLikes: 11,
+              fromFeedTap: true,
+            },
+          ],
+          scan: { rounds: 1, expected: 1, collected: 1, reachedBottom: true, hasNextPage: false, stoppedBy: "expected" },
+        };
+      }
+      if (arg.args?.length === 2 && arg.args[0] === "__sanghyangRunPost") {
+        siblingExecLog.push({ tabId: Number(tab?.id), incognito: Boolean(tab?.incognito), windowId: Number(tab?.windowId) });
+        return {
+          challenge: { blocked: false, kind: null, reason: null },
+          post: {
+            platform: "instagram",
+            postType: "feed",
+            sourceUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/SiblingOk1/",
+            postedAt: "2026-12-06T08:00:00.000Z",
+            caption: "Sibling Incognito ok",
+            imageUrl: "https://cdninstagram.com/sib1.jpg",
+            metrics: { views: null, likes: 11, comments: 0, shares: null },
+            comments: [],
+          },
+        };
+      }
+      return true;
+    },
+  });
+  hSibling.tabs.set(930, {
+    id: 930,
+    url: "https://www.instagram.com/accounts/login/",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: false,
+  });
+  hSibling.tabs.set(931, {
+    id: 931,
+    url: "https://www.instagram.com/",
+    status: "complete",
+    incognito: true,
+    windowId: 5,
+    active: true,
+  });
+  await hSibling.hooks.writeState({
+    status: "needs_human_action",
+    pausedKind: "incognito",
+    workerTabId: 930,
+    workerIncognito: true,
+    verifiedIncognitoSession: false,
+    dashboardWindowId: 5,
+    targets: [igTarget2],
+    targetIndex: 0,
+    runStartedAt: "2026-12-07T08:25:00.000Z",
+    maxPostsPerTarget: 0,
+  });
+  await hSibling.hooks.handleCommand({ type: "RESUME_SYNC" }, "https://analytics.sanghyang.com", { id: 1, windowId: 5, incognito: true });
+  await new Promise((r) => setTimeout(r, 150));
+  const stSibling = await hSibling.hooks.readState();
+  assert.equal(stSibling.status, "completed");
+  assert.equal(
+    hSibling.createdTabs.filter((x) => !x.tab.incognito).length,
+    0,
+    "login di tab Incognito sibling wajib mempertahankan workerTabId di Incognito tanpa pindah ke jendela normal kosong",
+  );
+  assert.ok(siblingExecLog.length >= 2);
+  assert.equal(
+    siblingExecLog.every((e) => e.tabId === 930 && e.incognito === true && e.windowId === 5),
+    true,
+    "ekstraksi wajib tetap memakai tab 930 di jendela Incognito 5",
+  );
+
+  // 6. createTabInNewNormalWindow membersihkan jendela kosong bila tidak menghasilkan tab non-incognito
+  const hEmptyWin = makeAuditHarness({
+    windows: [{ id: 5, incognito: true, state: "normal" }],
+    allowWindowCreate: true,
+    windowCreateEmptyTabs: true,
+  });
+  const emptyWinTab = await hEmptyWin.hooks.createTabInNewNormalWindow("https://www.instagram.com/sunsetgrillsanghyang/");
+  assert.equal(emptyWinTab, null);
+  assert.equal(hEmptyWin.removedWindows.length, 1, "jendela normal kosong tanpa tab wajib dihapus agar tidak bocor");
 });
