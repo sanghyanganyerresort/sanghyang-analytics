@@ -189,7 +189,10 @@ const isMissingColumn = (err: { code?: string | null; message?: string | null } 
 const isMissingSchema = (err: { code?: string | null; message?: string | null } | null): boolean =>
   !!err && (err.code === "42P01" || err.code === "PGRST205" || /eng_[a-z_]+.*(does not exist|could not find)/i.test(err.message ?? ""));
 
-/** Hak Engineering akun yang sedang masuk. Admin selalu penuh; akun baca-saja selalu canView saja. */
+/**
+ * Hak Engineering akun yang sedang masuk. Admin selalu bisa melihat, tetapi Buat WO dan langkah Engineering mengikuti
+ * centang di Pengaturan seperti akun lain (pemilik, 7 Des 2026: akun admin hanya memantau). Akun baca-saja selalu canView saja.
+ */
 export async function getEngAccess(user: { username: string; role: string; propertyId: string | null }): Promise<EngAccess> {
   const normalizedUsername = user.username.trim().toLowerCase();
   const readOnly = isReadOnlyUser(normalizedUsername);
@@ -197,7 +200,7 @@ export async function getEngAccess(user: { username: string; role: string; prope
   const none = { canCreateWo: false, canEngineer: false, canView: false };
   if (!user.propertyId || !normalizedUsername) {
     if (readOnly) return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: Boolean(user.propertyId) };
-    return { schemaReady: true, isAdmin, ...(isAdmin ? { canCreateWo: true, canEngineer: true, canView: true } : none) };
+    return { schemaReady: true, isAdmin, ...none, canView: isAdmin };
   }
   const supabase = await createClient();
   const { data, error } = await supabase
@@ -211,15 +214,14 @@ export async function getEngAccess(user: { username: string; role: string; prope
     throw new Error(`Hak akses Engineering gagal dibaca: ${error.message}`);
   }
   if (readOnly) return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
-  if (isAdmin) return { schemaReady: true, isAdmin, canCreateWo: true, canEngineer: true, canView: true };
   const row = data as { can_create_wo: boolean; can_engineer: boolean; can_view: boolean } | null;
-  if (!row) return { schemaReady: true, isAdmin, ...none };
+  if (!row) return { schemaReady: true, isAdmin, ...none, canView: isAdmin };
   return {
     schemaReady: true,
     isAdmin,
     canCreateWo: row.can_create_wo,
     canEngineer: row.can_engineer,
-    canView: row.can_view || row.can_create_wo || row.can_engineer,
+    canView: isAdmin || row.can_view || row.can_create_wo || row.can_engineer,
   };
 }
 

@@ -312,26 +312,14 @@ export async function createEngMr(jobId: string, version: number, payload: Recor
   return { ok: true, id: res.id, message: `MR ${res.number} tersimpan. Cetak lalu mintakan tanda tangan GM dan direksi.` };
 }
 
-export async function approveEngMr(formData: FormData): Promise<EngActionResult> {
-  const { me, denied } = await requireMutableUser();
+/** Pressing the button is the record that GM and directors signed the paper MR; no photo (owner, 7 Dec 2026). */
+export async function approveEngMr(mrId: string, jobId: string): Promise<EngActionResult> {
+  const { denied } = await requireMutableUser();
   if (denied) return denied;
-  const mrId = String(formData.get("mrId") ?? "");
-  const jobId = String(formData.get("jobId") ?? "");
-  const photo = photoFrom(formData, "photo");
-  if (!photo) return { ok: false, error: "Foto lembar MR yang sudah ditandatangani wajib diunggah." };
-  let path: string;
-  try {
-    await assertCanUploadFor(me, jobId, mrId);
-    path = await uploadPhoto(me.propertyId!, jobId, "mr-acc", photo);
-  } catch (e) {
-    return { ok: false, error: (e as Error).message };
-  }
+  if (!UUID_RE.test(mrId) || !UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   const supabase = await createClient();
-  const { error } = await supabase.rpc("eng_mr_approved", { p_mr: mrId, p_photo_path: path });
-  if (error) {
-    await removePhotos([path]);
-    return fail(error.message);
-  }
+  const { error } = await supabase.rpc("eng_mr_approved", { p_mr: mrId, p_photo_path: null });
+  if (error) return fail(error.message);
   refresh(jobId);
   return { ok: true, message: "MR ditandai sudah di-ACC. Tahap berikutnya: menunggu barang." };
 }

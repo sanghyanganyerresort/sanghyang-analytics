@@ -65,7 +65,7 @@ export default async function PrintEngineeringDoc({
   }
 
   return (
-    <div className="min-h-screen bg-cream-200 px-3 py-6 print:bg-white print:p-0">
+    <div data-print-sheet className="min-h-screen bg-cream-200 px-3 py-6 print:bg-white print:p-0">
       <style>{"@page { size: A4; margin: 12mm; }"}</style>
       <PrintToolbar backHref={`/engineering/${detail.job.id}`} title={title} />
       {body}

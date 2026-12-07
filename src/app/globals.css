@@ -169,7 +169,8 @@ table td { vertical-align: middle; }
     size: A4 landscape;
     margin: 8mm;
   }
-  body:not(.print-outlet) > *:not(#analytics-report) {
+  /* Standalone print pages (Engineering WO/MR/RAB/SPK/BAPP) mark their own sheet so this rule leaves it visible. */
+  body:not(.print-outlet) > *:not(#analytics-report):not([data-print-sheet]) {
     display: none !important;
   }
   body {
@@ -179,7 +180,7 @@ table td { vertical-align: middle; }
     display: block !important;
   }
   /* One outlet's report (owner, 24 Nov): "Unduh PDF / cetak" on Detail per outlet adds .print-outlet. */
-  body.print-outlet > *:not(#analytics-outlet-report) {
+  body.print-outlet > *:not(#analytics-outlet-report):not([data-print-sheet]) {
     display: none !important;
   }
   body.print-outlet #analytics-outlet-report {

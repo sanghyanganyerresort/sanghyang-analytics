@@ -77,6 +77,7 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 
 import {
+  approveEngMr,
   consumeEngStock,
   createEngBapp,
   createEngJob,
@@ -376,6 +377,20 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     expect(rStock.ok).toBe(false);
     if (!rStock.ok) expect(rStock.error).toMatch(/terlalu banyak/);
 
+    expect(state.rpcCalls).toHaveLength(0);
+  });
+
+  it("ACC MR cukup ditekan tanpa foto lembar (pemilik, 7 Des 2026)", async () => {
+    const MR_ID = "22222222-2222-4222-8222-222222222222";
+    const res = await approveEngMr(MR_ID, JOB_ID);
+    expect(res.ok).toBe(true);
+    expect(state.uploadCalled).toBe(false);
+    expect(state.rpcCalls).toEqual([{ fn: "eng_mr_approved", args: { p_mr: MR_ID, p_photo_path: null } }]);
+  });
+
+  it("ACC MR menolak id tidak sah tanpa memanggil database", async () => {
+    const res = await approveEngMr("bukan-id", JOB_ID);
+    expect(res.ok).toBe(false);
     expect(state.rpcCalls).toHaveLength(0);
   });
 });

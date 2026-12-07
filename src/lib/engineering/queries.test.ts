@@ -50,18 +50,26 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     state.monthModes = {};
   });
 
-  it("memberi akses penuh (Buat WO + Engineering + Lihat) untuk admin demon dan farras", async () => {
+  it("admin hanya memantau: langkah Engineering mengikuti centang di Pengaturan, bukan peran admin (pemilik, 7 Des 2026)", async () => {
+    // demon: Buat WO tercentang untuk uji developer, tanpa hak Engineering -> tombol Terima WO tidak muncul.
     state.row = { can_create_wo: true, can_engineer: false, can_view: true };
-    for (const username of ["demon", "farras"]) {
-      const access = await getEngAccess({ username, role: "admin", propertyId: PROP });
-      expect(access, username).toEqual({
-        schemaReady: true,
-        isAdmin: true,
-        canCreateWo: true,
-        canEngineer: true,
-        canView: true,
-      });
-    }
+    expect(await getEngAccess({ username: "demon", role: "admin", propertyId: PROP })).toEqual({
+      schemaReady: true,
+      isAdmin: true,
+      canCreateWo: true,
+      canEngineer: false,
+      canView: true,
+    });
+
+    // Admin tanpa baris hak tetap bisa melihat semua WO/RAB, tetapi tidak bisa membuat atau menjalankan langkah.
+    state.row = null;
+    expect(await getEngAccess({ username: "farras", role: "admin", propertyId: PROP })).toEqual({
+      schemaReady: true,
+      isAdmin: true,
+      canCreateWo: false,
+      canEngineer: false,
+      canView: true,
+    });
   });
 
   it("mematuhi eng_user_access untuk akun staf: devita (Engineering tanpa Buat WO) dan staf tanpa baris (awi/trian/fadil)", async () => {

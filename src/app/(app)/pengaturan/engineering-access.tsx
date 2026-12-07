@@ -16,7 +16,7 @@ const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
 function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
   const isReadOnly = isReadOnlyUser(username);
   const effectiveAdmin = isAdmin && !isReadOnly;
-  const effective = (f: Flags): Flags => ({ ...f, canView: f.canView || f.canCreateWo || f.canEngineer });
+  const effective = (f: Flags): Flags => ({ ...f, canView: effectiveAdmin || f.canView || f.canCreateWo || f.canEngineer });
   // Simpan pilihan eksplisit canView terpisah dari implied agar batal mencentang Buat WO/Engineering tidak meninggalkan Lihat progres menyala.
   const [flags, setFlags] = useState<Flags>(() => ({
     canCreateWo: initial.canCreateWo,
@@ -37,15 +37,17 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
         {isReadOnly ? (
           <span className="ml-2 text-sm font-normal text-slate-500">Read-only (Lihat progres)</span>
         ) : effectiveAdmin ? (
-          <span className="ml-2 text-sm font-normal text-slate-500">(admin, selalu penuh)</span>
+          <span className="ml-2 text-sm font-normal text-slate-500">(admin, selalu bisa melihat)</span>
         ) : null}
       </td>
       {COLUMNS.map((c) => {
         const implied = !isReadOnly && c.key === "canView" && viewImplied;
         const lockedWrite = isReadOnly && (c.key === "canCreateWo" || c.key === "canEngineer");
         const lockedReadOnlyView = isReadOnly && c.key === "canView";
-        const checked = isReadOnly ? c.key === "canView" : effectiveAdmin || currentEffective[c.key];
-        const disabled = isReadOnly || effectiveAdmin || pending || implied;
+        // Admins always see progress, but Buat WO and Engineering steps follow these boxes like any account (owner, 7 Dec 2026).
+        const adminView = effectiveAdmin && c.key === "canView";
+        const checked = isReadOnly ? c.key === "canView" : adminView || currentEffective[c.key];
+        const disabled = isReadOnly || adminView || pending || implied;
         const title = lockedWrite
           ? "Akun read-only tidak dapat diberi hak tulis"
           : lockedReadOnlyView
@@ -71,7 +73,7 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
         );
       })}
       <td className="px-3 py-2.5">
-        {!effectiveAdmin && !isReadOnly && (
+        {!isReadOnly && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

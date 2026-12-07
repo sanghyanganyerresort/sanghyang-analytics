@@ -812,9 +812,7 @@ export function MrRowActions({ mrId, jobId, status, number }: { mrId: string; jo
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<EngActionResult | null>(null);
-  const [photo, setPhoto] = useState<File | null>(null);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
 
   if (status === "barang_datang") return null;
 
@@ -850,37 +848,24 @@ export function MrRowActions({ mrId, jobId, status, number }: { mrId: string; jo
 
   return (
     <div className="mt-2 w-full space-y-2 rounded-xl bg-cream-100 p-3">
-      <p className="text-sm text-navy-700">Foto lembar MR {number} yang sudah ditandatangani GM dan direksi.</p>
-      <PhotoPicker label="Pilih atau ambil foto" file={photo} onChange={setPhoto} />
+      <p className="text-sm text-navy-700">Pastikan lembar MR {number} sudah ditandatangani GM dan direksi di kertas.</p>
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          disabled={!photo || pending || busy}
-          onClick={async () => {
-            if (!photo) return;
-            setBusy(true);
-            try {
-              const fd = new FormData();
-              fd.set("mrId", mrId);
-              fd.set("jobId", jobId);
-              fd.set("photo", await compressImage(photo));
-              startTransition(async () => {
-                const res = await approveEngMr(fd);
-                setResult(res);
-                if (res.ok) {
-                  setOpen(false);
-                  router.refresh();
-                }
-              });
-            } catch (e) {
-              setResult({ ok: false, error: (e as Error).message });
-            } finally {
-              setBusy(false);
-            }
-          }}
+          disabled={pending}
+          onClick={() =>
+            startTransition(async () => {
+              const res = await approveEngMr(mrId, jobId);
+              setResult(res);
+              if (res.ok) {
+                setOpen(false);
+                router.refresh();
+              }
+            })
+          }
           className={BTN_DARK}
         >
-          {pending || busy ? "Menyimpan..." : "Simpan ACC"}
+          {pending ? "Menyimpan..." : "Ya, sudah di-ACC"}
         </button>
         <button type="button" onClick={() => setOpen(false)} className={BTN_LIGHT}>
           Batal

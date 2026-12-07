@@ -719,7 +719,7 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
         ok: false,
         error: READ_ONLY_FORBIDDEN_MESSAGE,
       });
-      expect(await approveEngMr(new FormData()), readOnlyUser).toEqual({
+      expect(await approveEngMr(mrId, jobId), readOnlyUser).toEqual({
         ok: false,
         error: READ_ONLY_FORBIDDEN_MESSAGE,
       });
