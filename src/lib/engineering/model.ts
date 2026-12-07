@@ -237,6 +237,96 @@ export function bappPayment(lines: readonly MoneyLine[], pph23: boolean): { tota
 /** Vendor biasanya kena PPh 23; pekerjaan tim sendiri tidak. Pemakai tetap bisa mengubah centangnya. */
 export const bappDefaultPph23 = (job: { hasSpk: boolean }): boolean => job.hasSpk;
 
+export const RAB_MAX_LINES = 200;
+export const STOCK_MAX_ENTRIES = 50;
+export const MR_DESC_MAX_LEN = 300;
+export const MR_UNIT_MAX_LEN = 30;
+export const MR_MAX_LINES = 50;
+export const SPK_SCOPE_MAX_LEN = 200;
+export const SPK_UNIT_MAX_LEN = 30;
+export const SPK_MAX_LINES = 100;
+export const BAPP_SCOPE_MAX_LEN = 200;
+export const BAPP_UNIT_MAX_LEN = 30;
+export const BAPP_MAX_LINES = 100;
+
+export interface BappSuggestedLine {
+  scope: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number | null;
+}
+
+export interface MrSuggestedLine {
+  description: string;
+  quantity: number;
+  unit: string;
+}
+
+export interface MrSuggestedPrep {
+  lines: MrSuggestedLine[];
+  /** Jumlah baris material RAB yang belum termuat karena batas 1 MR maksimal 50 baris. */
+  truncatedCount: number;
+}
+
+/**
+ * Menyusun baris awal MR dari rincian material RAB agar Engineering tidak perlu mengetik ulang.
+ * Menggabungkan uraian + spesifikasi dengan batas kolom eng_mr_lines (300/30 karakter) dan batas 50 baris per MR.
+ */
+export function buildMrSuggestedLines(
+  rabLines: readonly { description: string; specification?: string | null; volume: number; unit: string }[],
+): MrSuggestedPrep {
+  const valid: MrSuggestedLine[] = [];
+  for (const l of rabLines) {
+    const desc = l.description.trim();
+    const spec = l.specification?.trim() ?? "";
+    const unit = l.unit.trim().slice(0, MR_UNIT_MAX_LEN).trim();
+    if (!desc || !unit || !Number.isFinite(l.volume) || l.volume <= 0) continue;
+    const combined = spec ? `${desc} (${spec})` : desc;
+    valid.push({
+      description: combined.slice(0, MR_DESC_MAX_LEN).trim(),
+      quantity: l.volume,
+      unit,
+    });
+  }
+  return {
+    lines: valid.slice(0, MR_MAX_LINES),
+    truncatedCount: Math.max(0, valid.length - MR_MAX_LINES),
+  };
+}
+
+/**
+ * Menyusun baris awal BAPP (tanpa SPK) dari MR dan pemakaian stok gudang.
+ * Deskripsi MR boleh sampai 300 karakter, sedangkan eng_bapp_lines.scope dibatasi 200 karakter,
+ * jadi dipangkas aman agar formulir BAPP tidak ditolak TEXT_TOO_LONG.
+ */
+export function buildBappSuggestedLines(input: {
+  mrs: readonly { lines: readonly { description: string; quantity: number; unit: string }[] }[];
+  stockUsage: readonly { item_code: string; item_name: string; unit: string | null; quantity: number }[];
+  priceByCode?: Record<string, number>;
+}): BappSuggestedLine[] {
+  const prices = input.priceByCode ?? {};
+  return [
+    ...input.mrs.flatMap((m) =>
+      m.lines.map((l) => ({
+        scope: l.description.trim().slice(0, BAPP_SCOPE_MAX_LEN).trim(),
+        quantity: l.quantity,
+        unit: l.unit.trim().slice(0, BAPP_UNIT_MAX_LEN).trim(),
+        unitPrice: null as number | null,
+      })),
+    ),
+    ...input.stockUsage.map((u) => {
+      const avg = prices[u.item_code];
+      const validPrice = typeof avg === "number" && Number.isFinite(avg) && avg >= 0 ? Math.round(avg) : null;
+      return {
+        scope: u.item_name.trim().slice(0, BAPP_SCOPE_MAX_LEN).trim(),
+        quantity: u.quantity,
+        unit: (u.unit ?? "Pcs").trim().slice(0, BAPP_UNIT_MAX_LEN).trim() || "Pcs",
+        unitPrice: validPrice,
+      };
+    }),
+  ];
+}
+
 const SATUAN = ["", "Satu", "Dua", "Tiga", "Empat", "Lima", "Enam", "Tujuh", "Delapan", "Sembilan", "Sepuluh", "Sebelas"];
 
 function spellBelow1000(n: number): string {
@@ -288,7 +378,12 @@ export function engineeringErrorMessage(raw: string): string {
     [/FORBIDDEN_ENG/, "Akun Anda belum diberi hak untuk langkah ini. Minta admin mengaturnya di Pengaturan, bagian Hak akses Engineering."],
     [/JOB_CONFLICT/, "Pekerjaan ini baru saja diubah orang lain. Muat ulang halaman, lalu coba lagi."],
     [/JOB_NOT_FOUND/, "Pekerjaan tidak ditemukan. Muat ulang halaman."],
+    [/MR_NOT_FOUND/, "MR tidak ditemukan pada pekerjaan ini. Muat ulang halaman."],
+    [/NO_PROPERTY/, "Akun Anda belum terhubung ke properti. Hubungi admin."],
+    [/INVALID_USERNAME/, "Username tidak valid."],
+    [/INVALID_EXECUTOR/, "Pelaksana pekerjaan harus tim sendiri atau vendor."],
     [/INVALID_STEP/, "Langkah ini tidak bisa dilakukan pada tahap sekarang. Muat ulang halaman untuk melihat tahap terbaru."],
+    [/EMPTY_ENTRIES/, "Pilih minimal satu barang."],
     [/RAB_STOCK_NOT_ALLOWED/, "RAB tidak boleh memakai stok gudang. Buat MR untuk barangnya."],
     [/MR_STILL_OPEN/, "Masih ada MR yang belum selesai (belum di-ACC atau barang belum datang)."],
     [/SPK_EXISTS/, "SPK untuk pekerjaan ini sudah ada, sehingga tidak bisa diubah ke dikerjakan sendiri."],
@@ -323,6 +418,8 @@ export function engineeringErrorMessage(raw: string): string {
     [/ITEM_NOT_FOUND:([^\s]+)/, "Barang $1 tidak ada di stok Engineering bulan ini."],
     [/INVALID_QTY/, "Jumlah barang harus lebih dari 0."],
     [/FORBIDDEN_STORE_ACCESS/, "Akun Anda tidak punya hak mengubah stok Engineering di Daily Inventory."],
+    [/BACKDATE_GRACE_EXPIRED/, "Pemakaian stok gudang hanya bisa dicatat maksimal mundur 3 hari."],
+    [/FUTURE_MONTH_NOT_ALLOWED/, "Stok gudang untuk bulan depan belum dapat dibuka."],
     [/PERIOD_LOCKED|MONTH_READONLY_SHEET/, "Stok Engineering bulan ini terkunci atau masih arsip Google Sheet. Buka bulan web-nya dulu di Daily Inventory."],
     [/NEGATIVE|stok minus|negative/i, "Stok Engineering tidak cukup untuk jumlah ini."],
     [/PGRST202|could not find the function|eng_jobs.*does not exist|relation "public\.eng_/i, "Tabel Engineering belum terpasang di database (migrasi 0098_engineering_work_orders.sql)."],

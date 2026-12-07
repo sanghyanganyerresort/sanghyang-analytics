@@ -145,7 +145,9 @@ export function WoForm({ today }: { today: string }) {
       </fieldset>
 
       <label className="block md:max-w-md">
-        <span className={FIELD_LABEL}>Diminta oleh</span>
+        <span className={FIELD_LABEL}>
+          Diminta oleh <span className="font-normal text-navy-400">(boleh dikosongkan)</span>
+        </span>
         <input
           value={requestedBy}
           onChange={(e) => setRequestedBy(e.target.value)}

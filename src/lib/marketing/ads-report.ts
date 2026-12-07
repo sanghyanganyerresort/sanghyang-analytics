@@ -419,37 +419,47 @@ export function reportPicker(
  * The box above the report where CS's file BOOKING BY WA is imported (owner, 25 Nov 2026: "cukup kita import saja
  * filenya"). The file holds every booking, so a new import replaces the previous one.
  */
-export function bookingForm(p: ReportPeriods, info: WaImportInfo | null): string {
+export function bookingForm(p: ReportPeriods, info: WaImportInfo | null, errorMessage?: string | null): string {
   const hidden = (name: string, value: string) => `<input type="hidden" name="${name}" value="${esc(value)}">`;
   const keep = hidden("mode", p.mode) + hidden("from", p.current.since) + hidden("to", p.current.until) + hidden("vs", p.previous.since) + hidden("vsto", p.previous.until);
   const last = info
     ? `Terakhir diimport ${wib(info.importedAt)} · ${info.count} booking${info.firstCheckIn && info.lastCheckIn ? ` · check-in ${span(info.firstCheckIn, info.lastCheckIn)}` : ""} · import ulang mengganti semua`
     : "Belum pernah diimport";
-  return `<form method="post" action="/marketing/laporan" enctype="multipart/form-data" class="range chat">${keep}<b>Booking WA</b><label>File BOOKING BY WA <input type="file" name="booking" accept=".xlsx" required></label><button type="submit">Import</button><small>${esc(last)}. Nama dan nomor WA tamu tidak disimpan.</small></form>`;
+  const errHtml = errorMessage
+    ? `<p role="alert" style="color:#C62F1D;font-weight:600;margin:6px 0 0;width:100%">${esc(errorMessage)}</p>`
+    : "";
+  return `<form method="post" action="/marketing/laporan" enctype="multipart/form-data" class="range chat">${keep}<b>Booking WA</b><label>File BOOKING BY WA <input type="file" name="booking" accept=".xlsx" required></label><button type="submit">Import</button><small>${esc(last)}. Kolom wajib: NO KAMAR, CHECK-IN, CHECK-OUT. Nama dan nomor WA tamu tidak disimpan.</small>${errHtml}</form>`;
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Where the browser goes after saving: the same report. Anything that is not a known mode or a date is dropped. */
-export function chatReturnUrl(form: FormData): string {
+export function chatReturnUrl(form: FormData, extra?: { waError?: string | null }): string {
   const get = (k: string) => String(form.get(k) ?? "");
   const [mode, from, to, vs, vsto] = ["mode", "from", "to", "vs", "vsto"].map(get);
   const ok = (...d: string[]) => d.every((x) => ISO.test(x));
   const base = "/marketing/laporan";
-  if (mode === "hari" && ok(from)) return `${base}?mode=hari&hari=${from}${ok(vs) ? `&hari2=${vs}` : ""}`;
-  if (mode === "minggu" && ok(from)) return `${base}?mode=minggu&pekan=${from}${ok(vs) ? `&pekan2=${vs}` : ""}`;
-  if (mode === "bulan" && ok(from)) return `${base}?mode=bulan&bulan=${from.slice(0, 7)}${ok(vs) ? `&bulan2=${vs.slice(0, 7)}` : ""}`;
-  if (mode === "bebas" && ok(from, to)) return `${base}?mode=bebas&since=${from}&until=${to}${ok(vs, vsto) ? `&since2=${vs}&until2=${vsto}` : ""}`;
-  return base;
+  let url = base;
+  if (mode === "hari" && ok(from)) url = `${base}?mode=hari&hari=${from}${ok(vs) ? `&hari2=${vs}` : ""}`;
+  else if (mode === "minggu" && ok(from)) url = `${base}?mode=minggu&pekan=${from}${ok(vs) ? `&pekan2=${vs}` : ""}`;
+  else if (mode === "bulan" && ok(from)) url = `${base}?mode=bulan&bulan=${from.slice(0, 7)}${ok(vs) ? `&bulan2=${vs.slice(0, 7)}` : ""}`;
+  else if (mode === "bebas" && ok(from, to)) url = `${base}?mode=bebas&since=${from}&until=${to}${ok(vs, vsto) ? `&since2=${vs}&until2=${vsto}` : ""}`;
+  const waError = extra?.waError?.trim();
+  if (waError) {
+    const sep = url.includes("?") ? "&" : "?";
+    url += `${sep}waError=${encodeURIComponent(waError.slice(0, 300))}`;
+  }
+  return url;
 }
 
 /** True only for a form sent from the app's own pages (the session cookie alone is not proof of that). */
 export function sameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const rawHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const host = rawHost?.split(",")[0]?.trim().toLowerCase();
   if (!origin || !host) return false;
   try {
-    return new URL(origin).host === host;
+    return new URL(origin).host.toLowerCase() === host;
   } catch {
     return false;
   }

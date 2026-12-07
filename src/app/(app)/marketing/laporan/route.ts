@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   try {
     return new Response(
       await weeklyReportPage(
-        Object.fromEntries(["mode", "since", "until", "since2", "until2", "bulan", "bulan2", "pekan", "pekan2", "hari", "hari2", "refresh"].map((k) => [k, q.get(k) || undefined])),
+        Object.fromEntries(["mode", "since", "until", "since2", "until2", "bulan", "bulan2", "pekan", "pekan2", "hari", "hari2", "refresh", "waError"].map((k) => [k, q.get(k) || undefined])),
         { readOnly },
       ),
       { headers: HTML_HEADERS },
@@ -31,8 +31,13 @@ export async function POST(request: Request) {
   const refused = await fullMarketingMutationAccess();
   if (refused) return refused;
   if (!sameOrigin(request)) return new Response("Permintaan ditolak. Buka halaman Marketing lalu isi lagi.", { status: 403 });
-  const form = await request.formData();
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return new Response(null, { status: 303, headers: { location: `/marketing/laporan?waError=${encodeURIComponent("Data unggahan tidak valid. Pilih ulang file BOOKING BY WA.xlsx.")}` } });
+  }
   const problem = await importWaBookings(form);
-  if (problem) return new Response(`${problem} Tekan tombol kembali di browser untuk memperbaiki.`, { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
+  if (problem) return new Response(null, { status: 303, headers: { location: chatReturnUrl(form, { waError: problem }) } });
   return new Response(null, { status: 303, headers: { location: chatReturnUrl(form) } });
 }

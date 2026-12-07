@@ -9,6 +9,8 @@ export const DML_OUTLETS: readonly string[] = [
   "SUNSET GRILL",
   "MAIN STORE",
   "BISTRO",
+  "BAR",
+  "DBC",
   "HOUSEKEEPING",
   "ENGINEERING",
   "MR",

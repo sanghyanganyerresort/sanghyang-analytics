@@ -683,13 +683,20 @@ export function HkDailyInput({
       setHistoryModalError(noteErr);
       return;
     }
+    const qtyInNum = Number(editing.qtyIn || 0);
+    const qtyOutNum = Number(editing.qtyOut || 0);
+    const formattedLocation = formatLocationsSelection(editing.selectedLocations, editing.customLocation);
+    if (qtyOutNum > 0 && !formattedLocation) {
+      setHistoryModalError("Lokasi tujuan wajib diisi bila jumlah barang keluar lebih dari 0.");
+      return;
+    }
     startTransition(async () => {
       const res = await updateHkMovement({
         id: editing.id,
         movementDate: editing.movementDate,
-        qtyIn: Number(editing.qtyIn || 0),
-        qtyOut: Number(editing.qtyOut || 0),
-        location: formatLocationsSelection(editing.selectedLocations, editing.customLocation),
+        qtyIn: qtyInNum,
+        qtyOut: qtyOutNum,
+        location: formattedLocation,
         note: editing.note.trim() || null,
         changeNote: editing.changeNote.trim(),
       });

@@ -15,6 +15,8 @@ describe("dml-web-input", () => {
     expect(suggestNewDmlDate(["2026-11-29"], "2026-12-01")).toBe("2026-12-01");
     expect(suggestNewDmlDate(["2026-12-01", "2026-12-02"], "2026-12-01")).toBe("2026-12-03");
     expect(DML_OUTLETS).toContain("MAIN KITCHEN");
+    expect(DML_OUTLETS).toContain("BAR");
+    expect(DML_OUTLETS).toContain("DBC");
     expect(DML_OUTLETS).toContain("MR");
     expect(DML_CHANNELS).toContain("DARUS PUTRA");
   });

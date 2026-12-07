@@ -3,7 +3,7 @@
 // and are served under /marketing/* after login. Read-only: nothing here changes the Google Ads account.
 import "server-only";
 import { cache } from "react";
-import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessRestrictedMarketing, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withCache, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -22,7 +22,7 @@ import { adsBalance, type AdsBalance, campaignReport, monthlyCampaigns, networkR
 import { addDays } from "./metrics.ts";
 import { googleNumbers, googleWeeklyReport, loadGoogleWeek, type Period, renderReports, type WeeklyReport } from "./weekly-report.ts";
 import { addAdsExtras, bookingForm, type ReportQuery, reportPeriods, reportPicker, type WaImportInfo, type WaPeriod } from "./ads-report.ts";
-import { bookingsIn, parseWaBookings, type WaNight, waNightsIn } from "./wa-bookings.ts";
+import { bookingsIn, hasWaBookingHeaders, parseWaBookings, unwrapExcelCellValue, type WaNight, waNightsIn } from "./wa-bookings.ts";
 import { createClient } from "@/lib/supabase/server";
 
 const TZ = "Asia/Jakarta";
@@ -85,10 +85,11 @@ export const loadPromoAuditsCached = cache(
  * Google Ads + GA4, with campaign functions, click sources and WhatsApp bookings from CS's file.
  */
 export async function weeklyReportPage(
-  q: ReportQuery & { refresh?: string; readOnly?: boolean },
+  q: ReportQuery & { refresh?: string; readOnly?: boolean; waError?: string },
   options?: { readOnly?: boolean },
 ): Promise<string> {
   const explicitReadOnly = options?.readOnly ?? q.readOnly;
+  const waError = q.waError?.trim().slice(0, 300) || null;
   let periods: ReturnType<typeof reportPeriods>;
   let problem = "";
   try {
@@ -105,8 +106,8 @@ export async function weeklyReportPage(
   const propertyId = me?.propertyId ?? process.env.MARKETING_PROPERTY_ID?.trim() ?? "";
   // The last import is part of the key: a file CS just imported shows at once, on every server.
   const waInfo = propertyId ? await waImportInfo(propertyId).catch(() => undefined) : undefined;
-  if (!readOnly && q.refresh === "1") {
-    return buildReportPage(q, periods, problem, propertyId, waInfo, readOnly);
+  if ((!readOnly && q.refresh === "1") || waError) {
+    return buildReportPage(q, periods, problem, propertyId, waInfo, readOnly, waError);
   }
   const cacheProp = propertyId || "unknown";
   const keyParts = [
@@ -121,7 +122,7 @@ export async function weeklyReportPage(
     problem,
     waInfo === undefined ? "unreadable" : JSON.stringify(waInfo),
   ];
-  return withCache(() => buildReportPage(q, periods, problem, propertyId, waInfo, readOnly), keyParts, {
+  return withCache(() => buildReportPage(q, periods, problem, propertyId, waInfo, readOnly, null), keyParts, {
     tags: [
       CACHE_TAGS.marketingAds(cacheProp),
       CACHE_TAGS.vhpSales(cacheProp),
@@ -139,6 +140,7 @@ async function buildReportPage(
   propertyId: string,
   waInfo: WaImportInfo | null | undefined,
   readOnly: boolean,
+  waError: string | null = null,
 ): Promise<string> {
   const c = ads();
   const softly = <T,>(job: Promise<T>) => job.catch(() => null);
@@ -169,7 +171,7 @@ async function buildReportPage(
   const pickerHtml =
     notice +
     reportPicker(q, periods, new Date(), { readOnly }) +
-    (readOnly || waInfo === undefined ? "" : bookingForm(periods, waInfo));
+    (readOnly || waInfo === undefined ? "" : bookingForm(periods, waInfo, waError));
   return underMarketing(renderReports([report], new Date(), { toolbar: true, picker: pickerHtml, title: `${report.title} · ${periods.current.since}` }));
 }
 
@@ -187,6 +189,9 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
   if (!me?.propertyId) return "Silakan login.";
   if (isDataSheetsOnlyUser(me.username)) return "Anda tidak memiliki izin untuk mengakses fitur ini.";
   if (isReadOnlyUser(me.username)) return READ_ONLY_FORBIDDEN_MESSAGE;
+  if (!canAccessRestrictedMarketing(me.username)) return "Anda tidak memiliki izin untuk mengimport data BOOKING BY WA.";
+  const allowedProp = process.env.MARKETING_PROPERTY_ID?.trim();
+  if (allowedProp && me.propertyId !== allowedProp) return "Data Marketing hanya tersedia untuk properti utama.";
   const file = form.get("booking");
   if (!(file instanceof File) || file.size === 0) return "Pilih file BOOKING BY WA dulu.";
   if (file.size > MAX_BOOKING_FILE) return "File terlalu besar untuk daftar booking (maksimal 2 MB).";
@@ -198,24 +203,42 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
   } catch {
     return "File tidak bisa dibuka sebagai Excel.";
   }
-  const sheet = book.worksheets[0];
-  if (!sheet) return "File tidak punya sheet.";
-  const rows: unknown[][] = [];
-  sheet.eachRow({ includeEmpty: true }, (row) => {
-    const values: unknown[] = [];
-    row.eachCell({ includeEmpty: true }, (cell, col) => {
-      const v = cell.value as unknown;
-      values[col - 1] = v && typeof v === "object" && !(v instanceof Date) && "result" in (v as object) ? (v as { result: unknown }).result : v;
+  if (book.worksheets.length === 0) return "File tidak punya sheet.";
+
+  const extractRows = (ws: (typeof book.worksheets)[number]): unknown[][] => {
+    const out: unknown[][] = [];
+    ws.eachRow({ includeEmpty: true }, (row) => {
+      const values: unknown[] = [];
+      row.eachCell({ includeEmpty: true }, (cell, col) => {
+        values[col - 1] = unwrapExcelCellValue(cell.value as unknown);
+      });
+      out.push(values);
     });
-    rows.push(values);
-  });
+    return out;
+  };
+
+  // Utamakan sheet terlihat yang memiliki 3 kolom wajib (NO KAMAR, CHECK-IN, CHECK-OUT).
+  const orderedSheets = [
+    ...book.worksheets.filter((ws) => ws.state !== "hidden" && ws.state !== "veryHidden"),
+    ...book.worksheets.filter((ws) => ws.state === "hidden" || ws.state === "veryHidden"),
+  ];
+  let rows: unknown[][] = [];
+  for (const ws of orderedSheets) {
+    const candidate = extractRows(ws);
+    if (hasWaBookingHeaders(candidate)) {
+      rows = candidate;
+      break;
+    }
+    if (rows.length === 0) rows = candidate;
+  }
+
   const parsed = parseWaBookings(rows);
   if (parsed.problems.length) return `File belum bisa diimport. ${parsed.problems.slice(0, 5).join(" ")}${parsed.problems.length > 5 ? ` (dan ${parsed.problems.length - 5} lagi)` : ""}`;
   if (parsed.bookings.length === 0) return "File tidak berisi booking.";
   const supabase = await createClient();
   const { error } = await supabase.rpc("replace_wa_bookings", { p_rows: parsed.bookings });
-  if (error) return `Gagal menyimpan: ${error.message}`;
-  invalidateTags(INVALIDATION_GROUPS.forWhatsappChatMutation(me.propertyId));
+  if (error) return "Gagal menyimpan data booking WA ke database. Periksa kembali isi file lalu coba ulang.";
+  invalidateTags(INVALIDATION_GROUPS.forWaBookingsMutation(me.propertyId));
   return null;
 }
 
@@ -223,23 +246,28 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
 const waImportInfo = cache(async (propertyId: string): Promise<WaImportInfo | null> =>
   withPropertySupabaseCache({
     propertyId,
-    keyParts: ["marketing-wa-import-info"],
+    keyParts: ["marketing-wa-import-info-v2"],
     tags: [CACHE_TAGS.waBookings(propertyId), CACHE_TAGS.whatsappChats(propertyId)],
     revalidate: CACHE_TTL.vhp,
     query: async (supabase) => {
-      const { data, error } = await supabase
-        .from("wa_bookings")
-        .select("imported_at, check_in")
-        .eq("property_id", propertyId)
-        .order("check_in", { ascending: true });
-      if (error) throw new Error(error.message);
-      const rows = (data ?? []) as { imported_at: string; check_in: string }[];
-      if (rows.length === 0) return null;
+      const [countRes, firstRes, lastRes, importedRes] = await Promise.all([
+        supabase.from("wa_bookings").select("*", { count: "exact", head: true }).eq("property_id", propertyId),
+        supabase.from("wa_bookings").select("check_in").eq("property_id", propertyId).order("check_in", { ascending: true }).limit(1),
+        supabase.from("wa_bookings").select("check_in").eq("property_id", propertyId).order("check_in", { ascending: false }).limit(1),
+        supabase.from("wa_bookings").select("imported_at").eq("property_id", propertyId).order("imported_at", { ascending: false }).limit(1),
+      ]);
+      const err = countRes.error ?? firstRes.error ?? lastRes.error ?? importedRes.error;
+      if (err) throw new Error(err.message);
+      const count = countRes.count ?? 0;
+      const firstCheckIn = (firstRes.data?.[0] as { check_in?: string } | undefined)?.check_in ?? null;
+      const lastCheckIn = (lastRes.data?.[0] as { check_in?: string } | undefined)?.check_in ?? null;
+      const importedAt = (importedRes.data?.[0] as { imported_at?: string } | undefined)?.imported_at ?? null;
+      if (count === 0 || !importedAt) return null;
       return {
-        importedAt: rows.reduce((m, r) => (r.imported_at > m ? r.imported_at : m), rows[0].imported_at),
-        count: rows.length,
-        firstCheckIn: rows[0].check_in,
-        lastCheckIn: rows.at(-1)!.check_in,
+        importedAt,
+        count,
+        firstCheckIn,
+        lastCheckIn,
       };
     },
   }),
@@ -248,7 +276,7 @@ const waImportInfo = cache(async (propertyId: string): Promise<WaImportInfo | nu
 /** When CS's booking file was last imported (null: never), for the notification bell. */
 export async function lastWaImport(): Promise<string | null> {
   const me = await currentUser();
-  if (!me?.propertyId) return null;
+  if (!me?.propertyId || !canAccessRestrictedMarketing(me.username)) return null;
   return (await waImportInfo(me.propertyId))?.importedAt ?? null;
 }
 
@@ -266,35 +294,45 @@ async function waPeriods(
   const [waData, last] = await Promise.all([
     withPropertySupabaseCache({
       propertyId,
-      keyParts: ["marketing-wa-raw", from, to, info.importedAt],
+      keyParts: ["marketing-wa-raw-v2", from, to, info.importedAt],
       tags: [CACHE_TAGS.waBookings(propertyId), CACHE_TAGS.whatsappChats(propertyId), CACHE_TAGS.vhpSales(propertyId)],
       revalidate: CACHE_TTL.vhp,
       query: async (supabase) => {
-        const [bookings, nights] = await Promise.all([
-          supabase
+        const PAGE = 1000;
+        const list: { checkIn: string }[] = [];
+        for (let offset = 0; ; offset += PAGE) {
+          const { data, error } = await supabase
             .from("wa_bookings")
             .select("check_in")
             .eq("property_id", propertyId)
             .gte("check_in", from)
-            .lte("check_in", to),
-          supabase.rpc("wa_booking_nights", { p_property: propertyId, p_from: from, p_to: to }),
-        ]);
-        if (bookings.error) throw new Error(bookings.error.message);
-        if (nights.error) throw new Error(nights.error.message);
-        return {
-          list: ((bookings.data ?? []) as { check_in: string }[]).map((b) => ({ checkIn: b.check_in })),
-          rows: (
-            (nights.data ?? []) as { row_no: number | null; night: string; room: string; lodging: unknown; segment: string | null }[]
-          ).map(
-            (n): WaNight => ({
+            .lte("check_in", to)
+            .order("ord", { ascending: true })
+            .range(offset, offset + PAGE - 1);
+          if (error) throw new Error(error.message);
+          const batch = (data ?? []) as { check_in: string }[];
+          for (const b of batch) list.push({ checkIn: b.check_in });
+          if (batch.length < PAGE) break;
+        }
+        const rows: WaNight[] = [];
+        for (let offset = 0; ; offset += PAGE) {
+          const { data, error } = await supabase
+            .rpc("wa_booking_nights", { p_property: propertyId, p_from: from, p_to: to })
+            .range(offset, offset + PAGE - 1);
+          if (error) throw new Error(error.message);
+          const batch = (data ?? []) as { row_no: number | null; night: string; room: string; lodging: unknown; segment: string | null }[];
+          for (const n of batch) {
+            rows.push({
               row_no: n.row_no,
               night: n.night,
               room: n.room,
               lodging: n.lodging === null ? null : Number(n.lodging),
               segment: n.segment,
-            }),
-          ),
-        };
+            });
+          }
+          if (batch.length < PAGE) break;
+        }
+        return { list, rows };
       },
     }),
     lastVhpDay(propertyId),

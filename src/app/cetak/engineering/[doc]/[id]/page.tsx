@@ -84,14 +84,15 @@ function Row({ label, value, wide }: { label: string; value: React.ReactNode; wi
 }
 
 function Signatures({ cols }: { cols: { label: string; name?: string | null }[] }) {
+  const compact = cols.length >= 4;
   return (
-    <div className="mt-10 grid gap-6" style={{ gridTemplateColumns: `repeat(${cols.length}, minmax(0, 1fr))` }}>
+    <div className={compact ? "mt-10 grid gap-3" : "mt-10 grid gap-6"} style={{ gridTemplateColumns: `repeat(${cols.length}, minmax(0, 1fr))` }}>
       {cols.map((c) => (
         <div key={c.label} className="text-center">
-          <p className="font-semibold uppercase">{c.label}</p>
+          <p className={compact ? "text-[11px] font-semibold uppercase" : "font-semibold uppercase"}>{c.label}</p>
           <div className="h-16" />
           <p>
-            ( <span className={`${LINE} inline-block min-w-32 px-2`}>{c.name ?? ""}</span> )
+            ( <span className={`${LINE} inline-block ${compact ? "min-w-24" : "min-w-32"} px-2`}>{c.name ?? ""}</span> )
           </p>
         </div>
       ))}
@@ -180,7 +181,14 @@ function MrSheet({ d, mrId }: { d: EngJobDetail; mrId: string }) {
           ))}
         </tbody>
       </table>
-      <Signatures cols={[{ label: "Requested by,", name: mr.requested_by }, { label: "Checked by,", name: mr.checked_by }, { label: "Approved by," }]} />
+      <Signatures
+        cols={[
+          { label: "Requested by,", name: mr.requested_by },
+          { label: "Checked by,", name: mr.checked_by },
+          { label: "Approved by (GM)," },
+          { label: "Approved by (Direksi)," },
+        ]}
+      />
     </article>
   );
 }
@@ -453,8 +461,9 @@ function BappSheet({ d }: { d: EngJobDetail }) {
             <tr className="font-bold">
               <th className="w-10 border border-black px-1.5 py-0.5">No</th>
               <th className="border border-black px-1.5 py-0.5 text-left">Scope Pekerjaan yang harus dilaksanakan</th>
-              <th className="w-24 border border-black px-1.5 py-0.5">Jumlah</th>
-              <th className="w-24 border border-black px-1.5 py-0.5">Satuan</th>
+              <th className="w-20 border border-black px-1.5 py-0.5">Jumlah</th>
+              <th className="w-20 border border-black px-1.5 py-0.5">Satuan</th>
+              <th className="w-28 border border-black px-1.5 py-0.5">Harga Satuan</th>
               <th className="w-28 border border-black px-1.5 py-0.5">Total</th>
             </tr>
           </thead>
@@ -465,11 +474,12 @@ function BappSheet({ d }: { d: EngJobDetail }) {
                 <td className="border border-black px-1.5 py-0.5 text-left">{l.scope}</td>
                 <td className="border border-black px-1.5 py-0.5 text-center tabular-nums">{l.quantity.toLocaleString("id-ID")}</td>
                 <td className="border border-black px-1.5 py-0.5 text-center">{l.unit}</td>
+                <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(l.unit_price)}</td>
                 <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }))}</td>
               </tr>
             ))}
             <tr>
-              <td colSpan={2} className="border border-black" />
+              <td colSpan={3} className="border border-black" />
               <td colSpan={2} className="border border-black px-1.5 py-0.5 text-center text-[14px] font-semibold">
                 Total
               </td>
@@ -483,10 +493,18 @@ function BappSheet({ d }: { d: EngJobDetail }) {
         <section className="mt-4">
           <p>Terlampir Dokumentasi Penyelesaian Pekerjaan</p>
           <div className="mt-1 flex gap-3">
-            {[b.photoBeforeUrl, b.photoAfterUrl].filter(Boolean).map((url, i) => (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img key={i} src={url!} alt={i === 0 && b.photoBeforeUrl ? "Foto sebelum dikerjakan" : "Foto sesudah selesai"} className="aspect-[4/3] w-[62mm] border border-black object-cover" />
-            ))}
+            {[
+              { url: b.photoBeforeUrl, caption: "Sebelum dikerjakan" },
+              { url: b.photoAfterUrl, caption: "Sesudah selesai" },
+            ]
+              .filter((item): item is { url: string; caption: string } => Boolean(item.url))
+              .map((item) => (
+                <figure key={item.caption} className="w-[62mm]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={item.url} alt={`Foto ${item.caption.toLowerCase()}`} className="aspect-[4/3] w-full border border-black object-cover" />
+                  <figcaption className="mt-0.5 text-center text-[10px] font-medium">{item.caption}</figcaption>
+                </figure>
+              ))}
           </div>
         </section>
       )}

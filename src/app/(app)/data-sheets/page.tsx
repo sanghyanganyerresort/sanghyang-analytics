@@ -439,7 +439,7 @@ export default async function DataSheetsPage({
 
   const visibleStates = states.filter((s) => allowedTabs.has(s.source));
   const initialTab = resolvedInitialTab;
-  const visibleSheetSources = SHEET_SOURCES.filter((s) => allowedTabs.has(s.source));
+  const visibleSheetSources = SHEET_SOURCES.filter((s) => s.source !== "bev" && allowedTabs.has(s.source));
   const warningGroups: WarningGroup[] = [
     ...(allowHk && data.hkWebMeta.monthModes[hkMonth ?? ""] !== "web"
       ? [{ title: "Inventory HK", items: visibleStates.find((x) => x.source === "hk")?.warnings ?? [] }]

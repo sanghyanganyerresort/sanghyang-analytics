@@ -4,6 +4,8 @@ import {
   bappBlocker,
   bappDefaultPph23,
   bappPayment,
+  buildBappSuggestedLines,
+  buildMrSuggestedLines,
   dueText,
   engineeringErrorMessage,
   formatTanggal,
@@ -11,6 +13,9 @@ import {
   ENGINEERING_JOBS_HREF,
   isOverdue,
   jobNumberFromNote,
+  MR_DESC_MAX_LEN,
+  MR_MAX_LINES,
+  MR_UNIT_MAX_LEN,
   parseLocalNumber,
   scheduleBucket,
   stepPosition,
@@ -224,6 +229,52 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
     expect(engineeringErrorMessage("BAPP_BEFORE_MR")).toMatch(/MR/);
     expect(engineeringErrorMessage("INVALID_WORK_DAYS")).toMatch(/365/);
     expect(engineeringErrorMessage("INVALID_PAYMENT_DAYS")).toMatch(/365/);
+  });
+
+  it("buildBappSuggestedLines memangkas deskripsi MR (>200 karakter) dan satuan (>30 karakter) agar cocok batas eng_bapp_lines", () => {
+    const longDesc = `${"A".repeat(199)} ${"X".repeat(60)}`;
+    const lines = buildBappSuggestedLines({
+      mrs: [{ lines: [{ description: longDesc, quantity: 2, unit: ` ${"U".repeat(40)} ` }] }],
+      stockUsage: [
+        { item_code: "ENG-1", item_name: "Lampu LED 12W", unit: null, quantity: 3 },
+        { item_code: "ENG-BAD", item_name: "Pipa rusak harga", unit: "Pcs", quantity: 1 },
+        { item_code: "ENG-NEG", item_name: "Pipa harga negatif", unit: "Pcs", quantity: 1 },
+      ],
+      priceByCode: { "ENG-1": 45678.6, "ENG-BAD": Number.NaN, "ENG-NEG": -5000 },
+    });
+    expect(lines).toHaveLength(4);
+    expect(lines[0].scope).toBe("A".repeat(199));
+    expect(lines[0].scope.length).toBeLessThanOrEqual(200);
+    expect(lines[0].unit.length).toBe(30);
+    expect(lines[0].unitPrice).toBeNull();
+    expect(lines[1]).toEqual({ scope: "Lampu LED 12W", quantity: 3, unit: "Pcs", unitPrice: 45679 });
+    expect(lines[2].unitPrice).toBeNull();
+    expect(lines[3].unitPrice).toBeNull();
+  });
+
+  it("buildMrSuggestedLines menyusun baris awal MR dari RAB, memotong aman 300/30 karakter, dan membatasi 50 baris per MR", () => {
+    const rabLines = Array.from({ length: 53 }, (_, i) => ({
+      description: i === 0 ? `Semen Portland ${"Z".repeat(290)}` : `Material ${i + 1}`,
+      specification: i === 0 ? "50kg SNI" : i === 1 ? "Tebal 2mm" : null,
+      volume: i === 2 ? 0 : i + 1,
+      unit: i === 0 ? ` ${"S".repeat(35)} ` : "pcs",
+    }));
+    const prep = buildMrSuggestedLines(rabLines);
+    expect(prep.lines).toHaveLength(MR_MAX_LINES);
+    expect(prep.truncatedCount).toBe(2); // 53 - 1 (volume 0) = 52 valid -> 50 diambil, 2 tersisa
+    expect(prep.lines[0].description.length).toBeLessThanOrEqual(MR_DESC_MAX_LEN);
+    expect(prep.lines[0].unit.length).toBe(MR_UNIT_MAX_LEN);
+    expect(prep.lines[1]).toEqual({ description: "Material 2 (Tebal 2mm)", quantity: 2, unit: "pcs" });
+  });
+
+  it("memetakan seluruh kode galat RPC Engineering dan stok gudang ke bahasa Indonesia yang jelas", () => {
+    expect(engineeringErrorMessage("MR_NOT_FOUND")).toMatch(/MR tidak ditemukan/);
+    expect(engineeringErrorMessage("EMPTY_ENTRIES")).toMatch(/minimal satu barang/);
+    expect(engineeringErrorMessage("INVALID_USERNAME")).toMatch(/Username/);
+    expect(engineeringErrorMessage("INVALID_EXECUTOR")).toMatch(/Pelaksana/);
+    expect(engineeringErrorMessage("NO_PROPERTY")).toMatch(/properti/i);
+    expect(engineeringErrorMessage("BACKDATE_GRACE_EXPIRED:2026-12-04")).toMatch(/3 hari/);
+    expect(engineeringErrorMessage("FUTURE_MONTH_NOT_ALLOWED:2026-12-01")).toMatch(/bulan depan/i);
   });
 });
 

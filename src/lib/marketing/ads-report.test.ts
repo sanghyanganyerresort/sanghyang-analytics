@@ -185,6 +185,14 @@ test("sameOrigin only accepts a form sent from the app itself", () => {
   assert.equal(sameOrigin(req({ origin: "https://evil.example", host: "analytics.example" })), false);
   assert.equal(sameOrigin(req({ origin: "null", host: "analytics.example" })), false);
   assert.equal(sameOrigin(req({ host: "analytics.example" })), false, "no origin header: refused");
+  assert.equal(sameOrigin(req({ origin: "https://analytics.example", "x-forwarded-host": "ANALYTICS.EXAMPLE, proxy.internal" })), true, "comma-separated / uppercase x-forwarded-host");
+});
+
+test("bookingForm menampilkan pesan galat ter-escape dengan aman bila impor sebelumnya gagal", () => {
+  const week = reportPeriods({ mode: "minggu", pekan: "2026-11-16" }, new Date("2026-11-24T03:00:00Z"));
+  const html = bookingForm(week, null, 'Baris 2: <script>alert(1)</script> tanggal tidak sah.');
+  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(!html.includes("<script>alert(1)</script>"));
 });
 
 test("reportPicker & addAdsExtras mode readOnly menyembunyikan tombol Ambil ulang data dan arahan import WA", () => {

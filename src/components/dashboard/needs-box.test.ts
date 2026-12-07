@@ -1,0 +1,80 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  username: "farras",
+  marketingAccessRefused: false,
+  balanceCalls: 0,
+  waImportCalls: 0,
+  capturedItems: [] as { title: string; href?: string; action?: string }[],
+}));
+
+vi.mock("react", () => ({
+  cache: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+}));
+vi.mock("@/lib/auth/role", () => ({
+  currentUser: async () => ({ id: "u-1", username: state.username, role: state.username === "farras" ? "admin" : "staff", propertyId: "p-1", propertyName: "Sanghyang" }),
+}));
+vi.mock("@/lib/format-date", () => ({
+  todayISO: () => "2026-12-07",
+}));
+vi.mock("@/lib/marketing/web", () => ({
+  marketingAccess: async () => (state.marketingAccessRefused ? new Response("forbidden", { status: 403 }) : null),
+  adsBalanceData: async () => {
+    state.balanceCalls += 1;
+    return { balance: { remaining: 500_000, daysLeft: 2 } };
+  },
+  lastWaImport: async () => {
+    state.waImportCalls += 1;
+    return null;
+  },
+}));
+vi.mock("./notification-bell", () => ({
+  NotificationBell: (props: { items: { title: string; href?: string; action?: string }[] | null }) => {
+    state.capturedItems = props.items ?? [];
+    return null;
+  },
+}));
+
+import { NeedsBell } from "./needs-box";
+
+describe("NeedsBell RBAC untuk notifikasi Marketing / BOOKING BY WA", () => {
+  beforeEach(() => {
+    state.username = "farras";
+    state.marketingAccessRefused = false;
+    state.balanceCalls = 0;
+    state.waImportCalls = 0;
+    state.capturedItems = [];
+  });
+
+  it("tidak memanggil atau menampilkan notifikasi Import BOOKING BY WA maupun saldo iklan untuk awi dan trian", async () => {
+    for (const u of ["awi", "trian"]) {
+      state.username = u;
+      state.balanceCalls = 0;
+      state.waImportCalls = 0;
+      state.capturedItems = [];
+      const el = await NeedsBell({ reminders: null });
+      const props = (el as { props: { items: { title: string }[] } }).props;
+      expect(state.balanceCalls).toBe(0);
+      expect(state.waImportCalls).toBe(0);
+      expect(props.items.some((i) => /BOOKING BY WA|Saldo iklan/i.test(i.title))).toBe(false);
+    }
+  });
+
+  it("menampilkan notifikasi Import BOOKING BY WA untuk farras, demon, dan fadil", async () => {
+    for (const u of ["farras", "demon", "fadil"]) {
+      state.username = u;
+      const el = await NeedsBell({ reminders: null });
+      const props = (el as { props: { items: { title: string }[] } }).props;
+      expect(props.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(true);
+    }
+  });
+
+  it("menyembunyikan ajakan Import BOOKING BY WA untuk akun read-only gm dan owner", async () => {
+    for (const u of ["gm", "owner"]) {
+      state.username = u;
+      const el = await NeedsBell({ reminders: null });
+      const props = (el as { props: { items: { title: string }[] } }).props;
+      expect(props.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(false);
+    }
+  });
+});

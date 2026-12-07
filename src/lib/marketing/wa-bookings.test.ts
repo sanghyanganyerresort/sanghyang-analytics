@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bookingsIn, parseWaBookings, waNightsIn } from "./wa-bookings.ts";
+import { bookingsIn, parseWaBookings, unwrapExcelCellValue, waNightsIn } from "./wa-bookings.ts";
 
 const d = (iso: string) => new Date(`${iso}T00:00:00Z`);
 const HEAD = ["NO", "NAMA TAMU", "NO WA", "NO KAMAR", "CHECK-IN", "CHECK-OUT"];
@@ -28,6 +28,82 @@ describe("parseWaBookings (file BOOKING BY WA, owner 25 Nov 2026)", () => {
 
   it("refuses a file without the expected columns", () => {
     expect(parseWaBookings([["Nama", "Tanggal"], ["X", d("2026-11-01")]]).problems[0]).toMatch(/kolom NO KAMAR, CHECK-IN, CHECK-OUT/);
+  });
+
+  it("menolak tanggal kalender ilegal (31/02, 31/04), menerima ISO/serial Excel/bulan Indonesia, dan menolak check-out sama dengan check-in", () => {
+    const badDates = parseWaBookings([
+      HEAD,
+      [1, "A", "1", 101, "31/02/2026", "02/03/2026"],
+      [2, "B", "1", 102, "31/04/2026", "02/05/2026"],
+      [3, "C", "1", 103, "05/11/2026", "05/11/2026"],
+    ]);
+    expect(badDates.bookings).toEqual([]);
+    expect(badDates.problems).toHaveLength(3);
+    expect(badDates.problems[0]).toMatch(/check-in tidak terbaca/);
+    expect(badDates.problems[1]).toMatch(/check-in tidak terbaca/);
+    expect(badDates.problems[2]).toMatch(/minimal 1 malam|setelah check-in/i);
+
+    // 46331 = 2026-11-05, 46332 = 2026-11-06 di kalender serial Excel (1900 epoch)
+    const okFormats = parseWaBookings([
+      HEAD,
+      [1, "A", "1", "0101", "2026-11-01", "2026-11-02"],
+      [2, "B", "1", "102", 46331, 46332],
+      [3, "C", "1", "103", "5 Des 2026", "7 Des 2026"],
+      [4, "D", "1", "105; 106", "05/11/2026 14:00", "06/11/2026 12:00"],
+    ]);
+    expect(okFormats.problems).toEqual([]);
+    expect(okFormats.bookings).toEqual([
+      { ord: 1, no: 1, checkIn: "2026-11-01", checkOut: "2026-11-02", rooms: ["101"] },
+      { ord: 2, no: 2, checkIn: "2026-11-05", checkOut: "2026-11-06", rooms: ["102"] },
+      { ord: 3, no: 3, checkIn: "2026-12-05", checkOut: "2026-12-07", rooms: ["103"] },
+      { ord: 4, no: 4, checkIn: "2026-11-05", checkOut: "2026-11-06", rooms: ["105", "106"] },
+    ]);
+  });
+
+  it("melewati baris kosong bernomor urut/TOTAL, menolak kamar duplikat & malam tumpang tindih, dan mengizinkan checkout-checkin di hari sama", () => {
+    const r = parseWaBookings([
+      HEAD,
+      [1, "A", "1", "101", "01/11/2026", "02/11/2026"],
+      [2, "B", "1", "101", "02/11/2026", "03/11/2026"],
+      [3, null, null, null, null, null],
+      ["TOTAL", null, null, null, null, null],
+    ]);
+    expect(r.problems).toEqual([]);
+    expect(r.bookings).toHaveLength(2);
+
+    const dup = parseWaBookings([
+      HEAD,
+      [1, "A", "1", "101, 101", "01/11/2026", "02/11/2026"],
+      [2, "B", "1", "102", "01/11/2026", "03/11/2026"],
+      [3, "C", "1", "102", "02/11/2026", "04/11/2026"],
+    ]);
+    expect(dup.problems).toHaveLength(2);
+    expect(dup.problems[0]).toMatch(/duplikat/i);
+    expect(dup.problems[1]).toMatch(/tumpang tindih|duplikat/i);
+  });
+
+  it("mengekstrak nilai sel ExcelJS richText, hyperlink, formula, dan menolak error formula", () => {
+    expect(unwrapExcelCellValue({ richText: [{ text: "NO " }, { text: "KAMAR" }] })).toBe("NO KAMAR");
+    expect(unwrapExcelCellValue({ text: "101", hyperlink: "https://example.com" })).toBe("101");
+    expect(unwrapExcelCellValue({ formula: "C2+1", result: 46331 })).toBe(46331);
+    expect(unwrapExcelCellValue({ formula: "C2+1", result: { error: "#REF!" } })).toBeNull();
+    expect(unwrapExcelCellValue({ error: "#VALUE!" })).toBeNull();
+  });
+});
+
+describe("waNightsIn: deduplikasi multi-segmen pada kamar & malam sama", () => {
+  it("menghitung 1 malam saat 1 kamar terpecah 2 segmen pada tanggal sama tetapi tetap menjumlahkan seluruh revenue", () => {
+    const s = waNightsIn(
+      [
+        { row_no: 1, night: "2026-03-18", room: "118", lodging: 613_000, segment: "FIT" },
+        { row_no: 1, night: "2026-03-18", room: "118", lodging: 298_000, segment: "WALK IN" },
+      ],
+      { since: "2026-03-01", until: "2026-03-31" },
+      "2026-03-31",
+    );
+    expect(s.nights).toBe(1);
+    expect(s.revenue).toBe(911_000);
+    expect(s.bySegment).toEqual({ FIT: 1 });
   });
 });
 

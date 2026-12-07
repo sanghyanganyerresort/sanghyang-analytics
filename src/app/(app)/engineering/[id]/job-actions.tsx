@@ -16,15 +16,26 @@ import {
 } from "@/lib/actions/engineering";
 import { compressImage } from "@/lib/engineering/compress-image";
 import {
+  BAPP_MAX_LINES,
+  BAPP_SCOPE_MAX_LEN,
+  BAPP_UNIT_MAX_LEN,
   bappDefaultPph23,
   bappPayment,
   lineTotal,
+  MR_DESC_MAX_LEN,
+  MR_MAX_LINES,
+  MR_UNIT_MAX_LEN,
   parseLocalNumber,
+  SPK_MAX_LINES,
+  SPK_SCOPE_MAX_LEN,
+  SPK_UNIT_MAX_LEN,
+  STOCK_MAX_ENTRIES,
   terbilang,
   type JobAction,
   type JobKind,
   type JobStatus,
   type MrStatus,
+  type MrSuggestedPrep,
 } from "@/lib/engineering/model";
 import type { EngBappSigners, EngStockItem } from "@/lib/engineering/queries";
 import { formatRp } from "@/lib/format-currency";
@@ -41,6 +52,9 @@ type JobInfo = {
   location: string;
   hasSpk: boolean;
 };
+
+/** Bahan formulir MR awal dari baris material RAB (maksimal 50 baris per MR). */
+export type MrPrep = MrSuggestedPrep;
 
 /** Bahan formulir BAPP yang disiapkan server: rincian SPK, barang dari MR dan gudang, dan penanda tangan terakhir. */
 export type BappPrep = {
@@ -86,6 +100,7 @@ export function JobActions({
   stockMonthMode,
   today,
   username,
+  mrPrep,
   bappPrep,
 }: {
   job: JobInfo;
@@ -94,6 +109,7 @@ export function JobActions({
   stockMonthMode: "web" | "sheet" | null;
   today: string;
   username: string;
+  mrPrep?: MrPrep | null;
   bappPrep: BappPrep | null;
 }) {
   const router = useRouter();
@@ -139,7 +155,9 @@ export function JobActions({
         {panel === "use_stock" && (
           <UseStockForm items={stockItems} monthMode={stockMonthMode} pending={pending} onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))} />
         )}
-        {panel === "create_mr" && <MrForm job={job} today={today} username={username} pending={pending} onSubmit={(p) => run(() => createEngMr(job.id, job.version, p))} />}
+        {panel === "create_mr" && (
+          <MrForm job={job} prep={mrPrep ?? null} today={today} username={username} pending={pending} onSubmit={(p) => run(() => createEngMr(job.id, job.version, p))} />
+        )}
         {panel === "create_spk" && <SpkForm job={job} today={today} pending={pending} onSubmit={(p) => run(() => createEngSpk(job.id, job.version, p))} />}
         {panel === "create_bapp" && bappPrep && (
           <BappForm job={job} prep={bappPrep} today={today} username={username} pending={pending} onSubmit={(fd) => run(() => createEngBapp(fd))} />
@@ -246,6 +264,7 @@ function UseStockForm({
       entries.push({ itemCode: code, qty });
     }
     if (entries.length === 0) return setError("Isi jumlah minimal satu barang.");
+    if (entries.length > STOCK_MAX_ENTRIES) return setError(`Maksimal ${STOCK_MAX_ENTRIES} barang per sekali simpan.`);
     setError(null);
     onSubmit(entries);
   }
@@ -296,12 +315,14 @@ const emptyMrLine = (): MrLine => ({ key: lineKey++, description: "", artNo: "",
 
 function MrForm({
   job,
+  prep,
   today,
   username,
   pending,
   onSubmit,
 }: {
   job: JobInfo;
+  prep: MrPrep | null;
   today: string;
   username: string;
   pending: boolean;
@@ -310,7 +331,17 @@ function MrForm({
   const [mrDate, setMrDate] = useState(today);
   const [requestedBy, setRequestedBy] = useState(username);
   const [checkedBy, setCheckedBy] = useState("");
-  const [lines, setLines] = useState<MrLine[]>([emptyMrLine()]);
+  const [lines, setLines] = useState<MrLine[]>(() =>
+    prep && prep.lines.length > 0
+      ? prep.lines.map((l) => ({
+          key: lineKey++,
+          description: l.description,
+          artNo: "",
+          quantity: fmtQty(l.quantity),
+          unit: l.unit,
+        }))
+      : [emptyMrLine()],
+  );
   const [error, setError] = useState<string | null>(null);
   const update = (key: number, patch: Partial<MrLine>) => setLines((all) => all.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
@@ -323,9 +354,12 @@ function MrForm({
       if (!l.description.trim() && !l.artNo.trim() && !l.quantity.trim() && !l.unit.trim()) continue;
       const quantity = parseLocalNumber(l.quantity);
       if (!l.description.trim() || !l.unit.trim() || quantity === null || quantity <= 0) return setError(`Baris ${i + 1}: isi nama barang, jumlah, dan satuan.`);
+      if (l.description.trim().length > MR_DESC_MAX_LEN) return setError(`Baris ${i + 1}: nama barang maksimal ${MR_DESC_MAX_LEN} karakter.`);
+      if (l.unit.trim().length > MR_UNIT_MAX_LEN) return setError(`Baris ${i + 1}: satuan maksimal ${MR_UNIT_MAX_LEN} karakter.`);
       out.push({ description: l.description, artNo: l.artNo, quantity, unit: l.unit });
     }
     if (out.length === 0) return setError("Tambahkan minimal satu barang.");
+    if (out.length > MR_MAX_LINES) return setError(`Maksimal ${MR_MAX_LINES} baris barang per MR.`);
     if (!requestedBy.trim()) return setError("Isi nama yang meminta.");
     setError(null);
     onSubmit({ mrDate, requestedBy, checkedBy, lines: out });
@@ -351,6 +385,12 @@ function MrForm({
       </label>
       <div className="space-y-2">
         <p className={FIELD_LABEL}>Barang yang diminta</p>
+        {prep && prep.lines.length > 0 && (
+          <p className="text-sm text-navy-600">
+            Material dari RAB sudah masuk. Periksa jumlah lalu simpan.
+            {prep.truncatedCount > 0 ? ` Sisa ${prep.truncatedCount} baris lainnya dapat dibuatkan MR berikutnya (batas ${MR_MAX_LINES} baris per MR).` : ""}
+          </p>
+        )}
         {lines.map((l, i) => (
           <div key={l.key} className="rounded-xl border border-cream-200 bg-white p-2.5">
             <div className="flex items-center gap-2">
@@ -424,6 +464,12 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
       if (!l.scope.trim() || !l.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
         return setError(`Baris ${i + 1}: isi pekerjaan, jumlah, satuan, dan harga satuan.`);
       }
+      if (l.scope.trim().length > SPK_SCOPE_MAX_LEN) {
+        return setError(`Baris ${i + 1}: lingkup pekerjaan maksimal ${SPK_SCOPE_MAX_LEN} karakter.`);
+      }
+      if (l.unit.trim().length > SPK_UNIT_MAX_LEN) {
+        return setError(`Baris ${i + 1}: satuan maksimal ${SPK_UNIT_MAX_LEN} karakter.`);
+      }
       out.push({ scope: l.scope, quantity, unit: l.unit, unitPrice });
     }
     if (!f.vendorName.trim()) return setError("Isi nama vendor.");
@@ -432,6 +478,7 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
     if (workDays === null || !Number.isInteger(workDays) || workDays < 1 || workDays > 365) return setError("Waktu pengerjaan harus bilangan bulat antara 1 sampai 365 hari.");
     if (paymentDays === null || !Number.isInteger(paymentDays) || paymentDays < 0 || paymentDays > 365) return setError("Tempo pembayaran harus bilangan bulat antara 0 sampai 365 hari.");
     if (out.length === 0) return setError("Tambahkan minimal satu baris pekerjaan.");
+    if (out.length > SPK_MAX_LINES) return setError(`Maksimal ${SPK_MAX_LINES} baris lingkup pekerjaan per SPK.`);
     setError(null);
     onSubmit({ ...f, workDays, paymentDays, lines: out });
   }
@@ -439,26 +486,36 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
   const field = (
     k: keyof typeof f,
     label: string,
-    opts: { placeholder?: string; inputMode?: "numeric"; optional?: boolean; type?: string; min?: string; max?: string } = {},
+    opts: { placeholder?: string; inputMode?: "numeric"; optional?: boolean; type?: string; min?: string; max?: string; maxLength?: number } = {},
   ) => (
     <label className="block">
       <span className={FIELD_LABEL}>
         {label}
         {opts.optional && <span className="font-normal text-navy-400"> (boleh kosong)</span>}
       </span>
-      <input type={opts.type ?? "text"} min={opts.min} max={opts.max} value={f[k]} onChange={set(k)} inputMode={opts.inputMode} placeholder={opts.placeholder} className={cn(INPUT, "mt-1")} />
+      <input
+        type={opts.type ?? "text"}
+        min={opts.min}
+        max={opts.max}
+        maxLength={opts.maxLength}
+        value={f[k]}
+        onChange={set(k)}
+        inputMode={opts.inputMode}
+        placeholder={opts.placeholder}
+        className={cn(INPUT, "mt-1")}
+      />
     </label>
   );
 
   return (
     <div className="mt-3 space-y-3">
-      {field("vendorName", "Nama vendor", { placeholder: "Penerima order" })}
+      {field("vendorName", "Nama vendor", { placeholder: "Penerima order", maxLength: 120 })}
       <div className="grid grid-cols-2 gap-2">
-        {field("vendorPhone", "No. HP", { optional: true })}
+        {field("vendorPhone", "No. HP", { optional: true, maxLength: 40 })}
         {field("spkDate", "Tanggal SPK", { type: "date", min: job.jobDate, max: today })}
       </div>
-      {field("vendorAddress", "Alamat vendor", { optional: true })}
-      {field("workTitle", "Pekerjaan")}
+      {field("vendorAddress", "Alamat vendor", { optional: true, maxLength: 300 })}
+      {field("workTitle", "Pekerjaan", { maxLength: 200 })}
       <div className="space-y-2">
         <p className={FIELD_LABEL}>Lingkup pekerjaan</p>
         {lines.map((l, i) => (
@@ -490,14 +547,14 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
         {field("workDays", "Waktu kerja (hari)", { inputMode: "numeric" })}
         {field("paymentDays", "Tempo bayar (hari)", { inputMode: "numeric" })}
       </div>
-      {field("bankName", "Bank vendor", { optional: true, placeholder: "BRI" })}
+      {field("bankName", "Bank vendor", { optional: true, placeholder: "BRI", maxLength: 60 })}
       <div className="grid grid-cols-2 gap-2">
-        {field("bankAccount", "No. rekening", { optional: true })}
-        {field("bankHolder", "Atas nama", { optional: true })}
+        {field("bankAccount", "No. rekening", { optional: true, maxLength: 40 })}
+        {field("bankHolder", "Atas nama", { optional: true, maxLength: 120 })}
       </div>
       <div className="grid grid-cols-2 gap-2">
-        {field("contactPerson", "Kontak person", { optional: true })}
-        {field("giverName", "Pemberi kerja", { optional: true })}
+        {field("contactPerson", "Kontak person", { optional: true, maxLength: 120 })}
+        {field("giverName", "Pemberi kerja", { optional: true, maxLength: 120 })}
       </div>
       {error && <p role="alert" className="text-sm font-medium text-red-700">{error}</p>}
       <button type="button" disabled={pending} onClick={submit} className={cn(BTN_DARK, "w-full")}>
@@ -512,7 +569,7 @@ function PhotoPicker({ label, file, onChange }: { label: string; file: File | nu
     <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-dashed border-cream-400 bg-white px-3 text-sm text-navy-700 hover:bg-cream-50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-navy-300">
       <Camera className="h-4 w-4 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate">{file ? file.name : label}</span>
-      <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => onChange(e.target.files?.[0] ?? null)} />
+      <input type="file" accept="image/*" className="sr-only" onChange={(e) => onChange(e.target.files?.[0] ?? null)} />
     </label>
   );
 }
@@ -597,8 +654,17 @@ function BappForm({
         if (!l.scope.trim() || !l.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
           return setError(`Rincian baris ${i + 1}: isi nama barang/pekerjaan, jumlah, satuan, dan harga.`);
         }
+        if (l.scope.trim().length > BAPP_SCOPE_MAX_LEN) {
+          return setError(`Rincian baris ${i + 1}: nama barang/pekerjaan maksimal ${BAPP_SCOPE_MAX_LEN} karakter.`);
+        }
+        if (l.unit.trim().length > BAPP_UNIT_MAX_LEN) {
+          return setError(`Rincian baris ${i + 1}: satuan maksimal ${BAPP_UNIT_MAX_LEN} karakter.`);
+        }
         submittedTotal += lineTotal({ quantity, unitPrice });
         out.push({ scope: l.scope, quantity, unit: l.unit, unitPrice });
+      }
+      if (out.length > BAPP_MAX_LINES) {
+        return setError(`Maksimal ${BAPP_MAX_LINES} baris rincian biaya per BAPP.`);
       }
     }
     const effectivePph23 = submittedTotal > 0 && pph23;

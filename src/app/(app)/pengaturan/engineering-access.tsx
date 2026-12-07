@@ -61,7 +61,10 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
               title={title}
               checked={checked}
               disabled={disabled}
-              onChange={(e) => setFlags((f) => ({ ...f, [c.key]: e.target.checked }))}
+              onChange={(e) => {
+                setResult(null);
+                setFlags((f) => ({ ...f, [c.key]: e.target.checked }));
+              }}
               className="h-5 w-5 accent-navy-800"
             />
           </td>

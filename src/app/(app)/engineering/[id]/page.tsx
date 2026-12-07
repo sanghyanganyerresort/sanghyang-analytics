@@ -10,6 +10,8 @@ import {
   availableActions,
   bappBlocker,
   bappPayment,
+  buildBappSuggestedLines,
+  buildMrSuggestedLines,
   departmentLabel,
   dueText,
   ENGINEERING_JOBS_HREF,
@@ -23,7 +25,7 @@ import {
 import { getBappSignerDefaults, getEngAccess, getEngStockSnapshot, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
 import { cn } from "@/lib/utils";
 import { KindTag, ProgressStepper, UrgentTag } from "../parts";
-import { JobActions, MrRowActions, type BappPrep } from "./job-actions";
+import { JobActions, MrRowActions, type BappPrep, type MrPrep } from "./job-actions";
 
 export const metadata = { title: "Detail pekerjaan Engineering" };
 
@@ -49,6 +51,10 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   const stockItems = actions.includes("use_stock") ? (stockSnapshot?.items ?? []) : [];
   const stockMonthMode = stockSnapshot?.monthMode ?? null;
   const latestMrDate = mrs.reduce<string | null>((max, m) => (!max || m.mr_date > max ? m.mr_date : max), null);
+  const mrPrep: MrPrep | null =
+    actions.includes("create_mr") && job.kind === "rab" && mrs.length === 0 && detail.rabLines.length > 0
+      ? buildMrSuggestedLines(detail.rabLines)
+      : null;
   const bappPrep: BappPrep | null = actions.includes("create_bapp")
     ? {
         hasSpk: !!spk,
@@ -61,18 +67,11 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
         // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris; harga gudang dibulatkan ke rupiah terdekat bila tercatat di Daily Inventory.
         suggestedLines: spk
           ? []
-          : [
-              ...mrs.flatMap((m) => m.lines.map((l) => ({ scope: l.description, quantity: l.quantity, unit: l.unit, unitPrice: null as number | null }))),
-              ...detail.stockUsage.map((u) => {
-                const avg = stockSnapshot?.priceByCode[u.item_code];
-                return {
-                  scope: u.item_name,
-                  quantity: u.quantity,
-                  unit: u.unit ?? "Pcs",
-                  unitPrice: avg !== undefined ? Math.round(avg) : null,
-                };
-              }),
-            ],
+          : buildBappSuggestedLines({
+              mrs,
+              stockUsage: detail.stockUsage,
+              priceByCode: stockSnapshot?.priceByCode,
+            }),
         signers: await getBappSignerDefaults(me.propertyId, job.department),
         departmentLabel: job.department ? departmentLabel(job.department) : null,
       }
@@ -146,6 +145,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
                 stockMonthMode={stockMonthMode}
                 today={today}
                 username={me.username}
+                mrPrep={mrPrep}
                 bappPrep={bappPrep}
               />
             </section>

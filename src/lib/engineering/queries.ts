@@ -191,10 +191,11 @@ const isMissingSchema = (err: { code?: string | null; message?: string | null } 
 
 /** Hak Engineering akun yang sedang masuk. Admin selalu penuh; akun baca-saja selalu canView saja. */
 export async function getEngAccess(user: { username: string; role: string; propertyId: string | null }): Promise<EngAccess> {
-  const readOnly = isReadOnlyUser(user.username);
+  const normalizedUsername = user.username.trim().toLowerCase();
+  const readOnly = isReadOnlyUser(normalizedUsername);
   const isAdmin = !readOnly && user.role === "admin";
   const none = { canCreateWo: false, canEngineer: false, canView: false };
-  if (!user.propertyId || !user.username) {
+  if (!user.propertyId || !normalizedUsername) {
     if (readOnly) return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: Boolean(user.propertyId) };
     return { schemaReady: true, isAdmin, ...(isAdmin ? { canCreateWo: true, canEngineer: true, canView: true } : none) };
   }
@@ -203,7 +204,7 @@ export async function getEngAccess(user: { username: string; role: string; prope
     .from("eng_user_access")
     .select("can_create_wo, can_engineer, can_view")
     .eq("property_id", user.propertyId)
-    .eq("username", user.username)
+    .eq("username", normalizedUsername)
     .maybeSingle();
   if (error) {
     if (isMissingSchema(error)) return { schemaReady: false, isAdmin, ...none };
@@ -385,6 +386,13 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   };
 }
 
+function parseNonNegativePrice(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 /** Snapshot stok gudang Engineering bulan berjalan beserta status mode bulan (web/sheet/belum dibuka) dan harga rata-rata item. */
 export async function getEngStockSnapshot(propertyId: string, todayIso: string): Promise<EngStockSnapshot> {
   const month = `${todayIso.slice(0, 7)}-01`;
@@ -393,9 +401,9 @@ export async function getEngStockSnapshot(propertyId: string, todayIso: string):
   const monthMode: "web" | "sheet" | null = webMeta.monthModes[month] ?? (currentMonthItems.length > 0 ? "web" : null);
   const priceByCode: Record<string, number> = {};
   for (const i of all) {
-    const p = i.average_price;
-    if (p !== null && Number.isFinite(Number(p)) && Number(p) >= 0) {
-      priceByCode[i.item_code] = Number(p);
+    const p = parseNonNegativePrice(i.average_price);
+    if (p !== null) {
+      priceByCode[i.item_code] = p;
     }
   }
   const items = currentMonthItems
@@ -405,7 +413,7 @@ export async function getEngStockSnapshot(propertyId: string, todayIso: string):
       item_name: i.item_name,
       unit: i.unit,
       stock_akhir: Number(i.stock_akhir ?? 0),
-      average_price: i.average_price !== null && Number(i.average_price) >= 0 ? Number(i.average_price) : null,
+      average_price: parseNonNegativePrice(i.average_price),
     }))
     .sort((a, b) => a.item_name.localeCompare(b.item_name, "id-ID"));
   return { items, monthOpened: monthMode !== null, monthMode, priceByCode };

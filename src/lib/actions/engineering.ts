@@ -6,7 +6,19 @@ import { isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
-import { engineeringErrorMessage, lineTotal, type Executor, type JobKind } from "@/lib/engineering/model";
+import {
+  BAPP_MAX_LINES,
+  BAPP_SCOPE_MAX_LEN,
+  BAPP_UNIT_MAX_LEN,
+  engineeringErrorMessage,
+  lineTotal,
+  MR_MAX_LINES,
+  RAB_MAX_LINES,
+  SPK_MAX_LINES,
+  STOCK_MAX_ENTRIES,
+  type Executor,
+  type JobKind,
+} from "@/lib/engineering/model";
 import { ENGINEERING_BUCKET, getEngAccess } from "@/lib/engineering/queries";
 import { todayISO } from "@/lib/format-date";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -138,8 +150,10 @@ const photoFrom = (formData: FormData, key: string): File | null => {
 };
 
 export async function createEngJob(kind: JobKind, payload: Record<string, unknown>): Promise<EngActionResult> {
-  const { denied } = await requireMutableUser();
+  const { me, denied } = await requireMutableUser();
   if (denied) return denied;
+  const access = await getEngAccess(me);
+  if (kind === "wo" ? !access.canCreateWo : !access.canEngineer) return fail("FORBIDDEN_ENG");
   const today = todayISO();
   const parsedDate = parseOptionalIsoDate(payload.jobDate);
   if (!parsedDate.ok) return fail("INVALID_DATE");
@@ -153,6 +167,7 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
     normalizedDueDate = parsedDue.value ?? "";
     const lines = payload.lines;
     if (!Array.isArray(lines) || lines.length === 0) return fail("LINES_REQUIRED");
+    if (lines.length > RAB_MAX_LINES) return fail("TOO_MANY_LINES");
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i] as Record<string, unknown> | null;
       const vol = parseStrictNumber(l?.volume);
@@ -216,9 +231,10 @@ export async function consumeEngStock(jobId: string, version: number, entries: {
   if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
-  if (entries.length === 0) return { ok: false, error: "Pilih minimal satu barang." };
   const access = await getEngAccess(me);
   if (!access.canEngineer) return fail("FORBIDDEN_ENG");
+  if (entries.length === 0) return { ok: false, error: "Pilih minimal satu barang." };
+  if (entries.length > STOCK_MAX_ENTRIES) return fail("TOO_MANY_ENTRIES");
 
   // Gabungkan itemCode ganda agar batas stok diperiksa terhadap total jumlah yang diambil.
   const merged = new Map<string, number>();
@@ -230,6 +246,11 @@ export async function consumeEngStock(jobId: string, version: number, entries: {
   const aggregated = [...merged.entries()].map(([itemCode, qty]) => ({ itemCode, qty }));
 
   const supabase = await createClient();
+  const { data: job, error: jobErr } = await supabase.from("eng_jobs").select("kind, status").eq("id", jobId).maybeSingle();
+  if (jobErr) return fail(jobErr.message);
+  if (!job) return fail("JOB_NOT_FOUND");
+  if (job.kind !== "wo") return fail("RAB_STOCK_NOT_ALLOWED");
+
   const month = `${todayISO().slice(0, 7)}-01`;
   const { data: stockRows, error: stockErr } = await supabase
     .from("sheet_hk_items")
@@ -261,6 +282,9 @@ export async function createEngMr(jobId: string, version: number, payload: Recor
   if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+  const access = await getEngAccess(me);
+  if (!access.canEngineer) return fail("FORBIDDEN_ENG");
+  if (Array.isArray(payload.lines) && payload.lines.length > MR_MAX_LINES) return fail("TOO_MANY_LINES");
   const today = todayISO();
   const parsedDate = parseOptionalIsoDate(payload.mrDate);
   if (!parsedDate.ok) return fail("INVALID_DATE");
@@ -328,6 +352,9 @@ export async function createEngSpk(jobId: string, version: number, payload: Reco
   if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+  const access = await getEngAccess(me);
+  if (!access.canEngineer) return fail("FORBIDDEN_ENG");
+  if (Array.isArray(payload.lines) && payload.lines.length > SPK_MAX_LINES) return fail("TOO_MANY_LINES");
 
   const today = todayISO();
   const parsedDate = parseOptionalIsoDate(payload.spkDate);
@@ -372,6 +399,8 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   const version = Number(formData.get("version"));
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+  const access = await getEngAccess(me);
+  if (!access.canEngineer) return fail("FORBIDDEN_ENG");
 
   const today = todayISO();
   const parsedDate = parseOptionalIsoDate(formData.get("completedDate"));
@@ -393,8 +422,26 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   const text = (key: string) => String(formData.get(key) ?? "");
   const workDone = text("workDone");
   const workerName = text("workerName");
+  const makerName = text("makerName");
+  const makerTitle = text("makerTitle");
+  const checkerName = text("checkerName");
+  const checkerTitle = text("checkerTitle");
+  const managerName = text("managerName");
+  const managerTitle = text("managerTitle");
   if (workDone.trim().length < 3) return fail("WORK_DONE_REQUIRED");
+  if (workDone.trim().length > 2000) return fail("TEXT_TOO_LONG:workDone");
   if (!workerName.trim()) return fail("WORKER_REQUIRED");
+  if (workerName.trim().length > 120) return fail("TEXT_TOO_LONG:workerName");
+  if (
+    makerName.trim().length > 120 ||
+    checkerName.trim().length > 120 ||
+    managerName.trim().length > 120 ||
+    makerTitle.trim().length > 80 ||
+    checkerTitle.trim().length > 80 ||
+    managerTitle.trim().length > 80
+  ) {
+    return fail("TEXT_TOO_LONG:signer");
+  }
 
   const supabase = await createClient();
   const [{ data: job, error: jobErr }, { data: spk, error: spkErr }, { data: mrRows, error: mrErr }] = await Promise.all([
@@ -425,7 +472,7 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
     effectiveTotal = spkLines.reduce((sum, l) => sum + lineTotal({ quantity: Number(l.quantity ?? 0), unitPrice: Number(l.unit_price ?? 0) }), 0);
   } else if (lines !== undefined) {
     if (!Array.isArray(lines)) return fail("LINES_REQUIRED");
-    if (lines.length > 100) return fail("TOO_MANY_LINES");
+    if (lines.length > BAPP_MAX_LINES) return fail("TOO_MANY_LINES");
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i] as Record<string, unknown> | null;
       const scope = typeof l?.scope === "string" ? l.scope.trim() : "";
@@ -433,6 +480,8 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
       const qty = parseStrictNumber(l?.quantity);
       const price = parseStrictNumber(l?.unitPrice);
       if (!scope || !unit) return fail(`LINE_INCOMPLETE:${i + 1}`);
+      if (scope.length > BAPP_SCOPE_MAX_LEN) return fail("TEXT_TOO_LONG:scope");
+      if (unit.length > BAPP_UNIT_MAX_LEN) return fail("TEXT_TOO_LONG:unit");
       if (qty === null || qty <= 0 || price === null || price < 0) return fail(`LINE_NEGATIVE:${i + 1}`);
       effectiveTotal += lineTotal({ quantity: qty, unitPrice: price });
     }
@@ -443,12 +492,12 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
     workDone,
     workerName,
     pph23: effectiveTotal > 0 && formData.get("pph23") === "true",
-    makerName: text("makerName"),
-    makerTitle: text("makerTitle"),
-    checkerName: text("checkerName"),
-    checkerTitle: text("checkerTitle"),
-    managerName: text("managerName"),
-    managerTitle: text("managerTitle"),
+    makerName,
+    makerTitle,
+    checkerName,
+    checkerTitle,
+    managerName,
+    managerTitle,
     // Bila pekerjaan punya SPK, database menyalin rincian dari SPK dan mengabaikan baris ini.
     ...(lines !== undefined ? { lines } : {}),
   };
@@ -495,5 +544,8 @@ export async function setEngUserAccess(input: {
   if (error) return fail(error.message);
   revalidatePath("/pengaturan");
   revalidatePath("/data-sheets");
+  revalidatePath("/engineering");
+  revalidatePath("/engineering/baru");
+  revalidatePath("/", "layout");
   return { ok: true, message: `Hak akses ${input.username} tersimpan.` };
 }
