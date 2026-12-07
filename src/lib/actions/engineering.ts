@@ -64,7 +64,8 @@ async function requireMutableUser(): Promise<
 }
 
 function refresh(jobId?: string) {
-  revalidatePath("/engineering");
+  // The WO/RAB list is rendered inside Daily Inventory's Engineering tab.
+  revalidatePath("/data-sheets");
   if (jobId) revalidatePath(`/engineering/${jobId}`);
 }
 
@@ -493,6 +494,6 @@ export async function setEngUserAccess(input: {
   });
   if (error) return fail(error.message);
   revalidatePath("/pengaturan");
-  revalidatePath("/engineering");
+  revalidatePath("/data-sheets");
   return { ok: true, message: `Hak akses ${input.username} tersimpan.` };
 }

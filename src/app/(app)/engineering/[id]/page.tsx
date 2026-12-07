@@ -12,6 +12,7 @@ import {
   bappPayment,
   departmentLabel,
   dueText,
+  ENGINEERING_JOBS_HREF,
   formatTanggal,
   isoDateWib,
   isOverdue,
@@ -81,8 +82,8 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
 
   return (
     <div className="w-full space-y-5">
-      <Link href="/engineering" className="text-sm font-semibold text-navy-600 underline-offset-4 hover:underline">
-        Kembali ke Engineering
+      <Link href={ENGINEERING_JOBS_HREF} className="text-sm font-semibold text-navy-600 underline-offset-4 hover:underline">
+        Kembali ke daftar pekerjaan
       </Link>
 
       <header className="skeuo-card p-4 md:p-6">

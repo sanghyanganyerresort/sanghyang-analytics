@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { AlertCircle } from "lucide-react";
 import { createEngJob } from "@/lib/actions/engineering";
-import { DEPARTMENTS, formatTanggal, woDueDate, type Classification } from "@/lib/engineering/model";
+import { DEPARTMENTS, ENGINEERING_JOBS_HREF, formatTanggal, woDueDate, type Classification } from "@/lib/engineering/model";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
 
@@ -163,7 +163,7 @@ export function WoForm({ today }: { today: string }) {
       )}
 
       <div className="flex flex-wrap justify-end gap-2.5 border-t border-cream-200 pt-5">
-        <button type="button" onClick={() => router.push("/engineering")} className={BTN_LIGHT}>
+        <button type="button" onClick={() => router.push(ENGINEERING_JOBS_HREF)} className={BTN_LIGHT}>
           Batal
         </button>
         <button type="submit" disabled={pending} className={BTN_DARK}>

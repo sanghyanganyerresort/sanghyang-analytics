@@ -36,6 +36,27 @@ import { hkLocationShares } from "@/lib/dashboard/dashboard-calc";
 import { formatDmlSheetName } from "@/lib/sheets/dml-web-input";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
 import { findStoresNeedingAutoOpen } from "@/lib/sheets/hk-web-input";
+import { jobNumberFromNote } from "@/lib/engineering/model";
+import { getEngAccess, listJobs } from "@/lib/engineering/queries";
+import type { EngineeringJobsData } from "./engineering-jobs";
+
+/** WO/RAB list for the Engineering tab, only for accounts given Engineering access (owner, 7 Dec 2026). */
+async function loadEngineeringJobs(
+  me: { username: string; role: string; propertyId: string | null },
+  propertyId: string,
+  today: string,
+): Promise<EngineeringJobsData | undefined> {
+  try {
+    const access = await getEngAccess(me);
+    if (!access.schemaReady) return access.isAdmin ? { state: "missing" } : undefined;
+    if (!access.canView) return undefined;
+    const jobs = await listJobs(propertyId);
+    return { state: "ready", jobs, today, canCreateWo: access.canCreateWo, canEngineer: access.canEngineer };
+  } catch (err) {
+    // A WO/RAB read failure must not take down the stock tabs; the Pekerjaan view shows the message instead.
+    return { state: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 /**
  * Daily Inventory sections after HK, in the owner's order (3 Dec 2026). SG Food and SG Beverage share
@@ -140,6 +161,7 @@ interface LocationGroupAcc {
       qty: number;
       averagePrice: number | null;
       cost: number | null;
+      jobs: Set<string>;
     }
   >;
 }
@@ -149,6 +171,7 @@ function usageByLocation(
   items: HkItemRow[],
   movements: HkMovementRow[],
   shares: (raw: string | null) => { key: string; label: string; share: number }[] = hkLocationShares,
+  jobOf: (m: HkMovementRow) => string | null = () => null,
 ): LocationUsageGroup[] {
   const itemLookup = new Map(items.map((i) => [i.item_code, i]));
   const groups = new Map<string, LocationGroupAcc>();
@@ -171,11 +194,13 @@ function usageByLocation(
       g.entries += 1;
       let itemEntry = g.itemMap.get(m.item_code);
       if (!itemEntry) {
-        itemEntry = { code: m.item_code, name: item?.item_name ?? m.item_code, unit: item?.unit ?? null, qty: 0, averagePrice: p, cost: null };
+        itemEntry = { code: m.item_code, name: item?.item_name ?? m.item_code, unit: item?.unit ?? null, qty: 0, averagePrice: p, cost: null, jobs: new Set() };
         g.itemMap.set(m.item_code, itemEntry);
       }
       itemEntry.qty += q;
       if (p !== null) itemEntry.cost = (itemEntry.cost ?? 0) + q * p;
+      const job = jobOf(m);
+      if (job) itemEntry.jobs.add(job);
     }
   }
 
@@ -185,7 +210,9 @@ function usageByLocation(
       value: g.value,
       entries: g.entries,
       unpriced: g.unpriced,
-      items: [...g.itemMap.values()].sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0)),
+      items: [...g.itemMap.values()]
+        .map(({ jobs, ...it }) => (jobs.size > 0 ? { ...it, jobs: [...jobs].sort() } : it))
+        .sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0)),
     }))
     .sort((a, b) => b.value - a.value);
 }
@@ -342,6 +369,8 @@ export default async function DataSheetsPage({
     const its = items.filter((i) => i.period_month === month);
     const mvs = movements.filter((m) => m.period_month === month);
     const shares = isOutletStore(store) ? outletDestinationShares : storeDestinationShares;
+    const jobOf =
+      store === "eng" ? (m: HkMovementRow) => jobNumberFromNote(webMeta.movementNotes[m.id ?? ""]?.note) : undefined;
     const parts =
       store === "main"
         ? MAIN_STORE_PARTS.map(({ id, label }) => {
@@ -360,7 +389,7 @@ export default async function DataSheetsPage({
       freeTextDestinations: !isOutletStore(store),
       items: its,
       movements: mvs,
-      usage: usageByLocation(its, mvs, shares),
+      usage: usageByLocation(its, mvs, shares, jobOf),
       months: storeMonths,
       activeMonth: month,
       webMeta,
@@ -389,6 +418,8 @@ export default async function DataSheetsPage({
         ],
         todayIso,
       );
+
+  const engineering = allowedTabs.has("eng") ? await loadEngineeringJobs(me, propertyId, todayIso) : undefined;
 
   const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
   const todayDmlName = formatDmlSheetName(todayIso);
@@ -474,6 +505,7 @@ export default async function DataSheetsPage({
         hkAuditLogs={data.hkAuditLogs}
         todayIso={todayIso}
         stores={storeTabs}
+        engineering={engineering}
       />
     </div>
   );

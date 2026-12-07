@@ -14,6 +14,7 @@ import type {
   SyncState,
 } from "@/lib/sheets/queries";
 import { DmlSection } from "./dml-section";
+import type { EngineeringJobsData } from "./engineering-jobs";
 import { HkSection } from "./hk-section";
 
 interface LocationItemUsage {
@@ -23,6 +24,8 @@ interface LocationItemUsage {
   qty: number;
   averagePrice: number | null;
   cost: number | null;
+  /** WO/RAB numbers the stock went to (Engineering only). */
+  jobs?: string[];
 }
 
 export interface LocationUsageGroup {
@@ -89,6 +92,7 @@ export function SheetsDashboardTabs({
   hkAuditLogs,
   todayIso,
   stores = [],
+  engineering,
 }: {
   initialTab?: string;
   initialPart?: string;
@@ -114,6 +118,8 @@ export function SheetsDashboardTabs({
   hkAuditLogs?: SheetAuditLogsResult;
   todayIso?: string;
   stores?: StoreTab[];
+  /** WO/RAB list for the Engineering tab; absent for accounts without Engineering access. */
+  engineering?: EngineeringJobsData;
 }) {
   const tabOf = (s: StoreTab) => s.group?.id ?? s.id;
   const tabs = [
@@ -224,7 +230,7 @@ export function SheetsDashboardTabs({
           readOnly={readOnly}
         />
       ) : store ? (
-        store.items.length === 0 && !store.webMeta ? (
+        store.items.length === 0 && !store.webMeta && !(store.id === "eng" && engineering) ? (
           <p className="rounded-xl border border-slate-200 bg-white p-6 text-base text-slate-600">
             {canEdit && !readOnly ? "Belum ada data. Tekan Tarik Data Sekarang." : "Belum ada data stok untuk divisi ini."}
           </p>
@@ -256,6 +262,7 @@ export function SheetsDashboardTabs({
             todayIso={todayIso}
             canEdit={canEdit}
             readOnly={readOnly}
+            engineering={store.id === "eng" ? engineering : undefined}
           />
         )
       ) : allowHk ? (

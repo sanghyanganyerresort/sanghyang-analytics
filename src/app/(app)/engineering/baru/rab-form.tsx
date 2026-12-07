@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { AlertCircle, Plus, Trash2 } from "lucide-react";
 import { createEngJob } from "@/lib/actions/engineering";
-import { DEPARTMENTS, lineTotal, parseLocalNumber } from "@/lib/engineering/model";
+import { DEPARTMENTS, ENGINEERING_JOBS_HREF, lineTotal, parseLocalNumber } from "@/lib/engineering/model";
 import { formatRp } from "@/lib/format-currency";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
@@ -284,7 +284,7 @@ export function RabForm({ today }: { today: string }) {
       )}
 
       <div className="flex flex-wrap justify-end gap-2.5">
-        <button type="button" onClick={() => router.push("/engineering")} className={BTN_LIGHT}>
+        <button type="button" onClick={() => router.push(ENGINEERING_JOBS_HREF)} className={BTN_LIGHT}>
           Batal
         </button>
         <button type="submit" disabled={pending} className={BTN_DARK}>

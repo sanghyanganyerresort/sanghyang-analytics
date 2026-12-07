@@ -17,7 +17,10 @@ function formatDisplayUsername(username: string): string {
 }
 
 function isActive(pathname: string, href: string) {
-  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+  if (href === "/") return pathname === "/";
+  // WO/RAB detail and form pages belong to Daily Inventory's Engineering tab.
+  if (href === "/data-sheets" && pathname.startsWith("/engineering/")) return true;
+  return pathname === href || pathname.startsWith(`${href}/`);
 }
 
 /** Spinner shown on the clicked nav item until the next page renders. */
@@ -69,15 +72,13 @@ export function IconRail({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
-  showEngineering = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
-  showEngineering?: boolean;
 }) {
   const pathname = usePathname();
-  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly, showEngineering });
+  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly });
   return (
     <nav
       aria-label="Menu utama"

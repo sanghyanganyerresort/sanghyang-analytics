@@ -73,6 +73,10 @@ vi.mock("./auto-open-web-months", () => ({ AutoOpenWebMonths: () => null }));
 vi.mock("./warnings-bell", () => ({ WarningsBell: () => null }));
 vi.mock("./hk-section", () => ({ HkSection: () => null }));
 vi.mock("./dml-section", () => ({ DmlSection: () => null }));
+vi.mock("@/lib/engineering/queries", () => ({
+  getEngAccess: async () => ({ schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false }),
+  listJobs: async () => [],
+}));
 
 import DataSheetsPage from "./page";
 import { AutoOpenWebMonths } from "./auto-open-web-months";

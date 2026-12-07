@@ -8,7 +8,9 @@ import {
   engineeringErrorMessage,
   formatTanggal,
   isCompletedInMonthWib,
+  ENGINEERING_JOBS_HREF,
   isOverdue,
+  jobNumberFromNote,
   parseLocalNumber,
   scheduleBucket,
   stepPosition,
@@ -222,5 +224,18 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
     expect(engineeringErrorMessage("BAPP_BEFORE_MR")).toMatch(/MR/);
     expect(engineeringErrorMessage("INVALID_WORK_DAYS")).toMatch(/365/);
     expect(engineeringErrorMessage("INVALID_PAYMENT_DAYS")).toMatch(/365/);
+  });
+});
+
+describe("Engineering di dalam Daily Inventory (pemilik, 7 Des 2026)", () => {
+  it("daftar WO/RAB dibuka dari tab Engineering Daily Inventory", () => {
+    expect(ENGINEERING_JOBS_HREF).toBe("/data-sheets?tab=eng");
+  });
+
+  it("mengenali nomor WO/RAB pada catatan pemakaian stok", () => {
+    expect(jobNumberFromNote("WO/2026/12/0003")).toBe("WO/2026/12/0003");
+    expect(jobNumberFromNote(" RAB/2026/12/0012 ")).toBe("RAB/2026/12/0012");
+    expect(jobNumberFromNote("ganti lampu kamar 201")).toBeNull();
+    expect(jobNumberFromNote(null)).toBeNull();
   });
 });

@@ -16,10 +16,6 @@ vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => auth.user,
 }));
 vi.mock("@/lib/actions/auth", () => ({ signOut: async () => {} }));
-const eng = vi.hoisted(() => ({ canView: false }));
-vi.mock("@/lib/engineering/queries", () => ({
-  getEngAccess: async () => ({ schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: eng.canView, canView: eng.canView }),
-}));
 
 import AppLayout from "./layout";
 import { IconRail, TopBar } from "@/components/app-chrome";
@@ -38,7 +34,7 @@ function findElementByType<P>(node: ReactNode, targetType: unknown): ReactElemen
 
 async function railProps() {
   const tree = await AppLayout({ children: null });
-  const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean; showEngineering?: boolean }>(tree, IconRail);
+  const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean }>(tree, IconRail);
   expect(rail).not.toBeNull();
   return rail!.props;
 }
@@ -46,7 +42,6 @@ async function railProps() {
 describe("AppLayout reads the Knowledge Graph switch on the server", () => {
   beforeEach(() => {
     jar.values.clear();
-    eng.canView = false;
     auth.user = { id: "admin-1", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "admin" };
   });
 
@@ -65,27 +60,18 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     jar.values.set("sa-nav-knowledge-graph", "1");
     auth.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
     const props = await railProps();
-    expect(props).toEqual({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, showEngineering: false });
+    expect(props).toEqual({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true });
     expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets"]);
   });
 
-  it("adds Engineering next to Daily Inventory for devita once she has Engineering access (owner, 5 Dec 2026)", async () => {
-    eng.canView = true;
-    auth.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
-    const props = await railProps();
-    expect(props).toMatchObject({ dataSheetsOnly: true, showEngineering: true });
-    expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets", "/engineering"]);
-  });
-
   it("menampilkan seluruh tab operasional dan Marketing tanpa tab Pengaturan untuk akun read-only gm dan owner", async () => {
-    eng.canView = true;
     for (const [username, role] of [
       ["gm", "staff"],
       ["owner", "admin"],
     ] as const) {
       auth.user = { id: `u-${username}`, role, propertyId: "prop-1", propertyName: "Sanghyang", username };
       const tree = await AppLayout({ children: null });
-      const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean; showEngineering?: boolean }>(tree, IconRail);
+      const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean }>(tree, IconRail);
       const topBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(tree, TopBar);
       expect(rail, username).not.toBeNull();
       expect(topBar, username).not.toBeNull();
@@ -93,14 +79,12 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         isAdmin: false,
         showKnowledgeGraph: false,
         dataSheetsOnly: false,
-        showEngineering: true,
       });
       expect(topBar!.props.readOnly, username).toBe(true);
       const items = visibleNavItems(rail!.props);
       expect(items.map((i) => i.label), username).toEqual([
         "Dashboard",
         "Daily Inventory",
-        "Engineering",
         "Laporan Resort",
         "Marketing",
       ]);

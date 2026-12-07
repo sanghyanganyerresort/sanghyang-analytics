@@ -11,6 +11,15 @@ export type Classification = "urgent" | "normal";
 export type Executor = "sendiri" | "vendor";
 export type MrStatus = "menunggu_acc" | "acc" | "barang_datang";
 
+/** WO/RAB list lives in Daily Inventory's Engineering tab, next to the stock it draws from (owner, 7 Dec 2026). */
+export const ENGINEERING_JOBS_HREF = "/data-sheets?tab=eng";
+
+/** Using WO stock writes the job number as the movement note (eng_use_stock), which ties a stock line back to its WO. */
+export function jobNumberFromNote(note: string | null | undefined): string | null {
+  const match = note?.trim().match(/^(?:WO|RAB)\/\d{4}\/\d{2}\/\d+$/);
+  return match ? match[0] : null;
+}
+
 export const DEPARTMENTS = [
   { id: "SPA", label: "SPA" },
   { id: "BISTRO", label: "Bistro" },

@@ -14,6 +14,7 @@ import type {
 } from "@/lib/sheets/queries";
 import type { LocationUsageGroup } from "./sheets-dashboard-tabs";
 import { AuditLogModal } from "./audit-log-modal";
+import { EngineeringJobs, type EngineeringJobsData } from "./engineering-jobs";
 import { HkDailyInput } from "./hk-daily-input";
 import { DataTable } from "@/components/ui/data-table";
 
@@ -35,7 +36,7 @@ const MONTHS = [
   "Desember",
 ];
 
-type View = "input" | "hk" | "pemakaian" | "stock";
+type View = "jobs" | "input" | "hk" | "pemakaian" | "stock";
 
 /** One stock sheet (HK, Main Store, Engineering, beverage store), one month tab at a time (the latest unless picked). */
 export function HkSection({
@@ -58,6 +59,7 @@ export function HkSection({
   todayIso,
   canEdit = false,
   readOnly = false,
+  engineering,
 }: {
   store?: WebStockStore;
   items: HkItemRow[];
@@ -78,10 +80,13 @@ export function HkSection({
   todayIso?: string;
   canEdit?: boolean;
   readOnly?: boolean;
+  /** Engineering tab only, for accounts with Engineering access: WO/RAB list shown first (owner, 7 Dec 2026). */
+  engineering?: EngineeringJobsData;
 }) {
   const showWebInput = enableWebInput && !readOnly;
   const hasWebMode = enableWebInput || Boolean(webMeta);
   const VIEWS: { id: View; label: string }[] = [
+    ...(engineering ? [{ id: "jobs" as const, label: "Pekerjaan" }] : []),
     ...(showWebInput ?
       [{ id: "input" as const, label: "Input Harian" }]
     : []),
@@ -89,8 +94,9 @@ export function HkSection({
     { id: "pemakaian", label: "Pemakaian" },
     { id: "stock", label: "Stok Terakhir" },
   ];
-  const [view, setView] = useState<View>(showWebInput ? "input" : "hk");
-  const activeView: View = showWebInput ? view : view === "input" ? "hk" : view;
+  const [view, setView] = useState<View>(engineering ? "jobs" : showWebInput ? "input" : "hk");
+  const activeView: View = !showWebInput && view === "input" ? "hk" : view;
+  const jobsView = activeView === "jobs";
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -120,9 +126,9 @@ export function HkSection({
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-2xl font-bold text-slate-900">
-              {title} {monthLabel}
+              {jobsView ? `${title} · Pekerjaan` : `${title} ${monthLabel}`}
             </h2>
-            {hasWebMode && (
+            {hasWebMode && !jobsView && (
               <span
                 className={`rounded-full px-3 py-0.5 text-sm font-bold ${
                   isWebMonth ?
@@ -134,7 +140,9 @@ export function HkSection({
             )}
           </div>
           <p className="mt-0.5 text-base text-slate-600">
-            {isWebMonth ?
+            {jobsView ?
+              "Work Order dan RAB; stok yang dipakai WO berkurang dari stok Engineering di tab sebelah"
+            : isWebMonth ?
               `Terakhir diubah ${monthUpdated ? formatDateTimeWIB(monthUpdated) : "-"}`
             : hasWebMode ?
               `Arsip ${monthLabel} dari Google Sheets`
@@ -143,7 +151,7 @@ export function HkSection({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {months.length > 1 && month && (
+          {months.length > 1 && month && !jobsView && (
             <label className="flex items-center gap-2 text-base font-semibold text-slate-700">
               Bulan
               <select
@@ -171,7 +179,7 @@ export function HkSection({
               </button>
             ))}
           </div>
-          {activeView !== "input" && auditLogs && (
+          {activeView !== "input" && !jobsView && auditLogs && (
             <button
               type="button"
               onClick={() => setShowAuditModal(true)}
@@ -184,6 +192,7 @@ export function HkSection({
         </div>
       </div>
 
+      {jobsView && engineering && <EngineeringJobs data={engineering} />}
       {activeView === "input" && showWebInput && webMeta && todayIso && (
         <HkDailyInput
           key={`${store}|${month ?? "none"}|${isWebMonth ? "web" : "sheet"}|${todayIso}`}
@@ -374,6 +383,18 @@ function Usage({
                       sort: (it) => it.qty,
                       render: (it) => `${qty(it.qty)} ${it.unit ?? ""}`,
                     },
+                    ...(g.items.some((it) => it.jobs?.length) ?
+                      [
+                        {
+                          key: "jobs",
+                          header: "Untuk WO",
+                          sort: (it: (typeof g.items)[number]) => it.jobs?.[0] ?? "",
+                          render: (it: (typeof g.items)[number]) => (
+                            <span className="text-sm font-semibold text-navy-700">{it.jobs?.join(", ") || "-"}</span>
+                          ),
+                        },
+                      ]
+                    : []),
                     {
                       key: "price",
                       header: "Harga rata-rata",
