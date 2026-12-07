@@ -1229,15 +1229,16 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
 5. Terapkan `supabase/migrations/0101_engineering_bapp_lines_pph23.sql` (BAPP mengikuti formulir kertas: tabel
    `eng_bapp_lines`, centang PPh 23, nama dan jabatan tiga penanda tangan). Terpasang 5 Des 2026 atas izin pemilik,
    tercatat 20261205000400, setelah diuji dalam transaksi yang dibatalkan. Saat itu `eng_bapp` masih 0 baris.
-6. **Belum terpasang di produksi (menunggu eksekusi pemilik):** terapkan `supabase/migrations/0102_engineering_logic_fixes.sql`
-   lewat `apply_migration` Supabase dengan nama `0102_engineering_logic_fixes`. Migrasi ini hanya memperbarui fungsi RPC
-   `eng_*` (tanpa menambah/mengubah kolom atau tabel), sehingga kode aplikasi tetap kompatibel penuh sebelum maupun sesudah
-   migrasi diterapkan. Isinya:
+6. **Sudah terpasang di produksi (7 Des 2026, atas instruksi eksplisit pemilik):** `supabase/migrations/0102_engineering_logic_fixes.sql`
+   diterapkan atomik bersama penerapan ulang `supabase/migrations/0104_readonly_gm_owner_rls.sql` dalam satu transaksi pada Supabase
+   produksi (`fckrcmjcnfzqmyhdstwm`) dan dicatat pada `supabase_migrations.schema_migrations` (`20261205000500` untuk `0102_engineering_logic_fixes`
+   dan `20261206000200` untuk `0104_readonly_gm_owner_rls`). Penerapan ulang `0104` di transaksi yang sama mencegah fungsi `eng_set_user_access`
+   versi pra-`0104` di dalam `0102` menimpa guard `_is_readonly_user` dan `search_path = ''`. Isinya:
    - Penegakan OCC ketat (`p_version >= 1` wajib) pada 6 RPC berversi;
    - Pencegahan stok minus pada `eng_use_stock` (kunci advisory gudang, pembukaan otomatis bulan web, penggabungan item ganda, dan pemeriksaan `stock_akhir >= total_qty`);
    - Larangan menerbitkan SPK pada tahap `masuk` atau `menunggu_acc_mr`, transisi langsung WO `diterima` menjadi `dikerjakan` saat SPK terbit, larangan mengubah pekerjaan ber-SPK kembali ke `sendiri` (`SPK_EXISTS`), serta jalur pembatalan pilihan vendor ke `sendiri` sebelum SPK terbit agar tidak buntu;
    - Validasi kronologi tanggal SPK dan BAPP terhadap `job_date`, `spk_date`, dan `mr_date` (`BAPP_BEFORE_MR`), bilangan bulat `workDays` (1..365) / `paymentDays` (0..365) anti-overflow, `volume > 0` dan departemen opsional pada RAB, `pph23` hanya aktif bila total BAPP > 0, serta normalisasi `can_view` pada `eng_set_user_access`.
-   Sudah diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`) dalam transaksi `BEGIN ... ROLLBACK`.
+   Diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`) maupun produksi dalam transaksi `BEGIN ... ROLLBACK` (lihat bagian 7 Des 2026 di bawah).
 
 ---
 
@@ -1262,7 +1263,7 @@ Rancangan: `docs/plans/specs/2026-12-05-engineering-wo-rab.md`.
 >     - Worker `vhp-cloud-sync-worker.py` menambahkan masa tenggang awal bulan (hari 1–7) untuk memeriksa ulang RCV To GL bulan lalu tiap 6 jam serta meneruskan `expected_version` berantai lintas potongan bulan.
 >     - Backfill ulang produksi pasca-hardening: run `#47597796522` (`completed success`, `584,39 detik`, 0 peringatan, `version = 6`), diikuti smart-pulse run `#47599216368` (`completed success`, `18,47 detik`, `version = 7`, `last_backfill` tetap terjaga) dan cron terjadwal `#47596455083` (`completed success`).
 > - Verifikasi dasbor & Knowledge Graph produksi: `GET https://analytics.sanghyang.com/api/ingest/vhp-cloud` -> HTTP `200` (`status: ok`, `Cache-Control: no-store`, unauth HTTP `401`), `dataBanner(reminders)` = `null` (spanduk peringatan kuning hilang), simpul `operasional:vhp-cloud-live` & grounding AI aktif (`86,9%` format koma Indonesia, segmen tamu Des `FIT 13,6%, walk-in 26,2%, OTA 47,6%, korporat 12,6%, lainnya 0%`, `0` teks usang `"Untuk Direksi"`, `0` nama mesin AI, dan `0` kebocoran nominal rupiah).
-> - Catatan terpisah: migrasi `0102_engineering_logic_fixes.sql` tetap belum diterapkan di produksi (menunggu keputusan/eksekusi tersendiri untuk modul Engineering).
+> - Catatan terpisah (status 6 Des 2026): migrasi `0102_engineering_logic_fixes.sql` saat itu belum diterapkan di produksi (sudah diterapkan atomik bersama `0104` pada 7 Des 2026; lihat bagian 7 Des 2026 di bawah).
 
 ### 1. Ringkasan perubahan
 
@@ -1352,6 +1353,9 @@ Atas arahan pemilik untuk menjaga pemakaian bulanan tetap jauh di bawah kuota gr
 
 ## Tambahan 6 Des 2026: Akun Baca-Saja (`GM` dan `Owner`) & Migrasi `0104_readonly_gm_owner_rls.sql`
 
+> [!NOTE]
+> **Status (aktif di produksi `analytics.sanghyang.com` / Supabase `fckrcmjcnfzqmyhdstwm`):** migrasi `0104_readonly_gm_owner_rls.sql` sudah terpasang, diterapkan ulang atomik pasca `0102` pada 7 Des 2026, dan tercatat pada `supabase_migrations.schema_migrations` (`20261206000200`); akun `gm` dan `owner` aktif serta terverifikasi read-only di lapisan edge Next.js, PostgREST, dan Storage (lihat bagian 7 Des 2026 di bawah).
+
 Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.local`) dan `Owner` (`owner@sanghyang-analytics.local`) dengan akses **semua tab kecuali Pengaturan** dalam mode **read-only total** (tanpa kemampuan mengubah data):
 
 - **Pertahanan berlapis (5 lapisan)**:
@@ -1369,3 +1373,19 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
        scripts/ops/provision-auth-users.ts --target supabase-auth --confirm-supabase-auth --mirror-local --from-stdin
      ```
   4. Uji login `GM` dan `Owner` di `https://analytics.sanghyang.com`: pastikan semua tab tampil kecuali Pengaturan, tidak ada tombol edit/simpan/unggah/hapus, dan panggilan API mutasi menjawab HTTP `403`.
+
+---
+
+## Tambahan 7 Des 2026: Penerapan Atomik `0102_engineering_logic_fixes` + `0104_readonly_gm_owner_rls` dan Sinkronisasi Ledger Produksi
+
+> [!NOTE]
+> **Status 7 Des 2026 (SELESAI, terpasang atomik dan terverifikasi penuh pada Supabase produksi `fckrcmjcnfzqmyhdstwm`):**
+> - **Uji kering pra-penerapan (`BEGIN ... ROLLBACK`)**: lulus tanpa konflik pada `supabase_migrations.schema_migrations`, seluruh 86 policy RLS dan 34 trigger `trg_block_readonly_write` utuh, serta 21/21 fungsi cocok terhadap PostgreSQL lokal.
+> - **Penerapan atomik tunggal (`BEGIN; 0102 -> 0104 -> ledger -> NOTIFY pgrst, 'reload schema'; COMMIT;`)**:
+>   - `supabase_migrations.schema_migrations` kini mencatat berurutan tanpa celah dan tanpa duplikat: `20261205000500` (`0102_engineering_logic_fixes`), `20261206000100` (`0103_vhp_cloud_sync_state`), dan `20261206000200` (`0104_readonly_gm_owner_rls`).
+>   - Penerapan ulang `0104` di transaksi yang sama menjaga fungsi `eng_set_user_access` dan `_eng_access` tetap memakai `search_path = ''`, guard `_is_readonly_user`, serta hak eksekusi `authenticated, service_role` (0 hak untuk `anon`).
+> - **Bukti verifikasi pasca-penerapan di produksi**:
+>   - **Paritas fungsi, trigger, dan RLS (lokal vs produksi)**: 21/21 fungsi (`18` `eng_*`/`_eng_*` dan `3` fungsi baca-saja `_is_readonly_user`, `_can_mutate_operational_data`, `_block_readonly_user_write`) memiliki 0 selisih pada `md5` definisi, panjang definisi, `prosecdef`, `search_path`, guard `_is_readonly_user`, serta hak eksekusi `public`/`anon`/`authenticated`/`service_role`. Seluruh 34/34 trigger `trg_block_readonly_write` berstatus aktif (`O`), seluruh 86 policy RLS pada `pg_policies` identik 1:1 (0 selisih), dan 5 baris `eng_user_access` (`demon`, `devita`, `farras`, `gm`, `owner`) utuh.
+>   - **Uji logika `0102` dan `0104` non-destruktif di produksi (`BEGIN ... ROLLBACK`)**: lulus penuh mencakup seluruh alur WO/RAB/MR/SPK/BAPP dan peran nyata (`farras` admin, `devita` engineer staf, `awi` tanpa akses), termasuk OCC ketat `p_version`, validasi regex UUID ketat `_eng_valid_photo_path`, batas tanggal/integer anti-overflow SPK & BAPP (`BAPP_BEFORE_MR`, `workDays = 999999999999 -> INVALID_WORK_DAYS`), pembatalan pelaksana vendor sebelum SPK vs `SPK_EXISTS` sesudah SPK, `pph23` nol, blokir panggilan langsung `_eng_set_status`/`_eng_lock_job`/`_eng_next_number`/`_eng_valid_photo_path` (`42501`), penguncian `gm`/`owner` pada `eng_set_user_access`, serta jalur tulis penuh `eng_use_stock` oleh `devita` (agregasi item ganda `item_code = 4452575`, `stock_akhir 10 -> 8`, pencatatan `sheet_hk_movements`, `sheet_audit_logs`, `eng_stock_usage`, dan penolakan overdraft `INSUFFICIENT_STOCK`). Jalur pembukaan bulan otomatis `open_web_stock_month` dari `eng_use_stock` juga diverifikasi pada PostgreSQL lokal dalam transaksi `BEGIN ... ROLLBACK`. Pasca-rollback di produksi: `eng_jobs = 0`, `eng_counters = 0`, `eng_user_access = 5`, `sheet_audit_logs = 10` (0 residu).
+>   - **Audit 27 RPC mutasi, `anon`, JWT nyata `GM`/`Owner`, dan Storage di produksi**: `anon` ditolak `42501` pada seluruh tabel operasional/Engineering dan RPC `eng_*`/`_eng_access`. JWT nyata `gm@sanghyang-analytics.local` dan `owner@sanghyang-analytics.local` lulus `SELECT` pada seluruh 11 tabel operasional/inventory/engineering/marketing dan `_eng_access` (`view = true`, `create_wo = false`, `engineer = false`), sedangkan seluruh mutasi tabel (`DELETE` pada `weekly_meetings`, `wa_bookings`, `social_promo_events`; DML langsung pada `profiles`, `eng_counters`, `vhp_cloud_sync_state`, `sheet_audit_logs`), seluruh RPC tulis (`replace_wa_bookings`, `save_division_budgets`, `save_outlet_targets`, `save_property_settings`, `save_room_types`, `upsert_tiktok_ads_report`, `upsert_web_stock_item`, `record_web_stock_movements`, `create_web_dml_sheet` tanggal baru, `upsert_web_dml_line`, `delete_web_*`, `update_web_stock_movement`, `eng_set_user_access`, dan 10 RPC `eng_*`), serta unggah ke bucket privat `engineering-files` dan `source-files` ditolak (`42501` / `FORBIDDEN_ENG` / `FORBIDDEN_EDIT_ACCESS` / HTTP `403`). Catatan: pemanggilan langsung PostgREST ke `open_web_stock_month` untuk bulan yang sudah terbuka (`2026-12-01`) atau `create_web_dml_sheet` untuk tanggal lembar yang sudah ada (`2026-12-03`) mengembalikan no-op `{ created: false }` tanpa menulis baris apa pun (0 perubahan DB, 0 audit log), sedangkan bulan/lembar baru langsung ditolak `42501`.
+>   - **Uji aplikasi web produksi (`https://analytics.sanghyang.com`)**: `GET /api/health/ready` mengembalikan `HTTP 200` (`status: ready`, `supabase: connected`, `database: connected`). Sesi autentikasi nyata `GM` dan `Owner` diarahkan ulang `307 -> /` pada `/pengaturan` dan `/engineering/baru`, memuat `/engineering` (`HTTP 200`, mode read-only tanpa tautan `/pengaturan` atau `/engineering/baru`), dan ditolak `HTTP 403` oleh lapisan edge `src/proxy.ts` pada `POST /api/sheets/sync`, `DELETE /api/market-intelligence/competitors`, serta `POST /marketing/laporan`.
