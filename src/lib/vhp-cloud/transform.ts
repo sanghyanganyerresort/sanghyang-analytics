@@ -224,10 +224,12 @@ export function transformFoJournalStream(
   };
 }
 
+export type ReceivingSourceMode = "rcv_to_gl" | "hybrid" | "live_stock_in";
+
 /**
- * Mengubah stream `receiving` (RCV To GL jtype=6) menjadi `ParsedPurchaseRow[]` yang setara 1:1
- * dengan `parseClosedReceiving` / `parsePurchaseReceipts`:
- * - Hanya mengambil `rcv_kind === "INVENTORY"` (aset tetap GL tidak mencampuri pembelian bahan/divisi).
+ * Mengubah stream `receiving` (RCV To GL jtype=6 dan/atau receiving harian live stock-inlistbl.p)
+ * menjadi `ParsedPurchaseRow[]` yang setara 1:1 dengan `parseClosedReceiving` / `parsePurchaseReceipts`:
+ * - Hanya mengambil `rcv_kind !== "FIXED_ASSET"` (aset tetap GL tidak mencampuri pembelian bahan/divisi).
  * - Kode artikel numerik dipad 9 digit (`padStart(9, "0")`) agar `articleGroup()` konsisten 100%.
  */
 export function transformReceivingStream(
@@ -239,6 +241,11 @@ export function transformReceivingStream(
   excludedFixedAssets: number;
   outOfPeriodCount: number;
   coveredDates: string[];
+  receivingSource: ReceivingSourceMode;
+  glPosted: boolean;
+  glMaxDate: string | null;
+  fullPeriodCovered: boolean;
+  qtyIsPhysical: boolean;
   warnings: string[];
 } {
   const purchaseRows: ParsedPurchaseRow[] = [];
@@ -248,9 +255,11 @@ export function transformReceivingStream(
   const warnings: string[] = [];
 
   if (stream.summary && stream.summary.reconciled === false) {
-    warnings.push("Rekonsiliasi debit vs kredit RCV To GL (jtype=6) belum seimbang.");
+    warnings.push("Rekonsiliasi debit vs kredit jurnal pembelian GL (jtype=6) belum seimbang.");
   }
 
+  let allPhysicalFlags = true;
+  let sawPhysicalFlag = false;
   stream.items.forEach((item, idx) => {
     if (item.rcv_kind === "FIXED_ASSET") {
       excludedFixedAssets++;
@@ -260,9 +269,13 @@ export function transformReceivingStream(
       outOfPeriodCount++;
       return;
     }
+    if (typeof item.qty_is_physical === "boolean") {
+      sawPhysicalFlag = true;
+      if (!item.qty_is_physical) allPhysicalFlags = false;
+    }
     const rawArt = item.art_no.trim();
     const paddedArt = /^\d+$/.test(rawArt) ? rawArt.padStart(9, "0") : rawArt;
-    const qty = Number.isFinite(item.qty) && item.qty !== 0 ? item.qty : 1;
+    const qty = Number.isFinite(item.qty) && (item.qty !== 0 || item.qty_is_physical === true) ? item.qty : 1;
     const value = item.value;
     const price = item.unit_price ?? (qty !== 0 ? value / qty : value);
 
@@ -282,24 +295,90 @@ export function transformReceivingStream(
     });
   });
 
+  const receivingSource: ReceivingSourceMode = stream.summary?.receiving_source ?? "rcv_to_gl";
+  const glPosted =
+    typeof stream.summary?.gl_posted === "boolean"
+      ? stream.summary.gl_posted
+      : receivingSource !== "live_stock_in" && purchaseRows.length > 0;
+  const fullPeriodCovered = stream.summary?.full_period_covered === true;
+  const qtyIsPhysical =
+    typeof stream.summary?.qty_is_physical === "boolean"
+      ? stream.summary.qty_is_physical
+      : receivingSource === "live_stock_in" || (sawPhysicalFlag && allPhysicalFlags);
+  const glMaxDate = stream.summary?.gl_max_date ?? null;
+
   return {
     purchaseRows,
     excludedFixedAssets,
     outOfPeriodCount,
     coveredDates: [...dateSet].sort(),
+    receivingSource,
+    glPosted,
+    glMaxDate,
+    fullPeriodCovered,
+    qtyIsPhysical,
     warnings,
   };
 }
 
+const DOC_COUNT_ONLY_VHP_PURCHASE_RE = /^vhp_cloud_readonly:receiving(?:-(?:gl|hybrid))?:/;
+
 /**
- * Mengambil tanggal terakhir aktual baris RCV To GL dari summary stream `receiving`.
- * Memprioritaskan `max_receive_date` (tanggal transaksi GL terakhir) daripada `date_to` (ujung jendela kueri).
+ * True hanya untuk arsip pembelian VHP Cloud yang tidak memuat kuantitas fisik per satuan
+ * (format lama `receiving:` atau GL-only `receiving-gl:` / `receiving-hybrid:` tanpa padanan `l-op.anzahl`).
+ */
+export function isDocCountOnlyVhpPurchase(filename: string | null | undefined): boolean {
+  if (!filename) return false;
+  return DOC_COUNT_ONLY_VHP_PURCHASE_RE.test(filename);
+}
+
+/**
+ * Menyusun `purchase_filename` deterministik yang membedakan sumber receiving (live, hybrid, RCV To GL)
+ * serta status kuantitas fisik tanpa memerlukan perubahan skema basis data.
+ */
+export function resolveVhpPurchaseFilename(
+  periodStart: string,
+  periodEnd: string,
+  transformed: Pick<
+    ReturnType<typeof transformReceivingStream>,
+    "purchaseRows" | "coveredDates" | "receivingSource" | "fullPeriodCovered" | "qtyIsPhysical"
+  >,
+): string | null {
+  const hasRows = transformed.purchaseRows.length > 0;
+  if (!hasRows && !transformed.fullPeriodCovered) return null;
+  const maxReceiveDate = transformed.coveredDates.at(-1) ?? null;
+  const spanEnd = transformed.fullPeriodCovered ? periodEnd : (maxReceiveDate ?? periodEnd);
+
+  let streamTag = "receiving";
+  if (transformed.receivingSource === "live_stock_in") {
+    streamTag = "receiving-live";
+  } else if (transformed.receivingSource === "hybrid") {
+    streamTag = transformed.qtyIsPhysical ? "receiving-hybrid-qty" : "receiving-hybrid";
+  } else if (transformed.fullPeriodCovered) {
+    streamTag = transformed.qtyIsPhysical ? "receiving-gl-qty" : "receiving-gl";
+  } else if (transformed.qtyIsPhysical) {
+    streamTag = "receiving-gl-qty";
+  }
+
+  return `vhp_cloud_readonly:${streamTag}:${periodStart}_${spanEnd}`;
+}
+
+/**
+ * Mengambil tanggal terakhir aktual cakupan pembelian dari summary stream `receiving`.
+ * - Bila `full_period_covered === true` (receiving harian live + cek GL), seluruh periode sampai `date_to` tercakup.
+ * - Untuk summary lama tanpa `full_period_covered`, memprioritaskan `max_receive_date` dan null saat 0 baris.
  */
 export function resolveReceivingDateTo(
   summary: Record<string, unknown> | null | undefined,
   inventoryRows: number | null,
 ): string | null {
-  if (!summary || inventoryRows === null || inventoryRows <= 0) return null;
+  if (!summary) return null;
+  if (summary.full_period_covered === true) {
+    if (typeof summary.date_to === "string" && /^\d{4}-\d{2}-\d{2}/.test(summary.date_to)) {
+      return summary.date_to.slice(0, 10);
+    }
+  }
+  if (inventoryRows === null || inventoryRows <= 0) return null;
   if (typeof summary.max_receive_date === "string" && /^\d{4}-\d{2}-\d{2}/.test(summary.max_receive_date)) {
     return summary.max_receive_date.slice(0, 10);
   }

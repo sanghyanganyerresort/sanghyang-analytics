@@ -17,7 +17,7 @@ import { nettRatios, samePeriodLastMonth, type NettRatio, type NettSource } from
 import { classifyMenus, menuBaseline, windowStart, type MenuActivity } from "./menu-activity";
 import { computeRange, type RangeMeeting } from "./range-data";
 import { INVENTORY_DEPARTMENTS } from "./inventory-departments";
-import { dataReminders, type DataReminders } from "./data-status";
+import { dataReminders, uploadCoverage, type DataReminders } from "./data-status";
 import { buildPurchaseCharts, type PurchaseCharts } from "./purchase-trend";
 import { hkLedger, type HkLedger } from "./hk-ledger";
 import { mergeTargets, type OutletTarget } from "./outlet-targets";
@@ -75,7 +75,7 @@ export interface UnifiedDashboardData {
     outlets: { outlet_name: string; revenue: number }[];
     /** Purchases per division (VHP article group) from the 1st of the month. */
     purchases: { division: string; total: number }[];
-    /** Catatan celah RCV To GL pada bulan berjalan (kosong bila periode tercakup penuh). */
+    /** Catatan celah cakupan pembelian pada bulan berjalan (kosong bila periode tercakup penuh). */
     purchaseNotes?: string[];
   } | null;
   /** Monthly target per outlet in force (Pengaturan, else the defaults). */
@@ -214,11 +214,20 @@ export async function getUnifiedDashboardData(params: {
     (max, m) => (max === null || m.period_end > max ? m.period_end : max),
     null,
   );
+  const chartYear = period_end.slice(0, 4);
+  const chartYearStart = `${chartYear}-01-01`;
+  const chartYearEnd = `${chartYear}-12-31`;
+  const purchaseCoveredUntil =
+    uploadCoverage(raw.allMeetings)
+      .purchase.filter((sp) => sp.start <= chartYearEnd && sp.end >= chartYearStart)
+      .map((sp) => (sp.end > chartYearEnd ? chartYearEnd : sp.end))
+      .sort()
+      .pop() ?? null;
   const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, purchaseCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast, vhpCloudSync] = await Promise.all([
     sheets,
     attempt("Revenue bulan berjalan", errors, () => monthToDateRevenue(propertyId, raw.allMeetings, period_end, () => 1)),
     attempt("Grafik revenue", errors, () => loadRevenueCharts(propertyId, foNames, period_start, period_end, ratio)),
-    attempt("Grafik purchase", errors, () => loadPurchaseCharts(propertyId, period_start, period_end)),
+    attempt("Grafik purchase", errors, () => loadPurchaseCharts(propertyId, period_start, period_end, purchaseCoveredUntil)),
     attempt("Revenue kamar per segmen", errors, () => loadRoomSegments(propertyId, period_start, period_end, ratio)),
     attempt("Menu tidak laku", errors, () => loadMenuActivity(propertyId, foNames, period_end)),
     attempt("Target outlet", errors, () => getOutletTargets(propertyId)),
@@ -473,32 +482,39 @@ async function allPurchaseLines(
  * Purchase charts for the selected year (monthly/daily trend by VHP division) and period-scoped
  * suppliers per division. Aggregated inside the cache query to keep Next.js Data Cache entries compact.
  */
-export const loadPurchaseCharts = cache(async (propertyId: string, periodStart: string, periodEnd: string): Promise<PurchaseCharts> =>
-  withPropertySupabaseCache({
-    propertyId,
-    keyParts: ["purchase-charts", periodStart, periodEnd],
-    tags: [CACHE_TAGS.vhpSales(propertyId), CACHE_TAGS.vhpMeetings(propertyId), CACHE_TAGS.vhpDashboard(propertyId)],
-    revalidate: CACHE_TTL.vhp,
-    query: async (supabase) => {
-      const year = periodEnd.slice(0, 4);
-      const yearStart = `${year}-01-01`;
-      const yearEnd = `${year}-12-31`;
-      const fromDate = periodStart < yearStart ? periodStart : yearStart;
-      const toDate = periodEnd > yearEnd ? periodEnd : yearEnd;
-      const rows = await allPurchaseLines(supabase, propertyId, fromDate, toDate);
-      return buildPurchaseCharts({
-        lines: rows.map((r) => ({
-          receive_date: r.receive_date,
-          art_no: r.art_no,
-          supplier_name: r.supplier_name,
-          amount: Number(r.amount ?? 0),
-        })),
-        year,
-        periodStart,
-        periodEnd,
-      });
-    },
-  }),
+export const loadPurchaseCharts = cache(
+  async (
+    propertyId: string,
+    periodStart: string,
+    periodEnd: string,
+    coveredUntil?: string | null,
+  ): Promise<PurchaseCharts> =>
+    withPropertySupabaseCache({
+      propertyId,
+      keyParts: ["purchase-charts", periodStart, periodEnd, coveredUntil ?? ""],
+      tags: [CACHE_TAGS.vhpSales(propertyId), CACHE_TAGS.vhpMeetings(propertyId), CACHE_TAGS.vhpDashboard(propertyId)],
+      revalidate: CACHE_TTL.vhp,
+      query: async (supabase) => {
+        const year = periodEnd.slice(0, 4);
+        const yearStart = `${year}-01-01`;
+        const yearEnd = `${year}-12-31`;
+        const fromDate = periodStart < yearStart ? periodStart : yearStart;
+        const toDate = periodEnd > yearEnd ? periodEnd : yearEnd;
+        const rows = await allPurchaseLines(supabase, propertyId, fromDate, toDate);
+        return buildPurchaseCharts({
+          lines: rows.map((r) => ({
+            receive_date: r.receive_date,
+            art_no: r.art_no,
+            supplier_name: r.supplier_name,
+            amount: Number(r.amount ?? 0),
+          })),
+          year,
+          periodStart,
+          periodEnd,
+          coveredUntil,
+        });
+      },
+    }),
 );
 
 const getRevenueCategories = cache(async (propertyId: string, periodStart: string, periodEnd: string): Promise<CategoryRow[]> =>

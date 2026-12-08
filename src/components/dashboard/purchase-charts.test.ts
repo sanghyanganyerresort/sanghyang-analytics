@@ -522,8 +522,8 @@ describe("PurchaseDivisionDetail: Ringkasan per kelompok, Barang dibeli, dan Sup
     expect(String(pager.props.className)).toContain("flex-wrap");
   });
 
-  it("menyembunyikan kuantitas fisik palsu ('1 Pcs') untuk barang dari VHP Cloud RCV To GL dan menampilkan catatan jujur", () => {
-    const glData = makeMeetingData({
+  it("menyembunyikan kuantitas fisik palsu ('1 Pcs') untuk arsip lama tanpa qty fisik dan menampilkan kuantitas asli untuk data VHP live", () => {
+    const legacyArchiveData = makeMeetingData({
       meeting: { ...makeMeetingData().meeting, purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30" },
       purchaseGroups: [
         {
@@ -548,15 +548,52 @@ describe("PurchaseDivisionDetail: Ringkasan per kelompok, Barang dibeli, dan Sup
         },
       ],
     });
-    let tree = renderExpanded(PurchaseDivisionDetail, { data: glData, purchaseCharts: null });
+    let tree = renderExpanded(PurchaseDivisionDetail, { data: legacyArchiveData, purchaseCharts: null });
     const barangTab = findElements(tree, (el) => el.type === "button" && el.props.role === "tab" && textContent(el) === "Barang dibeli")[0];
     (barangTab.props.onClick as () => void)();
-    tree = renderExpanded(PurchaseDivisionDetail, { data: glData, purchaseCharts: null });
+    tree = renderExpanded(PurchaseDivisionDetail, { data: legacyArchiveData, purchaseCharts: null });
     const txt = textContent(tree);
     expect(txt).toContain("Bath Mat");
     expect(txt).toContain("Rp 7.992.000");
     expect(txt).not.toContain("1 Pcs");
-    expect(txt).toContain("RCV To GL");
+    expect(txt).toContain("Arsip pembelian VHP Cloud lama tidak memuat kuantitas fisik");
+    expect(txt).not.toContain("RCV To GL");
+
+    // Data live/enriched memiliki kuantitas fisik asli (qty_is_doc_count tidak diset): tampilkan "12 Kg" tanpa catatan arsip lama.
+    resetHooks();
+    const liveData = makeMeetingData({
+      meeting: { ...makeMeetingData().meeting, purchase_filename: "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-07" },
+      purchaseGroups: [
+        {
+          main: "Food",
+          total: 600_000,
+          subs: [
+            {
+              name: "Meat",
+              total: 600_000,
+              items: [
+                {
+                  ingredient_code: "001100005",
+                  description: "Ayam Fillet",
+                  unit: "Kg",
+                  total_qty: 12,
+                  total_amount: 600_000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    let liveTree = renderExpanded(PurchaseDivisionDetail, { data: liveData, purchaseCharts: null });
+    const liveBarangTab = findElements(liveTree, (el) => el.type === "button" && el.props.role === "tab" && textContent(el) === "Barang dibeli")[0];
+    (liveBarangTab.props.onClick as () => void)();
+    liveTree = renderExpanded(PurchaseDivisionDetail, { data: liveData, purchaseCharts: null });
+    const liveTxt = textContent(liveTree);
+    expect(liveTxt).toContain("Ayam Fillet");
+    expect(liveTxt).toContain("12 Kg");
+    expect(liveTxt).not.toContain("Arsip pembelian VHP Cloud lama");
+    expect(liveTxt).not.toContain("RCV To GL");
   });
 });
 
@@ -658,7 +695,7 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
     expect(String(nilaiTile.props.className)).toContain("min-w-0");
   });
 
-  it("menampilkan catatan pembelian belum lengkap di Ringkasan dan tab Purchase serta tidak menampilkan qty fisik palsu di PurchaseItemsFeed", () => {
+  it("tidak pernah memunculkan peringatan RCV To GL di Ringkasan maupun tab Purchase serta menyembunyikan qty palsu arsip lama", () => {
     const data = makeMeetingData({
       meeting: { ...makeMeetingData().meeting, period_start: "2026-12-01", period_end: "2026-12-05", total_purchase: 29_141_414 },
       purchaseGroups: [
@@ -722,36 +759,32 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
 
     let tree = renderExpanded(SkeuoDashboard, props);
     expect(textContent(tree)).toContain("Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst.");
+    expect(textContent(tree)).not.toContain("RCV To GL");
 
     const purchaseTabBtn = findElements(tree, (el) => el.type === "button" && textContent(el) === "Purchase")[0];
     (purchaseTabBtn.props.onClick as () => void)();
     tree = renderExpanded(SkeuoDashboard, props);
     const pTxt = textContent(tree);
-    expect(pTxt).toContain("Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst.");
     expect(pTxt).not.toContain("1 Pcs");
     expect(pTxt).not.toContain("Unggah manual");
-    expect(pTxt).toContain("Transfer Receiving to GL");
-    expect(pTxt).toContain("bukan berarti tidak ada pembelian");
+    expect(pTxt).not.toContain("Transfer Receiving to GL");
+    expect(pTxt).not.toContain("RCV To GL");
     expect(findElements(tree, (el) => el.props.href === "/upload-mingguan")).toHaveLength(0);
-    expect(pTxt).toContain("RCV To GL");
 
-    // Keterangan di tab Purchase memakai gaya netral (bukan banner kuning/amber peringatan).
-    const statusBox = findElements(tree, (el) => el.props.role === "status")[0];
-    expect(statusBox).toBeDefined();
-    expect(String(statusBox.props.className ?? "")).not.toContain("bg-amber-50");
-    expect(String(statusBox.props.className ?? "")).not.toContain("border-amber-300");
+    // Tidak ada kotak peringatan RCV To GL di atas tab Purchase.
+    expect(findElements(tree, (el) => el.props.role === "status")).toHaveLength(0);
 
-    // Kartu Budget belanja juga menampilkan catatan netral celah RCV To GL agar sisa budget tidak terbaca penuh 1-5 Des.
+    // Kartu Budget belanja tetap menampilkan catatan cakupan netral bila ada celah, tanpa menyebut RCV To GL.
     const budgetCard = findElements(
       tree,
       (el) => el.type === "section" && textContent(el).includes("Budget belanja Des 2026"),
     )[0];
     expect(budgetCard).toBeDefined();
     expect(textContent(budgetCard)).toContain("Pembelian VHP belum tersedia untuk tanggal 03/12/2026 dst.");
-    expect(textContent(budgetCard)).toContain("RCV To GL");
+    expect(textContent(budgetCard)).not.toContain("RCV To GL");
   });
 
-  it("menampilkan keterangan netral dan tidak menampilkan Rp 0 / 'Tidak ada pembelian' saat periode berjalan belum memiliki baris RCV To GL sama sekali", () => {
+  it("menampilkan '—' di Ringkasan dan tabel kosong bersih tanpa peringatan RCV To GL saat periode belum memiliki data pembelian", () => {
     const data = makeMeetingData({
       meeting: {
         ...makeMeetingData().meeting,
@@ -792,7 +825,7 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
       notices: null,
     };
 
-    // Di Ringkasan: kartu Purchase menampilkan "—" (bukan Rp 0) dengan catatan netral.
+    // Di Ringkasan: kartu Purchase menampilkan "—" (bukan Rp 0) dengan catatan cakupan netral tanpa RCV To GL.
     let tree = renderExpanded(SkeuoDashboard, props);
     const purchaseCard = findElements(
       tree,
@@ -801,28 +834,27 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
     expect(purchaseCard).toBeDefined();
     expect(textContent(purchaseCard)).toContain("—");
     expect(textContent(purchaseCard)).not.toContain("Rp 0");
+    expect(textContent(purchaseCard)).not.toContain("RCV To GL");
 
-    // Di tab Purchase: kotak info netral + kosong tabel tidak menuliskan "Tidak ada pembelian pada periode ini."
+    // Di tab Purchase: tidak ada kotak peringatan RCV To GL di mana pun.
     const purchaseTabBtn = findElements(tree, (el) => el.type === "button" && textContent(el) === "Purchase")[0];
     (purchaseTabBtn.props.onClick as () => void)();
     tree = renderExpanded(SkeuoDashboard, props);
     const pTxt = textContent(tree);
-    expect(pTxt).toContain("Pembelian VHP belum tersedia untuk tanggal 01/12/2026 dst.");
-    expect(pTxt).toContain("bukan berarti tidak ada pembelian");
-    expect(pTxt).not.toContain("Tidak ada pembelian pada periode ini.");
+    expect(findElements(tree, (el) => el.props.role === "status")).toHaveLength(0);
+    expect(pTxt).not.toContain("RCV To GL");
+    expect(pTxt).not.toContain("Transfer Receiving to GL");
+    expect(pTxt).toContain("Belum ada data pembelian pada periode ini.");
+    expect(pTxt).toContain("Tidak ada pembelian pada periode ini.");
 
-    const statusBox = findElements(tree, (el) => el.props.role === "status")[0];
-    expect(statusBox).toBeDefined();
-    expect(String(statusBox.props.className ?? "")).not.toContain("bg-amber-50");
-
-    // Tab Supplier di kartu Purchase juga memakai keterangan netral (bukan "Tidak ada pembelian pada periode ini.").
+    // Tab Supplier juga bersih tanpa menyebut RCV To GL.
     const supplierBtn = findElements(tree, (el) => el.type === "button" && textContent(el) === "Supplier")[0];
     expect(supplierBtn).toBeDefined();
     (supplierBtn.props.onClick as () => void)();
     tree = renderExpanded(SkeuoDashboard, props);
     const supTxt = textContent(tree);
-    expect(supTxt).toContain("Belum ada baris RCV To GL pada periode ini");
-    expect(supTxt).not.toContain("Tidak ada pembelian pada periode ini.");
+    expect(supTxt).not.toContain("RCV To GL");
+    expect(supTxt).toContain("Tidak ada pembelian pada periode ini.");
   });
 
   it("tetap menampilkan 'Tidak ada pembelian pada periode ini.' bila periode sudah tercakup RCV To GL (tanpa purchaseNotes) namun memang 0 transaksi", () => {
@@ -873,5 +905,36 @@ describe("Integrasi SkeuoDashboard: hapus Gross Operating Margin dari Ringkasan 
     expect(findElements(tree, (el) => el.props.role === "status")).toHaveLength(0);
     expect(pTxt).toContain("Tidak ada pembelian pada periode ini.");
     expect(pTxt).not.toContain("Belum ada baris RCV To GL");
+  });
+
+  it("PurchaseTrend menampilkan 's.d. 8 Des' saat coveredUntil maju di hari 0 pengiriman dan aman tanpa NaN di bulan baru kosong", () => {
+    const chartsWithZeroDay = buildPurchaseCharts({
+      lines: [
+        { receive_date: "2026-11-30", art_no: "001100005", supplier_name: "CASH", amount: 50_000_000 },
+        { receive_date: "2026-12-06", art_no: "001100005", supplier_name: "CASH", amount: 38_509_880 },
+      ],
+      year: "2026",
+      periodStart: "2026-12-01",
+      periodEnd: "2026-12-08",
+      coveredUntil: "2026-12-08",
+    });
+    const tree = renderExpanded(PurchaseTrend, { charts: chartsWithZeroDay });
+    const txt = textContent(tree);
+    expect(txt).toContain("Des 26 (s.d. 8 Des, belum lengkap)");
+    expect(txt).not.toContain("NaN");
+    expect(txt).not.toContain("RCV To GL");
+
+    // Awal tahun baru tanpa pengiriman sama sekali (items: [], full_period_covered: true)
+    const emptyNewYear = buildPurchaseCharts({
+      lines: [],
+      year: "2027",
+      periodStart: "2027-01-01",
+      periodEnd: "2027-01-01",
+      coveredUntil: "2027-01-01",
+    });
+    const emptyTree = renderExpanded(PurchaseTrend, { charts: emptyNewYear });
+    const emptyTxt = textContent(emptyTree);
+    expect(emptyTxt).not.toContain("NaN");
+    expect(emptyTxt).not.toContain("RCV To GL");
   });
 });

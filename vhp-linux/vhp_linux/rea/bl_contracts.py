@@ -54,7 +54,7 @@ BLOCKED_WRITE_RISK_READ_PROCEDURES: dict[str, str] = {
     ),
 }
 
-# Pembatasan cabang case-type baca-saja per prosedur (enforced di Python & Java sebelum koneksi AppServer).
+# Cabang case-type baca-saja per prosedur (enforced di Python & Java sebelum koneksi AppServer).
 # Pada read-gl-acctbl.r: case-type 1..7 adalah NO-LOCK -> BUFFER-COPY ke t-gl-acct, sedangkan case-type=8
 # (BLK L85..89) mengeksekusi opcode DELETE (0x3a, L88) pada gl-acct!
 ALLOWED_CASE_TYPES_BY_PROCEDURE: dict[str, frozenset[int]] = {
@@ -65,6 +65,44 @@ CASE_TYPE_SAFETY_NOTES: dict[str, str] = {
         "TERBATAS BACA-SAJA (case-type 1..7 saja): cabang case-type=8 pada biner r-code mengeksekusi "
         "DELETE gl-acct (L88) dan DIBLOKIR KERAS di Python & Java."
     ),
+}
+
+# Prosedur laporan baca-saja non-read-* yang telah diaudit penuh dari biner r-code OpenEdge 10.2B
+# (seluruh tabel DB berflag NO-LOCK 0x300 / after5=0x0, 0 blok transaksi, 0 opcode DELETE/ASSIGN,
+# 0 subcall, 0 INPUT TEMP-TABLE) dan ditegakkan identik di Python serta Java.
+EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset({"stock-inlistbl.p"})
+
+EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
+    "stock-inlistbl.p": {
+        "domain": "Inventory & Purchasing",
+        "sync_target": "inv_receivings",
+        "params": [
+            {"name": "from-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "to-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "from-lager", "mode": "INPUT", "type": "INTEGER", "default": 1},
+            {"name": "to-lager", "mode": "INPUT", "type": "INTEGER", "default": 999},
+            {"name": "from-art", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-art", "mode": "INPUT", "type": "INTEGER", "default": 999999999},
+            {"name": "user-init", "mode": "INPUT", "type": "CHARACTER", "default": ""},
+            {"name": "stockin-list", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "stockin-list"},
+        ],
+        "tt_columns": {
+            "stockin-list": [
+                {"name": "dDate", "type": "DATE", "extent": 0},
+                {"name": "iSt", "type": "INTEGER", "extent": 0},
+                {"name": "sDocument", "type": "CHARACTER", "extent": 0},
+                {"name": "iArticle", "type": "INTEGER", "extent": 0},
+                {"name": "sDesc", "type": "CHARACTER", "extent": 0},
+                {"name": "dQuantity", "type": "DECIMAL", "extent": 0},
+                {"name": "sAmount", "type": "CHARACTER", "extent": 0},
+                {"name": "sSupplier", "type": "CHARACTER", "extent": 0},
+                {"name": "sDelNote", "type": "CHARACTER", "extent": 0},
+                {"name": "sNote", "type": "CHARACTER", "extent": 0},
+                {"name": "iMark", "type": "INTEGER", "extent": 0},
+                {"name": "ID", "type": "CHARACTER", "extent": 0},
+            ]
+        },
+    },
 }
 
 # Panduan case-type & parameter terverifikasi live pada AppServer Cloud untuk konteks agen MCP
@@ -372,10 +410,12 @@ def get_allowed_case_types(proc_name: str) -> frozenset[int] | None:
 
 
 def is_valid_readonly_proc_name(proc_name: str, *, allow_blocked_catalog: bool = False) -> bool:
-    """Memastikan nama prosedur mengikuti pola ketat read-*bl.p tanpa jalur dan bukan prosedur berisiko tulis."""
+    """Memastikan nama prosedur mengikuti allowlist baca-saja (read-*bl.p atau laporan terverifikasi r-code)."""
     cleaned = proc_name.strip().lower()
     if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned:
         return False
+    if cleaned in EXTRA_VERIFIED_READONLY_PROCEDURES:
+        return True
     if not READONLY_PROC_RE.fullmatch(cleaned):
         return False
     return allow_blocked_catalog or cleaned not in BLOCKED_WRITE_RISK_READ_PROCEDURES

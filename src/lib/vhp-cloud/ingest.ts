@@ -14,6 +14,7 @@ import {
   type VhpCloudIngestPayload,
 } from "./schema";
 import {
+  resolveVhpPurchaseFilename,
   transformFoJournalStream,
   transformFoTurnoverStream,
   transformPosJournalStream,
@@ -258,6 +259,7 @@ async function upsertSyncStateRow(
     summary: Record<string, unknown>;
     error: string | null;
     expectedVersion?: number;
+    forceHistoricalBackfill?: boolean;
   },
 ): Promise<{ ok: true; version: number; stateChanged: boolean } | { ok: false; currentVersion: number }> {
   const existing = await tx.$queryRaw<
@@ -327,7 +329,9 @@ async function upsertSyncStateRow(
   const prevPeriodEnd = row?.period_end ? row.period_end.slice(0, 10) : null;
   const prevBusinessDate = row?.business_date ? row.business_date.slice(0, 10) : null;
   const prevError = row?.error ?? null;
-  const isHistoricalBackfill = Boolean(prevPeriodEnd && input.periodEnd && input.periodEnd < prevPeriodEnd);
+  const isHistoricalBackfill = Boolean(
+    input.forceHistoricalBackfill || (prevPeriodEnd && input.periodEnd && input.periodEnd < prevPeriodEnd),
+  );
   const nextBusinessDate =
     input.businessDate && prevBusinessDate
       ? input.businessDate > prevBusinessDate
@@ -357,6 +361,12 @@ async function upsertSyncStateRow(
   };
   if (typeof input.summary.receiving_hash === "string") {
     nextBackfill.receiving_hash = input.summary.receiving_hash;
+  }
+  if (typeof input.summary.receiving_source === "string") {
+    nextBackfill.receiving_source = input.summary.receiving_source;
+  }
+  if (typeof input.summary.gl_posted === "boolean") {
+    nextBackfill.gl_posted = input.summary.gl_posted;
   }
   if (typeof input.summary.fo_fingerprint === "string") {
     nextBackfill.fo_fingerprint = input.summary.fo_fingerprint;
@@ -479,7 +489,8 @@ export async function ingestVhpCloudPayload(
     foParsed ||
       posTransformed ||
       foJournalTransformed ||
-      (receivingTransformed && receivingTransformed.purchaseRows.length > 0),
+      (receivingTransformed &&
+        (receivingTransformed.purchaseRows.length > 0 || receivingTransformed.fullPeriodCovered)),
   );
 
   // Hitung perbandingan mingguan/periode persis seperti saveWeeklyMeeting.
@@ -658,16 +669,21 @@ export async function ingestVhpCloudPayload(
           ? isHistoricalPeriod
             ? Boolean(prevBackfillReceivingHash && prevBackfillReceivingHash === receivingHash)
             : Boolean(prevReceivingHash && prevReceivingHash === receivingHash)
-          : !isHistoricalPeriod && Boolean(operationalHash && prevOperationalHash === operationalHash);
+          : !isHistoricalPeriod &&
+            Boolean(operationalHash && prevOperationalHash === operationalHash) &&
+            (!receivingHash || prevReceivingHash === receivingHash);
         let meetingId: string | null = null;
         let replacedMeetings = 0;
 
         if (hasOperationalData && report && !isSameContent && !isSameOperational) {
           const exportedAtIso = resolveExportedAtIso(fetchedAt, periodEnd, payload.business_date);
           const hasPurchases = Boolean(receivingTransformed && receivingTransformed.purchaseRows.length > 0);
-          const maxReceiveDate = receivingTransformed?.coveredDates.at(-1) ?? null;
+          const fullPeriodCovered = Boolean(receivingTransformed?.fullPeriodCovered);
           const revFilename = foParsed ? streamFilename("fo-turnover", periodStart, periodEnd) : NO_FILE;
-          const purFilename = hasPurchases ? streamFilename("receiving", periodStart, maxReceiveDate ?? periodEnd) : NO_FILE;
+          const purFilename =
+            receivingTransformed
+              ? (resolveVhpPurchaseFilename(periodStart, periodEnd, receivingTransformed) ?? NO_FILE)
+              : NO_FILE;
           const jnlFilename = posTransformed ? streamFilename("pos-journal", periodStart, periodEnd) : null;
           const foJnlFilename = foJournalTransformed ? streamFilename("fo-journal", periodStart, periodEnd) : null;
           const revenueSource = foParsed ? "fo" : posTransformed ? "journal" : null;
@@ -683,7 +699,7 @@ export async function ingestVhpCloudPayload(
           // Pada smart-pulse khusus receiving, perbarui baris VHP Cloud yang sudah ada untuk periode persis sama
           // secara in-place agar tidak melahirkan baris weekly_meetings duplikat ber-total_revenue = 0.
           const existingVhpPeriod =
-            isReceivingOnlyOp && hasPurchases
+            isReceivingOnlyOp && (hasPurchases || fullPeriodCovered)
               ? await tx.$queryRaw<{ id: string; total_revenue: string }[]>`
                   SELECT id::text AS id, total_revenue::text AS total_revenue
                   FROM public.weekly_meetings
@@ -716,14 +732,23 @@ export async function ingestVhpCloudPayload(
             `;
             await tx.$executeRaw`DELETE FROM public.weekly_purchase_suppliers WHERE meeting_id = ${meetingId}::uuid`;
             await tx.$executeRaw`DELETE FROM public.weekly_purchase_items WHERE meeting_id = ${meetingId}::uuid`;
-            // Hapus baris pembelian lama milik meeting VHP Cloud ini sendiri agar tanggal yang dibatalkan di GL tidak yatim,
-            // lalu ganti tanggal coveredDates pada meeting lain tanpa menyentuh baris manual di luar coveredDates.
+            // Hapus baris pembelian lama milik meeting VHP Cloud ini sendiri agar tanggal yang dibatalkan tidak yatim,
+            // lalu bersihkan tanggal yang tergantikan pada meeting lain (seluruh rentang jika fullPeriodCovered,
+            // atau hanya coveredDates untuk payload parsial lama).
             await tx.$executeRaw`
               DELETE FROM public.weekly_purchase_lines
               WHERE property_id = ${propertyId}::uuid
                 AND meeting_id = ${meetingId}::uuid
             `;
-            if (receivingTransformed.coveredDates.length > 0) {
+            if (fullPeriodCovered) {
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_purchase_lines
+                WHERE property_id = ${propertyId}::uuid
+                  AND meeting_id <> ${meetingId}::uuid
+                  AND receive_date >= ${periodStart}::date
+                  AND receive_date <= ${periodEnd}::date
+              `;
+            } else if (receivingTransformed.coveredDates.length > 0) {
               await tx.$executeRaw`
                 DELETE FROM public.weekly_purchase_lines
                 WHERE property_id = ${propertyId}::uuid
@@ -752,16 +777,18 @@ export async function ingestVhpCloudPayload(
                 VALUES ${Prisma.join(vals)}
               `;
             }
-            const purchaseLines = receivingTransformed.purchaseRows.map((r) => ({
-              receive_date: r.businessDate,
-              supplier_name: r.supplier?.trim() || "Supplier Tidak Tercatat",
-              art_no: r.ingredientCode || null,
-              description: r.description,
-              unit: r.unit || null,
-              qty: r.qty,
-              amount: r.value ?? r.price * r.qty,
-            }));
-            await insertPurchaseLinesChunked(tx, propertyId, meetingId, purchaseLines);
+            if (receivingTransformed.purchaseRows.length > 0) {
+              const purchaseLines = receivingTransformed.purchaseRows.map((r) => ({
+                receive_date: r.businessDate,
+                supplier_name: r.supplier?.trim() || "Supplier Tidak Tercatat",
+                art_no: r.ingredientCode || null,
+                description: r.description,
+                unit: r.unit || null,
+                qty: r.qty,
+                amount: r.value ?? r.price * r.qty,
+              }));
+              await insertPurchaseLinesChunked(tx, propertyId, meetingId, purchaseLines);
+            }
           } else {
           const inserted = await tx.$queryRaw<{ id: string }[]>`
             INSERT INTO public.weekly_meetings (
@@ -789,7 +816,7 @@ export async function ingestVhpCloudPayload(
               ${foParsed ? exportedAtIso : null}::timestamptz,
               ${revenueOpenDay},
               ${posTransformed ? exportedAtIso : null}::timestamptz,
-              ${hasPurchases ? exportedAtIso : null}::timestamptz,
+              ${hasPurchases || fullPeriodCovered ? exportedAtIso : null}::timestamptz,
               ${foJnlFilename},
               ${foJournalTransformed ? exportedAtIso : null}::timestamptz,
               ${report.totalRevenue}::numeric,
@@ -939,10 +966,10 @@ export async function ingestVhpCloudPayload(
                 OR fo_journal_filename LIKE ${vhpPrefix}
               )
           `;
-          if (hasPurchases && receivingTransformed) {
-            // Hapus baris pembelian lama milik sesi VHP Cloud bulan yang sama agar tanggal yang dibatalkan di GL
-            // tidak tertinggal sebagai data hantu, lalu ganti tanggal coveredDates pada unggahan manual tanpa menghapus
-            // baris manual di luar coveredDates.
+          if ((hasPurchases || fullPeriodCovered) && receivingTransformed) {
+            // Hapus baris pembelian lama milik sesi VHP Cloud bulan yang sama agar tanggal yang dibatalkan
+            // tidak tertinggal sebagai data hantu, lalu ganti rentang [periodStart, periodEnd] penuh jika
+            // fullPeriodCovered=true (atau hanya coveredDates pada payload parsial lama).
             const priorVhpIds = priorVhpMeetings.map((m) => m.id);
             if (priorVhpIds.length > 0) {
               await tx.$executeRaw`
@@ -951,7 +978,15 @@ export async function ingestVhpCloudPayload(
                   AND meeting_id = ANY(${priorVhpIds}::uuid[])
               `;
             }
-            if (receivingTransformed.coveredDates.length > 0) {
+            if (fullPeriodCovered) {
+              await tx.$executeRaw`
+                DELETE FROM public.weekly_purchase_lines
+                WHERE property_id = ${propertyId}::uuid
+                  AND meeting_id <> ${meetingId}::uuid
+                  AND receive_date >= ${periodStart}::date
+                  AND receive_date <= ${periodEnd}::date
+              `;
+            } else if (receivingTransformed.coveredDates.length > 0) {
               await tx.$executeRaw`
                 DELETE FROM public.weekly_purchase_lines
                 WHERE property_id = ${propertyId}::uuid
@@ -1183,6 +1218,11 @@ export async function ingestVhpCloudPayload(
               covered_days: receivingTransformed.coveredDates.length,
               excluded_fixed_assets: receivingTransformed.excludedFixedAssets,
               reconciled: streams.receiving!.summary?.reconciled ?? null,
+              receiving_source: receivingTransformed.receivingSource,
+              gl_posted: receivingTransformed.glPosted,
+              gl_max_date: receivingTransformed.glMaxDate,
+              full_period_covered: receivingTransformed.fullPeriodCovered,
+              qty_is_physical: receivingTransformed.qtyIsPhysical,
               ...(receivingHash ? { receiving_hash: receivingHash } : {}),
             },
           });
@@ -1226,6 +1266,7 @@ export async function ingestVhpCloudPayload(
             changed: meetingId !== null ? true : undefined,
             summary: item.summary,
             error: null,
+            forceHistoricalBackfill: isHistoricalPeriod,
           });
           if (streamRes.ok && streamRes.stateChanged) {
             anyStreamStateChanged = true;
@@ -1277,6 +1318,24 @@ export async function ingestVhpCloudPayload(
         // agar last_backfill bulan lalu tidak pernah tercemari hash milik head bulan berjalan.
         const allSummaryReceivingHash = isHistoricalPeriod ? receivingHash : effectiveReceivingHash;
         const allSummaryFoFingerprint = isHistoricalPeriod ? foFingerprint : effectiveFoFingerprint;
+        const prevReceivingSource =
+          typeof prevState[0]?.summary?.receiving_source === "string"
+            ? prevState[0].summary.receiving_source
+            : null;
+        const prevGlPosted =
+          typeof prevState[0]?.summary?.gl_posted === "boolean"
+            ? prevState[0].summary.gl_posted
+            : null;
+        const allSummaryReceivingSource = receivingTransformed
+          ? receivingTransformed.receivingSource
+          : isHistoricalPeriod
+            ? null
+            : prevReceivingSource;
+        const allSummaryGlPosted = receivingTransformed
+          ? receivingTransformed.glPosted
+          : isHistoricalPeriod
+            ? null
+            : prevGlPosted;
         const allUpsert = await upsertSyncStateRow(tx, {
           propertyId,
           stream: "all",
@@ -1292,6 +1351,8 @@ export async function ingestVhpCloudPayload(
             latest_audit_date: nextLatestAudit,
             operational_hash: effectiveOperationalHash,
             receiving_hash: allSummaryReceivingHash,
+            ...(allSummaryReceivingSource ? { receiving_source: allSummaryReceivingSource } : {}),
+            ...(typeof allSummaryGlPosted === "boolean" ? { gl_posted: allSummaryGlPosted } : {}),
             ...(allSummaryFoFingerprint ? { fo_fingerprint: allSummaryFoFingerprint } : {}),
             warnings,
           },

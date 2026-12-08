@@ -47,9 +47,10 @@ describe("DataSources (Pengaturan -> Sumber data)", () => {
     state.receivingStatus = "ok";
   });
 
-  it("melabeli Pembelian VHP sebagai RCV To GL bulanan tanpa peringatan palsu saat receiving sehat", async () => {
+  it("melabeli Pembelian VHP bersih tanpa peringatan RCV To GL saat receiving sehat", async () => {
     const html = renderToStaticMarkup(await DataSources({ propertyId: "prop-1" }));
-    expect(html).toContain("Pembelian VHP (RCV To GL · bulanan)");
+    expect(html).toContain("Pembelian VHP");
+    expect(html).not.toContain("RCV To GL");
     expect(html).toContain("1–30 Nov");
     expect(html).not.toContain("sinkronisasi gagal");
     expect(html).not.toContain("belum seimbang");

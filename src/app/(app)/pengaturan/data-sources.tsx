@@ -30,7 +30,7 @@ export async function DataSources({ propertyId }: { propertyId: string }) {
     { name: "Laporan revenue VHP", detail: coveredDays(c.revenue) || "Belum ada" },
     { name: "Penjualan per Artikel (VHP)", detail: coveredDays(c.sales) || "Belum ada" },
     { name: "F/O Journal (VHP)", detail: coveredDays(c.foJournal) || "Belum ada" },
-    { name: "Pembelian VHP (RCV To GL · bulanan)", detail: `${purchaseCoverage}${purchaseStatusSuffix}` },
+    { name: "Pembelian VHP", detail: `${purchaseCoverage}${purchaseStatusSuffix}` },
     { name: "Inventory HK (Google Sheets)", detail: when(state("hk")?.last_checked_at) },
     { name: "DML (Google Sheets)", detail: when(state("dml")?.last_checked_at) },
   ];

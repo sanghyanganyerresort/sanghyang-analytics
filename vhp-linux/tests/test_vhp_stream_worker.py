@@ -850,3 +850,398 @@ def test_worker_stdout_summary_never_leaks_raw_rupiah_revenue(monkeypatch: pytes
     assert "fo_mtd_gross" not in row, "fo_mtd_gross (omset rupiah) dilarang dicetak ke log publik"
     assert "fo_day_gross" not in row, "fo_day_gross (omset rupiah) dilarang dicetak ke log publik"
     assert row["fo_departments"] == 1
+
+
+def test_parse_stock_inlist_lines_filters_totals_transfers_and_fails_fast_on_masked_price() -> None:
+    from vhp_linux.cloud_client import CloudUpstreamError, _parse_stock_inlist_lines
+
+    inv_by_artnr = {
+        1100005: {"art_no": "1100005", "description": "Ayam Fillet", "unit": "Kg", "main_group": "Food"},
+        4453001: {"art_no": "4453001", "description": "Lampu LED", "unit": "Pcs", "main_group": "Engineering"},
+    }
+    rows = [
+        {"iMark": 0, "dDate": "2026-12-03", "iSt": 1, "iArticle": 1100005, "sDesc": "Ayam Fillet", "dQuantity": 12.5, "sAmount": "606,250.00", "sDocument": "I261203001", "sDelNote": "DN-1", "sSupplier": "CASH ANYER", "sNote": "", "ID": "569"},
+        # Retur negatif wajib dipertahankan apa adanya
+        {"iMark": 0, "dDate": "2026-12-04", "iSt": 1, "iArticle": 1100005, "sDesc": "Ayam Fillet", "dQuantity": -2.0, "sAmount": "-97,000.00", "sDocument": "I261204002", "sDelNote": "RET-1", "sSupplier": "CASH ANYER", "sNote": "", "ID": "569"},
+        # Mutasi antar-gudang (Transfer) wajib diabaikan
+        {"iMark": 0, "dDate": "2026-12-04", "iSt": 2, "iArticle": 4453001, "sDesc": "Lampu LED", "dQuantity": 5, "sAmount": "250,000.00", "sDocument": "T261204001", "sDelNote": "", "sSupplier": "", "sNote": "Transfer", "ID": "569"},
+        # Baris ringkasan T O T A L / iMark != 0 wajib diabaikan
+        {"iMark": 1, "dDate": "2026-12-04", "iSt": 1, "iArticle": 0, "sDesc": "T O T A L", "dQuantity": 10.5, "sAmount": "509,250.00", "sDocument": "", "sDelNote": "", "sSupplier": "", "sNote": "", "ID": ""},
+        # Tanggal di luar jendela [date_from, date_to] wajib disaring
+        {"iMark": 0, "dDate": "2026-11-30", "iSt": 1, "iArticle": 4453001, "sDesc": "Lampu LED", "dQuantity": 1, "sAmount": "50,000.00", "sDocument": "I261130001", "sDelNote": "", "sSupplier": "KENARI", "sNote": "", "ID": "569"},
+    ]
+    parsed = _parse_stock_inlist_lines(rows, inv_by_artnr, date_from="2026-12-01", date_to="2026-12-07")
+    assert parsed["line_count"] == 2
+    assert parsed["skipped_transfers"] == 1
+    assert parsed["total_value"] == 509250.0
+    assert parsed["items"][0]["qty"] == 12.5
+    assert parsed["items"][0]["unit"] == "Kg"
+    assert parsed["items"][0]["qty_is_physical"] is True
+    assert parsed["items"][1]["qty"] == -2.0
+    assert parsed["items"][1]["value"] == -97000.0
+
+    # Zero Fallback: jika sAmount disamarkan "***" atau kosong pada qty > 0 -> gagal cepat CloudUpstreamError
+    with pytest.raises(CloudUpstreamError):
+        _parse_stock_inlist_lines(
+            [{"iMark": 0, "dDate": "2026-12-03", "iSt": 1, "iArticle": 1100005, "sDesc": "Ayam Fillet", "dQuantity": 4, "sAmount": "********", "sDocument": "I1", "sSupplier": "CASH"}],
+            inv_by_artnr,
+        )
+    with pytest.raises(CloudUpstreamError):
+        _parse_stock_inlist_lines(
+            [{"iMark": 0, "dDate": "2026-12-03", "iSt": 1, "iArticle": 1100005, "sDesc": "Ayam Fillet", "dQuantity": 4, "sAmount": "", "sDocument": "I1", "sSupplier": "CASH"}],
+            inv_by_artnr,
+        )
+
+
+def test_merge_receiving_gl_and_live_handles_live_hybrid_full_gl_and_fixed_assets() -> None:
+    from vhp_linux.cloud_client import _merge_receiving_gl_and_live
+
+    live_rows = [
+        {"receive_date": "2026-12-02", "art_no": "1100005", "description": "Ayam", "unit": "Kg", "unit_price": 50000.0, "qty": 4.0, "value": 200000.0, "doc_no": "I261202001", "supplier_name": "CASH", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+        # Dua pengiriman identik pada hari sama (multiset 1:1)
+        {"receive_date": "2026-12-02", "art_no": "1100005", "description": "Ayam", "unit": "Kg", "unit_price": 50000.0, "qty": 4.0, "value": 200000.0, "doc_no": "I261202002", "supplier_name": "CASH", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+        {"receive_date": "2026-12-05", "art_no": "4453001", "description": "Lampu", "unit": "Pcs", "unit_price": 25000.0, "qty": 10.0, "value": 250000.0, "doc_no": "I261205001", "supplier_name": "KENARI", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+    ]
+
+    # 1. RCV To GL = 0 baris inventory (hanya FIXED_ASSET atau kosong) -> seluruh live_stock_in tetap tampil + FIXED_ASSET terjaga
+    gl_fa_only = {
+        "items": [{"receive_date": "2026-12-02", "art_no": "FA-152", "description": "AC Split", "unit": "UNIT", "unit_price": 4000000.0, "qty": 1.0, "value": 4000000.0, "doc_no": "FA1", "supplier_name": "TOKO AC", "rcv_kind": "FIXED_ASSET"}],
+        "journal_count": 1,
+        "matched_inventory": 0,
+        "matched_fixed_asset": 1,
+        "total_debit": 4000000.0,
+        "total_credit": 4000000.0,
+        "reconciled": True,
+    }
+    m_live = _merge_receiving_gl_and_live(gl_fa_only, {"items": live_rows}, live_queried=True)
+    assert m_live["receiving_source"] == "live_stock_in"
+    assert m_live["gl_posted"] is False
+    assert m_live["live_inventory_rows"] == 3
+    assert m_live["gl_inventory_rows"] == 0
+    assert m_live["matched_fixed_asset"] == 1
+    assert m_live["qty_is_physical"] is True
+    assert m_live["full_period_covered"] is True
+
+    # 2. RCV To GL terposting sampai 2 Des (hybrid): 2 Des otoritatif GL diperkaya qty 4.0 + 4.0 (termasuk art_no leading-zero),
+    # 5 Des tetap diambil dari live stock-in.
+    gl_partial = {
+        "items": [
+            {"receive_date": "2026-12-02", "art_no": "001100005", "description": "Ayam", "unit": "Kg", "unit_price": 200000.0, "qty": 1.0, "value": 200000.0, "doc_no": "I261202001", "supplier_name": "CASH", "gl_jnr": 7001, "rcv_kind": "INVENTORY"},
+            {"receive_date": "2026-12-02", "art_no": "001100005", "description": "Ayam", "unit": "Kg", "unit_price": 200000.0, "qty": 1.0, "value": 200000.0, "doc_no": "I261202002", "supplier_name": "CASH", "gl_jnr": 7001, "rcv_kind": "INVENTORY"},
+        ],
+        "journal_count": 1,
+        "matched_inventory": 2,
+        "matched_fixed_asset": 0,
+        "total_debit": 400000.0,
+        "total_credit": 400000.0,
+        "reconciled": True,
+    }
+    m_hybrid = _merge_receiving_gl_and_live(gl_partial, {"items": live_rows}, live_queried=True)
+    assert m_hybrid["receiving_source"] == "hybrid"
+    assert m_hybrid["gl_posted"] is True
+    assert m_hybrid["gl_max_date"] == "2026-12-02"
+    assert m_hybrid["gl_inventory_rows"] == 2
+    assert m_hybrid["live_inventory_rows"] == 1
+    assert m_hybrid["qty_is_physical"] is True
+    assert [it["qty"] for it in m_hybrid["items"]] == [4.0, 4.0, 10.0]
+
+    # 3. RCV To GL penuh sampai 5 Des + live kosong (mis. arsip bulan lama) -> rcv_to_gl dengan qty_is_physical=False
+    gl_full = {
+        "items": [
+            *gl_partial["items"],
+            {"receive_date": "2026-12-05", "art_no": "4453001", "description": "Lampu", "unit": "Pcs", "unit_price": 250000.0, "qty": 1.0, "value": 250000.0, "doc_no": "I261205001", "supplier_name": "KENARI", "gl_jnr": 7005, "rcv_kind": "INVENTORY"},
+        ],
+        "journal_count": 2,
+        "matched_inventory": 3,
+        "matched_fixed_asset": 0,
+        "total_debit": 650000.0,
+        "total_credit": 650000.0,
+        "reconciled": True,
+    }
+    m_arch = _merge_receiving_gl_and_live(gl_full, {"items": []}, live_queried=True)
+    assert m_arch["receiving_source"] == "rcv_to_gl"
+    assert m_arch["gl_posted"] is True
+    assert m_arch["qty_is_physical"] is False
+    assert m_arch["live_inventory_rows"] == 0
+
+
+def test_worker_prev_month_reconcile_uses_2h_cadence_until_rcv_to_gl_posted() -> None:
+    """Saat bulan lalu masih live_stock_in atau hybrid (gl_posted=False/hybrid), slot cron 3 jam langsung mengecek ulang."""
+    worker = _load_worker_module()
+    now = worker.datetime(2027, 1, 3, 2, 17, tzinfo=worker.UTC)  # 09:17 WIB
+    three_hours_ago = (now - worker.timedelta(hours=3)).isoformat()
+    requested = ["fo-turnover", "pos-journal", "fo-journal", "receiving", "occupancy"]
+
+    def _status(gl_posted: bool, source: str) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "streams": {
+                "receiving": {
+                    "status": "ok",
+                    "periodEnd": "2027-01-02",
+                    "summary": {
+                        "last_backfill": {
+                            "period_start": "2026-12-01",
+                            "period_end": "2026-12-31",
+                            "synced_at": three_hours_ago,
+                            "gl_posted": gl_posted,
+                            "receiving_source": source,
+                        }
+                    },
+                }
+            },
+        }
+
+    # Masih live_stock_in (3 jam lalu) -> wajib cek ulang (interval 2 jam) agar RCV To GL langsung tertangkap
+    assert worker._should_reconcile_prev_month(_status(False, "live_stock_in"), "2027-01-02", requested, now_utc=now) is True
+    # Masih hybrid (sebagian GL) -> juga cek ulang tiap 2 jam sampai seluruh bulan rcv_to_gl
+    assert worker._should_reconcile_prev_month(_status(True, "hybrid"), "2027-01-02", requested, now_utc=now) is True
+    # Sudah penuh rcv_to_gl (3 jam lalu) -> hemat panggilan, tunggu interval 6 jam
+    assert worker._should_reconcile_prev_month(_status(True, "rcv_to_gl"), "2027-01-02", requested, now_utc=now) is False
+
+
+def test_sanitize_receiving_preserves_negative_qty_and_source_metadata() -> None:
+    worker = _load_worker_module()
+    out = worker._sanitize_receiving(
+        {
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-07",
+            "items": [
+                {
+                    "receive_date": "2026-12-04",
+                    "art_no": "1100005",
+                    "description": "Ayam Fillet",
+                    "unit": "Kg",
+                    "unit_price": 48500.0,
+                    "qty": -2.5,
+                    "value": -121250.0,
+                    "supplier_name": "CASH ANYER",
+                    "rcv_kind": "INVENTORY",
+                    "qty_is_physical": True,
+                }
+            ],
+            "summary": {
+                "journal_count": 0,
+                "line_count": 1,
+                "matched_inventory": 1,
+                "receiving_source": "live_stock_in",
+                "gl_posted": False,
+                "gl_inventory_rows": 0,
+                "live_inventory_rows": 1,
+                "gl_max_date": None,
+                "full_period_covered": True,
+                "qty_is_physical": True,
+            },
+        }
+    )
+    assert out["items"][0]["qty"] == -2.5
+    assert out["items"][0]["qty_is_physical"] is True
+    assert out["summary"]["receiving_source"] == "live_stock_in"
+    assert out["summary"]["gl_posted"] is False
+    assert out["summary"]["full_period_covered"] is True
+    assert out["summary"]["qty_is_physical"] is True
+
+
+def test_merge_receiving_preserves_unposted_earlier_dates_same_day_docs_and_duplicate_desc_qty() -> None:
+    """Regresi adversarial:
+    1. Posting RCV To GL parsial/tidak berurutan (mis. hanya 5 Des) tidak boleh menghapus 1–2 Des yang belum diposting.
+    2. Dokumen sore baru pada tanggal yang sudah diposting pagi (I261205002 vs GL I261205001) tetap ikut tanpa duplikasi.
+    3. Deskripsi duplikat di l-artikel (art_no beda), fallback GL-*, dan selisih pembulatan <= Rp 1 tetap cocok ke qty fisik.
+    """
+    from vhp_linux.cloud_client import _merge_receiving_gl_and_live
+
+    live_rows = [
+        # Tanggal 1 Des & 2 Des belum diposting GL saat GL hanya memposting 5 Des
+        {"receive_date": "2026-12-01", "art_no": "1100005", "description": "Ayam Fillet", "unit": "Kg", "unit_price": 50000.0, "qty": 6.0, "value": 300000.0, "doc_no": "I261201001", "supplier_name": "CASH", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+        # Tanggal 5 Des pagi: artikel kedua dari deskripsi duplikat l-artikel + pembulatan Rp 0.40 + artikel GL fallback
+        {"receive_date": "2026-12-05", "art_no": "4453099", "description": "Lampu TL - Philips 18 Watt", "unit": "Pcs", "unit_price": 35000.0, "qty": 10.0, "value": 350000.0, "doc_no": "I261205001", "supplier_name": "KENARI", "main_group": "ENGINEERING", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+        {"receive_date": "2026-12-05", "art_no": "1100010", "description": "Daging Sapi", "unit": "Kg", "unit_price": 120000.0, "qty": 2.5, "value": 300000.0, "doc_no": "I261205001", "supplier_name": "CASH", "main_group": "FOOD", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+        {"receive_date": "2026-12-05", "art_no": "3310002", "description": "Sabun Cair", "unit": "Ltr", "unit_price": 25000.0, "qty": 4.0, "value": 100000.0, "doc_no": "I261205001", "supplier_name": "TOKO HK", "main_group": "OPERATING SUPPLIES", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+        # Tanggal 5 Des sore: dokumen baru belum masuk GL
+        {"receive_date": "2026-12-05", "art_no": "2200001", "description": "Sirup Gula", "unit": "Btl", "unit_price": 40000.0, "qty": 5.0, "value": 200000.0, "doc_no": "I261205002", "supplier_name": "MINUMAN", "main_group": "BEVERAGE", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+    ]
+    gl_partial_oop = {
+        "items": [
+            # art_no terpilih dari inv_by_desc adalah artikel duplikat pertama (4453001 != 4453099)
+            {"receive_date": "2026-12-05", "art_no": "4453001", "description": "Lampu TL - Philips 18 Watt", "unit": "Pcs", "unit_price": 350000.0, "qty": 1.0, "value": 350000.0, "doc_no": "I261205001", "supplier_name": "KENARI", "main_group": "ENGINEERING", "gl_jnr": 7005, "rcv_kind": "INVENTORY"},
+            # selisih pembulatan Rp 0.40 di GL (nilai GL otoritatif wajib dipertahankan)
+            {"receive_date": "2026-12-05", "art_no": "1100010", "description": "Daging Sapi", "unit": "Kg", "unit_price": 300000.40, "qty": 1.0, "value": 300000.40, "doc_no": "I261205001", "supplier_name": "CASH", "main_group": "FOOD", "gl_jnr": 7005, "rcv_kind": "INVENTORY"},
+            # fallback GL-* karena deskripsi terpotong di bemerk
+            {"receive_date": "2026-12-05", "art_no": "GL-115000", "description": "Sabun Cair (Terpotong)", "unit": "LOT", "unit_price": 100000.0, "qty": 1.0, "value": 100000.0, "doc_no": "I261205001", "supplier_name": "TOKO HK", "main_group": "GL RECEIVING", "gl_jnr": 7005, "rcv_kind": "INVENTORY"},
+        ],
+        "journal_count": 1,
+        "matched_inventory": 2,
+        "matched_fixed_asset": 0,
+        "fallback_gl_articles": 1,
+        "total_debit": 750000.40,
+        "total_credit": 750000.40,
+        "reconciled": True,
+    }
+    merged = _merge_receiving_gl_and_live(gl_partial_oop, {"items": live_rows}, live_queried=True)
+    assert merged["receiving_source"] == "hybrid"
+    assert merged["gl_inventory_rows"] == 3
+    assert merged["live_inventory_rows"] == 2
+    assert merged["qty_is_physical"] is True
+    # Total wajib mencakup 1 Des (300k) + 5 Des GL (750000.40) + 5 Des sore doc baru (200k) = 1.250.000,40
+    total_val = round(sum(float(it["value"]) for it in merged["items"]), 2)
+    assert total_val == 1250000.40
+    by_desc = {it["description"]: it for it in merged["items"]}
+    assert by_desc["Ayam Fillet"]["receive_date"] == "2026-12-01"
+    assert by_desc["Sirup Gula"]["doc_no"] == "I261205002"
+    assert by_desc["Lampu TL - Philips 18 Watt"]["qty"] == 10.0
+    assert by_desc["Lampu TL - Philips 18 Watt"]["art_no"] == "4453099"
+    assert by_desc["Daging Sapi"]["qty"] == 2.5
+    assert by_desc["Daging Sapi"]["value"] == 300000.40
+    assert by_desc["Sabun Cair (Terpotong)"]["qty"] == 4.0
+    assert by_desc["Sabun Cair (Terpotong)"]["art_no"] == "3310002"
+    assert by_desc["Sabun Cair (Terpotong)"]["unit"] == "Ltr"
+
+    # 4. Pencocokan 4-pass tidak tergantung urutan: fallback GL-* di posisi pertama dengan nilai sama
+    #    tidak boleh mencuri pasangan live milik baris exact-match di posisi kedua.
+    order_live = [
+        {"receive_date": "2026-12-06", "art_no": "1100001", "description": "Item Exact", "unit": "Kg", "unit_price": 20000.0, "qty": 5.0, "value": 100000.0, "doc_no": "I261206001", "supplier_name": "CASH", "main_group": "FOOD", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+        {"receive_date": "2026-12-06", "art_no": "3310009", "description": "Item Fallback", "unit": "Btl", "unit_price": 50000.0, "qty": 2.0, "value": 100000.0, "doc_no": "I261206001", "supplier_name": "CASH", "main_group": "OPERATING SUPPLIES", "rcv_kind": "INVENTORY", "qty_is_physical": True},
+    ]
+    order_gl = {
+        "items": [
+            {"receive_date": "2026-12-06", "art_no": "GL-115000", "description": "Item Fallback Trunc", "unit": "LOT", "unit_price": 100000.0, "qty": 1.0, "value": 100000.0, "doc_no": "I261206001", "supplier_name": "CASH", "main_group": "GL RECEIVING", "gl_jnr": 7006, "rcv_kind": "INVENTORY"},
+            {"receive_date": "2026-12-06", "art_no": "1100001", "description": "Item Exact", "unit": "Kg", "unit_price": 100000.0, "qty": 1.0, "value": 100000.0, "doc_no": "I261206001", "supplier_name": "CASH", "main_group": "FOOD", "gl_jnr": 7006, "rcv_kind": "INVENTORY"},
+        ],
+        "journal_count": 1,
+        "matched_inventory": 1,
+        "matched_fixed_asset": 0,
+        "fallback_gl_articles": 1,
+        "total_debit": 200000.0,
+        "total_credit": 200000.0,
+        "reconciled": True,
+    }
+    order_merged = _merge_receiving_gl_and_live(order_gl, {"items": order_live}, live_queried=True)
+    order_by_desc = {it["description"]: it for it in order_merged["items"]}
+    assert order_by_desc["Item Exact"]["qty"] == 5.0
+    assert order_by_desc["Item Fallback Trunc"]["qty"] == 2.0
+    assert order_by_desc["Item Fallback Trunc"]["art_no"] == "3310009"
+
+
+def test_fetch_cloud_receiving_gl_fails_fast_without_userinit_and_handles_date_to_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Zero Fallback: op_userinit kosong wajib gagal cepat CloudUpstreamError; date_to-only tidak membalik rentang tanggal."""
+    from vhp_linux import cloud_client
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    settings = load_settings(data_dir=tmp_path / "data", vhp_cloud_userinit="", vhp_cloud_password="secret")
+    conn = connect_db(settings.db_path)
+    try:
+        monkeypatch.setattr(cloud_client, "_require_cloud_live_prerequisites", lambda _s: None)
+        monkeypatch.setattr(
+            cloud_client,
+            "_ensure_cloud_operator_verified",
+            lambda _c, _s: {"operator_verified": {"userinit": ""}},
+        )
+        with pytest.raises(cloud_client.CloudUpstreamError, match="userinit"):
+            cloud_client.fetch_cloud_receiving_gl(conn, settings, date_from="2026-12-01", date_to="2026-12-07")
+
+        # Uji date_to-only: eff_live_from harus diturunkan dari date_to (2026-11-01), bukan bdate (2026-12-01)
+        seen_stock_calls: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            cloud_client,
+            "_ensure_cloud_operator_verified",
+            lambda _c, _s: {"operator_verified": {"userinit": "569"}},
+        )
+
+        def _fake_batch(_c: Any, _s: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for cid, proc, params in calls:
+                if proc == "read-todaybl.p":
+                    out[cid] = {"to-day": "2026-12-08"}
+                elif proc == "stock-inlistbl.p":
+                    seen_stock_calls.append(dict(params))
+                    out[cid] = {"stockin-list": []}
+                else:
+                    out[cid] = {}
+            return out
+
+        monkeypatch.setattr(cloud_client, "_call_cloud_readonly_batch", _fake_batch)
+        res = cloud_client.fetch_cloud_receiving_gl(conn, settings, date_to="2026-11-30")
+        assert len(seen_stock_calls) == 1
+        assert seen_stock_calls[0]["from-date"] == "2026-11-01"
+        assert seen_stock_calls[0]["to-date"] == "2026-11-30"
+        assert res["summary"]["full_period_covered"] is True
+    finally:
+        conn.close()
+
+
+def test_worker_prev_month_reconcile_handles_missing_receiving_bf_and_cron_jitter() -> None:
+    """Regresi worker:
+    1. Backfill fo-turnover saja tidak boleh menekan rekonsiliasi receiving.
+    2. Jitter cron GitHub Actions (selisih 1 jam 50 menit antara slot 03:17 dan 06:17 WIB) tetap mengecek RCV To GL,
+       namun double-run cepat (< 1 jam) tetap di-debounce.
+    """
+    worker = _load_worker_module()
+    now = worker.datetime(2027, 1, 3, 2, 17, tzinfo=worker.UTC)
+    one_hour_ago = (now - worker.timedelta(hours=1)).isoformat()
+    thirty_min_ago = (now - worker.timedelta(minutes=30)).isoformat()
+    jitter_ago = (now - worker.timedelta(hours=1, minutes=50)).isoformat()
+    requested = ["fo-turnover", "pos-journal", "fo-journal", "receiving", "occupancy"]
+
+    # 1. Hanya fo-turnover yang punya last_backfill 1 jam lalu; receiving belum -> wajib True
+    fo_only_status = {
+        "ok": True,
+        "streams": {
+            "fo-turnover": {
+                "status": "ok",
+                "periodEnd": "2027-01-02",
+                "summary": {
+                    "last_backfill": {
+                        "period_start": "2026-12-01",
+                        "period_end": "2026-12-31",
+                        "synced_at": one_hour_ago,
+                        "fo_fingerprint": "abc",
+                    }
+                },
+            }
+        },
+    }
+    assert worker._should_reconcile_prev_month(fo_only_status, "2027-01-02", requested, now_utc=now) is True
+
+    # 2. GitHub Actions cron jitter: selisih 1 jam 50 menit saat gl_posted=False/hybrid -> wajib True (debounce 1 jam)
+    for gl_flag, src in ((False, "live_stock_in"), (True, "hybrid")):
+        jitter_status = {
+            "ok": True,
+            "streams": {
+                "receiving": {
+                    "status": "ok",
+                    "periodEnd": "2027-01-02",
+                    "summary": {
+                        "last_backfill": {
+                            "period_start": "2026-12-01",
+                            "period_end": "2026-12-31",
+                            "synced_at": jitter_ago,
+                            "gl_posted": gl_flag,
+                            "receiving_source": src,
+                        }
+                    },
+                }
+            },
+        }
+        assert worker._should_reconcile_prev_month(jitter_status, "2027-01-02", requested, now_utc=now) is True
+
+    # 3. Double-run cepat (30 menit lalu) tetap di-debounce (< 1 jam)
+    rapid_status = {
+        "ok": True,
+        "streams": {
+            "receiving": {
+                "status": "ok",
+                "periodEnd": "2027-01-02",
+                "summary": {
+                    "last_backfill": {
+                        "period_start": "2026-12-01",
+                        "period_end": "2026-12-31",
+                        "synced_at": thirty_min_ago,
+                        "gl_posted": False,
+                        "receiving_source": "live_stock_in",
+                    }
+                },
+            }
+        },
+    }
+    assert worker._should_reconcile_prev_month(rapid_status, "2027-01-02", requested, now_utc=now) is False

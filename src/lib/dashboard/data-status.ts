@@ -32,7 +32,7 @@ export const printedDay = (iso: string | null | undefined) =>
 /** A covered span plus the day its report was printed (null: unknown, taken as final). */
 type CoveredSpan = DateSpan & { printed?: string | null };
 
-const VHP_RECEIVING_SPAN_RE = /^vhp_cloud_readonly:receiving:\d{4}-\d{2}-\d{2}_(\d{4}-\d{2}-\d{2})$/;
+const VHP_RECEIVING_SPAN_RE = /^vhp_cloud_readonly:receiving(?:-(?:live|gl|gl-qty|hybrid|hybrid-qty))?:\d{4}-\d{2}-\d{2}_(\d{4}-\d{2}-\d{2})$/;
 
 /** Days each kind of VHP data exists for, across every saved session. */
 export function uploadCoverage(meetings: UploadPeriod[]): { revenue: CoveredSpan[]; sales: CoveredSpan[]; foJournal: CoveredSpan[]; purchase: CoveredSpan[] } {
@@ -108,9 +108,9 @@ export interface VhpCloudSyncBannerStatus {
   /** Status stream `receiving` tersendiri (null = belum pernah sinkron, error = gagal). */
   receivingStatus?: "ok" | "partial" | "error" | null;
   receivingLastSyncedAt?: string | null;
-  /** Jumlah baris inventory RCV To GL pada bulan aktif (0 berarti Accounting belum posting jtype=6 di VHP). */
+  /** Jumlah baris pembelian inventory pada bulan aktif. */
   receivingInventoryRows?: number | null;
-  /** Tanggal terakhir yang tercakup oleh baris RCV To GL pada bulan aktif (null bila 0 baris). */
+  /** Tanggal terakhir yang tercakup oleh sinkronisasi pembelian VHP Cloud pada bulan aktif. */
   receivingDateTo?: string | null;
 }
 
@@ -174,13 +174,14 @@ export function dataReminders(input: {
     vhpAutoSyncActive &&
       (rcvStatus === undefined ? true : rcvStatus === "ok" && rcvFresh),
   );
-  // RCV To GL (gl-jouhdr jtype=6) diposting Accounting sekaligus per bulan setelah akhir bulan
-  // (bukan harian), sehingga celah pembelian saat stream receiving sehat dicatat sebagai status
-  // informasional (purchaseGlPending) dan tidak memicu banner peringatan global.
+  // Cakupan pembelian terpenuhi bila ada baris sampai vhpThrough ATAU stream live/GL mencakup penuh
+  // hingga vhpThrough meski hari terkait memang 0 pengiriman (resolveReceivingDateTo mengembalikan date_to
+  // pada 0 baris hanya bila full_period_covered === true).
   const receivingCoversPeriod =
     rcvRows === undefined
       ? true
-      : rcvRows !== null && rcvRows > 0 && (rcvDateTo == null || rcvDateTo >= vhpThrough);
+      : (rcvDateTo != null && rcvDateTo >= vhpThrough) ||
+        (rcvRows !== null && rcvRows > 0 && rcvDateTo == null);
   const vhpPurchaseGap = gap(c.purchase, from, vhpThrough);
   const rcvTrailStart = rcvDateTo ? addDays(rcvDateTo, 1) : null;
   const rcvTrailingGap =

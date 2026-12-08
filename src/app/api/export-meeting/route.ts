@@ -3,6 +3,7 @@ import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { getWeeklyMeetingData } from "@/lib/actions/weekly-meeting";
 import { buildWorkbook } from "@/lib/export/spreadsheet";
+import { isDocCountOnlyVhpPurchase } from "@/lib/vhp-cloud/transform";
 
 export async function GET(request: NextRequest) {
   const me = await currentUser();
@@ -30,7 +31,8 @@ export async function GET(request: NextRequest) {
   }
 
   const { meeting, outlets, suppliers, purchaseItems, inventoryItems } = data;
-  const isVhpCloudPurchase = Boolean(meeting.purchase_filename?.startsWith("vhp_cloud_readonly:"));
+  const isDocCountOnlyPurchase =
+    isDocCountOnlyVhpPurchase(meeting.purchase_filename) || purchaseItems.some((i) => i.qty_is_doc_count);
 
   const buffer = await buildWorkbook([
     {
@@ -46,8 +48,8 @@ export async function GET(request: NextRequest) {
         ["Total Inventory (Rp)", meeting.total_inventory],
         ["Rasio Pembelian / Revenue (%)", Number(meeting.purchase_to_revenue_pct.toFixed(2))],
         ["Rasio Inventory / Revenue (x)", Number(meeting.inventory_to_revenue_ratio.toFixed(2))],
-        ...(isVhpCloudPurchase
-          ? [["Catatan Pembelian", "Sumber VHP Cloud (RCV To GL): nilai rupiah akurat; kuantitas fisik tidak tersedia di jurnal GL"]]
+        ...(isDocCountOnlyPurchase
+          ? [["Catatan Pembelian", "Arsip pembelian VHP Cloud lama: nilai rupiah akurat; kuantitas fisik per satuan tidak tersedia pada arsip ini"]]
           : []),
       ],
     },
@@ -74,7 +76,7 @@ export async function GET(request: NextRequest) {
         i.ingredient_code,
         i.description,
         i.unit,
-        i.qty_is_doc_count || isVhpCloudPurchase ? null : i.total_qty,
+        i.qty_is_doc_count || isDocCountOnlyPurchase ? null : i.total_qty,
         i.total_amount,
       ]),
     },

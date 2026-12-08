@@ -75,7 +75,7 @@ describe("GET /api/export-meeting", () => {
     );
   });
 
-  it("mengosongkan Total Qty pada Top Item Pembelian dan menulis Catatan Pembelian saat sumbernya VHP Cloud RCV To GL", async () => {
+  it("mengosongkan Total Qty pada Top Item Pembelian dan menulis catatan arsip netral tanpa RCV To GL pada arsip lama tanpa qty fisik", async () => {
     authState.user = {
       id: "user-1",
       role: "admin",
@@ -108,7 +108,48 @@ describe("GET /api/export-meeting", () => {
     expect(res.status).toBe(200);
     const summarySheet = authState.lastSheets?.find((s) => s.name === "Ringkasan Global");
     const itemsSheet = authState.lastSheets?.find((s) => s.name === "Top Item Pembelian");
-    expect(summarySheet?.rows.some((r) => r[0] === "Catatan Pembelian" && String(r[1]).includes("RCV To GL"))).toBe(true);
+    expect(summarySheet?.rows.some((r) => r[0] === "Catatan Pembelian" && !String(r[1]).includes("RCV To GL"))).toBe(true);
     expect(itemsSheet?.rows[0]).toEqual(["003316012", "Bath Mat", "Pcs", null, 7_992_000]);
+  });
+
+  it("mengekspor Total Qty fisik asli dan tanpa Catatan Pembelian untuk sumber VHP Cloud live (receiving-live) maupun GL terperkaya (receiving-gl-qty)", async () => {
+    authState.user = {
+      id: "user-1",
+      role: "admin",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang",
+      username: "farras",
+    };
+    for (const filename of [
+      "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-07",
+      "vhp_cloud_readonly:receiving-gl-qty:2026-11-01_2026-11-30",
+    ]) {
+      authState.meetingData = {
+        meeting: {
+          title: "VHP Cloud Auto-Sync",
+          meeting_date: "2026-12-07",
+          period_start: "2026-12-01",
+          period_end: "2026-12-07",
+          purchase_filename: filename,
+          total_revenue: 300_000_000,
+          total_purchase: 61_219_604,
+          total_inventory: 0,
+          purchase_to_revenue_pct: 20.41,
+          inventory_to_revenue_ratio: 0,
+        },
+        outlets: [],
+        suppliers: [],
+        purchaseItems: [
+          { ingredient_code: "001100005", description: "Ayam Fillet", unit: "Kg", total_qty: 12.5, total_amount: 606_250 },
+        ],
+        inventoryItems: [],
+      };
+      const res = await GET(new NextRequest("http://localhost:3001/api/export-meeting"));
+      expect(res.status).toBe(200);
+      const summarySheet = authState.lastSheets?.find((s) => s.name === "Ringkasan Global");
+      const itemsSheet = authState.lastSheets?.find((s) => s.name === "Top Item Pembelian");
+      expect(summarySheet?.rows.some((r) => r[0] === "Catatan Pembelian")).toBe(false);
+      expect(itemsSheet?.rows[0]).toEqual(["001100005", "Ayam Fillet", "Kg", 12.5, 606_250]);
+    }
   });
 });

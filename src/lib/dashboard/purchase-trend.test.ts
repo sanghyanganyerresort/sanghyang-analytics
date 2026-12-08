@@ -209,6 +209,35 @@ describe("purchase-trend", () => {
     expect(purchaseWeeklySeries(empty, null)).toEqual([]);
   });
 
+  it("memperluas lastDay mengikuti coveredUntil sinkronisasi saat hari terakhir tidak ada pengiriman barang", () => {
+    // Penerimaan terakhir 5 Des, tetapi sinkronisasi VHP Cloud sudah mencakup sampai 7 Des (Minggu 6 Des selesai).
+    const dec = buildPurchaseCharts({
+      lines: [
+        { receive_date: "2026-11-30", art_no: "001100005", supplier_name: "A", amount: 200_000 }, // Senin
+        { receive_date: "2026-12-05", art_no: "001100005", supplier_name: "A", amount: 300_000 }, // Sabtu
+      ],
+      year: "2026",
+      periodStart: "2026-12-01",
+      periodEnd: "2026-12-07",
+      coveredUntil: "2026-12-07",
+    });
+    expect(dec.lastDay).toBe("2026-12-07");
+    const weeks = purchaseWeeklySeries(dec, null);
+    expect(weeks).toEqual([
+      { start: "2026-11-30", end: "2026-12-06", purchase: 500_000, complete: true, changePct: null },
+    ]);
+
+    // Mengabaikan coveredUntil dari tahun lain agar tidak menggeser lastDay tahun terpilih.
+    const wrongYear = buildPurchaseCharts({
+      lines: [{ receive_date: "2026-11-29", art_no: "001100005", supplier_name: "A", amount: 100_000 }],
+      year: "2026",
+      periodStart: "2026-11-01",
+      periodEnd: "2026-11-30",
+      coveredUntil: "2027-01-05",
+    });
+    expect(wrongYear.lastDay).toBe("2026-11-29");
+  });
+
   it("bersifat murni client-safe tanpa impor server-only", () => {
     const src = readFileSync(path.join(HERE, "purchase-trend.ts"), "utf8");
     expect(src).not.toContain("server-only");

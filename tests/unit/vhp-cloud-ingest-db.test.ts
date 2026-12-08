@@ -1012,3 +1012,426 @@ test("RLS public.vhp_cloud_sync_state: akun terbatas Data Sheets (devita) meliha
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${otherPropertyId}::uuid`;
   }
 });
+
+test("siklus penuh live stock-in -> deteksi RCV To GL otomatis: mengganti unggahan manual Des 1-2, menampilkan Des live penuh, lalu memperbarui in-place ke angka resmi RCV To GL tanpa menyentuh Okt", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP (supabase/migrations) tidak terpasang di DB uji Prisma-only.");
+    return;
+  }
+
+  const code = `TEST-VHP-LIVE-GL-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_live_to_gl__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  try {
+    // 1. Seed riwayat manual Okt 15 (wajib abadi) dan unggahan manual lama Des 1-2 (29.141.414)
+    const octMeeting = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO public.weekly_meetings (
+        property_id, meeting_date, period_start, period_end, title,
+        revenue_filename, purchase_filename, inventory_filename, total_revenue, total_purchase
+      ) VALUES (
+        ${propertyId}::uuid, '2026-10-31'::date, '2026-10-01'::date, '2026-10-31'::date, 'Arsip Manual Okt 2026',
+        'Turnover_Okt.txt', 'Receiving_Okt.txt', '(Belum diunggah)', 900000000, 1500000
+      ) RETURNING id::text AS id
+    `;
+    await db.$executeRaw`
+      INSERT INTO public.weekly_purchase_lines (
+        property_id, meeting_id, receive_date, supplier_name, art_no, description, unit, qty, amount
+      ) VALUES (
+        ${propertyId}::uuid, ${octMeeting[0].id}::uuid, '2026-10-15'::date, 'CV ARSIP OKT', '001100005', 'Ayam Okt', 'Kg', 30, 1500000
+      )
+    `;
+
+    const manualDec = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO public.weekly_meetings (
+        property_id, meeting_date, period_start, period_end, title,
+        revenue_filename, purchase_filename, inventory_filename, total_revenue, total_purchase
+      ) VALUES (
+        ${propertyId}::uuid, '2026-12-02'::date, '2026-12-01'::date, '2026-12-02'::date, 'Unggahan Manual Des 1-2',
+        '(Belum diunggah)', 'Receiving_Des_1_2.txt', '(Belum diunggah)', 0, 29141414
+      ) RETURNING id::text AS id
+    `;
+    await db.$executeRaw`
+      INSERT INTO public.weekly_purchase_lines (
+        property_id, meeting_id, receive_date, supplier_name, art_no, description, unit, qty, amount
+      ) VALUES (
+        ${propertyId}::uuid, ${manualDec[0].id}::uuid, '2026-12-02'::date, 'SUPPLIER MANUAL LAMA', '001100005', 'Stok Lama Des 2', 'Kg', 10, 29141414
+      )
+    `;
+
+    // 2. Sinkronisasi VHP Cloud Des 1-7 dengan receiving live (stock-inlistbl.p, full_period_covered=true, gl_posted=false)
+    const liveDec7Payload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-07",
+      business_date: "2026-12-08",
+      fetched_at: "2026-12-08T01:00:00Z",
+      streams: {
+        fo_turnover: {
+          report_date: "2026-12-07",
+          grand_total_turnover: { day_net: 25_000_000, day_gross: 30_250_000, mtd_net: 180_000_000, mtd_gross: 217_800_000 },
+          departments_turnover: [
+            { dept_no: 0, name: "Front Office", day_net: 25_000_000, day_gross: 30_250_000, mtd_net: 180_000_000, mtd_gross: 217_800_000 },
+          ],
+        },
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-07",
+          summary: {
+            journal_count: 0,
+            line_count: 2,
+            matched_inventory: 2,
+            reconciled: true,
+            receiving_source: "live_stock_in",
+            gl_posted: false,
+            gl_inventory_rows: 0,
+            live_inventory_rows: 2,
+            gl_max_date: null,
+            full_period_covered: true,
+            qty_is_physical: true,
+          },
+          items: [
+            { receive_date: "2026-12-02", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", unit_price: 50_000, qty: 12.5, value: 29_221_222, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY", qty_is_physical: true },
+            { receive_date: "2026-12-07", art_no: "4453001", description: "Lampu LED", unit: "Pcs", unit_price: 50_000, qty: 6, value: 31_998_382, supplier_name: "KENARI MAKMUR", rcv_kind: "INVENTORY", qty_is_physical: true },
+          ],
+        },
+      },
+    });
+    const resLive7 = await ingestVhpCloudPayload(liveDec7Payload, propertyId, db);
+    assert.equal(resLive7.ok, true);
+    if (!resLive7.ok) return;
+    assert.ok(resLive7.meetingId);
+
+    // Pastikan Des 1-2 manual tergantikan penuh (tidak ada duplikasi dengan 29.141.414) dan Okt 15 tetap utuh.
+    const decTotalsAfterLive7 = await db.$queryRaw<{ cnt: number; total: string }[]>`
+      SELECT count(*)::int AS cnt, COALESCE(sum(amount), 0)::text AS total
+      FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid
+        AND receive_date >= '2026-12-01'::date AND receive_date <= '2026-12-31'::date
+    `;
+    assert.equal(decTotalsAfterLive7[0].cnt, 2);
+    assert.equal(Number(decTotalsAfterLive7[0].total), 61_219_604);
+
+    const octStillIntact = await db.$queryRaw<{ cnt: number; total: string }[]>`
+      SELECT count(*)::int AS cnt, COALESCE(sum(amount), 0)::text AS total
+      FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid
+        AND receive_date = '2026-10-15'::date
+    `;
+    assert.equal(octStillIntact[0].cnt, 1);
+    assert.equal(Number(octStillIntact[0].total), 1_500_000);
+
+    const decMeetingRow = await db.$queryRaw<{ purchase_filename: string; total_purchase: string }[]>`
+      SELECT purchase_filename, total_purchase::text AS total_purchase
+      FROM public.weekly_meetings WHERE id = ${resLive7.meetingId}::uuid
+    `;
+    assert.equal(decMeetingRow[0].purchase_filename, "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-07");
+    assert.equal(Number(decMeetingRow[0].total_purchase), 61_219_604);
+
+    // 3. Akhir bulan Des 1-31 tersinkron live, lalu head pindah ke Jan 2027 (2027-01-01..2027-01-02)
+    const liveDec31Payload = vhpCloudIngestPayloadSchema.parse({
+      ...liveDec7Payload,
+      period_end: "2026-12-31",
+      business_date: "2027-01-01",
+      fetched_at: "2027-01-01T01:00:00Z",
+      expected_version: resLive7.version,
+      streams: {
+        fo_turnover: {
+          report_date: "2026-12-31",
+          grand_total_turnover: { day_net: 40_000_000, day_gross: 48_400_000, mtd_net: 900_000_000, mtd_gross: 1_089_000_000 },
+          departments_turnover: [
+            { dept_no: 0, name: "Front Office", day_net: 40_000_000, day_gross: 48_400_000, mtd_net: 900_000_000, mtd_gross: 1_089_000_000 },
+          ],
+        },
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-31",
+          summary: {
+            journal_count: 0,
+            line_count: 2,
+            matched_inventory: 2,
+            reconciled: true,
+            receiving_source: "live_stock_in",
+            gl_posted: false,
+            gl_inventory_rows: 0,
+            live_inventory_rows: 2,
+            gl_max_date: null,
+            full_period_covered: true,
+            qty_is_physical: true,
+          },
+          items: [
+            { receive_date: "2026-12-02", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", unit_price: 50_000, qty: 12.5, value: 29_221_222, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY", qty_is_physical: true },
+            { receive_date: "2026-12-31", art_no: "4453001", description: "Lampu LED", unit: "Pcs", unit_price: 50_000, qty: 10, value: 300_000_000, supplier_name: "KENARI MAKMUR", rcv_kind: "INVENTORY", qty_is_physical: true },
+          ],
+        },
+      },
+    });
+    const resLive31 = await ingestVhpCloudPayload(liveDec31Payload, propertyId, db);
+    assert.equal(resLive31.ok, true);
+    if (!resLive31.ok) return;
+    const dec31MeetingId = resLive31.meetingId;
+    assert.ok(dec31MeetingId);
+
+    const janHeadPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2027-01-01",
+      period_end: "2027-01-02",
+      business_date: "2027-01-03",
+      fetched_at: "2027-01-03T01:00:00Z",
+      expected_version: resLive31.version,
+      streams: {
+        fo_turnover: {
+          report_date: "2027-01-02",
+          grand_total_turnover: { day_net: 30_000_000, day_gross: 36_300_000, mtd_net: 60_000_000, mtd_gross: 72_600_000 },
+          departments_turnover: [
+            { dept_no: 0, name: "Front Office", day_net: 30_000_000, day_gross: 36_300_000, mtd_net: 60_000_000, mtd_gross: 72_600_000 },
+          ],
+        },
+      },
+    });
+    const resJan = await ingestVhpCloudPayload(janHeadPayload, propertyId, db);
+    assert.equal(resJan.ok, true);
+    if (!resJan.ok) return;
+
+    // 4. Rekonsiliasi malam bulan lalu (Des masih live_stock_in): mencatat last_backfill.gl_posted=false; pengulangan kedua idempoten.
+    const prevLiveCheck = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-31",
+      business_date: "2027-01-03",
+      fetched_at: "2027-01-03T02:00:00Z",
+      expected_version: resJan.version,
+      streams: { receiving: liveDec31Payload.streams.receiving },
+    });
+    const resPrevLive1 = await ingestVhpCloudPayload(prevLiveCheck, propertyId, db);
+    assert.equal(resPrevLive1.ok, true);
+    if (!resPrevLive1.ok) return;
+
+    const overviewBeforeGl = await getVhpCloudSyncOverview(propertyId, db);
+    const bfBefore = (overviewBeforeGl.streams.receiving?.summary?.last_backfill ?? null) as Record<string, unknown> | null;
+    assert.equal(bfBefore?.gl_posted, false);
+    assert.equal(bfBefore?.receiving_source, "live_stock_in");
+
+    const resPrevLive2 = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({ ...prevLiveCheck, expected_version: resPrevLive1.version }),
+      propertyId,
+      db,
+    );
+    assert.equal(resPrevLive2.ok, true);
+    if (!resPrevLive2.ok) return;
+    assert.equal(resPrevLive2.idempotentHit, true);
+    assert.equal(resPrevLive2.meetingId, null);
+
+    // 5. Accounting menjalankan RCV To GL untuk Des 1-31 (dengan koreksi akhir Rp 329.500.000):
+    // sinkronisasi malam otomatis mendeteksi rcv_to_gl, memperbarui meeting Des 1-31 IN-PLACE, dan mengubah last_backfill.gl_posted=true.
+    const prevGlDetected = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-31",
+      business_date: "2027-01-04",
+      fetched_at: "2027-01-04T02:00:00Z",
+      expected_version: resPrevLive2.version,
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-31",
+          summary: {
+            journal_count: 31,
+            line_count: 2,
+            matched_inventory: 2,
+            reconciled: true,
+            receiving_source: "rcv_to_gl",
+            gl_posted: true,
+            gl_inventory_rows: 2,
+            live_inventory_rows: 0,
+            gl_max_date: "2026-12-31",
+            full_period_covered: true,
+            qty_is_physical: true,
+          },
+          items: [
+            { receive_date: "2026-12-02", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", unit_price: 50_000, qty: 12.5, value: 29_500_000, supplier_name: "CASH ANYER", doc_no: "I261202001", gl_jnr: 7001, rcv_kind: "INVENTORY", qty_is_physical: true },
+            { receive_date: "2026-12-31", art_no: "4453001", description: "Lampu LED", unit: "Pcs", unit_price: 50_000, qty: 10, value: 300_000_000, supplier_name: "KENARI MAKMUR", doc_no: "I261231001", gl_jnr: 7031, rcv_kind: "INVENTORY", qty_is_physical: true },
+          ],
+        },
+      },
+    });
+    const resGlUpdate = await ingestVhpCloudPayload(prevGlDetected, propertyId, db);
+    assert.equal(resGlUpdate.ok, true);
+    if (!resGlUpdate.ok) return;
+    assert.equal(resGlUpdate.idempotentHit, false);
+    assert.equal(resGlUpdate.meetingId, dec31MeetingId, "Wajib memperbarui baris weekly_meetings Des 1-31 secara in-place tanpa duplikasi");
+
+    const updatedDecRow = await db.$queryRaw<{ purchase_filename: string; total_purchase: string; total_revenue: string }[]>`
+      SELECT purchase_filename, total_purchase::text AS total_purchase, total_revenue::text AS total_revenue
+      FROM public.weekly_meetings WHERE id = ${dec31MeetingId}::uuid
+    `;
+    assert.equal(updatedDecRow[0].purchase_filename, "vhp_cloud_readonly:receiving-gl-qty:2026-12-01_2026-12-31");
+    assert.equal(Number(updatedDecRow[0].total_purchase), 329_500_000);
+    assert.equal(Number(updatedDecRow[0].total_revenue), 1_089_000_000, "Total revenue Des 1-31 wajib tetap utuh saat update in-place");
+
+    const decLinesAfterGl = await db.$queryRaw<{ cnt: number; total: string }[]>`
+      SELECT count(*)::int AS cnt, COALESCE(sum(amount), 0)::text AS total
+      FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid
+        AND receive_date >= '2026-12-01'::date AND receive_date <= '2026-12-31'::date
+    `;
+    assert.equal(decLinesAfterGl[0].cnt, 2);
+    assert.equal(Number(decLinesAfterGl[0].total), 329_500_000);
+
+    const overviewAfterGl = await getVhpCloudSyncOverview(propertyId, db);
+    const bfAfter = (overviewAfterGl.streams.receiving?.summary?.last_backfill ?? null) as Record<string, unknown> | null;
+    assert.equal(bfAfter?.gl_posted, true);
+    assert.equal(bfAfter?.receiving_source, "rcv_to_gl");
+
+    // 6. Pengulangan setelah RCV To GL terposting wajib idempotentHit=true
+    const resGlRepeat = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({ ...prevGlDetected, expected_version: resGlUpdate.version }),
+      propertyId,
+      db,
+    );
+    assert.equal(resGlRepeat.ok, true);
+    if (!resGlRepeat.ok) return;
+    assert.equal(resGlRepeat.idempotentHit, true);
+    assert.equal(resGlRepeat.meetingId, null);
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});
+
+test("produksi first-run smart_pulse: saat manual Des 1-2 dan VHP Des 1-7 tanpa receiving sudah ada, smart_pulse receiving live mengganti manual Des 1-2 in-place lalu transisi ke RCV To GL in-place", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP (supabase/migrations) tidak terpasang di DB uji Prisma-only.");
+    return;
+  }
+
+  const code = `TEST-VHP-PROD-PULSE-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_prod_smart_pulse__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  try {
+    // 1. Seed kondisi persis produksi sebelum deploy: manual Des 1-2 (Rp 29.141.414) + VHP Des 1-7 (receiving kosong, receiving_hash=null)
+    const manualDec = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO public.weekly_meetings (
+        property_id, meeting_date, period_start, period_end, title,
+        revenue_filename, purchase_filename, inventory_filename, total_revenue, total_purchase,
+        purchase_exported_at
+      ) VALUES (
+        ${propertyId}::uuid, '2026-12-02'::date, '2026-12-01'::date, '2026-12-02'::date, 'Manual Des 1-2',
+        '(Belum diunggah)', '4 pembelian 01-02 Des.txt', '(Belum diunggah)', 0, 29141414,
+        '2026-12-03T09:38:46Z'::timestamptz
+      ) RETURNING id::text AS id
+    `;
+    await db.$executeRaw`
+      INSERT INTO public.weekly_purchase_lines (
+        property_id, meeting_id, receive_date, supplier_name, art_no, description, unit, qty, amount
+      ) VALUES (
+        ${propertyId}::uuid, ${manualDec[0].id}::uuid, '2026-12-02'::date, 'SUPPLIER MANUAL', '001100005', 'Ayam Manual', 'Kg', 10, 29141414
+      )
+    `;
+
+    // VHP Des 1-7 lama (receiving items=[], tanpa full_period_covered)
+    const oldVhpDec7 = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-07",
+      business_date: "2026-12-08",
+      fetched_at: "2026-12-08T00:00:00Z",
+      streams: {
+        fo_turnover: {
+          report_date: "2026-12-07",
+          grand_total_turnover: { day_net: 25_000_000, day_gross: 30_250_000, mtd_net: 180_000_000, mtd_gross: 217_800_000 },
+          departments_turnover: [
+            { dept_no: 0, name: "Front Office", day_net: 25_000_000, day_gross: 30_250_000, mtd_net: 180_000_000, mtd_gross: 217_800_000 },
+          ],
+        },
+        receiving: { date_from: "2026-12-01", date_to: "2026-12-07", items: [] },
+      },
+    });
+    const resOld = await ingestVhpCloudPayload(oldVhpDec7, propertyId, db);
+    assert.equal(resOld.ok, true);
+    if (!resOld.ok) return;
+    const vhpDec7Id = resOld.meetingId;
+    assert.ok(vhpDec7Id);
+
+    // 2. Run pertama pasca-deploy lewat cron --smart-incremental (HANYA receiving live + occupancy, tanpa fo_turnover)
+    const firstSmartPulse = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      expected_version: resOld.version,
+      period_start: "2026-12-01",
+      period_end: "2026-12-07",
+      business_date: "2026-12-08",
+      fetched_at: "2026-12-08T02:17:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-07",
+          summary: {
+            journal_count: 0,
+            line_count: 2,
+            matched_inventory: 2,
+            reconciled: true,
+            receiving_source: "live_stock_in",
+            gl_posted: false,
+            gl_inventory_rows: 0,
+            live_inventory_rows: 2,
+            gl_max_date: null,
+            full_period_covered: true,
+            qty_is_physical: true,
+          },
+          items: [
+            { receive_date: "2026-12-02", art_no: "1100005", description: "Ayam Fillet", unit: "Kg", unit_price: 50_000, qty: 12.5, value: 29_221_222, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY", qty_is_physical: true },
+            { receive_date: "2026-12-07", art_no: "4453001", description: "Lampu LED", unit: "Pcs", unit_price: 50_000, qty: 6, value: 31_998_382, supplier_name: "KENARI MAKMUR", rcv_kind: "INVENTORY", qty_is_physical: true },
+          ],
+        },
+        occupancy: {
+          pii_masked: true,
+          business_date: "2026-12-08",
+          summary: { total_rooms_registered: 80, sleeping_rooms: 61, room_categories: 8, active_reservations: 90, in_house: 40, reserved_future: 50 },
+        },
+      },
+    });
+    const resPulse = await ingestVhpCloudPayload(firstSmartPulse, propertyId, db);
+    assert.equal(resPulse.ok, true);
+    if (!resPulse.ok) return;
+    assert.equal(resPulse.idempotentHit, false);
+    assert.equal(resPulse.meetingId, vhpDec7Id, "smart_pulse wajib memperbarui VHP Des 1-7 in-place");
+
+    const linesAfterPulse = await db.$queryRaw<{ cnt: number; total: string }[]>`
+      SELECT count(*)::int AS cnt, COALESCE(sum(amount), 0)::text AS total
+      FROM public.weekly_purchase_lines
+      WHERE property_id = ${propertyId}::uuid AND receive_date >= '2026-12-01'::date
+    `;
+    assert.equal(linesAfterPulse[0].cnt, 2, "baris manual lama Des 1-2 wajib tergantikan penuh");
+    assert.equal(Number(linesAfterPulse[0].total), 61_219_604);
+
+    const vhpRow = await db.$queryRaw<{ purchase_filename: string; total_revenue: string; total_purchase: string }[]>`
+      SELECT purchase_filename, total_revenue::text, total_purchase::text
+      FROM public.weekly_meetings WHERE id = ${vhpDec7Id}::uuid
+    `;
+    assert.equal(vhpRow[0].purchase_filename, "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-07");
+    assert.equal(Number(vhpRow[0].total_revenue), 217_800_000, "revenue VHP Des 1-7 wajib tetap utuh");
+    assert.equal(Number(vhpRow[0].total_purchase), 61_219_604);
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});

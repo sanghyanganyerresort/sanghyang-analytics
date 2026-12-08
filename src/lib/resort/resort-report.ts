@@ -142,7 +142,7 @@ export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev
       x.cut && x.lastDataDay ? `Data VHP baru sampai ${x.lastDataDay.slice(8, 10)}/${x.lastDataDay.slice(5, 7)}: kedua periode dipotong sampai hari yang sama.` : "",
       !a.stay || !b.stay ? "Kamar terjual, OCC, atau ARR tidak bisa dibaca untuk salah satu periode: dikosongkan, bukan nol." : "",
       a.purchaseGapFrom
-        ? `Pembelian periode ini belum mencakup tanggal ${shortDdMm(a.purchaseGapFrom)} dst. (menunggu transfer RCV To GL oleh Accounting di VHP): total pembelian dan rasionya dikosongkan agar tidak dibandingkan dengan periode penuh.`
+        ? `Pembelian periode ini belum mencakup tanggal ${shortDdMm(a.purchaseGapFrom)} dst.: total pembelian dan rasionya dikosongkan agar tidak dibandingkan dengan periode penuh.`
         : "",
       b.purchaseGapFrom
         ? `Pembelian periode pembanding belum mencakup tanggal ${shortDdMm(b.purchaseGapFrom)} dst.: pembandingan pembelian dikosongkan.`

@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   FileSpreadsheet,
-  Info,
   Package,
   PackageMinus,
   ShoppingCart,
@@ -609,7 +608,6 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
   );
   const total = rows.reduce((s, r) => s + r.total_amount, 0);
   const days = Math.round((Date.parse(data.meeting.period_end) - Date.parse(data.meeting.period_start)) / 86_400_000) + 1;
-  const hasPurchaseGap = (data.range?.purchaseNotes?.length ?? 0) > 0;
   return (
     <>
       <div className="skeuo-inset flex flex-wrap gap-1 p-1">
@@ -641,7 +639,7 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
       )}
       {rows.some((it) => it.qty_is_doc_count) && (
         <p className="mt-2 text-xs text-navy-600">
-          Data pembelian dari VHP Cloud (RCV To GL) tidak memuat kuantitas fisik per satuan; nilai rupiah, divisi, dan supplier akurat.
+          Arsip pembelian VHP Cloud lama tidak memuat kuantitas fisik per satuan; nilai rupiah, divisi, dan supplier akurat.
         </p>
       )}
       <DataTable
@@ -650,11 +648,7 @@ function PurchaseItemsFeed({ data }: { data: FullWeeklyMeetingData }) {
         rows={rows}
         rowKey={(it) => `${it.ingredient_code}|${it.description}`}
         rank
-        empty={
-          hasPurchaseGap
-            ? "Belum ada baris RCV To GL pada periode ini (bukan berarti tidak ada pembelian; diposting bulanan oleh Accounting di VHP)."
-            : "Tidak ada pembelian pada periode ini."
-        }
+        empty="Tidak ada pembelian pada periode ini."
         initialSort={{ key: "value", dir: "desc" }}
         columns={[
           { key: "name", header: "Barang", sort: (it) => it.description, render: (it) => <span className="font-semibold text-navy-900">{it.description}</span> },
@@ -692,9 +686,7 @@ function DivisionBudgetCard({ budgets, monthToDate }: { budgets: DivisionBudget[
         {monthToDate ? `Pembelian VHP 1–${Number(monthToDate.through.slice(8))} ${month} dibanding budget per bulan` : "Belum ada data bulan ini"} · budget diatur di Pengaturan
       </p>
       {monthToDate?.purchaseNotes && monthToDate.purchaseNotes.length > 0 && (
-        <p className="mt-1 text-xs text-navy-600">
-          {monthToDate.purchaseNotes[0]} (RCV To GL diposting bulanan oleh Accounting).
-        </p>
+        <p className="mt-1 text-xs text-navy-600">{monthToDate.purchaseNotes[0]}</p>
       )}
       {set.length === 0 ? (
         <p className="mt-3 text-base text-navy-600">Belum ada budget. Isi di Pengaturan → Budget Belanja per Divisi.</p>
@@ -729,27 +721,8 @@ function DivisionBudgetCard({ budgets, monthToDate }: { budgets: DivisionBudget[
 }
 
 function PurchaseTab(props: SkeuoDashboardProps) {
-  const purchaseNotes = props.data.range?.purchaseNotes ?? [];
   return (
     <div className="space-y-4">
-      {purchaseNotes.length > 0 && (
-        <div
-          role="status"
-          className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 px-4 py-3 text-sm text-navy-800 print:hidden"
-        >
-          <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-navy-500" />
-          <div className="min-w-0 space-y-0.5">
-            {purchaseNotes.map((note) => (
-              <p key={note} className="font-semibold text-navy-900">
-                {note}
-              </p>
-            ))}
-            <p className="text-xs text-navy-600">
-              Data pembelian VHP (RCV To GL) diposting Accounting per bulan setelah akhir bulan, sehingga tanggal yang belum terisi bukan berarti tidak ada pembelian. Data masuk otomatis setelah Accounting menjalankan Transfer Receiving to GL di VHP.
-            </p>
-          </div>
-        </div>
-      )}
       {props.purchaseCharts && <PurchaseTrend charts={props.purchaseCharts} />}
       <PurchaseDivisionDetail data={props.data} purchaseCharts={props.purchaseCharts ?? null} />
       <DivisionBudgetCard budgets={props.divisionBudgets ?? []} monthToDate={props.monthToDate} />
@@ -761,7 +734,6 @@ function PurchaseTab(props: SkeuoDashboardProps) {
 function PurchaseMain({ data, dmlPurchases }: SkeuoDashboardProps) {
   const { meeting, outlets, suppliers } = data;
   const [view, setView] = useState<(typeof PURCHASE_VIEWS)[number]["id"]>("items");
-  const hasPurchaseGap = (data.range?.purchaseNotes?.length ?? 0) > 0;
   return (
     <SkeuoCard>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -808,11 +780,7 @@ function PurchaseMain({ data, dmlPurchases }: SkeuoDashboardProps) {
             rows={suppliers}
             rowKey={(sp) => sp.supplier_name}
             rank
-            empty={
-              hasPurchaseGap
-                ? "Belum ada baris RCV To GL pada periode ini (bukan berarti tidak ada pembelian; diposting bulanan oleh Accounting di VHP)."
-                : "Tidak ada pembelian pada periode ini."
-            }
+            empty="Tidak ada pembelian pada periode ini."
             initialSort={{ key: "value", dir: "desc" }}
             columns={[
               { key: "name", header: "Supplier", sort: (sp) => sp.supplier_name, render: (sp) => <span className="font-semibold text-navy-900">{sp.supplier_name}</span> },

@@ -304,47 +304,64 @@ def _sanitize_receiving(raw: dict[str, Any]) -> dict[str, Any]:
         desc = str(r.get("description") or "").strip()
         if not desc:
             continue
-        qty_val = float(r.get("qty") or 1)
+        raw_qty = r.get("qty")
+        qty_val = float(raw_qty) if raw_qty not in (None, "") else 1.0
         val_amt = float(r.get("value") or 0)
         raw_unit_price = r.get("unit_price")
         unit_price = (
             float(raw_unit_price)
             if raw_unit_price not in (None, "", 0, 0.0)
-            else (round(val_amt / qty_val, 2) if qty_val != 0 else val_amt)
+            else (round(val_amt / qty_val, 2) if abs(qty_val) > 1e-9 else val_amt)
         )
-        items.append(
-            {
-                "receive_date": str(r.get("receive_date") or ""),
-                "art_no": str(r.get("art_no") or "").strip(),
-                "description": desc,
-                "unit": str(r.get("unit") or "PCS").strip(),
-                "unit_price": unit_price,
-                "qty": qty_val,
-                "value": val_amt,
-                "doc_no": str(r.get("doc_no") or "").strip(),
-                "delivery_note": str(r.get("delivery_note") or "").strip(),
-                "supplier_name": str(r.get("supplier_name") or "Supplier Tidak Tercatat").strip(),
-                "main_group": str(r.get("main_group") or "").strip(),
-                "gl_account": str(r.get("gl_account") or "").strip(),
-                "gl_jnr": int(r.get("gl_jnr") or 0),
-                "rcv_kind": str(r.get("rcv_kind") or "INVENTORY").strip(),
-            }
-        )
+        item_out: dict[str, Any] = {
+            "receive_date": str(r.get("receive_date") or ""),
+            "art_no": str(r.get("art_no") or "").strip(),
+            "description": desc,
+            "unit": str(r.get("unit") or "PCS").strip(),
+            "unit_price": unit_price,
+            "qty": qty_val,
+            "value": val_amt,
+            "doc_no": str(r.get("doc_no") or "").strip(),
+            "delivery_note": str(r.get("delivery_note") or "").strip(),
+            "supplier_name": str(r.get("supplier_name") or "Supplier Tidak Tercatat").strip(),
+            "main_group": str(r.get("main_group") or "").strip(),
+            "gl_account": str(r.get("gl_account") or "").strip(),
+            "gl_jnr": int(r.get("gl_jnr") or 0),
+            "rcv_kind": str(r.get("rcv_kind") or "INVENTORY").strip(),
+        }
+        if isinstance(r.get("qty_is_physical"), bool):
+            item_out["qty_is_physical"] = r["qty_is_physical"]
+        items.append(item_out)
     s = raw.get("summary") or {}
+    summary_out: dict[str, Any] = {
+        "journal_count": int(s.get("journal_count") or 0),
+        "line_count": int(s.get("line_count") or len(items)),
+        "matched_inventory": int(s.get("matched_inventory") or 0),
+        "matched_fixed_asset": int(s.get("matched_fixed_asset") or 0),
+        "fallback_gl_articles": int(s.get("fallback_gl_articles") or 0),
+        "total_debit": float(s.get("total_debit") or 0),
+        "total_credit": float(s.get("total_credit") or 0),
+        "reconciled": bool(s.get("reconciled", True)),
+    }
+    if s.get("receiving_source") in ("rcv_to_gl", "hybrid", "live_stock_in"):
+        summary_out["receiving_source"] = s["receiving_source"]
+    if isinstance(s.get("gl_posted"), bool):
+        summary_out["gl_posted"] = s["gl_posted"]
+    if s.get("gl_inventory_rows") is not None:
+        summary_out["gl_inventory_rows"] = int(s["gl_inventory_rows"])
+    if s.get("live_inventory_rows") is not None:
+        summary_out["live_inventory_rows"] = int(s["live_inventory_rows"])
+    if s.get("gl_max_date") is not None:
+        summary_out["gl_max_date"] = str(s["gl_max_date"]) or None
+    if isinstance(s.get("full_period_covered"), bool):
+        summary_out["full_period_covered"] = s["full_period_covered"]
+    if isinstance(s.get("qty_is_physical"), bool):
+        summary_out["qty_is_physical"] = s["qty_is_physical"]
     return {
         "date_from": raw.get("date_from"),
         "date_to": raw.get("date_to"),
         "items": items,
-        "summary": {
-            "journal_count": int(s.get("journal_count") or 0),
-            "line_count": int(s.get("line_count") or len(items)),
-            "matched_inventory": int(s.get("matched_inventory") or 0),
-            "matched_fixed_asset": int(s.get("matched_fixed_asset") or 0),
-            "fallback_gl_articles": int(s.get("fallback_gl_articles") or 0),
-            "total_debit": float(s.get("total_debit") or 0),
-            "total_credit": float(s.get("total_credit") or 0),
-            "reconciled": bool(s.get("reconciled", True)),
-        },
+        "summary": summary_out,
     }
 
 
@@ -663,6 +680,8 @@ def _should_reconcile_prev_month(
     streams_map = status_body.get("streams") or {}
     if isinstance(streams_map, dict):
         latest_synced: datetime | None = None
+        has_receiving_backfill = False
+        prev_gl_unposted = False
         for name in ("receiving", "fo-turnover", "all"):
             st = streams_map.get(name)
             summary = st.get("summary") if isinstance(st, dict) else None
@@ -672,6 +691,13 @@ def _should_reconcile_prev_month(
                 and str(last_bf.get("period_start") or "") == prev_start
                 and str(last_bf.get("period_end") or "") == prev_end
             ):
+                if name in ("receiving", "all"):
+                    has_receiving_backfill = True
+                    if (
+                        last_bf.get("gl_posted") is False
+                        or last_bf.get("receiving_source") in ("live_stock_in", "hybrid")
+                    ):
+                        prev_gl_unposted = True
                 raw_ts = str(last_bf.get("synced_at") or "").strip()
                 if raw_ts:
                     try:
@@ -680,7 +706,12 @@ def _should_reconcile_prev_month(
                             latest_synced = synced_dt
                     except ValueError:
                         pass
-        if latest_synced is not None and (ref_now - latest_synced) < timedelta(hours=interval_hours):
+        if "receiving" in requested_streams and not has_receiving_backfill:
+            return True
+        # Debounce 1 jam saat RCV To GL bulan lalu belum terkonfirmasi penuh agar jitter cron
+        # GitHub Actions antar slot 03:17, 06:17, dan 09:17 WIB tidak pernah melewatkan cek GL.
+        effective_interval_hours = min(interval_hours, 1) if prev_gl_unposted else interval_hours
+        if latest_synced is not None and (ref_now - latest_synced) < timedelta(hours=effective_interval_hours):
             return False
     return True
 
@@ -817,6 +848,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 "fo_items": len((payload["streams"].get("fo_journal") or {}).get("items", [])),
                 "fo_cancellations": len((payload["streams"].get("fo_journal") or {}).get("cancellations", [])),
                 "receiving_items": len((payload["streams"].get("receiving") or {}).get("items", [])),
+                "receiving_source": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
+                "receiving_gl_posted": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
                 "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
             }
 
@@ -913,6 +946,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         "mode": prev_mode,
                         "streams": list(prev_payload["streams"].keys()),
                         "receiving_items": len((prev_payload["streams"].get("receiving") or {}).get("items", [])),
+                        "receiving_source": ((prev_payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
+                        "receiving_gl_posted": ((prev_payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
                         "http_status": p_code,
                         "response": p_body,
                     }

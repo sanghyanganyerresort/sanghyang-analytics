@@ -39,6 +39,8 @@ from .rea.bl_contracts import (
     CASE_TYPE_HINTS,
     CASE_TYPE_SAFETY_NOTES,
     CORE_READ_PROCEDURE_SPECS,
+    EXTRA_READONLY_PROCEDURE_SPECS,
+    EXTRA_VERIFIED_READONLY_PROCEDURES,
     get_allowed_case_types,
     is_blocked_write_risk_proc,
     is_valid_readonly_proc_name,
@@ -605,11 +607,13 @@ def _load_allowlist(conn: sqlite3.Connection) -> set[str]:
         ).fetchall()
     else:
         rows = conn.execute("SELECT proc_name FROM rea_cloud_procedures").fetchall()
-    return {
+    allowed = {
         str(r["proc_name"]).lower()
         for r in rows
         if is_valid_readonly_proc_name(str(r["proc_name"]))
     }
+    allowed.update(EXTRA_VERIFIED_READONLY_PROCEDURES)
+    return allowed
 
 
 def _load_proc_contract_row(conn: sqlite3.Connection, proc_name: str) -> dict[str, Any] | None:
@@ -622,6 +626,13 @@ def _load_proc_contract_row(conn: sqlite3.Connection, proc_name: str) -> dict[st
         (proc_name,),
     ).fetchone()
     if row is None:
+        extra = EXTRA_READONLY_PROCEDURE_SPECS.get(proc_name.strip().lower())
+        if extra is not None:
+            return {
+                "proc_name": proc_name.strip().lower(),
+                "params_spec": list(extra["params"]),
+                "tt_columns": {k: list(v) for k, v in extra.get("tt_columns", {}).items()},
+            }
         return None
     return {
         "proc_name": str(row["proc_name"]),
@@ -1811,6 +1822,295 @@ def _parse_rcv_to_gl_lines(
         "total_debit": total_debit,
         "total_credit": total_credit,
         "reconciled": abs(total_debit - total_credit) < 0.05,
+    }
+
+
+def _parse_stock_inlist_lines(
+    rows: list[dict[str, Any]],
+    inv_by_artnr: dict[int, dict[str, Any]],
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> dict[str, Any]:
+    """Mengurai baris penerimaan barang langsung dari stock-inlistbl.p (l-op + l-ophis, 100% baca-saja).
+
+    Mengabaikan baris ringkasan (`iMark != 0` / `T O T A L`) dan mutasi antar-gudang (`sNote == 'Transfer'`).
+    Gagal cepat (Zero Fallback) bila `sAmount` disamarkan/kosong pada baris berkuantitas (izin show-price tidak aktif).
+    """
+    items: list[dict[str, Any]] = []
+    skipped_transfers = 0
+    total_value = 0.0
+    d_from = date_from.strip() if date_from else None
+    d_to = date_to.strip() if date_to else None
+
+    for row in rows:
+        if int(row.get("iMark") or 0) != 0:
+            continue
+        desc_raw = str(row.get("sDesc") or "").strip()
+        if not desc_raw or desc_raw.upper() == "T O T A L":
+            continue
+        raw_date = str(row.get("dDate") or "").strip()[:10]
+        if not raw_date:
+            continue
+        if d_from and raw_date < d_from:
+            continue
+        if d_to and raw_date > d_to:
+            continue
+
+        note_raw = str(row.get("sNote") or "").strip()
+        if note_raw.lower() == "transfer":
+            skipped_transfers += 1
+            continue
+
+        artnr = int(row.get("iArticle") or 0)
+        if artnr <= 0:
+            continue
+
+        qty = float(row.get("dQuantity") or 0.0)
+        raw_amt = str(row.get("sAmount") or "").strip()
+        if "*" in raw_amt or (not raw_amt and abs(qty) > 0.0):
+            raise CloudUpstreamError(
+                f"stock-inlistbl.p tidak mengembalikan nilai rupiah untuk artikel {artnr} pada {raw_date} "
+                "(pastikan operator VHP memiliki hak baca harga/show-price)."
+            )
+        try:
+            val = round(float(raw_amt.replace(",", "")), 2) if raw_amt else 0.0
+        except ValueError as exc:
+            raise CloudUpstreamError(
+                f"Format sAmount stock-inlistbl.p tidak valid pada {raw_date} artikel {artnr}: {raw_amt!r}"
+            ) from exc
+
+        meta = inv_by_artnr.get(artnr)
+        unit = str(meta["unit"] if meta else "PCS").strip() or "PCS"
+        mgrp = str(meta["main_group"] if meta else "INVENTORY").strip() or "INVENTORY"
+        desc_final = desc_raw or (str(meta["description"]) if meta else str(artnr))
+        unit_price = round(val / qty, 2) if abs(qty) > 1e-9 else val
+        store_no = f"{int(row.get('iSt') or 1):02d}"
+        doc_no = str(row.get("sDocument") or "").strip()
+        deliv = str(row.get("sDelNote") or "").strip()
+        supplier_name = str(row.get("sSupplier") or "").strip() or "Supplier Tidak Tercatat"
+        op_id = str(row.get("ID") or "INV").strip() or "INV"
+
+        total_value += val
+        items.append(
+            {
+                "receive_date": raw_date,
+                "store_no": store_no,
+                "art_no": str(artnr),
+                "description": desc_final,
+                "unit": unit,
+                "unit_price": unit_price,
+                "qty": qty,
+                "value": val,
+                "doc_no": doc_no,
+                "delivery_note": deliv,
+                "operator_id": op_id,
+                "supplier_name": supplier_name,
+                "main_group": mgrp,
+                "gl_account": "",
+                "gl_jnr": 0,
+                "rcv_kind": "INVENTORY",
+                "qty_is_physical": True,
+            }
+        )
+
+    items.sort(key=lambda x: (x["receive_date"], x["doc_no"], x["art_no"], x["value"]))
+    return {
+        "items": items,
+        "line_count": len(items),
+        "skipped_transfers": skipped_transfers,
+        "total_value": round(total_value, 2),
+    }
+
+
+def _merge_receiving_gl_and_live(
+    parsed_gl: dict[str, Any],
+    parsed_live: dict[str, Any],
+    *,
+    live_queried: bool = True,
+) -> dict[str, Any]:
+    """Menggabungkan RCV To GL (otoritatif saat sudah diposting) dengan receiving harian live (l-op).
+
+    Aturan:
+    - Setiap baris RCV To GL (jtype=6) dipakai sebagai sumber otoritatif (nilai rupiah & rekonsiliasi GL tidak diubah)
+      dan kuantitas fisiknya diperkaya 1:1 dari `stock-inlistbl.p` memakai pencocokan bertingkat:
+      (1) (tanggal, artikel, dokumen, nilai), (2) (tanggal, artikel, nilai), (3) (tanggal, dokumen, nilai) untuk
+      deskripsi duplikat di l-artikel / fallback GL-*, dan (4) (tanggal, artikel, dokumen) toleransi pembulatan <= Rp 1.
+    - Baris `stock-inlistbl.p` pada tanggal yang belum memiliki jurnal GL (`date not in gl_inv_dates`) atau dokumen baru
+      pada hari sama yang belum diposting GL (`(date, doc_no) not in gl_date_docs`) tetap disertakan secara aman
+      tanpa risiko hitung ganda atas dokumen yang sudah diposting ke GL.
+    - Baris FIXED_ASSET dari jtype=6 tetap dipertahankan apa adanya dengan `rcv_kind='FIXED_ASSET'`
+      dan tidak pernah menghalangi baris inventory harian pada tanggal tersebut.
+    """
+    gl_items = [dict(it) for it in parsed_gl.get("items", [])]
+    live_items = [dict(it) for it in parsed_live.get("items", [])]
+    gl_inv = [it for it in gl_items if it.get("rcv_kind") != "FIXED_ASSET"]
+    gl_fa = [it for it in gl_items if it.get("rcv_kind") == "FIXED_ASSET"]
+
+    gl_inv_dates = sorted({str(it.get("receive_date") or "") for it in gl_inv if it.get("receive_date")})
+    gl_inv_date_set = set(gl_inv_dates)
+    gl_date_docs = {
+        (str(it.get("receive_date") or ""), str(it.get("doc_no") or "").strip())
+        for it in gl_inv
+        if str(it.get("receive_date") or "") and str(it.get("doc_no") or "").strip()
+    }
+    max_gl_date = gl_inv_dates[-1] if gl_inv_dates else None
+
+    # Indeks multiset live untuk pengayaan kuantitas fisik 1:1 pada baris RCV To GL.
+    def _norm_art(raw: Any) -> str:
+        s = str(raw or "").strip()
+        return (s.lstrip("0") or "0") if s.isdigit() else s
+
+    exact_queues: dict[tuple[str, str, str, float], list[int]] = {}
+    loose_queues: dict[tuple[str, str, float], list[int]] = {}
+    doc_val_queues: dict[tuple[str, str, float], list[int]] = {}
+    art_doc_queues: dict[tuple[str, str, str], list[int]] = {}
+    for idx, lv in enumerate(live_items):
+        d = str(lv.get("receive_date") or "")
+        art = _norm_art(lv.get("art_no"))
+        doc = str(lv.get("doc_no") or "").strip()
+        val = round(float(lv.get("value") or 0.0), 2)
+        exact_queues.setdefault((d, art, doc, val), []).append(idx)
+        loose_queues.setdefault((d, art, val), []).append(idx)
+        if doc:
+            doc_val_queues.setdefault((d, doc, val), []).append(idx)
+            art_doc_queues.setdefault((d, art, doc), []).append(idx)
+
+    consumed_live: set[int] = set()
+    matched_by_gl_idx: dict[int, tuple[dict[str, Any], str]] = {}
+
+    def _pop_from_queue(q: list[int] | None) -> dict[str, Any] | None:
+        if not q:
+            return None
+        while q:
+            cand_idx = q.pop(0)
+            if cand_idx not in consumed_live:
+                consumed_live.add(cand_idx)
+                return live_items[cand_idx]
+        return None
+
+    # Pencocokan 4-pass berurutan agar tier fallback tidak pernah mencuri pasangan milik tier presisi lebih tinggi.
+    for tier, key_fn in (
+        ("exact", lambda d, art, doc, val: exact_queues.get((d, art, doc, val))),
+        ("loose", lambda d, art, doc, val: loose_queues.get((d, art, val))),
+        ("doc_val", lambda d, art, doc, val: doc_val_queues.get((d, doc, val)) if doc else None),
+    ):
+        for g_idx, it in enumerate(gl_inv):
+            if g_idx in matched_by_gl_idx:
+                continue
+            d = str(it.get("receive_date") or "")
+            art = _norm_art(it.get("art_no"))
+            doc = str(it.get("doc_no") or "").strip()
+            val = round(float(it.get("value") or 0.0), 2)
+            cand = _pop_from_queue(key_fn(d, art, doc, val))
+            if cand is not None:
+                matched_by_gl_idx[g_idx] = (cand, tier)
+
+    for g_idx, it in enumerate(gl_inv):
+        if g_idx in matched_by_gl_idx:
+            continue
+        d = str(it.get("receive_date") or "")
+        art = _norm_art(it.get("art_no"))
+        doc = str(it.get("doc_no") or "").strip()
+        if not doc:
+            continue
+        val = round(float(it.get("value") or 0.0), 2)
+        tol_q = art_doc_queues.get((d, art, doc))
+        if not tol_q:
+            continue
+        best_pos: int | None = None
+        best_diff = 1.0001
+        for pos, cand_idx in enumerate(tol_q):
+            if cand_idx in consumed_live:
+                continue
+            diff = abs(val - round(float(live_items[cand_idx].get("value") or 0.0), 2))
+            if diff <= 1.0 and diff < best_diff:
+                best_diff = diff
+                best_pos = pos
+        if best_pos is not None:
+            cand_idx = tol_q.pop(best_pos)
+            consumed_live.add(cand_idx)
+            matched_by_gl_idx[g_idx] = (live_items[cand_idx], "art_doc_tol")
+
+    enriched_gl_inv: list[dict[str, Any]] = []
+    for g_idx, it in enumerate(gl_inv):
+        matched = matched_by_gl_idx.get(g_idx)
+        if matched is not None:
+            matched_live, match_tier = matched
+            phys_qty = float(matched_live["qty"])
+            gl_val = round(float(it.get("value") or 0.0), 2)
+            it["qty"] = phys_qty
+            it["unit_price"] = round(gl_val / phys_qty, 2) if abs(phys_qty) > 1e-9 else gl_val
+            it["qty_is_physical"] = True
+            if match_tier == "doc_val":
+                gl_art = str(it.get("art_no") or "").strip()
+                same_desc = str(it.get("description") or "").strip().lower() == str(matched_live.get("description") or "").strip().lower()
+                if gl_art.startswith("GL-") or same_desc:
+                    it["art_no"] = matched_live["art_no"]
+                    it["unit"] = matched_live["unit"]
+                    it["main_group"] = matched_live["main_group"]
+        else:
+            it["qty_is_physical"] = False
+        enriched_gl_inv.append(it)
+
+    if gl_inv_date_set:
+        tail_live = [
+            dict(lv)
+            for idx, lv in enumerate(live_items)
+            if idx not in consumed_live
+            and (
+                str(lv.get("receive_date") or "") not in gl_inv_date_set
+                or (
+                    bool(str(lv.get("doc_no") or "").strip())
+                    and (str(lv.get("receive_date") or ""), str(lv.get("doc_no") or "").strip()) not in gl_date_docs
+                )
+            )
+        ]
+    else:
+        tail_live = [dict(lv) for lv in live_items]
+
+    merged_inv = [*enriched_gl_inv, *tail_live]
+    merged_inv.sort(key=lambda x: (str(x.get("receive_date") or ""), str(x.get("doc_no") or ""), str(x.get("art_no") or "")))
+    merged_items = [*merged_inv, *gl_fa]
+
+    if enriched_gl_inv and tail_live:
+        receiving_source = "hybrid"
+    elif enriched_gl_inv:
+        receiving_source = "rcv_to_gl"
+    else:
+        receiving_source = "live_stock_in"
+
+    live_total_val = round(sum(float(x.get("value") or 0.0) for x in tail_live), 2)
+    gl_journal_count = int(parsed_gl.get("journal_count") or 0)
+    if gl_journal_count > 0:
+        total_debit = round(float(parsed_gl.get("total_debit") or 0.0) + live_total_val, 2)
+        total_credit = round(float(parsed_gl.get("total_credit") or 0.0) + live_total_val, 2)
+        reconciled = bool(parsed_gl.get("reconciled", True))
+    else:
+        total_debit = live_total_val
+        total_credit = live_total_val
+        reconciled = True
+
+    qty_is_physical = bool(live_queried) and (
+        len(merged_inv) == 0 or all(bool(it.get("qty_is_physical")) for it in merged_inv)
+    )
+    return {
+        "items": merged_items,
+        "journal_count": gl_journal_count,
+        "line_count": len(merged_items),
+        "matched_inventory": int(parsed_gl.get("matched_inventory") or 0) + len(tail_live),
+        "matched_fixed_asset": int(parsed_gl.get("matched_fixed_asset") or 0),
+        "fallback_gl_articles": int(parsed_gl.get("fallback_gl_articles") or 0),
+        "total_debit": total_debit,
+        "total_credit": total_credit,
+        "reconciled": reconciled,
+        "receiving_source": receiving_source,
+        "gl_posted": bool(enriched_gl_inv),
+        "gl_inventory_rows": len(enriched_gl_inv),
+        "live_inventory_rows": len(tail_live),
+        "gl_max_date": max_gl_date,
+        "full_period_covered": bool(live_queried),
+        "qty_is_physical": qty_is_physical,
     }
 
 
@@ -4422,46 +4722,100 @@ def fetch_cloud_receiving_gl(
     date_from: str | None = None,
     date_to: str | None = None,
 ) -> dict[str, Any]:
-    """Menarik penerimaan inventory terbukukan (RCV To GL jtype=6) 100% murni dari VHP Cloud."""
+    """Menarik penerimaan barang VHP Cloud 100% baca-saja (RCV To GL jtype=6 + receiving live stock-inlistbl.p).
+
+    - Bila RCV To GL (jtype=6) sudah diposting Accounting untuk tanggal terkait, data RCV To GL dipakai sebagai
+      sumber otoritatif (dengan pengayaan kuantitas fisik 1:1 dari stock-inlistbl.p bila cocok).
+    - Untuk tanggal/bulan berjalan sebelum RCV To GL diposting, data penerimaan harian langsung dibaca dari
+      stock-inlistbl.p (l-op/l-ophis) secara baca-saja agar laporan bulanan dan mingguan langsung terbarui.
+    """
     _require_cloud_live_prerequisites(settings)
-    _ensure_cloud_operator_verified(conn, settings)
+    op_info = _ensure_cloud_operator_verified(conn, settings)
+    op_userinit = str(
+        (op_info.get("operator_verified") or {}).get("userinit") or settings.cloud_userinit or ""
+    ).strip()
+    if not op_userinit:
+        raise CloudUpstreamError(
+            "Operator VHP Cloud terverifikasi tidak memiliki userinit; "
+            "stock-inlistbl.p memerlukan userinit aktif agar data pembelian harian terbaca jujur (Zero Fallback)."
+        )
+
+    clean_from: str | None = None
+    clean_to: str | None = None
     if date_from:
         try:
-            date.fromisoformat(date_from.strip())
+            clean_from = date.fromisoformat(date_from.strip()).isoformat()
         except ValueError as exc:
             raise ValidationError(f"Format date_from tidak valid: {date_from!r}") from exc
     if date_to:
         try:
-            date.fromisoformat(date_to.strip())
+            clean_to = date.fromisoformat(date_to.strip()).isoformat()
         except ValueError as exc:
             raise ValidationError(f"Format date_to tidak valid: {date_to!r}") from exc
 
-    w1 = _call_cloud_readonly_batch(
-        conn,
-        settings,
-        [
-            ("today", "read-todaybl.p", {}),
-            ("gl_jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}),
-            ("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}),
-            ("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}),
-            *[(f"hgrp_{g}", "read-l-hauptgrpbl.p", {"grpNo": g}) for g in range(1, 15)],
-        ],
-    )
+    wave1_calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("today", "read-todaybl.p", {}),
+        ("gl_jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}),
+        ("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}),
+        ("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}),
+        *[(f"hgrp_{g}", "read-l-hauptgrpbl.p", {"grpNo": g}) for g in range(1, 15)],
+    ]
+    stock_in_wave1 = bool(clean_from and clean_to)
+    if stock_in_wave1:
+        wave1_calls.append(
+            (
+                "stock_inlist",
+                "stock-inlistbl.p",
+                {
+                    "from-date": clean_from,
+                    "to-date": clean_to,
+                    "from-lager": 1,
+                    "to-lager": 999,
+                    "from-art": 0,
+                    "to-art": 999999999,
+                    "user-init": op_userinit,
+                },
+            )
+        )
+
+    w1 = _call_cloud_readonly_batch(conn, settings, wave1_calls)
     bdate = str(w1.get("today", {}).get("to-day") or "")
     j6 = [
         h
         for h in w1.get("gl_jouhdr", {}).get("t-gl-jouhdr", [])
         if int(h.get("jtype") or 0) == 6 and int(h.get("jnr") or 0) > 0
     ]
-    if date_from:
-        j6 = [h for h in j6 if str(h.get("datum") or "") >= date_from.strip()]
-    if date_to:
-        j6 = [h for h in j6 if str(h.get("datum") or "") <= date_to.strip()]
+    if clean_from:
+        j6 = [h for h in j6 if str(h.get("datum") or "") >= clean_from]
+    if clean_to:
+        j6 = [h for h in j6 if str(h.get("datum") or "") <= clean_to]
 
-    calls = [
+    eff_live_to = clean_to or (bdate[:10] if len(bdate) >= 10 else None)
+    eff_live_from = clean_from or (
+        f"{eff_live_to[:7]}-01" if eff_live_to and len(eff_live_to) >= 7 else None
+    )
+
+    calls: list[tuple[str, str, dict[str, Any]]] = [
         (f"j_{int(h['jnr'])}", "read-gl-journal1bl.p", {"case-type": 1, "int1": int(h["jnr"]), "date1": h["datum"], "date2": h["datum"]})
         for h in j6
     ]
+    stock_in_wave2 = (not stock_in_wave1) and bool(eff_live_from and eff_live_to)
+    if stock_in_wave2:
+        calls.append(
+            (
+                "stock_inlist",
+                "stock-inlistbl.p",
+                {
+                    "from-date": eff_live_from,
+                    "to-date": eff_live_to,
+                    "from-lager": 1,
+                    "to-lager": 999,
+                    "from-art": 0,
+                    "to-art": 999999999,
+                    "user-init": op_userinit,
+                },
+            )
+        )
     w2 = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=40) if calls else {}
 
     fa_accts = sorted(
@@ -4489,21 +4843,21 @@ def fetch_cloud_receiving_gl(
                 hgrp_map[int(row["endkum"])] = str(row.get("bezeich") or f"GROUP {row['endkum']}").strip()
 
     inv_by_desc: dict[str, dict[str, Any]] = {}
+    inv_by_artnr: dict[int, dict[str, Any]] = {}
     for item in w1.get("l_artikel", {}).get("t-l-artikel", []):
         artnr = int(item.get("artnr") or 0)
         if artnr <= 0:
             continue
         desc = str(item.get("bezeich") or str(artnr)).strip()
-        inv_by_desc.setdefault(
-            desc.lower(),
-            {
-                "art_no": str(artnr),
-                "description": desc,
-                "unit": str(item.get("masseinheit") or item.get("traubensorte") or "PCS").strip() or "PCS",
-                "main_group": hgrp_map.get(int(item.get("endkum") or 0), f"GROUP {item.get('endkum', 0)}"),
-                "last_price": round(float(item.get("ek-aktuell") or item.get("vk-preis") or 0.0), 2),
-            },
-        )
+        art_meta = {
+            "art_no": str(artnr),
+            "description": desc,
+            "unit": str(item.get("masseinheit") or item.get("traubensorte") or "PCS").strip() or "PCS",
+            "main_group": hgrp_map.get(int(item.get("endkum") or 0), f"GROUP {item.get('endkum', 0)}"),
+            "last_price": round(float(item.get("ek-aktuell") or item.get("vk-preis") or 0.0), 2),
+        }
+        inv_by_artnr[artnr] = art_meta
+        inv_by_desc.setdefault(desc.lower(), art_meta)
     sup_by_liefnr = {
         int(s["lief-nr"]): str(s["firma"]).strip()
         for s in w1.get("suppliers", {}).get("t-l-lieferant", [])
@@ -4516,39 +4870,75 @@ def fetch_cloud_receiving_gl(
             if code_a:
                 gl_acct_by_code[code_a] = str(a.get("bezeich") or "").strip()
     lines_by_jnr = {int(h["jnr"]): w2.get(f"j_{int(h['jnr'])}", {}).get("t-gl-journal", []) for h in j6}
-    parsed = _parse_rcv_to_gl_lines(j6, lines_by_jnr, inv_by_desc, sup_by_liefnr, gl_acct_by_code)
+    parsed_gl = _parse_rcv_to_gl_lines(j6, lines_by_jnr, inv_by_desc, sup_by_liefnr, gl_acct_by_code)
+
+    live_queried = stock_in_wave1 or stock_in_wave2
+    stock_raw_rows = (
+        w1.get("stock_inlist", {}).get("stockin-list", [])
+        if stock_in_wave1
+        else w2.get("stock_inlist", {}).get("stockin-list", [])
+        if stock_in_wave2
+        else []
+    )
+    parsed_live = (
+        _parse_stock_inlist_lines(
+            stock_raw_rows,
+            inv_by_artnr,
+            date_from=eff_live_from,
+            date_to=eff_live_to,
+        )
+        if live_queried
+        else {"items": [], "line_count": 0, "skipped_transfers": 0, "total_value": 0.0}
+    )
+    merged = _merge_receiving_gl_and_live(parsed_gl, parsed_live, live_queried=live_queried)
 
     by_supplier: dict[str, dict[str, Any]] = {}
-    for it in parsed["items"]:
+    for it in merged["items"]:
         sa = by_supplier.setdefault(it["supplier_name"], {"supplier_name": it["supplier_name"], "rows": 0, "total_value": 0.0})
         sa["rows"] += 1
         sa["total_value"] = round(sa["total_value"] + float(it["value"]), 2)
 
-    dates_found = sorted({it["receive_date"] for it in parsed["items"] if it["receive_date"]})
+    dates_found = sorted({it["receive_date"] for it in merged["items"] if it["receive_date"]})
+    procs_used = [
+        "read-gl-jouhdrbl.p(ct=4,jtype=6)",
+        "read-gl-journal1bl.p(ct=1)",
+        "read-l-artikelbl.p",
+        "read-l-lieferant1bl.p",
+        "read-gl-acctbl.p",
+    ]
+    if live_queried:
+        procs_used.append("stock-inlistbl.p(readonly)")
     return {
         "stream": "inventory_receiving_gl",
         "source": "VHP Cloud ReadOnly",
         "readonly_enforced": True,
         "business_date": bdate,
-        "date_from": dates_found[0] if dates_found else (date_from or None),
-        "date_to": dates_found[-1] if dates_found else (date_to or None),
-        "procedures_used": ["read-gl-jouhdrbl.p(ct=4,jtype=6)", "read-gl-journal1bl.p(ct=1)", "read-l-artikelbl.p", "read-l-lieferant1bl.p", "read-gl-acctbl.p"],
+        "date_from": clean_from or (dates_found[0] if dates_found else None),
+        "date_to": clean_to or (dates_found[-1] if dates_found else None),
+        "procedures_used": procs_used,
         "quantity_note": (
-            "Nilai rupiah persis 100% dari RCV To GL (read-gl-journal1bl.p jtype=6) dengan rekonsiliasi debit=kredit AP; "
-            "qty per baris = 1 dokumen GL karena allowlist ketat read-*bl.p tidak memaparkan l-op.anzahl."
+            "Penerimaan barang VHP Cloud baca-saja: otomatis memakai RCV To GL (jtype=6) saat sudah diposting Accounting "
+            "dan membaca penerimaan harian live (stock-inlistbl.p) beserta kuantitas fisik untuk tanggal yang belum RCV To GL."
         ),
         "summary": {
-            "journal_count": parsed["journal_count"],
-            "line_count": parsed["line_count"],
-            "matched_inventory": parsed["matched_inventory"],
-            "matched_fixed_asset": parsed["matched_fixed_asset"],
-            "fallback_gl_articles": parsed["fallback_gl_articles"],
-            "total_debit": parsed["total_debit"],
-            "total_credit": parsed["total_credit"],
-            "reconciled": parsed["reconciled"],
+            "journal_count": merged["journal_count"],
+            "line_count": merged["line_count"],
+            "matched_inventory": merged["matched_inventory"],
+            "matched_fixed_asset": merged["matched_fixed_asset"],
+            "fallback_gl_articles": merged["fallback_gl_articles"],
+            "total_debit": merged["total_debit"],
+            "total_credit": merged["total_credit"],
+            "reconciled": merged["reconciled"],
+            "receiving_source": merged["receiving_source"],
+            "gl_posted": merged["gl_posted"],
+            "gl_inventory_rows": merged["gl_inventory_rows"],
+            "live_inventory_rows": merged["live_inventory_rows"],
+            "gl_max_date": merged["gl_max_date"],
+            "full_period_covered": merged["full_period_covered"],
+            "qty_is_physical": merged["qty_is_physical"],
         },
         "by_supplier": sorted(by_supplier.values(), key=lambda x: x["total_value"], reverse=True),
-        "items": parsed["items"],
+        "items": merged["items"],
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 

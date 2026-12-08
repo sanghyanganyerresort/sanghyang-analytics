@@ -271,3 +271,102 @@ def test_real_openedge_10_2b_runtime_jars_load_cleanly_in_java_bridge():
     assert ssl["ok"] is True
     assert ssl["ssl_mode"] is True
     assert ssl["loaded_jars"] == 2
+
+
+def test_stock_inlistbl_readonly_allowlist_and_java_guard(tmp_path: Path):
+    """stock-inlistbl.p diizinkan secara ketat di Python + Java, sementara prosedur tulis tetap ditolak mutlak."""
+    from vhp_linux.rea.bl_contracts import (
+        EXTRA_READONLY_PROCEDURE_SPECS,
+        EXTRA_VERIFIED_READONLY_PROCEDURES,
+    )
+
+    assert "stock-inlistbl.p" in EXTRA_VERIFIED_READONLY_PROCEDURES
+    assert "stock-inlistbl.p" in EXTRA_READONLY_PROCEDURE_SPECS
+    assert is_valid_readonly_proc_name("stock-inlistbl.p") is True
+
+    for forbidden_write in (
+        "supply-inlist-update-itbl.p",
+        "gl-linkstock1bl.p",
+        "gl-linkstockbl.p",
+        "stock-inlist-updatebl.p",
+        "write-stockbl.p",
+        "delete-stockbl.p",
+    ):
+        assert is_valid_readonly_proc_name(forbidden_write) is False
+
+    settings = load_settings(
+        vhp_source_dir=WORKSPACE_ROOT,
+        data_dir=tmp_path / "data",
+        vhp_cloud_runtime_dir=tmp_path / "empty_runtime",
+        vhp_cloud_o4glrt_jar=tmp_path / "empty_runtime" / "o4glrt.jar",
+    )
+    ok_res = run_java_bridge(
+        settings,
+        {
+            "action": "guard-check",
+            "procedure": "stock-inlistbl.p",
+            "params": [
+                {"name": "from-date", "mode": "INPUT", "type": "DATE", "value": "2026-12-01"},
+                {"name": "stockin-list", "mode": "OUTPUT", "type": "TEMP-TABLE", "columns": []},
+            ],
+        },
+    )
+    assert ok_res["ok"] is True
+    assert ok_res["readonly_enforced"] is True
+
+    bad_tt_in = run_java_bridge(
+        settings,
+        {
+            "action": "guard-check",
+            "procedure": "stock-inlistbl.p",
+            "params": [{"name": "stockin-list", "mode": "INPUT", "type": "TEMP-TABLE", "columns": []}],
+        },
+    )
+    assert bad_tt_in["ok"] is False
+    assert bad_tt_in["error_code"] == "FORBIDDEN_PROCEDURE"
+
+    for forbidden_write in ("gl-linkstock1bl.p", "supply-inlist-update-itbl.p"):
+        res = run_java_bridge(settings, {"action": "guard-check", "procedure": forbidden_write})
+        assert res["ok"] is False
+        assert res["error_code"] == "FORBIDDEN_PROCEDURE"
+
+
+def test_stock_inlistbl_binary_rcode_audit_zero_write_signals():
+    """Audit biner OpenEdge r-code membuktikan stock-inlistbl.r bebas CREATE/EXCLUSIVE-LOCK/TX/DELETE/ASSIGN."""
+    import os
+
+    from vhp_linux.rea.bl_contracts import (
+        EXTRA_READONLY_PROCEDURE_SPECS,
+        RCODE_MAGIC_V10,
+        audit_rcode_readonly_safety,
+        extract_rcode_contract,
+    )
+    from vhp_linux.rea.vhplib_graph import read_pl_toc_entries
+
+    env_vhp = os.environ.get("VHP_SOURCE_DIR", "").strip()
+    candidates = [
+        *( [Path(env_vhp) / "vhplib" / "BL" / "vhpbl.pl"] if env_vhp else [] ),
+        WORKSPACE_ROOT / "vhplib" / "BL" / "vhpbl.pl",
+        WORKSPACE_ROOT.parent / "e1-vhp" / "vhplib" / "BL" / "vhpbl.pl",
+    ]
+    bl_pl = next((p for p in candidates if p.is_file()), None)
+    if bl_pl is None:
+        pytest.skip("Arsip lokal vhplib/BL/vhpbl.pl tidak terpasang di lingkungan ini.")
+
+    entries = {name.lower(): (off, sz) for name, off, sz in read_pl_toc_entries(bl_pl)}
+    assert "stock-inlistbl.r" in entries
+    off, sz = entries["stock-inlistbl.r"]
+    blob = bl_pl.read_bytes()[off : off + sz]
+    assert blob[:4] == RCODE_MAGIC_V10
+
+    audit = audit_rcode_readonly_safety(blob)
+    assert audit["has_write_signals"] is False
+    assert audit["signals"] == []
+
+    contract = extract_rcode_contract(blob)
+    assert contract["verified"] is True
+    spec = EXTRA_READONLY_PROCEDURE_SPECS["stock-inlistbl.p"]
+    assert [(p["name"], p["mode"], p["type"]) for p in spec["params"]] == [
+        (p["name"], p["mode"], p["type"]) for p in contract["params"]
+    ]
+    assert spec["tt_columns"] == contract["tt_columns"]

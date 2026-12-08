@@ -7,12 +7,15 @@ import { articleGroup } from "@/lib/dashboard/purchase-groups";
 import {
   computeFoTurnoverFingerprint,
   computePayloadContentHash,
+  computeReceivingContentHash,
   posJournalStreamSchema,
   vhpCloudIngestPayloadSchema,
   type VhpCloudIngestPayloadInput,
 } from "./schema";
 import {
+  isDocCountOnlyVhpPurchase,
   resolveReceivingDateTo,
+  resolveVhpPurchaseFilename,
   transformFoJournalStream,
   transformFoTurnoverStream,
   transformPosJournalStream,
@@ -339,6 +342,168 @@ describe("rekonsiliasi 1:1 transformasi VHP Cloud terhadap parser ekspor eksisti
       resolveReceivingDateTo({ date_to: "2026-12-05", max_receive_date: "2026-12-03" }, 0),
     ).toBeNull();
     expect(resolveReceivingDateTo(null, 10)).toBeNull();
+    // full_period_covered=true (live stock-in + cek GL): tetap mencakup hingga date_to walau 0 baris pada rentang tersebut.
+    expect(
+      resolveReceivingDateTo({ date_to: "2026-12-07", max_receive_date: "2026-12-05", full_period_covered: true }, 10),
+    ).toBe("2026-12-07");
+    expect(
+      resolveReceivingDateTo({ date_to: "2026-12-01", max_receive_date: null, full_period_covered: true }, 0),
+    ).toBe("2026-12-01");
+  });
+
+  it("resolveVhpPurchaseFilename & isDocCountOnlyVhpPurchase membedakan live, hybrid, RCV To GL terperkaya, dan arsip lama", () => {
+    const live = transformReceivingStream(
+      {
+        date_from: "2026-12-01",
+        date_to: "2026-12-07",
+        summary: {
+          receiving_source: "live_stock_in",
+          gl_posted: false,
+          full_period_covered: true,
+          qty_is_physical: true,
+          reconciled: true,
+        },
+        items: [
+          {
+            receive_date: "2026-12-05",
+            art_no: "1100005",
+            description: "Ayam Fillet",
+            unit: "Kg",
+            unit_price: 48_500,
+            qty: 12.5,
+            value: 606_250,
+            supplier_name: "CASH ANYER",
+            rcv_kind: "INVENTORY",
+            qty_is_physical: true,
+          },
+        ],
+      },
+      "2026-12-01",
+      "2026-12-07",
+    );
+    expect(live.receivingSource).toBe("live_stock_in");
+    expect(live.glPosted).toBe(false);
+    expect(live.fullPeriodCovered).toBe(true);
+    expect(live.qtyIsPhysical).toBe(true);
+    expect(live.purchaseRows[0].qty).toBe(12.5);
+    const liveFn = resolveVhpPurchaseFilename("2026-12-01", "2026-12-07", live);
+    expect(liveFn).toBe("vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-07");
+    expect(isDocCountOnlyVhpPurchase(liveFn)).toBe(false);
+
+    const glEnriched = transformReceivingStream(
+      {
+        date_from: "2026-11-01",
+        date_to: "2026-11-30",
+        summary: {
+          receiving_source: "rcv_to_gl",
+          gl_posted: true,
+          gl_max_date: "2026-11-30",
+          full_period_covered: true,
+          qty_is_physical: true,
+          reconciled: true,
+        },
+        items: [
+          {
+            receive_date: "2026-11-30",
+            art_no: "1100005",
+            description: "Ayam Fillet",
+            unit: "Kg",
+            unit_price: 48_500,
+            qty: 4,
+            value: 194_000,
+            supplier_name: "CASH ANYER",
+            rcv_kind: "INVENTORY",
+            qty_is_physical: true,
+          },
+        ],
+      },
+      "2026-11-01",
+      "2026-11-30",
+    );
+    const glEnrichedFn = resolveVhpPurchaseFilename("2026-11-01", "2026-11-30", glEnriched);
+    expect(glEnrichedFn).toBe("vhp_cloud_readonly:receiving-gl-qty:2026-11-01_2026-11-30");
+    expect(isDocCountOnlyVhpPurchase(glEnrichedFn)).toBe(false);
+
+    expect(isDocCountOnlyVhpPurchase("vhp_cloud_readonly:receiving:2026-10-01_2026-10-31")).toBe(true);
+    expect(isDocCountOnlyVhpPurchase("vhp_cloud_readonly:receiving-gl:2026-10-01_2026-10-31")).toBe(true);
+    expect(isDocCountOnlyVhpPurchase("vhp_cloud_readonly:receiving-hybrid:2026-12-01_2026-12-07")).toBe(true);
+    expect(isDocCountOnlyVhpPurchase("vhp_cloud_readonly:receiving-hybrid-qty:2026-12-01_2026-12-07")).toBe(false);
+    expect(isDocCountOnlyVhpPurchase("Receiving_Manual.xlsx")).toBe(false);
+    expect(isDocCountOnlyVhpPurchase(null)).toBe(false);
+
+    // 0 baris namun fullPeriodCovered=true tetap menghasilkan nama cakupan live penuh.
+    const emptyLive = transformReceivingStream(
+      {
+        date_from: "2026-12-01",
+        date_to: "2026-12-01",
+        summary: { receiving_source: "live_stock_in", gl_posted: false, full_period_covered: true, qty_is_physical: true },
+        items: [],
+      },
+      "2026-12-01",
+      "2026-12-01",
+    );
+    expect(resolveVhpPurchaseFilename("2026-12-01", "2026-12-01", emptyLive)).toBe(
+      "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-01",
+    );
+  });
+
+  it("computeReceivingContentHash membedakan mode live_stock_in vs rcv_to_gl meski nilai identik dan mendukung periode kosong full_period_covered", () => {
+    const baseItem = {
+      receive_date: "2026-12-05",
+      art_no: "1100005",
+      description: "Ayam Fillet",
+      unit: "Kg",
+      unit_price: 50_000,
+      qty: 4,
+      value: 200_000,
+      supplier_name: "CASH ANYER",
+      rcv_kind: "INVENTORY" as const,
+      qty_is_physical: true,
+    };
+    const livePayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-31",
+      fetched_at: "2027-01-02T00:00:00Z",
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-31",
+          summary: { receiving_source: "live_stock_in", gl_posted: false, full_period_covered: true, qty_is_physical: true },
+          items: [baseItem],
+        },
+      },
+    });
+    const glPayload = vhpCloudIngestPayloadSchema.parse({
+      ...livePayload,
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-31",
+          summary: { receiving_source: "rcv_to_gl", gl_posted: true, gl_max_date: "2026-12-31", full_period_covered: true, qty_is_physical: true },
+          items: [baseItem],
+        },
+      },
+    });
+    const hLive = computeReceivingContentHash(livePayload);
+    const hGl = computeReceivingContentHash(glPayload);
+    expect(hLive).not.toBeNull();
+    expect(hGl).not.toBeNull();
+    expect(hLive).not.toBe(hGl);
+
+    const emptyCovered = vhpCloudIngestPayloadSchema.parse({
+      ...livePayload,
+      streams: {
+        receiving: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-01",
+          summary: { receiving_source: "live_stock_in", gl_posted: false, full_period_covered: true, qty_is_physical: true },
+          items: [],
+        },
+      },
+    });
+    expect(computeReceivingContentHash(emptyCovered)).not.toBeNull();
   });
 
   it("computeFoTurnoverFingerprint: menghasilkan SHA-256 identik lintas TS-Python, invarian urutan departemen, peka Rp 1, bebas rupiah", () => {
@@ -372,5 +537,39 @@ describe("rekonsiliasi 1:1 transformasi VHP Cloud terhadap parser ekspor eksisti
       ],
     });
     expect(fpChanged).not.toBe(fpA);
+  });
+
+  it("transformReceivingStream mempertahankan qty=0 pada baris penyesuaian nilai fisik tanpa memalsukan qty=1", () => {
+    const res = transformReceivingStream(
+      {
+        date_from: "2026-12-01",
+        date_to: "2026-12-07",
+        summary: {
+          receiving_source: "live_stock_in",
+          gl_posted: false,
+          full_period_covered: true,
+          qty_is_physical: true,
+        },
+        items: [
+          {
+            receive_date: "2026-12-06",
+            art_no: "1100005",
+            description: "Koreksi Harga Ayam",
+            unit: "Kg",
+            qty: 0,
+            value: 50_000,
+            supplier_name: "CASH ANYER",
+            rcv_kind: "INVENTORY",
+            qty_is_physical: true,
+          },
+        ],
+      },
+      "2026-12-01",
+      "2026-12-07",
+    );
+    expect(res.purchaseRows).toHaveLength(1);
+    expect(res.purchaseRows[0].qty).toBe(0);
+    expect(res.purchaseRows[0].value).toBe(50_000);
+    expect(res.purchaseRows[0].price).toBe(50_000);
   });
 });

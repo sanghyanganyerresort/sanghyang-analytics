@@ -110,6 +110,7 @@ export const receivingItemSchema = z.object({
   gl_account: z.string().optional(),
   gl_jnr: z.number().int().optional(),
   rcv_kind: z.enum(["INVENTORY", "FIXED_ASSET", "GL_FALLBACK"]).optional().default("INVENTORY"),
+  qty_is_physical: z.boolean().optional(),
 });
 
 export const receivingStreamSchema = z.object({
@@ -126,6 +127,13 @@ export const receivingStreamSchema = z.object({
       total_debit: finiteNumber.optional(),
       total_credit: finiteNumber.optional(),
       reconciled: z.boolean().optional(),
+      receiving_source: z.enum(["rcv_to_gl", "hybrid", "live_stock_in"]).optional(),
+      gl_posted: z.boolean().optional(),
+      gl_inventory_rows: z.number().int().nonnegative().optional(),
+      live_inventory_rows: z.number().int().nonnegative().optional(),
+      gl_max_date: isoDateSchema.nullable().optional(),
+      full_period_covered: z.boolean().optional(),
+      qty_is_physical: z.boolean().optional(),
     })
     .optional(),
 });
@@ -268,10 +276,10 @@ export function computeFoTurnoverFingerprint(fo: {
   return crypto.createHash("sha256").update(`${reportDate}|${gtGross}|${gtNet}|${depts}`).digest("hex");
 }
 
-/** Hash khusus stream receiving bila memiliki baris (dipakai idempotensi smart-pulse tanpa menulis ulang meeting penuh). */
+/** Hash khusus stream receiving bila memiliki baris atau mencakup penuh periode (mendeteksi peralihan live -> RCV To GL). */
 export function computeReceivingContentHash(payload: VhpCloudIngestPayload): string | null {
   const rcv = payload.streams.receiving;
-  if (!rcv || rcv.items.length === 0) return null;
+  if (!rcv || (rcv.items.length === 0 && rcv.summary?.full_period_covered !== true)) return null;
   return crypto
     .createHash("sha256")
     .update(JSON.stringify({ period_start: payload.period_start, period_end: payload.period_end, receiving: rcv }))
@@ -280,7 +288,10 @@ export function computeReceivingContentHash(payload: VhpCloudIngestPayload): str
 
 /** Hash khusus stream operasional (weekly_*) agar perubahan okupansi live tidak menulis ulang weekly_sales_lines. */
 export function computeOperationalContentHash(payload: VhpCloudIngestPayload): string | null {
-  const hasReceiving = Boolean(payload.streams.receiving && payload.streams.receiving.items.length > 0);
+  const hasReceiving = Boolean(
+    payload.streams.receiving &&
+      (payload.streams.receiving.items.length > 0 || payload.streams.receiving.summary?.full_period_covered === true),
+  );
   const op = {
     period_start: payload.period_start,
     period_end: payload.period_end,

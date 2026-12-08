@@ -35,6 +35,8 @@ export interface BuildPurchaseChartsInput {
   /** Selected dashboard period [periodStart, periodEnd] for suppliersByDivision. */
   periodStart: string;
   periodEnd: string;
+  /** Optional ISO date (YYYY-MM-DD) covered by synced VHP purchase data in the selected year (handles 0-delivery days). */
+  coveredUntil?: string | null;
 }
 
 export interface PurchaseMonthPoint {
@@ -141,11 +143,21 @@ export function buildPurchaseCharts(input: BuildPurchaseChartsInput): PurchaseCh
       .sort((a, b) => b.purchase_amount - a.purchase_amount || a.supplier_name.localeCompare(b.supplier_name));
   }
 
+  const lastLineDay = dayList.at(-1)?.[0] ?? null;
+  const covered =
+    input.coveredUntil &&
+    ISO_DATE_RE.test(input.coveredUntil) &&
+    (yearPrefix === null || input.coveredUntil.startsWith(yearPrefix))
+      ? input.coveredUntil
+      : null;
+  const lastDay =
+    lastLineDay && covered ? (covered > lastLineDay ? covered : lastLineDay) : (lastLineDay ?? covered);
+
   return {
     months: [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, divs]) => ({ month, divisions: divs })),
     days: dayList.map(([date, divs]) => ({ date, divisions: divs })),
     divisions,
     suppliersByDivision,
-    lastDay: dayList.at(-1)?.[0] ?? null,
+    lastDay,
   };
 }

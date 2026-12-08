@@ -847,4 +847,85 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
     expect(freshMorning.behind).toBeNull();
     expect(dataBanner(freshMorning)).toBeNull();
   });
+
+  it("membaca cakupan receiving-live, receiving-gl-qty, dan receiving-hybrid-qty serta membersihkan purchaseGlPending saat Des 1–7 sudah tersinkron live", () => {
+    const cov = uploadCoverage([
+      m("2026-11-01", "2026-11-30", {
+        purchase_filename: "vhp_cloud_readonly:receiving-gl-qty:2026-11-01_2026-11-30",
+      }),
+      m("2026-12-01", "2026-12-07", {
+        purchase_filename: "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-07",
+      }),
+    ]);
+    expect(cov.purchase.map(({ start, end }) => ({ start, end }))).toEqual([
+      { start: "2026-11-01", end: "2026-11-30" },
+      { start: "2026-12-01", end: "2026-12-07" },
+    ]);
+
+    const r = dataReminders({
+      today: "2026-12-08",
+      meetings: [
+        m("2026-11-01", "2026-11-30", {
+          fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+          purchase_filename: "vhp_cloud_readonly:receiving-gl-qty:2026-11-01_2026-11-30",
+        }),
+        m("2026-12-01", "2026-12-07", {
+          fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-07",
+          purchase_filename: "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-07",
+          revenue_exported_at: "2026-12-07T20:30:00Z",
+          journal_exported_at: "2026-12-07T20:30:00Z",
+          fo_journal_exported_at: "2026-12-07T20:30:00Z",
+          purchase_exported_at: "2026-12-07T20:30:00Z",
+        }),
+      ],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-07T20:30:00Z",
+        businessDate: "2026-12-08",
+        latestAuditDate: "2026-12-07",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-07T20:30:00Z",
+        receivingInventoryRows: 200,
+        receivingDateTo: "2026-12-07",
+      },
+    });
+    expect(r.complete).toBe(true);
+    expect(r.purchaseGlPending).toBeNull();
+    expect(dataBanner(r)).toBeNull();
+  });
+
+  it("menganggap periode 0 pengiriman (mis. 1 Jan tersinkron penuh full_period_covered) tetap tercakup tanpa purchaseGlPending", () => {
+    const r = dataReminders({
+      today: "2027-01-02",
+      meetings: [
+        m("2026-12-01", "2026-12-31", {
+          fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-31",
+          purchase_filename: "vhp_cloud_readonly:receiving-live:2026-12-01_2026-12-31",
+        }),
+        m("2027-01-01", "2027-01-01", {
+          fo_journal_filename: "vhp_cloud_readonly:fo-journal:2027-01-01_2027-01-01",
+          purchase_filename: "vhp_cloud_readonly:receiving-live:2027-01-01_2027-01-01",
+          revenue_exported_at: "2027-01-01T20:30:00Z",
+          journal_exported_at: "2027-01-01T20:30:00Z",
+          fo_journal_exported_at: "2027-01-01T20:30:00Z",
+          purchase_exported_at: "2027-01-01T20:30:00Z",
+        }),
+      ],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2027-01-01T20:30:00Z",
+        businessDate: "2027-01-02",
+        latestAuditDate: "2027-01-01",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2027-01-01T20:30:00Z",
+        receivingInventoryRows: 0,
+        receivingDateTo: "2027-01-01",
+      },
+    });
+    expect(r.complete).toBe(true);
+    expect(r.purchaseGlPending).toBeNull();
+    expect(dataBanner(r)).toBeNull();
+  });
 });

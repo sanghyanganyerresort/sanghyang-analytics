@@ -90,7 +90,7 @@ describe("resortReport (owner, 25 Nov 2026: one report for the whole resort)", (
     expect(g("3.", "Pembelian dibanding revenue").curr).toBeNull();
     expect(x.kpis.find((k) => k.label === "Total pembelian")?.value).toBe("–");
     expect(x.limits.join(" ")).toContain("03/12");
-    expect(x.limits.join(" ")).toContain("RCV To GL");
+    expect(x.limits.join(" ")).not.toContain("RCV To GL");
     expect(x.limits.join(" ")).not.toMatch(/unggah Receiving List/i);
     expect(JSON.stringify(x)).not.toMatch(/hotel/i);
     expect(JSON.stringify(x)).not.toMatch(/\bVRP\b/);

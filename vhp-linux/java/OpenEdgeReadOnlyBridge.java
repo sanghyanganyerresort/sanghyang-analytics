@@ -51,6 +51,9 @@ public final class OpenEdgeReadOnlyBridge {
     private static final Set<Integer> SAFE_GL_ACCT_CASE_TYPES = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList(1, 2, 3, 4, 5, 6, 7))
     );
+    private static final Set<String> EXTRA_VERIFIED_READONLY_PROCEDURES = Collections.unmodifiableSet(
+        new HashSet<>(Arrays.asList("stock-inlistbl.p"))
+    );
 
     public static void main(String[] args) {
         try {
@@ -239,6 +242,9 @@ public final class OpenEdgeReadOnlyBridge {
             return false;
         }
         String norm = proc.trim().toLowerCase(Locale.ROOT);
+        if (EXTRA_VERIFIED_READONLY_PROCEDURES.contains(norm)) {
+            return true;
+        }
         return READONLY_PROC_PATTERN.matcher(norm).matches()
             && !BLOCKED_WRITE_RISK_PROCEDURES.contains(norm);
     }

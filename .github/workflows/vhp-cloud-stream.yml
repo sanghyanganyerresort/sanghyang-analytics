@@ -11,7 +11,7 @@ on:
     - cron: "17 20 * * *"
     # 06:17 WIB — jaring pengaman sebelum jam kerja bila Night Audit selesai terlambat (akhir pekan/libur).
     - cron: "17 23 * * *"
-    # 09:17 WIB — jaring pengaman jam kerja pagi + pembaruan occupancy & RCV To GL pagi (smart_pulse jika sudah lengkap).
+    # 09:17 WIB — jaring pengaman jam kerja pagi + pembaruan occupancy, receiving harian & rekonsiliasi RCV To GL otomatis (smart_pulse jika sudah lengkap).
     - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:

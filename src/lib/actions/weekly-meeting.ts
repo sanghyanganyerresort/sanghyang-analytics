@@ -10,6 +10,7 @@ import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { computeRange } from "@/lib/dashboard/range-data";
 import { groupPurchases, type PurchaseGroup } from "@/lib/dashboard/purchase-groups";
 import { NO_FILE, type DateSpan, type RevenueSource } from "@/lib/dashboard/range-report";
+import { isDocCountOnlyVhpPurchase } from "@/lib/vhp-cloud/transform";
 
 export interface SavedWeeklyMeeting {
   id: string;
@@ -188,7 +189,7 @@ const getWeeklyMeetingDataForProperty = cache(
             unit: i.unit,
             total_qty: Number(i.total_qty),
             total_amount: Number(i.total_amount),
-            ...(typeof meeting.purchase_filename === "string" && meeting.purchase_filename.startsWith("vhp_cloud_readonly:")
+            ...(isDocCountOnlyVhpPurchase(meeting.purchase_filename)
               ? { qty_is_doc_count: true }
               : {}),
           })),

@@ -5,6 +5,7 @@ import { withPropertySupabaseCache, type AdminSupabaseClient } from "@/lib/cache
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { uploadCoverage } from "./data-status";
 import { buildRangeReport, dayBefore, type DateSpan, type FoSnapshot, type PurchaseLine, type RangeReport, type SalesLine } from "./range-report";
+import { isDocCountOnlyVhpPurchase } from "@/lib/vhp-cloud/transform";
 
 /** Minimal meeting fields the range engine needs. */
 export interface RangeMeeting {
@@ -114,8 +115,8 @@ const computeRangeByKey = cache(async (propertyId: string, start: string, end: s
       ]);
       // numeric columns arrive as strings from PostgREST
       const sales = salesLines.map((l) => ({ ...l, qty: Number(l.qty), sales_amount: Number(l.sales_amount), coupon_amount: Number(l.coupon_amount) }));
-      const vhpPurchaseMeetingIds = new Set(
-        meetings.filter((m) => m.purchase_filename?.startsWith("vhp_cloud_readonly:")).map((m) => m.id),
+      const vhpDocCountPurchaseMeetingIds = new Set(
+        meetings.filter((m) => isDocCountOnlyVhpPurchase(m.purchase_filename)).map((m) => m.id),
       );
       const purchases: PurchaseLine[] = purchaseLines.map((l) => ({
         receive_date: l.receive_date,
@@ -125,7 +126,7 @@ const computeRangeByKey = cache(async (propertyId: string, start: string, end: s
         unit: l.unit,
         qty: Number(l.qty),
         amount: Number(l.amount),
-        ...(l.meeting_id && vhpPurchaseMeetingIds.has(l.meeting_id) ? { qty_is_doc_count: true } : {}),
+        ...(l.meeting_id && vhpDocCountPurchaseMeetingIds.has(l.meeting_id) ? { qty_is_doc_count: true } : {}),
       }));
 
       // Uploads made since daily lines exist carry revenue_source; older ones have no lines.
@@ -144,7 +145,7 @@ const computeRangeByKey = cache(async (propertyId: string, start: string, end: s
         purchaseLines: purchases,
         purchaseCoverage,
       });
-      if (purchaseCoverage.length === 0) report.purchase.notes.push("Belum ada baris pembelian (RCV To GL) dari VHP Cloud untuk rentang ini.");
+      if (purchaseCoverage.length === 0) report.purchase.notes.push("Belum ada data pembelian dari VHP Cloud untuk rentang ini.");
       return { ...report, salesCoverage, purchaseCoverage };
     },
   });
