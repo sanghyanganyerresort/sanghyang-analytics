@@ -47,6 +47,7 @@ import {
   shiftDateWithinMonth,
   sortHkItemsForInput,
   STOCK_BACKDATE_GRACE_DAYS,
+  stockDayView,
   suggestNextWebMonth,
   validateDailyMovementDateWindow,
   type DailyMovementDraft,
@@ -109,7 +110,7 @@ const MORE_ITEM_CLASS =
 
 function fmtQty(n: number | null | undefined): string {
   if (n === null || n === undefined) return "0";
-  return n.toLocaleString("id-ID", { maximumFractionDigits: 2 });
+  return n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
 }
 
 interface RowDraft {
@@ -243,8 +244,6 @@ export function HkDailyInput({
   const [pullingSheet, setPullingSheet] = useState<boolean>(false);
 
   const bounds = activeMonth ? monthBounds(activeMonth) : { min: todayIso, max: todayIso };
-  const inputMinDate = periodWindow?.inputMinDate ?? bounds.min;
-  const inputMaxDate = periodWindow?.inputMaxDate ?? bounds.max;
   const editMaxDate = periodWindow?.editMaxDate ?? bounds.max;
   const defaultDate = periodWindow?.defaultDate ?? bounds.min;
   const prevEnd = activeMonth ? previousMonthEndLabel(activeMonth) : { full: "bulan sebelumnya", short: "Awal" };
@@ -271,6 +270,7 @@ export function HkDailyInput({
   const changeMovementDate = (nextDate: string) => {
     setMovementDate(nextDate);
     setNegativeConfirmScope(null);
+    setMultiLocCode(null);
   };
 
   // Modal riwayat transaksi harian
@@ -339,14 +339,13 @@ export function HkDailyInput({
     };
   }, [anyModalOpen, isFullscreen, itemEditor, showHistoryModal, showAuditModal, activeMultiLocCode]);
 
-  const prevDate =
-    periodWindow?.inputMinDate && periodWindow?.inputMaxDate
-      ? shiftDateWithinMonth(movementDate, -1, periodWindow.inputMinDate, periodWindow.inputMaxDate)
-      : null;
-  const nextDate =
-    periodWindow?.inputMinDate && periodWindow?.inputMaxDate
-      ? shiftDateWithinMonth(movementDate, 1, periodWindow.inputMinDate, periodWindow.inputMaxDate)
-      : null;
+  // Tanggal lama di bulan ini boleh dibuka untuk dilihat; pengisian tetap dibatasi backdate 3 hari.
+  const dayView = periodWindow
+    ? stockDayView(periodWindow, movementDate)
+    : { viewMinDate: bounds.min, viewMaxDate: bounds.max, canInput: false };
+  const dayCanInput = dayView.canInput;
+  const prevDate = shiftDateWithinMonth(movementDate, -1, dayView.viewMinDate, dayView.viewMaxDate);
+  const nextDate = shiftDateWithinMonth(movementDate, 1, dayView.viewMinDate, dayView.viewMaxDate);
 
   const orderedItems = useMemo(() => sortHkItemsForInput(items), [items]);
   const otherPartDraftCount = useMemo(
@@ -429,12 +428,13 @@ export function HkDailyInput({
   }, [orderedItems, drafts]);
 
   const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return orderedItems.filter((item) => {
       if (stockFilter === "in_stock" && !((item.stock_akhir ?? 0) > 0)) return false;
       if (stockFilter === "filled" && !hasDraftInput(drafts[item.item_code])) return false;
-      if (!q) return true;
-      return item.item_name.toLowerCase().includes(q) || item.item_code.toLowerCase().includes(q);
+      if (tokens.length === 0) return true;
+      const hay = `${item.item_name} ${item.item_code}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
     });
   }, [orderedItems, search, stockFilter, drafts]);
 
@@ -1171,6 +1171,20 @@ export function HkDailyInput({
                 </div>
               )}
 
+              {isWebMonth && !dayCanInput && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2.5 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-800"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-slate-600" aria-hidden />
+                  <span>
+                    {periodWindow?.inputMinDate && periodWindow?.inputMaxDate
+                      ? `Tanggal ${formatDateID(movementDate)} hanya bisa dilihat. Pengisian hanya untuk ${formatDateID(periodWindow.inputMinDate)} sampai ${formatDateID(periodWindow.inputMaxDate)}.`
+                      : `Tanggal ${formatDateID(movementDate)} hanya bisa dilihat.`}
+                  </span>
+                </div>
+              )}
+
               {/* Baris 2: Pemilih tanggal besar, pencarian besar, dan filter */}
               <div className="flex flex-wrap items-center gap-3">
                 <div className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 p-1.5">
@@ -1182,7 +1196,7 @@ export function HkDailyInput({
                     title={
                       prevDate
                         ? `Pindah ke ${formatDateID(prevDate)}`
-                        : `Sudah di batas backdate ${STOCK_BACKDATE_GRACE_DAYS} hari (${formatDateID(inputMinDate)})`
+                        : `Sudah di tanggal pertama bulan ini (${formatDateID(dayView.viewMinDate)})`
                     }
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-base font-bold text-slate-800 shadow-sm hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
                   >
@@ -1194,8 +1208,8 @@ export function HkDailyInput({
                     <input
                       type="date"
                       value={movementDate}
-                      min={inputMinDate}
-                      max={inputMaxDate}
+                      min={dayView.viewMinDate}
+                      max={dayView.viewMaxDate}
                       aria-label="Tanggal input stok"
                       onChange={(e) => {
                         if (e.target.value) changeMovementDate(e.target.value);
@@ -1211,7 +1225,7 @@ export function HkDailyInput({
                     title={
                       nextDate
                         ? `Pindah ke ${formatDateID(nextDate)}`
-                        : `Sudah di batas tanggal terbaru (${formatDateID(inputMaxDate)})`
+                        : `Sudah di batas tanggal terbaru (${formatDateID(dayView.viewMaxDate)})`
                     }
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-base font-bold text-slate-800 shadow-sm hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
                   >
@@ -1427,6 +1441,7 @@ export function HkDailyInput({
                                 min="0"
                                 step="any"
                                 value={d.qtyIn}
+                                disabled={!dayCanInput}
                                 onChange={(e) => patchDraft(item.item_code, { qtyIn: e.target.value })}
                                 onKeyDown={(e) => focusNextRowInput(e, "in", idx)}
                                 onFocus={(e) => e.currentTarget.select()}
@@ -1449,6 +1464,7 @@ export function HkDailyInput({
                                 min="0"
                                 step="any"
                                 value={d.qtyOut}
+                                disabled={!dayCanInput}
                                 onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
                                 onKeyDown={(e) => focusNextRowInput(e, "out", idx)}
                                 onFocus={(e) => e.currentTarget.select()}
@@ -1472,9 +1488,10 @@ export function HkDailyInput({
                                   <div className="flex items-center gap-1.5">
                                     <select
                                       value={isSinglePreset ? d.selectedLocations[0] : ""}
+                                      disabled={!dayCanInput}
                                       onChange={(e) => handleQuickSelectLocation(item.item_code, e.target.value)}
                                       aria-label={`Lokasi pemakaian ${item.item_name}`}
-                                      className={`min-h-11 min-w-0 flex-1 rounded-xl border px-3 py-1.5 text-base font-semibold focus:outline-none ${
+                                      className={`min-h-11 min-w-0 flex-1 rounded-xl border px-3 py-1.5 text-base font-semibold focus:outline-none disabled:opacity-50 ${
                                         missingLoc
                                           ? "border-amber-500 bg-amber-50 text-amber-900"
                                           : "border-slate-300 bg-white text-slate-900 focus:border-blue-600"
@@ -1491,8 +1508,9 @@ export function HkDailyInput({
                                     </select>
                                     <button
                                       type="button"
+                                      disabled={!dayCanInput}
                                       onClick={() => setMultiLocCode(multiOpen ? null : item.item_code)}
-                                      className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-bold ${
+                                      className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-bold disabled:opacity-50 ${
                                         multiOpen
                                           ? "border-navy-800 bg-navy-800 text-white"
                                           : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
@@ -1511,8 +1529,9 @@ export function HkDailyInput({
                                             <button
                                               key={loc}
                                               type="button"
+                                              disabled={!dayCanInput}
                                               onClick={() => toggleDraftLocation(item.item_code, loc)}
-                                              className={`rounded-full border px-3 py-1.5 text-sm font-semibold ${
+                                              className={`rounded-full border px-3 py-1.5 text-sm font-semibold disabled:opacity-50 ${
                                                 active
                                                   ? "border-navy-800 bg-navy-800 text-white"
                                                   : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
@@ -1526,9 +1545,10 @@ export function HkDailyInput({
                                       <input
                                         type="text"
                                         value={d.customLocation}
+                                        disabled={!dayCanInput}
                                         onChange={(e) => patchDraft(item.item_code, { customLocation: e.target.value })}
                                         placeholder="Ketik lokasi lain (opsional)"
-                                        className="mt-2.5 min-h-10 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-base focus:border-blue-600 focus:outline-none"
+                                        className="mt-2.5 min-h-10 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-base focus:border-blue-600 focus:outline-none disabled:opacity-50"
                                       />
                                     </div>
                                   )}
@@ -1557,6 +1577,7 @@ export function HkDailyInput({
                                   type="text"
                                   maxLength={200}
                                   value={d.note}
+                                  disabled={!dayCanInput}
                                   onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
                                   placeholder="Catatan..."
                                   aria-label={`Catatan ${item.item_name}`}
@@ -1671,6 +1692,7 @@ export function HkDailyInput({
                                 min="0"
                                 step="any"
                                 value={d.qtyIn}
+                                disabled={!dayCanInput}
                                 onChange={(e) => patchDraft(item.item_code, { qtyIn: e.target.value })}
                                 onFocus={(e) => e.currentTarget.select()}
                                 onWheel={(e) => e.currentTarget.blur()}
@@ -1686,6 +1708,7 @@ export function HkDailyInput({
                                 min="0"
                                 step="any"
                                 value={d.qtyOut}
+                                disabled={!dayCanInput}
                                 onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
                                 onFocus={(e) => e.currentTarget.select()}
                                 onWheel={(e) => e.currentTarget.blur()}
@@ -1707,8 +1730,9 @@ export function HkDailyInput({
                                     <button
                                       key={loc}
                                       type="button"
+                                      disabled={!dayCanInput}
                                       onClick={() => toggleDraftLocation(item.item_code, loc)}
-                                      className={`min-h-10 rounded-full border px-3.5 py-1.5 text-sm font-semibold ${
+                                      className={`min-h-10 rounded-full border px-3.5 py-1.5 text-sm font-semibold disabled:opacity-50 ${
                                         active
                                           ? "border-navy-800 bg-navy-800 text-white"
                                           : "border-slate-300 bg-slate-50 text-slate-700"
@@ -1722,9 +1746,10 @@ export function HkDailyInput({
                               <input
                                 type="text"
                                 value={d.customLocation}
+                                disabled={!dayCanInput}
                                 onChange={(e) => patchDraft(item.item_code, { customLocation: e.target.value })}
                                 placeholder="Lokasi lain (opsional)"
-                                className="mt-2.5 min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-base"
+                                className="mt-2.5 min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-base disabled:opacity-50"
                               />
                             </div>
                           )}
@@ -1734,6 +1759,7 @@ export function HkDailyInput({
                               type="text"
                               maxLength={200}
                               value={d.note}
+                              disabled={!dayCanInput}
                               onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
                               placeholder="Catatan transaksi (opsional)..."
                               aria-label={`Catatan ${item.item_name}`}
@@ -1900,7 +1926,7 @@ export function HkDailyInput({
                 )}
                 <button
                   type="button"
-                  disabled={pending || !webMeta.schemaReady || (filledEntries.length === 0 && invalidNegativeInputs.length === 0)}
+                  disabled={pending || !webMeta.schemaReady || !dayCanInput || (filledEntries.length === 0 && invalidNegativeInputs.length === 0)}
                   onClick={() => handleSaveAll(false)}
                   className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-6 py-2.5 text-lg font-bold text-white hover:bg-navy-900 disabled:opacity-50"
                 >

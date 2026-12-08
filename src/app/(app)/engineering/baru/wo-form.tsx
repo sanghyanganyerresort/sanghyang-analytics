@@ -2,11 +2,38 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, Plus, Trash2 } from "lucide-react";
 import { createEngJob } from "@/lib/actions/engineering";
-import { DEPARTMENTS, ENGINEERING_JOBS_HREF, formatTanggal, woDueDate, type Classification } from "@/lib/engineering/model";
+import {
+  DEPARTMENTS,
+  DEPT_OTHER_MAX_LEN,
+  ENGINEERING_JOBS_HREF,
+  formatTanggal,
+  lineTotal,
+  parseLocalNumber,
+  WO_DESC_MAX_LEN,
+  WO_MAX_LINES,
+  WO_UNIT_MAX_LEN,
+  woDueDate,
+  type Classification,
+} from "@/lib/engineering/model";
+import { formatRp } from "@/lib/format-currency";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
+
+type WoRow = { key: number; description: string; quantity: string; unit: string; unitPrice: string };
+let nextRowKey = 1;
+const newWoRow = (): WoRow => ({ key: nextRowKey++, description: "", quantity: "", unit: "", unitPrice: "" });
+
+const CELL = "min-h-10 w-full rounded-lg border border-cream-300 bg-white px-2.5 text-sm text-navy-900 outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-100";
+
+function woRowAmount(r: WoRow): number | null {
+  const qty = parseLocalNumber(r.quantity);
+  if (qty === null || qty <= 0) return null;
+  const price = r.unitPrice.trim() === "" ? 0 : parseLocalNumber(r.unitPrice);
+  if (price === null || price < 0) return null;
+  return lineTotal({ quantity: qty, unitPrice: price });
+}
 
 export function WoForm({ today }: { today: string }) {
   const router = useRouter();
@@ -14,14 +41,22 @@ export function WoForm({ today }: { today: string }) {
   const [error, setError] = useState<string | null>(null);
   const [jobDate, setJobDate] = useState(today);
   const [department, setDepartment] = useState("");
+  const [departmentOther, setDepartmentOther] = useState("");
   const [location, setLocation] = useState("");
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
+  const [rows, setRows] = useState<WoRow[]>(() => [newWoRow()]);
   const [classification, setClassification] = useState<Classification | "">("");
   const [requestedBy, setRequestedBy] = useState("");
 
+  const updateRow = (key: number, patch: Partial<WoRow>) =>
+    setRows((all) => all.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+
+  const grandTotal = rows.reduce((sum, r) => sum + (woRowAmount(r) ?? 0), 0);
+
   const missing = [
     !department && "departemen",
+    department === "OTHER" && !departmentOther.trim() && "keterangan departemen lain",
     !jobDate && "tanggal",
     !location.trim() && "lokasi",
     !title.trim() && "masalah",
@@ -38,9 +73,43 @@ export function WoForm({ today }: { today: string }) {
       setError("Tanggal WO tidak boleh melebihi hari ini.");
       return;
     }
+    const lines: { description: string; quantity: number; unit: string; unitPrice: number }[] = [];
+    for (const [i, r] of rows.entries()) {
+      const blank = !r.description.trim() && !r.quantity.trim() && !r.unit.trim() && !r.unitPrice.trim();
+      if (blank) continue;
+      const quantity = parseLocalNumber(r.quantity);
+      const unitPrice = r.unitPrice.trim() === "" ? 0 : parseLocalNumber(r.unitPrice);
+      if (!r.description.trim() || !r.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
+        setError(`Rincian barang baris ${i + 1}: isi nama barang, qty (> 0), satuan, dan unit price (angka saja, boleh 0).`);
+        return;
+      }
+      if (r.description.trim().length > WO_DESC_MAX_LEN) {
+        setError(`Rincian barang baris ${i + 1}: nama barang maksimal ${WO_DESC_MAX_LEN} karakter.`);
+        return;
+      }
+      if (r.unit.trim().length > WO_UNIT_MAX_LEN) {
+        setError(`Rincian barang baris ${i + 1}: satuan maksimal ${WO_UNIT_MAX_LEN} karakter.`);
+        return;
+      }
+      lines.push({ description: r.description.trim(), quantity, unit: r.unit.trim(), unitPrice });
+    }
+    if (lines.length > WO_MAX_LINES) {
+      setError(`Rincian barang maksimal ${WO_MAX_LINES} baris.`);
+      return;
+    }
     setError(null);
     startTransition(async () => {
-      const res = await createEngJob("wo", { jobDate, department, location, title, details, classification, requestedBy });
+      const res = await createEngJob("wo", {
+        jobDate,
+        department,
+        departmentOther: department === "OTHER" ? departmentOther.trim() : "",
+        location,
+        title,
+        details,
+        classification,
+        requestedBy,
+        ...(lines.length > 0 ? { lines } : {}),
+      });
       if (!res.ok) {
         setError(res.error);
         return;
@@ -67,6 +136,18 @@ export function WoForm({ today }: { today: string }) {
             </label>
           ))}
         </div>
+        {department === "OTHER" && (
+          <label className="mt-3 block">
+            <span className={FIELD_LABEL}>Keterangan departemen lain</span>
+            <input
+              value={departmentOther}
+              onChange={(e) => setDepartmentOther(e.target.value)}
+              maxLength={DEPT_OTHER_MAX_LEN}
+              placeholder="Contoh: Kantor, Accounting, Security, Area Kolam"
+              className={cn(INPUT, "mt-1.5")}
+            />
+          </label>
+        )}
       </fieldset>
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -110,6 +191,104 @@ export function WoForm({ today }: { today: string }) {
           className={cn(TEXTAREA, "mt-1.5")}
         />
       </label>
+
+      <section className="space-y-2.5" aria-labelledby="wo-items-heading">
+        <div>
+          <h2 id="wo-items-heading" className={FIELD_LABEL}>
+            Rincian barang / kebutuhan <span className="font-normal text-navy-400">(boleh dikosongkan)</span>
+          </h2>
+          <p className="mt-0.5 text-sm text-navy-500">Isi jika barang atau perkiraan harganya sudah diketahui. Unit price boleh 0.</p>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-cream-200 bg-cream-50/60 p-2.5">
+          <table className="w-full min-w-[680px] border-separate border-spacing-y-1.5 text-left text-sm">
+            <thead>
+              <tr className="text-xs font-semibold text-navy-500">
+                <th className="w-8 px-1 text-center">No</th>
+                <th className="px-1">Nama barang</th>
+                <th className="w-24 px-1 text-right">Qty</th>
+                <th className="w-28 px-1">Satuan</th>
+                <th className="w-36 px-1 text-right">Unit price (Rp)</th>
+                <th className="w-36 px-1 text-right">Total (Rp)</th>
+                <th className="w-10 px-1">
+                  <span className="sr-only">Hapus</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => {
+                const amount = woRowAmount(r);
+                return (
+                  <tr key={r.key}>
+                    <td className="px-1 text-center tabular-nums text-navy-500">{ri + 1}</td>
+                    <td className="px-1">
+                      <input
+                        aria-label={`Nama barang baris ${ri + 1}`}
+                        value={r.description}
+                        onChange={(e) => updateRow(r.key, { description: e.target.value })}
+                        maxLength={WO_DESC_MAX_LEN}
+                        placeholder="Contoh: Lampu LED 12W"
+                        className={CELL}
+                      />
+                    </td>
+                    <td className="px-1">
+                      <input
+                        aria-label={`Qty baris ${ri + 1}`}
+                        inputMode="decimal"
+                        value={r.quantity}
+                        onChange={(e) => updateRow(r.key, { quantity: e.target.value })}
+                        placeholder="0"
+                        className={cn(CELL, "text-right tabular-nums")}
+                      />
+                    </td>
+                    <td className="px-1">
+                      <input
+                        aria-label={`Satuan baris ${ri + 1}`}
+                        value={r.unit}
+                        onChange={(e) => updateRow(r.key, { unit: e.target.value })}
+                        maxLength={WO_UNIT_MAX_LEN}
+                        placeholder="pcs"
+                        className={CELL}
+                      />
+                    </td>
+                    <td className="px-1">
+                      <input
+                        aria-label={`Unit price baris ${ri + 1}`}
+                        inputMode="numeric"
+                        value={r.unitPrice}
+                        onChange={(e) => updateRow(r.key, { unitPrice: e.target.value })}
+                        placeholder="0"
+                        className={cn(CELL, "text-right tabular-nums")}
+                      />
+                    </td>
+                    <td className="px-1 text-right font-semibold tabular-nums text-navy-900">{amount === null ? "-" : formatRp(amount)}</td>
+                    <td className="px-1 text-center">
+                      {rows.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Hapus baris ${ri + 1}`}
+                          onClick={() => setRows((all) => all.filter((x) => x.key !== r.key))}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-navy-500 hover:bg-red-50 hover:text-red-700"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-cream-200 px-1 pt-2.5">
+            <button type="button" onClick={() => setRows((all) => [...all, newWoRow()])} className={BTN_LIGHT}>
+              <Plus className="h-4 w-4" aria-hidden />
+              Tambah barang
+            </button>
+            <p className="text-base text-navy-700">
+              Total keseluruhan: <strong className="tabular-nums text-navy-900">{formatRp(grandTotal)}</strong>
+            </p>
+          </div>
+        </div>
+      </section>
 
       <fieldset>
         <legend className={FIELD_LABEL}>Klasifikasi</legend>
@@ -175,3 +354,4 @@ export function WoForm({ today }: { today: string }) {
     </form>
   );
 }
+

@@ -19,7 +19,7 @@ import { HkDailyInput } from "./hk-daily-input";
 import { DataTable } from "@/components/ui/data-table";
 
 const qty = (n: number | null) =>
-  n === null ? "-" : n.toLocaleString("id-ID", { maximumFractionDigits: 2 });
+  n === null ? "-" : n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
 const rp = (n: number | null) => (n === null ? "-" : formatRp(Math.round(n)));
 const MONTHS = [
   "Januari",
@@ -80,21 +80,21 @@ export function HkSection({
   todayIso?: string;
   canEdit?: boolean;
   readOnly?: boolean;
-  /** Engineering tab only, for accounts with Engineering access: WO/RAB list shown first (owner, 7 Dec 2026). */
+  /** Engineering tab only, for accounts with Engineering access: WO/RAB list right after Input Harian (owner, 8 Dec 2026). */
   engineering?: EngineeringJobsData;
 }) {
   const showWebInput = enableWebInput && !readOnly;
   const hasWebMode = enableWebInput || Boolean(webMeta);
   const VIEWS: { id: View; label: string }[] = [
-    ...(engineering ? [{ id: "jobs" as const, label: "Pekerjaan" }] : []),
     ...(showWebInput ?
       [{ id: "input" as const, label: "Input Harian" }]
     : []),
+    ...(engineering ? [{ id: "jobs" as const, label: "Pekerjaan" }] : []),
     { id: "hk", label: "Ringkasan" },
     { id: "pemakaian", label: "Pemakaian" },
     { id: "stock", label: "Stok Terakhir" },
   ];
-  const [view, setView] = useState<View>(engineering ? "jobs" : showWebInput ? "input" : "hk");
+  const [view, setView] = useState<View>(showWebInput ? "input" : engineering ? "jobs" : "hk");
   const activeView: View = !showWebInput && view === "input" ? "hk" : view;
   const jobsView = activeView === "jobs";
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
@@ -435,11 +435,12 @@ function Stock({
 }) {
   const [search, setSearch] = useState("");
   const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter(
-      (i) =>
-        !q || i.item_name.toLowerCase().includes(q) || i.item_code.toLowerCase().includes(q),
-    );
+    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return items.filter((i) => {
+      if (tokens.length === 0) return true;
+      const hay = `${i.item_name} ${i.item_code}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
   }, [items, search]);
 
   function handleDownloadCsv() {
@@ -491,7 +492,6 @@ function Stock({
         rowKey={(i) => i.item_code}
         rank
         empty="Tidak ada barang yang cocok."
-        initialSort={{ key: "value", dir: "desc" }}
         columns={[
           {
             key: "name",

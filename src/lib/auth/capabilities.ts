@@ -45,10 +45,10 @@ const READ_ONLY_ALLOWED_POST_PATHS: ReadonlySet<string> = new Set([
   "/api/market-intelligence/export-pdf",
 ]);
 
-export type DataSheetStockStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro";
+export type DataSheetStockStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro" | "security" | "spa" | "banquet" | "laundry";
 export type DataSheetTabId = DataSheetStockStore | "dml";
 
-export const ALL_DATA_SHEET_STOCK_STORES: readonly DataSheetStockStore[] = ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"] as const;
+export const ALL_DATA_SHEET_STOCK_STORES: readonly DataSheetStockStore[] = ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"] as const;
 export const ALL_DATA_SHEET_TABS: readonly DataSheetTabId[] = [...ALL_DATA_SHEET_STOCK_STORES, "dml"] as const;
 
 /** Pemetaan pembatasan tab `/data-sheets` per username operasional (mis. Devita khusus HK & Engineering). */

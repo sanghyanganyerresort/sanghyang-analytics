@@ -21,6 +21,7 @@ import {
   BAPP_UNIT_MAX_LEN,
   bappDefaultPph23,
   bappPayment,
+  defaultBappManagerTitle,
   lineTotal,
   MR_DESC_MAX_LEN,
   MR_MAX_LINES,
@@ -59,7 +60,7 @@ export type MrPrep = MrSuggestedPrep;
 /** Bahan formulir BAPP yang disiapkan server: rincian SPK, barang dari MR dan gudang, dan penanda tangan terakhir. */
 export type BappPrep = {
   hasSpk: boolean;
-  spkNumber: string | null;
+  spkNumbers: string[];
   spkDate: string | null;
   latestMrDate: string | null;
   workTitle: string;
@@ -202,7 +203,7 @@ export function JobActions({
       )}
       {actions.includes("create_spk") && (
         <button type="button" onClick={() => switchPanel("create_spk")} className={cn(BTN_LIGHT, "w-full")}>
-          Buat SPK (vendor)
+          {job.kind === "rab" && job.hasSpk ? "Tambah SPK (vendor)" : "Buat SPK (vendor)"}
         </button>
       )}
       {actions.includes("create_bapp") && (
@@ -387,7 +388,7 @@ function MrForm({
         <p className={FIELD_LABEL}>Barang yang diminta</p>
         {prep && prep.lines.length > 0 && (
           <p className="text-sm text-navy-600">
-            Material dari RAB sudah masuk. Periksa jumlah lalu simpan.
+            Material dari {job.kind === "rab" ? "RAB" : "WO"} sudah masuk. Periksa jumlah lalu simpan.
             {prep.truncatedCount > 0 ? ` Sisa ${prep.truncatedCount} baris lainnya dapat dibuatkan MR berikutnya (batas ${MR_MAX_LINES} baris per MR).` : ""}
           </p>
         )}
@@ -616,7 +617,7 @@ function BappForm({
     checkerName: s.checker_name ?? "",
     checkerTitle: s.checker_title ?? "Chief Engineering",
     managerName: s.manager_name ?? "",
-    managerTitle: s.manager_title ?? (prep.departmentLabel && prep.departmentLabel !== "Other" ? `${prep.departmentLabel} Manager` : "Manager"),
+    managerTitle: s.manager_title ?? defaultBappManagerTitle(prep.departmentLabel),
   });
   const [before, setBefore] = useState<File | null>(null);
   const [after, setAfter] = useState<File | null>(null);
@@ -719,7 +720,11 @@ function BappForm({
         <p className={FIELD_LABEL}>Rincian biaya</p>
         {prep.hasSpk ? (
           <div className="rounded-xl border border-cream-200 bg-white p-3">
-            <p className="text-sm text-navy-600">Diambil dari SPK {prep.spkNumber}, tidak perlu diketik ulang.</p>
+            <p className="text-sm text-navy-600">
+              {prep.spkNumbers.length > 1
+                ? `Diambil dari ${prep.spkNumbers.length} SPK (${prep.spkNumbers.join(", ")}), tidak perlu diketik ulang.`
+                : `Diambil dari SPK ${prep.spkNumbers[0] ?? ""}, tidak perlu diketik ulang.`}
+            </p>
             <ul className="mt-2 divide-y divide-cream-200 text-sm">
               {prep.spkLines.map((l, i) => (
                 <li key={i} className="flex justify-between gap-3 py-1.5">

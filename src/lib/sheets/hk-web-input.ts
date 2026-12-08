@@ -17,10 +17,10 @@ export interface HkStockItemSummary {
   stock_value: number | null;
 }
 
-/** Kode divisi gudang dan outlet yang memakai sistem input stok web (outlet sejak 3 Des 2026, migrasi 0096). */
-export type WebStockStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro";
+/** Kode divisi gudang dan outlet yang memakai sistem input stok web (outlet sejak 3 Des 2026, migrasi 0096; Security, Spa, Banquet, Laundry sejak 8 Des 2026 dari PDF stok pemilik, migrasi 0110). */
+export type WebStockStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro" | "security" | "spa" | "banquet" | "laundry";
 
-export const WEB_STOCK_STORES: readonly WebStockStore[] = ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"] as const;
+export const WEB_STOCK_STORES: readonly WebStockStore[] = ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"] as const;
 
 export function isWebStockStore(value: string): value is WebStockStore {
   return (WEB_STOCK_STORES as readonly string[]).includes(value);
@@ -85,6 +85,10 @@ export const STORE_WEB_LOCATIONS: Record<WebStockStore, readonly string[]> = {
   bistro: ["Pemakaian", "Transfer"],
   bar: ["Terjual botol", "Terjual mixing", "Transfer"],
   dbc: ["Terjual botol", "Terjual mixing", "Transfer"],
+  security: ["Pemakaian"],
+  spa: ["Pemakaian", "Tamu Spa"],
+  banquet: ["Pemakaian", "Acara"],
+  laundry: ["Pemakaian"],
 };
 
 /** Alias daftar lokasi Housekeeping untuk menjaga kompatibilitas pemanggil lama. */
@@ -105,6 +109,10 @@ const STORE_CODE_PREFIX: Record<WebStockStore, string> = {
   bar: "BRW",
   dbc: "DCW",
   bistro: "BSW",
+  security: "SCW",
+  spa: "SPW",
+  banquet: "BQW",
+  laundry: "LDW",
 };
 
 export function storeItemCodePrefix(store: WebStockStore): string {
@@ -122,6 +130,10 @@ const STORE_DISPLAY_LABEL: Record<WebStockStore, string> = {
   bar: "Bar",
   dbc: "DBC",
   bistro: "Bistro",
+  security: "Security",
+  spa: "Spa",
+  banquet: "Banquet",
+  laundry: "Laundry",
 };
 
 export function storeDisplayName(store: WebStockStore): string {
@@ -283,6 +295,20 @@ export function computeStockPeriodWindow(
     editMaxDate: inputMaxDate,
     defaultDate: inputMaxDate,
   };
+}
+
+/**
+ * Tanggal yang boleh dibuka di lembar harian vs tanggal yang boleh diisi. Tanggal lama di bulan itu tetap bisa dibuka
+ * untuk dilihat (pemilik 8 Des 2026); aturan backdate 3 hari hanya membatasi pengisian.
+ */
+export function stockDayView(
+  win: StockPeriodWindow,
+  date: string,
+): { viewMinDate: string; viewMaxDate: string; canInput: boolean } {
+  const viewMinDate = win.monthStart;
+  const viewMaxDate = win.inputMaxDate ?? (win.isFutureMonth ? win.monthStart : win.monthEnd);
+  const canInput = Boolean(win.inputMinDate && win.inputMaxDate && date >= win.inputMinDate && date <= win.inputMaxDate);
+  return { viewMinDate, viewMaxDate, canInput };
 }
 
 /** Memvalidasi apakah tanggal input masuk/keluar harian berada di dalam jendela masa tenggang 3 hari WIB. */
@@ -630,12 +656,17 @@ export function paginateItems<T>(
   };
 }
 
-/** Mengurutkan daftar barang input harian: barang berstok (> 0) di atas urut A-Z, lalu stok <= 0 urut A-Z. */
-export function sortHkItemsForInput<T extends { item_name: string; stock_akhir: number | null }>(items: readonly T[]): T[] {
+/**
+ * Mengurutkan daftar barang mengikuti nomor baris daftar stok pemilik (urutan lembar opname / PDF), supaya pemilik
+ * bisa mencocokkan baris demi baris dengan kertasnya (keputusan pemilik 8 Des 2026). Barang tanpa nomor baris di akhir, A-Z.
+ */
+export function sortHkItemsForInput<T extends { item_name: string; stock_akhir: number | null; row_no?: number | null }>(
+  items: readonly T[],
+): T[] {
   return [...items].sort((a, b) => {
-    const aHasStock = (a.stock_akhir ?? 0) > 0 ? 0 : 1;
-    const bHasStock = (b.stock_akhir ?? 0) > 0 ? 0 : 1;
-    if (aHasStock !== bHasStock) return aHasStock - bHasStock;
+    const aRow = a.row_no ?? Number.POSITIVE_INFINITY;
+    const bRow = b.row_no ?? Number.POSITIVE_INFINITY;
+    if (aRow !== bRow) return aRow - bRow;
     return a.item_name.localeCompare(b.item_name, "id");
   });
 }

@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { AlertCircle, Plus, Trash2 } from "lucide-react";
 import { createEngJob } from "@/lib/actions/engineering";
-import { DEPARTMENTS, ENGINEERING_JOBS_HREF, lineTotal, parseLocalNumber } from "@/lib/engineering/model";
+import { DEPARTMENTS, DEPT_OTHER_MAX_LEN, ENGINEERING_JOBS_HREF, lineTotal, parseLocalNumber } from "@/lib/engineering/model";
 import { formatRp } from "@/lib/format-currency";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
@@ -32,6 +32,7 @@ export function RabForm({ today }: { today: string }) {
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [department, setDepartment] = useState("");
+  const [departmentOther, setDepartmentOther] = useState("");
   const [drawingCode, setDrawingCode] = useState("");
   const [dimension, setDimension] = useState("");
   const [location, setLocation] = useState("");
@@ -50,6 +51,7 @@ export function RabForm({ today }: { today: string }) {
   function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) return setError("Isi nama pekerjaan.");
+    if (department === "OTHER" && !departmentOther.trim()) return setError("Isi keterangan departemen lain.");
     if (!location.trim()) return setError("Isi lokasi pekerjaan.");
     if (!jobDate) return setError("Isi tanggal RAB.");
     if (jobDate > today) return setError("Tanggal RAB tidak boleh melebihi hari ini.");
@@ -81,7 +83,18 @@ export function RabForm({ today }: { today: string }) {
     if (lines.length > 200) return setError("Jumlah baris RAB maksimal 200 baris.");
     setError(null);
     startTransition(async () => {
-      const res = await createEngJob("rab", { title, department, drawingCode, dimension, location, jobDate, dueDate, details, lines });
+      const res = await createEngJob("rab", {
+        title,
+        department,
+        departmentOther: department === "OTHER" ? departmentOther.trim() : "",
+        drawingCode,
+        dimension,
+        location,
+        jobDate,
+        dueDate,
+        details,
+        lines,
+      });
       if (!res.ok) {
         setError(res.error);
         return;
@@ -140,6 +153,18 @@ export function RabForm({ today }: { today: string }) {
             </select>
           </label>
         </div>
+        {department === "OTHER" && (
+          <label className="block">
+            <span className={FIELD_LABEL}>Keterangan departemen lain</span>
+            <input
+              value={departmentOther}
+              onChange={(e) => setDepartmentOther(e.target.value)}
+              maxLength={DEPT_OTHER_MAX_LEN}
+              placeholder="Contoh: Kantor, Accounting, Security, Area Kolam"
+              className={cn(INPUT, "mt-1.5")}
+            />
+          </label>
+        )}
       </section>
 
       {sections.map((s, si) => (

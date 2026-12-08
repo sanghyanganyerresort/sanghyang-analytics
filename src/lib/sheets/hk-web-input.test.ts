@@ -18,6 +18,7 @@ import {
   previousMonthEndLabel,
   shiftDateWithinMonth,
   sortHkItemsForInput,
+  stockDayView,
   STOCK_BACKDATE_GRACE_DAYS,
   storeDisplayName,
   storeItemCodePrefix,
@@ -154,14 +155,23 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(suggestNextWebMonth([], "2026-12-03")).toBeNull();
   });
 
-  it("mengurutkan barang berstok (> 0) di atas urut A-Z, lalu barang bersisa 0 urut A-Z", () => {
+  it("mengurutkan barang menurut nomor baris daftar stok pemilik (urutan PDF), termasuk barang bersisa 0", () => {
     const sorted = sortHkItemsForInput([
-      { item_name: "Sabun", stock_akhir: 0 },
-      { item_name: "Dental Kit", stock_akhir: 12 },
-      { item_name: "Air Mineral", stock_akhir: 5 },
-      { item_name: "Amplop", stock_akhir: null },
+      { item_name: "Sabun", stock_akhir: 0, row_no: 3 },
+      { item_name: "Dental Kit", stock_akhir: 12, row_no: 1 },
+      { item_name: "Air Mineral", stock_akhir: 5, row_no: 4 },
+      { item_name: "Amplop", stock_akhir: null, row_no: 2 },
     ]);
-    expect(sorted.map((x) => x.item_name)).toEqual(["Air Mineral", "Dental Kit", "Amplop", "Sabun"]);
+    expect(sorted.map((x) => x.item_name)).toEqual(["Dental Kit", "Amplop", "Sabun", "Air Mineral"]);
+  });
+
+  it("barang tanpa nomor baris ditaruh sesudah barang bernomor, urut A-Z", () => {
+    const sorted = sortHkItemsForInput([
+      { item_name: "Zeta", stock_akhir: 1, row_no: null },
+      { item_name: "Beta", stock_akhir: 0, row_no: 2 },
+      { item_name: "Alfa", stock_akhir: 4 },
+    ]);
+    expect(sorted.map((x) => x.item_name)).toEqual(["Beta", "Alfa", "Zeta"]);
   });
 
   it("menghitung label akhir bulan sebelumnya, geser tanggal dalam bulan, dan halaman 50 item", () => {
@@ -588,5 +598,19 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
       inputMaxDate: null,
     });
     expect(validateStockPeriodNotLocked("2027-01-01", "2026-12-03")).toMatch(/belum memasuki bulan berjalan/i);
+  });
+});
+
+describe("stockDayView: buka tanggal lama untuk dilihat, input tetap 3 hari", () => {
+  it("bulan berjalan: navigasi dari tanggal 1 sampai hari ini, input hanya hari ini - 3 hari", () => {
+    const win = computeStockPeriodWindow("2026-12-01", "2026-12-08");
+    expect(stockDayView(win, "2026-12-02")).toEqual({ viewMinDate: "2026-12-01", viewMaxDate: "2026-12-08", canInput: false });
+    expect(stockDayView(win, "2026-12-05").canInput).toBe(true);
+    expect(stockDayView(win, "2026-12-08").canInput).toBe(true);
+  });
+
+  it("bulan terkunci: semua tanggal bulan itu bisa dibuka, tidak ada yang bisa diisi", () => {
+    const win = computeStockPeriodWindow("2026-11-01", "2026-12-08");
+    expect(stockDayView(win, "2026-11-15")).toEqual({ viewMinDate: "2026-11-01", viewMaxDate: "2026-11-30", canInput: false });
   });
 });

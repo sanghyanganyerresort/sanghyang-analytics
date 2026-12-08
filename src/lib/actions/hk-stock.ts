@@ -102,7 +102,7 @@ function translateRpcError(message: string): string {
   if (/MOVEMENT_NOT_FOUND/.test(message)) return "Catatan transaksi tidak ditemukan atau sudah dihapus.";
   if (/CROSS_MONTH_EDIT_NOT_ALLOWED/.test(message)) return "Tanggal edit harus tetap berada di bulan yang sama.";
   if (/INVALID_STORE|sheet_hk_months_store_check|sheet_hk_deleted_items_store_check|sheet_audit_logs_store_check/i.test(message)) {
-    return "Divisi stok belum didukung oleh skema database saat ini. Pastikan migrasi 0096_daily_inventory_outlet_stores.sql sudah diterapkan.";
+    return "Divisi stok belum didukung oleh skema database saat ini. Pastikan migrasi 0096_daily_inventory_outlet_stores.sql dan 0110_inventory_pdf_divisions.sql sudah diterapkan.";
   }
   if (/PGRST202|42883|could not find the function|does not exist/i.test(message)) {
     return "Migrasi database terbaru (0092_sheet_audit_logs_and_guards.sql) belum terpasang. Terapkan migrasi terlebih dahulu agar pencatatan log permanen aktif.";

@@ -24,7 +24,7 @@ export interface SourceSyncResult {
 }
 
 /** Gudang yang mendukung pengelolaan input langsung di aplikasi web (bulan mode 'web' dilindungi dari timpaan tarikan Google Sheet). */
-export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set(["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"]);
+export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set(["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"]);
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -766,6 +766,20 @@ export async function syncDmlFromSheet(admin: Admin, propertyId: string, fileId:
 }
 
 /**
+ * Pemilik (8 Des 2026): daftar barang dan stok semua bagian diisi ulang dari stok akhir November milik
+ * pemilik, lalu dikelola langsung di aplikasi. Tarikan Google Sheet untuk stok dimatikan supaya tidak
+ * menghidupkan lagi barang lama; DML tetap ditarik.
+ */
+const STOCK_SHEET_PULL_ENABLED = false;
+const STOCK_PULL_STOPPED_MESSAGE =
+  "Tarikan Google Sheet untuk stok sudah dihentikan; daftar barang dan stok dikelola langsung di aplikasi.";
+
+/** Sumber yang masih ditarik dari Google Sheet oleh jadwal mingguan dan tombol "Tarik Data Sekarang". */
+export function sheetPullSources(): typeof SHEET_SOURCES {
+  return STOCK_SHEET_PULL_ENABLED ? SHEET_SOURCES : SHEET_SOURCES.filter((s) => s.source === "dml");
+}
+
+/**
  * Menarik ulang 1 divisi gudang dari Google Sheet (hanya bulan arsip sheet seperti November,
  * tanpa pernah menimpa bulan mode web), lalu otomatis menyalin stok akhir ke stok awal bulan web berikutnya.
  */
@@ -773,9 +787,12 @@ export async function syncSingleStoreSheet(
   propertyId: string,
   store: StockStore,
 ): Promise<SourceSyncResult & { carryOver?: OpeningCarryOverSummary[] }> {
-  const admin = createAdminClient();
   const meta = SHEET_SOURCES.find((s) => s.source === store);
   const label = meta?.label ?? store.toUpperCase();
+  if (!STOCK_SHEET_PULL_ENABLED) {
+    return { source: store, label, status: "not_configured", message: STOCK_PULL_STOPPED_MESSAGE };
+  }
+  const admin = createAdminClient();
   const fileId = sheetFileId(store);
   if (!fileId) {
     return { source: store, label, status: "not_configured", message: "ID Google Sheet belum diisi di pengaturan server." };
@@ -814,7 +831,7 @@ export async function syncAllSheets(propertyId: string): Promise<SourceSyncResul
   const admin = createAdminClient();
   const results: SourceSyncResult[] = [];
   const ctx: PullContext = { today: new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10), priceRows: null };
-  for (const { source, label } of SHEET_SOURCES) {
+  for (const { source, label } of sheetPullSources()) {
     try {
       const fileId = sheetFileId(source);
       if (!fileId) {

@@ -466,7 +466,7 @@ describe("hk-stock server actions", () => {
       propertyId: "prop-1",
       username: "devita",
     });
-    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro"] as const) {
+    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"] as const) {
       const blocked = await openHkWebMonth("2026-12-01", outlet);
       expect(blocked.ok, outlet).toBe(false);
       if (!blocked.ok) expect(blocked.error).toMatch(/tidak memiliki izin/i);
@@ -482,6 +482,15 @@ describe("hk-stock server actions", () => {
     mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "INVALID_STORE" } });
     const missing0096 = await openHkWebMonth("2026-12-01", "kitchen");
     expect(missing0096.ok).toBe(false);
-    if (!missing0096.ok) expect(missing0096.error).toMatch(/0096_daily_inventory_outlet_stores\.sql/);
+    if (!missing0096.ok) {
+      expect(missing0096.error).toMatch(/0096_daily_inventory_outlet_stores\.sql/);
+      expect(missing0096.error).toMatch(/0110_inventory_pdf_divisions\.sql/);
+    }
+
+    for (const pdfStore of ["security", "spa", "banquet", "laundry"] as const) {
+      mocks.rpc.mockResolvedValueOnce({ data: { created: true, copied_items: 0, input_mode: "web" }, error: null });
+      const opened = await openHkWebMonth("2026-12-01", pdfStore);
+      expect(opened.ok, pdfStore).toBe(true);
+    }
   });
 });

@@ -54,6 +54,8 @@ export interface StoreTab {
   /** Stores sharing a group get one tab with a button per store (SG: Food, Bev). */
   group?: { id: string; label: string };
   parts?: StorePart[];
+  /** Omit the "Semua" button and open directly on the first part (Bistro: Food, Beverage like SG). */
+  hideAllPart?: boolean;
   /** Destinations were typed freely and may be combined ("kicen5,sg1"); outlet opnames are not. */
   freeTextDestinations?: boolean;
   items: HkItemRow[];
@@ -90,6 +92,7 @@ export function SheetsDashboardTabs({
   hkActiveMonth = null,
   hkWebMeta,
   hkAuditLogs,
+  hkParts,
   todayIso,
   stores = [],
   engineering,
@@ -116,6 +119,8 @@ export function SheetsDashboardTabs({
   hkActiveMonth?: string | null;
   hkWebMeta?: StoreWebMeta;
   hkAuditLogs?: SheetAuditLogsResult;
+  /** HK split by kind of item like the owner's PDF (Material, Engineering, Food, Beverage); absent when HK holds one kind. */
+  hkParts?: StorePart[];
   todayIso?: string;
   stores?: StoreTab[];
   /** WO/RAB list for the Engineering tab; absent for accounts without Engineering access. */
@@ -123,7 +128,7 @@ export function SheetsDashboardTabs({
 }) {
   const tabOf = (s: StoreTab) => s.group?.id ?? s.id;
   const tabs = [
-    ...(allowHk ? [{ id: "hk", label: "HK" }] : []),
+    ...(allowHk ? [{ id: "hk", label: "Housekeeping (HK)" }] : []),
     ...stores
       .filter((s, i) => stores.findIndex((x) => tabOf(x) === tabOf(s)) === i)
       .map((s) => ({ id: tabOf(s), label: s.group?.label ?? s.label })),
@@ -138,28 +143,26 @@ export function SheetsDashboardTabs({
   const [groupPick, setGroupPick] = useState<Record<string, string>>(
     initialStore?.group ? { [initialStore.group.id]: initialStore.id } : {},
   );
-  const basePart =
-    initialStore && initialPart && initialStore.parts?.some((p) => p.id === initialPart)
-      ? initialPart
-      : "";
+  const partsOf = (id: string) => (id === "hk" ? hkParts : stores.find((s) => s.id === id)?.parts);
+  const basePart = initialPart && partsOf(initialTab)?.some((p) => p.id === initialPart) ? initialPart : "";
   const basePartKey = `${initialTab}|${basePart}`;
   const [partState, setPartState] = useState<{ base: string; picks: Record<string, string> }>(() => ({
     base: basePartKey,
-    picks: initialStore && basePart ? { [initialStore.id]: basePart } : {},
+    picks: basePart ? { [initialTab]: basePart } : {},
   }));
   const activePartPicks =
     partState.base === basePartKey
       ? partState.picks
-      : initialStore && basePart
-        ? { [initialStore.id]: basePart }
+      : basePart
+        ? { [initialTab]: basePart }
         : {};
   const pickPart = (storeId: string, nextPartId: string) =>
     setPartState((cur) => {
       const basePicks =
         cur.base === basePartKey
           ? cur.picks
-          : initialStore && basePart
-            ? { [initialStore.id]: basePart }
+          : basePart
+            ? { [initialTab]: basePart }
             : {};
       return { base: basePartKey, picks: { ...basePicks, [storeId]: nextPartId } };
     });
@@ -170,16 +173,33 @@ export function SheetsDashboardTabs({
     groupStores.length > 0
       ? (groupStores.find((s) => s.id === groupPick[tab]) ?? groupStores[0])
       : stores.find((s) => s.id === tab);
-  const part = store?.parts?.find((p) => p.id === activePartPicks[store.id]);
+  const pickedPart = store?.parts?.find((p) => p.id === activePartPicks[store.id]);
+  const part = pickedPart ?? (store?.hideAllPart ? store.parts?.[0] : undefined);
+  const hkPart = tab === "hk" ? hkParts?.find((p) => p.id === activePartPicks.hk) : undefined;
   const subButtons: { id: string; label: string; active: boolean; pick: () => void }[] =
     groupStores.length > 0
       ? groupStores.map((s) => ({ id: s.id, label: s.label, active: s.id === store?.id, pick: () => setGroupPick((g) => ({ ...g, [tab]: s.id })) }))
       : store?.parts
         ? [
-            { id: "", label: "Semua", active: !part, pick: () => pickPart(store.id, "") },
+            ...(store.hideAllPart
+              ? []
+              : [{ id: "", label: "Semua", active: !part, pick: () => pickPart(store.id, "") }]),
             ...store.parts.map((p) => ({ id: p.id, label: p.label, active: p.id === part?.id, pick: () => pickPart(store.id, p.id) })),
           ]
-        : [];
+        : tab === "hk" && allowHk && hkParts
+          ? [
+              { id: "", label: "Semua", active: !hkPart, pick: () => pickPart("hk", "") },
+              ...hkParts.map((p) => ({ id: p.id, label: p.label, active: p.id === hkPart?.id, pick: () => pickPart("hk", p.id) })),
+            ]
+          : [];
+
+  const groupPartButtons: { id: string; label: string; active: boolean; pick: () => void }[] =
+    groupStores.length > 0 && store?.parts && store.parts.length > 0
+      ? [
+          { id: "", label: "Semua", active: !part, pick: () => pickPart(store.id, "") },
+          ...store.parts.map((p) => ({ id: p.id, label: p.label, active: p.id === part?.id, pick: () => pickPart(store.id, p.id) })),
+        ]
+      : [];
 
   return (
     <div className="space-y-4">
@@ -196,12 +216,30 @@ export function SheetsDashboardTabs({
           </button>
         ))}
       </div>
-      {subButtons.length > 0 && store && (
+      {subButtons.length > 0 && (store || tab === "hk") && (
         // Its own row under the tabs: beside them the SG Food / Bev choice was easy to miss (owner, 3 Dec 2026).
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-base font-semibold text-slate-700">Bagian {store.group?.label ?? store.label}:</span>
+          <span className="text-base font-semibold text-slate-700">Bagian {store ? (store.group?.label ?? store.label) : "Housekeeping (HK)"}:</span>
           <div className="inline-flex flex-wrap gap-1 rounded-xl border-2 border-navy-800/20 bg-white p-1.5">
             {subButtons.map((b) => (
+              <button
+                key={b.id || "semua"}
+                type="button"
+                onClick={b.pick}
+                aria-pressed={b.active}
+                className={`rounded-lg px-5 py-2.5 text-base font-bold transition ${b.active ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {groupPartButtons.length > 0 && store && (
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-base font-semibold text-slate-700">Jenis {store.label}:</span>
+          <div className="inline-flex flex-wrap gap-1 rounded-xl border-2 border-navy-800/20 bg-white p-1.5">
+            {groupPartButtons.map((b) => (
               <button
                 key={b.id || "semua"}
                 type="button"
@@ -232,7 +270,9 @@ export function SheetsDashboardTabs({
       ) : store ? (
         store.items.length === 0 && !store.webMeta && !(store.id === "eng" && engineering) ? (
           <p className="rounded-xl border border-slate-200 bg-white p-6 text-base text-slate-600">
-            {canEdit && !readOnly ? "Belum ada data. Tekan Tarik Data Sekarang." : "Belum ada data stok untuk divisi ini."}
+            {canEdit && !readOnly
+              ? "Belum ada data stok untuk divisi ini. Daftar barang dan stok dikelola langsung di aplikasi (tarikan Google Sheet untuk stok sudah dihentikan)."
+              : "Belum ada data stok untuk divisi ini."}
           </p>
         ) : (
           <HkSection
@@ -267,10 +307,14 @@ export function SheetsDashboardTabs({
         )
       ) : allowHk ? (
         <HkSection
+          key="hk"
           store="hk"
-          items={hkItems}
-          movements={hkMovements}
-          usage={hkUsageGroups}
+          items={hkPart?.items ?? hkItems}
+          movements={hkPart?.movements ?? hkMovements}
+          usage={hkPart?.usage ?? hkUsageGroups}
+          partId={hkPart?.id}
+          short={hkPart ? `Housekeeping ${hkPart.label}` : "Housekeeping (HK)"}
+          title={hkPart ? `Housekeeping (HK) · ${hkPart.label}` : "Housekeeping (HK)"}
           syncedAt={synced("hk")}
           months={hkMonths}
           activeMonth={hkActiveMonth}

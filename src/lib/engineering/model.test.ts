@@ -6,6 +6,8 @@ import {
   bappPayment,
   buildBappSuggestedLines,
   buildMrSuggestedLines,
+  defaultBappManagerTitle,
+  departmentLabel,
   dueText,
   engineeringErrorMessage,
   formatTanggal,
@@ -288,5 +290,77 @@ describe("Engineering di dalam Daily Inventory (pemilik, 7 Des 2026)", () => {
     expect(jobNumberFromNote(" RAB/2026/12/0012 ")).toBe("RAB/2026/12/0012");
     expect(jobNumberFromNote("ganti lampu kamar 201")).toBeNull();
     expect(jobNumberFromNote(null)).toBeNull();
+  });
+});
+
+describe("format Work Order baru dan keterangan Other (pemilik, 7 Des 2026)", () => {
+  it("departmentLabel menampilkan keterangan saat Other dan mengabaikan keterangan pada departemen lain", () => {
+    expect(departmentLabel("OTHER", "Accounting")).toBe("Other — Accounting");
+    expect(departmentLabel("OTHER", "   ")).toBe("Other");
+    expect(departmentLabel("OTHER", null)).toBe("Other");
+    expect(departmentLabel("ROOM", "Accounting")).toBe("Room");
+  });
+
+  it("defaultBappManagerTitle membuang awalan Other — agar jabatan BAPP tidak menjadi Other — Accounting Manager", () => {
+    expect(defaultBappManagerTitle(departmentLabel("OTHER", "Accounting"))).toBe("Accounting Manager");
+    expect(defaultBappManagerTitle(departmentLabel("OTHER", null))).toBe("Manager");
+    expect(defaultBappManagerTitle(departmentLabel("SPA"))).toBe("SPA Manager");
+    expect(defaultBappManagerTitle("-")).toBe("Manager");
+    expect(defaultBappManagerTitle(null)).toBe("Manager");
+  });
+
+  it("buildMrSuggestedLines menerima baris barang WO (quantity) selain baris RAB (volume)", () => {
+    const prep = buildMrSuggestedLines([
+      { description: "Lampu LED 12W", quantity: 4, unit: "pcs" },
+      { description: "Kabel NYM 2x1.5", quantity: 15, unit: "meter" },
+    ]);
+    expect(prep).toEqual({
+      lines: [
+        { description: "Lampu LED 12W", quantity: 4, unit: "pcs" },
+        { description: "Kabel NYM 2x1.5", quantity: 15, unit: "meter" },
+      ],
+      truncatedCount: 0,
+    });
+  });
+
+  it("buildBappSuggestedLines memakai rincian barang WO hanya bila MR dan stok gudang masih kosong", () => {
+    const woOnly = buildBappSuggestedLines({
+      mrs: [],
+      stockUsage: [],
+      woLines: [{ description: "Saklar Broco", quantity: 2, unit: "pcs", unit_price: 25000 }],
+    });
+    expect(woOnly).toEqual([{ scope: "Saklar Broco", quantity: 2, unit: "pcs", unitPrice: 25000 }]);
+
+    const withMr = buildBappSuggestedLines({
+      mrs: [{ lines: [{ description: "Saklar dari MR", quantity: 2, unit: "pcs" }] }],
+      stockUsage: [],
+      woLines: [{ description: "Saklar Broco", quantity: 2, unit: "pcs", unit_price: 25000 }],
+    });
+    expect(withMr).toEqual([{ scope: "Saklar dari MR", quantity: 2, unit: "pcs", unitPrice: null }]);
+  });
+
+  it("engineeringErrorMessage memetakan DEPARTMENT_OTHER_REQUIRED ke bahasa Indonesia", () => {
+    expect(engineeringErrorMessage("DEPARTMENT_OTHER_REQUIRED")).toMatch(/departemen lain/i);
+  });
+});
+
+describe("1 RAB beberapa SPK + 1 BAPP gabungan (pemilik, 7 Des 2026)", () => {
+  it("RAB tetap boleh tambah SPK hingga batas 20, sedangkan WO tetap maksimal 1 SPK", () => {
+    const rabWith1 = availableActions({ kind: "rab", status: "dikerjakan", executor: "vendor", hasOpenMr: false, hasSpk: true, spkCount: 1 });
+    expect(rabWith1).toContain("create_spk");
+    expect(rabWith1).toContain("create_bapp");
+
+    const rabWaitingGoods = availableActions({ kind: "rab", status: "menunggu_barang", executor: "vendor", hasOpenMr: true, hasSpk: true, spkCount: 2 });
+    expect(rabWaitingGoods).toContain("create_spk");
+
+    const rabAtLimit = availableActions({ kind: "rab", status: "dikerjakan", executor: "vendor", hasOpenMr: false, hasSpk: true, spkCount: 20 });
+    expect(rabAtLimit).not.toContain("create_spk");
+
+    const woWith1 = availableActions({ kind: "wo", status: "dikerjakan", executor: "vendor", hasOpenMr: false, hasSpk: true, spkCount: 1 });
+    expect(woWith1).not.toContain("create_spk");
+  });
+
+  it("engineeringErrorMessage memetakan TOO_MANY_SPK ke bahasa Indonesia", () => {
+    expect(engineeringErrorMessage("TOO_MANY_SPK")).toMatch(/20 SPK/);
   });
 });

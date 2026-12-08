@@ -10,12 +10,16 @@ import {
   BAPP_MAX_LINES,
   BAPP_SCOPE_MAX_LEN,
   BAPP_UNIT_MAX_LEN,
+  DEPT_OTHER_MAX_LEN,
   engineeringErrorMessage,
   lineTotal,
   MR_MAX_LINES,
   RAB_MAX_LINES,
   SPK_MAX_LINES,
   STOCK_MAX_ENTRIES,
+  WO_DESC_MAX_LEN,
+  WO_MAX_LINES,
+  WO_UNIT_MAX_LEN,
   type Executor,
   type JobKind,
 } from "@/lib/engineering/model";
@@ -159,8 +163,36 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
   if (!parsedDate.ok) return fail("INVALID_DATE");
   const jobDate = parsedDate.value ?? today;
   if (jobDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
+  const dept = typeof payload.department === "string" ? payload.department.trim().toUpperCase() : "";
+  const deptOtherRaw = typeof payload.departmentOther === "string" ? payload.departmentOther.trim() : "";
+  if (dept === "OTHER") {
+    if (!deptOtherRaw) return fail("DEPARTMENT_OTHER_REQUIRED");
+    if (deptOtherRaw.length > DEPT_OTHER_MAX_LEN) return fail("TEXT_TOO_LONG:departmentOther");
+  }
+  const normalizedDepartmentOther = dept === "OTHER" ? deptOtherRaw : "";
+
   let normalizedDueDate: string | undefined;
-  if (kind === "rab") {
+  let normalizedWoLines: { description: string; quantity: number; unit: string; unitPrice: number }[] | undefined;
+  if (kind === "wo" && payload.lines !== undefined && payload.lines !== null) {
+    if (!Array.isArray(payload.lines)) return fail("LINES_REQUIRED");
+    if (payload.lines.length > WO_MAX_LINES) return fail("TOO_MANY_LINES");
+    normalizedWoLines = [];
+    for (let i = 0; i < payload.lines.length; i++) {
+      const l = payload.lines[i] as Record<string, unknown> | null;
+      const desc = typeof l?.description === "string" ? l.description.trim() : "";
+      const unit = typeof l?.unit === "string" ? l.unit.trim() : "";
+      const qty = parseStrictNumber(l?.quantity);
+      const rawPrice = l?.unitPrice;
+      const price = rawPrice === undefined || rawPrice === null || (typeof rawPrice === "string" && rawPrice.trim() === "") ? 0 : parseStrictNumber(rawPrice);
+      if (!desc || !unit) return fail(`LINE_INCOMPLETE:${i + 1}`);
+      if (desc.length > WO_DESC_MAX_LEN) return fail("TEXT_TOO_LONG:description");
+      if (unit.length > WO_UNIT_MAX_LEN) return fail("TEXT_TOO_LONG:unit");
+      if (qty === null || qty <= 0 || price === null || price < 0) {
+        return fail(`LINE_NEGATIVE:${i + 1}`);
+      }
+      normalizedWoLines.push({ description: desc, quantity: qty, unit, unitPrice: price });
+    }
+  } else if (kind === "rab") {
     const parsedDue = parseOptionalIsoDate(payload.dueDate);
     if (!parsedDue.ok) return fail("INVALID_DATE");
     if (parsedDue.value && parsedDue.value < jobDate) return fail("DUE_BEFORE_START");
@@ -177,7 +209,13 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
       }
     }
   }
-  const normalizedPayload = { ...payload, jobDate, ...(normalizedDueDate !== undefined ? { dueDate: normalizedDueDate } : {}) };
+  const normalizedPayload = {
+    ...payload,
+    departmentOther: normalizedDepartmentOther,
+    jobDate,
+    ...(normalizedDueDate !== undefined ? { dueDate: normalizedDueDate } : {}),
+    ...(normalizedWoLines !== undefined ? { lines: normalizedWoLines } : {}),
+  };
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("eng_create_job", { p_kind: kind, p_payload: normalizedPayload });
   if (error) return fail(error.message);
@@ -206,13 +244,13 @@ export async function startEngWork(jobId: string, version: number, executor: Exe
   const supabase = await createClient();
   let switchingFromVendor = false;
   if (executor === "sendiri") {
-    const [{ data: jobRow, error: jobErr }, { data: spk, error: spkErr }] = await Promise.all([
+    const [{ data: jobRow, error: jobErr }, { data: spkRows, error: spkErr }] = await Promise.all([
       supabase.from("eng_jobs").select("status, executor").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
-      supabase.from("eng_spk").select("id").eq("job_id", jobId).maybeSingle(),
+      supabase.from("eng_spk").select("id").eq("job_id", jobId),
     ]);
     if (jobErr) return fail(jobErr.message);
     if (spkErr) return fail(spkErr.message);
-    if (spk) return fail("SPK_EXISTS");
+    if ((spkRows ?? []).length > 0) return fail("SPK_EXISTS");
     switchingFromVendor = jobRow?.status === "dikerjakan" && jobRow?.executor === "vendor";
   }
   const { error } = await supabase.rpc("eng_start_work", { p_job: jobId, p_version: version, p_executor: executor });
@@ -432,9 +470,9 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   }
 
   const supabase = await createClient();
-  const [{ data: job, error: jobErr }, { data: spk, error: spkErr }, { data: mrRows, error: mrErr }] = await Promise.all([
+  const [{ data: job, error: jobErr }, { data: spkRows, error: spkErr }, { data: mrRows, error: mrErr }] = await Promise.all([
     supabase.from("eng_jobs").select("status, job_date, executor, version").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
-    supabase.from("eng_spk").select("id, spk_date, eng_spk_lines(quantity, unit_price)").eq("job_id", jobId).maybeSingle(),
+    supabase.from("eng_spk").select("id, spk_date, eng_spk_lines(quantity, unit_price)").eq("job_id", jobId),
     supabase.from("eng_material_requests").select("mr_date, status").eq("job_id", jobId),
   ]);
   if (jobErr) return fail(jobErr.message);
@@ -445,9 +483,14 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   if (job.status !== "dikerjakan") return fail("INVALID_STEP");
   const mrs = (mrRows ?? []) as { mr_date: string; status: string }[];
   if (mrs.some((m) => m.status !== "barang_datang")) return fail("MR_STILL_OPEN");
-  if (job.executor === "vendor" && !spk) return fail("SPK_REQUIRED");
+  const spks = (spkRows ?? []) as { id: string; spk_date: string; eng_spk_lines?: { quantity: unknown; unit_price: unknown }[] }[];
+  if (job.executor === "vendor" && spks.length === 0) return fail("SPK_REQUIRED");
   if (completedDate < String(job.job_date)) return fail("BAPP_BEFORE_JOB");
-  if (spk?.spk_date && completedDate < String(spk.spk_date)) return fail("BAPP_BEFORE_SPK");
+  let latestSpkDate: string | null = null;
+  for (const s of spks) {
+    if (s.spk_date && (!latestSpkDate || s.spk_date > latestSpkDate)) latestSpkDate = s.spk_date;
+  }
+  if (latestSpkDate && completedDate < latestSpkDate) return fail("BAPP_BEFORE_SPK");
   let latestMrDate: string | null = null;
   for (const m of mrs) {
     if (m.mr_date && (!latestMrDate || m.mr_date > latestMrDate)) latestMrDate = m.mr_date;
@@ -455,9 +498,16 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   if (latestMrDate && completedDate < latestMrDate) return fail("BAPP_BEFORE_MR");
 
   let effectiveTotal = 0;
-  if (spk) {
-    const spkLines = ((spk as { eng_spk_lines?: { quantity: unknown; unit_price: unknown }[] }).eng_spk_lines ?? []);
-    effectiveTotal = spkLines.reduce((sum, l) => sum + lineTotal({ quantity: Number(l.quantity ?? 0), unitPrice: Number(l.unit_price ?? 0) }), 0);
+  if (spks.length > 0) {
+    effectiveTotal = spks.reduce(
+      (total, s) =>
+        total +
+        (s.eng_spk_lines ?? []).reduce(
+          (sum, l) => sum + lineTotal({ quantity: Number(l.quantity ?? 0), unitPrice: Number(l.unit_price ?? 0) }),
+          0,
+        ),
+      0,
+    );
   } else if (lines !== undefined) {
     if (!Array.isArray(lines)) return fail("LINES_REQUIRED");
     if (lines.length > BAPP_MAX_LINES) return fail("TOO_MANY_LINES");

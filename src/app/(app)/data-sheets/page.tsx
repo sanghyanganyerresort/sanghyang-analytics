@@ -24,7 +24,9 @@ import {
   type SyncState,
 } from "@/lib/sheets/queries";
 import { isOutletStore, SHEET_SOURCES, type StockStore } from "@/lib/sheets/source";
+import { sheetPullSources } from "@/lib/sheets/sync";
 import { MAIN_STORE_PARTS, mainStorePart } from "@/lib/sheets/main-store-parts";
+import { stockCategoriesPresent, stockCategory } from "@/lib/sheets/stock-category";
 import { outletDestinationShares } from "@/lib/sheets/outlet-sheets";
 import { storeDestinationShares } from "@/lib/sheets/store-sheets";
 import { SyncButton } from "./sync-button";
@@ -64,14 +66,19 @@ async function loadEngineeringJobs(
  * DBC cover it); it is still pulled because the dashboard counts it.
  */
 const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: string; group?: { id: string; label: string } }[] = [
-  { store: "main", label: "Main Store", title: "Main Store", sheetName: "Google Sheets Main Store" },
-  { store: "kitchen", label: "Kitchen", title: "Kitchen", sheetName: "Google Sheets F&B, tab KITCHEN- 2026- gita" },
-  { store: "sg_food", label: "Food", title: "SG Food", sheetName: "Google Sheets F&B, tab SG FOOD-2026- sg", group: { id: "sg", label: "SG" } },
-  { store: "sg_bev", label: "Beverage", title: "SG Beverage", sheetName: "Google Sheets F&B, tab SG BEV-2026- AJO", group: { id: "sg", label: "SG" } },
-  { store: "bar", label: "Bar", title: "Bar", sheetName: "Google Sheets Beverages, tab dbar" },
-  { store: "dbc", label: "DBC", title: "DBC", sheetName: "Google Sheets Beverages, tab DBC" },
-  { store: "bistro", label: "Bistro", title: "Bistro", sheetName: "Google Sheets F&B, tab BISTRO-2026- bistro" },
-  { store: "eng", label: "Engineering", title: "Engineering", sheetName: "Google Sheets Engineering" },
+  { store: "main", label: "General Store (Main)", title: "General Store (Main Store)", sheetName: "Google Sheets Main Store" },
+  { store: "kitchen", label: "Main Kitchen", title: "Main Kitchen Storage", sheetName: "Google Sheets F&B, tab KITCHEN- 2026- gita" },
+  { store: "sg_food", label: "Food", title: "Sunset Grill Food", sheetName: "Google Sheets F&B, tab SG FOOD-2026- sg", group: { id: "sg", label: "Sunset Grill" } },
+  { store: "sg_bev", label: "Beverage", title: "Sunset Grill Beverage", sheetName: "Google Sheets F&B, tab SG BEV-2026- AJO", group: { id: "sg", label: "Sunset Grill" } },
+  { store: "bar", label: "d'Bar Store", title: "d'Bar Store", sheetName: "Google Sheets Beverages, tab dbar" },
+  { store: "dbc", label: "Dragon Beach Club (DBC)", title: "Dragon Beach Club (DBC)", sheetName: "Google Sheets Beverages, tab DBC" },
+  { store: "bistro", label: "d'Bistro", title: "d'Bistro Resto", sheetName: "Google Sheets F&B, tab BISTRO-2026- bistro" },
+  { store: "eng", label: "Engineering Store", title: "Engineering Store", sheetName: "Google Sheets Engineering" },
+  // Only in the owner's stock PDF (8 Dec 2026); no Google Sheet behind them.
+  { store: "security", label: "Security", title: "Security", sheetName: "PDF stok pemilik" },
+  { store: "spa", label: "Spa", title: "Spa", sheetName: "PDF stok pemilik" },
+  { store: "banquet", label: "Banquet Store", title: "Banquet Store", sheetName: "PDF stok pemilik" },
+  { store: "laundry", label: "Laundry Store", title: "Laundry Store", sheetName: "PDF stok pemilik" },
 ];
 
 const EMPTY_STORE_WEB_META: StoreWebMeta = {
@@ -371,6 +378,12 @@ export default async function DataSheetsPage({
     const shares = isOutletStore(store) ? outletDestinationShares : storeDestinationShares;
     const jobOf =
       store === "eng" ? (m: HkMovementRow) => jobNumberFromNote(webMeta.movementNotes[m.id ?? ""]?.note) : undefined;
+    // Main Store keeps its own Makanan/Minuman/Lain-lain split (owner, 3 Dec). Engineering, HK, Bar, and SG Food/Bev
+    // stay without sub-category tabs (owner, 8 Dec 2026); Bistro mirrors SG with Food and Beverage only.
+    const categories =
+      store === "main" || store === "eng" || store === "bar" || store === "sg_food" || store === "sg_bev" || store === "bistro"
+        ? []
+        : stockCategoriesPresent(its.map((i) => i.item_code));
     const parts =
       store === "main"
         ? MAIN_STORE_PARTS.map(({ id, label }) => {
@@ -378,7 +391,23 @@ export default async function DataSheetsPage({
             const partMovements = mvs.filter((m) => mainStorePart(m.item_code) === id);
             return { id, label, items: partItems, movements: partMovements, usage: usageByLocation(partItems, partMovements, shares) };
           })
-        : undefined;
+        : store === "bistro"
+          ? [
+              { id: "food", label: "Food", isBev: false },
+              { id: "beverage", label: "Beverage", isBev: true },
+            ].map(({ id, label, isBev }) => {
+              const match = (code: string) => (stockCategory(code) === "beverage") === isBev;
+              const partItems = its.filter((i) => match(i.item_code));
+              const partMovements = mvs.filter((m) => match(m.item_code));
+              return { id, label, items: partItems, movements: partMovements, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
+            })
+          : categories.length > 0
+            ? categories.map(({ id, label }) => {
+                const partItems = its.filter((i) => stockCategory(i.item_code) === id);
+                const partMovements = mvs.filter((m) => stockCategory(m.item_code) === id);
+                return { id, label, items: partItems, movements: partMovements, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
+              })
+            : undefined;
     return {
       id: store,
       label: meta.label,
@@ -386,6 +415,7 @@ export default async function DataSheetsPage({
       sheetName: meta.sheetName,
       group: meta.group,
       parts,
+      hideAllPart: store === "bistro" ? true : undefined,
       freeTextDestinations: !isOutletStore(store),
       items: its,
       movements: mvs,
@@ -403,6 +433,7 @@ export default async function DataSheetsPage({
     : undefined;
   const selectedDmlSheet = dmlSheets.find((s) => s.sheet_name === params.dml) ?? firstWebDml ?? dmlSheets[0];
   const hkUsageGroups = usageByLocation(hkItems, hkMovements);
+  // HK stays one unified list without sub-category tabs (owner, 8 Dec 2026).
   const configured = Object.fromEntries(SHEET_SOURCES.map((s) => [s.source, Boolean(process.env[s.env]?.trim())]));
   const todayIso = todayISO();
   const autoOpen = readOnly
@@ -439,7 +470,7 @@ export default async function DataSheetsPage({
 
   const visibleStates = states.filter((s) => allowedTabs.has(s.source));
   const initialTab = resolvedInitialTab;
-  const visibleSheetSources = SHEET_SOURCES.filter((s) => s.source !== "bev" && allowedTabs.has(s.source));
+  const visibleSheetSources = sheetPullSources().filter((s) => s.source !== "bev" && allowedTabs.has(s.source));
   const warningGroups: WarningGroup[] = [
     ...(allowHk && data.hkWebMeta.monthModes[hkMonth ?? ""] !== "web"
       ? [{ title: "Inventory HK", items: visibleStates.find((x) => x.source === "hk")?.warnings ?? [] }]
@@ -499,6 +530,7 @@ export default async function DataSheetsPage({
         hkItems={hkItems}
         hkMovements={hkMovements}
         hkUsageGroups={hkUsageGroups}
+        hkParts={undefined}
         hkMonths={months}
         hkActiveMonth={hkMonth}
         hkWebMeta={data.hkWebMeta}

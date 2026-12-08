@@ -22,6 +22,7 @@ export interface EngJob {
   number: string;
   job_date: string;
   department: Department | null;
+  department_other: string | null;
   location: string;
   title: string;
   details: string | null;
@@ -55,6 +56,14 @@ export interface EngRabLine {
   description: string;
   specification: string | null;
   volume: number;
+  unit: string;
+  unit_price: number;
+}
+
+export interface EngWoLine {
+  line_no: number;
+  description: string;
+  quantity: number;
   unit: string;
   unit_price: number;
 }
@@ -156,8 +165,10 @@ export interface EngJobDetail {
   job: EngJob;
   events: EngEvent[];
   rabLines: EngRabLine[];
+  woLines: EngWoLine[];
   mrs: EngMr[];
   spk: EngSpk | null;
+  spks: EngSpk[];
   bapp: EngBapp | null;
   stockUsage: EngStockUsage[];
 }
@@ -177,14 +188,16 @@ export interface EngStockSnapshot {
   priceByCode: Record<string, number>;
 }
 
-const JOB_COLUMNS =
+const JOB_COLUMNS_BASE =
   "id, kind, number, job_date, department, location, title, details, classification, requested_by, drawing_code, dimension, status, executor, due_date, completed_at, created_by, created_at, updated_at, version";
+const JOB_COLUMNS =
+  "id, kind, number, job_date, department, department_other, location, title, details, classification, requested_by, drawing_code, dimension, status, executor, due_date, completed_at, created_by, created_at, updated_at, version";
 
 const BAPP_SIGNER_COLUMNS = "maker_name, maker_title, checker_name, checker_title, manager_name, manager_title";
 
-/** Kolom 0101 belum terpasang (database lama): baca BAPP dengan kolom lama saja. */
+/** Kolom 0101 / 0108 belum terpasang (database lama): baca dengan kolom lama saja. */
 const isMissingColumn = (err: { code?: string | null; message?: string | null } | null): boolean =>
-  !!err && (err.code === "42703" || err.code === "PGRST204" || /column .* does not exist|eng_bapp_lines/i.test(err.message ?? ""));
+  !!err && (err.code === "42703" || err.code === "PGRST204" || /column .* does not exist|eng_bapp_lines|eng_wo_lines/i.test(err.message ?? ""));
 
 const isMissingSchema = (err: { code?: string | null; message?: string | null } | null): boolean =>
   !!err && (err.code === "42P01" || err.code === "PGRST205" || /eng_[a-z_]+.*(does not exist|could not find)/i.test(err.message ?? ""));
@@ -227,16 +240,20 @@ export async function getEngAccess(user: { username: string; role: string; prope
 
 export async function listJobs(propertyId: string): Promise<EngJob[]> {
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("eng_jobs")
-    .select(`${JOB_COLUMNS}, eng_bapp(completed_date)`)
-    .eq("property_id", propertyId)
-    .order("created_at", { ascending: false })
-    .limit(1000);
+  const fetchList = (cols: string) =>
+    supabase
+      .from("eng_jobs")
+      .select(`${cols}, eng_bapp(completed_date)`)
+      .eq("property_id", propertyId)
+      .order("created_at", { ascending: false })
+      .limit(1000);
+  const full = await fetchList(JOB_COLUMNS);
+  const { data, error } = isMissingColumn(full.error) ? await fetchList(JOB_COLUMNS_BASE) : full;
   if (error) throw new Error(`Daftar pekerjaan Engineering gagal dibaca: ${error.message}`);
-  type Row = EngJob & { eng_bapp: { completed_date: string } | { completed_date: string }[] | null };
+  type Row = EngJob & { department_other?: string | null; eng_bapp: { completed_date: string } | { completed_date: string }[] | null };
   return ((data ?? []) as unknown as Row[]).map(({ eng_bapp, ...job }) => ({
     ...job,
+    department_other: job.department_other ?? null,
     bapp_completed_date: (Array.isArray(eng_bapp) ? eng_bapp[0]?.completed_date : eng_bapp?.completed_date) ?? null,
   }));
 }
@@ -323,13 +340,22 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export async function getJobDetail(propertyId: string, id: string): Promise<EngJobDetail | null> {
   if (!UUID_RE.test(id)) return null;
   const supabase = await createClient();
-  const { data: job, error } = await supabase.from("eng_jobs").select(JOB_COLUMNS).eq("property_id", propertyId).eq("id", id).maybeSingle();
+  const fetchJob = (cols: string) =>
+    supabase.from("eng_jobs").select(cols).eq("property_id", propertyId).eq("id", id).maybeSingle();
+  const fullJob = await fetchJob(JOB_COLUMNS);
+  const { data: job, error } = isMissingColumn(fullJob.error) ? await fetchJob(JOB_COLUMNS_BASE) : fullJob;
   if (error) throw new Error(`Pekerjaan gagal dibaca: ${error.message}`);
   if (!job) return null;
 
-  const [events, rab, mrs, spk, bapp, usage] = await Promise.all([
+  const [events, rab, wo, mrs, spk, bapp, usage] = await Promise.all([
     supabase.from("eng_job_events").select("id, from_status, to_status, message, username, created_at").eq("job_id", id).order("created_at", { ascending: true }),
     supabase.from("eng_rab_lines").select("line_no, section, description, specification, volume, unit, unit_price").eq("job_id", id).order("line_no"),
+    supabase
+      .from("eng_wo_lines")
+      .select("line_no, description, quantity, unit, unit_price")
+      .eq("job_id", id)
+      .order("line_no")
+      .then((r) => (isMissingSchema(r.error) || isMissingColumn(r.error) ? { data: [], error: null } : r)),
     supabase
       .from("eng_material_requests")
       .select("id, number, mr_date, requested_by, checked_by, status, approval_photo_path, approved_at, arrived_at, created_at, eng_mr_lines(line_no, description, art_no, quantity, unit)")
@@ -339,11 +365,12 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
       .from("eng_spk")
       .select("id, number, spk_date, vendor_name, vendor_phone, vendor_address, work_title, work_days, payment_days, bank_name, bank_account, bank_holder, contact_person, giver_name, eng_spk_lines(line_no, scope, quantity, unit, unit_price)")
       .eq("job_id", id)
-      .maybeSingle(),
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true }),
     readBapp(supabase, id),
     supabase.from("eng_stock_usage").select("item_code, item_name, unit, quantity, movement_date, created_by").eq("job_id", id).order("created_at"),
   ]);
-  const firstError = events.error ?? rab.error ?? mrs.error ?? spk.error ?? bapp.error ?? usage.error;
+  const firstError = events.error ?? rab.error ?? wo.error ?? mrs.error ?? spk.error ?? bapp.error ?? usage.error;
   if (firstError) throw new Error(`Detail pekerjaan gagal dibaca: ${firstError.message}`);
 
   type MrRow = Omit<EngMr, "lines" | "photoUrl"> & { eng_mr_lines: EngMrLine[] };
@@ -358,25 +385,27 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
     own(bappRow?.photo_before_path),
     own(bappRow?.photo_after_path),
   ]);
-  const spkRow = spk.data as SpkRow | null;
+  const spkRows = (spk.data ?? []) as SpkRow[];
+  const spks: EngSpk[] = spkRows.map(({ eng_spk_lines, ...s }) => ({
+    ...s,
+    lines: [...(eng_spk_lines ?? [])]
+      .sort((a, b) => a.line_no - b.line_no)
+      .map((l) => ({ ...l, quantity: num(l.quantity), unit_price: num(l.unit_price) })),
+  }));
+  const rawJob = job as unknown as EngJob & { department_other?: string | null };
 
   return {
-    job: job as EngJob,
+    job: { ...rawJob, department_other: rawJob.department_other ?? null },
     events: (events.data ?? []) as EngEvent[],
     rabLines: ((rab.data ?? []) as EngRabLine[]).map((l) => ({ ...l, volume: num(l.volume), unit_price: num(l.unit_price) })),
+    woLines: ((wo.data ?? []) as EngWoLine[]).map((l) => ({ ...l, quantity: num(l.quantity), unit_price: num(l.unit_price) })),
     mrs: mrRows.map(({ eng_mr_lines, ...m }) => ({
       ...m,
       lines: [...(eng_mr_lines ?? [])].sort((a, b) => a.line_no - b.line_no).map((l) => ({ ...l, quantity: num(l.quantity) })),
       photoUrl: m.approval_photo_path ? (urls.get(m.approval_photo_path) ?? null) : null,
     })),
-    spk: spkRow
-      ? (({ eng_spk_lines, ...s }) => ({
-          ...s,
-          lines: [...(eng_spk_lines ?? [])]
-            .sort((a, b) => a.line_no - b.line_no)
-            .map((l) => ({ ...l, quantity: num(l.quantity), unit_price: num(l.unit_price) })),
-        }))(spkRow)
-      : null,
+    spk: spks[0] ?? null,
+    spks,
     bapp: bappRow
       ? {
           ...bappRow,

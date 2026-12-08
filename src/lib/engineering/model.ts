@@ -32,8 +32,18 @@ export const DEPARTMENTS = [
 ] as const;
 export type Department = (typeof DEPARTMENTS)[number]["id"];
 
-export const departmentLabel = (id: string | null | undefined): string =>
-  DEPARTMENTS.find((d) => d.id === id)?.label ?? "-";
+export const departmentLabel = (id: string | null | undefined, other?: string | null): string => {
+  const base = DEPARTMENTS.find((d) => d.id === id)?.label ?? "-";
+  if (id === "OTHER" && other?.trim()) return `${base} — ${other.trim()}`;
+  return base;
+};
+
+/** Jabatan bawaan penanda tangan Manajer di BAPP; membuang awalan "Other — " agar rapi. */
+export function defaultBappManagerTitle(deptLabel: string | null | undefined): string {
+  const trimmed = deptLabel?.replace(/^Other\s*—\s*/i, "").trim() ?? "";
+  if (!trimmed || trimmed === "-" || trimmed.toLowerCase() === "other") return "Manager";
+  return `${trimmed} Manager`;
+}
 
 export interface JobStep {
   status: JobStatus;
@@ -158,25 +168,30 @@ export function availableActions(job: {
   executor: Executor | null;
   hasOpenMr: boolean;
   hasSpk: boolean;
+  spkCount?: number;
 }): JobAction[] {
   const { kind, status } = job;
   if (status === "selesai") return [];
   if (kind === "wo" && status === "masuk") return ["receive"];
+  const spkCount = job.spkCount ?? (job.hasSpk ? 1 : 0);
+  const hasSpk = job.hasSpk || spkCount > 0;
   const out: JobAction[] = [];
   if (kind === "wo" && (status === "diterima" || status === "dikerjakan")) out.push("use_stock");
   if (kind === "wo" && status === "diterima") {
-    if (!job.hasSpk) out.push("start_self");
+    if (!hasSpk) out.push("start_self");
     out.push("start_vendor");
   }
-  if (status === "dikerjakan" && job.executor === "vendor" && !job.hasSpk) {
+  if (status === "dikerjakan" && job.executor === "vendor" && !hasSpk) {
     out.push("switch_self");
   }
   const mrAllowed = (kind === "wo" && status === "diterima") || (kind === "rab" && status === "masuk") || status === "dikerjakan";
   if (mrAllowed && !job.hasOpenMr) out.push("create_mr");
   // SPK tidak boleh terbit sebelum WO diterima atau saat pekerjaan (WO/RAB) belum mendapat ACC MR.
+  // 1 RAB boleh punya beberapa SPK (maksimal SPK_MAX_PER_RAB); WO tetap maksimal 1 SPK.
   const spkAllowed = (kind === "wo" && status === "diterima") || status === "menunggu_barang" || status === "dikerjakan";
-  if (spkAllowed && !job.hasSpk) out.push("create_spk");
-  if (status === "dikerjakan" && !job.hasOpenMr && (job.executor !== "vendor" || job.hasSpk)) out.push("create_bapp");
+  const canAddSpk = kind === "rab" ? spkCount < SPK_MAX_PER_RAB : !hasSpk;
+  if (spkAllowed && canAddSpk) out.push("create_spk");
+  if (status === "dikerjakan" && !job.hasOpenMr && (job.executor !== "vendor" || hasSpk)) out.push("create_bapp");
   return out;
 }
 
@@ -237,6 +252,10 @@ export function bappPayment(lines: readonly MoneyLine[], pph23: boolean): { tota
 /** Vendor biasanya kena PPh 23; pekerjaan tim sendiri tidak. Pemakai tetap bisa mengubah centangnya. */
 export const bappDefaultPph23 = (job: { hasSpk: boolean }): boolean => job.hasSpk;
 
+export const DEPT_OTHER_MAX_LEN = 120;
+export const WO_DESC_MAX_LEN = 200;
+export const WO_UNIT_MAX_LEN = 30;
+export const WO_MAX_LINES = 100;
 export const RAB_MAX_LINES = 200;
 export const STOCK_MAX_ENTRIES = 50;
 export const MR_DESC_MAX_LEN = 300;
@@ -245,6 +264,7 @@ export const MR_MAX_LINES = 50;
 export const SPK_SCOPE_MAX_LEN = 200;
 export const SPK_UNIT_MAX_LEN = 30;
 export const SPK_MAX_LINES = 100;
+export const SPK_MAX_PER_RAB = 20;
 export const BAPP_SCOPE_MAX_LEN = 200;
 export const BAPP_UNIT_MAX_LEN = 30;
 export const BAPP_MAX_LINES = 100;
@@ -269,22 +289,23 @@ export interface MrSuggestedPrep {
 }
 
 /**
- * Menyusun baris awal MR dari rincian material RAB agar Engineering tidak perlu mengetik ulang.
+ * Menyusun baris awal MR dari rincian material RAB atau barang WO agar Engineering tidak perlu mengetik ulang.
  * Menggabungkan uraian + spesifikasi dengan batas kolom eng_mr_lines (300/30 karakter) dan batas 50 baris per MR.
  */
 export function buildMrSuggestedLines(
-  rabLines: readonly { description: string; specification?: string | null; volume: number; unit: string }[],
+  sourceLines: readonly { description: string; specification?: string | null; volume?: number; quantity?: number; unit: string }[],
 ): MrSuggestedPrep {
   const valid: MrSuggestedLine[] = [];
-  for (const l of rabLines) {
+  for (const l of sourceLines) {
     const desc = l.description.trim();
     const spec = l.specification?.trim() ?? "";
     const unit = l.unit.trim().slice(0, MR_UNIT_MAX_LEN).trim();
-    if (!desc || !unit || !Number.isFinite(l.volume) || l.volume <= 0) continue;
+    const qty = l.volume ?? l.quantity ?? 0;
+    if (!desc || !unit || !Number.isFinite(qty) || qty <= 0) continue;
     const combined = spec ? `${desc} (${spec})` : desc;
     valid.push({
       description: combined.slice(0, MR_DESC_MAX_LEN).trim(),
-      quantity: l.volume,
+      quantity: qty,
       unit,
     });
   }
@@ -295,17 +316,17 @@ export function buildMrSuggestedLines(
 }
 
 /**
- * Menyusun baris awal BAPP (tanpa SPK) dari MR dan pemakaian stok gudang.
- * Deskripsi MR boleh sampai 300 karakter, sedangkan eng_bapp_lines.scope dibatasi 200 karakter,
- * jadi dipangkas aman agar formulir BAPP tidak ditolak TEXT_TOO_LONG.
+ * Menyusun baris awal BAPP (tanpa SPK) dari MR dan pemakaian stok gudang; bila keduanya kosong, mengambil dari
+ * rincian barang WO jika ada. Deskripsi dipangkas aman ke batas eng_bapp_lines (200/30 karakter).
  */
 export function buildBappSuggestedLines(input: {
   mrs: readonly { lines: readonly { description: string; quantity: number; unit: string }[] }[];
   stockUsage: readonly { item_code: string; item_name: string; unit: string | null; quantity: number }[];
+  woLines?: readonly { description: string; quantity: number; unit: string; unit_price: number }[];
   priceByCode?: Record<string, number>;
 }): BappSuggestedLine[] {
   const prices = input.priceByCode ?? {};
-  return [
+  const fromMrsAndStock: BappSuggestedLine[] = [
     ...input.mrs.flatMap((m) =>
       m.lines.map((l) => ({
         scope: l.description.trim().slice(0, BAPP_SCOPE_MAX_LEN).trim(),
@@ -325,6 +346,13 @@ export function buildBappSuggestedLines(input: {
       };
     }),
   ];
+  if (fromMrsAndStock.length > 0) return fromMrsAndStock;
+  return (input.woLines ?? []).map((l) => ({
+    scope: l.description.trim().slice(0, BAPP_SCOPE_MAX_LEN).trim(),
+    quantity: l.quantity,
+    unit: l.unit.trim().slice(0, BAPP_UNIT_MAX_LEN).trim(),
+    unitPrice: Number.isFinite(l.unit_price) && l.unit_price >= 0 ? l.unit_price : null,
+  }));
 }
 
 const SATUAN = ["", "Satu", "Dua", "Tiga", "Empat", "Lima", "Enam", "Tujuh", "Delapan", "Sembilan", "Sepuluh", "Sebelas"];
@@ -387,8 +415,10 @@ export function engineeringErrorMessage(raw: string): string {
     [/RAB_STOCK_NOT_ALLOWED/, "RAB tidak boleh memakai stok gudang. Buat MR untuk barangnya."],
     [/MR_STILL_OPEN/, "Masih ada MR yang belum selesai (belum di-ACC atau barang belum datang)."],
     [/SPK_EXISTS/, "SPK untuk pekerjaan ini sudah ada, sehingga tidak bisa diubah ke dikerjakan sendiri."],
+    [/TOO_MANY_SPK/, "Jumlah SPK untuk RAB ini sudah mencapai batas maksimal (20 SPK)."],
     [/SPK_REQUIRED/, "Pekerjaan oleh vendor wajib melampirkan SPK sebelum BAPP."],
     [/PHOTO_REQUIRED/, "Foto lembar MR yang sudah ditandatangani wajib diunggah."],
+    [/DEPARTMENT_OTHER_REQUIRED/, "Isi keterangan departemen lain."],
     [/DEPARTMENT_REQUIRED/, "Pilih departemen yang meminta."],
     [/CLASSIFICATION_REQUIRED/, "Pilih Urgent atau Normal."],
     [/LOCATION_REQUIRED/, "Isi lokasi pekerjaan."],

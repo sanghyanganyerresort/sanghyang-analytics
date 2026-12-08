@@ -6,7 +6,10 @@ export type SheetSource = "dml" | StockStore;
  * Stock sheets kept in the sheet_hk_* tables, one `store` each (migrations 0088, 0096).
  * The outlet stores (kitchen .. bistro) were added 3 Dec 2026 for the owner's "Daily Inventory".
  */
-export type StockStore = "hk" | "main" | "eng" | "bev" | OutletStore;
+export type StockStore = "hk" | "main" | "eng" | "bev" | OutletStore | PdfOnlyStore;
+
+/** Divisions that only exist in the owner's stock PDF (8 Dec 2026): filled on the web, never pulled from a sheet. */
+export type PdfOnlyStore = "security" | "spa" | "banquet" | "laundry";
 
 /** Outlet opname tabs: Kitchen, Sunset Grill food and beverage, d'Bistro (F&B sheet) and d'Bar, DBC (Beverages sheet). */
 export type OutletStore = "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro";

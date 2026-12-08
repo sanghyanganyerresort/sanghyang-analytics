@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth/role";
 import { bappPayment, departmentLabel, formatTanggal, lineTotal, terbilang } from "@/lib/engineering/model";
-import { getEngAccess, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
+import { getEngAccess, getJobDetail, type EngJobDetail, type EngSpk } from "@/lib/engineering/queries";
 import { PrintToolbar } from "./print-toolbar";
 
 export const metadata = { title: "Cetak dokumen Engineering" };
@@ -20,10 +20,10 @@ export default async function PrintEngineeringDoc({
   searchParams,
 }: {
   params: Promise<{ doc: string; id: string }>;
-  searchParams: Promise<{ mr?: string }>;
+  searchParams: Promise<{ mr?: string; spk?: string }>;
 }) {
   const { doc, id } = await params;
-  const { mr: mrId } = await searchParams;
+  const { mr: mrId, spk: spkId } = await searchParams;
   if (!DOCS.includes(doc as Doc)) notFound();
   const me = await currentUser();
   if (!me?.propertyId) notFound();
@@ -52,11 +52,13 @@ export default async function PrintEngineeringDoc({
       body = <MrSheet d={detail} mrId={mr.id} />;
       break;
     }
-    case "spk":
-      if (!detail.spk) notFound();
-      title = `SPK ${detail.spk.number}`;
-      body = <SpkSheet d={detail} />;
+    case "spk": {
+      const spk = spkId ? detail.spks.find((s) => s.id === spkId) : detail.spks.at(-1);
+      if (!spk) notFound();
+      title = `SPK ${spk.number}`;
+      body = <SpkSheet spk={spk} />;
       break;
+    }
     case "bapp":
       if (!detail.bapp) notFound();
       title = `BAPP ${detail.bapp.number}`;
@@ -66,7 +68,7 @@ export default async function PrintEngineeringDoc({
 
   return (
     <div data-print-sheet className="min-h-screen bg-cream-200 px-3 py-6 print:bg-white print:p-0">
-      <style>{"@page { size: A4; margin: 12mm; }"}</style>
+      <style>{"@page { size: A4 portrait; margin: 12mm; }"}</style>
       <PrintToolbar backHref={`/engineering/${detail.job.id}`} title={title} />
       {body}
     </div>
@@ -101,8 +103,9 @@ function Signatures({ cols }: { cols: { label: string; name?: string | null }[] 
 }
 
 function WoSheet({ d }: { d: EngJobDetail }) {
-  const { job } = d;
+  const { job, woLines } = d;
   const problems = [job.title, ...(job.details ?? "").split("\n").map((s) => s.replace(/^[-•\s]+/, "").trim()).filter(Boolean)];
+  const woTotal = woLines.reduce((sum, l) => sum + lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }), 0);
   return (
     <article className={SHEET}>
       <div className="flex items-end justify-between">
@@ -114,7 +117,7 @@ function WoSheet({ d }: { d: EngJobDetail }) {
       <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-3">
         <Row label="DATE" value={formatTanggal(job.job_date, "long")} />
         <Row label="TIME" value={timeOf(job.created_at)} />
-        <Row label="DEPARTMENT" value={departmentLabel(job.department)} />
+        <Row label="DEPARTMENT" value={departmentLabel(job.department, job.department_other)} />
         <Row label="LOCATION" value={job.location} />
       </div>
       <div className="mt-3 flex gap-2">
@@ -128,6 +131,40 @@ function WoSheet({ d }: { d: EngJobDetail }) {
           ))}
         </div>
       </div>
+      {woLines.length > 0 && (
+        <table className="mt-5 w-full border-collapse text-[11.5px]">
+          <thead>
+            <tr className="font-bold">
+              <th className="w-10 border border-black px-1.5 py-1 text-center">No</th>
+              <th className="border border-black px-1.5 py-1 text-left">Nama barang</th>
+              <th className="w-20 border border-black px-1.5 py-1 text-right">Qty</th>
+              <th className="w-20 border border-black px-1.5 py-1 text-center">Satuan</th>
+              <th className="w-28 border border-black px-1.5 py-1 text-right">Unit price (Rp)</th>
+              <th className="w-28 border border-black px-1.5 py-1 text-right">Total (Rp)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {woLines.map((l) => (
+              <tr key={l.line_no}>
+                <td className="border border-black px-1.5 py-0.5 text-center">{l.line_no}</td>
+                <td className="border border-black px-1.5 py-0.5">{l.description}</td>
+                <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{l.quantity.toLocaleString("id-ID")}</td>
+                <td className="border border-black px-1.5 py-0.5 text-center">{l.unit}</td>
+                <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{l.unit_price.toLocaleString("id-ID")}</td>
+                <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">
+                  {lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }).toLocaleString("id-ID")}
+                </td>
+              </tr>
+            ))}
+            <tr className="font-bold">
+              <td colSpan={5} className="border border-black px-1.5 py-1 text-right">
+                Total keseluruhan
+              </td>
+              <td className="border border-black px-1.5 py-1 text-right tabular-nums">{woTotal.toLocaleString("id-ID")}</td>
+            </tr>
+          </tbody>
+        </table>
+      )}
       <div className="mt-5 space-y-3">
         <Row label="TIME COMPLETION" wide value={d.bapp ? formatTanggal(d.bapp.completed_date, "long") : `Batas: ${formatTanggal(job.due_date, "long")}`} />
         <div className="flex items-end gap-2">
@@ -138,7 +175,14 @@ function WoSheet({ d }: { d: EngJobDetail }) {
           <span className={job.classification === "normal" ? "rounded-full border-2 border-black px-2 font-bold" : "line-through"}>NORMAL</span>
         </div>
       </div>
-      <Signatures cols={[{ label: "Requested by,", name: job.requested_by }, { label: "Checked by," }, { label: "Approved by," }]} />
+      <Signatures
+        cols={[
+          { label: "Requested by,", name: job.requested_by },
+          { label: "Checked by," },
+          { label: "Approved by (GM)," },
+          { label: "Approved by (Direksi)," },
+        ]}
+      />
     </article>
   );
 }
@@ -212,7 +256,7 @@ function RabSheet({ d }: { d: EngJobDetail }) {
         {job.dimension && <p className="italic">Dimensi: {job.dimension}</p>}
         <p className="mt-1 text-[11px]">
           {job.number} · {formatTanggal(job.job_date, "long")}
-          {job.department ? ` · Dept: ${departmentLabel(job.department)}` : ""} · Lokasi: {job.location}
+          {job.department ? ` · Dept: ${departmentLabel(job.department, job.department_other)}` : ""} · Lokasi: {job.location}
         </p>
       </header>
       <table className="mt-4 w-full border-collapse text-[11.5px]">
@@ -277,6 +321,14 @@ function RabSheet({ d }: { d: EngJobDetail }) {
           <p className="whitespace-pre-line italic">{job.details}</p>
         </div>
       )}
+      <Signatures
+        cols={[
+          { label: "Disusun oleh,", name: job.created_by },
+          { label: "Diperiksa oleh," },
+          { label: "Disetujui oleh (GM)," },
+          { label: "Disetujui oleh (Direksi)," },
+        ]}
+      />
     </article>
   );
 }
@@ -300,8 +352,7 @@ function SectionRows({ letter, name, subtotal, children }: { letter: string; nam
   );
 }
 
-function SpkSheet({ d }: { d: EngJobDetail }) {
-  const spk = d.spk!;
+function SpkSheet({ spk }: { spk: EngSpk }) {
   const total = spk.lines.reduce((s, l) => s + lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }), 0);
   return (
     <article className={SHEET}>
@@ -420,8 +471,10 @@ const rupiah = (n: number) => n.toLocaleString("id-ID");
 
 /** Mengikuti formulir kertas "Berita Acara Penyelesaian Pekerjaan" Sanghyang (contoh BAPP Pembuatan Grill SG, 30 Okt 2026). */
 function BappSheet({ d }: { d: EngJobDetail }) {
-  const { job, bapp, spk } = d;
+  const { job, bapp, spks } = d;
   const b = bapp!;
+  const spkNumbers = spks.map((s) => s.number).join(", ");
+  const headerTitle = spks.length === 1 ? spks[0].work_title : job.title;
   const pay = bappPayment(
     b.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price })),
     b.pph23,
@@ -430,7 +483,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
   const signers = [
     { label: "Dibuat Oleh", name: b.maker_name ?? b.engineering_signer, title: b.maker_title ?? "Engineering" },
     { label: "Mengetahui", name: b.checker_name, title: b.checker_title },
-    { label: "", name: b.manager_name ?? b.requester_signer, title: b.manager_title ?? (job.department ? `Dept. ${departmentLabel(job.department)}` : null) },
+    { label: "", name: b.manager_name ?? b.requester_signer, title: b.manager_title ?? (job.department ? `Dept. ${departmentLabel(job.department, job.department_other)}` : null) },
   ];
   return (
     <article className={SHEET}>
@@ -442,7 +495,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
           <br />
           Penyelesaian Pekerjaan
           <br />
-          {spk?.work_title ?? job.title}
+          {headerTitle}
         </h1>
         <p className="mt-1 text-[11px] text-neutral-600">
           {b.number} · {job.number}
@@ -451,7 +504,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
 
       <p className="mt-8">
         Pada hari, {hariDari(b.completed_date)} {formatTanggal(b.completed_date, "long").replace(/^0/, "")}
-        {spk ? `, berdasarkan Surat Perintah Kerja Nomor ${spk.number}` : ""}, telah selesai pekerjaan {b.work_done} oleh {b.worker_name}
+        {spkNumbers ? `, berdasarkan Surat Perintah Kerja Nomor ${spkNumbers}` : ""}, telah selesai pekerjaan {b.work_done} oleh {b.worker_name}
         {b.lines.length > 0 ? " dengan rincian:" : "."}
       </p>
 

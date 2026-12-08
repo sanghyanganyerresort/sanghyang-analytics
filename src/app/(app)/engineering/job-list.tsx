@@ -50,7 +50,7 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
       if (view === "selesai" && !isCompletedInMonthWib(j, monthPrefix)) return false;
       if (kind !== "semua" && j.kind !== kind) return false;
       if (dept && j.department !== dept) return false;
-      if (q && ![j.number, j.title, j.location, j.details ?? "", j.requested_by ?? ""].some((t) => t.toLowerCase().includes(q))) return false;
+      if (q && ![j.number, j.title, j.location, j.department_other ?? "", j.details ?? "", j.requested_by ?? ""].some((t) => t.toLowerCase().includes(q))) return false;
       return true;
     });
   }, [jobs, view, kind, dept, query, today, monthPrefix]);
@@ -193,7 +193,7 @@ function JobRow({ job, today }: { job: EngJob; today: string }) {
             {job.title}
           </p>
           <p className="truncate text-sm text-navy-500">
-            {job.department ? `${departmentLabel(job.department)} · ` : ""}
+            {job.department ? `${departmentLabel(job.department, job.department_other)} · ` : ""}
             {job.location}
           </p>
         </div>

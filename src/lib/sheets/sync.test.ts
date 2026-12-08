@@ -160,3 +160,21 @@ describe("resolveArchiveAnchorMonth & penjagaan tab tak bertanggal mulai 8 Des",
     expect(res.parsed.months[0].month).toBe("2026-11");
   });
 });
+
+describe("tarikan Google Sheet stok dihentikan (pemilik, 8 Des 2026)", () => {
+  it("hanya DML yang masih ditarik dari Google Sheet; semua bagian stok tidak", async () => {
+    const { sheetPullSources } = await import("./sync");
+    expect(sheetPullSources().map((s) => s.source)).toEqual(["dml"]);
+  });
+
+  it("tarik ulang per bagian langsung ditolak tanpa membuka Google Sheet", async () => {
+    const { createAdminClient } = await import("@/lib/supabase/admin");
+    const { syncSingleStoreSheet } = await import("./sync");
+    for (const store of ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"] as const) {
+      const res = await syncSingleStoreSheet("prop-1", store);
+      expect(res.status, store).toBe("not_configured");
+      expect(res.message, store).toMatch(/dihentikan/);
+    }
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+});

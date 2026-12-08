@@ -63,6 +63,8 @@ export interface DmlCatalogRow {
 export interface HkItemRow {
   /** First day of the month tab the row comes from ("2026-11-01"). */
   period_month: string;
+  /** Nomor baris di daftar stok pemilik; menentukan urutan tampilan barang. */
+  row_no?: number | null;
   item_code: string;
   item_name: string;
   unit: string | null;
@@ -220,13 +222,13 @@ export const getHkItems = cache(async (propertyId: string, store: StockStore = "
       fetchPaged<HkItemRow>("Item HK", (from, to) =>
         supabase
           .from("sheet_hk_items")
-          .select("period_month, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value", {
+          .select("period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value", {
             count: "exact",
           })
           .eq("property_id", propertyId)
           .eq("store", store)
           .order("period_month", { ascending: true })
-          .order("stock_value", { ascending: false, nullsFirst: false })
+          .order("row_no", { ascending: true, nullsFirst: false })
           .order("id", { ascending: true })
           .range(from, to),
       ),

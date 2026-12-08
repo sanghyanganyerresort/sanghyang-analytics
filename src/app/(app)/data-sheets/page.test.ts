@@ -42,11 +42,15 @@ vi.mock("@/lib/config", () => ({ isSupabaseConfigured: () => true }));
 vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => authRuntime.user,
 }));
+const mockHkItems = vi.hoisted(() => ({
+  byStore: {} as Record<string, Array<Record<string, unknown>>>,
+}));
+
 vi.mock("@/lib/sheets/queries", () => ({
   getSyncStates: async () => syncStatesFixture.states,
   getDmlSheets: async () => [],
   getDmlCatalogLines: async () => [],
-  getHkItems: async () => [],
+  getHkItems: async (_propId: string, store?: string) => mockHkItems.byStore[store ?? "hk"] ?? [],
   getHkMovements: async () => [],
   getDmlLines: async () => [],
   getStoreWebMeta: async () => ({
@@ -106,6 +110,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
   beforeEach(() => {
     hookState.slots = [];
     hookState.cursor = 0;
+    mockHkItems.byStore = {};
     authRuntime.user = { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" };
   });
 
@@ -177,7 +182,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
 
     let tree = render("main");
     let buttons = findElements(tree, (el) => el.type === "button");
-    expect(buttons.map((b) => b.props.children)).toEqual(["HK", "Main Store", "Minuman (LH)", "DML"]);
+    expect(buttons.map((b) => b.props.children)).toEqual(["Housekeeping (HK)", "Main Store", "Minuman (LH)", "DML"]);
     expect(buttons[1].props["aria-pressed"]).toBe(true);
 
     tree = render("bev");
@@ -208,12 +213,12 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       findElements(tree, (el) => el.type === "button").filter((b) => b.props["aria-pressed"]).map((b) => b.props.children);
 
     const main = render("main");
-    expect(labels(main)).toEqual(["HK", "Main Store", "SG", "Engineering", "DML", "Semua", "Makanan", "Minuman", "Lain-lain"]);
+    expect(labels(main)).toEqual(["Housekeeping (HK)", "Main Store", "SG", "Engineering", "DML", "Semua", "Makanan", "Minuman", "Lain-lain"]);
     expect(pressed(main)).toEqual(["Main Store", "Semua"]);
 
     // A link to SG Beverage (?tab=sg_bev) opens the SG tab with Bev picked.
     const sg = render("sg_bev");
-    expect(labels(sg)).toEqual(["HK", "Main Store", "SG", "Engineering", "DML", "Food", "Beverage"]);
+    expect(labels(sg)).toEqual(["Housekeeping (HK)", "Main Store", "SG", "Engineering", "DML", "Food", "Beverage"]);
     expect(pressed(sg)).toEqual(["SG", "Beverage"]);
   });
 
@@ -249,7 +254,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       stores: [{ id: "eng", label: "Engineering", title: "Engineering", sheetName: "Google Sheets Engineering", items: [], usage: [], months: [] }],
     });
     const devitaButtons = findElements(devitaTabTree, (el) => el.type === "button").map((b) => b.props.children);
-    expect(devitaButtons).toEqual(["HK", "Engineering"]);
+    expect(devitaButtons).toEqual(["Housekeeping (HK)", "Engineering"]);
 
     for (const editor of ["trian", "demon", "farras"]) {
       authRuntime.user = { id: `u-${editor}`, role: editor === "trian" ? "staff" : "admin", propertyId: "prop-1", username: editor };
@@ -401,6 +406,10 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         "dbc",
         "bistro",
         "eng",
+        "security",
+        "spa",
+        "banquet",
+        "laundry",
       ]);
     }
 
@@ -445,5 +454,274 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     });
     const [dmlEl] = findElements(dmlReadOnlyTree, (el) => el.type === DmlSection);
     expect(dmlEl.props.readOnly).toBe(true);
+  });
+
+  it("tidak menampilkan kartu peringatan Google Sheet untuk bagian stok yang tarikannya sudah dihentikan", async () => {
+    const prevDml = process.env.GOOGLE_SHEET_DML_ID;
+    const prevHk = process.env.GOOGLE_SHEET_HK_ID;
+    const prevEng = process.env.GOOGLE_SHEET_ENG_ID;
+    try {
+      process.env.GOOGLE_SHEET_DML_ID = "dml-sheet-id";
+      delete process.env.GOOGLE_SHEET_HK_ID;
+      delete process.env.GOOGLE_SHEET_ENG_ID;
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+      const cards = findElements(tree, (el) => typeof el.type === "function" && el.type.name === "StatusCard");
+      expect(cards).toHaveLength(0);
+    } finally {
+      if (prevDml === undefined) delete process.env.GOOGLE_SHEET_DML_ID;
+      else process.env.GOOGLE_SHEET_DML_ID = prevDml;
+      if (prevHk === undefined) delete process.env.GOOGLE_SHEET_HK_ID;
+      else process.env.GOOGLE_SHEET_HK_ID = prevHk;
+      if (prevEng === undefined) delete process.env.GOOGLE_SHEET_ENG_ID;
+      else process.env.GOOGLE_SHEET_ENG_ID = prevEng;
+    }
+  });
+
+  it("menjaga key HkSection='hk' stabil saat pindah bagian HK dan tetap menampilkan tombol jenis pada tab grup seperti Sunset Grill", () => {
+    const empty = { items: [], usage: [], months: [] };
+    const hkParts = [
+      { id: "material", label: "Material", items: [], movements: [], usage: [] },
+      { id: "food", label: "Food", items: [], movements: [], usage: [] },
+    ];
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const hkSemua = SheetsDashboardTabs({
+      initialTab: "hk",
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      hkParts,
+    });
+    const [hkElSemua] = findElements(hkSemua, (el) => el.type === HkSection);
+    expect(hkElSemua.key).toBe("hk");
+
+    hookState.cursor = 0;
+    const hkMaterial = SheetsDashboardTabs({
+      initialTab: "hk",
+      initialPart: "material",
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      hkParts,
+    });
+    const [hkElMaterial] = findElements(hkMaterial, (el) => el.type === HkSection);
+    expect(hkElMaterial.key).toBe("hk");
+    expect(hkElMaterial.props.partId).toBe("material");
+
+    const groupedStores = [
+      {
+        id: "sg_food",
+        label: "Food",
+        title: "SG Food",
+        sheetName: "F&B",
+        group: { id: "sg", label: "Sunset Grill" },
+        ...empty,
+        parts: [
+          { id: "food", label: "Food", items: [], movements: [], usage: [] },
+          { id: "lain", label: "Lain-lain", items: [], movements: [], usage: [] },
+        ],
+      },
+      {
+        id: "sg_bev",
+        label: "Beverage",
+        title: "SG Beverage",
+        sheetName: "F&B",
+        group: { id: "sg", label: "Sunset Grill" },
+        ...empty,
+      },
+    ];
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const sgFiltered = SheetsDashboardTabs({
+      initialTab: "sg_food",
+      initialPart: "food",
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: groupedStores,
+    });
+    const sgButtons = findElements(sgFiltered, (el) => el.type === "button").map((b) => b.props.children);
+    expect(sgButtons).toContain("Semua");
+    expect(sgButtons).toContain("Lain-lain");
+    const sgPressed = findElements(sgFiltered, (el) => el.type === "button")
+      .filter((b) => b.props["aria-pressed"])
+      .map((b) => b.props.children);
+    expect(sgPressed).toEqual(["Sunset Grill", "Food", "Food"]);
+  });
+
+  it("tidak menyuruh editor menekan Tarik Data Sekarang saat divisi stok kosong karena tarikan Google Sheet stok sudah dihentikan", () => {
+    const emptyStores = [
+      { id: "spa", label: "Spa", title: "Spa", sheetName: "Stok Spa", items: [], usage: [], months: [] },
+    ];
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const editorTree = SheetsDashboardTabs({
+      initialTab: "spa",
+      canEdit: true,
+      readOnly: false,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: emptyStores,
+    });
+    const editorTexts = findElements(editorTree, (el) => el.type === "p")
+      .map((p) => String(p.props.children ?? ""))
+      .join(" ");
+    expect(editorTexts).not.toContain("Tarik Data Sekarang");
+    expect(editorTexts).toContain("Belum ada data stok untuk divisi ini.");
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const viewerTree = SheetsDashboardTabs({
+      initialTab: "spa",
+      canEdit: false,
+      readOnly: true,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: emptyStores,
+    });
+    const viewerTexts = findElements(viewerTree, (el) => el.type === "p")
+      .map((p) => String(p.props.children ?? ""))
+      .join(" ");
+    expect(viewerTexts).toBe("Belum ada data stok untuk divisi ini.");
+  });
+
+  it("menjadikan tab Engineering, HK, dan SG Food/Beverage bersih tanpa tombol sub-bagian jenis barang (pemilik, 8 Des 2026)", async () => {
+    mockHkItems.byStore = {
+      hk: [
+        { period_month: "2026-12-01", item_code: "3316012", item_name: "Bath Mat", unit: "Pcs", stock_awal: 210, total_in: 0, total_out: 0, stock_akhir: 210, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "4460004", item_name: "Gas Lpg Elpiji 12 Kg", unit: "Tank", stock_awal: 40, total_in: 0, total_out: 0, stock_akhir: 40, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "1107005", item_name: "Gula Sachet @250sac /pack", unit: "Pack", stock_awal: 163, total_in: 0, total_out: 0, stock_akhir: 163, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "2200004", item_name: "Air Mineral 19 Ltr", unit: "Gln", stock_awal: null, total_in: 0, total_out: 0, stock_akhir: null, average_price: null, stock_value: 0 },
+      ],
+      eng: [
+        { period_month: "2026-12-01", item_code: "3306030", item_name: "Baterai Alkalin A2", unit: "Pcs", stock_awal: 28, total_in: 0, total_out: 0, stock_akhir: 28, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "4457021", item_name: "Paku 12 Cm", unit: "Kg", stock_awal: 3.9, total_in: 0, total_out: 0, stock_akhir: 3.9, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "5501029", item_name: "Semen", unit: "Zak", stock_awal: 5.8, total_in: 0, total_out: 0, stock_akhir: 5.8, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "2200004", item_name: "Air Mineral 19 Ltr", unit: "Gln", stock_awal: 1, total_in: 0, total_out: 0, stock_akhir: 1, average_price: null, stock_value: 0 },
+      ],
+      sg_food: [
+        { period_month: "2026-12-01", item_code: "1107088", item_name: "Angciu", unit: "Btl", stock_awal: 0.3, total_in: 0, total_out: 0, stock_akhir: 0.3, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "SFW-TUNA-CAN", item_name: "Tuna Can", unit: null, stock_awal: 1, total_in: 0, total_out: 0, stock_akhir: 1, average_price: null, stock_value: 0 },
+      ],
+      sg_bev: [
+        { period_month: "2026-12-01", item_code: "2200004", item_name: "Air Mineral 19 Ltr", unit: "Gln", stock_awal: 0, total_in: 0, total_out: 0, stock_akhir: 0, average_price: null, stock_value: 0 },
+      ],
+      bar: [
+        { period_month: "2026-12-01", item_code: "2200001", item_name: "Air Mineral 330 Ml", unit: "Btl", stock_awal: 36, total_in: 0, total_out: 0, stock_akhir: 36, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "BRW-RED-LABEL", item_name: "Red label", unit: null, stock_awal: 1, total_in: 0, total_out: 0, stock_akhir: 1, average_price: null, stock_value: 0 },
+      ],
+    };
+    const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "sg_food" }) });
+    const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+    const stores = tabs.props.stores as Array<{ id: string; parts?: unknown; items: unknown[] }>;
+    const engStore = stores.find((s) => s.id === "eng");
+    const sgFood = stores.find((s) => s.id === "sg_food");
+    const sgBev = stores.find((s) => s.id === "sg_bev");
+    const barStore = stores.find((s) => s.id === "bar");
+    expect(engStore?.parts).toBeUndefined();
+    expect(engStore?.items).toHaveLength(4);
+    expect(sgFood?.parts).toBeUndefined();
+    expect(sgFood?.items).toHaveLength(2);
+    expect(sgBev?.parts).toBeUndefined();
+    expect(sgBev?.items).toHaveLength(1);
+    expect(barStore?.parts).toBeUndefined();
+    expect(barStore?.items).toHaveLength(2);
+    expect(tabs.props.hkParts).toBeUndefined();
+    expect(tabs.props.hkItems as unknown[]).toHaveLength(4);
+  });
+
+  it("memisahkan Bistro menjadi 2 bagian Food dan Beverage saja (sama seperti SG, tanpa tombol Semua)", async () => {
+    mockHkItems.byStore = {
+      bistro: [
+        { period_month: "2026-12-01", item_code: "1107003", item_name: "Gula Pasir", unit: "Kg", stock_awal: 5, total_in: 0, total_out: 0, stock_akhir: 5, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "BSW-TAMBAHAN", item_name: "Item Tambahan Web", unit: "Pcs", stock_awal: 1, total_in: 0, total_out: 0, stock_akhir: 1, average_price: null, stock_value: 0 },
+        { period_month: "2026-12-01", item_code: "2200004", item_name: "Air Mineral 19 Ltr", unit: "Gln", stock_awal: 1, total_in: 0, total_out: 0, stock_akhir: 1, average_price: null, stock_value: 0 },
+      ],
+    };
+    const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "bistro" }) });
+    const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+    const stores = tabs.props.stores as Array<{
+      id: string;
+      hideAllPart?: boolean;
+      parts?: Array<{ id: string; label: string; items: Array<{ item_code: string }> }>;
+    }>;
+    const bistro = stores.find((s) => s.id === "bistro");
+    expect(bistro?.hideAllPart).toBe(true);
+    expect(bistro?.parts?.map((p) => p.label)).toEqual(["Food", "Beverage"]);
+    expect(bistro?.parts?.[0].items.map((i) => i.item_code)).toEqual(["1107003", "BSW-TAMBAHAN"]);
+    expect(bistro?.parts?.[1].items.map((i) => i.item_code)).toEqual(["2200004"]);
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const defaultTree = SheetsDashboardTabs({
+      initialTab: "bistro",
+      allowHk: false,
+      allowDml: false,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: [bistro as never],
+    });
+    const labels = findElements(defaultTree, (el) => el.type === "button").map((b) => b.props.children);
+    const pressed = findElements(defaultTree, (el) => el.type === "button")
+      .filter((b) => b.props["aria-pressed"])
+      .map((b) => b.props.children);
+    expect(labels).toEqual(["d'Bistro", "Food", "Beverage"]);
+    expect(pressed).toEqual(["d'Bistro", "Food"]);
+    const [section] = findElements(defaultTree, (el) => el.type === HkSection);
+    expect(section.key).toBe("bistro");
+    expect(section.props.partId).toBe("food");
+    expect(section.props.short).toBe("d'Bistro Food");
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const bevTree = SheetsDashboardTabs({
+      initialTab: "bistro",
+      initialPart: "beverage",
+      allowHk: false,
+      allowDml: false,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      stores: [bistro as never],
+    });
+    const bevPressed = findElements(bevTree, (el) => el.type === "button")
+      .filter((b) => b.props["aria-pressed"])
+      .map((b) => b.props.children);
+    expect(bevPressed).toEqual(["d'Bistro", "Beverage"]);
+    const [bevSection] = findElements(bevTree, (el) => el.type === HkSection);
+    expect(bevSection.key).toBe("bistro");
+    expect(bevSection.props.partId).toBe("beverage");
+    expect(bevSection.props.short).toBe("d'Bistro Beverage");
   });
 });

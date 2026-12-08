@@ -981,4 +981,124 @@ describe("HkDailyInput & WarningsBell", () => {
     const treeBevDateChanged = renderPart("minuman", bevItems);
     expect(textOf(treeBevDateChanged)).not.toContain("Tetap Simpan (Stok Minus)");
   });
+
+  it("kolom pencarian menemukan barang lintas halaman (dari halaman 1 ke halaman 2 atau sebaliknya) termasuk pencarian multi-kata", () => {
+    const manyItems = Array.from({ length: 70 }, (_, idx) => ({
+      period_month: "2026-12-01",
+      item_code: idx === 65 ? "2200004" : `4450${String(idx + 1).padStart(3, "0")}`,
+      item_name: idx === 65 ? "Air Mineral 19 Ltr" : idx === 2 ? "Paku 12 Cm" : `Barang Uji ${idx + 1}`,
+      unit: "Pcs",
+      stock_awal: 5,
+      total_in: 0,
+      total_out: 0,
+      stock_akhir: 5,
+      average_price: null,
+      stock_value: 0,
+      row_no: idx + 1,
+    }));
+    const meta = {
+      schemaReady: true,
+      monthModes: { "2026-12-01": "web" as const },
+      monthUpdatedAt: {},
+      itemVersions: {},
+      movementNotes: {},
+    };
+    const render = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "eng",
+        storeShort: "Engineering",
+        tab: "eng",
+        items: manyItems,
+        movements: [],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: meta,
+        todayIso: "2026-12-08",
+        canEdit: true,
+      });
+    };
+
+    // Di halaman 1, barang urutan ke-66 (halaman 2) belum terlihat sebelum dicari.
+    const page1 = render();
+    expect(textOf(page1)).not.toContain("Air Mineral 19 Ltr");
+
+    // Cari dari halaman 1 memakai multi-kata "air 19": barang di halaman 2 langsung muncul.
+    const searchInput1 = findElement(page1, (el) => el.type === "input" && el.props["aria-label"] === "Cari nama atau kode barang");
+    expect(searchInput1).not.toBeNull();
+    (searchInput1?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "air 19" } });
+    const foundFromPage1 = render();
+    expect(textOf(foundFromPage1)).toContain("Air Mineral 19 Ltr");
+
+    // Hapus pencarian, pindah ke halaman 2, lalu cari barang di halaman 1 ("paku 12"): kembali muncul di halaman 1.
+    const clearBtn = findElement(foundFromPage1, (el) => el.type === "button" && el.props["aria-label"] === "Hapus pencarian");
+    (clearBtn?.props.onClick as () => void)();
+    const cleared = render();
+    const page2Btn = findElement(cleared, (el) => el.type === "button" && textOf(el).trim() === "2");
+    expect(page2Btn).not.toBeNull();
+    (page2Btn?.props.onClick as () => void)();
+    const page2 = render();
+    expect(textOf(page2)).toContain("Air Mineral 19 Ltr");
+    expect(textOf(page2)).not.toContain("Paku 12 Cm");
+
+    const searchInput2 = findElement(page2, (el) => el.type === "input" && el.props["aria-label"] === "Cari nama atau kode barang");
+    (searchInput2?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "paku 12" } });
+    const foundFromPage2 = render();
+    expect(textOf(foundFromPage2)).toContain("Paku 12 Cm");
+  });
+
+  it("menampilkan angka stok 3 desimal secara utuh (mis. 0,445 dan 4,175) tanpa dibulatkan ke 2 desimal", () => {
+    const decimalItems = [
+      {
+        period_month: "2026-12-01",
+        item_code: "1107053",
+        item_name: "Cokelat Rice / Meises @1kg",
+        unit: "Kg",
+        stock_awal: 0.445,
+        total_in: 0,
+        total_out: 0,
+        stock_akhir: 0.445,
+        average_price: null,
+        stock_value: 0,
+        row_no: 1,
+      },
+      {
+        period_month: "2026-12-01",
+        item_code: "1101013",
+        item_name: "Udang Berut (Windu)",
+        unit: "Kg",
+        stock_awal: 4.175,
+        total_in: 0,
+        total_out: 0,
+        stock_akhir: 4.175,
+        average_price: null,
+        stock_value: 0,
+        row_no: 2,
+      },
+    ];
+    const html = textOf(
+      HkDailyInput({
+        store: "sg_food",
+        storeShort: "SG Food",
+        tab: "sg_food",
+        items: decimalItems,
+        movements: [],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: true,
+      }),
+    );
+    expect(html).toContain("0,445");
+    expect(html).toContain("4,175");
+    expect(html).not.toContain("0,45");
+    expect(html).not.toContain("4,18");
+  });
 });

@@ -43,41 +43,51 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   if (!detail) notFound();
 
   const today = todayISO();
-  const { job, mrs, spk, bapp } = detail;
+  const { job, mrs, spks, bapp } = detail;
+  const hasSpk = spks.length > 0;
   const hasOpenMr = mrs.some((m) => m.status !== "barang_datang");
-  const actions = access.canEngineer ? availableActions({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, hasSpk: !!spk }) : [];
-  const needStock = access.canEngineer && (actions.includes("use_stock") || (actions.includes("create_bapp") && !spk && detail.stockUsage.length > 0));
+  const actions = access.canEngineer
+    ? availableActions({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, hasSpk, spkCount: spks.length })
+    : [];
+  const needStock = access.canEngineer && (actions.includes("use_stock") || (actions.includes("create_bapp") && !hasSpk && detail.stockUsage.length > 0));
   const stockSnapshot = needStock ? await getEngStockSnapshot(me.propertyId, today) : null;
   const stockItems = actions.includes("use_stock") ? (stockSnapshot?.items ?? []) : [];
   const stockMonthMode = stockSnapshot?.monthMode ?? null;
   const latestMrDate = mrs.reduce<string | null>((max, m) => (!max || m.mr_date > max ? m.mr_date : max), null);
+  const latestSpkDate = spks.reduce<string | null>((max, s) => (!max || s.spk_date > max ? s.spk_date : max), null);
+  const uniqueVendors = [...new Set(spks.map((s) => s.vendor_name.trim()).filter(Boolean))];
   const mrPrep: MrPrep | null =
-    actions.includes("create_mr") && job.kind === "rab" && mrs.length === 0 && detail.rabLines.length > 0
-      ? buildMrSuggestedLines(detail.rabLines)
+    actions.includes("create_mr") && mrs.length === 0
+      ? job.kind === "rab" && detail.rabLines.length > 0
+        ? buildMrSuggestedLines(detail.rabLines)
+        : job.kind === "wo" && detail.woLines.length > 0
+          ? buildMrSuggestedLines(detail.woLines)
+          : null
       : null;
   const bappPrep: BappPrep | null = actions.includes("create_bapp")
     ? {
-        hasSpk: !!spk,
-        spkNumber: spk?.number ?? null,
-        spkDate: spk?.spk_date ?? null,
+        hasSpk,
+        spkNumbers: spks.map((s) => s.number),
+        spkDate: latestSpkDate,
         latestMrDate,
-        workTitle: spk?.work_title ?? job.title,
-        workerName: spk?.vendor_name ?? "Team Engineering",
-        spkLines: (spk?.lines ?? []).map((l) => ({ scope: l.scope, quantity: l.quantity, unit: l.unit, unitPrice: l.unit_price })),
-        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris; harga gudang dibulatkan ke rupiah terdekat bila tercatat di Daily Inventory.
-        suggestedLines: spk
+        workTitle: spks.length === 1 ? spks[0].work_title : job.title,
+        workerName: uniqueVendors.length > 0 ? uniqueVendors.join(", ").slice(0, 120) : "Team Engineering",
+        spkLines: spks.flatMap((s) => s.lines.map((l) => ({ scope: l.scope, quantity: l.quantity, unit: l.unit, unitPrice: l.unit_price }))),
+        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris; bila kosong, ambil rincian barang WO.
+        suggestedLines: hasSpk
           ? []
           : buildBappSuggestedLines({
               mrs,
               stockUsage: detail.stockUsage,
+              woLines: detail.woLines,
               priceByCode: stockSnapshot?.priceByCode,
             }),
         signers: await getBappSignerDefaults(me.propertyId, job.department),
-        departmentLabel: job.department ? departmentLabel(job.department) : null,
+        departmentLabel: job.department ? departmentLabel(job.department, job.department_other) : null,
       }
     : null;
   const late = isOverdue(job, today);
-  const blocker = job.status === "dikerjakan" ? bappBlocker({ status: job.status, executor: job.executor, hasSpk: !!spk, hasOpenMr }) : null;
+  const blocker = job.status === "dikerjakan" ? bappBlocker({ status: job.status, executor: job.executor, hasSpk, hasOpenMr }) : null;
 
   return (
     <div className="w-full space-y-5">
@@ -95,7 +105,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
             </div>
             <h1 className="mt-2 text-2xl font-bold tracking-tight text-navy-900 md:text-3xl">{job.title}</h1>
             <p className="mt-1 text-base text-navy-600">
-              {job.department ? `${departmentLabel(job.department)} · ` : ""}
+              {job.department ? `${departmentLabel(job.department, job.department_other)} · ` : ""}
               {job.location}
             </p>
           </div>
@@ -138,7 +148,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
                   jobDate: job.job_date,
                   title: job.title,
                   location: job.location,
-                  hasSpk: !!spk,
+                  hasSpk,
                 }}
                 actions={actions}
                 stockItems={stockItems}
@@ -170,9 +180,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function Rincian({ detail }: { detail: EngJobDetail }) {
-  const { job, rabLines } = detail;
+  const { job, rabLines, woLines } = detail;
   const sections = [...new Set(rabLines.map((l) => l.section))];
   const total = rabLines.reduce((s, l) => s + lineTotal({ quantity: l.volume, unitPrice: l.unit_price }), 0);
+  const woTotal = woLines.reduce((s, l) => s + lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }), 0);
   return (
     <section className="skeuo-card p-4 md:p-6" aria-labelledby="rincian">
       <h2 id="rincian" className="text-lg font-bold text-navy-900">
@@ -182,13 +193,13 @@ function Rincian({ detail }: { detail: EngJobDetail }) {
         <Field label="Tanggal">{formatTanggal(job.job_date)}</Field>
         {job.kind === "wo" ? (
           <>
-            <Field label="Departemen">{departmentLabel(job.department)}</Field>
+            <Field label="Departemen">{departmentLabel(job.department, job.department_other)}</Field>
             <Field label="Klasifikasi">{job.classification === "urgent" ? "Urgent" : "Normal"}</Field>
             <Field label="Diminta oleh">{job.requested_by ?? "-"}</Field>
           </>
         ) : (
           <>
-            {job.department && <Field label="Departemen">{departmentLabel(job.department)}</Field>}
+            {job.department && <Field label="Departemen">{departmentLabel(job.department, job.department_other)}</Field>}
             <Field label="Kode gambar">{job.drawing_code ?? "-"}</Field>
             <Field label="Dimensi">{job.dimension ?? "-"}</Field>
           </>
@@ -200,6 +211,45 @@ function Rincian({ detail }: { detail: EngJobDetail }) {
         <div className="mt-4">
           <p className="text-sm text-navy-500">{job.kind === "wo" ? "Rincian masalah" : "Catatan"}</p>
           <p className="mt-0.5 whitespace-pre-line text-base text-navy-900">{job.details}</p>
+        </div>
+      )}
+
+      {job.kind === "wo" && woLines.length > 0 && (
+        <div className="mt-5 overflow-x-auto rounded-xl border border-cream-200">
+          <table className="w-full min-w-[600px] text-left text-sm">
+            <thead className="bg-cream-100 text-xs font-semibold text-navy-600">
+              <tr>
+                <th className="w-10 px-3 py-2 text-center">No</th>
+                <th className="px-3 py-2">Nama barang</th>
+                <th className="px-3 py-2 text-right">Qty</th>
+                <th className="px-3 py-2">Satuan</th>
+                <th className="px-3 py-2 text-right">Unit price</th>
+                <th className="px-3 py-2 text-right">Total</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-cream-200">
+              {woLines.map((l) => (
+                <tr key={l.line_no} className="text-navy-800">
+                  <td className="px-3 py-2 text-center tabular-nums text-navy-500">{l.line_no}</td>
+                  <td className="px-3 py-2">{l.description}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{l.quantity.toLocaleString("id-ID")}</td>
+                  <td className="px-3 py-2">{l.unit}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{formatRp(l.unit_price)}</td>
+                  <td className="px-3 py-2 text-right font-semibold tabular-nums text-navy-900">
+                    {formatRp(lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot className="border-t-2 border-navy-800 bg-cream-100">
+              <tr>
+                <td colSpan={5} className="px-3 py-2.5 text-right font-bold text-navy-900">
+                  Total keseluruhan
+                </td>
+                <td className="px-3 py-2.5 text-right font-bold tabular-nums text-navy-900">{formatRp(woTotal)}</td>
+              </tr>
+            </tfoot>
+          </table>
         </div>
       )}
 
@@ -261,8 +311,8 @@ function Rincian({ detail }: { detail: EngJobDetail }) {
 }
 
 function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: boolean }) {
-  const { job, mrs, spk, bapp, stockUsage } = detail;
-  const empty = mrs.length === 0 && !spk && !bapp && stockUsage.length === 0;
+  const { job, mrs, spks, bapp, stockUsage } = detail;
+  const empty = mrs.length === 0 && spks.length === 0 && !bapp && stockUsage.length === 0;
   return (
     <section className="skeuo-card p-4 md:p-6" aria-labelledby="dokumen">
       <h2 id="dokumen" className="text-lg font-bold text-navy-900">
@@ -335,8 +385,8 @@ function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: b
           </article>
         ))}
 
-        {spk && (
-          <article className="rounded-xl border border-cream-200 bg-white p-4">
+        {spks.map((spk) => (
+          <article key={spk.id} className="rounded-xl border border-cream-200 bg-white p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-navy-900">SPK {spk.number}</h3>
@@ -348,12 +398,12 @@ function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: b
                 {formatRp(spk.lines.reduce((s, l) => s + lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }), 0))}
               </p>
             </div>
-            <Link href={`/cetak/engineering/spk/${job.id}`} target="_blank" className={cn(PRINT_LINK, "mt-3")}>
+            <Link href={`/cetak/engineering/spk/${job.id}?spk=${spk.id}`} target="_blank" className={cn(PRINT_LINK, "mt-3")}>
               <Printer className="h-4 w-4" aria-hidden />
               Cetak SPK
             </Link>
           </article>
-        )}
+        ))}
 
         {bapp && (
           <article className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
