@@ -138,11 +138,14 @@ export function dataReminders(input: {
       syncDay !== null &&
       syncDay >= addDays(input.today, -1),
   );
-  // Bila Night Audit hari kemarin belum selesai di VHP Cloud (mis. pukul 02.00 WIB), batas audit
-  // yang sah mundur maksimal 1 hari ke latestAuditDate agar tidak memunculkan peringatan palsu.
+  // Batas audit hanya boleh mundur 1 hari ke latestAuditDate bila sinkronisasi HARI INI sudah
+  // benar-benar mengecek VHP Cloud dan mendapati Night Audit kemarin belum selesai di hotel
+  // (mis. pukul 02.00 WIB). Bila sinkronisasi hari ini belum berjalan (lastSyncedAt masih kemarin
+  // malam sebelum tengah malam), vhpThrough tetap menunjuk kemarin agar celah data dilaporkan jujur.
+  const syncedToday = syncDay !== null && syncDay >= input.today;
   const latestAudit = input.vhpCloudSync?.latestAuditDate ?? null;
   const vhpThrough =
-    vhpAutoSyncActive && latestAudit && latestAudit < through && latestAudit >= addDays(through, -1)
+    vhpAutoSyncActive && syncedToday && latestAudit && latestAudit < through && latestAudit >= addDays(through, -1)
       ? latestAudit
       : through;
 

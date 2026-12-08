@@ -772,4 +772,79 @@ describe("VHP Cloud auto-sync menonaktifkan banner unggah manual saat aliran seh
     expect(r.purchaseGlPending).toBe("1–30 Nov");
     expect(dataBanner(r)).toBeNull();
   });
+
+  it("tetap memperingatkan celah data kemarin bila sinkronisasi hari ini belum pernah berjalan (sync terakhir masih malam kemarin sebelum Night Audit)", () => {
+    const nov = m("2026-11-01", "2026-11-30", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-11-01_2026-11-30",
+      purchase_filename: "vhp_cloud_readonly:receiving:2026-11-01_2026-11-30",
+      revenue_exported_at: "2026-12-01T00:05:00+07:00",
+      journal_exported_at: "2026-12-01T00:05:00+07:00",
+      fo_journal_exported_at: "2026-12-01T00:05:00+07:00",
+      purchase_exported_at: "2026-12-05T00:05:00+07:00",
+    });
+    const dec6 = m("2026-12-01", "2026-12-06", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-06",
+      purchase_filename: "(Belum diunggah)",
+      revenue_exported_at: "2026-12-07T06:29:04Z",
+      journal_exported_at: "2026-12-07T06:29:04Z",
+      fo_journal_exported_at: "2026-12-07T06:29:04Z",
+    });
+    const staleYesterdayNight = dataReminders({
+      today: "2026-12-08",
+      meetings: [nov, dec6],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        // 2026-12-07 23:31 WIB (sebelum tengah malam & Night Audit 7 Des)
+        lastSyncedAt: "2026-12-07T16:31:35.416Z",
+        businessDate: "2026-12-07",
+        latestAuditDate: "2026-12-06",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-07T16:31:35.416Z",
+        receivingInventoryRows: 0,
+        receivingDateTo: null,
+      },
+    });
+    expect(staleYesterdayNight.behind).toEqual({
+      days: 1,
+      from: "2026-12-07",
+      to: "2026-12-07",
+      text: "7 Des",
+    });
+    expect(dataBanner(staleYesterdayNight)).toEqual({
+      tone: "amber",
+      title: "Sinkronisasi otomatis VHP Cloud masih menunggu data:",
+      items: [
+        { label: "Revenue", missing: "7 Des" },
+        { label: "Penjualan per Artikel", missing: "7 Des" },
+        { label: "F/O Journal", missing: "7 Des" },
+      ],
+    });
+
+    // Setelah sinkronisasi pasca-Night Audit hari ini (8 Des 03:30 WIB) menarik data 7 Des, banner kembali bersih.
+    const dec7 = m("2026-12-01", "2026-12-07", {
+      fo_journal_filename: "vhp_cloud_readonly:fo-journal:2026-12-01_2026-12-07",
+      purchase_filename: "(Belum diunggah)",
+      revenue_exported_at: "2026-12-07T20:30:00Z",
+      journal_exported_at: "2026-12-07T20:30:00Z",
+      fo_journal_exported_at: "2026-12-07T20:30:00Z",
+    });
+    const freshMorning = dataReminders({
+      today: "2026-12-08",
+      meetings: [nov, dec7],
+      notConnected: [],
+      vhpCloudSync: {
+        status: "ok",
+        lastSyncedAt: "2026-12-07T20:30:00Z", // 2026-12-08 03:30 WIB
+        businessDate: "2026-12-08",
+        latestAuditDate: "2026-12-07",
+        receivingStatus: "ok",
+        receivingLastSyncedAt: "2026-12-07T20:30:00Z",
+        receivingInventoryRows: 0,
+        receivingDateTo: null,
+      },
+    });
+    expect(freshMorning.behind).toBeNull();
+    expect(dataBanner(freshMorning)).toBeNull();
+  });
 });

@@ -1402,3 +1402,16 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
 >   - PostgreSQL lokal (dijalankan 2x idempoten): `devita (can_create_wo=true, can_engineer=true, can_view=true, updated_by='migration:0105')`, `demon (true/false/true)`, `farras (true/true/true)`, `gm (false/false/true)`, `owner (false/false/true)`.
 >   - Supabase produksi: baris `eng_user_access` `devita` terverifikasi `true/true/true` (`updated_by = 'migration:0105'`), akun lain utuh. Uji non-destruktif (`BEGIN ... ROLLBACK`) sebagai `devita@sanghyang-analytics.local` (`SET LOCAL ROLE authenticated`) lulus `_eng_access` (`{"can_view":true,"can_create_wo":true,"can_engineer":true}`) dan `public.eng_create_job('wo', ...)` (`WO/2026/12/0001`), dengan 0 residu pasca-rollback (`eng_jobs = 0`, `eng_counters = 0`).
 >   - Karena `getEngAccess()` membaca `public.eng_user_access` secara langsung tanpa cache, tombol `+ Buat WO` dan formulir `/engineering/baru?jenis=wo` langsung aktif untuk `devita` di `https://analytics.sanghyang.com/engineering` tanpa menunggu deploy ulang Vercel.
+
+---
+
+## Tambahan 8 Des 2026: Perbaikan Jadwal Pasca-Night Audit VHP Cloud & Status Celah Harian
+
+- **Akar masalah data 7 Des 2026 tidak muncul pada pagi 8 Des 2026**:
+  - Konsolidasi 6 Des (`62cac72`) menempelkan job `vhp-cloud-sync` ke `.github/workflows/nightly-market-scrape.yml` (`cron: "23 15 * * *"` = 22:23 WIB). Pada 4–7 Des 2026 antrean GitHub Actions hanya menunda 46–67 menit sehingga job selalu berjalan pukul **23:09–23:30 WIB**, sebelum tengah malam dan sebelum Night Audit VHP Cloud selesai (log run `47867342413` pada 7 Des 23:30 WIB menunjukkan `business_date: 2026-12-07`, `latest_nitehist_date: 2026-12-06`). Tanpa jadwal pasca-Night Audit di dini hari/pagi, data kemarin tidak pernah terambil secara otomatis.
+  - Selain itu, `dataReminders()` di `src/lib/dashboard/data-status.ts` mengizinkan `vhpThrough` mundur 1 hari ke `latestAuditDate` meskipun `lastSyncedAt` masih jatuh pada hari kemarin (`syncDay < today`), sehingga dasbor tidak menampilkan peringatan celah data VHP 7 Des.
+  - Kartu `Perlu dikerjakan: Import file BOOKING BY WA` (`needs.ts`, `WA_IMPORT_DAYS = 7` sejak import terakhir 1 Des) adalah pengingat mingguan Marketing/Google Ads dan tidak terkait maupun menghambat sinkronisasi VHP Cloud.
+- **Perbaikan**:
+  - Memisahkan kembali jadwal otomatis VHP Cloud ke `.github/workflows/vhp-cloud-stream.yml` (`VHP Cloud Daily Sync & Backfill (Read-Only)`) dengan 3 slot pasca-Night Audit WIB pada menit sepi `:17`: `17 20 * * *` (03:17 WIB), `17 23 * * *` (06:17 WIB), dan `17 2 * * *` (09:17 WIB), tetap memakai `actions/cache@v6.1.0` (`vhp-openedge-jars-v1-${{ runner.os }}`) dan `--smart-incremental` (~90 run/bulan, hemat 96,9% vs cron 15-menitan, ~0 MB Supabase Storage Egress). Menghapus job duplikat `vhp-cloud-sync` dari `.github/workflows/nightly-market-scrape.yml`.
+  - Memperketat `src/lib/dashboard/data-status.ts` agar `vhpThrough` hanya mundur 1 hari ke `latestAuditDate` bila sinkronisasi hari ini sudah benar-benar mengecek VHP Cloud (`syncDay >= today`).
+  - Memicu 1x `workflow_dispatch` resmi pada `vhp-cloud-stream.yml` pasca push untuk langsung menarik Night Audit 7 Des 2026 ke produksi (`https://analytics.sanghyang.com`).

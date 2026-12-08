@@ -1,9 +1,18 @@
-name: VHP Cloud Manual Sync & Backfill (Read-Only)
+name: VHP Cloud Daily Sync & Backfill (Read-Only)
 
-# Pemicu manual (workflow_dispatch) untuk backfill rentang tanggal khusus, uji kering, atau tarik paksa.
-# Sinkronisasi otomatis harian VHP Cloud telah digabung ke `.github/workflows/nightly-market-scrape.yml`
-# (job `vhp-cloud-sync`, 1x/malam) agar hemat kuota gratis Supabase Storage Egress dan Vercel Hobby.
+# Sinkronisasi harian otomatis VHP Cloud baca-saja pasca-Night Audit (WIB = UTC+7) + pemicu manual
+# (`workflow_dispatch`) untuk backfill rentang tanggal khusus, uji kering, atau tarik paksa.
+# Dipisahkan dari `nightly-market-scrape.yml` (cron 22:23 WIB) karena pada 23:09-23:30 WIB Night Audit
+# VHP hari itu belum berjalan; memakai 3 slot pagi hemat kuota + `actions/cache` untuk OpenEdge JARs
+# dan `--smart-incremental` agar Supabase Storage Egress tetap ~0 MB/bulan dan Vercel Hobby tetap aman.
 on:
+  schedule:
+    # 03:17 WIB — jendela utama setelah Night Audit VHP normal selesai (menit sepi :17 kurangi antrean GitHub).
+    - cron: "17 20 * * *"
+    # 06:17 WIB — jaring pengaman sebelum jam kerja bila Night Audit selesai terlambat (akhir pekan/libur).
+    - cron: "17 23 * * *"
+    # 09:17 WIB — jaring pengaman jam kerja pagi + pembaruan occupancy & RCV To GL pagi (smart_pulse jika sudah lengkap).
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       date_from:
@@ -129,6 +138,7 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           VHP_VERCEL_INGEST_URL: ${{ secrets.VHP_VERCEL_INGEST_URL }}
           SHEETS_PROPERTY_ID: ${{ secrets.SHEETS_PROPERTY_ID }}
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_DATE_FROM: ${{ inputs.date_from }}
           INPUT_DATE_TO: ${{ inputs.date_to }}
           INPUT_STREAMS: ${{ inputs.streams }}
@@ -150,27 +160,36 @@ jobs:
           export VHP_CLOUD_PORT="${VHP_CLOUD_PORT:-3101}"
           export VHP_VERCEL_INGEST_URL="${VHP_VERCEL_INGEST_URL:-https://analytics.sanghyang.com/api/ingest/vhp-cloud}"
 
-          ARGS=(
-            "--streams" "${INPUT_STREAMS:-fo-turnover,pos-journal,fo-journal,receiving,occupancy}"
-            "--retries" "3"
-          )
+          if [ "${EVENT_NAME}" = "schedule" ]; then
+            ARGS=(
+              "--streams" "fo-turnover,pos-journal,fo-journal,receiving,occupancy"
+              "--chunk-by-month"
+              "--smart-incremental"
+              "--retries" "3"
+            )
+          else
+            ARGS=(
+              "--streams" "${INPUT_STREAMS:-fo-turnover,pos-journal,fo-journal,receiving,occupancy}"
+              "--retries" "3"
+            )
 
-          if [ -n "${INPUT_DATE_FROM:-}" ]; then
-            ARGS+=("--date-from" "${INPUT_DATE_FROM}")
-          fi
-          if [ -n "${INPUT_DATE_TO:-}" ]; then
-            ARGS+=("--date-to" "${INPUT_DATE_TO}")
-          fi
-          if [ "${INPUT_CHUNK_BY_MONTH:-true}" = "true" ]; then
-            ARGS+=("--chunk-by-month")
-          fi
-          if [ "${INPUT_FORCE_FULL:-false}" != "true" ]; then
-            if [ -z "${INPUT_DATE_FROM:-}" ] && [ -z "${INPUT_DATE_TO:-}" ]; then
-              ARGS+=("--smart-incremental")
+            if [ -n "${INPUT_DATE_FROM:-}" ]; then
+              ARGS+=("--date-from" "${INPUT_DATE_FROM}")
             fi
-          fi
-          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
-            ARGS+=("--dry-run")
+            if [ -n "${INPUT_DATE_TO:-}" ]; then
+              ARGS+=("--date-to" "${INPUT_DATE_TO}")
+            fi
+            if [ "${INPUT_CHUNK_BY_MONTH:-true}" = "true" ]; then
+              ARGS+=("--chunk-by-month")
+            fi
+            if [ "${INPUT_FORCE_FULL:-false}" != "true" ]; then
+              if [ -z "${INPUT_DATE_FROM:-}" ] && [ -z "${INPUT_DATE_TO:-}" ]; then
+                ARGS+=("--smart-incremental")
+              fi
+            fi
+            if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+              ARGS+=("--dry-run")
+            fi
           fi
 
           vhp-linux/.venv/bin/python scripts/ops/vhp-cloud-sync-worker.py "${ARGS[@]}"

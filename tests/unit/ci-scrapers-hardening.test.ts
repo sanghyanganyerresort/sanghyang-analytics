@@ -674,60 +674,65 @@ test("morning-briefing & knowledge-graph: menyaring kompetitor nonaktif dan pena
   assert.match(kgBuildSrc, /\bisUndatedWebsiteOffer\b/, "knowledge-graph/build.ts wajib menyaring isUndatedWebsiteOffer");
 });
 
-test("workflow VHP Cloud: jadwal malam tergabung di nightly-market-scrape.yml dengan actions/cache & tanpa cron */15", () => {
+test("workflow VHP Cloud: jadwal otomatis pasca-Night Audit di vhp-cloud-stream.yml dengan actions/cache & tanpa cron */15 atau pra-tengah malam", () => {
   const nightlyYaml = readFileSync(
     path.resolve(process.cwd(), ".github/workflows/nightly-market-scrape.yml"),
     "utf8",
   );
-  const manualVhpYaml = readFileSync(
+  const vhpYaml = readFileSync(
     path.resolve(process.cwd(), ".github/workflows/vhp-cloud-stream.yml"),
     "utf8",
   );
 
-  // 1. vhp-cloud-stream.yml wajib bebas cron terjadwal (khusus workflow_dispatch manual backfill/dry-run).
-  assert.doesNotMatch(manualVhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml tidak boleh lagi memiliki schedule cron");
-  assert.doesNotMatch(manualVhpYaml, /\bcron\s*:/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
-  assert.match(manualVhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch");
+  // 1. nightly-market-scrape.yml (cron 22:23 WIB sebelum Night Audit) tidak boleh lagi memuat job vhp-cloud-sync.
+  assert.doesNotMatch(
+    nightlyYaml,
+    /^\s+vhp-cloud-sync\s*:/m,
+    "nightly-market-scrape.yml tidak boleh memuat job vhp-cloud-sync karena cron 22:23 WIB berjalan sebelum Night Audit selesai",
+  );
 
-  // 2. nightly-market-scrape.yml wajib memuat job vhp-cloud-sync berdampingan dengan scrape & room-rates.
-  const vhpJobStart = nightlyYaml.indexOf("  vhp-cloud-sync:");
-  assert.ok(vhpJobStart > 0, "nightly-market-scrape.yml wajib memiliki job vhp-cloud-sync");
-  const vhpJob = nightlyYaml.slice(vhpJobStart);
-  assert.match(vhpJob, /group:\s*vhp-cloud-stream/, "vhp-cloud-sync wajib berbagi grup concurrency vhp-cloud-stream");
-  assert.match(vhpJob, /contents:\s*read/, "vhp-cloud-sync wajib memakai izin minimal contents: read");
-  assert.match(vhpJob, /scripts\/ops\/vhp-cloud-sync-worker\.py/, "vhp-cloud-sync wajib memanggil worker resmi");
-  assert.match(vhpJob, /--smart-incremental/, "vhp-cloud-sync wajib memakai --smart-incremental");
-  assert.match(vhpJob, /--chunk-by-month/, "vhp-cloud-sync wajib memakai --chunk-by-month");
-
-  // 3. Kedua workflow wajib meng-cache OpenEdge runtime JARs dengan SHA-pinned actions/cache & kunci identik.
-  for (const [label, content] of [
-    ["nightly-market-scrape.yml (vhp-cloud-sync)", vhpJob],
-    ["vhp-cloud-stream.yml", manualVhpYaml],
-  ] as const) {
-    assert.match(
-      content,
-      /uses:\s*actions\/cache@[0-9a-f]{40}/,
-      `${label} wajib memakai actions/cache terpin SHA-40`,
-    );
-    assert.match(
-      content,
-      /key:\s*vhp-openedge-jars-v1-\$\{\{\s*runner\.os\s*\}\}/,
-      `${label} wajib berbagi kunci cache vhp-openedge-jars-v1`,
-    );
-    assert.match(
-      content,
-      /if:\s*steps\.openedge-cache\.outputs\.cache-hit\s*!=\s*'true'/,
-      `${label} hanya boleh mengunduh JAR dari Supabase Storage saat cache miss`,
-    );
-    assert.match(
-      content,
-      /jar tf "vhp-linux\/runtime\/openedge\/\$\{jar\}"/,
-      `${label} wajib memverifikasi integritas JAR baik dari cache maupun unduhan`,
-    );
-    assert.match(
-      content,
-      /--connect-timeout\s+\d+[\s\S]*--max-time\s+\d+/,
-      `${label} wajib memasang batas waktu curl (--connect-timeout & --max-time) saat mengunduh JAR dari Supabase Storage`,
+  // 2. vhp-cloud-stream.yml wajib memiliki jadwal otomatis pasca-Night Audit WIB (03:17, 06:17, 09:17 WIB) dan workflow_dispatch.
+  assert.match(vhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml wajib memiliki schedule cron pasca-Night Audit");
+  assert.match(vhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch");
+  assert.doesNotMatch(vhpYaml, /\*\/15/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
+  assert.doesNotMatch(vhpYaml, /"23 15 \* \* \*"/, "vhp-cloud-stream.yml tidak boleh berjalan pada 22:23 WIB sebelum Night Audit");
+  for (const cronExpr of ["17 20 * * *", "17 23 * * *", "17 2 * * *"]) {
+    assert.ok(
+      vhpYaml.includes(`"${cronExpr}"`),
+      `vhp-cloud-stream.yml wajib menjadwalkan cron pasca-Night Audit "${cronExpr}"`,
     );
   }
+  assert.match(vhpYaml, /group:\s*vhp-cloud-stream/, "vhp-cloud-stream.yml wajib memakai grup concurrency vhp-cloud-stream");
+  assert.match(vhpYaml, /contents:\s*read/, "vhp-cloud-stream.yml wajib memakai izin minimal contents: read");
+  assert.match(vhpYaml, /scripts\/ops\/vhp-cloud-sync-worker\.py/, "vhp-cloud-stream.yml wajib memanggil worker resmi");
+  assert.match(vhpYaml, /EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/, "vhp-cloud-stream.yml wajib meneruskan EVENT_NAME untuk membedakan schedule vs manual");
+  assert.match(vhpYaml, /--smart-incremental/, "vhp-cloud-stream.yml wajib memakai --smart-incremental untuk run terjadwal");
+  assert.match(vhpYaml, /--chunk-by-month/, "vhp-cloud-stream.yml wajib memakai --chunk-by-month");
+
+  // 3. vhp-cloud-stream.yml wajib meng-cache OpenEdge runtime JARs dengan SHA-pinned actions/cache & verifikasi integritas.
+  assert.match(
+    vhpYaml,
+    /uses:\s*actions\/cache@[0-9a-f]{40}/,
+    "vhp-cloud-stream.yml wajib memakai actions/cache terpin SHA-40",
+  );
+  assert.match(
+    vhpYaml,
+    /key:\s*vhp-openedge-jars-v1-\$\{\{\s*runner\.os\s*\}\}/,
+    "vhp-cloud-stream.yml wajib memakai kunci cache vhp-openedge-jars-v1",
+  );
+  assert.match(
+    vhpYaml,
+    /if:\s*steps\.openedge-cache\.outputs\.cache-hit\s*!=\s*'true'/,
+    "vhp-cloud-stream.yml hanya boleh mengunduh JAR dari Supabase Storage saat cache miss",
+  );
+  assert.match(
+    vhpYaml,
+    /jar tf "vhp-linux\/runtime\/openedge\/\$\{jar\}"/,
+    "vhp-cloud-stream.yml wajib memverifikasi integritas JAR baik dari cache maupun unduhan",
+  );
+  assert.match(
+    vhpYaml,
+    /--connect-timeout\s+\d+[\s\S]*--max-time\s+\d+/,
+    "vhp-cloud-stream.yml wajib memasang batas waktu curl (--connect-timeout & --max-time) saat mengunduh JAR dari Supabase Storage",
+  );
 });

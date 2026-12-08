@@ -2,8 +2,8 @@
 /**
  * Mengunggah biner runtime proprietary Progress OpenEdge (o4glrt.jar & messages.jar)
  * dari mesin Ubuntu lokal ke Private Supabase Storage bucket (`source-files/vhp-runtime/`)
- * agar job cloud `vhp-cloud-sync` di `.github/workflows/nightly-market-scrape.yml` (jadwal malam)
- * dan `.github/workflows/vhp-cloud-stream.yml` (pemicu manual) dapat berjalan tanpa laptop
+ * agar workflow cloud `.github/workflows/vhp-cloud-stream.yml` (jadwal harian pasca-Night Audit
+ * dan pemicu manual backfill) dapat berjalan tanpa laptop
  * dan tanpa pernah menaruh JAR proprietary di repositori publik GitHub.
  *
  * Pemakaian (sekali saja oleh pemilik dengan `.env.local` berisi SUPABASE_SECRET_KEY):

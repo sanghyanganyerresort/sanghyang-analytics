@@ -736,7 +736,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         )
         chunks = split_month_chunks(resolved_from, resolved_to) if args.chunk_by_month else [(resolved_from, resolved_to)]
 
-        # Mode cerdas untuk jadwal malam harian (GitHub Actions nightly-market-scrape.yml): bila seluruh stream Night Audit
+        # Mode cerdas untuk jadwal harian pasca-Night Audit (GitHub Actions vhp-cloud-stream.yml): bila seluruh stream Night Audit
         # terbaru sudah final tersimpan di server, kirim pulse ringan occupancy + receiving agar latensi < 10 detik,
         # sekaligus membawa expected_version dari GET untuk menegakkan OCC.
         smart_pulse_only = False
