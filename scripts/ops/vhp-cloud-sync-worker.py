@@ -331,6 +331,9 @@ def _sanitize_receiving(raw: dict[str, Any]) -> dict[str, Any]:
         }
         if isinstance(r.get("qty_is_physical"), bool):
             item_out["qty_is_physical"] = r["qty_is_physical"]
+        raw_store = str(r.get("store_no") or "").strip()
+        if raw_store:
+            item_out["store_no"] = raw_store.zfill(2) if raw_store.isdigit() and len(raw_store) == 1 else raw_store
         items.append(item_out)
     s = raw.get("summary") or {}
     summary_out: dict[str, Any] = {

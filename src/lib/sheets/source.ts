@@ -8,8 +8,18 @@ export type SheetSource = "dml" | StockStore;
  */
 export type StockStore = "hk" | "main" | "eng" | "bev" | OutletStore | PdfOnlyStore;
 
-/** Divisions that only exist in the owner's stock PDF (8 Dec 2026): filled on the web, never pulled from a sheet. */
-export type PdfOnlyStore = "security" | "spa" | "banquet" | "laundry";
+/** Divisions that only exist in the owner's stock PDFs (8 Dec 2026): filled on the web, never pulled from a sheet. */
+export type PdfOnlyStore =
+  | "security"
+  | "spa"
+  | "banquet"
+  | "laundry"
+  | "hrd"
+  | "souvenir"
+  | "sport"
+  | "admin"
+  | "sales"
+  | "front_office";
 
 /** Outlet opname tabs: Kitchen, Sunset Grill food and beverage, d'Bistro (F&B sheet) and d'Bar, DBC (Beverages sheet). */
 export type OutletStore = "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro";

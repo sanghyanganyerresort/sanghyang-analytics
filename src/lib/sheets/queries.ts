@@ -4,9 +4,11 @@ import { withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
 import type { DmlOutletTotal } from "./dml-parser";
+import type { StockMovementKind, StoreTransferRow } from "./hk-web-input";
 import type { SheetSource, StockStore } from "./source";
 
 export type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
+export type { StockMovementKind, StoreTransferRow } from "./hk-web-input";
 
 export interface SyncState {
   source: SheetSource;
@@ -70,7 +72,9 @@ export interface HkItemRow {
   unit: string | null;
   stock_awal: number | null;
   total_in: number | null;
+  total_transfer_in?: number | null;
   total_out: number | null;
+  total_transfer_out?: number | null;
   stock_akhir: number | null;
   average_price: number | null;
   stock_value: number | null;
@@ -85,6 +89,18 @@ export interface HkMovementRow {
   qty_in: number | null;
   qty_out: number | null;
   location: string | null;
+  movement_kind?: StockMovementKind | null;
+  transfer_id?: string | null;
+  counterparty_store?: string | null;
+  vhp_doc_no?: string | null;
+  vhp_delivery_note?: string | null;
+  vhp_supplier?: string | null;
+  reconciled_by_movement_id?: string | null;
+}
+
+export interface StoreTransfersResult {
+  schemaReady: boolean;
+  transfers: StoreTransferRow[];
 }
 
 export interface StoreWebMeta {
@@ -211,6 +227,20 @@ export const getDmlMrLines = cache(async (propertyId: string): Promise<DmlMrLine
   }),
 );
 
+function isMissing0112Schema(err: { code?: string | null; message?: string | null } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === "42703" ||
+    err.code === "PGRST204" ||
+    err.code === "42P01" ||
+    err.code === "PGRST205" ||
+    (/total_transfer_in|total_transfer_out|movement_kind|transfer_id|counterparty_store|vhp_doc_no|vhp_delivery_note|vhp_supplier|reconciled_by_movement_id|sheet_stock_transfers/i.test(
+      err.message ?? "",
+    ) &&
+      /does not exist|could not find|schema cache/i.test(err.message ?? ""))
+  );
+}
+
 /** Items of one stock store ("hk" unless asked); every store lives in the sheet_hk_* tables (migration 0088). */
 export const getHkItems = cache(async (propertyId: string, store: StockStore = "hk"): Promise<HkItemRow[]> =>
   withPropertySupabaseCache({
@@ -218,20 +248,62 @@ export const getHkItems = cache(async (propertyId: string, store: StockStore = "
     keyParts: ["sheets-hk-items", store],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
-    query: async (supabase) =>
-      fetchPaged<HkItemRow>("Item HK", (from, to) =>
-        supabase
-          .from("sheet_hk_items")
-          .select("period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value", {
-            count: "exact",
-          })
-          .eq("property_id", propertyId)
-          .eq("store", store)
-          .order("period_month", { ascending: true })
-          .order("row_no", { ascending: true, nullsFirst: false })
-          .order("id", { ascending: true })
-          .range(from, to),
-      ),
+    query: async (supabase) => {
+      const fullCols =
+        "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir, average_price, stock_value";
+      const legacyCols =
+        "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value";
+
+      const first = await supabase
+        .from("sheet_hk_items")
+        .select(fullCols, { count: "exact" })
+        .eq("property_id", propertyId)
+        .eq("store", store)
+        .order("period_month", { ascending: true })
+        .order("row_no", { ascending: true, nullsFirst: false })
+        .order("id", { ascending: true })
+        .range(0, PAGE - 1);
+
+      if (first.error) {
+        if (isMissing0112Schema(first.error)) {
+          return fetchPaged<HkItemRow>("Item HK", (from, to) =>
+            supabase
+              .from("sheet_hk_items")
+              .select(legacyCols, { count: "exact" })
+              .eq("property_id", propertyId)
+              .eq("store", store)
+              .order("period_month", { ascending: true })
+              .order("row_no", { ascending: true, nullsFirst: false })
+              .order("id", { ascending: true })
+              .range(from, to),
+          );
+        }
+        fail("Item HK", first.error.message);
+      }
+
+      const all = [...((first.data ?? []) as HkItemRow[])];
+      const total = first.count ?? all.length;
+      if (all.length < PAGE || total <= PAGE) return all;
+
+      const rest = await Promise.all(
+        Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+          supabase
+            .from("sheet_hk_items")
+            .select(fullCols)
+            .eq("property_id", propertyId)
+            .eq("store", store)
+            .order("period_month", { ascending: true })
+            .order("row_no", { ascending: true, nullsFirst: false })
+            .order("id", { ascending: true })
+            .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+        ),
+      );
+      for (const r of rest) {
+        if (r.error) fail("Item HK", r.error.message);
+        all.push(...((r.data ?? []) as HkItemRow[]));
+      }
+      return all;
+    },
   }),
 );
 
@@ -242,17 +314,107 @@ export const getHkMovements = cache(async (propertyId: string, store: StockStore
     keyParts: ["sheets-hk-movements", store],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
-    query: async (supabase) =>
-      fetchPaged<HkMovementRow>("Pergerakan HK", (from, to) =>
-        supabase
-          .from("sheet_hk_movements")
-          .select("id, period_month, movement_date, item_code, day, qty_in, qty_out, location", { count: "exact" })
-          .eq("property_id", propertyId)
-          .eq("store", store)
-          .order("id", { ascending: true })
-          .range(from, to),
-      ),
+    query: async (supabase) => {
+      const fullCols =
+        "id, period_month, movement_date, item_code, day, qty_in, qty_out, location, movement_kind, transfer_id, counterparty_store, vhp_doc_no, vhp_delivery_note, vhp_supplier, reconciled_by_movement_id";
+      const legacyCols = "id, period_month, movement_date, item_code, day, qty_in, qty_out, location";
+
+      const first = await supabase
+        .from("sheet_hk_movements")
+        .select(fullCols, { count: "exact" })
+        .eq("property_id", propertyId)
+        .eq("store", store)
+        .order("id", { ascending: true })
+        .range(0, PAGE - 1);
+
+      if (first.error) {
+        if (isMissing0112Schema(first.error)) {
+          return fetchPaged<HkMovementRow>("Pergerakan HK", (from, to) =>
+            supabase
+              .from("sheet_hk_movements")
+              .select(legacyCols, { count: "exact" })
+              .eq("property_id", propertyId)
+              .eq("store", store)
+              .order("id", { ascending: true })
+              .range(from, to),
+          );
+        }
+        fail("Pergerakan HK", first.error.message);
+      }
+
+      const all = [...((first.data ?? []) as HkMovementRow[])];
+      const total = first.count ?? all.length;
+      if (all.length < PAGE || total <= PAGE) return all;
+
+      const rest = await Promise.all(
+        Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+          supabase
+            .from("sheet_hk_movements")
+            .select(fullCols)
+            .eq("property_id", propertyId)
+            .eq("store", store)
+            .order("id", { ascending: true })
+            .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+        ),
+      );
+      for (const r of rest) {
+        if (r.error) fail("Pergerakan HK", r.error.message);
+        all.push(...((r.data ?? []) as HkMovementRow[]));
+      }
+      return all;
+    },
   }),
+);
+
+/** Membaca daftar transfer antar-divisi (Outgoing & Ingoing) untuk 1 divisi stok (graceful jika migrasi 0112 belum terpasang). */
+export const getStoreTransfers = cache(
+  async (propertyId: string, store: StockStore, periodMonth?: string | null): Promise<StoreTransfersResult> =>
+    withPropertySupabaseCache({
+      propertyId,
+      keyParts: ["sheets-store-transfers", store, periodMonth ?? "all"],
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        const cols =
+          "id, period_month, transfer_date, from_store, to_store, item_code, item_name, unit, content, qty, unit_price, doc_no, note, status, source, version, created_by_username, created_at, updated_at";
+        const buildQuery = () => {
+          let q = supabase
+            .from("sheet_stock_transfers")
+            .select(cols, { count: "exact" })
+            .eq("property_id", propertyId)
+            .or(`from_store.eq.${store},to_store.eq.${store}`);
+          if (periodMonth) {
+            q = q.eq("period_month", periodMonth);
+          }
+          return q.order("transfer_date", { ascending: false }).order("created_at", { ascending: false });
+        };
+
+        const first = await buildQuery().range(0, PAGE - 1);
+        if (first.error) {
+          if (isMissing0112Schema(first.error)) {
+            return { schemaReady: false, transfers: [] };
+          }
+          fail("Transfer antar-divisi", first.error.message);
+        }
+
+        const all = [...((first.data ?? []) as StoreTransferRow[])];
+        const total = first.count ?? all.length;
+        if (all.length < PAGE || total <= PAGE) {
+          return { schemaReady: true, transfers: all };
+        }
+
+        const rest = await Promise.all(
+          Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+            buildQuery().range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+          ),
+        );
+        for (const r of rest) {
+          if (r.error) fail("Transfer antar-divisi", r.error.message);
+          all.push(...((r.data ?? []) as StoreTransferRow[]));
+        }
+        return { schemaReady: true, transfers: all };
+      },
+    }),
 );
 
 function isMissingWebStockSchema(err: { code?: string | null; message?: string | null } | null): boolean {

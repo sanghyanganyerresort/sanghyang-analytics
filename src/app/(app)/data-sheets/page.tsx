@@ -12,6 +12,7 @@ import {
   getHkItems,
   getHkMovements,
   getSheetAuditLogs,
+  getStoreTransfers,
   getStoreWebMeta,
   getSyncStates,
   type DmlCatalogRow,
@@ -20,6 +21,8 @@ import {
   type HkItemRow,
   type HkMovementRow,
   type SheetAuditLogsResult,
+  type StoreTransferRow,
+  type StoreTransfersResult,
   type StoreWebMeta,
   type SyncState,
 } from "@/lib/sheets/queries";
@@ -74,11 +77,17 @@ const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: 
   { store: "dbc", label: "Dragon Beach Club (DBC)", title: "Dragon Beach Club (DBC)", sheetName: "Google Sheets Beverages, tab DBC" },
   { store: "bistro", label: "d'Bistro", title: "d'Bistro Resto", sheetName: "Google Sheets F&B, tab BISTRO-2026- bistro" },
   { store: "eng", label: "Engineering Store", title: "Engineering Store", sheetName: "Google Sheets Engineering" },
-  // Only in the owner's stock PDF (8 Dec 2026); no Google Sheet behind them.
+  // Only in the owner's stock PDFs (8 Dec 2026); no Google Sheet behind them.
   { store: "security", label: "Security", title: "Security", sheetName: "PDF stok pemilik" },
   { store: "spa", label: "Spa", title: "Spa", sheetName: "PDF stok pemilik" },
   { store: "banquet", label: "Banquet Store", title: "Banquet Store", sheetName: "PDF stok pemilik" },
   { store: "laundry", label: "Laundry Store", title: "Laundry Store", sheetName: "PDF stok pemilik" },
+  { store: "hrd", label: "HRD", title: "HRD", sheetName: "PDF stok pemilik" },
+  { store: "souvenir", label: "Souvenir Shop", title: "Souvenir Shop", sheetName: "PDF stok pemilik" },
+  { store: "sport", label: "Sport & Recreation", title: "Sport & Recreation", sheetName: "PDF stok pemilik" },
+  { store: "admin", label: "Admin & General", title: "Admin & General", sheetName: "PDF stok pemilik" },
+  { store: "sales", label: "Sales & Marketing", title: "Sales & Marketing", sheetName: "PDF stok pemilik" },
+  { store: "front_office", label: "Front Office", title: "Front Office", sheetName: "PDF stok pemilik" },
 ];
 
 const EMPTY_STORE_WEB_META: StoreWebMeta = {
@@ -102,6 +111,11 @@ const EMPTY_AUDIT_LOGS: SheetAuditLogsResult = {
   schemaReady: true,
   logs: [],
   totalCount: 0,
+};
+
+const EMPTY_STORE_TRANSFERS: StoreTransfersResult = {
+  schemaReady: true,
+  transfers: [],
 };
 
 // "Tarik Data Sekarang" runs the full pull inside this route (~10–20 s).
@@ -185,6 +199,8 @@ function usageByLocation(
 
   for (const m of movements) {
     if (!m.qty_out) continue;
+    // Transfer antar-divisi (Outgoing) tidak boleh mencemari laporan pemakaian operasional.
+    if (m.movement_kind === "transfer_out") continue;
     const item = itemLookup.get(m.item_code);
     const rawPrice = item?.average_price ?? null;
     const p = rawPrice !== null && rawPrice >= 0 ? rawPrice : null;
@@ -274,6 +290,7 @@ export default async function DataSheetsPage({
     dmlCatalogRows: DmlCatalogRow[];
     hkItems: HkItemRow[];
     hkMovements: HkMovementRow[];
+    hkTransfers: StoreTransfersResult;
     hkWebMeta: StoreWebMeta;
     hkAuditLogs: SheetAuditLogsResult;
     lines: DmlLineRow[];
@@ -281,6 +298,7 @@ export default async function DataSheetsPage({
       store: StockStore;
       items: HkItemRow[];
       movements: HkMovementRow[];
+      transfers: StoreTransfersResult;
       webMeta: StoreWebMeta;
       auditLogs: SheetAuditLogsResult;
     }[];
@@ -294,6 +312,7 @@ export default async function DataSheetsPage({
       dmlAuditLogs,
       hkItems,
       hkMovements,
+      hkTransfers,
       hkWebMeta,
       hkAuditLogs,
       stores,
@@ -305,17 +324,19 @@ export default async function DataSheetsPage({
       allowDml ? getSheetAuditLogs(propertyId, "dml") : Promise.resolve(EMPTY_AUDIT_LOGS),
       allowHk ? getHkItems(propertyId) : Promise.resolve([]),
       allowHk ? getHkMovements(propertyId) : Promise.resolve([]),
+      allowHk ? getStoreTransfers(propertyId, "hk") : Promise.resolve(EMPTY_STORE_TRANSFERS),
       allowHk ? getStoreWebMeta(propertyId, "hk") : Promise.resolve(EMPTY_STORE_WEB_META),
       allowHk ? getSheetAuditLogs(propertyId, "hk") : Promise.resolve(EMPTY_AUDIT_LOGS),
       Promise.all(
         allowedStoreDefs.map(async ({ store }) => {
-          const [items, movements, webMeta, auditLogs] = await Promise.all([
+          const [items, movements, transfers, webMeta, auditLogs] = await Promise.all([
             getHkItems(propertyId, store),
             getHkMovements(propertyId, store),
+            getStoreTransfers(propertyId, store),
             getStoreWebMeta(propertyId, store),
             getSheetAuditLogs(propertyId, store),
           ]);
-          return { store, items, movements, webMeta, auditLogs };
+          return { store, items, movements, transfers, webMeta, auditLogs };
         }),
       ),
     ]);
@@ -339,6 +360,7 @@ export default async function DataSheetsPage({
       dmlCatalogRows,
       hkItems,
       hkMovements,
+      hkTransfers,
       hkWebMeta,
       hkAuditLogs,
       lines,
@@ -369,12 +391,13 @@ export default async function DataSheetsPage({
   // Gabungkan bulan dari sheet_hk_items dan sheet_hk_months (monthModes) agar bulan web kosong tidak hilang.
   const months = hkMonths(data.hkItems, Object.keys(data.hkWebMeta.monthModes));
   const hkMonth = chooseHkMonth(months, resolvedInitialTab === "hk" ? params.hk : undefined);
-  const storeTabs: StoreTab[] = data.stores.map(({ store, items, movements, webMeta, auditLogs }) => {
+  const storeTabs: StoreTab[] = data.stores.map(({ store, items, movements, transfers, webMeta, auditLogs }) => {
     const meta = STORE_TABS.find((t) => t.store === store)!;
     const storeMonths = hkMonths(items, Object.keys(webMeta.monthModes));
     const month = chooseHkMonth(storeMonths, resolvedInitialTab === store ? params.hk : undefined);
     const its = items.filter((i) => i.period_month === month);
     const mvs = movements.filter((m) => m.period_month === month);
+    const trs: StoreTransferRow[] = transfers.transfers.filter((t) => t.period_month === month);
     const shares = isOutletStore(store) ? outletDestinationShares : storeDestinationShares;
     const jobOf =
       store === "eng" ? (m: HkMovementRow) => jobNumberFromNote(webMeta.movementNotes[m.id ?? ""]?.note) : undefined;
@@ -389,23 +412,31 @@ export default async function DataSheetsPage({
         ? MAIN_STORE_PARTS.map(({ id, label }) => {
             const partItems = its.filter((i) => mainStorePart(i.item_code) === id);
             const partMovements = mvs.filter((m) => mainStorePart(m.item_code) === id);
-            return { id, label, items: partItems, movements: partMovements, usage: usageByLocation(partItems, partMovements, shares) };
+            const partTransfers = trs.filter((t) => mainStorePart(t.item_code) === id);
+            return { id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage: usageByLocation(partItems, partMovements, shares) };
           })
         : store === "bistro"
           ? [
-              { id: "food", label: "Food", isBev: false },
-              { id: "beverage", label: "Beverage", isBev: true },
-            ].map(({ id, label, isBev }) => {
-              const match = (code: string) => (stockCategory(code) === "beverage") === isBev;
-              const partItems = its.filter((i) => match(i.item_code));
-              const partMovements = mvs.filter((m) => match(m.item_code));
-              return { id, label, items: partItems, movements: partMovements, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
-            })
+              { id: "food", label: "Food", match: (c: string) => !["beverage", "material", "engineering", "project"].includes(stockCategory(c)), always: true },
+              { id: "beverage", label: "Beverage", match: (c: string) => stockCategory(c) === "beverage", always: true },
+              { id: "material", label: "Material", match: (c: string) => stockCategory(c) === "material", always: false },
+              { id: "engineering", label: "Engineering", match: (c: string) => stockCategory(c) === "engineering", always: false },
+              { id: "project", label: "Project", match: (c: string) => stockCategory(c) === "project", always: false },
+            ]
+              .map(({ id, label, match, always }) => {
+                const partItems = its.filter((i) => match(i.item_code));
+                const partMovements = mvs.filter((m) => match(m.item_code));
+                const partTransfers = trs.filter((t) => match(t.item_code));
+                return { id, label, always, items: partItems, movements: partMovements, transfers: partTransfers, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
+              })
+              .filter((p) => p.always || p.items.length > 0)
+              .map(({ id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage }) => ({ id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage }))
           : categories.length > 0
             ? categories.map(({ id, label }) => {
                 const partItems = its.filter((i) => stockCategory(i.item_code) === id);
                 const partMovements = mvs.filter((m) => stockCategory(m.item_code) === id);
-                return { id, label, items: partItems, movements: partMovements, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
+                const partTransfers = trs.filter((t) => stockCategory(t.item_code) === id);
+                return { id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
               })
             : undefined;
     return {
@@ -419,6 +450,8 @@ export default async function DataSheetsPage({
       freeTextDestinations: !isOutletStore(store),
       items: its,
       movements: mvs,
+      transfers: trs,
+      transferSchemaReady: transfers.schemaReady,
       usage: usageByLocation(its, mvs, shares, jobOf),
       months: storeMonths,
       activeMonth: month,
@@ -428,6 +461,7 @@ export default async function DataSheetsPage({
   });
   const hkItems = data.hkItems.filter((i) => i.period_month === hkMonth);
   const hkMovements = data.hkMovements.filter((m) => m.period_month === hkMonth);
+  const hkTransfers = data.hkTransfers.transfers.filter((t) => t.period_month === hkMonth);
   const firstWebDml = data.dmlWebMeta.schemaReady
     ? dmlSheets.find((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web")
     : undefined;
@@ -529,6 +563,8 @@ export default async function DataSheetsPage({
         autoOpeningDml={!readOnly && Boolean(ensureDmlDate)}
         hkItems={hkItems}
         hkMovements={hkMovements}
+        hkTransfers={hkTransfers}
+        hkTransferSchemaReady={data.hkTransfers.schemaReady}
         hkUsageGroups={hkUsageGroups}
         hkParts={undefined}
         hkMonths={months}

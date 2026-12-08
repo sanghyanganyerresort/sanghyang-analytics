@@ -4,6 +4,15 @@
  * pratinjau sisa stok, pembukaan bulan baru dari stok akhir bulan lalu, dan ekspor CSV bulanan.
  */
 
+export type StockMovementKind =
+  | "legacy"
+  | "in_vhp"
+  | "in_manual"
+  | "transfer_in"
+  | "out_sales"
+  | "out_usage"
+  | "transfer_out";
+
 export interface HkStockItemSummary {
   period_month: string;
   item_code: string;
@@ -11,19 +20,125 @@ export interface HkStockItemSummary {
   unit: string | null;
   stock_awal: number | null;
   total_in: number | null;
+  total_transfer_in?: number | null;
   total_out: number | null;
+  total_transfer_out?: number | null;
   stock_akhir: number | null;
   average_price: number | null;
   stock_value: number | null;
 }
 
-/** Kode divisi gudang dan outlet yang memakai sistem input stok web (outlet sejak 3 Des 2026, migrasi 0096; Security, Spa, Banquet, Laundry sejak 8 Des 2026 dari PDF stok pemilik, migrasi 0110). */
-export type WebStockStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro" | "security" | "spa" | "banquet" | "laundry";
+export interface StoreTransferRow {
+  id: string;
+  period_month: string;
+  transfer_date: string;
+  from_store: WebStockStore;
+  to_store: WebStockStore;
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  content: number | null;
+  qty: number;
+  unit_price: number | null;
+  doc_no: string | null;
+  note: string | null;
+  status: "pending" | "posted" | "rejected" | "cancelled";
+  source: "web_manual" | "vhp_sync";
+  version: number;
+  created_by_username: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
-export const WEB_STOCK_STORES: readonly WebStockStore[] = ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"] as const;
+/** Kode divisi gudang dan outlet yang memakai sistem input stok web (outlet sejak 3 Des 2026, migrasi 0096; Security, Spa, Banquet, Laundry migrasi 0110; HRD, Souvenir, Sport, Admin, Sales, Front Office migrasi 0111). */
+export type WebStockStore =
+  | "hk"
+  | "main"
+  | "bev"
+  | "eng"
+  | "kitchen"
+  | "sg_food"
+  | "sg_bev"
+  | "bar"
+  | "dbc"
+  | "bistro"
+  | "security"
+  | "spa"
+  | "banquet"
+  | "laundry"
+  | "hrd"
+  | "souvenir"
+  | "sport"
+  | "admin"
+  | "sales"
+  | "front_office";
+
+export const WEB_STOCK_STORES: readonly WebStockStore[] = [
+  "hk",
+  "main",
+  "bev",
+  "eng",
+  "kitchen",
+  "sg_food",
+  "sg_bev",
+  "bar",
+  "dbc",
+  "bistro",
+  "security",
+  "spa",
+  "banquet",
+  "laundry",
+  "hrd",
+  "souvenir",
+  "sport",
+  "admin",
+  "sales",
+  "front_office",
+] as const;
 
 export function isWebStockStore(value: string): value is WebStockStore {
   return (WEB_STOCK_STORES as readonly string[]).includes(value);
+}
+
+/** 19 divisi aktif yang tampil di Daily Inventory sebagai tujuan transfer (tanpa `bev` yang disembunyikan). */
+export const TRANSFER_DESTINATION_STORES: readonly WebStockStore[] = [
+  "hk",
+  "main",
+  "kitchen",
+  "sg_food",
+  "sg_bev",
+  "bar",
+  "dbc",
+  "bistro",
+  "eng",
+  "security",
+  "spa",
+  "banquet",
+  "laundry",
+  "hrd",
+  "souvenir",
+  "sport",
+  "admin",
+  "sales",
+  "front_office",
+] as const;
+
+export function getTransferDestinations(fromStore: WebStockStore): WebStockStore[] {
+  return TRANSFER_DESTINATION_STORES.filter((s) => s !== fromStore);
+}
+
+const OUTLET_WEB_STORES: ReadonlySet<WebStockStore> = new Set([
+  "kitchen",
+  "sg_food",
+  "sg_bev",
+  "bar",
+  "dbc",
+  "bistro",
+]);
+
+/** True untuk 6 divisi outlet F&B (label Keluar: Penjualan / Pemakaian), false untuk gudang & divisi non-outlet. */
+export function isOutletWebStore(store: WebStockStore): boolean {
+  return OUTLET_WEB_STORES.has(store);
 }
 
 /** Lokasi / tujuan pemakaian tiap divisi yang disarikan dari catatan operasional nyata Sanghyang. */
@@ -89,6 +204,12 @@ export const STORE_WEB_LOCATIONS: Record<WebStockStore, readonly string[]> = {
   spa: ["Pemakaian", "Tamu Spa"],
   banquet: ["Pemakaian", "Acara"],
   laundry: ["Pemakaian"],
+  hrd: ["Pemakaian"],
+  souvenir: ["Pemakaian", "Terjual"],
+  sport: ["Pemakaian", "Tamu"],
+  admin: ["Pemakaian"],
+  sales: ["Pemakaian", "Acara"],
+  front_office: ["Pemakaian", "Tamu"],
 };
 
 /** Alias daftar lokasi Housekeeping untuk menjaga kompatibilitas pemanggil lama. */
@@ -113,6 +234,12 @@ const STORE_CODE_PREFIX: Record<WebStockStore, string> = {
   spa: "SPW",
   banquet: "BQW",
   laundry: "LDW",
+  hrd: "HRW",
+  souvenir: "SVW",
+  sport: "SRW",
+  admin: "AGW",
+  sales: "SMW",
+  front_office: "FOW",
 };
 
 export function storeItemCodePrefix(store: WebStockStore): string {
@@ -132,8 +259,14 @@ const STORE_DISPLAY_LABEL: Record<WebStockStore, string> = {
   bistro: "Bistro",
   security: "Security",
   spa: "Spa",
-  banquet: "Banquet",
-  laundry: "Laundry",
+  banquet: "Banquet Store",
+  laundry: "Laundry Store",
+  hrd: "HRD",
+  souvenir: "Souvenir Shop",
+  sport: "Sport & Recreation",
+  admin: "Admin & General",
+  sales: "Sales & Marketing",
+  front_office: "Front Office",
 };
 
 export function storeDisplayName(store: WebStockStore): string {
@@ -181,6 +314,7 @@ export interface DailyMovementDraft {
   qtyOut: number;
   location: string;
   note?: string | null;
+  movementKind?: StockMovementKind;
 }
 
 export interface NormalizedMovementEntry {
@@ -189,6 +323,7 @@ export interface NormalizedMovementEntry {
   qtyOut: number;
   location: string | null;
   note: string | null;
+  movementKind?: StockMovementKind;
 }
 
 export interface WebStockItemInput {
@@ -445,13 +580,28 @@ export function validateDailyMovementBatch(
     if (note.length > 200) {
       return { entries: [], error: `Baris ${rowNo}: catatan maksimal 200 karakter.` };
     }
-    entries.push({
+    if (d.movementKind !== undefined) {
+      if (!["legacy", "in_manual", "out_sales", "out_usage"].includes(d.movementKind)) {
+        return { entries: [], error: `Baris ${rowNo}: jenis transaksi harian tidak valid.` };
+      }
+      if (d.movementKind === "in_manual" && (qtyIn <= 0 || qtyOut > 0)) {
+        return { entries: [], error: `Baris ${rowNo}: masuk manual harus mengisi jumlah Masuk saja.` };
+      }
+      if ((d.movementKind === "out_sales" || d.movementKind === "out_usage") && (qtyOut <= 0 || qtyIn > 0)) {
+        return { entries: [], error: `Baris ${rowNo}: transaksi keluar harus mengisi jumlah Keluar saja.` };
+      }
+    }
+    const entry: NormalizedMovementEntry = {
       itemCode,
       qtyIn,
       qtyOut,
       location: qtyOut > 0 ? location : null,
       note: note || null,
-    });
+    };
+    if (d.movementKind !== undefined) {
+      entry.movementKind = d.movementKind;
+    }
+    entries.push(entry);
   }
 
   return { entries, error: null };
@@ -689,7 +839,7 @@ function csvCell(value: string | number | null | undefined): string {
 
 /** Membuat isi file CSV ber-BOM UTF-8 agar langsung terbaca rapi saat dibuka di Microsoft Excel. */
 export function buildHkMonthlyCsv(items: readonly HkStockItemSummary[]): string {
-  const header = "Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Keluar,Stok Akhir,Harga Rata-rata,Nilai Stok";
+  const header = "Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Ingoing,Keluar,Outgoing,Stok Akhir,Harga Rata-rata,Nilai Stok";
   const lines = items.map((i) =>
     [
       csvCell(i.item_code),
@@ -697,13 +847,113 @@ export function buildHkMonthlyCsv(items: readonly HkStockItemSummary[]): string 
       csvCell(i.unit ?? ""),
       csvCell(i.stock_awal ?? 0),
       csvCell(i.total_in ?? 0),
+      csvCell(i.total_transfer_in ?? 0),
       csvCell(i.total_out ?? 0),
+      csvCell(i.total_transfer_out ?? 0),
       csvCell(i.stock_akhir ?? 0),
       csvCell(i.average_price ?? ""),
       csvCell(i.stock_value !== null ? Math.round(i.stock_value) : ""),
     ].join(","),
   );
   return `\uFEFF${[header, ...lines].join("\r\n")}\r\n`;
+}
+
+export interface DuplicateCandidateMovement {
+  id?: string;
+  item_code: string;
+  movement_date: string;
+  qty_in: number | null;
+  movement_kind?: StockMovementKind | null;
+  reconciled_by_movement_id?: string | null;
+  vhp_doc_no?: string | null;
+  vhp_delivery_note?: string | null;
+  vhp_supplier?: string | null;
+}
+
+export interface VhpInDuplicateMatch {
+  manualMovementId: string;
+  vhpMovementId: string;
+  matchKind: "exact" | "similar";
+  vhpDate: string;
+  vhpQty: number;
+  vhpDocNo: string | null;
+  vhpDeliveryNote: string | null;
+  vhpSupplier: string | null;
+}
+
+function isoDayDiffAbs(a: string, b: string): number {
+  if (!isValidIsoDate(a) || !isValidIsoDate(b)) return Number.POSITIVE_INFINITY;
+  const [ay, am, ad] = a.split("-").map(Number);
+  const [by, bm, bd] = b.split("-").map(Number);
+  const diffMs = Math.abs(Date.UTC(ay, am - 1, ad) - Date.UTC(by, bm - 1, bd));
+  return Math.round(diffMs / 86_400_000);
+}
+
+/**
+ * Anti-dobel Opsi A untuk tab Masuk (IN): mencocokkan catatan masuk manual yang belum direkonsiliasi
+ * terhadap catatan Receiving VHP (`in_vhp`) untuk barang sama dalam selisih tanggal <= 1 hari.
+ * - `exact`: tanggal, barang, dan jumlah persis sama.
+ * - `similar`: barang sama pada tanggal +-1 hari dengan jumlah berbeda (atau beda 1 hari).
+ */
+export function findVhpInDuplicateCandidates(
+  manualMovements: readonly DuplicateCandidateMovement[],
+  vhpMovements: readonly DuplicateCandidateMovement[],
+): Record<string, VhpInDuplicateMatch> {
+  const result: Record<string, VhpInDuplicateMatch> = {};
+  const claimedVhpIds = new Set<string>();
+  for (const m of manualMovements) {
+    if (m.reconciled_by_movement_id) claimedVhpIds.add(m.reconciled_by_movement_id);
+  }
+  const vhpByCode = new Map<string, DuplicateCandidateMovement[]>();
+
+  for (const v of vhpMovements) {
+    if (!v.id || claimedVhpIds.has(v.id) || !(v.qty_in && v.qty_in > 0)) continue;
+    const list = vhpByCode.get(v.item_code) ?? [];
+    list.push(v);
+    vhpByCode.set(v.item_code, list);
+  }
+
+  for (const m of manualMovements) {
+    if (!m.id || m.reconciled_by_movement_id || !(m.qty_in && m.qty_in > 0)) continue;
+    const candidates = vhpByCode.get(m.item_code);
+    if (!candidates || candidates.length === 0) continue;
+
+    let bestExact: DuplicateCandidateMovement | null = null;
+    let bestSimilar: { v: DuplicateCandidateMovement; dayDiff: number; qtyDiff: number } | null = null;
+
+    for (const v of candidates) {
+      const dayDiff = isoDayDiffAbs(m.movement_date, v.movement_date);
+      if (dayDiff > 1) continue;
+      const qtyDiff = Math.abs((v.qty_in ?? 0) - (m.qty_in ?? 0));
+      if (dayDiff === 0 && qtyDiff <= 1e-6) {
+        if (!bestExact) bestExact = v;
+        continue;
+      }
+      if (
+        !bestSimilar ||
+        dayDiff < bestSimilar.dayDiff ||
+        (dayDiff === bestSimilar.dayDiff && qtyDiff < bestSimilar.qtyDiff)
+      ) {
+        bestSimilar = { v, dayDiff, qtyDiff };
+      }
+    }
+
+    const chosen = bestExact ?? bestSimilar?.v ?? null;
+    if (chosen && chosen.id) {
+      result[m.id] = {
+        manualMovementId: m.id,
+        vhpMovementId: chosen.id,
+        matchKind: bestExact ? "exact" : "similar",
+        vhpDate: chosen.movement_date,
+        vhpQty: chosen.qty_in ?? 0,
+        vhpDocNo: chosen.vhp_doc_no ?? null,
+        vhpDeliveryNote: chosen.vhp_delivery_note ?? null,
+        vhpSupplier: chosen.vhp_supplier ?? null,
+      };
+    }
+  }
+
+  return result;
 }
 
 export interface CarryOverMonthMeta {

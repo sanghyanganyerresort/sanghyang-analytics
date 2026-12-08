@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Check, ChevronDown } from "lucide-react";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { isWebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
@@ -10,6 +11,7 @@ import type {
   DmlWebMeta,
   HkItemRow,
   HkMovementRow,
+  StoreTransferRow,
   StoreWebMeta,
   SyncState,
 } from "@/lib/sheets/queries";
@@ -42,6 +44,7 @@ export interface StorePart {
   label: string;
   items: HkItemRow[];
   movements: HkMovementRow[];
+  transfers?: StoreTransferRow[];
   usage: LocationUsageGroup[];
 }
 
@@ -60,6 +63,8 @@ export interface StoreTab {
   freeTextDestinations?: boolean;
   items: HkItemRow[];
   movements?: HkMovementRow[];
+  transfers?: StoreTransferRow[];
+  transferSchemaReady?: boolean;
   usage: LocationUsageGroup[];
   months: string[];
   activeMonth?: string | null;
@@ -68,6 +73,13 @@ export interface StoreTab {
 }
 
 const STORE_SPLIT_NOTE = 'Tujuan yang ditulis gabung (misal "kicen5,sg1") dibagi menurut angkanya; ejaan seperti kicen/kichen dan scrty/scurty disatukan.';
+
+/** Pengelompokan 3 kolom untuk pemilih Departemen (pilihan pemilik, 9 Des 2026) agar semua bagian terlihat tanpa scroll. */
+const DEPT_PICKER_GROUPS: { title: string; ids: string[] }[] = [
+  { title: "F&B & Dapur", ids: ["kitchen", "sg", "bar", "dbc", "bistro", "banquet"] },
+  { title: "Gudang & Operasional", ids: ["main", "hk", "eng", "laundry", "spa", "security"] },
+  { title: "Kantor & Tamu", ids: ["front_office", "hrd", "admin", "sales", "sport", "souvenir"] },
+];
 
 /** The Google Sheets: HK, the other stock sheets, and DML, one tab each. */
 export function SheetsDashboardTabs({
@@ -87,6 +99,8 @@ export function SheetsDashboardTabs({
   autoOpeningDml = false,
   hkItems,
   hkMovements = [],
+  hkTransfers = [],
+  hkTransferSchemaReady = true,
   hkUsageGroups,
   hkMonths = [],
   hkActiveMonth = null,
@@ -113,6 +127,8 @@ export function SheetsDashboardTabs({
   autoOpeningDml?: boolean;
   hkItems: HkItemRow[];
   hkMovements?: HkMovementRow[];
+  hkTransfers?: StoreTransferRow[];
+  hkTransferSchemaReady?: boolean;
   hkUsageGroups: LocationUsageGroup[];
   /** Month tabs of the HK sheet, newest first; a picker shows when there is more than one. */
   hkMonths?: string[];
@@ -139,6 +155,7 @@ export function SheetsDashboardTabs({
   const fallbackTab = tabs[0]?.id ?? "hk";
   const baseTab = tabs.some((t) => t.id === initialTabId) ? initialTabId : fallbackTab;
   const [override, setOverride] = useState<{ base: string; tab: string } | null>(null);
+  const [deptPickerOpen, setDeptPickerOpen] = useState(false);
   // Store picked inside a grouped tab, and the part picked inside a split store; "" means the default.
   const [groupPick, setGroupPick] = useState<Record<string, string>>(
     initialStore?.group ? { [initialStore.group.id]: initialStore.id } : {},
@@ -201,21 +218,146 @@ export function SheetsDashboardTabs({
         ]
       : [];
 
+  const stockTabs = tabs.filter((t) => t.id !== "dml");
+  const useDeptPanel = stockTabs.length > 4;
+  const activeStockTab = stockTabs.find((t) => t.id === tab);
+  const groupedStockTabs = (() => {
+    const byId = new Map(stockTabs.map((t) => [t.id, t]));
+    const placed = new Set<string>();
+    const groups = DEPT_PICKER_GROUPS.map((g) => {
+      const items = g.ids
+        .map((id) => byId.get(id))
+        .filter((x): x is { id: string; label: string } => Boolean(x));
+      items.forEach((it) => placed.add(it.id));
+      return { title: g.title, items };
+    }).filter((g) => g.items.length > 0);
+    const extras = stockTabs.filter((t) => !placed.has(t.id));
+    if (extras.length > 0) groups.push({ title: "Lainnya", items: extras });
+    return groups;
+  })();
+
   return (
     <div className="space-y-4">
-      <div className="flex w-fit flex-wrap rounded-xl bg-slate-100 p-1.5">
-        {tabs.map((t) => (
+      {useDeptPanel ? (
+        <div
+          className="relative flex flex-wrap items-center gap-2.5"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && deptPickerOpen) setDeptPickerOpen(false);
+          }}
+        >
           <button
-            key={t.id}
             type="button"
-            onClick={() => setOverride({ base: baseTab, tab: t.id })}
-            aria-pressed={tab === t.id}
-            className={`rounded-lg px-5 py-2.5 text-base font-bold transition ${tab === t.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
+            onClick={() => setDeptPickerOpen((open) => !open)}
+            aria-expanded={deptPickerOpen}
+            aria-haspopup="dialog"
+            className={`inline-flex items-center gap-2.5 rounded-xl border-2 px-4 py-2.5 text-base font-bold transition ${
+              tab !== "dml"
+                ? "border-navy-800 bg-navy-800 text-white shadow-sm hover:bg-navy-900"
+                : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+            }`}
           >
-            {t.label}
+            <span className={tab !== "dml" ? "font-semibold text-white/80" : "font-semibold text-slate-500"}>
+              Departemen:
+            </span>
+            <span>{activeStockTab?.label ?? "Pilih Departemen"}</span>
+            <ChevronDown
+              className={`h-4 w-4 transition-transform ${deptPickerOpen ? "rotate-180" : ""}`}
+              aria-hidden="true"
+            />
           </button>
-        ))}
-      </div>
+          {allowDml && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeptPickerOpen(false);
+                setOverride({ base: baseTab, tab: "dml" });
+              }}
+              aria-pressed={tab === "dml"}
+              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+                tab === "dml"
+                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+              }`}
+            >
+              DML
+            </button>
+          )}
+          {deptPickerOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                aria-hidden="true"
+                onClick={() => setDeptPickerOpen(false)}
+              />
+              <div
+                role="dialog"
+                aria-label="Pilih Departemen"
+                className="absolute left-0 top-full z-40 mt-2 w-full max-w-4xl rounded-2xl border border-slate-200 bg-white p-4 shadow-xl"
+              >
+                <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2.5">
+                  <span className="text-sm font-bold text-slate-700">
+                    {`Pilih Departemen (${stockTabs.length} bagian)`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDeptPickerOpen(false)}
+                    className="rounded-lg px-2.5 py-1 text-sm font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                  >
+                    Tutup
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  {groupedStockTabs.map((group) => (
+                    <div key={group.title} className="space-y-1">
+                      <p className="border-b border-slate-100 pb-1.5 text-xs font-bold tracking-wide text-slate-500">
+                        {group.title}
+                      </p>
+                      <div className="space-y-1 pt-0.5">
+                        {group.items.map((item) => {
+                          const isActive = tab === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setOverride({ base: baseTab, tab: item.id });
+                                setDeptPickerOpen(false);
+                              }}
+                              aria-pressed={isActive}
+                              className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-semibold transition ${
+                                isActive
+                                  ? "bg-navy-800 font-bold text-white shadow-sm"
+                                  : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                              }`}
+                            >
+                              <span>{item.label}</span>
+                              {isActive && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="flex w-fit flex-wrap rounded-xl bg-slate-100 p-1.5">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setOverride({ base: baseTab, tab: t.id })}
+              aria-pressed={tab === t.id}
+              className={`rounded-lg px-5 py-2.5 text-base font-bold transition ${tab === t.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
       {subButtons.length > 0 && (store || tab === "hk") && (
         // Its own row under the tabs: beside them the SG Food / Bev choice was easy to miss (owner, 3 Dec 2026).
         <div className="flex flex-wrap items-center gap-3">
@@ -280,6 +422,8 @@ export function SheetsDashboardTabs({
             store={isWebStockStore(store.id) ? store.id : "hk"}
             items={(part ?? store).items}
             movements={(part ?? store).movements ?? []}
+            transfers={(part ?? store).transfers ?? store.transfers ?? []}
+            transferSchemaReady={store.transferSchemaReady ?? true}
             usage={(part ?? store).usage}
             syncedAt={synced(store.id)}
             months={store.months}
@@ -311,6 +455,8 @@ export function SheetsDashboardTabs({
           store="hk"
           items={hkPart?.items ?? hkItems}
           movements={hkPart?.movements ?? hkMovements}
+          transfers={hkPart?.transfers ?? hkTransfers}
+          transferSchemaReady={hkTransferSchemaReady}
           usage={hkPart?.usage ?? hkUsageGroups}
           partId={hkPart?.id}
           short={hkPart ? `Housekeeping ${hkPart.label}` : "Housekeeping (HK)"}

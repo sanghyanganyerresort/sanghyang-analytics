@@ -15,6 +15,7 @@ import {
   STOCK_BACKDATE_GRACE_DAYS,
   storeDisplayName,
   storeItemCodePrefix,
+  TRANSFER_DESTINATION_STORES,
   validateDailyMovementBatch,
   validateDailyMovementDateWindow,
   validateStockPeriodNotLocked,
@@ -43,8 +44,36 @@ function resolveStore(store?: string): WebStockStore | null {
 }
 
 function translateRpcError(message: string): string {
+  if (/FORBIDDEN_READONLY/.test(message)) return READ_ONLY_FORBIDDEN_MESSAGE;
   if (/FORBIDDEN_EDIT_ACCESS/.test(message)) return FORBIDDEN_EDIT_MESSAGE;
   if (/FORBIDDEN_STORE_ACCESS/.test(message)) return FORBIDDEN_STORE_MESSAGE;
+  if (/SAME_STORE_TRANSFER/.test(message)) return "Divisi tujuan transfer tidak boleh sama dengan divisi pengirim.";
+  if (/INVALID_DESTINATION_STORE/.test(message)) return "Divisi tujuan transfer tidak valid.";
+  if (/TRANSFER_CONFLICT/.test(message)) {
+    return "Data transfer ini baru saja diubah di tempat lain. Muat ulang halaman, lalu coba lagi.";
+  }
+  if (/TRANSFER_NOT_FOUND/.test(message)) return "Data transfer tidak ditemukan.";
+  if (/TRANSFER_NOT_ACTIVE/.test(message)) return "Transfer ini sudah dibatalkan atau tidak aktif.";
+  if (/USE_TRANSFER_RPC/.test(message)) {
+    return "Catatan transfer tidak dapat diubah di sini. Gunakan menu Kirim Transfer (Outgoing).";
+  }
+  if (/VHP_MOVEMENT_READONLY/.test(message)) {
+    return "Catatan masuk otomatis dari Receiving VHP tidak dapat diubah atau dihapus secara manual.";
+  }
+  if (/ITEM_HAS_LINKED_TRANSFERS/.test(message)) {
+    return "Barang ini terhubung dengan catatan transfer antar-divisi atau Receiving VHP sehingga tidak dapat dihapus.";
+  }
+  if (/RECONCILE_ITEM_MISMATCH/.test(message)) {
+    return "Catatan masuk manual dan data Receiving VHP harus untuk barang yang sama.";
+  }
+  if (/RECONCILE_INVALID_MANUAL|RECONCILE_INVALID_VHP/.test(message)) {
+    return "Hanya catatan masuk manual yang dapat dicocokkan dengan data Receiving VHP.";
+  }
+  if (/ALREADY_RECONCILED/.test(message)) {
+    return "Catatan masuk manual ini sudah pernah dicocokkan dengan data Receiving VHP.";
+  }
+  if (/INVALID_MOVEMENT_KIND/.test(message)) return "Jenis transaksi stok tidak valid.";
+  if (/INVALID_ACTION/.test(message)) return "Tindakan transfer tidak valid.";
   const futureMonth = /FUTURE_MONTH_NOT_ALLOWED:(\d{4}-\d{2}-\d{2})/.exec(message);
   if (futureMonth) {
     return `Periode bulan masa depan belum dapat dibuka atau diubah (bulan berjalan saat ini ${futureMonth[1].slice(0, 7)}).`;
@@ -102,10 +131,10 @@ function translateRpcError(message: string): string {
   if (/MOVEMENT_NOT_FOUND/.test(message)) return "Catatan transaksi tidak ditemukan atau sudah dihapus.";
   if (/CROSS_MONTH_EDIT_NOT_ALLOWED/.test(message)) return "Tanggal edit harus tetap berada di bulan yang sama.";
   if (/INVALID_STORE|sheet_hk_months_store_check|sheet_hk_deleted_items_store_check|sheet_audit_logs_store_check/i.test(message)) {
-    return "Divisi stok belum didukung oleh skema database saat ini. Pastikan migrasi 0096_daily_inventory_outlet_stores.sql dan 0110_inventory_pdf_divisions.sql sudah diterapkan.";
+    return "Divisi stok belum didukung oleh skema database saat ini. Pastikan migrasi 0096_daily_inventory_outlet_stores.sql, 0110_inventory_pdf_divisions.sql, dan 0111_inventory_pdf_batch2_divisions.sql sudah diterapkan.";
   }
   if (/PGRST202|42883|could not find the function|does not exist/i.test(message)) {
-    return "Migrasi database terbaru (0092_sheet_audit_logs_and_guards.sql) belum terpasang. Terapkan migrasi terlebih dahulu agar pencatatan log permanen aktif.";
+    return "Migrasi database terbaru (0092 / 0112) belum terpasang. Terapkan migrasi terlebih dahulu agar fitur stok & transfer aktif.";
   }
   return `Gagal menyimpan stok: ${message}`;
 }
@@ -527,4 +556,181 @@ export async function pullStoreSheetAndRefreshOpening(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Gagal menarik data Google Sheet." };
   }
+}
+
+/** Mengirim transfer stok antar-divisi secara atomik (Opsi A: langsung potong asal & tambah tujuan). */
+export async function createWebStockTransfer(input: {
+  fromStore: WebStockStore;
+  toStore: WebStockStore;
+  transferDate: string;
+  itemCode: string;
+  qty: number;
+  docNo?: string | null;
+  note?: string | null;
+}): Promise<HkStockActionResult> {
+  const me = await currentUser();
+  if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+
+  const validFrom = resolveStore(input.fromStore);
+  if (!validFrom) return { ok: false, error: "Divisi pengirim tidak dikenali." };
+  if (!canAccessDataSheetStore(me.username, validFrom)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  const validTo = resolveStore(input.toStore);
+  if (!validTo || !(TRANSFER_DESTINATION_STORES as readonly string[]).includes(validTo)) {
+    return { ok: false, error: "Pilih divisi tujuan transfer yang valid." };
+  }
+  if (validFrom === validTo) {
+    return { ok: false, error: "Divisi tujuan transfer tidak boleh sama dengan divisi pengirim." };
+  }
+
+  if (!isValidIsoDate(input.transferDate)) {
+    return { ok: false, error: "Tanggal transfer tidak valid." };
+  }
+  const today = todayISO();
+  const periodMonth = `${input.transferDate.slice(0, 7)}-01`;
+  const periodErr = validateStockPeriodNotLocked(periodMonth, today);
+  if (periodErr) return { ok: false, error: periodErr };
+  const dateErr = validateDailyMovementDateWindow(input.transferDate, today);
+  if (dateErr) return { ok: false, error: dateErr };
+
+  const itemCode = String(input.itemCode ?? "").trim();
+  if (!itemCode) return { ok: false, error: "Pilih barang yang akan ditransfer terlebih dahulu." };
+
+  const qty = Number(input.qty);
+  if (!Number.isFinite(qty) || qty <= 0) {
+    return { ok: false, error: "Jumlah transfer harus lebih dari 0." };
+  }
+
+  const docNo = String(input.docNo ?? "").trim();
+  if (docNo.length > 80) return { ok: false, error: "Nomor bon maksimal 80 karakter." };
+  const note = String(input.note ?? "").trim();
+  if (note.length > 300) return { ok: false, error: "Catatan transfer maksimal 300 karakter." };
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("create_web_stock_transfer", {
+    p_from_store: validFrom,
+    p_to_store: validTo,
+    p_transfer_date: input.transferDate,
+    p_item_code: itemCode,
+    p_qty: qty,
+    p_doc_no: docNo || null,
+    p_note: note || null,
+  });
+  if (error) return { ok: false, error: translateRpcError(error.message) };
+
+  invalidateAfterHkStockChange(me.propertyId);
+  const res = (data ?? {}) as { item_name?: string; period_month?: string };
+  return {
+    ok: true,
+    periodMonth: res.period_month ?? periodMonth,
+    message: `Transfer ${res.item_name ?? itemCode} (${qty}) dari ${storeDisplayName(validFrom)} ke ${storeDisplayName(validTo)} berhasil dicatat dan langsung masuk ke stok tujuan.`,
+  };
+}
+
+/** Mengoreksi jumlah/catatan atau membatalkan transfer antar-divisi (khusus editor: trian, demon, farras; ber-OCC). */
+export async function updateOrCancelWebStockTransfer(input: {
+  transferId: string;
+  expectedVersion: number;
+  action: "update" | "cancel";
+  qty?: number | null;
+  docNo?: string | null;
+  note?: string | null;
+  changeNote: string;
+}): Promise<HkStockActionResult> {
+  const me = await currentUser();
+  if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+  if (!canEditDataSheets(me.username)) {
+    return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
+  }
+  if (!input.transferId?.trim()) return { ok: false, error: "ID transfer tidak valid." };
+  if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1) {
+    return { ok: false, error: "Versi data transfer tidak valid. Muat ulang halaman lalu coba lagi." };
+  }
+  if (input.action !== "update" && input.action !== "cancel") {
+    return { ok: false, error: "Tindakan transfer tidak valid." };
+  }
+
+  const noteErr = validateChangeNote(
+    input.changeNote,
+    input.action === "cancel" ? "Alasan pembatalan transfer" : "Alasan koreksi transfer",
+  );
+  if (noteErr) return { ok: false, error: noteErr };
+
+  let qtyParam: number | null = null;
+  if (input.action === "update") {
+    const q = Number(input.qty);
+    if (!Number.isFinite(q) || q <= 0) {
+      return { ok: false, error: "Jumlah transfer harus lebih dari 0." };
+    }
+    qtyParam = q;
+  }
+
+  const docNo = String(input.docNo ?? "").trim();
+  if (docNo.length > 80) return { ok: false, error: "Nomor bon maksimal 80 karakter." };
+  const note = String(input.note ?? "").trim();
+  if (note.length > 300) return { ok: false, error: "Catatan transfer maksimal 300 karakter." };
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("update_or_cancel_web_stock_transfer", {
+    p_transfer_id: input.transferId.trim(),
+    p_expected_version: input.expectedVersion,
+    p_action: input.action,
+    p_qty: qtyParam,
+    p_doc_no: input.action === "update" ? docNo || null : null,
+    p_note: input.action === "update" ? note || null : null,
+    p_change_note: input.changeNote.trim(),
+  });
+  if (error) return { ok: false, error: translateRpcError(error.message) };
+
+  invalidateAfterHkStockChange(me.propertyId);
+  return {
+    ok: true,
+    message:
+      input.action === "cancel"
+        ? "Transfer berhasil dibatalkan. Stok kedua divisi sudah dihitung ulang dan tercatat di Log Permanen."
+        : "Transfer berhasil dikoreksi. Stok kedua divisi sudah dihitung ulang dan tercatat di Log Permanen.",
+  };
+}
+
+/** Mencocokkan catatan masuk manual terhadap Receiving VHP (anti-dobel Opsi A: tetap disimpan sebagai jejak audit tanpa hitung ganda). */
+export async function reconcileManualInWithVhp(input: {
+  store: WebStockStore;
+  manualMovementId: string;
+  vhpMovementId: string;
+  changeNote?: string | null;
+}): Promise<HkStockActionResult> {
+  const me = await currentUser();
+  if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+
+  const validStore = resolveStore(input.store);
+  if (!validStore) return { ok: false, error: "Divisi stok tidak dikenali." };
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  if (!input.manualMovementId?.trim() || !input.vhpMovementId?.trim()) {
+    return { ok: false, error: "Data masuk manual atau Receiving VHP tidak valid." };
+  }
+  const trimmedNote = String(input.changeNote ?? "").trim();
+  if (trimmedNote.length > 300) {
+    return { ok: false, error: "Catatan pencocokan maksimal 300 karakter." };
+  }
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("reconcile_manual_in_with_vhp", {
+    p_store: validStore,
+    p_manual_movement_id: input.manualMovementId.trim(),
+    p_vhp_movement_id: input.vhpMovementId.trim(),
+    p_change_note: trimmedNote || "Cocokkan masuk manual dengan data Receiving VHP",
+  });
+  if (error) return { ok: false, error: translateRpcError(error.message) };
+
+  invalidateAfterHkStockChange(me.propertyId);
+  return {
+    ok: true,
+    message: "Catatan masuk manual berhasil dicocokkan dengan data Receiving VHP. Stok sudah dihitung ulang tanpa hitung ganda.",
+  };
 }

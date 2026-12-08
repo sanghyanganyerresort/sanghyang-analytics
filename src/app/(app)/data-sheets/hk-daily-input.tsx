@@ -26,21 +26,27 @@ import {
   X,
 } from "lucide-react";
 import {
+  createWebStockTransfer,
   deleteHkMovement,
   deleteHkWebItem,
   openHkWebMonth,
   pullStoreSheetAndRefreshOpening,
+  reconcileManualInWithVhp,
   recordHkDailyMovements,
   saveHkWebItem,
   updateHkMovement,
+  updateOrCancelWebStockTransfer,
 } from "@/lib/actions/hk-stock";
 import { formatDateID } from "@/lib/format-date";
 import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
   computeItemPreviewStock,
   computeStockPeriodWindow,
+  findVhpInDuplicateCandidates,
   formatLocationsSelection,
   getStoreLocations,
+  getTransferDestinations,
+  isOutletWebStore,
   paginateItems,
   parseLocationsSelection,
   previousMonthEndLabel,
@@ -48,9 +54,11 @@ import {
   sortHkItemsForInput,
   STOCK_BACKDATE_GRACE_DAYS,
   stockDayView,
+  storeDisplayName,
   suggestNextWebMonth,
   validateDailyMovementDateWindow,
   type DailyMovementDraft,
+  type StoreTransferRow,
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
 import type { HkItemRow, HkMovementRow, StoreWebMeta } from "@/lib/sheets/queries";
@@ -185,6 +193,8 @@ export function HkDailyInput({
   partId,
   items,
   movements,
+  transfers = [],
+  transferSchemaReady = true,
   months,
   activeMonth,
   webMeta,
@@ -198,6 +208,8 @@ export function HkDailyInput({
   partId?: string;
   items: HkItemRow[];
   movements: HkMovementRow[];
+  transfers?: StoreTransferRow[];
+  transferSchemaReady?: boolean;
   months: string[];
   activeMonth: string | null;
   webMeta: StoreWebMeta;
@@ -214,6 +226,33 @@ export function HkDailyInput({
   const activeTab = tab ?? store;
   const partQuery = partId ? `&part=${encodeURIComponent(partId)}` : "";
   const storeLocations = useMemo(() => getStoreLocations(store), [store]);
+  const transferDestinations = useMemo(() => getTransferDestinations(store), [store]);
+  const isOutlet = isOutletWebStore(store);
+
+  // Popup per baris tabel saat mengklik sel IN, In Transfer, atau Outgoing
+  const [rowPopup, setRowPopup] = useState<{ kind: "in" | "in_transfer" | "outgoing"; itemCode: string } | null>(null);
+  const [popupAllMonth, setPopupAllMonth] = useState<boolean>(false);
+
+  // State formulir di dalam Popup Outgoing (Transfer Keluar)
+  const [transferQty, setTransferQty] = useState<string>("");
+  const [transferToStore, setTransferToStore] = useState<WebStockStore | "">("");
+  const [transferDocNo, setTransferDocNo] = useState<string>("");
+  const [transferNote, setTransferNote] = useState<string>("");
+  const [editingTransfer, setEditingTransfer] = useState<{
+    id: string;
+    version: number;
+    mode: "update" | "cancel";
+    itemName: string;
+    toStore: WebStockStore;
+    qty: string;
+    docNo: string;
+    note: string;
+    changeNote: string;
+  } | null>(null);
+
+  // State formulir di dalam Popup Masuk (IN): Receiving VHP & Masuk Manual + Anti-dobel
+  const [manualInQty, setManualInQty] = useState<string>("");
+  const [manualInNote, setManualInNote] = useState<string>("");
 
   const suggestedMonth = suggestNextWebMonth(months, todayIso);
   const activeMode: "sheet" | "web" = activeMonth ? (webMeta.monthModes[activeMonth] ?? "sheet") : "sheet";
@@ -251,7 +290,6 @@ export function HkDailyInput({
   const partScope = partId ?? "";
   const [movementDate, setMovementDate] = useState<string>(defaultDate);
   const [search, setSearch] = useState<string>("");
-  const [stockFilter, setStockFilter] = useState<"all" | "in_stock" | "filled">("all");
   const [pageState, setPageState] = useState<{ scope: string; num: number }>({ scope: partScope, num: 1 });
   const page = pageState.scope === partScope ? pageState.num : 1;
   const setPage = (nextPage: number) => setPageState({ scope: partScope, num: nextPage });
@@ -353,18 +391,16 @@ export function HkDailyInput({
     [drafts, itemByCode],
   );
 
-  const inStockCount = useMemo(
-    () => orderedItems.filter((i) => (i.stock_akhir ?? 0) > 0).length,
-    [orderedItems],
-  );
-
   const savedDayTotalsByCode = useMemo(() => {
     const map = new Map<string, { qtyIn: number; qtyOut: number }>();
     for (const m of movements) {
       if (m.movement_date !== movementDate) continue;
+      const effIn = m.reconciled_by_movement_id ? 0 : (m.qty_in ?? 0);
+      const effOut = m.qty_out ?? 0;
+      if (effIn === 0 && effOut === 0) continue;
       const cur = map.get(m.item_code) ?? { qtyIn: 0, qtyOut: 0 };
-      cur.qtyIn += m.qty_in ?? 0;
-      cur.qtyOut += m.qty_out ?? 0;
+      cur.qtyIn += effIn;
+      cur.qtyOut += effOut;
       map.set(m.item_code, cur);
     }
     return map;
@@ -430,13 +466,11 @@ export function HkDailyInput({
   const filteredItems = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return orderedItems.filter((item) => {
-      if (stockFilter === "in_stock" && !((item.stock_akhir ?? 0) > 0)) return false;
-      if (stockFilter === "filled" && !hasDraftInput(drafts[item.item_code])) return false;
       if (tokens.length === 0) return true;
       const hay = `${item.item_name} ${item.item_code}`.toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
-  }, [orderedItems, search, stockFilter, drafts]);
+  }, [orderedItems, search]);
 
   const paged = useMemo(
     () => paginateItems(filteredItems, page, PAGE_SIZE),
@@ -464,6 +498,110 @@ export function HkDailyInput({
   }, [movements, historyScope, movementDate, historySearch, itemByCode, webMeta.movementNotes]);
 
   const auditCount = auditLogs?.totalCount ?? auditLogs?.logs.length ?? 0;
+
+  // Data turunan per barang untuk kolom IN, In Transfer, Outgoing & popup masing-masing
+  const outgoingTransfersAll = useMemo(
+    () => transfers.filter((t) => t.from_store === store),
+    [transfers, store],
+  );
+  const outgoingTransfersToday = useMemo(
+    () => outgoingTransfersAll.filter((t) => t.transfer_date === movementDate),
+    [outgoingTransfersAll, movementDate],
+  );
+  const outgoingTransfersTodayActive = useMemo(
+    () => outgoingTransfersToday.filter((t) => t.status === "posted"),
+    [outgoingTransfersToday],
+  );
+
+  const ingoingTransfersAll = useMemo(
+    () => transfers.filter((t) => t.to_store === store && t.status === "posted"),
+    [transfers, store],
+  );
+  const ingoingTransfersToday = useMemo(
+    () => ingoingTransfersAll.filter((t) => t.transfer_date === movementDate),
+    [ingoingTransfersAll, movementDate],
+  );
+
+  const vhpInMovementsAll = useMemo(
+    () =>
+      movements
+        .filter((m) => m.movement_kind === "in_vhp" && (m.qty_in ?? 0) > 0)
+        .sort((a, b) => b.movement_date.localeCompare(a.movement_date) || (b.id ?? "").localeCompare(a.id ?? "")),
+    [movements],
+  );
+  const manualInMovementsAll = useMemo(
+    () =>
+      movements
+        .filter(
+          (m) =>
+            (m.movement_kind === "in_manual" || m.movement_kind === "legacy" || !m.movement_kind) &&
+            (m.qty_in ?? 0) > 0 &&
+            !(m.qty_out ?? 0),
+        )
+        .sort((a, b) => b.movement_date.localeCompare(a.movement_date) || (b.id ?? "").localeCompare(a.id ?? "")),
+    [movements],
+  );
+  const vhpDuplicateMatches = useMemo(
+    () => findVhpInDuplicateCandidates(manualInMovementsAll, vhpInMovementsAll),
+    [manualInMovementsAll, vhpInMovementsAll],
+  );
+  const duplicateWarningCount = Object.keys(vhpDuplicateMatches).length;
+  const duplicateItemCodes = useMemo(() => {
+    const codes = new Set<string>();
+    for (const m of manualInMovementsAll) {
+      if (m.id && vhpDuplicateMatches[m.id] && !m.reconciled_by_movement_id) {
+        codes.add(m.item_code);
+      }
+    }
+    return codes;
+  }, [manualInMovementsAll, vhpDuplicateMatches]);
+
+  const dayInByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of vhpInMovementsAll) {
+      if (m.movement_date !== movementDate) continue;
+      map.set(m.item_code, (map.get(m.item_code) ?? 0) + (m.qty_in ?? 0));
+    }
+    for (const m of manualInMovementsAll) {
+      if (m.movement_date !== movementDate || m.reconciled_by_movement_id) continue;
+      map.set(m.item_code, (map.get(m.item_code) ?? 0) + (m.qty_in ?? 0));
+    }
+    return map;
+  }, [vhpInMovementsAll, manualInMovementsAll, movementDate]);
+
+  const dayInTransferByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const tr of ingoingTransfersToday) {
+      map.set(tr.item_code, (map.get(tr.item_code) ?? 0) + tr.qty);
+    }
+    return map;
+  }, [ingoingTransfersToday]);
+
+  const dayOutgoingByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const tr of outgoingTransfersTodayActive) {
+      map.set(tr.item_code, (map.get(tr.item_code) ?? 0) + tr.qty);
+    }
+    return map;
+  }, [outgoingTransfersTodayActive]);
+
+  const popupItem = rowPopup ? (itemByCode.get(rowPopup.itemCode) ?? null) : null;
+
+  function openRowPopup(kind: "in" | "in_transfer" | "outgoing", itemCode: string) {
+    setRowPopup({ kind, itemCode });
+    setPopupAllMonth(false);
+    setFeedback(null);
+    if (kind === "outgoing") {
+      setTransferQty("");
+      setTransferToStore("");
+      setTransferDocNo("");
+      setTransferNote("");
+      setEditingTransfer(null);
+    } else if (kind === "in") {
+      setManualInQty("");
+      setManualInNote("");
+    }
+  }
 
   function goToPage(nextPage: number) {
     setPage(nextPage);
@@ -626,12 +764,14 @@ export function HkDailyInput({
       return;
     }
 
+    const outKind = isOutlet ? "out_sales" : "out_usage";
     const entries: DailyMovementDraft[] = filledEntries.map(({ itemCode, draft }) => ({
       itemCode,
       qtyIn: Number(draft.qtyIn || 0),
       qtyOut: Number(draft.qtyOut || 0),
       location: formatLocationsSelection(draft.selectedLocations, draft.customLocation),
       note: draft.note.trim() || null,
+      movementKind: Number(draft.qtyIn || 0) === 0 && Number(draft.qtyOut || 0) > 0 ? outKind : undefined,
     }));
 
     startTransition(async () => {
@@ -646,7 +786,148 @@ export function HkDailyInput({
         });
         setMultiLocCode(null);
         setPendingNegativeConfirm(false);
-        if (stockFilter === "filled") setStockFilter("all");
+        router.refresh();
+      } else {
+        setFeedback({ error: res.error });
+      }
+    });
+  }
+
+  function handleSendTransfer(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setFeedback(null);
+    if (!dayCanInput) {
+      setFeedback({ error: `Tanggal ${formatDateID(movementDate)} tidak dapat diisi.` });
+      return;
+    }
+    const targetItemCode = rowPopup?.kind === "outgoing" ? rowPopup.itemCode : "";
+    if (!targetItemCode) {
+      setFeedback({ error: "Pilih barang yang akan ditransfer terlebih dahulu." });
+      return;
+    }
+    if (!transferToStore) {
+      setFeedback({ error: "Pilih departemen tujuan transfer terlebih dahulu." });
+      return;
+    }
+    const qtyNum = Number(transferQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setFeedback({ error: "Jumlah transfer harus lebih dari 0." });
+      return;
+    }
+    const destStore = transferToStore;
+    startTransition(async () => {
+      const res = await createWebStockTransfer({
+        fromStore: store,
+        toStore: destStore,
+        transferDate: movementDate,
+        itemCode: targetItemCode,
+        qty: qtyNum,
+        docNo: transferDocNo.trim() || null,
+        note: transferNote.trim() || null,
+      });
+      if (res.ok) {
+        setFeedback({ ok: res.message });
+        setTransferQty("");
+        setTransferDocNo("");
+        setTransferNote("");
+        router.refresh();
+      } else {
+        setFeedback({ error: res.error });
+      }
+    });
+  }
+
+  function handleSaveTransferAction(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!editingTransfer || !canModifyRecords) return;
+    setFeedback(null);
+    const noteErr = validateChangeNote(
+      editingTransfer.changeNote,
+      editingTransfer.mode === "cancel" ? "Alasan pembatalan transfer" : "Alasan koreksi transfer",
+    );
+    if (noteErr) {
+      setFeedback({ error: noteErr });
+      return;
+    }
+    const qtyNum = editingTransfer.mode === "update" ? Number(editingTransfer.qty) : null;
+    if (editingTransfer.mode === "update" && (!Number.isFinite(qtyNum) || (qtyNum ?? 0) <= 0)) {
+      setFeedback({ error: "Jumlah transfer harus lebih dari 0." });
+      return;
+    }
+    startTransition(async () => {
+      const res = await updateOrCancelWebStockTransfer({
+        transferId: editingTransfer.id,
+        expectedVersion: editingTransfer.version,
+        action: editingTransfer.mode,
+        qty: qtyNum,
+        docNo: editingTransfer.mode === "update" ? editingTransfer.docNo.trim() || null : null,
+        note: editingTransfer.mode === "update" ? editingTransfer.note.trim() || null : null,
+        changeNote: editingTransfer.changeNote.trim(),
+      });
+      if (res.ok) {
+        setFeedback({ ok: res.message });
+        setEditingTransfer(null);
+        router.refresh();
+      } else {
+        setFeedback({ error: res.error });
+      }
+    });
+  }
+
+  function handleSaveManualIn(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setFeedback(null);
+    if (!dayCanInput) {
+      setFeedback({ error: `Tanggal ${formatDateID(movementDate)} tidak dapat diisi.` });
+      return;
+    }
+    const targetItemCode = rowPopup?.kind === "in" ? rowPopup.itemCode : "";
+    if (!targetItemCode) {
+      setFeedback({ error: "Pilih barang yang masuk terlebih dahulu." });
+      return;
+    }
+    const qtyNum = Number(manualInQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setFeedback({ error: "Jumlah masuk harus lebih dari 0." });
+      return;
+    }
+    startTransition(async () => {
+      const res = await recordHkDailyMovements({
+        store,
+        movementDate,
+        entries: [
+          {
+            itemCode: targetItemCode,
+            qtyIn: qtyNum,
+            qtyOut: 0,
+            location: "",
+            note: manualInNote.trim() || null,
+            movementKind: "in_manual",
+          },
+        ],
+      });
+      if (res.ok) {
+        setFeedback({ ok: res.message });
+        setManualInQty("");
+        setManualInNote("");
+        router.refresh();
+      } else {
+        setFeedback({ error: res.error });
+      }
+    });
+  }
+
+  function handleReconcileWithVhp(manualMovementId: string, vhpMovementId: string) {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await reconcileManualInWithVhp({
+        store,
+        manualMovementId,
+        vhpMovementId,
+        changeNote: "Cocokkan masuk manual dengan data Receiving VHP",
+      });
+      if (res.ok) {
+        setFeedback({ ok: res.message });
         router.refresh();
       } else {
         setFeedback({ error: res.error });
@@ -1185,7 +1466,28 @@ export function HkDailyInput({
                 </div>
               )}
 
-              {/* Baris 2: Pemilih tanggal besar, pencarian besar, dan filter */}
+              {duplicateWarningCount > 0 && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-950"
+                >
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden />
+                    {`Ada ${duplicateWarningCount} catatan Masuk Manual yang mirip dengan Receiving VHP. Klik angka IN pada barang bertanda kuning untuk mencocokkan.`}
+                  </span>
+                  {Array.from(duplicateItemCodes)[0] && (
+                    <button
+                      type="button"
+                      onClick={() => openRowPopup("in", Array.from(duplicateItemCodes)[0])}
+                      className="rounded-lg bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
+                    >
+                      Cek Sekarang
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Baris 2: Pemilih tanggal besar, pencarian, & filter */}
               <div className="flex flex-wrap items-center gap-3">
                 <div className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 p-1.5">
                   <button
@@ -1238,63 +1540,34 @@ export function HkDailyInput({
                   <Search className="pointer-events-none absolute left-3.5 top-3.5 h-5 w-5 text-slate-400" aria-hidden />
                   <input
                     type="text"
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setPage(1);
-                    }}
-                    placeholder="Cari nama atau kode barang..."
-                    aria-label="Cari nama atau kode barang"
-                    className="min-h-12 w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-11 pr-10 text-base font-medium focus:border-blue-600 focus:outline-none"
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearch("");
-                        setPage(1);
-                      }}
-                      aria-label="Hapus pencarian"
-                      className="absolute right-3 top-3.5 rounded p-0.5 text-slate-400 hover:text-slate-700"
-                    >
-                      <X className="h-5 w-5" aria-hidden />
-                    </button>
-                  )}
-                </div>
-
-                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
-                  {(
-                    [
-                      { id: "all", label: `Semua (${orderedItems.length})` },
-                      { id: "in_stock", label: `Ada stok (${inStockCount})` },
-                      { id: "filled", label: `Diisi (${filledEntries.length})` },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => {
-                        setStockFilter(f.id);
-                        setPage(1);
-                      }}
-                      aria-pressed={stockFilter === f.id}
-                      className={`min-h-11 rounded-lg px-4 py-2 text-base font-bold transition ${
-                        stockFilter === f.id
-                          ? "bg-navy-800 text-white shadow-sm"
-                          : f.id === "filled" && filledEntries.length > 0
-                            ? "text-blue-700 hover:bg-blue-50"
-                            : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
+                        value={search}
+                        onChange={(e) => {
+                          setSearch(e.target.value);
+                          setPage(1);
+                        }}
+                        placeholder="Cari nama atau kode barang..."
+                        aria-label="Cari nama atau kode barang"
+                        className="min-h-12 w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-11 pr-10 text-base font-medium focus:border-blue-600 focus:outline-none"
+                      />
+                      {search && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearch("");
+                            setPage(1);
+                          }}
+                          aria-label="Hapus pencarian"
+                          className="absolute right-3 top-3.5 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                        >
+                          <X className="h-5 w-5" aria-hidden />
+                        </button>
+                      )}
+                    </div>
               </div>
             </div>
           </div>
 
-          {/* Area tabel vertikal (maks 50 item per halaman, lebar penuh & huruf besar) */}
+          {/* Area tabel harian tunggal (Stok Awal | IN | In Transfer | OUT | Outgoing | Stok Akhir | Catatan) */}
           <div
             ref={scrollRef}
             className={isFullscreen ? "flex-1 overflow-auto px-4 py-3" : "scroll-mt-4"}
@@ -1312,19 +1585,21 @@ export function HkDailyInput({
                 </div>
               ) : (
                 <>
-                  {/* Tampilan Desktop: Tabel Vertikal Lebar Penuh, Ikon Pensil per Baris & Kolom Catatan Selalu Terlihat */}
-                  <table className="hidden min-w-[1120px] w-full table-fixed border-collapse text-left md:table">
+                  {/* Tampilan Desktop: Tabel Harian Tunggal */}
+                  <table className="hidden min-w-[1180px] w-full table-fixed border-collapse text-left md:table">
                     <thead className="sticky top-0 z-20 border-b-2 border-slate-200 bg-slate-100">
                       <tr className="divide-x divide-slate-200">
-                        <th className="w-14 !px-3 !py-3.5 text-center !text-sm !font-bold">No</th>
-                        <th className="w-[33%] !px-4 !py-3.5 !text-sm !font-bold">Nama Barang</th>
-                        <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
-                        <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">Sisa Skrg</th>
-                        <th className="w-28 !px-3 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">Masuk</th>
-                        <th className="w-28 !px-3 !py-3.5 text-center !text-sm !font-bold !text-rose-800">Keluar</th>
-                        <th className="w-[210px] !px-3 !py-3.5 !text-sm !font-bold">Dipakai di mana</th>
-                        <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Akhir</th>
-                        <th className="w-44 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
+                        <th className="w-12 !px-2 !py-3.5 text-center !text-sm !font-bold">No</th>
+                        <th className="w-28 !px-3 !py-3.5 !text-sm !font-bold">Article No</th>
+                        <th className="w-[22%] !px-3 !py-3.5 !text-sm !font-bold">Nama Barang</th>
+                        <th className="w-20 !px-3 !py-3.5 !text-sm !font-bold">Satuan</th>
+                        <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
+                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">IN</th>
+                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">In Transfer</th>
+                        <th className="w-36 !px-2 !py-3.5 text-center !text-sm !font-bold !text-rose-800">OUT</th>
+                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">Outgoing</th>
+                        <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Stok Akhir</th>
+                        <th className="w-36 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -1345,6 +1620,10 @@ export function HkDailyInput({
                           storeLocations.includes(d.selectedLocations[0]);
                         const multiOpen = activeMultiLocCode === item.item_code;
                         const savedToday = savedDayTotalsByCode.get(item.item_code);
+                        const dayInVal = dayInByCode.get(item.item_code) ?? 0;
+                        const dayInTrVal = dayInTransferByCode.get(item.item_code) ?? 0;
+                        const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
+                        const hasDupWarn = duplicateItemCodes.has(item.item_code);
                         const isLockedOpname = Boolean(
                           activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
                         );
@@ -1371,38 +1650,36 @@ export function HkDailyInput({
                                   : "bg-white hover:bg-slate-50"
                             }`}
                           >
-                            <td className="px-3 py-2 text-center align-middle text-base font-bold tabular-nums text-slate-600">
+                            <td className="px-2 py-2 text-center align-middle text-sm font-medium tabular-nums text-slate-500">
                               {globalNo}
                             </td>
-                            <td className="px-4 py-2 align-middle">
+                            <td className="whitespace-nowrap px-3 py-2 align-middle text-sm font-bold tabular-nums text-slate-900">
+                              {item.item_code}
+                            </td>
+                            <td className="px-3 py-2 align-middle">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
-                                  {/* One line per item so more rows fit on screen; the full name shows on hover. */}
-                                  <p title={item.item_name} className="truncate text-base font-bold leading-snug text-slate-900">
+                                  <p title={item.item_name} className="text-sm font-semibold leading-snug text-slate-900">
                                     {item.item_name}
                                   </p>
-                                  <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-sm font-medium text-slate-600">
-                                    <span>
-                                      {item.item_code}
-                                      {item.unit ? ` · ${item.unit}` : ""}
-                                    </span>
-                                    {lockBadgeLabel && (
-                                      <span
-                                        title="Nilai yang dikoreksi manual di web terlindungi dari timpaan tarikan Google Sheet"
-                                        className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900"
-                                      >
-                                        <Lock className="h-3 w-3" aria-hidden />
-                                        {lockBadgeLabel}
-                                      </span>
-                                    )}
-                                    {savedToday ? (
-                                      <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
-                                        Tercatat {formatDateID(movementDate)}:
-                                        {savedToday.qtyIn > 0 ? ` +${fmtQty(savedToday.qtyIn)}` : ""}
-                                        {savedToday.qtyOut > 0 ? ` -${fmtQty(savedToday.qtyOut)}` : ""}
-                                      </span>
-                                    ) : null}
-                                  </p>
+                                  {(lockBadgeLabel || (savedToday && savedToday.qtyOut > 0)) && (
+                                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-600">
+                                      {lockBadgeLabel && (
+                                        <span
+                                          title="Nilai yang dikoreksi manual di web terlindungi dari timpaan tarikan Google Sheet"
+                                          className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900"
+                                        >
+                                          <Lock className="h-3 w-3" aria-hidden />
+                                          {lockBadgeLabel}
+                                        </span>
+                                      )}
+                                      {savedToday && savedToday.qtyOut > 0 ? (
+                                        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-bold text-blue-800">
+                                          {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
+                                        </span>
+                                      ) : null}
+                                    </p>
+                                  )}
                                 </div>
                                 {canModifyRecords && (
                                   <button
@@ -1418,142 +1695,164 @@ export function HkDailyInput({
                                 )}
                               </div>
                             </td>
+                            <td className="whitespace-nowrap px-3 py-2 align-middle text-sm font-medium text-slate-700">
+                              {item.unit || "-"}
+                            </td>
                             <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
                               <span className="text-lg font-bold text-slate-700">{fmtQty(openingStock)}</span>
                             </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
-                              <span
-                                className={`text-lg font-extrabold ${
-                                  currentStock < 0
-                                    ? "text-rose-700"
-                                    : currentStock === 0
-                                      ? "text-slate-400"
-                                      : "text-slate-900"
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <button
+                                type="button"
+                                onClick={() => openRowPopup("in", item.item_code)}
+                                aria-label={`Masuk IN ${item.item_name}`}
+                                title="Klik untuk lihat Receiving VHP atau tambah Masuk Manual"
+                                className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition ${
+                                  hasDupWarn
+                                    ? "border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                                    : dayInVal > 0
+                                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                      : "border-slate-300 bg-white text-emerald-700 hover:border-emerald-400 hover:bg-emerald-50/50"
                                 }`}
                               >
-                                {fmtQty(currentStock)}
-                              </span>
+                                {hasDupWarn && (
+                                  <span
+                                    title="Ada catatan Masuk Manual mirip Receiving VHP"
+                                    className="mr-auto inline-block h-2.5 w-2.5 rounded-full bg-amber-500"
+                                  />
+                                )}
+                                {fmtQty(dayInVal)}
+                              </button>
                             </td>
-                            <td className="px-2.5 py-1.5 align-middle">
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                min="0"
-                                step="any"
-                                value={d.qtyIn}
-                                disabled={!dayCanInput}
-                                onChange={(e) => patchDraft(item.item_code, { qtyIn: e.target.value })}
-                                onKeyDown={(e) => focusNextRowInput(e, "in", idx)}
-                                onFocus={(e) => e.currentTarget.select()}
-                                onWheel={(e) => e.currentTarget.blur()}
-                                data-qty-col="in"
-                                data-qty-row={idx}
-                                placeholder="0"
-                                aria-label={`Masuk ${item.item_name}`}
-                                className={`min-h-11 w-full rounded-xl border px-3 py-1.5 text-right text-lg font-bold tabular-nums focus:outline-none ${
-                                  qtyInNum > 0
-                                    ? "border-emerald-500 bg-emerald-50 text-emerald-900"
-                                    : "border-slate-300 bg-white text-slate-900 focus:border-emerald-600"
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <button
+                                type="button"
+                                onClick={() => openRowPopup("in_transfer", item.item_code)}
+                                aria-label={`In Transfer ${item.item_name}`}
+                                title="Klik untuk lihat rincian transfer masuk dari departemen lain"
+                                className={`inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition ${
+                                  dayInTrVal > 0
+                                    ? "border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
+                                    : "border-slate-300 bg-white text-blue-700 hover:border-blue-400 hover:bg-blue-50/50"
                                 }`}
-                              />
+                              >
+                                {fmtQty(dayInTrVal)}
+                              </button>
                             </td>
-                            <td className="px-2.5 py-1.5 align-middle">
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                min="0"
-                                step="any"
-                                value={d.qtyOut}
-                                disabled={!dayCanInput}
-                                onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
-                                onKeyDown={(e) => focusNextRowInput(e, "out", idx)}
-                                onFocus={(e) => e.currentTarget.select()}
-                                onWheel={(e) => e.currentTarget.blur()}
-                                data-qty-col="out"
-                                data-qty-row={idx}
-                                placeholder="0"
-                                aria-label={`Keluar ${item.item_name}`}
-                                className={`min-h-11 w-full rounded-xl border px-3 py-1.5 text-right text-lg font-bold tabular-nums focus:outline-none ${
-                                  qtyOutNum > 0
-                                    ? "border-rose-500 bg-rose-50 text-rose-900"
-                                    : "border-slate-300 bg-white text-slate-900 focus:border-rose-600"
-                                }`}
-                              />
-                            </td>
-                            <td className="px-2.5 py-1.5 align-middle">
-                              {qtyOutNum <= 0 ? (
-                                <span className="inline-block px-2 text-base font-medium text-slate-400">-</span>
-                              ) : (
-                                <div className="space-y-2">
-                                  <div className="flex items-center gap-1.5">
-                                    <select
-                                      value={isSinglePreset ? d.selectedLocations[0] : ""}
-                                      disabled={!dayCanInput}
-                                      onChange={(e) => handleQuickSelectLocation(item.item_code, e.target.value)}
-                                      aria-label={`Lokasi pemakaian ${item.item_name}`}
-                                      className={`min-h-11 min-w-0 flex-1 rounded-xl border px-3 py-1.5 text-base font-semibold focus:outline-none disabled:opacity-50 ${
-                                        missingLoc
-                                          ? "border-amber-500 bg-amber-50 text-amber-900"
-                                          : "border-slate-300 bg-white text-slate-900 focus:border-blue-600"
-                                      }`}
-                                    >
-                                      <option value="">
-                                        {combinedLoc && !isSinglePreset ? combinedLoc : "Pilih lokasi..."}
-                                      </option>
-                                      {storeLocations.map((loc) => (
-                                        <option key={loc} value={loc}>
-                                          {loc}
-                                        </option>
-                                      ))}
-                                    </select>
-                                    <button
-                                      type="button"
-                                      disabled={!dayCanInput}
-                                      onClick={() => setMultiLocCode(multiOpen ? null : item.item_code)}
-                                      className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-bold disabled:opacity-50 ${
-                                        multiOpen
-                                          ? "border-navy-800 bg-navy-800 text-white"
-                                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                                      }`}
-                                      title="Pilih beberapa lokasi atau ketik lokasi lain"
-                                    >
-                                      {multiOpen ? "Tutup" : "+ Lain"}
-                                    </button>
-                                  </div>
-                                  {multiOpen && (
-                                    <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-                                      <div className="flex flex-wrap gap-1.5">
-                                        {storeLocations.map((loc) => {
-                                          const active = d.selectedLocations.includes(loc);
-                                          return (
-                                            <button
-                                              key={loc}
-                                              type="button"
-                                              disabled={!dayCanInput}
-                                              onClick={() => toggleDraftLocation(item.item_code, loc)}
-                                              className={`rounded-full border px-3 py-1.5 text-sm font-semibold disabled:opacity-50 ${
-                                                active
-                                                  ? "border-navy-800 bg-navy-800 text-white"
-                                                  : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                                              }`}
-                                            >
-                                              {loc}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                      <input
-                                        type="text"
-                                        value={d.customLocation}
+                            <td className="px-2 py-1.5 align-middle">
+                              <div className="space-y-1.5">
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  min="0"
+                                  step="any"
+                                  value={d.qtyOut}
+                                  disabled={!dayCanInput}
+                                  onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
+                                  onKeyDown={(e) => focusNextRowInput(e, "out", idx)}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onWheel={(e) => e.currentTarget.blur()}
+                                  data-qty-col="out"
+                                  data-qty-row={idx}
+                                  placeholder="0"
+                                  aria-label={`Keluar ${item.item_name}`}
+                                  className={`min-h-11 w-full rounded-xl border px-3 py-1.5 text-right text-lg font-bold tabular-nums focus:outline-none ${
+                                    qtyOutNum > 0
+                                      ? "border-rose-500 bg-rose-50 text-rose-900"
+                                      : "border-slate-300 bg-white text-slate-900 focus:border-rose-600"
+                                  }`}
+                                />
+                                {qtyOutNum > 0 && (
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center gap-1">
+                                      <select
+                                        value={isSinglePreset ? d.selectedLocations[0] : ""}
                                         disabled={!dayCanInput}
-                                        onChange={(e) => patchDraft(item.item_code, { customLocation: e.target.value })}
-                                        placeholder="Ketik lokasi lain (opsional)"
-                                        className="mt-2.5 min-h-10 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-base focus:border-blue-600 focus:outline-none disabled:opacity-50"
-                                      />
+                                        onChange={(e) => handleQuickSelectLocation(item.item_code, e.target.value)}
+                                        aria-label={`Lokasi pemakaian ${item.item_name}`}
+                                        className={`min-h-9 min-w-0 flex-1 rounded-lg border px-2 py-1 text-xs font-semibold focus:outline-none disabled:opacity-50 ${
+                                          missingLoc
+                                            ? "border-amber-500 bg-amber-50 text-amber-900"
+                                            : "border-slate-300 bg-white text-slate-900 focus:border-blue-600"
+                                        }`}
+                                      >
+                                        <option value="">
+                                          {combinedLoc && !isSinglePreset
+                                            ? combinedLoc
+                                            : isOutlet
+                                              ? "Penjualan / pakai..."
+                                              : "Dipakai di mana..."}
+                                        </option>
+                                        {storeLocations.map((loc) => (
+                                          <option key={loc} value={loc}>
+                                            {loc}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <button
+                                        type="button"
+                                        disabled={!dayCanInput}
+                                        onClick={() => setMultiLocCode(multiOpen ? null : item.item_code)}
+                                        className={`min-h-9 shrink-0 rounded-lg border px-2 text-xs font-bold disabled:opacity-50 ${
+                                          multiOpen
+                                            ? "border-navy-800 bg-navy-800 text-white"
+                                            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                                        }`}
+                                        title="Pilih beberapa lokasi atau ketik lokasi lain"
+                                      >
+                                        {multiOpen ? "Tutup" : "+"}
+                                      </button>
                                     </div>
-                                  )}
-                                </div>
-                              )}
+                                    {multiOpen && (
+                                      <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+                                        <div className="flex flex-wrap gap-1">
+                                          {storeLocations.map((loc) => {
+                                            const active = d.selectedLocations.includes(loc);
+                                            return (
+                                              <button
+                                                key={loc}
+                                                type="button"
+                                                disabled={!dayCanInput}
+                                                onClick={() => toggleDraftLocation(item.item_code, loc)}
+                                                className={`rounded-full border px-2.5 py-1 text-xs font-semibold disabled:opacity-50 ${
+                                                  active
+                                                    ? "border-navy-800 bg-navy-800 text-white"
+                                                    : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                                }`}
+                                              >
+                                                {loc}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                        <input
+                                          type="text"
+                                          value={d.customLocation}
+                                          disabled={!dayCanInput}
+                                          onChange={(e) => patchDraft(item.item_code, { customLocation: e.target.value })}
+                                          placeholder="Ketik lokasi lain (opsional)"
+                                          className="mt-2 min-h-9 w-full rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <button
+                                type="button"
+                                onClick={() => openRowPopup("outgoing", item.item_code)}
+                                aria-label={`Outgoing ${item.item_name}`}
+                                title="Klik untuk kirim transfer keluar ke departemen lain"
+                                className={`inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition ${
+                                  dayOutTrVal > 0
+                                    ? "border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
+                                    : "border-slate-300 bg-white text-blue-700 hover:border-blue-400 hover:bg-blue-50/50"
+                                }`}
+                              >
+                                {fmtQty(dayOutTrVal)}
+                              </button>
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
                               <span
@@ -1562,17 +1861,19 @@ export function HkDailyInput({
                                     ? preview.willBeNegative
                                       ? "text-amber-700"
                                       : "text-blue-800"
-                                    : "text-slate-700"
+                                    : currentStock < 0
+                                      ? "text-rose-700"
+                                      : "text-slate-900"
                                 }`}
                               >
                                 {fmtQty(preview.nextClosing)}
                               </span>
                               {isFilled && preview.willBeNegative && (
-                                <span className="block text-sm font-bold text-amber-700">Minus</span>
+                                <span className="block text-xs font-bold text-amber-700">Minus</span>
                               )}
                             </td>
-                            <td className="px-2.5 py-1.5 align-middle">
-                              <div className="flex items-center gap-1.5">
+                            <td className="px-2 py-1.5 align-middle">
+                              <div className="flex items-center gap-1">
                                 <input
                                   type="text"
                                   maxLength={200}
@@ -1581,16 +1882,16 @@ export function HkDailyInput({
                                   onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
                                   placeholder="Catatan..."
                                   aria-label={`Catatan ${item.item_name}`}
-                                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-800 focus:border-blue-600 focus:outline-none"
+                                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none"
                                 />
                                 {isFilled && (
                                   <button
                                     type="button"
                                     onClick={() => clearDraftRow(item.item_code)}
                                     aria-label={`Kosongkan baris ${item.item_name}`}
-                                    className="rounded-lg p-2 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
                                   >
-                                    <X className="h-5 w-5" aria-hidden />
+                                    <X className="h-4 w-4" aria-hidden />
                                   </button>
                                 )}
                               </div>
@@ -1601,7 +1902,7 @@ export function HkDailyInput({
                     </tbody>
                   </table>
 
-                  {/* Tampilan Ponsel: Kartu Vertikal Besar dengan Ikon Pensil & Catatan */}
+                  {/* Tampilan Ponsel: Kartu Vertikal Harian */}
                   <div className="divide-y divide-slate-200 md:hidden">
                     {paged.pageItems.map((item, idx) => {
                       const globalNo = paged.startIndex + idx;
@@ -1615,6 +1916,10 @@ export function HkDailyInput({
                       const combinedLoc = formatLocationsSelection(d.selectedLocations, d.customLocation);
                       const missingLoc = qtyOutNum > 0 && !combinedLoc;
                       const savedToday = savedDayTotalsByCode.get(item.item_code);
+                      const dayInVal = dayInByCode.get(item.item_code) ?? 0;
+                      const dayInTrVal = dayInTransferByCode.get(item.item_code) ?? 0;
+                      const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
+                      const hasDupWarn = duplicateItemCodes.has(item.item_code);
                       const isLockedOpname = Boolean(
                         activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
                       );
@@ -1663,19 +1968,16 @@ export function HkDailyInput({
                                   </span>
                                 )}
                               </p>
-                              {savedToday && (
+                              {savedToday && savedToday.qtyOut > 0 && (
                                 <span className="mt-1 inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
-                                  Tercatat {formatDateID(movementDate)}:
-                                  {savedToday.qtyIn > 0 ? ` +${fmtQty(savedToday.qtyIn)}` : ""}
-                                  {savedToday.qtyOut > 0 ? ` -${fmtQty(savedToday.qtyOut)}` : ""}
+                                  {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
                                 </span>
                               )}
                             </div>
                             <div className="shrink-0 text-right tabular-nums">
-                              <p className="text-sm text-slate-500">Sisa Skrg</p>
+                              <p className="text-xs font-semibold text-slate-500">Stok Akhir</p>
                               <p className={`text-lg font-extrabold ${isFilled && preview.willBeNegative ? "text-amber-700" : "text-slate-900"}`}>
-                                {fmtQty(currentStock)}
-                                {isFilled ? ` -> ${fmtQty(preview.nextClosing)}` : ""}
+                                {fmtQty(preview.nextClosing)}
                               </p>
                               {isFilled && preview.willBeNegative && (
                                 <span className="block text-xs font-bold text-amber-700">Minus</span>
@@ -1683,25 +1985,40 @@ export function HkDailyInput({
                             </div>
                           </div>
 
-                          <div className="mt-3 grid grid-cols-2 gap-3">
-                            <label className="text-base font-bold text-emerald-800">
-                              Masuk
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                min="0"
-                                step="any"
-                                value={d.qtyIn}
-                                disabled={!dayCanInput}
-                                onChange={(e) => patchDraft(item.item_code, { qtyIn: e.target.value })}
-                                onFocus={(e) => e.currentTarget.select()}
-                                onWheel={(e) => e.currentTarget.blur()}
-                                placeholder="0"
-                                className="mt-1 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-lg font-bold tabular-nums"
-                              />
-                            </label>
-                            <label className="text-base font-bold text-rose-800">
-                              Keluar
+                          <div className="mt-3 grid grid-cols-3 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openRowPopup("in", item.item_code)}
+                              className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold ${
+                                hasDupWarn
+                                  ? "border-amber-400 bg-amber-50 text-amber-900"
+                                  : "border-emerald-200 bg-emerald-50/70 text-emerald-800"
+                              }`}
+                            >
+                              <span className="block text-[11px] font-semibold">IN</span>
+                              <span className="text-base tabular-nums">{fmtQty(dayInVal)}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openRowPopup("in_transfer", item.item_code)}
+                              className="min-h-11 rounded-xl border border-blue-200 bg-blue-50/70 px-2 py-1.5 text-center text-xs font-bold text-blue-800"
+                            >
+                              <span className="block text-[11px] font-semibold">In Transfer</span>
+                              <span className="text-base tabular-nums">{fmtQty(dayInTrVal)}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openRowPopup("outgoing", item.item_code)}
+                              className="min-h-11 rounded-xl border border-blue-200 bg-blue-50/70 px-2 py-1.5 text-center text-xs font-bold text-blue-800"
+                            >
+                              <span className="block text-[11px] font-semibold">Outgoing</span>
+                              <span className="text-base tabular-nums">{fmtQty(dayOutTrVal)}</span>
+                            </button>
+                          </div>
+
+                          <div className="mt-3">
+                            <label className="block text-sm font-bold text-rose-800">
+                              OUT
                               <input
                                 type="number"
                                 inputMode="decimal"
@@ -1721,7 +2038,7 @@ export function HkDailyInput({
                           {qtyOutNum > 0 && (
                             <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3.5">
                               <p className={`text-sm font-bold ${missingLoc ? "text-amber-800" : "text-slate-700"}`}>
-                                Dipakai di mana? {missingLoc ? "(wajib pilih)" : ""}
+                                {isOutlet ? "Penjualan / Pemakaian" : "Dipakai di mana?"} {missingLoc ? "(wajib pilih)" : ""}
                               </p>
                               <div className="mt-2 flex flex-wrap gap-2">
                                 {storeLocations.map((loc) => {
@@ -1785,165 +2102,655 @@ export function HkDailyInput({
             </div>
           </div>
 
-          {/* Bilah bawah menempel (termasuk banner konfirmasi stok minus agar tidak tersembunyi di bawah 50 baris) */}
-          <div
-            className={`shrink-0 ${
-              isFullscreen
-                ? ""
-                : "sticky bottom-0 z-30 rounded-b-2xl shadow-[0_-6px_16px_-8px_rgba(15,23,42,0.25)]"
-            }`}
-          >
-            {/* Konfirmasi sebelum menyimpan stok yang menghasilkan sisa minus */}
-            {pendingNegativeConfirm && negativeEntries.length > 0 && (
+          {/* Bilah bawah menempel untuk simpan OUT */}
               <div
-                role="alert"
-                className="border-t-2 border-amber-300 bg-amber-50 px-5 py-4"
+                className={`shrink-0 ${
+                  isFullscreen
+                    ? ""
+                    : "sticky bottom-0 z-30 rounded-b-2xl shadow-[0_-6px_16px_-8px_rgba(15,23,42,0.25)]"
+                }`}
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5 text-amber-950">
-                    <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
-                    <div>
-                      <p className="text-base font-bold">
-                        {`Perhatian: ${negativeEntries.length} barang akan menjadi stok MINUS setelah disimpan`}
-                      </p>
-                      <p className="mt-1 text-sm text-amber-900">
-                        {negativeEntries
-                          .slice(0, 5)
-                          .map((e) => `${e.itemName} (${fmtQty(e.currentStock)} -> ${fmtQty(e.nextClosing)} ${e.unit ?? ""})`)
-                          .join(", ")}
-                        {negativeEntries.length > 5 ? `, dan ${negativeEntries.length - 5} barang lain` : ""}. Periksa apakah salah ketik angka Keluar.
-                      </p>
+                {pendingNegativeConfirm && negativeEntries.length > 0 && (
+                  <div
+                    role="alert"
+                    className="border-t-2 border-amber-300 bg-amber-50 px-5 py-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5 text-amber-950">
+                        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
+                        <div>
+                          <p className="text-base font-bold">
+                            {`Perhatian: ${negativeEntries.length} barang akan menjadi stok MINUS setelah disimpan`}
+                          </p>
+                          <p className="mt-1 text-sm text-amber-900">
+                            {negativeEntries
+                              .slice(0, 5)
+                              .map((e) => `${e.itemName} (${fmtQty(e.currentStock)} -> ${fmtQty(e.nextClosing)} ${e.unit ?? ""})`)
+                              .join(", ")}
+                            {negativeEntries.length > 5 ? `, dan ${negativeEntries.length - 5} barang lain` : ""}. Periksa apakah salah ketik angka Keluar.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPendingNegativeConfirm(false)}
+                          className="min-h-11 rounded-xl border border-amber-400 bg-white px-4 py-2 text-sm font-bold text-amber-950 hover:bg-amber-100"
+                        >
+                          Periksa Kembali
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => handleSaveAll(true)}
+                          className="min-h-11 rounded-xl bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                        >
+                          {pending ? "Menyimpan..." : "Tetap Simpan (Stok Minus)"}
+                        </button>
+                      </div>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPendingNegativeConfirm(false)}
-                      className="min-h-11 rounded-xl border border-amber-400 bg-white px-4 py-2 text-sm font-bold text-amber-950 hover:bg-amber-100"
-                    >
-                      Periksa Kembali
-                    </button>
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() => handleSaveAll(true)}
-                      className="min-h-11 rounded-xl bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-50"
-                    >
-                      {pending ? "Menyimpan..." : "Tetap Simpan (Stok Minus)"}
-                    </button>
+                )}
+
+                <div
+                  className={`border-t border-slate-200 bg-white px-5 py-3.5 shadow-sm ${isFullscreen ? "" : "rounded-b-2xl"}`}
+                >
+                  <div className="flex w-full flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-base font-semibold text-slate-700">
+                        {`Menampilkan ${paged.startIndex}-${paged.endIndex} dari ${filteredItems.length} barang`}
+                      </span>
+                      {paged.totalPages > 1 && (
+                        <div className="inline-flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={paged.page <= 1}
+                            onClick={() => goToPage(paged.page - 1)}
+                            aria-label="Halaman sebelumnya"
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <ChevronLeft className="h-5 w-5" aria-hidden />
+                            Sebelumnya
+                          </button>
+                          {Array.from({ length: paged.totalPages }, (_, i) => i + 1).map((p) => (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => goToPage(p)}
+                              aria-current={paged.page === p ? "page" : undefined}
+                              className={`min-h-11 min-w-11 rounded-lg border px-3 py-2 text-base font-bold ${
+                                paged.page === p
+                                  ? "border-navy-800 bg-navy-800 text-white"
+                                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            disabled={paged.page >= paged.totalPages}
+                            onClick={() => goToPage(paged.page + 1)}
+                            aria-label="Halaman berikutnya"
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Berikutnya
+                            <ChevronRight className="h-5 w-5" aria-hidden />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      {otherPartDraftCount > 0 && (
+                        <span className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-sm font-semibold text-amber-900">
+                          {`+${otherPartDraftCount} draf di bagian lain (pindah ke "Semua" untuk simpan sekaligus)`}
+                        </span>
+                      )}
+                      {filledEntries.length > 0 && (
+                        <span className="text-base font-bold text-slate-900">
+                          {`${filledEntries.length} barang siap disimpan (${formatDateID(movementDate)})`}
+                          {missingLocationCount > 0 && (
+                            <span className="ml-2 text-amber-800">
+                              {`· ${missingLocationCount} keluar belum pilih lokasi`}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {filledEntries.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            const visibleCodes = new Set(orderedItems.map((i) => i.item_code));
+                            setDrafts((prev) => {
+                              const next = { ...prev };
+                              for (const code of visibleCodes) delete next[code];
+                              return next;
+                            });
+                            setMultiLocCode(null);
+                            setPendingNegativeConfirm(false);
+                          }}
+                          className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-5 w-5" aria-hidden />
+                          Kosongkan
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={pending || !webMeta.schemaReady || !dayCanInput || (filledEntries.length === 0 && invalidNegativeInputs.length === 0)}
+                        onClick={() => handleSaveAll(false)}
+                        className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-6 py-2.5 text-lg font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                      >
+                        <Save className="h-5 w-5" aria-hidden />
+                        {pending
+                          ? "Menyimpan..."
+                          : filledEntries.length > 0
+                            ? `Simpan Keluar (${filledEntries.length} Barang)`
+                            : "Simpan Keluar"}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            )}
+        </div>
+      )}
 
-            {/* Bilah bawah: Pagination 50 item/halaman + tombol Simpan selalu terlihat */}
-            <div
-              className={`border-t border-slate-200 bg-white px-5 py-3.5 shadow-sm ${isFullscreen ? "" : "rounded-b-2xl"}`}
-            >
-            <div className="flex w-full flex-wrap items-center justify-between gap-3">
-              {/* Pagination 50 barang per halaman */}
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-base font-semibold text-slate-700">
-                  {`Menampilkan ${paged.startIndex}-${paged.endIndex} dari ${filteredItems.length} barang`}
-                </span>
-                {paged.totalPages > 1 && (
-                  <div className="inline-flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={paged.page <= 1}
-                      onClick={() => goToPage(paged.page - 1)}
-                      aria-label="Halaman sebelumnya"
-                      className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <ChevronLeft className="h-5 w-5" aria-hidden />
-                      Sebelumnya
-                    </button>
-                    {Array.from({ length: paged.totalPages }, (_, i) => i + 1).map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => goToPage(p)}
-                        aria-current={paged.page === p ? "page" : undefined}
-                        className={`min-h-11 min-w-11 rounded-lg border px-3 py-2 text-base font-bold ${
-                          paged.page === p
-                            ? "border-navy-800 bg-navy-800 text-white"
-                            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      disabled={paged.page >= paged.totalPages}
-                      onClick={() => goToPage(paged.page + 1)}
-                      aria-label="Halaman berikutnya"
-                      className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Berikutnya
-                      <ChevronRight className="h-5 w-5" aria-hidden />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Status & tombol simpan */}
-              <div className="flex flex-wrap items-center gap-3">
-                {otherPartDraftCount > 0 && (
-                  <span className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-sm font-semibold text-amber-900">
-                    {`+${otherPartDraftCount} draf di bagian lain (pindah ke "Semua" untuk simpan sekaligus)`}
-                  </span>
-                )}
-                {filledEntries.length > 0 && (
-                  <span className="text-base font-bold text-slate-900">
-                    {`${filledEntries.length} barang siap disimpan (${formatDateID(movementDate)})`}
-                    {missingLocationCount > 0 && (
-                      <span className="ml-2 text-amber-800">
-                        {`· ${missingLocationCount} keluar belum pilih lokasi`}
-                      </span>
-                    )}
-                  </span>
-                )}
-                {filledEntries.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={pending}
-                    onClick={() => {
-                      const visibleCodes = new Set(orderedItems.map((i) => i.item_code));
-                      setDrafts((prev) => {
-                        const next = { ...prev };
-                        for (const code of visibleCodes) delete next[code];
-                        return next;
-                      });
-                      setMultiLocCode(null);
-                      setPendingNegativeConfirm(false);
-                    }}
-                    className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                  >
-                    <RotateCcw className="h-5 w-5" aria-hidden />
-                    Kosongkan
-                  </button>
-                )}
+      {/* Popup Outgoing / In Transfer / IN saat mengklik sel angka pada baris barang */}
+      {rowPopup && popupItem && isWebMonth && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            rowPopup.kind === "outgoing"
+              ? `Transfer keluar ${popupItem.item_name}`
+              : rowPopup.kind === "in_transfer"
+                ? `Transfer masuk ${popupItem.item_name}`
+                : `Barang masuk ${popupItem.item_name}`
+          }
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setRowPopup(null)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="border-b border-slate-200 px-6 py-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-xl font-bold text-slate-900">{popupItem.item_name}</h3>
+                  <p className="mt-0.5 text-sm text-slate-600">
+                    {rowPopup.kind === "outgoing"
+                      ? `${formatDateID(movementDate)} · Transfer keluar dari ${storeShort}`
+                      : rowPopup.kind === "in_transfer"
+                        ? `${formatDateID(movementDate)} · Transfer masuk ke ${storeShort}`
+                        : `${formatDateID(movementDate)} · Barang masuk ke ${storeShort}`}
+                  </p>
+                </div>
                 <button
                   type="button"
-                  disabled={pending || !webMeta.schemaReady || !dayCanInput || (filledEntries.length === 0 && invalidNegativeInputs.length === 0)}
-                  onClick={() => handleSaveAll(false)}
-                  className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-6 py-2.5 text-lg font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                  onClick={() => setRowPopup(null)}
+                  aria-label="Tutup popup"
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                 >
-                  <Save className="h-5 w-5" aria-hidden />
-                  {pending
-                    ? "Menyimpan..."
-                    : filledEntries.length > 0
-                      ? `Simpan ${filledEntries.length} Barang`
-                      : "Simpan Catatan"}
+                  <X className="h-5 w-5" aria-hidden />
                 </button>
               </div>
             </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              {feedback?.ok && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-bold text-emerald-800">
+                  {feedback.ok}
+                </div>
+              )}
+              {feedback?.error && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-bold text-rose-800">
+                  {feedback.error}
+                </div>
+              )}
+
+              {/* === POPUP 1: OUTGOING (TRANSFER KELUAR) === */}
+              {rowPopup.kind === "outgoing" && (() => {
+                const itemTransfers = (popupAllMonth ? outgoingTransfersAll : outgoingTransfersToday).filter(
+                  (tr) => tr.item_code === popupItem.item_code,
+                );
+                return (
+                  <>
+                    {!transferSchemaReady && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm font-semibold text-amber-950">
+                        Fitur transfer antar-departemen belum aktif di database. Pasang pembaruan database terlebih dahulu agar simpan transfer berjalan.
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-slate-600">
+                          {itemTransfers.length === 0
+                            ? "Belum ada transfer keluar untuk barang ini."
+                            : popupAllMonth
+                              ? `Daftar transfer keluar bulan ini (${itemTransfers.length})`
+                              : `Transfer keluar tanggal ${formatDateID(movementDate)} (${itemTransfers.length})`}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setPopupAllMonth((v) => !v)}
+                          className="text-xs font-bold text-blue-700 hover:underline"
+                        >
+                          {popupAllMonth ? "Lihat hari ini saja" : "Lihat seluruh bulan"}
+                        </button>
+                      </div>
+
+                      {itemTransfers.length > 0 && (
+                        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70">
+                          {itemTransfers.map((tr) => (
+                            <div key={tr.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-sm">
+                              <div>
+                                <p className={`font-bold ${tr.status === "cancelled" ? "line-through text-slate-400" : "text-slate-900"}`}>
+                                  {`Ke ${storeDisplayName(tr.to_store)} · ${fmtQty(tr.qty)} ${tr.unit ?? popupItem.unit ?? ""}`.trim()}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  {[formatDateID(tr.transfer_date), tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                  {tr.status === "cancelled" ? " · Dibatalkan" : ""}
+                                </p>
+                              </div>
+                              {canModifyRecords && tr.status === "posted" && (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingTransfer({
+                                        id: tr.id,
+                                        version: tr.version,
+                                        mode: "update",
+                                        itemName: tr.item_name,
+                                        toStore: tr.to_store,
+                                        qty: String(tr.qty),
+                                        docNo: tr.doc_no ?? "",
+                                        note: tr.note ?? "",
+                                        changeNote: "",
+                                      })
+                                    }
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    Ubah
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingTransfer({
+                                        id: tr.id,
+                                        version: tr.version,
+                                        mode: "cancel",
+                                        itemName: tr.item_name,
+                                        toStore: tr.to_store,
+                                        qty: String(tr.qty),
+                                        docNo: tr.doc_no ?? "",
+                                        note: tr.note ?? "",
+                                        changeNote: "",
+                                      })
+                                    }
+                                    className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                                  >
+                                    Batalkan
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {editingTransfer && canModifyRecords && (
+                      <form
+                        onSubmit={handleSaveTransferAction}
+                        className="space-y-3 rounded-xl border border-amber-300 bg-amber-50/70 p-4"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-sm font-bold text-slate-900">
+                            {editingTransfer.mode === "cancel"
+                              ? `Batalkan Transfer ke ${storeDisplayName(editingTransfer.toStore)}`
+                              : `Ubah Transfer ke ${storeDisplayName(editingTransfer.toStore)}`}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTransfer(null)}
+                            className="text-xs font-bold text-slate-600 hover:underline"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                        {editingTransfer.mode === "update" && (
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <label className="text-xs font-bold text-slate-700">
+                              Jumlah Baru
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                required
+                                value={editingTransfer.qty}
+                                onChange={(e) => setEditingTransfer({ ...editingTransfer, qty: e.target.value })}
+                                className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base font-bold"
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-slate-700">
+                              Catatan (opsional)
+                              <input
+                                type="text"
+                                maxLength={300}
+                                value={editingTransfer.note}
+                                onChange={(e) => setEditingTransfer({ ...editingTransfer, note: e.target.value })}
+                                className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                              />
+                            </label>
+                          </div>
+                        )}
+                        <label className="block text-xs font-bold text-slate-900">
+                          Alasan (Wajib, min. 3 karakter)
+                          <input
+                            type="text"
+                            required
+                            minLength={3}
+                            maxLength={300}
+                            value={editingTransfer.changeNote}
+                            onChange={(e) => setEditingTransfer({ ...editingTransfer, changeNote: e.target.value })}
+                            placeholder="Contoh: Salah jumlah sesuai bon"
+                            className="mt-1 min-h-10 w-full rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </label>
+                        <div className="flex justify-end">
+                          <button
+                            type="submit"
+                            disabled={pending}
+                            className={`min-h-10 rounded-lg px-4 py-1.5 text-sm font-bold text-white disabled:opacity-50 ${
+                              editingTransfer.mode === "cancel" ? "bg-rose-700 hover:bg-rose-800" : "bg-navy-800 hover:bg-navy-900"
+                            }`}
+                          >
+                            {pending
+                              ? "Memproses..."
+                              : editingTransfer.mode === "cancel"
+                                ? "Yakin Batalkan"
+                                : "Simpan Perubahan"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    <form onSubmit={handleSendTransfer} className="space-y-3 border-t border-slate-200 pt-4">
+                      <div className="grid gap-3 sm:grid-cols-[1fr_110px_auto] sm:items-end">
+                        <label className="block text-sm font-bold text-slate-800">
+                          Ke Departemen
+                          <select
+                            required
+                            disabled={!dayCanInput}
+                            value={transferToStore}
+                            onChange={(e) => setTransferToStore(e.target.value as WebStockStore | "")}
+                            aria-label="Ke Departemen"
+                            className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                          >
+                            <option value="">Pilih departemen...</option>
+                            {transferDestinations.map((dest) => (
+                              <option key={dest} value={dest}>
+                                {storeDisplayName(dest)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="block text-sm font-bold text-slate-800">
+                          Qty
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="any"
+                            required
+                            disabled={!dayCanInput}
+                            value={transferQty}
+                            onChange={(e) => setTransferQty(e.target.value)}
+                            placeholder="0"
+                            aria-label="Qty transfer keluar"
+                            className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-right text-base font-bold tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                          />
+                        </label>
+                        <button
+                          type="submit"
+                          disabled={pending || !dayCanInput || !transferSchemaReady}
+                          className="min-h-11 rounded-xl bg-navy-800 px-5 py-2 text-base font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                        >
+                          {pending ? "Menyimpan..." : "Simpan"}
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={300}
+                        disabled={!dayCanInput}
+                        value={transferNote}
+                        onChange={(e) => setTransferNote(e.target.value)}
+                        placeholder="Catatan / No Bon (opsional)..."
+                        aria-label="Catatan transfer keluar"
+                        className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                      />
+                    </form>
+                  </>
+                );
+              })()}
+
+              {/* === POPUP 2: IN TRANSFER (TERIMA TRANSFER OTOMATIS) === */}
+              {rowPopup.kind === "in_transfer" && (() => {
+                const itemIngoing = (popupAllMonth ? ingoingTransfersAll : ingoingTransfersToday).filter(
+                  (tr) => tr.item_code === popupItem.item_code,
+                );
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm text-slate-600">
+                        Terisi otomatis saat departemen lain mengirim transfer keluar ke {storeShort}.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setPopupAllMonth((v) => !v)}
+                        className="shrink-0 text-xs font-bold text-blue-700 hover:underline"
+                      >
+                        {popupAllMonth ? "Lihat hari ini saja" : "Lihat seluruh bulan"}
+                      </button>
+                    </div>
+                    {itemIngoing.length === 0 ? (
+                      <p className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-600">
+                        Belum ada transfer masuk untuk barang ini pada periode pilihan.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                        {itemIngoing.map((tr) => (
+                          <div key={tr.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                            <div>
+                              <p className="font-bold text-slate-900">{`Dari ${storeDisplayName(tr.from_store)}`}</p>
+                              <p className="text-xs text-slate-500">
+                                {[formatDateID(tr.transfer_date), tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
+                            </div>
+                            <span className="font-bold tabular-nums text-blue-800">
+                              {`+${fmtQty(tr.qty)} ${tr.unit ?? popupItem.unit ?? ""}`.trim()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* === POPUP 3: IN (RECEIVING VHP & MASUK MANUAL + ANTI-DOBEL) === */}
+              {rowPopup.kind === "in" && (() => {
+                const itemVhp = (popupAllMonth
+                  ? vhpInMovementsAll
+                  : vhpInMovementsAll.filter((m) => m.movement_date === movementDate)
+                ).filter((m) => m.item_code === popupItem.item_code);
+                const itemManual = (popupAllMonth
+                  ? manualInMovementsAll
+                  : manualInMovementsAll.filter((m) => m.movement_date === movementDate || Boolean(m.id && vhpDuplicateMatches[m.id]))
+                ).filter((m) => m.item_code === popupItem.item_code);
+                return (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-emerald-800">Otomatis dari Receiving VHP</p>
+                      <button
+                        type="button"
+                        onClick={() => setPopupAllMonth((v) => !v)}
+                        className="text-xs font-bold text-blue-700 hover:underline"
+                      >
+                        {popupAllMonth ? "Lihat hari ini saja" : "Lihat seluruh bulan"}
+                      </button>
+                    </div>
+                    {itemVhp.length === 0 ? (
+                      <p className="rounded-xl bg-slate-50 p-3.5 text-sm text-slate-600">
+                        Belum ada data Receiving VHP untuk barang ini pada periode pilihan.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 rounded-xl border border-emerald-200 bg-emerald-50/40">
+                        {itemVhp.map((m, idx) => (
+                          <div key={m.id ?? `vhp-${idx}`} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm">
+                            <div>
+                              <p className="font-bold text-slate-900">{m.vhp_supplier || "Receiving VHP"}</p>
+                              <p className="text-xs text-slate-600">
+                                {[formatDateID(m.movement_date), m.vhp_doc_no, m.vhp_delivery_note].filter(Boolean).join(" · ")}
+                              </p>
+                            </div>
+                            <span className="font-bold tabular-nums text-emerald-800">
+                              {`+${fmtQty(m.qty_in)} ${popupItem.unit ?? ""}`.trim()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <p className="text-sm font-bold text-slate-800">Masuk Manual (Nota Belum Masuk VHP)</p>
+                      {itemManual.length === 0 ? (
+                        <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+                          Belum ada catatan masuk manual untuk barang ini.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                          {itemManual.map((m, idx) => {
+                            const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
+                            const match = m.id ? vhpDuplicateMatches[m.id] : undefined;
+                            const isReconciled = Boolean(m.reconciled_by_movement_id);
+                            return (
+                              <div key={m.id ?? `man-${idx}`} className="space-y-2 px-3.5 py-2.5 text-sm">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div>
+                                    <p className={`font-bold ${isReconciled ? "line-through text-slate-400" : "text-slate-900"}`}>
+                                      {`${formatDateID(m.movement_date)}${note ? ` · ${note}` : ""}`}
+                                    </p>
+                                    {isReconciled && (
+                                      <p className="text-xs font-semibold text-slate-500">Sudah dicocokkan (Pakai Data VHP)</p>
+                                    )}
+                                  </div>
+                                  <span className={`font-bold tabular-nums ${isReconciled ? "line-through text-slate-400" : "text-emerald-800"}`}>
+                                    {`+${fmtQty(m.qty_in)} ${popupItem.unit ?? ""}`.trim()}
+                                  </span>
+                                </div>
+                                {match && !isReconciled && m.id && (
+                                  <div
+                                    role="alert"
+                                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                                      match.matchKind === "exact"
+                                        ? "border-rose-300 bg-rose-50 text-rose-950"
+                                        : "border-amber-300 bg-amber-50 text-amber-950"
+                                    }`}
+                                  >
+                                    <div>
+                                      <p className="font-bold">
+                                        {match.matchKind === "exact"
+                                          ? "Sama persis dengan Receiving VHP"
+                                          : "Ada kiriman VHP untuk barang ini"}
+                                      </p>
+                                      <p>
+                                        {`VHP: ${formatDateID(match.vhpDate)} · +${fmtQty(match.vhpQty)}${match.vhpDocNo ? ` · ${match.vhpDocNo}` : ""}`}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={pending}
+                                      onClick={() => handleReconcileWithVhp(m.id!, match.vhpMovementId)}
+                                      className="rounded-lg bg-navy-800 px-3 py-1.5 font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                                    >
+                                      Cocokkan (Pakai Data VHP)
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {dayCanInput && (
+                      <form onSubmit={handleSaveManualIn} className="space-y-3 border-t border-slate-200 pt-4">
+                        <p className="text-sm font-bold text-slate-900">Tambah Masuk Manual</p>
+                        <div className="grid gap-3 sm:grid-cols-[110px_1fr_auto] sm:items-end">
+                          <label className="block text-sm font-bold text-slate-700">
+                            Qty
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min="0"
+                              step="any"
+                              required
+                              value={manualInQty}
+                              onChange={(e) => setManualInQty(e.target.value)}
+                              placeholder="0"
+                              aria-label="Jumlah masuk manual"
+                              className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-right text-base font-bold tabular-nums"
+                            />
+                          </label>
+                          <label className="block text-sm font-bold text-slate-700">
+                            No Nota / Catatan (opsional)
+                            <input
+                              type="text"
+                              maxLength={200}
+                              value={manualInNote}
+                              onChange={(e) => setManualInNote(e.target.value)}
+                              placeholder="Contoh: Nota supplier / pasar"
+                              aria-label="Catatan masuk manual"
+                              className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            disabled={pending || !webMeta.schemaReady}
+                            className="min-h-11 rounded-xl bg-emerald-700 px-5 py-2 text-base font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                          >
+                            {pending ? "Menyimpan..." : "Simpan"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="flex justify-end border-t border-slate-200 px-6 py-3">
+              <button
+                type="button"
+                onClick={() => setRowPopup(null)}
+                className="min-h-10 rounded-xl px-4 py-1.5 text-sm font-bold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              >
+                Tutup
+              </button>
             </div>
           </div>
         </div>
       )}
-
       {/* Modal Riwayat Catatan Harian */}
       {showHistoryModal && isWebMonth && (
         <div
@@ -2158,13 +2965,39 @@ export function HkDailyInput({
                     const item = itemByCode.get(m.item_code);
                     const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
                     const rowKey = m.id ?? `${m.movement_date}-${m.item_code}-${idx}`;
+                    const isTransferMov = m.movement_kind === "transfer_in" || m.movement_kind === "transfer_out";
+                    const isVhpMov = m.movement_kind === "in_vhp";
+                    const isReconciledMov = Boolean(m.reconciled_by_movement_id);
+                    const canDirectlyEdit = Boolean(m.id && canModifyRecords && !isTransferMov && !isVhpMov && !isReconciledMov);
+                    const kindLabel =
+                      m.movement_kind === "in_vhp"
+                        ? "Receiving VHP"
+                        : m.movement_kind === "transfer_in"
+                          ? "Terima Transfer"
+                          : m.movement_kind === "transfer_out"
+                            ? "Kirim Transfer"
+                            : m.movement_kind === "in_manual"
+                              ? "Masuk Manual"
+                              : null;
                     return (
                       <div key={rowKey} className="space-y-2 py-3.5 text-base">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="text-lg font-bold text-slate-900">
-                              {item?.item_name ?? m.item_code}{" "}
-                              <span className="text-sm font-normal text-slate-500">({m.item_code})</span>
+                            <p className="flex flex-wrap items-center gap-2 text-lg font-bold text-slate-900">
+                              <span>
+                                {item?.item_name ?? m.item_code}{" "}
+                                <span className="text-sm font-normal text-slate-500">({m.item_code})</span>
+                              </span>
+                              {kindLabel && (
+                                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                                  {kindLabel}
+                                </span>
+                              )}
+                              {m.reconciled_by_movement_id && (
+                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                                  Cocok VHP
+                                </span>
+                              )}
                             </p>
                             <p className="mt-0.5 text-base text-slate-600">
                               {formatDateID(m.movement_date)}
@@ -2181,7 +3014,7 @@ export function HkDailyInput({
                               {note ? <span className="ml-2 text-slate-500">· {note}</span> : null}
                             </p>
                           </div>
-                          {m.id && canModifyRecords && (
+                          {canDirectlyEdit ? (
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
@@ -2206,10 +3039,16 @@ export function HkDailyInput({
                                 Hapus
                               </button>
                             </div>
-                          )}
+                          ) : isTransferMov ? (
+                            <span className="text-xs font-semibold text-slate-500">Ubah lewat Kirim Transfer</span>
+                          ) : isVhpMov ? (
+                            <span className="text-xs font-semibold text-emerald-700">Otomatis VHP</span>
+                          ) : isReconciledMov ? (
+                            <span className="text-xs font-semibold text-slate-500">Terkunci (Cocok VHP)</span>
+                          ) : null}
                         </div>
 
-                        {m.id && canModifyRecords && confirmDeleteId === m.id && (
+                        {canDirectlyEdit && confirmDeleteId === m.id && (
                           <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5">
                             <label className="block text-sm font-bold text-rose-900">
                               Alasan penghapusan transaksi (Wajib untuk Log Permanen)

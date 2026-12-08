@@ -3,7 +3,28 @@
  * Tanpa dependensi server-only agar dapat dipakai di komponen klien maupun unit test.
  */
 
-export type SheetAuditStore = "hk" | "main" | "bev" | "eng" | "kitchen" | "sg_food" | "sg_bev" | "bar" | "dbc" | "bistro" | "security" | "spa" | "banquet" | "laundry" | "dml";
+export type SheetAuditStore =
+  | "hk"
+  | "main"
+  | "bev"
+  | "eng"
+  | "kitchen"
+  | "sg_food"
+  | "sg_bev"
+  | "bar"
+  | "dbc"
+  | "bistro"
+  | "security"
+  | "spa"
+  | "banquet"
+  | "laundry"
+  | "hrd"
+  | "souvenir"
+  | "sport"
+  | "admin"
+  | "sales"
+  | "front_office"
+  | "dml";
 
 export type SheetAuditAction =
   | "month_open"
@@ -19,7 +40,12 @@ export type SheetAuditAction =
   | "dml_sheet_delete"
   | "dml_line_create"
   | "dml_line_update"
-  | "dml_line_delete";
+  | "dml_line_delete"
+  | "transfer_create"
+  | "transfer_update"
+  | "transfer_cancel"
+  | "vhp_receiving_sync"
+  | "in_reconcile";
 
 export interface SheetAuditLogRow {
   id: string;
@@ -27,7 +53,7 @@ export interface SheetAuditLogRow {
   store: SheetAuditStore;
   period_key: string;
   action: SheetAuditAction;
-  entity_type: "month" | "item" | "movement" | "dml_sheet" | "dml_line";
+  entity_type: "month" | "item" | "movement" | "dml_sheet" | "dml_line" | "transfer";
   entity_id: string | null;
   item_code: string | null;
   item_name: string | null;
@@ -72,6 +98,11 @@ const ACTION_META: Record<SheetAuditAction, AuditActionMeta> = {
   dml_line_create: { label: "Tambah Barang DML", category: "dml", tone: "emerald" },
   dml_line_update: { label: "Ubah Barang DML", category: "dml", tone: "amber" },
   dml_line_delete: { label: "Hapus Barang DML", category: "dml", tone: "rose" },
+  transfer_create: { label: "Kirim Transfer", category: "movement", tone: "blue" },
+  transfer_update: { label: "Ubah Transfer", category: "movement", tone: "amber" },
+  transfer_cancel: { label: "Batal Transfer", category: "movement", tone: "rose" },
+  vhp_receiving_sync: { label: "Receiving VHP", category: "system", tone: "emerald" },
+  in_reconcile: { label: "Cocokkan Data VHP", category: "movement", tone: "emerald" },
 };
 
 export function auditActionMeta(action: string): AuditActionMeta {
@@ -102,6 +133,11 @@ const FIELD_LABELS: Record<string, string> = {
   qty_req: "Diminta",
   total: "Total",
   purchase_channel: "Beli di / Dept",
+  qty: "Jumlah",
+  from_store: "Dari Divisi",
+  to_store: "Ke Divisi",
+  doc_no: "No Bon / Dokumen",
+  status: "Status",
 };
 
 const DIFF_KEYS = Object.keys(FIELD_LABELS);

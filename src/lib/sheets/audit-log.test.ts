@@ -18,6 +18,26 @@ describe("audit-log helpers", () => {
       category: "dml",
       tone: "amber",
     });
+    expect(auditActionMeta("transfer_create")).toEqual({
+      label: "Kirim Transfer",
+      category: "movement",
+      tone: "blue",
+    });
+    expect(auditActionMeta("transfer_cancel")).toEqual({
+      label: "Batal Transfer",
+      category: "movement",
+      tone: "rose",
+    });
+    expect(auditActionMeta("vhp_receiving_sync")).toEqual({
+      label: "Receiving VHP",
+      category: "system",
+      tone: "emerald",
+    });
+    expect(auditActionMeta("in_reconcile")).toEqual({
+      label: "Cocokkan Data VHP",
+      category: "movement",
+      tone: "emerald",
+    });
     expect(auditActionMeta("unknown_action").category).toBe("system");
   });
 

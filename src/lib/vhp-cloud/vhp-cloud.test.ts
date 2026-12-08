@@ -13,7 +13,12 @@ import {
   type VhpCloudIngestPayloadInput,
 } from "./schema";
 import {
+  computeVhpReceivingMovementHash,
+  extractPhysicalVhpInventoryInputs,
   isDocCountOnlyVhpPurchase,
+  mapVhpStoreToDailyInventoryStore,
+  normalizeVhpArticleCode,
+  parseVhpStoreMapping,
   resolveReceivingDateTo,
   resolveVhpPurchaseFilename,
   transformFoJournalStream,
@@ -571,5 +576,161 @@ describe("rekonsiliasi 1:1 transformasi VHP Cloud terhadap parser ekspor eksisti
     expect(res.purchaseRows[0].qty).toBe(0);
     expect(res.purchaseRows[0].value).toBe(50_000);
     expect(res.purchaseRows[0].price).toBe(50_000);
+  });
+
+  it("mapVhpStoreToDailyInventoryStore memetakan 17+ gudang VHP termasuk Gudang 29 Sunset Grill (Opsi A: 1xxx->sg_food, 2xxx->sg_bev)", () => {
+    expect(mapVhpStoreToDailyInventoryStore("01", "1100001")).toBe("main");
+    expect(mapVhpStoreToDailyInventoryStore("3", "1100001")).toBe("kitchen");
+    expect(mapVhpStoreToDailyInventoryStore("05", "3304000")).toBe("hk");
+    expect(mapVhpStoreToDailyInventoryStore("12", "3300001")).toBe("admin");
+    expect(mapVhpStoreToDailyInventoryStore("13", "3300001")).toBe("sales");
+    expect(mapVhpStoreToDailyInventoryStore("14", "3300001")).toBe("security");
+    expect(mapVhpStoreToDailyInventoryStore("15", "3300001")).toBe("front_office");
+    expect(mapVhpStoreToDailyInventoryStore("16", "3300001")).toBe("spa");
+    expect(mapVhpStoreToDailyInventoryStore("17", "3300001")).toBe("hrd");
+    expect(mapVhpStoreToDailyInventoryStore("21", "1100001")).toBe("bistro");
+    expect(mapVhpStoreToDailyInventoryStore("23", "2200001")).toBe("bar");
+    expect(mapVhpStoreToDailyInventoryStore("25", "3300001")).toBe("souvenir");
+    expect(mapVhpStoreToDailyInventoryStore("26", "3300001")).toBe("sport");
+    expect(mapVhpStoreToDailyInventoryStore("28", "2200001")).toBe("dbc");
+    expect(mapVhpStoreToDailyInventoryStore("31", "3300001")).toBe("banquet");
+    expect(mapVhpStoreToDailyInventoryStore("40", "3300001")).toBe("laundry");
+
+    // Opsi A Sunset Grill (Gudang 29): kode 1xxx -> sg_food, 2xxx -> sg_bev, lainnya -> null
+    expect(mapVhpStoreToDailyInventoryStore("29", "001100045")).toBe("sg_food");
+    expect(mapVhpStoreToDailyInventoryStore("29", "1107088")).toBe("sg_food");
+    expect(mapVhpStoreToDailyInventoryStore("29", "002200004")).toBe("sg_bev");
+    expect(mapVhpStoreToDailyInventoryStore("29", "2200012")).toBe("sg_bev");
+    expect(mapVhpStoreToDailyInventoryStore("29", "3301001")).toBeNull();
+    expect(mapVhpStoreToDailyInventoryStore("99", "1100001")).toBeNull();
+    expect(mapVhpStoreToDailyInventoryStore("", "1100001")).toBeNull();
+
+    // Custom mapping opsional (mis. gudang Engineering)
+    const custom = parseVhpStoreMapping('{"9":"eng","99":"invalid_store"}');
+    expect(custom).toEqual({ "09": "eng" });
+    expect(mapVhpStoreToDailyInventoryStore("09", "4457021", custom)).toBe("eng");
+    expect(normalizeVhpArticleCode("001100005")).toBe("1100005");
+  });
+
+  it("extractPhysicalVhpInventoryInputs hanya mengambil qty_is_physical=true, melewatkan qty semu/FA, dan menghasilkan vhp_source_hash idempoten", () => {
+    const stream = {
+      date_from: "2026-12-01",
+      date_to: "2026-12-08",
+      items: [
+        // Lolos: fisik ke SG Food (Gudang 29, 11xxxxx)
+        {
+          receive_date: "2026-12-08",
+          store_no: "29",
+          art_no: "001100005",
+          description: "Ayam Fillet",
+          unit: "Kg",
+          qty: 5,
+          value: 250_000,
+          doc_no: "I261208001",
+          delivery_note: "SJ-01",
+          supplier_name: "CASH ANYER",
+          rcv_kind: "INVENTORY" as const,
+          qty_is_physical: true,
+        },
+        // Baris kembar identik pada dokumen sama: wajib dapat hash berbeda (occurrenceIndex=1) tapi deterministik antar run
+        {
+          receive_date: "2026-12-08",
+          store_no: "29",
+          art_no: "001100005",
+          description: "Ayam Fillet",
+          unit: "Kg",
+          qty: 5,
+          value: 250_000,
+          doc_no: "I261208001",
+          delivery_note: "SJ-01",
+          supplier_name: "CASH ANYER",
+          rcv_kind: "INVENTORY" as const,
+          qty_is_physical: true,
+        },
+        // Lolos: fisik ke SG Beverage (Gudang 29, 22xxxxx)
+        {
+          receive_date: "2026-12-08",
+          store_no: "29",
+          art_no: "2200004",
+          description: "Air Mineral 19 Ltr",
+          unit: "Gln",
+          qty: 10,
+          value: 200_000,
+          doc_no: "I261208002",
+          supplier_name: "SUPPLIER AIR",
+          rcv_kind: "INVENTORY" as const,
+          qty_is_physical: true,
+        },
+        // Ditolak: qty_is_physical = false (angka semu GL qty=1 tidak boleh masuk stok fisik)
+        {
+          receive_date: "2026-12-08",
+          store_no: "01",
+          art_no: "1100005",
+          description: "GL Non-Physical",
+          unit: "LOT",
+          qty: 1,
+          value: 100_000,
+          doc_no: "I261208003",
+          supplier_name: "CASH",
+          rcv_kind: "INVENTORY" as const,
+          qty_is_physical: false,
+        },
+        // Ditolak: qty_is_physical tidak diset (undefined)
+        {
+          receive_date: "2026-12-08",
+          store_no: "01",
+          art_no: "1100006",
+          description: "Legacy Tanpa Flag",
+          unit: "PCS",
+          qty: 1,
+          value: 50_000,
+          supplier_name: "CASH",
+          rcv_kind: "INVENTORY" as const,
+        },
+        // Ditolak: FIXED_ASSET
+        {
+          receive_date: "2026-12-08",
+          store_no: "01",
+          art_no: "FA-100",
+          description: "Pompa Air",
+          unit: "UNIT",
+          qty: 1,
+          value: 2_000_000,
+          supplier_name: "TOKO MESIN",
+          rcv_kind: "FIXED_ASSET" as const,
+          qty_is_physical: true,
+        },
+      ],
+    };
+
+    const run1 = extractPhysicalVhpInventoryInputs(stream, "2026-12-01", "2026-12-08");
+    const run2 = extractPhysicalVhpInventoryInputs(stream, "2026-12-01", "2026-12-08");
+
+    expect(run1).toHaveLength(3);
+    expect(run1[0]).toMatchObject({
+      store: "sg_food",
+      itemCode: "1100005",
+      qty: 5,
+      unitPrice: 50_000,
+      docNo: "I261208001",
+      deliveryNote: "SJ-01",
+      supplier: "CASH ANYER",
+    });
+    expect(run1[2]).toMatchObject({ store: "sg_bev", itemCode: "2200004", qty: 10 });
+    // Dua baris kembar pada dokumen sama punya hash berbeda, tetapi run ulang menghasilkan hash identik 100%
+    expect(run1[0].sourceHash).not.toBe(run1[1].sourceHash);
+    expect(run1.map((x) => x.sourceHash)).toEqual(run2.map((x) => x.sourceHash));
+
+    const directHash = computeVhpReceivingMovementHash({
+      store: "sg_food",
+      movementDate: "2026-12-08",
+      itemCode: "1100005",
+      docNo: "I261208001",
+      deliveryNote: "SJ-01",
+      qty: 5,
+      value: 250_000,
+      occurrenceIndex: 0,
+    });
+    expect(run1[0].sourceHash).toBe(directHash);
   });
 });

@@ -34,14 +34,17 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 
 import {
+  createWebStockTransfer,
   deleteHkMovement,
   deleteHkWebItem,
   ensureCurrentWebStockMonths,
   openHkWebMonth,
   pullStoreSheetAndRefreshOpening,
+  reconcileManualInWithVhp,
   recordHkDailyMovements,
   saveHkWebItem,
   updateHkMovement,
+  updateOrCancelWebStockTransfer,
 } from "./hk-stock";
 
 describe("hk-stock server actions", () => {
@@ -466,7 +469,7 @@ describe("hk-stock server actions", () => {
       propertyId: "prop-1",
       username: "devita",
     });
-    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"] as const) {
+    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry", "hrd", "souvenir", "sport", "admin", "sales", "front_office"] as const) {
       const blocked = await openHkWebMonth("2026-12-01", outlet);
       expect(blocked.ok, outlet).toBe(false);
       if (!blocked.ok) expect(blocked.error).toMatch(/tidak memiliki izin/i);
@@ -487,10 +490,151 @@ describe("hk-stock server actions", () => {
       expect(missing0096.error).toMatch(/0110_inventory_pdf_divisions\.sql/);
     }
 
-    for (const pdfStore of ["security", "spa", "banquet", "laundry"] as const) {
+    for (const pdfStore of ["security", "spa", "banquet", "laundry", "hrd", "souvenir", "sport", "admin", "sales", "front_office"] as const) {
       mocks.rpc.mockResolvedValueOnce({ data: { created: true, copied_items: 0, input_mode: "web" }, error: null });
       const opened = await openHkWebMonth("2026-12-01", pdfStore);
       expect(opened.ok, pdfStore).toBe(true);
     }
+  });
+
+  it("createWebStockTransfer mengizinkan devita kirim dari hk/eng ke divisi aktif lain, menolak bev/divisi sama/read-only gm & owner", async () => {
+    // Devita boleh kirim dari hk ke kitchen (Opsi A + aturan akun terbatas)
+    mocks.currentUser.mockResolvedValue({ id: "u-devita", role: "staff", propertyId: "prop-1", username: "devita" });
+    mocks.rpc.mockResolvedValueOnce({ data: { id: "tr-1", item_name: "Sabun Cair", period_month: "2026-12-01" }, error: null });
+    const devitaOk = await createWebStockTransfer({
+      fromStore: "hk",
+      toStore: "kitchen",
+      transferDate: "2026-12-03",
+      itemCode: "3304051",
+      qty: 3,
+      docNo: "BON-01",
+      note: "Kirim ke kitchen",
+    });
+    expect(devitaOk.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith("create_web_stock_transfer", {
+      p_from_store: "hk",
+      p_to_store: "kitchen",
+      p_transfer_date: "2026-12-03",
+      p_item_code: "3304051",
+      p_qty: 3,
+      p_doc_no: "BON-01",
+      p_note: "Kirim ke kitchen",
+    });
+
+    // Devita tidak boleh kirim dari divisi bukan miliknya (main)
+    const devitaWrongOrigin = await createWebStockTransfer({
+      fromStore: "main",
+      toStore: "kitchen",
+      transferDate: "2026-12-03",
+      itemCode: "1100001",
+      qty: 2,
+    });
+    expect(devitaWrongOrigin.ok).toBe(false);
+    if (!devitaWrongOrigin.ok) expect(devitaWrongOrigin.error).toMatch(/tidak memiliki izin/i);
+
+    // Tujuan bev (disembunyikan) & divisi sama wajib ditolak
+    mocks.currentUser.mockResolvedValue({ id: "u-trian", role: "staff", propertyId: "prop-1", username: "trian" });
+    const toBev = await createWebStockTransfer({
+      fromStore: "main",
+      toStore: "bev",
+      transferDate: "2026-12-03",
+      itemCode: "2200001",
+      qty: 2,
+    });
+    expect(toBev.ok).toBe(false);
+    const sameStore = await createWebStockTransfer({
+      fromStore: "hk",
+      toStore: "hk",
+      transferDate: "2026-12-03",
+      itemCode: "3304051",
+      qty: 1,
+    });
+    expect(sameStore.ok).toBe(false);
+
+    // Akun read-only (gm & owner) diblokir total
+    for (const ro of ["gm", "owner"]) {
+      mocks.currentUser.mockResolvedValue({ id: `u-${ro}`, role: "staff", propertyId: "prop-1", username: ro });
+      const blocked = await createWebStockTransfer({
+        fromStore: "hk",
+        toStore: "kitchen",
+        transferDate: "2026-12-03",
+        itemCode: "3304051",
+        qty: 1,
+      });
+      expect(blocked.ok, ro).toBe(false);
+      if (!blocked.ok) expect(blocked.error).toMatch(/read-only/i);
+    }
+  });
+
+  it("updateOrCancelWebStockTransfer hanya untuk editor ber-OCC & alasan wajib; reconcileManualInWithVhp menegakkan RBAC & read-only", async () => {
+    for (const nonEditor of ["devita", "awi", "fadil", "gm", "owner"]) {
+      mocks.currentUser.mockResolvedValue({ id: `u-${nonEditor}`, role: "staff", propertyId: "prop-1", username: nonEditor });
+      const blocked = await updateOrCancelWebStockTransfer({
+        transferId: "tr-1",
+        expectedVersion: 1,
+        action: "cancel",
+        changeNote: "Salah kirim",
+      });
+      expect(blocked.ok, nonEditor).toBe(false);
+    }
+
+    mocks.currentUser.mockResolvedValue({ id: "u-farras", role: "admin", propertyId: "prop-1", username: "farras" });
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "TRANSFER_CONFLICT" } });
+    const conflict = await updateOrCancelWebStockTransfer({
+      transferId: "tr-1",
+      expectedVersion: 1,
+      action: "update",
+      qty: 5,
+      changeNote: "Koreksi jumlah bon",
+    });
+    expect(conflict.ok).toBe(false);
+    if (!conflict.ok) expect(conflict.error).toMatch(/baru saja diubah/i);
+
+    mocks.rpc.mockResolvedValueOnce({ data: { reconciled: true }, error: null });
+    const recOk = await reconcileManualInWithVhp({
+      store: "sg_food",
+      manualMovementId: "man-1",
+      vhpMovementId: "vhp-1",
+    });
+    expect(recOk.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith("reconcile_manual_in_with_vhp", {
+      p_store: "sg_food",
+      p_manual_movement_id: "man-1",
+      p_vhp_movement_id: "vhp-1",
+      p_change_note: "Cocokkan masuk manual dengan data Receiving VHP",
+    });
+
+    // Akun read-only ditolak rekonsiliasi
+    mocks.currentUser.mockResolvedValue({ id: "u-owner", role: "staff", propertyId: "prop-1", username: "owner" });
+    const recBlocked = await reconcileManualInWithVhp({
+      store: "sg_food",
+      manualMovementId: "man-1",
+      vhpMovementId: "vhp-1",
+    });
+    expect(recBlocked.ok).toBe(false);
+    if (!recBlocked.ok) expect(recBlocked.error).toMatch(/read-only/i);
+
+    // Terjemahan error guard 0112 pada edit/hapus movement & item
+    mocks.currentUser.mockResolvedValue({ id: "u-trian", role: "staff", propertyId: "prop-1", username: "trian" });
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "USE_TRANSFER_RPC" } });
+    const transferGuard = await deleteHkMovement("mov-tr", "Hapus transfer");
+    expect(transferGuard.ok).toBe(false);
+    if (!transferGuard.ok) expect(transferGuard.error).toMatch(/Kirim Transfer/i);
+
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "VHP_MOVEMENT_READONLY" } });
+    const vhpGuard = await deleteHkMovement("mov-vhp", "Hapus VHP");
+    expect(vhpGuard.ok).toBe(false);
+    if (!vhpGuard.ok) expect(vhpGuard.error).toMatch(/Receiving VHP/i);
+
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "ITEM_HAS_LINKED_TRANSFERS" } });
+    const itemGuard = await deleteHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      itemCode: "2200003",
+      forceWithMovements: true,
+      changeNote: "Coba hapus paksa",
+    });
+    expect(itemGuard.ok).toBe(false);
+    if (!itemGuard.ok) expect(itemGuard.error).toMatch(/transfer antar-divisi|Receiving VHP/i);
   });
 });

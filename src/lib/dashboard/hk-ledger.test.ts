@@ -72,4 +72,31 @@ describe("hkLedger", () => {
     expect([a.opening, a.qtyIn, a.closing]).toEqual([11, 2, 13]);
     expect(l.missingMonths).toEqual([]);
   });
+
+  it("tidak menghitung ganda masuk manual yang sudah direkonsiliasi VHP dan tidak mencampur transfer_out ke outValue pemakaian", () => {
+    const decItems = [item("2026-12", "A", 10, 1000)];
+    const decMoves: HkMovementRow[] = [
+      { ...mv("2026-12-02", "A", 5, null), id: "vhp-1", movement_kind: "in_vhp" },
+      // Baris manual yang sudah dicocokkan dengan vhp-1 -> tidak boleh menambah stok/inValue lagi
+      {
+        ...mv("2026-12-02", "A", 5, null),
+        id: "man-1",
+        movement_kind: "in_manual",
+        reconciled_by_movement_id: "vhp-1",
+      },
+      // Pemakaian operasional: -3
+      { ...mv("2026-12-03", "A", null, 3, "Room"), id: "out-1", movement_kind: "out_usage" },
+      // Kirim transfer antar-divisi: -4 (mengurangi stok akhir, tetapi bukan pemakaian)
+      { ...mv("2026-12-04", "A", null, 4, "Transfer ke kitchen"), id: "tr-1", movement_kind: "transfer_out" },
+    ];
+    const l = hkLedger(decItems, decMoves, "2026-12-01", "2026-12-08");
+    const a = l.items.find((i) => i.itemCode === "A")!;
+    // Stok akhir = 10 + 5 (VHP saja) - 3 (usage) - 4 (transfer_out) = 8
+    expect(a.closing).toBe(8);
+    expect(a.qtyIn).toBe(5);
+    expect(a.qtyOut).toBe(3);
+    expect(l.inValue).toBe(5000);
+    expect(l.outValue).toBe(3000);
+    expect(l.closingValue).toBe(8000);
+  });
 });

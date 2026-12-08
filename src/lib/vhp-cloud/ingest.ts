@@ -14,6 +14,8 @@ import {
   type VhpCloudIngestPayload,
 } from "./schema";
 import {
+  extractPhysicalVhpInventoryInputs,
+  parseVhpStoreMapping,
   resolveVhpPurchaseFilename,
   transformFoJournalStream,
   transformFoTurnoverStream,
@@ -21,6 +23,8 @@ import {
   transformReceivingStream,
   type TransformedSalesLine,
 } from "./transform";
+import type { ReceivingStream } from "./schema";
+import type { WebStockStore } from "@/lib/sheets/hk-web-input";
 
 export const VHP_CLOUD_PROVENANCE = "vhp_cloud_readonly" as const;
 
@@ -243,6 +247,262 @@ async function insertPurchaseLinesChunked(
       VALUES ${Prisma.join(values)}
     `;
   }
+}
+
+async function postPhysicalReceivingToDailyInventory(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  stream: ReceivingStream,
+  periodStart: string,
+  periodEnd: string,
+): Promise<{ posted: number; skippedSchemaNotReady: boolean }> {
+  // Cek kesiapan penuh skema 0112 lewat katalog sistem sebelum menyentuh tabel stok agar transaksi utama tidak pernah batal.
+  const schemaCheck = await tx.$queryRaw<
+    {
+      mov_col_count: number;
+      item_col_count: number;
+      has_items: string | null;
+      has_months: string | null;
+      has_hash_idx: string | null;
+      has_recalc_fn: string | null;
+      has_audit_fn: string | null;
+      has_deleted_tbl: string | null;
+    }[]
+  >`
+    SELECT
+      (
+        SELECT count(*)::int
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'sheet_hk_movements'
+          AND column_name IN ('movement_kind', 'vhp_source_hash', 'vhp_doc_no', 'vhp_delivery_note', 'vhp_supplier')
+      ) AS mov_col_count,
+      (
+        SELECT count(*)::int
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'sheet_hk_items'
+          AND column_name IN ('total_transfer_in', 'total_transfer_out')
+      ) AS item_col_count,
+      to_regclass('public.sheet_hk_items')::text AS has_items,
+      to_regclass('public.sheet_hk_months')::text AS has_months,
+      to_regclass('public.idx_sheet_hk_movements_vhp_hash')::text AS has_hash_idx,
+      to_regprocedure('public.recalc_web_stock_month(uuid,text,date)')::text AS has_recalc_fn,
+      to_regprocedure('public._append_sheet_audit_log(uuid,text,text,text,text,text,text,text,text,text,text,jsonb,jsonb,text)')::text AS has_audit_fn,
+      to_regclass('public.sheet_hk_deleted_items')::text AS has_deleted_tbl
+  `;
+  const sc = schemaCheck[0];
+  const ready =
+    (sc?.mov_col_count ?? 0) >= 5 &&
+    (sc?.item_col_count ?? 0) >= 2 &&
+    Boolean(sc?.has_items) &&
+    Boolean(sc?.has_months) &&
+    Boolean(sc?.has_hash_idx) &&
+    Boolean(sc?.has_recalc_fn) &&
+    Boolean(sc?.has_audit_fn);
+  if (!ready) {
+    return { posted: 0, skippedSchemaNotReady: true };
+  }
+  const hasDeletedItemsTable = Boolean(sc?.has_deleted_tbl);
+
+  // Muat peta tambahan gudang VHP dari env dan (jika kolom tersedia) dari property_settings.vhp_store_mapping.
+  let customMapping: Record<string, WebStockStore> = parseVhpStoreMapping(process.env.VHP_STORE_MAPPING_JSON);
+  const propMapCol = await tx.$queryRaw<{ has_col: boolean }[]>`
+    SELECT exists (
+      SELECT 1
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'property_settings'
+        AND column_name = 'vhp_store_mapping'
+    ) AS has_col
+  `;
+  if (propMapCol[0]?.has_col) {
+    const mapRows = await tx.$queryRaw<{ vhp_store_mapping: unknown }[]>`
+      SELECT vhp_store_mapping
+      FROM public.property_settings
+      WHERE property_id = ${propertyId}::uuid
+      LIMIT 1
+    `;
+    const dbMap = parseVhpStoreMapping(mapRows[0]?.vhp_store_mapping);
+    customMapping = { ...customMapping, ...dbMap };
+  }
+
+  const candidates = extractPhysicalVhpInventoryInputs(stream, periodStart, periodEnd, customMapping);
+  if (candidates.length === 0) {
+    return { posted: 0, skippedSchemaNotReady: false };
+  }
+
+  // Kelompokkan per (store, periodMonth) lalu urutkan deterministik untuk mencegah deadlock advisory lock.
+  const grouped = new Map<string, { store: WebStockStore; periodMonth: string; items: typeof candidates }>();
+  for (const c of candidates) {
+    const key = `${c.store}|${c.periodMonth}`;
+    let g = grouped.get(key);
+    if (!g) {
+      g = { store: c.store, periodMonth: c.periodMonth, items: [] };
+      grouped.set(key, g);
+    }
+    g.items.push(c);
+  }
+  const orderedGroups = [...grouped.values()].sort(
+    (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
+  );
+
+  let totalPosted = 0;
+  for (const group of orderedGroups) {
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtext(${`sheet_sync:${group.store}:${propertyId}`}))
+    `;
+
+    const monthRows = await tx.$queryRaw<{ input_mode: string }[]>`
+      SELECT input_mode
+      FROM public.sheet_hk_months
+      WHERE property_id = ${propertyId}::uuid
+        AND store = ${group.store}
+        AND period_month = ${group.periodMonth}::date
+    `;
+    const existingMode = monthRows[0]?.input_mode ?? null;
+    if (existingMode !== null && existingMode !== "web") {
+      // Jangan pernah menulis ke bulan arsip Google Sheet yang terkunci.
+      continue;
+    }
+    if (existingMode === null) {
+      const fnCheck = await tx.$queryRaw<{ has_fn: string | null }[]>`
+        SELECT to_regprocedure('public._ensure_web_stock_month_internal(uuid,text,date,text,text)')::text AS has_fn
+      `;
+      if (!fnCheck[0]?.has_fn) continue;
+      await tx.$executeRaw`
+        SELECT public._ensure_web_stock_month_internal(
+          ${propertyId}::uuid,
+          ${group.store},
+          ${group.periodMonth}::date,
+          ${`Pembukaan otomatis bulan stok saat sinkron Receiving VHP (${group.store})`},
+          'system:vhp-receiving'
+        )
+      `;
+    }
+
+    let groupInserted = 0;
+    for (const c of group.items) {
+      const existingItem = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id::text AS id
+        FROM public.sheet_hk_items
+        WHERE property_id = ${propertyId}::uuid
+          AND store = ${group.store}
+          AND period_month = ${group.periodMonth}::date
+          AND item_code = ${c.itemCode}
+        LIMIT 1
+      `;
+      if (existingItem.length === 0) {
+        await tx.$executeRaw`
+          INSERT INTO public.sheet_hk_items (
+            property_id, store, period_month, row_no, item_code, item_name, unit,
+            stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
+            average_price, last_price, stock_value, version,
+            opening_locked, price_locked, metadata_locked
+          )
+          VALUES (
+            ${propertyId}::uuid,
+            ${group.store},
+            ${group.periodMonth}::date,
+            COALESCE((
+              SELECT max(row_no)
+              FROM public.sheet_hk_items
+              WHERE property_id = ${propertyId}::uuid
+                AND store = ${group.store}
+                AND period_month = ${group.periodMonth}::date
+            ), 0) + 1,
+            ${c.itemCode},
+            ${c.itemName},
+            ${c.unit},
+            0, 0, 0, 0, 0, 0,
+            ${c.unitPrice}::numeric,
+            ${c.unitPrice}::numeric,
+            NULL,
+            1,
+            false,
+            false,
+            false
+          )
+          ON CONFLICT (property_id, store, period_month, item_code) DO NOTHING
+        `;
+        if (hasDeletedItemsTable) {
+          await tx.$executeRaw`
+            DELETE FROM public.sheet_hk_deleted_items
+            WHERE property_id = ${propertyId}::uuid
+              AND store = ${group.store}
+              AND period_month = ${group.periodMonth}::date
+              AND item_code = ${c.itemCode}
+          `;
+        }
+      }
+
+      const noteParts = [c.docNo ? `Dok: ${c.docNo}` : null, c.supplier ? `Supplier: ${c.supplier}` : null].filter(Boolean);
+      const noteText = noteParts.length > 0 ? noteParts.join(" | ").slice(0, 300) : "Receiving VHP otomatis";
+
+      const inserted = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO public.sheet_hk_movements (
+          property_id, store, period_month, movement_date, item_code, day,
+          qty_in, qty_out, location, note, created_by,
+          movement_kind, vhp_doc_no, vhp_delivery_note, vhp_supplier, vhp_source_hash
+        )
+        VALUES (
+          ${propertyId}::uuid,
+          ${group.store},
+          ${group.periodMonth}::date,
+          ${c.movementDate}::date,
+          ${c.itemCode},
+          ${c.day}::smallint,
+          ${c.qty}::numeric,
+          NULL,
+          NULL,
+          ${noteText},
+          NULL,
+          'in_vhp',
+          ${c.docNo},
+          ${c.deliveryNote},
+          ${c.supplier},
+          ${c.sourceHash}
+        )
+        ON CONFLICT (property_id, store, vhp_source_hash) WHERE vhp_source_hash IS NOT NULL
+        DO NOTHING
+        RETURNING id::text AS id
+      `;
+      if (inserted.length > 0) {
+        groupInserted += 1;
+        totalPosted += 1;
+      }
+    }
+
+    if (groupInserted > 0) {
+      await tx.$executeRaw`
+        SELECT public.recalc_web_stock_month(
+          ${propertyId}::uuid,
+          ${group.store},
+          ${group.periodMonth}::date
+        )
+      `;
+      await tx.$executeRaw`
+        SELECT public._append_sheet_audit_log(
+          ${propertyId}::uuid,
+          'stock',
+          ${group.store},
+          ${group.periodMonth},
+          'vhp_receiving_sync',
+          'month',
+          ${group.periodMonth},
+          NULL,
+          ${`Receiving VHP ${periodStart} s.d. ${periodEnd}`},
+          ${`Sinkron otomatis ${groupInserted} baris Receiving VHP ke Daily Inventory (${group.store})`},
+          ${`Sinkron otomatis Receiving VHP ${periodStart} s.d. ${periodEnd}`},
+          NULL,
+          ${JSON.stringify({ posted_rows: groupInserted, period_start: periodStart, period_end: periodEnd })}::jsonb,
+          'system:vhp-receiving'
+        )
+      `;
+    }
+  }
+
+  return { posted: totalPosted, skippedSchemaNotReady: false };
 }
 
 async function upsertSyncStateRow(
@@ -1160,6 +1420,29 @@ export async function ingestVhpCloudPayload(
           }
         }
 
+        // Posting fisik Receiving VHP ke Daily Inventory (opsional & tahan-gagal lewat SAVEPOINT agar tidak pernah
+        // membatalkan ingest weekly_purchase_lines, dan tetap mem-backfill idempoten saat re-sync pasca migrasi 0112).
+        let dailyInventoryPosted = 0;
+        if (streams.receiving && streams.receiving.items.length > 0) {
+          await tx.$executeRawUnsafe("SAVEPOINT vhp_daily_inv_post");
+          try {
+            const invRes = await postPhysicalReceivingToDailyInventory(
+              tx,
+              propertyId,
+              streams.receiving,
+              periodStart,
+              periodEnd,
+            );
+            dailyInventoryPosted = invRes.posted;
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_daily_inv_post");
+          } catch (invErr) {
+            await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_daily_inv_post");
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_daily_inv_post");
+            const msg = invErr instanceof Error ? invErr.message : String(invErr);
+            warnings.push(`Posting otomatis Receiving VHP ke Daily Inventory dilewati: ${msg.slice(0, 200)}`);
+          }
+        }
+
         // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy & finance bebas PII)
         const streamSummaries: Array<{
           stream: VhpStreamName;
@@ -1305,7 +1588,7 @@ export async function ingestVhpCloudPayload(
         // No-op sejati: 0 mutasi tabel weekly_*, 0 perubahan ringkasan aktif stream (termasuk smart-pulse
         // dengan subset stream lebih kecil maupun backfill historis yang hanya memperbarui last_backfill),
         // serta 0 perubahan status/tanggal/warning pada baris 'all'.
-        const isNoOp = meetingId === null && !anyStreamStateChanged && !allHeaderChanged;
+        const isNoOp = meetingId === null && dailyInventoryPosted === 0 && !anyStreamStateChanged && !allHeaderChanged;
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
         const effectiveReceivingHash = streams.receiving !== undefined ? receivingHash : prevReceivingHash;

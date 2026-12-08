@@ -104,7 +104,7 @@ export function calculateHkLocationUsage(
   let unpricedEntries = 0;
 
   for (const m of movements) {
-    if (!m.qty_out) continue;
+    if (!m.qty_out || m.movement_kind === "transfer_out") continue;
     const p = price.get(m.item_code);
     if (p === null || p === undefined) {
       unpricedEntries += 1;

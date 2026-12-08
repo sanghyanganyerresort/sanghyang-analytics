@@ -24,7 +24,28 @@ export interface SourceSyncResult {
 }
 
 /** Gudang yang mendukung pengelolaan input langsung di aplikasi web (bulan mode 'web' dilindungi dari timpaan tarikan Google Sheet). */
-export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set(["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"]);
+export const WEB_MANAGED_STORES: ReadonlySet<StockStore> = new Set([
+  "hk",
+  "main",
+  "bev",
+  "eng",
+  "kitchen",
+  "sg_food",
+  "sg_bev",
+  "bar",
+  "dbc",
+  "bistro",
+  "security",
+  "spa",
+  "banquet",
+  "laundry",
+  "hrd",
+  "souvenir",
+  "sport",
+  "admin",
+  "sales",
+  "front_office",
+]);
 
 type Admin = ReturnType<typeof createAdminClient>;
 

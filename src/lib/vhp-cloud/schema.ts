@@ -96,7 +96,10 @@ export const foJournalStreamSchema = z.object({
 
 export const receivingItemSchema = z.object({
   receive_date: isoDateSchema,
-  store_no: z.string().optional(),
+  store_no: z
+    .union([z.string(), z.number().int()])
+    .transform((v) => String(v).trim())
+    .optional(),
   art_no: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
   description: z.string().min(1),
   unit: z.string().optional().default("PCS"),

@@ -46,4 +46,16 @@ describe("storeFigures (Main Store, Engineering, beverage store)", () => {
     expect(storeFigures(items, moves, "2026-11-06", "2026-11-30")!.usage).toBe(100 * 500);
     expect(storeFigures([], moves, "2026-11-01", "2026-11-30")).toBeNull();
   });
+
+  it("memisahkan movement_kind='transfer_out' ke transferred tanpa mencemari usage/usageBy atau mengurangi ganda", () => {
+    const withTransfer: HkMovementRow[] = [
+      { ...out("1107782", "2026-11-05", 10, "Kitchen"), movement_kind: "out_usage" },
+      { ...out("1107782", "2026-11-06", 15, "Transfer ke kitchen"), movement_kind: "transfer_out" },
+    ];
+    const f = storeFigures([item("1107782", "Beras", 15_000, 50, 25)], withTransfer, "2026-11-01", "2026-11-30")!;
+    expect(f.stock).toBe(25 * 15_000);
+    expect(f.usage).toBe(10 * 15_000);
+    expect(f.transferred).toBe(15 * 15_000);
+    expect(f.usageBy.map((u) => u.location)).toEqual(["Kitchen"]);
+  });
 });

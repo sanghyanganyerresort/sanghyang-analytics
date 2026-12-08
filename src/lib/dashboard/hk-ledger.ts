@@ -124,17 +124,19 @@ export function hkLedger(items: HkItemRow[], movements: HkMovementRow[], start: 
       let outValue = 0;
       for (const mv of movesByDate.get(date) ?? []) {
         if (!monthItems.has(mv.item_code)) continue;
-        const qtyIn = mv.qty_in ?? 0;
+        const qtyIn = mv.reconciled_by_movement_id ? 0 : (mv.qty_in ?? 0);
         const qtyOut = mv.qty_out ?? 0;
+        if (qtyIn === 0 && qtyOut === 0) continue;
+        const isTransferOut = mv.movement_kind === "transfer_out";
         stock.set(mv.item_code, (stock.get(mv.item_code) ?? 0) + qtyIn - qtyOut);
         if (!inPeriod) continue;
         const it = info.get(mv.item_code);
         const t = total(mv.item_code);
         t.qtyIn += qtyIn;
-        t.qtyOut += qtyOut;
+        if (!isTransferOut) t.qtyOut += qtyOut;
         if (it?.price != null) {
           inValue += qtyIn * it.price;
-          outValue += qtyOut * it.price;
+          if (!isTransferOut) outValue += qtyOut * it.price;
         }
         dayMoves.push({
           itemCode: mv.item_code,

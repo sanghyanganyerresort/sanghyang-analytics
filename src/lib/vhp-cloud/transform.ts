@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import type { FoTurnoverParseResult } from "@/lib/parsers/fo-turnover-parser";
 import type { ParsedPurchaseRow } from "@/lib/parsers/purchase-receipts";
 import { resolveJournalOutlet } from "@/lib/dashboard/range-report";
 import { isFoRevenue } from "@/lib/sales/fo-journal-parser";
+import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   FoJournalStream,
   FoTurnoverStream,
@@ -386,4 +388,210 @@ export function resolveReceivingDateTo(
     return summary.date_to.slice(0, 10);
   }
   return null;
+}
+
+/** Pemetaan baku nomor gudang VHP (`l-lager.lager_nr`) ke kode divisi Daily Inventory (keputusan pemilik 8 Des 2026). */
+const DEFAULT_VHP_STORE_TO_DAILY_STORE: Readonly<Record<string, WebStockStore>> = {
+  "01": "main",
+  "03": "kitchen",
+  "05": "hk",
+  "12": "admin",
+  "13": "sales",
+  "14": "security",
+  "15": "front_office",
+  "16": "spa",
+  "17": "hrd",
+  "21": "bistro",
+  "23": "bar",
+  "25": "souvenir",
+  "26": "sport",
+  "28": "dbc",
+  "31": "banquet",
+  "40": "laundry",
+};
+
+/** Menormalkan kode artikel VHP untuk pencocokan dengan Daily Inventory (buang nol di depan pada kode numerik). */
+export function normalizeVhpArticleCode(artNo: string | null | undefined): string {
+  const trimmed = String(artNo ?? "").trim();
+  if (!trimmed) return "";
+  if (/^\d+$/.test(trimmed)) {
+    return trimmed.replace(/^0+(?=\d)/, "");
+  }
+  return trimmed;
+}
+
+/** Menormalkan nomor gudang VHP menjadi 2 digit jika berupa angka 1 digit ("3" -> "03"). */
+export function normalizeVhpStoreNo(storeNo: string | null | undefined): string {
+  const trimmed = String(storeNo ?? "").trim();
+  if (!trimmed) return "";
+  if (/^\d$/.test(trimmed)) return `0${trimmed}`;
+  return trimmed;
+}
+
+/** Membaca peta tambahan `store_no -> WebStockStore` dari JSON (mis. env `VHP_STORE_MAPPING_JSON` atau pengaturan properti). */
+export function parseVhpStoreMapping(raw: unknown): Record<string, WebStockStore> {
+  if (!raw) return {};
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+  const result: Record<string, WebStockStore> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const key = normalizeVhpStoreNo(k);
+    if (!key || typeof v !== "string") continue;
+    const val = v.trim();
+    if (isWebStockStore(val)) {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+/**
+ * Memetakan nomor gudang Receiving VHP (`store_no`) + kode barang (`itemCode`) ke divisi Daily Inventory.
+ * Opsi A Sunset Grill (Gudang 29): kode barang berawalan `1` (`11xxxxx`) -> `sg_food`, berawalan `2` (`22xxxxx`) -> `sg_bev`.
+ */
+export function mapVhpStoreToDailyInventoryStore(
+  storeNo: string | null | undefined,
+  itemCode: string | null | undefined,
+  customMapping?: Readonly<Record<string, WebStockStore>>,
+): WebStockStore | null {
+  const normStore = normalizeVhpStoreNo(storeNo);
+  if (!normStore) return null;
+
+  if (customMapping && normStore in customMapping) {
+    const mapped = customMapping[normStore];
+    return isWebStockStore(mapped) ? mapped : null;
+  }
+
+  if (normStore === "29") {
+    const normCode = normalizeVhpArticleCode(itemCode);
+    if (normCode.startsWith("1")) return "sg_food";
+    if (normCode.startsWith("2")) return "sg_bev";
+    return null;
+  }
+
+  return DEFAULT_VHP_STORE_TO_DAILY_STORE[normStore] ?? null;
+}
+
+export interface VhpInventoryMovementCandidate {
+  store: WebStockStore;
+  periodMonth: string;
+  movementDate: string;
+  day: number;
+  itemCode: string;
+  itemName: string;
+  unit: string | null;
+  qty: number;
+  unitPrice: number | null;
+  docNo: string | null;
+  deliveryNote: string | null;
+  supplier: string | null;
+  sourceHash: string;
+}
+
+/** Hash SHA-256 deterministik per baris Receiving VHP agar posting ke `sheet_hk_movements` 100% idempoten. */
+export function computeVhpReceivingMovementHash(input: {
+  store: WebStockStore;
+  movementDate: string;
+  itemCode: string;
+  docNo: string | null;
+  deliveryNote: string | null;
+  qty: number;
+  value: number;
+  occurrenceIndex: number;
+}): string {
+  const qtyStr = Number.isFinite(input.qty) ? input.qty.toFixed(4) : "0.0000";
+  const valStr = Number.isFinite(input.value) ? input.value.toFixed(2) : "0.00";
+  const canonical = [
+    "vhp_in_v1",
+    input.store,
+    input.movementDate,
+    input.itemCode,
+    input.docNo ?? "",
+    input.deliveryNote ?? "",
+    qtyStr,
+    valStr,
+    String(input.occurrenceIndex),
+  ].join("|");
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+/**
+ * Menyaring baris Receiving VHP yang berkuantitas fisik sejati (`qty_is_physical === true`) untuk diposting ke Daily Inventory (`in_vhp`).
+ * Baris tanpa kuantitas fisik (`qty_is_physical !== true`), aset tetap (`FIXED_ASSET`), jumlah <= 0, atau gudang tidak terpetakan dilewati.
+ */
+export function extractPhysicalVhpInventoryInputs(
+  stream: ReceivingStream,
+  periodStart: string,
+  periodEnd: string,
+  customMapping?: Readonly<Record<string, WebStockStore>>,
+): VhpInventoryMovementCandidate[] {
+  const candidates: VhpInventoryMovementCandidate[] = [];
+  const occurrenceCounter = new Map<string, number>();
+
+  for (const item of stream.items) {
+    if (item.rcv_kind === "FIXED_ASSET") continue;
+    if (item.qty_is_physical !== true) continue;
+    if (item.receive_date < periodStart || item.receive_date > periodEnd) continue;
+    if (!Number.isFinite(item.qty) || item.qty <= 0) continue;
+
+    const itemCode = normalizeVhpArticleCode(item.art_no);
+    if (!itemCode) continue;
+
+    const store = mapVhpStoreToDailyInventoryStore(item.store_no, itemCode, customMapping);
+    if (!store) continue;
+
+    const docNo = item.doc_no?.trim() || null;
+    const deliveryNote = item.delivery_note?.trim() || null;
+    const supplier = item.supplier_name?.trim() || null;
+    const value = Number.isFinite(item.value) ? item.value : 0;
+    const rawUnitPrice =
+      item.unit_price !== undefined && Number.isFinite(item.unit_price)
+        ? item.unit_price
+        : item.qty > 0
+          ? value / item.qty
+          : null;
+    const unitPrice = rawUnitPrice !== null && Number.isFinite(rawUnitPrice) && rawUnitPrice >= 0 ? Math.round(rawUnitPrice * 100) / 100 : null;
+
+    const baseKey = `${store}|${item.receive_date}|${itemCode}|${docNo ?? ""}|${deliveryNote ?? ""}|${item.qty.toFixed(4)}|${value.toFixed(2)}`;
+    const occurrenceIndex = occurrenceCounter.get(baseKey) ?? 0;
+    occurrenceCounter.set(baseKey, occurrenceIndex + 1);
+
+    const sourceHash = computeVhpReceivingMovementHash({
+      store,
+      movementDate: item.receive_date,
+      itemCode,
+      docNo,
+      deliveryNote,
+      qty: item.qty,
+      value,
+      occurrenceIndex,
+    });
+
+    candidates.push({
+      store,
+      periodMonth: `${item.receive_date.slice(0, 7)}-01`,
+      movementDate: item.receive_date,
+      day: Number(item.receive_date.slice(8, 10)),
+      itemCode,
+      itemName: item.description.trim() || itemCode,
+      unit: item.unit?.trim() || null,
+      qty: item.qty,
+      unitPrice,
+      docNo,
+      deliveryNote,
+      supplier,
+      sourceHash,
+    });
+  }
+
+  return candidates;
 }

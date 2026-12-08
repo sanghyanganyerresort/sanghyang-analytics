@@ -4,9 +4,9 @@ import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight, Download, Search, ShieldCheck } from "lucide-react";
 import { formatRp } from "@/lib/format-currency";
-import { formatDateTimeWIB } from "@/lib/format-date";
+import { formatDateID, formatDateTimeWIB } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
-import { buildHkMonthlyCsv, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { buildHkMonthlyCsv, storeDisplayName, type StoreTransferRow, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   HkItemRow,
   HkMovementRow,
@@ -43,6 +43,8 @@ export function HkSection({
   store = "hk",
   items,
   movements = [],
+  transfers = [],
+  transferSchemaReady = true,
   usage,
   syncedAt,
   months = [],
@@ -64,6 +66,8 @@ export function HkSection({
   store?: WebStockStore;
   items: HkItemRow[];
   movements?: HkMovementRow[];
+  transfers?: StoreTransferRow[];
+  transferSchemaReady?: boolean;
   usage: LocationUsageGroup[];
   syncedAt: string | null;
   months?: string[];
@@ -91,7 +95,7 @@ export function HkSection({
     : []),
     ...(engineering ? [{ id: "jobs" as const, label: "Pekerjaan" }] : []),
     { id: "hk", label: "Ringkasan" },
-    { id: "pemakaian", label: "Pemakaian" },
+    { id: "pemakaian", label: "Pemakaian & Transfer" },
     { id: "stock", label: "Stok Terakhir" },
   ];
   const [view, setView] = useState<View>(showWebInput ? "input" : engineering ? "jobs" : "hk");
@@ -116,7 +120,9 @@ export function HkSection({
   const totals = {
     awal: items.reduce((s, i) => s + positiveValue(i.stock_awal, i.average_price), 0),
     masuk: items.reduce((s, i) => s + positiveValue(i.total_in, i.average_price), 0),
+    ingoing: items.reduce((s, i) => s + positiveValue(i.total_transfer_in ?? 0, i.average_price), 0),
     keluar: items.reduce((s, i) => s + positiveValue(i.total_out, i.average_price), 0),
+    outgoing: items.reduce((s, i) => s + positiveValue(i.total_transfer_out ?? 0, i.average_price), 0),
     akhir: items.reduce((s, i) => s + (i.stock_value !== null && i.stock_value > 0 ? i.stock_value : 0), 0),
   };
 
@@ -202,6 +208,8 @@ export function HkSection({
           partId={partId}
           items={items}
           movements={movements}
+          transfers={transfers}
+          transferSchemaReady={transferSchemaReady}
           months={months}
           activeMonth={month}
           webMeta={webMeta}
@@ -211,7 +219,9 @@ export function HkSection({
         />
       )}
       {activeView === "hk" && <Summary totals={totals} items={items} usage={usage} />}
-      {activeView === "pemakaian" && <Usage key={partId ?? "all"} usage={usage} splitNote={splitNote} />}
+      {activeView === "pemakaian" && (
+        <Usage key={partId ?? "all"} store={store} usage={usage} transfers={transfers} splitNote={splitNote} />
+      )}
       {activeView === "stock" && (
         <Stock items={items} monthLabel={monthLabel} short={short} />
       )}
@@ -232,7 +242,7 @@ function Summary({
   items,
   usage,
 }: {
-  totals: Record<"awal" | "masuk" | "keluar" | "akhir", number>;
+  totals: Record<"awal" | "masuk" | "ingoing" | "keluar" | "outgoing" | "akhir", number>;
   items: HkItemRow[];
   usage: LocationUsageGroup[];
 }) {
@@ -249,26 +259,20 @@ function Summary({
     .slice(0, 5);
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         {[
-          { label: "Stok awal", value: totals.awal, tone: "text-slate-900" },
-          {
-            label: "Masuk (IN)",
-            value: totals.masuk,
-            tone: "text-emerald-800",
-          },
-          {
-            label: "Keluar (OUT)",
-            value: totals.keluar,
-            tone: "text-rose-800",
-          },
-          { label: "Stok akhir", value: totals.akhir, tone: "text-blue-800" },
+          { label: "Stok Awal", value: totals.awal, tone: "text-slate-900" },
+          { label: "Masuk (IN)", value: totals.masuk, tone: "text-emerald-800" },
+          { label: "Terima Transfer (Ingoing)", value: totals.ingoing, tone: "text-sky-800" },
+          { label: "Keluar (OUT)", value: totals.keluar, tone: "text-rose-800" },
+          { label: "Kirim Transfer (Outgoing)", value: totals.outgoing, tone: "text-amber-800" },
+          { label: "Stok Akhir", value: totals.akhir, tone: "text-blue-800" },
         ].map((t) => (
           <div
             key={t.label}
             className="rounded-xl border border-slate-200 bg-white p-4">
             <p className="text-sm font-semibold text-slate-500">{t.label}</p>
-            <p className={`mt-1 text-2xl font-bold tabular-nums ${t.tone}`}>
+            <p className={`mt-1 text-xl font-bold tabular-nums ${t.tone}`}>
               {rp(t.value)}
             </p>
           </div>
@@ -320,105 +324,204 @@ function Summary({
 }
 
 function Usage({
+  store,
   usage,
+  transfers,
   splitNote,
 }: {
+  store: WebStockStore;
   usage: LocationUsageGroup[];
+  transfers: StoreTransferRow[];
   splitNote: string;
 }) {
   const [open, setOpen] = useState<string | null>(usage[0]?.label ?? null);
   const total = usage.reduce((s, g) => s + g.value, 0);
+  const postedTransfers = transfers.filter((t) => t.status === "posted");
+  const outgoingTransfers = postedTransfers.filter((t) => t.from_store === store);
+  const ingoingTransfers = postedTransfers.filter((t) => t.to_store === store);
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-5">
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 className="text-lg font-bold text-slate-900">
-          Pemakaian per lokasi
-        </h3>
-        <p className="text-base font-semibold tabular-nums text-slate-900">
-          Total {rp(total)}
-        </p>
-      </div>
-      {splitNote && <p className="text-sm text-slate-600">{splitNote}</p>}
-      <div className="mt-3 divide-y divide-slate-100">
-        {usage.map((g) => {
-          const isOpen = open === g.label;
-          return (
-            <div key={g.label}>
-              <button
-                type="button"
-                onClick={() => setOpen(isOpen ? null : g.label)}
-                className="flex w-full items-center justify-between gap-3 py-3 text-left">
-                <span className="flex items-center gap-2 text-base font-semibold text-slate-900">
-                  {isOpen ?
-                    <ChevronDown className="h-4 w-4 text-slate-400" />
-                  : <ChevronRight className="h-4 w-4 text-slate-400" />}
-                  {g.label}
-                  <span className="text-sm font-normal text-slate-500">
-                    {g.items.length} barang
-                  </span>
-                </span>
-                <span className="text-base font-bold tabular-nums text-slate-900">
-                  {rp(g.value)}
-                </span>
-              </button>
-              {isOpen && (
-                <DataTable
-                  className="mb-3 pl-6"
-                  rows={g.items}
-                  rowKey={(it) => it.code}
-                  initialSort={{ key: "value", dir: "desc" }}
-                  columns={[
-                    {
-                      key: "name",
-                      header: "Barang",
-                      sort: (it) => it.name,
-                      render: (it) => (
-                        <span className="text-slate-800">{it.name}</span>
-                      ),
-                    },
-                    {
-                      key: "qty",
-                      header: "Keluar",
-                      align: "right",
-                      sort: (it) => it.qty,
-                      render: (it) => `${qty(it.qty)} ${it.unit ?? ""}`,
-                    },
-                    ...(g.items.some((it) => it.jobs?.length) ?
-                      [
+    <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex items-baseline justify-between gap-3">
+          <h3 className="text-lg font-bold text-slate-900">
+            Pemakaian Keluar (OUT) per lokasi
+          </h3>
+          <p className="text-base font-semibold tabular-nums text-slate-900">
+            Total {rp(total)}
+          </p>
+        </div>
+        {splitNote && <p className="text-sm text-slate-600">{splitNote}</p>}
+        <div className="mt-3 divide-y divide-slate-100">
+          {usage.length === 0 ? (
+            <p className="py-4 text-sm text-slate-500">Belum ada pemakaian keluar (OUT) pada bulan ini.</p>
+          ) : (
+            usage.map((g) => {
+              const isOpen = open === g.label;
+              return (
+                <div key={g.label}>
+                  <button
+                    type="button"
+                    onClick={() => setOpen(isOpen ? null : g.label)}
+                    className="flex w-full items-center justify-between gap-3 py-3 text-left">
+                    <span className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                      {isOpen ?
+                        <ChevronDown className="h-4 w-4 text-slate-400" />
+                      : <ChevronRight className="h-4 w-4 text-slate-400" />}
+                      {g.label}
+                      <span className="text-sm font-normal text-slate-500">
+                        {g.items.length} barang
+                      </span>
+                    </span>
+                    <span className="text-base font-bold tabular-nums text-slate-900">
+                      {rp(g.value)}
+                    </span>
+                  </button>
+                  {isOpen && (
+                    <DataTable
+                      className="mb-3 pl-6"
+                      rows={g.items}
+                      rowKey={(it) => it.code}
+                      initialSort={{ key: "value", dir: "desc" }}
+                      columns={[
                         {
-                          key: "jobs",
-                          header: "Untuk WO",
-                          sort: (it: (typeof g.items)[number]) => it.jobs?.[0] ?? "",
-                          render: (it: (typeof g.items)[number]) => (
-                            <span className="text-sm font-semibold text-navy-700">{it.jobs?.join(", ") || "-"}</span>
+                          key: "name",
+                          header: "Barang",
+                          sort: (it) => it.name,
+                          render: (it) => (
+                            <span className="text-slate-800">{it.name}</span>
                           ),
                         },
-                      ]
-                    : []),
-                    {
-                      key: "price",
-                      header: "Harga rata-rata",
-                      align: "right",
-                      sort: (it) => it.averagePrice,
-                      render: (it) => rp(it.averagePrice),
-                    },
-                    {
-                      key: "value",
-                      header: "Nilai",
-                      align: "right",
-                      sort: (it) => it.cost,
-                      render: (it) => (
-                        <span className="font-semibold text-slate-900">
-                          {rp(it.cost)}
-                        </span>
-                      ),
-                    },
-                  ]}
-                />
-              )}
+                        {
+                          key: "qty",
+                          header: "Keluar",
+                          align: "right",
+                          sort: (it) => it.qty,
+                          render: (it) => `${qty(it.qty)} ${it.unit ?? ""}`,
+                        },
+                        ...(g.items.some((it) => it.jobs?.length) ?
+                          [
+                            {
+                              key: "jobs",
+                              header: "Untuk WO",
+                              sort: (it: (typeof g.items)[number]) => it.jobs?.[0] ?? "",
+                              render: (it: (typeof g.items)[number]) => (
+                                <span className="text-sm font-semibold text-navy-700">{it.jobs?.join(", ") || "-"}</span>
+                              ),
+                            },
+                          ]
+                        : []),
+                        {
+                          key: "price",
+                          header: "Harga rata-rata",
+                          align: "right",
+                          sort: (it) => it.averagePrice,
+                          render: (it) => rp(it.averagePrice),
+                        },
+                        {
+                          key: "value",
+                          header: "Nilai",
+                          align: "right",
+                          sort: (it) => it.cost,
+                          render: (it) => (
+                            <span className="font-semibold text-slate-900">
+                              {rp(it.cost)}
+                            </span>
+                          ),
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-lg font-bold text-slate-900">Kirim Transfer (Outgoing)</h3>
+            <span className="text-sm font-semibold text-amber-800">{outgoingTransfers.length} transaksi</span>
+          </div>
+          {outgoingTransfers.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-500">Belum ada kirim transfer pada bulan ini.</p>
+          ) : (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3">Tanggal</th>
+                    <th className="py-2 pr-3">Ke Divisi</th>
+                    <th className="py-2 pr-3">Barang</th>
+                    <th className="py-2 text-right">Jumlah</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {outgoingTransfers.map((tr) => (
+                    <tr key={tr.id}>
+                      <td className="whitespace-nowrap py-2 pr-3 text-slate-600">{formatDateID(tr.transfer_date)}</td>
+                      <td className="py-2 pr-3 font-semibold text-slate-800">{storeDisplayName(tr.to_store)}</td>
+                      <td className="py-2 pr-3 text-slate-800">
+                        <span>{tr.item_name}</span>
+                        {(tr.doc_no || tr.note) && (
+                          <span className="block text-xs text-slate-500">
+                            {[tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap py-2 text-right font-bold tabular-nums text-amber-800">
+                        -{qty(tr.qty)} {tr.unit ?? ""}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          );
-        })}
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-lg font-bold text-slate-900">Terima Transfer (Ingoing)</h3>
+            <span className="text-sm font-semibold text-sky-800">{ingoingTransfers.length} transaksi</span>
+          </div>
+          {ingoingTransfers.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-500">Belum ada terima transfer pada bulan ini.</p>
+          ) : (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3">Tanggal</th>
+                    <th className="py-2 pr-3">Dari Divisi</th>
+                    <th className="py-2 pr-3">Barang</th>
+                    <th className="py-2 text-right">Jumlah</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {ingoingTransfers.map((tr) => (
+                    <tr key={tr.id}>
+                      <td className="whitespace-nowrap py-2 pr-3 text-slate-600">{formatDateID(tr.transfer_date)}</td>
+                      <td className="py-2 pr-3 font-semibold text-slate-800">{storeDisplayName(tr.from_store)}</td>
+                      <td className="py-2 pr-3 text-slate-800">
+                        <span>{tr.item_name}</span>
+                        {(tr.doc_no || tr.note) && (
+                          <span className="block text-xs text-slate-500">
+                            {[tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap py-2 text-right font-bold tabular-nums text-sky-800">
+                        +{qty(tr.qty)} {tr.unit ?? ""}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -518,12 +621,30 @@ function Stock({
             ),
           },
           {
+            key: "ingoing",
+            header: "Ingoing",
+            align: "right",
+            sort: (i) => i.total_transfer_in ?? 0,
+            render: (i) => (
+              <span className="text-sky-800">{qty(i.total_transfer_in ?? 0)}</span>
+            ),
+          },
+          {
             key: "out",
             header: "Keluar",
             align: "right",
             sort: (i) => i.total_out,
             render: (i) => (
               <span className="text-rose-800">{qty(i.total_out)}</span>
+            ),
+          },
+          {
+            key: "outgoing",
+            header: "Outgoing",
+            align: "right",
+            sort: (i) => i.total_transfer_out ?? 0,
+            render: (i) => (
+              <span className="text-amber-800">{qty(i.total_transfer_out ?? 0)}</span>
             ),
           },
           {

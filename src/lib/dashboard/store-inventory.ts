@@ -32,18 +32,23 @@ export function storeFigures(
   const usage = calculateHkLocationUsage(items, inPeriod, storeDestinationShares);
 
   const price = new Map(items.map((i) => [i.item_code, i.average_price]));
-  let transferred = 0;
+  let legacyTransferred = 0;
+  let directTransferOut = 0;
   for (const m of inPeriod) {
     const p = price.get(m.item_code);
     if (!m.qty_out || p === null || p === undefined) continue;
+    if (m.movement_kind === "transfer_out") {
+      directTransferOut += m.qty_out * p;
+      continue;
+    }
     for (const { label, share } of storeDestinationShares(m.location)) {
-      if (movedInto.some((t) => t.destination === label && t.codes.has(m.item_code))) transferred += m.qty_out * p * share;
+      if (movedInto.some((t) => t.destination === label && t.codes.has(m.item_code))) legacyTransferred += m.qty_out * p * share;
     }
   }
   return {
     stock: ledger.closingValue === null ? null : Math.round(ledger.closingValue),
-    usage: Math.round(ledger.outValue - transferred),
-    transferred: Math.round(transferred),
+    usage: Math.round(ledger.outValue - legacyTransferred),
+    transferred: Math.round(directTransferOut + legacyTransferred),
     usageBy: usage.locations,
   };
 }

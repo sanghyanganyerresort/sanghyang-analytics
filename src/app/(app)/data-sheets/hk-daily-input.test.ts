@@ -40,6 +40,9 @@ const hkActions = vi.hoisted(() => ({
   deleteHkMovement: vi.fn(async () => ({ ok: true, message: "ok" })),
   saveHkWebItem: vi.fn(async () => ({ ok: true, message: "ok" })),
   deleteHkWebItem: vi.fn(async () => ({ ok: true, message: "ok" })),
+  createWebStockTransfer: vi.fn(async () => ({ ok: true, message: "ok" })),
+  updateOrCancelWebStockTransfer: vi.fn(async () => ({ ok: true, message: "ok" })),
+  reconcileManualInWithVhp: vi.fn(async () => ({ ok: true, message: "ok" })),
 }));
 
 vi.mock("@/lib/actions/hk-stock", () => hkActions);
@@ -215,12 +218,17 @@ describe("HkDailyInput & WarningsBell", () => {
 
     expect(html).toContain("Lembar Harian Stok HK");
     expect(html).toContain("Stok awal diambil dari stok terakhir 30 November 2026");
+    expect(html).toContain("Article No");
+    expect(html).toContain("Nama Barang");
+    expect(html).toContain("Satuan");
     expect(html).toContain("Stok 30 Nov");
-    expect(html).toContain("Sisa Skrg");
+    expect(html).not.toContain("Sisa Skrg");
+    expect(html).toContain("Stok Akhir");
     expect(html).toContain("Tgl Berikutnya");
     expect(html).toContain("Layar Penuh");
-    expect(html).toContain("Semua (2)");
-    expect(html).toContain("Ada stok (1)");
+    expect(html).not.toContain("Semua (2)");
+    expect(html).not.toContain("Ada stok (1)");
+    expect(html).not.toContain("Diisi (0)");
     expect(html).toContain("Riwayat (1)");
     expect(html).toContain("Menampilkan 1-2 dari 2 barang");
     expect(html).toContain("Air Mineral 600 Ml");
@@ -529,7 +537,7 @@ describe("HkDailyInput & WarningsBell", () => {
     const tree3 = renderOnce();
     const saveBtn = findElement(
       tree3,
-      (el) => el.type === "button" && textOf(el).includes("Simpan 1 Barang"),
+      (el) => el.type === "button" && textOf(el).includes("Simpan Keluar (1 Barang)"),
     );
     expect(saveBtn).not.toBeNull();
     (saveBtn?.props.onClick as () => void)();
@@ -654,20 +662,27 @@ describe("HkDailyInput & WarningsBell", () => {
     expect(dateAfterClear?.props.value).toBe("2026-12-02");
     expect(textOf(treeCleared)).not.toContain("NaN");
 
-    // Ketik tanggal bulan lain (Januari 2027) lalu isi Masuk dan tekan Simpan -> wajib ditolak tanpa memanggil server action
+    // Ketik tanggal bulan lain (Januari 2027) lalu isi Keluar + lokasi dan tekan Simpan -> wajib ditolak tanpa memanggil server action
     (dateAfterClear?.props.onChange as (e: { target: { value: string } }) => void)({
       target: { value: "2027-01-05" },
     });
-    const inInput = findElement(
+    const outInput = findElement(
       treeCleared,
-      (el) => el.type === "input" && el.props["aria-label"] === "Masuk Air Mineral 600 Ml",
+      (el) => el.type === "input" && el.props["aria-label"] === "Keluar Air Mineral 600 Ml",
     );
-    (inInput?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "5" } });
+    (outInput?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "5" } });
 
     const tree2 = renderOnce();
-    const saveBtn = findElement(
+    const locSelect = findElement(
       tree2,
-      (el) => el.type === "button" && textOf(el).includes("Simpan 1 Barang"),
+      (el) => el.type === "select" && el.props["aria-label"] === "Lokasi pemakaian Air Mineral 600 Ml",
+    );
+    (locSelect?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Room" } });
+
+    const tree2b = renderOnce();
+    const saveBtn = findElement(
+      tree2b,
+      (el) => el.type === "button" && textOf(el).includes("Simpan Keluar (1 Barang)"),
     );
     expect(saveBtn).not.toBeNull();
     (saveBtn?.props.onClick as () => void)();
@@ -790,7 +805,7 @@ describe("HkDailyInput & WarningsBell", () => {
     expect(futureText).toContain("Januari 2027 belum dimulai");
     expect(futureText).toContain("Pindah ke Desember 2026");
     expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Tambah Barang"))).toBeNull();
-    expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Simpan Catatan"))).toBeNull();
+    expect(findElement(futureMonthTree, (el) => el.type === "button" && textOf(el).includes("Simpan Keluar"))).toBeNull();
   });
 
   it("mereset halaman ke 1 dan menampilkan penanda draf di bagian lain saat berpindah partId Main Store", () => {
@@ -844,12 +859,12 @@ describe("HkDailyInput & WarningsBell", () => {
 
     const treeFood1 = renderPart("makanan", foodItems);
     // Isi draf pada barang pertama makanan dan pindah ke halaman 2.
-    const qtyInInput = findElement(
+    const qtyOutInput = findElement(
       treeFood1,
-      (el) => el.type === "input" && el.props["aria-label"] === "Masuk Bahan Makanan 01",
+      (el) => el.type === "input" && el.props["aria-label"] === "Keluar Bahan Makanan 01",
     );
-    expect(qtyInInput).not.toBeNull();
-    (qtyInInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "5" } });
+    expect(qtyOutInput).not.toBeNull();
+    (qtyOutInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "5" } });
 
     const nextPageBtn = findElement(
       treeFood1,
@@ -939,7 +954,7 @@ describe("HkDailyInput & WarningsBell", () => {
     (foodLoc?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Kitchen" } });
 
     const treeFood3 = renderPart("makanan", foodItems);
-    const saveFoodBtn = findElement(treeFood3, (el) => el.type === "button" && textOf(el).includes("Simpan 1 Barang"));
+    const saveFoodBtn = findElement(treeFood3, (el) => el.type === "button" && textOf(el).includes("Simpan Keluar (1 Barang)"));
     expect(saveFoodBtn).not.toBeNull();
     (saveFoodBtn?.props.onClick as () => void)();
 
@@ -968,7 +983,7 @@ describe("HkDailyInput & WarningsBell", () => {
 
     // Menekan Simpan di Minuman memunculkan konfirmasi khusus untuk Minuman, dan mengganti tanggal membatalkannya.
     const treeBevAgain = renderPart("minuman", bevItems);
-    const saveBevBtn = findElement(treeBevAgain, (el) => el.type === "button" && textOf(el).includes("Simpan 1 Barang"));
+    const saveBevBtn = findElement(treeBevAgain, (el) => el.type === "button" && textOf(el).includes("Simpan Keluar (1 Barang)"));
     expect(saveBevBtn).not.toBeNull();
     (saveBevBtn?.props.onClick as () => void)();
     const treeBevConfirm = renderPart("minuman", bevItems);
@@ -1100,5 +1115,252 @@ describe("HkDailyInput & WarningsBell", () => {
     expect(html).toContain("4,175");
     expect(html).not.toContain("0,45");
     expect(html).not.toContain("4,18");
+  });
+
+  it("menampilkan 1 tabel harian tunggal tanpa 4 sub-tab dan tanpa Sisa Skrg, serta membuka popup saat klik Outgoing, In Transfer, dan IN", () => {
+    vi.clearAllMocks();
+    const renderAll = (canEdit = true) => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "hk",
+        storeShort: "HK",
+        tab: "hk",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [
+          {
+            id: "vhp-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_vhp",
+            vhp_doc_no: "I261208001",
+            vhp_delivery_note: "SJ-08",
+            vhp_supplier: "SUPPLIER AIR",
+          },
+          {
+            id: "man-exact",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_manual",
+          },
+          {
+            id: "man-sim",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-07",
+            item_code: "2200003",
+            day: 7,
+            qty_in: 8,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_manual",
+          },
+        ],
+        transfers: [
+          {
+            id: "tr-out-1",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-08",
+            from_store: "hk",
+            to_store: "kitchen",
+            item_code: "2200003",
+            item_name: "Air Mineral 600 Ml",
+            unit: "Carton",
+            content: null,
+            qty: 2,
+            unit_price: 1354,
+            doc_no: "BON-01",
+            note: "Untuk dapur",
+            status: "posted",
+            source: "web_manual",
+            version: 1,
+            created_by_username: "devita",
+            created_at: "2026-12-08T02:00:00Z",
+            updated_at: "2026-12-08T02:00:00Z",
+          },
+          {
+            id: "tr-in-1",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-08",
+            from_store: "main",
+            to_store: "hk",
+            item_code: "2200003",
+            item_name: "Air Mineral 600 Ml",
+            unit: "Carton",
+            content: null,
+            qty: 5,
+            unit_price: 1354,
+            doc_no: "BON-02",
+            note: "Kiriman Main Store",
+            status: "posted",
+            source: "web_manual",
+            version: 1,
+            created_by_username: "trian",
+            created_at: "2026-12-08T01:00:00Z",
+            updated_at: "2026-12-08T01:00:00Z",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit,
+      });
+    };
+
+    // 1. Tabel tunggal: tanpa 4 sub-tab dan tanpa Sisa Skrg; kolom Stok 30 Nov | IN | In Transfer | OUT | Outgoing | Stok Akhir
+    const tTable = renderAll(true);
+    const tableText = textOf(tTable);
+    expect(tableText).not.toContain("Kirim Transfer (Outgoing)");
+    expect(tableText).not.toContain("Terima Transfer (Ingoing)");
+    expect(tableText).not.toContain("Sisa Skrg");
+    expect(tableText).toContain("In Transfer");
+    expect(tableText).toContain("Outgoing");
+    expect(tableText).toContain("Stok Akhir");
+    expect(tableText).toContain("Simpan Keluar");
+    expect(tableText).not.toContain("—");
+
+    // 2. Klik sel Outgoing pada baris Air Mineral 600 Ml -> muncul popup Ke Departemen + Qty + Simpan (tanpa Minuman LH)
+    const outCellBtn = findElement(
+      tTable,
+      (el) => el.type === "button" && el.props["aria-label"] === "Outgoing Air Mineral 600 Ml",
+    );
+    expect(outCellBtn).not.toBeNull();
+    expect(textOf(outCellBtn)).toBe("2");
+    (outCellBtn!.props.onClick as () => void)();
+    const tOutgoingPopup = renderAll(true);
+    const outgoingText = textOf(tOutgoingPopup);
+    expect(outgoingText).toContain("Transfer keluar dari HK");
+    expect(outgoingText).toContain("Ke Departemen");
+    expect(outgoingText).toContain("Kitchen");
+    expect(outgoingText).not.toContain("Minuman (LH)");
+    expect(outgoingText).toContain("Ubah");
+    expect(outgoingText).toContain("Batalkan");
+
+    // 3. Klik sel In Transfer -> muncul popup transfer masuk otomatis dari Main Store
+    const inTrCellBtn = findElement(
+      tOutgoingPopup,
+      (el) => el.type === "button" && el.props["aria-label"] === "In Transfer Air Mineral 600 Ml",
+    );
+    expect(inTrCellBtn).not.toBeNull();
+    expect(textOf(inTrCellBtn)).toBe("5");
+    (inTrCellBtn!.props.onClick as () => void)();
+    const tInTrPopup = renderAll(true);
+    const inTrText = textOf(tInTrPopup);
+    expect(inTrText).toContain("Transfer masuk ke HK");
+    expect(inTrText).toContain("Dari Main Store");
+    expect(inTrText).toContain("Kiriman Main Store");
+
+    // 4. Klik sel IN -> muncul popup Receiving VHP + Masuk Manual + anti-dobel & tombol Cocokkan
+    const inCellBtn = findElement(
+      tInTrPopup,
+      (el) => el.type === "button" && el.props["aria-label"] === "Masuk IN Air Mineral 600 Ml",
+    );
+    expect(inCellBtn).not.toBeNull();
+    (inCellBtn!.props.onClick as () => void)();
+    const tInPopup = renderAll(true);
+    const inText = textOf(tInPopup);
+    expect(inText).toContain("Otomatis dari Receiving VHP");
+    expect(inText).toContain("SUPPLIER AIR");
+    expect(inText).toContain("I261208001");
+    expect(inText).toContain("Tambah Masuk Manual");
+    expect(inText).toContain("Sama persis dengan Receiving VHP");
+    expect(inText).toContain("Ada kiriman VHP untuk barang ini");
+
+    const reconcileBtn = findElement(
+      tInPopup,
+      (el) => el.type === "button" && textOf(el).trim() === "Cocokkan (Pakai Data VHP)",
+    );
+    expect(reconcileBtn).not.toBeNull();
+    (reconcileBtn!.props.onClick as () => void)();
+    expect(hkActions.reconcileManualInWithVhp).toHaveBeenCalledWith({
+      store: "hk",
+      manualMovementId: "man-exact",
+      vhpMovementId: "vhp-1",
+      changeNote: "Cocokkan masuk manual dengan data Receiving VHP",
+    });
+  });
+
+  it("tidak menghitung ganda baris masuk manual yang sudah direkonsiliasi pada sel IN dan mengunci edit/hapus di modal Riwayat", () => {
+    vi.clearAllMocks();
+    const renderReconciled = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "hk",
+        storeShort: "HK",
+        tab: "hk",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [
+          {
+            id: "vhp-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_vhp",
+          },
+          {
+            id: "man-rec",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_manual",
+            reconciled_by_movement_id: "vhp-1",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: true,
+      });
+    };
+
+    const t1 = renderReconciled();
+    // Sel IN harian hanya menunjukkan 10 (bukan 20)
+    const inCellBtn = findElement(
+      t1,
+      (el) => el.type === "button" && el.props["aria-label"] === "Masuk IN Air Mineral 600 Ml",
+    );
+    expect(inCellBtn).not.toBeNull();
+    expect(textOf(inCellBtn).trim()).toBe("10");
+
+    // Buka modal Riwayat: baris man-rec harus terkunci ("Terkunci (Cocok VHP)") tanpa tombol Edit/Hapus
+    const histBtn = findElement(t1, (el) => el.type === "button" && textOf(el).includes("Riwayat ("));
+    expect(histBtn).not.toBeNull();
+    (histBtn!.props.onClick as () => void)();
+    const tHist = renderReconciled();
+    const histText = textOf(tHist);
+    expect(histText).toContain("Otomatis VHP");
+    expect(histText).toContain("Terkunci (Cocok VHP)");
+    expect(findElement(tHist, (el) => el.type === "button" && textOf(el).trim() === "Edit")).toBeNull();
+    expect(findElement(tHist, (el) => el.type === "button" && textOf(el).trim() === "Hapus")).toBeNull();
   });
 });

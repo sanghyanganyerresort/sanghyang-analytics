@@ -170,7 +170,7 @@ describe("tarikan Google Sheet stok dihentikan (pemilik, 8 Des 2026)", () => {
   it("tarik ulang per bagian langsung ditolak tanpa membuka Google Sheet", async () => {
     const { createAdminClient } = await import("@/lib/supabase/admin");
     const { syncSingleStoreSheet } = await import("./sync");
-    for (const store of ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry"] as const) {
+    for (const store of ["hk", "main", "bev", "eng", "kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry", "hrd", "souvenir", "sport", "admin", "sales", "front_office"] as const) {
       const res = await syncSingleStoreSheet("prop-1", store);
       expect(res.status, store).toBe("not_configured");
       expect(res.message, store).toMatch(/dihentikan/);

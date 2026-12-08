@@ -1245,3 +1245,109 @@ def test_worker_prev_month_reconcile_handles_missing_receiving_bf_and_cron_jitte
         },
     }
     assert worker._should_reconcile_prev_month(rapid_status, "2027-01-02", requested, now_utc=now) is False
+
+
+def test_sanitize_receiving_forwards_normalized_store_no_and_merge_inherits_live_store_no() -> None:
+    from vhp_linux.cloud_client import _merge_receiving_gl_and_live
+
+    worker = _load_worker_module()
+    sanitized = worker._sanitize_receiving(
+        {
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-08",
+            "items": [
+                {
+                    "receive_date": "2026-12-08",
+                    "store_no": "3",
+                    "art_no": "1100005",
+                    "description": "Ayam Fillet",
+                    "unit": "Kg",
+                    "qty": 5.0,
+                    "value": 250000.0,
+                    "doc_no": "I261208001",
+                    "supplier_name": "CASH",
+                    "rcv_kind": "INVENTORY",
+                    "qty_is_physical": True,
+                },
+                {
+                    "receive_date": "2026-12-08",
+                    "store_no": "29",
+                    "art_no": "2200004",
+                    "description": "Air Mineral",
+                    "unit": "Gln",
+                    "qty": 10.0,
+                    "value": 200000.0,
+                    "doc_no": "I261208002",
+                    "supplier_name": "SUPPLIER AIR",
+                    "rcv_kind": "INVENTORY",
+                    "qty_is_physical": True,
+                },
+                {
+                    "receive_date": "2026-12-08",
+                    "store_no": "",
+                    "art_no": "1100001",
+                    "description": "Beras",
+                    "unit": "Kg",
+                    "qty": 2.0,
+                    "value": 30000.0,
+                    "supplier_name": "CASH",
+                    "rcv_kind": "INVENTORY",
+                },
+            ],
+            "summary": {"line_count": 3, "reconciled": True},
+        }
+    )
+    assert sanitized["items"][0]["store_no"] == "03"
+    assert sanitized["items"][1]["store_no"] == "29"
+    assert "store_no" not in sanitized["items"][2]
+
+    # Merge GL kosong store_no harus mewarisi store_no dari matched_live
+    merged = _merge_receiving_gl_and_live(
+        {
+            "items": [
+                {
+                    "receive_date": "2026-12-08",
+                    "store_no": "",
+                    "art_no": "1100005",
+                    "description": "Ayam Fillet",
+                    "unit": "Kg",
+                    "unit_price": 250000.0,
+                    "qty": 1.0,
+                    "value": 250000.0,
+                    "doc_no": "I261208001",
+                    "supplier_name": "CASH",
+                    "rcv_kind": "INVENTORY",
+                }
+            ],
+            "journal_count": 1,
+            "matched_inventory": 1,
+            "matched_fixed_asset": 0,
+            "fallback_gl_articles": 0,
+            "total_debit": 250000.0,
+            "total_credit": 250000.0,
+            "reconciled": True,
+        },
+        {
+            "items": [
+                {
+                    "receive_date": "2026-12-08",
+                    "store_no": "29",
+                    "art_no": "1100005",
+                    "description": "Ayam Fillet",
+                    "unit": "Kg",
+                    "unit_price": 50000.0,
+                    "qty": 5.0,
+                    "value": 250000.0,
+                    "doc_no": "I261208001",
+                    "supplier_name": "CASH",
+                    "rcv_kind": "INVENTORY",
+                    "qty_is_physical": True,
+                }
+            ]
+        },
+        live_queried=True,
+    )
+    assert merged["items"][0]["store_no"] == "29"
+    assert merged["items"][0]["qty_is_physical"] is True
+    assert merged["items"][0]["qty"] == 5.0
+

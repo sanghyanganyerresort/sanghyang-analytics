@@ -6,10 +6,13 @@ import {
   computeStockPeriodWindow,
   findSheetToWebTransitions,
   findStoresNeedingAutoOpen,
+  findVhpInDuplicateCandidates,
   formatLocationsSelection,
   generateWebItemCode,
   getStoreLocations,
+  getTransferDestinations,
   HK_WEB_LOCATIONS,
+  isOutletWebStore,
   isWebStockStore,
   monthEndIso,
   paginateItems,
@@ -23,6 +26,7 @@ import {
   storeDisplayName,
   storeItemCodePrefix,
   suggestNextWebMonth,
+  TRANSFER_DESTINATION_STORES,
   validateDailyMovementBatch,
   validateDailyMovementDateWindow,
   validateStockPeriodNotLocked,
@@ -200,7 +204,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(computeItemPreviewStock(5, 0, 8)).toEqual({ nextClosing: -3, willBeNegative: true });
   });
 
-  it("menghasilkan CSV bulanan UTF-8 BOM yang valid untuk diunduh ke Excel", () => {
+  it("menghasilkan CSV bulanan UTF-8 BOM yang valid untuk diunduh ke Excel (termasuk kolom Ingoing & Outgoing)", () => {
     const csv = buildHkMonthlyCsv([
       {
         period_month: "2026-12-01",
@@ -209,15 +213,17 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
         unit: "Carton",
         stock_awal: 21,
         total_in: 10,
+        total_transfer_in: 3,
         total_out: 4,
-        stock_akhir: 27,
+        total_transfer_out: 2,
+        stock_akhir: 28,
         average_price: 1354,
-        stock_value: 36558,
+        stock_value: 37912,
       },
     ]);
     expect(csv.startsWith("\uFEFF")).toBe(true);
-    expect(csv).toContain("Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Keluar,Stok Akhir,Harga Rata-rata,Nilai Stok");
-    expect(csv).toContain('2200003,"Air Mineral ""600 Ml""",Carton,21,10,4,27,1354,36558');
+    expect(csv).toContain("Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Ingoing,Keluar,Outgoing,Stok Akhir,Harga Rata-rata,Nilai Stok");
+    expect(csv).toContain('2200003,"Air Mineral ""600 Ml""",Carton,21,10,3,4,2,28,1354,37912');
   });
 
   it("menyediakan daftar lokasi, awalan kode, dan label untuk semua 4 divisi stok", () => {
@@ -612,5 +618,102 @@ describe("stockDayView: buka tanggal lama untuk dilihat, input tetap 3 hari", ()
   it("bulan terkunci: semua tanggal bulan itu bisa dibuka, tidak ada yang bisa diisi", () => {
     const win = computeStockPeriodWindow("2026-11-01", "2026-12-08");
     expect(stockDayView(win, "2026-11-15")).toEqual({ viewMinDate: "2026-11-01", viewMaxDate: "2026-11-30", canInput: false });
+  });
+});
+
+describe("Transfer 19 divisi aktif & Anti-dobel Opsi A (findVhpInDuplicateCandidates)", () => {
+  it("TRANSFER_DESTINATION_STORES memuat tepat 19 divisi aktif tanpa bev, dan getTransferDestinations mengecualikan divisi asal", () => {
+    expect(TRANSFER_DESTINATION_STORES).toHaveLength(19);
+    expect(TRANSFER_DESTINATION_STORES).not.toContain("bev");
+    const fromHk = getTransferDestinations("hk");
+    expect(fromHk).toHaveLength(18);
+    expect(fromHk).not.toContain("hk");
+    expect(fromHk).not.toContain("bev");
+    expect(isOutletWebStore("sg_food")).toBe(true);
+    expect(isOutletWebStore("hk")).toBe(false);
+  });
+
+  it("memvalidasi movementKind pada validateDailyMovementBatch dan menolak jenis transfer/VHP lewat jalur input harian", () => {
+    const allowed = new Set(["1100005"]);
+    const okManualIn = validateDailyMovementBatch(
+      "2026-12-08",
+      [{ itemCode: "1100005", qtyIn: 5, qtyOut: 0, location: "", movementKind: "in_manual" }],
+      allowed,
+    );
+    expect(okManualIn.error).toBeNull();
+    expect(okManualIn.entries[0].movementKind).toBe("in_manual");
+
+    const badVhpSpoof = validateDailyMovementBatch(
+      "2026-12-08",
+      [{ itemCode: "1100005", qtyIn: 5, qtyOut: 0, location: "", movementKind: "in_vhp" }],
+      allowed,
+    );
+    expect(badVhpSpoof.error).toMatch(/jenis transaksi/i);
+  });
+
+  it("mendeteksi kandidat dobel exact (tanggal & qty sama) dan similar (+-1 hari / qty beda), serta melewati yang sudah dicocokkan atau > 1 hari", () => {
+    const vhpRows = [
+      {
+        id: "vhp-1",
+        item_code: "1100005",
+        movement_date: "2026-12-08",
+        qty_in: 10,
+        movement_kind: "in_vhp" as const,
+        vhp_doc_no: "I261208001",
+        vhp_supplier: "CASH ANYER",
+      },
+      {
+        id: "vhp-2",
+        item_code: "2200004",
+        movement_date: "2026-12-07",
+        qty_in: 12,
+        movement_kind: "in_vhp" as const,
+        vhp_doc_no: "I261207002",
+        vhp_supplier: "SUPPLIER AIR",
+      },
+      {
+        id: "vhp-claimed",
+        item_code: "3304001",
+        movement_date: "2026-12-08",
+        qty_in: 5,
+        movement_kind: "in_vhp" as const,
+        vhp_doc_no: "I261208009",
+        vhp_supplier: "SUPPLIER SABUN",
+      },
+    ];
+    const manualRows = [
+      // Exact match (tanggal & qty persis sama)
+      { id: "man-exact", item_code: "1100005", movement_date: "2026-12-08", qty_in: 10, movement_kind: "in_manual" as const },
+      // Similar match (tanggal sama, qty beda)
+      { id: "man-diff-qty", item_code: "1100005", movement_date: "2026-12-08", qty_in: 8, movement_kind: "in_manual" as const },
+      // Similar match (selisih 1 hari)
+      { id: "man-next-day", item_code: "2200004", movement_date: "2026-12-08", qty_in: 12, movement_kind: "in_manual" as const },
+      // Terlalu jauh (selisih 2 hari -> tidak dianggap dobel)
+      { id: "man-far", item_code: "1100005", movement_date: "2026-12-06", qty_in: 10, movement_kind: "in_manual" as const },
+      // Sudah direkonsiliasi -> dilewati, dan vhp-claimed tidak boleh dipakai ulang untuk menandai pembelian tunai kedua
+      {
+        id: "man-reconciled",
+        item_code: "3304001",
+        movement_date: "2026-12-08",
+        qty_in: 5,
+        movement_kind: "in_manual" as const,
+        reconciled_by_movement_id: "vhp-claimed",
+      },
+      {
+        id: "man-second-cash-buy",
+        item_code: "3304001",
+        movement_date: "2026-12-08",
+        qty_in: 5,
+        movement_kind: "in_manual" as const,
+      },
+    ];
+
+    const matches = findVhpInDuplicateCandidates(manualRows, vhpRows);
+    expect(matches["man-exact"]).toMatchObject({ matchKind: "exact", vhpMovementId: "vhp-1", vhpDocNo: "I261208001" });
+    expect(matches["man-diff-qty"]).toMatchObject({ matchKind: "similar", vhpMovementId: "vhp-1" });
+    expect(matches["man-next-day"]).toMatchObject({ matchKind: "similar", vhpMovementId: "vhp-2" });
+    expect(matches["man-far"]).toBeUndefined();
+    expect(matches["man-reconciled"]).toBeUndefined();
+    expect(matches["man-second-cash-buy"]).toBeUndefined();
   });
 });

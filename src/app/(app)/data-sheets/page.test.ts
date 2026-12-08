@@ -44,6 +44,7 @@ vi.mock("@/lib/auth/role", () => ({
 }));
 const mockHkItems = vi.hoisted(() => ({
   byStore: {} as Record<string, Array<Record<string, unknown>>>,
+  movementsByStore: {} as Record<string, Array<Record<string, unknown>>>,
 }));
 
 vi.mock("@/lib/sheets/queries", () => ({
@@ -51,7 +52,8 @@ vi.mock("@/lib/sheets/queries", () => ({
   getDmlSheets: async () => [],
   getDmlCatalogLines: async () => [],
   getHkItems: async (_propId: string, store?: string) => mockHkItems.byStore[store ?? "hk"] ?? [],
-  getHkMovements: async () => [],
+  getHkMovements: async (_propId: string, store?: string) => mockHkItems.movementsByStore[store ?? "hk"] ?? [],
+  getStoreTransfers: async () => ({ schemaReady: true, transfers: [] }),
   getDmlLines: async () => [],
   getStoreWebMeta: async () => ({
     schemaReady: true,
@@ -111,6 +113,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     hookState.slots = [];
     hookState.cursor = 0;
     mockHkItems.byStore = {};
+    mockHkItems.movementsByStore = {};
     authRuntime.user = { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" };
   });
 
@@ -410,6 +413,12 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         "spa",
         "banquet",
         "laundry",
+        "hrd",
+        "souvenir",
+        "sport",
+        "admin",
+        "sales",
+        "front_office",
       ]);
     }
 
@@ -723,5 +732,120 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(bevSection.key).toBe("bistro");
     expect(bevSection.props.partId).toBe("beverage");
     expect(bevSection.props.short).toBe("d'Bistro Beverage");
+  });
+
+  it("menyaring movement_kind='transfer_out' keluar dari usageByLocation agar transfer tidak mencemari laporan pemakaian", async () => {
+    mockHkItems.byStore = {
+      hk: [
+        {
+          period_month: "2026-12-01",
+          item_code: "3304051",
+          item_name: "Sabun Cair",
+          unit: "Pcs",
+          stock_awal: 20,
+          total_in: 0,
+          total_transfer_in: 0,
+          total_out: 3,
+          total_transfer_out: 5,
+          stock_akhir: 12,
+          average_price: 10000,
+          stock_value: 120000,
+        },
+      ],
+    };
+    mockHkItems.movementsByStore = {
+      hk: [
+        {
+          id: "m-usage",
+          period_month: "2026-12-01",
+          movement_date: "2026-12-08",
+          item_code: "3304051",
+          day: 8,
+          qty_in: null,
+          qty_out: 3,
+          location: "Room",
+          movement_kind: "out_usage",
+        },
+        {
+          id: "m-transfer",
+          period_month: "2026-12-01",
+          movement_date: "2026-12-08",
+          item_code: "3304051",
+          day: 8,
+          qty_in: null,
+          qty_out: 5,
+          location: "Transfer ke kitchen",
+          movement_kind: "transfer_out",
+        },
+      ],
+    };
+    const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+    const usage = tabs.props.hkUsageGroups as Array<{ label: string; value: number }>;
+    expect(usage).toHaveLength(1);
+    expect(usage[0].label).toBe("Room");
+    expect(usage[0].value).toBe(30000);
+  });
+
+  it("menampilkan pemilih Departemen 1 tombol + panel 3 kolom (Pilihan C) saat departemen lebih dari 4", () => {
+    const empty = { items: [], usage: [], months: [] };
+    const manyStores = [
+      { id: "main", label: "General Store (Main)", title: "General Store", sheetName: "Main", ...empty },
+      { id: "kitchen", label: "Main Kitchen", title: "Main Kitchen", sheetName: "Kitchen", ...empty },
+      { id: "sg_food", label: "Food", title: "SG Food", sheetName: "SG", group: { id: "sg", label: "Sunset Grill" }, ...empty },
+      { id: "sg_bev", label: "Beverage", title: "SG Bev", sheetName: "SG", group: { id: "sg", label: "Sunset Grill" }, ...empty },
+      { id: "eng", label: "Engineering Store", title: "Engineering Store", sheetName: "Eng", ...empty },
+      { id: "front_office", label: "Front Office", title: "Front Office", sheetName: "FO", ...empty },
+    ];
+    const renderMany = () => {
+      hookState.cursor = 0;
+      return SheetsDashboardTabs({
+        initialTab: "hk",
+        allowHk: true,
+        allowDml: true,
+        states: [],
+        dmlSheets: [],
+        selectedDmlSheet: undefined,
+        dmlLines: [],
+        hkItems: [],
+        hkUsageGroups: [],
+        hkMonths: [],
+        stores: manyStores,
+      });
+    };
+
+    const closedTree = renderMany();
+    const trigger = findElements(closedTree, (el) => el.type === "button" && el.props["aria-haspopup"] === "dialog")[0];
+    expect(trigger).toBeDefined();
+    expect(trigger.props["aria-expanded"]).toBe(false);
+    expect(findElements(closedTree, (el) => el.props.role === "dialog")).toHaveLength(0);
+
+    // Klik tombol Departemen -> buka panel 3 kolom dan pilih Main Kitchen
+    (trigger.props.onClick as () => void)();
+    const openTree = renderMany();
+    expect(findElements(openTree, (el) => el.props.role === "dialog")).toHaveLength(1);
+    const groupTitles = findElements(openTree, (el) => el.type === "p").map((p) => String(p.props.children ?? ""));
+    expect(groupTitles).toEqual(["F&B & Dapur", "Gudang & Operasional", "Kantor & Tamu"]);
+
+    const kitchenBtn = findElements(
+      openTree,
+      (el) =>
+        el.type === "button" &&
+        Array.isArray(el.props.children) &&
+        findElements(el, (c) => c.type === "span" && c.props.children === "Main Kitchen").length > 0,
+    )[0];
+    expect(kitchenBtn).toBeDefined();
+    (kitchenBtn.props.onClick as () => void)();
+
+    const switchedTree = renderMany();
+    expect(findElements(switchedTree, (el) => el.props.role === "dialog")).toHaveLength(0);
+    const activeTrigger = findElements(
+      switchedTree,
+      (el) => el.type === "button" && el.props["aria-haspopup"] === "dialog",
+    )[0];
+    const triggerText = findElements(activeTrigger, (c) => c.type === "span")
+      .map((s) => String(s.props.children ?? ""))
+      .join(" ");
+    expect(triggerText).toContain("Main Kitchen");
   });
 });

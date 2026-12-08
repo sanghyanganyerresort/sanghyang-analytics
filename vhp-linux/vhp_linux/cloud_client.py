@@ -2042,6 +2042,8 @@ def _merge_receiving_gl_and_live(
             it["qty"] = phys_qty
             it["unit_price"] = round(gl_val / phys_qty, 2) if abs(phys_qty) > 1e-9 else gl_val
             it["qty_is_physical"] = True
+            if not str(it.get("store_no") or "").strip() and str(matched_live.get("store_no") or "").strip():
+                it["store_no"] = str(matched_live["store_no"]).strip()
             if match_tier == "doc_val":
                 gl_art = str(it.get("art_no") or "").strip()
                 same_desc = str(it.get("description") or "").strip().lower() == str(matched_live.get("description") or "").strip().lower()
