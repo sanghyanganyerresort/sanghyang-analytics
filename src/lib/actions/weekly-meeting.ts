@@ -8,6 +8,7 @@ import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { computeRange } from "@/lib/dashboard/range-data";
+import { clampIsoDate } from "@/lib/dashboard/filter-range";
 import { groupPurchases, type PurchaseGroup } from "@/lib/dashboard/purchase-groups";
 import { NO_FILE, type DateSpan, type RevenueSource } from "@/lib/dashboard/range-report";
 import { isDocCountOnlyVhpPurchase } from "@/lib/vhp-cloud/transform";
@@ -302,7 +303,10 @@ export async function getPresentationData(params: {
   const mode: PresentationPeriodMode = params.mode === "range" || params.mode === "month" ? params.mode : "day";
   const selected = allMeetings.find((m) => m.id === params.meetingId) ?? latest;
   const selectedMeetingId = selected?.id ?? "";
-  const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : (latest?.period_end.slice(0, 7) ?? "");
+  const month =
+    params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month)
+      ? params.month
+      : (latest?.period_end.slice(0, 7) ?? "");
 
   let startDate = latest?.period_start ?? "";
   let endDate = latest?.period_end ?? "";
@@ -310,8 +314,8 @@ export async function getPresentationData(params: {
     startDate = selected.period_start;
     endDate = selected.period_end;
   } else if (mode === "range") {
-    if (params.startDate && ISO_DATE.test(params.startDate)) startDate = params.startDate;
-    if (params.endDate && ISO_DATE.test(params.endDate)) endDate = params.endDate;
+    if (params.startDate && ISO_DATE.test(params.startDate)) startDate = clampIsoDate(params.startDate);
+    if (params.endDate && ISO_DATE.test(params.endDate)) endDate = clampIsoDate(params.endDate);
     if (endDate < startDate) [startDate, endDate] = [endDate, startDate];
   } else if (mode === "month" && month) {
     startDate = `${month}-01`;

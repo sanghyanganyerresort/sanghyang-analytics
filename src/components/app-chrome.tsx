@@ -7,14 +7,10 @@ import { signOut } from "@/lib/actions/auth";
 import { visibleNavItems } from "@/components/app-nav";
 import { Bars } from "@/components/ui/bars";
 import { cn } from "@/lib/utils";
+import { formatDisplayUsername } from "@/lib/auth/capabilities";
 import { TOPBAR_ACTIONS_ID } from "@/components/topbar-actions";
 
 const ROLE_LABEL: Record<string, string> = { admin: "Admin", manager: "Manager", staff: "Staff" };
-const DISPLAY_USERNAME: Record<string, string> = { gm: "GM", owner: "Owner" };
-
-function formatDisplayUsername(username: string): string {
-  return DISPLAY_USERNAME[username.trim().toLowerCase()] ?? username;
-}
 
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";

@@ -1,0 +1,211 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { buildExecutivePnl } from "@/lib/dashboard/executive-pnl";
+import { ExecutivePnlDashboard } from "./executive-pnl-dashboard";
+
+describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
+  it("menampilkan tepat 4 tab P&L (Ringkasan, Revenue, Profit, Cost) tanpa tab Purchase/Inventory atau peringatan RCV To GL", () => {
+    const pnl = buildExecutivePnl({
+      start: "2026-12-01",
+      end: "2026-12-07",
+      prevStart: "2026-11-01",
+      prevEnd: "2026-11-07",
+      pnlEntries: [
+        {
+          period_month: "2026-12",
+          entry_date: "2026-12-05",
+          source_kind: "gl_journal",
+          jtype: 5,
+          dept_no: 23,
+          dept_name: "D'BAR & LOUNGE",
+          fs_type: 9,
+          fibukonto: "62423022",
+          account_name: "BAR Music & Entertainment",
+          outlet_hint: "dragon_beach_club",
+          amount: 3_500_000,
+        },
+      ],
+      monthStatuses: [
+        {
+          period_month: "2026-12",
+          status: "live_provisional",
+          has_close_month: false,
+          has_out_to_gl: false,
+          has_jv_inv: false,
+          has_rcv_to_gl: false,
+          has_payroll: false,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-10-31",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-12-07",
+        },
+      ],
+      dailyRevenue: [
+        { date: "2026-12-05", outletId: "room", nettRevenue: 100_000_000, grossRevenue: 121_000_000 },
+        { date: "2026-12-05", outletId: "dbistro", nettRevenue: 20_000_000, grossRevenue: 24_200_000 },
+        { date: "2026-12-05", outletId: "dragon_beach_club", nettRevenue: 45_000_000, grossRevenue: 54_450_000 },
+        { date: "2026-12-05", outletId: "dbar_karaoke", nettRevenue: 35_000_000, grossRevenue: 42_350_000 },
+        { date: "2026-12-05", outletId: "sunset_grill", nettRevenue: 22_000_000, grossRevenue: 26_620_000 },
+        { date: "2026-12-05", outletId: "spa", nettRevenue: 5_000_000, grossRevenue: 6_050_000 },
+        { date: "2026-12-05", outletId: "watersport", nettRevenue: 3_000_000, grossRevenue: 3_630_000 },
+      ],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [{ date: "2026-12-05", division: "Beverage", amount: 30_000_000 }],
+      hasPnlTableData: true,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl,
+        subtitle: "Periode 1–7 Des 2026",
+        headerActions: null,
+        filter: null,
+      }),
+    );
+
+    // 4 tab eksekutif wajib hadir
+    expect(html).toContain(">Ringkasan<");
+    expect(html).toContain(">Revenue<");
+    expect(html).toContain(">Profit<");
+    expect(html).toContain(">Cost<");
+    // Tab Purchase / Inventory standar tidak muncul pada sidebar GM & Direksi
+    expect(html).not.toContain(">Purchase<");
+    expect(html).not.toContain(">Inventory<");
+    // Tanpa peringatan RCV To GL dan tanpa artefak "Rp -0"
+    expect(html).not.toContain("RCV To GL");
+    expect(html).not.toContain("Rp -0");
+    // Hirarki P&L papan tulis + outlet tambahan wajib hadir
+    expect(html).toContain("Dragon Beach Club");
+    expect(html).toContain("d&#x27;Bar &amp; Karaoke");
+    expect(html).toContain("Sunset Grill");
+    expect(html).toContain("Banquet");
+    expect(html).toContain("Room Service");
+    expect(html).toContain("Watersport");
+    expect(html).toContain("Sport, Recreation &amp; Souvenir");
+    expect(html).toContain("Laundry &amp; Lainnya");
+    // Toggle 1-klik Operasional Live vs Buku Besar VHP (GL) & Jembatan Rekonsiliasi hadir pada bulan terbuka
+    expect(html).toContain("Operasional Live");
+    expect(html).toContain("Buku Besar VHP (GL)");
+    expect(html).toContain("Rekonsiliasi ke Buku Besar VHP (GL Aktual Pra-Tutup Buku)");
+  });
+
+  it("menampilkan lencana 'Jurnal GL VHP' (bukan 'Live harian') ketika periode berstatus gl_with_inv", () => {
+    const pnl = buildExecutivePnl({
+      start: "2026-11-01",
+      end: "2026-11-30",
+      prevStart: "2026-10-01",
+      prevEnd: "2026-10-31",
+      pnlEntries: [
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 270_653_720 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 0, dept_no: 23, dept_name: "BAR", fs_type: 8, fibukonto: "53023002", account_name: "BAR Bev COGS", outlet_hint: null, amount: 181_247_966.07 },
+      ],
+      monthStatuses: [
+        {
+          period_month: "2026-11",
+          status: "gl_with_inv",
+          has_close_month: false,
+          has_out_to_gl: true,
+          has_jv_inv: true,
+          has_rcv_to_gl: true,
+          has_payroll: true,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-11-30",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-11-30",
+        },
+      ],
+      dailyRevenue: [{ date: "2026-11-30", outletId: "room", nettRevenue: 270_653_720, grossRevenue: 331_971_003 }],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl,
+        subtitle: "Periode 1–30 Nov 2026",
+        headerActions: null,
+        filter: null,
+      }),
+    );
+
+    expect(html).toContain(">Jurnal GL VHP<");
+    expect(html).not.toContain(">Live harian<");
+    // Tanpa provisi live pada periode Nov 2026, toggle no-op 'Operasional Live' tidak boleh menyesatkan di sebelah 'Jurnal GL VHP'
+    expect(html).not.toContain("Operasional Live");
+  });
+
+  it("menampilkan lencana hijau 'Jurnal GL VHP' (bukan 'Live harian') dan menyembunyikan toggle no-op pada rentang YTD gabungan closed_gl + gl_with_inv tanpa provisi", () => {
+    const pnl = buildExecutivePnl({
+      start: "2026-10-01",
+      end: "2026-11-30",
+      prevStart: "2026-08-01",
+      prevEnd: "2026-09-30",
+      pnlEntries: [
+        { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 250_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 270_000_000 },
+      ],
+      monthStatuses: [
+        {
+          period_month: "2026-10",
+          status: "closed_gl",
+          has_close_month: true,
+          has_out_to_gl: true,
+          has_jv_inv: true,
+          has_rcv_to_gl: true,
+          has_payroll: true,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-11-30",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-10-31",
+        },
+        {
+          period_month: "2026-11",
+          status: "gl_with_inv",
+          has_close_month: false,
+          has_out_to_gl: true,
+          has_jv_inv: true,
+          has_rcv_to_gl: true,
+          has_payroll: true,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-11-30",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-11-30",
+        },
+        {
+          period_month: "2026-12",
+          status: "live_provisional",
+          has_close_month: false,
+          has_out_to_gl: false,
+          has_jv_inv: false,
+          has_rcv_to_gl: false,
+          has_payroll: false,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-11-30",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-12-08",
+        },
+      ],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    expect(pnl.period.mode).toBe("mixed");
+    expect(pnl.hasProvisionalAdjustments).toBe(false);
+    const html = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl,
+        subtitle: "Periode 1 Okt–30 Nov 2026",
+        headerActions: null,
+        filter: null,
+      }),
+    );
+
+    expect(html).toContain(">Jurnal GL VHP<");
+    expect(html).not.toContain(">Live harian<");
+    expect(html).not.toContain("Operasional Live");
+  });
+});

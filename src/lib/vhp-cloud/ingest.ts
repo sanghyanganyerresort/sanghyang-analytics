@@ -9,8 +9,11 @@ import {
   computeFoTurnoverFingerprint,
   computeOperationalContentHash,
   computePayloadContentHash,
+  computePnlContentHash,
   computeReceivingContentHash,
   isMissingSyncStateTableError,
+  type PnlEntryInput,
+  type PnlStream,
   type VhpCloudIngestPayload,
 } from "./schema";
 import {
@@ -35,7 +38,8 @@ export type VhpStreamName =
   | "fo-journal"
   | "receiving"
   | "occupancy"
-  | "finance";
+  | "finance"
+  | "pnl";
 
 export type VhpCloudIngestResult =
   | {
@@ -48,6 +52,7 @@ export type VhpCloudIngestResult =
       idempotentHit: boolean;
       dryRun: boolean;
       meetingId: string | null;
+      pnlChanged?: boolean;
       replacedMeetings: number;
       streamsApplied: VhpStreamName[];
       counts: {
@@ -56,6 +61,7 @@ export type VhpCloudIngestResult =
         foSalesLines: number;
         purchaseLines: number;
         excludedFixedAssets: number;
+        pnlEntries?: number;
       };
       warnings: string[];
     }
@@ -505,6 +511,111 @@ async function postPhysicalReceivingToDailyInventory(
   return { posted: totalPosted, skippedSchemaNotReady: false };
 }
 
+async function persistPnlStream(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  pnl: PnlStream,
+): Promise<void> {
+  // 1. Upsert status tutup buku per bulan secara idempoten.
+  for (const ms of pnl.month_statuses) {
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_pnl_month_status (
+        property_id, period_month, status,
+        has_close_month, has_out_to_gl, has_jv_inv, has_rcv_to_gl, has_payroll,
+        accounting_close_date, inventory_gl_date, rcv_gl_date, data_through,
+        version, synced_at
+      )
+      VALUES (
+        ${propertyId}::uuid,
+        ${ms.period_month},
+        ${ms.status},
+        ${ms.has_close_month},
+        ${ms.has_out_to_gl},
+        ${ms.has_jv_inv},
+        ${ms.has_rcv_to_gl},
+        ${ms.has_payroll},
+        ${ms.accounting_close_date ?? null}::date,
+        ${ms.inventory_gl_date ?? null}::date,
+        ${ms.rcv_gl_date ?? null}::date,
+        ${ms.data_through ?? null}::date,
+        1,
+        now()
+      )
+      ON CONFLICT (property_id, period_month) DO UPDATE SET
+        status = EXCLUDED.status,
+        has_close_month = EXCLUDED.has_close_month,
+        has_out_to_gl = EXCLUDED.has_out_to_gl,
+        has_jv_inv = EXCLUDED.has_jv_inv,
+        has_rcv_to_gl = EXCLUDED.has_rcv_to_gl,
+        has_payroll = EXCLUDED.has_payroll,
+        accounting_close_date = EXCLUDED.accounting_close_date,
+        inventory_gl_date = EXCLUDED.inventory_gl_date,
+        rcv_gl_date = EXCLUDED.rcv_gl_date,
+        data_through = EXCLUDED.data_through,
+        version = public.vhp_pnl_month_status.version + 1,
+        synced_at = now()
+    `;
+  }
+
+  // 2. Ganti baris fakta secara penuh untuk setiap bulan yang dikirim (mencegah baris hantu bila semua voucher/stock-out
+  //    dibatalkan menjadi 0 baris), serta bersihkan stock_out/store_transfer lama pada bulan yang sudah tutup buku.
+  const replaceKeys = new Set<string>();
+  for (const e of pnl.entries) {
+    replaceKeys.add(`${e.period_month}|${e.source_kind}`);
+  }
+  for (const ms of pnl.month_statuses) {
+    if (ms.has_close_month) {
+      replaceKeys.add(`${ms.period_month}|closed_gl`);
+      replaceKeys.add(`${ms.period_month}|stock_out`);
+      replaceKeys.add(`${ms.period_month}|store_transfer`);
+    } else {
+      replaceKeys.add(`${ms.period_month}|gl_journal`);
+      replaceKeys.add(`${ms.period_month}|stock_out`);
+      replaceKeys.add(`${ms.period_month}|store_transfer`);
+    }
+  }
+  for (const key of replaceKeys) {
+    const [periodMonth, sourceKind] = key.split("|");
+    await tx.$executeRaw`
+      DELETE FROM public.vhp_pnl_entries
+      WHERE property_id = ${propertyId}::uuid
+        AND period_month = ${periodMonth}
+        AND source_kind = ${sourceKind}
+    `;
+  }
+
+  // 3. Sisipkan baris P&L terbaru secara chunked.
+  const rows: PnlEntryInput[] = pnl.entries;
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+    const batch = rows.slice(i, i + INSERT_CHUNK);
+    const values = batch.map(
+      (r) =>
+        Prisma.sql`(
+          ${propertyId}::uuid,
+          ${r.period_month},
+          ${r.entry_date}::date,
+          ${r.source_kind},
+          ${r.jtype}::integer,
+          ${r.dept_no}::integer,
+          ${r.dept_name},
+          ${r.fs_type}::integer,
+          ${r.fibukonto},
+          ${r.account_name},
+          ${r.outlet_hint ?? null},
+          ${r.amount}::numeric,
+          now()
+        )`,
+    );
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_pnl_entries (
+        property_id, period_month, entry_date, source_kind, jtype,
+        dept_no, dept_name, fs_type, fibukonto, account_name, outlet_hint, amount, synced_at
+      )
+      VALUES ${Prisma.join(values)}
+    `;
+  }
+}
+
 async function upsertSyncStateRow(
   tx: Prisma.TransactionClient,
   input: {
@@ -589,9 +700,12 @@ async function upsertSyncStateRow(
   const prevPeriodEnd = row?.period_end ? row.period_end.slice(0, 10) : null;
   const prevBusinessDate = row?.business_date ? row.business_date.slice(0, 10) : null;
   const prevError = row?.error ?? null;
-  const isHistoricalBackfill = Boolean(
-    input.forceHistoricalBackfill || (prevPeriodEnd && input.periodEnd && input.periodEnd < prevPeriodEnd),
-  );
+  const isOlderPeriod = Boolean(prevPeriodEnd && input.periodEnd && input.periodEnd < prevPeriodEnd);
+  // Stream pnl selalu membawa snapshot penuh tahun fiskal + bulan terbuka (forceHistoricalBackfill === false),
+  // sehingga content_hash dan summary wajib tetap diperbarui tanpa memundurkan period_start/period_end head aktif.
+  const isHistoricalBackfill =
+    input.forceHistoricalBackfill === false ? false : Boolean(input.forceHistoricalBackfill || isOlderPeriod);
+  const preserveHeadPeriod = isHistoricalBackfill || isOlderPeriod;
   const nextBusinessDate =
     input.businessDate && prevBusinessDate
       ? input.businessDate > prevBusinessDate
@@ -600,8 +714,8 @@ async function upsertSyncStateRow(
       : input.businessDate ?? prevBusinessDate;
 
   const effectiveStatus = isHistoricalBackfill ? (row?.status ?? input.status) : input.status;
-  const effectivePeriodStart = isHistoricalBackfill ? prevPeriodStart : input.periodStart;
-  const effectivePeriodEnd = isHistoricalBackfill ? prevPeriodEnd : input.periodEnd;
+  const effectivePeriodStart = preserveHeadPeriod ? prevPeriodStart : input.periodStart;
+  const effectivePeriodEnd = preserveHeadPeriod ? prevPeriodEnd : input.periodEnd;
   const effectiveContentHash = isHistoricalBackfill ? (row?.content_hash ?? input.contentHash) : input.contentHash;
   const existingSummary = row?.summary && typeof row.summary === "object" ? row.summary : {};
   const existingBackfill =
@@ -690,6 +804,7 @@ export async function ingestVhpCloudPayload(
   const contentHash = computePayloadContentHash(payload);
   const operationalHash = computeOperationalContentHash(payload);
   const receivingHash = computeReceivingContentHash(payload);
+  const pnlHash = computePnlContentHash(payload);
   const foFingerprint = payload.streams.fo_turnover
     ? computeFoTurnoverFingerprint(payload.streams.fo_turnover)
     : null;
@@ -744,6 +859,7 @@ export async function ingestVhpCloudPayload(
 
   if (streams.occupancy) streamsApplied.push("occupancy");
   if (streams.finance) streamsApplied.push("finance");
+  if (streams.pnl) streamsApplied.push("pnl");
 
   const hasOperationalData = Boolean(
     foParsed ||
@@ -840,6 +956,7 @@ export async function ingestVhpCloudPayload(
     foSalesLines: foJournalTransformed?.salesLines.length ?? 0,
     purchaseLines: receivingTransformed?.purchaseRows.length ?? 0,
     excludedFixedAssets: receivingTransformed?.excludedFixedAssets ?? 0,
+    ...(streams.pnl ? { pnlEntries: streams.pnl.entries.length } : {}),
   };
 
   if (payload.dry_run) {
@@ -1443,7 +1560,21 @@ export async function ingestVhpCloudPayload(
           }
         }
 
-        // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy & finance bebas PII)
+        let pnlChanged = false;
+        if (streams.pnl && pnlHash) {
+          const prevPnlState = await tx.$queryRaw<{ content_hash: string | null }[]>`
+            SELECT content_hash
+            FROM public.vhp_cloud_sync_state
+            WHERE property_id = ${propertyId}::uuid AND stream = 'pnl'
+          `;
+          const prevPnlHash = prevPnlState[0]?.content_hash ?? null;
+          if (prevPnlHash !== pnlHash) {
+            await persistPnlStream(tx, propertyId, streams.pnl);
+            pnlChanged = true;
+          }
+        }
+
+        // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy, finance & pnl bebas PII)
         const streamSummaries: Array<{
           stream: VhpStreamName;
           status: "ok" | "partial";
@@ -1534,6 +1665,22 @@ export async function ingestVhpCloudPayload(
             },
           });
         }
+        if (streams.pnl) {
+          streamSummaries.push({
+            stream: "pnl",
+            status: "ok",
+            summary: {
+              pii_masked: true,
+              business_date: streams.pnl.business_date,
+              closing_dates: streams.pnl.closing_dates ?? null,
+              closed_months: streams.pnl.summary?.closed_months ?? [],
+              unclosed_months: streams.pnl.summary?.unclosed_months ?? [],
+              total_entries: streams.pnl.entries.length,
+              month_status_count: streams.pnl.month_statuses.length,
+              ...(pnlHash ? { pnl_hash: pnlHash } : {}),
+            },
+          });
+        }
 
         const effectiveStatus: "ok" | "partial" = warnings.length > 0 ? "partial" : "ok";
         let anyStreamStateChanged = false;
@@ -1545,11 +1692,12 @@ export async function ingestVhpCloudPayload(
             businessDate: payload.business_date ?? null,
             periodStart,
             periodEnd,
-            contentHash,
-            changed: meetingId !== null ? true : undefined,
+            contentHash: item.stream === "pnl" && pnlHash ? pnlHash : contentHash,
+            changed: item.stream === "pnl" ? pnlChanged : meetingId !== null ? true : undefined,
             summary: item.summary,
             error: null,
-            forceHistoricalBackfill: isHistoricalPeriod,
+            // Stream pnl selalu mencakup snapshot penuh tahun fiskal aktif + bulan terbuka, bukan backfill satu bulan lama.
+            forceHistoricalBackfill: item.stream === "pnl" ? false : isHistoricalPeriod ? true : undefined,
           });
           if (streamRes.ok && streamRes.stateChanged) {
             anyStreamStateChanged = true;
@@ -1588,7 +1736,7 @@ export async function ingestVhpCloudPayload(
         // No-op sejati: 0 mutasi tabel weekly_*, 0 perubahan ringkasan aktif stream (termasuk smart-pulse
         // dengan subset stream lebih kecil maupun backfill historis yang hanya memperbarui last_backfill),
         // serta 0 perubahan status/tanggal/warning pada baris 'all'.
-        const isNoOp = meetingId === null && dailyInventoryPosted === 0 && !anyStreamStateChanged && !allHeaderChanged;
+        const isNoOp = meetingId === null && dailyInventoryPosted === 0 && !pnlChanged && !anyStreamStateChanged && !allHeaderChanged;
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
         const effectiveReceivingHash = streams.receiving !== undefined ? receivingHash : prevReceivingHash;
@@ -1659,6 +1807,7 @@ export async function ingestVhpCloudPayload(
           idempotentHit: isNoOp,
           dryRun: false,
           meetingId,
+          pnlChanged,
           replacedMeetings,
           streamsApplied,
           counts,

@@ -63,17 +63,19 @@ test("Migrasi 0104 RLS & RPC: akun gm dan owner bebas baca seluruh modul termasu
 
   // 1. Helper SQL _is_readonly_user dan _can_mutate_operational_data
   const helperFlags = await db.$queryRaw<
-    { gm_ro: boolean; owner_ro: boolean; farras_ro: boolean; gm_mut: boolean; farras_mut: boolean }[]
+    { gm_ro: boolean; owner_ro: boolean; direksi_ro: boolean; farras_ro: boolean; gm_mut: boolean; farras_mut: boolean }[]
   >`
     SELECT
       public._is_readonly_user('GM') AS gm_ro,
       public._is_readonly_user('Owner') AS owner_ro,
+      public._is_readonly_user('Direksi') AS direksi_ro,
       public._is_readonly_user('farras') AS farras_ro,
       public._can_mutate_operational_data('gm') AS gm_mut,
       public._can_mutate_operational_data('farras') AS farras_mut
   `;
   assert.equal(helperFlags[0].gm_ro, true);
   assert.equal(helperFlags[0].owner_ro, true);
+  assert.equal(helperFlags[0].direksi_ro, true);
   assert.equal(helperFlags[0].farras_ro, false);
   assert.equal(helperFlags[0].gm_mut, false);
   assert.equal(helperFlags[0].farras_mut, true);

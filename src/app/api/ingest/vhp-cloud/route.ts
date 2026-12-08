@@ -148,7 +148,7 @@ export async function POST(request: NextRequest) {
   // Invalidasi penuh (14 tag + 6 rute) hanya bila data operasional weekly_* berubah (meetingId !== null);
   // perubahan status/okupansi non-operasional cukup menyegarkan tag bedah sync-state + Knowledge Graph.
   if (!result.dryRun && !result.idempotentHit) {
-    if (result.meetingId !== null) {
+    if (result.meetingId !== null || result.pnlChanged) {
       invalidateTags(INVALIDATION_GROUPS.forVhpMutation(result.propertyId));
       clearKnowledgeGraphGroundingMemo();
       revalidatePath("/");

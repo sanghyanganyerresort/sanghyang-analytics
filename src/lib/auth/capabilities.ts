@@ -35,7 +35,19 @@ const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = ["devita"] as const;
  * tetapi dilarang melakukan mutasi apa pun (UI, Server Actions, API, maupun DB RLS/RPC).
  * Dapat dikonfigurasi lewat env `READ_ONLY_USERNAMES` (dipisah koma) bila diperlukan.
  */
-const DEFAULT_READ_ONLY_USERNAMES = ["gm", "owner"] as const;
+const DEFAULT_READ_ONLY_USERNAMES = ["gm", "owner", "direksi"] as const;
+
+const DISPLAY_USERNAME_MAP: Record<string, string> = {
+  gm: "GM",
+  owner: "Direksi",
+  direksi: "Direksi",
+};
+
+/** Mengubah username internal menjadi label tampilan standar (mis. `owner` -> `Direksi`, `gm` -> `GM`). */
+export function formatDisplayUsername(username: string): string {
+  const key = username.trim().toLowerCase();
+  return DISPLAY_USERNAME_MAP[key] ?? username;
+}
 
 /** Rute halaman yang tertutup bagi akun baca-saja (Pengaturan & formulir buat WO/RAB). */
 const READ_ONLY_BLOCKED_PREFIXES = ["/pengaturan", "/engineering/baru"] as const;
@@ -142,8 +154,10 @@ const RESTRICTED_QUERY_TABS: ReadonlySet<string> = new Set([
 export interface UserCapabilities {
   /** Username ternormalisasi (string kosong bila tidak dikenali). */
   username: string;
-  /** True bila akun bersifat baca-saja penuh (GM / Owner): tidak boleh mengubah data maupun membuka Pengaturan. */
+  /** True bila akun bersifat baca-saja penuh (GM / Direksi): tidak boleh mengubah data maupun membuka Pengaturan. */
   isReadOnly: boolean;
+  /** True bila akun menampilkan Dashboard P&L eksekutif khusus GM & Direksi (tab Ringkasan, Revenue, Profit, Cost). */
+  isExecutivePnlDashboard: boolean;
   /** True bila akun boleh melakukan mutasi data (false saat kosong atau akun read-only). */
   canMutate: boolean;
   /** True bila akun berpotensi membuka halaman Pengaturan (tetap butuh role admin di DB). */
@@ -207,6 +221,7 @@ export function getUserCapabilities(
     return {
       username: "",
       isReadOnly: false,
+      isExecutivePnlDashboard: false,
       canMutate: false,
       canAccessSettings: false,
       canAccessRestrictedMarketing: false,
@@ -242,6 +257,7 @@ export function getUserCapabilities(
   return {
     username,
     isReadOnly: readOnly,
+    isExecutivePnlDashboard: readOnly,
     canMutate: !readOnly,
     canAccessSettings: !dataSheetsOnly && !readOnly,
     canAccessRestrictedMarketing: !dataSheetsOnly && (fullAccess || marketingFullAccess || readOnly),
@@ -258,6 +274,13 @@ export function isReadOnlyUser(
   env?: Record<string, string | undefined>,
 ): boolean {
   return getUserCapabilities(identifier, env).isReadOnly;
+}
+
+export function isExecutivePnlUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).isExecutivePnlDashboard;
 }
 
 export function canMutateAppData(

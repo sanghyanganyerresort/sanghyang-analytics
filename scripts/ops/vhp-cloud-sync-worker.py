@@ -46,13 +46,14 @@ from vhp_linux.cloud_client import (  # noqa: E402
     fetch_cloud_fo_journal,
     fetch_cloud_fo_turnover,
     fetch_cloud_occupancy_snapshot,
+    fetch_cloud_pnl_snapshot,
     fetch_cloud_pos_journal,
     fetch_cloud_receiving_gl,
 )
 from vhp_linux.config import load_settings  # noqa: E402
 from vhp_linux.db import bootstrap_from_windows_vhp, connect_db  # noqa: E402
 
-VALID_STREAMS = ("fo-turnover", "pos-journal", "fo-journal", "receiving", "occupancy", "finance")
+VALID_STREAMS = ("fo-turnover", "pos-journal", "fo-journal", "receiving", "occupancy", "finance", "pnl")
 _STOP_REQUESTED = False
 _T = TypeVar("_T")
 
@@ -417,6 +418,78 @@ def _sanitize_finance(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sanitize_response_for_log(resp_body: dict[str, Any]) -> dict[str, Any]:
+    """Menyaring peringatan teks bebas dari respons API agar nominal rupiah tidak pernah tercetak ke log publik CI."""
+    if not isinstance(resp_body, dict):
+        return {}
+    clean = dict(resp_body)
+    raw_warn = clean.pop("warnings", None)
+    if isinstance(raw_warn, list):
+        clean["warnings_count"] = len(raw_warn)
+    return clean
+
+
+def _sanitize_pnl(raw: dict[str, Any]) -> dict[str, Any]:
+    """Menyusun payload P&L bebas PII (Closed GL tahunan + GL harian + stock-out + transfer gudang)."""
+    entries = []
+    for e in raw.get("entries", []):
+        entries.append(
+            {
+                "period_month": str(e.get("period_month") or ""),
+                "entry_date": str(e.get("entry_date") or ""),
+                "source_kind": str(e.get("source_kind") or "gl_journal"),
+                "jtype": int(e.get("jtype") if e.get("jtype") is not None else -1),
+                "dept_no": int(e.get("dept_no") or 0),
+                "dept_name": str(e.get("dept_name") or "").strip(),
+                "fs_type": int(e.get("fs_type") or 9),
+                "fibukonto": str(e.get("fibukonto") or "").strip(),
+                "account_name": str(e.get("account_name") or "").strip(),
+                "outlet_hint": str(e["outlet_hint"]).strip() if e.get("outlet_hint") else None,
+                "amount": round(float(e.get("amount") or 0.0), 2),
+            }
+        )
+    statuses = []
+    for ms in raw.get("month_statuses", []):
+        statuses.append(
+            {
+                "period_month": str(ms.get("period_month") or ""),
+                "status": str(ms.get("status") or "live_provisional"),
+                "has_close_month": bool(ms.get("has_close_month")),
+                "has_out_to_gl": bool(ms.get("has_out_to_gl")),
+                "has_jv_inv": bool(ms.get("has_jv_inv")),
+                "has_rcv_to_gl": bool(ms.get("has_rcv_to_gl")),
+                "has_payroll": bool(ms.get("has_payroll")),
+                "accounting_close_date": ms.get("accounting_close_date") or None,
+                "inventory_gl_date": ms.get("inventory_gl_date") or None,
+                "rcv_gl_date": ms.get("rcv_gl_date") or None,
+                "data_through": ms.get("data_through") or None,
+            }
+        )
+    s = raw.get("summary") or {}
+    out: dict[str, Any] = {
+        "pii_masked": True,
+        "business_date": str(raw.get("business_date") or ""),
+        "closing_dates": raw.get("closing_dates") or {},
+        "month_statuses": statuses,
+        "entries": entries,
+        "summary": {
+            "closed_months": [str(m) for m in (s.get("closed_months") or [])],
+            "unclosed_months": [str(m) for m in (s.get("unclosed_months") or [])],
+            "closed_gl_rows": int(s.get("closed_gl_rows") or 0),
+            "daily_gl_rows": int(s.get("daily_gl_rows") or 0),
+            "stock_out_rows": int(s.get("stock_out_rows") or 0),
+            "store_transfer_rows": int(s.get("store_transfer_rows") or 0),
+            "total_entries": len(entries),
+            "gl_headers_scanned": int(s.get("gl_headers_scanned") or 0),
+        },
+    }
+    if raw.get("date_from"):
+        out["date_from"] = str(raw["date_from"])
+    if raw.get("date_to"):
+        out["date_to"] = str(raw["date_to"])
+    return out
+
+
 def fetch_chunk_payload(
     conn: Any,
     settings: Any,
@@ -523,6 +596,14 @@ def fetch_chunk_payload(
             retries=cloud_retries,
         )
         payload_streams["finance"] = _sanitize_finance(fin_raw)
+
+    if "pnl" in streams:
+        pnl_raw = _call_with_cloud_retry(
+            "pnl",
+            lambda: fetch_cloud_pnl_snapshot(conn, settings, date_from=period_start, date_to=effective_end),
+            retries=cloud_retries,
+        )
+        payload_streams["pnl"] = _sanitize_pnl(pnl_raw)
 
     payload: dict[str, Any] = {
         "source": "vhp_cloud_readonly",
@@ -814,13 +895,13 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         for idx, (c_start, c_end) in enumerate(chunks):
             is_last_chunk = idx == len(chunks) - 1
             if smart_pulse_only:
-                chunk_streams = [s for s in requested_streams if s in ("occupancy", "receiving", "finance")]
+                chunk_streams = [s for s in requested_streams if s in ("occupancy", "receiving", "finance", "pnl")]
                 if not chunk_streams:
                     chunk_streams = ["occupancy"]
             else:
-                # Stream occupancy & finance hanya ditarik pada potongan terakhir agar hemat panggilan AppServer.
+                # Stream occupancy, finance & pnl hanya ditarik pada potongan terakhir agar hemat panggilan AppServer.
                 chunk_streams = [
-                    s for s in requested_streams if is_last_chunk or s not in ("occupancy", "finance")
+                    s for s in requested_streams if is_last_chunk or s not in ("occupancy", "finance", "pnl")
                 ]
 
             payload = fetch_chunk_payload(
@@ -854,6 +935,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 "receiving_source": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
                 "receiving_gl_posted": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
                 "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
+                "pnl_entries": len((payload["streams"].get("pnl") or {}).get("entries", [])),
             }
 
             if args.dry_run:
@@ -871,7 +953,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 no_proxy=args.no_proxy,
             )
             summary_row["http_status"] = status_code
-            summary_row["response"] = resp_body
+            summary_row["response"] = _sanitize_response_for_log(resp_body)
             results.append(summary_row)
             if status_code != 200 or not resp_body.get("ok"):
                 raise RuntimeError(
@@ -952,7 +1034,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         "receiving_source": ((prev_payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
                         "receiving_gl_posted": ((prev_payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
                         "http_status": p_code,
-                        "response": p_body,
+                        "response": _sanitize_response_for_log(p_body),
                     }
                 )
                 if p_code != 200 or not p_body.get("ok"):
@@ -974,8 +1056,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--date-to", default=None, help="Tanggal akhir YYYY-MM-DD (bawaan: Night Audit terakhir di Cloud).")
     p.add_argument(
         "--streams",
-        default="fo-turnover,pos-journal,fo-journal,receiving,occupancy",
-        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance).",
+        default="fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl",
+        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl).",
     )
     p.add_argument("--chunk-by-month", action="store_true", help="Pecah rentang lintas bulan menjadi per bulan kalender.")
     p.add_argument("--skip-enrichment", action="store_true", help="Lewati pengayaan kategori POS & segmen F/O.")

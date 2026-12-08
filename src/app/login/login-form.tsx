@@ -4,12 +4,11 @@ import { ChevronDown, CircleAlert, Eye, EyeOff } from "lucide-react";
 import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { signIn } from "@/lib/actions/auth";
+import { formatDisplayUsername } from "@/lib/auth/capabilities";
 import styles from "./login.module.css";
 
-const DISPLAY_USERNAME: Record<string, string> = { gm: "GM", owner: "Owner" };
-
 function formatLoginUsername(username: string): string {
-  return DISPLAY_USERNAME[username.trim().toLowerCase()] ?? username;
+  return formatDisplayUsername(username);
 }
 
 export function LoginForm({ usernames }: { usernames: string[] }) {

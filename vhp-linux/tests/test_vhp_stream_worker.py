@@ -713,6 +713,18 @@ def test_worker_jan15_detects_december_vhp_adjustment_and_triggers_full_reconcil
             "summary": {"total_rooms_registered": 80, "sleeping_rooms": 61, "room_categories": 8, "active_reservations": 10, "in_house": 5, "reserved_future": 5},
         },
     )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_pnl_snapshot",
+        lambda _c, _s, **_kw: {
+            "pii_masked": True,
+            "business_date": "2027-01-15",
+            "closing_dates": {},
+            "month_statuses": [],
+            "entries": [],
+            "summary": {"closed_months": [], "unclosed_months": [], "total_entries": 0},
+        },
+    )
 
     monkeypatch.setenv("VHP_INGEST_SECRET", "test-secret-123456")
     args = worker.build_arg_parser().parse_args(
@@ -721,6 +733,7 @@ def test_worker_jan15_detects_december_vhp_adjustment_and_triggers_full_reconcil
     results = worker.run_sync_cycle(args)
     assert len(results) == 2
     assert results[0]["mode"] == "smart_pulse"
+    assert "pnl" in results[0]["streams"]
     assert results[1]["mode"] == "prev_month_full_reconcile"
     assert results[1]["period_start"] == "2026-12-01"
     assert results[1]["period_end"] == "2026-12-31"
@@ -801,6 +814,18 @@ def test_worker_jan15_unchanged_december_fo_uses_lightweight_receiving_only(monk
             "pii_masked": True,
             "business_date": "2027-01-15",
             "summary": {"total_rooms_registered": 80, "sleeping_rooms": 61, "room_categories": 8, "active_reservations": 10, "in_house": 5, "reserved_future": 5},
+        },
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_pnl_snapshot",
+        lambda _c, _s, **_kw: {
+            "pii_masked": True,
+            "business_date": "2027-01-15",
+            "closing_dates": {},
+            "month_statuses": [],
+            "entries": [],
+            "summary": {"closed_months": [], "unclosed_months": [], "total_entries": 0},
         },
     )
 

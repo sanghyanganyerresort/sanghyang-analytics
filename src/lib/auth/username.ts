@@ -12,11 +12,16 @@ const EMAIL_BY_USERNAME: Record<string, string> = {
   demon: "demon@gmail.com",
 };
 
+/** Alias login satu arah agar ketikan `direksi` langsung masuk ke akun `owner@sanghyang-analytics.local`. */
+const LOGIN_ALIAS_TO_EMAIL: Record<string, string> = {
+  direksi: "owner@sanghyang-analytics.local",
+};
+
 const FALLBACK_DOMAIN = "sanghyang-analytics.local";
 
 export function usernameToEmail(username: string): string {
   const key = username.trim().toLowerCase();
-  return EMAIL_BY_USERNAME[key] ?? `${key}@${FALLBACK_DOMAIN}`;
+  return EMAIL_BY_USERNAME[key] ?? LOGIN_ALIAS_TO_EMAIL[key] ?? `${key}@${FALLBACK_DOMAIN}`;
 }
 
 /** True for accounts that belong to this app (convention domain or explicitly mapped). */

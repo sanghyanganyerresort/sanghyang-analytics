@@ -70,7 +70,12 @@ CASE_TYPE_SAFETY_NOTES: dict[str, str] = {
 # Prosedur laporan baca-saja non-read-* yang telah diaudit penuh dari biner r-code OpenEdge 10.2B
 # (seluruh tabel DB berflag NO-LOCK 0x300 / after5=0x0, 0 blok transaksi, 0 opcode DELETE/ASSIGN,
 # 0 subcall, 0 INPUT TEMP-TABLE) dan ditegakkan identik di Python serta Java.
-EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset({"stock-inlistbl.p"})
+EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset({
+    "stock-inlistbl.p",
+    "stock-outlist-btn-gobl.p",
+    "stock-translist-btn-gobl.p",
+    "dump-gl-acctbl.p",
+})
 
 EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
     "stock-inlistbl.p": {
@@ -100,6 +105,107 @@ EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
                 {"name": "sNote", "type": "CHARACTER", "extent": 0},
                 {"name": "iMark", "type": "INTEGER", "extent": 0},
                 {"name": "ID", "type": "CHARACTER", "extent": 0},
+            ]
+        },
+    },
+    "stock-outlist-btn-gobl.p": {
+        "domain": "Inventory & Costing",
+        "sync_target": "inv_outgoing_cost",
+        "params": [
+            {"name": "trans-code", "mode": "INPUT", "type": "CHARACTER", "default": ""},
+            {"name": "from-grp", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "mi-alloc", "mode": "INPUT", "type": "LOGICAL", "default": False},
+            {"name": "mi-article", "mode": "INPUT", "type": "LOGICAL", "default": False},
+            {"name": "mi-docu", "mode": "INPUT", "type": "LOGICAL", "default": False},
+            {"name": "mi-date", "mode": "INPUT", "type": "LOGICAL", "default": False},
+            {"name": "mattype", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "from-lager", "mode": "INPUT", "type": "INTEGER", "default": 1},
+            {"name": "to-lager", "mode": "INPUT", "type": "INTEGER", "default": 999},
+            {"name": "from-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "to-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "from-art", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-art", "mode": "INPUT", "type": "INTEGER", "default": 999999999},
+            {"name": "show-price", "mode": "INPUT", "type": "LOGICAL", "default": True},
+            {"name": "cost-acct", "mode": "INPUT", "type": "CHARACTER", "default": ""},
+            {"name": "deptNo", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "it-exist", "mode": "OUTPUT", "type": "LOGICAL"},
+            {"name": "tot-anz", "mode": "OUTPUT", "type": "DECIMAL"},
+            {"name": "tot-amount", "mode": "OUTPUT", "type": "DECIMAL"},
+            {"name": "str-list", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "str-list"},
+        ],
+        "tt_columns": {
+            "str-list": [
+                {"name": "billdate", "type": "DATE", "extent": 0},
+                {"name": "fibu", "type": "CHARACTER", "extent": 0},
+                {"name": "other-fibu", "type": "LOGICAL", "extent": 0},
+                {"name": "op-recid", "type": "INTEGER", "extent": 0},
+                {"name": "lscheinnr", "type": "CHARACTER", "extent": 0},
+                {"name": "s", "type": "CHARACTER", "extent": 0},
+                {"name": "ID", "type": "CHARACTER", "extent": 0},
+            ]
+        },
+    },
+    "stock-translist-btn-gobl.p": {
+        "domain": "Inventory & Costing",
+        "sync_target": "inv_store_transfers",
+        "params": [
+            {"name": "main-grp", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "sorttype", "mode": "INPUT", "type": "INTEGER", "default": 1},
+            {"name": "mattype", "mode": "INPUT", "type": "INTEGER", "default": 1},
+            {"name": "from-lager", "mode": "INPUT", "type": "INTEGER", "default": 1},
+            {"name": "to-lager", "mode": "INPUT", "type": "INTEGER", "default": 99},
+            {"name": "from-art", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-art", "mode": "INPUT", "type": "INTEGER", "default": 999999999},
+            {"name": "from-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "to-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "t-list", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "t-list"},
+        ],
+        "tt_columns": {
+            "t-list": [
+                {"name": "nr", "type": "INTEGER", "extent": 0},
+                {"name": "f-lager", "type": "INTEGER", "extent": 0},
+                {"name": "t-lager", "type": "INTEGER", "extent": 0},
+                {"name": "f-bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "t-bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "artnr", "type": "CHARACTER", "extent": 0},
+                {"name": "subgr", "type": "INTEGER", "extent": 0},
+                {"name": "sub-bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "qty", "type": "DECIMAL", "extent": 0},
+                {"name": "val", "type": "DECIMAL", "extent": 0},
+                {"name": "t-qty", "type": "DECIMAL", "extent": 0},
+                {"name": "t-val", "type": "DECIMAL", "extent": 0},
+            ]
+        },
+    },
+    "dump-gl-acctbl.p": {
+        "domain": "General Ledger & P&L",
+        "sync_target": "gl_accounts_full",
+        "params": [
+            {"name": "t-gl-acct", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "gl-acct"},
+        ],
+        "tt_columns": {
+            "t-gl-acct": [
+                {"name": "fibukonto", "type": "CHARACTER", "extent": 0},
+                {"name": "main-nr", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "b-flag", "type": "LOGICAL", "extent": 0},
+                {"name": "acc-type", "type": "INTEGER", "extent": 0},
+                {"name": "bemerk", "type": "CHARACTER", "extent": 0},
+                {"name": "actual", "type": "DECIMAL", "extent": 12},
+                {"name": "modifiable", "type": "LOGICAL", "extent": 0},
+                {"name": "fs-type", "type": "INTEGER", "extent": 0},
+                {"name": "last-yr", "type": "DECIMAL", "extent": 12},
+                {"name": "budget", "type": "DECIMAL", "extent": 12},
+                {"name": "deptnr", "type": "INTEGER", "extent": 0},
+                {"name": "activeflag", "type": "LOGICAL", "extent": 0},
+                {"name": "userinit", "type": "CHARACTER", "extent": 0},
+                {"name": "chginit", "type": "CHARACTER", "extent": 0},
+                {"name": "c-date", "type": "DATE", "extent": 0},
+                {"name": "m-date", "type": "DATE", "extent": 0},
+                {"name": "ly-budget", "type": "DECIMAL", "extent": 12},
+                {"name": "debit", "type": "DECIMAL", "extent": 12},
+                {"name": "credit", "type": "DECIMAL", "extent": 12},
             ]
         },
     },

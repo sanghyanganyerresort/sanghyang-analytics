@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { setEngUserAccess, type EngActionResult } from "@/lib/actions/engineering";
-import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { formatDisplayUsername, isReadOnlyUser } from "@/lib/auth/capabilities";
 import type { EngAccessRow } from "@/lib/engineering/queries";
 
 type Flags = { canCreateWo: boolean; canEngineer: boolean; canView: boolean };
@@ -14,6 +14,7 @@ const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
 ];
 
 function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
+  const displayName = formatDisplayUsername(username);
   const isReadOnly = isReadOnlyUser(username);
   const effectiveAdmin = isAdmin && !isReadOnly;
   const effective = (f: Flags): Flags => ({ ...f, canView: effectiveAdmin || f.canView || f.canCreateWo || f.canEngineer });
@@ -33,7 +34,7 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
   return (
     <tr className="border-b border-slate-100 last:border-0">
       <td className="px-3 py-2.5 font-medium text-slate-900">
-        {username}
+        {displayName}
         {isReadOnly ? (
           <span className="ml-2 text-sm font-normal text-slate-500">Read-only (Lihat progres)</span>
         ) : effectiveAdmin ? (
@@ -59,7 +60,7 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
           <td key={c.key} className="px-3 py-2.5 text-center">
             <input
               type="checkbox"
-              aria-label={`${c.label} untuk ${username}`}
+              aria-label={`${c.label} untuk ${displayName}`}
               title={title}
               checked={checked}
               disabled={disabled}

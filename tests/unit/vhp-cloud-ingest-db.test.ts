@@ -1435,3 +1435,98 @@ test("produksi first-run smart_pulse: saat manual Des 1-2 dan VHP Des 1-7 tanpa 
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }
 });
+
+test("ingestVhpCloudPayload stream pnl: tetap memperbarui content_hash dan idempoten saat period_end lebih lama dari head aktif (tanpa memundurkan period_end)", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP belum terpasang di DB uji Prisma-only.");
+    return;
+  }
+  const hasPnl = await db.$queryRaw<{ ok: boolean }[]>`
+    SELECT (to_regclass('public.vhp_pnl_entries') IS NOT NULL AND to_regclass('public.vhp_pnl_month_status') IS NOT NULL) AS ok
+  `;
+  if (!hasPnl[0]?.ok) {
+    t.skip("Tabel vhp_pnl_entries (migrasi 0108) belum terpasang.");
+    return;
+  }
+
+  const code = `TEST-PNL-HASH-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_pnl_hash__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  try {
+    // 1. Sinkronisasi awal P&L dengan period_end = 2026-12-07
+    const initialPnl = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-07",
+      business_date: "2026-12-08",
+      fetched_at: "2026-12-08T10:00:00Z",
+      streams: {
+        pnl: {
+          pii_masked: true,
+          business_date: "2026-12-08",
+          month_statuses: [
+            { period_month: "2026-11", status: "live_provisional", has_close_month: false, has_out_to_gl: false, has_jv_inv: false, has_rcv_to_gl: true, has_payroll: true, accounting_close_date: "2026-10-31", inventory_gl_date: "2026-10-31", rcv_gl_date: "2026-11-30", data_through: "2026-11-30" },
+          ],
+          entries: [
+            { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FRONT OFFICE", fs_type: 7, fibukonto: "40011001", account_name: "Room Revenue", outlet_hint: null, amount: 270_653_720 },
+          ],
+        },
+      },
+    });
+    const r1 = await ingestVhpCloudPayload(initialPnl, propertyId, db);
+    assert.equal(r1.ok, true);
+    if (!r1.ok) return;
+    assert.equal(r1.pnlChanged, true);
+
+    // 2. Sinkronisasi ulang P&L yang membawa period_end lebih lama (2026-11-30 < 2026-12-07) dengan data baru (status gl_with_inv)
+    const updatedNovPnl = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-08",
+      fetched_at: "2026-12-08T16:00:00Z",
+      streams: {
+        pnl: {
+          pii_masked: true,
+          business_date: "2026-12-08",
+          month_statuses: [
+            { period_month: "2026-11", status: "gl_with_inv", has_close_month: false, has_out_to_gl: true, has_jv_inv: true, has_rcv_to_gl: true, has_payroll: true, accounting_close_date: "2026-10-31", inventory_gl_date: "2026-11-30", rcv_gl_date: "2026-11-30", data_through: "2026-11-30" },
+          ],
+          entries: [
+            { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FRONT OFFICE", fs_type: 7, fibukonto: "40011001", account_name: "Room Revenue", outlet_hint: null, amount: 270_653_720 },
+            { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 0, dept_no: 23, dept_name: "D'BAR & LOUNGE", fs_type: 8, fibukonto: "53023002", account_name: "BAR Bev COGS", outlet_hint: null, amount: 181_247_966.07 },
+          ],
+        },
+      },
+    });
+    const r2 = await ingestVhpCloudPayload(updatedNovPnl, propertyId, db);
+    assert.equal(r2.ok, true);
+    if (!r2.ok) return;
+    assert.equal(r2.pnlChanged, true);
+
+    // period_end head aktif tidak boleh mundur ke 2026-11-30
+    const pnlState = await db.$queryRaw<{ period_end: string; content_hash: string }[]>`
+      SELECT period_end::text AS period_end, content_hash
+      FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'pnl'
+    `;
+    assert.equal(pnlState[0].period_end.slice(0, 10), "2026-12-07");
+
+    // 3. Pengulangan payload identik WAJIB idempoten (pnlChanged === false) karena content_hash sudah tersimpan!
+    const r3 = await ingestVhpCloudPayload(updatedNovPnl, propertyId, db);
+    assert.equal(r3.ok, true);
+    if (!r3.ok) return;
+    assert.equal(r3.pnlChanged, false, "pengulangan payload P&L identik wajib idempoten meski period_end < head aktif");
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});

@@ -52,7 +52,7 @@ public final class OpenEdgeReadOnlyBridge {
         new HashSet<>(Arrays.asList(1, 2, 3, 4, 5, 6, 7))
     );
     private static final Set<String> EXTRA_VERIFIED_READONLY_PROCEDURES = Collections.unmodifiableSet(
-        new HashSet<>(Arrays.asList("stock-inlistbl.p"))
+        new HashSet<>(Arrays.asList("stock-inlistbl.p", "stock-outlist-btn-gobl.p", "stock-translist-btn-gobl.p", "dump-gl-acctbl.p"))
     );
 
     public static void main(String[] args) {

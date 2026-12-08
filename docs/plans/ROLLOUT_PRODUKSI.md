@@ -1432,3 +1432,19 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   1. Commit dan push perubahan ke `main`, lalu pastikan deploy Vercel (`https://analytics.sanghyang.com`) berstatus `READY` (agar endpoint `POST /api/ingest/vhp-cloud` sudah menerima field baru `receiving_source`, `gl_posted`, `full_period_covered`, `qty_is_physical`).
   2. Picu 1x `workflow_dispatch` pada workflow `VHP Cloud Daily Sync & Backfill (Read-Only)` (`.github/workflows/vhp-cloud-stream.yml`) dengan parameter `date_from=2026-11-01`, `date_to=` (kosong = Night Audit terakhir), `chunk_by_month=true`, `force_full=true` untuk langsung memperbarui Des 2026 (live harian) dan Nov 2026 (kuantitas fisik 1:1 pada `RCV To GL`) di produksi.
   3. Sinkronisasi terjadwal malam berikutnya (`03:17`, `06:17`, `09:17 WIB`) akan memperbarui pembelian harian otomatis dan menimpa dengan angka resmi `RCV To GL` begitu Accounting selesai posting di VHP.
+
+
+---
+
+## Tambahan 9 Des 2026: Dashboard P&L Eksekutif (GM dan Direksi, migrasi `0113_executive_pnl_and_direksi_readonly.sql`)
+
+> [!NOTE]
+> **Status 9 Des 2026 (SELESAI, terpasang atomik dan terverifikasi pada PostgreSQL lokal `127.0.0.1:55432` serta Supabase produksi `fckrcmjcnfzqmyhdstwm`):**
+> - Tercatat di `supabase_migrations.schema_migrations` sebagai `version = '20261209000100'`, `name = '0113_executive_pnl_and_direksi_readonly'` (mengikuti `0112_inventory_in_out_transfer_flow` tanpa celah maupun duplikat).
+> - Terverifikasi pasca-penerapan: `_is_readonly_user` (`gm=true`, `owner=true`, `direksi=true`, `farras=false`), `eng_user_access` untuk `direksi`, 2 policy RLS `SELECT`, dan 2 trigger `trg_block_readonly_write` aktif pada `vhp_pnl_entries` & `vhp_pnl_month_status`.
+
+- **Ruang lingkup**:
+  1. Memperbarui `_is_readonly_user(p_username)` agar mengenali `('gm', 'owner', 'direksi')` dan menyemai `eng_user_access` read-only untuk `'direksi'`.
+  2. Memperluas `CHECK` constraint `vhp_cloud_sync_state.stream` agar mencakup `'pnl'`.
+  3. Menambahkan tabel fakta P&L bebas PII (`public.vhp_pnl_entries` dan `public.vhp_pnl_month_status`) dengan RLS `SELECT` bagi akun operasional, `REVOKE ALL FROM anon, authenticated`, dan trigger `trg_block_readonly_write`.
+  4. Memasukkan stream `pnl` (100% baca-saja VHP Cloud) ke jadwal rutin GitHub Actions `.github/workflows/vhp-cloud-stream.yml` (`03:17`, `06:17`, `09:17 WIB`, termasuk mode `smart_pulse_only`) agar dashboard GM & Direksi selalu terbarui harian dan otomatis merekonsiliasi jurnal tutup buku (`OUT To GL`, `COMP To GL`, `JV-INV`, `JV ADJ`, `FA Depr`, `Close Month`).

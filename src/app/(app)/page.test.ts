@@ -171,6 +171,14 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       startDate: "2026-11-10",
       endDate: "2026-11-20",
     });
+    expect(normalizeDashboardRange("2026-11-01", "2026-11-31")).toEqual({
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+    });
+    expect(normalizeDashboardRange("2026-02-01", "2026-02-31")).toEqual({
+      startDate: "2026-02-01",
+      endDate: "2026-02-28",
+    });
   });
 
   it("syncs date inputs when props change on Reset and normalizes reversed date ranges on submit", () => {

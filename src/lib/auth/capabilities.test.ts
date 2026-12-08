@@ -12,8 +12,10 @@ import {
   canMutateAppData,
   canViewForecast,
   defaultHomePathForUser,
+  formatDisplayUsername,
   getUserCapabilities,
   isDataSheetsOnlyUser,
+  isExecutivePnlUser,
   isPathAllowedForUser,
   isReadOnlyAllowedPostPath,
   isReadOnlyUser,
@@ -48,6 +50,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(caps, allowed).toEqual({
         username: "farras",
         isReadOnly: false,
+        isExecutivePnlDashboard: false,
         canMutate: true,
         canAccessSettings: true,
         canAccessRestrictedMarketing: true,
@@ -73,6 +76,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(caps, id).toEqual({
         username: "demon",
         isReadOnly: false,
+        isExecutivePnlDashboard: false,
         canMutate: true,
         canAccessSettings: true,
         canAccessRestrictedMarketing: true,
@@ -94,6 +98,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(caps, id).toEqual({
         username: "fadil",
         isReadOnly: false,
+        isExecutivePnlDashboard: false,
         canMutate: true,
         canAccessSettings: true,
         canAccessRestrictedMarketing: true,
@@ -148,6 +153,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(caps, id).toEqual({
         username: "devita",
         isReadOnly: false,
+        isExecutivePnlDashboard: false,
         canMutate: true,
         canAccessSettings: false,
         canAccessRestrictedMarketing: false,
@@ -225,6 +231,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(caps, raw).toEqual({
         username: expected,
         isReadOnly: true,
+        isExecutivePnlDashboard: true,
         canMutate: false,
         canAccessSettings: false,
         canAccessRestrictedMarketing: true,
@@ -301,8 +308,17 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     // Akun non-read-only dan sesi kosong (fail-closed)
     for (const regular of ["farras", "demon", "fadil", "awi", "trian", "devita"]) {
       expect(isReadOnlyUser(regular), regular).toBe(false);
+      expect(isExecutivePnlUser(regular), regular).toBe(false);
       expect(canMutateAppData(regular), regular).toBe(true);
     }
+    for (const execUser of ["gm", "owner", "direksi", "gm@sanghyang-analytics.local", "owner@sanghyang-analytics.local"]) {
+      expect(isReadOnlyUser(execUser), execUser).toBe(true);
+      expect(isExecutivePnlUser(execUser), execUser).toBe(true);
+    }
+    expect(formatDisplayUsername("gm")).toBe("GM");
+    expect(formatDisplayUsername("owner")).toBe("Direksi");
+    expect(formatDisplayUsername("direksi")).toBe("Direksi");
+    expect(formatDisplayUsername("farras")).toBe("farras");
     for (const empty of ["", "   ", null, undefined]) {
       expect(isReadOnlyUser(empty), String(empty)).toBe(false);
       expect(canMutateAppData(empty), String(empty)).toBe(false);

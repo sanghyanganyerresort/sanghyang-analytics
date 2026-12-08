@@ -186,6 +186,83 @@ export const financeStreamSchema = z.object({
   }),
 });
 
+const isoMonthSchema = z.string().regex(/^\d{4}-\d{2}$/, "Format bulan wajib YYYY-MM.");
+
+export const pnlOutletHintSchema = z.enum([
+  "room",
+  "dbistro",
+  "dragon_beach_club",
+  "sunset_grill",
+  "dbar_karaoke",
+  "banquet",
+  "room_service",
+  "spa",
+  "watersport",
+  "sport_recreation",
+  "laundry",
+]);
+
+export const pnlEntrySchema = z.object({
+  period_month: isoMonthSchema,
+  entry_date: isoDateSchema,
+  source_kind: z.enum(["closed_gl", "gl_journal", "stock_out", "store_transfer"]),
+  jtype: z.number().int().default(-1),
+  dept_no: z.number().int().default(0),
+  dept_name: z.string().default(""),
+  fs_type: z.union([z.literal(7), z.literal(8), z.literal(9), z.literal(10)]),
+  fibukonto: z.string().default(""),
+  account_name: z.string().default(""),
+  outlet_hint: pnlOutletHintSchema.nullable().optional().default(null),
+  amount: finiteNumber,
+});
+
+export const pnlMonthStatusSchema = z.object({
+  period_month: isoMonthSchema,
+  status: z.enum(["closed_gl", "gl_with_inv", "live_provisional"]),
+  has_close_month: z.boolean().default(false),
+  has_out_to_gl: z.boolean().default(false),
+  has_jv_inv: z.boolean().default(false),
+  has_rcv_to_gl: z.boolean().default(false),
+  has_payroll: z.boolean().default(false),
+  accounting_close_date: isoDateSchema.nullable().optional().default(null),
+  inventory_gl_date: isoDateSchema.nullable().optional().default(null),
+  rcv_gl_date: isoDateSchema.nullable().optional().default(null),
+  data_through: isoDateSchema.nullable().optional().default(null),
+});
+
+/** Stream P&L baca-saja (Closed GL tahunan + GL harian + stock-out live + transfer gudang); bebas PII. */
+export const pnlStreamSchema = z.object({
+  pii_masked: z.literal(true, {
+    error: "Stream pnl wajib bebas PII (pii_masked=true) sesuai UU PDP.",
+  }),
+  business_date: isoDateSchema,
+  date_from: isoDateSchema.optional(),
+  date_to: isoDateSchema.optional(),
+  closing_dates: z
+    .object({
+      accounting_close: isoDateSchema.nullable().optional(),
+      inventory_gl_transfer: isoDateSchema.nullable().optional(),
+      rcv_gl_transfer: isoDateSchema.nullable().optional(),
+      food_inv_close: isoDateSchema.nullable().optional(),
+      bev_inv_close: isoDateSchema.nullable().optional(),
+    })
+    .optional(),
+  month_statuses: z.array(pnlMonthStatusSchema).default([]),
+  entries: z.array(pnlEntrySchema).default([]),
+  summary: z
+    .object({
+      closed_months: z.array(isoMonthSchema).optional(),
+      unclosed_months: z.array(isoMonthSchema).optional(),
+      closed_gl_rows: z.number().int().nonnegative().optional(),
+      daily_gl_rows: z.number().int().nonnegative().optional(),
+      stock_out_rows: z.number().int().nonnegative().optional(),
+      store_transfer_rows: z.number().int().nonnegative().optional(),
+      total_entries: z.number().int().nonnegative().optional(),
+      gl_headers_scanned: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
+});
+
 export const vhpCloudIngestPayloadSchema = z
   .object({
     source: z.literal("vhp_cloud_readonly"),
@@ -204,6 +281,7 @@ export const vhpCloudIngestPayloadSchema = z
       receiving: receivingStreamSchema.optional(),
       occupancy: occupancyStreamSchema.optional(),
       finance: financeStreamSchema.optional(),
+      pnl: pnlStreamSchema.optional(),
     }),
   })
   .superRefine((val, ctx) => {
@@ -220,7 +298,8 @@ export const vhpCloudIngestPayloadSchema = z
         val.streams.fo_journal ||
         val.streams.receiving ||
         val.streams.occupancy ||
-        val.streams.finance,
+        val.streams.finance ||
+        val.streams.pnl,
     );
     if (!hasAnyStream) {
       ctx.addIssue({
@@ -237,6 +316,9 @@ export type FoJournalStream = z.infer<typeof foJournalStreamSchema>;
 export type ReceivingStream = z.infer<typeof receivingStreamSchema>;
 export type OccupancyStream = z.infer<typeof occupancyStreamSchema>;
 export type FinanceStream = z.infer<typeof financeStreamSchema>;
+export type PnlStream = z.infer<typeof pnlStreamSchema>;
+export type PnlEntryInput = z.infer<typeof pnlEntrySchema>;
+export type PnlMonthStatusInput = z.infer<typeof pnlMonthStatusSchema>;
 export type VhpCloudIngestPayload = z.infer<typeof vhpCloudIngestPayloadSchema>;
 export type VhpCloudIngestPayloadInput = z.input<typeof vhpCloudIngestPayloadSchema>;
 
@@ -286,6 +368,23 @@ export function computeReceivingContentHash(payload: VhpCloudIngestPayload): str
   return crypto
     .createHash("sha256")
     .update(JSON.stringify({ period_start: payload.period_start, period_end: payload.period_end, receiving: rcv }))
+    .digest("hex");
+}
+
+/** Hash khusus stream P&L agar perubahan jurnal bulanan (OUT To GL, JV-INV, Close Month) langsung terdeteksi. */
+export function computePnlContentHash(payload: VhpCloudIngestPayload): string | null {
+  const pnl = payload.streams.pnl;
+  if (!pnl) return null;
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        business_date: pnl.business_date,
+        closing_dates: pnl.closing_dates ?? null,
+        month_statuses: pnl.month_statuses,
+        entries: pnl.entries,
+      }),
+    )
     .digest("hex");
 }
 

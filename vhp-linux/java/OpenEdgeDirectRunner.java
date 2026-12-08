@@ -64,7 +64,7 @@ public final class OpenEdgeDirectRunner {
     );
     // Prosedur laporan baca-saja non-read-* terverifikasi audit biner r-code (0 TX, 0 write opcode, 0 INPUT TT)
     private static final Set<String> EXTRA_VERIFIED_READONLY_PROCEDURES = Collections.unmodifiableSet(
-        new HashSet<>(Arrays.asList("stock-inlistbl.p"))
+        new HashSet<>(Arrays.asList("stock-inlistbl.p", "stock-outlist-btn-gobl.p", "stock-translist-btn-gobl.p", "dump-gl-acctbl.p"))
     );
 
     static boolean isAllowedReadOnlyProcedure(String proc) {

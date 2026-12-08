@@ -3,6 +3,7 @@
 import { DataTable } from "@/components/ui/data-table";
 import { useActionState } from "react";
 import { createUser, resetPassword, setUserActive, type UserActionState } from "@/lib/actions/users";
+import { formatDisplayUsername } from "@/lib/auth/capabilities";
 import { formatDateID } from "@/lib/format-date";
 
 export type ManagedUser = {
@@ -22,13 +23,14 @@ function Feedback({ state }: { state: UserActionState }) {
 }
 
 function UserRow({ user, isSelf }: { user: ManagedUser; isSelf: boolean }) {
+  const displayName = formatDisplayUsername(user.username);
   const [resetState, resetAction, resetting] = useActionState(resetPassword, undefined);
   const [activeState, activeAction, switching] = useActionState(setUserActive, undefined);
 
   return (
     <tr className="border-b border-slate-100 align-top last:border-0">
       <td className="px-3 py-2 font-medium text-slate-900">
-        {user.username}
+        {displayName}
         {isSelf && <span className="ml-2 text-sm font-normal text-slate-500">(Anda)</span>}
       </td>
       <td className="px-3 py-2">{user.role}</td>
@@ -49,7 +51,7 @@ function UserRow({ user, isSelf }: { user: ManagedUser; isSelf: boolean }) {
               name="password"
               autoComplete="new-password"
               placeholder="Password baru"
-              aria-label={`Password baru untuk ${user.username}`}
+              aria-label={`Password baru untuk ${displayName}`}
               className={`${INPUT} w-40`}
             />
             <button type="submit" disabled={resetting} className="h-9 rounded-lg border border-slate-300 px-3 text-base font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">

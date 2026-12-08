@@ -10,10 +10,12 @@ import { DataBanner } from "@/components/dashboard/upload-reminder";
 import { ReportButton } from "@/components/dashboard/report-sheet";
 import { buildReportSheet } from "@/lib/dashboard/report-sheet";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
+import { ExecutivePnlDashboard } from "@/components/dashboard/executive-pnl-dashboard";
 import { rangeText } from "@/lib/format-date";
-import { canViewForecast, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canViewForecast, isDataSheetsOnlyUser, isExecutivePnlUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { getUnifiedDashboardData } from "@/lib/dashboard/dashboard-data";
+import { getExecutivePnlData } from "@/lib/dashboard/executive-pnl-query";
 
 export default async function DashboardPage({
   searchParams,
@@ -26,6 +28,7 @@ export default async function DashboardPage({
   if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
   const allowForecast = canViewForecast(me?.username);
   const readOnly = isReadOnlyUser(me?.username);
+  const executivePnlMode = isExecutivePnlUser(me?.username);
   const d = await getUnifiedDashboardData({
     mode: params.mode,
     meetingId: params.meeting,
@@ -55,7 +58,38 @@ export default async function DashboardPage({
     />
   );
 
+  const notices = d.sourceErrors.length > 0 && (
+    <div role="alert" className="skeuo-inset px-4 py-3 text-sm text-ember-700">
+      <p className="font-semibold">Sebagian data Google Sheets gagal dibaca; angkanya tidak ditampilkan sebagai 0:</p>
+      <ul className="mt-1 list-disc pl-5">
+        {d.sourceErrors.map((e) => (
+          <li key={e}>{e}</li>
+        ))}
+      </ul>
+    </div>
+  );
+
   if (!query.data) {
+    // Akun GM & Direksi tetap dapat membaca bulan tutup buku lama dari vhp_pnl_entries (closed_gl)
+    // meskipun rentang tersebut belum memiliki baris weekly_meetings harian.
+    if (executivePnlMode && me?.propertyId && query.startDate && query.endDate) {
+      const pnl = await getExecutivePnlData(me.propertyId, query.startDate, query.endDate);
+      if (pnl.totals.operatingRevenue !== 0 || pnl.totals.totalOperatingCost !== 0) {
+        return (
+          <ExecutivePnlDashboard
+            pnl={pnl}
+            subtitle={`Periode ${rangeText(query.startDate, query.endDate)}`}
+            headerActions={
+              <Suspense fallback={<NeedsBellLoading />}>
+                <NeedsBell reminders={d.reminders} readOnly={readOnly} />
+              </Suspense>
+            }
+            filter={filter}
+            notices={notices}
+          />
+        );
+      }
+    }
     return (
       <div className="space-y-4">
         <PageHeader title="Dashboard Sanghyang Analytics" />
@@ -99,16 +133,18 @@ export default async function DashboardPage({
     </>
   );
 
-  const notices = d.sourceErrors.length > 0 && (
-    <div role="alert" className="skeuo-inset px-4 py-3 text-sm text-ember-700">
-      <p className="font-semibold">Sebagian data Google Sheets gagal dibaca; angkanya tidak ditampilkan sebagai 0:</p>
-      <ul className="mt-1 list-disc pl-5">
-        {d.sourceErrors.map((e) => (
-          <li key={e}>{e}</li>
-        ))}
-      </ul>
-    </div>
-  );
+  if (executivePnlMode && me?.propertyId) {
+    const pnl = await getExecutivePnlData(me.propertyId, meeting.period_start, meeting.period_end);
+    return (
+      <ExecutivePnlDashboard
+        pnl={pnl}
+        subtitle={`Periode ${rangeText(meeting.period_start, meeting.period_end)}`}
+        headerActions={headerActions}
+        filter={filter}
+        notices={notices}
+      />
+    );
+  }
 
   return (
     <SkeuoDashboard

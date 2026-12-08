@@ -71,8 +71,12 @@ describe("TopBar role and username display", () => {
     expect(gmHtml).toContain("Keluar");
 
     const ownerHtml = renderToStaticMarkup(createElement(TopBar, { username: "owner", role: "staff", propertyName: "Sanghyang", readOnly: true }));
-    expect(ownerHtml).toContain("Selamat datang, Owner · Read-only");
-    expect(ownerHtml).toContain(">O</div>");
+    expect(ownerHtml).toContain("Selamat datang, Direksi · Read-only");
+    expect(ownerHtml).toContain(">D</div>");
+
+    const direksiHtml = renderToStaticMarkup(createElement(TopBar, { username: "direksi", role: "staff", propertyName: "Sanghyang", readOnly: true }));
+    expect(direksiHtml).toContain("Selamat datang, Direksi · Read-only");
+    expect(direksiHtml).toContain(">D</div>");
 
     const staffHtml = renderToStaticMarkup(createElement(TopBar, { username: "awi", role: "staff", propertyName: "Sanghyang" }));
     expect(staffHtml).toContain("Selamat datang, awi · Staff");

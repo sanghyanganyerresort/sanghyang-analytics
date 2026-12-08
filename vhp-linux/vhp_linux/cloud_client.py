@@ -5288,3 +5288,563 @@ def get_cloud_access_matrix(
         "live_domain_probes": live_domain_probes,
         "checked_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+
+
+_DEPT23_SUNSET_RE = re.compile(r"\b(sunset(?:\s+grill)?|sg)\b", re.IGNORECASE)
+_DEPT23_DBC_RE = re.compile(r"\b(dbc|dragon\s*beach(?:\s*club)?|ladies\s*drink|fdj|dj)\b", re.IGNORECASE)
+_DEPT23_DBAR_RE = re.compile(r"\b(d'?bar|karaoke)\b", re.IGNORECASE)
+_DEPT24_WATERSPORT_ACCTS: frozenset[str] = frozenset({"41324521", "41324529", "41324533", "54024003"})
+_DEPT24_WATERSPORT_RE = re.compile(
+    r"\b(watersport|water\s*sport|banana\s*boat|donat\s*boat|boat\s*mo+r+ing|jetski|jet\s*ski|snork(?:el|ling)?|canoe|kayak)\b",
+    re.IGNORECASE,
+)
+_JV_INV_HDR_RE = re.compile(r"(?:JV[- ]*INV|JURNAL\s+INVENTORY)", re.IGNORECASE)
+_FNB_CORE_COGS_ACCTS: frozenset[str] = frozenset(
+    {"51021001", "51021002", "52022001", "52022002", "53023001", "53023002", "57027001", "57027002"}
+)
+_STOCK_OUT_NUM_RE = re.compile(r"-?\d{1,3}(?:,\d{3})*\.\d{2,3}")
+_WAREHOUSE_OUTLET_HINTS: dict[int, str] = {
+    5: "room",
+    15: "room",
+    16: "spa",
+    21: "dbistro",
+    23: "dbar_karaoke",
+    25: "sport_recreation",
+    26: "sport_recreation",
+    28: "dragon_beach_club",
+    29: "sunset_grill",
+    31: "banquet",
+    40: "laundry",
+}
+
+
+def _match_dept23_single_outlet(text: str) -> str | None:
+    """Mencocokkan tepat satu outlet dept=23; teks gabungan/ambigu (mis. 'd'Bar & DBC') dikembalikan None."""
+    if not text:
+        return None
+    has_sg = bool(_DEPT23_SUNSET_RE.search(text))
+    has_dbc = bool(_DEPT23_DBC_RE.search(text))
+    has_dbar = bool(_DEPT23_DBAR_RE.search(text))
+    # Kasus khusus "Event DJ SG" merujuk DJ di Sunset Grill (SG), bukan DBC.
+    if has_sg and has_dbc and not re.search(r"\b(dbc|dragon\s*beach)\b", text, re.IGNORECASE):
+        has_dbc = False
+    hits = [k for k, ok in (("sunset_grill", has_sg), ("dragon_beach_club", has_dbc), ("dbar_karaoke", has_dbar)) if ok]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _classify_gl_outlet_hint(dept_no: int, fibukonto: str, account_name: str, remark: str, header_desc: str) -> str | None:
+    """Mengelompokkan outlet dari catatan/akun GL di luar VHP Cloud tanpa menyertakan PII."""
+    if dept_no == 23:
+        rem = remark.strip()
+        if rem:
+            matched = _match_dept23_single_outlet(rem)
+            if matched is not None:
+                return matched
+            # Bila remark menyebut lebih dari satu outlet secara eksplisit (mis. "d'Bar & DBC"), tetap di pool bersama.
+            if any(rx.search(rem) for rx in (_DEPT23_SUNSET_RE, _DEPT23_DBC_RE, _DEPT23_DBAR_RE)):
+                return None
+        return _match_dept23_single_outlet(header_desc.strip())
+    if dept_no in (24, 25, 29):
+        if fibukonto in _DEPT24_WATERSPORT_ACCTS or _DEPT24_WATERSPORT_RE.search(f"{account_name} {remark} {header_desc}"):
+            return "watersport"
+        # Akun gabungan SR Other Income / Rebate (41324901 / 41324999) menampung WATERSPORT dan FUN GAMES sekaligus di VHP,
+        # sehingga dibiarkan None agar dipecah eksak dengan bobot POS di luar VHP Cloud.
+        if fibukonto in {"41324901", "41324999"}:
+            return None
+        return "sport_recreation"
+    return None
+
+
+def _parse_stock_out_amount(line_text: str, doc_no: str) -> float | None:
+    """Mengekstrak nominal rupiah dari kolom terformat s pada stock-outlist-btn-gobl.p."""
+    text = str(line_text or "").rstrip()
+    doc = str(doc_no or "").strip()
+    if doc and text.endswith(doc):
+        text = text[: -len(doc)]
+    nums = _STOCK_OUT_NUM_RE.findall(text)
+    if not nums:
+        return None
+    try:
+        return float(nums[-1].replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _month_end_iso(ym: str) -> str:
+    year = int(ym[:4])
+    month = int(ym[5:7])
+    if month == 12:
+        return f"{year:04d}-12-31"
+    next_first = date(year, month + 1, 1)
+    return (next_first - timedelta(days=1)).isoformat()
+
+
+def _parse_htparam_date(row: dict[str, Any] | None) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    val = str(row.get("fdate") or "").strip()
+    return val if re.fullmatch(r"\d{4}-\d{2}-\d{2}", val) else None
+
+
+# Seluruh jtype GL yang dapat menyentuh akun P&L (fs-type 7, 8, 9, 10):
+# 0=Memorial/JV-INV, 1=Income Audit (IA), 2=AR, 3=OUT/COMP To GL, 4=AP, 5=Cash/Bank/JV ADJ, 6=RCV To GL, 7=FA Depr.
+_PNL_GL_JTYPES: frozenset[int] = frozenset({0, 1, 2, 3, 4, 5, 6, 7})
+
+
+def _is_active_gl_record(row: dict[str, Any]) -> bool:
+    """Header/baris jurnal GL aktif di VHP memiliki activeflag=0 (atau null/tidak diset)."""
+    raw = row.get("activeflag")
+    if raw is None or raw is False:
+        return True
+    try:
+        return int(raw) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def fetch_cloud_pnl_snapshot(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    include_closed_year: bool = True,
+) -> dict[str, Any]:
+    """Menarik snapshot P&L baca-saja (Closed GL tahunan + GL harian berjalan + Stock-Out live + Store Transfer).
+
+    Prinsip keselamatan & rekonsiliasi otomatis:
+    - 100% BACA-SAJA (VHP_CLOUD_READONLY=true): hanya memanggil prosedur allowlist terverifikasi audit biner r-code.
+    - Tidak pernah menyertakan PII (catatan/remark karyawan tidak dikirim; hanya label outlet agregat -> pii_masked=True).
+    - Untuk bulan yang sudah tutup buku di VHP (gl-acct.actual[m] != 0), memakai angka GL tutup buku otoritatif.
+    - Untuk bulan berjalan yang belum ditutup di VHP, menarik jurnal GL harian (jtype 0..5) dan otomatis menambahkan
+      stock-outlist-btn-gobl.p ketika OUT To GL (jtype=3) belum dibukukan, serta stock-translist-btn-gobl.p sebagai
+      sinyal pemakaian gudang per outlet (d'Bar, DBC, Sunset Grill, d'Bistro, Banquet, Spa).
+    """
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    # 1. Metadata tanggal bisnis, parameter tutup buku, departemen GL, COA penuh (12 bulan), dan header GL aktif.
+    gl_dept_ids = (0, 11, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 40, 50, 60, 65, 70, 73, 74, 80, 99)
+    close_params = (221, 224, 269, 558, 597, 1003, 1035)
+    meta_calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("today", "read-todaybl.p", {}),
+        ("coa", "dump-gl-acctbl.p", {}),
+        ("jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": "", "date1": None}),
+        *[(f"gld_{d}", "read-gl-departbl.p", {"deptNo": d}) for d in gl_dept_ids],
+        *[(f"htp_{p}", "read-htparambl.p", {"case-type": 1, "paramNo": p}) for p in close_params],
+    ]
+    meta_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, meta_calls))
+
+    bdate = str(meta_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+    fiscal_year = int(bdate[:4])
+    eff_to = (date_to or "").strip() or bdate
+    eff_from = (date_from or "").strip() or f"{eff_to[:7]}-01"
+
+    depts: dict[int, str] = {}
+    for d in gl_dept_ids:
+        rows = meta_res.get(f"gld_{d}", {}).get("t-gl-depart", [])
+        if rows:
+            depts[int(rows[0].get("nr", d))] = str(rows[0].get("bezeich") or "").strip()
+
+    htp_dates: dict[int, str | None] = {}
+    for p in close_params:
+        rows = meta_res.get(f"htp_{p}", {}).get("t-htparam", [])
+        htp_dates[p] = _parse_htparam_date(rows[0] if rows else None)
+
+    closing_dates = {
+        "accounting_close": htp_dates.get(597),
+        "inventory_gl_transfer": htp_dates.get(1035),
+        "rcv_gl_transfer": htp_dates.get(269),
+        "food_inv_close": htp_dates.get(224),
+        "bev_inv_close": htp_dates.get(221),
+    }
+
+    coa_rows = meta_res.get("coa", {}).get("t-gl-acct", [])
+    accts: dict[str, dict[str, Any]] = {}
+    for row in coa_rows:
+        fibu = str(row.get("fibukonto") or "").strip()
+        if fibu:
+            accts[fibu] = row
+
+    # 2. Bangun baris bulanan Closed GL (fs-type 7, 8, 9, 10) untuk semua bulan <= accounting_close pada tahun fiskal GL aktif.
+    #    Memakai tahun dari accounting_close (htparam 597) agar saat masuk Jan tahun baru sebelum tutup tahun GL,
+    #    array gl-acct.actual[0..11] tahun lama tidak pernah melabeli bulan tahun baru sebagai closed_gl.
+    acct_close = closing_dates["accounting_close"]
+    gl_fiscal_year = int(acct_close[:4]) if acct_close else fiscal_year
+    max_closed_ym = acct_close[:7] if acct_close else f"{fiscal_year:04d}-12"
+
+    closed_entries: list[dict[str, Any]] = []
+    closed_month_set: set[str] = set()
+    if include_closed_year:
+        for m_idx in range(12):
+            ym = f"{gl_fiscal_year:04d}-{m_idx + 1:02d}"
+            if ym > max_closed_ym:
+                continue
+            month_rows: list[dict[str, Any]] = []
+            for fibu, a in sorted(accts.items()):
+                fs = int(a.get("fs-type") or 0)
+                if fs not in (7, 8, 9, 10):
+                    continue
+                actuals = a.get("actual") or []
+                raw_val = float(actuals[m_idx]) if m_idx < len(actuals) and actuals[m_idx] is not None else 0.0
+                if abs(raw_val) < 0.005:
+                    continue
+                # Normalisasi tanda kanonis: Revenue (fs=7) positif = credit - debit (-raw_val); Cost/Expense (fs=8,9,10) positif = debit - credit (raw_val).
+                amount = round(-raw_val if fs == 7 else raw_val, 2)
+                dept_no = int(a.get("deptnr") or 0)
+                acct_name = str(a.get("bezeich") or "").strip()
+                hint = _classify_gl_outlet_hint(dept_no, fibu, acct_name, "", "")
+                month_rows.append(
+                    {
+                        "period_month": ym,
+                        "entry_date": _month_end_iso(ym),
+                        "source_kind": "closed_gl",
+                        "jtype": -1,
+                        "dept_no": dept_no,
+                        "dept_name": depts.get(dept_no, f"DEPT {dept_no}"),
+                        "fs_type": fs,
+                        "fibukonto": fibu,
+                        "account_name": acct_name,
+                        "outlet_hint": hint,
+                        "amount": amount,
+                    }
+                )
+            if month_rows:
+                closed_month_set.add(ym)
+                closed_entries.extend(month_rows)
+
+    # 3. Tarik header & detail GL journal aktif untuk semua bulan terbuka + bulan yang bersinggungan dengan [eff_from, eff_to].
+    all_hdrs = meta_res.get("jouhdr", {}).get("t-gl-jouhdr", [])
+    month_flags: dict[str, dict[str, Any]] = {}
+    for ym in sorted(closed_month_set):
+        month_flags[ym] = {
+            "has_close_month": True,
+            "has_out_to_gl": True,
+            "has_jv_inv": True,
+            "has_rcv_to_gl": True,
+            "has_payroll": True,
+            "data_through": _month_end_iso(ym),
+        }
+
+    target_hdrs: list[dict[str, Any]] = []
+    min_active_ym = f"{gl_fiscal_year:04d}-01"
+    max_active_ym = bdate[:7]
+    for h in all_hdrs:
+        if not _is_active_gl_record(h):
+            continue
+        dt = str(h.get("datum") or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt):
+            continue
+        ym = dt[:7]
+        if ym < min_active_ym or ym > max_active_ym:
+            continue
+        jt = int(h.get("jtype") or 0)
+        refno = str(h.get("refno") or "").upper()
+        bezeich = str(h.get("bezeich") or "").upper()
+        mf = month_flags.setdefault(
+            ym,
+            {
+                "has_close_month": ym in closed_month_set,
+                "has_out_to_gl": False,
+                "has_jv_inv": False,
+                "has_rcv_to_gl": False,
+                "has_payroll": False,
+                "data_through": dt,
+            },
+        )
+        if dt > str(mf["data_through"] or ""):
+            mf["data_through"] = dt
+        if jt == 3 or "OUT TO GL" in refno or "OUT TO GL" in bezeich:
+            mf["has_out_to_gl"] = True
+        if jt == 6 or "RCV TO GL" in refno:
+            mf["has_rcv_to_gl"] = True
+        if jt == 0 and _JV_INV_HDR_RE.search(f"{refno} {bezeich}"):
+            mf["has_jv_inv"] = True
+
+        # Tarik detail baris jtype 0..7 (termasuk jtype=7 FA Depr) untuk seluruh bulan yang masih ada di gl-jouhdr aktif.
+        if jt in _PNL_GL_JTYPES:
+            target_hdrs.append(h)
+
+    jline_calls = [
+        (
+            f"jl_{int(h['jnr'])}",
+            "read-gl-journal1bl.p",
+            {
+                "case-type": 1,
+                "int1": int(h["jnr"]),
+                "int2": 0,
+                "int3": 0,
+                "deci1": 0,
+                "deci2": 0,
+                "char1": "",
+                "char2": "",
+                "char3": "",
+                "date1": str(h["datum"]),
+                "date2": str(h["datum"]),
+            },
+        )
+        for h in target_hdrs
+        if h.get("jnr") is not None
+    ]
+    jline_res: dict[str, Any] = {}
+    for i in range(0, len(jline_calls), 80):
+        jline_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, jline_calls[i : i + 80])))
+
+    # Agregasikan baris GL journal harian per (ym, dt, jtype, dept_no, fs, fibu, outlet_hint) tanpa menyimpan PII remark.
+    gl_agg: dict[tuple[str, str, int, int, int, str, str | None], float] = {}
+    for h in target_hdrs:
+        if h.get("jnr") is None:
+            continue
+        jnr = int(h["jnr"])
+        dt = str(h["datum"])
+        ym = dt[:7]
+        jt = int(h.get("jtype") or 0)
+        hdr_desc = str(h.get("bezeich") or "")
+        for ln in jline_res.get(f"jl_{jnr}", {}).get("t-gl-journal", []):
+            if not _is_active_gl_record(ln):
+                continue
+            fibu = str(ln.get("fibukonto") or "").strip()
+            a = accts.get(fibu)
+            if not a:
+                continue
+            fs = int(a.get("fs-type") or 0)
+            if fs not in (7, 8, 9, 10):
+                continue
+            dept_no = int(a.get("deptnr") or 0)
+            acct_name = str(a.get("bezeich") or "").strip()
+            remark = str(ln.get("bemerk") or "")
+            net_dc = float(ln.get("debit") or 0.0) - float(ln.get("credit") or 0.0)
+            if abs(net_dc) < 0.005:
+                continue
+            amount = -net_dc if fs == 7 else net_dc
+            if fs == 9 and "SALAR" in acct_name.upper():
+                month_flags[ym]["has_payroll"] = True
+            if fs == 8 and fibu in _FNB_CORE_COGS_ACCTS and jt == 0:
+                month_flags[ym]["has_jv_inv"] = True
+            hint = _classify_gl_outlet_hint(dept_no, fibu, acct_name, remark, hdr_desc)
+            key = (ym, dt, jt, dept_no, fs, fibu, hint)
+            gl_agg[key] = gl_agg.get(key, 0.0) + amount
+
+    daily_gl_entries: list[dict[str, Any]] = []
+    for (ym, dt, jt, dept_no, fs, fibu, hint), total_amt in sorted(
+        gl_agg.items(),
+        key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3], kv[0][4], kv[0][5], kv[0][6] or ""),
+    ):
+        if abs(total_amt) < 0.005:
+            continue
+        a = accts.get(fibu, {})
+        daily_gl_entries.append(
+            {
+                "period_month": ym,
+                "entry_date": dt,
+                "source_kind": "gl_journal",
+                "jtype": jt,
+                "dept_no": dept_no,
+                "dept_name": depts.get(dept_no, f"DEPT {dept_no}"),
+                "fs_type": fs,
+                "fibukonto": fibu,
+                "account_name": str(a.get("bezeich") or "").strip(),
+                "outlet_hint": hint,
+                "amount": round(total_amt, 2),
+            }
+        )
+
+    # 4. Untuk bulan terbuka (belum close month), tarik stock-outlist-btn-gobl.p (bila OUT To GL belum masuk)
+    #    serta stock-translist-btn-gobl.p (pemakaian gudang per outlet: d'Bar, DBC, Sunset Grill, d'Bistro, dll).
+    unclosed_months = sorted(
+        ym
+        for ym in ({m for m in month_flags if m not in closed_month_set} | {eff_to[:7]} - closed_month_set)
+        if min_active_ym <= ym <= max_active_ym
+    )
+    inv_calls: list[tuple[str, str, dict[str, Any]]] = []
+    for ym in unclosed_months:
+        m_start = f"{ym}-01"
+        m_end = min(_month_end_iso(ym), bdate)
+        if m_end < m_start:
+            continue
+        mf = month_flags.setdefault(
+            ym,
+            {
+                "has_close_month": False,
+                "has_out_to_gl": False,
+                "has_jv_inv": False,
+                "has_rcv_to_gl": False,
+                "has_payroll": False,
+                "data_through": m_end,
+            },
+        )
+        if not mf["has_out_to_gl"]:
+            inv_calls.append(
+                (
+                    f"sout_{ym}",
+                    "stock-outlist-btn-gobl.p",
+                    {
+                        "trans-code": "",
+                        "from-grp": 0,
+                        "mi-alloc": False,
+                        "mi-article": False,
+                        "mi-docu": False,
+                        "mi-date": True,
+                        "mattype": 1,
+                        "from-lager": 1,
+                        "to-lager": 99,
+                        "from-date": m_start,
+                        "to-date": m_end,
+                        "from-art": 0,
+                        "to-art": 999999999,
+                        "show-price": True,
+                        "cost-acct": "",
+                        "deptNo": 0,
+                    },
+                )
+            )
+        inv_calls.append(
+            (
+                f"stran_{ym}",
+                "stock-translist-btn-gobl.p",
+                {
+                    "main-grp": 0,
+                    "sorttype": 1,
+                    "mattype": 1,
+                    "from-lager": 1,
+                    "to-lager": 99,
+                    "from-art": 0,
+                    "to-art": 999999999,
+                    "from-date": m_start,
+                    "to-date": m_end,
+                },
+            )
+        )
+
+    inv_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, inv_calls)) if inv_calls else {}
+
+    stock_out_agg: dict[tuple[str, str, int, int, str, str | None], float] = {}
+    store_transfer_entries: list[dict[str, Any]] = []
+    for ym in unclosed_months:
+        sout = inv_res.get(f"sout_{ym}")
+        if isinstance(sout, dict):
+            for row in sout.get("str-list", []):
+                dt = str(row.get("billdate") or "").strip()
+                fibu = str(row.get("fibu") or "").strip()
+                op_recid = int(row.get("op-recid") or 0)
+                line_s = str(row.get("s") or "")
+                if not dt or not fibu or op_recid <= 0 or "Subtotal" in line_s:
+                    continue
+                amt = _parse_stock_out_amount(line_s, str(row.get("lscheinnr") or ""))
+                if amt is None or abs(amt) < 0.005:
+                    continue
+                a = accts.get(fibu, {})
+                raw_fs = a.get("fs-type")
+                fs = int(raw_fs) if raw_fs is not None else (8 if fibu.startswith("5") else 9)
+                if fs not in (8, 9, 10):
+                    continue
+                dept_no = int(a.get("deptnr") or 0)
+                acct_name = str(a.get("bezeich") or "").strip()
+                hint = _classify_gl_outlet_hint(dept_no, fibu, acct_name, "", "")
+                key = (ym, dt, dept_no, fs, fibu, hint)
+                stock_out_agg[key] = stock_out_agg.get(key, 0.0) + amt
+
+        stran = inv_res.get(f"stran_{ym}")
+        if isinstance(stran, dict):
+            by_lager: dict[int, float] = {}
+            for row in stran.get("t-list", []):
+                art = str(row.get("artnr") or "").strip()
+                if not art or not art.isdigit():
+                    continue
+                t_lager = int(row.get("t-lager") or 0)
+                val = float(row.get("val") or 0.0)
+                if t_lager > 0 and abs(val) >= 0.005:
+                    by_lager[t_lager] = by_lager.get(t_lager, 0.0) + val
+            m_end = min(_month_end_iso(ym), bdate)
+            for t_lager, val in sorted(by_lager.items()):
+                hint = _WAREHOUSE_OUTLET_HINTS.get(t_lager)
+                if not hint:
+                    continue
+                store_transfer_entries.append(
+                    {
+                        "period_month": ym,
+                        "entry_date": m_end,
+                        "source_kind": "store_transfer",
+                        "jtype": -1,
+                        "dept_no": t_lager,
+                        "dept_name": f"LAGER {t_lager}",
+                        "fs_type": 8,
+                        "fibukonto": f"LAGER-{t_lager:02d}",
+                        "account_name": f"Transfer Gudang {t_lager}",
+                        "outlet_hint": hint,
+                        "amount": round(val, 2),
+                    }
+                )
+
+    stock_out_entries: list[dict[str, Any]] = []
+    for (ym, dt, dept_no, fs, fibu, hint), total_amt in sorted(
+        stock_out_agg.items(),
+        key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3], kv[0][4], kv[0][5] or ""),
+    ):
+        if abs(total_amt) < 0.005:
+            continue
+        a = accts.get(fibu, {})
+        stock_out_entries.append(
+            {
+                "period_month": ym,
+                "entry_date": dt,
+                "source_kind": "stock_out",
+                "jtype": -1,
+                "dept_no": dept_no,
+                "dept_name": depts.get(dept_no, f"DEPT {dept_no}"),
+                "fs_type": fs,
+                "fibukonto": fibu,
+                "account_name": str(a.get("bezeich") or "").strip(),
+                "outlet_hint": hint,
+                "amount": round(total_amt, 2),
+            }
+        )
+
+    month_statuses: list[dict[str, Any]] = []
+    for ym, mf in sorted(month_flags.items()):
+        if mf["has_close_month"]:
+            st = "closed_gl"
+        elif mf["has_out_to_gl"] and mf["has_jv_inv"]:
+            st = "gl_with_inv"
+        else:
+            st = "live_provisional"
+        month_statuses.append(
+            {
+                "period_month": ym,
+                "status": st,
+                "has_close_month": bool(mf["has_close_month"]),
+                "has_out_to_gl": bool(mf["has_out_to_gl"]),
+                "has_jv_inv": bool(mf["has_jv_inv"]),
+                "has_rcv_to_gl": bool(mf["has_rcv_to_gl"]),
+                "has_payroll": bool(mf["has_payroll"]),
+                "accounting_close_date": closing_dates["accounting_close"],
+                "inventory_gl_date": closing_dates["inventory_gl_transfer"],
+                "rcv_gl_date": closing_dates["rcv_gl_transfer"],
+                "data_through": mf.get("data_through") or min(_month_end_iso(ym), bdate),
+            }
+        )
+
+    all_entries = [*closed_entries, *daily_gl_entries, *stock_out_entries, *store_transfer_entries]
+    return {
+        "stream": "pnl",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "pii_masked": True,
+        "business_date": bdate,
+        "date_from": eff_from,
+        "date_to": eff_to,
+        "closing_dates": closing_dates,
+        "month_statuses": month_statuses,
+        "entries": all_entries,
+        "summary": {
+            "closed_months": sorted(closed_month_set),
+            "unclosed_months": unclosed_months,
+            "closed_gl_rows": len(closed_entries),
+            "daily_gl_rows": len(daily_gl_entries),
+            "stock_out_rows": len(stock_out_entries),
+            "store_transfer_rows": len(store_transfer_entries),
+            "total_entries": len(all_entries),
+            "gl_headers_scanned": len(target_hdrs),
+        },
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }

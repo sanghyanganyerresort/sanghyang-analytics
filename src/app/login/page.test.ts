@@ -54,13 +54,13 @@ describe("halaman login Sanghyang Analytics", () => {
     expect(html).toContain('<option value="budi">budi</option>');
   });
 
-  it("menampilkan label GM dan Owner pada dropdown dengan value asli lowercase", async () => {
+  it("menampilkan label GM dan Direksi pada dropdown dengan value asli lowercase", async () => {
     users.list = ["awi", "gm", "owner"];
     const html = await renderLogin();
 
     expect(html).toContain('<option value="awi">awi</option>');
     expect(html).toContain('<option value="gm">GM</option>');
-    expect(html).toContain('<option value="owner">Owner</option>');
+    expect(html).toContain('<option value="owner">Direksi</option>');
   });
 
   it("kembali ke kolom ketik username bila daftar gagal dimuat", async () => {

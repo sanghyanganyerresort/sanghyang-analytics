@@ -354,19 +354,85 @@ def test_stock_inlistbl_binary_rcode_audit_zero_write_signals():
         pytest.skip("Arsip lokal vhplib/BL/vhpbl.pl tidak terpasang di lingkungan ini.")
 
     entries = {name.lower(): (off, sz) for name, off, sz in read_pl_toc_entries(bl_pl)}
-    assert "stock-inlistbl.r" in entries
-    off, sz = entries["stock-inlistbl.r"]
-    blob = bl_pl.read_bytes()[off : off + sz]
-    assert blob[:4] == RCODE_MAGIC_V10
+    raw_bytes = bl_pl.read_bytes()
+    for proc_p in (
+        "stock-inlistbl.p",
+        "stock-outlist-btn-gobl.p",
+        "stock-translist-btn-gobl.p",
+        "dump-gl-acctbl.p",
+    ):
+        rcode_name = proc_p[:-2] + ".r"
+        assert rcode_name in entries, f"{rcode_name} tidak ditemukan di vhpbl.pl"
+        off, sz = entries[rcode_name]
+        blob = raw_bytes[off : off + sz]
+        assert blob[:4] == RCODE_MAGIC_V10
 
-    audit = audit_rcode_readonly_safety(blob)
-    assert audit["has_write_signals"] is False
-    assert audit["signals"] == []
+        audit = audit_rcode_readonly_safety(blob)
+        assert audit["has_write_signals"] is False, f"{rcode_name} gagal audit: {audit}"
+        assert audit["signals"] == []
 
-    contract = extract_rcode_contract(blob)
-    assert contract["verified"] is True
-    spec = EXTRA_READONLY_PROCEDURE_SPECS["stock-inlistbl.p"]
-    assert [(p["name"], p["mode"], p["type"]) for p in spec["params"]] == [
-        (p["name"], p["mode"], p["type"]) for p in contract["params"]
-    ]
-    assert spec["tt_columns"] == contract["tt_columns"]
+        contract = extract_rcode_contract(blob)
+        assert contract["verified"] is True
+        spec = EXTRA_READONLY_PROCEDURE_SPECS[proc_p]
+        assert [(p["name"], p["mode"], p["type"]) for p in spec["params"]] == [
+            (p["name"], p["mode"], p["type"]) for p in contract["params"]
+        ]
+        assert spec["tt_columns"] == contract["tt_columns"]
+
+
+def test_pnl_extra_readonly_procedures_and_outlet_classifiers(tmp_path: Path):
+    """Prosedur P&L/stock-out/transfer lolos guard Python & Java; klasifikasi outlet dept 23 & 24 deterministik."""
+    from vhp_linux.cloud_client import _classify_gl_outlet_hint, _parse_stock_out_amount
+    from vhp_linux.rea.bl_contracts import EXTRA_READONLY_PROCEDURE_SPECS, EXTRA_VERIFIED_READONLY_PROCEDURES
+
+    settings = load_settings(
+        vhp_source_dir=WORKSPACE_ROOT,
+        data_dir=tmp_path / "data",
+        vhp_cloud_runtime_dir=tmp_path / "empty_runtime",
+        vhp_cloud_o4glrt_jar=tmp_path / "empty_runtime" / "o4glrt.jar",
+    )
+    for proc in ("stock-outlist-btn-gobl.p", "stock-translist-btn-gobl.p", "dump-gl-acctbl.p"):
+        assert proc in EXTRA_VERIFIED_READONLY_PROCEDURES
+        assert proc in EXTRA_READONLY_PROCEDURE_SPECS
+        assert is_valid_readonly_proc_name(proc) is True
+        ok_res = run_java_bridge(settings, {"action": "guard-check", "procedure": proc, "params": []})
+        assert ok_res["ok"] is True
+        assert ok_res["readonly_enforced"] is True
+        bad_tt = run_java_bridge(
+            settings,
+            {
+                "action": "guard-check",
+                "procedure": proc,
+                "params": [{"name": "t-in", "mode": "INPUT", "type": "TEMP-TABLE", "columns": []}],
+            },
+        )
+        assert bad_tt["ok"] is False
+        assert bad_tt["error_code"] == "FORBIDDEN_PROCEDURE"
+
+    assert _classify_gl_outlet_hint(23, "62323003", "BAR Casual Worker", "Casual SG Periode 22-28 Nov", "") == "sunset_grill"
+    assert _classify_gl_outlet_hint(23, "53023001", "BAR Food COGS", "Fee Tipsit Event DJ SG", "") == "sunset_grill"
+    assert _classify_gl_outlet_hint(23, "62423022", "BAR Music", "Biaya Event DBC Dancer", "") == "dragon_beach_club"
+    assert _classify_gl_outlet_hint(23, "62323003", "BAR Casual Worker", "Biaya Salary November 2026 Dbar", "") == "dbar_karaoke"
+    assert _classify_gl_outlet_hint(23, "62323001", "BAR Salaries & Wages", "Biaya Salary November 2026 BAR", "") is None
+    assert _classify_gl_outlet_hint(23, "62423022", "BAR Music", "Pengeluaran d'Bar & DBC", "") is None
+    assert _classify_gl_outlet_hint(23, "62423022", "BAR Music", "", "D'BAR KARAOKE & DBC") is None
+    assert _classify_gl_outlet_hint(24, "41324533", "SR - Boat Moring", "", "") == "watersport"
+    assert _classify_gl_outlet_hint(24, "41324502", "SR - Tennis Court Rental", "", "") == "sport_recreation"
+    assert _classify_gl_outlet_hint(24, "41324901", "SR - Other Income", "", "") is None
+    assert _parse_stock_out_amount(
+        "30/11/260050 A&G Other Supplies       3304113Tissue Bathroom LIVI                                      36.000      1,796.02        64,656.55INV113046600",
+        "INV113046600",
+    ) == pytest.approx(64656.55)
+
+
+def test_pnl_jtype_inclusion_covers_fa_depreciation_and_activeflag_guard():
+    """Stream P&L wajib mencakup jtype=7 (FA Depr) agar penyusutan aset tetap bulan terbuka tidak hilang, serta menolak activeflag!=0."""
+    from vhp_linux.cloud_client import _PNL_GL_JTYPES, _is_active_gl_record
+
+    assert 7 in _PNL_GL_JTYPES
+    assert {0, 1, 2, 3, 4, 5, 6, 7}.issubset(_PNL_GL_JTYPES)
+    assert _is_active_gl_record({"activeflag": 0}) is True
+    assert _is_active_gl_record({"activeflag": None}) is True
+    assert _is_active_gl_record({}) is True
+    assert _is_active_gl_record({"activeflag": 1}) is False
+    assert _is_active_gl_record({"activeflag": 2}) is False
