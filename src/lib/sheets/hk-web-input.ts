@@ -45,6 +45,7 @@ export interface StoreTransferRow {
   note: string | null;
   status: "pending" | "posted" | "rejected" | "cancelled";
   source: "web_manual" | "vhp_sync";
+  reconciled_by_transfer_id?: string | null;
   version: number;
   created_by_username: string | null;
   created_at: string;
@@ -874,7 +875,7 @@ function csvCell(value: string | number | null | undefined): string {
 
 /** Membuat isi file CSV ber-BOM UTF-8 agar langsung terbaca rapi saat dibuka di Microsoft Excel. */
 export function buildHkMonthlyCsv(items: readonly HkStockItemSummary[]): string {
-  const header = "Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Ingoing,Keluar,Outgoing,Stok Akhir,Harga Rata-rata,Nilai Stok";
+  const header = "Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,In Transfer,Keluar,Transfer Out,Stok Akhir,Harga Rata-rata,Nilai Stok";
   const lines = items.map((i) =>
     [
       csvCell(i.item_code),
@@ -1076,6 +1077,105 @@ export function findVhpOutDuplicateCandidates(
         vhpDate: chosen.movement_date,
         vhpQty: chosen.qty_out ?? 0,
         vhpLocation: chosen.location ?? null,
+      };
+    }
+  }
+
+  return result;
+}
+
+export interface TransferDuplicateCandidate {
+  id: string;
+  period_month: string;
+  transfer_date: string;
+  from_store: WebStockStore;
+  to_store: WebStockStore;
+  item_code: string;
+  qty: number;
+  doc_no?: string | null;
+  status: "pending" | "posted" | "rejected" | "cancelled";
+  source: "web_manual" | "vhp_sync";
+  reconciled_by_transfer_id?: string | null;
+}
+
+export interface VhpTransferDuplicateMatch {
+  manualTransferId: string;
+  vhpTransferId: string;
+  matchKind: "exact" | "similar";
+  vhpDate: string;
+  vhpQty: number;
+  vhpDocNo: string | null;
+}
+
+/**
+ * Anti-dobel untuk transfer antar-departemen: mencocokkan transfer manual (`web_manual`, `posted`)
+ * yang belum direkonsiliasi terhadap transfer otomatis VHP (`vhp_sync`, `posted`) dengan bulan,
+ * departemen asal, departemen tujuan, dan kode barang sama dalam selisih tanggal <= 1 hari.
+ */
+export function findVhpTransferDuplicateCandidates(
+  manualTransfers: readonly TransferDuplicateCandidate[],
+  vhpTransfers: readonly TransferDuplicateCandidate[],
+): Record<string, VhpTransferDuplicateMatch> {
+  const result: Record<string, VhpTransferDuplicateMatch> = {};
+  const claimedVhpIds = new Set<string>();
+  for (const m of manualTransfers) {
+    if (m.reconciled_by_transfer_id) claimedVhpIds.add(m.reconciled_by_transfer_id);
+  }
+
+  const vhpByKey = new Map<string, TransferDuplicateCandidate[]>();
+  for (const v of vhpTransfers) {
+    if (!v.id || v.source !== "vhp_sync" || v.status !== "posted" || claimedVhpIds.has(v.id) || !(v.qty > 0)) {
+      continue;
+    }
+    const key = `${v.period_month.slice(0, 7)}|${v.from_store}|${v.to_store}|${v.item_code}`;
+    const list = vhpByKey.get(key) ?? [];
+    list.push(v);
+    vhpByKey.set(key, list);
+  }
+
+  for (const m of manualTransfers) {
+    if (
+      !m.id ||
+      m.source !== "web_manual" ||
+      m.status !== "posted" ||
+      m.reconciled_by_transfer_id ||
+      !(m.qty > 0)
+    ) {
+      continue;
+    }
+    const key = `${m.period_month.slice(0, 7)}|${m.from_store}|${m.to_store}|${m.item_code}`;
+    const candidates = vhpByKey.get(key);
+    if (!candidates || candidates.length === 0) continue;
+
+    let bestExact: TransferDuplicateCandidate | null = null;
+    let bestSimilar: { v: TransferDuplicateCandidate; dayDiff: number; qtyDiff: number } | null = null;
+
+    for (const v of candidates) {
+      const dayDiff = isoDayDiffAbs(m.transfer_date, v.transfer_date);
+      if (dayDiff > 1) continue;
+      const qtyDiff = Math.abs(v.qty - m.qty);
+      if (dayDiff === 0 && qtyDiff <= 1e-6) {
+        if (!bestExact) bestExact = v;
+        continue;
+      }
+      if (
+        !bestSimilar ||
+        dayDiff < bestSimilar.dayDiff ||
+        (dayDiff === bestSimilar.dayDiff && qtyDiff < bestSimilar.qtyDiff)
+      ) {
+        bestSimilar = { v, dayDiff, qtyDiff };
+      }
+    }
+
+    const chosen = bestExact ?? bestSimilar?.v ?? null;
+    if (chosen) {
+      result[m.id] = {
+        manualTransferId: m.id,
+        vhpTransferId: chosen.id,
+        matchKind: bestExact ? "exact" : "similar",
+        vhpDate: chosen.transfer_date,
+        vhpQty: chosen.qty,
+        vhpDocNo: chosen.doc_no ?? null,
       };
     }
   }

@@ -85,6 +85,8 @@ EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset(
         "dump-h-rezeptbl.p",
         "dump-h-rezlinbl.p",
         "prepare-recipe-listbl.p",
+        "dump-l-bestandbl.p",
+        "dump-l-opbl.p",
     }
 )
 
@@ -357,6 +359,60 @@ EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
                 {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
                 {"name": "portion", "type": "INTEGER", "extent": 0},
             ],
+        },
+    },
+    "dump-l-bestandbl.p": {
+        "domain": "Inventory & Purchasing",
+        "sync_target": "inv_stock_balances",
+        "params": [
+            {"name": "t-l-bestand", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-bestand"},
+        ],
+        "tt_columns": {
+            "t-l-bestand": [
+                {"name": "anf-best-dat", "type": "DATE", "extent": 0},
+                {"name": "artnr", "type": "INTEGER", "extent": 0},
+                {"name": "lager-nr", "type": "INTEGER", "extent": 0},
+                {"name": "anz-anf-best", "type": "DECIMAL", "extent": 0},
+                {"name": "val-anf-best", "type": "DECIMAL", "extent": 0},
+                {"name": "anz-eingang", "type": "DECIMAL", "extent": 0},
+                {"name": "wert-eingang", "type": "DECIMAL", "extent": 0},
+                {"name": "anz-ausgang", "type": "DECIMAL", "extent": 0},
+                {"name": "wert-ausgang", "type": "DECIMAL", "extent": 0},
+                {"name": "kumrezept", "type": "DECIMAL", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+            ]
+        },
+    },
+    "dump-l-opbl.p": {
+        "domain": "Inventory & Purchasing",
+        "sync_target": "inv_stock_operations",
+        "params": [
+            {"name": "t-l-op", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-op"},
+        ],
+        "tt_columns": {
+            "t-l-op": [
+                {"name": "artnr", "type": "INTEGER", "extent": 0},
+                {"name": "datum", "type": "DATE", "extent": 0},
+                {"name": "zeit", "type": "INTEGER", "extent": 0},
+                {"name": "lief-nr", "type": "INTEGER", "extent": 0},
+                {"name": "lager-nr", "type": "INTEGER", "extent": 0},
+                {"name": "anzahl", "type": "DECIMAL", "extent": 0},
+                {"name": "einzelpreis", "type": "DECIMAL", "extent": 0},
+                {"name": "warenwert", "type": "DECIMAL", "extent": 0},
+                {"name": "op-art", "type": "INTEGER", "extent": 0},
+                {"name": "herkunftflag", "type": "INTEGER", "extent": 0},
+                {"name": "loeschflag", "type": "INTEGER", "extent": 0},
+                {"name": "fuellflag", "type": "INTEGER", "extent": 0},
+                {"name": "reorgflag", "type": "INTEGER", "extent": 0},
+                {"name": "rueckgabegrund", "type": "INTEGER", "extent": 0},
+                {"name": "flag", "type": "LOGICAL", "extent": 0},
+                {"name": "stornogrund", "type": "CHARACTER", "extent": 0},
+                {"name": "docu-nr", "type": "CHARACTER", "extent": 0},
+                {"name": "lscheinnr", "type": "CHARACTER", "extent": 0},
+                {"name": "pos", "type": "INTEGER", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+                {"name": "deci1", "type": "DECIMAL", "extent": 4},
+            ]
         },
     },
 }

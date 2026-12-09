@@ -8,6 +8,7 @@ import {
   findStoresNeedingAutoOpen,
   findVhpInDuplicateCandidates,
   findVhpOutDuplicateCandidates,
+  findVhpTransferDuplicateCandidates,
   formatLocationsSelection,
   generateWebItemCode,
   getStoreLocations,
@@ -205,7 +206,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(computeItemPreviewStock(5, 0, 8)).toEqual({ nextClosing: -3, willBeNegative: true });
   });
 
-  it("menghasilkan CSV bulanan UTF-8 BOM yang valid untuk diunduh ke Excel (termasuk kolom Ingoing & Outgoing)", () => {
+  it("menghasilkan CSV bulanan UTF-8 BOM yang valid untuk diunduh ke Excel (termasuk kolom In Transfer & Transfer Out)", () => {
     const csv = buildHkMonthlyCsv([
       {
         period_month: "2026-12-01",
@@ -223,7 +224,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
       },
     ]);
     expect(csv.startsWith("\uFEFF")).toBe(true);
-    expect(csv).toContain("Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Ingoing,Keluar,Outgoing,Stok Akhir,Harga Rata-rata,Nilai Stok");
+    expect(csv).toContain("Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,In Transfer,Keluar,Transfer Out,Stok Akhir,Harga Rata-rata,Nilai Stok");
     expect(csv).toContain('2200003,"Air Mineral ""600 Ml""",Carton,21,10,3,4,2,28,1354,37912');
   });
 
@@ -793,5 +794,185 @@ describe("Transfer 19 divisi aktif & Anti-dobel Opsi A (findVhpInDuplicateCandid
     expect(outMatches["mo-mixed"]).toBeUndefined();
     expect(outMatches["mo-reconciled"]).toBeUndefined();
     expect(outMatches["mo-second-usage"]).toBeUndefined();
+  });
+
+  it("findVhpTransferDuplicateCandidates mendeteksi exact & similar (+-1 hari) untuk bulan/gudang/barang sama dan melewati lintas bulan/tujuan/dibatalkan/sudah cocok", () => {
+    const vhpTransfers = [
+      {
+        id: "vtr-1",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "sg_food" as const,
+        item_code: "1100005",
+        qty: 5,
+        doc_no: "T261208001",
+        status: "posted" as const,
+        source: "vhp_sync" as const,
+      },
+      {
+        id: "vtr-2",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-07",
+        from_store: "main" as const,
+        to_store: "hk" as const,
+        item_code: "3304051",
+        qty: 10,
+        doc_no: "T261207002",
+        status: "posted" as const,
+        source: "vhp_sync" as const,
+      },
+      {
+        id: "vtr-nov",
+        period_month: "2026-11-01",
+        transfer_date: "2026-11-30",
+        from_store: "main" as const,
+        to_store: "sg_food" as const,
+        item_code: "1100005",
+        qty: 5,
+        doc_no: "T261130001",
+        status: "posted" as const,
+        source: "vhp_sync" as const,
+      },
+      {
+        id: "vtr-claimed",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1100001",
+        qty: 3,
+        doc_no: "T261208009",
+        status: "posted" as const,
+        source: "vhp_sync" as const,
+      },
+    ];
+
+    const manualTransfers = [
+      // Exact match
+      {
+        id: "mtr-exact",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "sg_food" as const,
+        item_code: "1100005",
+        qty: 5,
+        status: "posted" as const,
+        source: "web_manual" as const,
+      },
+      // Similar (qty berbeda pada hari sama)
+      {
+        id: "mtr-diff-qty",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "sg_food" as const,
+        item_code: "1100005",
+        qty: 4,
+        status: "posted" as const,
+        source: "web_manual" as const,
+      },
+      // Similar (selisih 1 hari)
+      {
+        id: "mtr-next-day",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "hk" as const,
+        item_code: "3304051",
+        qty: 10,
+        status: "posted" as const,
+        source: "web_manual" as const,
+      },
+      // Beda departemen tujuan -> tidak cocok
+      {
+        id: "mtr-diff-dest",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "bistro" as const,
+        item_code: "1100005",
+        qty: 5,
+        status: "posted" as const,
+        source: "web_manual" as const,
+      },
+      // Lintas bulan (30 Nov vs 1 Des) -> tidak cocok
+      {
+        id: "mtr-cross-month",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-01",
+        from_store: "main" as const,
+        to_store: "sg_food" as const,
+        item_code: "1100005",
+        qty: 5,
+        status: "posted" as const,
+        source: "web_manual" as const,
+      },
+      // Terlalu jauh (>1 hari) -> tidak cocok
+      {
+        id: "mtr-far",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-05",
+        from_store: "main" as const,
+        to_store: "sg_food" as const,
+        item_code: "1100005",
+        qty: 5,
+        status: "posted" as const,
+        source: "web_manual" as const,
+      },
+      // Dibatalkan -> diabaikan
+      {
+        id: "mtr-cancelled",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "sg_food" as const,
+        item_code: "1100005",
+        qty: 5,
+        status: "cancelled" as const,
+        source: "web_manual" as const,
+      },
+      // Sudah direkonsiliasi -> dilewati & mengklaim vtr-claimed sehingga transfer manual kedua tidak ditandai dobel
+      {
+        id: "mtr-reconciled",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1100001",
+        qty: 3,
+        status: "posted" as const,
+        source: "web_manual" as const,
+        reconciled_by_transfer_id: "vtr-claimed",
+      },
+      {
+        id: "mtr-second-legit",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1100001",
+        qty: 3,
+        status: "posted" as const,
+        source: "web_manual" as const,
+      },
+    ];
+
+    const matches = findVhpTransferDuplicateCandidates(manualTransfers, vhpTransfers);
+    expect(matches["mtr-exact"]).toMatchObject({
+      matchKind: "exact",
+      vhpTransferId: "vtr-1",
+      vhpDocNo: "T261208001",
+      vhpQty: 5,
+    });
+    expect(matches["mtr-diff-qty"]).toMatchObject({ matchKind: "similar", vhpTransferId: "vtr-1" });
+    expect(matches["mtr-next-day"]).toMatchObject({ matchKind: "similar", vhpTransferId: "vtr-2", vhpDocNo: "T261207002" });
+    expect(matches["mtr-diff-dest"]).toBeUndefined();
+    expect(matches["mtr-cross-month"]).toBeUndefined();
+    expect(matches["mtr-far"]).toBeUndefined();
+    expect(matches["mtr-cancelled"]).toBeUndefined();
+    expect(matches["mtr-reconciled"]).toBeUndefined();
+    expect(matches["mtr-second-legit"]).toBeUndefined();
   });
 });

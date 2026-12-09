@@ -112,6 +112,10 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
     const ingestRoute = readSrc("src/app/api/ingest/vhp-cloud/route.ts");
     expect(ingestRoute).toContain("posAuditMutated");
     expect(ingestRoute).toContain("dailyInventoryPosted");
+    expect(ingestRoute).toContain("inventoryTransfersMutated");
+    expect(ingestRoute).toContain("inventoryAuditMutated");
+    expect(ingestRoute).toContain("inventory-transfers");
+    expect(ingestRoute).toContain("inventory-audit");
     expect(ingestRoute).toContain("forVhpDailyInventoryMutation");
     expect(ingestRoute).toContain('revalidatePath("/data-sheets")');
 

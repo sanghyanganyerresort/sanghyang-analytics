@@ -41,6 +41,7 @@ import {
 import {
   addItemFromVhpMasterAction,
   reconcileManualOutWithVhpAction,
+  reconcileManualTransferWithVhpAction,
   searchVhpMasterItemsAction,
 } from "@/lib/actions/vhp-inventory";
 import type { VhpMasterItemRow } from "@/lib/sheets/vhp-master-queries";
@@ -51,6 +52,7 @@ import {
   computeStockPeriodWindow,
   findVhpInDuplicateCandidates,
   findVhpOutDuplicateCandidates,
+  findVhpTransferDuplicateCandidates,
   formatLocationsSelection,
   getStoreLocations,
   getTransferDestinations,
@@ -522,7 +524,7 @@ export function HkDailyInput({
 
   const auditCount = auditLogs?.totalCount ?? auditLogs?.logs.length ?? 0;
 
-  // Data turunan per barang untuk kolom IN, In Transfer, Outgoing & popup masing-masing
+  // Data turunan per barang untuk kolom IN, In Transfer, TRANSFER OUT & popup masing-masing
   const outgoingTransfersAll = useMemo(
     () => transfers.filter((t) => t.from_store === store),
     [transfers, store],
@@ -532,12 +534,27 @@ export function HkDailyInput({
     [outgoingTransfersAll, movementDate],
   );
   const outgoingTransfersTodayActive = useMemo(
-    () => outgoingTransfersToday.filter((t) => t.status === "posted"),
+    () => outgoingTransfersToday.filter((t) => t.status === "posted" && !t.reconciled_by_transfer_id),
     [outgoingTransfersToday],
   );
+  const vhpTransferDuplicateMatches = useMemo(() => {
+    const manual = outgoingTransfersAll.filter((t) => t.source === "web_manual");
+    const vhp = outgoingTransfersAll.filter((t) => t.source === "vhp_sync");
+    return findVhpTransferDuplicateCandidates(manual, vhp);
+  }, [outgoingTransfersAll]);
+  const transferDuplicateWarningCount = Object.keys(vhpTransferDuplicateMatches).length;
+  const transferDuplicateItemCodes = useMemo(() => {
+    const codes = new Set<string>();
+    for (const tr of outgoingTransfersAll) {
+      if (vhpTransferDuplicateMatches[tr.id] && !tr.reconciled_by_transfer_id) {
+        codes.add(tr.item_code);
+      }
+    }
+    return codes;
+  }, [outgoingTransfersAll, vhpTransferDuplicateMatches]);
 
   const ingoingTransfersAll = useMemo(
-    () => transfers.filter((t) => t.to_store === store && t.status === "posted"),
+    () => transfers.filter((t) => t.to_store === store && t.status === "posted" && !t.reconciled_by_transfer_id),
     [transfers, store],
   );
   const ingoingTransfersToday = useMemo(
@@ -1070,6 +1087,28 @@ export function HkDailyInput({
         const msg = "Gagal mencocokkan catatan keluar manual dengan OUT Kasir VHP. Coba lagi.";
         setFeedback({ error: msg });
         setHistoryModalError(msg);
+      }
+    });
+  }
+
+  function handleReconcileTransferWithVhp(manualTransferId: string, vhpTransferId: string) {
+    setFeedback(null);
+    startTransition(async () => {
+      try {
+        const res = await reconcileManualTransferWithVhpAction({
+          manualTransferId,
+          vhpTransferId,
+          changeNote: "Cocokkan transfer manual dengan transfer otomatis VHP",
+        });
+        if (res.ok) {
+          if (editingTransfer?.id === manualTransferId) setEditingTransfer(null);
+          setFeedback({ ok: res.message });
+          router.refresh();
+        } else {
+          setFeedback({ error: res.error });
+        }
+      } catch {
+        setFeedback({ error: "Gagal mencocokkan transfer manual dengan transfer VHP. Coba lagi." });
       }
     });
   }
@@ -1637,6 +1676,27 @@ export function HkDailyInput({
                 </div>
               )}
 
+              {transferDuplicateWarningCount > 0 && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-950"
+                >
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden />
+                    {`Ada ${transferDuplicateWarningCount} catatan TRANSFER OUT manual yang mirip dengan Transfer VHP. Klik angka TRANSFER OUT pada barang bertanda kuning untuk mencocokkan.`}
+                  </span>
+                  {Array.from(transferDuplicateItemCodes)[0] && (
+                    <button
+                      type="button"
+                      onClick={() => openRowPopup("outgoing", Array.from(transferDuplicateItemCodes)[0])}
+                      className="rounded-lg bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
+                    >
+                      Cek Transfer
+                    </button>
+                  )}
+                </div>
+              )}
+
               {outDuplicateWarningCount > 0 && (
                 <div
                   role="alert"
@@ -1741,7 +1801,7 @@ export function HkDailyInput({
             </div>
           </div>
 
-          {/* Area tabel harian tunggal (Stok Awal | IN | In Transfer | OUT | Outgoing | Stok Akhir | Catatan) */}
+          {/* Area tabel harian tunggal (Stok Awal | IN | In Transfer | OUT | TRANSFER OUT | Stok Akhir | Catatan) */}
           <div
             ref={scrollRef}
             className={isFullscreen ? "flex-1 overflow-auto px-4 py-3" : "scroll-mt-4"}
@@ -1771,7 +1831,7 @@ export function HkDailyInput({
                         <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">IN</th>
                         <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">In Transfer</th>
                         <th className="w-36 !px-2 !py-3.5 text-center !text-sm !font-bold !text-rose-800">OUT</th>
-                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">Outgoing</th>
+                        <th className="w-28 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">TRANSFER OUT</th>
                         <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Stok Akhir</th>
                         <th className="w-36 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
                       </tr>
@@ -1799,6 +1859,7 @@ export function HkDailyInput({
                         const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
                         const dayVhpOutVal = dayVhpOutByCode.get(item.item_code) ?? 0;
                         const hasDupWarn = duplicateItemCodes.has(item.item_code);
+                        const hasTransferDupWarn = transferDuplicateItemCodes.has(item.item_code);
                         const isLockedOpname = Boolean(
                           activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
                         );
@@ -2026,15 +2087,27 @@ export function HkDailyInput({
                               <button
                                 type="button"
                                 onClick={() => openRowPopup("outgoing", item.item_code)}
-                                aria-label={`Outgoing ${item.item_name}`}
-                                title="Klik untuk kirim transfer keluar ke departemen lain"
-                                className={`inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition ${
-                                  dayOutTrVal > 0
-                                    ? "border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
-                                    : "border-slate-300 bg-white text-blue-700 hover:border-blue-400 hover:bg-blue-50/50"
+                                aria-label={`TRANSFER OUT ${item.item_name}`}
+                                title="Klik untuk lihat transfer VHP atau kirim transfer keluar ke departemen lain"
+                                className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition ${
+                                  hasTransferDupWarn
+                                    ? "border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                                    : dayOutTrVal > 0
+                                      ? "border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
+                                      : "border-slate-300 bg-white text-blue-700 hover:border-blue-400 hover:bg-blue-50/50"
                                 }`}
                               >
-                                {fmtQty(dayOutTrVal)}
+                                {hasTransferDupWarn ? (
+                                  <>
+                                    <span
+                                      title="Ada catatan TRANSFER OUT manual mirip Transfer VHP"
+                                      className="mr-auto inline-block h-2.5 w-2.5 rounded-full bg-amber-500"
+                                    />
+                                    {fmtQty(dayOutTrVal)}
+                                  </>
+                                ) : (
+                                  fmtQty(dayOutTrVal)
+                                )}
                               </button>
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
@@ -2104,6 +2177,7 @@ export function HkDailyInput({
                       const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
                       const dayVhpOutVal = dayVhpOutByCode.get(item.item_code) ?? 0;
                       const hasDupWarn = duplicateItemCodes.has(item.item_code);
+                      const hasTransferDupWarn = transferDuplicateItemCodes.has(item.item_code);
                       const isLockedOpname = Boolean(
                         activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
                       );
@@ -2202,9 +2276,13 @@ export function HkDailyInput({
                             <button
                               type="button"
                               onClick={() => openRowPopup("outgoing", item.item_code)}
-                              className="min-h-11 rounded-xl border border-blue-200 bg-blue-50/70 px-2 py-1.5 text-center text-xs font-bold text-blue-800"
+                              className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold ${
+                                hasTransferDupWarn
+                                  ? "border-amber-400 bg-amber-50 text-amber-900"
+                                  : "border-blue-200 bg-blue-50/70 text-blue-800"
+                              }`}
                             >
-                              <span className="block text-[11px] font-semibold">Outgoing</span>
+                              <span className="block text-[11px] font-semibold">TRANSFER OUT</span>
                               <span className="text-base tabular-nums">{fmtQty(dayOutTrVal)}</span>
                             </button>
                           </div>
@@ -2504,11 +2582,16 @@ export function HkDailyInput({
                 </div>
               )}
 
-              {/* === POPUP 1: OUTGOING (TRANSFER KELUAR) === */}
+              {/* === POPUP 1: TRANSFER OUT (TRANSFER KELUAR) === */}
               {rowPopup.kind === "outgoing" && (() => {
-                const itemTransfers = (popupAllMonth ? outgoingTransfersAll : outgoingTransfersToday).filter(
-                  (tr) => tr.item_code === popupItem.item_code,
-                );
+                const itemTransfers = (popupAllMonth
+                  ? outgoingTransfersAll
+                  : outgoingTransfersAll.filter(
+                      (tr) =>
+                        tr.transfer_date === movementDate ||
+                        Boolean(vhpTransferDuplicateMatches[tr.id] && !tr.reconciled_by_transfer_id),
+                    )
+                ).filter((tr) => tr.item_code === popupItem.item_code);
                 return (
                   <>
                     {!transferSchemaReady && (
@@ -2537,63 +2620,122 @@ export function HkDailyInput({
 
                       {itemTransfers.length > 0 && (
                         <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70">
-                          {itemTransfers.map((tr) => (
-                            <div key={tr.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-sm">
-                              <div>
-                                <p className={`font-bold ${tr.status === "cancelled" ? "line-through text-slate-400" : "text-slate-900"}`}>
-                                  {`Ke ${storeDisplayName(tr.to_store)} · ${fmtQty(tr.qty)} ${tr.unit ?? popupItem.unit ?? ""}`.trim()}
-                                </p>
-                                <p className="text-xs text-slate-500">
-                                  {[formatDateID(tr.transfer_date), tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                  {tr.status === "cancelled" ? " · Dibatalkan" : ""}
-                                </p>
-                              </div>
-                              {canModifyRecords && tr.status === "posted" && (
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setEditingTransfer({
-                                        id: tr.id,
-                                        version: tr.version,
-                                        mode: "update",
-                                        itemName: tr.item_name,
-                                        toStore: tr.to_store,
-                                        qty: String(tr.qty),
-                                        docNo: tr.doc_no ?? "",
-                                        note: tr.note ?? "",
-                                        changeNote: "",
-                                      })
-                                    }
-                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                                  >
-                                    Ubah
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setEditingTransfer({
-                                        id: tr.id,
-                                        version: tr.version,
-                                        mode: "cancel",
-                                        itemName: tr.item_name,
-                                        toStore: tr.to_store,
-                                        qty: String(tr.qty),
-                                        docNo: tr.doc_no ?? "",
-                                        note: tr.note ?? "",
-                                        changeNote: "",
-                                      })
-                                    }
-                                    className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
-                                  >
-                                    Batalkan
-                                  </button>
+                          {itemTransfers.map((tr) => {
+                            const isVhpSync = tr.source === "vhp_sync";
+                            const isReconciled = Boolean(tr.reconciled_by_transfer_id);
+                            const dupMatch = !isVhpSync && !isReconciled ? vhpTransferDuplicateMatches[tr.id] : undefined;
+                            return (
+                              <div key={tr.id} className="space-y-2 px-3.5 py-2.5 text-sm">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <p
+                                      className={`flex flex-wrap items-center gap-1.5 font-bold ${
+                                        tr.status === "cancelled" || isReconciled
+                                          ? "line-through text-slate-400"
+                                          : "text-slate-900"
+                                      }`}
+                                    >
+                                      <span>
+                                        {`Ke ${storeDisplayName(tr.to_store)} · ${fmtQty(tr.qty)} ${tr.unit ?? popupItem.unit ?? ""}`.trim()}
+                                      </span>
+                                      {isVhpSync && (
+                                        <span
+                                          title="Transfer otomatis dari VHP (baca-saja)"
+                                          className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900 no-underline"
+                                        >
+                                          VHP
+                                        </span>
+                                      )}
+                                    </p>
+                                    <p className="text-xs text-slate-500">
+                                      {[formatDateID(tr.transfer_date), tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note]
+                                        .filter(Boolean)
+                                        .join(" · ")}
+                                      {tr.status === "cancelled" ? " · Dibatalkan" : ""}
+                                    </p>
+                                    {isReconciled && (
+                                      <p className="text-xs font-semibold text-slate-500">
+                                        Sudah dicocokkan (Pakai Data VHP)
+                                      </p>
+                                    )}
+                                  </div>
+                                  {canModifyRecords && tr.status === "posted" && !isVhpSync && !isReconciled && (
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingTransfer({
+                                            id: tr.id,
+                                            version: tr.version,
+                                            mode: "update",
+                                            itemName: tr.item_name,
+                                            toStore: tr.to_store,
+                                            qty: String(tr.qty),
+                                            docNo: tr.doc_no ?? "",
+                                            note: tr.note ?? "",
+                                            changeNote: "",
+                                          })
+                                        }
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                                      >
+                                        Ubah
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingTransfer({
+                                            id: tr.id,
+                                            version: tr.version,
+                                            mode: "cancel",
+                                            itemName: tr.item_name,
+                                            toStore: tr.to_store,
+                                            qty: String(tr.qty),
+                                            docNo: tr.doc_no ?? "",
+                                            note: tr.note ?? "",
+                                            changeNote: "",
+                                          })
+                                        }
+                                        className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                                      >
+                                        Batalkan
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                          ))}
+                                {dupMatch && (
+                                  <div
+                                    role="alert"
+                                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                                      dupMatch.matchKind === "exact"
+                                        ? "border-rose-300 bg-rose-50 text-rose-950"
+                                        : "border-amber-300 bg-amber-50 text-amber-950"
+                                    }`}
+                                  >
+                                    <div>
+                                      <p className="font-bold">
+                                        {dupMatch.matchKind === "exact"
+                                          ? "Sama persis dengan Transfer VHP"
+                                          : "Ada Transfer VHP yang mirip untuk barang ini"}
+                                      </p>
+                                      <p>
+                                        {`VHP: ${formatDateID(dupMatch.vhpDate)} · ${fmtQty(dupMatch.vhpQty)}${dupMatch.vhpDocNo ? ` · ${dupMatch.vhpDocNo}` : ""}`}
+                                      </p>
+                                    </div>
+                                    {canModifyRecords && (
+                                      <button
+                                        type="button"
+                                        disabled={pending}
+                                        onClick={() => handleReconcileTransferWithVhp(tr.id, dupMatch.vhpTransferId)}
+                                        className="rounded-lg bg-navy-800 px-3 py-1.5 font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                                      >
+                                        Cocokkan (Pakai Data VHP)
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -2761,7 +2903,17 @@ export function HkDailyInput({
                         {itemIngoing.map((tr) => (
                           <div key={tr.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
                             <div>
-                              <p className="font-bold text-slate-900">{`Dari ${storeDisplayName(tr.from_store)}`}</p>
+                              <p className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                                <span>{`Dari ${storeDisplayName(tr.from_store)}`}</span>
+                                {tr.source === "vhp_sync" && (
+                                  <span
+                                    title="Transfer otomatis dari VHP (baca-saja)"
+                                    className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900"
+                                  >
+                                    VHP
+                                  </span>
+                                )}
+                              </p>
                               <p className="text-xs text-slate-500">
                                 {[formatDateID(tr.transfer_date), tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note]
                                   .filter(Boolean)

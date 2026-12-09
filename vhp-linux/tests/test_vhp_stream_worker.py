@@ -1845,3 +1845,345 @@ def test_fetch_cloud_report_archive_enforces_readonly_and_filters_active_gl() ->
     assert len(res["gl_bs_movements"]) == 2
 
 
+def test_fetch_cloud_inventory_transfers_and_audit_readonly_filters() -> None:
+    from types import SimpleNamespace
+    from vhp_linux.cloud_client import fetch_cloud_inventory_audit, fetch_cloud_inventory_transfers
+    from vhp_linux.services import ForbiddenError
+
+    unsafe_settings = SimpleNamespace(cloud_readonly=False)
+    with pytest.raises(ForbiddenError):
+        fetch_cloud_inventory_transfers(None, unsafe_settings)  # type: ignore[arg-type]
+    with pytest.raises(ForbiddenError):
+        fetch_cloud_inventory_audit(None, unsafe_settings)  # type: ignore[arg-type]
+
+    safe_settings = SimpleNamespace(cloud_readonly=True)
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, _params in calls:
+            if proc == "read-todaybl.p":
+                out[key] = {"to-day": "2026-12-09"}
+            elif proc == "dump-l-opbl.p":
+                out[key] = {
+                    "t-l-op": [
+                        # Transfer aktif op-art=4 (01 -> 29, 3304084) pada 9 Des (intraday)
+                        {
+                            "op-art": 4,
+                            "loeschflag": 0,
+                            "datum": "2026-12-09",
+                            "lager-nr": 1,
+                            "pos": 29,
+                            "artnr": 3304084,
+                            "anzahl": 2.0,
+                            "warenwert": 200000.0,
+                            "einzelpreis": 100000.0,
+                            "lscheinnr": "T261209001",
+                        },
+                        # Mirror op-art=2 (transfer masuk ke 29) -> tidak masuk inventory-transfers, tapi masuk transfer_in_qty di audit
+                        {
+                            "op-art": 2,
+                            "loeschflag": 0,
+                            "datum": "2026-12-09",
+                            "lager-nr": 29,
+                            "pos": 1,
+                            "artnr": 3304084,
+                            "anzahl": 2.0,
+                            "warenwert": 200000.0,
+                            "einzelpreis": 100000.0,
+                            "lscheinnr": "T261209001",
+                        },
+                        # Receiving op-art=1 di gudang 01 -> masuk receiving_in_qty di audit
+                        {
+                            "op-art": 1,
+                            "loeschflag": 0,
+                            "datum": "2026-12-08",
+                            "lager-nr": 1,
+                            "pos": 0,
+                            "artnr": 1100001,
+                            "anzahl": 10.0,
+                            "warenwert": 500000.0,
+                            "einzelpreis": 50000.0,
+                            "lscheinnr": "I261208001",
+                        },
+                        # Voided transfer (loeschflag=2) -> WAJIB dibuang
+                        {
+                            "op-art": 4,
+                            "loeschflag": 2,
+                            "datum": "2026-12-08",
+                            "lager-nr": 1,
+                            "pos": 5,
+                            "artnr": 3304051,
+                            "anzahl": 5.0,
+                            "warenwert": 50000.0,
+                            "einzelpreis": 10000.0,
+                            "lscheinnr": "T261208999",
+                        },
+                        # Di luar rentang tanggal -> WAJIB dibuang
+                        {
+                            "op-art": 4,
+                            "loeschflag": 0,
+                            "datum": "2026-11-30",
+                            "lager-nr": 1,
+                            "pos": 5,
+                            "artnr": 3304051,
+                            "anzahl": 1.0,
+                            "warenwert": 10000.0,
+                            "einzelpreis": 10000.0,
+                            "lscheinnr": "T261130001",
+                        },
+                    ]
+                }
+            elif proc == "dump-l-bestandbl.p":
+                out[key] = {
+                    "t-l-bestand": [
+                        {
+                            "lager-nr": 1,
+                            "artnr": 1100001,
+                            "anf-best-dat": "2026-12-01",
+                            "anz-anf-best": 5.0,
+                            "anz-eingang": 10.0,
+                            "anz-ausgang": 0.0,
+                        },
+                        {
+                            "lager-nr": 1,
+                            "artnr": 3304084,
+                            "anf-best-dat": "2026-12-01",
+                            "anz-anf-best": 10.0,
+                            "anz-eingang": 0.0,
+                            "anz-ausgang": 2.0,
+                        },
+                        # Baris nol total -> tidak perlu dikirim agar payload ringkas
+                        {
+                            "lager-nr": 5,
+                            "artnr": 9999999,
+                            "anf-best-dat": "2026-12-01",
+                            "anz-anf-best": 0.0,
+                            "anz-eingang": 0.0,
+                            "anz-ausgang": 0.0,
+                        },
+                    ]
+                }
+        return out
+
+    with (
+        patch("vhp_linux.cloud_client._require_cloud_live_prerequisites", return_value=None),
+        patch("vhp_linux.cloud_client._ensure_cloud_operator_verified", return_value={"ok": True}),
+        patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch),
+    ):
+        tr = fetch_cloud_inventory_transfers(None, safe_settings, date_from="2026-12-01", date_to="2026-12-09")  # type: ignore[arg-type]
+        assert tr["readonly_enforced"] is True
+        assert tr["full_period_covered"] is True
+        assert len(tr["items"]) == 1
+        assert tr["items"][0] == {
+            "transfer_date": "2026-12-09",
+            "doc_no": "T261209001",
+            "from_store_no": "01",
+            "to_store_no": "29",
+            "item_code": "3304084",
+            "qty": 2.0,
+            "amount": 200000.0,
+            "unit_price": 100000.0,
+        }
+
+        aud = fetch_cloud_inventory_audit(None, safe_settings)  # type: ignore[arg-type]
+        assert aud["period_month"] == "2026-12-01"
+        assert aud["business_date"] == "2026-12-09"
+        by_key = {(b["store_no"], b["item_code"]): b for b in aud["balances"]}
+        assert ("05", "9999999") not in by_key
+        assert by_key[("01", "1100001")] == {
+            "store_no": "01",
+            "item_code": "1100001",
+            "opening_qty": 5.0,
+            "in_qty": 10.0,
+            "out_qty": 0.0,
+            "actual_qty": 15.0,
+            "receiving_in_qty": 10.0,
+        }
+        assert "transfer_in_qty" not in by_key[("01", "1100001")]
+        assert "transfer_out_qty" not in by_key[("01", "1100001")]
+        assert by_key[("01", "3304084")]["actual_qty"] == 8.0
+        assert by_key[("01", "3304084")]["transfer_out_qty"] == 2.0
+        assert by_key[("29", "3304084")]["transfer_in_qty"] == 2.0
+
+
+def test_worker_intraday_inventory_window_and_sanitizers(tmp_path: Path) -> None:
+    """Default run bulan berjalan menarik receiving & inventory-transfers hingga business_date (intraday) serta sanitasi bersih."""
+    worker = _load_worker_module()
+
+    assert "inventory-transfers" in worker.VALID_STREAMS
+    assert "inventory-audit" in worker.VALID_STREAMS
+
+    san_tr = worker._sanitize_inventory_transfers(
+        {
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-09",
+            "full_period_covered": True,
+            "items": [
+                {
+                    "transfer_date": "2026-12-09",
+                    "doc_no": "T261209001",
+                    "from_store_no": "1",
+                    "to_store_no": "29",
+                    "item_code": "3304084",
+                    "qty": 2.0,
+                    "amount": 200000.0,
+                    "unit_price": 0.0,
+                }
+            ],
+        }
+    )
+    assert san_tr["items"][0]["from_store_no"] == "01"
+    assert san_tr["items"][0]["unit_price"] == 100000.0
+
+    san_aud = worker._sanitize_inventory_audit(
+        {
+            "business_date": "2026-12-09",
+            "period_month": "2026-12-01",
+            "full_vhp_snapshot": True,
+            "balances": [
+                {
+                    "store_no": "1",
+                    "item_code": "1100001",
+                    "opening_qty": 5.0,
+                    "in_qty": 10.0,
+                    "out_qty": 2.0,
+                    "actual_qty": 13.0,
+                    "receiving_in_qty": 10.0,
+                    "transfer_in_qty": 0.0,
+                    "transfer_out_qty": 2.0,
+                }
+            ],
+        }
+    )
+    assert san_aud["balances"][0] == {
+        "store_no": "01",
+        "item_code": "1100001",
+        "opening_qty": 5.0,
+        "in_qty": 10.0,
+        "out_qty": 2.0,
+        "actual_qty": 13.0,
+        "receiving_in_qty": 10.0,
+        "transfer_out_qty": 2.0,
+    }
+    assert san_aud["period_month"] == "2026-12-01"
+    assert san_aud["full_vhp_snapshot"] is True
+
+    # Verifikasi run_sync_cycle meneruskan inventory_intraday_end=bdate (2026-12-09) pada bulan berjalan default
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    conn = connect_db(fake_settings.db_path)
+    conn.close()
+
+    seen_rcv_to: list[str] = []
+    seen_tr_to: list[str] = []
+    seen_aud_pm: list[str | None] = []
+    posted: list[dict[str, Any]] = []
+    version_counter = {"v": 5}
+
+    def fake_rcv(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
+        seen_rcv_to.append(date_to)
+        return {"date_from": date_from, "date_to": date_to, "items": [], "summary": {"full_period_covered": True}}
+
+    def fake_tr(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
+        seen_tr_to.append(date_to)
+        return {"date_from": date_from, "date_to": date_to, "full_period_covered": True, "items": []}
+
+    def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
+        seen_aud_pm.append(period_month)
+        return {"business_date": "2026-12-09", "period_month": period_month or "2026-12-01", "full_vhp_snapshot": True, "balances": []}
+
+    def fake_http(*, url: str, method: str, bearer_secret: str, payload: dict[str, Any] | None = None, **kwargs: Any):
+        if method == "GET":
+            return 200, {"ok": True, "version": version_counter["v"], "streams": {}}
+        assert payload is not None
+        posted.append(payload)
+        version_counter["v"] += 1
+        return 200, {"ok": True, "version": version_counter["v"]}
+
+    args = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "receiving,inventory-transfers,inventory-audit",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+            "--smart-incremental",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-09", "2026-12-01", "2026-12-08")),
+        patch.object(worker, "fetch_cloud_receiving_gl", side_effect=fake_rcv),
+        patch.object(worker, "fetch_cloud_inventory_transfers", side_effect=fake_tr),
+        patch.object(worker, "fetch_cloud_inventory_audit", side_effect=fake_aud),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        results = worker.run_sync_cycle(args)
+
+    assert len(results) == 3
+    assert seen_rcv_to == ["2026-12-09", "2026-11-30"]
+    assert seen_tr_to == ["2026-12-09", "2026-11-30"]
+    # Worker tidak memaksa period_month agar anf-best-dat VHP yang menentukan bulan terbuka sejati
+    assert seen_aud_pm == [None]
+    # inventory-audit dikirim pada POST TERPISAH setelah receiving + inventory_transfers dengan OCC berantai
+    assert set(posted[0]["streams"].keys()) == {"receiving", "inventory_transfers"}
+    assert posted[0]["expected_version"] == 5
+    assert set(posted[1]["streams"].keys()) == {"inventory_audit"}
+    assert posted[1]["expected_version"] == 6
+    assert results[1]["mode"] == "inventory_audit_separate_post"
+    # Rekonsiliasi bulan lalu menyertakan receiving + inventory_transfers dengan OCC berantai
+    assert set(posted[2]["streams"].keys()) == {"receiving", "inventory_transfers"}
+    assert posted[2]["expected_version"] == 7
+    assert results[2]["mode"] == "prev_month_receiving_reconcile"
+
+
+def test_fetch_cloud_inventory_audit_infers_unclosed_month_from_active_rows_ignoring_stale_zero_rows() -> None:
+    """Pada awal bulan baru (mis. 2 Jan sebelum closing Des tgl 8), anf-best-dat aktif Des tetap diaudit ke Des dan tidak dikalahkan baris nol lama."""
+    from types import SimpleNamespace
+    from vhp_linux.cloud_client import fetch_cloud_inventory_audit
+
+    safe_settings = SimpleNamespace(cloud_readonly=True)
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, _params in calls:
+            if proc == "read-todaybl.p":
+                out[key] = {"to-day": "2027-01-02"}
+            elif proc == "dump-l-bestandbl.p":
+                out[key] = {
+                    "t-l-bestand": [
+                        # 3 baris mati nol dari 2024 -> TIDAK boleh mengalahkan baris aktif Des 2026
+                        {"lager-nr": 1, "artnr": 90001, "anf-best-dat": "2024-05-01", "anz-anf-best": 0.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                        {"lager-nr": 1, "artnr": 90002, "anf-best-dat": "2024-05-01", "anz-anf-best": 0.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                        {"lager-nr": 1, "artnr": 90003, "anf-best-dat": "2024-05-01", "anz-anf-best": 0.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                        # 2 baris aktif yang belum closing di VHP (masih Des 2026)
+                        {"lager-nr": 1, "artnr": 1100001, "anf-best-dat": "2026-12-01", "anz-anf-best": 10.0, "anz-eingang": 5.0, "anz-ausgang": 2.0},
+                        {"lager-nr": 5, "artnr": 3304051, "anf-best-dat": "2026-12-01", "anz-anf-best": 4.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                    ]
+                }
+            elif proc == "dump-l-opbl.p":
+                out[key] = {
+                    "t-l-op": [
+                        {"op-art": 1, "loeschflag": 0, "datum": "2026-12-20", "lager-nr": 1, "artnr": 1100001, "anzahl": 5.0},
+                        {"op-art": 1, "loeschflag": 0, "datum": "2027-01-02", "lager-nr": 1, "artnr": 1100001, "anzahl": 99.0},
+                    ]
+                }
+        return out
+
+    with (
+        patch("vhp_linux.cloud_client._require_cloud_live_prerequisites", return_value=None),
+        patch("vhp_linux.cloud_client._ensure_cloud_operator_verified", return_value={"ok": True}),
+        patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch),
+    ):
+        aud = fetch_cloud_inventory_audit(None, safe_settings, period_month=None)  # type: ignore[arg-type]
+
+    assert aud["period_month"] == "2026-12-01"
+    by_key = {(b["store_no"], b["item_code"]): b for b in aud["balances"]}
+    # Hanya receiving Des (5.0), bukan receiving Jan (99.0) yang ikut masuk ke audit bulan Des!
+    assert by_key[("01", "1100001")]["receiving_in_qty"] == 5.0
+
+
+

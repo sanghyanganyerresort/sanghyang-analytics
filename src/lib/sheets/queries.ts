@@ -366,7 +366,7 @@ export const getHkMovements = cache(async (propertyId: string, store: StockStore
   }),
 );
 
-/** Membaca daftar transfer antar-divisi (Outgoing & Ingoing) untuk 1 divisi stok (graceful jika migrasi 0112 belum terpasang). */
+/** Membaca daftar transfer antar-divisi (TRANSFER OUT & In Transfer) untuk 1 divisi stok (graceful jika migrasi 0112/0117 belum terpasang). */
 export const getStoreTransfers = cache(
   async (propertyId: string, store: StockStore, periodMonth?: string | null): Promise<StoreTransfersResult> =>
     withPropertySupabaseCache({
@@ -375,9 +375,11 @@ export const getStoreTransfers = cache(
       tags: [CACHE_TAGS.sheets(propertyId)],
       revalidate: CACHE_TTL.sheets,
       query: async (supabase) => {
-        const cols =
+        const fullCols =
+          "id, period_month, transfer_date, from_store, to_store, item_code, item_name, unit, content, qty, unit_price, doc_no, note, status, source, reconciled_by_transfer_id, version, created_by_username, created_at, updated_at";
+        const legacyCols =
           "id, period_month, transfer_date, from_store, to_store, item_code, item_name, unit, content, qty, unit_price, doc_no, note, status, source, version, created_by_username, created_at, updated_at";
-        const buildQuery = () => {
+        const buildQuery = (cols: string) => {
           let q = supabase
             .from("sheet_stock_transfers")
             .select(cols, { count: "exact" })
@@ -389,7 +391,12 @@ export const getStoreTransfers = cache(
           return q.order("transfer_date", { ascending: false }).order("created_at", { ascending: false });
         };
 
-        const first = await buildQuery().range(0, PAGE - 1);
+        let activeCols = fullCols;
+        let first = await buildQuery(fullCols).range(0, PAGE - 1);
+        if (first.error && /reconciled_by_transfer_id/i.test(first.error.message ?? "")) {
+          activeCols = legacyCols;
+          first = await buildQuery(legacyCols).range(0, PAGE - 1);
+        }
         if (first.error) {
           if (isMissing0112Schema(first.error)) {
             return { schemaReady: false, transfers: [] };
@@ -397,7 +404,7 @@ export const getStoreTransfers = cache(
           fail("Transfer antar-divisi", first.error.message);
         }
 
-        const all = [...((first.data ?? []) as StoreTransferRow[])];
+        const all = [...((first.data ?? []) as unknown as StoreTransferRow[])];
         const total = first.count ?? all.length;
         if (all.length < PAGE || total <= PAGE) {
           return { schemaReady: true, transfers: all };
@@ -405,12 +412,12 @@ export const getStoreTransfers = cache(
 
         const rest = await Promise.all(
           Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
-            buildQuery().range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+            buildQuery(activeCols).range((i + 1) * PAGE, (i + 2) * PAGE - 1),
           ),
         );
         for (const r of rest) {
           if (r.error) fail("Transfer antar-divisi", r.error.message);
-          all.push(...((r.data ?? []) as StoreTransferRow[]));
+          all.push(...((r.data ?? []) as unknown as StoreTransferRow[]));
         }
         return { schemaReady: true, transfers: all };
       },

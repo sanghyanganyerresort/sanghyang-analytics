@@ -23,11 +23,14 @@ import {
 } from "@/lib/sheets/hk-web-input";
 import {
   getReceivingHistorySummary,
+  getVhpInventoryAuditAlerts,
   getVhpMasterGroups,
   getVhpPosDailyAuditSummary,
   getVhpPosDailyConsumption,
   searchVhpMasterItems,
   type ReceivingHistorySummaryResult,
+  type VhpInventoryAuditAlertCategory,
+  type VhpInventoryAuditAlertsResult,
   type VhpMasterGroupsResult,
   type VhpMasterSearchResult,
   type VhpPosDailyAuditResult,
@@ -73,7 +76,19 @@ function translateVhpInventoryRpcError(message: string): string {
     return "Hanya catatan keluar manual yang dapat dicocokkan dengan data OUT POS VHP.";
   }
   if (/ALREADY_RECONCILED/.test(message)) {
-    return "Catatan keluar manual ini sudah pernah dicocokkan dengan data VHP.";
+    return "Catatan manual ini sudah pernah dicocokkan dengan data VHP.";
+  }
+  if (/VHP_TRANSFER_ALREADY_CLAIMED/.test(message)) {
+    return "Transfer otomatis VHP ini sudah pernah dipasangkan dengan catatan manual lain.";
+  }
+  if (/VHP_TRANSFER_READONLY/.test(message)) {
+    return "Catatan transfer otomatis dari VHP tidak dapat diubah atau dihapus secara manual.";
+  }
+  if (/RECONCILE_STORE_MISMATCH/.test(message)) {
+    return "Departemen pengirim dan tujuan transfer manual harus sama dengan transfer otomatis VHP.";
+  }
+  if (/TRANSFER_NOT_FOUND/.test(message)) {
+    return "Data transfer yang dipilih tidak ditemukan.";
   }
   if (/MOVEMENT_NOT_FOUND/.test(message)) {
     return "Catatan transaksi yang dipilih tidak ditemukan.";
@@ -693,6 +708,88 @@ export async function getReceivingHistorySummaryAction(input: {
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Gagal membaca ringkasan barang masuk.",
+    };
+  }
+}
+
+/** Mencocokkan transfer manual terhadap transfer otomatis VHP (`vhp_sync`) agar tidak terhitung ganda. */
+export async function reconcileManualTransferWithVhpAction(input: {
+  manualTransferId: string;
+  vhpTransferId: string;
+  changeNote?: string | null;
+}): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const me = await currentUser();
+  if (!me?.propertyId || !me.username?.trim()) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (isReadOnlyUser(me.username)) {
+    return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+  }
+  if (!canEditDataSheets(me.username)) {
+    return { ok: false, error: "Akses pencocokan transfer hanya diizinkan untuk akun editor Data Sheets." };
+  }
+  const manualId = String(input.manualTransferId ?? "").trim();
+  const vhpId = String(input.vhpTransferId ?? "").trim();
+  if (!manualId || !vhpId || manualId === vhpId) {
+    return { ok: false, error: "Data transfer manual atau transfer VHP tidak valid." };
+  }
+  const trimmedNote = String(input.changeNote ?? "").trim();
+  if (trimmedNote.length > 300) {
+    return { ok: false, error: "Catatan pencocokan maksimal 300 karakter." };
+  }
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("reconcile_manual_transfer_with_vhp", {
+    p_manual_transfer_id: manualId,
+    p_vhp_transfer_id: vhpId,
+    p_change_note: trimmedNote || "Cocokkan transfer manual dengan transfer otomatis VHP",
+  });
+  if (error) {
+    return { ok: false, error: translateVhpInventoryRpcError(error.message) };
+  }
+
+  invalidateDailyInventoryCaches(me.propertyId);
+  return {
+    ok: true,
+    message: "Transfer manual berhasil dicocokkan dengan transfer VHP. Stok sudah dihitung ulang tanpa hitung ganda.",
+  };
+}
+
+/** Membaca daftar peringatan Audit Malam Stok vs VHP sesuai hak akses RBAC akun aktif. */
+export async function getVhpInventoryAuditAlertsAction(input: {
+  periodMonth: string;
+  category?: VhpInventoryAuditAlertCategory | null;
+}): Promise<{ ok: true; data: VhpInventoryAuditAlertsResult } | { ok: false; error: string }> {
+  const me = await currentUser();
+  if (!me?.propertyId || !me.username?.trim()) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (!/^\d{4}-\d{2}-01$/.test(input.periodMonth) || !isValidIsoDate(input.periodMonth)) {
+    return { ok: false, error: "Bulan audit tidak valid." };
+  }
+  const caps = getUserCapabilities(me.username);
+  const allowedStores = caps.allowedDataSheetTabs.filter((t): t is WebStockStore => isWebStockStore(t));
+  const includeGlobal = !caps.dataSheetsOnly;
+
+  if (input.category === "obsolete_recipe_ingredient" && !includeGlobal) {
+    return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
+  }
+  if (allowedStores.length === 0 && !includeGlobal) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+
+  try {
+    const data = await getVhpInventoryAuditAlerts(me.propertyId, {
+      periodMonth: input.periodMonth,
+      allowedStores,
+      includeGlobal,
+      category: input.category ?? null,
+    });
+    return { ok: true, data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal membaca peringatan audit malam stok.",
     };
   }
 }

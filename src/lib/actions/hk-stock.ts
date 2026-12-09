@@ -55,7 +55,10 @@ function translateRpcError(message: string): string {
   if (/TRANSFER_NOT_FOUND/.test(message)) return "Data transfer tidak ditemukan.";
   if (/TRANSFER_NOT_ACTIVE/.test(message)) return "Transfer ini sudah dibatalkan atau tidak aktif.";
   if (/USE_TRANSFER_RPC/.test(message)) {
-    return "Catatan transfer tidak dapat diubah di sini. Gunakan menu Kirim Transfer (Outgoing).";
+    return "Catatan transfer tidak dapat diubah di sini. Gunakan menu Kirim Transfer (TRANSFER OUT).";
+  }
+  if (/VHP_TRANSFER_READONLY/.test(message)) {
+    return "Catatan transfer otomatis dari VHP tidak dapat diubah atau dihapus secara manual.";
   }
   if (/VHP_MOVEMENT_READONLY/.test(message)) {
     return "Catatan otomatis dari Receiving VHP atau OUT POS VHP tidak dapat diubah atau dihapus secara manual.";

@@ -76,7 +76,9 @@ public final class OpenEdgeDirectRunner {
             "dump-wgrpdepbl.p",
             "dump-h-rezeptbl.p",
             "dump-h-rezlinbl.p",
-            "prepare-recipe-listbl.p"
+            "prepare-recipe-listbl.p",
+            "dump-l-bestandbl.p",
+            "dump-l-opbl.p"
         ))
     );
 

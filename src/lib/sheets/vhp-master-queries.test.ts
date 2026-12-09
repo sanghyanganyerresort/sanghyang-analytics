@@ -14,7 +14,13 @@ vi.mock("@/lib/cache/cached", () => ({
     opts.query(supabaseMock.client),
 }));
 
-import { getVhpMasterGroups, getVhpPosDailyAuditSummary, getVhpPosDailyConsumption } from "./vhp-master-queries";
+import {
+  getReceivingHistorySummary,
+  getVhpInventoryAuditAlerts,
+  getVhpMasterGroups,
+  getVhpPosDailyAuditSummary,
+  getVhpPosDailyConsumption,
+} from "./vhp-master-queries";
 
 function createPagedTableClient(opts: {
   tableRows?: Record<string, unknown[]>;
@@ -191,5 +197,179 @@ describe("vhp-master-queries pagination & missing-table resilience", () => {
       { table: "vhp_master_items", from: 1000, to: 1999 },
     ]);
     expect(ordersRequested.filter((o) => o.table === "vhp_master_items" && o.column === "item_code")).toHaveLength(2);
+  });
+
+  it("getReceivingHistorySummary fallback aman pada galat PostgREST PGRST204 (kolom reconciled_by_transfer_id belum ada pra-0117)", async () => {
+    let transferCalls = 0;
+    const transferSelects: string[] = [];
+    const client = {
+      from: (table: string) => {
+        let selectedCols = "";
+        const builder = {
+          select: (cols: string) => {
+            selectedCols = cols;
+            if (table === "sheet_stock_transfers") transferSelects.push(cols);
+            return builder;
+          },
+          eq: () => builder,
+          gte: () => builder,
+          lte: () => builder,
+          in: () => builder,
+          gt: () => builder,
+          is: () => builder,
+          order: () => builder,
+          range: async () => {
+            if (table === "sheet_stock_transfers") {
+              transferCalls += 1;
+              if (selectedCols.includes("reconciled_by_transfer_id")) {
+                return {
+                  data: null,
+                  count: null,
+                  error: {
+                    code: "PGRST204",
+                    message:
+                      "Could not find the 'reconciled_by_transfer_id' column of 'sheet_stock_transfers' in the schema cache",
+                  },
+                };
+              }
+              return {
+                data: [
+                  {
+                    id: "tr-1",
+                    transfer_date: "2026-12-09",
+                    from_store: "main",
+                    to_store: "sg_food",
+                    item_code: "3304084",
+                    item_name: "Gas LPG 50 Kg",
+                    unit: "Tabung",
+                    qty: 2,
+                    doc_no: "T261209001",
+                    note: null,
+                    status: "posted",
+                    source: "vhp_sync",
+                  },
+                ],
+                count: 1,
+                error: null,
+              };
+            }
+            return { data: [], count: 0, error: null };
+          },
+        };
+        return builder;
+      },
+    };
+    supabaseMock.client = client;
+
+    const res = await getReceivingHistorySummary("prop-1", {
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-09",
+      allowedStores: ["main", "sg_food"],
+    });
+
+    expect(res.schemaReady).toBe(true);
+    expect(transferCalls).toBe(2);
+    expect(transferSelects[0]).toContain("reconciled_by_transfer_id");
+    expect(transferSelects[1]).not.toContain("reconciled_by_transfer_id");
+    expect(res.transfers).toHaveLength(1);
+    expect(res.transfers[0].source).toBe("vhp");
+  });
+
+  it("getVhpInventoryAuditAlerts mendorong filter RBAC store ke PostgREST (.in/.is/.or) agar tidak terpotong lintas gudang saat memakai admin client", async () => {
+    const recordedFilters: Array<{ method: string; args: unknown[] }> = [];
+    const client = {
+      from: () => {
+        const builder = {
+          select: () => builder,
+          eq: (col: string, val: unknown) => {
+            recordedFilters.push({ method: "eq", args: [col, val] });
+            return builder;
+          },
+          in: (col: string, vals: unknown) => {
+            recordedFilters.push({ method: "in", args: [col, vals] });
+            return builder;
+          },
+          is: (col: string, val: unknown) => {
+            recordedFilters.push({ method: "is", args: [col, val] });
+            return builder;
+          },
+          or: (expr: string) => {
+            recordedFilters.push({ method: "or", args: [expr] });
+            return builder;
+          },
+          order: () => builder,
+          range: async () => ({
+            data: [
+              {
+                id: "al-1",
+                audit_date: "2026-12-09",
+                period_month: "2026-12-01",
+                store: "hk",
+                category: "balance_drift",
+                severity: "warning",
+                item_code: "3304051",
+                item_name: "Sabun",
+                sheet_qty: 10,
+                vhp_qty: 12,
+                delta_qty: -2,
+                summary_text: "Selisih",
+                details: {},
+                vhp_synced_at: "2026-12-09T02:00:00Z",
+              },
+              {
+                id: "al-2",
+                audit_date: "2026-12-09",
+                period_month: "2026-12-01",
+                store: null,
+                category: "obsolete_recipe_ingredient",
+                severity: "warning",
+                item_code: "1199999",
+                item_name: "Bumbu Lama",
+                sheet_qty: 2,
+                vhp_qty: 0,
+                delta_qty: -2,
+                summary_text: "Kode lama",
+                details: {},
+                vhp_synced_at: "2026-12-09T02:00:00Z",
+              },
+            ],
+            count: 2,
+            error: null,
+          }),
+        };
+        return builder;
+      },
+    };
+    supabaseMock.client = client;
+
+    // 1. Akun terbatas (devita: includeGlobal=false, allowedStores=['hk','eng']) -> wajib .in('store', ['eng','hk'])
+    const devitaRes = await getVhpInventoryAuditAlerts("prop-1", {
+      periodMonth: "2026-12-01",
+      allowedStores: ["hk", "eng"],
+      includeGlobal: false,
+    });
+    expect(recordedFilters.some((f) => f.method === "in" && f.args[0] === "store")).toBe(true);
+    expect(devitaRes.alerts.map((a) => a.id)).toEqual(["al-1"]);
+
+    // 2. Kategori global obsolete_recipe_ingredient -> wajib .is('store', null)
+    recordedFilters.length = 0;
+    const obsRes = await getVhpInventoryAuditAlerts("prop-1", {
+      periodMonth: "2026-12-01",
+      allowedStores: ["main", "hk"],
+      includeGlobal: true,
+      category: "obsolete_recipe_ingredient",
+    });
+    expect(recordedFilters.some((f) => f.method === "is" && f.args[0] === "store" && f.args[1] === null)).toBe(true);
+    expect(obsRes.alerts.map((a) => a.id)).toEqual(["al-2"]);
+
+    // 3. Akun penuh/GM tanpa filter kategori -> wajib .or('store.is.null,store.in.(...)')
+    recordedFilters.length = 0;
+    const gmRes = await getVhpInventoryAuditAlerts("prop-1", {
+      periodMonth: "2026-12-01",
+      allowedStores: ["main", "hk"],
+      includeGlobal: true,
+    });
+    expect(recordedFilters.some((f) => f.method === "or" && String(f.args[0]) === "store.is.null,store.in.(hk,main)")).toBe(true);
+    expect(gmRes.alerts.map((a) => a.id)).toEqual(["al-1", "al-2"]);
   });
 });

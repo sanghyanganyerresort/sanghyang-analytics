@@ -87,10 +87,15 @@ const mockPosAudit = vi.hoisted(() => ({
       openItemCount: 0,
     },
   })),
+  getVhpInventoryAuditAlerts: vi.fn(async () => ({
+    schemaReady: true,
+    alerts: [] as Array<Record<string, unknown>>,
+  })),
 }));
 
 vi.mock("@/lib/sheets/vhp-master-queries", () => ({
   getVhpPosDailyAuditSummary: mockPosAudit.getVhpPosDailyAuditSummary,
+  getVhpInventoryAuditAlerts: mockPosAudit.getVhpInventoryAuditAlerts,
 }));
 vi.mock("./sync-button", () => ({ SyncButton: () => null }));
 vi.mock("./auto-open-web-months", () => ({ AutoOpenWebMonths: () => null }));
@@ -151,6 +156,11 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         packageHeaderCount: 0,
         openItemCount: 0,
       },
+    });
+    mockPosAudit.getVhpInventoryAuditAlerts.mockReset();
+    mockPosAudit.getVhpInventoryAuditAlerts.mockResolvedValue({
+      schemaReady: true,
+      alerts: [],
     });
     authRuntime.user = { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" };
   });
@@ -1117,5 +1127,92 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     const totalEntries = sgFood!.usage.reduce((s, g) => s + g.entries, 0);
     expect(totalUsageValue).toBe(120_000);
     expect(totalEntries).toBe(1);
+  });
+
+  it("menampilkan grup WarningsBell Audit Malam Stok vs VHP dengan isolasi RBAC ketat (devita hanya HK & Eng, tanpa resep kode lama) serta fail-open", async () => {
+    mockPosAudit.getVhpInventoryAuditAlerts.mockResolvedValue({
+      schemaReady: true,
+      alerts: [
+        {
+          id: "a-hk",
+          audit_date: "2026-12-09",
+          period_month: "2026-12-01",
+          store: "hk",
+          category: "opening_mismatch",
+          severity: "error",
+          item_code: "3316012",
+          item_name: "Bath Mat",
+          sheet_qty: 200,
+          vhp_qty: 210,
+          delta_qty: -10,
+          summary_text: "Stok awal berbeda",
+          details: {},
+          vhp_synced_at: "2026-12-09T02:00:00Z",
+        },
+        {
+          id: "a-main",
+          audit_date: "2026-12-09",
+          period_month: "2026-12-01",
+          store: "main",
+          category: "receiving_mismatch",
+          severity: "warning",
+          item_code: "1100001",
+          item_name: "Ayam Fillet",
+          sheet_qty: 10,
+          vhp_qty: 15,
+          delta_qty: -5,
+          summary_text: "Penerimaan berbeda",
+          details: {},
+          vhp_synced_at: "2026-12-09T02:00:00Z",
+        },
+        {
+          id: "a-obs",
+          audit_date: "2026-12-09",
+          period_month: "2026-12-01",
+          store: null,
+          category: "obsolete_recipe_ingredient",
+          severity: "warning",
+          item_code: "1199999",
+          item_name: "Bumbu Kode Lama",
+          sheet_qty: 1.5,
+          vhp_qty: 0,
+          delta_qty: -1.5,
+          summary_text: "Kode lama",
+          details: {},
+          vhp_synced_at: "2026-12-09T02:00:00Z",
+        },
+      ],
+    });
+
+    // 1. Devita: hanya menerima HK (tidak boleh menerima Main Store atau Resep Kasir)
+    authRuntime.user = { id: "u-devita", role: "staff", propertyId: "prop-1", username: "devita" };
+    const devitaTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    const [devitaBell] = findElements(devitaTree, (el) => el.type === WarningsBell);
+    const devitaGroups = devitaBell.props.groups as WarningGroup[];
+    const devitaAudit = devitaGroups.find((g) => g.title === "Audit Malam Stok vs VHP");
+    expect(devitaAudit).toBeDefined();
+    expect(devitaAudit?.items).toEqual([
+      "HK Housekeeping: 1 barang stok awal berbeda dengan VHP (Bath Mat)",
+    ]);
+
+    // 2. GM / Trian: menerima seluruh gudang dan resep kode lama
+    for (const username of ["gm", "trian"]) {
+      authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+      const [bell] = findElements(tree, (el) => el.type === WarningsBell);
+      const groups = bell.props.groups as WarningGroup[];
+      const auditGrp = groups.find((g) => g.title === "Audit Malam Stok vs VHP");
+      expect(auditGrp, username).toBeDefined();
+      expect(auditGrp?.items, username).toEqual([
+        "HK Housekeeping: 1 barang stok awal berbeda dengan VHP (Bath Mat)",
+        "Main Store: 1 barang masuk berbeda dengan penerimaan VHP (Ayam Fillet)",
+        "Resep Kasir: 1 bahan memakai kode lama dengan stok 0 di VHP (Bumbu Kode Lama)",
+      ]);
+    }
+
+    // 3. Fail-open bila kueri audit malam gagal
+    mockPosAudit.getVhpInventoryAuditAlerts.mockRejectedValueOnce(new Error("temporary audit read failure"));
+    const resilientTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    expect(findElements(resilientTree, (el) => el.type === SheetsDashboardTabs)).toHaveLength(1);
   });
 });

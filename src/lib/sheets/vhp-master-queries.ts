@@ -99,6 +99,12 @@ function isMissingRelationError(err: { code?: string; message?: string } | null 
   return /does not exist|could not find the table/i.test(err.message ?? "");
 }
 
+function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === "42703" || err.code === "PGRST204") return true;
+  return /column .* does not exist|could not find the ['"]?\w+['"]? column/i.test(err.message ?? "");
+}
+
 const POSTGREST_PAGE = 1000;
 const MAX_PAGED_EXTRA_PAGES = 19; // maks 20.000 baris per kueri agar aman bagi anggaran RAM
 
@@ -113,10 +119,11 @@ async function fetchPagedMaybeMissing<T>(
     error: { code?: string; message?: string } | null;
   }>,
   maxExtraPages = MAX_PAGED_EXTRA_PAGES,
+  options?: { treatMissingColumnAsNotReady?: boolean },
 ): Promise<{ schemaReady: true; rows: T[] } | { schemaReady: false; rows: [] }> {
   const first = await pageFn(0, POSTGREST_PAGE - 1);
   if (first.error) {
-    if (isMissingRelationError(first.error)) {
+    if (isMissingRelationError(first.error) || (options?.treatMissingColumnAsNotReady && isMissingColumnError(first.error))) {
       return { schemaReady: false, rows: [] };
     }
     throw new Error(`${what} gagal dibaca: ${first.error.message ?? "kesalahan tidak diketahui"}`);
@@ -534,6 +541,7 @@ export interface TransferHistoryRow {
   unit: string | null;
   qty: number;
   note: string;
+  source: "vhp" | "manual";
 }
 
 export interface ReceivingHistorySummaryResult {
@@ -616,6 +624,52 @@ export const getReceivingHistorySummary = cache(
           qty: number;
           doc_no: string | null;
           note: string | null;
+          source?: string | null;
+          reconciled_by_transfer_id?: string | null;
+        };
+
+        const fetchTransfersSafe = async (): Promise<{ schemaReady: boolean; rows: RawTransferRow[] }> => {
+          const with0117 = await fetchPagedMaybeMissing<RawTransferRow>(
+            "Riwayat transfer antar departemen",
+            (from, to) =>
+              supabase
+                .from("sheet_stock_transfers")
+                .select(
+                  "id, transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, note, status, source, reconciled_by_transfer_id",
+                  { count: "exact" },
+                )
+                .eq("property_id", propertyId)
+                .eq("status", "posted")
+                .is("reconciled_by_transfer_id", null)
+                .gte("transfer_date", params.dateFrom)
+                .lte("transfer_date", params.dateTo)
+                .order("transfer_date", { ascending: false })
+                .order("created_at", { ascending: false })
+                .order("id", { ascending: false })
+                .range(from, to),
+            9,
+            { treatMissingColumnAsNotReady: true },
+          );
+          if (with0117.schemaReady) return with0117;
+          // Fallback aman sebelum migrasi 0117 (kolom reconciled_by_transfer_id belum ada)
+          return fetchPagedMaybeMissing<RawTransferRow>(
+            "Riwayat transfer antar departemen",
+            (from, to) =>
+              supabase
+                .from("sheet_stock_transfers")
+                .select("id, transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, note, status, source", {
+                  count: "exact",
+                })
+                .eq("property_id", propertyId)
+                .eq("status", "posted")
+                .gte("transfer_date", params.dateFrom)
+                .lte("transfer_date", params.dateTo)
+                .order("transfer_date", { ascending: false })
+                .order("created_at", { ascending: false })
+                .order("id", { ascending: false })
+                .range(from, to),
+            9,
+          );
         };
 
         const [movPaged, trPaged] = await Promise.all([
@@ -640,24 +694,7 @@ export const getReceivingHistorySummary = cache(
                 .range(from, to),
             9,
           ),
-          fetchPagedMaybeMissing<RawTransferRow>(
-            "Riwayat transfer antar departemen",
-            (from, to) =>
-              supabase
-                .from("sheet_stock_transfers")
-                .select("id, transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, note, status", {
-                  count: "exact",
-                })
-                .eq("property_id", propertyId)
-                .eq("status", "posted")
-                .gte("transfer_date", params.dateFrom)
-                .lte("transfer_date", params.dateTo)
-                .order("transfer_date", { ascending: false })
-                .order("created_at", { ascending: false })
-                .order("id", { ascending: false })
-                .range(from, to),
-            9,
-          ),
+          fetchTransfersSafe(),
         ]);
 
         if (!movPaged.schemaReady) {
@@ -768,6 +805,7 @@ export const getReceivingHistorySummary = cache(
                 unit: t.unit ? String(t.unit) : null,
                 qty: Number(t.qty ?? 0),
                 note: noteParts.length > 0 ? noteParts.join(" · ") : "-",
+                source: t.source === "vhp_sync" ? "vhp" : "manual",
               };
             });
         }
@@ -785,6 +823,147 @@ export const getReceivingHistorySummary = cache(
           receivings,
           transfers,
         };
+      },
+    });
+  },
+);
+
+export type VhpInventoryAuditAlertCategory =
+  | "opening_mismatch"
+  | "balance_drift"
+  | "receiving_mismatch"
+  | "transfer_mismatch"
+  | "unmatched_code"
+  | "master_name_mismatch"
+  | "obsolete_recipe_ingredient";
+
+export interface VhpInventoryAuditAlertRow {
+  id: string;
+  audit_date: string;
+  period_month: string;
+  store: WebStockStore | null;
+  category: VhpInventoryAuditAlertCategory;
+  severity: "warning" | "error";
+  item_code: string | null;
+  item_name: string | null;
+  sheet_qty: number | null;
+  vhp_qty: number | null;
+  delta_qty: number | null;
+  summary_text: string;
+  details: Record<string, unknown>;
+  vhp_synced_at: string;
+}
+
+export interface VhpInventoryAuditAlertsResult {
+  schemaReady: boolean;
+  periodMonth: string;
+  alerts: VhpInventoryAuditAlertRow[];
+}
+
+/**
+ * Membaca hasil Audit Malam Stok vs VHP (`vhp_inventory_audit_alerts`) dengan penyaringan hak akses divisi.
+ * Fail-open ke `schemaReady: false, alerts: []` bila migrasi 0117 belum diterapkan.
+ */
+export const getVhpInventoryAuditAlerts = cache(
+  async (
+    propertyId: string,
+    params: {
+      periodMonth: string;
+      allowedStores: readonly WebStockStore[];
+      includeGlobal: boolean;
+      category?: VhpInventoryAuditAlertCategory | null;
+    },
+  ): Promise<VhpInventoryAuditAlertsResult> => {
+    const allowedSorted = [...new Set(params.allowedStores)].sort();
+    const allowedSet = new Set(allowedSorted);
+    if (allowedSorted.length === 0 && !params.includeGlobal) {
+      return { schemaReady: true, periodMonth: params.periodMonth, alerts: [] };
+    }
+
+    return withPropertySupabaseCache({
+      propertyId,
+      keyParts: [
+        "vhp-inventory-audit-alerts",
+        params.periodMonth,
+        params.includeGlobal ? "global" : "store-only",
+        params.category ?? "all",
+        allowedSorted.join(","),
+      ],
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        const paged = await fetchPagedMaybeMissing<Record<string, unknown>>(
+          "Audit malam stok vs VHP",
+          (from, to) => {
+            let q = supabase
+              .from("vhp_inventory_audit_alerts")
+              .select(
+                "id, audit_date, period_month, store, category, severity, item_code, item_name, sheet_qty, vhp_qty, delta_qty, summary_text, details, vhp_synced_at",
+                { count: "exact" },
+              )
+              .eq("property_id", propertyId)
+              .eq("period_month", params.periodMonth);
+
+            if (params.category) {
+              q = q.eq("category", params.category);
+            }
+
+            if (!params.includeGlobal) {
+              q = q.in("store", allowedSorted);
+            } else if (params.category === "obsolete_recipe_ingredient" || allowedSorted.length === 0) {
+              q = q.is("store", null);
+            } else {
+              q = q.or(`store.is.null,store.in.(${allowedSorted.join(",")})`);
+            }
+
+            return q
+              .order("audit_date", { ascending: false })
+              .order("severity", { ascending: true })
+              .order("category", { ascending: true })
+              .order("id", { ascending: true })
+              .range(from, to);
+          },
+          5,
+        );
+
+        if (!paged.schemaReady) {
+          return { schemaReady: false, periodMonth: params.periodMonth, alerts: [] };
+        }
+
+        const alerts: VhpInventoryAuditAlertRow[] = [];
+        for (const r of paged.rows) {
+          const categoryVal = String(r.category) as VhpInventoryAuditAlertCategory;
+          if (params.category && categoryVal !== params.category) {
+            continue;
+          }
+          const storeVal = r.store ? (String(r.store) as WebStockStore) : null;
+          if (storeVal === null) {
+            if (!params.includeGlobal) continue;
+          } else if (!allowedSet.has(storeVal)) {
+            continue;
+          }
+          alerts.push({
+            id: String(r.id),
+            audit_date: String(r.audit_date).slice(0, 10),
+            period_month: String(r.period_month).slice(0, 10),
+            store: storeVal,
+            category: categoryVal,
+            severity: r.severity === "error" ? "error" : "warning",
+            item_code: r.item_code ? String(r.item_code) : null,
+            item_name: r.item_name ? String(r.item_name) : null,
+            sheet_qty: r.sheet_qty !== null && r.sheet_qty !== undefined ? Number(r.sheet_qty) : null,
+            vhp_qty: r.vhp_qty !== null && r.vhp_qty !== undefined ? Number(r.vhp_qty) : null,
+            delta_qty: r.delta_qty !== null && r.delta_qty !== undefined ? Number(r.delta_qty) : null,
+            summary_text: String(r.summary_text ?? ""),
+            details:
+              r.details && typeof r.details === "object" && !Array.isArray(r.details)
+                ? (r.details as Record<string, unknown>)
+                : {},
+            vhp_synced_at: String(r.vhp_synced_at ?? ""),
+          });
+        }
+
+        return { schemaReady: true, periodMonth: params.periodMonth, alerts };
       },
     });
   },

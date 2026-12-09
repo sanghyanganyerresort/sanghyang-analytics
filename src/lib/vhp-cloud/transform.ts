@@ -7,6 +7,7 @@ import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   FoJournalStream,
   FoTurnoverStream,
+  InventoryTransfersStream,
   PosJournalStream,
   ReceivingStream,
 } from "./schema";
@@ -474,9 +475,9 @@ export function mapVhpStoreToDailyInventoryStore(
 
   if (normStore === "29") {
     const normCode = normalizeVhpArticleCode(itemCode);
-    if (normCode.startsWith("1")) return "sg_food";
+    if (!normCode) return null;
     if (normCode.startsWith("2")) return "sg_bev";
-    return null;
+    return "sg_food";
   }
 
   return DEFAULT_VHP_STORE_TO_DAILY_STORE[normStore] ?? null;
@@ -590,6 +591,119 @@ export function extractPhysicalVhpInventoryInputs(
       docNo,
       deliveryNote,
       supplier,
+      sourceHash,
+    });
+  }
+
+  return candidates;
+}
+
+export interface VhpTransferCandidate {
+  fromStore: WebStockStore;
+  toStore: WebStockStore;
+  periodMonth: string;
+  transferDate: string;
+  day: number;
+  itemCode: string;
+  qty: number;
+  amount: number;
+  unitPrice: number | null;
+  docNo: string | null;
+  sourceHash: string;
+}
+
+/** Hash SHA-256 deterministik per baris transfer antar-gudang VHP agar sinkron ke `sheet_stock_transfers` 100% idempoten. */
+export function computeVhpTransferHash(input: {
+  fromStore: WebStockStore;
+  toStore: WebStockStore;
+  transferDate: string;
+  itemCode: string;
+  docNo: string | null;
+  qty: number;
+  amount: number;
+  occurrenceIndex: number;
+}): string {
+  const qtyStr = Number.isFinite(input.qty) ? input.qty.toFixed(4) : "0.0000";
+  const amtStr = Number.isFinite(input.amount) ? input.amount.toFixed(2) : "0.00";
+  const canonical = [
+    "vhp_tr_v1",
+    input.fromStore,
+    input.toStore,
+    input.transferDate,
+    input.itemCode,
+    input.docNo ?? "",
+    qtyStr,
+    amtStr,
+    String(input.occurrenceIndex),
+  ].join("|");
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+/**
+ * Menyaring baris transfer antar-gudang aktif dari VHP (`op-art = 4`, `loeschflag = 0`)
+ * menjadi kandidat idempoten untuk `sheet_stock_transfers` (`source = 'vhp_sync'`).
+ */
+export function extractVhpTransferInputs(
+  stream: InventoryTransfersStream,
+  periodStart: string,
+  periodEnd: string,
+  customMapping?: Readonly<Record<string, WebStockStore>>,
+): VhpTransferCandidate[] {
+  const effectiveStart = stream.date_from ?? periodStart;
+  const effectiveEnd = stream.date_to ?? periodEnd;
+  const candidates: VhpTransferCandidate[] = [];
+  const occurrenceCounter = new Map<string, number>();
+
+  for (const item of stream.items) {
+    if (item.transfer_date < effectiveStart || item.transfer_date > effectiveEnd) continue;
+    if (!Number.isFinite(item.qty) || item.qty <= 0) continue;
+
+    const itemCode = normalizeVhpArticleCode(item.item_code);
+    if (!itemCode) continue;
+
+    const fromStore = mapVhpStoreToDailyInventoryStore(item.from_store_no, itemCode, customMapping);
+    const toStore = mapVhpStoreToDailyInventoryStore(item.to_store_no, itemCode, customMapping);
+    if (!fromStore || !toStore || fromStore === toStore) continue;
+
+    const docNo = item.doc_no?.trim() || null;
+    const amount = Number.isFinite(item.amount) ? item.amount : 0;
+    const rawUnitPrice =
+      item.unit_price !== undefined && Number.isFinite(item.unit_price) && item.unit_price > 0
+        ? item.unit_price
+        : item.qty > 0 && amount > 0
+          ? amount / item.qty
+          : null;
+    const unitPrice =
+      rawUnitPrice !== null && Number.isFinite(rawUnitPrice) && rawUnitPrice >= 0
+        ? Math.round(rawUnitPrice * 100) / 100
+        : null;
+
+    const baseKey = `${fromStore}|${toStore}|${item.transfer_date}|${itemCode}|${docNo ?? ""}|${item.qty.toFixed(4)}|${amount.toFixed(2)}`;
+    const occurrenceIndex = occurrenceCounter.get(baseKey) ?? 0;
+    occurrenceCounter.set(baseKey, occurrenceIndex + 1);
+
+    const sourceHash = computeVhpTransferHash({
+      fromStore,
+      toStore,
+      transferDate: item.transfer_date,
+      itemCode,
+      docNo,
+      qty: item.qty,
+      amount,
+      occurrenceIndex,
+    });
+
+    candidates.push({
+      fromStore,
+      toStore,
+      periodMonth: `${item.transfer_date.slice(0, 7)}-01`,
+      transferDate: item.transfer_date,
+      day: Number(item.transfer_date.slice(8, 10)),
+      itemCode,
+      qty: item.qty,
+      amount,
+      unitPrice,
+      docNo,
       sourceHash,
     });
   }

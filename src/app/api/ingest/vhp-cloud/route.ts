@@ -152,8 +152,12 @@ export async function POST(request: NextRequest) {
     const touchedDailyInventory =
       (result.dailyInventoryPosted ?? 0) > 0 ||
       Boolean(result.posAuditMutated) ||
+      Boolean(result.inventoryTransfersMutated) ||
+      Boolean(result.inventoryAuditMutated) ||
       result.streamsApplied.includes("inventory-master") ||
-      result.streamsApplied.includes("pos-recipes");
+      result.streamsApplied.includes("pos-recipes") ||
+      result.streamsApplied.includes("inventory-transfers") ||
+      result.streamsApplied.includes("inventory-audit");
     if (result.meetingId !== null || result.pnlChanged) {
       invalidateTags(INVALIDATION_GROUPS.forVhpMutation(result.propertyId));
       clearKnowledgeGraphGroundingMemo();

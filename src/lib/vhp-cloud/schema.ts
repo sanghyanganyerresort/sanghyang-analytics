@@ -438,6 +438,46 @@ export const reportArchiveStreamSchema = z.object({
     .optional(),
 });
 
+/** Stream mutasi transfer antar-gudang aktif dari VHP (`dump-l-opbl.p`, `op-art = 4`, `loeschflag = 0`). */
+export const inventoryTransferItemSchema = z.object({
+  transfer_date: isoDateSchema,
+  doc_no: z.string().optional().default(""),
+  from_store_no: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  to_store_no: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  item_code: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  qty: finiteNumber,
+  amount: finiteNumber.optional().default(0),
+  unit_price: finiteNumber.optional().default(0),
+});
+
+export const inventoryTransfersStreamSchema = z.object({
+  business_date: isoDateSchema.nullable().optional(),
+  date_from: isoDateSchema.nullable().optional(),
+  date_to: isoDateSchema.nullable().optional(),
+  full_period_covered: z.boolean().optional().default(true),
+  items: z.array(inventoryTransferItemSchema),
+});
+
+/** Stream audit malam stok per gudang dari VHP (`dump-l-bestandbl.p` + ringkasan aktif `dump-l-opbl.p`). */
+export const inventoryAuditBalanceRowSchema = z.object({
+  store_no: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  item_code: z.union([z.string(), z.number().int()]).transform((v) => String(v).trim()),
+  opening_qty: finiteNumber,
+  in_qty: finiteNumber,
+  out_qty: finiteNumber,
+  actual_qty: finiteNumber,
+  receiving_in_qty: finiteNumber.optional(),
+  transfer_in_qty: finiteNumber.optional(),
+  transfer_out_qty: finiteNumber.optional(),
+});
+
+export const inventoryAuditStreamSchema = z.object({
+  business_date: isoDateSchema,
+  period_month: isoDateSchema.refine((v) => v.endsWith("-01"), "period_month wajib tanggal 1 (YYYY-MM-01)."),
+  full_vhp_snapshot: z.boolean().optional().default(true),
+  balances: z.array(inventoryAuditBalanceRowSchema),
+});
+
 export const vhpCloudIngestPayloadSchema = z
   .object({
     source: z.literal("vhp_cloud_readonly"),
@@ -460,6 +500,8 @@ export const vhpCloudIngestPayloadSchema = z
       inventory_master: inventoryMasterStreamSchema.optional(),
       pos_recipes: posRecipesStreamSchema.optional(),
       report_archive: reportArchiveStreamSchema.optional(),
+      inventory_transfers: inventoryTransfersStreamSchema.optional(),
+      inventory_audit: inventoryAuditStreamSchema.optional(),
     }),
   })
   .superRefine((val, ctx) => {
@@ -480,7 +522,9 @@ export const vhpCloudIngestPayloadSchema = z
         val.streams.pnl ||
         val.streams.inventory_master ||
         val.streams.pos_recipes ||
-        val.streams.report_archive,
+        val.streams.report_archive ||
+        val.streams.inventory_transfers ||
+        val.streams.inventory_audit,
     );
     if (!hasAnyStream) {
       ctx.addIssue({
@@ -503,6 +547,10 @@ export type PnlMonthStatusInput = z.infer<typeof pnlMonthStatusSchema>;
 export type InventoryMasterStream = z.infer<typeof inventoryMasterStreamSchema>;
 export type PosRecipesStream = z.infer<typeof posRecipesStreamSchema>;
 export type ReportArchiveStream = z.infer<typeof reportArchiveStreamSchema>;
+export type InventoryTransferItem = z.infer<typeof inventoryTransferItemSchema>;
+export type InventoryTransfersStream = z.infer<typeof inventoryTransfersStreamSchema>;
+export type InventoryAuditBalanceRow = z.infer<typeof inventoryAuditBalanceRowSchema>;
+export type InventoryAuditStream = z.infer<typeof inventoryAuditStreamSchema>;
 export type VhpCloudIngestPayload = z.infer<typeof vhpCloudIngestPayloadSchema>;
 export type VhpCloudIngestPayloadInput = z.input<typeof vhpCloudIngestPayloadSchema>;
 
@@ -766,6 +814,48 @@ export function computePosRecipesHash(stream: PosRecipesStream): string {
     .map((ln) => `${ln.rno}|${ln.comp}|${ln.qty}|${ln.isSub}|${ln.lost}`)
     .join("\n");
   const canonical = `pr_v1|${stream.cost_basis_param_1024}|${depts}|${subs}\n${arts}\n--\n${recs}\n--\n${lines}`;
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+/** Hash SHA-256 deterministik atas stream `inventory_transfers`. */
+export function computeInventoryTransfersContentHash(stream: InventoryTransfersStream): string {
+  const rows = [...stream.items]
+    .map((it) =>
+      [
+        it.transfer_date,
+        it.doc_no.trim(),
+        it.from_store_no.trim(),
+        it.to_store_no.trim(),
+        it.item_code.trim(),
+        formatFixed(it.qty, 4),
+        formatFixed(it.amount, 2),
+      ].join("|"),
+    )
+    .sort(compareCodepoint)
+    .join("\n");
+  const canonical = `tr_v1|${stream.date_from ?? ""}|${stream.date_to ?? ""}|${stream.full_period_covered ? 1 : 0}\n${rows}`;
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+/** Hash SHA-256 deterministik atas stream `inventory_audit`. */
+export function computeInventoryAuditContentHash(stream: InventoryAuditStream): string {
+  const rows = [...stream.balances]
+    .sort((a, b) => compareCodepoint(a.store_no, b.store_no) || compareCodepoint(a.item_code, b.item_code))
+    .map((b) =>
+      [
+        b.store_no.trim(),
+        b.item_code.trim(),
+        formatFixed(b.opening_qty, 4),
+        formatFixed(b.in_qty, 4),
+        formatFixed(b.out_qty, 4),
+        formatFixed(b.actual_qty, 4),
+        b.receiving_in_qty !== undefined ? formatFixed(b.receiving_in_qty, 4) : "",
+        b.transfer_in_qty !== undefined ? formatFixed(b.transfer_in_qty, 4) : "",
+        b.transfer_out_qty !== undefined ? formatFixed(b.transfer_out_qty, 4) : "",
+      ].join("|"),
+    )
+    .join("\n");
+  const canonical = `ia_v1|${stream.business_date}|${stream.period_month}|${stream.full_vhp_snapshot ? 1 : 0}\n${rows}`;
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 

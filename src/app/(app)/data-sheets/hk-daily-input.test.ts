@@ -83,6 +83,10 @@ const vhpInvActions = vi.hoisted(() => ({
     ok: true,
     message: "Catatan keluar manual berhasil dicocokkan dengan OUT POS VHP.",
   })),
+  reconcileManualTransferWithVhpAction: vi.fn(async () => ({
+    ok: true,
+    message: "Transfer manual berhasil dicocokkan dengan data Transfer VHP.",
+  })),
 }));
 
 vi.mock("@/lib/actions/vhp-inventory", () => vhpInvActions);
@@ -1262,22 +1266,22 @@ describe("HkDailyInput & WarningsBell", () => {
       });
     };
 
-    // 1. Tabel tunggal: tanpa 4 sub-tab dan tanpa Sisa Skrg; kolom Stok 30 Nov | IN | In Transfer | OUT | Outgoing | Stok Akhir
+    // 1. Tabel tunggal: tanpa 4 sub-tab dan tanpa Sisa Skrg; kolom Stok 30 Nov | IN | In Transfer | OUT | TRANSFER OUT | Stok Akhir
     const tTable = renderAll(true);
     const tableText = textOf(tTable);
     expect(tableText).not.toContain("Kirim Transfer (Outgoing)");
     expect(tableText).not.toContain("Terima Transfer (Ingoing)");
     expect(tableText).not.toContain("Sisa Skrg");
     expect(tableText).toContain("In Transfer");
-    expect(tableText).toContain("Outgoing");
+    expect(tableText).toContain("TRANSFER OUT");
     expect(tableText).toContain("Stok Akhir");
     expect(tableText).toContain("Simpan Keluar");
     expect(tableText).not.toContain("—");
 
-    // 2. Klik sel Outgoing pada baris Air Mineral 600 Ml -> muncul popup Ke Departemen + Qty + Simpan (tanpa Minuman LH)
+    // 2. Klik sel TRANSFER OUT pada baris Air Mineral 600 Ml -> muncul popup Ke Departemen + Qty + Simpan (tanpa Minuman LH)
     const outCellBtn = findElement(
       tTable,
-      (el) => el.type === "button" && el.props["aria-label"] === "Outgoing Air Mineral 600 Ml",
+      (el) => el.type === "button" && el.props["aria-label"] === "TRANSFER OUT Air Mineral 600 Ml",
     );
     expect(outCellBtn).not.toBeNull();
     expect(textOf(outCellBtn)).toBe("2");
@@ -1566,5 +1570,188 @@ describe("HkDailyInput & WarningsBell", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     const tAfterErr = renderWithVhpOut();
     expect(textOf(tAfterErr)).toContain("Gagal mencocokkan catatan keluar manual dengan OUT Kasir VHP");
+  });
+
+  it("menampilkan badge baca-saja VHP pada transfer vhp_sync, menyembunyikan Ubah/Batalkan, dan menyediakan tombol Cocokkan anti-dobel untuk transfer manual", () => {
+    vi.clearAllMocks();
+    const renderTransfers = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "main",
+        storeShort: "Main Store",
+        tab: "main",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [],
+        transfers: [
+          {
+            id: "tr-vhp-1",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-08",
+            from_store: "main",
+            to_store: "sg_food",
+            item_code: "2200003",
+            item_name: "Air Mineral 600 Ml",
+            unit: "Carton",
+            content: null,
+            qty: 5,
+            unit_price: 1354,
+            doc_no: "T261208001",
+            note: "Transfer VHP | Dok: T261208001",
+            status: "posted",
+            source: "vhp_sync",
+            reconciled_by_transfer_id: null,
+            version: 1,
+            created_by_username: "system:vhp-transfer",
+            created_at: "2026-12-08T02:00:00Z",
+            updated_at: "2026-12-08T02:00:00Z",
+          },
+          {
+            id: "tr-man-dup",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-08",
+            from_store: "main",
+            to_store: "sg_food",
+            item_code: "2200003",
+            item_name: "Air Mineral 600 Ml",
+            unit: "Carton",
+            content: null,
+            qty: 5,
+            unit_price: 1354,
+            doc_no: "BON-99",
+            note: "Input manual sebelum sinkron",
+            status: "posted",
+            source: "web_manual",
+            reconciled_by_transfer_id: null,
+            version: 1,
+            created_by_username: "trian",
+            created_at: "2026-12-08T01:00:00Z",
+            updated_at: "2026-12-08T01:00:00Z",
+          },
+          {
+            id: "tr-man-done",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-08",
+            from_store: "main",
+            to_store: "hk",
+            item_code: "2200003",
+            item_name: "Air Mineral 600 Ml",
+            unit: "Carton",
+            content: null,
+            qty: 4,
+            unit_price: 1354,
+            doc_no: "BON-98",
+            note: "Sudah cocok",
+            status: "posted",
+            source: "web_manual",
+            reconciled_by_transfer_id: "tr-vhp-other",
+            version: 2,
+            created_by_username: "trian",
+            created_at: "2026-12-08T00:30:00Z",
+            updated_at: "2026-12-08T03:00:00Z",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: true,
+      });
+    };
+
+    const t1 = renderTransfers();
+    // Total TRANSFER OUT harian: tr-vhp-1 (5) + tr-man-dup (5) = 10; tr-man-done (4, sudah direkonsiliasi) tidak dihitung ganda
+    const outCell = findElement(
+      t1,
+      (el) => el.type === "button" && el.props["aria-label"] === "TRANSFER OUT Air Mineral 600 Ml",
+    );
+    expect(outCell).not.toBeNull();
+    expect(textOf(outCell).trim()).toBe("10");
+
+    // Buka popup TRANSFER OUT
+    (outCell!.props.onClick as () => void)();
+    const tPopup = renderTransfers();
+    const popupText = textOf(tPopup);
+    expect(popupText).toContain("Ke SG Food · 5 Carton VHP");
+    expect(popupText).toContain("T261208001");
+    expect(popupText).toContain("Sama persis dengan Transfer VHP");
+    expect(popupText).toContain("Sudah dicocokkan (Pakai Data VHP)");
+    expect(popupText).not.toContain("—");
+
+    // Klik tombol Cocokkan (Pakai Data VHP) pada tr-man-dup -> memanggil reconcileManualTransferWithVhpAction
+    const recBtn = findElement(
+      tPopup,
+      (el) => el.type === "button" && textOf(el).trim() === "Cocokkan (Pakai Data VHP)",
+    );
+    expect(recBtn).not.toBeNull();
+    (recBtn!.props.onClick as () => void)();
+    expect(vhpInvActions.reconcileManualTransferWithVhpAction).toHaveBeenCalledWith({
+      manualTransferId: "tr-man-dup",
+      vhpTransferId: "tr-vhp-1",
+      changeNote: "Cocokkan transfer manual dengan transfer otomatis VHP",
+    });
+
+    // Untuk baris yang hanya punya vhp_sync, tombol Ubah dan Batalkan harus hilang bersih
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const renderVhpOnly = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "main",
+        storeShort: "Main Store",
+        tab: "main",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [],
+        transfers: [
+          {
+            id: "tr-vhp-only",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-08",
+            from_store: "main",
+            to_store: "sg_food",
+            item_code: "2200003",
+            item_name: "Air Mineral 600 Ml",
+            unit: "Carton",
+            content: null,
+            qty: 5,
+            unit_price: 1354,
+            doc_no: "T261208001",
+            note: "Transfer VHP",
+            status: "posted",
+            source: "vhp_sync",
+            reconciled_by_transfer_id: null,
+            version: 1,
+            created_by_username: "system:vhp-transfer",
+            created_at: "2026-12-08T02:00:00Z",
+            updated_at: "2026-12-08T02:00:00Z",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: true,
+      });
+    };
+    const tVhpOnly0 = renderVhpOnly();
+    const outCellOnly = findElement(
+      tVhpOnly0,
+      (el) => el.type === "button" && el.props["aria-label"] === "TRANSFER OUT Air Mineral 600 Ml",
+    );
+    (outCellOnly!.props.onClick as () => void)();
+    const tVhpOnlyPopup = renderVhpOnly();
+    expect(findElement(tVhpOnlyPopup, (el) => el.type === "button" && textOf(el).trim() === "Ubah")).toBeNull();
+    expect(findElement(tVhpOnlyPopup, (el) => el.type === "button" && textOf(el).trim() === "Batalkan")).toBeNull();
   });
 });

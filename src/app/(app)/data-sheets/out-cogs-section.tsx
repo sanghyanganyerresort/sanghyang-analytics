@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, ChefHat, ClipboardList, RefreshCw, Search, Utensils, X } from "lucide-react";
 import {
+  getVhpInventoryAuditAlertsAction,
   getVhpPosDailyAuditAction,
   getVhpPosDailyConsumptionAction,
   recalculateVhpPosAuditAction,
@@ -11,7 +12,11 @@ import {
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID } from "@/lib/format-date";
 import { isValidIsoDate, storeDisplayName } from "@/lib/sheets/hk-web-input";
-import type { VhpPosDailyAuditRow, VhpPosDailyConsumptionRow } from "@/lib/sheets/vhp-master-queries";
+import type {
+  VhpInventoryAuditAlertRow,
+  VhpPosDailyAuditRow,
+  VhpPosDailyConsumptionRow,
+} from "@/lib/sheets/vhp-master-queries";
 import type { PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
 
 type RangePreset = "today" | "7d" | "month" | "custom";
@@ -88,6 +93,8 @@ export function OutCogsSection({
   const [schemaReady, setSchemaReady] = useState<boolean>(true);
   const [auditRows, setAuditRows] = useState<VhpPosDailyAuditRow[]>([]);
   const [consumptionRows, setConsumptionRows] = useState<VhpPosDailyConsumptionRow[]>([]);
+  const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
+  const [showObsoleteList, setShowObsoleteList] = useState<boolean>(false);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
@@ -110,15 +117,20 @@ export function OutCogsSection({
     let active = true;
     startTransition(async () => {
       try {
-        const [auditRes, consRes] = await Promise.all([
+        const auditMonth = monthStartIso(dateTo);
+        const [auditRes, consRes, obsoleteRes] = await Promise.all([
           getVhpPosDailyAuditAction({ dateFrom, dateTo }),
           getVhpPosDailyConsumptionAction({ dateFrom, dateTo }),
+          getVhpInventoryAuditAlertsAction({ periodMonth: auditMonth, category: "obsolete_recipe_ingredient" }).catch(
+            () => ({ ok: false as const, error: "" }),
+          ),
         ]);
         if (!active) return;
         if (!auditRes.ok) {
           setError(auditRes.error);
           setAuditRows([]);
           setConsumptionRows([]);
+          setObsoleteAlerts([]);
           setLoadedOnce(true);
           return;
         }
@@ -126,6 +138,7 @@ export function OutCogsSection({
           setError(consRes.error);
           setAuditRows([]);
           setConsumptionRows([]);
+          setObsoleteAlerts([]);
           setLoadedOnce(true);
           return;
         }
@@ -133,12 +146,14 @@ export function OutCogsSection({
         setSchemaReady(auditRes.data.schemaReady && consRes.data.schemaReady);
         setAuditRows(auditRes.data.rows);
         setConsumptionRows(consRes.data.rows);
+        setObsoleteAlerts(obsoleteRes.ok && obsoleteRes.data.schemaReady ? obsoleteRes.data.alerts : []);
         setLoadedOnce(true);
       } catch {
         if (!active) return;
         setError("Gagal memuat data OUT Kasir & COGS. Coba muat ulang halaman.");
         setAuditRows([]);
         setConsumptionRows([]);
+        setObsoleteAlerts([]);
         setLoadedOnce(true);
       }
     });
@@ -449,6 +464,65 @@ export function OutCogsSection({
           <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup pesan">
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
+        </div>
+      )}
+
+      {obsoleteAlerts.length > 0 && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50/80 p-4 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+              <div>
+                <h3 className="text-base font-bold text-amber-950">
+                  {`Bahan Resep Pakai Kode Lama / Stok 0 di VHP (${obsoleteAlerts.length} bahan)`}
+                </h3>
+                <p className="mt-0.5 text-sm text-amber-900">
+                  Bahan berikut terpakai oleh resep menu terjual bulan ini, tetapi stoknya 0 di seluruh gudang VHP. Periksa dan perbarui kode bahan di resep VHP agar pemotongan stok tepat sasaran.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowObsoleteList((v) => !v)}
+              className="rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
+            >
+              {showObsoleteList ? "Sembunyikan Daftar" : "Lihat Daftar Bahan"}
+            </button>
+          </div>
+          {showObsoleteList && (
+            <div className="mt-3 overflow-x-auto rounded-xl border border-amber-200 bg-white">
+              <table className="w-full min-w-[640px] border-collapse text-left text-sm">
+                <thead className="border-b border-amber-200 bg-amber-50/60">
+                  <tr className="divide-x divide-amber-100">
+                    <th className="w-28 px-3 py-2 font-bold text-slate-800">Article No</th>
+                    <th className="px-3 py-2 font-bold text-slate-800">Nama Bahan di Resep</th>
+                    <th className="w-48 px-3 py-2 font-bold text-slate-800">Outlet Terkait</th>
+                    <th className="w-36 px-3 py-2 text-right font-bold text-slate-800">Perkiraan Terpakai</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {obsoleteAlerts.map((a) => {
+                    const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
+                    const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+                    return (
+                      <tr key={a.id} className="divide-x divide-slate-100">
+                        <td className="whitespace-nowrap px-3 py-2 font-bold tabular-nums text-slate-900">
+                          {a.item_code ?? "-"}
+                        </td>
+                        <td className="px-3 py-2 font-semibold text-slate-900">{a.item_name ?? "-"}</td>
+                        <td className="px-3 py-2 text-xs text-slate-700">
+                          {outlets.length > 0 ? outlets.join(", ") : "-"}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums text-amber-900">
+                          {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

@@ -323,6 +323,7 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
                   <th className="px-3 py-3 text-sm font-bold text-slate-800">Nama Barang</th>
                   <th className="w-32 px-3 py-3 text-right text-sm font-bold text-slate-800">Jumlah &amp; Satuan</th>
                   <th className="w-48 px-3 py-3 text-sm font-bold text-slate-800">Catatan</th>
+                  <th className="w-28 px-3 py-3 text-center text-sm font-bold text-slate-800">Sumber</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -348,6 +349,17 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
                       {`${fmtQty(t.qty)}${t.unit ? ` ${t.unit}` : ""}`}
                     </td>
                     <td className="px-3 py-2.5 text-sm text-slate-700">{t.note}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-center">
+                      <span
+                        className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                          t.source === "vhp"
+                            ? "bg-emerald-100 text-emerald-900"
+                            : "bg-slate-200 text-slate-800"
+                        }`}
+                      >
+                        {t.source === "vhp" ? "VHP" : "Manual"}
+                      </span>
+                    </td>
                   </tr>
                 ))}
               </tbody>

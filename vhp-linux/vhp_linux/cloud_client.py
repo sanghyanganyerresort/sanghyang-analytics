@@ -6638,3 +6638,284 @@ def fetch_cloud_report_archive(
         },
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+
+
+def fetch_cloud_inventory_transfers(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> dict[str, Any]:
+    """Menarik mutasi transfer antar-gudang aktif (dump-l-opbl.p, op-art=4, loeschflag=0) 100% baca-saja."""
+    if not getattr(settings, "cloud_readonly", False):
+        raise ForbiddenError("fetch_cloud_inventory_transfers hanya diizinkan pada mode cloud_readonly=True.")
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    res = _call_cloud_readonly_batch(
+        conn,
+        settings,
+        [
+            ("today", "read-todaybl.p", {}),
+            ("l_op", "dump-l-opbl.p", {}),
+        ],
+        timeout_s=90,
+    )
+    bdate = str(res.get("today", {}).get("to-day") or "").strip()[:10]
+    if not bdate:
+        raise CloudUpstreamError("Gagal membaca business_date dari read-todaybl.p pada inventory-transfers.")
+
+    eff_to = date.fromisoformat(date_to.strip()).isoformat() if (date_to and date_to.strip()) else bdate
+    if date_from and date_from.strip():
+        eff_from = date.fromisoformat(date_from.strip()).isoformat()
+    else:
+        to_obj = date.fromisoformat(eff_to)
+        eff_from = date(to_obj.year, to_obj.month, 1).isoformat()
+    if eff_to < eff_from:
+        raise ValueError(f"date_to ({eff_to}) lebih kecil daripada date_from ({eff_from}).")
+
+    items: list[dict[str, Any]] = []
+    for row in res.get("l_op", {}).get("t-l-op", []):
+        if int(row.get("op-art") or 0) != 4:
+            continue
+        if int(row.get("loeschflag") or 0) != 0:
+            continue
+        qty = round(float(row.get("anzahl") or 0.0), 4)
+        if qty <= 0:
+            continue
+        from_no = int(row.get("lager-nr") or 0)
+        to_no = int(row.get("pos") or 0)
+        art_no = int(row.get("artnr") or 0)
+        if from_no <= 0 or to_no <= 0 or from_no == to_no or art_no <= 0:
+            continue
+        tx_date = str(row.get("datum") or "").strip()[:10]
+        if not tx_date or tx_date < eff_from or tx_date > eff_to:
+            continue
+        doc_no = str(row.get("lscheinnr") or "").strip() or str(row.get("docu-nr") or "").strip()
+        amount = round(float(row.get("warenwert") or 0.0), 4)
+        raw_unit_price = round(float(row.get("einzelpreis") or 0.0), 4)
+        unit_price = raw_unit_price if raw_unit_price > 0 else (round(amount / qty, 4) if amount > 0 else 0.0)
+        items.append(
+            {
+                "transfer_date": tx_date,
+                "doc_no": doc_no,
+                "from_store_no": str(from_no).zfill(2),
+                "to_store_no": str(to_no).zfill(2),
+                "item_code": str(art_no),
+                "qty": qty,
+                "amount": amount,
+                "unit_price": unit_price,
+            }
+        )
+
+    items.sort(
+        key=lambda x: (
+            x["transfer_date"],
+            x["doc_no"],
+            x["from_store_no"],
+            x["to_store_no"],
+            x["item_code"],
+            x["qty"],
+            x["amount"],
+        )
+    )
+
+    return {
+        "stream": "inventory-transfers",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "date_from": eff_from,
+        "date_to": eff_to,
+        "full_period_covered": True,
+        "items": items,
+        "summary": {
+            "line_count": len(items),
+        },
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def fetch_cloud_inventory_audit(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    period_month: str | None = None,
+) -> dict[str, Any]:
+    """Menarik saldo stok per gudang VHP (dump-l-bestandbl.p + ringkasan aktif dump-l-opbl.p) 100% baca-saja."""
+    if not getattr(settings, "cloud_readonly", False):
+        raise ForbiddenError("fetch_cloud_inventory_audit hanya diizinkan pada mode cloud_readonly=True.")
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    res = _call_cloud_readonly_batch(
+        conn,
+        settings,
+        [
+            ("today", "read-todaybl.p", {}),
+            ("l_bestand", "dump-l-bestandbl.p", {}),
+            ("l_op", "dump-l-opbl.p", {}),
+        ],
+        timeout_s=90,
+    )
+    bdate = str(res.get("today", {}).get("to-day") or "").strip()[:10]
+    if not bdate:
+        raise CloudUpstreamError("Gagal membaca business_date dari read-todaybl.p pada inventory-audit.")
+
+    bestand_rows = res.get("l_bestand", {}).get("t-l-bestand", [])
+    op_rows = res.get("l_op", {}).get("t-l-op", [])
+
+    if period_month and period_month.strip():
+        pm_obj = date.fromisoformat(period_month.strip()[:10])
+        resolved_period_month = date(pm_obj.year, pm_obj.month, 1).isoformat()
+    else:
+        active_month_counts: dict[str, int] = {}
+        all_month_counts: dict[str, int] = {}
+        for row in bestand_rows:
+            if int(row.get("lager-nr") or 0) <= 0:
+                continue
+            anf = str(row.get("anf-best-dat") or "").strip()[:10]
+            if len(anf) != 10 or anf > bdate:
+                continue
+            try:
+                anf_obj = date.fromisoformat(anf)
+            except ValueError:
+                continue
+            pm_key = date(anf_obj.year, anf_obj.month, 1).isoformat()
+            all_month_counts[pm_key] = all_month_counts.get(pm_key, 0) + 1
+            if (
+                abs(float(row.get("anz-anf-best") or 0.0)) > 1e-6
+                or abs(float(row.get("anz-eingang") or 0.0)) > 1e-6
+                or abs(float(row.get("anz-ausgang") or 0.0)) > 1e-6
+            ):
+                active_month_counts[pm_key] = active_month_counts.get(pm_key, 0) + 1
+        chosen_counts = active_month_counts or all_month_counts
+        if chosen_counts:
+            resolved_period_month = max(chosen_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        else:
+            resolved_period_month = f"{bdate[:7]}-01"
+
+    period_ym = resolved_period_month[:7]
+
+    # Agregasi l-op aktif pada bulan yang diaudit untuk memisahkan receiving (op-art=1) dan transfer (op-art=2/4).
+    op_agg: dict[tuple[str, str], dict[str, float]] = {}
+    for row in op_rows:
+        if int(row.get("loeschflag") or 0) != 0:
+            continue
+        tx_date = str(row.get("datum") or "").strip()[:10]
+        if not tx_date.startswith(period_ym):
+            continue
+        art_no = int(row.get("artnr") or 0)
+        if art_no <= 0:
+            continue
+        qty = float(row.get("anzahl") or 0.0)
+        if abs(qty) <= 1e-9:
+            continue
+        op_art = int(row.get("op-art") or 0)
+        lager_no = int(row.get("lager-nr") or 0)
+        if lager_no <= 0:
+            continue
+        item_code = str(art_no)
+        store_key = (str(lager_no).zfill(2), item_code)
+        if op_art == 1:
+            bucket = op_agg.setdefault(store_key, {"rcv": 0.0, "tr_in": 0.0, "tr_out": 0.0})
+            bucket["rcv"] += qty
+        elif op_art == 2:
+            bucket = op_agg.setdefault(store_key, {"rcv": 0.0, "tr_in": 0.0, "tr_out": 0.0})
+            bucket["tr_in"] += qty
+        elif op_art == 4:
+            bucket = op_agg.setdefault(store_key, {"rcv": 0.0, "tr_in": 0.0, "tr_out": 0.0})
+            bucket["tr_out"] += qty
+
+    balance_map: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in bestand_rows:
+        lager_no = int(row.get("lager-nr") or 0)
+        art_no = int(row.get("artnr") or 0)
+        if lager_no <= 0 or art_no <= 0:
+            continue
+        opening = float(row.get("anz-anf-best") or 0.0)
+        in_qty = float(row.get("anz-eingang") or 0.0)
+        out_qty = float(row.get("anz-ausgang") or 0.0)
+        actual = opening + in_qty - out_qty
+        key = (str(lager_no).zfill(2), str(art_no))
+        cur = balance_map.get(key)
+        if cur is None:
+            balance_map[key] = {
+                "store_no": key[0],
+                "item_code": key[1],
+                "opening_qty": opening,
+                "in_qty": in_qty,
+                "out_qty": out_qty,
+                "actual_qty": actual,
+            }
+        else:
+            cur["opening_qty"] += opening
+            cur["in_qty"] += in_qty
+            cur["out_qty"] += out_qty
+            cur["actual_qty"] += actual
+
+    for key, ops in op_agg.items():
+        if key not in balance_map:
+            balance_map[key] = {
+                "store_no": key[0],
+                "item_code": key[1],
+                "opening_qty": 0.0,
+                "in_qty": 0.0,
+                "out_qty": 0.0,
+                "actual_qty": 0.0,
+            }
+
+    balances: list[dict[str, Any]] = []
+    stores_seen: set[str] = set()
+    for key in sorted(balance_map.keys()):
+        b = balance_map[key]
+        ops = op_agg.get(key)
+        opening = round(b["opening_qty"], 4)
+        in_qty = round(b["in_qty"], 4)
+        out_qty = round(b["out_qty"], 4)
+        actual = round(b["actual_qty"], 4)
+        rcv_in = round(ops["rcv"], 4) if ops else 0.0
+        tr_in = round(ops["tr_in"], 4) if ops else 0.0
+        tr_out = round(ops["tr_out"], 4) if ops else 0.0
+        if (
+            abs(opening) <= 1e-6
+            and abs(in_qty) <= 1e-6
+            and abs(out_qty) <= 1e-6
+            and abs(actual) <= 1e-6
+            and abs(rcv_in) <= 1e-6
+            and abs(tr_in) <= 1e-6
+            and abs(tr_out) <= 1e-6
+        ):
+            continue
+        stores_seen.add(b["store_no"])
+        entry: dict[str, Any] = {
+            "store_no": b["store_no"],
+            "item_code": b["item_code"],
+            "opening_qty": opening,
+            "in_qty": in_qty,
+            "out_qty": out_qty,
+            "actual_qty": actual,
+        }
+        if abs(rcv_in) > 1e-6:
+            entry["receiving_in_qty"] = rcv_in
+        if abs(tr_in) > 1e-6:
+            entry["transfer_in_qty"] = tr_in
+        if abs(tr_out) > 1e-6:
+            entry["transfer_out_qty"] = tr_out
+        balances.append(entry)
+
+    return {
+        "stream": "inventory-audit",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "period_month": resolved_period_month,
+        "full_vhp_snapshot": True,
+        "balances": balances,
+        "summary": {
+            "balance_rows": len(balances),
+            "stores_count": len(stores_seen),
+        },
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }

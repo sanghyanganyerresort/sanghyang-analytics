@@ -42,6 +42,7 @@ const actionMocks = vi.hoisted(() => ({
   getVhpPosDailyAuditAction: vi.fn(),
   getVhpPosDailyConsumptionAction: vi.fn(),
   recalculateVhpPosAuditAction: vi.fn(),
+  getVhpInventoryAuditAlertsAction: vi.fn(),
 }));
 
 vi.mock("@/lib/actions/vhp-inventory", () => actionMocks);
@@ -98,6 +99,11 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
     actionMocks.getVhpPosDailyAuditAction.mockReset();
     actionMocks.getVhpPosDailyConsumptionAction.mockReset();
     actionMocks.recalculateVhpPosAuditAction.mockReset();
+    actionMocks.getVhpInventoryAuditAlertsAction.mockReset();
+    actionMocks.getVhpInventoryAuditAlertsAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, alerts: [] },
+    });
     stateRuntime.slots = [];
     stateRuntime.cursor = 0;
     stateRuntime.effects = [];
@@ -468,5 +474,73 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
       dateFrom: "2026-12-09",
       dateTo: "2026-12-09",
     });
+  });
+
+  it("menampilkan panel Bahan Resep Pakai Kode Lama / Stok 0 di VHP saat peringatan obsolete_recipe_ingredient tersedia", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [],
+        totals: { totalSales: 0, totalCogs: 0, costedCount: 0, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+    actionMocks.getVhpPosDailyConsumptionAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, rows: [] },
+    });
+    actionMocks.getVhpInventoryAuditAlertsAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        alerts: [
+          {
+            id: "obs-1",
+            audit_date: "2026-12-09",
+            period_month: "2026-12-01",
+            store: null,
+            category: "obsolete_recipe_ingredient",
+            severity: "warning",
+            item_code: "1199999",
+            item_name: "Bumbu Kode Lama",
+            sheet_qty: 2.5,
+            vhp_qty: 0,
+            delta_qty: -2.5,
+            summary_text: "Bahan resep memakai kode lama",
+            details: { unit: "Kg", outlets: ["Sunset Grill", "d'Bistro"] },
+            vhp_synced_at: "2026-12-09T02:00:00Z",
+          },
+        ],
+      },
+    });
+
+    const render = () => {
+      stateRuntime.cursor = 0;
+      return OutCogsSection({ todayIso: "2026-12-09", canEdit: false, readOnly: true });
+    };
+
+    render();
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    const tCollapsed = render();
+    const collapsedText = textOf(tCollapsed);
+    expect(collapsedText).toContain("Bahan Resep Pakai Kode Lama / Stok 0 di VHP (1 bahan)");
+    expect(collapsedText).not.toContain("Bumbu Kode Lama");
+    expect(collapsedText).not.toContain("—");
+
+    const expandBtn = findElement(
+      tCollapsed,
+      (el) => el.type === "button" && textOf(el).trim() === "Lihat Daftar Bahan",
+    );
+    expect(expandBtn).not.toBeNull();
+    (expandBtn!.props.onClick as () => void)();
+
+    const tExpanded = render();
+    const expandedText = textOf(tExpanded);
+    expect(expandedText).toContain("1199999");
+    expect(expandedText).toContain("Bumbu Kode Lama");
+    expect(expandedText).toContain("Sunset Grill, d'Bistro");
+    expect(expandedText).toContain("2,5 Kg");
   });
 });

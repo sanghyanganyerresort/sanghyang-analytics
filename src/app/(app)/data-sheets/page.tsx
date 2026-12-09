@@ -40,10 +40,15 @@ import { TopBarActions } from "@/components/topbar-actions";
 import { hkLocationShares } from "@/lib/dashboard/dashboard-calc";
 import { formatDmlSheetName } from "@/lib/sheets/dml-web-input";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
-import { findStoresNeedingAutoOpen } from "@/lib/sheets/hk-web-input";
+import { findStoresNeedingAutoOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { filterAndFormatInventoryAuditWarnings } from "@/lib/sheets/inventory-audit-warnings";
 import { jobNumberFromNote } from "@/lib/engineering/model";
 import { getEngAccess, listJobs } from "@/lib/engineering/queries";
-import { getVhpPosDailyAuditSummary, type VhpPosDailyAuditRow } from "@/lib/sheets/vhp-master-queries";
+import {
+  getVhpInventoryAuditAlerts,
+  getVhpPosDailyAuditSummary,
+  type VhpPosDailyAuditRow,
+} from "@/lib/sheets/vhp-master-queries";
 import type { EngineeringJobsData } from "./engineering-jobs";
 
 /** Mengelompokkan menu terjual tanpa resep (`missing_recipe`) per tanggal terbaru untuk lonceng peringatan. */
@@ -537,9 +542,17 @@ export default async function DataSheetsPage({
         todayIso,
       );
 
-  const [engineering, posMissingRecipeWarnings] = await Promise.all([
+  const allowedAuditStores = [...allowedTabs].filter((t): t is WebStockStore => isWebStockStore(t));
+  const [engineering, posMissingRecipeWarnings, nightlyInventoryAuditWarnings] = await Promise.all([
     allowedTabs.has("eng") ? loadEngineeringJobs(me, propertyId, todayIso) : Promise.resolve(undefined),
     !dataSheetsOnly ? loadActiveMonthPosMissingRecipeWarnings(propertyId, todayIso) : Promise.resolve<string[]>([]),
+    getVhpInventoryAuditAlerts(propertyId, {
+      periodMonth: `${todayIso.slice(0, 7)}-01`,
+      allowedStores: allowedAuditStores,
+      includeGlobal: !dataSheetsOnly,
+    })
+      .then((res) => (res.schemaReady ? filterAndFormatInventoryAuditWarnings(res.alerts, me.username) : []))
+      .catch(() => [] as string[]),
   ]);
 
   const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
@@ -577,6 +590,9 @@ export default async function DataSheetsPage({
       : []),
     ...(!dataSheetsOnly && posMissingRecipeWarnings.length > 0
       ? [{ title: "Menu Belum Punya Resep (OUT Kasir)", items: posMissingRecipeWarnings }]
+      : []),
+    ...(nightlyInventoryAuditWarnings.length > 0
+      ? [{ title: "Audit Malam Stok vs VHP", items: nightlyInventoryAuditWarnings }]
       : []),
   ];
 

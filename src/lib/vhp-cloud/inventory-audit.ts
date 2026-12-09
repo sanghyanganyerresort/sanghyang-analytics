@@ -1,0 +1,460 @@
+import { storeDisplayName, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import type { InventoryAuditBalanceRow } from "./schema";
+import { mapVhpStoreToDailyInventoryStore, normalizeVhpArticleCode } from "./transform";
+
+export type InventoryAuditCategory =
+  | "opening_mismatch"
+  | "balance_drift"
+  | "receiving_mismatch"
+  | "transfer_mismatch"
+  | "unmatched_code"
+  | "master_name_mismatch"
+  | "obsolete_recipe_ingredient";
+
+export type InventoryAuditSeverity = "warning" | "error";
+
+export interface SheetItemAuditRow {
+  store: WebStockStore;
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  stock_awal: number;
+  total_in: number;
+  total_transfer_in: number;
+  total_out: number;
+  total_transfer_out: number;
+  stock_akhir: number;
+}
+
+export interface VhpMasterAuditRow {
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+}
+
+export interface PosConsumptionAuditRow {
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  qty_consumed: number;
+  total_cogs: number;
+  target_store: WebStockStore;
+  outlet_name: string;
+}
+
+export interface NightlyInventoryAuditInput {
+  auditDate: string;
+  periodMonth: string;
+  fullVhpSnapshot: boolean;
+  vhpBalances: ReadonlyArray<InventoryAuditBalanceRow>;
+  sheetItems: ReadonlyArray<SheetItemAuditRow>;
+  /** Total qty_out bertipe `out_vhp` per `${store}|${item_code}` untuk bulan aktif; dikeluarkan dari perbandingan saldo VHP. */
+  sheetOutVhpByStoreItem: ReadonlyMap<string, number>;
+  masterItems: ReadonlyArray<VhpMasterAuditRow>;
+  posConsumption: ReadonlyArray<PosConsumptionAuditRow>;
+  customMapping?: Readonly<Record<string, WebStockStore>>;
+  /** Daftar divisi yang memiliki bulan aktif pada `/data-sheets`. Bila kosong/tidak diisi, diturunkan dari `sheetItems` + gudang VHP terpetakan. */
+  openWebStores?: ReadonlySet<WebStockStore>;
+}
+
+export interface InventoryAuditAlertDraft {
+  auditDate: string;
+  periodMonth: string;
+  store: WebStockStore | null;
+  category: InventoryAuditCategory;
+  severity: InventoryAuditSeverity;
+  itemCode: string | null;
+  itemName: string | null;
+  sheetQty: number | null;
+  vhpQty: number | null;
+  deltaQty: number | null;
+  summaryText: string;
+  details: Record<string, unknown>;
+}
+
+const QTY_EPS = 0.005;
+
+function round4(n: number): number {
+  return Math.round(n * 10_000) / 10_000;
+}
+
+function fmtQty(n: number): string {
+  const rounded = Math.round(n * 1000) / 1000;
+  return rounded.toLocaleString("id-ID", { maximumFractionDigits: 3 });
+}
+
+/** Normalisasi nama barang agar beda huruf besar/spasi atau tanda baca ringan tidak dianggap tidak cocok. */
+export function normalizeMasterNameForAudit(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\s*([/\-&(),.])\s*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+interface AggregatedVhpStoreItem {
+  store: WebStockStore;
+  itemCode: string;
+  openingQty: number;
+  inQty: number;
+  outQty: number;
+  actualQty: number;
+  receivingInQty: number;
+  transferInQty: number;
+  transferOutQty: number;
+  hasOpBreakdown: boolean;
+}
+
+/**
+ * Mesin audit malam murni: membandingkan saldo & mutasi stok VHP (`l-bestand` + `l-op`),
+ * Master Barang VHP, serta pemakaian bahan resep POS terhadap `/data-sheets`.
+ *
+ * Prinsip anti alarm palsu:
+ * - Pemotongan `out_vhp` (baik pratinjau maupun auto-post) ditambahkan kembali sebelum membandingkan
+ *   saldo akhir dengan VHP (`l-bestand.actual_qty`), karena VHP baru memotong resep (`op-art=3`) saat tutup bulan.
+ * - Perbedaan huruf besar/kecil atau spasi ganda pada nama barang diabaikan.
+ * - Bahan resep berkode lama / stok 0 di seluruh gudang VHP dicatat dengan `store = null` agar hanya tampil ke operasional/GM/Owner.
+ */
+export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditInput): InventoryAuditAlertDraft[] {
+  const alerts: InventoryAuditAlertDraft[] = [];
+
+  const masterByCode = new Map<string, VhpMasterAuditRow>();
+  for (const m of input.masterItems) {
+    const code = normalizeVhpArticleCode(m.item_code);
+    if (!code) continue;
+    masterByCode.set(code, { ...m, item_code: code });
+  }
+
+  // Total stok lintas seluruh gudang VHP (termasuk gudang yang belum dipetakan) untuk mendeteksi bahan resep kode lama.
+  const vhpGlobalStockByCode = new Map<string, { opening: number; inQty: number; actual: number }>();
+  const vhpByStoreItem = new Map<string, AggregatedVhpStoreItem>();
+  let streamHasAnyOpBreakdown = false;
+
+  for (const row of input.vhpBalances) {
+    const code = normalizeVhpArticleCode(row.item_code);
+    if (!code) continue;
+
+    const g = vhpGlobalStockByCode.get(code) ?? { opening: 0, inQty: 0, actual: 0 };
+    g.opening += Math.max(0, Number(row.opening_qty) || 0);
+    g.inQty += Math.max(0, Number(row.in_qty) || 0);
+    g.actual += Math.max(0, Number(row.actual_qty) || 0);
+    vhpGlobalStockByCode.set(code, g);
+
+    const hasRowOpBreakdown =
+      row.receiving_in_qty !== undefined ||
+      row.transfer_in_qty !== undefined ||
+      row.transfer_out_qty !== undefined;
+    if (hasRowOpBreakdown) streamHasAnyOpBreakdown = true;
+
+    const store = mapVhpStoreToDailyInventoryStore(row.store_no, code, input.customMapping);
+    if (!store) continue;
+
+    const key = `${store}|${code}`;
+    const existing = vhpByStoreItem.get(key);
+    if (!existing) {
+      vhpByStoreItem.set(key, {
+        store,
+        itemCode: code,
+        openingQty: Number(row.opening_qty) || 0,
+        inQty: Number(row.in_qty) || 0,
+        outQty: Number(row.out_qty) || 0,
+        actualQty: Number(row.actual_qty) || 0,
+        receivingInQty: Number(row.receiving_in_qty) || 0,
+        transferInQty: Number(row.transfer_in_qty) || 0,
+        transferOutQty: Number(row.transfer_out_qty) || 0,
+        hasOpBreakdown: hasRowOpBreakdown,
+      });
+    } else {
+      existing.openingQty += Number(row.opening_qty) || 0;
+      existing.inQty += Number(row.in_qty) || 0;
+      existing.outQty += Number(row.out_qty) || 0;
+      existing.actualQty += Number(row.actual_qty) || 0;
+      existing.receivingInQty += Number(row.receiving_in_qty) || 0;
+      existing.transferInQty += Number(row.transfer_in_qty) || 0;
+      existing.transferOutQty += Number(row.transfer_out_qty) || 0;
+      existing.hasOpBreakdown = existing.hasOpBreakdown || hasRowOpBreakdown;
+    }
+  }
+
+  const sheetByStoreItem = new Map<string, SheetItemAuditRow>();
+  const observedStores = new Set<WebStockStore>();
+  for (const item of input.sheetItems) {
+    const code = normalizeVhpArticleCode(item.item_code);
+    if (!code) continue;
+    observedStores.add(item.store);
+    sheetByStoreItem.set(`${item.store}|${code}`, { ...item, item_code: code });
+  }
+
+  const auditedStores: ReadonlySet<WebStockStore> =
+    input.openWebStores && input.openWebStores.size > 0
+      ? input.openWebStores
+      : new Set<WebStockStore>([...observedStores, ...[...vhpByStoreItem.values()].map((v) => v.store)]);
+
+  // 1. Pemeriksaan master barang (kode tidak cocok & nama berbeda) untuk seluruh barang di /data-sheets.
+  if (masterByCode.size > 0) {
+    for (const item of sheetByStoreItem.values()) {
+      if (!auditedStores.has(item.store)) continue;
+      const storeLabel = storeDisplayName(item.store);
+      const master = masterByCode.get(item.item_code);
+      if (!master) {
+        alerts.push({
+          auditDate: input.auditDate,
+          periodMonth: input.periodMonth,
+          store: item.store,
+          category: "unmatched_code",
+          severity: "warning",
+          itemCode: item.item_code,
+          itemName: item.item_name,
+          sheetQty: round4(item.stock_akhir),
+          vhpQty: null,
+          deltaQty: null,
+          summaryText: `Kode barang ${item.item_code} (${item.item_name}) di ${storeLabel} belum terdaftar di Master Barang VHP.`,
+          details: { store_label: storeLabel, sheet_unit: item.unit },
+        });
+      } else if (normalizeMasterNameForAudit(item.item_name) !== normalizeMasterNameForAudit(master.item_name)) {
+        alerts.push({
+          auditDate: input.auditDate,
+          periodMonth: input.periodMonth,
+          store: item.store,
+          category: "master_name_mismatch",
+          severity: "warning",
+          itemCode: item.item_code,
+          itemName: item.item_name,
+          sheetQty: round4(item.stock_akhir),
+          vhpQty: null,
+          deltaQty: null,
+          summaryText: `Nama barang ${item.item_code} di ${storeLabel} ("${item.item_name}") berbeda dengan Master Barang VHP ("${master.item_name}").`,
+          details: {
+            store_label: storeLabel,
+            sheet_name: item.item_name,
+            vhp_name: master.item_name,
+          },
+        });
+      }
+    }
+  }
+
+  // 2. Perbandingan stok awal, penerimaan, transfer, dan saldo akhir per (gudang, barang).
+  const allStoreItemKeys = new Set<string>([...sheetByStoreItem.keys(), ...vhpByStoreItem.keys()]);
+  const sortedKeys = [...allStoreItemKeys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  for (const key of sortedKeys) {
+    const sheet = sheetByStoreItem.get(key) ?? null;
+    const vhp = vhpByStoreItem.get(key) ?? null;
+    const store = sheet?.store ?? vhp?.store;
+    const itemCode = sheet?.item_code ?? vhp?.itemCode;
+    if (!store || !itemCode || !auditedStores.has(store)) continue;
+
+    const storeLabel = storeDisplayName(store);
+    const master = masterByCode.get(itemCode);
+    const itemName = sheet?.item_name ?? master?.item_name ?? itemCode;
+
+    // 2a. Stok awal vs VHP opening_qty
+    const sheetOpening = Number(sheet?.stock_awal ?? 0);
+    const vhpOpening = Number(vhp?.openingQty ?? 0);
+    const openingDelta = round4(sheetOpening - vhpOpening);
+    if (Math.abs(openingDelta) > QTY_EPS) {
+      alerts.push({
+        auditDate: input.auditDate,
+        periodMonth: input.periodMonth,
+        store,
+        category: "opening_mismatch",
+        severity: Math.abs(openingDelta) >= 5 ? "error" : "warning",
+        itemCode,
+        itemName,
+        sheetQty: round4(sheetOpening),
+        vhpQty: round4(vhpOpening),
+        deltaQty: openingDelta,
+        summaryText: `Stok awal ${itemName} (${itemCode}) di ${storeLabel} (${fmtQty(sheetOpening)}) berbeda dengan VHP (${fmtQty(vhpOpening)}).`,
+        details: { store_label: storeLabel, missing_in_sheet: sheet === null },
+      });
+    }
+
+    // 2b. Penerimaan barang (IN) vs VHP
+    const sheetIn = Number(sheet?.total_in ?? 0);
+    const vhpReceiving = streamHasAnyOpBreakdown
+      ? Number(vhp?.receivingInQty ?? 0)
+      : store === "main"
+        ? Number(vhp?.inQty ?? 0)
+        : null;
+    if (vhpReceiving !== null) {
+      const rcvDelta = round4(sheetIn - vhpReceiving);
+      if (Math.abs(rcvDelta) > QTY_EPS) {
+        alerts.push({
+          auditDate: input.auditDate,
+          periodMonth: input.periodMonth,
+          store,
+          category: "receiving_mismatch",
+          severity: "warning",
+          itemCode,
+          itemName,
+          sheetQty: round4(sheetIn),
+          vhpQty: round4(vhpReceiving),
+          deltaQty: rcvDelta,
+          summaryText: `Barang masuk ${itemName} (${itemCode}) di ${storeLabel} (${fmtQty(sheetIn)}) berbeda dengan penerimaan VHP (${fmtQty(vhpReceiving)}).`,
+          details: { store_label: storeLabel },
+        });
+      }
+    }
+
+    // 2c. Mutasi transfer (In Transfer & TRANSFER OUT) vs VHP
+    const sheetTrIn = Number(sheet?.total_transfer_in ?? 0);
+    const sheetTrOut = Number(sheet?.total_transfer_out ?? 0);
+    if (streamHasAnyOpBreakdown) {
+      const vhpTrIn = Number(vhp?.transferInQty ?? 0);
+      const vhpTrOut = Number(vhp?.transferOutQty ?? 0);
+      const trInDelta = round4(sheetTrIn - vhpTrIn);
+      const trOutDelta = round4(sheetTrOut - vhpTrOut);
+      if (Math.abs(trInDelta) > QTY_EPS || Math.abs(trOutDelta) > QTY_EPS) {
+        const sheetNet = round4(sheetTrIn - sheetTrOut);
+        const vhpNet = round4(vhpTrIn - vhpTrOut);
+        const netDelta = round4(sheetNet - vhpNet);
+        const parts: string[] = [];
+        if (Math.abs(trInDelta) > QTY_EPS) {
+          parts.push(`masuk ${fmtQty(sheetTrIn)} vs VHP ${fmtQty(vhpTrIn)}`);
+        }
+        if (Math.abs(trOutDelta) > QTY_EPS) {
+          parts.push(`keluar ${fmtQty(sheetTrOut)} vs VHP ${fmtQty(vhpTrOut)}`);
+        }
+        alerts.push({
+          auditDate: input.auditDate,
+          periodMonth: input.periodMonth,
+          store,
+          category: "transfer_mismatch",
+          severity: "warning",
+          itemCode,
+          itemName,
+          sheetQty: sheetNet,
+          vhpQty: vhpNet,
+          deltaQty: Math.abs(netDelta) > QTY_EPS ? netDelta : Math.abs(trOutDelta) > QTY_EPS ? trOutDelta : trInDelta,
+          summaryText: `Transfer ${itemName} (${itemCode}) di ${storeLabel} belum cocok (${parts.join(", ")}).`,
+          details: {
+            store_label: storeLabel,
+            sheet_transfer_in: round4(sheetTrIn),
+            vhp_transfer_in: round4(vhpTrIn),
+            sheet_transfer_out: round4(sheetTrOut),
+            vhp_transfer_out: round4(vhpTrOut),
+          },
+        });
+      }
+    } else if (store === "main" && vhp) {
+      const vhpTrOut = Number(vhp.outQty ?? 0);
+      const trOutDelta = round4(sheetTrOut - vhpTrOut);
+      if (Math.abs(trOutDelta) > QTY_EPS) {
+        alerts.push({
+          auditDate: input.auditDate,
+          periodMonth: input.periodMonth,
+          store,
+          category: "transfer_mismatch",
+          severity: "warning",
+          itemCode,
+          itemName,
+          sheetQty: round4(sheetTrOut),
+          vhpQty: round4(vhpTrOut),
+          deltaQty: trOutDelta,
+          summaryText: `Transfer keluar ${itemName} (${itemCode}) di ${storeLabel} (${fmtQty(sheetTrOut)}) berbeda dengan VHP (${fmtQty(vhpTrOut)}).`,
+          details: { store_label: storeLabel },
+        });
+      }
+    }
+
+    // 2d. Saldo akhir vs VHP actual_qty (MENGECUALIKAN out_vhp agar tidak memicu alarm palsu terhadap pemotongan resep akhir bulan VHP)
+    const outVhpExcluded = Number(input.sheetOutVhpByStoreItem.get(key) ?? 0);
+    const effectiveSheetBalance = round4(Number(sheet?.stock_akhir ?? 0) + outVhpExcluded);
+    const vhpActual = round4(Number(vhp?.actualQty ?? 0));
+    const balanceDelta = round4(effectiveSheetBalance - vhpActual);
+    if (Math.abs(balanceDelta) > QTY_EPS) {
+      alerts.push({
+        auditDate: input.auditDate,
+        periodMonth: input.periodMonth,
+        store,
+        category: "balance_drift",
+        severity: Math.abs(balanceDelta) >= 5 ? "error" : "warning",
+        itemCode,
+        itemName,
+        sheetQty: effectiveSheetBalance,
+        vhpQty: vhpActual,
+        deltaQty: balanceDelta,
+        summaryText: `Sisa stok ${itemName} (${itemCode}) di ${storeLabel} (${fmtQty(effectiveSheetBalance)}) selisih ${balanceDelta > 0 ? "+" : ""}${fmtQty(balanceDelta)} dibanding VHP (${fmtQty(vhpActual)}).`,
+        details: {
+          store_label: storeLabel,
+          raw_sheet_stock_akhir: round4(Number(sheet?.stock_akhir ?? 0)),
+          out_vhp_excluded: round4(outVhpExcluded),
+          opening_delta: openingDelta,
+          missing_in_sheet: sheet === null,
+        },
+      });
+    }
+  }
+
+  // 3. Bahan resep POS yang terpakai namun stoknya 0 di seluruh gudang VHP (kode lama / tidak aktif).
+  if (input.fullVhpSnapshot && input.posConsumption.length > 0) {
+    const consumedByCode = new Map<
+      string,
+      {
+        itemCode: string;
+        itemName: string;
+        unit: string | null;
+        totalQty: number;
+        totalCogs: number;
+        outlets: Set<string>;
+        stores: Set<WebStockStore>;
+      }
+    >();
+    for (const row of input.posConsumption) {
+      const code = normalizeVhpArticleCode(row.item_code);
+      if (!code || !Number.isFinite(row.qty_consumed) || row.qty_consumed <= QTY_EPS) continue;
+      let agg = consumedByCode.get(code);
+      if (!agg) {
+        agg = {
+          itemCode: code,
+          itemName: row.item_name,
+          unit: row.unit,
+          totalQty: 0,
+          totalCogs: 0,
+          outlets: new Set(),
+          stores: new Set(),
+        };
+        consumedByCode.set(code, agg);
+      }
+      agg.totalQty += row.qty_consumed;
+      agg.totalCogs += Number(row.total_cogs) || 0;
+      if (row.outlet_name) agg.outlets.add(row.outlet_name);
+      agg.stores.add(row.target_store);
+    }
+
+    for (const agg of [...consumedByCode.values()].sort((a, b) => b.totalCogs - a.totalCogs || a.itemCode.localeCompare(b.itemCode))) {
+      const globalStock = vhpGlobalStockByCode.get(agg.itemCode);
+      const hasAnyStockInVhp = Boolean(
+        globalStock &&
+          (globalStock.opening > QTY_EPS || globalStock.inQty > QTY_EPS || globalStock.actual > QTY_EPS),
+      );
+      if (hasAnyStockInVhp) continue;
+
+      const outlets = [...agg.outlets].sort();
+      const targetStores = [...agg.stores].sort();
+      const unitLabel = agg.unit ? ` ${agg.unit}` : "";
+      alerts.push({
+        auditDate: input.auditDate,
+        periodMonth: input.periodMonth,
+        store: null,
+        category: "obsolete_recipe_ingredient",
+        severity: "warning",
+        itemCode: agg.itemCode,
+        itemName: agg.itemName,
+        sheetQty: round4(agg.totalQty),
+        vhpQty: 0,
+        deltaQty: round4(-agg.totalQty),
+        summaryText: `Bahan resep "${agg.itemName}" (${agg.itemCode}) terpakai ${fmtQty(agg.totalQty)}${unitLabel} dari penjualan kasir, tetapi stoknya 0 di seluruh gudang VHP (kemungkinan kode lama).`,
+        details: {
+          unit: agg.unit,
+          outlets,
+          target_stores: targetStores,
+          total_cogs_preview: Math.round(agg.totalCogs * 100) / 100,
+        },
+      });
+    }
+  }
+
+  return alerts;
+}

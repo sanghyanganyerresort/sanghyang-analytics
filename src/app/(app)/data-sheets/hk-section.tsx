@@ -265,7 +265,7 @@ function Summary({
           { label: "Masuk (IN)", value: totals.masuk, tone: "text-emerald-800" },
           { label: "Terima Transfer (Ingoing)", value: totals.ingoing, tone: "text-sky-800" },
           { label: "Keluar (OUT)", value: totals.keluar, tone: "text-rose-800" },
-          { label: "Kirim Transfer (Outgoing)", value: totals.outgoing, tone: "text-amber-800" },
+          { label: "Kirim Transfer (TRANSFER OUT)", value: totals.outgoing, tone: "text-amber-800" },
           { label: "Stok Akhir", value: totals.akhir, tone: "text-blue-800" },
         ].map((t) => (
           <div
@@ -336,7 +336,7 @@ function Usage({
 }) {
   const [open, setOpen] = useState<string | null>(usage[0]?.label ?? null);
   const total = usage.reduce((s, g) => s + g.value, 0);
-  const postedTransfers = transfers.filter((t) => t.status === "posted");
+  const postedTransfers = transfers.filter((t) => t.status === "posted" && !t.reconciled_by_transfer_id);
   const outgoingTransfers = postedTransfers.filter((t) => t.from_store === store);
   const ingoingTransfers = postedTransfers.filter((t) => t.to_store === store);
   return (
@@ -441,7 +441,7 @@ function Usage({
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex items-baseline justify-between gap-2">
-            <h3 className="text-lg font-bold text-slate-900">Kirim Transfer (Outgoing)</h3>
+            <h3 className="text-lg font-bold text-slate-900">Kirim Transfer (TRANSFER OUT)</h3>
             <span className="text-sm font-semibold text-amber-800">{outgoingTransfers.length} transaksi</span>
           </div>
           {outgoingTransfers.length === 0 ? (
@@ -463,7 +463,14 @@ function Usage({
                       <td className="whitespace-nowrap py-2 pr-3 text-slate-600">{formatDateID(tr.transfer_date)}</td>
                       <td className="py-2 pr-3 font-semibold text-slate-800">{storeDisplayName(tr.to_store)}</td>
                       <td className="py-2 pr-3 text-slate-800">
-                        <span>{tr.item_name}</span>
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span>{tr.item_name}</span>
+                          {tr.source === "vhp_sync" && (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
+                              VHP
+                            </span>
+                          )}
+                        </span>
                         {(tr.doc_no || tr.note) && (
                           <span className="block text-xs text-slate-500">
                             {[tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note].filter(Boolean).join(" · ")}
@@ -505,7 +512,14 @@ function Usage({
                       <td className="whitespace-nowrap py-2 pr-3 text-slate-600">{formatDateID(tr.transfer_date)}</td>
                       <td className="py-2 pr-3 font-semibold text-slate-800">{storeDisplayName(tr.from_store)}</td>
                       <td className="py-2 pr-3 text-slate-800">
-                        <span>{tr.item_name}</span>
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span>{tr.item_name}</span>
+                          {tr.source === "vhp_sync" && (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
+                              VHP
+                            </span>
+                          )}
+                        </span>
                         {(tr.doc_no || tr.note) && (
                           <span className="block text-xs text-slate-500">
                             {[tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note].filter(Boolean).join(" · ")}
@@ -640,7 +654,7 @@ function Stock({
           },
           {
             key: "outgoing",
-            header: "Outgoing",
+            header: "TRANSFER OUT",
             align: "right",
             sort: (i) => i.total_transfer_out ?? 0,
             render: (i) => (

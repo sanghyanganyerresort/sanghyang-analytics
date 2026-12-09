@@ -545,3 +545,93 @@ def test_report_archive_sanitizers_strip_vhp_suffixes_and_bound_resplan_12m():
     ]
     bounded = _filter_resplan_12m_rows(rows, "2026-12-01", "2027-11-30")
     assert [r["datum"] for r in bounded] == ["2026-12-01", "2027-11-30"]
+
+
+def test_inventory_dump_readonly_allowlist_java_guard_and_forbidden_procedures(tmp_path: Path):
+    """dump-l-bestandbl.p & dump-l-opbl.p diizinkan di Python+Java+r-code; 4 prosedur tulis/berisiko WAJIB ditolak keras."""
+    import os
+
+    from vhp_linux.rea.bl_contracts import (
+        EXTRA_READONLY_PROCEDURE_SPECS,
+        EXTRA_VERIFIED_READONLY_PROCEDURES,
+        RCODE_MAGIC_V10,
+        audit_rcode_readonly_safety,
+        extract_rcode_contract,
+    )
+    from vhp_linux.rea.vhplib_graph import read_pl_toc_entries
+
+    allowed_procs = ("dump-l-bestandbl.p", "dump-l-opbl.p")
+    forbidden_procs = (
+        "stock-movelist-btn-gobl.p",
+        "stock-houtlist-btn-gobl.p",
+        "load-h-artikel1bl.p",
+        "s-stockout-h-rezlinbl.p",
+    )
+
+    for proc in allowed_procs:
+        assert proc in EXTRA_VERIFIED_READONLY_PROCEDURES
+        assert proc in EXTRA_READONLY_PROCEDURE_SPECS
+        assert is_valid_readonly_proc_name(proc) is True
+
+    for bad in forbidden_procs:
+        assert bad not in EXTRA_VERIFIED_READONLY_PROCEDURES
+        assert is_valid_readonly_proc_name(bad) is False
+
+    settings = load_settings(
+        vhp_source_dir=WORKSPACE_ROOT,
+        data_dir=tmp_path / "data",
+        vhp_cloud_runtime_dir=tmp_path / "empty_runtime",
+        vhp_cloud_o4glrt_jar=tmp_path / "empty_runtime" / "o4glrt.jar",
+    )
+    for proc in allowed_procs:
+        ok_res = run_java_bridge(settings, {"action": "guard-check", "procedure": proc, "params": []})
+        assert ok_res["ok"] is True, f"Java guard menolak {proc}: {ok_res}"
+        assert ok_res["readonly_enforced"] is True
+
+        # INPUT TEMP-TABLE pada prosedur dump tetap wajib ditolak
+        bad_tt = run_java_bridge(
+            settings,
+            {
+                "action": "guard-check",
+                "procedure": proc,
+                "params": [{"name": "t-in", "mode": "INPUT", "type": "TEMP-TABLE", "columns": []}],
+            },
+        )
+        assert bad_tt["ok"] is False
+        assert bad_tt["error_code"] == "FORBIDDEN_PROCEDURE"
+
+    for bad in forbidden_procs:
+        bad_res = run_java_bridge(settings, {"action": "guard-check", "procedure": bad, "params": []})
+        assert bad_res["ok"] is False
+        assert bad_res["error_code"] == "FORBIDDEN_PROCEDURE"
+
+    # Bila biner lokal e1-VHP tersedia, verifikasi 0 write signals & kecocokan kontrak r-code untuk dump-l-bestandbl & dump-l-opbl
+    env_vhp = os.environ.get("VHP_SOURCE_DIR", "").strip()
+    candidates = [
+        *([Path(env_vhp) / "vhplib" / "BL" / "vhpbl.pl"] if env_vhp else []),
+        WORKSPACE_ROOT / "vhplib" / "BL" / "vhpbl.pl",
+        WORKSPACE_ROOT.parent / "e1-vhp" / "vhplib" / "BL" / "vhpbl.pl",
+        Path(r"C:\e1-VHP\vhplib\BL\vhpbl.pl"),
+    ]
+    bl_pl = next((p for p in candidates if p.is_file()), None)
+    if bl_pl is not None:
+        entries = {name.lower(): (off, sz) for name, off, sz in read_pl_toc_entries(bl_pl)}
+        raw = bl_pl.read_bytes()
+        for proc in allowed_procs:
+            rname = proc[:-2] + ".r"
+            assert not (bl_pl.parent / rname).is_file(), f"Loose override {rname} terdeteksi!"
+            assert rname in entries
+            off, sz = entries[rname]
+            blob = raw[off : off + sz]
+            assert blob[:4] == RCODE_MAGIC_V10
+            audit = audit_rcode_readonly_safety(blob)
+            assert audit["has_write_signals"] is False, f"{proc} punya sinyal tulis: {audit}"
+            assert audit["signals"] == []
+            contract = extract_rcode_contract(blob)
+            assert contract["verified"] is True
+            spec = EXTRA_READONLY_PROCEDURE_SPECS[proc]
+            assert [(p["name"], p["mode"], p["type"]) for p in spec["params"]] == [
+                (p["name"], p["mode"], p["type"]) for p in contract["params"]
+            ]
+            assert spec["tt_columns"] == contract["tt_columns"]
+

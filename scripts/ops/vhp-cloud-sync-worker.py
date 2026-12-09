@@ -45,7 +45,9 @@ from vhp_linux.cloud_client import (  # noqa: E402
     fetch_cloud_finance_gl_ar,
     fetch_cloud_fo_journal,
     fetch_cloud_fo_turnover,
+    fetch_cloud_inventory_audit,
     fetch_cloud_inventory_master,
+    fetch_cloud_inventory_transfers,
     fetch_cloud_occupancy_snapshot,
     fetch_cloud_pnl_snapshot,
     fetch_cloud_pos_journal,
@@ -67,6 +69,8 @@ VALID_STREAMS = (
     "inventory-master",
     "pos-recipes",
     "report-archive",
+    "inventory-transfers",
+    "inventory-audit",
 )
 MASTER_CATALOG_STREAMS = ("inventory-master", "pos-recipes")
 _STOP_REQUESTED = False
@@ -915,6 +919,91 @@ def _sanitize_report_archive(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sanitize_inventory_transfers(raw: dict[str, Any]) -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    for row in raw.get("items") or []:
+        qty = round(float(row.get("qty") or 0.0), 4)
+        if qty <= 0:
+            continue
+        from_store = str(row.get("from_store_no") or "").strip().zfill(2)
+        to_store = str(row.get("to_store_no") or "").strip().zfill(2)
+        item_code = str(row.get("item_code") or "").strip()
+        tx_date = str(row.get("transfer_date") or "").strip()[:10]
+        if not tx_date or not from_store or not to_store or from_store == to_store or not item_code:
+            continue
+        amount = round(float(row.get("amount") or 0.0), 4)
+        unit_price = round(float(row.get("unit_price") or 0.0), 4)
+        if unit_price <= 0 and amount > 0:
+            unit_price = round(amount / qty, 4)
+        items.append(
+            {
+                "transfer_date": tx_date,
+                "doc_no": str(row.get("doc_no") or "").strip(),
+                "from_store_no": from_store,
+                "to_store_no": to_store,
+                "item_code": item_code,
+                "qty": qty,
+                "amount": amount,
+                "unit_price": unit_price,
+            }
+        )
+    items.sort(
+        key=lambda x: (
+            x["transfer_date"],
+            x["doc_no"],
+            x["from_store_no"],
+            x["to_store_no"],
+            x["item_code"],
+            x["qty"],
+            x["amount"],
+        )
+    )
+    return {
+        "business_date": str(raw.get("business_date") or "").strip()[:10] or None,
+        "date_from": str(raw.get("date_from") or "").strip()[:10],
+        "date_to": str(raw.get("date_to") or "").strip()[:10],
+        "full_period_covered": bool(raw.get("full_period_covered", True)),
+        "items": items,
+    }
+
+
+def _sanitize_inventory_audit(raw: dict[str, Any]) -> dict[str, Any]:
+    balances: list[dict[str, Any]] = []
+    for row in raw.get("balances") or []:
+        store_no = str(row.get("store_no") or "").strip().zfill(2)
+        item_code = str(row.get("item_code") or "").strip()
+        if not store_no or not item_code:
+            continue
+        entry: dict[str, Any] = {
+            "store_no": store_no,
+            "item_code": item_code,
+            "opening_qty": round(float(row.get("opening_qty") or 0.0), 4),
+            "in_qty": round(float(row.get("in_qty") or 0.0), 4),
+            "out_qty": round(float(row.get("out_qty") or 0.0), 4),
+            "actual_qty": round(float(row.get("actual_qty") or 0.0), 4),
+        }
+        if row.get("receiving_in_qty") is not None:
+            val = round(float(row.get("receiving_in_qty") or 0.0), 4)
+            if abs(val) > 1e-6:
+                entry["receiving_in_qty"] = val
+        if row.get("transfer_in_qty") is not None:
+            val = round(float(row.get("transfer_in_qty") or 0.0), 4)
+            if abs(val) > 1e-6:
+                entry["transfer_in_qty"] = val
+        if row.get("transfer_out_qty") is not None:
+            val = round(float(row.get("transfer_out_qty") or 0.0), 4)
+            if abs(val) > 1e-6:
+                entry["transfer_out_qty"] = val
+        balances.append(entry)
+    balances.sort(key=lambda x: (x["store_no"], x["item_code"]))
+    return {
+        "business_date": str(raw.get("business_date") or "").strip()[:10],
+        "period_month": str(raw.get("period_month") or "").strip()[:10],
+        "full_vhp_snapshot": bool(raw.get("full_vhp_snapshot", True)),
+        "balances": balances,
+    }
+
+
 def fetch_chunk_payload(
     conn: Any,
     settings: Any,
@@ -932,6 +1021,7 @@ def fetch_chunk_payload(
     ra_include_daily: bool = True,
     ra_include_gl_bs: bool = True,
     ra_include_master: bool = True,
+    inventory_intraday_end: str | None = None,
 ) -> dict[str, Any]:
     """Menarik potongan periode secara 100% baca-saja dari VHP Cloud menjadi payload ingest ketat."""
     effective_end = period_end
@@ -996,18 +1086,49 @@ def fetch_chunk_payload(
         )
         payload_streams["fo_journal"] = _sanitize_fo_journal(fo_jnl_raw)
 
+    inv_date_to = (
+        inventory_intraday_end
+        if (inventory_intraday_end and inventory_intraday_end >= effective_end)
+        else effective_end
+    )
+
     if "receiving" in streams:
         rcv_raw = _call_with_cloud_retry(
-            f"receiving({period_start}..{effective_end})",
+            f"receiving({period_start}..{inv_date_to})",
             lambda: fetch_cloud_receiving_gl(
                 conn,
                 settings,
                 date_from=period_start,
-                date_to=effective_end,
+                date_to=inv_date_to,
             ),
             retries=cloud_retries,
         )
         payload_streams["receiving"] = _sanitize_receiving(rcv_raw)
+
+    if "inventory-transfers" in streams:
+        tr_raw = _call_with_cloud_retry(
+            f"inventory-transfers({period_start}..{inv_date_to})",
+            lambda: fetch_cloud_inventory_transfers(
+                conn,
+                settings,
+                date_from=period_start,
+                date_to=inv_date_to,
+            ),
+            retries=cloud_retries,
+        )
+        payload_streams["inventory_transfers"] = _sanitize_inventory_transfers(tr_raw)
+
+    if "inventory-audit" in streams:
+        aud_raw = _call_with_cloud_retry(
+            "inventory-audit",
+            lambda: fetch_cloud_inventory_audit(
+                conn,
+                settings,
+                period_month=None,
+            ),
+            retries=cloud_retries,
+        )
+        payload_streams["inventory_audit"] = _sanitize_inventory_audit(aud_raw)
 
     if "occupancy" in streams:
         occ_raw = _call_with_cloud_retry(
@@ -1357,8 +1478,11 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         #    serta memastikan harga/resep sudah terbaru sebelum pos-journal & receiving diproses.
         catalog_streams = [s for s in MASTER_CATALOG_STREAMS if s in requested_streams]
         operational_streams = [
-            s for s in requested_streams if s not in MASTER_CATALOG_STREAMS and s != "report-archive"
+            s
+            for s in requested_streams
+            if s not in MASTER_CATALOG_STREAMS and s not in ("report-archive", "inventory-audit")
         ]
+        wants_inventory_audit = "inventory-audit" in requested_streams
         wants_report_archive = "report-archive" in requested_streams
 
         for cat_stream in catalog_streams:
@@ -1432,20 +1556,31 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
             if isinstance(c_body.get("version"), int):
                 next_expected_version = c_body["version"]
 
-        # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl)
+        # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl, inventory-transfers)
         if operational_streams:
             for idx, (c_start, c_end) in enumerate(chunks):
                 is_last_chunk = idx == len(chunks) - 1
                 if smart_pulse_only:
-                    chunk_streams = [s for s in operational_streams if s in ("occupancy", "receiving", "finance", "pnl")]
+                    chunk_streams = [
+                        s
+                        for s in operational_streams
+                        if s in ("occupancy", "receiving", "finance", "pnl", "inventory-transfers")
+                    ]
                     if not chunk_streams:
                         chunk_streams = ["occupancy"]
                 else:
                     # Stream occupancy, finance & pnl hanya ditarik pada potongan terakhir agar hemat panggilan AppServer.
                     chunk_streams = [
-                        s for s in operational_streams if is_last_chunk or s not in ("occupancy", "finance", "pnl")
+                        s
+                        for s in operational_streams
+                        if is_last_chunk or s not in ("occupancy", "finance", "pnl")
                     ]
 
+                inv_intraday_end = (
+                    bdate
+                    if (not explicit_dates and is_last_chunk and bdate > c_end and bdate[:7] == c_end[:7])
+                    else None
+                )
                 payload = fetch_chunk_payload(
                     conn,
                     settings,
@@ -1458,6 +1593,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     dry_run=bool(args.remote_dry_run),
                     expected_version=next_expected_version,
                     cloud_retries=args.retries,
+                    inventory_intraday_end=inv_intraday_end,
                 )
 
                 fo_stream = payload["streams"].get("fo_turnover") or {}
@@ -1476,6 +1612,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     "receiving_items": len((payload["streams"].get("receiving") or {}).get("items", [])),
                     "receiving_source": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
                     "receiving_gl_posted": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
+                    "transfer_items": len((payload["streams"].get("inventory_transfers") or {}).get("items", [])),
+                    "audit_balances": len((payload["streams"].get("inventory_audit") or {}).get("balances", [])),
                     "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
                     "pnl_entries": len((payload["streams"].get("pnl") or {}).get("entries", [])),
                 }
@@ -1503,6 +1641,61 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     )
                 if isinstance(resp_body.get("version"), int):
                     next_expected_version = resp_body["version"]
+
+        # 2b. Stream terpisah `inventory-audit`: dijalankan SETELAH receiving, inventory-transfers, dan pos-journal tersimpan
+        #     dalam POST terpisah agar aman di bawah batas body 4,5 MB Vercel hingga akhir bulan dan tidak menghambat stream inti.
+        if wants_inventory_audit:
+            aud_payload = fetch_chunk_payload(
+                conn,
+                settings,
+                period_start=resolved_from,
+                period_end=resolved_to,
+                business_date=bdate,
+                streams=["inventory-audit"],
+                property_id=property_id,
+                include_enrichment=False,
+                dry_run=bool(args.remote_dry_run),
+                expected_version=next_expected_version,
+                cloud_retries=args.retries,
+            )
+            aud_bytes = len(json.dumps(aud_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+            if aud_bytes > 4_000_000:
+                raise RuntimeError(
+                    f"Ukuran payload inventory-audit ({aud_bytes:,} byte) mendekati batas 4,5 MB Vercel."
+                )
+            aud_stream = aud_payload["streams"].get("inventory_audit") or {}
+            aud_row: dict[str, Any] = {
+                "period_start": resolved_from,
+                "period_end": resolved_to,
+                "business_date": bdate,
+                "mode": "inventory_audit_separate_post",
+                "streams": ["inventory_audit"],
+                "payload_kb": round(aud_bytes / 1024, 1),
+                "audit_period_month": aud_stream.get("period_month"),
+                "audit_balances": len(aud_stream.get("balances") or []),
+            }
+            if args.dry_run:
+                aud_row["push_status"] = "dry_run_local_only"
+                results.append(aud_row)
+            else:
+                a_code, a_body = _http_json_request(
+                    url=target_url,
+                    method="POST",
+                    bearer_secret=bearer_secret,
+                    payload=aud_payload,
+                    timeout_s=90,
+                    retries=args.retries,
+                    no_proxy=args.no_proxy,
+                )
+                aud_row["http_status"] = a_code
+                aud_row["response"] = _sanitize_response_for_log(a_body)
+                results.append(aud_row)
+                if a_code != 200 or not a_body.get("ok"):
+                    raise RuntimeError(
+                        f"Ingest inventory-audit gagal (HTTP {a_code}): {a_body.get('error', a_body)}"
+                    )
+                if isinstance(a_body.get("version"), int):
+                    next_expected_version = a_body["version"]
 
         # Stream terpisah `report-archive`:
         # - Arsip harian NiteHist dipotong maks 10 hari per POST (tanpa GL BS/master) agar selalu < 2 MB.
@@ -1625,11 +1818,13 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
 
             if fo_changed:
                 prev_streams = [
-                    s for s in ("fo-turnover", "pos-journal", "fo-journal", "receiving") if s in requested_streams
+                    s
+                    for s in ("fo-turnover", "pos-journal", "fo-journal", "receiving", "inventory-transfers")
+                    if s in requested_streams
                 ]
                 prev_mode = "prev_month_full_reconcile"
             elif "receiving" in requested_streams:
-                prev_streams = ["receiving"]
+                prev_streams = [s for s in ("receiving", "inventory-transfers") if s in requested_streams]
                 prev_mode = "prev_month_receiving_reconcile"
             else:
                 prev_streams = []
@@ -1693,7 +1888,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--streams",
         default="fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive",
-        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,inventory-master,pos-recipes,report-archive).",
+        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,inventory-master,pos-recipes,report-archive,inventory-transfers,inventory-audit).",
     )
     p.add_argument("--chunk-by-month", action="store_true", help="Pecah rentang lintas bulan menjadi per bulan kalender.")
     p.add_argument("--skip-enrichment", action="store_true", help="Lewati pengayaan kategori POS & segmen F/O.")
