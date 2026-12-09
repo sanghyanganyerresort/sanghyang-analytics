@@ -47,6 +47,7 @@ import {
   computePosAuditAndConsumptionHash,
   computeRecipeBatchAndUnitCost,
   isDept3PackageHeader,
+  isVhpPosAutoPostOutEnabled,
   recomputePosAuditAndConsumptionFromStoredAudit,
   resolveCostBasisFromParam1024,
   type StoredPosAuditSeedRow,
@@ -58,8 +59,10 @@ import {
   checkPosAuditSchemaReady,
   loadVhpRecipeCatalogsTx,
   persistPosAuditAndConsumptionTx,
+  reconcilePosOutWithObsoleteAlertsTx,
+  syncObsoleteRecipeAlertsFromConsumptionTx,
 } from "./pos-audit-persist";
-import { computeNightlyInventoryAuditAlerts } from "./inventory-audit";
+import { computeNightlyInventoryAuditAlerts, flattenAggregatedMenuBreakdowns } from "./inventory-audit";
 import { todayISO } from "@/lib/format-date";
 import {
   isWebStockStore,
@@ -1207,7 +1210,7 @@ async function recalculateOpenMonthsAfterCatalogUpdateTx(
     };
   }
 
-  const autoPostOut = process.env.VHP_POS_AUTO_POST_OUT === "1";
+  const autoPostOut = isVhpPosAutoPostOutEnabled();
   let auditCount = 0;
   let consumptionCount = 0;
   let outPostedCount = 0;
@@ -1356,6 +1359,8 @@ async function recalculateOpenMonthsAfterCatalogUpdateTx(
         `;
       }
     }
+
+    await syncObsoleteRecipeAlertsFromConsumptionTx(tx, propertyId, [pm]);
   }
 
   return {
@@ -1492,6 +1497,7 @@ async function persistInventoryAuditAlertsTx(
           outlet_name: string;
           qty_consumed: string;
           total_cogs: string;
+          menu_breakdowns?: unknown;
         }[]
       >`
         SELECT item_code,
@@ -1500,7 +1506,8 @@ async function persistInventoryAuditAlertsTx(
                target_store,
                outlet_name,
                coalesce(sum(qty_consumed), 0)::text AS qty_consumed,
-               coalesce(sum(total_cogs), 0)::text AS total_cogs
+               coalesce(sum(total_cogs), 0)::text AS total_cogs,
+               jsonb_agg(menu_breakdown) AS menu_breakdowns
         FROM public.vhp_pos_daily_consumption
         WHERE property_id = ${propertyId}::uuid
           AND period_month = ${stream.period_month}::date
@@ -1510,15 +1517,19 @@ async function persistInventoryAuditAlertsTx(
 
   const posConsumption = rawPosCons
     .filter((r) => isWebStockStore(r.target_store))
-    .map((r) => ({
-      item_code: r.item_code,
-      item_name: r.item_name,
-      unit: r.unit,
-      target_store: r.target_store as WebStockStore,
-      outlet_name: r.outlet_name,
-      qty_consumed: Number(r.qty_consumed) || 0,
-      total_cogs: Number(r.total_cogs) || 0,
-    }));
+    .map((r) => {
+      const flatMenus = flattenAggregatedMenuBreakdowns(r.menu_breakdowns);
+      return {
+        item_code: r.item_code,
+        item_name: r.item_name,
+        unit: r.unit,
+        target_store: r.target_store as WebStockStore,
+        outlet_name: r.outlet_name,
+        qty_consumed: Number(r.qty_consumed) || 0,
+        total_cogs: Number(r.total_cogs) || 0,
+        ...(flatMenus.length > 0 ? { menu_breakdown: flatMenus } : {}),
+      };
+    });
 
   const alerts = computeNightlyInventoryAuditAlerts({
     auditDate: stream.business_date,
@@ -2158,9 +2169,9 @@ async function upsertVhpPosRecipes(
 /**
  * Mengolah stream mentah `pos_journal` (termasuk anak paket Rp 0 & Officer Check) menjadi
  * `vhp_pos_daily_sales_audit` dan `vhp_pos_daily_consumption`.
- * Secara bawaan disimpan sebagai `posted_status = 'preview'` (tidak memotong stok Daily Inventory).
- * Pemotongan otomatis ke `sheet_hk_movements` (`movement_kind = 'out_vhp'`) hanya aktif bila
- * `VHP_POS_AUTO_POST_OUT=1` dinyalakan eksplisit setelah pemilik memverifikasi resep & pemetaan outlet.
+ * Secara bawaan pemotongan otomatis ke `sheet_hk_movements` (`movement_kind = 'out_vhp'`) aktif
+ * untuk bahan beresep valid, sementara bahan berkode lama (`obsolete_recipe_ingredient`) ditahan di `preview`
+ * hingga resep VHP diperbarui. Dapat dialihkan ke Mode Pratinjau penuh dengan `VHP_POS_AUTO_POST_OUT=0`.
  */
 async function processPosSalesAuditAndConsumption(
   tx: Prisma.TransactionClient,
@@ -2233,12 +2244,21 @@ async function processPosSalesAuditAndConsumption(
   }
 
   const built = buildPosDailySalesAuditAndConsumption(posStream, posFrom, posTo, catalogs);
-  const autoPostOut = process.env.VHP_POS_AUTO_POST_OUT === "1";
+  const autoPostOut = isVhpPosAutoPostOutEnabled();
   const posAuditHash = computePosAuditAndConsumptionHash(built, autoPostOut);
 
   // Lewati penulisan ulang hanya bila hash hasil audit + konsumsi identik untuk rentang [posFrom, posTo],
   // jumlah baris aktual di kedua tabel audit & konsumsi cocok, serta (saat autoPostOut aktif) tidak ada
-  // baris konsumsi tertunda pada bulan 'web' yang baru saja dibuka.
+  // baris konsumsi valid tertunda atau baris bahan kode lama yang masih terposting pada bulan 'web' terbuka.
+  const hasAlertsTbl = autoPostOut
+    ? Boolean(
+        (
+          await tx.$queryRaw<{ has_alerts: string | null }[]>`
+            SELECT to_regclass('public.vhp_inventory_audit_alerts')::text AS has_alerts
+          `
+        )[0]?.has_alerts,
+      )
+    : false;
   const [prevAuditState, existingAuditCount, existingConsumptionCount, pendingOpenWebMonths] = await Promise.all([
     tx.$queryRaw<
       {
@@ -2276,20 +2296,99 @@ async function processPosSalesAuditAndConsumption(
         AND sale_date <= ${posTo}::date
     `,
     autoPostOut
-      ? tx.$queryRaw<{ period_month: string }[]>`
-          SELECT DISTINCT c.period_month::text AS period_month
-          FROM public.vhp_pos_daily_consumption c
-          INNER JOIN public.sheet_hk_months m
-            ON m.property_id = c.property_id
-           AND m.store = c.target_store
-           AND m.period_month = c.period_month
-          WHERE c.property_id = ${propertyId}::uuid
-            AND c.sale_date >= ${posFrom}::date
-            AND c.sale_date <= ${posTo}::date
-            AND c.qty_consumed > 0
-            AND c.posted_movement_id IS NULL
-            AND m.input_mode = 'web'
-        `
+      ? hasAlertsTbl
+        ? tx.$queryRaw<{ period_month: string }[]>`
+            WITH target_months AS (
+              SELECT DISTINCT c.period_month AS pm
+              FROM public.vhp_pos_daily_consumption c
+              WHERE c.property_id = ${propertyId}::uuid
+                AND c.sale_date >= ${posFrom}::date
+                AND c.sale_date <= ${posTo}::date
+            ),
+            audited_months AS (
+              SELECT DISTINCT a.period_month AS pm
+              FROM public.vhp_inventory_audit_alerts a
+              INNER JOIN target_months tm ON tm.pm = a.period_month
+              WHERE a.property_id = ${propertyId}::uuid
+              UNION
+              SELECT (s.summary ->> 'period_month')::date AS pm
+              FROM public.vhp_cloud_sync_state s
+              INNER JOIN target_months tm ON tm.pm = (s.summary ->> 'period_month')::date
+              WHERE s.property_id = ${propertyId}::uuid
+                AND s.stream = 'inventory-audit'
+                AND s.status = 'ok'
+                AND s.summary ->> 'period_month' ~ '^\d{4}-\d{2}-01$'
+            ),
+            resolved_months AS (
+              SELECT tm.pm AS target_month,
+                     CASE
+                       WHEN am.pm IS NOT NULL THEN tm.pm
+                       ELSE (
+                         SELECT max(prev.period_month)
+                         FROM public.vhp_inventory_audit_alerts prev
+                         WHERE prev.property_id = ${propertyId}::uuid
+                           AND prev.period_month < tm.pm
+                           AND prev.category = 'obsolete_recipe_ingredient'
+                       )
+                     END AS source_month
+              FROM target_months tm
+              LEFT JOIN audited_months am ON am.pm = tm.pm
+            ),
+            effective_obsolete AS (
+              SELECT rm.target_month AS period_month, a.item_code
+              FROM resolved_months rm
+              INNER JOIN public.vhp_inventory_audit_alerts a
+                ON a.property_id = ${propertyId}::uuid
+               AND a.period_month = rm.source_month
+               AND a.category = 'obsolete_recipe_ingredient'
+               AND a.item_code IS NOT NULL
+            )
+            SELECT DISTINCT c.period_month::text AS period_month
+            FROM public.vhp_pos_daily_consumption c
+            INNER JOIN public.sheet_hk_months m
+              ON m.property_id = c.property_id
+             AND m.store = c.target_store
+             AND m.period_month = c.period_month
+            WHERE c.property_id = ${propertyId}::uuid
+              AND c.sale_date >= ${posFrom}::date
+              AND c.sale_date <= ${posTo}::date
+              AND c.qty_consumed > 0
+              AND m.input_mode = 'web'
+              AND (
+                (
+                  c.posted_movement_id IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM effective_obsolete eo
+                    WHERE eo.period_month = c.period_month
+                      AND eo.item_code = c.item_code
+                  )
+                )
+                OR (
+                  c.posted_movement_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM effective_obsolete eo
+                    WHERE eo.period_month = c.period_month
+                      AND eo.item_code = c.item_code
+                  )
+                )
+              )
+          `
+        : tx.$queryRaw<{ period_month: string }[]>`
+            SELECT DISTINCT c.period_month::text AS period_month
+            FROM public.vhp_pos_daily_consumption c
+            INNER JOIN public.sheet_hk_months m
+              ON m.property_id = c.property_id
+             AND m.store = c.target_store
+             AND m.period_month = c.period_month
+            WHERE c.property_id = ${propertyId}::uuid
+              AND c.sale_date >= ${posFrom}::date
+              AND c.sale_date <= ${posTo}::date
+              AND c.qty_consumed > 0
+              AND c.posted_movement_id IS NULL
+              AND m.input_mode = 'web'
+          `
       : Promise.resolve<{ period_month: string }[]>([]),
   ]);
   const today = todayISO();
@@ -2334,6 +2433,15 @@ async function processPosSalesAuditAndConsumption(
     todayIso: today,
     actorLabel: "system:vhp-pos-out",
   });
+
+  const affectedMonths = [
+    ...new Set([
+      `${posFrom.slice(0, 7)}-01`,
+      `${posTo.slice(0, 7)}-01`,
+      ...built.consumptionRows.map((c) => c.periodMonth),
+    ]),
+  ];
+  await syncObsoleteRecipeAlertsFromConsumptionTx(tx, propertyId, affectedMonths);
 
   return {
     ready: true,
@@ -3600,7 +3708,8 @@ export async function ingestVhpCloudPayload(
 
         // Urutan kunci global: all -> vhp_pos_audit -> sheet_sync:* (alfabetis ketat lintas seluruh penulis stok) -> pos-journal
         // agar bebas deadlock dengan Hitung Ulang maupun mutasi transfer pengguna di /data-sheets.
-        if (streams.pos_journal || catalogMutated) {
+        const autoPostOutActive = isVhpPosAutoPostOutEnabled();
+        if (streams.pos_journal || catalogMutated || (autoPostOutActive && streams.inventory_audit)) {
           await tx.$executeRaw`
             SELECT pg_advisory_xact_lock(hashtext(${`vhp_pos_audit:${propertyId}`}))
           `;
@@ -3611,7 +3720,8 @@ export async function ingestVhpCloudPayload(
             (streams.receiving.items.length > 0 || streams.receiving.summary?.full_period_covered === true),
         );
         const willWriteTransfers = Boolean(streams.inventory_transfers);
-        const willWritePosOut = process.env.VHP_POS_AUTO_POST_OUT === "1" && Boolean(streams.pos_journal || catalogMutated);
+        const willWritePosOut =
+          autoPostOutActive && Boolean(streams.pos_journal || catalogMutated || streams.inventory_audit);
         if (Number(willWriteReceiving) + Number(willWriteTransfers) + Number(willWritePosOut) >= 2) {
           const allStoresSorted = [...WEB_STOCK_STORES].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
           await tx.$executeRaw`
@@ -3694,7 +3804,7 @@ export async function ingestVhpCloudPayload(
           }
         }
 
-        // Audit harian POS & ledakan resep bahan baku (preview bawaan; out_vhp otomatis hanya bila VHP_POS_AUTO_POST_OUT=1).
+        // Audit harian POS & ledakan resep bahan baku (potong OUT otomatis aktif bawaan untuk bahan valid; VHP_POS_AUTO_POST_OUT=0 untuk Pratinjau).
         let posAuditMutated = false;
         let posAuditResult: {
           ready: boolean;
@@ -3817,6 +3927,34 @@ export async function ingestVhpCloudPayload(
             await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_audit_persist");
             const msg = audErr instanceof Error ? audErr.message : String(audErr);
             warnings.push(`Audit malam stok vs VHP dilewati: ${msg.slice(0, 200)}`);
+          }
+
+          if (autoPostOutActive && inventoryAuditResult?.ready && streams.inventory_audit.full_vhp_snapshot) {
+            await tx.$executeRawUnsafe("SAVEPOINT vhp_inventory_audit_out_reconcile");
+            try {
+              const recRes = await reconcilePosOutWithObsoleteAlertsTx(tx, {
+                propertyId,
+                periodMonth: streams.inventory_audit.period_month,
+                todayIso: todayISO(),
+                actorLabel: "system:vhp-audit-reconcile",
+              });
+              if (recRes.outPostedCount > 0 || recRes.outDeletedCount > 0) {
+                posAuditMutated = true;
+                if (recRes.outPostedCount > 0) {
+                  counts.posOutPosted = (counts.posOutPosted ?? 0) + recRes.outPostedCount;
+                  dailyInventoryPosted += recRes.outPostedCount;
+                }
+                if (recRes.outDeletedCount > 0) {
+                  counts.posOutDeleted = (counts.posOutDeleted ?? 0) + recRes.outDeletedCount;
+                }
+              }
+              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_audit_out_reconcile");
+            } catch (recErr) {
+              await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_inventory_audit_out_reconcile");
+              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_audit_out_reconcile");
+              const msg = recErr instanceof Error ? recErr.message : String(recErr);
+              warnings.push(`Penyelarasan OUT POS pasca audit malam dilewati: ${msg.slice(0, 200)}`);
+            }
           }
         }
 

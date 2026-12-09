@@ -1,9 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { todayISO } from "@/lib/format-date";
-import { validateStockPeriodNotLocked, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { isWebStockStore, validateStockPeriodNotLocked, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { aggregateObsoleteAlertMenus, flattenAggregatedMenuBreakdowns } from "./inventory-audit";
 import {
   posArticleKey,
   resolveCostBasisFromParam1024,
+  type PosMenuConsumptionPart,
   type PosOutBuildResult,
   type VhpMasterItemEntry,
   type VhpPosArticleEntry,
@@ -11,8 +13,408 @@ import {
   type VhpRecipeEntry,
   type VhpRecipeLineEntry,
 } from "./recipe-cogs";
+import { normalizeVhpArticleCode } from "./transform";
 
 const INSERT_CHUNK = 500;
+const OBSOLETE_QTY_EPS = 0.005;
+
+function round4(n: number): number {
+  return Math.round(n * 10_000) / 10_000;
+}
+
+function fmtObsoleteQty(n: number): string {
+  const rounded = Math.round(n * 1000) / 1000;
+  return rounded.toLocaleString("id-ID", { maximumFractionDigits: 3 });
+}
+
+interface BulkOutPostRow {
+  saleDate: string;
+  deptNo: number;
+  outletName: string;
+  targetStore: WebStockStore;
+  itemCode: string;
+  itemName: string;
+  unit: string | null;
+  contentSnapshot: number;
+  qtyConsumed: number;
+  unitCostSnapshot: number;
+  menuCount: number;
+  sourceHash: string;
+}
+
+/**
+ * Menghapus daftar `sheet_hk_movements` bertipe `out_vhp` secara massal (bebas N+1)
+ * sekaligus membersihkan baris `sheet_hk_items` hantu 0-stok yang murni terbuat otomatis
+ * tanpa mutasi/transfer lain (tidak pernah menyentuh barang ber-stok awal, terkunci, atau pernah diedit staf).
+ */
+async function bulkRevokeOutMovementsTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    propertyId: string;
+    store: string;
+    periodMonth: string;
+    movementIds: readonly string[];
+    itemCodes: readonly string[];
+    hasTransfersTable: boolean;
+  },
+): Promise<number> {
+  const uniqueIds = [...new Set(params.movementIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return 0;
+
+  for (let i = 0; i < uniqueIds.length; i += INSERT_CHUNK) {
+    const chunk = uniqueIds.slice(i, i + INSERT_CHUNK);
+    await tx.$executeRaw`
+      DELETE FROM public.sheet_hk_movements
+      WHERE id = ANY(${chunk}::uuid[])
+        AND property_id = ${params.propertyId}::uuid
+        AND movement_kind = 'out_vhp'
+    `;
+  }
+
+  const uniqueCodes = [...new Set(params.itemCodes.map((c) => normalizeVhpArticleCode(c)).filter(Boolean))];
+  if (uniqueCodes.length > 0) {
+    if (params.hasTransfersTable) {
+      await tx.$executeRaw`
+        DELETE FROM public.sheet_hk_items i
+        WHERE i.property_id = ${params.propertyId}::uuid
+          AND i.store = ${params.store}
+          AND i.period_month = ${params.periodMonth}::date
+          AND i.item_code = ANY(${uniqueCodes}::text[])
+          AND coalesce(i.stock_awal, 0) = 0
+          AND i.opening_locked = false
+          AND i.price_locked = false
+          AND i.metadata_locked = false
+          AND i.version = 1
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.sheet_hk_movements mv
+            WHERE mv.property_id = i.property_id
+              AND mv.store = i.store
+              AND mv.period_month = i.period_month
+              AND mv.item_code = i.item_code
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.sheet_stock_transfers tr
+            WHERE tr.property_id = i.property_id
+              AND tr.period_month = i.period_month
+              AND tr.item_code = i.item_code
+              AND (tr.from_store = i.store OR tr.to_store = i.store)
+          )
+      `;
+    } else {
+      await tx.$executeRaw`
+        DELETE FROM public.sheet_hk_items i
+        WHERE i.property_id = ${params.propertyId}::uuid
+          AND i.store = ${params.store}
+          AND i.period_month = ${params.periodMonth}::date
+          AND i.item_code = ANY(${uniqueCodes}::text[])
+          AND coalesce(i.stock_awal, 0) = 0
+          AND i.opening_locked = false
+          AND i.price_locked = false
+          AND i.metadata_locked = false
+          AND i.version = 1
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.sheet_hk_movements mv
+            WHERE mv.property_id = i.property_id
+              AND mv.store = i.store
+              AND mv.period_month = i.period_month
+              AND mv.item_code = i.item_code
+          )
+      `;
+    }
+  }
+
+  return uniqueIds.length;
+}
+
+/**
+ * Memposting satu kelompok `(store, periodMonth)` baris pemakaian bahan POS ke `sheet_hk_items`,
+ * `sheet_hk_movements` (`out_vhp`), dan memperbarui `vhp_pos_daily_consumption` memakai kueri massal
+ * berpotongan (`INSERT_CHUNK = 500`) agar ratusan hingga ribuan baris tuntas dalam < 1 detik tanpa timeout transaksi.
+ */
+async function bulkPostConsumptionGroupTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    propertyId: string;
+    store: WebStockStore;
+    periodMonth: string;
+    dateFrom?: string;
+    dateTo?: string;
+    rows: readonly BulkOutPostRow[];
+    hasDeletedItemsTable: boolean;
+  },
+): Promise<number> {
+  const dedupedByHash = new Map<string, BulkOutPostRow>();
+  for (const row of params.rows) {
+    if (row.qtyConsumed <= 0 || !row.sourceHash) continue;
+    if (!dedupedByHash.has(row.sourceHash)) {
+      dedupedByHash.set(row.sourceHash, row);
+    }
+  }
+  const rows = [...dedupedByHash.values()];
+  if (rows.length === 0) return 0;
+
+  // 1. Pastikan seluruh item_code yang belum ada di sheet_hk_items disisipkan massal tanpa menyentuh harga barang yang sudah ada.
+  const firstByItemCode = new Map<string, BulkOutPostRow>();
+  for (const row of rows) {
+    if (!firstByItemCode.has(row.itemCode)) {
+      firstByItemCode.set(row.itemCode, row);
+    }
+  }
+  const uniqueCodes = [...firstByItemCode.keys()];
+  const existingItemRows = await tx.$queryRaw<{ item_code: string }[]>`
+    SELECT item_code
+    FROM public.sheet_hk_items
+    WHERE property_id = ${params.propertyId}::uuid
+      AND store = ${params.store}
+      AND period_month = ${params.periodMonth}::date
+      AND item_code = ANY(${uniqueCodes}::text[])
+  `;
+  const existingCodeSet = new Set(existingItemRows.map((r) => r.item_code).filter(Boolean));
+  const missingItems = uniqueCodes
+    .filter((code) => !existingCodeSet.has(code))
+    .map((code) => firstByItemCode.get(code)!);
+
+  if (missingItems.length > 0) {
+    const maxRowRes = await tx.$queryRaw<{ max_row_no: number }[]>`
+      SELECT coalesce(max(row_no), 0)::int AS max_row_no
+      FROM public.sheet_hk_items
+      WHERE property_id = ${params.propertyId}::uuid
+        AND store = ${params.store}
+        AND period_month = ${params.periodMonth}::date
+    `;
+    let nextRowNo = Number(maxRowRes[0]?.max_row_no ?? 0);
+
+    for (let i = 0; i < missingItems.length; i += INSERT_CHUNK) {
+      const batch = missingItems.slice(i, i + INSERT_CHUNK);
+      const itemVals = batch.map((item) => {
+        nextRowNo += 1;
+        return Prisma.sql`(
+          ${params.propertyId}::uuid,
+          ${params.store},
+          ${params.periodMonth}::date,
+          ${nextRowNo}::int,
+          ${item.itemCode},
+          ${item.itemName},
+          ${item.unit},
+          ${item.contentSnapshot}::numeric,
+          0, 0, 0, 0, 0, 0,
+          ${item.unitCostSnapshot > 0 ? item.unitCostSnapshot : null}::numeric,
+          ${item.unitCostSnapshot > 0 ? item.unitCostSnapshot : null}::numeric,
+          NULL,
+          1,
+          false, false, false
+        )`;
+      });
+      await tx.$executeRaw`
+        INSERT INTO public.sheet_hk_items (
+          property_id, store, period_month, row_no, item_code, item_name, unit, content,
+          stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
+          average_price, last_price, stock_value, version,
+          opening_locked, price_locked, metadata_locked
+        )
+        VALUES ${Prisma.join(itemVals)}
+        ON CONFLICT (property_id, store, period_month, item_code) DO NOTHING
+      `;
+    }
+
+    if (params.hasDeletedItemsTable) {
+      const missingCodes = missingItems.map((m) => m.itemCode);
+      await tx.$executeRaw`
+        DELETE FROM public.sheet_hk_deleted_items
+        WHERE property_id = ${params.propertyId}::uuid
+          AND store = ${params.store}
+          AND period_month = ${params.periodMonth}::date
+          AND item_code = ANY(${missingCodes}::text[])
+      `;
+    }
+  }
+
+  // 2. Upsert massal sheet_hk_movements (out_vhp) & tautkan kembali ke vhp_pos_daily_consumption dalam potongan 500 baris.
+  let postedCount = 0;
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+    const batch = rows.slice(i, i + INSERT_CHUNK);
+    const movVals = batch.map((row) => {
+      const dayNum = Number(row.saleDate.slice(8, 10));
+      const noteText = `OUT otomatis resep POS (${row.outletName}, ${row.menuCount} menu)`.slice(0, 300);
+      return Prisma.sql`(
+        ${params.propertyId}::uuid,
+        ${params.store},
+        ${params.periodMonth}::date,
+        ${row.saleDate}::date,
+        ${row.itemCode},
+        ${dayNum}::smallint,
+        NULL,
+        ${row.qtyConsumed}::numeric,
+        ${`POS ${row.outletName}`},
+        ${noteText},
+        NULL,
+        'out_vhp',
+        ${row.sourceHash}
+      )`;
+    });
+    const inserted = await tx.$queryRaw<{ id: string; vhp_source_hash?: string | null }[]>`
+      INSERT INTO public.sheet_hk_movements (
+        property_id, store, period_month, movement_date, item_code, day,
+        qty_in, qty_out, location, note, created_by,
+        movement_kind, vhp_source_hash
+      )
+      VALUES ${Prisma.join(movVals)}
+      ON CONFLICT (property_id, store, vhp_source_hash) WHERE vhp_source_hash IS NOT NULL
+      DO UPDATE SET qty_out = EXCLUDED.qty_out, location = EXCLUDED.location, note = EXCLUDED.note, updated_at = now()
+      RETURNING id::text AS id, vhp_source_hash
+    `;
+    const linkPairs: Array<{ sourceHash: string; movementId: string }> = [];
+    for (let idx = 0; idx < inserted.length; idx++) {
+      const ret = inserted[idx];
+      const hash = ret.vhp_source_hash ?? batch[idx]?.sourceHash;
+      if (ret?.id && hash) {
+        linkPairs.push({ sourceHash: hash, movementId: ret.id });
+      }
+    }
+    if (linkPairs.length > 0) {
+      const linkVals = linkPairs.map((p) => Prisma.sql`(${p.sourceHash}::text, ${p.movementId}::uuid)`);
+      if (params.dateFrom && params.dateTo) {
+        await tx.$executeRaw`
+          UPDATE public.vhp_pos_daily_consumption AS c
+          SET posted_movement_id = v.mov_id,
+              posted_status = 'posted',
+              updated_at = now()
+          FROM (VALUES ${Prisma.join(linkVals)}) AS v(source_hash, mov_id)
+          WHERE c.property_id = ${params.propertyId}::uuid
+            AND c.target_store = ${params.store}
+            AND c.period_month = ${params.periodMonth}::date
+            AND c.sale_date >= ${params.dateFrom}::date
+            AND c.sale_date <= ${params.dateTo}::date
+            AND c.source_hash = v.source_hash
+        `;
+      } else {
+        await tx.$executeRaw`
+          UPDATE public.vhp_pos_daily_consumption AS c
+          SET posted_movement_id = v.mov_id,
+              posted_status = 'posted',
+              updated_at = now()
+          FROM (VALUES ${Prisma.join(linkVals)}) AS v(source_hash, mov_id)
+          WHERE c.property_id = ${params.propertyId}::uuid
+            AND c.target_store = ${params.store}
+            AND c.period_month = ${params.periodMonth}::date
+            AND c.source_hash = v.source_hash
+        `;
+      }
+      postedCount += linkPairs.length;
+    }
+  }
+
+  return postedCount;
+}
+
+/**
+ * Memuat daftar `(period_month|item_code)` yang saat ini ditandai `obsolete_recipe_ingredient`
+ * di `vhp_inventory_audit_alerts` (fail-open ke Set kosong bila migrasi 0117 belum terpasang).
+ * Untuk bulan kalender baru yang belum pernah diaudit oleh `inventory-audit` (mis. hari ke-1 awal bulan),
+ * daftar kode bahan lama dari bulan teraudit terakhir sebelumnya otomatis diteruskan sementara
+ * agar tidak sempat menyisipkan baris hantu 0-stok sebelum audit malam pertama bulan tersebut berjalan.
+ */
+export async function loadObsoleteRecipeIngredientKeysTx(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  periodMonths: readonly string[],
+): Promise<Set<string>> {
+  const uniqueMonths = [...new Set(periodMonths.filter((m) => /^\d{4}-\d{2}-01$/.test(m)))];
+  if (uniqueMonths.length === 0) return new Set();
+
+  const tblCheck = await tx.$queryRaw<{ has_alerts: string | null; has_sync?: string | null }[]>`
+    SELECT to_regclass('public.vhp_inventory_audit_alerts')::text AS has_alerts,
+           to_regclass('public.vhp_cloud_sync_state')::text AS has_sync
+  `;
+  if (!tblCheck[0]?.has_alerts) return new Set();
+
+  const rows = tblCheck[0]?.has_sync
+    ? await tx.$queryRaw<{ period_month: string; item_code: string | null }[]>`
+        WITH req_months AS (
+          SELECT unnest(${uniqueMonths}::date[]) AS pm
+        ),
+        audited_months AS (
+          SELECT DISTINCT period_month AS pm
+          FROM public.vhp_inventory_audit_alerts
+          WHERE property_id = ${propertyId}::uuid
+            AND period_month = ANY(${uniqueMonths}::date[])
+          UNION
+          SELECT (s.summary ->> 'period_month')::date AS pm
+          FROM public.vhp_cloud_sync_state s
+          INNER JOIN req_months r ON r.pm = (s.summary ->> 'period_month')::date
+          WHERE s.property_id = ${propertyId}::uuid
+            AND s.stream = 'inventory-audit'
+            AND s.status = 'ok'
+            AND s.summary ->> 'period_month' ~ '^\d{4}-\d{2}-01$'
+        ),
+        resolved AS (
+          SELECT r.pm AS target_month,
+                 CASE
+                   WHEN am.pm IS NOT NULL THEN r.pm
+                   ELSE (
+                     SELECT max(prev.period_month)
+                     FROM public.vhp_inventory_audit_alerts prev
+                     WHERE prev.property_id = ${propertyId}::uuid
+                       AND prev.period_month < r.pm
+                       AND prev.category = 'obsolete_recipe_ingredient'
+                   )
+                 END AS source_month
+          FROM req_months r
+          LEFT JOIN audited_months am ON am.pm = r.pm
+        )
+        SELECT res.target_month::text AS period_month, a.item_code
+        FROM resolved res
+        INNER JOIN public.vhp_inventory_audit_alerts a
+          ON a.property_id = ${propertyId}::uuid
+         AND a.period_month = res.source_month
+         AND a.category = 'obsolete_recipe_ingredient'
+         AND a.item_code IS NOT NULL
+      `
+    : await tx.$queryRaw<{ period_month: string; item_code: string | null }[]>`
+        WITH req_months AS (
+          SELECT unnest(${uniqueMonths}::date[]) AS pm
+        ),
+        audited_months AS (
+          SELECT DISTINCT period_month AS pm
+          FROM public.vhp_inventory_audit_alerts
+          WHERE property_id = ${propertyId}::uuid
+            AND period_month = ANY(${uniqueMonths}::date[])
+        ),
+        resolved AS (
+          SELECT r.pm AS target_month,
+                 CASE
+                   WHEN am.pm IS NOT NULL THEN r.pm
+                   ELSE (
+                     SELECT max(prev.period_month)
+                     FROM public.vhp_inventory_audit_alerts prev
+                     WHERE prev.property_id = ${propertyId}::uuid
+                       AND prev.period_month < r.pm
+                       AND prev.category = 'obsolete_recipe_ingredient'
+                   )
+                 END AS source_month
+          FROM req_months r
+          LEFT JOIN audited_months am ON am.pm = r.pm
+        )
+        SELECT res.target_month::text AS period_month, a.item_code
+        FROM resolved res
+        INNER JOIN public.vhp_inventory_audit_alerts a
+          ON a.property_id = ${propertyId}::uuid
+         AND a.period_month = res.source_month
+         AND a.category = 'obsolete_recipe_ingredient'
+         AND a.item_code IS NOT NULL
+      `;
+
+  const out = new Set<string>();
+  for (const r of rows) {
+    const code = normalizeVhpArticleCode(r.item_code);
+    if (!code) continue;
+    out.add(`${r.period_month.slice(0, 10)}|${code}`);
+  }
+  return out;
+}
 
 /** Memeriksa apakah 6 tabel katalog & audit POS/COGS (migrasi 0114) sudah tersedia di database. */
 export async function checkPosAuditSchemaReady(tx: Prisma.TransactionClient): Promise<boolean> {
@@ -213,9 +615,10 @@ export async function loadVhpRecipeCatalogsTx(
 /**
  * Menyimpan hasil audit penjualan POS & ledakan resep bahan baku (`vhp_pos_daily_sales_audit`
  * dan `vhp_pos_daily_consumption`) secara atomik di dalam transaksi yang aktif.
- * - Mode bawaan (`autoPostOut = false`): menyimpan sebagai `posted_status = 'preview'` tanpa menyentuh `sheet_hk_movements`.
- * - Mode `autoPostOut = true`: hanya memposting/membersihkan `out_vhp` pada bulan `web` yang masih terbuka
+ * - Mode Pratinjau (`autoPostOut = false`): menyimpan sebagai `posted_status = 'preview'` tanpa menyentuh `sheet_hk_movements`.
+ * - Mode Aktif (`autoPostOut = true`): memposting/membersihkan `out_vhp` pada bulan `web` yang masih terbuka
  *   (tidak melewati masa tenggang 3 hari dan bukan arsip sheet) dengan advisory lock + `recalc_web_stock_month`,
+ *   menahan bahan berkode lama (`obsolete_recipe_ingredient`) agar tetap di `preview` tanpa mencemari `sheet_hk_items`,
  *   serta tidak pernah mengubah harga barang (`sheet_hk_items.average_price`) yang sudah ada.
  */
 export async function persistPosAuditAndConsumptionTx(
@@ -230,7 +633,13 @@ export async function persistPosAuditAndConsumptionTx(
     actorLabel: string;
     auditTitlePrefix?: string;
   },
-): Promise<{ auditCount: number; consumptionCount: number; outPostedCount: number; outDeletedCount: number }> {
+): Promise<{
+  auditCount: number;
+  consumptionCount: number;
+  outPostedCount: number;
+  outDeletedCount: number;
+  skippedObsoleteCount: number;
+}> {
   const { propertyId, dateFrom, dateTo, built, autoPostOut, actorLabel } = params;
   const today = params.todayIso ?? todayISO();
   const auditTitlePrefix = params.auditTitlePrefix ?? "OUT Resep POS VHP";
@@ -284,13 +693,21 @@ export async function persistPosAuditAndConsumptionTx(
 
   // Pertahankan tautan posted_movement_id sebelum mengganti rekap konsumsi.
   const existingPosted = await tx.$queryRaw<
-    { source_hash: string; posted_movement_id: string; posted_status: string; target_store: string; period_month: string }[]
+    {
+      source_hash: string;
+      posted_movement_id: string;
+      posted_status: string;
+      target_store: string;
+      period_month: string;
+      item_code?: string | null;
+    }[]
   >`
     SELECT source_hash,
            posted_movement_id::text AS posted_movement_id,
            posted_status,
            target_store,
-           period_month::text AS period_month
+           period_month::text AS period_month,
+           item_code
     FROM public.vhp_pos_daily_consumption
     WHERE property_id = ${propertyId}::uuid
       AND sale_date >= ${dateFrom}::date
@@ -298,7 +715,23 @@ export async function persistPosAuditAndConsumptionTx(
       AND posted_movement_id IS NOT NULL
   `;
   const existingPostedByHash = new Map(existingPosted.map((r) => [r.source_hash, r]));
-  const activeHashes = new Set(built.consumptionRows.filter((r) => r.qtyConsumed > 0).map((r) => r.sourceHash));
+
+  // Muat daftar bahan kode lama (stok 0 di seluruh VHP) agar tidak ikut dipotong atau menyisipkan baris hantu di sheet_hk_items.
+  const obsoleteKeys = autoPostOut
+    ? await loadObsoleteRecipeIngredientKeysTx(
+        tx,
+        propertyId,
+        built.consumptionRows.map((r) => r.periodMonth),
+      )
+    : new Set<string>();
+  const isObsoleteRow = (row: (typeof built.consumptionRows)[number]): boolean =>
+    obsoleteKeys.has(`${row.periodMonth}|${normalizeVhpArticleCode(row.itemCode)}`);
+
+  const activeHashes = new Set(
+    built.consumptionRows
+      .filter((r) => r.qtyConsumed > 0 && !(autoPostOut && isObsoleteRow(r)))
+      .map((r) => r.sourceHash),
+  );
 
   await tx.$executeRaw`
     DELETE FROM public.vhp_pos_daily_consumption
@@ -317,6 +750,7 @@ export async function persistPosAuditAndConsumptionTx(
     string,
     { store: WebStockStore; periodMonth: string; rows: typeof built.consumptionRows }
   >();
+  let skippedObsoleteCount = 0;
   if (autoPostOut) {
     for (const prev of existingPosted) {
       if (!activeHashes.has(prev.source_hash)) {
@@ -333,6 +767,10 @@ export async function persistPosAuditAndConsumptionTx(
     }
     for (const row of built.consumptionRows) {
       if (row.qtyConsumed <= 0) continue;
+      if (isObsoleteRow(row)) {
+        skippedObsoleteCount += 1;
+        continue;
+      }
       const key = `${row.targetStore}|${row.periodMonth}`;
       let g = activeGrouped.get(key);
       if (!g) {
@@ -355,6 +793,17 @@ export async function persistPosAuditAndConsumptionTx(
     }
   }
 
+  // Cek tabel bantu sekali saja sebelum penghapusan/posting massal.
+  const auxTblCheck =
+    autoPostOut && (staleByStoreMonth.size > 0 || activeGrouped.size > 0)
+      ? await tx.$queryRaw<{ has_deleted_tbl?: string | null; has_transfers_tbl?: string | null }[]>`
+          SELECT to_regclass('public.sheet_hk_deleted_items')::text AS has_deleted_tbl,
+                 to_regclass('public.sheet_stock_transfers')::text AS has_transfers_tbl
+        `
+      : [];
+  const hasDeletedItemsTable = Boolean(auxTblCheck[0]?.has_deleted_tbl);
+  const hasTransfersTable = Boolean(auxTblCheck[0]?.has_transfers_tbl);
+
   // Bersihkan baris out_vhp yatim hanya bila autoPostOut aktif dan bulan masih mode 'web' & belum terkunci.
   const deletedHashes = new Set<string>();
   const deletedCountByStoreMonth = new Map<string, number>();
@@ -374,18 +823,18 @@ export async function persistPosAuditAndConsumptionTx(
       if (modeRows[0]?.input_mode !== "web") {
         continue;
       }
-      let bucketDeleted = 0;
+      const bucketDeleted = await bulkRevokeOutMovementsTx(tx, {
+        propertyId,
+        store: bucket.store,
+        periodMonth: bucket.periodMonth,
+        movementIds: bucket.items.map((p) => p.posted_movement_id),
+        itemCodes: bucket.items.map((p) => p.item_code ?? "").filter(Boolean),
+        hasTransfersTable,
+      });
       for (const prev of bucket.items) {
-        await tx.$executeRaw`
-          DELETE FROM public.sheet_hk_movements
-          WHERE id = ${prev.posted_movement_id}::uuid
-            AND property_id = ${propertyId}::uuid
-            AND movement_kind = 'out_vhp'
-        `;
         deletedHashes.add(prev.source_hash);
-        bucketDeleted += 1;
-        outDeletedCount += 1;
       }
+      outDeletedCount += bucketDeleted;
       if (bucketDeleted > 0) {
         const key = `${bucket.store}|${bucket.periodMonth}`;
         deletedCountByStoreMonth.set(key, (deletedCountByStoreMonth.get(key) ?? 0) + bucketDeleted);
@@ -420,6 +869,8 @@ export async function persistPosAuditAndConsumptionTx(
     const batch = built.consumptionRows.slice(i, i + INSERT_CHUNK);
     const vals = batch.map((row) => {
       const prev = existingPostedByHash.get(row.sourceHash);
+      // Pertahankan tautan posted_movement_id bila movement lama tidak dihapus (mis. bulan terkunci/sheet atau masih aktif)
+      // agar relasi ke sheet_hk_movements tidak pernah terputus diam-diam.
       const canReusePrev = Boolean(prev && row.qtyConsumed > 0 && !deletedHashes.has(row.sourceHash));
       return Prisma.sql`(
         ${propertyId}::uuid,
@@ -453,10 +904,6 @@ export async function persistPosAuditAndConsumptionTx(
 
   let outPostedCount = 0;
   if (autoPostOut && activeGrouped.size > 0) {
-    const deletedTblCheck = await tx.$queryRaw<{ has_deleted_tbl: string | null }[]>`
-      SELECT to_regclass('public.sheet_hk_deleted_items')::text AS has_deleted_tbl
-    `;
-    const hasDeletedItemsTable = Boolean(deletedTblCheck[0]?.has_deleted_tbl);
     const orderedGroups = [...activeGrouped.values()].sort(
       (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
     );
@@ -486,103 +933,29 @@ export async function persistPosAuditAndConsumptionTx(
         continue;
       }
 
-      let groupInserted = 0;
-      for (const row of group.rows) {
-        const existingItem = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id::text AS id
-          FROM public.sheet_hk_items
-          WHERE property_id = ${propertyId}::uuid
-            AND store = ${group.store}
-            AND period_month = ${group.periodMonth}::date
-            AND item_code = ${row.itemCode}
-          LIMIT 1
-        `;
-        if (existingItem.length === 0) {
-          await tx.$executeRaw`
-            INSERT INTO public.sheet_hk_items (
-              property_id, store, period_month, row_no, item_code, item_name, unit, content,
-              stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
-              average_price, last_price, stock_value, version,
-              opening_locked, price_locked, metadata_locked
-            )
-            VALUES (
-              ${propertyId}::uuid,
-              ${group.store},
-              ${group.periodMonth}::date,
-              COALESCE((
-                SELECT max(row_no)
-                FROM public.sheet_hk_items
-                WHERE property_id = ${propertyId}::uuid
-                  AND store = ${group.store}
-                  AND period_month = ${group.periodMonth}::date
-              ), 0) + 1,
-              ${row.itemCode},
-              ${row.itemName},
-              ${row.unit},
-              ${row.contentSnapshot}::numeric,
-              0, 0, 0, 0, 0, 0,
-              ${row.unitCostSnapshot > 0 ? row.unitCostSnapshot : null}::numeric,
-              ${row.unitCostSnapshot > 0 ? row.unitCostSnapshot : null}::numeric,
-              NULL,
-              1,
-              false, false, false
-            )
-            ON CONFLICT (property_id, store, period_month, item_code) DO NOTHING
-          `;
-          if (hasDeletedItemsTable) {
-            await tx.$executeRaw`
-              DELETE FROM public.sheet_hk_deleted_items
-              WHERE property_id = ${propertyId}::uuid
-                AND store = ${group.store}
-                AND period_month = ${group.periodMonth}::date
-                AND item_code = ${row.itemCode}
-            `;
-          }
-        }
-
-        const dayNum = Number(row.saleDate.slice(8, 10));
-        const noteText = `OUT otomatis resep POS (${row.outletName}, ${row.menuBreakdown.length} menu)`.slice(0, 300);
-        const inserted = await tx.$queryRaw<{ id: string }[]>`
-          INSERT INTO public.sheet_hk_movements (
-            property_id, store, period_month, movement_date, item_code, day,
-            qty_in, qty_out, location, note, created_by,
-            movement_kind, vhp_source_hash
-          )
-          VALUES (
-            ${propertyId}::uuid,
-            ${group.store},
-            ${group.periodMonth}::date,
-            ${row.saleDate}::date,
-            ${row.itemCode},
-            ${dayNum}::smallint,
-            NULL,
-            ${row.qtyConsumed}::numeric,
-            ${`POS ${row.outletName}`},
-            ${noteText},
-            NULL,
-            'out_vhp',
-            ${row.sourceHash}
-          )
-          ON CONFLICT (property_id, store, vhp_source_hash) WHERE vhp_source_hash IS NOT NULL
-          DO UPDATE SET qty_out = EXCLUDED.qty_out, location = EXCLUDED.location, note = EXCLUDED.note, updated_at = now()
-          RETURNING id::text AS id
-        `;
-        if (inserted[0]?.id) {
-          await tx.$executeRaw`
-            UPDATE public.vhp_pos_daily_consumption
-            SET posted_movement_id = ${inserted[0].id}::uuid,
-                posted_status = 'posted',
-                updated_at = now()
-            WHERE property_id = ${propertyId}::uuid
-              AND sale_date = ${row.saleDate}::date
-              AND dept_no = ${row.deptNo}::int
-              AND target_store = ${group.store}
-              AND item_code = ${row.itemCode}
-          `;
-          groupInserted += 1;
-          outPostedCount += 1;
-        }
-      }
+      const groupInserted = await bulkPostConsumptionGroupTx(tx, {
+        propertyId,
+        store: group.store,
+        periodMonth: group.periodMonth,
+        dateFrom,
+        dateTo,
+        rows: group.rows.map((r) => ({
+          saleDate: r.saleDate,
+          deptNo: r.deptNo,
+          outletName: r.outletName,
+          targetStore: r.targetStore,
+          itemCode: r.itemCode,
+          itemName: r.itemName,
+          unit: r.unit,
+          contentSnapshot: r.contentSnapshot,
+          qtyConsumed: r.qtyConsumed,
+          unitCostSnapshot: r.unitCostSnapshot,
+          menuCount: r.menuBreakdown.length,
+          sourceHash: r.sourceHash,
+        })),
+        hasDeletedItemsTable,
+      });
+      outPostedCount += groupInserted;
 
       const groupDeleted = deletedCountByStoreMonth.get(`${group.store}|${group.periodMonth}`) ?? 0;
       if (groupInserted > 0 || groupDeleted > 0) {
@@ -622,5 +995,464 @@ export async function persistPosAuditAndConsumptionTx(
     consumptionCount: built.consumptionRows.length,
     outPostedCount,
     outDeletedCount,
+    skippedObsoleteCount,
   };
+}
+
+/**
+ * Menyelaraskan baris `out_vhp` pada bulan `web` terbuka tepat setelah `inventory-audit` memperbarui
+ * daftar `obsolete_recipe_ingredient` di `vhp_inventory_audit_alerts`:
+ * - Mencabut `out_vhp` (+ membersihkan baris hantu 0-stok) untuk bahan yang baru terdeteksi stok 0 di VHP.
+ * - Langsung memposting `out_vhp` untuk baris `preview` yang bahannya kini aktif/tersedia stok di VHP
+ *   (termasuk transisi perdana dari Mode Pratinjau ke Mode Aktif).
+ * Idempoten 100%: bila seluruh baris sudah selaras, berhenti setelah 1 kueri baca tanpa menulis apa pun.
+ */
+export async function reconcilePosOutWithObsoleteAlertsTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    propertyId: string;
+    periodMonth: string;
+    todayIso?: string;
+    actorLabel: string;
+  },
+): Promise<{ outPostedCount: number; outDeletedCount: number }> {
+  const { propertyId, periodMonth, actorLabel } = params;
+  const today = params.todayIso ?? todayISO();
+  if (!/^\d{4}-\d{2}-01$/.test(periodMonth) || validateStockPeriodNotLocked(periodMonth, today) !== null) {
+    return { outPostedCount: 0, outDeletedCount: 0 };
+  }
+
+  const mismatched = await tx.$queryRaw<
+    {
+      action: "post" | "revoke";
+      id: string;
+      sale_date: Date | string;
+      period_month: Date | string;
+      dept_no: number;
+      outlet_name: string;
+      target_store: string;
+      item_code: string;
+      item_name: string;
+      unit: string | null;
+      content_snapshot: string;
+      qty_consumed: string;
+      unit_cost_snapshot: string;
+      menu_breakdown: unknown;
+      posted_movement_id: string | null;
+      source_hash: string;
+    }[]
+  >`
+    SELECT
+      CASE WHEN c.posted_movement_id IS NOT NULL THEN 'revoke' ELSE 'post' END AS action,
+      c.id::text AS id,
+      c.sale_date::text AS sale_date,
+      c.period_month::text AS period_month,
+      c.dept_no::int AS dept_no,
+      c.outlet_name,
+      c.target_store,
+      c.item_code,
+      c.item_name,
+      c.unit,
+      c.content_snapshot::text AS content_snapshot,
+      c.qty_consumed::text AS qty_consumed,
+      c.unit_cost_snapshot::text AS unit_cost_snapshot,
+      c.menu_breakdown,
+      c.posted_movement_id::text AS posted_movement_id,
+      c.source_hash
+    FROM public.vhp_pos_daily_consumption c
+    INNER JOIN public.sheet_hk_months m
+      ON m.property_id = c.property_id
+     AND m.store = c.target_store
+     AND m.period_month = c.period_month
+    WHERE c.property_id = ${propertyId}::uuid
+      AND c.period_month = ${periodMonth}::date
+      AND c.qty_consumed > 0
+      AND m.input_mode = 'web'
+      AND (
+        (
+          c.posted_movement_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.vhp_inventory_audit_alerts a
+            WHERE a.property_id = c.property_id
+              AND a.period_month = c.period_month
+              AND a.category = 'obsolete_recipe_ingredient'
+              AND a.item_code = c.item_code
+          )
+        )
+        OR (
+          c.posted_movement_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM public.vhp_inventory_audit_alerts a
+            WHERE a.property_id = c.property_id
+              AND a.period_month = c.period_month
+              AND a.category = 'obsolete_recipe_ingredient'
+              AND a.item_code = c.item_code
+          )
+        )
+      )
+    ORDER BY c.target_store ASC, c.sale_date ASC, c.dept_no ASC, c.item_code ASC
+  `;
+  if (mismatched.length === 0) {
+    return { outPostedCount: 0, outDeletedCount: 0 };
+  }
+
+  const revokeByStore = new Map<WebStockStore, { consIds: string[]; movementIds: string[]; itemCodes: string[] }>();
+  const postByStore = new Map<WebStockStore, BulkOutPostRow[]>();
+  const involvedStores = new Set<WebStockStore>();
+  let minSaleDate: string | null = null;
+  let maxSaleDate: string | null = null;
+
+  for (const r of mismatched) {
+    if (!isWebStockStore(r.target_store)) continue;
+    const saleDate =
+      r.sale_date instanceof Date ? r.sale_date.toISOString().slice(0, 10) : String(r.sale_date).slice(0, 10);
+    if (!minSaleDate || saleDate < minSaleDate) minSaleDate = saleDate;
+    if (!maxSaleDate || saleDate > maxSaleDate) maxSaleDate = saleDate;
+    involvedStores.add(r.target_store);
+
+    if (r.action === "revoke" && r.posted_movement_id) {
+      let bucket = revokeByStore.get(r.target_store);
+      if (!bucket) {
+        bucket = { consIds: [], movementIds: [], itemCodes: [] };
+        revokeByStore.set(r.target_store, bucket);
+      }
+      bucket.consIds.push(r.id);
+      bucket.movementIds.push(r.posted_movement_id);
+      bucket.itemCodes.push(r.item_code);
+    } else if (r.action === "post") {
+      let list = postByStore.get(r.target_store);
+      if (!list) {
+        list = [];
+        postByStore.set(r.target_store, list);
+      }
+      list.push({
+        saleDate,
+        deptNo: Number(r.dept_no),
+        outletName: String(r.outlet_name),
+        targetStore: r.target_store,
+        itemCode: normalizeVhpArticleCode(r.item_code) || String(r.item_code),
+        itemName: String(r.item_name),
+        unit: r.unit ? String(r.unit) : null,
+        contentSnapshot: Number(r.content_snapshot) > 0 ? Number(r.content_snapshot) : 1,
+        qtyConsumed: Number(r.qty_consumed) || 0,
+        unitCostSnapshot: Number(r.unit_cost_snapshot) || 0,
+        menuCount: Array.isArray(r.menu_breakdown) ? r.menu_breakdown.length : 0,
+        sourceHash: String(r.source_hash),
+      });
+    }
+  }
+
+  if (involvedStores.size === 0) {
+    return { outPostedCount: 0, outDeletedCount: 0 };
+  }
+
+  await tx.$executeRaw`
+    SELECT pg_advisory_xact_lock(hashtext(${`vhp_pos_audit:${propertyId}`}))
+  `;
+  const sortedStores = [...involvedStores].sort((a, b) => a.localeCompare(b));
+  for (const store of sortedStores) {
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtext(${`sheet_sync:${store}:${propertyId}`}))
+    `;
+  }
+
+  const auxTblCheck = await tx.$queryRaw<{ has_deleted_tbl?: string | null; has_transfers_tbl?: string | null }[]>`
+    SELECT to_regclass('public.sheet_hk_deleted_items')::text AS has_deleted_tbl,
+           to_regclass('public.sheet_stock_transfers')::text AS has_transfers_tbl
+  `;
+  const hasDeletedItemsTable = Boolean(auxTblCheck[0]?.has_deleted_tbl);
+  const hasTransfersTable = Boolean(auxTblCheck[0]?.has_transfers_tbl);
+
+  let outPostedCount = 0;
+  let outDeletedCount = 0;
+  const rangeLabel = minSaleDate && maxSaleDate ? `${minSaleDate} s.d. ${maxSaleDate}` : periodMonth;
+
+  for (const store of sortedStores) {
+    let storeDeleted = 0;
+    const revBucket = revokeByStore.get(store);
+    if (revBucket && revBucket.movementIds.length > 0) {
+      storeDeleted = await bulkRevokeOutMovementsTx(tx, {
+        propertyId,
+        store,
+        periodMonth,
+        movementIds: revBucket.movementIds,
+        itemCodes: revBucket.itemCodes,
+        hasTransfersTable,
+      });
+      for (let i = 0; i < revBucket.consIds.length; i += INSERT_CHUNK) {
+        const chunk = revBucket.consIds.slice(i, i + INSERT_CHUNK);
+        await tx.$executeRaw`
+          UPDATE public.vhp_pos_daily_consumption
+          SET posted_movement_id = NULL,
+              posted_status = 'preview',
+              updated_at = now()
+          WHERE property_id = ${propertyId}::uuid
+            AND id = ANY(${chunk}::uuid[])
+        `;
+      }
+      outDeletedCount += storeDeleted;
+    }
+
+    let storePosted = 0;
+    const postRows = postByStore.get(store);
+    if (postRows && postRows.length > 0) {
+      storePosted = await bulkPostConsumptionGroupTx(tx, {
+        propertyId,
+        store,
+        periodMonth,
+        rows: postRows,
+        hasDeletedItemsTable,
+      });
+      outPostedCount += storePosted;
+    }
+
+    if (storePosted > 0 || storeDeleted > 0) {
+      await tx.$executeRaw`
+        SELECT public.recalc_web_stock_month(${propertyId}::uuid, ${store}, ${periodMonth}::date)
+      `;
+      await tx.$executeRaw`
+        SELECT public._append_sheet_audit_log(
+          ${propertyId}::uuid,
+          'stock',
+          ${store},
+          ${periodMonth},
+          'vhp_pos_out_sync',
+          'month',
+          ${periodMonth},
+          NULL,
+          ${`Penyelarasan OUT POS vs Audit Malam ${rangeLabel}`},
+          ${`Selaraskan OUT resep POS pasca audit malam (${store}): +${storePosted} dipotong, -${storeDeleted} kode lama ditahan`},
+          ${`Penyelarasan otomatis OUT POS vs Audit Malam VHP (${rangeLabel})`},
+          NULL,
+          ${JSON.stringify({ posted_rows: storePosted, deleted_rows: storeDeleted, period_month: periodMonth })}::jsonb,
+          ${actorLabel}
+        )
+      `;
+    }
+  }
+
+  return { outPostedCount, outDeletedCount };
+}
+
+/**
+ * Menyelaraskan peringatan `obsolete_recipe_ingredient` pada `vhp_inventory_audit_alerts` terhadap
+ * isi terbaru `vhp_pos_daily_consumption` setelah pembaruan resep VHP atau tombol `Hitung Ulang`:
+ * - Menghapus peringatan kode bahan lama yang sudah tidak lagi dipakai resep terjual pada bulan tersebut.
+ * - Memperbarui qty, outlet, departemen tujuan, dan perkiraan COGS untuk kode lama yang masih terpakai.
+ * - Mengosongkan `alerts_hash` pada `vhp_cloud_sync_state (stream = 'inventory-audit')` bila ada perubahan
+ *   agar audit malam berikutnya tidak pernah melewati penyegaran.
+ */
+export async function syncObsoleteRecipeAlertsFromConsumptionTx(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  periodMonths: readonly string[],
+): Promise<{
+  ready: boolean;
+  removedCount: number;
+  updatedCount: number;
+  remainingCount: number;
+}> {
+  const uniqueMonths = [...new Set(periodMonths.filter((m) => /^\d{4}-\d{2}-01$/.test(m)))].sort();
+  if (uniqueMonths.length === 0) {
+    return { ready: true, removedCount: 0, updatedCount: 0, remainingCount: 0 };
+  }
+
+  const tblCheck = await tx.$queryRaw<{ has_alerts: string | null }[]>`
+    SELECT to_regclass('public.vhp_inventory_audit_alerts')::text AS has_alerts
+  `;
+  if (!tblCheck[0]?.has_alerts) {
+    return { ready: false, removedCount: 0, updatedCount: 0, remainingCount: 0 };
+  }
+
+  let removedCount = 0;
+  let updatedCount = 0;
+  let remainingCount = 0;
+
+  for (const pm of uniqueMonths) {
+    const existingAlerts = await tx.$queryRaw<
+      {
+        id: string;
+        item_code: string | null;
+        item_name: string | null;
+        sheet_qty: string | null;
+        details: Record<string, unknown> | null;
+      }[]
+    >`
+      SELECT id::text AS id,
+             item_code,
+             item_name,
+             sheet_qty::text AS sheet_qty,
+             details
+      FROM public.vhp_inventory_audit_alerts
+      WHERE property_id = ${propertyId}::uuid
+        AND period_month = ${pm}::date
+        AND category = 'obsolete_recipe_ingredient'
+    `;
+    if (existingAlerts.length === 0) continue;
+
+    const consRows = await tx.$queryRaw<
+      {
+        item_code: string;
+        item_name: string;
+        unit: string | null;
+        target_store: string;
+        outlet_name: string;
+        qty_consumed: string;
+        total_cogs: string;
+        menu_breakdowns?: unknown;
+      }[]
+    >`
+      SELECT item_code,
+             min(item_name) AS item_name,
+             min(unit) AS unit,
+             target_store,
+             outlet_name,
+             coalesce(sum(qty_consumed), 0)::text AS qty_consumed,
+             coalesce(sum(total_cogs), 0)::text AS total_cogs,
+             jsonb_agg(menu_breakdown) AS menu_breakdowns
+      FROM public.vhp_pos_daily_consumption
+      WHERE property_id = ${propertyId}::uuid
+        AND period_month = ${pm}::date
+      GROUP BY item_code, target_store, outlet_name
+    `;
+
+    const consumedByCode = new Map<
+      string,
+      {
+        itemName: string;
+        unit: string | null;
+        totalQty: number;
+        totalCogs: number;
+        outlets: Set<string>;
+        stores: Set<WebStockStore>;
+        menuParts: PosMenuConsumptionPart[];
+      }
+    >();
+    for (const r of consRows) {
+      const code = normalizeVhpArticleCode(r.item_code);
+      const qty = Number(r.qty_consumed) || 0;
+      if (!code || !Number.isFinite(qty) || qty <= OBSOLETE_QTY_EPS) continue;
+      let agg = consumedByCode.get(code);
+      if (!agg) {
+        agg = {
+          itemName: r.item_name,
+          unit: r.unit,
+          totalQty: 0,
+          totalCogs: 0,
+          outlets: new Set(),
+          stores: new Set(),
+          menuParts: [],
+        };
+        consumedByCode.set(code, agg);
+      }
+      agg.totalQty += qty;
+      agg.totalCogs += Number(r.total_cogs) || 0;
+      if (r.outlet_name?.trim()) agg.outlets.add(r.outlet_name.trim());
+      if (isWebStockStore(r.target_store)) agg.stores.add(r.target_store);
+      const flatMenus = flattenAggregatedMenuBreakdowns(r.menu_breakdowns);
+      if (flatMenus.length > 0) agg.menuParts.push(...flatMenus);
+    }
+
+    const alertIdsToDelete: string[] = [];
+    for (const alert of existingAlerts) {
+      const code = normalizeVhpArticleCode(alert.item_code);
+      const agg = code ? consumedByCode.get(code) : undefined;
+      if (!agg) {
+        alertIdsToDelete.push(alert.id);
+        continue;
+      }
+
+      remainingCount += 1;
+      const nextQty = round4(agg.totalQty);
+      const nextDelta = round4(-agg.totalQty);
+      const nextOutlets = [...agg.outlets].sort();
+      const nextStores = [...agg.stores].sort();
+      const nextCogs = Math.round(agg.totalCogs * 100) / 100;
+      const nextName = agg.itemName || alert.item_name || code;
+      const nextMenus = aggregateObsoleteAlertMenus(agg.menuParts);
+      const prevDetails =
+        alert.details && typeof alert.details === "object" && !Array.isArray(alert.details) ? alert.details : {};
+      const prevQty = alert.sheet_qty !== null ? round4(Number(alert.sheet_qty)) : null;
+      const prevOutlets = Array.isArray(prevDetails.outlets) ? prevDetails.outlets.map(String) : [];
+      const prevStores = Array.isArray(prevDetails.target_stores) ? prevDetails.target_stores.map(String) : [];
+      const prevCogs = Number(prevDetails.total_cogs_preview ?? NaN);
+      const prevMenus = Array.isArray(prevDetails.menus) ? prevDetails.menus : [];
+
+      const changed =
+        prevQty !== nextQty ||
+        (alert.item_name ?? "") !== nextName ||
+        JSON.stringify(prevOutlets) !== JSON.stringify(nextOutlets) ||
+        JSON.stringify(prevStores) !== JSON.stringify(nextStores) ||
+        (Number.isFinite(prevCogs) ? prevCogs !== nextCogs : nextCogs > 0) ||
+        (nextMenus.length > 0 && JSON.stringify(prevMenus) !== JSON.stringify(nextMenus));
+      if (changed) {
+        const unitLabel = agg.unit ? ` ${agg.unit}` : "";
+        const nextSummary = `Bahan resep "${nextName}" (${code}) terpakai ${fmtObsoleteQty(agg.totalQty)}${unitLabel} dari penjualan kasir, tetapi stoknya 0 di seluruh gudang VHP (kemungkinan kode lama).`;
+        const nextDetails: Record<string, unknown> = {
+          ...prevDetails,
+          unit: agg.unit,
+          outlets: nextOutlets,
+          target_stores: nextStores,
+          total_cogs_preview: nextCogs,
+          ...(nextMenus.length > 0 ? { menus: nextMenus } : {}),
+        };
+        await tx.$executeRaw`
+          UPDATE public.vhp_inventory_audit_alerts
+          SET item_name = ${nextName},
+              sheet_qty = ${nextQty}::numeric,
+              delta_qty = ${nextDelta}::numeric,
+              summary_text = ${nextSummary},
+              details = ${JSON.stringify(nextDetails)}::jsonb,
+              vhp_synced_at = now()
+          WHERE id = ${alert.id}::uuid
+            AND property_id = ${propertyId}::uuid
+        `;
+        updatedCount += 1;
+      }
+    }
+
+    if (alertIdsToDelete.length > 0) {
+      for (let i = 0; i < alertIdsToDelete.length; i += INSERT_CHUNK) {
+        const chunk = alertIdsToDelete.slice(i, i + INSERT_CHUNK);
+        await tx.$executeRaw`
+          DELETE FROM public.vhp_inventory_audit_alerts
+          WHERE property_id = ${propertyId}::uuid
+            AND id = ANY(${chunk}::uuid[])
+        `;
+      }
+      removedCount += alertIdsToDelete.length;
+    }
+  }
+
+  if (removedCount > 0 || updatedCount > 0) {
+    const syncTblCheck = await tx.$queryRaw<{ has_sync: string | null }[]>`
+      SELECT to_regclass('public.vhp_cloud_sync_state')::text AS has_sync
+    `;
+    if (syncTblCheck[0]?.has_sync) {
+      const syncRows = await tx.$queryRaw<{ summary: Record<string, unknown> | null }[]>`
+        SELECT summary
+        FROM public.vhp_cloud_sync_state
+        WHERE property_id = ${propertyId}::uuid
+          AND stream = 'inventory-audit'
+        FOR UPDATE
+      `;
+      const curSummary = syncRows[0]?.summary;
+      if (curSummary && typeof curSummary === "object" && "alerts_hash" in curSummary) {
+        const nextSummary: Record<string, unknown> = { ...curSummary };
+        delete nextSummary.alerts_hash;
+        await tx.$executeRaw`
+          UPDATE public.vhp_cloud_sync_state
+          SET summary = ${JSON.stringify(nextSummary)}::jsonb,
+              version = version + 1,
+              updated_at = now()
+          WHERE property_id = ${propertyId}::uuid
+            AND stream = 'inventory-audit'
+        `;
+      }
+    }
+  }
+
+  return { ready: true, removedCount, updatedCount, remainingCount };
 }

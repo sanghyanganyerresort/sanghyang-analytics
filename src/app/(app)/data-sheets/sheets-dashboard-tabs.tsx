@@ -94,6 +94,7 @@ export function SheetsDashboardTabs({
   allowMasterCatalog = false,
   allowReceivingSummary = false,
   allowOutCogs = false,
+  autoPostOutEnabled,
   canEdit = false,
   readOnly = false,
   states,
@@ -125,6 +126,7 @@ export function SheetsDashboardTabs({
   allowMasterCatalog?: boolean;
   allowReceivingSummary?: boolean;
   allowOutCogs?: boolean;
+  autoPostOutEnabled?: boolean;
   canEdit?: boolean;
   readOnly?: boolean;
   states: SyncState[];
@@ -474,6 +476,7 @@ export function SheetsDashboardTabs({
           todayIso={todayIso ?? todayISO()}
           canEdit={canEdit}
           readOnly={readOnly}
+          autoPostOutEnabled={autoPostOutEnabled}
         />
       ) : tab === "master" && allowMasterCatalog ? (
         <MasterBarangSection />

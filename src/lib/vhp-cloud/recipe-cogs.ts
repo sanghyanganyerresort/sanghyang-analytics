@@ -165,6 +165,20 @@ export function resolveCostBasisFromParam1024(param1024: number | null | undefin
 }
 
 /**
+ * Menentukan apakah potong stok kasir otomatis (`out_vhp`) aktif.
+ * Aktif secara bawaan agar menu dengan resep valid langsung memotong stok harian
+ * (sementara bahan berkode lama stok 0 ditahan sampai resep VHP diperbarui);
+ * dapat dimatikan sementara ke Mode Pratinjau melalui `VHP_POS_AUTO_POST_OUT=0` (`false`/`off`).
+ */
+export function isVhpPosAutoPostOutEnabled(envValue: string | undefined = process.env.VHP_POS_AUTO_POST_OUT): boolean {
+  const normalized = (envValue ?? "").trim().toLowerCase();
+  if (normalized === "0" || normalized === "false" || normalized === "off") {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Mengidentifikasi header paket di Dept 3 (d'Bar Karaoke & DBC) yang subgrupnya (`zknr IN (45, 93)`)
  * menampung header paket DAN anak paket (`PKG`/`MC`/`MAJ`/`SP-`/`FREE`) sekaligus.
  * Header paket tidak memiliki resep (stok dipotong oleh baris anak paket Rp 0), sehingga wajib

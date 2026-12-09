@@ -1,4 +1,5 @@
 import { storeDisplayName, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import type { PosMenuConsumptionPart } from "./recipe-cogs";
 import type { InventoryAuditBalanceRow } from "./schema";
 import { mapVhpStoreToDailyInventoryStore, normalizeVhpArticleCode } from "./transform";
 
@@ -40,6 +41,78 @@ export interface PosConsumptionAuditRow {
   total_cogs: number;
   target_store: WebStockStore;
   outlet_name: string;
+  menu_breakdown?: readonly PosMenuConsumptionPart[];
+}
+
+const MAX_OBSOLETE_ALERT_MENUS = 15;
+
+/** Menggabungkan rincian menu pemakai bahan (dari `menu_breakdown` JSONB) untuk disimpan pada alert bahan kode lama. */
+export function aggregateObsoleteAlertMenus(
+  parts: readonly PosMenuConsumptionPart[],
+  maxItems = MAX_OBSOLETE_ALERT_MENUS,
+): PosMenuConsumptionPart[] {
+  if (!parts || parts.length === 0) return [];
+  const byMenu = new Map<string, PosMenuConsumptionPart>();
+  for (const m of parts) {
+    if (!m || typeof m.itemName !== "string" || !m.itemName.trim()) continue;
+    const artNo = Number(m.artNo) || 0;
+    const recipeNo = Number(m.recipeNo) || 0;
+    const key = `${artNo}:${recipeNo}:${m.itemName.trim().toLowerCase()}`;
+    const prev = byMenu.get(key);
+    const qtySold = Number(m.qtySold) || 0;
+    const qtyConsumed = Number(m.qtyConsumed) || 0;
+    const cogs = Number(m.cogs) || 0;
+    if (prev) {
+      prev.qtySold += qtySold;
+      prev.qtyConsumed += qtyConsumed;
+      prev.cogs += cogs;
+    } else {
+      byMenu.set(key, {
+        artNo,
+        itemName: m.itemName.trim(),
+        recipeNo,
+        qtySold,
+        qtyConsumed,
+        cogs,
+      });
+    }
+  }
+  return [...byMenu.values()]
+    .sort((a, b) => b.cogs - a.cogs || b.qtySold - a.qtySold || a.itemName.localeCompare(b.itemName, "id"))
+    .slice(0, maxItems)
+    .map((m) => ({
+      ...m,
+      qtySold: Math.round(m.qtySold * 1000) / 1000,
+      qtyConsumed: Math.round(m.qtyConsumed * 1_000_000) / 1_000_000,
+      cogs: Math.round(m.cogs * 100) / 100,
+    }));
+}
+
+/** Meratakan keluaran `jsonb_agg(menu_breakdown)` (array of arrays atau array datar) menjadi daftar `PosMenuConsumptionPart`. */
+export function flattenAggregatedMenuBreakdowns(raw: unknown): PosMenuConsumptionPart[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PosMenuConsumptionPart[] = [];
+  const pushIfValid = (entry: unknown) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.itemName !== "string" || !rec.itemName.trim()) return;
+    out.push({
+      artNo: Number(rec.artNo) || 0,
+      itemName: rec.itemName.trim(),
+      recipeNo: Number(rec.recipeNo) || 0,
+      qtySold: Number(rec.qtySold) || 0,
+      qtyConsumed: Number(rec.qtyConsumed) || 0,
+      cogs: Number(rec.cogs) || 0,
+    });
+  };
+  for (const item of raw) {
+    if (Array.isArray(item)) {
+      for (const nested of item) pushIfValid(nested);
+    } else {
+      pushIfValid(item);
+    }
+  }
+  return out;
 }
 
 export interface NightlyInventoryAuditInput {
@@ -399,6 +472,7 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
         totalCogs: number;
         outlets: Set<string>;
         stores: Set<WebStockStore>;
+        menuParts: PosMenuConsumptionPart[];
       }
     >();
     for (const row of input.posConsumption) {
@@ -414,6 +488,7 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
           totalCogs: 0,
           outlets: new Set(),
           stores: new Set(),
+          menuParts: [],
         };
         consumedByCode.set(code, agg);
       }
@@ -421,6 +496,9 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
       agg.totalCogs += Number(row.total_cogs) || 0;
       if (row.outlet_name) agg.outlets.add(row.outlet_name);
       agg.stores.add(row.target_store);
+      if (row.menu_breakdown && row.menu_breakdown.length > 0) {
+        agg.menuParts.push(...row.menu_breakdown);
+      }
     }
 
     for (const agg of [...consumedByCode.values()].sort((a, b) => b.totalCogs - a.totalCogs || a.itemCode.localeCompare(b.itemCode))) {
@@ -433,6 +511,7 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
 
       const outlets = [...agg.outlets].sort();
       const targetStores = [...agg.stores].sort();
+      const menus = aggregateObsoleteAlertMenus(agg.menuParts);
       const unitLabel = agg.unit ? ` ${agg.unit}` : "";
       alerts.push({
         auditDate: input.auditDate,
@@ -451,6 +530,7 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
           outlets,
           target_stores: targetStores,
           total_cogs_preview: Math.round(agg.totalCogs * 100) / 100,
+          ...(menus.length > 0 ? { menus } : {}),
         },
       });
     }

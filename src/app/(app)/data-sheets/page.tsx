@@ -49,6 +49,7 @@ import {
   getVhpPosDailyAuditSummary,
   type VhpPosDailyAuditRow,
 } from "@/lib/sheets/vhp-master-queries";
+import { isVhpPosAutoPostOutEnabled } from "@/lib/vhp-cloud/recipe-cogs";
 import type { EngineeringJobsData } from "./engineering-jobs";
 
 /** Mengelompokkan menu terjual tanpa resep (`missing_recipe`) per tanggal terbaru untuk lonceng peringatan. */
@@ -629,6 +630,7 @@ export default async function DataSheetsPage({
         allowMasterCatalog
         allowReceivingSummary
         allowOutCogs={!dataSheetsOnly}
+        autoPostOutEnabled={isVhpPosAutoPostOutEnabled()}
         canEdit={canEdit}
         readOnly={readOnly}
         states={visibleStates}

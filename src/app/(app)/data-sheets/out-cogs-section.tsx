@@ -20,7 +20,70 @@ import type {
 import type { PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
 
 type RangePreset = "today" | "7d" | "month" | "custom";
-type ActiveTable = "missing_recipe" | "consumption";
+type ActiveTable = "missing_recipe" | "obsolete_ingredients" | "consumption";
+
+export interface MissingRecipeMenuGroup {
+  dept_no: number;
+  outlet_name: string;
+  art_no: number;
+  item_name: string;
+  subgroup_name: string | null;
+  qty_sold: number;
+  sales_amount: number;
+  sale_dates: string[];
+}
+
+/** Mengelompokkan baris audit `missing_recipe` per menu unik `(dept_no, art_no)` agar jumlah & daftarnya tidak berulang lintas tanggal. */
+export function groupMissingRecipeRows(rows: readonly VhpPosDailyAuditRow[]): MissingRecipeMenuGroup[] {
+  const byMenu = new Map<string, MissingRecipeMenuGroup>();
+  for (const r of rows) {
+    if (r.cost_status !== "missing_recipe") continue;
+    const key = `${r.dept_no}:${r.art_no}`;
+    let grp = byMenu.get(key);
+    if (!grp) {
+      grp = {
+        dept_no: r.dept_no,
+        outlet_name: r.outlet_name,
+        art_no: r.art_no,
+        item_name: r.item_name,
+        subgroup_name: r.subgroup_name,
+        qty_sold: 0,
+        sales_amount: 0,
+        sale_dates: [],
+      };
+      byMenu.set(key, grp);
+    }
+    grp.qty_sold += Number(r.qty_sold ?? 0);
+    grp.sales_amount += Number(r.sales_amount ?? 0);
+    if (r.sale_date && !grp.sale_dates.includes(r.sale_date)) {
+      grp.sale_dates.push(r.sale_date);
+    }
+  }
+  return [...byMenu.values()]
+    .map((g) => ({
+      ...g,
+      sale_dates: [...g.sale_dates].sort(),
+    }))
+    .sort(
+      (a, b) =>
+        b.sales_amount - a.sales_amount ||
+        b.qty_sold - a.qty_sold ||
+        a.outlet_name.localeCompare(b.outlet_name, "id") ||
+        a.item_name.localeCompare(b.item_name, "id"),
+    );
+}
+
+function formatGroupedSaleDates(dates: readonly string[]): { shortText: string; fullText: string } {
+  if (dates.length === 0) return { shortText: "-", fullText: "" };
+  const formatted = dates.map((d) => formatDateID(d));
+  if (dates.length === 1) {
+    return { shortText: formatted[0], fullText: formatted[0] };
+  }
+  return {
+    shortText: `${dates.length} hari (${formatted[0]} s.d. ${formatted[formatted.length - 1]})`,
+    fullText: formatted.join(", "),
+  };
+}
 
 function shiftIsoDays(iso: string, deltaDays: number): string {
   const [y, m, d] = iso.split("-").map(Number);
@@ -56,7 +119,30 @@ export function formatMenuBreakdownSummary(parts: readonly PosMenuConsumptionPar
   };
 }
 
-export function consumptionStatusMeta(status: VhpPosDailyConsumptionRow["posted_status"]): {
+function extractAlertMenus(alert: VhpInventoryAuditAlertRow): PosMenuConsumptionPart[] {
+  const raw = alert.details?.menus;
+  if (!Array.isArray(raw)) return [];
+  const out: PosMenuConsumptionPart[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.itemName !== "string" || !rec.itemName.trim()) continue;
+    out.push({
+      artNo: Number(rec.artNo) || 0,
+      itemName: rec.itemName.trim(),
+      recipeNo: Number(rec.recipeNo) || 0,
+      qtySold: Number(rec.qtySold) || 0,
+      qtyConsumed: Number(rec.qtyConsumed) || 0,
+      cogs: Number(rec.cogs) || 0,
+    });
+  }
+  return out;
+}
+
+export function consumptionStatusMeta(
+  status: VhpPosDailyConsumptionRow["posted_status"],
+  options?: { isObsolete?: boolean },
+): {
   label: string;
   badgeClass: string;
 } {
@@ -68,19 +154,24 @@ export function consumptionStatusMeta(status: VhpPosDailyConsumptionRow["posted_
     case "skipped_store_unmapped":
       return { label: "Gudang Belum Dipetakan", badgeClass: "bg-rose-100 text-rose-900" };
     default:
+      if (options?.isObsolete) {
+        return { label: "Ditahan (Kode Lama)", badgeClass: "bg-amber-100 text-amber-900" };
+      }
       return { label: "Pratinjau", badgeClass: "bg-slate-200 text-slate-800" };
   }
 }
 
-/** Tab OUT Kasir & COGS: ringkasan penjualan kasir, modal bahan, daftar menu tanpa resep, dan perkiraan OUT bahan VHP. */
+/** Tab OUT Kasir & COGS: ringkasan penjualan kasir, modal bahan, daftar menu tanpa resep, bahan kode lama, dan OUT bahan VHP. */
 export function OutCogsSection({
   todayIso,
   canEdit = false,
   readOnly = false,
+  autoPostOutEnabled,
 }: {
   todayIso: string;
   canEdit?: boolean;
   readOnly?: boolean;
+  autoPostOutEnabled?: boolean;
 }) {
   const router = useRouter();
   const [preset, setPreset] = useState<RangePreset>("month");
@@ -94,6 +185,7 @@ export function OutCogsSection({
   const [auditRows, setAuditRows] = useState<VhpPosDailyAuditRow[]>([]);
   const [consumptionRows, setConsumptionRows] = useState<VhpPosDailyConsumptionRow[]>([]);
   const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
+  const [obsoleteMonthAlerts, setObsoleteMonthAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
   const [showObsoleteList, setShowObsoleteList] = useState<boolean>(false);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,13 +209,19 @@ export function OutCogsSection({
     let active = true;
     startTransition(async () => {
       try {
+        const startMonth = monthStartIso(dateFrom);
         const auditMonth = monthStartIso(dateTo);
-        const [auditRes, consRes, obsoleteRes] = await Promise.all([
+        const [auditRes, consRes, obsoleteRes, prevObsoleteRes] = await Promise.all([
           getVhpPosDailyAuditAction({ dateFrom, dateTo }),
           getVhpPosDailyConsumptionAction({ dateFrom, dateTo }),
           getVhpInventoryAuditAlertsAction({ periodMonth: auditMonth, category: "obsolete_recipe_ingredient" }).catch(
             () => ({ ok: false as const, error: "" }),
           ),
+          startMonth !== auditMonth
+            ? getVhpInventoryAuditAlertsAction({ periodMonth: startMonth, category: "obsolete_recipe_ingredient" }).catch(
+                () => ({ ok: false as const, error: "" }),
+              )
+            : Promise.resolve(null),
         ]);
         if (!active) return;
         if (!auditRes.ok) {
@@ -131,6 +229,7 @@ export function OutCogsSection({
           setAuditRows([]);
           setConsumptionRows([]);
           setObsoleteAlerts([]);
+          setObsoleteMonthAlerts([]);
           setLoadedOnce(true);
           return;
         }
@@ -139,6 +238,7 @@ export function OutCogsSection({
           setAuditRows([]);
           setConsumptionRows([]);
           setObsoleteAlerts([]);
+          setObsoleteMonthAlerts([]);
           setLoadedOnce(true);
           return;
         }
@@ -146,7 +246,11 @@ export function OutCogsSection({
         setSchemaReady(auditRes.data.schemaReady && consRes.data.schemaReady);
         setAuditRows(auditRes.data.rows);
         setConsumptionRows(consRes.data.rows);
-        setObsoleteAlerts(obsoleteRes.ok && obsoleteRes.data.schemaReady ? obsoleteRes.data.alerts : []);
+        const primaryAlerts = obsoleteRes.ok && obsoleteRes.data.schemaReady ? obsoleteRes.data.alerts : [];
+        const secondaryAlerts =
+          prevObsoleteRes && prevObsoleteRes.ok && prevObsoleteRes.data.schemaReady ? prevObsoleteRes.data.alerts : [];
+        setObsoleteAlerts(primaryAlerts);
+        setObsoleteMonthAlerts(secondaryAlerts.length > 0 ? [...primaryAlerts, ...secondaryAlerts] : primaryAlerts);
         setLoadedOnce(true);
       } catch {
         if (!active) return;
@@ -154,6 +258,7 @@ export function OutCogsSection({
         setAuditRows([]);
         setConsumptionRows([]);
         setObsoleteAlerts([]);
+        setObsoleteMonthAlerts([]);
         setLoadedOnce(true);
       }
     });
@@ -189,10 +294,17 @@ export function OutCogsSection({
     return consumptionRows.filter((c) => c.dept_no === selectedDeptNo);
   }, [consumptionRows, selectedDeptNo]);
 
+  const selectedOutletName = useMemo(() => {
+    if (selectedDeptNo === null || !Number.isFinite(selectedDeptNo)) return null;
+    return outletOptions.find((o) => o.deptNo === selectedDeptNo)?.outletName ?? null;
+  }, [outletOptions, selectedDeptNo]);
+
+  const missingMenuGroups = useMemo(() => groupMissingRecipeRows(outletAuditRows), [outletAuditRows]);
+
   const summary = useMemo(() => {
     let totalSales = 0;
     let totalCogs = 0;
-    let missingRecipeCount = 0;
+    let missingRecipeRowCount = 0;
     let openItemCount = 0;
 
     for (const r of outletAuditRows) {
@@ -201,7 +313,7 @@ export function OutCogsSection({
         totalCogs += Number(r.total_cogs);
       }
       if (r.cost_status === "missing_recipe") {
-        missingRecipeCount += 1;
+        missingRecipeRowCount += 1;
       } else if (r.cost_status === "open_item_no_recipe") {
         openItemCount += 1;
       }
@@ -213,15 +325,54 @@ export function OutCogsSection({
       totalSales,
       totalCogs,
       cogsPct,
-      missingRecipeCount,
+      missingRecipeCount: missingMenuGroups.length,
+      missingRecipeRowCount,
       openItemCount,
     };
-  }, [outletAuditRows]);
+  }, [outletAuditRows, missingMenuGroups]);
 
   const hasAutoPostedOut = useMemo(
     () => consumptionRows.some((c) => c.posted_status === "posted"),
     [consumptionRows],
   );
+  const isAutoPostActive = autoPostOutEnabled === true || (autoPostOutEnabled !== false && hasAutoPostedOut);
+
+  const obsoleteMonthCodeSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const a of obsoleteMonthAlerts) {
+      if (a.item_code) {
+        s.add(`${a.period_month.slice(0, 10)}|${a.item_code}`);
+      }
+    }
+    return s;
+  }, [obsoleteMonthAlerts]);
+
+  const menusByItemCode = useMemo(() => {
+    const byCode = new Map<string, Map<string, PosMenuConsumptionPart>>();
+    for (const c of outletConsumptionRows) {
+      let partMap = byCode.get(c.item_code);
+      if (!partMap) {
+        partMap = new Map();
+        byCode.set(c.item_code, partMap);
+      }
+      for (const m of c.menu_breakdown) {
+        const mk = `${m.artNo}:${m.recipeNo}`;
+        const prev = partMap.get(mk);
+        if (prev) {
+          prev.qtySold += m.qtySold;
+          prev.qtyConsumed += m.qtyConsumed;
+          prev.cogs += m.cogs;
+        } else {
+          partMap.set(mk, { ...m });
+        }
+      }
+    }
+    const result = new Map<string, PosMenuConsumptionPart[]>();
+    for (const [code, partMap] of byCode.entries()) {
+      result.set(code, [...partMap.values()]);
+    }
+    return result;
+  }, [outletConsumptionRows]);
 
   const queryTerms = useMemo(
     () =>
@@ -233,14 +384,37 @@ export function OutCogsSection({
     [search],
   );
 
-  const filteredMissingRows = useMemo(() => {
-    const missingOnly = outletAuditRows.filter((r) => r.cost_status === "missing_recipe");
-    if (queryTerms.length === 0) return missingOnly;
-    return missingOnly.filter((r) => {
+  const filteredMissingGroups = useMemo(() => {
+    if (queryTerms.length === 0) return missingMenuGroups;
+    return missingMenuGroups.filter((r) => {
       const hay = `${r.item_name} ${r.art_no} ${r.outlet_name} ${r.subgroup_name ?? ""}`.toLowerCase();
       return queryTerms.every((t) => hay.includes(t));
     });
-  }, [outletAuditRows, queryTerms]);
+  }, [missingMenuGroups, queryTerms]);
+
+  const menusForObsoleteAlert = (alert: VhpInventoryAuditAlertRow): PosMenuConsumptionPart[] => {
+    const rangeMenus = alert.item_code ? menusByItemCode.get(alert.item_code) ?? [] : [];
+    if (rangeMenus.length > 0) return rangeMenus;
+    if (selectedDeptNo === null) {
+      return extractAlertMenus(alert);
+    }
+    return [];
+  };
+
+  const filteredObsoleteAlerts = useMemo(() => {
+    return obsoleteAlerts.filter((a) => {
+      const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
+      if (selectedOutletName && !outlets.some((o) => o.toLowerCase() === selectedOutletName.toLowerCase())) {
+        return false;
+      }
+      if (queryTerms.length === 0) return true;
+      const rangeMenus = a.item_code ? menusByItemCode.get(a.item_code) ?? [] : [];
+      const menus = rangeMenus.length > 0 ? rangeMenus : selectedDeptNo === null ? extractAlertMenus(a) : [];
+      const menusText = menus.map((m) => m.itemName).join(" ");
+      const hay = `${a.item_code ?? ""} ${a.item_name ?? ""} ${outlets.join(" ")} ${menusText}`.toLowerCase();
+      return queryTerms.every((t) => hay.includes(t));
+    });
+  }, [obsoleteAlerts, selectedOutletName, selectedDeptNo, queryTerms, menusByItemCode]);
 
   const filteredConsumptionRows = useMemo(() => {
     if (queryTerms.length === 0) return outletConsumptionRows;
@@ -292,12 +466,12 @@ export function OutCogsSection({
 
           <span
             className={`inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-bold ${
-              hasAutoPostedOut
+              isAutoPostActive
                 ? "border border-emerald-200 bg-emerald-50 text-emerald-900"
                 : "border border-blue-200 bg-blue-50 text-blue-900"
             }`}
           >
-            {hasAutoPostedOut ? "Potong OUT Otomatis Aktif" : "Mode Pratinjau · Selaras Alur VHP"}
+            {isAutoPostActive ? "Potong OUT Otomatis Aktif" : "Mode Pratinjau · Selaras Alur VHP"}
           </span>
         </div>
 
@@ -429,6 +603,11 @@ export function OutCogsSection({
             >
               {summary.hasAuditData ? summary.missingRecipeCount.toLocaleString("id-ID") : "Belum ada data"}
             </p>
+            {summary.missingRecipeRowCount > summary.missingRecipeCount && (
+              <p className="mt-0.5 text-xs font-medium text-amber-900">
+                {`dari ${summary.missingRecipeRowCount.toLocaleString("id-ID")} catatan penjualan harian`}
+              </p>
+            )}
             {summary.openItemCount > 0 && (
               <p className="mt-0.5 text-xs font-medium text-slate-600">
                 {`${summary.openItemCount.toLocaleString("id-ID")} menu input bebas (open item, di luar hitungan ini)`}
@@ -477,7 +656,9 @@ export function OutCogsSection({
                   {`Bahan Resep Pakai Kode Lama / Stok 0 di VHP (${obsoleteAlerts.length} bahan)`}
                 </h3>
                 <p className="mt-0.5 text-sm text-amber-900">
-                  Bahan berikut terpakai oleh resep menu terjual bulan ini, tetapi stoknya 0 di seluruh gudang VHP. Periksa dan perbarui kode bahan di resep VHP agar pemotongan stok tepat sasaran.
+                  {isAutoPostActive
+                    ? "Bahan berikut terpakai oleh resep menu terjual bulan ini, tetapi stoknya 0 di seluruh gudang VHP. Potong stok otomatis untuk kode lama ini ditahan agar tidak membuat stok minus; perbarui kode bahan di resep VHP lalu tekan Hitung Ulang."
+                    : "Bahan berikut terpakai oleh resep menu terjual bulan ini, tetapi stoknya 0 di seluruh gudang VHP. Perbarui kode bahan di resep VHP lalu tekan Hitung Ulang."}
                 </p>
               </div>
             </div>
@@ -491,34 +672,47 @@ export function OutCogsSection({
           </div>
           {showObsoleteList && (
             <div className="mt-3 overflow-x-auto rounded-xl border border-amber-200 bg-white">
-              <table className="w-full min-w-[640px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[720px] border-collapse text-left text-sm">
                 <thead className="border-b border-amber-200 bg-amber-50/60">
                   <tr className="divide-x divide-amber-100">
                     <th className="w-28 px-3 py-2 font-bold text-slate-800">Article No</th>
                     <th className="px-3 py-2 font-bold text-slate-800">Nama Bahan di Resep</th>
-                    <th className="w-48 px-3 py-2 font-bold text-slate-800">Outlet Terkait</th>
+                    <th className="w-44 px-3 py-2 font-bold text-slate-800">Outlet Terkait</th>
+                    <th className="w-56 px-3 py-2 font-bold text-slate-800">Dipakai di Menu Apa</th>
                     <th className="w-36 px-3 py-2 text-right font-bold text-slate-800">Perkiraan Terpakai</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {obsoleteAlerts.map((a) => {
-                    const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
-                    const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
-                    return (
-                      <tr key={a.id} className="divide-x divide-slate-100">
-                        <td className="whitespace-nowrap px-3 py-2 font-bold tabular-nums text-slate-900">
-                          {a.item_code ?? "-"}
-                        </td>
-                        <td className="px-3 py-2 font-semibold text-slate-900">{a.item_name ?? "-"}</td>
-                        <td className="px-3 py-2 text-xs text-slate-700">
-                          {outlets.length > 0 ? outlets.join(", ") : "-"}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums text-amber-900">
-                          {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {filteredObsoleteAlerts.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-4 text-center text-xs text-slate-600">
+                        Tidak ada bahan kode lama yang cocok dengan saringan ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredObsoleteAlerts.map((a) => {
+                      const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
+                      const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+                      const menuSummary = formatMenuBreakdownSummary(menusForObsoleteAlert(a));
+                      return (
+                        <tr key={a.id} className="divide-x divide-slate-100">
+                          <td className="whitespace-nowrap px-3 py-2 font-bold tabular-nums text-slate-900">
+                            {a.item_code ?? "-"}
+                          </td>
+                          <td className="px-3 py-2 font-semibold text-slate-900">{a.item_name ?? "-"}</td>
+                          <td className="px-3 py-2 text-xs text-slate-700">
+                            {outlets.length > 0 ? outlets.join(", ") : "-"}
+                          </td>
+                          <td title={menuSummary.fullText} className="px-3 py-2 text-xs text-slate-700">
+                            {menuSummary.shortText}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums text-amber-900">
+                            {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -526,7 +720,7 @@ export function OutCogsSection({
         </div>
       )}
 
-      {/* Pemilih 2 tabel */}
+      {/* Pemilih 3 bagian: Menu Tanpa Resep, Bahan Kode Lama, & Pemakaian Bahan OUT */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
           <button
@@ -538,7 +732,20 @@ export function OutCogsSection({
             }`}
           >
             <ChefHat className="h-4 w-4" aria-hidden="true" />
-            {`Menu Belum Punya Resep (${filteredMissingRows.length})`}
+            {`Menu Belum Punya Resep (${filteredMissingGroups.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTable("obsolete_ingredients")}
+            aria-pressed={activeTable === "obsolete_ingredients"}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
+              activeTable === "obsolete_ingredients"
+                ? "bg-navy-800 text-white shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            {`Bahan Kode Lama (${filteredObsoleteAlerts.length})`}
           </button>
           <button
             type="button"
@@ -571,7 +778,7 @@ export function OutCogsSection({
         </div>
       ) : activeTable === "missing_recipe" ? (
         <div className="space-y-3">
-          {filteredMissingRows.length === 0 ? (
+          {filteredMissingGroups.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
               {!summary.hasAuditData
                 ? "Belum ada data penjualan kasir dari VHP pada rentang tanggal ini."
@@ -583,7 +790,7 @@ export function OutCogsSection({
                 <table className="w-full min-w-[760px] border-collapse text-left">
                   <thead className="border-b-2 border-slate-200 bg-slate-100">
                     <tr className="divide-x divide-slate-200">
-                      <th className="w-32 px-3 py-3 text-sm font-bold text-slate-800">Tanggal</th>
+                      <th className="w-44 px-3 py-3 text-sm font-bold text-slate-800">Tanggal Terjual</th>
                       <th className="w-48 px-3 py-3 text-sm font-bold text-slate-800">Outlet</th>
                       <th className="px-3 py-3 text-sm font-bold text-slate-800">Nama Menu</th>
                       <th className="w-32 px-3 py-3 text-right text-sm font-bold text-slate-800">Porsi Terjual</th>
@@ -591,27 +798,33 @@ export function OutCogsSection({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {filteredMissingRows.map((r, idx) => (
-                      <tr
-                        key={`${r.sale_date}-${r.dept_no}-${r.art_no}`}
-                        className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
-                      >
-                        <td className="whitespace-nowrap px-3 py-2.5 text-sm font-medium text-slate-700">
-                          {formatDateID(r.sale_date)}
-                        </td>
-                        <td className="px-3 py-2.5 text-sm font-semibold text-slate-800">{r.outlet_name}</td>
-                        <td className="px-3 py-2.5 text-sm">
-                          <span className="font-semibold text-slate-900">{r.item_name}</span>
-                          <span className="ml-2 text-xs tabular-nums text-slate-500">{`#${r.art_no}`}</span>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums text-amber-900">
-                          {fmtQty(r.qty_sold)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-semibold tabular-nums text-slate-900">
-                          {formatRp(r.sales_amount)}
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredMissingGroups.map((r, idx) => {
+                      const dateLabel = formatGroupedSaleDates(r.sale_dates);
+                      return (
+                        <tr
+                          key={`${r.dept_no}-${r.art_no}`}
+                          className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
+                        >
+                          <td
+                            title={dateLabel.fullText}
+                            className="whitespace-nowrap px-3 py-2.5 text-sm font-medium text-slate-700"
+                          >
+                            {dateLabel.shortText}
+                          </td>
+                          <td className="px-3 py-2.5 text-sm font-semibold text-slate-800">{r.outlet_name}</td>
+                          <td className="px-3 py-2.5 text-sm">
+                            <span className="font-semibold text-slate-900">{r.item_name}</span>
+                            <span className="ml-2 text-xs tabular-nums text-slate-500">{`#${r.art_no}`}</span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums text-amber-900">
+                            {fmtQty(r.qty_sold)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-semibold tabular-nums text-slate-900">
+                            {formatRp(r.sales_amount)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -624,6 +837,61 @@ export function OutCogsSection({
             </div>
           )}
         </div>
+      ) : activeTable === "obsolete_ingredients" ? (
+        filteredObsoleteAlerts.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
+            Tidak ada bahan resep berkode lama (stok 0 di VHP) pada bulan dan saringan ini.
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[920px] border-collapse text-left">
+                <thead className="border-b-2 border-slate-200 bg-slate-100">
+                  <tr className="divide-x divide-slate-200">
+                    <th className="w-28 px-3 py-3 text-sm font-bold text-slate-800">Article No</th>
+                    <th className="px-3 py-3 text-sm font-bold text-slate-800">Nama Bahan di Resep</th>
+                    <th className="w-44 px-3 py-3 text-sm font-bold text-slate-800">Outlet Terkait</th>
+                    <th className="w-60 px-3 py-3 text-sm font-bold text-slate-800">Dipakai di Menu Apa</th>
+                    <th className="w-36 px-3 py-3 text-right text-sm font-bold text-slate-800">Perkiraan Terpakai</th>
+                    <th className="w-40 px-3 py-3 text-center text-sm font-bold text-slate-800">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredObsoleteAlerts.map((a, idx) => {
+                    const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
+                    const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+                    const menuSummary = formatMenuBreakdownSummary(menusForObsoleteAlert(a));
+                    return (
+                      <tr
+                        key={a.id}
+                        className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
+                      >
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm font-bold tabular-nums text-slate-900">
+                          {a.item_code ?? "-"}
+                        </td>
+                        <td className="px-3 py-2.5 text-sm font-semibold text-slate-900">{a.item_name ?? "-"}</td>
+                        <td className="px-3 py-2.5 text-xs text-slate-700">
+                          {outlets.length > 0 ? outlets.join(", ") : "-"}
+                        </td>
+                        <td title={menuSummary.fullText} className="px-3 py-2.5 text-xs text-slate-700">
+                          {menuSummary.shortText}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums text-amber-900">
+                          {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-center">
+                          <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
+                            {isAutoPostActive ? "Ditahan (Kode Lama)" : "Kode Lama (Stok 0)"}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
       ) : filteredConsumptionRows.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
           Belum ada perkiraan pemakaian bahan dari kasir pada rentang tanggal dan saringan ini.
@@ -647,7 +915,9 @@ export function OutCogsSection({
               <tbody className="divide-y divide-slate-200">
                 {filteredConsumptionRows.map((c, idx) => {
                   const breakdown = formatMenuBreakdownSummary(c.menu_breakdown);
-                  const status = consumptionStatusMeta(c.posted_status);
+                  const status = consumptionStatusMeta(c.posted_status, {
+                    isObsolete: obsoleteMonthCodeSet.has(`${c.period_month.slice(0, 10)}|${c.item_code}`),
+                  });
                   return (
                     <tr
                       key={c.id}

@@ -41,9 +41,11 @@ import {
   checkPosAuditSchemaReady,
   loadVhpRecipeCatalogsTx,
   persistPosAuditAndConsumptionTx,
+  syncObsoleteRecipeAlertsFromConsumptionTx,
 } from "@/lib/vhp-cloud/pos-audit-persist";
 import {
   computePosAuditAndConsumptionHash,
+  isVhpPosAutoPostOutEnabled,
   recomputePosAuditAndConsumptionFromStoredAudit,
   type StoredPosAuditSeedRow,
 } from "@/lib/vhp-cloud/recipe-cogs";
@@ -385,6 +387,9 @@ export type RecalculateVhpPosAuditResult =
       missingRecipeCount: number;
       outPostedCount: number;
       outDeletedCount: number;
+      skippedObsoleteCount?: number;
+      obsoleteAlertsRemoved?: number;
+      obsoleteAlertsRemaining?: number;
       autoPostOut: boolean;
       message: string;
     }
@@ -436,7 +441,7 @@ export async function recalculateVhpPosAuditAction(input: {
 
   const propertyId = me.propertyId;
   const actorUsername = me.username.trim();
-  const autoPostOut = process.env.VHP_POS_AUTO_POST_OUT === "1";
+  const autoPostOut = isVhpPosAutoPostOutEnabled();
 
   try {
     const txRes = await db.$transaction(
@@ -609,7 +614,20 @@ export async function recalculateVhpPosAuditAction(input: {
           }
         }
 
-        const missingRecipeCount = rebuilt.auditRows.filter((r) => r.costStatus === "missing_recipe").length;
+        const affectedMonths = [
+          ...new Set([
+            `${dateFrom.slice(0, 7)}-01`,
+            `${dateTo.slice(0, 7)}-01`,
+            ...rebuilt.consumptionRows.map((c) => c.periodMonth),
+          ]),
+        ];
+        const obsoleteSync = await syncObsoleteRecipeAlertsFromConsumptionTx(tx, propertyId, affectedMonths);
+
+        const missingRecipeCount = new Set(
+          rebuilt.auditRows
+            .filter((r) => r.costStatus === "missing_recipe")
+            .map((r) => `${r.deptNo}:${r.artNo}`),
+        ).size;
 
         return {
           ok: true as const,
@@ -618,6 +636,9 @@ export async function recalculateVhpPosAuditAction(input: {
           missingRecipeCount,
           outPostedCount: persisted.outPostedCount,
           outDeletedCount: persisted.outDeletedCount,
+          skippedObsoleteCount: persisted.skippedObsoleteCount,
+          obsoleteAlertsRemoved: obsoleteSync.removedCount,
+          obsoleteAlertsRemaining: obsoleteSync.remainingCount,
         };
       },
       { maxWait: 10_000, timeout: 45_000 },
@@ -646,6 +667,14 @@ export async function recalculateVhpPosAuditAction(input: {
             ? `, ${txRes.outDeletedCount.toLocaleString("id-ID")} baris OUT usang dibersihkan dari stok harian`
             : ", tidak ada baris OUT baru yang dipotong ke stok harian"
       : " (Mode Pratinjau)";
+    const obsoleteHeldNote =
+      autoPostOut && txRes.skippedObsoleteCount > 0
+        ? ` (${txRes.skippedObsoleteCount.toLocaleString("id-ID")} baris bahan kode lama ditahan sampai resep VHP diperbarui)`
+        : "";
+    const obsoleteResolvedNote =
+      txRes.obsoleteAlertsRemoved > 0
+        ? `, ${txRes.obsoleteAlertsRemoved.toLocaleString("id-ID")} kode bahan lama selesai dibereskan`
+        : "";
     const missingNote =
       txRes.missingRecipeCount > 0
         ? `, ${txRes.missingRecipeCount.toLocaleString("id-ID")} menu belum punya resep`
@@ -658,8 +687,11 @@ export async function recalculateVhpPosAuditAction(input: {
       missingRecipeCount: txRes.missingRecipeCount,
       outPostedCount: txRes.outPostedCount,
       outDeletedCount: txRes.outDeletedCount,
+      skippedObsoleteCount: txRes.skippedObsoleteCount,
+      obsoleteAlertsRemoved: txRes.obsoleteAlertsRemoved,
+      obsoleteAlertsRemaining: txRes.obsoleteAlertsRemaining,
       autoPostOut,
-      message: `Hitung ulang selesai: ${txRes.auditCount.toLocaleString("id-ID")} baris penjualan kasir dan ${txRes.consumptionCount.toLocaleString("id-ID")} baris perkiraan bahan keluar diperbarui${missingNote}${modeNote}.`,
+      message: `Hitung ulang selesai: ${txRes.auditCount.toLocaleString("id-ID")} baris penjualan kasir dan ${txRes.consumptionCount.toLocaleString("id-ID")} baris perkiraan bahan keluar diperbarui${missingNote}${obsoleteResolvedNote}${modeNote}${obsoleteHeldNote}.`,
     };
   } catch (err) {
     console.error("[vhp-inventory] Gagal hitung ulang OUT Kasir & COGS:", err instanceof Error ? err.message : String(err));

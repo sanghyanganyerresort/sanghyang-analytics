@@ -383,4 +383,44 @@ describe("computeNightlyInventoryAuditAlerts", () => {
 
     expect(alerts.filter((a) => a.category === "obsolete_recipe_ingredient")).toHaveLength(0);
   });
+
+  it("menggabungkan menu_breakdown ke details.menus pada obsolete_recipe_ingredient terurut menurut COGS", () => {
+    const alerts = computeNightlyInventoryAuditAlerts(
+      baseInput({
+        posConsumption: [
+          {
+            item_code: "2201020",
+            item_name: "Tequilla Jose Cuervo 750Ml",
+            unit: "Btl",
+            qty_consumed: 1.5,
+            total_cogs: 600_000,
+            target_store: "bar",
+            outlet_name: "d'Bar Karaoke & DBC",
+            menu_breakdown: [
+              { artNo: 3100, itemName: "Tequila Shot", recipeNo: 201001, qtySold: 4, qtyConsumed: 0.5, cogs: 200_000 },
+              { artNo: 3105, itemName: "Margarita", recipeNo: 201005, qtySold: 2, qtyConsumed: 0.25, cogs: 100_000 },
+            ],
+          },
+          {
+            item_code: "2201020",
+            item_name: "Tequilla Jose Cuervo 750Ml",
+            unit: "Btl",
+            qty_consumed: 1.0,
+            total_cogs: 400_000,
+            target_store: "dbc",
+            outlet_name: "d'Bar Karaoke & DBC",
+            menu_breakdown: [
+              { artNo: 3100, itemName: "Tequila Shot", recipeNo: 201001, qtySold: 8, qtyConsumed: 1.0, cogs: 400_000 },
+            ],
+          },
+        ],
+      }),
+    );
+    const obs = alerts.filter((a) => a.category === "obsolete_recipe_ingredient");
+    expect(obs).toHaveLength(1);
+    expect(obs[0].details.menus).toEqual([
+      { artNo: 3100, itemName: "Tequila Shot", recipeNo: 201001, qtySold: 12, qtyConsumed: 1.5, cogs: 600_000 },
+      { artNo: 3105, itemName: "Margarita", recipeNo: 201005, qtySold: 2, qtyConsumed: 0.25, cogs: 100_000 },
+    ]);
+  });
 });

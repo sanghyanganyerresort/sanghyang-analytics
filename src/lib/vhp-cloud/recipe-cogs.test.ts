@@ -7,6 +7,7 @@ import {
   computeVhpPosOutSourceHash,
   explodeRecipe,
   isDept3PackageHeader,
+  isVhpPosAutoPostOutEnabled,
   mapPosOutletToDailyStore,
   posArticleKey,
   recomputePosAuditAndConsumptionFromStoredAudit,
@@ -766,5 +767,18 @@ describe("schema & cache tags: validasi inventory_master, pos_recipes, SHA-256 s
     const chickenCons = recomputed.consumptionRows.find((c) => c.targetStore === "kitchen" && c.itemCode === "1100013");
     expect(chickenCons?.qtyConsumed).toBeCloseTo(0.4, 6);
     expect(chickenCons?.totalCogs).toBeCloseTo(24000, 2);
+  });
+
+  it("isVhpPosAutoPostOutEnabled aktif secara bawaan dan hanya mati jika dimatikan eksplisit (0/false/off)", () => {
+    expect(isVhpPosAutoPostOutEnabled(undefined)).toBe(true);
+    expect(isVhpPosAutoPostOutEnabled("")).toBe(true);
+    expect(isVhpPosAutoPostOutEnabled("1")).toBe(true);
+    expect(isVhpPosAutoPostOutEnabled("true")).toBe(true);
+    expect(isVhpPosAutoPostOutEnabled("0")).toBe(false);
+    expect(isVhpPosAutoPostOutEnabled(" 0 ")).toBe(false);
+    expect(isVhpPosAutoPostOutEnabled("false")).toBe(false);
+    expect(isVhpPosAutoPostOutEnabled("FALSE")).toBe(false);
+    expect(isVhpPosAutoPostOutEnabled("off")).toBe(false);
+    expect(isVhpPosAutoPostOutEnabled(" Off ")).toBe(false);
   });
 });

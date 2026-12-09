@@ -961,6 +961,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     const [farrasTabs] = findElements(farrasPage, (el) => el.type === SheetsDashboardTabs);
     expect(farrasTabs.key).toBe("out-cogs");
     expect(farrasTabs.props.allowOutCogs).toBe(true);
+    expect(farrasTabs.props.autoPostOutEnabled).toBe(true);
     expect(farrasTabs.props.canEdit).toBe(true);
     expect(farrasTabs.props.readOnly).toBe(false);
 
