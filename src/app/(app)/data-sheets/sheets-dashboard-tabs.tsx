@@ -18,6 +18,7 @@ import type {
 import { DmlSection } from "./dml-section";
 import type { EngineeringJobsData } from "./engineering-jobs";
 import { HkSection } from "./hk-section";
+import { MasterBarangSection } from "./master-barang-section";
 
 interface LocationItemUsage {
   code: string;
@@ -87,6 +88,7 @@ export function SheetsDashboardTabs({
   initialPart,
   allowHk = true,
   allowDml = true,
+  allowMasterCatalog = false,
   canEdit = false,
   readOnly = false,
   states,
@@ -115,6 +117,7 @@ export function SheetsDashboardTabs({
   initialPart?: string;
   allowHk?: boolean;
   allowDml?: boolean;
+  allowMasterCatalog?: boolean;
   canEdit?: boolean;
   readOnly?: boolean;
   states: SyncState[];
@@ -149,6 +152,7 @@ export function SheetsDashboardTabs({
       .filter((s, i) => stores.findIndex((x) => tabOf(x) === tabOf(s)) === i)
       .map((s) => ({ id: tabOf(s), label: s.group?.label ?? s.label })),
     ...(allowDml ? [{ id: "dml", label: "DML" }] : []),
+    ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
   ];
   const initialStore = stores.find((s) => s.id === initialTab);
   const initialTabId = initialStore ? tabOf(initialStore) : initialTab;
@@ -218,7 +222,7 @@ export function SheetsDashboardTabs({
         ]
       : [];
 
-  const stockTabs = tabs.filter((t) => t.id !== "dml");
+  const stockTabs = tabs.filter((t) => t.id !== "dml" && t.id !== "master");
   const useDeptPanel = stockTabs.length > 4;
   const activeStockTab = stockTabs.find((t) => t.id === tab);
   const groupedStockTabs = (() => {
@@ -251,12 +255,12 @@ export function SheetsDashboardTabs({
             aria-expanded={deptPickerOpen}
             aria-haspopup="dialog"
             className={`inline-flex items-center gap-2.5 rounded-xl border-2 px-4 py-2.5 text-base font-bold transition ${
-              tab !== "dml"
+              tab !== "dml" && tab !== "master"
                 ? "border-navy-800 bg-navy-800 text-white shadow-sm hover:bg-navy-900"
                 : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
             }`}
           >
-            <span className={tab !== "dml" ? "font-semibold text-white/80" : "font-semibold text-slate-500"}>
+            <span className={tab !== "dml" && tab !== "master" ? "font-semibold text-white/80" : "font-semibold text-slate-500"}>
               Departemen:
             </span>
             <span>{activeStockTab?.label ?? "Pilih Departemen"}</span>
@@ -280,6 +284,23 @@ export function SheetsDashboardTabs({
               }`}
             >
               DML
+            </button>
+          )}
+          {allowMasterCatalog && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeptPickerOpen(false);
+                setOverride({ base: baseTab, tab: "master" });
+              }}
+              aria-pressed={tab === "master"}
+              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+                tab === "master"
+                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+              }`}
+            >
+              Master Barang
             </button>
           )}
           {deptPickerOpen && (
@@ -395,7 +416,9 @@ export function SheetsDashboardTabs({
           </div>
         </div>
       )}
-      {tab === "dml" && allowDml ? (
+      {tab === "master" && allowMasterCatalog ? (
+        <MasterBarangSection />
+      ) : tab === "dml" && allowDml ? (
         <DmlSection
           sheets={dmlSheets}
           selected={selectedDmlSheet}

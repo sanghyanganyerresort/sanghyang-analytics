@@ -62,9 +62,22 @@ public final class OpenEdgeDirectRunner {
     private static final Set<Integer> SAFE_GL_ACCT_CASE_TYPES = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList(1, 2, 3, 4, 5, 6, 7))
     );
-    // Prosedur laporan baca-saja non-read-* terverifikasi audit biner r-code (0 TX, 0 write opcode, 0 INPUT TT)
+    // Prosedur laporan & dump master baca-saja non-read-* terverifikasi audit biner r-code (0 TX, 0 write opcode, 0 INPUT TT).
+    // load-h-artikel1bl.p DILARANG KERAS masuk daftar ini karena loose override BL/load-h-artikel1bl.r melakukan DELETE.
     private static final Set<String> EXTRA_VERIFIED_READONLY_PROCEDURES = Collections.unmodifiableSet(
-        new HashSet<>(Arrays.asList("stock-inlistbl.p", "stock-outlist-btn-gobl.p", "stock-translist-btn-gobl.p", "dump-gl-acctbl.p"))
+        new HashSet<>(Arrays.asList(
+            "stock-inlistbl.p",
+            "stock-outlist-btn-gobl.p",
+            "stock-translist-btn-gobl.p",
+            "dump-gl-acctbl.p",
+            "dump-l-lagerbl.p",
+            "dump-l-untergrupbl.p",
+            "dump-h-artikelbl.p",
+            "dump-wgrpdepbl.p",
+            "dump-h-rezeptbl.p",
+            "dump-h-rezlinbl.p",
+            "prepare-recipe-listbl.p"
+        ))
     );
 
     static boolean isAllowedReadOnlyProcedure(String proc) {

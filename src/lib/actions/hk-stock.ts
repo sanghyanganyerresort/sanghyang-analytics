@@ -58,20 +58,24 @@ function translateRpcError(message: string): string {
     return "Catatan transfer tidak dapat diubah di sini. Gunakan menu Kirim Transfer (Outgoing).";
   }
   if (/VHP_MOVEMENT_READONLY/.test(message)) {
-    return "Catatan masuk otomatis dari Receiving VHP tidak dapat diubah atau dihapus secara manual.";
+    return "Catatan otomatis dari Receiving VHP atau OUT POS VHP tidak dapat diubah atau dihapus secara manual.";
   }
   if (/ITEM_HAS_LINKED_TRANSFERS/.test(message)) {
-    return "Barang ini terhubung dengan catatan transfer antar-divisi atau Receiving VHP sehingga tidak dapat dihapus.";
+    return "Barang ini terhubung dengan catatan transfer antar-divisi atau transaksi VHP sehingga tidak dapat dihapus.";
   }
   if (/RECONCILE_ITEM_MISMATCH/.test(message)) {
-    return "Catatan masuk manual dan data Receiving VHP harus untuk barang yang sama.";
+    return "Catatan manual dan data VHP harus untuk barang yang sama.";
+  }
+  if (/RECONCILE_MONTH_MISMATCH/.test(message)) {
+    return "Catatan manual dan data VHP harus berada pada bulan stok yang sama.";
   }
   if (/RECONCILE_INVALID_MANUAL|RECONCILE_INVALID_VHP/.test(message)) {
-    return "Hanya catatan masuk manual yang dapat dicocokkan dengan data Receiving VHP.";
+    return "Hanya catatan manual yang sesuai yang dapat dicocokkan dengan data otomatis VHP.";
   }
   if (/ALREADY_RECONCILED/.test(message)) {
-    return "Catatan masuk manual ini sudah pernah dicocokkan dengan data Receiving VHP.";
+    return "Catatan manual ini sudah pernah dicocokkan dengan data VHP.";
   }
+  if (/INVALID_CONTENT/.test(message)) return "Isi kemasan (content) harus lebih dari 0.";
   if (/INVALID_MOVEMENT_KIND/.test(message)) return "Jenis transaksi stok tidak valid.";
   if (/INVALID_ACTION/.test(message)) return "Tindakan transfer tidak valid.";
   const futureMonth = /FUTURE_MONTH_NOT_ALLOWED:(\d{4}-\d{2}-\d{2})/.exec(message);
@@ -406,7 +410,7 @@ export async function saveHkWebItem(
       : validated.item.itemCode;
 
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("upsert_web_stock_item", {
+  const rpcArgs: Record<string, unknown> = {
     p_store: validStore,
     p_period_month: validated.item.periodMonth,
     p_item_code: rpcCode,
@@ -417,7 +421,14 @@ export async function saveHkWebItem(
     p_expected_version: validated.item.expectedVersion,
     p_mode: validated.item.mode,
     p_change_note: validated.item.changeNote,
-  });
+  };
+  if (validated.item.content !== undefined) {
+    rpcArgs.p_content = validated.item.content;
+  }
+  if (validated.item.lastPrice !== undefined) {
+    rpcArgs.p_last_price = validated.item.lastPrice;
+  }
+  const { data, error } = await supabase.rpc("upsert_web_stock_item", rpcArgs);
   if (error) return { ok: false, error: translateRpcError(error.message) };
 
   invalidateAfterHkStockChange(me.propertyId);

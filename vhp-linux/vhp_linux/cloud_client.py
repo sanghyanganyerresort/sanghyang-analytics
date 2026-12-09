@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import shutil
 import socket
@@ -381,11 +382,13 @@ def ensure_direct_runner_compiled(settings: Settings, use_ssl: bool = False) -> 
     cls_file = out_dir / "OpenEdgeDirectRunner.class"
     needs_compile = (not cls_file.is_file()) or (src.stat().st_mtime > cls_file.stat().st_mtime)
     if needs_compile:
-        cp_str = ":".join(str(p) for p in cp_jars)
+        cp_str = os.pathsep.join(str(p) for p in cp_jars)
         proc = subprocess.run(
             [javac_bin, "-encoding", "UTF-8", "-cp", cp_str, "-d", str(out_dir), str(src)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
         )
@@ -407,7 +410,7 @@ def run_java_bridge(settings: Settings, payload: dict[str, Any], timeout_s: int 
         url = str(payload.get("appserver_url", "")).strip().lower()
         use_ssl = url.startswith("appserverdcs://") or bool(payload.get("ssl")) or settings.cloud_ssl
         cls_dir, cp_jars = ensure_direct_runner_compiled(settings, use_ssl=use_ssl)
-        cp_arg = ":".join([str(cls_dir), *(str(j) for j in cp_jars)])
+        cp_arg = os.pathsep.join([str(cls_dir), *(str(j) for j in cp_jars)])
         main_class = "OpenEdgeDirectRunner"
     else:
         cls_dir = ensure_java_bridge_compiled(settings)
@@ -417,10 +420,12 @@ def run_java_bridge(settings: Settings, payload: dict[str, Any], timeout_s: int 
     raw_in = json.dumps(payload, ensure_ascii=False)
     try:
         proc = subprocess.run(
-            [java_bin, "-cp", cp_arg, main_class],
+            [java_bin, "-Dfile.encoding=UTF-8", "-cp", cp_arg, main_class],
             input=raw_in,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
@@ -2384,8 +2389,7 @@ def sync_cloud_readonly_to_local(
     if "read-l-lieferant1bl.p" in want or sync_receiving_gl:
         wave1.append(("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}))
     if sync_stores:
-        for lno in range(1, 21):
-            wave1.append((f"lager_{lno}", "read-l-lagerbl.p", {"lagerNo": lno}))
+        wave1.append(("l_lager", "dump-l-lagerbl.p", {}))
     if "read-l-hauptgrpbl.p" in want or "read-l-artikelbl.p" in want or sync_receiving_gl:
         for gno in range(1, 15):
             wave1.append((f"hgrp_{gno}", "read-l-hauptgrpbl.p", {"grpNo": gno}))
@@ -3080,12 +3084,13 @@ def sync_cloud_readonly_to_local(
 
         if sync_stores:
             store_rows: list[tuple[int, str]] = []
-            for lno in range(1, 21):
-                for st in w1.get(f"lager_{lno}", {}).get("t-lager", []):
-                    nr = int(st.get("lager-nr") or 0)
-                    bez = str(st.get("bezeich") or "").strip()
-                    if nr > 0 and bez:
-                        store_rows.append((nr, bez))
+            seen_store_nrs: set[int] = set()
+            for st in w1.get("l_lager", {}).get("t-l-lager", []):
+                nr = int(st.get("lager-nr") or 0)
+                bez = str(st.get("bezeich") or "").strip()
+                if nr > 0 and bez and nr not in seen_store_nrs:
+                    seen_store_nrs.add(nr)
+                    store_rows.append((nr, bez))
             conn.execute("DELETE FROM inv_stores WHERE source = 'VHP Cloud ReadOnly'")
             if store_rows:
                 conn.executemany(
@@ -5845,6 +5850,270 @@ def fetch_cloud_pnl_snapshot(
             "store_transfer_rows": len(store_transfer_entries),
             "total_entries": len(all_entries),
             "gl_headers_scanned": len(target_hdrs),
+        },
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def _norm_vhp_store_no(raw: Any) -> str:
+    val = int(raw or 0)
+    if val <= 0:
+        return ""
+    return f"{val:02d}" if val < 10 else str(val)
+
+
+def fetch_cloud_inventory_master(
+    conn: sqlite3.Connection,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Menarik Master Barang Inventory (l-artikel, l-untergrup, l-lager, l-hauptgrp, htparam 1024) 100% baca-saja."""
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("today", "read-todaybl.p", {}),
+        ("htp1024", "read-htparambl.p", {"case-type": 1, "paramNo": 1024}),
+        ("l_lager", "dump-l-lagerbl.p", {}),
+        ("l_untergrup", "dump-l-untergrupbl.p", {}),
+        ("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}),
+        *[(f"hgrp_{g}", "read-l-hauptgrpbl.p", {"grpNo": g}) for g in range(1, 15)],
+    ]
+    w1 = _call_cloud_readonly_batch(conn, settings, calls, timeout_s=90)
+    bdate = str(w1.get("today", {}).get("to-day") or "").strip()
+
+    htp_rows = w1.get("htp1024", {}).get("t-htparam", [])
+    cost_basis_param = int(htp_rows[0].get("finteger") or 0) if htp_rows else 0
+
+    stores: list[dict[str, Any]] = []
+    seen_stores: set[int] = set()
+    for st in sorted(w1.get("l_lager", {}).get("t-l-lager", []), key=lambda x: int(x.get("lager-nr") or 0)):
+        nr = int(st.get("lager-nr") or 0)
+        name = str(st.get("bezeich") or "").strip()
+        if nr > 0 and name and nr not in seen_stores:
+            seen_stores.add(nr)
+            stores.append({"store_no": _norm_vhp_store_no(nr), "name": name})
+
+    main_groups: list[dict[str, Any]] = []
+    hgrp_by_no: dict[int, str] = {}
+    for g in range(1, 15):
+        for row in w1.get(f"hgrp_{g}", {}).get("t-l-hauptgrp", []):
+            if row.get("endkum") is not None:
+                eno = int(row["endkum"])
+                ename = str(row.get("bezeich") or f"GROUP {eno}").strip()
+                if eno not in hgrp_by_no:
+                    hgrp_by_no[eno] = ename
+                    main_groups.append({"group_no": eno, "name": ename})
+    main_groups.sort(key=lambda x: x["group_no"])
+
+    subgroups: list[dict[str, Any]] = []
+    sub_by_no: dict[int, str] = {}
+    for row in sorted(w1.get("l_untergrup", {}).get("t-l-untergrup", []), key=lambda x: int(x.get("zwkum") or 0)):
+        zno = int(row.get("zwkum") or 0)
+        zname = str(row.get("bezeich") or "").strip()
+        if zno > 0 and zno not in sub_by_no:
+            sub_by_no[zno] = zname
+            subgroups.append({"subgroup_no": zno, "name": zname})
+
+    items: list[dict[str, Any]] = []
+    seen_items: set[int] = set()
+    for row in sorted(w1.get("l_artikel", {}).get("t-l-artikel", []), key=lambda x: int(x.get("artnr") or 0)):
+        artnr = int(row.get("artnr") or 0)
+        if artnr <= 0 or artnr in seen_items:
+            continue
+        seen_items.add(artnr)
+        name = str(row.get("bezeich") or str(artnr)).strip()
+        unit = str(row.get("masseinheit") or "").strip() or None
+        deliv_unit = str(row.get("traubensorte") or "").strip() or None
+        raw_inhalt = float(row.get("inhalt") or 0.0)
+        content = round(raw_inhalt, 4) if raw_inhalt > 0 else 1.0
+        raw_deliv_factor = float(row.get("lief-einheit") or 0.0)
+        deliv_factor = round(raw_deliv_factor, 4) if raw_deliv_factor > 0 else None
+        vk_preis = round(float(row.get("vk-preis") or 0.0), 6)
+        ek_aktuell = round(float(row.get("ek-aktuell") or 0.0), 6)
+        ek_letzter = round(float(row.get("ek-letzter") or 0.0), 6)
+        raw_min = row.get("min-bestand")
+        min_stock = round(float(raw_min), 4) if raw_min not in (None, "") else None
+        endkum = int(row.get("endkum") or 0)
+        zwkum = int(row.get("zwkum") or 0)
+        items.append(
+            {
+                "item_code": str(artnr),
+                "name": name,
+                "main_group_no": endkum,
+                "subgroup_no": zwkum,
+                "unit": unit,
+                "delivery_unit": deliv_unit,
+                "content": content,
+                "delivery_factor": deliv_factor,
+                "vk_preis": vk_preis,
+                "ek_aktuell": ek_aktuell,
+                "ek_letzter": ek_letzter,
+                "min_stock": min_stock,
+            }
+        )
+
+    return {
+        "stream": "inventory_master",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "cost_basis_param_1024": cost_basis_param,
+        "stores": stores,
+        "main_groups": main_groups,
+        "subgroups": subgroups,
+        "items": items,
+        "summary": {
+            "stores_count": len(stores),
+            "main_groups_count": len(main_groups),
+            "subgroups_count": len(subgroups),
+            "items_count": len(items),
+            "cost_basis_param_1024": cost_basis_param,
+        },
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def fetch_cloud_pos_recipes(
+    conn: sqlite3.Connection,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Menarik Master Artikel POS & Resep (h-artikel, wgrpdep, h-rezept, h-rezlin, prepare-recipe-list) 100% baca-saja."""
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("today", "read-todaybl.p", {}),
+        ("htp1024", "read-htparambl.p", {"case-type": 1, "paramNo": 1024}),
+        ("h_artikel", "dump-h-artikelbl.p", {}),
+        ("wgrpdep", "dump-wgrpdepbl.p", {}),
+        ("h_rezept", "dump-h-rezeptbl.p", {}),
+        ("h_rezlin", "dump-h-rezlinbl.p", {}),
+        ("prep_recipe", "prepare-recipe-listbl.p", {}),
+        *[(f"dpt_{d}", "read-hoteldptbl.p", {"deptNo": d}) for d in range(0, 31)],
+    ]
+    w1 = _call_cloud_readonly_batch(conn, settings, calls, timeout_s=90)
+    bdate = str(w1.get("today", {}).get("to-day") or "").strip()
+
+    htp_rows = w1.get("htp1024", {}).get("t-htparam", [])
+    cost_basis_param = int(htp_rows[0].get("finteger") or 0) if htp_rows else 0
+
+    departments: list[dict[str, Any]] = []
+    dept_name_by_no: dict[int, str] = {}
+    for d in range(0, 31):
+        for row in w1.get(f"dpt_{d}", {}).get("t-hoteldpt", []):
+            num = int(row.get("num") or 0)
+            nm = str(row.get("depart") or "").strip()
+            if nm and num not in dept_name_by_no:
+                dept_name_by_no[num] = nm
+                departments.append({"dept_no": num, "name": nm})
+    departments.sort(key=lambda x: x["dept_no"])
+
+    pos_subgroups: list[dict[str, Any]] = []
+    seen_wgrp: set[tuple[int, int]] = set()
+    for row in sorted(
+        w1.get("wgrpdep", {}).get("t-wgrpdep", []),
+        key=lambda x: (int(x.get("departement") or 0), int(x.get("zknr") or 0)),
+    ):
+        dno = int(row.get("departement") or 0)
+        zno = int(row.get("zknr") or 0)
+        nm = str(row.get("bezeich") or "").strip()
+        if (dno, zno) not in seen_wgrp:
+            seen_wgrp.add((dno, zno))
+            pos_subgroups.append({"dept_no": dno, "subgroup_no": zno, "name": nm})
+
+    pos_articles: list[dict[str, Any]] = []
+    seen_hart: set[tuple[int, int]] = set()
+    for row in sorted(
+        w1.get("h_artikel", {}).get("t-h-artikel", []),
+        key=lambda x: (int(x.get("departement") or 0), int(x.get("artnr") or 0)),
+    ):
+        dno = int(row.get("departement") or 0)
+        ano = int(row.get("artnr") or 0)
+        if ano <= 0 or (dno, ano) in seen_hart:
+            continue
+        seen_hart.add((dno, ano))
+        pos_articles.append(
+            {
+                "dept_no": dno,
+                "art_no": ano,
+                "name": str(row.get("bezeich") or str(ano)).strip(),
+                "subgroup_no": int(row.get("zwkum") or 0),
+                "main_group_no": int(row.get("endkum") or 0),
+                "unit_price": round(float(row.get("epreis1") or 0.0), 2),
+                "art_type": int(row.get("artart") or 0),
+                "recipe_no": int(row.get("artnrrezept") or 0),
+                "stock_art_no": int(row.get("artnrlager") or 0),
+                "store_no": _norm_vhp_store_no(row.get("lagernr")) or None,
+                "is_open_item": bool(row.get("bezaendern")),
+                "is_active": bool(row.get("activeflag")),
+            }
+        )
+
+    batch_cost_by_rno: dict[int, float] = {
+        int(c["artnrrezept"]): float(c.get("cost") or 0.0)
+        for c in w1.get("prep_recipe", {}).get("cost-list", [])
+        if int(c.get("artnrrezept") or 0) > 0
+    }
+
+    recipes: list[dict[str, Any]] = []
+    seen_rez: set[int] = set()
+    for row in sorted(w1.get("h_rezept", {}).get("t-h-rezept", []), key=lambda x: int(x.get("artnrrezept") or 0)):
+        rno = int(row.get("artnrrezept") or 0)
+        if rno <= 0 or rno in seen_rez:
+            continue
+        seen_rez.add(rno)
+        raw_portion = int(row.get("portion") or 0)
+        eff_portion = max(raw_portion, 1)
+        batch_cost = round(batch_cost_by_rno.get(rno, 0.0), 6)
+        unit_cost = round(batch_cost / eff_portion, 6)
+        recipes.append(
+            {
+                "recipe_no": rno,
+                "name": str(row.get("bezeich") or str(rno)).strip(),
+                "category_no": int(row.get("kategorie") or 0),
+                "portion": eff_portion,
+                "raw_portion": raw_portion,
+                "batch_cost_vhp": batch_cost,
+                "unit_cost_vhp": unit_cost,
+                "created_date": str(row.get("datumanlage") or "").strip()[:10] or None,
+                "modified_date": str(row.get("datummod") or "").strip()[:10] or None,
+            }
+        )
+
+    # Format tuple ringkas [recipe_no, component_code, qty, is_subrecipe (0/1), lost_pct]
+    # agar total payload pos-recipes (~1,3 MB) tetap aman jauh di bawah batas 4,5 MB Vercel.
+    recipe_lines: list[list[Any]] = []
+    for row in sorted(
+        w1.get("h_rezlin", {}).get("t-h-rezlin", []),
+        key=lambda x: (int(x.get("artnrrezept") or 0), int(x.get("artnrlager") or 0), 1 if x.get("recipe-flag") else 0),
+    ):
+        rno = int(row.get("artnrrezept") or 0)
+        comp = int(row.get("artnrlager") or 0)
+        if rno <= 0 or comp <= 0:
+            continue
+        qty = round(float(row.get("menge") or 0.0), 6)
+        is_sub = 1 if row.get("recipe-flag") else 0
+        lost = round(float(row.get("lostfact") or 0.0), 4)
+        recipe_lines.append([rno, str(comp), qty, is_sub, lost])
+
+    return {
+        "stream": "pos_recipes",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "business_date": bdate,
+        "cost_basis_param_1024": cost_basis_param,
+        "departments": departments,
+        "pos_subgroups": pos_subgroups,
+        "pos_articles": pos_articles,
+        "recipes": recipes,
+        "recipe_lines": recipe_lines,
+        "summary": {
+            "departments_count": len(departments),
+            "pos_subgroups_count": len(pos_subgroups),
+            "pos_articles_count": len(pos_articles),
+            "recipes_count": len(recipes),
+            "recipe_lines_count": len(recipe_lines),
+            "cost_basis_param_1024": cost_basis_param,
         },
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }

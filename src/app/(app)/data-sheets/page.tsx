@@ -381,6 +381,7 @@ export default async function DataSheetsPage({
     if (!requested) return defaultTab;
     if (requested === "hk" && allowHk) return "hk";
     if (requested === "dml" && allowDml) return "dml";
+    if (requested === "master") return "master";
     if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
     const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
     if (groupedMatch) return groupedMatch.store;
@@ -551,6 +552,7 @@ export default async function DataSheetsPage({
         initialPart={params.part}
         allowHk={allowHk}
         allowDml={allowDml}
+        allowMasterCatalog
         canEdit={canEdit}
         readOnly={readOnly}
         states={visibleStates}

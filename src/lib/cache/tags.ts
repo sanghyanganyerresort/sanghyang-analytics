@@ -78,12 +78,21 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.vhpOccupancy(propertyId),
     CACHE_TAGS.vhpResortReport(propertyId),
     CACHE_TAGS.revenueForecast(propertyId),
+    CACHE_TAGS.sheets(propertyId),
     CACHE_TAGS.socialPromos(propertyId),
     CACHE_TAGS.waBookings(propertyId),
     CACHE_TAGS.marketingAds(propertyId),
     CACHE_TAGS.internalSignals,
     CACHE_TAGS.marketSize,
     CACHE_TAGS.marketSummary,
+    CACHE_TAGS.knowledgeGraph,
+  ],
+
+  /** Invalidasi saat Receiving/Master/Resep/OUT POS VHP memperbarui Daily Inventory / Audit POS tanpa mutasi weekly_meetings. */
+  forVhpDailyInventoryMutation: (propertyId: string): readonly string[] => [
+    CACHE_TAGS.sheets(propertyId),
+    CACHE_TAGS.vhpSales(propertyId),
+    CACHE_TAGS.vhpSyncState(propertyId),
     CACHE_TAGS.knowledgeGraph,
   ],
 

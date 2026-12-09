@@ -45,15 +45,28 @@ from vhp_linux.cloud_client import (  # noqa: E402
     fetch_cloud_finance_gl_ar,
     fetch_cloud_fo_journal,
     fetch_cloud_fo_turnover,
+    fetch_cloud_inventory_master,
     fetch_cloud_occupancy_snapshot,
     fetch_cloud_pnl_snapshot,
     fetch_cloud_pos_journal,
+    fetch_cloud_pos_recipes,
     fetch_cloud_receiving_gl,
 )
 from vhp_linux.config import load_settings  # noqa: E402
 from vhp_linux.db import bootstrap_from_windows_vhp, connect_db  # noqa: E402
 
-VALID_STREAMS = ("fo-turnover", "pos-journal", "fo-journal", "receiving", "occupancy", "finance", "pnl")
+VALID_STREAMS = (
+    "fo-turnover",
+    "pos-journal",
+    "fo-journal",
+    "receiving",
+    "occupancy",
+    "finance",
+    "pnl",
+    "inventory-master",
+    "pos-recipes",
+)
+MASTER_CATALOG_STREAMS = ("inventory-master", "pos-recipes")
 _STOP_REQUESTED = False
 _T = TypeVar("_T")
 
@@ -490,6 +503,277 @@ def _sanitize_pnl(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sanitize_inventory_master(raw: dict[str, Any]) -> dict[str, Any]:
+    """Menyusun stream Master Barang VHP (bebas PII) dalam format ringkas deterministik."""
+    stores = [
+        {
+            "store_no": str(s.get("store_no") or "").strip(),
+            "name": str(s.get("name") or "").strip(),
+        }
+        for s in raw.get("stores", [])
+        if str(s.get("store_no") or "").strip() and str(s.get("name") or "").strip()
+    ]
+    main_groups = [
+        {
+            "group_no": int(g.get("group_no") or 0),
+            "name": str(g.get("name") or "").strip(),
+        }
+        for g in raw.get("main_groups", [])
+        if str(g.get("name") or "").strip()
+    ]
+    subgroups = [
+        {
+            "subgroup_no": int(g.get("subgroup_no") or 0),
+            "name": str(g.get("name") or "").strip(),
+        }
+        for g in raw.get("subgroups", [])
+        if int(g.get("subgroup_no") or 0) > 0
+    ]
+    items = []
+    for it in raw.get("items", []):
+        code = str(it.get("item_code") or "").strip()
+        name = str(it.get("name") or "").strip()
+        if not code or not name:
+            continue
+        raw_content = float(it.get("content") or 0)
+        content = round(raw_content, 4) if raw_content > 0 else 1.0
+        entry: dict[str, Any] = {
+            "item_code": code,
+            "name": name,
+            "main_group_no": int(it.get("main_group_no") or 0),
+            "subgroup_no": int(it.get("subgroup_no") or 0),
+            "unit": str(it.get("unit") or "").strip() or None,
+            "delivery_unit": str(it.get("delivery_unit") or "").strip() or None,
+            "content": content,
+            "vk_preis": round(float(it.get("vk_preis") or 0), 6),
+            "ek_aktuell": round(float(it.get("ek_aktuell") or 0), 6),
+            "ek_letzter": round(float(it.get("ek_letzter") or 0), 6),
+        }
+        if it.get("delivery_factor") is not None:
+            entry["delivery_factor"] = round(float(it["delivery_factor"]), 4)
+        if it.get("min_stock") is not None:
+            entry["min_stock"] = round(float(it["min_stock"]), 4)
+        items.append(entry)
+
+    out: dict[str, Any] = {
+        "cost_basis_param_1024": int(raw.get("cost_basis_param_1024") or 0),
+        "stores": stores,
+        "main_groups": main_groups,
+        "subgroups": subgroups,
+        "items": items,
+    }
+    bdate = str(raw.get("business_date") or "").strip()[:10]
+    if bdate:
+        out["business_date"] = bdate
+    return out
+
+
+def _sanitize_pos_recipes(raw: dict[str, Any]) -> dict[str, Any]:
+    """Menyusun stream Artikel POS & Resep VHP (format tuple untuk recipe_lines agar < 3 MB)."""
+    departments = [
+        {"dept_no": int(d.get("dept_no") or 0), "name": str(d.get("name") or "").strip()}
+        for d in raw.get("departments", [])
+        if str(d.get("name") or "").strip()
+    ]
+    pos_subgroups = [
+        {
+            "dept_no": int(s.get("dept_no") or 0),
+            "subgroup_no": int(s.get("subgroup_no") or 0),
+            "name": str(s.get("name") or "").strip(),
+        }
+        for s in raw.get("pos_subgroups", [])
+    ]
+    pos_articles = []
+    for a in raw.get("pos_articles", []):
+        art_no = int(a.get("art_no") or 0)
+        name = str(a.get("name") or "").strip()
+        if art_no <= 0 or not name:
+            continue
+        pos_articles.append(
+            {
+                "dept_no": int(a.get("dept_no") or 0),
+                "art_no": art_no,
+                "name": name,
+                "subgroup_no": int(a.get("subgroup_no") or 0),
+                "main_group_no": int(a.get("main_group_no") or 0),
+                "unit_price": round(float(a.get("unit_price") or 0), 2),
+                "art_type": int(a.get("art_type") or 0),
+                "recipe_no": int(a.get("recipe_no") or 0),
+                "stock_art_no": int(a.get("stock_art_no") or 0),
+                "store_no": str(a.get("store_no") or "").strip() or None,
+                "is_open_item": bool(a.get("is_open_item")),
+                "is_active": bool(a.get("is_active")),
+            }
+        )
+    recipes = []
+    for r in raw.get("recipes", []):
+        rno = int(r.get("recipe_no") or 0)
+        if rno <= 0:
+            continue
+        raw_port = int(r.get("raw_portion") if r.get("raw_portion") is not None else (r.get("portion") or 0))
+        eff_port = max(int(r.get("portion") or raw_port or 1), 1)
+        batch_cost = round(float(r.get("batch_cost_vhp") or 0), 6)
+        unit_cost = round(
+            float(r.get("unit_cost_vhp")) if r.get("unit_cost_vhp") is not None else batch_cost / eff_port,
+            6,
+        )
+        recipes.append(
+            {
+                "recipe_no": rno,
+                "name": str(r.get("name") or str(rno)).strip(),
+                "category_no": int(r.get("category_no") or 0),
+                "portion": eff_port,
+                "raw_portion": raw_port,
+                "batch_cost_vhp": batch_cost,
+                "unit_cost_vhp": unit_cost,
+                "created_date": str(r.get("created_date") or "").strip()[:10] or None,
+                "modified_date": str(r.get("modified_date") or "").strip()[:10] or None,
+            }
+        )
+    recipe_lines = []
+    for ln in raw.get("recipe_lines", []):
+        if not isinstance(ln, (list, tuple)) or len(ln) < 5:
+            continue
+        rno = int(ln[0] or 0)
+        comp = str(ln[1] or "").strip()
+        if rno <= 0 or not comp:
+            continue
+        recipe_lines.append([rno, comp, round(float(ln[2] or 0), 6), 1 if ln[3] else 0, round(float(ln[4] or 0), 4)])
+
+    out: dict[str, Any] = {
+        "cost_basis_param_1024": int(raw.get("cost_basis_param_1024") or 0),
+        "departments": departments,
+        "pos_subgroups": pos_subgroups,
+        "pos_articles": pos_articles,
+        "recipes": recipes,
+        "recipe_lines": recipe_lines,
+    }
+    bdate = str(raw.get("business_date") or "").strip()[:10]
+    if bdate:
+        out["business_date"] = bdate
+    return out
+
+
+def _format_fixed_n(value: Any, digits: int) -> str:
+    try:
+        dec = Decimal(str(0 if value is None else value))
+    except (InvalidOperation, ValueError):
+        return f"{0:.{digits}f}"
+    if not dec.is_finite():
+        return f"{0:.{digits}f}"
+    q = Decimal(10) ** (-digits)
+    quantized = dec.quantize(q, rounding=ROUND_HALF_UP)
+    if quantized == 0:
+        return f"{0:.{digits}f}"
+    return f"{quantized:.{digits}f}"
+
+
+def _compute_inventory_master_hash(stream: dict[str, Any]) -> str:
+    """Hash SHA-256 deterministik atas `inventory_master` (identik 1:1 dengan `computeInventoryMasterHash` di TS)."""
+    stores = ",".join(
+        f"{s['store_no']}:{s['name']}"
+        for s in sorted(stream.get("stores", []), key=lambda x: str(x["store_no"]))
+    )
+    groups = ",".join(
+        f"{int(g['group_no'])}:{g['name']}"
+        for g in sorted(stream.get("main_groups", []), key=lambda x: int(x["group_no"]))
+    )
+    subs = ",".join(
+        f"{int(s['subgroup_no'])}:{s['name']}"
+        for s in sorted(stream.get("subgroups", []), key=lambda x: int(x["subgroup_no"]))
+    )
+    items = "\n".join(
+        "|".join(
+            [
+                str(it["item_code"]),
+                str(it["name"]),
+                str(int(it.get("main_group_no") or 0)),
+                str(int(it.get("subgroup_no") or 0)),
+                str(it.get("unit") or ""),
+                str(it.get("delivery_unit") or ""),
+                _format_fixed_n(it.get("content", 1), 4),
+                _format_fixed_n(it.get("vk_preis", 0), 6),
+                _format_fixed_n(it.get("ek_aktuell", 0), 6),
+                _format_fixed_n(it.get("ek_letzter", 0), 6),
+            ]
+        )
+        for it in sorted(stream.get("items", []), key=lambda x: str(x["item_code"]))
+    )
+    canonical = f"im_v1|{int(stream.get('cost_basis_param_1024') or 0)}|{stores}|{groups}|{subs}\n{items}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _compute_pos_recipes_hash(stream: dict[str, Any]) -> str:
+    """Hash SHA-256 deterministik atas `pos_recipes` (identik 1:1 dengan `computePosRecipesHash` di TS)."""
+    depts = ",".join(
+        f"{int(d['dept_no'])}:{d['name']}"
+        for d in sorted(stream.get("departments", []), key=lambda x: int(x["dept_no"]))
+    )
+    subs = ",".join(
+        f"{int(s['dept_no'])}:{int(s['subgroup_no'])}:{s['name']}"
+        for s in sorted(stream.get("pos_subgroups", []), key=lambda x: (int(x["dept_no"]), int(x["subgroup_no"])))
+    )
+    arts = "\n".join(
+        "|".join(
+            [
+                str(int(a["dept_no"])),
+                str(int(a["art_no"])),
+                str(a["name"]),
+                str(int(a.get("subgroup_no") or 0)),
+                str(int(a.get("main_group_no") or 0)),
+                _format_fixed_n(a.get("unit_price", 0), 2),
+                str(int(a.get("art_type") or 0)),
+                str(int(a.get("recipe_no") or 0)),
+                str(int(a.get("stock_art_no") or 0)),
+                str(a.get("store_no") or ""),
+                "1" if a.get("is_open_item") else "0",
+                "1" if a.get("is_active") else "0",
+            ]
+        )
+        for a in sorted(stream.get("pos_articles", []), key=lambda x: (int(x["dept_no"]), int(x["art_no"])))
+    )
+    recs = "\n".join(
+        "|".join(
+            [
+                str(int(r["recipe_no"])),
+                str(r["name"]),
+                str(int(r.get("category_no") or 0)),
+                str(int(r.get("portion") or 1)),
+                str(int(r.get("raw_portion") if r.get("raw_portion") is not None else (r.get("portion") or 1))),
+                _format_fixed_n(r.get("batch_cost_vhp", 0), 6),
+                _format_fixed_n(r.get("unit_cost_vhp", 0), 6),
+            ]
+        )
+        for r in sorted(stream.get("recipes", []), key=lambda x: int(x["recipe_no"]))
+    )
+    sorted_lines = sorted(
+        (
+            int(ln[0]),
+            str(ln[1]),
+            1 if ln[3] else 0,
+            _format_fixed_n(ln[2], 6),
+            _format_fixed_n(ln[4], 4),
+        )
+        for ln in stream.get("recipe_lines", [])
+    )
+    lines = "\n".join(
+        f"{rno}|{comp}|{qty_s}|{is_sub}|{lost_s}"
+        for rno, comp, is_sub, qty_s, lost_s in sorted_lines
+    )
+    canonical = f"pr_v1|{int(stream.get('cost_basis_param_1024') or 0)}|{depts}|{subs}\n{arts}\n--\n{recs}\n--\n{lines}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _compute_stream_payload_hash(stream_name: str, stream_obj: dict[str, Any]) -> str:
+    if stream_name == "inventory-master":
+        return _compute_inventory_master_hash(stream_obj)
+    if stream_name == "pos-recipes":
+        return _compute_pos_recipes_hash(stream_obj)
+    canonical_copy = {k: v for k, v in stream_obj.items() if k != "business_date"}
+    encoded = json.dumps(canonical_copy, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def fetch_chunk_payload(
     conn: Any,
     settings: Any,
@@ -604,6 +888,22 @@ def fetch_chunk_payload(
             retries=cloud_retries,
         )
         payload_streams["pnl"] = _sanitize_pnl(pnl_raw)
+
+    if "inventory-master" in streams:
+        im_raw = _call_with_cloud_retry(
+            "inventory-master",
+            lambda: fetch_cloud_inventory_master(conn, settings),
+            retries=cloud_retries,
+        )
+        payload_streams["inventory_master"] = _sanitize_inventory_master(im_raw)
+
+    if "pos-recipes" in streams:
+        pr_raw = _call_with_cloud_retry(
+            "pos-recipes",
+            lambda: fetch_cloud_pos_recipes(conn, settings),
+            retries=cloud_retries,
+        )
+        payload_streams["pos_recipes"] = _sanitize_pos_recipes(pr_raw)
 
     payload: dict[str, Any] = {
         "source": "vhp_cloud_readonly",
@@ -890,18 +1190,96 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         reconcile_prev_month = True
 
         next_expected_version: int | None = args.expected_version if args.expected_version is not None else discovered_version
-
         results: list[dict[str, Any]] = []
-        for idx, (c_start, c_end) in enumerate(chunks):
+
+        # 1. Kirim stream katalog besar (inventory-master & pos-recipes) lebih dulu dalam POST TERPISAH
+        #    agar ukuran body tetap < 2,5 MB (batas Vercel 4,5 MB) & hemat kuota via skip-on-unchanged SHA-256,
+        #    serta memastikan harga/resep sudah terbaru sebelum pos-journal & receiving diproses.
+        catalog_streams = [s for s in MASTER_CATALOG_STREAMS if s in requested_streams]
+        operational_streams = [s for s in requested_streams if s not in MASTER_CATALOG_STREAMS]
+
+        for cat_stream in catalog_streams:
+            stream_key = "inventory_master" if cat_stream == "inventory-master" else "pos_recipes"
+            cat_payload = fetch_chunk_payload(
+                conn,
+                settings,
+                period_start=resolved_from,
+                period_end=resolved_to,
+                business_date=bdate,
+                streams=[cat_stream],
+                property_id=property_id,
+                include_enrichment=False,
+                dry_run=bool(args.remote_dry_run),
+                expected_version=next_expected_version,
+                cloud_retries=args.retries,
+            )
+            sanitized_obj = cat_payload["streams"][stream_key]
+            stream_hash = _compute_stream_payload_hash(cat_stream, sanitized_obj)
+            stored_cat_hash = None
+            if status_body.get("ok"):
+                stored_st = (status_body.get("streams") or {}).get(cat_stream) or {}
+                if isinstance(stored_st, dict) and stored_st.get("status") == "ok":
+                    stored_sum = stored_st.get("summary")
+                    if isinstance(stored_sum, dict) and isinstance(stored_sum.get("stream_hash"), str):
+                        stored_cat_hash = stored_sum["stream_hash"]
+
+            cat_summary: dict[str, Any] = {
+                "period_start": resolved_from,
+                "period_end": resolved_to,
+                "business_date": bdate,
+                "mode": "catalog_separate_post",
+                "streams": [stream_key],
+                "stream_hash": stream_hash,
+                "payload_bytes": len(json.dumps(cat_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")),
+            }
+            if cat_stream == "inventory-master":
+                cat_summary["master_items"] = len(sanitized_obj.get("items", []))
+                cat_summary["stores"] = len(sanitized_obj.get("stores", []))
+            else:
+                cat_summary["pos_articles"] = len(sanitized_obj.get("pos_articles", []))
+                cat_summary["recipes"] = len(sanitized_obj.get("recipes", []))
+                cat_summary["recipe_lines"] = len(sanitized_obj.get("recipe_lines", []))
+
+            if args.smart_incremental and stored_cat_hash and stored_cat_hash == stream_hash and not args.dry_run:
+                cat_summary["push_status"] = "skipped_unchanged_sha256"
+                results.append(cat_summary)
+                continue
+
+            if args.dry_run:
+                cat_summary["push_status"] = "dry_run_local_only"
+                results.append(cat_summary)
+                continue
+
+            c_code, c_body = _http_json_request(
+                url=target_url,
+                method="POST",
+                bearer_secret=bearer_secret,
+                payload=cat_payload,
+                timeout_s=90,
+                retries=args.retries,
+                no_proxy=args.no_proxy,
+            )
+            cat_summary["http_status"] = c_code
+            cat_summary["response"] = _sanitize_response_for_log(c_body)
+            results.append(cat_summary)
+            if c_code != 200 or not c_body.get("ok"):
+                raise RuntimeError(
+                    f"Ingest katalog {cat_stream} gagal (HTTP {c_code}): {c_body.get('error', c_body)}"
+                )
+            if isinstance(c_body.get("version"), int):
+                next_expected_version = c_body["version"]
+
+        # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance)
+        for idx, (c_start, c_end) in enumerate(chunks if operational_streams else []):
             is_last_chunk = idx == len(chunks) - 1
             if smart_pulse_only:
-                chunk_streams = [s for s in requested_streams if s in ("occupancy", "receiving", "finance", "pnl")]
+                chunk_streams = [s for s in operational_streams if s in ("occupancy", "receiving", "finance", "pnl")]
                 if not chunk_streams:
                     chunk_streams = ["occupancy"]
             else:
                 # Stream occupancy, finance & pnl hanya ditarik pada potongan terakhir agar hemat panggilan AppServer.
                 chunk_streams = [
-                    s for s in requested_streams if is_last_chunk or s not in ("occupancy", "finance", "pnl")
+                    s for s in operational_streams if is_last_chunk or s not in ("occupancy", "finance", "pnl")
                 ]
 
             payload = fetch_chunk_payload(
@@ -1057,7 +1435,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--streams",
         default="fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl",
-        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl).",
+        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,inventory-master,pos-recipes).",
     )
     p.add_argument("--chunk-by-month", action="store_true", help="Pecah rentang lintas bulan menjadi per bulan kalender.")
     p.add_argument("--skip-enrichment", action="store_true", help="Lewati pengayaan kategori POS & segmen F/O.")

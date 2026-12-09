@@ -7,17 +7,25 @@ import { printedDay, supersededProvisional } from "@/lib/dashboard/data-status";
 import { NO_FILE } from "@/lib/dashboard/range-report";
 import {
   computeFoTurnoverFingerprint,
+  computeInventoryMasterHash,
   computeOperationalContentHash,
   computePayloadContentHash,
   computePnlContentHash,
+  computePosRecipesHash,
   computeReceivingContentHash,
   isMissingSyncStateTableError,
+  type InventoryMasterStream,
   type PnlEntryInput,
   type PnlStream,
+  type PosJournalStream,
+  type PosRecipesStream,
+  type ReceivingStream,
   type VhpCloudIngestPayload,
 } from "./schema";
 import {
   extractPhysicalVhpInventoryInputs,
+  mapVhpStoreToDailyInventoryStore,
+  normalizeVhpArticleCode,
   parseVhpStoreMapping,
   resolveVhpPurchaseFilename,
   transformFoJournalStream,
@@ -26,7 +34,19 @@ import {
   transformReceivingStream,
   type TransformedSalesLine,
 } from "./transform";
-import type { ReceivingStream } from "./schema";
+import {
+  buildPosDailySalesAuditAndConsumption,
+  computePosAuditAndConsumptionHash,
+  computeRecipeBatchAndUnitCost,
+  isDept3PackageHeader,
+  posArticleKey,
+  resolveCostBasisFromParam1024,
+  type VhpMasterItemEntry,
+  type VhpPosArticleEntry,
+  type VhpRecipeCatalogs,
+  type VhpRecipeEntry,
+  type VhpRecipeLineEntry,
+} from "./recipe-cogs";
 import type { WebStockStore } from "@/lib/sheets/hk-web-input";
 
 export const VHP_CLOUD_PROVENANCE = "vhp_cloud_readonly" as const;
@@ -39,7 +59,9 @@ export type VhpStreamName =
   | "receiving"
   | "occupancy"
   | "finance"
-  | "pnl";
+  | "pnl"
+  | "inventory-master"
+  | "pos-recipes";
 
 export type VhpCloudIngestResult =
   | {
@@ -53,6 +75,8 @@ export type VhpCloudIngestResult =
       dryRun: boolean;
       meetingId: string | null;
       pnlChanged?: boolean;
+      dailyInventoryPosted: number;
+      posAuditMutated?: boolean;
       replacedMeetings: number;
       streamsApplied: VhpStreamName[];
       counts: {
@@ -62,6 +86,12 @@ export type VhpCloudIngestResult =
         purchaseLines: number;
         excludedFixedAssets: number;
         pnlEntries?: number;
+        masterItems?: number;
+        posArticles?: number;
+        recipes?: number;
+        posAuditRows?: number;
+        posConsumptionRows?: number;
+        posOutPosted?: number;
       };
       warnings: string[];
     }
@@ -129,6 +159,7 @@ export interface VhpCloudSyncOverview {
 }
 
 const INSERT_CHUNK = 500;
+const CATALOG_BULK_CHUNK = 4000;
 
 /** Serialisasi JSON deterministik dengan kunci objek terurut agar perbandingan tidak peka urutan kunci JSONB Postgres. */
 function canonicalJson(value: unknown): string {
@@ -273,6 +304,7 @@ async function postPhysicalReceivingToDailyInventory(
       has_recalc_fn: string | null;
       has_audit_fn: string | null;
       has_deleted_tbl: string | null;
+      has_master_tbl: string | null;
     }[]
   >`
     SELECT
@@ -295,7 +327,8 @@ async function postPhysicalReceivingToDailyInventory(
       to_regclass('public.idx_sheet_hk_movements_vhp_hash')::text AS has_hash_idx,
       to_regprocedure('public.recalc_web_stock_month(uuid,text,date)')::text AS has_recalc_fn,
       to_regprocedure('public._append_sheet_audit_log(uuid,text,text,text,text,text,text,text,text,text,text,jsonb,jsonb,text)')::text AS has_audit_fn,
-      to_regclass('public.sheet_hk_deleted_items')::text AS has_deleted_tbl
+      to_regclass('public.sheet_hk_deleted_items')::text AS has_deleted_tbl,
+      to_regclass('public.vhp_master_items')::text AS has_master_tbl
   `;
   const sc = schemaCheck[0];
   const ready =
@@ -310,6 +343,7 @@ async function postPhysicalReceivingToDailyInventory(
     return { posted: 0, skippedSchemaNotReady: true };
   }
   const hasDeletedItemsTable = Boolean(sc?.has_deleted_tbl);
+  const hasMasterItemsTable = Boolean(sc?.has_master_tbl);
 
   // Muat peta tambahan gudang VHP dari env dan (jika kolom tersedia) dari property_settings.vhp_store_mapping.
   let customMapping: Record<string, WebStockStore> = parseVhpStoreMapping(process.env.VHP_STORE_MAPPING_JSON);
@@ -399,9 +433,23 @@ async function postPhysicalReceivingToDailyInventory(
         LIMIT 1
       `;
       if (existingItem.length === 0) {
+        let masterContent: number | null = null;
+        if (hasMasterItemsTable) {
+          const masterRows = await tx.$queryRaw<{ content: string | null }[]>`
+            SELECT content::text AS content
+            FROM public.vhp_master_items
+            WHERE property_id = ${propertyId}::uuid
+              AND item_code = ${c.itemCode}
+            LIMIT 1
+          `;
+          const parsedContent = Number(masterRows[0]?.content ?? 0);
+          if (Number.isFinite(parsedContent) && parsedContent > 0) {
+            masterContent = parsedContent;
+          }
+        }
         await tx.$executeRaw`
           INSERT INTO public.sheet_hk_items (
-            property_id, store, period_month, row_no, item_code, item_name, unit,
+            property_id, store, period_month, row_no, item_code, item_name, unit, content,
             stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
             average_price, last_price, stock_value, version,
             opening_locked, price_locked, metadata_locked
@@ -420,6 +468,7 @@ async function postPhysicalReceivingToDailyInventory(
             ${c.itemCode},
             ${c.itemName},
             ${c.unit},
+            ${masterContent}::numeric,
             0, 0, 0, 0, 0, 0,
             ${c.unitPrice}::numeric,
             ${c.unitPrice}::numeric,
@@ -616,6 +665,1018 @@ async function persistPnlStream(
   }
 }
 
+/**
+ * Menyimpan katalog Master Gudang (`vhp_stores`) dan Master Barang (`vhp_master_items`)
+ * secara atomik & idempoten. Dilewati bersih bila migrasi 0114 belum diterapkan.
+ */
+async function upsertVhpInventoryMaster(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  stream: InventoryMasterStream,
+): Promise<{ ready: boolean; storesCount: number; itemsCount: number }> {
+  const check = await tx.$queryRaw<{ has_stores: string | null; has_items: string | null }[]>`
+    SELECT to_regclass('public.vhp_stores')::text AS has_stores,
+           to_regclass('public.vhp_master_items')::text AS has_items
+  `;
+  if (!check[0]?.has_stores || !check[0]?.has_items) {
+    return { ready: false, storesCount: 0, itemsCount: 0 };
+  }
+
+  const customMapping = parseVhpStoreMapping(process.env.VHP_STORE_MAPPING_JSON);
+  const storeDedup = new Map<string, { store_no: string; store_name: string; daily_store: string | null }>();
+  for (const s of stream.stores) {
+    const sno = s.store_no.trim();
+    if (!sno) continue;
+    storeDedup.set(sno, {
+      store_no: sno,
+      store_name: s.name.trim(),
+      daily_store: mapVhpStoreToDailyInventoryStore(sno, null, customMapping),
+    });
+  }
+  const uniqueStores = [...storeDedup.values()];
+  if (uniqueStores.length > 0) {
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_stores (property_id, store_no, store_name, daily_store, vhp_synced_at, updated_at)
+      SELECT ${propertyId}::uuid, x.store_no, x.store_name, x.daily_store, now(), now()
+      FROM jsonb_to_recordset(${JSON.stringify(uniqueStores)}::jsonb)
+        AS x(store_no text, store_name text, daily_store text)
+      ON CONFLICT (property_id, store_no) DO UPDATE
+      SET store_name = EXCLUDED.store_name,
+          daily_store = EXCLUDED.daily_store,
+          vhp_synced_at = now(),
+          updated_at = now()
+    `;
+  }
+
+  const groupNameByNo = new Map<number, string>(stream.main_groups.map((g) => [g.group_no, g.name.trim()]));
+  const subNameByNo = new Map<number, string>(stream.subgroups.map((s) => [s.subgroup_no, s.name.trim()]));
+
+  // Deduplikasi berdasarkan kode barang ternormalisasi agar ON CONFLICT DO UPDATE tidak pernah gagal (PG 21000).
+  const itemDedup = new Map<
+    string,
+    {
+      item_code: string;
+      item_name: string;
+      main_group_no: number;
+      main_group_name: string | null;
+      subgroup_no: number;
+      subgroup_name: string | null;
+      unit: string | null;
+      delivery_unit: string | null;
+      content: number;
+      delivery_factor: number | null;
+      vk_preis: number;
+      ek_aktuell: number;
+      ek_letzter: number;
+      min_stock: number | null;
+    }
+  >();
+  for (const it of stream.items) {
+    const code = normalizeVhpArticleCode(it.item_code);
+    if (!code) continue;
+    const content = Number.isFinite(it.content) && it.content > 0 ? it.content : 1;
+    itemDedup.set(code, {
+      item_code: code,
+      item_name: it.name.trim(),
+      main_group_no: it.main_group_no,
+      main_group_name: groupNameByNo.get(it.main_group_no) ?? null,
+      subgroup_no: it.subgroup_no,
+      subgroup_name: subNameByNo.get(it.subgroup_no) ?? null,
+      unit: it.unit?.trim() || null,
+      delivery_unit: it.delivery_unit?.trim() || null,
+      content,
+      delivery_factor: it.delivery_factor ?? null,
+      vk_preis: it.vk_preis,
+      ek_aktuell: it.ek_aktuell,
+      ek_letzter: it.ek_letzter,
+      min_stock: it.min_stock ?? null,
+    });
+  }
+  const uniqueItems = [...itemDedup.values()];
+  for (let i = 0; i < uniqueItems.length; i += CATALOG_BULK_CHUNK) {
+    const batch = uniqueItems.slice(i, i + CATALOG_BULK_CHUNK);
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_master_items (
+        property_id, item_code, item_name, main_group_no, main_group_name, subgroup_no, subgroup_name,
+        unit, delivery_unit, content, delivery_factor, vk_preis, ek_aktuell, ek_letzter, min_stock,
+        is_active, vhp_synced_at, updated_at
+      )
+      SELECT ${propertyId}::uuid, x.item_code, x.item_name, x.main_group_no, x.main_group_name,
+             x.subgroup_no, x.subgroup_name, x.unit, x.delivery_unit, x.content, x.delivery_factor,
+             x.vk_preis, x.ek_aktuell, x.ek_letzter, x.min_stock, true, now(), now()
+      FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) AS x(
+        item_code text, item_name text, main_group_no int, main_group_name text,
+        subgroup_no int, subgroup_name text, unit text, delivery_unit text,
+        content numeric, delivery_factor numeric, vk_preis numeric, ek_aktuell numeric,
+        ek_letzter numeric, min_stock numeric
+      )
+      ON CONFLICT (property_id, item_code) DO UPDATE
+      SET item_name = EXCLUDED.item_name,
+          main_group_no = EXCLUDED.main_group_no,
+          main_group_name = EXCLUDED.main_group_name,
+          subgroup_no = EXCLUDED.subgroup_no,
+          subgroup_name = EXCLUDED.subgroup_name,
+          unit = EXCLUDED.unit,
+          delivery_unit = EXCLUDED.delivery_unit,
+          content = EXCLUDED.content,
+          delivery_factor = EXCLUDED.delivery_factor,
+          vk_preis = EXCLUDED.vk_preis,
+          ek_aktuell = EXCLUDED.ek_aktuell,
+          ek_letzter = EXCLUDED.ek_letzter,
+          min_stock = EXCLUDED.min_stock,
+          is_active = true,
+          vhp_synced_at = now(),
+          updated_at = now()
+    `;
+  }
+
+  return { ready: true, storesCount: uniqueStores.length, itemsCount: uniqueItems.length };
+}
+
+/**
+ * Menyimpan katalog Artikel POS (`vhp_pos_articles`), Header Resep (`vhp_recipes`), dan Baris Resep (`vhp_recipe_lines`),
+ * sekaligus menghitung silang `computed_unit_cost` & `cost_delta_vhp` terhadap `vhp_master_items`.
+ */
+async function upsertVhpPosRecipes(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  stream: PosRecipesStream,
+): Promise<{ ready: boolean; articlesCount: number; recipesCount: number; linesCount: number }> {
+  const check = await tx.$queryRaw<
+    { has_art: string | null; has_rez: string | null; has_lin: string | null; has_master: string | null }[]
+  >`
+    SELECT to_regclass('public.vhp_pos_articles')::text AS has_art,
+           to_regclass('public.vhp_recipes')::text AS has_rez,
+           to_regclass('public.vhp_recipe_lines')::text AS has_lin,
+           to_regclass('public.vhp_master_items')::text AS has_master
+  `;
+  if (!check[0]?.has_art || !check[0]?.has_rez || !check[0]?.has_lin || !check[0]?.has_master) {
+    return { ready: false, articlesCount: 0, recipesCount: 0, linesCount: 0 };
+  }
+
+  const masterRows = await tx.$queryRaw<
+    {
+      item_code: string;
+      item_name: string;
+      main_group_no: number;
+      subgroup_no: number;
+      unit: string | null;
+      content: string;
+      vk_preis: string;
+      ek_aktuell: string;
+    }[]
+  >`
+    SELECT item_code, item_name, main_group_no::int, subgroup_no::int, unit,
+           content::text, vk_preis::text, ek_aktuell::text
+    FROM public.vhp_master_items
+    WHERE property_id = ${propertyId}::uuid
+  `;
+  const masterMap = new Map<string, VhpMasterItemEntry>();
+  for (const r of masterRows) {
+    masterMap.set(r.item_code, {
+      itemCode: r.item_code,
+      itemName: r.item_name,
+      mainGroupNo: r.main_group_no,
+      subgroupNo: r.subgroup_no,
+      unit: r.unit,
+      content: Number(r.content) || 1,
+      vkPreis: Number(r.vk_preis) || 0,
+      ekAktuell: Number(r.ek_aktuell) || 0,
+    });
+  }
+
+  const recipesMap = new Map<number, VhpRecipeEntry>();
+  for (const r of stream.recipes) {
+    const effPortion = Math.max(Math.trunc(r.portion || 0), 1);
+    recipesMap.set(r.recipe_no, {
+      recipeNo: r.recipe_no,
+      recipeName: r.name.trim(),
+      categoryNo: r.category_no,
+      portion: effPortion,
+      rawPortion: r.raw_portion,
+      batchCostVhp: r.batch_cost_vhp,
+      unitCostVhp: r.unit_cost_vhp,
+    });
+  }
+
+  const linesByRecipe = new Map<number, VhpRecipeLineEntry[]>();
+  for (const ln of stream.recipe_lines) {
+    const [rno, comp, qty, isSub, lost] = ln;
+    let arr = linesByRecipe.get(rno);
+    if (!arr) {
+      arr = [];
+      linesByRecipe.set(rno, arr);
+    }
+    arr.push({
+      recipeNo: rno,
+      componentCode: normalizeVhpArticleCode(comp),
+      qty,
+      isSubrecipe: isSub,
+      lostPct: lost,
+    });
+  }
+
+  const deptNameByNo = new Map<number, string>(stream.departments.map((d) => [d.dept_no, d.name.trim()]));
+  const subNameByKey = new Map<string, string>(
+    stream.pos_subgroups.map((s) => [`${s.dept_no}:${s.subgroup_no}`, s.name.trim()]),
+  );
+
+  const artDedup = new Map<
+    string,
+    {
+      dept_no: number;
+      dept_name: string | null;
+      art_no: number;
+      item_name: string;
+      subgroup_no: number;
+      subgroup_name: string | null;
+      main_group_no: number;
+      unit_price: number;
+      art_type: number;
+      recipe_no: number;
+      stock_art_no: number;
+      vhp_store_no: string | null;
+      is_open_item: boolean;
+      is_package_header: boolean;
+      is_active: boolean;
+    }
+  >();
+  for (const a of stream.pos_articles) {
+    const isPkg = isDept3PackageHeader({
+      deptNo: a.dept_no,
+      subgroupNo: a.subgroup_no,
+      recipeNo: a.recipe_no,
+      unitPrice: a.unit_price,
+      itemName: a.name,
+    });
+    artDedup.set(`${a.dept_no}:${a.art_no}`, {
+      dept_no: a.dept_no,
+      dept_name: deptNameByNo.get(a.dept_no) ?? null,
+      art_no: a.art_no,
+      item_name: a.name.trim(),
+      subgroup_no: a.subgroup_no,
+      subgroup_name: subNameByKey.get(`${a.dept_no}:${a.subgroup_no}`) ?? null,
+      main_group_no: a.main_group_no,
+      unit_price: a.unit_price,
+      art_type: a.art_type,
+      recipe_no: a.recipe_no,
+      stock_art_no: a.stock_art_no,
+      vhp_store_no: a.store_no ?? null,
+      is_open_item: a.is_open_item,
+      is_package_header: isPkg,
+      is_active: a.is_active,
+    });
+  }
+  const uniqueArticles = [...artDedup.values()];
+  for (let i = 0; i < uniqueArticles.length; i += CATALOG_BULK_CHUNK) {
+    const batch = uniqueArticles.slice(i, i + CATALOG_BULK_CHUNK);
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_pos_articles (
+        property_id, dept_no, dept_name, art_no, item_name, subgroup_no, subgroup_name, main_group_no,
+        unit_price, art_type, recipe_no, stock_art_no, vhp_store_no, is_open_item, is_package_header, is_active,
+        vhp_synced_at, updated_at
+      )
+      SELECT ${propertyId}::uuid, x.dept_no, x.dept_name, x.art_no, x.item_name, x.subgroup_no, x.subgroup_name,
+             x.main_group_no, x.unit_price, x.art_type, x.recipe_no, x.stock_art_no, x.vhp_store_no,
+             x.is_open_item, x.is_package_header, x.is_active, now(), now()
+      FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) AS x(
+        dept_no int, dept_name text, art_no int, item_name text, subgroup_no int, subgroup_name text,
+        main_group_no int, unit_price numeric, art_type int, recipe_no int, stock_art_no int,
+        vhp_store_no text, is_open_item boolean, is_package_header boolean, is_active boolean
+      )
+      ON CONFLICT (property_id, dept_no, art_no) DO UPDATE
+      SET dept_name = EXCLUDED.dept_name,
+          item_name = EXCLUDED.item_name,
+          subgroup_no = EXCLUDED.subgroup_no,
+          subgroup_name = EXCLUDED.subgroup_name,
+          main_group_no = EXCLUDED.main_group_no,
+          unit_price = EXCLUDED.unit_price,
+          art_type = EXCLUDED.art_type,
+          recipe_no = EXCLUDED.recipe_no,
+          stock_art_no = EXCLUDED.stock_art_no,
+          vhp_store_no = EXCLUDED.vhp_store_no,
+          is_open_item = EXCLUDED.is_open_item,
+          is_package_header = EXCLUDED.is_package_header,
+          is_active = EXCLUDED.is_active,
+          vhp_synced_at = now(),
+          updated_at = now()
+    `;
+  }
+
+  const costBasis = resolveCostBasisFromParam1024(stream.cost_basis_param_1024);
+  const catalogsForCost = {
+    masterItemsByCode: masterMap,
+    recipesByNo: recipesMap,
+    recipeLinesByNo: linesByRecipe,
+    costBasis,
+  };
+
+  const recipeDedup = new Map<
+    number,
+    {
+      recipe_no: number;
+      recipe_name: string;
+      category_no: number;
+      portion: number;
+      raw_portion: number;
+      batch_cost_vhp: number;
+      unit_cost_vhp: number;
+      computed_unit_cost: number;
+      cost_delta_vhp: number;
+      max_nesting_depth: number;
+      line_count: number;
+      has_zero_cost_ingredient: boolean;
+      vhp_created_date: string | null;
+      vhp_modified_date: string | null;
+    }
+  >();
+  for (const r of stream.recipes) {
+    const effPortion = Math.max(Math.trunc(r.portion || 0), 1);
+    const calc =
+      masterMap.size > 0
+        ? computeRecipeBatchAndUnitCost(r.recipe_no, catalogsForCost)
+        : { unitCost: r.unit_cost_vhp, maxDepth: 1, hasZeroCostIngredient: false };
+    const delta = Math.round((calc.unitCost - r.unit_cost_vhp) * 1_000_000) / 1_000_000;
+    const lineCnt = (linesByRecipe.get(r.recipe_no) ?? []).length;
+    recipeDedup.set(r.recipe_no, {
+      recipe_no: r.recipe_no,
+      recipe_name: r.name.trim(),
+      category_no: r.category_no,
+      portion: effPortion,
+      raw_portion: r.raw_portion,
+      batch_cost_vhp: r.batch_cost_vhp,
+      unit_cost_vhp: r.unit_cost_vhp,
+      computed_unit_cost: calc.unitCost,
+      cost_delta_vhp: delta,
+      max_nesting_depth: Math.max(calc.maxDepth, 1),
+      line_count: lineCnt,
+      has_zero_cost_ingredient: calc.hasZeroCostIngredient,
+      vhp_created_date: r.created_date,
+      vhp_modified_date: r.modified_date,
+    });
+  }
+  const uniqueRecipes = [...recipeDedup.values()];
+  for (let i = 0; i < uniqueRecipes.length; i += CATALOG_BULK_CHUNK) {
+    const batch = uniqueRecipes.slice(i, i + CATALOG_BULK_CHUNK);
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_recipes (
+        property_id, recipe_no, recipe_name, category_no, portion, raw_portion,
+        batch_cost_vhp, unit_cost_vhp, computed_unit_cost, cost_delta_vhp,
+        max_nesting_depth, line_count, has_zero_cost_ingredient,
+        vhp_created_date, vhp_modified_date, vhp_synced_at, updated_at
+      )
+      SELECT ${propertyId}::uuid, x.recipe_no, x.recipe_name, x.category_no, x.portion, x.raw_portion,
+             x.batch_cost_vhp, x.unit_cost_vhp, x.computed_unit_cost, x.cost_delta_vhp,
+             x.max_nesting_depth, x.line_count, x.has_zero_cost_ingredient,
+             x.vhp_created_date, x.vhp_modified_date, now(), now()
+      FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) AS x(
+        recipe_no int, recipe_name text, category_no int, portion int, raw_portion int,
+        batch_cost_vhp numeric, unit_cost_vhp numeric, computed_unit_cost numeric, cost_delta_vhp numeric,
+        max_nesting_depth int, line_count int, has_zero_cost_ingredient boolean,
+        vhp_created_date date, vhp_modified_date date
+      )
+      ON CONFLICT (property_id, recipe_no) DO UPDATE
+      SET recipe_name = EXCLUDED.recipe_name,
+          category_no = EXCLUDED.category_no,
+          portion = EXCLUDED.portion,
+          raw_portion = EXCLUDED.raw_portion,
+          batch_cost_vhp = EXCLUDED.batch_cost_vhp,
+          unit_cost_vhp = EXCLUDED.unit_cost_vhp,
+          computed_unit_cost = EXCLUDED.computed_unit_cost,
+          cost_delta_vhp = EXCLUDED.cost_delta_vhp,
+          max_nesting_depth = EXCLUDED.max_nesting_depth,
+          line_count = EXCLUDED.line_count,
+          has_zero_cost_ingredient = EXCLUDED.has_zero_cost_ingredient,
+          vhp_created_date = EXCLUDED.vhp_created_date,
+          vhp_modified_date = EXCLUDED.vhp_modified_date,
+          vhp_synced_at = now(),
+          updated_at = now()
+    `;
+  }
+
+  // Ganti seluruh komposisi baris resep untuk properti ini secara atomik agar bahan yang dihapus di VHP tidak tertinggal.
+  await tx.$executeRaw`DELETE FROM public.vhp_recipe_lines WHERE property_id = ${propertyId}::uuid`;
+  const flatLines: Array<{
+    recipe_no: number;
+    line_no: number;
+    component_code: string;
+    qty: number;
+    is_subrecipe: boolean;
+    lost_pct: number;
+  }> = [];
+  for (const [rno, arr] of linesByRecipe.entries()) {
+    arr.forEach((ln, idx) => {
+      flatLines.push({
+        recipe_no: rno,
+        line_no: idx + 1,
+        component_code: ln.componentCode,
+        qty: ln.qty,
+        is_subrecipe: ln.isSubrecipe,
+        lost_pct: ln.lostPct,
+      });
+    });
+  }
+  for (let i = 0; i < flatLines.length; i += CATALOG_BULK_CHUNK) {
+    const batch = flatLines.slice(i, i + CATALOG_BULK_CHUNK);
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_recipe_lines (
+        property_id, recipe_no, line_no, component_code, qty, is_subrecipe, lost_pct
+      )
+      SELECT ${propertyId}::uuid, x.recipe_no, x.line_no, x.component_code, x.qty, x.is_subrecipe, x.lost_pct
+      FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) AS x(
+        recipe_no int, line_no int, component_code text, qty numeric, is_subrecipe boolean, lost_pct numeric
+      )
+    `;
+  }
+
+  return {
+    ready: true,
+    articlesCount: uniqueArticles.length,
+    recipesCount: uniqueRecipes.length,
+    linesCount: flatLines.length,
+  };
+}
+
+/**
+ * Mengolah stream mentah `pos_journal` (termasuk anak paket Rp 0 & Officer Check) menjadi
+ * `vhp_pos_daily_sales_audit` dan `vhp_pos_daily_consumption`.
+ * Secara bawaan disimpan sebagai `posted_status = 'preview'` (tidak memotong stok Daily Inventory).
+ * Pemotongan otomatis ke `sheet_hk_movements` (`movement_kind = 'out_vhp'`) hanya aktif bila
+ * `VHP_POS_AUTO_POST_OUT=1` dinyalakan eksplisit setelah pemilik memverifikasi resep & pemetaan outlet.
+ */
+async function processPosSalesAuditAndConsumption(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  posStream: PosJournalStream,
+  periodStart: string,
+  periodEnd: string,
+): Promise<{
+  ready: boolean;
+  mutated: boolean;
+  posAuditHash: string | null;
+  auditCount: number;
+  consumptionCount: number;
+  outPostedCount: number;
+  warnings: string[];
+}> {
+  const check = await tx.$queryRaw<
+    {
+      has_audit: string | null;
+      has_cons: string | null;
+      has_art: string | null;
+      has_rez: string | null;
+      has_lin: string | null;
+      has_master: string | null;
+    }[]
+  >`
+    SELECT to_regclass('public.vhp_pos_daily_sales_audit')::text AS has_audit,
+           to_regclass('public.vhp_pos_daily_consumption')::text AS has_cons,
+           to_regclass('public.vhp_pos_articles')::text AS has_art,
+           to_regclass('public.vhp_recipes')::text AS has_rez,
+           to_regclass('public.vhp_recipe_lines')::text AS has_lin,
+           to_regclass('public.vhp_master_items')::text AS has_master
+  `;
+  const c = check[0];
+  if (!c?.has_audit || !c?.has_cons || !c?.has_art || !c?.has_rez || !c?.has_lin || !c?.has_master) {
+    return { ready: false, mutated: false, posAuditHash: null, auditCount: 0, consumptionCount: 0, outPostedCount: 0, warnings: [] };
+  }
+
+  const artRows = await tx.$queryRaw<
+    {
+      dept_no: number;
+      dept_name: string | null;
+      art_no: number;
+      item_name: string;
+      subgroup_no: number;
+      subgroup_name: string | null;
+      main_group_no: number;
+      unit_price: string;
+      art_type: number;
+      recipe_no: number;
+      stock_art_no: number;
+      vhp_store_no: string | null;
+      is_open_item: boolean;
+      is_active: boolean;
+    }[]
+  >`
+    SELECT dept_no::int, dept_name, art_no::int, item_name, subgroup_no::int, subgroup_name,
+           main_group_no::int, unit_price::text, art_type::int, recipe_no::int, stock_art_no::int,
+           vhp_store_no, is_open_item, is_active
+    FROM public.vhp_pos_articles
+    WHERE property_id = ${propertyId}::uuid
+  `;
+  if (artRows.length === 0) {
+    return { ready: true, mutated: false, posAuditHash: null, auditCount: 0, consumptionCount: 0, outPostedCount: 0, warnings: [] };
+  }
+
+  const [masterRows, recipeRows, lineRows, costBasisRows] = await Promise.all([
+    tx.$queryRaw<
+      {
+        item_code: string;
+        item_name: string;
+        main_group_no: number;
+        subgroup_no: number;
+        unit: string | null;
+        content: string;
+        vk_preis: string;
+        ek_aktuell: string;
+      }[]
+    >`
+      SELECT item_code, item_name, main_group_no::int, subgroup_no::int, unit,
+             content::text, vk_preis::text, ek_aktuell::text
+      FROM public.vhp_master_items
+      WHERE property_id = ${propertyId}::uuid
+    `,
+    tx.$queryRaw<
+      {
+        recipe_no: number;
+        recipe_name: string;
+        category_no: number;
+        portion: number;
+        raw_portion: number;
+        batch_cost_vhp: string;
+        unit_cost_vhp: string;
+      }[]
+    >`
+      SELECT recipe_no::int, recipe_name, category_no::int, portion::int, raw_portion::int,
+             batch_cost_vhp::text, unit_cost_vhp::text
+      FROM public.vhp_recipes
+      WHERE property_id = ${propertyId}::uuid
+    `,
+    tx.$queryRaw<
+      {
+        recipe_no: number;
+        component_code: string;
+        qty: string;
+        is_subrecipe: boolean;
+        lost_pct: string;
+      }[]
+    >`
+      SELECT recipe_no::int, component_code, qty::text, is_subrecipe, lost_pct::text
+      FROM public.vhp_recipe_lines
+      WHERE property_id = ${propertyId}::uuid
+      ORDER BY recipe_no ASC, line_no ASC
+    `,
+    tx.$queryRaw<{ param_1024: string | null }[]>`
+      SELECT summary ->> 'cost_basis_param_1024' AS param_1024
+      FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid
+        AND stream IN ('inventory-master', 'pos-recipes')
+      ORDER BY updated_at DESC
+      LIMIT 1
+    `,
+  ]);
+
+  const masterItemsByCode = new Map<string, VhpMasterItemEntry>();
+  for (const r of masterRows) {
+    masterItemsByCode.set(r.item_code, {
+      itemCode: r.item_code,
+      itemName: r.item_name,
+      mainGroupNo: r.main_group_no,
+      subgroupNo: r.subgroup_no,
+      unit: r.unit,
+      content: Number(r.content) || 1,
+      vkPreis: Number(r.vk_preis) || 0,
+      ekAktuell: Number(r.ek_aktuell) || 0,
+    });
+  }
+
+  const posArticlesByKey = new Map<string, VhpPosArticleEntry>();
+  const deptNameByNo = new Map<number, string>();
+  for (const a of artRows) {
+    if (a.dept_name && !deptNameByNo.has(a.dept_no)) {
+      deptNameByNo.set(a.dept_no, a.dept_name);
+    }
+    posArticlesByKey.set(posArticleKey(a.dept_no, a.art_no), {
+      deptNo: a.dept_no,
+      deptName: a.dept_name,
+      artNo: a.art_no,
+      itemName: a.item_name,
+      subgroupNo: a.subgroup_no,
+      subgroupName: a.subgroup_name,
+      mainGroupNo: a.main_group_no,
+      unitPrice: Number(a.unit_price) || 0,
+      artType: a.art_type,
+      recipeNo: a.recipe_no,
+      stockArtNo: a.stock_art_no,
+      vhpStoreNo: a.vhp_store_no,
+      isOpenItem: a.is_open_item,
+      isActive: a.is_active,
+    });
+  }
+
+  const recipesByNo = new Map<number, VhpRecipeEntry>();
+  for (const r of recipeRows) {
+    recipesByNo.set(r.recipe_no, {
+      recipeNo: r.recipe_no,
+      recipeName: r.recipe_name,
+      categoryNo: r.category_no,
+      portion: r.portion,
+      rawPortion: r.raw_portion,
+      batchCostVhp: Number(r.batch_cost_vhp) || 0,
+      unitCostVhp: Number(r.unit_cost_vhp) || 0,
+    });
+  }
+
+  const recipeLinesByNo = new Map<number, VhpRecipeLineEntry[]>();
+  for (const l of lineRows) {
+    let arr = recipeLinesByNo.get(l.recipe_no);
+    if (!arr) {
+      arr = [];
+      recipeLinesByNo.set(l.recipe_no, arr);
+    }
+    arr.push({
+      recipeNo: l.recipe_no,
+      componentCode: l.component_code,
+      qty: Number(l.qty) || 0,
+      isSubrecipe: l.is_subrecipe,
+      lostPct: Number(l.lost_pct) || 0,
+    });
+  }
+
+  const posFrom = posStream.date_from > periodStart ? posStream.date_from : periodStart;
+  const posTo = posStream.date_to < periodEnd ? posStream.date_to : periodEnd;
+  const catalogs: VhpRecipeCatalogs = {
+    masterItemsByCode,
+    posArticlesByKey,
+    recipesByNo,
+    recipeLinesByNo,
+    deptNameByNo,
+    costBasis: resolveCostBasisFromParam1024(Number(costBasisRows[0]?.param_1024 ?? 0)),
+  };
+
+  const built = buildPosDailySalesAuditAndConsumption(posStream, posFrom, posTo, catalogs);
+  const autoPostOut = process.env.VHP_POS_AUTO_POST_OUT === "1";
+  const posAuditHash = computePosAuditAndConsumptionHash(built, autoPostOut);
+
+  // Lewati penulisan ulang bila hash hasil audit + konsumsi identik & baris sudah terisi untuk rentang tanggal ini.
+  const [prevAuditState, existingAuditCount] = await Promise.all([
+    tx.$queryRaw<{ prev_hash: string | null; prev_from: string | null; prev_to: string | null }[]>`
+      SELECT summary ->> 'pos_audit_hash' AS prev_hash,
+             summary ->> 'date_from' AS prev_from,
+             summary ->> 'date_to' AS prev_to
+      FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid
+        AND stream = 'pos-journal'
+      LIMIT 1
+    `,
+    tx.$queryRaw<{ cnt: number }[]>`
+      SELECT count(*)::int AS cnt
+      FROM public.vhp_pos_daily_sales_audit
+      WHERE property_id = ${propertyId}::uuid
+        AND sale_date >= ${posFrom}::date
+        AND sale_date <= ${posTo}::date
+    `,
+  ]);
+  const prevAudit = prevAuditState[0];
+  const auditAlreadyPersisted =
+    Boolean(prevAudit?.prev_hash && prevAudit.prev_hash === posAuditHash) &&
+    prevAudit?.prev_from === posFrom &&
+    prevAudit?.prev_to === posTo &&
+    (built.auditRows.length === 0 || (existingAuditCount[0]?.cnt ?? 0) === built.auditRows.length);
+  if (auditAlreadyPersisted) {
+    return {
+      ready: true,
+      mutated: false,
+      posAuditHash,
+      auditCount: built.auditRows.length,
+      consumptionCount: built.consumptionRows.length,
+      outPostedCount: 0,
+      warnings: built.warnings.slice(0, 20),
+    };
+  }
+
+  await tx.$executeRaw`
+    DELETE FROM public.vhp_pos_daily_sales_audit
+    WHERE property_id = ${propertyId}::uuid
+      AND sale_date >= ${posFrom}::date
+      AND sale_date <= ${posTo}::date
+  `;
+  for (let i = 0; i < built.auditRows.length; i += INSERT_CHUNK) {
+    const batch = built.auditRows.slice(i, i + INSERT_CHUNK);
+    const vals = batch.map(
+      (a) =>
+        Prisma.sql`(
+          ${propertyId}::uuid,
+          ${a.saleDate}::date,
+          ${a.deptNo}::int,
+          ${a.outletName},
+          ${a.artNo}::int,
+          ${a.itemName},
+          ${a.subgroupNo}::int,
+          ${a.subgroupName},
+          ${a.qtySold}::numeric,
+          ${a.qtyCancelled}::numeric,
+          ${a.salesAmount}::numeric,
+          ${a.isComplimentaryOrZero},
+          ${a.isPackageHeader},
+          ${a.isOpenItem},
+          ${a.recipeNoSnapshot}::int,
+          ${a.unitCostSnapshot}::numeric,
+          ${a.totalCogs}::numeric,
+          ${a.costStatus},
+          ${a.targetStore}
+        )`,
+    );
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_pos_daily_sales_audit (
+        property_id, sale_date, dept_no, outlet_name, art_no, item_name, subgroup_no, subgroup_name,
+        qty_sold, qty_cancelled, sales_amount, is_complimentary_or_zero, is_package_header, is_open_item,
+        recipe_no_snapshot, unit_cost_snapshot, total_cogs, cost_status, target_store
+      )
+      VALUES ${Prisma.join(vals)}
+    `;
+  }
+
+  // Simpan rekap konsumsi bahan per hari & divisi; pertahankan tautan movement_id yang sudah diposting sebelumnya bila ada.
+  const existingPosted = await tx.$queryRaw<
+    { source_hash: string; posted_movement_id: string; posted_status: string; target_store: string; period_month: string }[]
+  >`
+    SELECT source_hash,
+           posted_movement_id::text AS posted_movement_id,
+           posted_status,
+           target_store,
+           period_month::text AS period_month
+    FROM public.vhp_pos_daily_consumption
+    WHERE property_id = ${propertyId}::uuid
+      AND sale_date >= ${posFrom}::date
+      AND sale_date <= ${posTo}::date
+      AND posted_movement_id IS NOT NULL
+  `;
+  const existingPostedByHash = new Map(existingPosted.map((r) => [r.source_hash, r]));
+  const activeHashes = new Set(built.consumptionRows.filter((r) => r.qtyConsumed > 0).map((r) => r.sourceHash));
+
+  await tx.$executeRaw`
+    DELETE FROM public.vhp_pos_daily_consumption
+    WHERE property_id = ${propertyId}::uuid
+      AND sale_date >= ${posFrom}::date
+      AND sale_date <= ${posTo}::date
+  `;
+
+  // Bila VHP_POS_AUTO_POST_OUT=1 dan baris out_vhp sebelumnya hilang atau berubah menjadi qty <= 0 akibat pembatalan POS,
+  // kunci advisory lock terlebih dahulu, pastikan bulan masih mode 'web', baru hapus movement yatim & hitung ulang bulan.
+  const deletedHashes = new Set<string>();
+  if (autoPostOut) {
+    const staleByStoreMonth = new Map<
+      string,
+      { store: string; periodMonth: string; items: typeof existingPosted }
+    >();
+    for (const prev of existingPosted) {
+      if (!activeHashes.has(prev.source_hash)) {
+        const pm = prev.period_month.slice(0, 10);
+        const key = `${prev.target_store}|${pm}`;
+        let bucket = staleByStoreMonth.get(key);
+        if (!bucket) {
+          bucket = { store: prev.target_store, periodMonth: pm, items: [] };
+          staleByStoreMonth.set(key, bucket);
+        }
+        bucket.items.push(prev);
+      }
+    }
+    const orderedStale = [...staleByStoreMonth.values()].sort(
+      (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
+    );
+    for (const bucket of orderedStale) {
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext(${`sheet_sync:${bucket.store}:${propertyId}`}))
+      `;
+      const modeRows = await tx.$queryRaw<{ input_mode: string }[]>`
+        SELECT input_mode
+        FROM public.sheet_hk_months
+        WHERE property_id = ${propertyId}::uuid
+          AND store = ${bucket.store}
+          AND period_month = ${bucket.periodMonth}::date
+      `;
+      if (modeRows[0]?.input_mode !== "web") {
+        continue;
+      }
+      for (const prev of bucket.items) {
+        await tx.$executeRaw`
+          DELETE FROM public.sheet_hk_movements
+          WHERE id = ${prev.posted_movement_id}::uuid
+            AND property_id = ${propertyId}::uuid
+            AND movement_kind = 'out_vhp'
+        `;
+        deletedHashes.add(prev.source_hash);
+      }
+      await tx.$executeRaw`
+        SELECT public.recalc_web_stock_month(${propertyId}::uuid, ${bucket.store}, ${bucket.periodMonth}::date)
+      `;
+    }
+  }
+
+  for (let i = 0; i < built.consumptionRows.length; i += INSERT_CHUNK) {
+    const batch = built.consumptionRows.slice(i, i + INSERT_CHUNK);
+    const vals = batch.map((row) => {
+      const prev = existingPostedByHash.get(row.sourceHash);
+      // Jangan pernah memasang ulang posted_movement_id yang baru dihapus atau pada baris net qty <= 0 (cegah galat FK 23503).
+      const canReusePrev = Boolean(prev && row.qtyConsumed > 0 && !deletedHashes.has(row.sourceHash));
+      return Prisma.sql`(
+        ${propertyId}::uuid,
+        ${row.saleDate}::date,
+        ${row.periodMonth}::date,
+        ${row.deptNo}::int,
+        ${row.outletName},
+        ${row.targetStore},
+        ${row.itemCode},
+        ${row.itemName},
+        ${row.unit},
+        ${row.contentSnapshot}::numeric,
+        ${row.qtyConsumed}::numeric,
+        ${row.unitCostSnapshot}::numeric,
+        ${row.totalCogs}::numeric,
+        ${JSON.stringify(row.menuBreakdown)}::jsonb,
+        ${canReusePrev ? prev!.posted_movement_id : null}::uuid,
+        ${canReusePrev ? prev!.posted_status : "preview"},
+        ${row.sourceHash}
+      )`;
+    });
+    await tx.$executeRaw`
+      INSERT INTO public.vhp_pos_daily_consumption (
+        property_id, sale_date, period_month, dept_no, outlet_name, target_store,
+        item_code, item_name, unit, content_snapshot, qty_consumed, unit_cost_snapshot, total_cogs,
+        menu_breakdown, posted_movement_id, posted_status, source_hash
+      )
+      VALUES ${Prisma.join(vals)}
+    `;
+  }
+
+  let outPostedCount = 0;
+  if (autoPostOut && built.consumptionRows.length > 0) {
+    const grouped = new Map<
+      string,
+      { store: WebStockStore; periodMonth: string; rows: typeof built.consumptionRows }
+    >();
+    for (const row of built.consumptionRows) {
+      if (row.qtyConsumed <= 0) continue;
+      const key = `${row.targetStore}|${row.periodMonth}`;
+      let g = grouped.get(key);
+      if (!g) {
+        g = { store: row.targetStore, periodMonth: row.periodMonth, rows: [] };
+        grouped.set(key, g);
+      }
+      g.rows.push(row);
+    }
+    const orderedGroups = [...grouped.values()].sort(
+      (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
+    );
+
+    for (const group of orderedGroups) {
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext(${`sheet_sync:${group.store}:${propertyId}`}))
+      `;
+      const monthRows = await tx.$queryRaw<{ input_mode: string }[]>`
+        SELECT input_mode
+        FROM public.sheet_hk_months
+        WHERE property_id = ${propertyId}::uuid
+          AND store = ${group.store}
+          AND period_month = ${group.periodMonth}::date
+      `;
+      const mode = monthRows[0]?.input_mode ?? null;
+      if (mode !== "web") {
+        await tx.$executeRaw`
+          UPDATE public.vhp_pos_daily_consumption
+          SET posted_status = 'skipped_month_readonly', updated_at = now()
+          WHERE property_id = ${propertyId}::uuid
+            AND target_store = ${group.store}
+            AND period_month = ${group.periodMonth}::date
+            AND sale_date >= ${posFrom}::date
+            AND sale_date <= ${posTo}::date
+            AND posted_movement_id IS NULL
+        `;
+        continue;
+      }
+
+      let groupInserted = 0;
+      for (const row of group.rows) {
+        const existingItem = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id::text AS id
+          FROM public.sheet_hk_items
+          WHERE property_id = ${propertyId}::uuid
+            AND store = ${group.store}
+            AND period_month = ${group.periodMonth}::date
+            AND item_code = ${row.itemCode}
+          LIMIT 1
+        `;
+        if (existingItem.length === 0) {
+          await tx.$executeRaw`
+            INSERT INTO public.sheet_hk_items (
+              property_id, store, period_month, row_no, item_code, item_name, unit, content,
+              stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
+              average_price, last_price, stock_value, version,
+              opening_locked, price_locked, metadata_locked
+            )
+            VALUES (
+              ${propertyId}::uuid,
+              ${group.store},
+              ${group.periodMonth}::date,
+              COALESCE((
+                SELECT max(row_no)
+                FROM public.sheet_hk_items
+                WHERE property_id = ${propertyId}::uuid
+                  AND store = ${group.store}
+                  AND period_month = ${group.periodMonth}::date
+              ), 0) + 1,
+              ${row.itemCode},
+              ${row.itemName},
+              ${row.unit},
+              ${row.contentSnapshot}::numeric,
+              0, 0, 0, 0, 0, 0,
+              ${row.unitCostSnapshot > 0 ? row.unitCostSnapshot : null}::numeric,
+              ${row.unitCostSnapshot > 0 ? row.unitCostSnapshot : null}::numeric,
+              NULL,
+              1,
+              false, false, false
+            )
+            ON CONFLICT (property_id, store, period_month, item_code) DO NOTHING
+          `;
+        }
+
+        const dayNum = Number(row.saleDate.slice(8, 10));
+        const noteText = `OUT otomatis resep POS (${row.outletName}, ${row.menuBreakdown.length} menu)`.slice(0, 300);
+        const inserted = await tx.$queryRaw<{ id: string }[]>`
+          INSERT INTO public.sheet_hk_movements (
+            property_id, store, period_month, movement_date, item_code, day,
+            qty_in, qty_out, location, note, created_by,
+            movement_kind, vhp_source_hash
+          )
+          VALUES (
+            ${propertyId}::uuid,
+            ${group.store},
+            ${group.periodMonth}::date,
+            ${row.saleDate}::date,
+            ${row.itemCode},
+            ${dayNum}::smallint,
+            NULL,
+            ${row.qtyConsumed}::numeric,
+            ${`POS ${row.outletName}`},
+            ${noteText},
+            NULL,
+            'out_vhp',
+            ${row.sourceHash}
+          )
+          ON CONFLICT (property_id, store, vhp_source_hash) WHERE vhp_source_hash IS NOT NULL
+          DO UPDATE SET qty_out = EXCLUDED.qty_out, note = EXCLUDED.note, updated_at = now()
+          RETURNING id::text AS id
+        `;
+        if (inserted[0]?.id) {
+          await tx.$executeRaw`
+            UPDATE public.vhp_pos_daily_consumption
+            SET posted_movement_id = ${inserted[0].id}::uuid,
+                posted_status = 'posted',
+                updated_at = now()
+            WHERE property_id = ${propertyId}::uuid
+              AND sale_date = ${row.saleDate}::date
+              AND dept_no = ${row.deptNo}::int
+              AND target_store = ${group.store}
+              AND item_code = ${row.itemCode}
+          `;
+          groupInserted += 1;
+          outPostedCount += 1;
+        }
+      }
+
+      if (groupInserted > 0) {
+        await tx.$executeRaw`
+          SELECT public.recalc_web_stock_month(
+            ${propertyId}::uuid,
+            ${group.store},
+            ${group.periodMonth}::date
+          )
+        `;
+        await tx.$executeRaw`
+          SELECT public._append_sheet_audit_log(
+            ${propertyId}::uuid,
+            'stock',
+            ${group.store},
+            ${group.periodMonth},
+            'vhp_pos_out_sync',
+            'month',
+            ${group.periodMonth},
+            NULL,
+            ${`OUT Resep POS VHP ${posFrom} s.d. ${posTo}`},
+            ${`Sinkron otomatis ${groupInserted} baris pemakaian bahan resep POS ke Daily Inventory (${group.store})`},
+            ${`Sinkron otomatis OUT Resep POS VHP ${posFrom} s.d. ${posTo}`},
+            NULL,
+            ${JSON.stringify({ posted_rows: groupInserted, period_start: posFrom, period_end: posTo })}::jsonb,
+            'system:vhp-pos-out'
+          )
+        `;
+      }
+    }
+  }
+
+  return {
+    ready: true,
+    mutated: true,
+    posAuditHash,
+    auditCount: built.auditRows.length,
+    consumptionCount: built.consumptionRows.length,
+    outPostedCount,
+    warnings: built.warnings.slice(0, 20),
+  };
+}
+
 async function upsertSyncStateRow(
   tx: Prisma.TransactionClient,
   input: {
@@ -808,6 +1869,12 @@ export async function ingestVhpCloudPayload(
   const foFingerprint = payload.streams.fo_turnover
     ? computeFoTurnoverFingerprint(payload.streams.fo_turnover)
     : null;
+  const inventoryMasterHash = payload.streams.inventory_master
+    ? computeInventoryMasterHash(payload.streams.inventory_master)
+    : null;
+  const posRecipesHash = payload.streams.pos_recipes
+    ? computePosRecipesHash(payload.streams.pos_recipes)
+    : null;
   const fetchedAt = payload.fetched_at ?? new Date().toISOString();
   const { period_start: periodStart, period_end: periodEnd, streams } = payload;
 
@@ -860,6 +1927,8 @@ export async function ingestVhpCloudPayload(
   if (streams.occupancy) streamsApplied.push("occupancy");
   if (streams.finance) streamsApplied.push("finance");
   if (streams.pnl) streamsApplied.push("pnl");
+  if (streams.inventory_master) streamsApplied.push("inventory-master");
+  if (streams.pos_recipes) streamsApplied.push("pos-recipes");
 
   const hasOperationalData = Boolean(
     foParsed ||
@@ -950,13 +2019,30 @@ export async function ingestVhpCloudPayload(
       })
     : null;
 
-  const counts = {
+  const counts: {
+    outlets: number;
+    posSalesLines: number;
+    foSalesLines: number;
+    purchaseLines: number;
+    excludedFixedAssets: number;
+    pnlEntries?: number;
+    masterItems?: number;
+    posArticles?: number;
+    recipes?: number;
+    posAuditRows?: number;
+    posConsumptionRows?: number;
+    posOutPosted?: number;
+  } = {
     outlets: report?.outlets.length ?? 0,
     posSalesLines: posTransformed?.salesLines.length ?? 0,
     foSalesLines: foJournalTransformed?.salesLines.length ?? 0,
     purchaseLines: receivingTransformed?.purchaseRows.length ?? 0,
     excludedFixedAssets: receivingTransformed?.excludedFixedAssets ?? 0,
     ...(streams.pnl ? { pnlEntries: streams.pnl.entries.length } : {}),
+    ...(streams.inventory_master ? { masterItems: streams.inventory_master.items.length } : {}),
+    ...(streams.pos_recipes
+      ? { posArticles: streams.pos_recipes.pos_articles.length, recipes: streams.pos_recipes.recipes.length }
+      : {}),
   };
 
   if (payload.dry_run) {
@@ -984,6 +2070,7 @@ export async function ingestVhpCloudPayload(
       idempotentHit: false,
       dryRun: true,
       meetingId: null,
+      dailyInventoryPosted: 0,
       replacedMeetings: 0,
       streamsApplied,
       counts,
@@ -1537,6 +2624,82 @@ export async function ingestVhpCloudPayload(
           }
         }
 
+        // Sinkronisasi katalog Master Barang & Artikel/Resep POS (0114, tahan-gagal via SAVEPOINT & idempoten via stream_hash).
+        let catalogMutated = false;
+        let masterSyncResult: { ready: boolean; storesCount: number; itemsCount: number } | null = null;
+        if (streams.inventory_master) {
+          const prevMasterState = await tx.$queryRaw<{ prev_hash: string | null }[]>`
+            SELECT summary ->> 'stream_hash' AS prev_hash
+            FROM public.vhp_cloud_sync_state
+            WHERE property_id = ${propertyId}::uuid
+              AND stream = 'inventory-master'
+              AND status = 'ok'
+            LIMIT 1
+          `;
+          const isSameMasterHash = Boolean(inventoryMasterHash && prevMasterState[0]?.prev_hash === inventoryMasterHash);
+          if (isSameMasterHash) {
+            masterSyncResult = {
+              ready: true,
+              storesCount: streams.inventory_master.stores.length,
+              itemsCount: streams.inventory_master.items.length,
+            };
+          } else {
+            await tx.$executeRawUnsafe("SAVEPOINT vhp_inventory_master_sync");
+            try {
+              masterSyncResult = await upsertVhpInventoryMaster(tx, propertyId, streams.inventory_master);
+              if (masterSyncResult.ready) {
+                catalogMutated = true;
+              } else {
+                warnings.push("Tabel vhp_master_items / vhp_stores belum tersedia (migrasi 0114 belum diterapkan).");
+              }
+              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_master_sync");
+            } catch (mErr) {
+              await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_inventory_master_sync");
+              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_master_sync");
+              const msg = mErr instanceof Error ? mErr.message : String(mErr);
+              warnings.push(`Sinkron Master Barang VHP dilewati: ${msg.slice(0, 200)}`);
+            }
+          }
+        }
+
+        let recipesSyncResult: { ready: boolean; articlesCount: number; recipesCount: number; linesCount: number } | null =
+          null;
+        if (streams.pos_recipes) {
+          const prevRecipesState = await tx.$queryRaw<{ prev_hash: string | null }[]>`
+            SELECT summary ->> 'stream_hash' AS prev_hash
+            FROM public.vhp_cloud_sync_state
+            WHERE property_id = ${propertyId}::uuid
+              AND stream = 'pos-recipes'
+              AND status = 'ok'
+            LIMIT 1
+          `;
+          const isSameRecipesHash = Boolean(posRecipesHash && prevRecipesState[0]?.prev_hash === posRecipesHash);
+          if (isSameRecipesHash) {
+            recipesSyncResult = {
+              ready: true,
+              articlesCount: streams.pos_recipes.pos_articles.length,
+              recipesCount: streams.pos_recipes.recipes.length,
+              linesCount: streams.pos_recipes.recipe_lines.length,
+            };
+          } else {
+            await tx.$executeRawUnsafe("SAVEPOINT vhp_pos_recipes_sync");
+            try {
+              recipesSyncResult = await upsertVhpPosRecipes(tx, propertyId, streams.pos_recipes);
+              if (recipesSyncResult.ready) {
+                catalogMutated = true;
+              } else {
+                warnings.push("Tabel vhp_pos_articles / vhp_recipes belum tersedia (migrasi 0114 belum diterapkan).");
+              }
+              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_recipes_sync");
+            } catch (rErr) {
+              await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_pos_recipes_sync");
+              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_recipes_sync");
+              const msg = rErr instanceof Error ? rErr.message : String(rErr);
+              warnings.push(`Sinkron Artikel & Resep POS VHP dilewati: ${msg.slice(0, 200)}`);
+            }
+          }
+        }
+
         // Posting fisik Receiving VHP ke Daily Inventory (opsional & tahan-gagal lewat SAVEPOINT agar tidak pernah
         // membatalkan ingest weekly_purchase_lines, dan tetap mem-backfill idempoten saat re-sync pasca migrasi 0112).
         let dailyInventoryPosted = 0;
@@ -1574,7 +2737,49 @@ export async function ingestVhpCloudPayload(
           }
         }
 
-        // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy, finance & pnl bebas PII)
+        // Audit harian POS & ledakan resep bahan baku (preview bawaan; out_vhp otomatis hanya bila VHP_POS_AUTO_POST_OUT=1).
+        let posAuditMutated = false;
+        let posAuditResult: {
+          ready: boolean;
+          mutated: boolean;
+          posAuditHash: string | null;
+          auditCount: number;
+          consumptionCount: number;
+          outPostedCount: number;
+          warnings: string[];
+        } | null = null;
+        if (streams.pos_journal) {
+          await tx.$executeRawUnsafe("SAVEPOINT vhp_pos_out_audit");
+          try {
+            posAuditResult = await processPosSalesAuditAndConsumption(
+              tx,
+              propertyId,
+              streams.pos_journal,
+              periodStart,
+              periodEnd,
+            );
+            if (posAuditResult.ready) {
+              if (posAuditResult.mutated) posAuditMutated = true;
+              if (posAuditResult.auditCount > 0) counts.posAuditRows = posAuditResult.auditCount;
+              if (posAuditResult.consumptionCount > 0) counts.posConsumptionRows = posAuditResult.consumptionCount;
+              if (posAuditResult.outPostedCount > 0) {
+                counts.posOutPosted = posAuditResult.outPostedCount;
+                dailyInventoryPosted += posAuditResult.outPostedCount;
+              }
+              if (posAuditResult.warnings.length > 0) {
+                warnings.push(...posAuditResult.warnings);
+              }
+            }
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_out_audit");
+          } catch (pErr) {
+            await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_pos_out_audit");
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_out_audit");
+            const msg = pErr instanceof Error ? pErr.message : String(pErr);
+            warnings.push(`Audit resep & OUT POS VHP dilewati: ${msg.slice(0, 200)}`);
+          }
+        }
+
+        // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy, finance, pnl & katalog bebas PII)
         const streamSummaries: Array<{
           stream: VhpStreamName;
           status: "ok" | "partial";
@@ -1603,6 +2808,9 @@ export async function ingestVhpCloudPayload(
               rows_ingested: posTransformed.salesLines.length,
               cancellations_applied: posTransformed.cancellationCount,
               excluded_transfers: posTransformed.excludedTransferCount,
+              ...(posAuditResult?.ready && posAuditResult.posAuditHash
+                ? { pos_audit_hash: posAuditResult.posAuditHash }
+                : {}),
             },
           });
         }
@@ -1681,23 +2889,61 @@ export async function ingestVhpCloudPayload(
             },
           });
         }
+        if (streams.inventory_master) {
+          streamSummaries.push({
+            stream: "inventory-master",
+            status: masterSyncResult?.ready ? "ok" : "partial",
+            summary: {
+              business_date: streams.inventory_master.business_date ?? payload.business_date ?? null,
+              cost_basis_param_1024: streams.inventory_master.cost_basis_param_1024,
+              stores_count: streams.inventory_master.stores.length,
+              main_groups_count: streams.inventory_master.main_groups.length,
+              subgroups_count: streams.inventory_master.subgroups.length,
+              items_count: streams.inventory_master.items.length,
+              // Hanya simpan stream_hash bila penulisan ke DB benar-benar sukses agar kegagalan/pra-0114 tidak meracuni skip-on-unchanged.
+              ...(masterSyncResult?.ready && inventoryMasterHash ? { stream_hash: inventoryMasterHash } : {}),
+            },
+          });
+        }
+        if (streams.pos_recipes) {
+          streamSummaries.push({
+            stream: "pos-recipes",
+            status: recipesSyncResult?.ready ? "ok" : "partial",
+            summary: {
+              business_date: streams.pos_recipes.business_date ?? payload.business_date ?? null,
+              cost_basis_param_1024: streams.pos_recipes.cost_basis_param_1024,
+              departments_count: streams.pos_recipes.departments.length,
+              pos_subgroups_count: streams.pos_recipes.pos_subgroups.length,
+              pos_articles_count: streams.pos_recipes.pos_articles.length,
+              recipes_count: streams.pos_recipes.recipes.length,
+              recipe_lines_count: streams.pos_recipes.recipe_lines.length,
+              ...(recipesSyncResult?.ready && posRecipesHash ? { stream_hash: posRecipesHash } : {}),
+            },
+          });
+        }
 
         const effectiveStatus: "ok" | "partial" = warnings.length > 0 ? "partial" : "ok";
         let anyStreamStateChanged = false;
         for (const item of streamSummaries) {
+          const isCatalogStream = item.stream === "inventory-master" || item.stream === "pos-recipes";
           const streamRes = await upsertSyncStateRow(tx, {
             propertyId,
             stream: item.stream,
             status: item.status,
             businessDate: payload.business_date ?? null,
-            periodStart,
-            periodEnd,
+            periodStart: isCatalogStream ? null : periodStart,
+            periodEnd: isCatalogStream ? null : periodEnd,
             contentHash: item.stream === "pnl" && pnlHash ? pnlHash : contentHash,
-            changed: item.stream === "pnl" ? pnlChanged : meetingId !== null ? true : undefined,
+            changed:
+              item.stream === "pnl"
+                ? pnlChanged
+                : meetingId !== null || (isCatalogStream && catalogMutated)
+                  ? true
+                  : undefined,
             summary: item.summary,
             error: null,
-            // Stream pnl selalu mencakup snapshot penuh tahun fiskal aktif + bulan terbuka, bukan backfill satu bulan lama.
-            forceHistoricalBackfill: item.stream === "pnl" ? false : isHistoricalPeriod ? true : undefined,
+            // Stream pnl & katalog selalu membawa snapshot penuh, bukan backfill satu bulan lama.
+            forceHistoricalBackfill: item.stream === "pnl" || isCatalogStream ? false : isHistoricalPeriod,
           });
           if (streamRes.ok && streamRes.stateChanged) {
             anyStreamStateChanged = true;
@@ -1721,12 +2967,20 @@ export async function ingestVhpCloudPayload(
               ? payload.business_date
               : prevAllBusinessDate
             : payload.business_date ?? prevAllBusinessDate;
+        const isCatalogOnlyPayload = Boolean(
+          (streams.inventory_master || streams.pos_recipes) &&
+            !hasOperationalData &&
+            !streams.occupancy &&
+            !streams.finance &&
+            !streams.pnl,
+        );
         const prevAllPeriodStart = prevState[0]?.period_start ? prevState[0].period_start.slice(0, 10) : null;
         const prevAllWarnings = Array.isArray(prevState[0]?.summary?.warnings) ? prevState[0].summary.warnings : [];
         const allHeaderChanged =
           curVersion === 0 ||
           prevAllBusinessDate !== nextAllBusinessDate ||
           (!isHistoricalPeriod &&
+            !isCatalogOnlyPayload &&
             (prevState[0]?.status !== effectiveStatus ||
               prevAllPeriodStart !== periodStart ||
               prevHeadPeriodEnd !== periodEnd ||
@@ -1736,7 +2990,14 @@ export async function ingestVhpCloudPayload(
         // No-op sejati: 0 mutasi tabel weekly_*, 0 perubahan ringkasan aktif stream (termasuk smart-pulse
         // dengan subset stream lebih kecil maupun backfill historis yang hanya memperbarui last_backfill),
         // serta 0 perubahan status/tanggal/warning pada baris 'all'.
-        const isNoOp = meetingId === null && dailyInventoryPosted === 0 && !pnlChanged && !anyStreamStateChanged && !allHeaderChanged;
+        const isNoOp =
+          meetingId === null &&
+          dailyInventoryPosted === 0 &&
+          !pnlChanged &&
+          !catalogMutated &&
+          !posAuditMutated &&
+          !anyStreamStateChanged &&
+          !allHeaderChanged;
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
         const effectiveReceivingHash = streams.receiving !== undefined ? receivingHash : prevReceivingHash;
@@ -1767,18 +3028,37 @@ export async function ingestVhpCloudPayload(
           : isHistoricalPeriod
             ? null
             : prevGlPosted;
+        const prevAllStreams = Array.isArray(prevState[0]?.summary?.streams_applied)
+          ? (prevState[0].summary.streams_applied as string[])
+          : [];
+        const allStreamsApplied = isCatalogOnlyPayload
+          ? [...new Set([...prevAllStreams, ...streamsApplied])]
+          : streamsApplied;
+        const prevAllCounts =
+          prevState[0]?.summary?.counts && typeof prevState[0].summary.counts === "object"
+            ? (prevState[0].summary.counts as Record<string, unknown>)
+            : null;
+        const allSummaryCounts =
+          isCatalogOnlyPayload && prevAllCounts
+            ? {
+                ...prevAllCounts,
+                ...(counts.masterItems !== undefined ? { masterItems: counts.masterItems } : {}),
+                ...(counts.posArticles !== undefined ? { posArticles: counts.posArticles } : {}),
+                ...(counts.recipes !== undefined ? { recipes: counts.recipes } : {}),
+              }
+            : counts;
         const allUpsert = await upsertSyncStateRow(tx, {
           propertyId,
           stream: "all",
-          status: effectiveStatus,
+          status: isCatalogOnlyPayload && prevState[0]?.status === "ok" && warnings.length === 0 ? "ok" : effectiveStatus,
           businessDate: payload.business_date ?? null,
-          periodStart,
-          periodEnd,
-          contentHash,
+          periodStart: isCatalogOnlyPayload && prevAllPeriodStart ? prevAllPeriodStart : periodStart,
+          periodEnd: isCatalogOnlyPayload && prevHeadPeriodEnd ? prevHeadPeriodEnd : periodEnd,
+          contentHash: isCatalogOnlyPayload && prevState[0]?.content_hash ? prevState[0].content_hash : contentHash,
           changed: !isNoOp,
           summary: {
-            streams_applied: streamsApplied,
-            counts,
+            streams_applied: allStreamsApplied,
+            counts: allSummaryCounts,
             latest_audit_date: nextLatestAudit,
             operational_hash: effectiveOperationalHash,
             receiving_hash: allSummaryReceivingHash,
@@ -1789,6 +3069,7 @@ export async function ingestVhpCloudPayload(
           },
           error: null,
           expectedVersion: payload.expected_version,
+          forceHistoricalBackfill: isCatalogOnlyPayload ? false : undefined,
         });
         if (!allUpsert.ok) {
           throw new OccConflictError(
@@ -1808,6 +3089,8 @@ export async function ingestVhpCloudPayload(
           dryRun: false,
           meetingId,
           pnlChanged,
+          dailyInventoryPosted,
+          posAuditMutated,
           replacedMeetings,
           streamsApplied,
           counts,

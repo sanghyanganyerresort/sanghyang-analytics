@@ -67,15 +67,26 @@ CASE_TYPE_SAFETY_NOTES: dict[str, str] = {
     ),
 }
 
-# Prosedur laporan baca-saja non-read-* yang telah diaudit penuh dari biner r-code OpenEdge 10.2B
-# (seluruh tabel DB berflag NO-LOCK 0x300 / after5=0x0, 0 blok transaksi, 0 opcode DELETE/ASSIGN,
-# 0 subcall, 0 INPUT TEMP-TABLE) dan ditegakkan identik di Python serta Java.
-EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset({
-    "stock-inlistbl.p",
-    "stock-outlist-btn-gobl.p",
-    "stock-translist-btn-gobl.p",
-    "dump-gl-acctbl.p",
-})
+# Prosedur laporan & dump master baca-saja non-read-* yang telah diaudit penuh dari biner r-code OpenEdge 10.2B
+# (seluruh tabel DB berflag NO-LOCK 0x300 / buffer baca, 0 blok transaksi, 0 opcode DELETE/ASSIGN,
+# 0 subcall tulis, 0 INPUT TEMP-TABLE, tanpa loose override .r) dan ditegakkan identik di Python serta Java.
+# CATATAN PENTING: load-h-artikel1bl.p DILARANG KERAS masuk allowlist karena loose override BL/load-h-artikel1bl.r
+# memiliki 1 blok transaksi dengan opcode DELETE.
+EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset(
+    {
+        "stock-inlistbl.p",
+        "stock-outlist-btn-gobl.p",
+        "stock-translist-btn-gobl.p",
+        "dump-gl-acctbl.p",
+        "dump-l-lagerbl.p",
+        "dump-l-untergrupbl.p",
+        "dump-h-artikelbl.p",
+        "dump-wgrpdepbl.p",
+        "dump-h-rezeptbl.p",
+        "dump-h-rezlinbl.p",
+        "prepare-recipe-listbl.p",
+    }
+)
 
 EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
     "stock-inlistbl.p": {
@@ -207,6 +218,145 @@ EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
                 {"name": "debit", "type": "DECIMAL", "extent": 12},
                 {"name": "credit", "type": "DECIMAL", "extent": 12},
             ]
+        },
+    },
+    "dump-l-lagerbl.p": {
+        "domain": "Inventory & Purchasing",
+        "sync_target": "inv_stores",
+        "params": [
+            {"name": "t-l-lager", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-lager"},
+        ],
+        "tt_columns": {
+            "t-l-lager": [
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "lager-nr", "type": "INTEGER", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+            ]
+        },
+    },
+    "dump-l-untergrupbl.p": {
+        "domain": "Inventory & Purchasing",
+        "sync_target": "inv_articles",
+        "params": [
+            {"name": "t-l-untergrup", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-untergrup"},
+        ],
+        "tt_columns": {
+            "t-l-untergrup": [
+                {"name": "zwkum", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "fibukonto", "type": "CHARACTER", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+            ]
+        },
+    },
+    "dump-h-artikelbl.p": {
+        "domain": "POS & Outlet",
+        "sync_target": "pos_articles",
+        "params": [
+            {"name": "t-h-artikel", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "h-artikel"},
+        ],
+        "tt_columns": {
+            "t-h-artikel": [
+                {"name": "departement", "type": "INTEGER", "extent": 0},
+                {"name": "artnr", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "zwkum", "type": "INTEGER", "extent": 0},
+                {"name": "endkum", "type": "INTEGER", "extent": 0},
+                {"name": "epreis1", "type": "DECIMAL", "extent": 0},
+                {"name": "artart", "type": "INTEGER", "extent": 0},
+                {"name": "autosaldo", "type": "LOGICAL", "extent": 0},
+                {"name": "bezaendern", "type": "LOGICAL", "extent": 0},
+                {"name": "mwst-code", "type": "INTEGER", "extent": 0},
+                {"name": "prozent", "type": "DECIMAL", "extent": 0},
+                {"name": "epreis2", "type": "DECIMAL", "extent": 0},
+                {"name": "lagernr", "type": "INTEGER", "extent": 0},
+                {"name": "abbuchung", "type": "INTEGER", "extent": 0},
+                {"name": "bondruckernr", "type": "INTEGER", "extent": 4},
+                {"name": "aenderwunsch", "type": "LOGICAL", "extent": 0},
+                {"name": "artnrfront", "type": "INTEGER", "extent": 0},
+                {"name": "artnrlager", "type": "INTEGER", "extent": 0},
+                {"name": "artnrrezept", "type": "INTEGER", "extent": 0},
+                {"name": "gang", "type": "INTEGER", "extent": 0},
+                {"name": "service-code", "type": "INTEGER", "extent": 0},
+                {"name": "activeflag", "type": "LOGICAL", "extent": 0},
+                {"name": "s-gueltig", "type": "DATE", "extent": 0},
+                {"name": "e-gueltig", "type": "DATE", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+            ]
+        },
+    },
+    "dump-wgrpdepbl.p": {
+        "domain": "POS & Outlet",
+        "sync_target": "pos_articles",
+        "params": [
+            {"name": "t-wgrpdep", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "wgrpdep"},
+        ],
+        "tt_columns": {
+            "t-wgrpdep": [
+                {"name": "zknr", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "fibukonto", "type": "CHARACTER", "extent": 0},
+                {"name": "departement", "type": "INTEGER", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+            ]
+        },
+    },
+    "dump-h-rezeptbl.p": {
+        "domain": "POS & Outlet",
+        "sync_target": "pos_recipes",
+        "params": [
+            {"name": "t-h-rezept", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "h-rezept"},
+        ],
+        "tt_columns": {
+            "t-h-rezept": [
+                {"name": "artnrrezept", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "kategorie", "type": "INTEGER", "extent": 0},
+                {"name": "datumanlage", "type": "DATE", "extent": 0},
+                {"name": "datummod", "type": "DATE", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+                {"name": "portion", "type": "INTEGER", "extent": 0},
+            ]
+        },
+    },
+    "dump-h-rezlinbl.p": {
+        "domain": "POS & Outlet",
+        "sync_target": "pos_recipes",
+        "params": [
+            {"name": "t-h-rezlin", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "h-rezlin"},
+        ],
+        "tt_columns": {
+            "t-h-rezlin": [
+                {"name": "artnrrezept", "type": "INTEGER", "extent": 0},
+                {"name": "artnrlager", "type": "INTEGER", "extent": 0},
+                {"name": "menge", "type": "DECIMAL", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+                {"name": "recipe-flag", "type": "LOGICAL", "extent": 0},
+                {"name": "lostfact", "type": "DECIMAL", "extent": 0},
+            ]
+        },
+    },
+    "prepare-recipe-listbl.p": {
+        "domain": "POS & Outlet",
+        "sync_target": "pos_recipes",
+        "params": [
+            {"name": "cost-list", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "cost-list"},
+            {"name": "t-h-rezept", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "h-rezept"},
+        ],
+        "tt_columns": {
+            "cost-list": [
+                {"name": "artnrrezept", "type": "INTEGER", "extent": 0},
+                {"name": "cost", "type": "DECIMAL", "extent": 0},
+            ],
+            "t-h-rezept": [
+                {"name": "artnrrezept", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "kategorie", "type": "INTEGER", "extent": 0},
+                {"name": "datumanlage", "type": "DATE", "extent": 0},
+                {"name": "datummod", "type": "DATE", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+                {"name": "portion", "type": "INTEGER", "extent": 0},
+            ],
         },
     },
 }
@@ -554,9 +704,13 @@ def audit_rcode_readonly_safety(blob: bytes) -> dict[str, Any]:
 
     vhp_idx = blob.find(b"vhp\x00")
     if vhp_idx != -1 and txs > vhp_idx:
+        # Deteksi dinamis 4-byte DB CRC dari referensi tabel pertama (vhp_idx + 114) agar
+        # r-code patch lepas (.r) maupun prosedur dengan CRC skema berbeda tetap diaudit penuh.
+        dyn_crc = blob[vhp_idx + 114 : vhp_idx + 118] if vhp_idx + 118 <= txs else b""
+        db_crc = dyn_crc if len(dyn_crc) == 4 and dyn_crc != b"\x00\x00\x00\x00" else b"\xa1\x4f\xef\x52"
         pos = vhp_idx
         while True:
-            idx = blob.find(b"\xa1\x4f\xef\x52", pos, txs)
+            idx = blob.find(db_crc, pos, txs)
             if idx == -1:
                 break
             if idx >= vhp_idx + 36 and idx + 28 <= txs:

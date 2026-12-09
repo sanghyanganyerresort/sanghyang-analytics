@@ -263,6 +263,104 @@ export const pnlStreamSchema = z.object({
     .optional(),
 });
 
+/** Stream katalog Master Barang VHP (`l-artikel` + `l-untergrup` + `l-lager` + `l-hauptgrp`, 100% bebas PII). */
+export const inventoryMasterStoreSchema = z.object({
+  store_no: z.string().min(1),
+  name: z.string().min(1),
+});
+
+export const inventoryMasterGroupSchema = z.object({
+  group_no: z.number().int(),
+  name: z.string().min(1),
+});
+
+export const inventoryMasterSubgroupSchema = z.object({
+  subgroup_no: z.number().int(),
+  name: z.string(),
+});
+
+export const inventoryMasterItemSchema = z.object({
+  item_code: z.string().min(1),
+  name: z.string().min(1),
+  main_group_no: z.number().int().optional().default(0),
+  subgroup_no: z.number().int().optional().default(0),
+  unit: z.string().nullable().optional().default(null),
+  delivery_unit: z.string().nullable().optional().default(null),
+  content: finiteNumber.optional().default(1),
+  delivery_factor: finiteNumber.nullable().optional(),
+  vk_preis: finiteNumber.optional().default(0),
+  ek_aktuell: finiteNumber.optional().default(0),
+  ek_letzter: finiteNumber.optional().default(0),
+  min_stock: finiteNumber.nullable().optional(),
+});
+
+export const inventoryMasterStreamSchema = z.object({
+  business_date: isoDateSchema.optional(),
+  cost_basis_param_1024: z.number().int().optional().default(0),
+  stores: z.array(inventoryMasterStoreSchema).optional().default([]),
+  main_groups: z.array(inventoryMasterGroupSchema).optional().default([]),
+  subgroups: z.array(inventoryMasterSubgroupSchema).optional().default([]),
+  items: z.array(inventoryMasterItemSchema),
+});
+
+/** Stream katalog Artikel POS & Resep VHP (`h-artikel` + `wgrpdep` + `h-rezept` + tuple `h-rezlin` + `prepare-recipe-list`). */
+export const posRecipeDepartmentSchema = z.object({
+  dept_no: z.number().int(),
+  name: z.string().min(1),
+});
+
+export const posRecipeSubgroupSchema = z.object({
+  dept_no: z.number().int(),
+  subgroup_no: z.number().int(),
+  name: z.string(),
+});
+
+export const posRecipeArticleSchema = z.object({
+  dept_no: z.number().int(),
+  art_no: z.number().int(),
+  name: z.string().min(1),
+  subgroup_no: z.number().int().optional().default(0),
+  main_group_no: z.number().int().optional().default(0),
+  unit_price: finiteNumber.optional().default(0),
+  art_type: z.number().int().optional().default(0),
+  recipe_no: z.number().int().optional().default(0),
+  stock_art_no: z.number().int().optional().default(0),
+  store_no: z.string().nullable().optional().default(null),
+  is_open_item: z.boolean().optional().default(false),
+  is_active: z.boolean().optional().default(true),
+});
+
+export const posRecipeHeaderSchema = z.object({
+  recipe_no: z.number().int(),
+  name: z.string().min(1),
+  category_no: z.number().int().optional().default(0),
+  portion: z.number().int().min(1).optional().default(1),
+  raw_portion: z.number().int().optional().default(1),
+  batch_cost_vhp: finiteNumber.optional().default(0),
+  unit_cost_vhp: finiteNumber.optional().default(0),
+  created_date: isoDateSchema.nullable().optional().default(null),
+  modified_date: isoDateSchema.nullable().optional().default(null),
+});
+
+/** Tuple ringkas `[recipe_no, component_code, qty, is_subrecipe (0|1|bool), lost_pct]`. */
+export const posRecipeLineTupleSchema = z.tuple([
+  z.number().int(),
+  z.union([z.string().min(1), z.number().int()]).transform((v) => String(v).trim()),
+  finiteNumber,
+  z.union([z.boolean(), z.number().int()]).transform((v) => Boolean(v)),
+  finiteNumber,
+]);
+
+export const posRecipesStreamSchema = z.object({
+  business_date: isoDateSchema.optional(),
+  cost_basis_param_1024: z.number().int().optional().default(0),
+  departments: z.array(posRecipeDepartmentSchema).optional().default([]),
+  pos_subgroups: z.array(posRecipeSubgroupSchema).optional().default([]),
+  pos_articles: z.array(posRecipeArticleSchema),
+  recipes: z.array(posRecipeHeaderSchema),
+  recipe_lines: z.array(posRecipeLineTupleSchema),
+});
+
 export const vhpCloudIngestPayloadSchema = z
   .object({
     source: z.literal("vhp_cloud_readonly"),
@@ -282,6 +380,8 @@ export const vhpCloudIngestPayloadSchema = z
       occupancy: occupancyStreamSchema.optional(),
       finance: financeStreamSchema.optional(),
       pnl: pnlStreamSchema.optional(),
+      inventory_master: inventoryMasterStreamSchema.optional(),
+      pos_recipes: posRecipesStreamSchema.optional(),
     }),
   })
   .superRefine((val, ctx) => {
@@ -299,7 +399,9 @@ export const vhpCloudIngestPayloadSchema = z
         val.streams.receiving ||
         val.streams.occupancy ||
         val.streams.finance ||
-        val.streams.pnl,
+        val.streams.pnl ||
+        val.streams.inventory_master ||
+        val.streams.pos_recipes,
     );
     if (!hasAnyStream) {
       ctx.addIssue({
@@ -319,6 +421,8 @@ export type FinanceStream = z.infer<typeof financeStreamSchema>;
 export type PnlStream = z.infer<typeof pnlStreamSchema>;
 export type PnlEntryInput = z.infer<typeof pnlEntrySchema>;
 export type PnlMonthStatusInput = z.infer<typeof pnlMonthStatusSchema>;
+export type InventoryMasterStream = z.infer<typeof inventoryMasterStreamSchema>;
+export type PosRecipesStream = z.infer<typeof posRecipesStreamSchema>;
 export type VhpCloudIngestPayload = z.infer<typeof vhpCloudIngestPayloadSchema>;
 export type VhpCloudIngestPayloadInput = z.input<typeof vhpCloudIngestPayloadSchema>;
 
@@ -404,6 +508,161 @@ export function computeOperationalContentHash(payload: VhpCloudIngestPayload): s
   };
   if (!op.fo_turnover && !op.pos_journal && !op.fo_journal && !op.receiving) return null;
   return crypto.createHash("sha256").update(JSON.stringify(op)).digest("hex");
+}
+
+/**
+ * Memformat angka ke jumlah desimal tetap dengan pembulatan desimal exact `ROUND_HALF_UP`
+ * agar identik bit-per-bit dengan `_format_fixed_n` (`Decimal(..., ROUND_HALF_UP)`) di worker Python.
+ */
+function formatFixed(value: number | null | undefined, digits: number): string {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num === 0) return (0).toFixed(digits);
+  const neg = num < 0;
+  const raw = String(Math.abs(num)).toLowerCase();
+
+  let mantissa = raw;
+  let exp = 0;
+  const eIdx = raw.indexOf("e");
+  if (eIdx !== -1) {
+    mantissa = raw.slice(0, eIdx);
+    exp = Number.parseInt(raw.slice(eIdx + 1), 10);
+  }
+  const dotIdx = mantissa.indexOf(".");
+  const rawDigits = dotIdx === -1 ? mantissa : mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1);
+  const fracLenOrig = dotIdx === -1 ? 0 : mantissa.length - dotIdx - 1;
+  // Nilai = rawDigits * 10^(exp - fracLenOrig). Kita butuh skala 10^digits -> geser sebesar (exp - fracLenOrig + digits).
+  const shift = exp - fracLenOrig + digits;
+
+  let scaled: bigint;
+  if (shift >= 0) {
+    scaled = BigInt(rawDigits + "0".repeat(shift));
+  } else {
+    const drop = -shift;
+    if (drop > rawDigits.length) {
+      scaled = 0n;
+    } else {
+      const keepStr = rawDigits.slice(0, rawDigits.length - drop) || "0";
+      const roundDigit = rawDigits[rawDigits.length - drop];
+      scaled = BigInt(keepStr) + (roundDigit >= "5" ? 1n : 0n);
+    }
+  }
+
+  if (scaled === 0n) return (0).toFixed(digits);
+  const s = scaled.toString();
+  if (digits <= 0) return (neg ? "-" : "") + s;
+  const padded = s.length <= digits ? "0".repeat(digits - s.length + 1) + s : s;
+  const splitAt = padded.length - digits;
+  return `${neg ? "-" : ""}${padded.slice(0, splitAt)}.${padded.slice(splitAt)}`;
+}
+
+function compareCodepoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Hash SHA-256 deterministik atas stream `inventory_master` (mengabaikan `business_date`),
+ * identik 1:1 dengan `_compute_inventory_master_hash` di worker Python untuk skip-on-unchanged.
+ */
+export function computeInventoryMasterHash(stream: InventoryMasterStream): string {
+  const stores = [...stream.stores]
+    .sort((a, b) => compareCodepoint(a.store_no, b.store_no))
+    .map((s) => `${s.store_no}:${s.name}`)
+    .join(",");
+  const groups = [...stream.main_groups]
+    .sort((a, b) => a.group_no - b.group_no)
+    .map((g) => `${g.group_no}:${g.name}`)
+    .join(",");
+  const subs = [...stream.subgroups]
+    .sort((a, b) => a.subgroup_no - b.subgroup_no)
+    .map((s) => `${s.subgroup_no}:${s.name}`)
+    .join(",");
+  const items = [...stream.items]
+    .sort((a, b) => compareCodepoint(a.item_code, b.item_code))
+    .map((it) =>
+      [
+        it.item_code,
+        it.name,
+        it.main_group_no,
+        it.subgroup_no,
+        it.unit ?? "",
+        it.delivery_unit ?? "",
+        formatFixed(it.content, 4),
+        formatFixed(it.vk_preis, 6),
+        formatFixed(it.ek_aktuell, 6),
+        formatFixed(it.ek_letzter, 6),
+      ].join("|"),
+    )
+    .join("\n");
+  const canonical = `im_v1|${stream.cost_basis_param_1024}|${stores}|${groups}|${subs}\n${items}`;
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+/**
+ * Hash SHA-256 deterministik atas stream `pos_recipes` (mengabaikan `business_date`),
+ * identik 1:1 dengan `_compute_pos_recipes_hash` di worker Python untuk skip-on-unchanged.
+ */
+export function computePosRecipesHash(stream: PosRecipesStream): string {
+  const depts = [...stream.departments]
+    .sort((a, b) => a.dept_no - b.dept_no)
+    .map((d) => `${d.dept_no}:${d.name}`)
+    .join(",");
+  const subs = [...stream.pos_subgroups]
+    .sort((a, b) => a.dept_no - b.dept_no || a.subgroup_no - b.subgroup_no)
+    .map((s) => `${s.dept_no}:${s.subgroup_no}:${s.name}`)
+    .join(",");
+  const arts = [...stream.pos_articles]
+    .sort((a, b) => a.dept_no - b.dept_no || a.art_no - b.art_no)
+    .map((a) =>
+      [
+        a.dept_no,
+        a.art_no,
+        a.name,
+        a.subgroup_no,
+        a.main_group_no,
+        formatFixed(a.unit_price, 2),
+        a.art_type,
+        a.recipe_no,
+        a.stock_art_no,
+        a.store_no ?? "",
+        a.is_open_item ? 1 : 0,
+        a.is_active ? 1 : 0,
+      ].join("|"),
+    )
+    .join("\n");
+  const recs = [...stream.recipes]
+    .sort((a, b) => a.recipe_no - b.recipe_no)
+    .map((r) =>
+      [
+        r.recipe_no,
+        r.name,
+        r.category_no,
+        r.portion,
+        r.raw_portion,
+        formatFixed(r.batch_cost_vhp, 6),
+        formatFixed(r.unit_cost_vhp, 6),
+      ].join("|"),
+    )
+    .join("\n");
+  const lines = stream.recipe_lines
+    .map((ln) => ({
+      rno: ln[0],
+      comp: ln[1],
+      isSub: ln[3] ? 1 : 0,
+      qty: formatFixed(ln[2], 6),
+      lost: formatFixed(ln[4], 4),
+    }))
+    .sort(
+      (a, b) =>
+        a.rno - b.rno ||
+        compareCodepoint(a.comp, b.comp) ||
+        a.isSub - b.isSub ||
+        compareCodepoint(a.qty, b.qty) ||
+        compareCodepoint(a.lost, b.lost),
+    )
+    .map((ln) => `${ln.rno}|${ln.comp}|${ln.qty}|${ln.isSub}|${ln.lost}`)
+    .join("\n");
+  const canonical = `pr_v1|${stream.cost_basis_param_1024}|${depts}|${subs}\n${arts}\n--\n${recs}\n--\n${lines}`;
+  return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 
 /** Mendeteksi galat PostgreSQL 42P01 (tabel vhp_cloud_sync_state belum ada sebelum migrasi 0103). */

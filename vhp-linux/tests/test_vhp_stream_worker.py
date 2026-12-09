@@ -1376,3 +1376,249 @@ def test_sanitize_receiving_forwards_normalized_store_no_and_merge_inherits_live
     assert merged["items"][0]["qty_is_physical"] is True
     assert merged["items"][0]["qty"] == 5.0
 
+
+def test_fetch_cloud_inventory_master_and_pos_recipes_unit_and_batch_cost(tmp_path: Path) -> None:
+    """fetch_cloud_inventory_master & fetch_cloud_pos_recipes menormalkan gudang 10, tuple resep, dan unit_cost = batch/portion."""
+    from vhp_linux.cloud_client import fetch_cloud_inventory_master, fetch_cloud_pos_recipes
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db, init_schema
+
+    settings = load_settings(data_dir=tmp_path / "data")
+    conn = connect_db(settings.db_path)
+    init_schema(conn)
+    try:
+        fake_w1 = {
+            "today": {"to-day": "2026-12-09"},
+            "htp1024": {"t-htparam": [{"paramnr": 1024, "finteger": 0}]},
+            "l_lager": {
+                "t-l-lager": [
+                    {"lager-nr": 1, "bezeich": "GENERAL STORE (ANYER)"},
+                    {"lager-nr": 10, "bezeich": "ENGINEERING STORE"},
+                    {"lager-nr": 29, "bezeich": "SUNSET GRILL STORE"},
+                ]
+            },
+            "l_untergrup": {"t-l-untergrup": [{"zwkum": 100, "bezeich": "POULTRY"}]},
+            "hgrp_1": {"t-l-hauptgrp": [{"endkum": 1, "bezeich": "FOOD"}]},
+            "l_artikel": {
+                "t-l-artikel": [
+                    {
+                        "artnr": 1100001,
+                        "bezeich": "Ayam",
+                        "endkum": 1,
+                        "zwkum": 100,
+                        "masseinheit": "Kg",
+                        "traubensorte": "Kg",
+                        "inhalt": 1000,
+                        "lief-einheit": 1,
+                        "vk-preis": 34789.93,
+                        "ek-aktuell": 34500,
+                        "ek-letzter": 34000,
+                        "min-bestand": 5,
+                    }
+                ]
+            },
+            "dpt_4": {"t-hoteldpt": [{"num": 4, "depart": "Sunset Grill"}]},
+            "wgrpdep": {"t-wgrpdep": [{"departement": 4, "zknr": 35, "bezeich": "PASTA & PIZZA"}]},
+            "h_artikel": {
+                "t-h-artikel": [
+                    {
+                        "departement": 4,
+                        "artnr": 1446,
+                        "bezeich": "Pizza Ayam Geprek",
+                        "zwkum": 35,
+                        "endkum": 1,
+                        "epreis1": 75000,
+                        "artart": 0,
+                        "artnrrezept": 103082,
+                        "artnrlager": 0,
+                        "lagernr": 0,
+                        "bezaendern": False,
+                        "activeflag": True,
+                    }
+                ]
+            },
+            "h_rezept": {
+                "t-h-rezept": [
+                    {"artnrrezept": 106757, "bezeich": "NASI AYAM TALIWANG", "kategorie": 106, "portion": 4},
+                    {"artnrrezept": 103082, "bezeich": "PIZZA AYAM GEPREK", "kategorie": 103, "portion": 0},
+                ]
+            },
+            "h_rezlin": {
+                "t-h-rezlin": [
+                    {"artnrrezept": 106757, "artnrlager": 1100001, "menge": 800, "recipe-flag": False, "lostfact": 0}
+                ]
+            },
+            "prep_recipe": {
+                "cost-list": [
+                    {"artnrrezept": 106757, "cost": 66381.44},
+                    {"artnrrezept": 103082, "cost": 19258.83},
+                ]
+            },
+        }
+        with (
+            patch("vhp_linux.cloud_client._require_cloud_live_prerequisites"),
+            patch("vhp_linux.cloud_client._ensure_cloud_operator_verified", return_value={"operator_verified": {"userinit": "99"}}),
+            patch("vhp_linux.cloud_client._call_cloud_readonly_batch", return_value=fake_w1),
+        ):
+            im = fetch_cloud_inventory_master(conn, settings)
+            assert [s["store_no"] for s in im["stores"]] == ["01", "10", "29"]
+            assert im["items"][0]["item_code"] == "1100001"
+            assert im["items"][0]["content"] == 1000.0
+
+            pr = fetch_cloud_pos_recipes(conn, settings)
+            by_rno = {r["recipe_no"]: r for r in pr["recipes"]}
+            assert by_rno[106757]["portion"] == 4
+            assert by_rno[106757]["unit_cost_vhp"] == pytest.approx(66381.44 / 4, abs=1e-4)
+            # portion=0 wajib di-clamp menjadi 1 agar tidak membagi nol
+            assert by_rno[103082]["portion"] == 1
+            assert by_rno[103082]["unit_cost_vhp"] == pytest.approx(19258.83, abs=1e-4)
+            assert pr["recipe_lines"] == [[106757, "1100001", 800.0, 0, 0.0]]
+    finally:
+        conn.close()
+
+
+def test_worker_catalog_streams_separate_posts_and_sha256_skip(tmp_path: Path) -> None:
+    """inventory-master & pos-recipes dikirim lewat POST terpisah (di bawah 4,5 MB) & dilewati saat SHA-256 sama."""
+    worker = _load_worker_module()
+
+    sample_im = {
+        "business_date": "2026-12-09",
+        "cost_basis_param_1024": 0,
+        "stores": [{"store_no": "10", "name": "ENGINEERING STORE"}],
+        "main_groups": [{"group_no": 1, "name": "FOOD"}],
+        "subgroups": [{"subgroup_no": 100, "name": "POULTRY"}],
+        "items": [
+            {
+                "item_code": "1100001",
+                "name": "Ayam",
+                "main_group_no": 1,
+                "subgroup_no": 100,
+                "unit": "Kg",
+                "delivery_unit": "Kg",
+                "content": 1000,
+                "vk_preis": 34789.93,
+                "ek_aktuell": 34500,
+                "ek_letzter": 34000,
+            }
+        ],
+    }
+    sample_pr = {
+        "business_date": "2026-12-09",
+        "cost_basis_param_1024": 0,
+        "departments": [{"dept_no": 4, "name": "Sunset Grill"}],
+        "pos_subgroups": [{"dept_no": 4, "subgroup_no": 35, "name": "PASTA & PIZZA"}],
+        "pos_articles": [
+            {
+                "dept_no": 4,
+                "art_no": 1446,
+                "name": "Pizza Ayam Geprek",
+                "subgroup_no": 35,
+                "main_group_no": 1,
+                "unit_price": 75000,
+                "art_type": 0,
+                "recipe_no": 103082,
+                "stock_art_no": 0,
+                "store_no": None,
+                "is_open_item": False,
+                "is_active": True,
+            }
+        ],
+        "recipes": [
+            {
+                "recipe_no": 103082,
+                "name": "PIZZA AYAM GEPREK",
+                "category_no": 103,
+                "portion": 1,
+                "raw_portion": 1,
+                "batch_cost_vhp": 19258.83,
+                "unit_cost_vhp": 19258.83,
+                "created_date": None,
+                "modified_date": None,
+            }
+        ],
+        "recipe_lines": [[103082, "1100001", 100.0, 0, 0.0]],
+    }
+
+    im_hash = worker._compute_stream_payload_hash("inventory-master", worker._sanitize_inventory_master(sample_im))
+    # Hash mengabaikan business_date
+    im_hash_next_day = worker._compute_stream_payload_hash(
+        "inventory-master", worker._sanitize_inventory_master({**sample_im, "business_date": "2026-12-10"})
+    )
+    assert im_hash == im_hash_next_day
+
+    posted_payloads: list[dict[str, Any]] = []
+
+    def fake_http(*, url: str, method: str, bearer_secret: str, payload: dict[str, Any] | None = None, **kwargs: Any):
+        if method == "GET":
+            return (
+                200,
+                {
+                    "ok": True,
+                    "version": 10,
+                    "streams": {
+                        # inventory-master status ok + hash sama -> WAJIB di-skip;
+                        # pos-recipes status partial (mis. pra-0113) meski hash sama -> TIDAK BOLEH di-skip!
+                        "inventory-master": {"status": "ok", "summary": {"stream_hash": im_hash}},
+                        "pos-recipes": {
+                            "status": "partial",
+                            "summary": {
+                                "stream_hash": worker._compute_stream_payload_hash(
+                                    "pos-recipes", worker._sanitize_pos_recipes(sample_pr)
+                                )
+                            },
+                        },
+                    },
+                },
+            )
+        assert payload is not None
+        posted_payloads.append(payload)
+        return 200, {"ok": True, "version": 11}
+
+    # Uji juga invarian urutan recipe_lines ketika dua baris punya (recipe_no, component_code, is_subrecipe) sama
+    dup_pr_a = {
+        **sample_pr,
+        "recipe_lines": [[103082, "1100001", 200.0, 0, 5.0], [103082, "1100001", 100.0, 0, 0.0]],
+    }
+    dup_pr_b = {
+        **sample_pr,
+        "recipe_lines": [[103082, "1100001", 100.0, 0, 0.0], [103082, "1100001", 200.0, 0, 5.0]],
+    }
+    assert worker._compute_pos_recipes_hash(dup_pr_a) == worker._compute_pos_recipes_hash(dup_pr_b)
+
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    fake_conn = connect_db(fake_settings.db_path)
+    fake_conn.close()
+
+    args = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "inventory-master,pos-recipes",
+            "--smart-incremental",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-09", "2026-12-01", "2026-12-08")),
+        patch.object(worker, "fetch_cloud_inventory_master", return_value=sample_im),
+        patch.object(worker, "fetch_cloud_pos_recipes", return_value=sample_pr),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        results = worker.run_sync_cycle(args)
+
+    assert len(results) == 2
+    assert results[0]["streams"] == ["inventory_master"]
+    assert results[0]["push_status"] == "skipped_unchanged_sha256"
+    assert results[1]["streams"] == ["pos_recipes"]
+    assert results[1]["http_status"] == 200
+    assert len(posted_payloads) == 1
+    assert list(posted_payloads[0]["streams"].keys()) == ["pos_recipes"]
+    assert posted_payloads[0]["expected_version"] == 10
+
+

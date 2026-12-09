@@ -193,6 +193,46 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/knowledge-graph");
   });
 
+  it("menginvalidasi forVhpDailyInventoryMutation & /data-sheets saat dailyInventoryPosted > 0, catalog stream, atau posAuditMutated tanpa mutasi weekly_*", async () => {
+    const propId = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
+    for (const variant of [
+      { dailyInventoryPosted: 12, posAuditMutated: false, streamsApplied: ["receiving"] },
+      { dailyInventoryPosted: 0, posAuditMutated: true, streamsApplied: ["pos-journal"] },
+      { dailyInventoryPosted: 0, posAuditMutated: false, streamsApplied: ["inventory-master"] },
+    ]) {
+      vi.clearAllMocks();
+      mocks.ingestVhpCloudPayload.mockResolvedValue({
+        ok: true,
+        status: 200,
+        propertyId: propId,
+        source: "vhp_cloud_readonly",
+        version: 6,
+        contentHash: "inv-change",
+        dryRun: false,
+        idempotentHit: false,
+        meetingId: null,
+        dailyInventoryPosted: variant.dailyInventoryPosted,
+        posAuditMutated: variant.posAuditMutated,
+        replacedMeetings: 0,
+        streamsApplied: variant.streamsApplied,
+        counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+        warnings: [],
+      });
+
+      const res = await POST(
+        new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+          method: "POST",
+          headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+          body: JSON.stringify(VALID_PAYLOAD),
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId));
+      expect(mocks.revalidatePath).toHaveBeenCalledWith("/data-sheets");
+      expect(mocks.revalidatePath).toHaveBeenCalledWith("/knowledge-graph");
+    }
+  });
+
   it("mengembalikan HTTP 422 pada payload tidak valid (termasuk pelanggaran PII pii_masked=false)", async () => {
     const res = await POST(
       new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {

@@ -390,11 +390,12 @@ export function resolveReceivingDateTo(
   return null;
 }
 
-/** Pemetaan baku nomor gudang VHP (`l-lager.lager_nr`) ke kode divisi Daily Inventory (keputusan pemilik 8 Des 2026). */
+/** Pemetaan baku nomor gudang VHP (`l-lager.lager_nr`) ke kode divisi Daily Inventory (keputusan pemilik 8 Des 2026 + Gudang 10 Engineering dari dump-l-lagerbl.p). */
 const DEFAULT_VHP_STORE_TO_DAILY_STORE: Readonly<Record<string, WebStockStore>> = {
   "01": "main",
   "03": "kitchen",
   "05": "hk",
+  "10": "eng",
   "12": "admin",
   "13": "sales",
   "14": "security",

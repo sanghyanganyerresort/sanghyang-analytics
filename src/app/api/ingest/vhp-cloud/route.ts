@@ -145,17 +145,29 @@ export async function POST(request: NextRequest) {
   }
 
   // Hemat kuota ISR/Runtime Cache Vercel: lewati semua invalidasi saat dryRun atau idempotentHit (0 perubahan).
-  // Invalidasi penuh (14 tag + 6 rute) hanya bila data operasional weekly_* berubah (meetingId !== null);
-  // perubahan status/okupansi non-operasional cukup menyegarkan tag bedah sync-state + Knowledge Graph.
+  // Invalidasi penuh hanya bila data operasional weekly_* berubah (meetingId !== null);
+  // bila hanya Daily Inventory / Master Barang / Resep POS yang berubah (dailyInventoryPosted > 0 atau stream katalog),
+  // segarkan CACHE_TAGS.sheets + /data-sheets agar halaman stok tidak menampilkan cache basi.
   if (!result.dryRun && !result.idempotentHit) {
+    const touchedDailyInventory =
+      (result.dailyInventoryPosted ?? 0) > 0 ||
+      Boolean(result.posAuditMutated) ||
+      result.streamsApplied.includes("inventory-master") ||
+      result.streamsApplied.includes("pos-recipes");
     if (result.meetingId !== null || result.pnlChanged) {
       invalidateTags(INVALIDATION_GROUPS.forVhpMutation(result.propertyId));
       clearKnowledgeGraphGroundingMemo();
       revalidatePath("/");
+      revalidatePath("/data-sheets");
       revalidatePath("/riwayat");
       revalidatePath("/pengaturan");
       revalidatePath("/marketing");
       revalidatePath("/laporan-resort");
+      revalidatePath("/knowledge-graph");
+    } else if (touchedDailyInventory) {
+      invalidateTags(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(result.propertyId));
+      clearKnowledgeGraphGroundingMemo();
+      revalidatePath("/data-sheets");
       revalidatePath("/knowledge-graph");
     } else {
       invalidateTags(INVALIDATION_GROUPS.forVhpSyncStateOnly(result.propertyId));

@@ -11,6 +11,7 @@ export type StockMovementKind =
   | "transfer_in"
   | "out_sales"
   | "out_usage"
+  | "out_vhp"
   | "transfer_out";
 
 export interface HkStockItemSummary {
@@ -331,8 +332,10 @@ export interface WebStockItemInput {
   itemCode?: string;
   itemName: string;
   unit?: string | null;
+  content?: number | null;
   stockAwal: number;
   averagePrice: number | null;
+  lastPrice?: number | null;
   expectedVersion?: number | null;
   mode?: "create" | "update";
   changeNote?: string | null;
@@ -343,8 +346,10 @@ export interface ValidatedWebStockItem {
   itemCode: string;
   itemName: string;
   unit: string | null;
+  content?: number | null;
   stockAwal: number;
   averagePrice: number | null;
+  lastPrice?: number | null;
   expectedVersion: number | null;
   mode: "create" | "update";
   changeNote: string | null;
@@ -678,6 +683,32 @@ export function validateWebStockItem(
     averagePrice = p;
   }
 
+  let content: number | null | undefined = undefined;
+  if (input.content !== undefined) {
+    if (input.content === null || String(input.content).trim() === "") {
+      content = null;
+    } else {
+      const c = Number(input.content);
+      if (!Number.isFinite(c) || c <= 0) {
+        return { item: null, error: "Isi kemasan (content) harus berupa angka lebih dari 0." };
+      }
+      content = c;
+    }
+  }
+
+  let lastPrice: number | null | undefined = undefined;
+  if (input.lastPrice !== undefined) {
+    if (input.lastPrice === null || String(input.lastPrice).trim() === "") {
+      lastPrice = null;
+    } else {
+      const lp = Number(input.lastPrice);
+      if (!Number.isFinite(lp) || lp < 0) {
+        return { item: null, error: "Harga beli terakhir tidak boleh negatif." };
+      }
+      lastPrice = lp;
+    }
+  }
+
   const unit = String(input.unit ?? "").trim();
   const rawChangeNote = String(input.changeNote ?? "").trim();
   if (mode === "update" && rawChangeNote.length < 3) {
@@ -690,18 +721,22 @@ export function validateWebStockItem(
     return { item: null, error: "Catatan / alasan perubahan maksimal 300 karakter." };
   }
 
+  const validatedItem: ValidatedWebStockItem = {
+    periodMonth: input.periodMonth,
+    itemCode,
+    itemName,
+    unit: unit ? unit.slice(0, 32) : null,
+    stockAwal,
+    averagePrice,
+    expectedVersion,
+    mode,
+    changeNote: rawChangeNote || null,
+  };
+  if (content !== undefined) validatedItem.content = content;
+  if (lastPrice !== undefined) validatedItem.lastPrice = lastPrice;
+
   return {
-    item: {
-      periodMonth: input.periodMonth,
-      itemCode,
-      itemName,
-      unit: unit ? unit.slice(0, 32) : null,
-      stockAwal,
-      averagePrice,
-      expectedVersion,
-      mode,
-      changeNote: rawChangeNote || null,
-    },
+    item: validatedItem,
     error: null,
   };
 }

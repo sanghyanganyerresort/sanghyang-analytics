@@ -47,6 +47,42 @@ const hkActions = vi.hoisted(() => ({
 
 vi.mock("@/lib/actions/hk-stock", () => hkActions);
 
+const vhpInvActions = vi.hoisted(() => ({
+  searchVhpMasterItemsAction: vi.fn(async () => ({
+    ok: true,
+    data: {
+      schemaReady: true,
+      total: 1,
+      items: [
+        {
+          item_code: "1100001",
+          item_name: "Ayam",
+          main_group_no: 1,
+          main_group_name: "FOOD",
+          subgroup_no: 1100,
+          subgroup_name: "MEAT",
+          unit: "Kg",
+          delivery_unit: "Kg",
+          content: 1000,
+          delivery_factor: 1,
+          vk_preis: 34790,
+          ek_aktuell: 34500,
+          ek_letzter: 34500,
+          min_stock: null,
+          vhp_synced_at: null,
+        },
+      ],
+    },
+  })),
+  addItemFromVhpMasterAction: vi.fn(async () => ({
+    ok: true,
+    itemCode: "1100001",
+    message: "ok",
+  })),
+}));
+
+vi.mock("@/lib/actions/vhp-inventory", () => vhpInvActions);
+
 import { HkDailyInput } from "./hk-daily-input";
 import { WarningsBell } from "./warnings-bell";
 
@@ -1362,5 +1398,36 @@ describe("HkDailyInput & WarningsBell", () => {
     expect(histText).toContain("Terkunci (Cocok VHP)");
     expect(findElement(tHist, (el) => el.type === "button" && textOf(el).trim() === "Edit")).toBeNull();
     expect(findElement(tHist, (el) => el.type === "button" && textOf(el).trim() === "Hapus")).toBeNull();
+  });
+
+  it("menampilkan tombol Pilih dari Master Barang VHP di dalam formulir Tambah Barang", () => {
+    const renderView = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-09",
+        canEdit: true,
+      });
+    };
+
+    const t0 = renderView();
+    const addBtn = findElement(t0, (el) => el.type === "button" && textOf(el).includes("Tambah Barang"));
+    expect(addBtn).not.toBeNull();
+    (addBtn!.props.onClick as () => void)();
+
+    const tModal = renderView();
+    const modalText = textOf(tModal);
+    expect(modalText).toContain("Pilih dari Master Barang VHP");
+    expect(modalText).toContain("Sambungkan ke Nomor Artikel VHP");
   });
 });

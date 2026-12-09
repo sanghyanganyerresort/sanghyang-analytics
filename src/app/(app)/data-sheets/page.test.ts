@@ -79,6 +79,7 @@ vi.mock("./auto-open-web-months", () => ({ AutoOpenWebMonths: () => null }));
 vi.mock("./warnings-bell", () => ({ WarningsBell: () => null }));
 vi.mock("./hk-section", () => ({ HkSection: () => null }));
 vi.mock("./dml-section", () => ({ DmlSection: () => null }));
+vi.mock("./master-barang-section", () => ({ MasterBarangSection: () => null }));
 vi.mock("@/lib/engineering/queries", () => ({
   getEngAccess: async () => ({ schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false }),
   listJobs: async () => [],
@@ -88,6 +89,7 @@ import DataSheetsPage from "./page";
 import { AutoOpenWebMonths } from "./auto-open-web-months";
 import { DmlSection } from "./dml-section";
 import { HkSection } from "./hk-section";
+import { MasterBarangSection } from "./master-barang-section";
 import { SheetsDashboardTabs } from "./sheets-dashboard-tabs";
 import { SyncButton } from "./sync-button";
 
@@ -847,5 +849,33 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       .map((s) => String(s.props.children ?? ""))
       .join(" ");
     expect(triggerText).toContain("Main Kitchen");
+  });
+
+  it("mendukung ?tab=master dan menampilkan tab Master Barang di sebelah DML", async () => {
+    const masterPageTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "master" }) });
+    const [masterTabs] = findElements(masterPageTree, (el) => el.type === SheetsDashboardTabs);
+    expect(masterTabs).toBeDefined();
+    expect(masterTabs.key).toBe("master");
+    expect(masterTabs.props.allowMasterCatalog).toBe(true);
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const tabTree = SheetsDashboardTabs({
+      initialTab: "master",
+      allowHk: true,
+      allowDml: true,
+      allowMasterCatalog: true,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+    });
+    expect(findElements(tabTree, (el) => el.type === MasterBarangSection)).toHaveLength(1);
+    const masterBtn = findElements(tabTree, (el) => el.type === "button" && el.props.children === "Master Barang")[0];
+    expect(masterBtn).toBeDefined();
+    expect(masterBtn.props["aria-pressed"]).toBe(true);
   });
 });

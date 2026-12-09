@@ -99,4 +99,23 @@ describe("hkLedger", () => {
     expect(l.outValue).toBe(3000);
     expect(l.closingValue).toBe(8000);
   });
+
+  it("tidak menghitung ganda keluar manual (out_sales) yang sudah direkonsiliasi terhadap OUT POS VHP (out_vhp)", () => {
+    const decItems = [item("2026-12", "A", 10, 1000)];
+    const decMoves: HkMovementRow[] = [
+      { ...mv("2026-12-08", "A", null, 2.5, "POS Sunset Grill"), id: "vhp-out-1", movement_kind: "out_vhp" },
+      {
+        ...mv("2026-12-08", "A", null, 2.5, "Sunset Grill"),
+        id: "man-out-1",
+        movement_kind: "out_sales",
+        reconciled_by_movement_id: "vhp-out-1",
+      },
+    ];
+    const l = hkLedger(decItems, decMoves, "2026-12-01", "2026-12-08");
+    const a = l.items.find((i) => i.itemCode === "A")!;
+    expect(a.qtyOut).toBe(2.5);
+    expect(a.closing).toBe(7.5);
+    expect(l.outValue).toBe(2500);
+    expect(l.closingValue).toBe(7500);
+  });
 });

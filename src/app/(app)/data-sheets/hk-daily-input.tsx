@@ -15,6 +15,7 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
+  Package,
   Pencil,
   Plus,
   RefreshCw,
@@ -37,6 +38,8 @@ import {
   updateHkMovement,
   updateOrCancelWebStockTransfer,
 } from "@/lib/actions/hk-stock";
+import { addItemFromVhpMasterAction, searchVhpMasterItemsAction } from "@/lib/actions/vhp-inventory";
+import type { VhpMasterItemRow } from "@/lib/sheets/vhp-master-queries";
 import { formatDateID } from "@/lib/format-date";
 import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
@@ -167,6 +170,8 @@ interface ItemEditorState {
   deleteExpanded: boolean;
   deleteReason: string;
   deleteHasMovements: number | null;
+  fromVhpMaster?: boolean;
+  masterContent?: number;
 }
 
 function createEmptyAddItem(): ItemEditorState {
@@ -323,6 +328,15 @@ export function HkDailyInput({
   // Modal tambah barang baru / edit per-baris (klik ikon pensil)
   const [itemEditor, setItemEditor] = useState<ItemEditorState | null>(null);
   const [itemModalError, setItemModalError] = useState<string | null>(null);
+  // Pemilih Master Barang VHP di dalam formulir Tambah Barang
+  const [masterPickerOpen, setMasterPickerOpen] = useState<boolean>(false);
+  const [masterQuery, setMasterQuery] = useState<string>("");
+  const [masterGroup, setMasterGroup] = useState<string>("");
+  const [masterResults, setMasterResults] = useState<VhpMasterItemRow[]>([]);
+  const [masterTotal, setMasterTotal] = useState<number>(0);
+  const [masterLoaded, setMasterLoaded] = useState<boolean>(false);
+  const [masterError, setMasterError] = useState<string | null>(null);
+  const [masterLoading, setMasterLoading] = useState<boolean>(false);
 
   // Modal log audit permanen
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
@@ -396,7 +410,7 @@ export function HkDailyInput({
     for (const m of movements) {
       if (m.movement_date !== movementDate) continue;
       const effIn = m.reconciled_by_movement_id ? 0 : (m.qty_in ?? 0);
-      const effOut = m.qty_out ?? 0;
+      const effOut = m.reconciled_by_movement_id ? 0 : (m.qty_out ?? 0);
       if (effIn === 0 && effOut === 0) continue;
       const cur = map.get(m.item_code) ?? { qtyIn: 0, qtyOut: 0 };
       cur.qtyIn += effIn;
@@ -663,7 +677,55 @@ export function HkDailyInput({
   function openAddItemModal() {
     if (isPeriodLocked || isFutureMonth) return;
     setItemModalError(null);
+    setMasterPickerOpen(false);
+    setMasterQuery("");
+    setMasterGroup("");
+    setMasterResults([]);
+    setMasterTotal(0);
+    setMasterLoaded(false);
+    setMasterError(null);
     setItemEditor(createEmptyAddItem());
+  }
+
+  async function runMasterSearch(nextQuery: string, nextGroup: string) {
+    setMasterLoading(true);
+    setMasterError(null);
+    try {
+      const res = await searchVhpMasterItemsAction({
+        query: nextQuery,
+        mainGroupNo: nextGroup ? Number(nextGroup) : null,
+        limit: 20,
+        offset: 0,
+      });
+      if (!res.ok) {
+        setMasterError(res.error);
+        setMasterResults([]);
+        setMasterTotal(0);
+      } else {
+        setMasterResults(res.data.items);
+        setMasterTotal(res.data.total);
+      }
+      setMasterLoaded(true);
+    } finally {
+      setMasterLoading(false);
+    }
+  }
+
+  function handlePickMasterItem(m: VhpMasterItemRow) {
+    setItemEditor((prev) =>
+      prev
+        ? {
+            ...prev,
+            itemCode: m.item_code,
+            itemName: m.item_name,
+            unit: m.unit ?? "",
+            averagePrice: "",
+            fromVhpMaster: true,
+            masterContent: m.content > 0 ? m.content : 1,
+          }
+        : prev,
+    );
+    setMasterPickerOpen(false);
   }
 
   function openEditItemModal(item: HkItemRow) {
@@ -1032,18 +1094,29 @@ export function HkDailyInput({
     }
 
     startTransition(async () => {
-      const res = await saveHkWebItem({
-        store,
-        periodMonth: activeMonth,
-        mode: itemEditor.mode,
-        itemCode: itemEditor.itemCode,
-        itemName: itemEditor.itemName,
-        unit: itemEditor.unit,
-        stockAwal: Number(itemEditor.stockAwal || 0),
-        averagePrice: itemEditor.averagePrice.trim() === "" ? null : Number(itemEditor.averagePrice),
-        expectedVersion: itemEditor.mode === "update" ? itemEditor.expectedVersion : null,
-        changeNote: itemEditor.changeNote.trim() || null,
-      });
+      const useVhpMasterAction =
+        itemEditor.mode === "create" && itemEditor.fromVhpMaster && itemEditor.averagePrice.trim() === "";
+      const res = useVhpMasterAction
+        ? await addItemFromVhpMasterAction({
+            store,
+            periodMonth: activeMonth,
+            itemCode: itemEditor.itemCode,
+            stockAwal: Number(itemEditor.stockAwal || 0),
+            priceSource: "none",
+            changeNote: itemEditor.changeNote.trim() || null,
+          })
+        : await saveHkWebItem({
+            store,
+            periodMonth: activeMonth,
+            mode: itemEditor.mode,
+            itemCode: itemEditor.itemCode,
+            itemName: itemEditor.itemName,
+            unit: itemEditor.unit,
+            stockAwal: Number(itemEditor.stockAwal || 0),
+            averagePrice: itemEditor.averagePrice.trim() === "" ? null : Number(itemEditor.averagePrice),
+            expectedVersion: itemEditor.mode === "update" ? itemEditor.expectedVersion : null,
+            changeNote: itemEditor.changeNote.trim() || null,
+          });
       if (res.ok) {
         setFeedback({ ok: res.message });
         setItemModalError(null);
@@ -2966,19 +3039,21 @@ export function HkDailyInput({
                     const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
                     const rowKey = m.id ?? `${m.movement_date}-${m.item_code}-${idx}`;
                     const isTransferMov = m.movement_kind === "transfer_in" || m.movement_kind === "transfer_out";
-                    const isVhpMov = m.movement_kind === "in_vhp";
+                    const isVhpMov = m.movement_kind === "in_vhp" || m.movement_kind === "out_vhp";
                     const isReconciledMov = Boolean(m.reconciled_by_movement_id);
                     const canDirectlyEdit = Boolean(m.id && canModifyRecords && !isTransferMov && !isVhpMov && !isReconciledMov);
                     const kindLabel =
                       m.movement_kind === "in_vhp"
                         ? "Receiving VHP"
-                        : m.movement_kind === "transfer_in"
-                          ? "Terima Transfer"
-                          : m.movement_kind === "transfer_out"
-                            ? "Kirim Transfer"
-                            : m.movement_kind === "in_manual"
-                              ? "Masuk Manual"
-                              : null;
+                        : m.movement_kind === "out_vhp"
+                          ? "Otomatis Kasir VHP"
+                          : m.movement_kind === "transfer_in"
+                            ? "Terima Transfer"
+                            : m.movement_kind === "transfer_out"
+                              ? "Kirim Transfer"
+                              : m.movement_kind === "in_manual"
+                                ? "Masuk Manual"
+                                : null;
                     return (
                       <div key={rowKey} className="space-y-2 py-3.5 text-base">
                         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3150,6 +3225,134 @@ export function HkDailyInput({
             )}
 
             <form onSubmit={handleSaveItem} className="space-y-4 p-6">
+              {itemEditor.mode === "create" && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
+                      <Package className="h-4 w-4 text-navy-800" aria-hidden />
+                      <span>
+                        {itemEditor.fromVhpMaster
+                          ? `Terhubung ke Master Barang VHP (${itemEditor.itemCode})`
+                          : "Sambungkan ke Nomor Artikel VHP"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {itemEditor.fromVhpMaster && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setItemEditor((prev) =>
+                              prev ? { ...prev, fromVhpMaster: false, masterContent: undefined } : prev,
+                            )
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          Lepas
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextOpen = !masterPickerOpen;
+                          setMasterPickerOpen(nextOpen);
+                          if (nextOpen && !masterLoaded) {
+                            void runMasterSearch(masterQuery, masterGroup);
+                          }
+                        }}
+                        className="rounded-lg bg-navy-800 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-navy-900"
+                      >
+                        {masterPickerOpen ? "Tutup Pencarian" : "Pilih dari Master Barang VHP"}
+                      </button>
+                    </div>
+                  </div>
+                  {itemEditor.fromVhpMaster && (
+                    <p className="mt-1.5 text-xs text-slate-600">
+                      {`Nomor artikel, nama, dan satuan mengikuti Master Barang VHP${itemEditor.masterContent && itemEditor.masterContent > 1 ? ` (isi kemasan ${itemEditor.masterContent.toLocaleString("id-ID")})` : ""}.`}
+                    </p>
+                  )}
+                  {masterPickerOpen && (
+                    <div className="mt-3 space-y-2.5 border-t border-slate-200 pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="search"
+                          value={masterQuery}
+                          onChange={(e) => setMasterQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void runMasterSearch(masterQuery, masterGroup);
+                            }
+                          }}
+                          placeholder="Ketik nama atau kode artikel VHP..."
+                          aria-label="Cari di Master Barang VHP"
+                          className="min-h-10 min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
+                        />
+                        <select
+                          value={masterGroup}
+                          onChange={(e) => {
+                            const nextG = e.target.value;
+                            setMasterGroup(nextG);
+                            void runMasterSearch(masterQuery, nextG);
+                          }}
+                          aria-label="Kelompok Master Barang VHP"
+                          className="min-h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-semibold text-slate-800"
+                        >
+                          <option value="">Semua Kelompok</option>
+                          <option value="1">Makanan</option>
+                          <option value="2">Minuman</option>
+                          <option value="3">Material</option>
+                          <option value="4">Engineering</option>
+                          <option value="5">Proyek</option>
+                          <option value="9">Aset Tetap</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={masterLoading}
+                          onClick={() => void runMasterSearch(masterQuery, masterGroup)}
+                          className="min-h-10 rounded-lg border border-navy-800 bg-white px-3.5 text-sm font-bold text-navy-800 hover:bg-navy-50 disabled:opacity-50"
+                        >
+                          {masterLoading ? "Mencari..." : "Cari"}
+                        </button>
+                      </div>
+                      {masterError && (
+                        <p className="text-xs font-semibold text-rose-700">{masterError}</p>
+                      )}
+                      {masterLoaded && !masterLoading && masterResults.length === 0 ? (
+                        <p className="rounded-lg border border-slate-200 bg-white p-3 text-center text-xs text-slate-600">
+                          {masterQuery || masterGroup
+                            ? "Barang tidak ditemukan di Master Barang VHP. Anda tetap bisa mengetik manual di bawah."
+                            : "Data Master Barang VHP belum terisi. Anda tetap bisa mengetik manual di bawah."}
+                        </p>
+                      ) : masterResults.length > 0 ? (
+                        <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                          {masterResults.map((m) => (
+                            <button
+                              key={m.item_code}
+                              type="button"
+                              onClick={() => handlePickMasterItem(m)}
+                              className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm transition hover:bg-blue-50"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-bold tabular-nums text-navy-900">{m.item_code}</span>
+                                <span className="ml-2 font-semibold text-slate-900">{m.item_name}</span>
+                              </div>
+                              <span className="shrink-0 text-xs font-semibold text-slate-600">
+                                {m.unit || "-"}
+                                {m.content > 1 ? ` · isi ${m.content.toLocaleString("id-ID")}` : ""}
+                              </span>
+                            </button>
+                          ))}
+                          {masterTotal > masterResults.length && (
+                            <p className="bg-slate-50 px-3 py-1.5 text-center text-xs text-slate-500">
+                              {`Menampilkan ${masterResults.length} dari ${masterTotal.toLocaleString("id-ID")} barang — ketik lebih rinci untuk mempersempit.`}
+                            </p>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="text-base font-bold text-slate-700 sm:col-span-2">
                   Nama Barang
@@ -3157,18 +3360,20 @@ export function HkDailyInput({
                     type="text"
                     required
                     minLength={2}
+                    readOnly={Boolean(itemEditor.fromVhpMaster)}
                     value={itemEditor.itemName}
                     onChange={(e) => setItemEditor({ ...itemEditor, itemName: e.target.value })}
                     placeholder="Contoh: Sabun Cair Kamar 500 ml"
-                    className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base font-medium"
+                    className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-base font-medium read-only:bg-slate-100 read-only:text-slate-700"
                   />
                 </label>
 
                 <label className="text-base font-bold text-slate-700">
-                  Kode Barang {itemEditor.mode === "create" ? "(opsional)" : "(terkunci)"}
+                  Kode Barang{" "}
+                  {itemEditor.mode === "update" || itemEditor.fromVhpMaster ? "(terkunci)" : "(opsional)"}
                   <input
                     type="text"
-                    disabled={itemEditor.mode === "update"}
+                    disabled={itemEditor.mode === "update" || Boolean(itemEditor.fromVhpMaster)}
                     value={itemEditor.itemCode}
                     onChange={(e) => setItemEditor({ ...itemEditor, itemCode: e.target.value })}
                     placeholder="Kosong = otomatis"

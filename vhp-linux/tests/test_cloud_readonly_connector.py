@@ -436,3 +436,90 @@ def test_pnl_jtype_inclusion_covers_fa_depreciation_and_activeflag_guard():
     assert _is_active_gl_record({}) is True
     assert _is_active_gl_record({"activeflag": 1}) is False
     assert _is_active_gl_record({"activeflag": 2}) is False
+
+
+def test_master_and_recipe_readonly_procedures_allowlist_and_load_h_artikel1_blocked(tmp_path: Path):
+    """7 prosedur dump/resep baru diizinkan di Python + Java; load-h-artikel1bl.p WAJIB ditolak keras."""
+    from vhp_linux.rea.bl_contracts import (
+        EXTRA_READONLY_PROCEDURE_SPECS,
+        EXTRA_VERIFIED_READONLY_PROCEDURES,
+        RCODE_MAGIC_V10,
+        audit_rcode_readonly_safety,
+        extract_rcode_contract,
+    )
+    from vhp_linux.rea.vhplib_graph import read_pl_toc_entries
+
+    new_procs = (
+        "dump-l-lagerbl.p",
+        "dump-l-untergrupbl.p",
+        "dump-h-artikelbl.p",
+        "dump-wgrpdepbl.p",
+        "dump-h-rezeptbl.p",
+        "dump-h-rezlinbl.p",
+        "prepare-recipe-listbl.p",
+    )
+    for proc in new_procs:
+        assert proc in EXTRA_VERIFIED_READONLY_PROCEDURES
+        assert proc in EXTRA_READONLY_PROCEDURE_SPECS
+        assert is_valid_readonly_proc_name(proc) is True
+
+    # load-h-artikel1bl.p memiliki loose override BL/load-h-artikel1bl.r dengan opcode DELETE -> DILARANG KERAS
+    assert "load-h-artikel1bl.p" not in EXTRA_VERIFIED_READONLY_PROCEDURES
+    assert is_valid_readonly_proc_name("load-h-artikel1bl.p") is False
+
+    settings = load_settings(
+        vhp_source_dir=WORKSPACE_ROOT,
+        data_dir=tmp_path / "data",
+        vhp_cloud_runtime_dir=tmp_path / "empty_runtime",
+        vhp_cloud_o4glrt_jar=tmp_path / "empty_runtime" / "o4glrt.jar",
+    )
+    for proc in new_procs:
+        ok_res = run_java_bridge(
+            settings,
+            {"action": "guard-check", "procedure": proc, "params": []},
+        )
+        assert ok_res["ok"] is True, f"Java guard menolak {proc}: {ok_res}"
+
+    blocked_res = run_java_bridge(
+        settings,
+        {"action": "guard-check", "procedure": "load-h-artikel1bl.p", "params": []},
+    )
+    assert blocked_res["ok"] is False
+    assert blocked_res["error_code"] == "FORBIDDEN_PROCEDURE"
+
+    # Bila biner lokal e1-VHP tersedia, verifikasi 0 write signals & kecocokan kontrak r-code untuk seluruh 7 prosedur
+    import os
+
+    env_vhp = os.environ.get("VHP_SOURCE_DIR", "").strip()
+    candidates = [
+        *([Path(env_vhp) / "vhplib" / "BL" / "vhpbl.pl"] if env_vhp else []),
+        WORKSPACE_ROOT / "vhplib" / "BL" / "vhpbl.pl",
+        WORKSPACE_ROOT.parent / "e1-vhp" / "vhplib" / "BL" / "vhpbl.pl",
+        Path(r"C:\e1-VHP\vhplib\BL\vhpbl.pl"),
+    ]
+    bl_pl = next((p for p in candidates if p.is_file()), None)
+    if bl_pl is not None:
+        entries = {name.lower(): (off, sz) for name, off, sz in read_pl_toc_entries(bl_pl)}
+        raw = bl_pl.read_bytes()
+        for proc in new_procs:
+            rname = proc[:-2] + ".r"
+            assert not (bl_pl.parent / rname).is_file(), f"Loose override {rname} terdeteksi!"
+            assert rname in entries
+            off, sz = entries[rname]
+            blob = raw[off : off + sz]
+            assert blob[:4] == RCODE_MAGIC_V10
+            audit = audit_rcode_readonly_safety(blob)
+            assert audit["has_write_signals"] is False, f"{proc} punya sinyal tulis: {audit}"
+            contract = extract_rcode_contract(blob)
+            assert contract["verified"] is True
+            spec = EXTRA_READONLY_PROCEDURE_SPECS[proc]
+            assert [(p["name"], p["mode"], p["type"]) for p in spec["params"]] == [
+                (p["name"], p["mode"], p["type"]) for p in contract["params"]
+            ]
+            assert spec["tt_columns"] == contract["tt_columns"]
+
+        loose_bad = bl_pl.parent / "load-h-artikel1bl.r"
+        if loose_bad.is_file():
+            bad_audit = audit_rcode_readonly_safety(loose_bad.read_bytes())
+            assert bad_audit["has_write_signals"] is True
+            assert any("ecode_delete" in s for s in bad_audit["signals"])
