@@ -230,6 +230,11 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
       expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId));
       expect(mocks.revalidatePath).toHaveBeenCalledWith("/data-sheets");
       expect(mocks.revalidatePath).toHaveBeenCalledWith("/knowledge-graph");
+      if (variant.dailyInventoryPosted > 0) {
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
+      } else {
+        expect(mocks.revalidatePath).not.toHaveBeenCalledWith("/");
+      }
     }
   });
 

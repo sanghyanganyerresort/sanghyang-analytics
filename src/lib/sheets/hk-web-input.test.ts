@@ -7,6 +7,7 @@ import {
   findSheetToWebTransitions,
   findStoresNeedingAutoOpen,
   findVhpInDuplicateCandidates,
+  findVhpOutDuplicateCandidates,
   formatLocationsSelection,
   generateWebItemCode,
   getStoreLocations,
@@ -715,5 +716,82 @@ describe("Transfer 19 divisi aktif & Anti-dobel Opsi A (findVhpInDuplicateCandid
     expect(matches["man-far"]).toBeUndefined();
     expect(matches["man-reconciled"]).toBeUndefined();
     expect(matches["man-second-cash-buy"]).toBeUndefined();
+  });
+
+  it("findVhpOutDuplicateCandidates mendeteksi exact & similar (+-1 hari) sesama bulan, dan melewati lintas bulan / > 1 hari / transfer / sudah dicocokkan", () => {
+    const vhpOutRows = [
+      {
+        id: "vhp-out-1",
+        item_code: "1100013",
+        movement_date: "2026-12-08",
+        qty_out: 2.5,
+        location: "POS Sunset Grill",
+        movement_kind: "out_vhp" as const,
+      },
+      {
+        id: "vhp-out-2",
+        item_code: "2201135",
+        movement_date: "2026-12-07",
+        qty_out: 1,
+        location: "POS d'Bar Karaoke & DBC",
+        movement_kind: "out_vhp" as const,
+      },
+      {
+        id: "vhp-out-nov",
+        item_code: "1100013",
+        movement_date: "2026-11-30",
+        qty_out: 3,
+        location: "POS Sunset Grill",
+        movement_kind: "out_vhp" as const,
+      },
+      {
+        id: "vhp-out-claimed",
+        item_code: "1107003",
+        movement_date: "2026-12-08",
+        qty_out: 1.5,
+        location: "POS d'Bistro",
+        movement_kind: "out_vhp" as const,
+      },
+    ];
+
+    const manualOutRows = [
+      { id: "mo-exact", item_code: "1100013", movement_date: "2026-12-08", qty_out: 2.5, movement_kind: "out_sales" as const },
+      { id: "mo-diff-qty", item_code: "1100013", movement_date: "2026-12-08", qty_out: 2, movement_kind: "out_usage" as const },
+      { id: "mo-next-day", item_code: "2201135", movement_date: "2026-12-08", qty_out: 1, movement_kind: "legacy" as const },
+      // Lintas bulan (30 Nov vs 1 Des, selisih 1 hari namun beda bulan -> RPC akan tolak RECONCILE_MONTH_MISMATCH)
+      { id: "mo-cross-month", item_code: "1100013", movement_date: "2026-12-01", qty_out: 3, movement_kind: "out_sales" as const },
+      // Terlalu jauh (> 1 hari)
+      { id: "mo-far", item_code: "1100013", movement_date: "2026-12-05", qty_out: 2.5, movement_kind: "out_sales" as const },
+      // Transfer keluar tidak boleh dianggap duplikat OUT kasir
+      { id: "mo-transfer", item_code: "1100013", movement_date: "2026-12-08", qty_out: 2.5, movement_kind: "transfer_out" as const },
+      // Baris campuran qty_in > 0 & qty_out > 0 ditolak RPC
+      { id: "mo-mixed", item_code: "1100013", movement_date: "2026-12-08", qty_in: 1, qty_out: 2.5, movement_kind: "legacy" as const },
+      // Sudah direkonsiliasi -> dilewati & mengklaim vhp-out-claimed
+      {
+        id: "mo-reconciled",
+        item_code: "1107003",
+        movement_date: "2026-12-08",
+        qty_out: 1.5,
+        movement_kind: "out_sales" as const,
+        reconciled_by_movement_id: "vhp-out-claimed",
+      },
+      { id: "mo-second-usage", item_code: "1107003", movement_date: "2026-12-08", qty_out: 1.5, movement_kind: "out_usage" as const },
+    ];
+
+    const outMatches = findVhpOutDuplicateCandidates(manualOutRows, vhpOutRows);
+    expect(outMatches["mo-exact"]).toMatchObject({
+      matchKind: "exact",
+      vhpMovementId: "vhp-out-1",
+      vhpQty: 2.5,
+      vhpLocation: "POS Sunset Grill",
+    });
+    expect(outMatches["mo-diff-qty"]).toMatchObject({ matchKind: "similar", vhpMovementId: "vhp-out-1" });
+    expect(outMatches["mo-next-day"]).toMatchObject({ matchKind: "similar", vhpMovementId: "vhp-out-2" });
+    expect(outMatches["mo-cross-month"]).toBeUndefined();
+    expect(outMatches["mo-far"]).toBeUndefined();
+    expect(outMatches["mo-transfer"]).toBeUndefined();
+    expect(outMatches["mo-mixed"]).toBeUndefined();
+    expect(outMatches["mo-reconciled"]).toBeUndefined();
+    expect(outMatches["mo-second-usage"]).toBeUndefined();
   });
 });

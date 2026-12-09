@@ -1,10 +1,17 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canAccessDataSheetStore, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import {
+  canAccessDataSheetStore,
+  canEditDataSheets,
+  getUserCapabilities,
+  isDataSheetsOnlyUser,
+  isReadOnlyUser,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
-import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { CACHE_TAGS, INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { db } from "@/lib/db";
 import { todayISO } from "@/lib/format-date";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import {
@@ -15,16 +22,28 @@ import {
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
 import {
+  getReceivingHistorySummary,
   getVhpMasterGroups,
   getVhpPosDailyAuditSummary,
   getVhpPosDailyConsumption,
   searchVhpMasterItems,
+  type ReceivingHistorySummaryResult,
   type VhpMasterGroupsResult,
   type VhpMasterSearchResult,
   type VhpPosDailyAuditResult,
   type VhpPosDailyConsumptionResult,
 } from "@/lib/sheets/vhp-master-queries";
 import { createClient } from "@/lib/supabase/server";
+import {
+  checkPosAuditSchemaReady,
+  loadVhpRecipeCatalogsTx,
+  persistPosAuditAndConsumptionTx,
+} from "@/lib/vhp-cloud/pos-audit-persist";
+import {
+  computePosAuditAndConsumptionHash,
+  recomputePosAuditAndConsumptionFromStoredAudit,
+  type StoredPosAuditSeedRow,
+} from "@/lib/vhp-cloud/recipe-cogs";
 import { normalizeVhpArticleCode } from "@/lib/vhp-cloud/transform";
 
 const READ_ONLY_FORBIDDEN_MESSAGE =
@@ -309,6 +328,9 @@ export async function getVhpPosDailyConsumptionAction(input: {
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
+  if (isDataSheetsOnlyUser(me.username)) {
+    return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
+  }
   if (input.store) {
     if (!isWebStockStore(input.store)) {
       return { ok: false, error: "Divisi stok tidak dikenali." };
@@ -316,8 +338,6 @@ export async function getVhpPosDailyConsumptionAction(input: {
     if (!canAccessDataSheetStore(me.username, input.store)) {
       return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
     }
-  } else if (isDataSheetsOnlyUser(me.username)) {
-    return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
   }
   if (!isValidIsoDate(input.dateFrom) || !isValidIsoDate(input.dateTo) || input.dateTo < input.dateFrom) {
     return { ok: false, error: "Rentang tanggal pemakaian bahan tidak valid." };
@@ -329,6 +349,350 @@ export async function getVhpPosDailyConsumptionAction(input: {
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Gagal membaca rekap pemakaian bahan POS.",
+    };
+  }
+}
+
+const MAX_POS_RECALC_DAYS = 31;
+
+function inclusiveIsoDaysSpan(dateFrom: string, dateTo: string): number {
+  const [fy, fm, fd] = dateFrom.split("-").map(Number);
+  const [ty, tm, td] = dateTo.split("-").map(Number);
+  const diffMs = Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd);
+  return Math.round(diffMs / 86_400_000) + 1;
+}
+
+export type RecalculateVhpPosAuditResult =
+  | {
+      ok: true;
+      auditCount: number;
+      consumptionCount: number;
+      missingRecipeCount: number;
+      outPostedCount: number;
+      outDeletedCount: number;
+      autoPostOut: boolean;
+      message: string;
+    }
+  | { ok: false; error: string };
+
+function rangesOverlap(aFrom: string | null, aTo: string | null, bFrom: string, bTo: string): boolean {
+  if (!aFrom || !aTo) return true;
+  return aFrom <= bTo && aTo >= bFrom;
+}
+
+/**
+ * Menghitung ulang COGS, status resep, dan perkiraan OUT bahan kasir untuk rentang tanggal [dateFrom, dateTo]
+ * dari baris `vhp_pos_daily_sales_audit` tersimpan memakai katalog resep & Master Barang VHP terbaru.
+ * Hanya untuk akun editor non-read-only & non-dataSheetsOnly (Trian, Demon, Farras); maksimal 31 hari & bukan masa depan.
+ */
+export async function recalculateVhpPosAuditAction(input: {
+  dateFrom: string;
+  dateTo: string;
+}): Promise<RecalculateVhpPosAuditResult> {
+  const me = await currentUser();
+  if (!me?.propertyId || !me.username?.trim()) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (isReadOnlyUser(me.username)) {
+    return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+  }
+  if (isDataSheetsOnlyUser(me.username)) {
+    return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
+  }
+  if (!canEditDataSheets(me.username)) {
+    return {
+      ok: false,
+      error: "Hanya akun editor yang dapat menjalankan Hitung Ulang OUT Kasir & COGS.",
+    };
+  }
+
+  const dateFrom = String(input.dateFrom ?? "").trim();
+  const dateTo = String(input.dateTo ?? "").trim();
+  if (!isValidIsoDate(dateFrom) || !isValidIsoDate(dateTo) || dateTo < dateFrom) {
+    return { ok: false, error: "Rentang tanggal hitung ulang tidak valid." };
+  }
+  const today = todayISO();
+  if (dateFrom > today || dateTo > today) {
+    return { ok: false, error: "Tanggal hitung ulang tidak boleh melebihi hari ini." };
+  }
+  if (inclusiveIsoDaysSpan(dateFrom, dateTo) > MAX_POS_RECALC_DAYS) {
+    return { ok: false, error: `Rentang hitung ulang maksimal ${MAX_POS_RECALC_DAYS} hari dalam sekali proses.` };
+  }
+
+  const propertyId = me.propertyId;
+  const actorUsername = me.username.trim();
+  const autoPostOut = process.env.VHP_POS_AUTO_POST_OUT === "1";
+
+  try {
+    const txRes = await db.$transaction(
+      async (tx) => {
+        const schemaReady = await checkPosAuditSchemaReady(tx);
+        if (!schemaReady) {
+          return {
+            ok: false as const,
+            error: "Tabel audit penjualan kasir dan resep VHP belum tersedia di database.",
+          };
+        }
+
+        // Ambil kunci audit POS sebelum membaca baris tersimpan agar bebas race condition dengan ingest VHP / klik ganda.
+        await tx.$executeRaw`
+          SELECT pg_advisory_xact_lock(hashtext(${`vhp_pos_audit:${propertyId}`}))
+        `;
+
+        const existingRows = await tx.$queryRaw<
+          {
+            sale_date: Date | string;
+            dept_no: number;
+            outlet_name: string;
+            art_no: number;
+            item_name: string;
+            qty_sold: string;
+            qty_cancelled: string;
+            sales_amount: string;
+            is_complimentary_or_zero: boolean;
+          }[]
+        >`
+          SELECT sale_date::text AS sale_date,
+                 dept_no::int AS dept_no,
+                 outlet_name,
+                 art_no::int AS art_no,
+                 item_name,
+                 qty_sold::text AS qty_sold,
+                 qty_cancelled::text AS qty_cancelled,
+                 sales_amount::text AS sales_amount,
+                 is_complimentary_or_zero
+          FROM public.vhp_pos_daily_sales_audit
+          WHERE property_id = ${propertyId}::uuid
+            AND sale_date >= ${dateFrom}::date
+            AND sale_date <= ${dateTo}::date
+          ORDER BY sale_date ASC, dept_no ASC, art_no ASC
+        `;
+
+        if (existingRows.length === 0) {
+          return {
+            ok: false as const,
+            error:
+              "Belum ada data penjualan kasir dari VHP untuk rentang tanggal ini, sehingga belum ada yang bisa dihitung ulang.",
+          };
+        }
+
+        const catalogs = await loadVhpRecipeCatalogsTx(tx, propertyId);
+        if (!catalogs) {
+          return {
+            ok: false as const,
+            error: "Daftar menu dan resep dari VHP belum tersinkron, sehingga hitung ulang belum dapat dijalankan.",
+          };
+        }
+
+        const seeds: StoredPosAuditSeedRow[] = existingRows.map((r) => ({
+          saleDate:
+            r.sale_date instanceof Date ? r.sale_date.toISOString().slice(0, 10) : String(r.sale_date).slice(0, 10),
+          deptNo: Number(r.dept_no),
+          outletName: String(r.outlet_name),
+          artNo: Number(r.art_no),
+          itemName: String(r.item_name),
+          qtySold: Number(r.qty_sold) || 0,
+          qtyCancelled: Number(r.qty_cancelled) || 0,
+          salesAmount: Number(r.sales_amount) || 0,
+          isComplimentaryOrZero: Boolean(r.is_complimentary_or_zero),
+        }));
+
+        const rebuilt = recomputePosAuditAndConsumptionFromStoredAudit(seeds, catalogs);
+        const persisted = await persistPosAuditAndConsumptionTx(tx, {
+          propertyId,
+          dateFrom,
+          dateTo,
+          built: rebuilt,
+          autoPostOut,
+          todayIso: today,
+          actorLabel: `recalc:${actorUsername}`,
+          auditTitlePrefix: "Hitung Ulang OUT Resep POS VHP",
+        });
+
+        // Selaraskan atau kosongkan pos_audit_hash pada vhp_cloud_sync_state (pos-journal) yang bertumpuk
+        // agar ingest berikutnya tidak pernah melewatkan pembaruan bila resep nanti dikembalikan ke versi lama.
+        const newPosAuditHash = computePosAuditAndConsumptionHash(rebuilt, autoPostOut);
+        const syncTblCheck = await tx.$queryRaw<{ has_sync: string | null }[]>`
+          SELECT to_regclass('public.vhp_cloud_sync_state')::text AS has_sync
+        `;
+        if (syncTblCheck[0]?.has_sync) {
+          const syncRows = await tx.$queryRaw<{ summary: Record<string, unknown> | null }[]>`
+            SELECT summary
+            FROM public.vhp_cloud_sync_state
+            WHERE property_id = ${propertyId}::uuid
+              AND stream = 'pos-journal'
+            FOR UPDATE
+          `;
+          const curSummary = syncRows[0]?.summary;
+          if (curSummary && typeof curSummary === "object") {
+            const nextSummary: Record<string, unknown> = { ...curSummary };
+            let syncSummaryChanged = false;
+
+            if (typeof nextSummary.pos_audit_hash === "string") {
+              const headFrom =
+                typeof nextSummary.pos_audit_from === "string"
+                  ? nextSummary.pos_audit_from
+                  : typeof nextSummary.date_from === "string"
+                    ? nextSummary.date_from
+                    : null;
+              const headTo =
+                typeof nextSummary.pos_audit_to === "string"
+                  ? nextSummary.pos_audit_to
+                  : typeof nextSummary.date_to === "string"
+                    ? nextSummary.date_to
+                    : null;
+              if (headFrom === dateFrom && headTo === dateTo) {
+                if (nextSummary.pos_audit_hash !== newPosAuditHash) {
+                  nextSummary.pos_audit_hash = newPosAuditHash;
+                  syncSummaryChanged = true;
+                }
+              } else if (rangesOverlap(headFrom, headTo, dateFrom, dateTo)) {
+                delete nextSummary.pos_audit_hash;
+                syncSummaryChanged = true;
+              }
+            }
+
+            if (nextSummary.last_backfill && typeof nextSummary.last_backfill === "object") {
+              const bf = { ...(nextSummary.last_backfill as Record<string, unknown>) };
+              if (typeof bf.pos_audit_hash === "string") {
+                const bfFrom =
+                  typeof bf.pos_audit_from === "string"
+                    ? bf.pos_audit_from
+                    : typeof bf.period_start === "string"
+                      ? bf.period_start
+                      : null;
+                const bfTo =
+                  typeof bf.pos_audit_to === "string"
+                    ? bf.pos_audit_to
+                    : typeof bf.period_end === "string"
+                      ? bf.period_end
+                      : null;
+                if (bfFrom === dateFrom && bfTo === dateTo) {
+                  if (bf.pos_audit_hash !== newPosAuditHash) {
+                    bf.pos_audit_hash = newPosAuditHash;
+                    nextSummary.last_backfill = bf;
+                    syncSummaryChanged = true;
+                  }
+                } else if (rangesOverlap(bfFrom, bfTo, dateFrom, dateTo)) {
+                  delete bf.pos_audit_hash;
+                  nextSummary.last_backfill = bf;
+                  syncSummaryChanged = true;
+                }
+              }
+            }
+
+            if (syncSummaryChanged) {
+              await tx.$executeRaw`
+                UPDATE public.vhp_cloud_sync_state
+                SET summary = ${JSON.stringify(nextSummary)}::jsonb,
+                    version = version + 1,
+                    updated_at = now()
+                WHERE property_id = ${propertyId}::uuid
+                  AND stream = 'pos-journal'
+              `;
+            }
+          }
+        }
+
+        const missingRecipeCount = rebuilt.auditRows.filter((r) => r.costStatus === "missing_recipe").length;
+
+        return {
+          ok: true as const,
+          auditCount: persisted.auditCount,
+          consumptionCount: persisted.consumptionCount,
+          missingRecipeCount,
+          outPostedCount: persisted.outPostedCount,
+          outDeletedCount: persisted.outDeletedCount,
+        };
+      },
+      { maxWait: 10_000, timeout: 45_000 },
+    );
+
+    if (!txRes.ok) {
+      return txRes;
+    }
+
+    invalidateTags([
+      ...INVALIDATION_GROUPS.forSheetsMutation(propertyId),
+      CACHE_TAGS.vhpSales(propertyId),
+    ]);
+    clearKnowledgeGraphGroundingMemo();
+    revalidatePath("/data-sheets");
+    if (txRes.outPostedCount > 0 || txRes.outDeletedCount > 0) {
+      revalidatePath("/");
+    }
+
+    const modeNote = autoPostOut
+      ? txRes.outPostedCount > 0 && txRes.outDeletedCount > 0
+        ? `, ${txRes.outPostedCount.toLocaleString("id-ID")} baris OUT dipotong dan ${txRes.outDeletedCount.toLocaleString("id-ID")} baris usang dibersihkan dari stok harian`
+        : txRes.outPostedCount > 0
+          ? `, ${txRes.outPostedCount.toLocaleString("id-ID")} baris OUT dipotong ke stok harian`
+          : txRes.outDeletedCount > 0
+            ? `, ${txRes.outDeletedCount.toLocaleString("id-ID")} baris OUT usang dibersihkan dari stok harian`
+            : ", tidak ada baris OUT baru yang dipotong ke stok harian"
+      : " (Mode Pratinjau)";
+    const missingNote =
+      txRes.missingRecipeCount > 0
+        ? `, ${txRes.missingRecipeCount.toLocaleString("id-ID")} menu belum punya resep`
+        : ", semua menu sudah punya resep";
+
+    return {
+      ok: true,
+      auditCount: txRes.auditCount,
+      consumptionCount: txRes.consumptionCount,
+      missingRecipeCount: txRes.missingRecipeCount,
+      outPostedCount: txRes.outPostedCount,
+      outDeletedCount: txRes.outDeletedCount,
+      autoPostOut,
+      message: `Hitung ulang selesai: ${txRes.auditCount.toLocaleString("id-ID")} baris penjualan kasir dan ${txRes.consumptionCount.toLocaleString("id-ID")} baris perkiraan bahan keluar diperbarui${missingNote}${modeNote}.`,
+    };
+  } catch (err) {
+    console.error("[vhp-inventory] Gagal hitung ulang OUT Kasir & COGS:", err instanceof Error ? err.message : String(err));
+    return {
+      ok: false,
+      error: "Gagal menghitung ulang data OUT Kasir & COGS. Coba ulangi beberapa saat lagi.",
+    };
+  }
+}
+
+/** Membaca ringkasan riwayat barang masuk (Receiving VHP & manual) serta transfer lintas departemen sesuai hak akses. */
+export async function getReceivingHistorySummaryAction(input: {
+  dateFrom: string;
+  dateTo: string;
+  store?: WebStockStore | null;
+}): Promise<{ ok: true; data: ReceivingHistorySummaryResult } | { ok: false; error: string }> {
+  const me = await currentUser();
+  if (!me?.propertyId || !me.username?.trim()) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  const caps = getUserCapabilities(me.username);
+  const allowedStores = caps.allowedDataSheetTabs.filter((t): t is WebStockStore => isWebStockStore(t));
+  if (allowedStores.length === 0) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  if (input.store) {
+    if (!isWebStockStore(input.store)) {
+      return { ok: false, error: "Divisi stok tidak dikenali." };
+    }
+    if (!canAccessDataSheetStore(me.username, input.store)) {
+      return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+    }
+  }
+  if (!isValidIsoDate(input.dateFrom) || !isValidIsoDate(input.dateTo) || input.dateTo < input.dateFrom) {
+    return { ok: false, error: "Rentang tanggal barang masuk tidak valid." };
+  }
+  try {
+    const data = await getReceivingHistorySummary(me.propertyId, {
+      allowedStores,
+      dateFrom: input.dateFrom,
+      dateTo: input.dateTo,
+      storeFilter: input.store ?? null,
+    });
+    return { ok: true, data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal membaca ringkasan barang masuk.",
     };
   }
 }

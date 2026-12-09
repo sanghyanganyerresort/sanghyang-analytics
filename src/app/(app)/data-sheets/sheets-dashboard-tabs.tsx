@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { isWebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
@@ -19,6 +20,8 @@ import { DmlSection } from "./dml-section";
 import type { EngineeringJobsData } from "./engineering-jobs";
 import { HkSection } from "./hk-section";
 import { MasterBarangSection } from "./master-barang-section";
+import { OutCogsSection } from "./out-cogs-section";
+import { ReceivingSummarySection } from "./receiving-summary-section";
 
 interface LocationItemUsage {
   code: string;
@@ -89,6 +92,8 @@ export function SheetsDashboardTabs({
   allowHk = true,
   allowDml = true,
   allowMasterCatalog = false,
+  allowReceivingSummary = false,
+  allowOutCogs = false,
   canEdit = false,
   readOnly = false,
   states,
@@ -118,6 +123,8 @@ export function SheetsDashboardTabs({
   allowHk?: boolean;
   allowDml?: boolean;
   allowMasterCatalog?: boolean;
+  allowReceivingSummary?: boolean;
+  allowOutCogs?: boolean;
   canEdit?: boolean;
   readOnly?: boolean;
   states: SyncState[];
@@ -152,6 +159,8 @@ export function SheetsDashboardTabs({
       .filter((s, i) => stores.findIndex((x) => tabOf(x) === tabOf(s)) === i)
       .map((s) => ({ id: tabOf(s), label: s.group?.label ?? s.label })),
     ...(allowDml ? [{ id: "dml", label: "DML" }] : []),
+    ...(allowReceivingSummary ? [{ id: "barang-masuk", label: "Barang Masuk" }] : []),
+    ...(allowOutCogs ? [{ id: "out-cogs", label: "OUT Kasir & COGS" }] : []),
     ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
   ];
   const initialStore = stores.find((s) => s.id === initialTab);
@@ -222,7 +231,9 @@ export function SheetsDashboardTabs({
         ]
       : [];
 
-  const stockTabs = tabs.filter((t) => t.id !== "dml" && t.id !== "master");
+  const isSpecialTab = (id: string) =>
+    id === "dml" || id === "master" || id === "barang-masuk" || id === "out-cogs";
+  const stockTabs = tabs.filter((t) => !isSpecialTab(t.id));
   const useDeptPanel = stockTabs.length > 4;
   const activeStockTab = stockTabs.find((t) => t.id === tab);
   const groupedStockTabs = (() => {
@@ -255,12 +266,18 @@ export function SheetsDashboardTabs({
             aria-expanded={deptPickerOpen}
             aria-haspopup="dialog"
             className={`inline-flex items-center gap-2.5 rounded-xl border-2 px-4 py-2.5 text-base font-bold transition ${
-              tab !== "dml" && tab !== "master"
+              !isSpecialTab(tab)
                 ? "border-navy-800 bg-navy-800 text-white shadow-sm hover:bg-navy-900"
                 : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
             }`}
           >
-            <span className={tab !== "dml" && tab !== "master" ? "font-semibold text-white/80" : "font-semibold text-slate-500"}>
+            <span
+              className={
+                !isSpecialTab(tab)
+                  ? "font-semibold text-white/80"
+                  : "font-semibold text-slate-500"
+              }
+            >
               Departemen:
             </span>
             <span>{activeStockTab?.label ?? "Pilih Departemen"}</span>
@@ -284,6 +301,40 @@ export function SheetsDashboardTabs({
               }`}
             >
               DML
+            </button>
+          )}
+          {allowReceivingSummary && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeptPickerOpen(false);
+                setOverride({ base: baseTab, tab: "barang-masuk" });
+              }}
+              aria-pressed={tab === "barang-masuk"}
+              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+                tab === "barang-masuk"
+                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+              }`}
+            >
+              Barang Masuk
+            </button>
+          )}
+          {allowOutCogs && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeptPickerOpen(false);
+                setOverride({ base: baseTab, tab: "out-cogs" });
+              }}
+              aria-pressed={tab === "out-cogs"}
+              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+                tab === "out-cogs"
+                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+              }`}
+            >
+              OUT Kasir &amp; COGS
             </button>
           )}
           {allowMasterCatalog && (
@@ -416,7 +467,15 @@ export function SheetsDashboardTabs({
           </div>
         </div>
       )}
-      {tab === "master" && allowMasterCatalog ? (
+      {tab === "barang-masuk" && allowReceivingSummary ? (
+        <ReceivingSummarySection todayIso={todayIso ?? todayISO()} />
+      ) : tab === "out-cogs" && allowOutCogs ? (
+        <OutCogsSection
+          todayIso={todayIso ?? todayISO()}
+          canEdit={canEdit}
+          readOnly={readOnly}
+        />
+      ) : tab === "master" && allowMasterCatalog ? (
         <MasterBarangSection />
       ) : tab === "dml" && allowDml ? (
         <DmlSection

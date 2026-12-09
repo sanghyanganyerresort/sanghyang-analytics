@@ -102,6 +102,38 @@ describe("calculateHkLocationUsage", () => {
       ["SRD", 200],
     ]);
   });
+
+  it("skips manual OUT rows already reconciled with VHP (reconciled_by_movement_id) to prevent double-counting", () => {
+    const result = calculateHkLocationUsage(
+      [item("A", 10_000)],
+      [
+        {
+          id: "vhp-out-1",
+          period_month: "2026-12-01",
+          movement_date: "2026-12-08",
+          item_code: "A",
+          day: 8,
+          qty_in: null,
+          qty_out: 2,
+          location: "POS Sunset Grill",
+          movement_kind: "out_vhp",
+        },
+        {
+          id: "man-out-reconciled",
+          period_month: "2026-12-01",
+          movement_date: "2026-12-08",
+          item_code: "A",
+          day: 8,
+          qty_in: null,
+          qty_out: 2,
+          location: "Pemakaian",
+          movement_kind: "out_sales",
+          reconciled_by_movement_id: "vhp-out-1",
+        },
+      ],
+    );
+    expect(result.locations).toEqual([{ location: "POS Sunset Grill", totalCost: 20_000, itemCount: 1 }]);
+  });
 });
 
 describe("inventoryOverview", () => {

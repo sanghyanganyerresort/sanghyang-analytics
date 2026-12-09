@@ -38,7 +38,11 @@ import {
   updateHkMovement,
   updateOrCancelWebStockTransfer,
 } from "@/lib/actions/hk-stock";
-import { addItemFromVhpMasterAction, searchVhpMasterItemsAction } from "@/lib/actions/vhp-inventory";
+import {
+  addItemFromVhpMasterAction,
+  reconcileManualOutWithVhpAction,
+  searchVhpMasterItemsAction,
+} from "@/lib/actions/vhp-inventory";
 import type { VhpMasterItemRow } from "@/lib/sheets/vhp-master-queries";
 import { formatDateID } from "@/lib/format-date";
 import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
@@ -46,6 +50,7 @@ import {
   computeItemPreviewStock,
   computeStockPeriodWindow,
   findVhpInDuplicateCandidates,
+  findVhpOutDuplicateCandidates,
   formatLocationsSelection,
   getStoreLocations,
   getTransferDestinations,
@@ -409,6 +414,10 @@ export function HkDailyInput({
     const map = new Map<string, { qtyIn: number; qtyOut: number }>();
     for (const m of movements) {
       if (m.movement_date !== movementDate) continue;
+      // OUT otomatis Kasir VHP & transfer antar-divisi sudah punya badge/kolom terpisah agar tidak tampil ganda.
+      if (m.movement_kind === "out_vhp" || m.movement_kind === "transfer_out" || m.movement_kind === "transfer_in") {
+        continue;
+      }
       const effIn = m.reconciled_by_movement_id ? 0 : (m.qty_in ?? 0);
       const effOut = m.reconciled_by_movement_id ? 0 : (m.qty_out ?? 0);
       if (effIn === 0 && effOut === 0) continue;
@@ -569,6 +578,43 @@ export function HkDailyInput({
     }
     return codes;
   }, [manualInMovementsAll, vhpDuplicateMatches]);
+
+  const vhpOutMovementsAll = useMemo(
+    () =>
+      movements
+        .filter((m) => m.movement_kind === "out_vhp" && (m.qty_out ?? 0) > 0)
+        .sort((a, b) => b.movement_date.localeCompare(a.movement_date) || (b.id ?? "").localeCompare(a.id ?? "")),
+    [movements],
+  );
+  const manualOutMovementsAll = useMemo(
+    () =>
+      movements
+        .filter(
+          (m) =>
+            (m.movement_kind === "out_sales" ||
+              m.movement_kind === "out_usage" ||
+              m.movement_kind === "legacy" ||
+              !m.movement_kind) &&
+            (m.qty_out ?? 0) > 0 &&
+            !(m.qty_in ?? 0),
+        )
+        .sort((a, b) => b.movement_date.localeCompare(a.movement_date) || (b.id ?? "").localeCompare(a.id ?? "")),
+    [movements],
+  );
+  const vhpOutDuplicateMatches = useMemo(
+    () => findVhpOutDuplicateCandidates(manualOutMovementsAll, vhpOutMovementsAll),
+    [manualOutMovementsAll, vhpOutMovementsAll],
+  );
+  const outDuplicateWarningCount = Object.keys(vhpOutDuplicateMatches).length;
+
+  const dayVhpOutByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of vhpOutMovementsAll) {
+      if (m.movement_date !== movementDate) continue;
+      map.set(m.item_code, (map.get(m.item_code) ?? 0) + (m.qty_out ?? 0));
+    }
+    return map;
+  }, [vhpOutMovementsAll, movementDate]);
 
   const dayInByCode = useMemo(() => {
     const map = new Map<string, number>();
@@ -993,6 +1039,37 @@ export function HkDailyInput({
         router.refresh();
       } else {
         setFeedback({ error: res.error });
+      }
+    });
+  }
+
+  function handleReconcileOutWithVhp(manualMovementId: string, vhpMovementId: string) {
+    setFeedback(null);
+    setHistoryModalError(null);
+    startTransition(async () => {
+      try {
+        const res = await reconcileManualOutWithVhpAction({
+          store,
+          manualMovementId,
+          vhpMovementId,
+          changeNote: "Cocokkan keluar manual dengan data OUT Kasir VHP",
+        });
+        if (res.ok) {
+          if (editing?.id === manualMovementId) setEditing(null);
+          if (confirmDeleteId === manualMovementId) {
+            setConfirmDeleteId(null);
+            setDeleteMovementReason("");
+          }
+          setFeedback({ ok: res.message });
+          router.refresh();
+        } else {
+          setFeedback({ error: res.error });
+          setHistoryModalError(res.error);
+        }
+      } catch {
+        const msg = "Gagal mencocokkan catatan keluar manual dengan OUT Kasir VHP. Coba lagi.";
+        setFeedback({ error: msg });
+        setHistoryModalError(msg);
       }
     });
   }
@@ -1560,6 +1637,30 @@ export function HkDailyInput({
                 </div>
               )}
 
+              {outDuplicateWarningCount > 0 && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-950"
+                >
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden />
+                    {`Ada ${outDuplicateWarningCount} catatan Keluar Manual yang mirip dengan OUT Kasir VHP. Buka Riwayat untuk mencocokkan agar stok tidak terpotong ganda.`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHistoryScope("month");
+                      setHistorySearch("");
+                      setHistoryModalError(null);
+                      setShowHistoryModal(true);
+                    }}
+                    className="rounded-lg bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
+                  >
+                    Cek di Riwayat
+                  </button>
+                </div>
+              )}
+
               {/* Baris 2: Pemilih tanggal besar, pencarian, & filter */}
               <div className="flex flex-wrap items-center gap-3">
                 <div className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 p-1.5">
@@ -1696,6 +1797,7 @@ export function HkDailyInput({
                         const dayInVal = dayInByCode.get(item.item_code) ?? 0;
                         const dayInTrVal = dayInTransferByCode.get(item.item_code) ?? 0;
                         const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
+                        const dayVhpOutVal = dayVhpOutByCode.get(item.item_code) ?? 0;
                         const hasDupWarn = duplicateItemCodes.has(item.item_code);
                         const isLockedOpname = Boolean(
                           activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
@@ -1735,7 +1837,7 @@ export function HkDailyInput({
                                   <p title={item.item_name} className="text-sm font-semibold leading-snug text-slate-900">
                                     {item.item_name}
                                   </p>
-                                  {(lockBadgeLabel || (savedToday && savedToday.qtyOut > 0)) && (
+                                  {(lockBadgeLabel || (savedToday && savedToday.qtyOut > 0) || dayVhpOutVal > 0) && (
                                     <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-600">
                                       {lockBadgeLabel && (
                                         <span
@@ -1749,6 +1851,14 @@ export function HkDailyInput({
                                       {savedToday && savedToday.qtyOut > 0 ? (
                                         <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-bold text-blue-800">
                                           {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
+                                        </span>
+                                      ) : null}
+                                      {dayVhpOutVal > 0 ? (
+                                        <span
+                                          title="Pemakaian bahan otomatis dari resep kasir VHP (baca-saja)"
+                                          className="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-emerald-900"
+                                        >
+                                          {`Kasir VHP: -${fmtQty(dayVhpOutVal)}`}
                                         </span>
                                       ) : null}
                                     </p>
@@ -1992,6 +2102,7 @@ export function HkDailyInput({
                       const dayInVal = dayInByCode.get(item.item_code) ?? 0;
                       const dayInTrVal = dayInTransferByCode.get(item.item_code) ?? 0;
                       const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
+                      const dayVhpOutVal = dayVhpOutByCode.get(item.item_code) ?? 0;
                       const hasDupWarn = duplicateItemCodes.has(item.item_code);
                       const isLockedOpname = Boolean(
                         activeMonth && webMeta.lockedItems?.[`${activeMonth}|${item.item_code}`],
@@ -2041,11 +2152,20 @@ export function HkDailyInput({
                                   </span>
                                 )}
                               </p>
-                              {savedToday && savedToday.qtyOut > 0 && (
-                                <span className="mt-1 inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
-                                  {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
-                                </span>
-                              )}
+                              {(savedToday && savedToday.qtyOut > 0) || dayVhpOutVal > 0 ? (
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                  {savedToday && savedToday.qtyOut > 0 && (
+                                    <span className="inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
+                                      {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
+                                    </span>
+                                  )}
+                                  {dayVhpOutVal > 0 && (
+                                    <span className="inline-block rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-900">
+                                      {`Kasir VHP: -${fmtQty(dayVhpOutVal)}`}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : null}
                             </div>
                             <div className="shrink-0 text-right tabular-nums">
                               <p className="text-xs font-semibold text-slate-500">Stok Akhir</p>
@@ -3041,6 +3161,7 @@ export function HkDailyInput({
                     const isTransferMov = m.movement_kind === "transfer_in" || m.movement_kind === "transfer_out";
                     const isVhpMov = m.movement_kind === "in_vhp" || m.movement_kind === "out_vhp";
                     const isReconciledMov = Boolean(m.reconciled_by_movement_id);
+                    const outDupMatch = m.id && !isReconciledMov ? vhpOutDuplicateMatches[m.id] : undefined;
                     const canDirectlyEdit = Boolean(m.id && canModifyRecords && !isTransferMov && !isVhpMov && !isReconciledMov);
                     const kindLabel =
                       m.movement_kind === "in_vhp"
@@ -3122,6 +3243,38 @@ export function HkDailyInput({
                             <span className="text-xs font-semibold text-slate-500">Terkunci (Cocok VHP)</span>
                           ) : null}
                         </div>
+
+                        {outDupMatch && !isReconciledMov && m.id && (
+                          <div
+                            role="alert"
+                            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                              outDupMatch.matchKind === "exact"
+                                ? "border-rose-300 bg-rose-50 text-rose-950"
+                                : "border-amber-300 bg-amber-50 text-amber-950"
+                            }`}
+                          >
+                            <div>
+                              <p className="font-bold">
+                                {outDupMatch.matchKind === "exact"
+                                  ? "Sama persis dengan OUT Kasir VHP"
+                                  : "Mirip dengan OUT Kasir VHP"}
+                              </p>
+                              <p>
+                                {`Kasir VHP: ${formatDateID(outDupMatch.vhpDate)} · -${fmtQty(outDupMatch.vhpQty)}${outDupMatch.vhpLocation ? ` · ${outDupMatch.vhpLocation}` : ""}`}
+                              </p>
+                            </div>
+                            {!isPeriodLocked && !isFutureMonth && (
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() => handleReconcileOutWithVhp(m.id!, outDupMatch.vhpMovementId)}
+                                className="rounded-lg bg-navy-800 px-3 py-1.5 font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                              >
+                                Cocokkan (Pakai Data VHP)
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                         {canDirectlyEdit && confirmDeleteId === m.id && (
                           <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5">

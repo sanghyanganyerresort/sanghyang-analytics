@@ -1,17 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PrismaClient } from "@prisma/client";
 import { parseFoTurnoverReport } from "@/lib/parsers/fo-turnover-parser";
+
+vi.mock("server-only", () => ({}));
 import { parseJournalByArticle } from "@/lib/sales/journal-by-article";
 import { parseFoJournal } from "@/lib/sales/fo-journal-parser";
 import { parseClosedReceiving } from "@/lib/parsers/closed-receiving";
 import { articleGroup } from "@/lib/dashboard/purchase-groups";
 import {
   computeFoTurnoverFingerprint,
+  computeOperationalContentHash,
   computePayloadContentHash,
   computeReceivingContentHash,
   posJournalStreamSchema,
   vhpCloudIngestPayloadSchema,
   type VhpCloudIngestPayloadInput,
 } from "./schema";
+import { ingestVhpCloudPayload } from "./ingest";
 import {
   computeVhpReceivingMovementHash,
   extractPhysicalVhpInventoryInputs,
@@ -732,5 +737,619 @@ describe("rekonsiliasi 1:1 transformasi VHP Cloud terhadap parser ekspor eksisti
       occurrenceIndex: 0,
     });
     expect(run1[0].sourceHash).toBe(directHash);
+  });
+});
+
+describe("ingestVhpCloudPayload: backfill & idempotensi audit POS / konsumsi bahan pasca-katalog", () => {
+  const prevAutoPost = process.env.VHP_POS_AUTO_POST_OUT;
+
+  afterEach(() => {
+    if (prevAutoPost === undefined) delete process.env.VHP_POS_AUTO_POST_OUT;
+    else process.env.VHP_POS_AUTO_POST_OUT = prevAutoPost;
+  });
+
+  function extractSqlText(args: unknown[]): { sql: string; values: unknown[] } {
+    const first = args[0];
+    if (Array.isArray(first)) {
+      return { sql: first.join(" ? "), values: args.slice(1) };
+    }
+    if (first && typeof first === "object" && "strings" in first && "values" in first) {
+      const q = first as { strings: string[]; values: unknown[] };
+      return { sql: q.strings.join(" ? "), values: q.values };
+    }
+    return { sql: String(first ?? ""), values: args.slice(1) };
+  }
+
+  function createFakeIngestClient(initial: {
+    contentHash: string;
+    operationalHash: string;
+    auditCount?: number;
+    consumptionCount?: number;
+    vkPreis?: number;
+    prevPosSummary?: Record<string, unknown>;
+    recipesSchemaReady?: boolean;
+    monthInputMode?: "web" | "excel" | null;
+    pendingOpenWebMonths?: string[];
+    hasDeletedItemsTable?: boolean;
+  }) {
+    const state = {
+      auditCount: initial.auditCount ?? 0,
+      consumptionCount: initial.consumptionCount ?? 0,
+      vkPreis: initial.vkPreis ?? 60_000,
+      recipesSchemaReady: initial.recipesSchemaReady ?? true,
+      monthInputMode: initial.monthInputMode ?? null,
+      pendingOpenWebMonths: [...(initial.pendingOpenWebMonths ?? [])],
+      hasDeletedItemsTable: initial.hasDeletedItemsTable ?? true,
+      insertedMeetings: 0,
+      insertedAuditCalls: 0,
+      insertedConsumptionCalls: 0,
+      sheetMovementWrites: 0,
+      deletedTombstoneCalls: 0,
+      auditLogCalls: 0,
+      advisoryLocks: [] as string[],
+      lastConsumptionValues: [] as unknown[],
+      syncRows: new Map<
+        string,
+        {
+          version: number;
+          status: string;
+          business_date: string | null;
+          period_start: string | null;
+          period_end: string | null;
+          content_hash: string | null;
+          summary: Record<string, unknown>;
+          error: string | null;
+        }
+      >([
+        [
+          "all",
+          {
+            version: 3,
+            status: "ok",
+            business_date: "2026-12-09",
+            period_start: "2026-12-01",
+            period_end: "2026-12-08",
+            content_hash: initial.contentHash,
+            summary: {
+              streams_applied: ["pos-journal"],
+              counts: { outlets: 1, posSalesLines: 1, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+              latest_audit_date: null,
+              operational_hash: initial.operationalHash,
+              receiving_hash: null,
+              warnings: [],
+            },
+            error: null,
+          },
+        ],
+        [
+          "pos-journal",
+          {
+            version: 2,
+            status: "ok",
+            business_date: "2026-12-09",
+            period_start: "2026-12-01",
+            period_end: "2026-12-08",
+            content_hash: initial.contentHash,
+            summary: initial.prevPosSummary ?? {
+              date_from: "2026-12-01",
+              date_to: "2026-12-08",
+              rows_ingested: 1,
+              cancellations_applied: 0,
+              excluded_transfers: 0,
+            },
+            error: null,
+          },
+        ],
+      ]),
+    };
+
+    const queryRaw = async (...args: unknown[]) => {
+      const { sql, values } = extractSqlText(args);
+      if (sql.includes("FROM public.weekly_outlet_metrics")) {
+        return [{ outlet_name: "Sunset Grill" }];
+      }
+      if (sql.includes("FROM public.weekly_meetings")) {
+        return [];
+      }
+      if (sql.includes("to_regclass('public.vhp_pos_daily_sales_audit')")) {
+        return [
+          {
+            has_audit: "vhp_pos_daily_sales_audit",
+            has_cons: "vhp_pos_daily_consumption",
+            has_art: "vhp_pos_articles",
+            has_rez: "vhp_recipes",
+            has_lin: "vhp_recipe_lines",
+            has_master: "vhp_master_items",
+          },
+        ];
+      }
+      if (sql.includes("to_regclass('public.vhp_pos_articles')")) {
+        return [
+          state.recipesSchemaReady
+            ? {
+                has_art: "vhp_pos_articles",
+                has_rez: "vhp_recipes",
+                has_lin: "vhp_recipe_lines",
+                has_master: "vhp_master_items",
+              }
+            : { has_art: null, has_rez: null, has_lin: null, has_master: null },
+        ];
+      }
+      if (sql.includes("to_regclass('public.sheet_hk_deleted_items')")) {
+        return [{ has_deleted_tbl: state.hasDeletedItemsTable ? "sheet_hk_deleted_items" : null }];
+      }
+      if (sql.includes("FROM public.vhp_pos_articles")) {
+        return [
+          {
+            dept_no: 4,
+            dept_name: "Sunset Grill",
+            art_no: 1430,
+            item_name: "BBQ Chicken Pizza",
+            subgroup_no: 35,
+            subgroup_name: "PASTA & PIZZA",
+            main_group_no: 1,
+            unit_price: "80000",
+            art_type: 0,
+            recipe_no: 103072,
+            stock_art_no: 0,
+            vhp_store_no: null,
+            is_open_item: false,
+            is_active: true,
+          },
+        ];
+      }
+      if (sql.includes("FROM public.vhp_master_items")) {
+        return [
+          {
+            item_code: "1100013",
+            item_name: "Dada Ayam Fillet",
+            main_group_no: 1,
+            subgroup_no: 100,
+            unit: "Kg",
+            content: "1000",
+            vk_preis: String(state.vkPreis),
+            ek_aktuell: "58000",
+          },
+        ];
+      }
+      if (sql.includes("FROM public.vhp_recipes")) {
+        return [
+          {
+            recipe_no: 103072,
+            recipe_name: "BBQ CHICKEN PIZZA",
+            category_no: 103,
+            portion: 1,
+            raw_portion: 1,
+            batch_cost_vhp: "6000",
+            unit_cost_vhp: "6000",
+          },
+        ];
+      }
+      if (sql.includes("FROM public.vhp_recipe_lines")) {
+        return [
+          {
+            recipe_no: 103072,
+            component_code: "1100013",
+            qty: "100",
+            is_subrecipe: false,
+            lost_pct: "0",
+          },
+        ];
+      }
+      if (sql.includes("cost_basis_param_1024")) {
+        return [{ param_1024: "0" }];
+      }
+      if (sql.includes("AS prev_hash") && sql.includes("stream = 'pos-journal'")) {
+        const row = state.syncRows.get("pos-journal");
+        if (!row) return [];
+        const bf = (row.summary.last_backfill ?? null) as Record<string, unknown> | null;
+        return [
+          {
+            prev_hash: (row.summary.pos_audit_hash as string | undefined) ?? null,
+            prev_from: ((row.summary.pos_audit_from ?? row.summary.date_from) as string | undefined) ?? null,
+            prev_to: ((row.summary.pos_audit_to ?? row.summary.date_to) as string | undefined) ?? null,
+            prev_bf_hash: (bf?.pos_audit_hash as string | undefined) ?? null,
+            prev_bf_from: (bf?.pos_audit_from as string | undefined) ?? null,
+            prev_bf_to: (bf?.pos_audit_to as string | undefined) ?? null,
+          },
+        ];
+      }
+      if (sql.includes("count(*)::int AS cnt") && sql.includes("FROM public.vhp_pos_daily_sales_audit")) {
+        return [{ cnt: state.auditCount }];
+      }
+      if (sql.includes("count(*)::int AS cnt") && sql.includes("FROM public.vhp_pos_daily_consumption")) {
+        return [{ cnt: state.consumptionCount }];
+      }
+      if (sql.includes("FROM public.vhp_pos_daily_consumption") && sql.includes("INNER JOIN public.sheet_hk_months")) {
+        return state.pendingOpenWebMonths.map((pm) => ({ period_month: pm }));
+      }
+      if (sql.includes("FROM public.sheet_hk_months") && sql.includes("SELECT input_mode")) {
+        return state.monthInputMode ? [{ input_mode: state.monthInputMode }] : [];
+      }
+      if (sql.includes("FROM public.sheet_hk_items") && sql.includes("SELECT id::text AS id")) {
+        return [];
+      }
+      if (sql.includes("INSERT INTO public.sheet_hk_movements")) {
+        state.sheetMovementWrites += 1;
+        state.pendingOpenWebMonths = [];
+        return [{ id: "11111111-1111-4111-8111-111111111111" }];
+      }
+      if (sql.includes("FROM public.vhp_pos_daily_consumption") && sql.includes("posted_movement_id IS NOT NULL")) {
+        return [];
+      }
+      if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'all'")) {
+        const row = state.syncRows.get("all");
+        return row ? [row] : [];
+      }
+      if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("FOR UPDATE")) {
+        const stream = String(values[1] ?? "");
+        const row = state.syncRows.get(stream);
+        return row ? [row] : [];
+      }
+      if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+        const stream = String(values[values.length - 2] ?? "");
+        const cur = state.syncRows.get(stream);
+        const nextVer = (cur?.version ?? 0) + 1;
+        const summaryJson = String(values[6] ?? "{}");
+        state.syncRows.set(stream, {
+          version: nextVer,
+          status: String(values[0] ?? "ok"),
+          business_date: (values[1] as string | null) ?? cur?.business_date ?? null,
+          period_start: (values[2] as string | null) ?? cur?.period_start ?? null,
+          period_end: (values[3] as string | null) ?? cur?.period_end ?? null,
+          content_hash: (values[4] as string | null) ?? cur?.content_hash ?? null,
+          summary: JSON.parse(summaryJson) as Record<string, unknown>,
+          error: (values[7] as string | null) ?? null,
+        });
+        return [{ version: nextVer }];
+      }
+      return [];
+    };
+
+    const executeRaw = async (...args: unknown[]) => {
+      const { sql, values } = extractSqlText(args);
+      if (sql.includes("pg_advisory_xact_lock")) {
+        state.advisoryLocks.push(String(values[0] ?? ""));
+      } else if (sql.includes("DELETE FROM public.sheet_hk_deleted_items")) {
+        state.deletedTombstoneCalls += 1;
+      } else if (sql.includes("_append_sheet_audit_log")) {
+        state.auditLogCalls += 1;
+      } else if (sql.includes("INSERT INTO public.weekly_meetings")) {
+        state.insertedMeetings += 1;
+      } else if (sql.includes("DELETE FROM public.vhp_pos_daily_sales_audit")) {
+        state.auditCount = 0;
+      } else if (sql.includes("INSERT INTO public.vhp_pos_daily_sales_audit")) {
+        state.insertedAuditCalls += 1;
+        state.auditCount += 1;
+      } else if (sql.includes("DELETE FROM public.vhp_pos_daily_consumption")) {
+        state.consumptionCount = 0;
+      } else if (sql.includes("INSERT INTO public.vhp_pos_daily_consumption")) {
+        state.insertedConsumptionCalls += 1;
+        state.consumptionCount += 1;
+        state.lastConsumptionValues = values;
+      } else if (sql.includes("sheet_hk_movements") || sql.includes("sheet_hk_items")) {
+        state.sheetMovementWrites += 1;
+      }
+      return 1;
+    };
+
+    const tx = {
+      $queryRaw: queryRaw,
+      $executeRaw: executeRaw,
+      $executeRawUnsafe: async () => 0,
+    };
+
+    const client = {
+      $queryRaw: queryRaw,
+      $executeRaw: executeRaw,
+      $executeRawUnsafe: async () => 0,
+      $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+    } as unknown as PrismaClient;
+
+    return { client, state };
+  }
+
+  it("tetap mem-backfill audit POS & konsumsi dalam mode preview walau content_hash sama, idempoten di run berikutnya, dan hitung ulang saat harga resep berubah atau konsumsi hilang", async () => {
+    delete process.env.VHP_POS_AUTO_POST_OUT;
+    const payload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-08",
+      business_date: "2026-12-09",
+      fetched_at: "2026-12-09T02:00:00Z",
+      streams: {
+        pos_journal: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-08",
+          items: [
+            {
+              tx_date: "2026-12-08",
+              dept_no: 4,
+              department: "Sunset Grill",
+              bill_no: "1001",
+              art_no: "1430",
+              qty: 2,
+              description: "BBQ Chicken Pizza",
+              amount: 160_000,
+              category: "Food",
+            },
+          ],
+          cancellations: [],
+        },
+      },
+    });
+    const contentHash = computePayloadContentHash(payload);
+    const operationalHash = computeOperationalContentHash(payload)!;
+    const { client, state } = createFakeIngestClient({
+      contentHash,
+      operationalHash,
+      auditCount: 0,
+      consumptionCount: 0,
+    });
+
+    // 1. Backfill perdana pasca-katalog: content_hash & operational_hash identik, tetapi audit & konsumsi masih 0 baris -> WAJIB backfill!
+    const run1 = await ingestVhpCloudPayload(payload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+    expect(run1.ok).toBe(true);
+    if (!run1.ok) return;
+    expect(run1.meetingId).toBeNull();
+    expect(run1.posAuditMutated).toBe(true);
+    expect(run1.idempotentHit).toBe(false);
+    expect(run1.dailyInventoryPosted).toBe(0);
+    expect(run1.counts.posAuditRows).toBe(1);
+    expect(run1.counts.posConsumptionRows).toBe(1);
+    expect(state.insertedMeetings).toBe(0);
+    expect(state.insertedAuditCalls).toBe(1);
+    expect(state.insertedConsumptionCalls).toBe(1);
+    expect(state.sheetMovementWrites).toBe(0);
+    expect(JSON.stringify(state.lastConsumptionValues)).toContain("preview");
+
+    // 2. Run ulang dengan payload & katalog identik saat kedua tabel sudah terisi -> WAJIB idempotentHit=true tanpa menulis ulang!
+    const run2 = await ingestVhpCloudPayload(payload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+    expect(run2.ok).toBe(true);
+    if (!run2.ok) return;
+    expect(run2.posAuditMutated).toBe(false);
+    expect(run2.idempotentHit).toBe(true);
+    expect(state.insertedAuditCalls).toBe(1);
+    expect(state.insertedConsumptionCalls).toBe(1);
+
+    // 3. Harga bahan di Master Barang berubah (vk_preis 60.000 -> 70.000), payload pos-journal sama -> WAJIB hitung ulang karena pos_audit_hash berubah!
+    state.vkPreis = 70_000;
+    const run3 = await ingestVhpCloudPayload(payload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+    expect(run3.ok).toBe(true);
+    if (!run3.ok) return;
+    expect(run3.posAuditMutated).toBe(true);
+    expect(run3.idempotentHit).toBe(false);
+    expect(state.insertedAuditCalls).toBe(2);
+    expect(state.insertedConsumptionCalls).toBe(2);
+
+    // 4. Tabel konsumsi kosong walau tabel audit & hash sama -> WAJIB tetap mem-backfill!
+    state.consumptionCount = 0;
+    const run4 = await ingestVhpCloudPayload(payload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+    expect(run4.ok).toBe(true);
+    if (!run4.ok) return;
+    expect(run4.posAuditMutated).toBe(true);
+    expect(run4.idempotentHit).toBe(false);
+    expect(state.insertedConsumptionCalls).toBe(3);
+  });
+
+  it("memakai cost_basis_param_1024 dari payload yang sama (pos_recipes + pos_journal) dan melewati bersih bila rentang pos_journal di luar periode", async () => {
+    delete process.env.VHP_POS_AUTO_POST_OUT;
+    // 1. Payload gabungan pos_recipes (cost_basis_param_1024=1 -> ek_aktuell 58.000) + pos_journal saat sync_state DB masih param 0
+    const combinedPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-08",
+      business_date: "2026-12-09",
+      fetched_at: "2026-12-09T02:00:00Z",
+      streams: {
+        pos_recipes: {
+          business_date: "2026-12-09",
+          cost_basis_param_1024: 1,
+          departments: [{ dept_no: 4, name: "Sunset Grill" }],
+          pos_subgroups: [{ dept_no: 4, subgroup_no: 35, name: "PASTA & PIZZA" }],
+          pos_articles: [
+            {
+              dept_no: 4,
+              art_no: 1430,
+              name: "BBQ Chicken Pizza",
+              subgroup_no: 35,
+              main_group_no: 1,
+              unit_price: 80_000,
+              art_type: 0,
+              recipe_no: 103072,
+              stock_art_no: 0,
+              store_no: null,
+              is_open_item: false,
+              is_active: true,
+            },
+          ],
+          recipes: [
+            {
+              recipe_no: 103072,
+              name: "BBQ CHICKEN PIZZA",
+              category_no: 103,
+              portion: 1,
+              raw_portion: 1,
+              batch_cost_vhp: 5800,
+              unit_cost_vhp: 5800,
+              created_date: null,
+              modified_date: null,
+            },
+          ],
+          recipe_lines: [[103072, "1100013", 100, false, 0]],
+        },
+        pos_journal: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-08",
+          items: [
+            {
+              tx_date: "2026-12-08",
+              dept_no: 4,
+              department: "Sunset Grill",
+              bill_no: "1001",
+              art_no: "1430",
+              qty: 2,
+              description: "BBQ Chicken Pizza",
+              amount: 160_000,
+              category: "Food",
+            },
+          ],
+          cancellations: [],
+        },
+      },
+    });
+    const combinedHash = computePayloadContentHash(combinedPayload);
+    const combinedOpHash = computeOperationalContentHash(combinedPayload)!;
+    const { client, state } = createFakeIngestClient({
+      contentHash: combinedHash,
+      operationalHash: combinedOpHash,
+      auditCount: 0,
+      consumptionCount: 0,
+    });
+    const res = await ingestVhpCloudPayload(combinedPayload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.posAuditMutated).toBe(true);
+    // 2 porsi × 100/1000 Kg × ek_aktuell Rp 58.000 = Rp 11.600 (bukan vk_preis Rp 12.000)
+    expect(JSON.stringify(state.lastConsumptionValues)).toContain("11600");
+    expect(JSON.stringify(state.lastConsumptionValues)).not.toContain("12000");
+
+    // 2. Jika katalog pos_recipes gagal / tabel belum siap (ready=false), cost_basis_param_1024 dari payload
+    // tidak boleh bocor ke perhitungan POS; tetap memakai param_1024 DB (0 -> vk_preis Rp 12.000).
+    const { client: notReadyClient, state: notReadyState } = createFakeIngestClient({
+      contentHash: combinedHash,
+      operationalHash: combinedOpHash,
+      auditCount: 0,
+      consumptionCount: 0,
+      recipesSchemaReady: false,
+    });
+    const notReadyRes = await ingestVhpCloudPayload(
+      combinedPayload,
+      "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      notReadyClient,
+    );
+    expect(notReadyRes.ok).toBe(true);
+    if (!notReadyRes.ok) return;
+    expect(notReadyRes.posAuditMutated).toBe(true);
+    expect(JSON.stringify(notReadyState.lastConsumptionValues)).toContain("12000");
+    expect(JSON.stringify(notReadyState.lastConsumptionValues)).not.toContain("11600");
+
+    // 3. Rentang pos_journal di luar period_start..period_end (posFrom > posTo) -> tidak menulis audit & tidak merusak hash
+    const disjointPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-05",
+      period_end: "2026-12-08",
+      business_date: "2026-12-09",
+      fetched_at: "2026-12-09T02:00:00Z",
+      streams: {
+        pos_journal: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-03",
+          items: [],
+          cancellations: [],
+        },
+      },
+    });
+    const dHash = computePayloadContentHash(disjointPayload);
+    const dOpHash = computeOperationalContentHash(disjointPayload)!;
+    const { client: disjointClient, state: disjointState } = createFakeIngestClient({
+      contentHash: dHash,
+      operationalHash: dOpHash,
+      auditCount: 0,
+      consumptionCount: 0,
+    });
+    const disjointRes = await ingestVhpCloudPayload(
+      disjointPayload,
+      "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      disjointClient,
+    );
+    expect(disjointRes.ok).toBe(true);
+    if (!disjointRes.ok) return;
+    expect(disjointRes.posAuditMutated).toBe(false);
+    expect(disjointState.insertedAuditCalls).toBe(0);
+    expect(disjointState.insertedConsumptionCalls).toBe(0);
+  });
+
+  it("tetap mem-posting out_vhp saat VHP_POS_AUTO_POST_OUT=1 dan bulan baru dibuka ke mode web walau pos_audit_hash & jumlah baris sama", async () => {
+    const prevAuto = process.env.VHP_POS_AUTO_POST_OUT;
+    process.env.VHP_POS_AUTO_POST_OUT = "1";
+    try {
+      const payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-12-01",
+        period_end: "2026-12-08",
+        business_date: "2026-12-09",
+        fetched_at: "2026-12-09T02:00:00Z",
+        streams: {
+          pos_journal: {
+            date_from: "2026-12-01",
+            date_to: "2026-12-08",
+            items: [
+              {
+                tx_date: "2026-12-08",
+                dept_no: 4,
+                department: "Sunset Grill",
+                bill_no: "1001",
+                art_no: "1430",
+                qty: 2,
+                description: "BBQ Chicken Pizza",
+                amount: 160_000,
+                category: "Food",
+              },
+            ],
+            cancellations: [],
+          },
+        },
+      });
+      const contentHash = computePayloadContentHash(payload);
+      const operationalHash = computeOperationalContentHash(payload)!;
+
+      // Run 1: bulan belum dibuka (monthInputMode=null) -> tersimpan skipped_month_readonly, outPostedCount=0
+      const { client, state } = createFakeIngestClient({
+        contentHash,
+        operationalHash,
+        auditCount: 0,
+        consumptionCount: 0,
+        monthInputMode: null,
+        pendingOpenWebMonths: [],
+      });
+      const run1 = await ingestVhpCloudPayload(payload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+      expect(run1.ok).toBe(true);
+      if (!run1.ok) return;
+      expect(run1.posAuditMutated).toBe(true);
+      expect(run1.dailyInventoryPosted).toBe(0);
+      expect(state.sheetMovementWrites).toBe(0);
+
+      // Run 2: bulan 2026-12-01 baru dibuka ke mode 'web', hash & jumlah baris identik -> WAJIB mendeteksi pendingOpenWebMonths dan posting out_vhp!
+      state.monthInputMode = "web";
+      state.pendingOpenWebMonths = ["2026-12-01"];
+      const run2 = await ingestVhpCloudPayload(payload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+      expect(run2.ok).toBe(true);
+      if (!run2.ok) return;
+      expect(run2.posAuditMutated).toBe(true);
+      expect(run2.idempotentHit).toBe(false);
+      expect(run2.dailyInventoryPosted).toBe(1);
+      expect(state.deletedTombstoneCalls).toBe(1);
+      expect(state.auditLogCalls).toBe(1);
+      expect(state.advisoryLocks.some((k) => k.startsWith("vhp_pos_audit:"))).toBe(true);
+      expect(state.advisoryLocks.some((k) => k.startsWith("sheet_sync:sg_food:"))).toBe(true);
+
+      // Run 3: sudah ter-posting (pendingOpenWebMonths kosong) -> WAJIB idempotentHit=true!
+      const run3 = await ingestVhpCloudPayload(payload, "2e439433-e59f-4e56-93eb-32f6ee129bf1", client);
+      expect(run3.ok).toBe(true);
+      if (!run3.ok) return;
+      expect(run3.posAuditMutated).toBe(false);
+      expect(run3.idempotentHit).toBe(true);
+    } finally {
+      if (prevAuto === undefined) {
+        delete process.env.VHP_POS_AUTO_POST_OUT;
+      } else {
+        process.env.VHP_POS_AUTO_POST_OUT = prevAuto;
+      }
+    }
   });
 });

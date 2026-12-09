@@ -991,6 +991,98 @@ export function findVhpInDuplicateCandidates(
   return result;
 }
 
+export interface OutDuplicateCandidateMovement {
+  id?: string;
+  item_code: string;
+  movement_date: string;
+  qty_in?: number | null;
+  qty_out: number | null;
+  location?: string | null;
+  movement_kind?: StockMovementKind | null;
+  reconciled_by_movement_id?: string | null;
+}
+
+export interface VhpOutDuplicateMatch {
+  manualMovementId: string;
+  vhpMovementId: string;
+  matchKind: "exact" | "similar";
+  vhpDate: string;
+  vhpQty: number;
+  vhpLocation: string | null;
+}
+
+const MANUAL_OUT_RECONCILE_KINDS: ReadonlySet<string> = new Set(["out_sales", "out_usage", "legacy"]);
+
+/**
+ * Anti-dobel untuk OUT harian: mencocokkan catatan keluar manual (`out_sales`/`out_usage`/`legacy`)
+ * yang belum direkonsiliasi terhadap catatan OUT otomatis Kasir VHP (`out_vhp`) untuk barang sama
+ * pada bulan stok yang sama dalam selisih tanggal <= 1 hari.
+ * - `exact`: tanggal, barang, dan jumlah keluar persis sama.
+ * - `similar`: barang sama pada bulan yang sama dalam +-1 hari (atau jumlah berbeda).
+ */
+export function findVhpOutDuplicateCandidates(
+  manualMovements: readonly OutDuplicateCandidateMovement[],
+  vhpMovements: readonly OutDuplicateCandidateMovement[],
+): Record<string, VhpOutDuplicateMatch> {
+  const result: Record<string, VhpOutDuplicateMatch> = {};
+  const claimedVhpIds = new Set<string>();
+  for (const m of manualMovements) {
+    if (m.reconciled_by_movement_id) claimedVhpIds.add(m.reconciled_by_movement_id);
+  }
+  const vhpByCode = new Map<string, OutDuplicateCandidateMovement[]>();
+
+  for (const v of vhpMovements) {
+    if (!v.id || claimedVhpIds.has(v.id) || !(v.qty_out && v.qty_out > 0)) continue;
+    if (v.movement_kind && v.movement_kind !== "out_vhp") continue;
+    const list = vhpByCode.get(v.item_code) ?? [];
+    list.push(v);
+    vhpByCode.set(v.item_code, list);
+  }
+
+  for (const m of manualMovements) {
+    if (!m.id || m.reconciled_by_movement_id || !(m.qty_out && m.qty_out > 0)) continue;
+    if (m.qty_in && m.qty_in > 0) continue;
+    if (m.movement_kind && !MANUAL_OUT_RECONCILE_KINDS.has(m.movement_kind)) continue;
+    const candidates = vhpByCode.get(m.item_code);
+    if (!candidates || candidates.length === 0) continue;
+
+    let bestExact: OutDuplicateCandidateMovement | null = null;
+    let bestSimilar: { v: OutDuplicateCandidateMovement; dayDiff: number; qtyDiff: number } | null = null;
+
+    for (const v of candidates) {
+      if (m.movement_date.slice(0, 7) !== v.movement_date.slice(0, 7)) continue;
+      const dayDiff = isoDayDiffAbs(m.movement_date, v.movement_date);
+      if (dayDiff > 1) continue;
+      const qtyDiff = Math.abs((v.qty_out ?? 0) - (m.qty_out ?? 0));
+      if (dayDiff === 0 && qtyDiff <= 1e-6) {
+        if (!bestExact) bestExact = v;
+        continue;
+      }
+      if (
+        !bestSimilar ||
+        dayDiff < bestSimilar.dayDiff ||
+        (dayDiff === bestSimilar.dayDiff && qtyDiff < bestSimilar.qtyDiff)
+      ) {
+        bestSimilar = { v, dayDiff, qtyDiff };
+      }
+    }
+
+    const chosen = bestExact ?? bestSimilar?.v ?? null;
+    if (chosen && chosen.id) {
+      result[m.id] = {
+        manualMovementId: m.id,
+        vhpMovementId: chosen.id,
+        matchKind: bestExact ? "exact" : "similar",
+        vhpDate: chosen.movement_date,
+        vhpQty: chosen.qty_out ?? 0,
+        vhpLocation: chosen.location ?? null,
+      };
+    }
+  }
+
+  return result;
+}
+
 export interface CarryOverMonthMeta {
   period_month: string;
   input_mode: "sheet" | "web";

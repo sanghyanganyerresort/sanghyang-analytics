@@ -9,6 +9,7 @@ import {
   isDept3PackageHeader,
   mapPosOutletToDailyStore,
   posArticleKey,
+  recomputePosAuditAndConsumptionFromStoredAudit,
   resolveCostBasisFromParam1024,
   type VhpMasterItemEntry,
   type VhpPosArticleEntry,
@@ -706,5 +707,64 @@ describe("schema & cache tags: validasi inventory_master, pos_recipes, SHA-256 s
     expect(computePosAuditAndConsumptionHash(built, false)).not.toBe(
       computePosAuditAndConsumptionHash(built, true),
     );
+  });
+
+  it("recomputePosAuditAndConsumptionFromStoredAudit mempertahankan qtyCancelled & isComplimentaryOrZero serta mengangkat missing_recipe jadi costed saat resep baru tersedia", () => {
+    const catalogs = buildSampleCatalogs();
+    // Beri resep baru 106757 untuk artikel 1:2974 (AYAM GEPREK & SOP AYAM) yang semula missing_recipe
+    const updatedArticles = new Map(catalogs.posArticlesByKey);
+    const oldArt = updatedArticles.get(posArticleKey(1, 2974))!;
+    updatedArticles.set(posArticleKey(1, 2974), { ...oldArt, recipeNo: 106757 });
+
+    const recomputed = recomputePosAuditAndConsumptionFromStoredAudit(
+      [
+        {
+          saleDate: "2026-12-08",
+          deptNo: 1,
+          outletName: "d'Bistro",
+          artNo: 2974,
+          itemName: "AYAM GEPREK & SOP AYAM",
+          qtySold: 2,
+          qtyCancelled: 1,
+          salesAmount: 76000,
+          isComplimentaryOrZero: false,
+        },
+        {
+          saleDate: "2026-12-08",
+          deptNo: 3,
+          outletName: "d'Bar Karaoke & DBC",
+          artNo: 3970,
+          itemName: "PKG JW RED LABEL BTL",
+          qtySold: 1,
+          qtyCancelled: 0,
+          salesAmount: 0,
+          isComplimentaryOrZero: true,
+        },
+      ],
+      { ...catalogs, posArticlesByKey: updatedArticles },
+    );
+
+    const geprek = recomputed.auditRows.find((r) => r.deptNo === 1 && r.artNo === 2974);
+    expect(geprek).toMatchObject({
+      qtySold: 2,
+      qtyCancelled: 1,
+      costStatus: "costed",
+      recipeNoSnapshot: 106757,
+      unitCostSnapshot: 12000,
+      totalCogs: 24000,
+      targetStore: "kitchen",
+    });
+
+    const pkgChild = recomputed.auditRows.find((r) => r.deptNo === 3 && r.artNo === 3970);
+    expect(pkgChild).toMatchObject({
+      isComplimentaryOrZero: true,
+      costStatus: "costed",
+      totalCogs: 310000,
+      targetStore: "dbc",
+    });
+
+    const chickenCons = recomputed.consumptionRows.find((c) => c.targetStore === "kitchen" && c.itemCode === "1100013");
+    expect(chickenCons?.qtyConsumed).toBeCloseTo(0.4, 6);
+    expect(chickenCons?.totalCogs).toBeCloseTo(24000, 2);
   });
 });

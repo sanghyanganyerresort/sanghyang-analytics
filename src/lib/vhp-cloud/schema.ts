@@ -673,6 +673,7 @@ export function isMissingSyncStateTableError(error: unknown): boolean {
   const err = error as { code?: unknown; meta?: { code?: unknown; message?: unknown }; message?: unknown };
   const pgCode = typeof err.meta?.code === "string" ? err.meta.code : "";
   if (pgCode === "42P01") return true;
+  if (pgCode && pgCode !== "42P01") return false;
   const msg = `${typeof err.message === "string" ? err.message : ""} ${typeof err.meta?.message === "string" ? err.meta.message : ""}`;
-  return err.code === "P2010" && /(42P01|vhp_cloud_sync_state|does not exist)/i.test(msg);
+  return err.code === "P2010" && /(42P01|relation\s+"?(?:public\.)?vhp_cloud_sync_state"?\s+does not exist|does not exist)/i.test(msg);
 }

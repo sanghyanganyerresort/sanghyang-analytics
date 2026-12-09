@@ -3,7 +3,7 @@ import { getUserCapabilities } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
-import { formatDateTimeWIB, todayISO } from "@/lib/format-date";
+import { formatDateTimeWIB, rangeText, todayISO } from "@/lib/format-date";
 import {
   getDmlCatalogLines,
   getDmlLines,
@@ -43,7 +43,55 @@ import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
 import { findStoresNeedingAutoOpen } from "@/lib/sheets/hk-web-input";
 import { jobNumberFromNote } from "@/lib/engineering/model";
 import { getEngAccess, listJobs } from "@/lib/engineering/queries";
+import { getVhpPosDailyAuditSummary, type VhpPosDailyAuditRow } from "@/lib/sheets/vhp-master-queries";
 import type { EngineeringJobsData } from "./engineering-jobs";
+
+/** Mengelompokkan menu terjual tanpa resep (`missing_recipe`) per tanggal terbaru untuk lonceng peringatan. */
+function formatPosMissingRecipeWarnings(rows: readonly VhpPosDailyAuditRow[]): string[] {
+  const byDate = new Map<string, { count: number; outlets: string[] }>();
+  for (const row of rows) {
+    if (row.cost_status !== "missing_recipe") continue;
+    let bucket = byDate.get(row.sale_date);
+    if (!bucket) {
+      bucket = { count: 0, outlets: [] };
+      byDate.set(row.sale_date, bucket);
+    }
+    bucket.count += 1;
+    const outlet = row.outlet_name.trim();
+    if (outlet && !bucket.outlets.includes(outlet)) {
+      bucket.outlets.push(outlet);
+    }
+  }
+  return [...byDate.entries()]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([saleDate, info]) => {
+      const outletLabel =
+        info.outlets.length === 0
+          ? "outlet kasir"
+          : info.outlets.length <= 3
+            ? info.outlets.join(", ")
+            : `${info.outlets.slice(0, 2).join(", ")} +${info.outlets.length - 2} outlet lain`;
+      return `${rangeText(saleDate, saleDate)}: ${info.count} menu di ${outletLabel} belum punya resep (OUT belum keluar)`;
+    });
+}
+
+/** Membaca peringatan menu tanpa resep bulan aktif secara aman (fail-open ke [] agar halaman stok tidak pernah gagal). */
+async function loadActiveMonthPosMissingRecipeWarnings(
+  propertyId: string,
+  todayIso: string,
+): Promise<string[]> {
+  try {
+    const monthStart = `${todayIso.slice(0, 7)}-01`;
+    const audit = await getVhpPosDailyAuditSummary(propertyId, {
+      dateFrom: monthStart,
+      dateTo: todayIso,
+    });
+    if (!audit.schemaReady || audit.rows.length === 0) return [];
+    return formatPosMissingRecipeWarnings(audit.rows);
+  } catch {
+    return [];
+  }
+}
 
 /** WO/RAB list for the Engineering tab, only for accounts given Engineering access (owner, 7 Dec 2026). */
 async function loadEngineeringJobs(
@@ -201,6 +249,8 @@ function usageByLocation(
     if (!m.qty_out) continue;
     // Transfer antar-divisi (Outgoing) tidak boleh mencemari laporan pemakaian operasional.
     if (m.movement_kind === "transfer_out") continue;
+    // Catatan keluar manual yang sudah dicocokkan dengan OUT POS VHP tidak boleh terhitung ganda.
+    if (m.reconciled_by_movement_id) continue;
     const item = itemLookup.get(m.item_code);
     const rawPrice = item?.average_price ?? null;
     const p = rawPrice !== null && rawPrice >= 0 ? rawPrice : null;
@@ -382,6 +432,8 @@ export default async function DataSheetsPage({
     if (requested === "hk" && allowHk) return "hk";
     if (requested === "dml" && allowDml) return "dml";
     if (requested === "master") return "master";
+    if (requested === "barang-masuk") return "barang-masuk";
+    if (requested === "out-cogs" && !dataSheetsOnly) return "out-cogs";
     if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
     const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
     if (groupedMatch) return groupedMatch.store;
@@ -485,7 +537,10 @@ export default async function DataSheetsPage({
         todayIso,
       );
 
-  const engineering = allowedTabs.has("eng") ? await loadEngineeringJobs(me, propertyId, todayIso) : undefined;
+  const [engineering, posMissingRecipeWarnings] = await Promise.all([
+    allowedTabs.has("eng") ? loadEngineeringJobs(me, propertyId, todayIso) : Promise.resolve(undefined),
+    !dataSheetsOnly ? loadActiveMonthPosMissingRecipeWarnings(propertyId, todayIso) : Promise.resolve<string[]>([]),
+  ]);
 
   const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
   const todayDmlName = formatDmlSheetName(todayIso);
@@ -520,6 +575,9 @@ export default async function DataSheetsPage({
     ...(allowDml && selectedDmlSheet && data.dmlWebMeta.sheetModes[selectedDmlSheet.sheet_name] !== "web"
       ? [{ title: `DML ${selectedDmlSheet.sheet_name}`, items: selectedDmlSheet.warnings }]
       : []),
+    ...(!dataSheetsOnly && posMissingRecipeWarnings.length > 0
+      ? [{ title: "Menu Belum Punya Resep (OUT Kasir)", items: posMissingRecipeWarnings }]
+      : []),
   ];
 
   return (
@@ -553,6 +611,8 @@ export default async function DataSheetsPage({
         allowHk={allowHk}
         allowDml={allowDml}
         allowMasterCatalog
+        allowReceivingSummary
+        allowOutCogs={!dataSheetsOnly}
         canEdit={canEdit}
         readOnly={readOnly}
         states={visibleStates}

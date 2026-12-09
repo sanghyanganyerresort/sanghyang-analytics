@@ -39,15 +39,18 @@ import {
   computePosAuditAndConsumptionHash,
   computeRecipeBatchAndUnitCost,
   isDept3PackageHeader,
-  posArticleKey,
   resolveCostBasisFromParam1024,
   type VhpMasterItemEntry,
-  type VhpPosArticleEntry,
-  type VhpRecipeCatalogs,
   type VhpRecipeEntry,
   type VhpRecipeLineEntry,
 } from "./recipe-cogs";
-import type { WebStockStore } from "@/lib/sheets/hk-web-input";
+import {
+  checkPosAuditSchemaReady,
+  loadVhpRecipeCatalogsTx,
+  persistPosAuditAndConsumptionTx,
+} from "./pos-audit-persist";
+import { todayISO } from "@/lib/format-date";
+import { validateStockPeriodNotLocked, type WebStockStore } from "@/lib/sheets/hk-web-input";
 
 export const VHP_CLOUD_PROVENANCE = "vhp_cloud_readonly" as const;
 
@@ -92,6 +95,7 @@ export type VhpCloudIngestResult =
         posAuditRows?: number;
         posConsumptionRows?: number;
         posOutPosted?: number;
+        posOutDeleted?: number;
       };
       warnings: string[];
     }
@@ -1110,211 +1114,94 @@ async function processPosSalesAuditAndConsumption(
   posStream: PosJournalStream,
   periodStart: string,
   periodEnd: string,
+  costBasisParam1024Override?: number | null,
 ): Promise<{
   ready: boolean;
   mutated: boolean;
   posAuditHash: string | null;
+  posAuditFrom: string | null;
+  posAuditTo: string | null;
   auditCount: number;
   consumptionCount: number;
   outPostedCount: number;
+  outDeletedCount: number;
   warnings: string[];
 }> {
-  const check = await tx.$queryRaw<
-    {
-      has_audit: string | null;
-      has_cons: string | null;
-      has_art: string | null;
-      has_rez: string | null;
-      has_lin: string | null;
-      has_master: string | null;
-    }[]
-  >`
-    SELECT to_regclass('public.vhp_pos_daily_sales_audit')::text AS has_audit,
-           to_regclass('public.vhp_pos_daily_consumption')::text AS has_cons,
-           to_regclass('public.vhp_pos_articles')::text AS has_art,
-           to_regclass('public.vhp_recipes')::text AS has_rez,
-           to_regclass('public.vhp_recipe_lines')::text AS has_lin,
-           to_regclass('public.vhp_master_items')::text AS has_master
-  `;
-  const c = check[0];
-  if (!c?.has_audit || !c?.has_cons || !c?.has_art || !c?.has_rez || !c?.has_lin || !c?.has_master) {
-    return { ready: false, mutated: false, posAuditHash: null, auditCount: 0, consumptionCount: 0, outPostedCount: 0, warnings: [] };
-  }
-
-  const artRows = await tx.$queryRaw<
-    {
-      dept_no: number;
-      dept_name: string | null;
-      art_no: number;
-      item_name: string;
-      subgroup_no: number;
-      subgroup_name: string | null;
-      main_group_no: number;
-      unit_price: string;
-      art_type: number;
-      recipe_no: number;
-      stock_art_no: number;
-      vhp_store_no: string | null;
-      is_open_item: boolean;
-      is_active: boolean;
-    }[]
-  >`
-    SELECT dept_no::int, dept_name, art_no::int, item_name, subgroup_no::int, subgroup_name,
-           main_group_no::int, unit_price::text, art_type::int, recipe_no::int, stock_art_no::int,
-           vhp_store_no, is_open_item, is_active
-    FROM public.vhp_pos_articles
-    WHERE property_id = ${propertyId}::uuid
-  `;
-  if (artRows.length === 0) {
-    return { ready: true, mutated: false, posAuditHash: null, auditCount: 0, consumptionCount: 0, outPostedCount: 0, warnings: [] };
-  }
-
-  const [masterRows, recipeRows, lineRows, costBasisRows] = await Promise.all([
-    tx.$queryRaw<
-      {
-        item_code: string;
-        item_name: string;
-        main_group_no: number;
-        subgroup_no: number;
-        unit: string | null;
-        content: string;
-        vk_preis: string;
-        ek_aktuell: string;
-      }[]
-    >`
-      SELECT item_code, item_name, main_group_no::int, subgroup_no::int, unit,
-             content::text, vk_preis::text, ek_aktuell::text
-      FROM public.vhp_master_items
-      WHERE property_id = ${propertyId}::uuid
-    `,
-    tx.$queryRaw<
-      {
-        recipe_no: number;
-        recipe_name: string;
-        category_no: number;
-        portion: number;
-        raw_portion: number;
-        batch_cost_vhp: string;
-        unit_cost_vhp: string;
-      }[]
-    >`
-      SELECT recipe_no::int, recipe_name, category_no::int, portion::int, raw_portion::int,
-             batch_cost_vhp::text, unit_cost_vhp::text
-      FROM public.vhp_recipes
-      WHERE property_id = ${propertyId}::uuid
-    `,
-    tx.$queryRaw<
-      {
-        recipe_no: number;
-        component_code: string;
-        qty: string;
-        is_subrecipe: boolean;
-        lost_pct: string;
-      }[]
-    >`
-      SELECT recipe_no::int, component_code, qty::text, is_subrecipe, lost_pct::text
-      FROM public.vhp_recipe_lines
-      WHERE property_id = ${propertyId}::uuid
-      ORDER BY recipe_no ASC, line_no ASC
-    `,
-    tx.$queryRaw<{ param_1024: string | null }[]>`
-      SELECT summary ->> 'cost_basis_param_1024' AS param_1024
-      FROM public.vhp_cloud_sync_state
-      WHERE property_id = ${propertyId}::uuid
-        AND stream IN ('inventory-master', 'pos-recipes')
-      ORDER BY updated_at DESC
-      LIMIT 1
-    `,
-  ]);
-
-  const masterItemsByCode = new Map<string, VhpMasterItemEntry>();
-  for (const r of masterRows) {
-    masterItemsByCode.set(r.item_code, {
-      itemCode: r.item_code,
-      itemName: r.item_name,
-      mainGroupNo: r.main_group_no,
-      subgroupNo: r.subgroup_no,
-      unit: r.unit,
-      content: Number(r.content) || 1,
-      vkPreis: Number(r.vk_preis) || 0,
-      ekAktuell: Number(r.ek_aktuell) || 0,
-    });
-  }
-
-  const posArticlesByKey = new Map<string, VhpPosArticleEntry>();
-  const deptNameByNo = new Map<number, string>();
-  for (const a of artRows) {
-    if (a.dept_name && !deptNameByNo.has(a.dept_no)) {
-      deptNameByNo.set(a.dept_no, a.dept_name);
-    }
-    posArticlesByKey.set(posArticleKey(a.dept_no, a.art_no), {
-      deptNo: a.dept_no,
-      deptName: a.dept_name,
-      artNo: a.art_no,
-      itemName: a.item_name,
-      subgroupNo: a.subgroup_no,
-      subgroupName: a.subgroup_name,
-      mainGroupNo: a.main_group_no,
-      unitPrice: Number(a.unit_price) || 0,
-      artType: a.art_type,
-      recipeNo: a.recipe_no,
-      stockArtNo: a.stock_art_no,
-      vhpStoreNo: a.vhp_store_no,
-      isOpenItem: a.is_open_item,
-      isActive: a.is_active,
-    });
-  }
-
-  const recipesByNo = new Map<number, VhpRecipeEntry>();
-  for (const r of recipeRows) {
-    recipesByNo.set(r.recipe_no, {
-      recipeNo: r.recipe_no,
-      recipeName: r.recipe_name,
-      categoryNo: r.category_no,
-      portion: r.portion,
-      rawPortion: r.raw_portion,
-      batchCostVhp: Number(r.batch_cost_vhp) || 0,
-      unitCostVhp: Number(r.unit_cost_vhp) || 0,
-    });
-  }
-
-  const recipeLinesByNo = new Map<number, VhpRecipeLineEntry[]>();
-  for (const l of lineRows) {
-    let arr = recipeLinesByNo.get(l.recipe_no);
-    if (!arr) {
-      arr = [];
-      recipeLinesByNo.set(l.recipe_no, arr);
-    }
-    arr.push({
-      recipeNo: l.recipe_no,
-      componentCode: l.component_code,
-      qty: Number(l.qty) || 0,
-      isSubrecipe: l.is_subrecipe,
-      lostPct: Number(l.lost_pct) || 0,
-    });
+  const schemaReady = await checkPosAuditSchemaReady(tx);
+  if (!schemaReady) {
+    return {
+      ready: false,
+      mutated: false,
+      posAuditHash: null,
+      posAuditFrom: null,
+      posAuditTo: null,
+      auditCount: 0,
+      consumptionCount: 0,
+      outPostedCount: 0,
+      outDeletedCount: 0,
+      warnings: [],
+    };
   }
 
   const posFrom = posStream.date_from > periodStart ? posStream.date_from : periodStart;
   const posTo = posStream.date_to < periodEnd ? posStream.date_to : periodEnd;
-  const catalogs: VhpRecipeCatalogs = {
-    masterItemsByCode,
-    posArticlesByKey,
-    recipesByNo,
-    recipeLinesByNo,
-    deptNameByNo,
-    costBasis: resolveCostBasisFromParam1024(Number(costBasisRows[0]?.param_1024 ?? 0)),
-  };
+  if (posFrom > posTo) {
+    return {
+      ready: true,
+      mutated: false,
+      posAuditHash: null,
+      posAuditFrom: null,
+      posAuditTo: null,
+      auditCount: 0,
+      consumptionCount: 0,
+      outPostedCount: 0,
+      outDeletedCount: 0,
+      warnings: [],
+    };
+  }
+
+  const catalogs = await loadVhpRecipeCatalogsTx(tx, propertyId, {
+    costBasisParam1024Override,
+  });
+  if (!catalogs) {
+    return {
+      ready: true,
+      mutated: false,
+      posAuditHash: null,
+      posAuditFrom: null,
+      posAuditTo: null,
+      auditCount: 0,
+      consumptionCount: 0,
+      outPostedCount: 0,
+      outDeletedCount: 0,
+      warnings: [],
+    };
+  }
 
   const built = buildPosDailySalesAuditAndConsumption(posStream, posFrom, posTo, catalogs);
   const autoPostOut = process.env.VHP_POS_AUTO_POST_OUT === "1";
   const posAuditHash = computePosAuditAndConsumptionHash(built, autoPostOut);
 
-  // Lewati penulisan ulang bila hash hasil audit + konsumsi identik & baris sudah terisi untuk rentang tanggal ini.
-  const [prevAuditState, existingAuditCount] = await Promise.all([
-    tx.$queryRaw<{ prev_hash: string | null; prev_from: string | null; prev_to: string | null }[]>`
+  // Lewati penulisan ulang hanya bila hash hasil audit + konsumsi identik untuk rentang [posFrom, posTo],
+  // jumlah baris aktual di kedua tabel audit & konsumsi cocok, serta (saat autoPostOut aktif) tidak ada
+  // baris konsumsi tertunda pada bulan 'web' yang baru saja dibuka.
+  const [prevAuditState, existingAuditCount, existingConsumptionCount, pendingOpenWebMonths] = await Promise.all([
+    tx.$queryRaw<
+      {
+        prev_hash: string | null;
+        prev_from: string | null;
+        prev_to: string | null;
+        prev_bf_hash: string | null;
+        prev_bf_from: string | null;
+        prev_bf_to: string | null;
+      }[]
+    >`
       SELECT summary ->> 'pos_audit_hash' AS prev_hash,
-             summary ->> 'date_from' AS prev_from,
-             summary ->> 'date_to' AS prev_to
+             COALESCE(summary ->> 'pos_audit_from', summary ->> 'date_from') AS prev_from,
+             COALESCE(summary ->> 'pos_audit_to', summary ->> 'date_to') AS prev_to,
+             summary -> 'last_backfill' ->> 'pos_audit_hash' AS prev_bf_hash,
+             summary -> 'last_backfill' ->> 'pos_audit_from' AS prev_bf_from,
+             summary -> 'last_backfill' ->> 'pos_audit_to' AS prev_bf_to
       FROM public.vhp_cloud_sync_state
       WHERE property_id = ${propertyId}::uuid
         AND stream = 'pos-journal'
@@ -1327,352 +1214,83 @@ async function processPosSalesAuditAndConsumption(
         AND sale_date >= ${posFrom}::date
         AND sale_date <= ${posTo}::date
     `,
+    tx.$queryRaw<{ cnt: number }[]>`
+      SELECT count(*)::int AS cnt
+      FROM public.vhp_pos_daily_consumption
+      WHERE property_id = ${propertyId}::uuid
+        AND sale_date >= ${posFrom}::date
+        AND sale_date <= ${posTo}::date
+    `,
+    autoPostOut
+      ? tx.$queryRaw<{ period_month: string }[]>`
+          SELECT DISTINCT c.period_month::text AS period_month
+          FROM public.vhp_pos_daily_consumption c
+          INNER JOIN public.sheet_hk_months m
+            ON m.property_id = c.property_id
+           AND m.store = c.target_store
+           AND m.period_month = c.period_month
+          WHERE c.property_id = ${propertyId}::uuid
+            AND c.sale_date >= ${posFrom}::date
+            AND c.sale_date <= ${posTo}::date
+            AND c.qty_consumed > 0
+            AND c.posted_movement_id IS NULL
+            AND m.input_mode = 'web'
+        `
+      : Promise.resolve<{ period_month: string }[]>([]),
   ]);
+  const today = todayISO();
+  const hasPendingOpenWebAutoPost =
+    autoPostOut &&
+    pendingOpenWebMonths.some((r) => validateStockPeriodNotLocked(r.period_month.slice(0, 10), today) === null);
   const prevAudit = prevAuditState[0];
-  const auditAlreadyPersisted =
+  const headMatched =
     Boolean(prevAudit?.prev_hash && prevAudit.prev_hash === posAuditHash) &&
     prevAudit?.prev_from === posFrom &&
-    prevAudit?.prev_to === posTo &&
-    (built.auditRows.length === 0 || (existingAuditCount[0]?.cnt ?? 0) === built.auditRows.length);
+    prevAudit?.prev_to === posTo;
+  const backfillMatched =
+    Boolean(prevAudit?.prev_bf_hash && prevAudit.prev_bf_hash === posAuditHash) &&
+    prevAudit?.prev_bf_from === posFrom &&
+    prevAudit?.prev_bf_to === posTo;
+  const auditAlreadyPersisted =
+    (headMatched || backfillMatched) &&
+    (existingAuditCount[0]?.cnt ?? 0) === built.auditRows.length &&
+    (existingConsumptionCount[0]?.cnt ?? 0) === built.consumptionRows.length &&
+    !hasPendingOpenWebAutoPost;
   if (auditAlreadyPersisted) {
     return {
       ready: true,
       mutated: false,
       posAuditHash,
+      posAuditFrom: posFrom,
+      posAuditTo: posTo,
       auditCount: built.auditRows.length,
       consumptionCount: built.consumptionRows.length,
       outPostedCount: 0,
+      outDeletedCount: 0,
       warnings: built.warnings.slice(0, 20),
     };
   }
 
-  await tx.$executeRaw`
-    DELETE FROM public.vhp_pos_daily_sales_audit
-    WHERE property_id = ${propertyId}::uuid
-      AND sale_date >= ${posFrom}::date
-      AND sale_date <= ${posTo}::date
-  `;
-  for (let i = 0; i < built.auditRows.length; i += INSERT_CHUNK) {
-    const batch = built.auditRows.slice(i, i + INSERT_CHUNK);
-    const vals = batch.map(
-      (a) =>
-        Prisma.sql`(
-          ${propertyId}::uuid,
-          ${a.saleDate}::date,
-          ${a.deptNo}::int,
-          ${a.outletName},
-          ${a.artNo}::int,
-          ${a.itemName},
-          ${a.subgroupNo}::int,
-          ${a.subgroupName},
-          ${a.qtySold}::numeric,
-          ${a.qtyCancelled}::numeric,
-          ${a.salesAmount}::numeric,
-          ${a.isComplimentaryOrZero},
-          ${a.isPackageHeader},
-          ${a.isOpenItem},
-          ${a.recipeNoSnapshot}::int,
-          ${a.unitCostSnapshot}::numeric,
-          ${a.totalCogs}::numeric,
-          ${a.costStatus},
-          ${a.targetStore}
-        )`,
-    );
-    await tx.$executeRaw`
-      INSERT INTO public.vhp_pos_daily_sales_audit (
-        property_id, sale_date, dept_no, outlet_name, art_no, item_name, subgroup_no, subgroup_name,
-        qty_sold, qty_cancelled, sales_amount, is_complimentary_or_zero, is_package_header, is_open_item,
-        recipe_no_snapshot, unit_cost_snapshot, total_cogs, cost_status, target_store
-      )
-      VALUES ${Prisma.join(vals)}
-    `;
-  }
-
-  // Simpan rekap konsumsi bahan per hari & divisi; pertahankan tautan movement_id yang sudah diposting sebelumnya bila ada.
-  const existingPosted = await tx.$queryRaw<
-    { source_hash: string; posted_movement_id: string; posted_status: string; target_store: string; period_month: string }[]
-  >`
-    SELECT source_hash,
-           posted_movement_id::text AS posted_movement_id,
-           posted_status,
-           target_store,
-           period_month::text AS period_month
-    FROM public.vhp_pos_daily_consumption
-    WHERE property_id = ${propertyId}::uuid
-      AND sale_date >= ${posFrom}::date
-      AND sale_date <= ${posTo}::date
-      AND posted_movement_id IS NOT NULL
-  `;
-  const existingPostedByHash = new Map(existingPosted.map((r) => [r.source_hash, r]));
-  const activeHashes = new Set(built.consumptionRows.filter((r) => r.qtyConsumed > 0).map((r) => r.sourceHash));
-
-  await tx.$executeRaw`
-    DELETE FROM public.vhp_pos_daily_consumption
-    WHERE property_id = ${propertyId}::uuid
-      AND sale_date >= ${posFrom}::date
-      AND sale_date <= ${posTo}::date
-  `;
-
-  // Bila VHP_POS_AUTO_POST_OUT=1 dan baris out_vhp sebelumnya hilang atau berubah menjadi qty <= 0 akibat pembatalan POS,
-  // kunci advisory lock terlebih dahulu, pastikan bulan masih mode 'web', baru hapus movement yatim & hitung ulang bulan.
-  const deletedHashes = new Set<string>();
-  if (autoPostOut) {
-    const staleByStoreMonth = new Map<
-      string,
-      { store: string; periodMonth: string; items: typeof existingPosted }
-    >();
-    for (const prev of existingPosted) {
-      if (!activeHashes.has(prev.source_hash)) {
-        const pm = prev.period_month.slice(0, 10);
-        const key = `${prev.target_store}|${pm}`;
-        let bucket = staleByStoreMonth.get(key);
-        if (!bucket) {
-          bucket = { store: prev.target_store, periodMonth: pm, items: [] };
-          staleByStoreMonth.set(key, bucket);
-        }
-        bucket.items.push(prev);
-      }
-    }
-    const orderedStale = [...staleByStoreMonth.values()].sort(
-      (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
-    );
-    for (const bucket of orderedStale) {
-      await tx.$executeRaw`
-        SELECT pg_advisory_xact_lock(hashtext(${`sheet_sync:${bucket.store}:${propertyId}`}))
-      `;
-      const modeRows = await tx.$queryRaw<{ input_mode: string }[]>`
-        SELECT input_mode
-        FROM public.sheet_hk_months
-        WHERE property_id = ${propertyId}::uuid
-          AND store = ${bucket.store}
-          AND period_month = ${bucket.periodMonth}::date
-      `;
-      if (modeRows[0]?.input_mode !== "web") {
-        continue;
-      }
-      for (const prev of bucket.items) {
-        await tx.$executeRaw`
-          DELETE FROM public.sheet_hk_movements
-          WHERE id = ${prev.posted_movement_id}::uuid
-            AND property_id = ${propertyId}::uuid
-            AND movement_kind = 'out_vhp'
-        `;
-        deletedHashes.add(prev.source_hash);
-      }
-      await tx.$executeRaw`
-        SELECT public.recalc_web_stock_month(${propertyId}::uuid, ${bucket.store}, ${bucket.periodMonth}::date)
-      `;
-    }
-  }
-
-  for (let i = 0; i < built.consumptionRows.length; i += INSERT_CHUNK) {
-    const batch = built.consumptionRows.slice(i, i + INSERT_CHUNK);
-    const vals = batch.map((row) => {
-      const prev = existingPostedByHash.get(row.sourceHash);
-      // Jangan pernah memasang ulang posted_movement_id yang baru dihapus atau pada baris net qty <= 0 (cegah galat FK 23503).
-      const canReusePrev = Boolean(prev && row.qtyConsumed > 0 && !deletedHashes.has(row.sourceHash));
-      return Prisma.sql`(
-        ${propertyId}::uuid,
-        ${row.saleDate}::date,
-        ${row.periodMonth}::date,
-        ${row.deptNo}::int,
-        ${row.outletName},
-        ${row.targetStore},
-        ${row.itemCode},
-        ${row.itemName},
-        ${row.unit},
-        ${row.contentSnapshot}::numeric,
-        ${row.qtyConsumed}::numeric,
-        ${row.unitCostSnapshot}::numeric,
-        ${row.totalCogs}::numeric,
-        ${JSON.stringify(row.menuBreakdown)}::jsonb,
-        ${canReusePrev ? prev!.posted_movement_id : null}::uuid,
-        ${canReusePrev ? prev!.posted_status : "preview"},
-        ${row.sourceHash}
-      )`;
-    });
-    await tx.$executeRaw`
-      INSERT INTO public.vhp_pos_daily_consumption (
-        property_id, sale_date, period_month, dept_no, outlet_name, target_store,
-        item_code, item_name, unit, content_snapshot, qty_consumed, unit_cost_snapshot, total_cogs,
-        menu_breakdown, posted_movement_id, posted_status, source_hash
-      )
-      VALUES ${Prisma.join(vals)}
-    `;
-  }
-
-  let outPostedCount = 0;
-  if (autoPostOut && built.consumptionRows.length > 0) {
-    const grouped = new Map<
-      string,
-      { store: WebStockStore; periodMonth: string; rows: typeof built.consumptionRows }
-    >();
-    for (const row of built.consumptionRows) {
-      if (row.qtyConsumed <= 0) continue;
-      const key = `${row.targetStore}|${row.periodMonth}`;
-      let g = grouped.get(key);
-      if (!g) {
-        g = { store: row.targetStore, periodMonth: row.periodMonth, rows: [] };
-        grouped.set(key, g);
-      }
-      g.rows.push(row);
-    }
-    const orderedGroups = [...grouped.values()].sort(
-      (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
-    );
-
-    for (const group of orderedGroups) {
-      await tx.$executeRaw`
-        SELECT pg_advisory_xact_lock(hashtext(${`sheet_sync:${group.store}:${propertyId}`}))
-      `;
-      const monthRows = await tx.$queryRaw<{ input_mode: string }[]>`
-        SELECT input_mode
-        FROM public.sheet_hk_months
-        WHERE property_id = ${propertyId}::uuid
-          AND store = ${group.store}
-          AND period_month = ${group.periodMonth}::date
-      `;
-      const mode = monthRows[0]?.input_mode ?? null;
-      if (mode !== "web") {
-        await tx.$executeRaw`
-          UPDATE public.vhp_pos_daily_consumption
-          SET posted_status = 'skipped_month_readonly', updated_at = now()
-          WHERE property_id = ${propertyId}::uuid
-            AND target_store = ${group.store}
-            AND period_month = ${group.periodMonth}::date
-            AND sale_date >= ${posFrom}::date
-            AND sale_date <= ${posTo}::date
-            AND posted_movement_id IS NULL
-        `;
-        continue;
-      }
-
-      let groupInserted = 0;
-      for (const row of group.rows) {
-        const existingItem = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id::text AS id
-          FROM public.sheet_hk_items
-          WHERE property_id = ${propertyId}::uuid
-            AND store = ${group.store}
-            AND period_month = ${group.periodMonth}::date
-            AND item_code = ${row.itemCode}
-          LIMIT 1
-        `;
-        if (existingItem.length === 0) {
-          await tx.$executeRaw`
-            INSERT INTO public.sheet_hk_items (
-              property_id, store, period_month, row_no, item_code, item_name, unit, content,
-              stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
-              average_price, last_price, stock_value, version,
-              opening_locked, price_locked, metadata_locked
-            )
-            VALUES (
-              ${propertyId}::uuid,
-              ${group.store},
-              ${group.periodMonth}::date,
-              COALESCE((
-                SELECT max(row_no)
-                FROM public.sheet_hk_items
-                WHERE property_id = ${propertyId}::uuid
-                  AND store = ${group.store}
-                  AND period_month = ${group.periodMonth}::date
-              ), 0) + 1,
-              ${row.itemCode},
-              ${row.itemName},
-              ${row.unit},
-              ${row.contentSnapshot}::numeric,
-              0, 0, 0, 0, 0, 0,
-              ${row.unitCostSnapshot > 0 ? row.unitCostSnapshot : null}::numeric,
-              ${row.unitCostSnapshot > 0 ? row.unitCostSnapshot : null}::numeric,
-              NULL,
-              1,
-              false, false, false
-            )
-            ON CONFLICT (property_id, store, period_month, item_code) DO NOTHING
-          `;
-        }
-
-        const dayNum = Number(row.saleDate.slice(8, 10));
-        const noteText = `OUT otomatis resep POS (${row.outletName}, ${row.menuBreakdown.length} menu)`.slice(0, 300);
-        const inserted = await tx.$queryRaw<{ id: string }[]>`
-          INSERT INTO public.sheet_hk_movements (
-            property_id, store, period_month, movement_date, item_code, day,
-            qty_in, qty_out, location, note, created_by,
-            movement_kind, vhp_source_hash
-          )
-          VALUES (
-            ${propertyId}::uuid,
-            ${group.store},
-            ${group.periodMonth}::date,
-            ${row.saleDate}::date,
-            ${row.itemCode},
-            ${dayNum}::smallint,
-            NULL,
-            ${row.qtyConsumed}::numeric,
-            ${`POS ${row.outletName}`},
-            ${noteText},
-            NULL,
-            'out_vhp',
-            ${row.sourceHash}
-          )
-          ON CONFLICT (property_id, store, vhp_source_hash) WHERE vhp_source_hash IS NOT NULL
-          DO UPDATE SET qty_out = EXCLUDED.qty_out, note = EXCLUDED.note, updated_at = now()
-          RETURNING id::text AS id
-        `;
-        if (inserted[0]?.id) {
-          await tx.$executeRaw`
-            UPDATE public.vhp_pos_daily_consumption
-            SET posted_movement_id = ${inserted[0].id}::uuid,
-                posted_status = 'posted',
-                updated_at = now()
-            WHERE property_id = ${propertyId}::uuid
-              AND sale_date = ${row.saleDate}::date
-              AND dept_no = ${row.deptNo}::int
-              AND target_store = ${group.store}
-              AND item_code = ${row.itemCode}
-          `;
-          groupInserted += 1;
-          outPostedCount += 1;
-        }
-      }
-
-      if (groupInserted > 0) {
-        await tx.$executeRaw`
-          SELECT public.recalc_web_stock_month(
-            ${propertyId}::uuid,
-            ${group.store},
-            ${group.periodMonth}::date
-          )
-        `;
-        await tx.$executeRaw`
-          SELECT public._append_sheet_audit_log(
-            ${propertyId}::uuid,
-            'stock',
-            ${group.store},
-            ${group.periodMonth},
-            'vhp_pos_out_sync',
-            'month',
-            ${group.periodMonth},
-            NULL,
-            ${`OUT Resep POS VHP ${posFrom} s.d. ${posTo}`},
-            ${`Sinkron otomatis ${groupInserted} baris pemakaian bahan resep POS ke Daily Inventory (${group.store})`},
-            ${`Sinkron otomatis OUT Resep POS VHP ${posFrom} s.d. ${posTo}`},
-            NULL,
-            ${JSON.stringify({ posted_rows: groupInserted, period_start: posFrom, period_end: posTo })}::jsonb,
-            'system:vhp-pos-out'
-          )
-        `;
-      }
-    }
-  }
+  const persisted = await persistPosAuditAndConsumptionTx(tx, {
+    propertyId,
+    dateFrom: posFrom,
+    dateTo: posTo,
+    built,
+    autoPostOut,
+    todayIso: today,
+    actorLabel: "system:vhp-pos-out",
+  });
 
   return {
     ready: true,
     mutated: true,
     posAuditHash,
-    auditCount: built.auditRows.length,
-    consumptionCount: built.consumptionRows.length,
-    outPostedCount,
+    posAuditFrom: posFrom,
+    posAuditTo: posTo,
+    auditCount: persisted.auditCount,
+    consumptionCount: persisted.consumptionCount,
+    outPostedCount: persisted.outPostedCount,
+    outDeletedCount: persisted.outDeletedCount,
     warnings: built.warnings.slice(0, 20),
   };
 }
@@ -1805,6 +1423,15 @@ async function upsertSyncStateRow(
   }
   if (typeof input.summary.fo_fingerprint === "string") {
     nextBackfill.fo_fingerprint = input.summary.fo_fingerprint;
+  }
+  if (typeof input.summary.pos_audit_hash === "string") {
+    nextBackfill.pos_audit_hash = input.summary.pos_audit_hash;
+  }
+  if (typeof input.summary.pos_audit_from === "string") {
+    nextBackfill.pos_audit_from = input.summary.pos_audit_from;
+  }
+  if (typeof input.summary.pos_audit_to === "string") {
+    nextBackfill.pos_audit_to = input.summary.pos_audit_to;
   }
   const preservedBackfill = existingBackfill ? { last_backfill: existingBackfill } : {};
   const effectiveSummary = isHistoricalBackfill
@@ -2032,6 +1659,7 @@ export async function ingestVhpCloudPayload(
     posAuditRows?: number;
     posConsumptionRows?: number;
     posOutPosted?: number;
+    posOutDeleted?: number;
   } = {
     outlets: report?.outlets.length ?? 0,
     posSalesLines: posTransformed?.salesLines.length ?? 0,
@@ -2700,6 +2328,13 @@ export async function ingestVhpCloudPayload(
           }
         }
 
+        // Urutan kunci global: all -> vhp_pos_audit -> sheet_sync:* -> pos-journal agar bebas deadlock dengan Hitung Ulang.
+        if (streams.pos_journal) {
+          await tx.$executeRaw`
+            SELECT pg_advisory_xact_lock(hashtext(${`vhp_pos_audit:${propertyId}`}))
+          `;
+        }
+
         // Posting fisik Receiving VHP ke Daily Inventory (opsional & tahan-gagal lewat SAVEPOINT agar tidak pernah
         // membatalkan ingest weekly_purchase_lines, dan tetap mem-backfill idempoten saat re-sync pasca migrasi 0112).
         let dailyInventoryPosted = 0;
@@ -2743,20 +2378,28 @@ export async function ingestVhpCloudPayload(
           ready: boolean;
           mutated: boolean;
           posAuditHash: string | null;
+          posAuditFrom: string | null;
+          posAuditTo: string | null;
           auditCount: number;
           consumptionCount: number;
           outPostedCount: number;
+          outDeletedCount: number;
           warnings: string[];
         } | null = null;
         if (streams.pos_journal) {
           await tx.$executeRawUnsafe("SAVEPOINT vhp_pos_out_audit");
           try {
+            const payloadParam1024 =
+              (recipesSyncResult?.ready ? streams.pos_recipes?.cost_basis_param_1024 : null) ??
+              (masterSyncResult?.ready ? streams.inventory_master?.cost_basis_param_1024 : null) ??
+              null;
             posAuditResult = await processPosSalesAuditAndConsumption(
               tx,
               propertyId,
               streams.pos_journal,
               periodStart,
               periodEnd,
+              payloadParam1024,
             );
             if (posAuditResult.ready) {
               if (posAuditResult.mutated) posAuditMutated = true;
@@ -2765,6 +2408,9 @@ export async function ingestVhpCloudPayload(
               if (posAuditResult.outPostedCount > 0) {
                 counts.posOutPosted = posAuditResult.outPostedCount;
                 dailyInventoryPosted += posAuditResult.outPostedCount;
+              }
+              if (posAuditResult.outDeletedCount > 0) {
+                counts.posOutDeleted = posAuditResult.outDeletedCount;
               }
               if (posAuditResult.warnings.length > 0) {
                 warnings.push(...posAuditResult.warnings);
@@ -2809,7 +2455,11 @@ export async function ingestVhpCloudPayload(
               cancellations_applied: posTransformed.cancellationCount,
               excluded_transfers: posTransformed.excludedTransferCount,
               ...(posAuditResult?.ready && posAuditResult.posAuditHash
-                ? { pos_audit_hash: posAuditResult.posAuditHash }
+                ? {
+                    pos_audit_hash: posAuditResult.posAuditHash,
+                    ...(posAuditResult.posAuditFrom ? { pos_audit_from: posAuditResult.posAuditFrom } : {}),
+                    ...(posAuditResult.posAuditTo ? { pos_audit_to: posAuditResult.posAuditTo } : {}),
+                  }
                 : {}),
             },
           });
@@ -2937,7 +2587,9 @@ export async function ingestVhpCloudPayload(
             changed:
               item.stream === "pnl"
                 ? pnlChanged
-                : meetingId !== null || (isCatalogStream && catalogMutated)
+                : meetingId !== null ||
+                    (isCatalogStream && catalogMutated) ||
+                    (item.stream === "pos-journal" && posAuditMutated)
                   ? true
                   : undefined,
             summary: item.summary,

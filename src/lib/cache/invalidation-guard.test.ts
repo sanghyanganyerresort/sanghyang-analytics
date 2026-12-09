@@ -104,6 +104,21 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
 
     expect(INVALIDATION_GROUPS.forVhpMutation(propId)).toContain(CACHE_TAGS.vhpSyncState(propId));
     expect(readSrc("src/lib/vhp-cloud/status.ts")).toContain("CACHE_TAGS.vhpSyncState(propertyId)");
+
+    // Pastikan ingest POS Audit & Daily Inventory selalu menyegarkan cache sheets + vhpSales + /data-sheets
+    const vhpDailyTags = INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId);
+    expect(vhpDailyTags).toContain(CACHE_TAGS.sheets(propId));
+    expect(vhpDailyTags).toContain(CACHE_TAGS.vhpSales(propId));
+    const ingestRoute = readSrc("src/app/api/ingest/vhp-cloud/route.ts");
+    expect(ingestRoute).toContain("posAuditMutated");
+    expect(ingestRoute).toContain("dailyInventoryPosted");
+    expect(ingestRoute).toContain("forVhpDailyInventoryMutation");
+    expect(ingestRoute).toContain('revalidatePath("/data-sheets")');
+
+    const vhpInvActions = readSrc("src/lib/actions/vhp-inventory.ts");
+    expect(vhpInvActions).toContain("recalculateVhpPosAuditAction");
+    expect(vhpInvActions).toContain("CACHE_TAGS.vhpSales(");
+    expect(vhpInvActions).toContain('revalidatePath("/data-sheets")');
   });
 
   it("mengunci invalidasi penuh Perbarui Semua Data untuk Audit Promo Outlet dan Knowledge Graph", () => {

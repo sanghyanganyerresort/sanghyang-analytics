@@ -1,0 +1,472 @@
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const stateRuntime = vi.hoisted(() => ({
+  slots: [] as unknown[],
+  cursor: 0,
+  effects: [] as Array<() => void | (() => void)>,
+}));
+
+vi.mock("react", async () => {
+  const actual = await vi.importActual<typeof import("react")>("react");
+  return {
+    ...actual,
+    useState: <T,>(initial: T | (() => T)) => {
+      const idx = stateRuntime.cursor++;
+      if (!(idx in stateRuntime.slots)) {
+        stateRuntime.slots[idx] = typeof initial === "function" ? (initial as () => T)() : initial;
+      }
+      const setter = (next: T | ((prev: T) => T)) => {
+        const cur = stateRuntime.slots[idx] as T;
+        stateRuntime.slots[idx] = typeof next === "function" ? (next as (prev: T) => T)(cur) : next;
+      };
+      return [stateRuntime.slots[idx] as T, setter] as const;
+    },
+    useMemo: <T,>(factory: () => T) => factory(),
+    useEffect: (fn: () => void | (() => void)) => {
+      stateRuntime.effects.push(fn);
+    },
+    useTransition: () => [false, (fn: () => void | Promise<void>) => { void fn(); }] as const,
+  };
+});
+
+const routerMocks = vi.hoisted(() => ({
+  refresh: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: routerMocks.refresh }),
+}));
+
+const actionMocks = vi.hoisted(() => ({
+  getVhpPosDailyAuditAction: vi.fn(),
+  getVhpPosDailyConsumptionAction: vi.fn(),
+  recalculateVhpPosAuditAction: vi.fn(),
+}));
+
+vi.mock("@/lib/actions/vhp-inventory", () => actionMocks);
+
+import {
+  consumptionStatusMeta,
+  formatMenuBreakdownSummary,
+  OutCogsSection,
+} from "./out-cogs-section";
+
+function textOf(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join(" ").replace(/\s+/g, " ");
+  if (isValidElement(node)) {
+    const el = node as ReactElement<{ children?: ReactNode }>;
+    if (typeof el.type === "function") {
+      return textOf((el.type as (props: Record<string, unknown>) => ReactNode)(el.props as Record<string, unknown>));
+    }
+    return textOf(el.props.children);
+  }
+  return "";
+}
+
+function findElement(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>> | null {
+  if (!node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findElement(child, predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (isValidElement(node)) {
+    const el = node as ReactElement<Record<string, unknown>>;
+    if (predicate(el)) return el;
+    return findElement(el.props.children as ReactNode, predicate);
+  }
+  return null;
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    actionMocks.getVhpPosDailyAuditAction.mockReset();
+    actionMocks.getVhpPosDailyConsumptionAction.mockReset();
+    actionMocks.recalculateVhpPosAuditAction.mockReset();
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    stateRuntime.effects = [];
+  });
+
+  it("formatMenuBreakdownSummary & consumptionStatusMeta memformat rincian menu dan status dengan Bahasa Indonesia lugas", () => {
+    const empty = formatMenuBreakdownSummary([]);
+    expect(empty.shortText).toBe("-");
+
+    const summary = formatMenuBreakdownSummary([
+      { artNo: 1, itemName: "Nasi Goreng", recipeNo: 10, qtySold: 1, qtyConsumed: 0.1, cogs: 5_000 },
+      { artNo: 2, itemName: "BBQ Chicken Pizza", recipeNo: 11, qtySold: 2, qtyConsumed: 0.2, cogs: 18_000 },
+      { artNo: 3, itemName: "Mie Goreng", recipeNo: 12, qtySold: 1, qtyConsumed: 0.05, cogs: 3_000 },
+    ]);
+    expect(summary.shortText).toBe("BBQ Chicken Pizza (2x), Nasi Goreng (1x) +1 menu lain");
+    expect(summary.fullText).toContain("Mie Goreng (1x)");
+
+    expect(consumptionStatusMeta("preview").label).toBe("Pratinjau");
+    expect(consumptionStatusMeta("posted").label).toBe("Sudah Potong OUT");
+    expect(consumptionStatusMeta("skipped_month_readonly").label).toBe("Bulan Terkunci");
+    expect(consumptionStatusMeta("skipped_store_unmapped").label).toBe("Gudang Belum Dipetakan");
+  });
+
+  it("menampilkan 'Belum ada data' saat 0 baris audit, menyembunyikan Hitung Ulang untuk read-only & non-editor, dan menampilkannya khusus editor", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [],
+        totals: { totalSales: 0, totalCogs: 0, costedCount: 0, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+    actionMocks.getVhpPosDailyConsumptionAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, rows: [] },
+    });
+
+    // 1. Read-only (gm/owner/direksi) -> tanpa tombol Hitung Ulang
+    stateRuntime.cursor = 0;
+    OutCogsSection({ todayIso: "2026-12-09", canEdit: false, readOnly: true });
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+    stateRuntime.cursor = 0;
+    const roLoaded = OutCogsSection({ todayIso: "2026-12-09", canEdit: false, readOnly: true });
+    const roText = textOf(roLoaded);
+    expect(roText).toContain("OUT Kasir & COGS");
+    expect(roText).toContain("Mode Pratinjau · Selaras Alur VHP");
+    expect(roText).toContain("Belum ada data");
+    expect(roText).not.toContain("Hitung Ulang");
+    expect(roText).not.toContain("—");
+
+    // 2. Non-editor (awi/fadil) -> tanpa tombol Hitung Ulang
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const nonEdTree = OutCogsSection({ todayIso: "2026-12-09", canEdit: false, readOnly: false });
+    expect(textOf(nonEdTree)).not.toContain("Hitung Ulang");
+
+    // 3. Editor (trian/demon/farras) -> tombol Hitung Ulang tampil
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const edTree = OutCogsSection({ todayIso: "2026-12-09", canEdit: true, readOnly: false });
+    expect(textOf(edTree)).toContain("Hitung Ulang");
+  });
+
+  it("menampilkan 3 kartu ringkas, tabel Menu Belum Punya Resep (strictly missing_recipe + info open item), tabel OUT bahan, badge status aktif, dan memanggil recalculateVhpPosAuditAction", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [
+          {
+            sale_date: "2026-12-08",
+            dept_no: 4,
+            outlet_name: "Sunset Grill",
+            art_no: 1430,
+            item_name: "BBQ Chicken Pizza",
+            subgroup_no: 35,
+            subgroup_name: "PIZZA",
+            qty_sold: 2,
+            qty_cancelled: 0,
+            sales_amount: 160_000,
+            is_complimentary_or_zero: false,
+            is_package_header: false,
+            is_open_item: false,
+            recipe_no_snapshot: 103072,
+            unit_cost_snapshot: 20_000,
+            total_cogs: 40_000,
+            cost_status: "costed",
+            target_store: "sg_food",
+          },
+          {
+            sale_date: "2026-12-08",
+            dept_no: 1,
+            outlet_name: "d'Bistro",
+            art_no: 2974,
+            item_name: "Ayam Geprek Spesial",
+            subgroup_no: 45,
+            subgroup_name: "FOOD",
+            qty_sold: 3,
+            qty_cancelled: 0,
+            sales_amount: 120_000,
+            is_complimentary_or_zero: false,
+            is_package_header: false,
+            is_open_item: false,
+            recipe_no_snapshot: 0,
+            unit_cost_snapshot: null,
+            total_cogs: null,
+            cost_status: "missing_recipe",
+            target_store: "kitchen",
+          },
+          {
+            sale_date: "2026-12-08",
+            dept_no: 2,
+            outlet_name: "Room Service",
+            art_no: 7000,
+            item_name: "Misc Food Open",
+            subgroup_no: 99,
+            subgroup_name: "MISC",
+            qty_sold: 1,
+            qty_cancelled: 0,
+            sales_amount: 120_000,
+            is_complimentary_or_zero: false,
+            is_package_header: false,
+            is_open_item: true,
+            recipe_no_snapshot: 0,
+            unit_cost_snapshot: null,
+            total_cogs: null,
+            cost_status: "open_item_no_recipe",
+            target_store: "kitchen",
+          },
+        ],
+        totals: {
+          totalSales: 400_000,
+          totalCogs: 40_000,
+          costedCount: 1,
+          missingRecipeCount: 1,
+          packageHeaderCount: 0,
+          openItemCount: 1,
+        },
+      },
+    });
+    actionMocks.getVhpPosDailyConsumptionAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [
+          {
+            id: "cons-1",
+            sale_date: "2026-12-08",
+            period_month: "2026-12-01",
+            dept_no: 4,
+            outlet_name: "Sunset Grill",
+            target_store: "sg_food",
+            item_code: "1100013",
+            item_name: "Dada Ayam Fillet",
+            unit: "Kg",
+            content_snapshot: 1000,
+            qty_consumed: 0.2,
+            unit_cost_snapshot: 60_000,
+            total_cogs: 12_000,
+            menu_breakdown: [
+              { artNo: 1430, itemName: "BBQ Chicken Pizza", recipeNo: 103072, qtySold: 2, qtyConsumed: 0.2, cogs: 12_000 },
+            ],
+            posted_movement_id: "mov-vhp-1",
+            posted_status: "posted",
+          },
+        ],
+      },
+    });
+    actionMocks.recalculateVhpPosAuditAction.mockResolvedValue({
+      ok: true,
+      auditCount: 3,
+      consumptionCount: 1,
+      missingRecipeCount: 1,
+      outPostedCount: 1,
+      autoPostOut: true,
+      message: "Hitung ulang selesai.",
+    });
+
+    const render = () => {
+      stateRuntime.cursor = 0;
+      return OutCogsSection({ todayIso: "2026-12-09", canEdit: true, readOnly: false });
+    };
+
+    render();
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    const tLoaded = render();
+    const loadedText = textOf(tLoaded);
+    expect(loadedText).toContain("Potong OUT Otomatis Aktif");
+    expect(loadedText).toContain("Rp 400.000");
+    expect(loadedText).toContain("Rp 40.000");
+    expect(loadedText).toContain("10,0% Modal");
+    expect(loadedText).toContain("Ayam Geprek Spesial");
+    // Open item tidak masuk baris tabel Menu Belum Punya Resep, hanya catatan info
+    expect(loadedText).not.toContain("Misc Food Open");
+    expect(loadedText).toContain("menu input bebas (open item");
+
+    // Pindah ke tabel Pemakaian Bahan dari Kasir (OUT)
+    const consToggle = findElement(
+      tLoaded,
+      (el) => el.type === "button" && textOf(el).includes("Pemakaian Bahan dari Kasir (1)"),
+    );
+    expect(consToggle).not.toBeNull();
+    (consToggle!.props.onClick as () => void)();
+
+    const tCons = render();
+    const consText = textOf(tCons);
+    expect(consText).toContain("SG Food");
+    expect(consText).toContain("1100013");
+    expect(consText).toContain("Dada Ayam Fillet");
+    expect(consText).toContain("0,2 Kg");
+    expect(consText).toContain("Rp 12.000");
+    expect(consText).toContain("BBQ Chicken Pizza (2x)");
+    expect(consText).toContain("Sudah Potong OUT");
+
+    // Klik Hitung Ulang -> memanggil recalculateVhpPosAuditAction dengan rentang Bulan Ini (2026-12-01..2026-12-09)
+    const recalcBtn = findElement(tCons, (el) => el.type === "button" && textOf(el).includes("Hitung Ulang"));
+    expect(recalcBtn).not.toBeNull();
+    (recalcBtn!.props.onClick as () => void)();
+    await flushMicrotasks();
+
+    expect(actionMocks.recalculateVhpPosAuditAction).toHaveBeenCalledWith({
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-09",
+    });
+    expect(routerMocks.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("menyelaraskan filter outlet secara otomatis saat pindah rentang dan menampilkan peringatan saat aksi gagal karena jaringan", async () => {
+    actionMocks.getVhpPosDailyAuditAction
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          schemaReady: true,
+          rows: [
+            {
+              sale_date: "2026-12-08",
+              dept_no: 4,
+              outlet_name: "Sunset Grill",
+              art_no: 1430,
+              item_name: "Menu SG",
+              subgroup_no: 35,
+              subgroup_name: "FOOD",
+              qty_sold: 1,
+              qty_cancelled: 0,
+              sales_amount: 100_000,
+              is_complimentary_or_zero: false,
+              is_package_header: false,
+              is_open_item: false,
+              recipe_no_snapshot: 0,
+              unit_cost_snapshot: null,
+              total_cogs: null,
+              cost_status: "missing_recipe",
+              target_store: "sg_food",
+            },
+          ],
+          totals: { totalSales: 100_000, totalCogs: 0, costedCount: 0, missingRecipeCount: 1, packageHeaderCount: 0, openItemCount: 0 },
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          schemaReady: true,
+          rows: [
+            {
+              sale_date: "2026-12-09",
+              dept_no: 1,
+              outlet_name: "d'Bistro",
+              art_no: 2001,
+              item_name: "Menu Bistro Hari Ini",
+              subgroup_no: 45,
+              subgroup_name: "FOOD",
+              qty_sold: 2,
+              qty_cancelled: 0,
+              sales_amount: 80_000,
+              is_complimentary_or_zero: false,
+              is_package_header: false,
+              is_open_item: false,
+              recipe_no_snapshot: 0,
+              unit_cost_snapshot: null,
+              total_cogs: null,
+              cost_status: "missing_recipe",
+              target_store: "kitchen",
+            },
+          ],
+          totals: { totalSales: 80_000, totalCogs: 0, costedCount: 0, missingRecipeCount: 1, packageHeaderCount: 0, openItemCount: 0 },
+        },
+      })
+      .mockRejectedValueOnce(new Error("network down"));
+
+    actionMocks.getVhpPosDailyConsumptionAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, rows: [] },
+    });
+
+    const render = () => {
+      stateRuntime.cursor = 0;
+      return OutCogsSection({ todayIso: "2026-12-09", canEdit: true, readOnly: false });
+    };
+
+    render();
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    // Pilih outlet Sunset Grill (dept 4)
+    const t1 = render();
+    stateRuntime.effects = [];
+    const outletSelect = findElement(t1, (el) => el.type === "select" && el.props["aria-label"] === "Saring outlet");
+    expect(outletSelect).not.toBeNull();
+    (outletSelect!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "4" } });
+
+    // Pindah preset ke "Hari Ini" yang hanya memiliki data d'Bistro (dept 1) -> dropdown otomatis fallback ke Semua Outlet agar baris tidak hilang
+    const t2 = render();
+    stateRuntime.effects = [];
+    const todayBtn = findElement(t2, (el) => el.type === "button" && textOf(el).trim() === "Hari Ini");
+    expect(todayBtn).not.toBeNull();
+    (todayBtn!.props.onClick as () => void)();
+    render();
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    const tToday = render();
+    stateRuntime.effects = [];
+    const todayText = textOf(tToday);
+    expect(todayText).toContain("Menu Bistro Hari Ini");
+    const syncedSelect = findElement(tToday, (el) => el.type === "select" && el.props["aria-label"] === "Saring outlet");
+    expect(syncedSelect?.props.value).toBe("");
+
+    // Pindah preset ke "7 Hari" saat jaringan gagal -> tampilkan pesan galat ramah tanpa hang
+    const sevenBtn = findElement(tToday, (el) => el.type === "button" && textOf(el).trim() === "7 Hari");
+    expect(sevenBtn).not.toBeNull();
+    (sevenBtn!.props.onClick as () => void)();
+    render();
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    const tErr = render();
+    const errText = textOf(tErr);
+    expect(errText).toContain("Gagal memuat data OUT Kasir & COGS");
+    // Data rentang sebelumnya tidak boleh tetap tampil di bawah pesan galat
+    expect(errText).not.toContain("Menu Bistro Hari Ini");
+    expect(errText).not.toContain("Rp 80.000");
+
+    // Preset Pilih Tanggal menolak tanggal tidak sah (2026-02-30) atau masa depan dengan fallback aman ke todayIso
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [],
+        totals: { totalSales: 0, totalCogs: 0, costedCount: 0, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+    const customBtn = findElement(tErr, (el) => el.type === "button" && textOf(el).trim() === "Pilih Tanggal");
+    expect(customBtn).not.toBeNull();
+    (customBtn!.props.onClick as () => void)();
+    const tCustom = render();
+    stateRuntime.effects = [];
+    const dateInput = findElement(tCustom, (el) => el.type === "input" && el.props.type === "date");
+    expect(dateInput).not.toBeNull();
+    (dateInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "2026-02-30" } });
+    actionMocks.getVhpPosDailyAuditAction.mockClear();
+    render();
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+    expect(actionMocks.getVhpPosDailyAuditAction).toHaveBeenCalledWith({
+      dateFrom: "2026-12-09",
+      dateTo: "2026-12-09",
+    });
+  });
+});

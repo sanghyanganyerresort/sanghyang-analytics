@@ -443,86 +443,38 @@ export function computeVhpPosOutSourceHash(input: {
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 
-/**
- * Mengolah stream mentah `pos_journal` (`items + cancellations`) SEBELUM penyaringan `amount === 0`
- * agar anak paket Rp 0 dan Officer Check (`MENU OC`) ikut dihitung COGS & ledakan bahan bakunya.
- */
-export function buildPosDailySalesAuditAndConsumption(
-  posStream: PosJournalStream,
-  periodStart: string,
-  periodEnd: string,
+interface AggregatedPosSaleItem {
+  saleDate: string;
+  deptNo: number;
+  outletName: string;
+  artNo: number;
+  fallbackName: string;
+  qtySold: number;
+  qtyCancelled: number;
+  salesAmount: number;
+  sawZeroAmount: boolean;
+}
+
+export interface StoredPosAuditSeedRow {
+  saleDate: string;
+  deptNo: number;
+  outletName: string;
+  artNo: number;
+  itemName: string;
+  qtySold: number;
+  qtyCancelled: number;
+  salesAmount: number;
+  isComplimentaryOrZero: boolean;
+}
+
+function evaluateAggregatedPosSales(
+  sortedAgg: readonly AggregatedPosSaleItem[],
   catalogs: VhpRecipeCatalogs,
   options?: {
     customDeptMapping?: Readonly<Record<string, WebStockStore>>;
   },
-): PosOutBuildResult {
-  const combined: Array<{ row: PosJournalStream["items"][number]; isCancel: boolean }> = [
-    ...posStream.items.map((row) => ({ row, isCancel: false })),
-    ...(posStream.cancellations ?? []).map((row) => ({ row, isCancel: true })),
-  ];
-
-  let excludedTransferCount = 0;
-  let excludedPaymentCount = 0;
-  let outOfPeriodCount = 0;
+): Pick<PosOutBuildResult, "auditRows" | "consumptionRows" | "warnings"> {
   const warnings: string[] = [];
-
-  const aggMap = new Map<
-    string,
-    {
-      saleDate: string;
-      deptNo: number;
-      outletName: string;
-      artNo: number;
-      fallbackName: string;
-      qtySold: number;
-      qtyCancelled: number;
-      salesAmount: number;
-      sawZeroAmount: boolean;
-    }
-  >();
-
-  for (const { row, isCancel } of combined) {
-    if (row.tx_date < periodStart || row.tx_date > periodEnd) {
-      outOfPeriodCount++;
-      continue;
-    }
-    const artDigits = row.art_no.trim().replace(/^0+(?=\d)/, "");
-    const artNum = /^\d+$/.test(artDigits) ? Number(artDigits) : 0;
-    if (artNum === 0) {
-      excludedTransferCount++;
-      continue;
-    }
-    if (artNum >= PAYMENT_ART_FROM) {
-      excludedPaymentCount++;
-      continue;
-    }
-
-    const deptNo = Number(row.dept_no ?? 0);
-    const key = `${row.tx_date}|${deptNo}|${artNum}`;
-    const existing = aggMap.get(key);
-    const qty = Number(row.qty || 0);
-    const amount = Number(row.amount || 0);
-
-    if (existing) {
-      existing.qtySold += qty;
-      if (isCancel) existing.qtyCancelled += Math.abs(qty);
-      existing.salesAmount += amount;
-      if (amount === 0) existing.sawZeroAmount = true;
-    } else {
-      aggMap.set(key, {
-        saleDate: row.tx_date,
-        deptNo,
-        outletName: catalogs.deptNameByNo?.get(deptNo) || row.department.trim() || `Dept ${deptNo}`,
-        artNo: artNum,
-        fallbackName: row.description.trim() || String(artNum),
-        qtySold: qty,
-        qtyCancelled: isCancel ? Math.abs(qty) : 0,
-        salesAmount: amount,
-        sawZeroAmount: amount === 0,
-      });
-    }
-  }
-
   const auditRows: PosDailySalesAuditRow[] = [];
   const consumptionMap = new Map<
     string,
@@ -542,10 +494,6 @@ export function buildPosDailySalesAuditAndConsumption(
       menuBreakdown: PosMenuConsumptionPart[];
     }
   >();
-
-  const sortedAgg = [...aggMap.values()].sort(
-    (a, b) => a.saleDate.localeCompare(b.saleDate) || a.deptNo - b.deptNo || a.artNo - b.artNo,
-  );
 
   for (const item of sortedAgg) {
     // Baris yang dibatalkan penuh di hari yang sama (net qty = 0 dan net sales = 0) tidak perlu masuk audit/OUT.
@@ -769,11 +717,117 @@ export function buildPosDailySalesAuditAndConsumption(
   return {
     auditRows,
     consumptionRows,
+    warnings: [...new Set(warnings)],
+  };
+}
+
+/**
+ * Mengolah stream mentah `pos_journal` (`items + cancellations`) SEBELUM penyaringan `amount === 0`
+ * agar anak paket Rp 0 dan Officer Check (`MENU OC`) ikut dihitung COGS & ledakan bahan bakunya.
+ */
+export function buildPosDailySalesAuditAndConsumption(
+  posStream: PosJournalStream,
+  periodStart: string,
+  periodEnd: string,
+  catalogs: VhpRecipeCatalogs,
+  options?: {
+    customDeptMapping?: Readonly<Record<string, WebStockStore>>;
+  },
+): PosOutBuildResult {
+  const combined: Array<{ row: PosJournalStream["items"][number]; isCancel: boolean }> = [
+    ...posStream.items.map((row) => ({ row, isCancel: false })),
+    ...(posStream.cancellations ?? []).map((row) => ({ row, isCancel: true })),
+  ];
+
+  let excludedTransferCount = 0;
+  let excludedPaymentCount = 0;
+  let outOfPeriodCount = 0;
+
+  const aggMap = new Map<string, AggregatedPosSaleItem>();
+
+  for (const { row, isCancel } of combined) {
+    if (row.tx_date < periodStart || row.tx_date > periodEnd) {
+      outOfPeriodCount++;
+      continue;
+    }
+    const artDigits = row.art_no.trim().replace(/^0+(?=\d)/, "");
+    const artNum = /^\d+$/.test(artDigits) ? Number(artDigits) : 0;
+    if (artNum === 0) {
+      excludedTransferCount++;
+      continue;
+    }
+    if (artNum >= PAYMENT_ART_FROM) {
+      excludedPaymentCount++;
+      continue;
+    }
+
+    const deptNo = Number(row.dept_no ?? 0);
+    const key = `${row.tx_date}|${deptNo}|${artNum}`;
+    const existing = aggMap.get(key);
+    const qty = Number(row.qty || 0);
+    const amount = Number(row.amount || 0);
+
+    if (existing) {
+      existing.qtySold += qty;
+      if (isCancel) existing.qtyCancelled += Math.abs(qty);
+      existing.salesAmount += amount;
+      if (amount === 0) existing.sawZeroAmount = true;
+    } else {
+      aggMap.set(key, {
+        saleDate: row.tx_date,
+        deptNo,
+        outletName: catalogs.deptNameByNo?.get(deptNo) || row.department.trim() || `Dept ${deptNo}`,
+        artNo: artNum,
+        fallbackName: row.description.trim() || String(artNum),
+        qtySold: qty,
+        qtyCancelled: isCancel ? Math.abs(qty) : 0,
+        salesAmount: amount,
+        sawZeroAmount: amount === 0,
+      });
+    }
+  }
+
+  const sortedAgg = [...aggMap.values()].sort(
+    (a, b) => a.saleDate.localeCompare(b.saleDate) || a.deptNo - b.deptNo || a.artNo - b.artNo,
+  );
+  const evaluated = evaluateAggregatedPosSales(sortedAgg, catalogs, options);
+
+  return {
+    auditRows: evaluated.auditRows,
+    consumptionRows: evaluated.consumptionRows,
     excludedTransferCount,
     excludedPaymentCount,
     outOfPeriodCount,
-    warnings: [...new Set(warnings)],
+    warnings: evaluated.warnings,
   };
+}
+
+/**
+ * Menghitung ulang audit POS & konsumsi bahan baku dari baris `vhp_pos_daily_sales_audit` tersimpan
+ * memakai katalog artikel POS, resep, & Master Barang VHP terbaru (mempertahankan `qtyCancelled` & `isComplimentaryOrZero`).
+ */
+export function recomputePosAuditAndConsumptionFromStoredAudit(
+  storedRows: readonly StoredPosAuditSeedRow[],
+  catalogs: VhpRecipeCatalogs,
+  options?: {
+    customDeptMapping?: Readonly<Record<string, WebStockStore>>;
+  },
+): Pick<PosOutBuildResult, "auditRows" | "consumptionRows" | "warnings"> {
+  const sortedAgg: AggregatedPosSaleItem[] = [...storedRows]
+    .map((r) => ({
+      saleDate: r.saleDate,
+      deptNo: r.deptNo,
+      outletName: catalogs.deptNameByNo?.get(r.deptNo) || r.outletName.trim() || `Dept ${r.deptNo}`,
+      artNo: r.artNo,
+      fallbackName: r.itemName.trim() || String(r.artNo),
+      qtySold: Number(r.qtySold) || 0,
+      qtyCancelled: Number(r.qtyCancelled) || 0,
+      salesAmount: Number(r.salesAmount) || 0,
+      sawZeroAmount: Boolean(r.isComplimentaryOrZero),
+    }))
+    .sort((a, b) => a.saleDate.localeCompare(b.saleDate) || a.deptNo - b.deptNo || a.artNo - b.artNo);
+
+  return evaluateAggregatedPosSales(sortedAgg, catalogs, options);
 }
 
 /**

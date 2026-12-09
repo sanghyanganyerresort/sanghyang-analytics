@@ -79,6 +79,10 @@ const vhpInvActions = vi.hoisted(() => ({
     itemCode: "1100001",
     message: "ok",
   })),
+  reconcileManualOutWithVhpAction: vi.fn(async () => ({
+    ok: true,
+    message: "Catatan keluar manual berhasil dicocokkan dengan OUT POS VHP.",
+  })),
 }));
 
 vi.mock("@/lib/actions/vhp-inventory", () => vhpInvActions);
@@ -1429,5 +1433,138 @@ describe("HkDailyInput & WarningsBell", () => {
     const modalText = textOf(tModal);
     expect(modalText).toContain("Pilih dari Master Barang VHP");
     expect(modalText).toContain("Sambungkan ke Nomor Artikel VHP");
+  });
+
+  it("menampilkan badge baca-saja Kasir VHP untuk out_vhp, spanduk peringatan duplikat OUT, dan tombol Cocokkan di modal Riwayat", async () => {
+    vi.clearAllMocks();
+    const renderWithVhpOut = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "sg_food",
+        storeShort: "SG Food",
+        tab: "sg_food",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [
+          {
+            id: "vhp-out-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: null,
+            qty_out: 3,
+            location: "POS Sunset Grill",
+            movement_kind: "out_vhp",
+          },
+          {
+            id: "man-out-exact",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: null,
+            qty_out: 3,
+            location: "Pemakaian",
+            movement_kind: "out_sales",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: false,
+      });
+    };
+
+    const t1 = renderWithVhpOut();
+    const t1Text = textOf(t1);
+    // Badge baca-saja Kasir VHP muncul tanpa menggandakan badge Tercatat (manual = -3, Kasir VHP = -3, bukan Tercatat -6)
+    expect(t1Text).toContain("Kasir VHP: -3");
+    expect(t1Text).toContain("Tercatat 08/12/2026: -3");
+    expect(t1Text).not.toContain("Tercatat 08/12/2026: -6");
+    expect(t1Text).toContain("Ada 1 catatan Keluar Manual yang mirip dengan OUT Kasir VHP");
+    expect(t1Text).not.toContain("Semua (2)");
+
+    // Bila hanya ada out_vhp tanpa OUT manual, badge Tercatat tidak ikut tampil menggandakan Kasir VHP
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const vhpOnlyTree = HkDailyInput({
+      store: "sg_food",
+      storeShort: "SG Food",
+      tab: "sg_food",
+      items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+      movements: [
+        {
+          id: "vhp-out-only",
+          period_month: "2026-12-01",
+          movement_date: "2026-12-08",
+          item_code: "2200003",
+          day: 8,
+          qty_in: null,
+          qty_out: 3,
+          location: "POS Sunset Grill",
+          movement_kind: "out_vhp",
+        },
+      ],
+      months: ["2026-12-01"],
+      activeMonth: "2026-12-01",
+      webMeta: {
+        schemaReady: true,
+        monthModes: { "2026-12-01": "web" },
+        monthUpdatedAt: {},
+        itemVersions: {},
+        movementNotes: {},
+      },
+      todayIso: "2026-12-08",
+      canEdit: false,
+    });
+    const vhpOnlyText = textOf(vhpOnlyTree);
+    expect(vhpOnlyText).toContain("Kasir VHP: -3");
+    expect(vhpOnlyText).not.toContain("Tercatat 08/12/2026");
+
+    // Kembalikan state untuk alur modal Riwayat
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const t1Again = renderWithVhpOut();
+
+    // Klik Cek di Riwayat -> buka modal Riwayat dan klik Cocokkan (Pakai Data VHP)
+    const openHistFromBanner = findElement(
+      t1Again,
+      (el) => el.type === "button" && textOf(el).trim() === "Cek di Riwayat",
+    );
+    expect(openHistFromBanner).not.toBeNull();
+    (openHistFromBanner!.props.onClick as () => void)();
+
+    const tHist = renderWithVhpOut();
+    const histText = textOf(tHist);
+    expect(histText).toContain("Otomatis Kasir VHP");
+    expect(histText).toContain("Sama persis dengan OUT Kasir VHP");
+
+    const reconcileOutBtn = findElement(
+      tHist,
+      (el) => el.type === "button" && textOf(el).trim() === "Cocokkan (Pakai Data VHP)",
+    );
+    expect(reconcileOutBtn).not.toBeNull();
+    (reconcileOutBtn!.props.onClick as () => void)();
+
+    expect(vhpInvActions.reconcileManualOutWithVhpAction).toHaveBeenCalledWith({
+      store: "sg_food",
+      manualMovementId: "man-out-exact",
+      vhpMovementId: "vhp-out-1",
+      changeNote: "Cocokkan keluar manual dengan data OUT Kasir VHP",
+    });
+
+    // Jika server action gagal/reject (gangguan jaringan), tetap tertangkap bersih & tampil pesan galat
+    vhpInvActions.reconcileManualOutWithVhpAction.mockRejectedValueOnce(new Error("Jaringan terputus"));
+    (reconcileOutBtn!.props.onClick as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const tAfterErr = renderWithVhpOut();
+    expect(textOf(tAfterErr)).toContain("Gagal mencocokkan catatan keluar manual dengan OUT Kasir VHP");
   });
 });

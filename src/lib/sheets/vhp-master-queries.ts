@@ -99,6 +99,47 @@ function isMissingRelationError(err: { code?: string; message?: string } | null 
   return /does not exist|could not find the table/i.test(err.message ?? "");
 }
 
+const POSTGREST_PAGE = 1000;
+const MAX_PAGED_EXTRA_PAGES = 19; // maks 20.000 baris per kueri agar aman bagi anggaran RAM
+
+async function fetchPagedMaybeMissing<T>(
+  what: string,
+  pageFn: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{
+    data: unknown[] | null;
+    count: number | null;
+    error: { code?: string; message?: string } | null;
+  }>,
+  maxExtraPages = MAX_PAGED_EXTRA_PAGES,
+): Promise<{ schemaReady: true; rows: T[] } | { schemaReady: false; rows: [] }> {
+  const first = await pageFn(0, POSTGREST_PAGE - 1);
+  if (first.error) {
+    if (isMissingRelationError(first.error)) {
+      return { schemaReady: false, rows: [] };
+    }
+    throw new Error(`${what} gagal dibaca: ${first.error.message ?? "kesalahan tidak diketahui"}`);
+  }
+  const all = [...((first.data ?? []) as T[])];
+  const total = first.count ?? all.length;
+  if (all.length === POSTGREST_PAGE && total > POSTGREST_PAGE) {
+    const extraPages = Math.min(Math.ceil(total / POSTGREST_PAGE) - 1, maxExtraPages);
+    const rest = await Promise.all(
+      Array.from({ length: extraPages }, (_, i) =>
+        pageFn((i + 1) * POSTGREST_PAGE, (i + 2) * POSTGREST_PAGE - 1),
+      ),
+    );
+    for (const r of rest) {
+      if (r.error) {
+        throw new Error(`${what} gagal dibaca: ${r.error.message ?? "kesalahan tidak diketahui"}`);
+      }
+      all.push(...((r.data ?? []) as T[]));
+    }
+  }
+  return { schemaReady: true, rows: all };
+}
+
 function sanitizePostgrestIlike(raw: string): string {
   return raw.trim().replace(/[%_,()\\"']/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -216,6 +257,7 @@ export const getVhpMasterGroups = cache(async (propertyId: string): Promise<VhpM
         .select("main_group_no, main_group_name, subgroup_no, subgroup_name", { count: "exact" })
         .eq("property_id", propertyId)
         .eq("is_active", true)
+        .order("item_code", { ascending: true })
         .range(0, PAGE - 1);
 
       if (first.error) {
@@ -235,6 +277,7 @@ export const getVhpMasterGroups = cache(async (propertyId: string): Promise<VhpM
               .select("main_group_no, main_group_name, subgroup_no, subgroup_name")
               .eq("property_id", propertyId)
               .eq("is_active", true)
+              .order("item_code", { ascending: true })
               .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
           ),
         );
@@ -301,42 +344,47 @@ export const getVhpPosDailyAuditSummary = cache(
       tags: [CACHE_TAGS.sheets(propertyId), CACHE_TAGS.vhpSales(propertyId)],
       revalidate: CACHE_TTL.sheets,
       query: async (supabase) => {
-        let q = supabase
-          .from("vhp_pos_daily_sales_audit")
-          .select(
-            "sale_date, dept_no, outlet_name, art_no, item_name, subgroup_no, subgroup_name, qty_sold, qty_cancelled, sales_amount, is_complimentary_or_zero, is_package_header, is_open_item, recipe_no_snapshot, unit_cost_snapshot, total_cogs, cost_status, target_store",
-          )
-          .eq("property_id", propertyId)
-          .gte("sale_date", params.dateFrom)
-          .lte("sale_date", params.dateTo);
+        const paged = await fetchPagedMaybeMissing<Record<string, unknown>>(
+          "Audit POS & COGS harian",
+          (from, to) => {
+            let q = supabase
+              .from("vhp_pos_daily_sales_audit")
+              .select(
+                "sale_date, dept_no, outlet_name, art_no, item_name, subgroup_no, subgroup_name, qty_sold, qty_cancelled, sales_amount, is_complimentary_or_zero, is_package_header, is_open_item, recipe_no_snapshot, unit_cost_snapshot, total_cogs, cost_status, target_store",
+                { count: "exact" },
+              )
+              .eq("property_id", propertyId)
+              .gte("sale_date", params.dateFrom)
+              .lte("sale_date", params.dateTo);
 
-        if (deptFilter !== null) {
-          q = q.eq("dept_no", deptFilter);
+            if (deptFilter !== null) {
+              q = q.eq("dept_no", deptFilter);
+            }
+
+            return q
+              .order("sale_date", { ascending: false })
+              .order("dept_no", { ascending: true })
+              .order("art_no", { ascending: true })
+              .range(from, to);
+          },
+        );
+
+        if (!paged.schemaReady) {
+          return {
+            schemaReady: false,
+            rows: [],
+            totals: {
+              totalSales: 0,
+              totalCogs: 0,
+              costedCount: 0,
+              missingRecipeCount: 0,
+              packageHeaderCount: 0,
+              openItemCount: 0,
+            },
+          };
         }
 
-        const { data, error } = await q
-          .order("sale_date", { ascending: false })
-          .order("dept_no", { ascending: true })
-          .order("art_no", { ascending: true })
-          .limit(5000);
-
-        if (error) {
-          if (isMissingRelationError(error)) {
-            return {
-              schemaReady: false,
-              rows: [],
-              totals: {
-                totalSales: 0,
-                totalCogs: 0,
-                costedCount: 0,
-                missingRecipeCount: 0,
-                packageHeaderCount: 0,
-                openItemCount: 0,
-              },
-            };
-          }
-          throw new Error(`Audit POS & COGS harian gagal dibaca: ${error.message}`);
-        }
+        const data = paged.rows;
 
         let totalSales = 0;
         let totalCogs = 0;
@@ -405,34 +453,40 @@ export const getVhpPosDailyConsumption = cache(
     withPropertySupabaseCache({
       propertyId,
       keyParts: ["vhp-pos-daily-consumption", params.store ?? "all", params.dateFrom, params.dateTo],
-      tags: [CACHE_TAGS.sheets(propertyId)],
+      tags: [CACHE_TAGS.sheets(propertyId), CACHE_TAGS.vhpSales(propertyId)],
       revalidate: CACHE_TTL.sheets,
       query: async (supabase) => {
-        let q = supabase
-          .from("vhp_pos_daily_consumption")
-          .select(
-            "id, sale_date, period_month, dept_no, outlet_name, target_store, item_code, item_name, unit, content_snapshot, qty_consumed, unit_cost_snapshot, total_cogs, menu_breakdown, posted_movement_id, posted_status",
-          )
-          .eq("property_id", propertyId)
-          .gte("sale_date", params.dateFrom)
-          .lte("sale_date", params.dateTo);
+        const paged = await fetchPagedMaybeMissing<Record<string, unknown>>(
+          "Rekap pemakaian bahan POS",
+          (from, to) => {
+            let q = supabase
+              .from("vhp_pos_daily_consumption")
+              .select(
+                "id, sale_date, period_month, dept_no, outlet_name, target_store, item_code, item_name, unit, content_snapshot, qty_consumed, unit_cost_snapshot, total_cogs, menu_breakdown, posted_movement_id, posted_status",
+                { count: "exact" },
+              )
+              .eq("property_id", propertyId)
+              .gte("sale_date", params.dateFrom)
+              .lte("sale_date", params.dateTo);
 
-        if (params.store) {
-          q = q.eq("target_store", params.store);
+            if (params.store) {
+              q = q.eq("target_store", params.store);
+            }
+
+            return q
+              .order("sale_date", { ascending: false })
+              .order("target_store", { ascending: true })
+              .order("dept_no", { ascending: true })
+              .order("item_code", { ascending: true })
+              .range(from, to);
+          },
+        );
+
+        if (!paged.schemaReady) {
+          return { schemaReady: false, rows: [] };
         }
 
-        const { data, error } = await q
-          .order("sale_date", { ascending: false })
-          .order("target_store", { ascending: true })
-          .order("item_code", { ascending: true })
-          .limit(5000);
-
-        if (error) {
-          if (isMissingRelationError(error)) {
-            return { schemaReady: false, rows: [] };
-          }
-          throw new Error(`Rekap pemakaian bahan POS gagal dibaca: ${error.message}`);
-        }
+        const data = paged.rows;
 
         const rows: VhpPosDailyConsumptionRow[] = (data ?? []).map((r) => ({
           id: String(r.id),
@@ -456,4 +510,282 @@ export const getVhpPosDailyConsumption = cache(
         return { schemaReady: true, rows };
       },
     }),
+);
+
+export interface ReceivingHistoryRow {
+  id: string;
+  date: string;
+  store: WebStockStore;
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  qty: number;
+  supplier_or_doc: string;
+  source: "vhp" | "manual";
+}
+
+export interface TransferHistoryRow {
+  id: string;
+  date: string;
+  from_store: WebStockStore;
+  to_store: WebStockStore;
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  qty: number;
+  note: string;
+}
+
+export interface ReceivingHistorySummaryResult {
+  schemaReady: boolean;
+  dateFrom: string;
+  dateTo: string;
+  allowedStores: WebStockStore[];
+  counts: {
+    vhpInCount: number;
+    manualInCount: number;
+    transferCount: number;
+  };
+  receivings: ReceivingHistoryRow[];
+  transfers: TransferHistoryRow[];
+}
+
+/**
+ * Membaca ringkasan riwayat barang masuk (Receiving VHP & Masuk Manual) serta riwayat transfer
+ * antar departemen lintas seluruh divisi yang diizinkan untuk akun aktif.
+ */
+export const getReceivingHistorySummary = cache(
+  async (
+    propertyId: string,
+    params: {
+      allowedStores: WebStockStore[];
+      dateFrom: string;
+      dateTo: string;
+      storeFilter?: WebStockStore | null;
+    },
+  ): Promise<ReceivingHistorySummaryResult> => {
+    const allowedSorted = [...new Set(params.allowedStores)].sort();
+    const effectiveStores = params.storeFilter ? [params.storeFilter] : allowedSorted;
+    const allowedSet = new Set(allowedSorted);
+
+    if (effectiveStores.length === 0) {
+      return {
+        schemaReady: true,
+        dateFrom: params.dateFrom,
+        dateTo: params.dateTo,
+        allowedStores: allowedSorted,
+        counts: { vhpInCount: 0, manualInCount: 0, transferCount: 0 },
+        receivings: [],
+        transfers: [],
+      };
+    }
+
+    return withPropertySupabaseCache({
+      propertyId,
+      keyParts: [
+        "receiving-history-summary",
+        params.dateFrom,
+        params.dateTo,
+        params.storeFilter ?? "all",
+        allowedSorted.join(","),
+      ],
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        type RawMovRow = {
+          id: string;
+          store: string;
+          period_month: string;
+          movement_date: string;
+          item_code: string;
+          qty_in: number | null;
+          location: string | null;
+          movement_kind: string | null;
+          vhp_doc_no: string | null;
+          vhp_delivery_note: string | null;
+          vhp_supplier: string | null;
+        };
+        type RawTransferRow = {
+          id: string;
+          transfer_date: string;
+          from_store: string;
+          to_store: string;
+          item_code: string;
+          item_name: string;
+          unit: string | null;
+          qty: number;
+          doc_no: string | null;
+          note: string | null;
+        };
+
+        const [movPaged, trPaged] = await Promise.all([
+          fetchPagedMaybeMissing<RawMovRow>(
+            "Riwayat barang masuk",
+            (from, to) =>
+              supabase
+                .from("sheet_hk_movements")
+                .select(
+                  "id, store, period_month, movement_date, item_code, qty_in, location, movement_kind, vhp_doc_no, vhp_delivery_note, vhp_supplier, reconciled_by_movement_id",
+                  { count: "exact" },
+                )
+                .eq("property_id", propertyId)
+                .in("store", effectiveStores)
+                .gte("movement_date", params.dateFrom)
+                .lte("movement_date", params.dateTo)
+                .gt("qty_in", 0)
+                .in("movement_kind", ["in_vhp", "in_manual", "legacy"])
+                .is("reconciled_by_movement_id", null)
+                .order("movement_date", { ascending: false })
+                .order("id", { ascending: false })
+                .range(from, to),
+            9,
+          ),
+          fetchPagedMaybeMissing<RawTransferRow>(
+            "Riwayat transfer antar departemen",
+            (from, to) =>
+              supabase
+                .from("sheet_stock_transfers")
+                .select("id, transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, note, status", {
+                  count: "exact",
+                })
+                .eq("property_id", propertyId)
+                .eq("status", "posted")
+                .gte("transfer_date", params.dateFrom)
+                .lte("transfer_date", params.dateTo)
+                .order("transfer_date", { ascending: false })
+                .order("created_at", { ascending: false })
+                .order("id", { ascending: false })
+                .range(from, to),
+            9,
+          ),
+        ]);
+
+        if (!movPaged.schemaReady) {
+          return {
+            schemaReady: false,
+            dateFrom: params.dateFrom,
+            dateTo: params.dateTo,
+            allowedStores: allowedSorted,
+            counts: { vhpInCount: 0, manualInCount: 0, transferCount: 0 },
+            receivings: [],
+            transfers: [],
+          };
+        }
+
+        const movRows = movPaged.rows;
+
+        const periodMonths = [...new Set(movRows.map((r) => String(r.period_month).slice(0, 10)))];
+        const movStores = [...new Set(movRows.map((r) => String(r.store)))];
+        const itemLookup = new Map<string, { item_name: string; unit: string | null }>();
+
+        if (periodMonths.length > 0 && movStores.length > 0) {
+          const PAGE = 1000;
+          const firstItems = await supabase
+            .from("sheet_hk_items")
+            .select("store, period_month, item_code, item_name, unit", { count: "exact" })
+            .eq("property_id", propertyId)
+            .in("store", movStores)
+            .in("period_month", periodMonths)
+            .order("id", { ascending: true })
+            .range(0, PAGE - 1);
+
+          if (!firstItems.error && firstItems.data) {
+            const allItems = [...firstItems.data];
+            const totalItems = firstItems.count ?? allItems.length;
+            if (allItems.length === PAGE && totalItems > PAGE) {
+              const rest = await Promise.all(
+                Array.from({ length: Math.min(Math.ceil(totalItems / PAGE) - 1, 10) }, (_, i) =>
+                  supabase
+                    .from("sheet_hk_items")
+                    .select("store, period_month, item_code, item_name, unit")
+                    .eq("property_id", propertyId)
+                    .in("store", movStores)
+                    .in("period_month", periodMonths)
+                    .order("id", { ascending: true })
+                    .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+                ),
+              );
+              for (const r of rest) {
+                if (!r.error && r.data) allItems.push(...r.data);
+              }
+            }
+            for (const it of allItems) {
+              const key = `${String(it.store)}|${String(it.period_month).slice(0, 10)}|${String(it.item_code)}`;
+              itemLookup.set(key, {
+                item_name: String(it.item_name),
+                unit: it.unit ? String(it.unit) : null,
+              });
+            }
+          }
+        }
+
+        let vhpInCount = 0;
+        let manualInCount = 0;
+        const receivings: ReceivingHistoryRow[] = movRows.map((m) => {
+          const isVhp = m.movement_kind === "in_vhp";
+          if (isVhp) vhpInCount += 1;
+          else manualInCount += 1;
+          const key = `${String(m.store)}|${String(m.period_month).slice(0, 10)}|${String(m.item_code)}`;
+          const meta = itemLookup.get(key);
+          const parts = [m.vhp_supplier, m.vhp_delivery_note || m.vhp_doc_no].filter(
+            (x): x is string => Boolean(x && x.trim()),
+          );
+          const supplierOrDoc = parts.length > 0 ? parts.join(" · ") : (m.location?.trim() || "-");
+          return {
+            id: String(m.id),
+            date: String(m.movement_date).slice(0, 10),
+            store: String(m.store) as WebStockStore,
+            item_code: String(m.item_code),
+            item_name: meta?.item_name ?? String(m.item_code),
+            unit: meta?.unit ?? null,
+            qty: Number(m.qty_in ?? 0),
+            supplier_or_doc: supplierOrDoc,
+            source: isVhp ? "vhp" : "manual",
+          };
+        });
+
+        let transfers: TransferHistoryRow[] = [];
+        if (trPaged.schemaReady && trPaged.rows.length > 0) {
+          transfers = trPaged.rows
+            .filter((t) => {
+              const fromS = String(t.from_store) as WebStockStore;
+              const toS = String(t.to_store) as WebStockStore;
+              if (!allowedSet.has(fromS) && !allowedSet.has(toS)) return false;
+              if (params.storeFilter) {
+                return fromS === params.storeFilter || toS === params.storeFilter;
+              }
+              return true;
+            })
+            .map((t) => {
+              const noteParts = [t.doc_no?.trim(), t.note?.trim()].filter(Boolean);
+              return {
+                id: String(t.id),
+                date: String(t.transfer_date).slice(0, 10),
+                from_store: String(t.from_store) as WebStockStore,
+                to_store: String(t.to_store) as WebStockStore,
+                item_code: String(t.item_code),
+                item_name: String(t.item_name),
+                unit: t.unit ? String(t.unit) : null,
+                qty: Number(t.qty ?? 0),
+                note: noteParts.length > 0 ? noteParts.join(" · ") : "-",
+              };
+            });
+        }
+
+        return {
+          schemaReady: true,
+          dateFrom: params.dateFrom,
+          dateTo: params.dateTo,
+          allowedStores: allowedSorted,
+          counts: {
+            vhpInCount,
+            manualInCount,
+            transferCount: transfers.length,
+          },
+          receivings,
+          transfers,
+        };
+      },
+    });
+  },
 );
