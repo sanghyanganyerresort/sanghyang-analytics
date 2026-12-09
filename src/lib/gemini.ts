@@ -298,6 +298,8 @@ type GenerateDeps = {
 // Impor dinamis: modul graf membaca basis data dan mengimpor modul pasar yang juga memanggil AI lewat berkas ini.
 const knowledgeGraphGrounding = async () => (await import('./knowledge-graph/ai-grounding')).knowledgeGraphGrounding();
 
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 90_000;
+
 /**
  * Satu panggilan AI dengan model PRIMARY_MODEL dan penalaran xhigh. Kena batas per menit (429) atau server sibuk
  * (503): tunggu sesuai retryDelay lalu coba lagi dengan model yang sama. Kuota harian habis atau galat permintaan
@@ -316,13 +318,27 @@ export async function generateWithRetry(params: GenerateParams, deps: GenerateDe
       interactions(config.apiKey).create(req as Parameters<GoogleGenAI['interactions']['create']>[0], opt));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const tries = deps.tries ?? 4;
+  let timeoutRetries = 0;
   for (let i = 0; ; i++) {
+    const attemptOptions: InteractionOptions =
+      options.fetch_options?.signal || deps.create
+        ? options
+        : { ...options, fetch_options: { signal: AbortSignal.timeout(DEFAULT_ATTEMPT_TIMEOUT_MS) } };
     try {
-      const hasil = readInteraction(await create(request, options));
+      const hasil = readInteraction(await create(request, attemptOptions));
       if (hasil.status && STATUS_GAGAL.has(hasil.status)) throw new Error(`Jawaban AI berstatus ${hasil.status}`);
       return hasil;
     } catch (e) {
       const pesan = detailGalat(e);
+      const callerAborted = Boolean(options.fetch_options?.signal?.aborted);
+      const isInternalTimeout =
+        !callerAborted &&
+        ((e instanceof Error && e.name === 'TimeoutError') || /aborted due to timeout|ETIMEDOUT/i.test(pesan));
+      if (isInternalTimeout && timeoutRetries < 1 && i + 1 < tries) {
+        timeoutRetries++;
+        await sleep(jedaDari('503', i));
+        continue;
+      }
       const bisaDitunggu = /HTTP (429|503)\b|503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|high demand/i.test(pesan);
       if (i + 1 >= tries || KUOTA_HARIAN.test(pesan) || !bisaDitunggu) throw e;
       await sleep(jedaDari(pesan, i));

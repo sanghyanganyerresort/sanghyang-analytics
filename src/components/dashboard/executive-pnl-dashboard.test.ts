@@ -1,8 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildExecutivePnl } from "@/lib/dashboard/executive-pnl";
-import { ExecutivePnlDashboard } from "./executive-pnl-dashboard";
+import { ExecutivePnlDashboard, formatRevenueOutletSubtitle } from "./executive-pnl-dashboard";
 
 describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
   it("menampilkan tepat 4 tab P&L (Ringkasan, Revenue, Profit, Cost) tanpa tab Purchase/Inventory atau peringatan RCV To GL", () => {
@@ -207,5 +209,48 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
     expect(html).toContain(">Jurnal GL VHP<");
     expect(html).not.toContain(">Live harian<");
     expect(html).not.toContain("Operasional Live");
+  });
+
+  it("memperbarui subjudul tabel outlet sesuai filter divisi, responsif mobile, dan tombol PDF memakai token ember valid", () => {
+    const pnl = buildExecutivePnl({
+      start: "2026-11-01",
+      end: "2026-11-30",
+      prevStart: "2026-10-01",
+      prevEnd: "2026-10-31",
+      pnlEntries: [
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 270_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 21, dept_name: "REST", fs_type: 7, fibukonto: "41021001", account_name: "Food", outlet_hint: null, amount: 50_000_000 },
+      ],
+      monthStatuses: [],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    const subAll = formatRevenueOutletSubtitle(pnl, "all", 11);
+    expect(subAll).toContain("Subtotal 11 outlet");
+    const subFnb = formatRevenueOutletSubtitle(pnl, "fnb", 6);
+    expect(subFnb).not.toContain("Subtotal 11 outlet");
+    expect(subFnb).toContain("6 outlet");
+    expect(subFnb).toContain("F&B");
+
+    const html = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl,
+        subtitle: "Periode 1–30 Nov 2026",
+        headerActions: null,
+        filter: null,
+      }),
+    );
+    // DivisionGroupedChart wajib responsif mobile (grid-cols-1 sm:grid-cols-3)
+    expect(html).toContain("grid-cols-1");
+    expect(html).toContain("sm:grid-cols-3");
+
+    // ExecutiveVhpPdfButton tidak boleh memakai token hilang border-ember-300 dan wajib validasi content-type PDF
+    const btnSrc = readFileSync(resolve(process.cwd(), "src/components/dashboard/executive-vhp-pdf-button.tsx"), "utf8");
+    expect(btnSrc).not.toContain("border-ember-300");
+    expect(btnSrc).toContain("border-ember-400");
+    expect(btnSrc).toContain("application/pdf");
   });
 });

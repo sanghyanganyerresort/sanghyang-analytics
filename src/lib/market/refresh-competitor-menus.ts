@@ -1121,7 +1121,8 @@ export function competitorMenusRefreshOutcome(result: RefreshCompetitorMenusResu
     return skippedOutcome("Belum ada kompetitor F&B, Bar, atau Spa aktif dengan situs resmi untuk dibaca.");
   }
   const succeeded = Math.max(0, result.attempted - result.failures.length);
-  const status = verdictFromCounts(succeeded, result.failures.length);
+  const healthyCount = succeeded + result.freshSkipped;
+  const status = verdictFromCounts(healthyCount, result.failures.length);
   const noPricePart =
     typeof result.noOnlinePrice === "number" && result.noOnlinePrice > 0
       ? `; ${result.noOnlinePrice} tidak mempublikasikan harga daring`
@@ -1130,7 +1131,9 @@ export function competitorMenusRefreshOutcome(result: RefreshCompetitorMenusResu
   const detail =
     status === "gagal"
       ? `Daftar menu kompetitor tidak dapat dibaca (${result.failures.length} outlet gagal).`
-      : `${succeeded} dari ${result.attempted} outlet terbaca (${result.updated} outlet punya harga menu, ${result.itemsSaved} item terverifikasi${noPricePart})${freshPart}.`;
+      : succeeded === 0 && result.freshSkipped > 0
+        ? `${result.freshSkipped} outlet masih segar; ${result.failures.length} outlet belum terbaca.`
+        : `${succeeded} dari ${result.attempted} outlet terbaca (${result.updated} outlet punya harga menu, ${result.itemsSaved} item terverifikasi${noPricePart})${freshPart}.`;
   return {
     status,
     detail: sanitizeAiModelText(detail),
@@ -1239,10 +1242,18 @@ export async function refreshDynamicCompetitorMenus(
 
     const staleCutoffMs = now.getTime() - staleAfterDays * DAY_MS;
     // Cache halaman per URL agar situs hotel induk yang dipakai beberapa outlet hanya diambil sekali.
+    // Promise yang gagal dibuang dari cache agar galat transien di satu outlet tidak meracuni outlet berikutnya.
     const pageCache = new Map<string, Promise<{ url: string; html: string }>>();
     const fetchCached = (url: string) => {
-      if (!pageCache.has(url)) pageCache.set(url, fetchPage(url));
-      return pageCache.get(url)!;
+      let pending = pageCache.get(url);
+      if (!pending) {
+        pending = fetchPage(url);
+        pageCache.set(url, pending);
+        pending.catch(() => {
+          if (pageCache.get(url) === pending) pageCache.delete(url);
+        });
+      }
+      return pending;
     };
 
     let aiCalls = 0;
@@ -1329,10 +1340,21 @@ export async function refreshDynamicCompetitorMenus(
           for (let idx = 0; idx < queue.length && visitedUrls.size < MAX_PAGES_PER_VENUE; idx++) {
             const pageUrl = queue[idx];
             if (visitedUrls.has(pageUrl)) continue;
-            if (pageUrl !== basePage.url && !(await checkRobots(pageUrl))) continue;
             visitedUrls.add(pageUrl);
 
-            const page = pageUrl === basePage.url ? basePage : await fetchCached(pageUrl);
+            let page: { url: string; html: string };
+            if (pageUrl === basePage.url) {
+              page = basePage;
+            } else {
+              try {
+                if (!(await checkRobots(pageUrl))) continue;
+                page = await fetchCached(pageUrl);
+              } catch (subErr) {
+                // Satu sub-tautan rusak/404 tidak boleh menggugurkan beranda atau sub-tautan lain yang sudah terbaca.
+                console.warn(`[menu_pesaing] sub-tautan dilewati (${venue.name} -> ${pageUrl}): ${summarizeMenuError(subErr, 120)}`);
+                continue;
+              }
+            }
 
             // Bila halaman adalah listing (mis. /offers), ikut tambahkan sub-halaman detailnya ke antrean.
             const subLinks = discoverSubListingLinks(page.url, page.html, 6);
@@ -1466,6 +1488,7 @@ export async function refreshDynamicCompetitorMenus(
       } catch (error) {
         const summary = summarizeMenuError(error, 160);
         const msg = `${venue.name}: ${summary}`;
+        console.warn(`[menu_pesaing] gagal: ${msg}`);
         result.failures.push(msg);
         result.venueSummaries?.push({
           competitorId: venue.id,

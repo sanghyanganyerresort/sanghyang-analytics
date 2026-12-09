@@ -283,6 +283,18 @@ export function isExecutivePnlUser(
   return getUserCapabilities(identifier, env).isExecutivePnlDashboard;
 }
 
+/**
+ * Hak akses mengunduh paket PDF Marked VHP Report (mencakup data arsip privat Night Audit + nama tamu).
+ * Terbatas ketat untuk GM, Direksi/Owner, serta akun akses penuh (farras); akun lain ditolak (fail-closed).
+ */
+export function canExportMarkedVhpReport(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const caps = getUserCapabilities(identifier, env);
+  return !caps.dataSheetsOnly && (caps.isExecutivePnlDashboard || caps.canViewForecast);
+}
+
 export function canMutateAppData(
   identifier: string | null | undefined,
   env?: Record<string, string | undefined>,

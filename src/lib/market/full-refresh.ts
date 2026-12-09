@@ -1,7 +1,7 @@
 /**
  * Pembaruan data lengkap lintas seluruh 6 outlet Sanghyang (Kamar & Resort, Sunset Grill, Dragon Beach Club,
  * D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring): berita, tarif Google Hotels + jendela 14 malam H+1..H+14 & sarapan,
- * ulasan Google Travel & Maps, sosmed, promo/event, situs resmi, rating 6 outlet, penandaan ulasan, TPK BPS,
+ * ulasan Google Travel & Maps, sosmed, promo/event, situs resmi, rating 6 outlet, penandaan ulasan,
  * spesifikasi tipe kamar, daftar menu kompetitor F&B/Bar/Spa, klasifikasi kompetitor holistik (hanya diterapkan dari
  * mesin kerja lokal), serta invalidasi cache narasi & pembaruan heartbeat.
  *
@@ -27,7 +27,6 @@ import { refreshOwnOutletRatings, upsertMonthlySnapshots } from "./outlet-rating
 import { currentMonthWib } from "./goals";
 import { createScrapeRunTracker, type ScrapeJob, type ScrapeStage } from "./scrape-log";
 import { ALL_REFRESH_STEPS, silentReporter, type RefreshReporter, type RefreshStepKey } from "./refresh-progress";
-import { syncBpsTpk } from "./bps-tpk";
 import { recordRefreshHeartbeat } from "./refresh-heartbeat";
 import { refreshDynamicRoomTypes, roomTypesRefreshOutcome } from "./refresh-room-types";
 import { competitorMenusRefreshOutcome, refreshDynamicCompetitorMenus } from "./refresh-competitor-menus";
@@ -60,7 +59,6 @@ import {
   countVerdicts,
   crashedOutcome,
   describeCounts,
-  macroOutcome,
   newsOutcome,
   promoStatusOutcome,
   ratesOutcome,
@@ -817,7 +815,7 @@ export async function runFullRefresh(
   // 8. Menandai outlet yang disebut di ulasan resort
   begin("penandaan");
   try {
-    console.log("[nightly] [8/12] Menandai outlet di ulasan resort...");
+    console.log("[nightly] [8/11] Menandai outlet di ulasan resort...");
     const tags = await tagResortReviews();
     console.log(`[nightly] ulasan resort dibaca: ${tags.checked} dari ${tags.attempted}, ${tags.tagged} menyebut outlet.`);
     finish("penandaan", taggingOutcome(tags));
@@ -826,25 +824,15 @@ export async function runFullRefresh(
     console.error("[nightly] penandaan ulasan gagal:", error);
   }
 
-  // 9. TPK hotel bintang Banten dari BPS
-  begin("makro");
-  try {
-    console.log("[nightly] [9/12] Rilis TPK BPS...");
-    finish("makro", macroOutcome(await syncBpsTpk()));
-  } catch (error) {
-    finish("makro", crashedOutcome("Rilis BPS tidak dapat dibaca.", error));
-    console.error("[nightly] TPK BPS gagal:", error);
-  }
-
   const dynamicStaleDays = options.staleAfterDays ?? 7;
   // Tombol lokal "Perbarui Semua Data" memaksa pembaruan segar seluruh outlet agar tanggal periksa benar-benar bergerak.
   const dynamicForce = options.forceDynamicRefresh ?? origin === "lokal";
   const dynamicMaxCalls = options.maxDynamicAiCalls ?? (origin === "lokal" ? 24 : 12);
 
-  // 10. Spesifikasi tipe kamar & luas (m²) multi-sumber ke CompetitorFact DB
+  // 9. Spesifikasi tipe kamar & luas (m²) multi-sumber ke CompetitorFact DB
   begin("tipe_kamar");
   try {
-    console.log("[nightly] [10/12] Memperbarui spesifikasi tipe kamar & luas dari situs resmi + OTA...");
+    console.log("[nightly] [9/11] Memperbarui spesifikasi tipe kamar & luas dari situs resmi + OTA...");
     if (options.skipDynamicSteps) {
       finish("tipe_kamar", skippedOutcome("Langkah spesifikasi tipe kamar dinonaktifkan pada pemanggilan ini."));
     } else if (!writableDb) {
@@ -864,10 +852,10 @@ export async function runFullRefresh(
     console.error("[nightly] pembaruan tipe kamar gagal:", error);
   }
 
-  // 11. Daftar menu & harga kompetitor F&B, Bar, dan Spa lintas 5 outlet non-kamar ke CompetitorFact DB
+  // 10. Daftar menu & harga kompetitor F&B, Bar, dan Spa lintas 5 outlet non-kamar ke CompetitorFact DB
   begin("menu_pesaing");
   try {
-    console.log("[nightly] [11/12] Memperbarui daftar menu & harga kompetitor F&B, Bar, dan Spa...");
+    console.log("[nightly] [10/11] Memperbarui daftar menu & harga kompetitor F&B, Bar, dan Spa...");
     if (options.skipDynamicSteps) {
       finish("menu_pesaing", skippedOutcome("Langkah menu kompetitor dinonaktifkan pada pemanggilan ini."));
     } else if (!writableDb) {
@@ -887,10 +875,10 @@ export async function runFullRefresh(
     console.error("[nightly] pembaruan menu kompetitor gagal:", error);
   }
 
-  // 12. Klasifikasi kompetitor holistik 6 dimensi lintas 6 outlet; diterapkan hanya dari mesin kerja lokal
+  // 11. Klasifikasi kompetitor holistik 6 dimensi lintas 6 outlet; diterapkan hanya dari mesin kerja lokal
   begin("klasifikasi_kompetitor");
   try {
-    console.log("[nightly] [12/12] Menilai ulang klasifikasi kompetitor holistik 6 outlet...");
+    console.log("[nightly] [11/11] Menilai ulang klasifikasi kompetitor holistik 6 outlet...");
     finish(
       "klasifikasi_kompetitor",
       await holisticClassificationStep({ origin, writableDb, skip: options.skipHolisticClassification }),

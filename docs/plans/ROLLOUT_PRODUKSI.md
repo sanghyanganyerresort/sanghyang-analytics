@@ -1448,3 +1448,20 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   2. Memperluas `CHECK` constraint `vhp_cloud_sync_state.stream` agar mencakup `'pnl'`.
   3. Menambahkan tabel fakta P&L bebas PII (`public.vhp_pnl_entries` dan `public.vhp_pnl_month_status`) dengan RLS `SELECT` bagi akun operasional, `REVOKE ALL FROM anon, authenticated`, dan trigger `trg_block_readonly_write`.
   4. Memasukkan stream `pnl` (100% baca-saja VHP Cloud) ke jadwal rutin GitHub Actions `.github/workflows/vhp-cloud-stream.yml` (`03:17`, `06:17`, `09:17 WIB`, termasuk mode `smart_pulse_only`) agar dashboard GM & Direksi selalu terbarui harian dan otomatis merekonsiliasi jurnal tutup buku (`OUT To GL`, `COMP To GL`, `JV-INV`, `JV ADJ`, `FA Depr`, `Close Month`).
+
+---
+
+## Tambahan 9 Des 2026 (Lanjutan): Unduh Marked VHP Report PDF Custom Periode untuk GM dan Direksi (`0114_vhp_report_private_archive.sql`)
+
+> [!IMPORTANT]
+> **Status 9 Des 2026: BELUM diterapkan ke produksi** (sudah terpasang idempoten 2x dan terverifikasi penuh pada PostgreSQL lokal `127.0.0.1:55432`; menunggu verifikasi visual lokal dan persetujuan pemilik sebelum commit/push/rollout).
+
+- **Ruang lingkup skema (`supabase/migrations/0114_vhp_report_private_archive.sql`)**:
+  1. Memperluas `CHECK` constraint `vhp_cloud_sync_state.stream` agar mencakup `'report-archive'`.
+  2. Membuat 5 tabel arsip privat khusus Marked VHP Report (`vhp_report_daily_archive`, `vhp_report_gl_bs_accounts`, `vhp_report_gl_bs_movements`, `vhp_report_gl_vouchers`, `vhp_report_master_snapshot`) dengan RLS aktif tanpa policy untuk `anon`/`authenticated`, `REVOKE ALL FROM PUBLIC, anon, authenticated` (`service_role`-only), dan trigger `trg_block_readonly_write`.
+  3. Seluruh akses baca dilakukan server-side oleh `GET /api/dashboard/export-vhp-pdf` setelah verifikasi `canExportMarkedVhpReport(me.username)` (`gm`, `owner`, `direksi`, `farras`; HTTP `401`/`403` fail-closed untuk akun lain).
+- **Urutan rollout produksi (hanya dijalankan atas perintah eksplisit pemilik)**:
+  1. Terapkan `supabase/migrations/0114_vhp_report_private_archive.sql` ke Supabase produksi `fckrcmjcnfzqmyhdstwm` dan catat di `supabase_migrations.schema_migrations` (`version = '20261209000200'`, `name = '0114_vhp_report_private_archive'`).
+  2. Verifikasi `rls_on = true`, `anon`/`authenticated` `SELECT = false`, `service_role` `SELECT = true` pada kelima tabel `vhp_report_*`.
+  3. Commit dan push perubahan kode (tanpa `.docx` dan tanpa berkas PDF lokal), pastikan deploy Vercel berstatus `READY` (termasuk dependensi `pdf-lib`).
+  4. Picu 1x `workflow_dispatch` pada `.github/workflows/vhp-cloud-stream.yml` dengan `streams = report-archive`, `date_from = 2026-11-01`, `date_to =` (kosong = Night Audit terakhir) untuk mengisi arsip awal Nov–Des 2026 di produksi (otomatis terpecah sub-chunk <= 10 hari agar setiap POST tetap di bawah batas Vercel 4,5 MB). Jadwal harian selanjutnya otomatis menarik jendela bergulir 3 hari terakhir + GL Neraca & master snapshot.

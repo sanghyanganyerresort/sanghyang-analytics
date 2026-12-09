@@ -31,6 +31,7 @@ const nextConfig: NextConfig = {
    */
   outputFileTracingIncludes: {
     "/api/market-intelligence/export-pdf": ["./node_modules/@sparticuz/chromium/bin/**"],
+    "/api/dashboard/export-vhp-pdf": ["./node_modules/@sparticuz/chromium/bin/**"],
     "/api/admin/social-extension/download": ["./extension/sanghyang-social-sync/**"],
     "/api/marketing-sosmed/browser-sync": ["./extension/sanghyang-social-sync/manifest.json"],
     "/marketing": ["./docs/marketing/**"],

@@ -278,7 +278,7 @@ export function roomSize(hotelId: string, otaRoom: string, sizes: RoomSize[] = R
 
 export const pricePerM2 = (price: number | null, size: RoomSize | null) => (price === null || !size ? null : Math.round(price / size.sizeM2));
 
-/** Perkiraan per bulan memakai 30 hari; TPK dibaca dari rilis BPS di basis data (lib/market/bps-tpk.ts), bukan konstanta. */
+/** Perkiraan per bulan memakai 30 hari; bila tingkat hunian regional tidak diisi, estimasi omset bernilai null. */
 export const DAYS_PER_MONTH = 30;
 
 /** ADR terbobot 1 minggu: (5 malam hari biasa + 2 malam akhir pekan) / 7. */

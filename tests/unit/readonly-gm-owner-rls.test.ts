@@ -214,6 +214,42 @@ test("Migrasi 0104 RLS & RPC: akun gm dan owner bebas baca seluruh modul termasu
     return rows[0];
   });
   assert.deepEqual(farrasEng, { can_view: true, can_wo: true, can_eng: true });
+
+  // 8. Migrasi 0114: 5 tabel arsip privat Marked VHP Report (vhp_report_*) WAJIB terkunci service_role-only
+  //    (SELECT & mutasi oleh anon maupun authenticated — termasuk gm, owner, dan farras — wajib ditolak 42501).
+  const has0114 = await db.$queryRaw<{ ok: boolean }[]>`
+    SELECT to_regclass('public.vhp_report_daily_archive') IS NOT NULL AS ok
+  `;
+  if (has0114[0]?.ok) {
+    const privateTables = [
+      "vhp_report_daily_archive",
+      "vhp_report_gl_bs_accounts",
+      "vhp_report_gl_bs_movements",
+      "vhp_report_gl_vouchers",
+      "vhp_report_master_snapshot",
+    ];
+    for (const tbl of privateTables) {
+      await assert.rejects(
+        () =>
+          db.$transaction(async (tx) => {
+            await tx.$executeRaw`SET LOCAL ROLE anon`;
+            await tx.$queryRawUnsafe(`SELECT count(*) FROM public.${tbl}`);
+          }),
+        /42501|permission denied/i,
+        `anon wajib ditolak membaca ${tbl}`,
+      );
+      for (const u of [gm, owner, farras]) {
+        await assert.rejects(
+          () =>
+            runAsUser(u, async (tx) => {
+              await tx.$queryRawUnsafe(`SELECT count(*) FROM public.${tbl}`);
+            }),
+          /42501|permission denied/i,
+          `${u.email} (authenticated) wajib ditolak membaca langsung ${tbl}`,
+        );
+      }
+    }
+  }
 });
 
 test.after(async () => {

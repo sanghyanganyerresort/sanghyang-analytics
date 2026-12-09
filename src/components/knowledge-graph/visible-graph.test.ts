@@ -56,8 +56,17 @@ describe("visibleGraph", () => {
 });
 
 describe("matchingIds", () => {
-  it("finds names without caring about case or accents, and finds nothing for an empty search", () => {
+  it("finds names without caring about case or accents, matches details, and finds nothing for an empty search", () => {
     expect([...matchingIds(nodes, "anyer")]).toEqual(["pesaing:a"]);
+    const withDetail = [
+      ...nodes,
+      node("operasional:pnl:resort", "operasional", ["resort"], {
+        label: "Kesehatan Margin & Tutup Buku P&L",
+        detail: ["GOP Margin 26,5%", "status gl_with_inv"],
+        modules: ["operasional", "dashboard"],
+      }),
+    ];
+    expect([...matchingIds(withDetail, "gl_with_inv")]).toEqual(["operasional:pnl:resort"]);
     expect(matchingIds(nodes, "   ").size).toBe(0);
   });
 });

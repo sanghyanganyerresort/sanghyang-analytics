@@ -361,6 +361,83 @@ export const posRecipesStreamSchema = z.object({
   recipe_lines: z.array(posRecipeLineTupleSchema),
 });
 
+export const reportArchiveDailySchema = z.object({
+  report_date: isoDateSchema,
+  nitehist_reports: z.record(z.string(), z.array(z.string())).default({}),
+  out_of_order: z.array(z.record(z.string(), z.unknown())).default([]),
+  resplan_rows: z.array(z.record(z.string(), z.unknown())).default([]),
+});
+
+export const reportArchiveGlBsAccountSchema = z.object({
+  fiscal_year: z.number().int().min(2020).max(2100),
+  fibukonto: z.string().min(1),
+  account_name: z.string().default(""),
+  fs_type: z.number().int().min(0).max(15),
+  dept_no: z.number().int().default(0),
+  dept_name: z.string().default(""),
+  opening_balance: finiteNumber.optional().default(0),
+  actual_months: z.array(finiteNumber).default([]),
+});
+
+export const reportArchiveGlBsMovementSchema = z.object({
+  period_month: isoMonthSchema,
+  entry_date: isoDateSchema,
+  jtype: z.number().int(),
+  fibukonto: z.string().min(1),
+  debit: finiteNumber,
+  credit: finiteNumber,
+});
+
+export const reportArchiveGlVoucherSchema = z.object({
+  jnr: z.number().int(),
+  entry_date: isoDateSchema,
+  jtype: z.number().int().default(5),
+  refno: z.string().default(""),
+  description: z.string().default(""),
+  debit: finiteNumber,
+  credit: finiteNumber,
+});
+
+export const reportArchiveMasterSnapshotSchema = z.object({
+  business_date: isoDateSchema.nullable().optional().default(null),
+  accounting_close_date: isoDateSchema.nullable().optional().default(null),
+  hotel_info: z.record(z.string(), z.unknown()).default({}),
+  htparams: z.record(z.string(), z.unknown()).default({}),
+  gl_departments: z.array(z.record(z.string(), z.unknown())).default([]),
+  gl_fstypes: z.array(z.record(z.string(), z.unknown())).default([]),
+  stores: z.array(z.record(z.string(), z.unknown())).default([]),
+  suppliers: z.array(z.record(z.string(), z.unknown())).default([]),
+  fixed_assets: z.array(z.record(z.string(), z.unknown())).default([]),
+  open_bills: z.array(z.record(z.string(), z.unknown())).default([]),
+  resplan_12m: z.array(z.record(z.string(), z.unknown())).default([]),
+  h_rezept_count: z.number().int().nonnegative().default(0),
+  inventory_articles_count: z.number().int().nonnegative().default(0),
+});
+
+export const reportArchiveStreamSchema = z.object({
+  private_archive_only: z.literal(true),
+  business_date: isoDateSchema,
+  accounting_close_date: isoDateSchema.nullable().optional().default(null),
+  fiscal_year: z.number().int().min(2020).max(2100).optional(),
+  date_from: isoDateSchema,
+  date_to: isoDateSchema,
+  daily_archives: z.array(reportArchiveDailySchema).default([]),
+  gl_bs_accounts: z.array(reportArchiveGlBsAccountSchema).default([]),
+  gl_bs_movements: z.array(reportArchiveGlBsMovementSchema).default([]),
+  covered_movement_months: z.array(isoMonthSchema).optional().default([]),
+  gl_vouchers: z.array(reportArchiveGlVoucherSchema).default([]),
+  master_snapshot: reportArchiveMasterSnapshotSchema.nullable().optional().default(null),
+  summary: z
+    .object({
+      daily_days: z.number().int().nonnegative().optional(),
+      coa_count: z.number().int().nonnegative().optional(),
+      bs_movement_rows: z.number().int().nonnegative().optional(),
+      voucher_rows: z.number().int().nonnegative().optional(),
+      has_master: z.boolean().optional(),
+    })
+    .optional(),
+});
+
 export const vhpCloudIngestPayloadSchema = z
   .object({
     source: z.literal("vhp_cloud_readonly"),
@@ -382,6 +459,7 @@ export const vhpCloudIngestPayloadSchema = z
       pnl: pnlStreamSchema.optional(),
       inventory_master: inventoryMasterStreamSchema.optional(),
       pos_recipes: posRecipesStreamSchema.optional(),
+      report_archive: reportArchiveStreamSchema.optional(),
     }),
   })
   .superRefine((val, ctx) => {
@@ -401,7 +479,8 @@ export const vhpCloudIngestPayloadSchema = z
         val.streams.finance ||
         val.streams.pnl ||
         val.streams.inventory_master ||
-        val.streams.pos_recipes,
+        val.streams.pos_recipes ||
+        val.streams.report_archive,
     );
     if (!hasAnyStream) {
       ctx.addIssue({
@@ -423,6 +502,7 @@ export type PnlEntryInput = z.infer<typeof pnlEntrySchema>;
 export type PnlMonthStatusInput = z.infer<typeof pnlMonthStatusSchema>;
 export type InventoryMasterStream = z.infer<typeof inventoryMasterStreamSchema>;
 export type PosRecipesStream = z.infer<typeof posRecipesStreamSchema>;
+export type ReportArchiveStream = z.infer<typeof reportArchiveStreamSchema>;
 export type VhpCloudIngestPayload = z.infer<typeof vhpCloudIngestPayloadSchema>;
 export type VhpCloudIngestPayloadInput = z.input<typeof vhpCloudIngestPayloadSchema>;
 
@@ -487,6 +567,28 @@ export function computePnlContentHash(payload: VhpCloudIngestPayload): string | 
         closing_dates: pnl.closing_dates ?? null,
         month_statuses: pnl.month_statuses,
         entries: pnl.entries,
+      }),
+    )
+    .digest("hex");
+}
+
+/** Hash khusus stream arsip laporan privat Marked VHP Report. */
+export function computeReportArchiveContentHash(payload: VhpCloudIngestPayload): string | null {
+  const ra = payload.streams.report_archive;
+  if (!ra) return null;
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        business_date: ra.business_date,
+        accounting_close_date: ra.accounting_close_date ?? null,
+        date_from: ra.date_from,
+        date_to: ra.date_to,
+        daily_archives: ra.daily_archives,
+        gl_bs_accounts: ra.gl_bs_accounts,
+        gl_bs_movements: ra.gl_bs_movements,
+        gl_vouchers: ra.gl_vouchers,
+        master_snapshot: ra.master_snapshot ?? null,
       }),
     )
     .digest("hex");

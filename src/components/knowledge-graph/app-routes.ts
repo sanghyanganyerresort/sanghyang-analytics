@@ -1,6 +1,11 @@
+import { isRestrictedMarketingQuery } from "@/lib/auth/capabilities";
 import { OUTLET_KEYS, type OutletKey } from "@/lib/marketing/market-intelligence-types";
 
 export type AppRoute = { href: string; label: string };
+export type RouteAccess = {
+  canAccessRestrictedMarketing?: boolean;
+  canAccessSettings?: boolean;
+};
 
 const isOutlet = (value: string | null): value is OutletKey => value !== null && (OUTLET_KEYS as readonly string[]).includes(value);
 
@@ -85,6 +90,15 @@ export function appRoute(href: string): AppRoute {
       if (section === "insight-pasar" && view === "kompetitor") {
         return { href, label: "Insight Pasar · Kompetitor" };
       }
+      if (section === "insight-pasar" && view === "berita") {
+        return { href, label: "Insight Pasar · Berita" };
+      }
+      if (section === "insight-pasar" && view === "kata-tamu") {
+        return { href, label: "Insight Pasar · Kata Tamu" };
+      }
+      if (section === "insight-pasar" && view === "promo") {
+        return { href, label: "Insight Pasar · Promo & Event" };
+      }
       if (section === "iklan") {
         return { href, label: view === "tiktok" || view === "meta" ? "TikTok Ads" : "Google Ads" };
       }
@@ -93,4 +107,27 @@ export function appRoute(href: string): AppRoute {
     default:
       return { href, label: "Halaman terkait" };
   }
+}
+
+/**
+ * Memastikan tautan tujuan dari Knowledge Graph menghormati izin akun yang sedang masuk
+ * (mis. `/pengaturan` hanya untuk admin, serta tab Kompetitor/Berita/Iklan/Strategy hanya untuk pemilik izin Marketing penuh).
+ */
+export function isAppRouteAllowed(href: string, access: RouteAccess = {}): boolean {
+  const { canAccessRestrictedMarketing = true, canAccessSettings = true } = access;
+  const canonical = appRoute(href).href;
+  const url = new URL(canonical, "http://app.invalid");
+  if (url.pathname === "/pengaturan" || url.pathname.startsWith("/pengaturan/")) {
+    return canAccessSettings;
+  }
+  if (url.pathname === "/marketing") {
+    const query: Record<string, string> = {};
+    for (const [k, v] of url.searchParams.entries()) {
+      query[k] = v;
+    }
+    if (isRestrictedMarketingQuery(query)) {
+      return canAccessRestrictedMarketing;
+    }
+  }
+  return true;
 }

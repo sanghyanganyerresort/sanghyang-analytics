@@ -63,6 +63,8 @@ docs/marketing/*
 !docs/marketing/reminders.json
 !docs/marketing/design/
 /*Perbandingan_Berdampingan_*.xlsx
+/*.pdf
+/*.docx
 
 # 4. Bundles, distribution archives, & build artifacts
 artifacts/

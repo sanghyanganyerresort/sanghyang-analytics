@@ -51,6 +51,7 @@ from vhp_linux.cloud_client import (  # noqa: E402
     fetch_cloud_pos_journal,
     fetch_cloud_pos_recipes,
     fetch_cloud_receiving_gl,
+    fetch_cloud_report_archive,
 )
 from vhp_linux.config import load_settings  # noqa: E402
 from vhp_linux.db import bootstrap_from_windows_vhp, connect_db  # noqa: E402
@@ -65,6 +66,7 @@ VALID_STREAMS = (
     "pnl",
     "inventory-master",
     "pos-recipes",
+    "report-archive",
 )
 MASTER_CATALOG_STREAMS = ("inventory-master", "pos-recipes")
 _STOP_REQUESTED = False
@@ -132,6 +134,22 @@ def split_month_chunks(date_from: str, date_to: str) -> list[tuple[str, str]]:
         last_dom = calendar.monthrange(cur.year, cur.month)[1]
         month_end = date(cur.year, cur.month, last_dom)
         chunk_end = min(month_end, end)
+        chunks.append((cur.isoformat(), chunk_end.isoformat()))
+        cur = chunk_end + timedelta(days=1)
+    return chunks
+
+
+def split_date_chunks(date_from: str, date_to: str, *, max_days: int = 10) -> list[tuple[str, str]]:
+    """Memecah rentang tanggal menjadi sub-potongan maksimal `max_days` hari agar body POST aman di bawah batas Vercel 4,5 MB."""
+    start = date.fromisoformat(date_from)
+    end = date.fromisoformat(date_to)
+    if end < start:
+        raise ValueError(f"Rentang tanggal terbalik: {date_from} > {date_to}")
+    step = max(1, int(max_days))
+    chunks: list[tuple[str, str]] = []
+    cur = start
+    while cur <= end:
+        chunk_end = min(cur + timedelta(days=step - 1), end)
         chunks.append((cur.isoformat(), chunk_end.isoformat()))
         cur = chunk_end + timedelta(days=1)
     return chunks
@@ -327,11 +345,14 @@ def _sanitize_receiving(raw: dict[str, Any]) -> dict[str, Any]:
             if raw_unit_price not in (None, "", 0, 0.0)
             else (round(val_amt / qty_val, 2) if abs(qty_val) > 1e-9 else val_amt)
         )
+        raw_unit = str(r.get("unit") or "").strip()
+        is_non_physical = r.get("qty_is_physical") is False
+        unit_val = "GL" if (is_non_physical and (not raw_unit or raw_unit.upper() == "PCS")) else (raw_unit or "PCS")
         item_out: dict[str, Any] = {
             "receive_date": str(r.get("receive_date") or ""),
             "art_no": str(r.get("art_no") or "").strip(),
             "description": desc,
-            "unit": str(r.get("unit") or "PCS").strip(),
+            "unit": unit_val,
             "unit_price": unit_price,
             "qty": qty_val,
             "value": val_amt,
@@ -774,6 +795,126 @@ def _compute_stream_payload_hash(stream_name: str, stream_obj: dict[str, Any]) -
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _sanitize_report_archive(raw: dict[str, Any]) -> dict[str, Any]:
+    """Menyusun payload arsip privat Marked VHP Report (NiteHist harian + GL Neraca/Trial Balance/Voucher + master)."""
+    daily_archives = []
+    for d in raw.get("daily_archives", []):
+        rep_date = str(d.get("report_date") or "").strip()
+        if not rep_date:
+            continue
+        raw_nh = d.get("nitehist_reports") or {}
+        nh_clean: dict[str, list[str]] = {}
+        if isinstance(raw_nh, dict):
+            for k, v in raw_nh.items():
+                if isinstance(v, list) and len(v) > 0:
+                    nh_clean[str(k)] = [str(line) for line in v]
+        daily_archives.append(
+            {
+                "report_date": rep_date,
+                "nitehist_reports": nh_clean,
+                "out_of_order": list(d.get("out_of_order") or []),
+                "resplan_rows": list(d.get("resplan_rows") or []),
+            }
+        )
+
+    gl_bs_accounts = []
+    for a in raw.get("gl_bs_accounts", []):
+        fibu = str(a.get("fibukonto") or "").strip()
+        if not fibu:
+            continue
+        actual_raw = a.get("actual_months") or []
+        gl_bs_accounts.append(
+            {
+                "fiscal_year": int(a.get("fiscal_year") or 2026),
+                "fibukonto": fibu,
+                "account_name": str(a.get("account_name") or "").strip(),
+                "fs_type": int(a.get("fs_type") or 0),
+                "dept_no": int(a.get("dept_no") or 0),
+                "dept_name": str(a.get("dept_name") or "").strip(),
+                "opening_balance": round(float(a.get("opening_balance") or 0.0), 2),
+                "actual_months": [round(float(x or 0.0), 2) for x in actual_raw[:12]],
+            }
+        )
+
+    gl_bs_movements = []
+    for m in raw.get("gl_bs_movements", []):
+        fibu = str(m.get("fibukonto") or "").strip()
+        dt = str(m.get("entry_date") or "").strip()
+        pm = str(m.get("period_month") or dt[:7]).strip()
+        if not fibu or not dt or not pm:
+            continue
+        gl_bs_movements.append(
+            {
+                "period_month": pm,
+                "entry_date": dt,
+                "jtype": int(m.get("jtype") or 0),
+                "fibukonto": fibu,
+                "debit": round(float(m.get("debit") or 0.0), 2),
+                "credit": round(float(m.get("credit") or 0.0), 2),
+            }
+        )
+
+    gl_vouchers = []
+    for v in raw.get("gl_vouchers", []):
+        dt = str(v.get("entry_date") or "").strip()
+        if not dt:
+            continue
+        gl_vouchers.append(
+            {
+                "jnr": int(v.get("jnr") or 0),
+                "entry_date": dt,
+                "jtype": int(v.get("jtype") or 0),
+                "refno": str(v.get("refno") or "").strip(),
+                "description": str(v.get("description") or "").strip(),
+                "debit": round(float(v.get("debit") or 0.0), 2),
+                "credit": round(float(v.get("credit") or 0.0), 2),
+            }
+        )
+
+    raw_master = raw.get("master_snapshot")
+    master_snapshot: dict[str, Any] | None = None
+    if isinstance(raw_master, dict):
+        master_snapshot = {
+            "business_date": str(raw_master.get("business_date") or "").strip() or None,
+            "accounting_close_date": str(raw_master.get("accounting_close_date") or "").strip() or None,
+            "hotel_info": dict(raw_master.get("hotel_info") or {}),
+            "htparams": dict(raw_master.get("htparams") or {}),
+            "gl_departments": list(raw_master.get("gl_departments") or []),
+            "gl_fstypes": list(raw_master.get("gl_fstypes") or []),
+            "stores": list(raw_master.get("stores") or []),
+            "suppliers": list(raw_master.get("suppliers") or []),
+            "fixed_assets": list(raw_master.get("fixed_assets") or []),
+            "open_bills": list(raw_master.get("open_bills") or []),
+            "resplan_12m": list(raw_master.get("resplan_12m") or []),
+            "h_rezept_count": int(raw_master.get("h_rezept_count") or 0),
+            "inventory_articles_count": int(raw_master.get("inventory_articles_count") or 0),
+        }
+
+    out: dict[str, Any] = {
+        "private_archive_only": True,
+        "business_date": str(raw.get("business_date") or ""),
+        "accounting_close_date": str(raw.get("accounting_close_date") or "").strip() or None,
+        "date_from": str(raw.get("date_from") or ""),
+        "date_to": str(raw.get("date_to") or ""),
+        "daily_archives": daily_archives,
+        "gl_bs_accounts": gl_bs_accounts,
+        "gl_bs_movements": gl_bs_movements,
+        "covered_movement_months": [str(m) for m in (raw.get("covered_movement_months") or []) if m],
+        "gl_vouchers": gl_vouchers,
+        "master_snapshot": master_snapshot,
+        "summary": {
+            "daily_days": len(daily_archives),
+            "coa_count": len(gl_bs_accounts),
+            "bs_movement_rows": len(gl_bs_movements),
+            "voucher_rows": len(gl_vouchers),
+            "has_master": master_snapshot is not None,
+        },
+    }
+    if raw.get("fiscal_year") is not None:
+        out["fiscal_year"] = int(raw["fiscal_year"])
+    return out
+
+
 def fetch_chunk_payload(
     conn: Any,
     settings: Any,
@@ -788,6 +929,9 @@ def fetch_chunk_payload(
     expected_version: int | None,
     cloud_retries: int = 3,
     prefetched_fo: dict[str, Any] | None = None,
+    ra_include_daily: bool = True,
+    ra_include_gl_bs: bool = True,
+    ra_include_master: bool = True,
 ) -> dict[str, Any]:
     """Menarik potongan periode secara 100% baca-saja dari VHP Cloud menjadi payload ingest ketat."""
     effective_end = period_end
@@ -904,6 +1048,22 @@ def fetch_chunk_payload(
             retries=cloud_retries,
         )
         payload_streams["pos_recipes"] = _sanitize_pos_recipes(pr_raw)
+
+    if "report-archive" in streams:
+        ra_raw = _call_with_cloud_retry(
+            f"report-archive({period_start}..{effective_end})",
+            lambda: fetch_cloud_report_archive(
+                conn,
+                settings,
+                date_from=period_start,
+                date_to=effective_end,
+                include_daily=ra_include_daily,
+                include_gl_bs=ra_include_gl_bs,
+                include_master=ra_include_master,
+            ),
+            retries=cloud_retries,
+        )
+        payload_streams["report_archive"] = _sanitize_report_archive(ra_raw)
 
     payload: dict[str, Any] = {
         "source": "vhp_cloud_readonly",
@@ -1196,7 +1356,10 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         #    agar ukuran body tetap < 2,5 MB (batas Vercel 4,5 MB) & hemat kuota via skip-on-unchanged SHA-256,
         #    serta memastikan harga/resep sudah terbaru sebelum pos-journal & receiving diproses.
         catalog_streams = [s for s in MASTER_CATALOG_STREAMS if s in requested_streams]
-        operational_streams = [s for s in requested_streams if s not in MASTER_CATALOG_STREAMS]
+        operational_streams = [
+            s for s in requested_streams if s not in MASTER_CATALOG_STREAMS and s != "report-archive"
+        ]
+        wants_report_archive = "report-archive" in requested_streams
 
         for cat_stream in catalog_streams:
             stream_key = "inventory_master" if cat_stream == "inventory-master" else "pos_recipes"
@@ -1269,76 +1432,171 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
             if isinstance(c_body.get("version"), int):
                 next_expected_version = c_body["version"]
 
-        # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance)
-        for idx, (c_start, c_end) in enumerate(chunks if operational_streams else []):
-            is_last_chunk = idx == len(chunks) - 1
-            if smart_pulse_only:
-                chunk_streams = [s for s in operational_streams if s in ("occupancy", "receiving", "finance", "pnl")]
-                if not chunk_streams:
-                    chunk_streams = ["occupancy"]
-            else:
-                # Stream occupancy, finance & pnl hanya ditarik pada potongan terakhir agar hemat panggilan AppServer.
-                chunk_streams = [
-                    s for s in operational_streams if is_last_chunk or s not in ("occupancy", "finance", "pnl")
-                ]
+        # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl)
+        if operational_streams:
+            for idx, (c_start, c_end) in enumerate(chunks):
+                is_last_chunk = idx == len(chunks) - 1
+                if smart_pulse_only:
+                    chunk_streams = [s for s in operational_streams if s in ("occupancy", "receiving", "finance", "pnl")]
+                    if not chunk_streams:
+                        chunk_streams = ["occupancy"]
+                else:
+                    # Stream occupancy, finance & pnl hanya ditarik pada potongan terakhir agar hemat panggilan AppServer.
+                    chunk_streams = [
+                        s for s in operational_streams if is_last_chunk or s not in ("occupancy", "finance", "pnl")
+                    ]
 
-            payload = fetch_chunk_payload(
-                conn,
-                settings,
-                period_start=c_start,
-                period_end=c_end,
-                business_date=bdate,
-                streams=chunk_streams,
-                property_id=property_id,
-                include_enrichment=not args.skip_enrichment,
-                dry_run=bool(args.remote_dry_run),
-                expected_version=next_expected_version,
-                cloud_retries=args.retries,
-            )
-
-            fo_stream = payload["streams"].get("fo_turnover") or {}
-            summary_row: dict[str, Any] = {
-                "period_start": payload["period_start"],
-                "period_end": payload["period_end"],
-                "business_date": bdate,
-                "mode": "smart_pulse" if smart_pulse_only else "full_chunk",
-                "streams": list(payload["streams"].keys()),
-                # Bebas nominal omset rupiah: log stdout GitHub Actions pada repo publik dapat dibaca umum.
-                "fo_departments": len(fo_stream.get("departments_turnover") or []),
-                "pos_items": len((payload["streams"].get("pos_journal") or {}).get("items", [])),
-                "pos_cancellations": len((payload["streams"].get("pos_journal") or {}).get("cancellations", [])),
-                "fo_items": len((payload["streams"].get("fo_journal") or {}).get("items", [])),
-                "fo_cancellations": len((payload["streams"].get("fo_journal") or {}).get("cancellations", [])),
-                "receiving_items": len((payload["streams"].get("receiving") or {}).get("items", [])),
-                "receiving_source": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
-                "receiving_gl_posted": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
-                "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
-                "pnl_entries": len((payload["streams"].get("pnl") or {}).get("entries", [])),
-            }
-
-            if args.dry_run:
-                summary_row["push_status"] = "dry_run_local_only"
-                results.append(summary_row)
-                continue
-
-            status_code, resp_body = _http_json_request(
-                url=target_url,
-                method="POST",
-                bearer_secret=bearer_secret,
-                payload=payload,
-                timeout_s=90,
-                retries=args.retries,
-                no_proxy=args.no_proxy,
-            )
-            summary_row["http_status"] = status_code
-            summary_row["response"] = _sanitize_response_for_log(resp_body)
-            results.append(summary_row)
-            if status_code != 200 or not resp_body.get("ok"):
-                raise RuntimeError(
-                    f"Ingest gagal untuk {c_start}..{c_end} (HTTP {status_code}): {resp_body.get('error', resp_body)}"
+                payload = fetch_chunk_payload(
+                    conn,
+                    settings,
+                    period_start=c_start,
+                    period_end=c_end,
+                    business_date=bdate,
+                    streams=chunk_streams,
+                    property_id=property_id,
+                    include_enrichment=not args.skip_enrichment,
+                    dry_run=bool(args.remote_dry_run),
+                    expected_version=next_expected_version,
+                    cloud_retries=args.retries,
                 )
-            if isinstance(resp_body.get("version"), int):
-                next_expected_version = resp_body["version"]
+
+                fo_stream = payload["streams"].get("fo_turnover") or {}
+                summary_row: dict[str, Any] = {
+                    "period_start": payload["period_start"],
+                    "period_end": payload["period_end"],
+                    "business_date": bdate,
+                    "mode": "smart_pulse" if smart_pulse_only else "full_chunk",
+                    "streams": list(payload["streams"].keys()),
+                    # Bebas nominal omset rupiah: log stdout GitHub Actions pada repo publik dapat dibaca umum.
+                    "fo_departments": len(fo_stream.get("departments_turnover") or []),
+                    "pos_items": len((payload["streams"].get("pos_journal") or {}).get("items", [])),
+                    "pos_cancellations": len((payload["streams"].get("pos_journal") or {}).get("cancellations", [])),
+                    "fo_items": len((payload["streams"].get("fo_journal") or {}).get("items", [])),
+                    "fo_cancellations": len((payload["streams"].get("fo_journal") or {}).get("cancellations", [])),
+                    "receiving_items": len((payload["streams"].get("receiving") or {}).get("items", [])),
+                    "receiving_source": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
+                    "receiving_gl_posted": ((payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
+                    "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
+                    "pnl_entries": len((payload["streams"].get("pnl") or {}).get("entries", [])),
+                }
+
+                if args.dry_run:
+                    summary_row["push_status"] = "dry_run_local_only"
+                    results.append(summary_row)
+                    continue
+
+                status_code, resp_body = _http_json_request(
+                    url=target_url,
+                    method="POST",
+                    bearer_secret=bearer_secret,
+                    payload=payload,
+                    timeout_s=90,
+                    retries=args.retries,
+                    no_proxy=args.no_proxy,
+                )
+                summary_row["http_status"] = status_code
+                summary_row["response"] = _sanitize_response_for_log(resp_body)
+                results.append(summary_row)
+                if status_code != 200 or not resp_body.get("ok"):
+                    raise RuntimeError(
+                        f"Ingest gagal untuk {c_start}..{c_end} (HTTP {status_code}): {resp_body.get('error', resp_body)}"
+                    )
+                if isinstance(resp_body.get("version"), int):
+                    next_expected_version = resp_body["version"]
+
+        # Stream terpisah `report-archive`:
+        # - Arsip harian NiteHist dipotong maks 10 hari per POST (tanpa GL BS/master) agar selalu < 2 MB.
+        # - GL BS + Master dikirim pada POST final tersendiri (`include_daily=False`) agar aman di bawah 4,5 MB Vercel
+        #   hingga akhir tahun (12 bulan jurnal aktif).
+        # - Pada jadwal harian --smart-incremental, jendela otomatis menutup celah pergantian bulan (bila hari akhir bulan
+        #   lalu belum masuk arsip) dan tetap ringan (rolling 3 hari) bila sudah mutakhir.
+        if wants_report_archive:
+            ra_start_all = resolved_from
+            ra_end_all = resolved_to
+            if args.smart_incremental and not explicit_dates:
+                ra_state = (status_body.get("streams") or {}).get("report-archive") or {}
+                ra_prev_end = str(ra_state.get("periodEnd") or "") if isinstance(ra_state, dict) else ""
+                if ra_prev_end and ra_prev_end >= resolved_from:
+                    rolling_from = (date.fromisoformat(resolved_to) - timedelta(days=2)).isoformat()
+                    ra_start_all = max(resolved_from, min(ra_prev_end, rolling_from))
+                elif ra_prev_end and ra_prev_end < resolved_from and ra_prev_end >= VHP_LIVE_START_DATE:
+                    next_after_prev = (date.fromisoformat(ra_prev_end) + timedelta(days=1)).isoformat()
+                    ra_start_all = max(VHP_LIVE_START_DATE, next_after_prev)
+
+            ra_daily_chunks = split_date_chunks(ra_start_all, ra_end_all, max_days=10)
+            ra_steps: list[tuple[str, str, bool, bool, bool, str]] = [
+                (
+                    s,
+                    e,
+                    True,
+                    False,
+                    False,
+                    "report_archive_rolling" if (args.smart_incremental and not explicit_dates) else "report_archive_chunk",
+                )
+                for (s, e) in ra_daily_chunks
+            ]
+            # Satu POST terpisah khusus GL BS + Master (tanpa daily_archives) agar ukuran payload tetap kecil sepanjang tahun.
+            ra_steps.append((ra_start_all, ra_end_all, False, True, True, "report_archive_gl_master"))
+
+            for ra_start, ra_end, inc_daily, inc_gl_bs, inc_master, ra_mode in ra_steps:
+                ra_payload = fetch_chunk_payload(
+                    conn,
+                    settings,
+                    period_start=ra_start,
+                    period_end=ra_end,
+                    business_date=bdate,
+                    streams=["report-archive"],
+                    property_id=property_id,
+                    include_enrichment=False,
+                    dry_run=bool(args.remote_dry_run),
+                    expected_version=next_expected_version,
+                    cloud_retries=args.retries,
+                    ra_include_daily=inc_daily,
+                    ra_include_gl_bs=inc_gl_bs,
+                    ra_include_master=inc_master,
+                )
+                body_bytes = len(json.dumps(ra_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+                if body_bytes > 4_000_000:
+                    raise RuntimeError(
+                        f"Ukuran payload report-archive ({body_bytes:,} byte) mendekati batas 4,5 MB Vercel untuk {ra_start}..{ra_end}."
+                    )
+                ra_sum = (ra_payload["streams"].get("report_archive") or {}).get("summary") or {}
+                ra_row: dict[str, Any] = {
+                    "period_start": ra_start,
+                    "period_end": ra_end,
+                    "business_date": bdate,
+                    "mode": ra_mode,
+                    "streams": ["report_archive"],
+                    "payload_kb": round(body_bytes / 1024, 1),
+                    # Hanya angka hitungan aman — tanpa nama tamu dan tanpa nominal rupiah.
+                    "report_archive_days": int(ra_sum.get("daily_days") or 0),
+                    "report_archive_coa": int(ra_sum.get("coa_count") or 0),
+                    "report_archive_bs_movements": int(ra_sum.get("bs_movement_rows") or 0),
+                    "report_archive_vouchers": int(ra_sum.get("voucher_rows") or 0),
+                    "report_archive_has_master": bool(ra_sum.get("has_master")),
+                }
+                if args.dry_run:
+                    ra_row["push_status"] = "dry_run_local_only"
+                    results.append(ra_row)
+                    continue
+                ra_code, ra_body = _http_json_request(
+                    url=target_url,
+                    method="POST",
+                    bearer_secret=bearer_secret,
+                    payload=ra_payload,
+                    timeout_s=90,
+                    retries=args.retries,
+                    no_proxy=args.no_proxy,
+                )
+                ra_row["http_status"] = ra_code
+                ra_row["response"] = _sanitize_response_for_log(ra_body)
+                results.append(ra_row)
+                if ra_code != 200 or not ra_body.get("ok"):
+                    raise RuntimeError(
+                        f"Ingest report-archive gagal untuk {ra_start}..{ra_end} (HTTP {ra_code}): {ra_body.get('error', ra_body)}"
+                    )
+                if isinstance(ra_body.get("version"), int):
+                    next_expected_version = ra_body["version"]
 
         # Rekonsiliasi berkala bulan sebelumnya (tanpa kunci tutup buku di aplikasi): tiap 6 jam pada tanggal berapa pun,
         # cek ringan fo-turnover bulan lalu untuk mendeteksi penyesuaian VHP pasca pergantian bulan.
@@ -1434,8 +1692,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--date-to", default=None, help="Tanggal akhir YYYY-MM-DD (bawaan: Night Audit terakhir di Cloud).")
     p.add_argument(
         "--streams",
-        default="fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl",
-        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,inventory-master,pos-recipes).",
+        default="fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive",
+        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,inventory-master,pos-recipes,report-archive).",
     )
     p.add_argument("--chunk-by-month", action="store_true", help="Pecah rentang lintas bulan menjadi per bulan kalender.")
     p.add_argument("--skip-enrichment", action="store_true", help="Lewati pengayaan kategori POS & segmen F/O.")

@@ -271,7 +271,7 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
     const lowRoom = stay.roomTypesByShare.length > 1 ? stay.roomTypesByShare[stay.roomTypesByShare.length - 1] : null;
     internalTeramati.push(
       cleanText(
-        `Okupansi kamar (OCC) VHP berada di ${fmtPctId(stay.occPct)} (${stay.nightsObserved} malam${stay.tpkGapPts !== null ? `, selisih ${stay.tpkGapPts >= 0 ? "+" : ""}${stay.tpkGapPts.toLocaleString("id-ID")} poin terhadap TPK BPS` : ""}), dengan komposisi segmen OTA ${fmtPctId(stay.segmentMixPct.ota)}, Walk-In ${fmtPctId(stay.segmentMixPct.walkIn)}, dan FIT ${fmtPctId(stay.segmentMixPct.fit)}${topRoom && lowRoom ? ` serta tipe kamar terpadat ${topRoom.name} (${fmtPctId(topRoom.nightsSharePct)}) dibanding terendah ${lowRoom.name} (${fmtPctId(lowRoom.nightsSharePct)})` : ""}.`,
+        `Okupansi kamar (OCC) VHP berada di ${fmtPctId(stay.occPct)} (${stay.nightsObserved} malam${stay.occDeltaPts !== null ? `, perubahan ${stay.occDeltaPts >= 0 ? "+" : ""}${stay.occDeltaPts.toLocaleString("id-ID")} poin dibanding bulan lalu` : ""}), dengan komposisi segmen OTA ${fmtPctId(stay.segmentMixPct.ota)}, Walk-In ${fmtPctId(stay.segmentMixPct.walkIn)}, dan FIT ${fmtPctId(stay.segmentMixPct.fit)}${topRoom && lowRoom ? ` serta tipe kamar terpadat ${topRoom.name} (${fmtPctId(topRoom.nightsSharePct)}) dibanding terendah ${lowRoom.name} (${fmtPctId(lowRoom.nightsSharePct)})` : ""}.`,
       ),
     );
   }
@@ -348,9 +348,9 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
     cleanText(
       ctx.sanghyang?.pricing.menuItemCount && ctx.sanghyang.pricing.menuItemCount > 0
         ? `Daftar menu resmi mencatat ${ctx.sanghyang.pricing.menuItemCount} item hidangan dengan rentang harga terverifikasi di situs resmi sanghyang.com.`
-        : ctx.macro.tpkPercent !== null
-          ? `Tarif Google Hotels putaran terakhir terpantau aktif berdampingan dengan indikator TPK BPS Banten ${ctx.macro.tpkPercent.toLocaleString("id-ID")}%.`
-          : `Tarif Google Hotels putaran terakhir terpantau aktif; indikator TPK BPS Banten belum tersedia.`,
+        : stay && stay.occPct !== null
+          ? `Tarif Google Hotels putaran terakhir terpantau aktif berdampingan dengan okupansi kamar VHP ${fmtPctId(stay.occPct)}.`
+          : `Tarif Google Hotels putaran terakhir terpantau aktif untuk perbandingan pasar harian.`,
     ),
     cleanText(
       `Aktivitas promosi periode ${ctx.rangeLabel} mencatat ${ctx.sanghyang?.activePromos.length ?? 0} penawaran internal berhadapan dengan ${ctx.summaryStats.promoCount} total promosi kawasan.`,
@@ -417,7 +417,7 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
 
   const hargaFinding = stay && stay.occPct !== null
     ? cleanText(
-        `Okupansi VHP berada di ${fmtPctId(stay.occPct)}${stay.tpkGapPts !== null ? ` (selisih ${stay.tpkGapPts >= 0 ? "+" : ""}${stay.tpkGapPts.toLocaleString("id-ID")} poin vs TPK BPS)` : ""} pada periode ${ctx.rangeLabel}; penetapan tarif wajib menjaga batas bawah harga bersih P25.`,
+        `Okupansi VHP berada di ${fmtPctId(stay.occPct)}${stay.occDeltaPts !== null ? ` (${stay.occDeltaPts >= 0 ? "+" : ""}${stay.occDeltaPts.toLocaleString("id-ID")} poin dibanding bulan lalu)` : ""} pada periode ${ctx.rangeLabel}; penetapan tarif wajib menjaga batas bawah harga bersih P25.`,
       )
     : menu && (menu.slowMenuCount > 0 || menu.deadMenuCount > 0)
       ? cleanText(
@@ -483,8 +483,8 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
       priority: "tinggi",
       finding: hargaFinding,
       action: hargaAction,
-      metricToWatch: stay ? "Okupansi (OCC %) vs TPK BPS dan kepatuhan lantai harga P25" : "Porsi penjualan menu unggulan/lambat dan kepatuhan lantai P25",
-      evidenceSources: ["Google Hotels", "Rilis BPS Banten TPK hotel bintang", ...(sig ? ["Operasional VHP"] : [])],
+      metricToWatch: stay ? "Okupansi (OCC %) VHP, porsi segmen langsung, dan kepatuhan lantai harga P25" : "Porsi penjualan menu unggulan/lambat dan kepatuhan lantai P25",
+      evidenceSources: ["Google Hotels", ...(sig ? ["Operasional VHP"] : [])],
     },
     {
       factor: "fasilitas",
@@ -546,7 +546,7 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
         cleanText(`Disiplin batas bawah harga bersih P25`),
         cleanText(`Optimalisasi paket nilai tambah dibanding perang diskon`),
       ],
-      sourceNote: "Sumber: Google Hotels, Menu Resmi, dan BPS Banten",
+      sourceNote: "Sumber: Google Hotels dan Menu Resmi",
     },
     {
       slideNumber: 3,
@@ -617,6 +617,132 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
 }
 
 /**
+ * Mengekstrak objek JSON teratas secara seimbang (menghormati literal string & karakter escape) lalu menguraikannya.
+ * Bila model meninggalkan koma menggantung (trailing comma) atau baris baru mentah di dalam string (galat CI Des 2026:
+ * "Expected property name or '}' in JSON"), pembersih struktural aman dicoba sebelum melempar SyntaxError.
+ */
+export function parseAnalystJson(raw: string): RawAnalystPayload {
+  const trimmed = raw.trim();
+  const fencedBlock =
+    trimmed.match(/```json\s*(\{[\s\S]*?\})\s*```/i) ??
+    trimmed.match(/```\s*(\{[\s\S]*?\})\s*```/);
+  const unfenced = fencedBlock
+    ? fencedBlock[1].trim()
+    : trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const extractBalancedObject = (source: string): string => {
+    const start = source.indexOf("{");
+    if (start < 0) return source;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < source.length; i++) {
+      const ch = source[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) return source.slice(start, i + 1);
+      }
+    }
+    return source.slice(start);
+  };
+
+  const sanitizeLlmJson = (source: string): string => {
+    // 1. Escape kontrol mentah (\n, \r, \t) yang kadang bocor di dalam literal string JSON.
+    let out = "";
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < source.length; i++) {
+      const ch = source[i];
+      if (inString) {
+        if (escaped) {
+          out += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\") {
+          out += ch;
+          escaped = true;
+          continue;
+        }
+        if (ch === '"') {
+          out += ch;
+          inString = false;
+          continue;
+        }
+        if (ch === "\n") {
+          out += "\\n";
+          continue;
+        }
+        if (ch === "\r") {
+          out += "\\r";
+          continue;
+        }
+        if (ch === "\t") {
+          out += "\\t";
+          continue;
+        }
+        const code = ch.charCodeAt(0);
+        if (code < 0x20) {
+          out += `\\u${code.toString(16).padStart(4, "0")}`;
+          continue;
+        }
+        out += ch;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+
+    // 2. Hapus koma menggantung sebelum '}' atau ']' di luar literal string.
+    let cleaned = "";
+    inString = false;
+    escaped = false;
+    for (let i = 0; i < out.length; i++) {
+      const ch = out[i];
+      if (inString) {
+        cleaned += ch;
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        cleaned += ch;
+        continue;
+      }
+      if (ch === ",") {
+        let j = i + 1;
+        while (j < out.length && /\s/.test(out[j])) j++;
+        if (out[j] === "}" || out[j] === "]") continue;
+      }
+      cleaned += ch;
+    }
+    return cleaned;
+  };
+
+  const candidate = extractBalancedObject(unfenced);
+  let value: unknown;
+  try {
+    value = JSON.parse(candidate);
+  } catch (firstError) {
+    if (!(firstError instanceof SyntaxError)) throw firstError;
+    value = JSON.parse(sanitizeLlmJson(candidate));
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new SyntaxError("akar JSON bukan objek");
+  }
+  return value as RawAnalystPayload;
+}
+
+/**
  * Mensintesis analisis pasar per outlet Sanghyang dengan caching SHA-256 dan perlindungan ketat terhadap nama mesin AI.
  */
 export async function synthesizeOutletAnalysis(ctx: OutletKnowledgeContext, opts?: SynthesizeOptions): Promise<OutletAnalysisResult> {
@@ -680,9 +806,7 @@ export async function synthesizeOutletAnalysis(ctx: OutletKnowledgeContext, opts
 
   // 3. Jalankan sintesis (Live via opts.generate atau Gemini API). Mode ini dipakai langkah penyegaran: setiap kegagalan
   // dilempar sebagai OutletAnalysisError beserta alasannya (kuota atau galat lain), supaya langkah itu tidak melapor berhasil.
-  let rawResponse: string;
-  try {
-    const prompt = `Kamu adalah analis pasar hotel & F&B senior untuk Sanghyang Resort (Anyer, Banten).
+  const prompt = `Kamu adalah analis pasar hotel & F&B senior untuk Sanghyang Resort (Anyer, Banten).
 Tugasmu: menghasilkan sintesis pasar komprehensif untuk outlet "${ctx.sanghyang?.label ?? ctx.outletKey}" pada periode "${ctx.rangeLabel}".
 
 ATURAN WAJIB:
@@ -695,7 +819,7 @@ ATURAN WAJIB:
 - Profil Sanghyang (termasuk sinyal operasional VHP terabstraksi tanpa rupiah): ${JSON.stringify(ctx.sanghyang)}
 - Pengaruh Promo & Event Media Sosial terhadap Penjualan VHP (bebas rupiah): ${JSON.stringify(ctx.sanghyang?.promoImpactSignals ?? [])}
 - Pembanding Inti: ${JSON.stringify(ctx.competitors.slice(0, 5))}
-- Indikator Makro: ${JSON.stringify(ctx.macro)}
+- Aliran VHP Cloud & Rasio P&L (bebas rupiah): ${JSON.stringify({ vhpCloudSync: ctx.vhpCloudSync ?? null, pnlSummary: ctx.pnlSummary ?? null, newsSignals: (ctx.newsSignals ?? []).slice(0, 5) })}
 
 periodRecommendations wajib berisi tepat 5 butir, satu per faktor: sosmed, harga, fasilitas, promo, reputasi. Langkah (action) tiap butir sesuai faktornya.
 
@@ -729,22 +853,50 @@ Jawab HANYA JSON:
     }
   ]
 }${previousBlock}`;
+
+  let rawResponse: string;
+  let parsed: RawAnalystPayload;
+  try {
     // Prompt ini sudah memuat konteks Knowledge Graph outlet secara lengkap, jadi ringkasan graf tidak dikirim ulang.
+    // responseMimeType application/json dan batas 24.576 token mencegah jawaban outlet besar (resort) terpotong atau rusak.
     rawResponse = opts?.generate
       ? (await opts.generate(prompt)).trim()
-      : ((await generateWithRetry({ contents: prompt, knowledgeGraph: "included" })).text?.trim() ?? "");
+      : ((
+          await generateWithRetry({
+            contents: prompt,
+            knowledgeGraph: "included",
+            config: { responseMimeType: "application/json", maxOutputTokens: 24_576 },
+          })
+        ).text?.trim() ?? "");
   } catch (error) {
     throw new OutletAnalysisError(fingerprint, `model tidak dapat dipanggil: ${failureReason(error)}`, { cause: error });
   }
 
-  // 4. Penguraian & Sanitasi Ketat
+  // 4. Penguraian & Sanitasi Ketat (untuk panggilan live tanpa stub, ulang sekali bila JSON tetap rusak/terpotong)
   if (!rawResponse) throw new OutletAnalysisError(fingerprint, "jawaban model kosong");
-  let parsed: RawAnalystPayload;
   try {
-    const jsonMatch = rawResponse.match(/\{[\s\S]*\}/);
-    parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawResponse);
-  } catch (error) {
-    throw new OutletAnalysisError(fingerprint, `jawaban model bukan JSON yang terbaca: ${failureReason(error)}`, { cause: error });
+    parsed = parseAnalystJson(rawResponse);
+  } catch (firstParseError) {
+    if (opts?.generate) {
+      throw new OutletAnalysisError(fingerprint, `jawaban model bukan JSON yang terbaca: ${failureReason(firstParseError)}`, { cause: firstParseError });
+    }
+    let retryText: string;
+    try {
+      const retryRes = await generateWithRetry({
+        contents: `${prompt}\n\nPERBAIKAN FORMAT: Keluarkan HANYA satu objek JSON valid yang lengkap tanpa koma menggantung, tanpa blok markdown, dan tanpa teks tambahan.`,
+        knowledgeGraph: "included",
+        config: { responseMimeType: "application/json", maxOutputTokens: 28_672 },
+      });
+      retryText = retryRes.text?.trim() ?? "";
+    } catch (retryCallError) {
+      throw new OutletAnalysisError(fingerprint, `model tidak dapat dipanggil: ${failureReason(retryCallError)}`, { cause: retryCallError });
+    }
+    if (!retryText) throw new OutletAnalysisError(fingerprint, "jawaban model kosong pada percobaan ulang JSON");
+    try {
+      parsed = parseAnalystJson(retryText);
+    } catch (retryParseError) {
+      throw new OutletAnalysisError(fingerprint, `jawaban model bukan JSON yang terbaca: ${failureReason(retryParseError)}`, { cause: retryParseError });
+    }
   }
   // Bagian yang kurang dari jawaban model dilengkapi dari susunan otomatis yang sama.
   const fallback = buildDeterministicAnalysis(ctx, fingerprint);

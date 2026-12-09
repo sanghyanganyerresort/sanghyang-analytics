@@ -14,7 +14,6 @@ import { loadResortActualMarketShareFromVhp } from "../analytics/internal-signal
 import { withCache } from "../cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "../cache/tags";
 import { db } from "../db";
-import { latestTpk } from "./bps-tpk";
 import { calculatePrecisionMarketShare, COMPSET_HOTELS } from "./hotel-compset";
 import { RESORT_ROOM_RATE_SOURCE } from "./resort-room-rates";
 import type { OutletKey } from "./outlet-filters";
@@ -70,8 +69,7 @@ export async function loadResortMarketSize(options?: { client?: PrismaClient }):
 }
 
 async function computeResortMarketSize(client: PrismaClient): Promise<ResortMarketSize> {
-  const tpk = await latestTpk();
-  const precision = calculatePrecisionMarketShare(tpk?.rate ?? null, "all");
+  const precision = calculatePrecisionMarketShare(null, "all");
   const byId = new Map(COMPSET_HOTELS.map((h) => [h.hotelId, h]));
   const own = precision.rows.find((r) => r.isSanghyang);
   const ownAdr = own?.adr ?? null;
@@ -119,9 +117,7 @@ async function computeResortMarketSize(client: PrismaClient): Promise<ResortMark
   const rankIndex = ranked.findIndex((r) => r.isSanghyang);
 
   return {
-    tpk: tpk
-      ? { percent: round2(tpk.rate * 100), period: tpk.period.toISOString().slice(0, 7), sourceTitle: tpk.sourceTitle, sourceUrl: tpk.sourceUrl }
-      : null,
+    tpk: null,
     ratesCapturedAt: RESORT_ROOM_RATE_SOURCE.capturedAt,
     daysPerMonth: precision.daysPerMonth,
     rows,

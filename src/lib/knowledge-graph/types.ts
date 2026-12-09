@@ -114,7 +114,7 @@ export const DATA_KINDS: readonly NodeKind[] = [
 
 export const NODE_KIND_LABEL: Record<NodeKind, string> = {
   outlet: "Outlet Sanghyang",
-  kamar: "Tipe Kamar Resmi",
+  kamar: "Tipe Kamar & Luas",
   "promo-sanghyang": "Promo Sanghyang",
   "event-sanghyang": "Event Sanghyang",
   "dampak-promo": "Dampak Promo & Event",
@@ -250,6 +250,104 @@ export interface VhpCloudLiveSummary {
     reservedFuture: number;
     activeReservations: number;
   } | null;
+  hkStatusCounts?: Record<string, number> | null;
+  roomCategories?: {
+    code: string;
+    description: string;
+    maxRooms: number;
+  }[];
+  streams?: {
+    stream: string;
+    status: string;
+    businessDate: string | null;
+    periodEnd: string | null;
+    lastSyncedAt: string;
+  }[];
+  reportArchiveSummary?: {
+    daysArchived: number;
+    latestArchiveDate: string | null;
+    bsAccountsCount: number;
+    glVouchersCount: number;
+    glMovementsCount: number;
+    outOfOrderRooms?: number;
+    resplanDays?: number;
+    storesCount?: number;
+    suppliersCount?: number;
+    fixedAssetsCount?: number;
+    recipesCount?: number;
+    inventoryArticlesCount?: number;
+  } | null;
+}
+
+/** Ringkasan P&L Eksekutif dalam persen, margin, dan status tutup buku VHP (100% bebas nominal rupiah). */
+export interface VhpPnlNonRupiahSummary {
+  latestMonth: string;
+  latestStatus: "closed_gl" | "gl_with_inv" | "live_provisional";
+  dataThrough: string | null;
+  closedMonthsCount: number;
+  totalMonthsCount: number;
+  hasCloseMonth: boolean;
+  hasJvInv: boolean;
+  hasOutToGl: boolean;
+  hasRcvToGl: boolean;
+  hasPayroll: boolean;
+  divisionSharePct: { room: number; fnb: number; others: number };
+  marginsPct: {
+    grossMarginPct: number | null;
+    departmentalMarginPct: number | null;
+    gopMarginPct: number | null;
+    netMarginPct: number | null;
+    cogsPctOfRevenue: number | null;
+    undistributedPctOfRevenue: number | null;
+  };
+  outletSharePct: {
+    id: string;
+    name: string;
+    division: string;
+    revenueSharePct: number;
+    marginPct: number | null;
+  }[];
+  monthlyStatuses: {
+    month: string;
+    status: "closed_gl" | "gl_with_inv" | "live_provisional";
+    gopMarginPct: number | null;
+  }[];
+}
+
+/** Ringkasan kanal iklan & reservasi WhatsApp tanpa nominal biaya/rupiah (Zero Mock bila kosong). */
+export interface AdsAndBookingsSummary {
+  tiktokAds: {
+    schemaReady: boolean;
+    apiConfigured: boolean;
+    advertiserName: string | null;
+    activeCampaigns: number;
+    totalCampaigns: number;
+    impressions: number;
+    reach: number;
+    clicks: number;
+    conversions: number;
+    videoViews: number;
+    ctrPct: number | null;
+    latestDataDay: string | null;
+    campaigns: { name: string; objective: string; status: string }[];
+  } | null;
+  waBookings: {
+    totalBookings: number;
+    totalNights: number;
+    latestCheckIn: string | null;
+    channels: { channel: string; bookings: number }[];
+  } | null;
+  googleAds?: {
+    activeCampaigns: number;
+    impressions: number;
+    clicks: number;
+    ctrPct: number | null;
+    conversions: number;
+    contacts: number;
+    ga4WaClicks: number | null;
+    latestWindow: string;
+    campaigns: string[];
+  } | null;
 }
 
 export interface KnowledgeGraph {
@@ -265,4 +363,8 @@ export interface KnowledgeGraph {
   outletPromoSignals?: OutletPromoImpactSignal[] | null;
   /** Status aliran otomatis VHP Cloud real-time & ringkasan okupansi bebas PII. */
   vhpCloudSync?: VhpCloudLiveSummary | null;
+  /** Status tutup buku & rasio margin/kontribusi P&L VHP (bebas nominal rupiah). */
+  pnlSummary?: VhpPnlNonRupiahSummary | null;
+  /** Ringkasan performa iklan & reservasi WhatsApp (bebas nominal rupiah). */
+  adsAndBookings?: AdsAndBookingsSummary | null;
 }

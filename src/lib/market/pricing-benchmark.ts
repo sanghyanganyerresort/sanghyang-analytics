@@ -261,7 +261,7 @@ export const OUTLET_MARKET_SHARE_DATA: Record<string, OutletMarketShareData> = {
     totalMarketSizeEstimated: RESORT_PRECISION_MARKET_SIZE,
     marketSegmentName: "Pasar kamar resort bintang 4–5 Anyer–Carita",
     marketSharePercentage: null,
-    marketRank: "Perkiraan kasar Klaster I & II Bintang 4–5 (BPS TPK)",
+    marketRank: "Klaster I & II Bintang 4–5 (Compset OTA)",
     pricePositioningIndex: RESORT_PPI,
     pricePositioningCategory: pricePositionCategory(RESORT_PPI),
     benchmarkCompetitors: RESORT_BENCHMARK_COMPETITORS,

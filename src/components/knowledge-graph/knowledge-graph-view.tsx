@@ -21,7 +21,7 @@ import {
 import { MarketingApiError, OUTLET_TABS, marketingApiErrorFromResponse, type OutletChoice } from "@/lib/marketing/market-intelligence-types";
 import { REFRESH_CHANNEL, isRefreshEnded } from "@/lib/marketing/refresh-follow";
 import { cn } from "@/lib/utils";
-import { appRoute } from "./app-routes";
+import { appRoute, isAppRouteAllowed } from "./app-routes";
 import { COLOR_GROUPS, KIND_TOKEN } from "./kind-colors";
 import { NodePanel } from "./node-panel";
 import { matchingIds, tableOrder, visibleGraph } from "./visible-graph";
@@ -50,7 +50,11 @@ const SWATCH = "h-3 w-3 shrink-0 rounded-full ring-1 ring-inset ring-black/25";
 const NO_NODES: GraphNode[] = [];
 const NO_LINKS: GraphLink[] = [];
 const outletLabel = new Map<string, string>(OUTLET_TABS.map((t) => [t.key, t.label]));
-const wib = (iso: string) => `${new Date(iso).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Jakarta" })} WIB`;
+const wib = (iso: string) => {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "Belum ada data";
+  return `${new Date(ms).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Jakarta" })} WIB`;
+};
 
 async function loadGraph(period: Period, signal: AbortSignal): Promise<GraphPayload> {
   const res = await fetch(period === "all" ? "/api/knowledge-graph" : `/api/knowledge-graph?period=${period}`, { cache: "no-store", signal });
@@ -91,7 +95,17 @@ function ScoreCell({ node }: { node: GraphNode }) {
  * as one 3D map from /api/knowledge-graph, with a table that holds the same data for keyboard and screen reader use.
  * The API keeps revenue in rupiah out of the graph (internal signals are percentages only), so nothing here adds any.
  */
-export function KnowledgeGraphView() {
+export function KnowledgeGraphView({
+  canAccessRestrictedMarketing = true,
+  canAccessSettings = true,
+}: {
+  canAccessRestrictedMarketing?: boolean;
+  canAccessSettings?: boolean;
+} = {}) {
+  const routeAccess = useMemo(
+    () => ({ canAccessRestrictedMarketing, canAccessSettings }),
+    [canAccessRestrictedMarketing, canAccessSettings],
+  );
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -201,7 +215,7 @@ export function KnowledgeGraphView() {
     <div className="w-full space-y-4 [--color-era-ink:var(--color-navy-950)]">
       <PageHeader
         title="Knowledge Graph"
-        subtitle="Peta hubungan data Sanghyang: outlet, kamar, kompetitor, harga, promo, ulasan tamu, berita kawasan, dan strategi."
+        subtitle="Peta hubungan data Sanghyang: outlet, sinyal VHP Cloud, rasio P&L, kamar, kompetitor, harga, promo, media sosial, iklan, ulasan tamu, berita kawasan, dan strategi."
         actions={
           <button
             type="button"
@@ -258,14 +272,16 @@ export function KnowledgeGraphView() {
                   )}
                 </span>
               </button>
-              <Link
-                href={page.href}
-                prefetch={false}
-                className={cn("inline-flex items-center gap-1 text-sm font-semibold underline-offset-2 hover:underline", selected ? "text-white" : "text-navy-800")}
-              >
-                Buka {page.label}
-                <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              </Link>
+              {isAppRouteAllowed(page.href, routeAccess) && (
+                <Link
+                  href={page.href}
+                  prefetch={false}
+                  className={cn("inline-flex items-center gap-1 text-sm font-semibold underline-offset-2 hover:underline", selected ? "text-white" : "text-navy-800")}
+                >
+                  Buka {page.label}
+                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                </Link>
+              )}
             </div>
           );
         })}
@@ -282,7 +298,7 @@ export function KnowledgeGraphView() {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && tableRows[0]) select(tableRows[0].id);
               }}
-              placeholder="Kompetitor, tipe kamar, promo, tema ulasan, berita, atau strategi"
+              placeholder="Kompetitor, tipe kamar, promo, sosmed, iklan, VHP Cloud, P&L, berita, atau strategi"
               className={FIELD}
             />
           </label>
@@ -376,6 +392,7 @@ export function KnowledgeGraphView() {
           byId={byId}
           onSelect={select}
           onClose={() => setSelectedId(null)}
+          access={routeAccess}
         />
       </div>
 

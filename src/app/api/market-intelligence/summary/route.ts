@@ -156,7 +156,20 @@ async function buildSummaryPayload({
   const periodEnd = range.to;
   const promoRecencyCutoff = new Date(range.to.getTime() - PROMO_MAX_AGE_DAYS * 86_400_000);
 
-  // Kueri paralel penuh sejak awal (menghilangkan waterfall serial & menggabungkan evidence/sub-loader ter-cache).
+  // Kueri paralel penuh sejak awal (menghilangkan waterfall serial, termasuk membangun Knowledge Graph & audit compset
+  // serentak begitu sub-loader ringan selesai tanpa menunggu kueri lain di bawah).
+  const marketSizeP = loadResortMarketSize();
+  const roomTypesMapP = loadDynamicHotelRoomTypes();
+  const specsMapP = loadPlaceSpecsMap();
+  const dynamicMenusMapP = loadDynamicCompetitorMenuItems();
+  const kgAndCompsetPromise = Promise.all([marketSizeP, roomTypesMapP, specsMapP, dynamicMenusMapP]).then(
+    ([ms, rt, sp, dm]) =>
+      Promise.all([
+        buildKnowledgeGraph(range, { marketSize: ms, roomTypesMap: rt, specsMap: sp, dynamicMenusMap: dm }),
+        loadCompsetAudit(ms, { roomTypesMap: rt, specsMap: sp, dynamicMenusMap: dm }),
+      ]),
+  );
+
   const [
     items,
     competitors,
@@ -407,7 +420,7 @@ async function buildSummaryPayload({
 
     // 9-16. Sub-loader pasar ter-cache dimuat serentak sejak awal (tanpa waterfall serial maupun duplikasi kueri)
     loadDynamicOtaDirectory(),
-    loadResortMarketSize(),
+    marketSizeP,
     loadEvidenceBundle(),
     loadHotelVenues(),
     loadReviewShares({
@@ -417,9 +430,9 @@ async function buildSummaryPayload({
       dbar: "D'Bar & Karaoke (Sanghyang)",
       dspa: "D'Spa & Hot Spring Aquamedic (Sanghyang)",
     }),
-    loadDynamicHotelRoomTypes(),
-    loadPlaceSpecsMap(),
-    loadDynamicCompetitorMenuItems(),
+    roomTypesMapP,
+    specsMapP,
+    dynamicMenusMapP,
 
     // 17-18. Hitungan dan daftar ringkas ulasan tamu sepanjang waktu milik 6 outlet Sanghyang (tanpa komentar sosmed, dibatasi 120 baris)
     db.competitorReview.groupBy({
@@ -787,11 +800,8 @@ async function buildSummaryPayload({
     "D'Spa & Hot Spring Aquamedic (Sanghyang)": 'dspa',
   };
 
-  // Sintesis rekomendasi dinamis berbasis Knowledge Graph lokal + audit compset secara paralel (tanpa duplikasi sub-loader)
-  const [kgGraph, compsetAudit] = await Promise.all([
-    buildKnowledgeGraph(range, { marketSize, roomTypesMap, specsMap, dynamicMenusMap }),
-    loadCompsetAudit(marketSize, { roomTypesMap, specsMap, dynamicMenusMap }),
-  ]);
+  // Sintesis rekomendasi dinamis berbasis Knowledge Graph lokal + audit compset (sudah berjalan paralel sejak awal handler)
+  const [kgGraph, compsetAudit] = await kgAndCompsetPromise;
 
   const outletAnalysisMap = new Map<string, OutletAnalysisResult>();
   const [competitorMatrix] = await Promise.all([

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ArrowUpRight, ExternalLink, X } from "lucide-react";
 import { APP_MODULE_META, NODE_KIND_LABEL, type GraphLink, type GraphNode } from "@/lib/knowledge-graph/types";
-import { appRoute, appRouteSectionKey, type AppRoute } from "./app-routes";
+import { appRoute, appRouteSectionKey, isAppRouteAllowed, type AppRoute, type RouteAccess } from "./app-routes";
 import { KIND_TOKEN } from "./kind-colors";
 
 const PANEL = "skeuo-card p-5 lg:max-h-[62vh] lg:overflow-y-auto";
@@ -13,7 +13,7 @@ const observed = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Jakarta" }) : "Belum ada data";
 
 /** Pages of this app for the node: its own link first, then each part of the app that uses it, without repeats. */
-export function nodeDestinations(node: Pick<GraphNode, "href" | "modules">): AppRoute[] {
+export function nodeDestinations(node: Pick<GraphNode, "href" | "modules">, access: RouteAccess = {}): AppRoute[] {
   const nodeSection = node.href ? appRouteSectionKey(node.href) : null;
   const hrefs = [
     ...(node.href ? [node.href] : []),
@@ -24,7 +24,10 @@ export function nodeDestinations(node: Pick<GraphNode, "href" | "modules">): App
     }),
   ];
   const unique = new Map<string, AppRoute>();
-  for (const route of hrefs.map(appRoute)) if (!unique.has(route.href)) unique.set(route.href, route);
+  for (const route of hrefs.map(appRoute)) {
+    if (!isAppRouteAllowed(route.href, access)) continue;
+    if (!unique.has(route.href)) unique.set(route.href, route);
+  }
   return [...unique.values()];
 }
 
@@ -35,12 +38,14 @@ export function NodePanel({
   byId,
   onSelect,
   onClose,
+  access,
 }: {
   node: GraphNode | null;
   links: GraphLink[];
   byId: Map<string, GraphNode>;
   onSelect: (id: string) => void;
   onClose: () => void;
+  access?: RouteAccess;
 }) {
   if (!node) {
     return (
@@ -57,7 +62,7 @@ export function NodePanel({
       return other ? [{ other, label: l.label, weight: l.weight, outgoing: l.source === node.id }] : [];
     })
     .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0));
-  const pages = nodeDestinations(node);
+  const pages = nodeDestinations(node, access);
 
   return (
     <aside className={`${PANEL} space-y-5`} aria-live="polite" aria-labelledby="kg-node-title">
@@ -145,8 +150,8 @@ export function NodePanel({
         <p className={SUBHEAD}>Sumber</p>
         {node.sources.length > 0 ? (
           <ul className="mt-1 space-y-1 text-base">
-            {node.sources.map((s) => (
-              <li key={`${s.label}-${s.url ?? ""}`}>
+            {node.sources.map((s, idx) => (
+              <li key={`${idx}-${s.label}-${s.url ?? ""}`}>
                 {s.url ? (
                   <a href={s.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-navy-900 underline underline-offset-2">
                     {s.label} <ExternalLink className="h-3.5 w-3.5" aria-hidden />

@@ -681,6 +681,7 @@ def test_worker_jan15_detects_december_vhp_adjustment_and_triggers_full_reconcil
                     "pos-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
                     "fo-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
                     "receiving": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                    "report-archive": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
                 },
             }
         assert payload is not None
@@ -725,20 +726,42 @@ def test_worker_jan15_detects_december_vhp_adjustment_and_triggers_full_reconcil
             "summary": {"closed_months": [], "unclosed_months": [], "total_entries": 0},
         },
     )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_report_archive",
+        lambda _c, _s, **kw: {
+            "private_archive_only": True,
+            "business_date": "2027-01-15",
+            "accounting_close_date": "2026-12-31",
+            "date_from": kw["date_from"],
+            "date_to": kw["date_to"],
+            "daily_archives": [{"report_date": kw["date_to"], "nitehist_reports": {}, "out_of_order": [], "resplan_rows": []}],
+            "gl_bs_accounts": [],
+            "gl_bs_movements": [],
+            "gl_vouchers": [],
+            "master_snapshot": None,
+        },
+    )
 
     monkeypatch.setenv("VHP_INGEST_SECRET", "test-secret-123456")
     args = worker.build_arg_parser().parse_args(
         ["--smart-incremental", "--target-url", "https://example.test/api/ingest/vhp-cloud"]
     )
     results = worker.run_sync_cycle(args)
-    assert len(results) == 2
+    assert len(results) == 4
     assert results[0]["mode"] == "smart_pulse"
     assert "pnl" in results[0]["streams"]
-    assert results[1]["mode"] == "prev_month_full_reconcile"
-    assert results[1]["period_start"] == "2026-12-01"
-    assert results[1]["period_end"] == "2026-12-31"
-    assert set(results[1]["streams"]) == {"fo_turnover", "pos_journal", "fo_journal", "receiving"}
+    assert results[1]["mode"] == "report_archive_rolling"
+    assert results[1]["period_start"] == "2027-01-12"
+    assert results[1]["period_end"] == "2027-01-14"
+    assert results[2]["mode"] == "report_archive_gl_master"
+    assert results[3]["mode"] == "prev_month_full_reconcile"
+    assert results[3]["period_start"] == "2026-12-01"
+    assert results[3]["period_end"] == "2026-12-31"
+    assert set(results[3]["streams"]) == {"fo_turnover", "pos_journal", "fo_journal", "receiving"}
     assert posted_payloads[1]["expected_version"] == 13
+    assert posted_payloads[2]["expected_version"] == 14
+    assert posted_payloads[3]["expected_version"] == 15
 
 
 def test_worker_jan15_unchanged_december_fo_uses_lightweight_receiving_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -791,6 +814,7 @@ def test_worker_jan15_unchanged_december_fo_uses_lightweight_receiving_only(monk
                     "pos-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
                     "fo-journal": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
                     "receiving": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
+                    "report-archive": {"status": "ok", "periodEnd": "2027-01-14", "summary": {}},
                 },
             }
         return 200, {"ok": True, "version": 21}
@@ -828,15 +852,33 @@ def test_worker_jan15_unchanged_december_fo_uses_lightweight_receiving_only(monk
             "summary": {"closed_months": [], "unclosed_months": [], "total_entries": 0},
         },
     )
+    monkeypatch.setattr(
+        worker,
+        "fetch_cloud_report_archive",
+        lambda _c, _s, **kw: {
+            "private_archive_only": True,
+            "business_date": "2027-01-15",
+            "accounting_close_date": "2026-12-31",
+            "date_from": kw["date_from"],
+            "date_to": kw["date_to"],
+            "daily_archives": [],
+            "gl_bs_accounts": [],
+            "gl_bs_movements": [],
+            "gl_vouchers": [],
+            "master_snapshot": None,
+        },
+    )
 
     monkeypatch.setenv("VHP_INGEST_SECRET", "test-secret-123456")
     args = worker.build_arg_parser().parse_args(
         ["--smart-incremental", "--target-url", "https://example.test/api/ingest/vhp-cloud"]
     )
     results = worker.run_sync_cycle(args)
-    assert len(results) == 2
-    assert results[1]["mode"] == "prev_month_receiving_reconcile"
-    assert results[1]["streams"] == ["receiving"]
+    assert len(results) == 4
+    assert results[1]["mode"] == "report_archive_rolling"
+    assert results[2]["mode"] == "report_archive_gl_master"
+    assert results[3]["mode"] == "prev_month_receiving_reconcile"
+    assert results[3]["streams"] == ["receiving"]
     assert pos_called["count"] == 0, "pos-journal tidak boleh ditarik saat fo-turnover bulan lalu tidak berubah"
 
 
@@ -1620,5 +1662,186 @@ def test_worker_catalog_streams_separate_posts_and_sha256_skip(tmp_path: Path) -
     assert len(posted_payloads) == 1
     assert list(posted_payloads[0]["streams"].keys()) == ["pos_recipes"]
     assert posted_payloads[0]["expected_version"] == 10
+
+
+def test_split_date_chunks_and_sanitize_report_archive() -> None:
+    worker = _load_worker_module()
+
+    assert "report-archive" in worker.VALID_STREAMS
+    chunks = worker.split_date_chunks("2026-11-01", "2026-11-30", max_days=10)
+    assert chunks == [
+        ("2026-11-01", "2026-11-10"),
+        ("2026-11-11", "2026-11-20"),
+        ("2026-11-21", "2026-11-30"),
+    ]
+    assert worker.split_date_chunks("2026-12-06", "2026-12-08", max_days=10) == [("2026-12-06", "2026-12-08")]
+
+    sanitized = worker._sanitize_report_archive(
+        {
+            "business_date": "2026-12-09",
+            "accounting_close_date": "2026-10-31",
+            "fiscal_year": 2026,
+            "date_from": "2026-11-01",
+            "date_to": "2026-11-01",
+            "daily_archives": [
+                {
+                    "report_date": "2026-11-01",
+                    "nitehist_reports": {"25": ["Line 1", "Line 2"], "11": []},
+                    "out_of_order": [{"zinr": "508", "gespgrund": "NON SALEABLE"}],
+                    "resplan_rows": [{"zikatnr": 1, "datum": "2026-11-01", "anzzim": [0, 2]}],
+                }
+            ],
+            "gl_bs_accounts": [
+                {
+                    "fiscal_year": 2026,
+                    "fibukonto": "11001001",
+                    "account_name": "Cash on Hand",
+                    "fs_type": 1,
+                    "dept_no": 0,
+                    "dept_name": "GENERAL",
+                    "actual_months": [100.0] * 12,
+                }
+            ],
+            "gl_bs_movements": [
+                {
+                    "period_month": "2026-11",
+                    "entry_date": "2026-11-01",
+                    "jtype": 1,
+                    "fibukonto": "11001001",
+                    "debit": 500000.126,
+                    "credit": 0.0,
+                }
+            ],
+            "gl_vouchers": [
+                {
+                    "jnr": 1001,
+                    "entry_date": "2026-11-01",
+                    "jtype": 5,
+                    "refno": "GC-001",
+                    "description": "Cash Deposit",
+                    "debit": 500000.0,
+                    "credit": 500000.0,
+                }
+            ],
+            "master_snapshot": {
+                "business_date": "2026-12-09",
+                "accounting_close_date": "2026-10-31",
+                "hotel_info": {"htl-name": "SANGHYANG INDAH SPA RESORT"},
+                "htparams": {"597": {"fdate": "2026-10-31"}},
+                "gl_departments": [{"nr": 11, "bezeich": "FRONT OFFICE"}],
+                "gl_fstypes": [{"nr": 1, "bezeich": "CURRENT ASSETS"}],
+                "stores": [{"lager-nr": 1, "bezeich": "GENERAL STORE"}],
+                "suppliers": [{"lief-nr": 6, "firma": "PERDANA"}],
+                "fixed_assets": [],
+                "open_bills": [],
+                "resplan_12m": [],
+                "h_rezept_count": 42,
+                "inventory_articles_count": 1200,
+            },
+        }
+    )
+    assert sanitized["private_archive_only"] is True
+    assert sanitized["daily_archives"][0]["nitehist_reports"] == {"25": ["Line 1", "Line 2"]}
+    assert sanitized["gl_bs_movements"][0]["debit"] == 500000.13
+    assert sanitized["summary"] == {
+        "daily_days": 1,
+        "coa_count": 1,
+        "bs_movement_rows": 1,
+        "voucher_rows": 1,
+        "has_master": True,
+    }
+
+
+def test_fetch_cloud_report_archive_enforces_readonly_and_filters_active_gl() -> None:
+    from types import SimpleNamespace
+    from vhp_linux.cloud_client import fetch_cloud_report_archive
+    from vhp_linux.services import ForbiddenError
+
+    unsafe_settings = SimpleNamespace(cloud_readonly=False)
+    try:
+        fetch_cloud_report_archive(None, unsafe_settings, date_from="2026-11-01", date_to="2026-11-01")  # type: ignore[arg-type]
+        raise AssertionError("Wajib menolak saat cloud_readonly=False")
+    except ForbiddenError:
+        pass
+
+    safe_settings = SimpleNamespace(cloud_readonly=True)
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, params in calls:
+            if proc == "read-todaybl.p":
+                out[key] = {"to-day": "2026-12-09"}
+            elif proc == "read-htparambl.p":
+                out[key] = {"t-htparam": [{"paramnr": params["paramNo"], "fdate": "2026-10-31"}]}
+            elif proc == "read-zimmerbl.p":
+                out[key] = {"t-zimmer": [{"zinr": "508"}]}
+            elif proc == "read-outorderbl.p":
+                out[key] = {"t-outorder": [{"zinr": "508", "gespstart": "2026-10-01", "gespende": "2027-01-01", "gespgrund": "RENOV", "betriebsnr": 1}]}
+            elif proc == "read-resplanbl.p":
+                out[key] = {"t-resplan": [{"zikatnr": 1, "datum": "2026-11-01", "anzzim": [0, 3]}]}
+            elif proc == "read-nitehistbl.p":
+                if params["int1"] == 25:
+                    out[key] = {"NiteHist": [{"reihenfolge": 25, "line-nr": 1, "line": "ROOM 101 BUDI SANTOSO"}]}
+                else:
+                    out[key] = {"NiteHist": []}
+            elif proc == "read-gl-departbl.p":
+                out[key] = {"t-gl-depart": [{"nr": 11, "bezeich": "FRONT OFFICE"}]} if params["deptNo"] == 11 else {"t-gl-depart": []}
+            elif proc == "dump-gl-acctbl.p":
+                out[key] = {
+                    "t-gl-acct": [
+                        {"fibukonto": "11001001", "bezeich": "Cash", "fs-type": 1, "deptnr": 0, "actual": [10.0] * 10 + [0.0, 0.0], "last-yr": [0.0] * 11 + [500000.0]},
+                        {"fibukonto": "40011001", "bezeich": "Room Rev", "fs-type": 7, "deptnr": 11, "actual": [0.0] * 12, "last-yr": [0.0] * 12},
+                    ]
+                }
+            elif proc == "read-hotelinfobl.p":
+                out[key] = {"htl-name": "SANGHYANG", "htl-city": "Serang", "htl-adr": "Jl. Raya Sirih", "htl-tel": "+62254", "lic-nr": "LICENSE NO: 1316"}
+            elif proc == "read-gl-jouhdrbl.p":
+                out[key] = {
+                    "t-gl-jouhdr": [
+                        {"jnr": 501, "datum": "2026-11-01", "jtype": 5, "refno": "GC-1", "bezeich": "Active", "activeflag": 0},
+                        {"jnr": 502, "datum": "2026-11-01", "jtype": 5, "refno": "GC-DEL", "bezeich": "Deleted", "activeflag": 1},
+                    ]
+                }
+            elif proc == "read-gl-journal1bl.p":
+                assert params["int1"] == 501, "Header activeflag!=0 tidak boleh ditarik"
+                out[key] = {
+                    "t-gl-journal": [
+                        {"fibukonto": "11001001", "debit": 250000.0, "credit": 0.0, "activeflag": 0},
+                        {"fibukonto": "40011001", "debit": 0.0, "credit": 250000.0, "activeflag": 0},
+                        {"fibukonto": "11001001", "debit": 999999.0, "credit": 0.0, "activeflag": 1},
+                    ]
+                }
+            else:
+                out[key] = {}
+        return out
+
+    with (
+        patch("vhp_linux.cloud_client._require_cloud_live_prerequisites", return_value=None),
+        patch("vhp_linux.cloud_client._ensure_cloud_operator_verified", return_value={"ok": True}),
+        patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch),
+    ):
+        res = fetch_cloud_report_archive(
+            None,  # type: ignore[arg-type]
+            safe_settings,  # type: ignore[arg-type]
+            date_from="2026-11-01",
+            date_to="2026-11-01",
+            include_gl_bs=True,
+            include_master=True,
+        )
+
+    assert res["private_archive_only"] is True
+    assert res["accounting_close_date"] == "2026-10-31"
+    assert res["daily_archives"][0]["nitehist_reports"]["25"] == ["ROOM 101 BUDI SANTOSO"]
+    assert len(res["daily_archives"][0]["out_of_order"]) == 1
+    assert len(res["gl_bs_accounts"]) == 2
+    assert res["gl_bs_accounts"][0]["opening_balance"] == 500000.0
+    assert "2026-11" in res["covered_movement_months"]
+    assert "2026-12" in res["covered_movement_months"]
+    assert res["master_snapshot"]["hotel_info"]["htl-city"] == "Serang"
+    assert res["master_snapshot"]["hotel_info"]["lic-nr"] == "LICENSE NO: 1316"
+    assert len(res["gl_vouchers"]) == 1
+    assert res["gl_vouchers"][0]["debit"] == 250000.0
+    assert res["gl_vouchers"][0]["credit"] == 250000.0
+    assert len(res["gl_bs_movements"]) == 2
 
 

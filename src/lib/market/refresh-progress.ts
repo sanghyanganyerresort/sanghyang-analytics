@@ -34,7 +34,6 @@ export const REFRESH_STEPS = [
   { key: "situs", label: "Promo dan event di situs resmi kompetitor" },
   { key: "rating", label: "Rating dan ulasan 6 outlet Sanghyang (Google Maps)" },
   { key: "penandaan", label: "Penandaan outlet di ulasan resort" },
-  { key: "makro", label: "Tingkat hunian hotel bintang Banten (BPS)" },
 ] as const;
 
 /** Langkah dinamis tambahan untuk pembaruan spesifikasi kamar, daftar menu kompetitor, & klasifikasi holistik. */

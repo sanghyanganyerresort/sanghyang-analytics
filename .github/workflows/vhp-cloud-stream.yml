@@ -24,9 +24,9 @@ on:
         required: false
         default: ""
       streams:
-        description: "Daftar stream (bawaan: fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes)"
+        description: "Daftar stream (bawaan: fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes,report-archive)"
         required: false
-        default: "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes"
+        default: "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes,report-archive"
       chunk_by_month:
         description: "Pecah rentang lintas bulan per bulan kalender"
         type: boolean
@@ -162,14 +162,14 @@ jobs:
 
           if [ "${EVENT_NAME}" = "schedule" ]; then
             ARGS=(
-              "--streams" "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes"
+              "--streams" "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes,report-archive"
               "--chunk-by-month"
               "--smart-incremental"
               "--retries" "3"
             )
           else
             ARGS=(
-              "--streams" "${INPUT_STREAMS:-fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes}"
+              "--streams" "${INPUT_STREAMS:-fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,inventory-master,pos-recipes,report-archive}"
               "--retries" "3"
             )
 

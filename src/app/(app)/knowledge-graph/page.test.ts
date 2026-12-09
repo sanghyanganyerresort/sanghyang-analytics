@@ -1,0 +1,100 @@
+import { isValidElement, type ReactElement } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  user: {
+    id: "u-farras",
+    role: "admin",
+    propertyId: "prop-1",
+    propertyName: "Sanghyang Indah Spa Resort",
+    username: "farras",
+  } as {
+    id: string;
+    role: string;
+    propertyId: string | null;
+    propertyName: string | null;
+    username: string;
+  } | null,
+  marketingRefusal: null as Response | null,
+}));
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    throw new Error(`NEXT_REDIRECT:${url}`);
+  },
+}));
+vi.mock("@/lib/auth/role", () => ({
+  currentUser: async () => state.user,
+}));
+vi.mock("@/lib/marketing/web", () => ({
+  marketingAccess: async () => state.marketingRefusal,
+}));
+vi.mock("@/components/knowledge-graph/knowledge-graph-view", () => ({
+  KnowledgeGraphView: () => null,
+}));
+
+import KnowledgeGraphPage from "./page";
+import { KnowledgeGraphView } from "@/components/knowledge-graph/knowledge-graph-view";
+
+describe("KnowledgeGraphPage akses lintas seluruh username", () => {
+  beforeEach(() => {
+    state.marketingRefusal = null;
+    state.user = {
+      id: "u-farras",
+      role: "admin",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "farras",
+    };
+  });
+
+  it("mengalihkan akun khusus Data Sheets (devita) ke /data-sheets", async () => {
+    state.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
+    await expect(KnowledgeGraphPage()).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
+  });
+
+  it("menampilkan penolakan saat marketingAccess menolak", async () => {
+    state.marketingRefusal = new Response("Tidak ada akses ke Marketing properti ini.", { status: 403 });
+    const el = (await KnowledgeGraphPage()) as ReactElement<{ children?: string }>;
+    expect(isValidElement(el)).toBe(true);
+    expect(el.type).toBe("p");
+    expect(el.props.children).toBe("Tidak ada akses ke Marketing properti ini.");
+  });
+
+  it("meneruskan hak akses tautan yang tepat untuk semua akun non-devita", async () => {
+    const cases: Array<{
+      username: string;
+      role: string;
+      expectedRestricted: boolean;
+      expectedSettings: boolean;
+    }> = [
+      { username: "farras", role: "admin", expectedRestricted: true, expectedSettings: true },
+      { username: "demon", role: "admin", expectedRestricted: true, expectedSettings: true },
+      { username: "fadil", role: "admin", expectedRestricted: true, expectedSettings: true },
+      { username: "fadil", role: "staff", expectedRestricted: true, expectedSettings: false },
+      { username: "gm", role: "staff", expectedRestricted: true, expectedSettings: false },
+      { username: "owner", role: "admin", expectedRestricted: true, expectedSettings: false },
+      { username: "direksi", role: "staff", expectedRestricted: true, expectedSettings: false },
+      { username: "awi", role: "staff", expectedRestricted: false, expectedSettings: false },
+      { username: "trian", role: "staff", expectedRestricted: false, expectedSettings: false },
+    ];
+
+    for (const c of cases) {
+      state.user = {
+        id: `u-${c.username}`,
+        role: c.role,
+        propertyId: "prop-1",
+        propertyName: "Sanghyang",
+        username: c.username,
+      };
+      const el = (await KnowledgeGraphPage()) as ReactElement<{
+        canAccessRestrictedMarketing: boolean;
+        canAccessSettings: boolean;
+      }>;
+      expect(el.type, c.username).toBe(KnowledgeGraphView);
+      expect(el.props.canAccessRestrictedMarketing, c.username).toBe(c.expectedRestricted);
+      expect(el.props.canAccessSettings, c.username).toBe(c.expectedSettings);
+    }
+  });
+});

@@ -285,6 +285,21 @@ interface SingleBar {
   detail: string;
 }
 
+export function formatRevenueOutletSubtitle(
+  pnl: ExecutivePnlPayload,
+  selectedDivision: "all" | ExecutiveDivisionId,
+  outletCount: number,
+): string {
+  if (selectedDivision === "all") {
+    return `Subtotal ${outletCount} outlet (${formatRp(pnl.totals.departmentalRevenue)}) ditambah Other Income 46090099 (${formatRp(pnl.totals.otherIncome)}) sama dengan Total Operating Revenue GL fs=7 (${formatRp(pnl.totals.operatingRevenue)}).`;
+  }
+  const div = pnl.divisions.find((d) => d.id === selectedDivision);
+  if (!div) {
+    return `Menampilkan ${outletCount} outlet pada periode terpilih.`;
+  }
+  return `Menampilkan ${outletCount} outlet divisi ${div.name} dengan subtotal ${formatRp(div.revenue)} (${formatPct(div.revenueSharePct)} dari Total Revenue Departemen).`;
+}
+
 /** Grafik batang vertikal (non-negatif) konsisten dengan gaya Skeuomorphic RevenueTrend/PurchaseTrend. */
 function SkeuoBarChart({
   bars,
@@ -299,41 +314,46 @@ function SkeuoBarChart({
   const max = Math.max(0, ...bars.map((b) => Math.max(0, b.value)));
   const shown = bars.find((b) => b.key === active) ?? bars.at(-1);
   const dense = bars.length > 15;
+  const scrollable = bars.length > 6;
 
   return (
     <figure aria-label={label}>
       <p className="min-h-7 text-base font-semibold text-navy-900" aria-live="polite">
         {shown?.detail ?? "Belum ada data."}
       </p>
-      <div className={cn("mt-2 flex h-64 items-end justify-center border-b border-cream-300", dense ? "gap-0.5" : "gap-1.5")} role="list">
-        {bars.map((b) => (
-          <button
-            key={b.key}
-            type="button"
-            role="listitem"
-            aria-label={b.detail}
-            onMouseEnter={() => setActive(b.key)}
-            onFocus={() => setActive(b.key)}
-            className="flex h-full min-w-0 max-w-20 flex-1 flex-col items-center justify-end focus:outline-none"
-          >
-            {!dense && (
-              <span className="mb-1 whitespace-nowrap text-xs font-semibold tabular-nums text-navy-700">
-                {formatRpShort(b.value)}
+      <div className="overflow-x-auto pb-1">
+        <div className={cn(scrollable ? "min-w-[540px]" : "min-w-0")}>
+          <div className={cn("mt-2 flex h-64 items-end justify-center border-b border-cream-300", dense ? "gap-0.5" : "gap-1.5")} role="list">
+            {bars.map((b) => (
+              <button
+                key={b.key}
+                type="button"
+                role="listitem"
+                aria-label={b.detail}
+                onMouseEnter={() => setActive(b.key)}
+                onFocus={() => setActive(b.key)}
+                className="flex h-full min-w-0 max-w-20 flex-1 flex-col items-center justify-end focus:outline-none"
+              >
+                {!dense && (
+                  <span className="mb-1 whitespace-nowrap text-xs font-semibold tabular-nums text-navy-700">
+                    {formatRpShort(b.value)}
+                  </span>
+                )}
+                <span
+                  className={cn("w-full max-w-14 rounded-t-md transition-all", active === b.key && "ring-2 ring-navy-900 ring-offset-2")}
+                  style={{ height: `${max > 0 ? (Math.max(0, b.value) / max) * 84 : 0}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
+                />
+              </button>
+            ))}
+          </div>
+          <div className={cn("mt-1.5 flex justify-center", dense ? "gap-0.5" : "gap-1.5")}>
+            {bars.map((b) => (
+              <span key={b.key} className="min-w-0 max-w-20 flex-1 truncate text-center text-xs font-medium text-navy-700 sm:text-sm">
+                {b.label}
               </span>
-            )}
-            <span
-              className={cn("w-full max-w-14 rounded-t-md transition-all", active === b.key && "ring-2 ring-navy-900 ring-offset-2")}
-              style={{ height: `${max > 0 ? (Math.max(0, b.value) / max) * 84 : 0}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
-            />
-          </button>
-        ))}
-      </div>
-      <div className={cn("mt-1.5 flex justify-center", dense ? "gap-0.5" : "gap-1.5")}>
-        {bars.map((b) => (
-          <span key={b.key} className="min-w-0 max-w-20 flex-1 truncate text-center text-xs font-medium text-navy-700 sm:text-sm">
-            {b.label}
-          </span>
-        ))}
+            ))}
+          </div>
+        </div>
       </div>
       {legend && (
         <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-navy-700">
@@ -354,65 +374,70 @@ function SignedBarChart({ bars, label }: { bars: SingleBar[]; label: string }) {
   const [active, setActive] = useState<string | null>(null);
   const maxAbs = Math.max(1, ...bars.map((b) => Math.abs(b.value)));
   const shown = bars.find((b) => b.key === active) ?? bars.at(-1);
+  const scrollable = bars.length > 6;
 
   return (
     <figure aria-label={label}>
       <p className="min-h-7 text-base font-semibold text-navy-900" aria-live="polite">
         {shown?.detail ?? "Belum ada data."}
       </p>
-      <div className="relative mt-3 flex h-64 items-stretch justify-center gap-1.5" role="list">
-        {/* Garis nol di tengah */}
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-1/2 border-t-2 border-navy-300" />
-        {bars.map((b) => {
-          const pos = b.value >= 0;
-          const hPct = (Math.abs(b.value) / maxAbs) * 80;
-          const isActive = active === b.key;
-          return (
-            <button
-              key={b.key}
-              type="button"
-              role="listitem"
-              aria-label={b.detail}
-              onMouseEnter={() => setActive(b.key)}
-              onFocus={() => setActive(b.key)}
-              className="flex h-full min-w-0 max-w-20 flex-1 flex-col focus:outline-none"
-            >
-              <span className="flex h-1/2 w-full flex-col items-center justify-end pb-0.5">
-                {pos && (
-                  <>
-                    <span className="mb-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-naik sm:text-xs">
-                      {formatRpShort(b.value)}
-                    </span>
-                    <span
-                      className={cn("w-full max-w-12 rounded-t-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
-                      style={{ height: `${hPct}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
-                    />
-                  </>
-                )}
+      <div className="overflow-x-auto pb-1">
+        <div className={cn(scrollable ? "min-w-[540px]" : "min-w-0")}>
+          <div className="relative mt-3 flex h-64 items-stretch justify-center gap-1.5" role="list">
+            {/* Garis nol di tengah */}
+            <div aria-hidden className="pointer-events-none absolute inset-x-0 top-1/2 border-t-2 border-navy-300" />
+            {bars.map((b) => {
+              const pos = b.value >= 0;
+              const hPct = (Math.abs(b.value) / maxAbs) * 80;
+              const isActive = active === b.key;
+              return (
+                <button
+                  key={b.key}
+                  type="button"
+                  role="listitem"
+                  aria-label={b.detail}
+                  onMouseEnter={() => setActive(b.key)}
+                  onFocus={() => setActive(b.key)}
+                  className="flex h-full min-w-0 max-w-20 flex-1 flex-col focus:outline-none"
+                >
+                  <span className="flex h-1/2 w-full flex-col items-center justify-end pb-0.5">
+                    {pos && (
+                      <>
+                        <span className="mb-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-naik sm:text-xs">
+                          {formatRpShort(b.value)}
+                        </span>
+                        <span
+                          className={cn("w-full max-w-12 rounded-t-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
+                          style={{ height: `${hPct}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
+                        />
+                      </>
+                    )}
+                  </span>
+                  <span className="flex h-1/2 w-full flex-col items-center justify-start pt-0.5">
+                    {!pos && (
+                      <>
+                        <span
+                          className={cn("w-full max-w-12 rounded-b-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
+                          style={{ height: `${hPct}%`, minHeight: 3, background: b.color }}
+                        />
+                        <span className="mt-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-turun sm:text-xs">
+                          {formatRpShort(b.value)}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-1.5 flex justify-center gap-1.5">
+            {bars.map((b) => (
+              <span key={b.key} className="min-w-0 max-w-20 flex-1 truncate text-center text-xs font-medium text-navy-700 sm:text-sm">
+                {b.label}
               </span>
-              <span className="flex h-1/2 w-full flex-col items-center justify-start pt-0.5">
-                {!pos && (
-                  <>
-                    <span
-                      className={cn("w-full max-w-12 rounded-b-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
-                      style={{ height: `${hPct}%`, minHeight: 3, background: b.color }}
-                    />
-                    <span className="mt-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-turun sm:text-xs">
-                      {formatRpShort(b.value)}
-                    </span>
-                  </>
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="mt-1.5 flex justify-center gap-1.5">
-        {bars.map((b) => (
-          <span key={b.key} className="min-w-0 max-w-20 flex-1 truncate text-center text-xs font-medium text-navy-700 sm:text-sm">
-            {b.label}
-          </span>
-        ))}
+            ))}
+          </div>
+        </div>
       </div>
       <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-navy-700">
         <span className="inline-flex items-center gap-1.5">
@@ -458,7 +483,7 @@ function DivisionGroupedChart({ divisions }: { divisions: ExecutiveDivisionSumma
         </p>
       </div>
 
-      <div className="mt-4 grid grid-cols-3 gap-4 border-b border-cream-300 pb-2">
+      <div className="mt-4 grid grid-cols-1 gap-3 border-b border-cream-300 pb-2 sm:grid-cols-3 sm:gap-4">
         {divisions.map((d) => {
           const isSelected = d.id === activeId;
           const items = [
@@ -1174,7 +1199,7 @@ function PnlRevenueTab({
       <SkeuoCard className="p-5">
         <h2 className="text-lg font-semibold text-navy-900">Rincian Revenue per Outlet</h2>
         <p className="mb-3 text-sm text-navy-600">
-          Subtotal 11 outlet ({formatRp(pnl.totals.departmentalRevenue)}) ditambah Other Income 46090099 ({formatRp(pnl.totals.otherIncome)}) sama dengan Total Operating Revenue GL fs=7 ({formatRp(pnl.totals.operatingRevenue)}).
+          {formatRevenueOutletSubtitle(pnl, selectedDivision, allOutlets.length)}
         </p>
         <DataTable
           rows={allOutlets}

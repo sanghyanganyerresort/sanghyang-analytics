@@ -1001,9 +1001,15 @@ function accumulateMonthSlice(
     }
   }
 
-  // 5. Telemetri transfer gudang per outlet (hanya untuk referensi pemakaian gudang, tidak dihitung ganda terhadap HPP).
+  // 5. Telemetri transfer gudang per outlet (hanya dalam rentang [sliceStart..sliceEnd], tidak dihitung ganda terhadap HPP).
   for (const e of monthEntries) {
-    if (e.source_kind === "store_transfer" && e.outlet_hint && e.outlet_hint in acc.outletStoreTransfer) {
+    if (
+      e.source_kind === "store_transfer" &&
+      e.entry_date >= sliceStart &&
+      e.entry_date <= sliceEnd &&
+      e.outlet_hint &&
+      e.outlet_hint in acc.outletStoreTransfer
+    ) {
       acc.outletStoreTransfer[e.outlet_hint] += e.amount;
     }
   }

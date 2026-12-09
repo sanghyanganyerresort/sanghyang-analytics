@@ -6,7 +6,6 @@ import {
   describeCounts,
   heartbeatSummary,
   isSkippedRun,
-  macroOutcome,
   newsOutcome,
   promoStatusOutcome,
   ratesOutcome,
@@ -26,7 +25,6 @@ import {
 } from "../../src/lib/market/refresh-outcome";
 import { REFRESH_STEPS } from "../../src/lib/market/refresh-progress";
 import { instagramCollectionStatus } from "../../src/lib/market/scrape-social-buzz";
-import { syncBpsTpk } from "../../src/lib/market/bps-tpk";
 
 // Nama tempat dan angka di bawah berasal dari DB lokal (registri Competitor dan ScrapeRun 14 Nov 2026).
 const MAMBRUK = "Mambruk Hotel & Convention";
@@ -103,7 +101,7 @@ test("situs: terbaca tanpa promo baru tetap berhasil; satu situs gagal bukan gag
   assert.equal(websiteOutcome({ sites: 0, saved: 0, siteFailures: [], ownFailure: null }).status, "dilewati");
 });
 
-test("rating, penandaan, dan TPK: gagal total, dilewati, dan nama mesin AI tidak tampil", async () => {
+test("rating dan penandaan: gagal total, dilewati, dan nama mesin AI tidak tampil", async () => {
   assert.equal(ratingsOutcome({ updated: [], failures: ["resort: rating tidak terbaca di listing"], reviewsInserted: 0 }).status, "gagal");
   assert.equal(ratingsOutcome({ updated: [], failures: [], reviewsInserted: 0 }).status, "dilewati");
   const tagIdle = taggingOutcome({ attempted: 0, checked: 0, tagged: 0, failures: [] });
@@ -112,14 +110,7 @@ test("rating, penandaan, dan TPK: gagal total, dilewati, dan nama mesin AI tidak
   assert.equal(tagFailed.status, "gagal");
   assert.equal(taggingOutcome({ attempted: 40, checked: 30, tagged: 5, failures: [] }).status, "sebagian", "ulasan yang tidak dijawab belum selesai");
   assert.doesNotMatch(`${tagIdle.detail} ${tagFailed.detail}`, /Gemini/);
-
-  const skippedBps = macroOutcome(await syncBpsTpk({ checkRobots: async () => false }));
-  assert.equal(skippedBps.status, "dilewati");
-  assert.match(skippedBps.issue ?? "", /robots\.txt/i);
-  assert.doesNotMatch(`${skippedBps.detail} ${skippedBps.issue ?? ""}`, /BPS_WEBAPI_KEY/i);
-  assert.equal(macroOutcome({ saved: 0, listed: 3 }).status, "gagal", "rilis ada tetapi judulnya tidak dikenali");
-  assert.equal(macroOutcome({ saved: 0, listed: 0 }).status, "dilewati");
-  assert.equal(macroOutcome({ saved: 2, listed: 2 }).status, "berhasil");
+  assert.equal(REFRESH_STEPS.some((s) => (s.key as string) === "makro"), false, "langkah TPK BPS makro wajib sudah dihapus");
 });
 
 test("kegagalan tambahan menurunkan status, dan galat tak terduga menjadi gagal", () => {
@@ -136,14 +127,13 @@ const stepsOf = (statuses: Partial<Record<StepRecord["key"], StepRecord["status"
   REFRESH_STEPS.map((s) => ({ key: s.key, label: s.label, status: statuses[s.key] ?? "berhasil", detail: `${s.label} selesai.` }));
 
 test("ringkasan akhir menghitung berhasil, sebagian, gagal, dan dilewati dengan benar", () => {
-  // Uji tombol 14 Nov 2026: 7 berhasil, 2 dilewati (Instagram belum tersambung, kunci BPS kosong).
-  const steps = stepsOf({ sosmed: "dilewati", makro: "dilewati" });
-  assert.equal(describeCounts(countVerdicts(steps)), "7 berhasil, 0 sebagian, 0 gagal, 2 dilewati");
+  const steps = stepsOf({ sosmed: "dilewati" });
+  assert.equal(describeCounts(countVerdicts(steps)), "7 berhasil, 0 sebagian, 0 gagal, 1 dilewati");
   assert.equal(refreshFailed(steps), false);
   assert.equal(refreshHeadline({ finishedAt: "2026-11-14T02:46:44.322Z", steps }), "Pembaruan selesai");
 
   const broken = stepsOf({ tarif: "gagal", ulasan: "sebagian", sosmed: "dilewati" });
-  assert.equal(describeCounts(countVerdicts(broken)), "6 berhasil, 1 sebagian, 1 gagal, 1 dilewati");
+  assert.equal(describeCounts(countVerdicts(broken)), "5 berhasil, 1 sebagian, 1 gagal, 1 dilewati");
   assert.equal(refreshFailed(broken), true);
   assert.match(refreshHeadline({ finishedAt: "2026-11-14T02:46:44.322Z", steps: broken }), /gagal/);
   assert.match(refreshHeadline({ finishedAt: "2026-11-14T02:46:44.322Z", steps: stepsOf({ ulasan: "sebagian" }) }), /sebagian/);
@@ -151,14 +141,14 @@ test("ringkasan akhir menghitung berhasil, sebagian, gagal, dan dilewati dengan 
 });
 
 test("heartbeat menyebut hitungan langkah dan alasan yang dilewati, tanpa nama mesin AI", () => {
-  const steps = stepsOf({ sosmed: "dilewati", makro: "dilewati" });
+  const steps = stepsOf({ sosmed: "dilewati" });
   const text = heartbeatSummary({
     origin: "lokal",
     finishedAt: new Date("2026-11-14T02:46:44.322Z"),
     steps,
     stats: { ratesCount: 16, reviewsInserted: 0, reviewsSkipped: 77, socialPostsFound: 0, socialNewPosts: 0 },
   });
-  assert.match(text, /^Pembaruan dari komputer lokal selesai pada .+ WIB: 7 berhasil, 0 sebagian, 0 gagal, 2 dilewati\./);
+  assert.match(text, /^Pembaruan dari komputer lokal selesai pada .+ WIB: 7 berhasil, 0 sebagian, 0 gagal, 1 dilewati\./);
   assert.match(text, /\[Dilewati\] Postingan media sosial kompetitor/);
   assert.match(text, /16 tarif kamar/);
   assert.doesNotMatch(text, /Gemini|success|Semua langkah berhasil|0 dari 0/);
@@ -170,7 +160,7 @@ test("ringkasan job GitHub berupa tabel per langkah dengan isi yang aman", () =>
   const steps = stepsOf({ tarif: "gagal" });
   steps[1].detail = "0 tarif | 4 belum terbaca.";
   const md = refreshMarkdownSummary(steps);
-  assert.match(md, /8 berhasil, 0 sebagian, 1 gagal, 0 dilewati/);
+  assert.match(md, /7 berhasil, 0 sebagian, 1 gagal, 0 dilewati/);
   assert.doesNotMatch(md, /Gemini/, "label langkah tidak menyebut nama mesin AI");
   assert.match(md, /\| Tarif kamar kompetitor 14 malam & sarapan \(Google Hotels\) \| Gagal \| 0 tarif \\\| 4 belum terbaca\. \|/);
 });

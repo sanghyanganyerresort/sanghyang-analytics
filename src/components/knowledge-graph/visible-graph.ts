@@ -21,10 +21,16 @@ export function visibleGraph(nodes: GraphNode[], links: GraphLink[], filter: Gra
   return { nodes: kept.filter((n) => n.outlets.length > 0 || linked.has(n.id)), links: shownLinks };
 }
 
-/** Ids of the nodes whose name contains the search text, ignoring case and accents; empty when nothing is typed. */
+/** Ids of the nodes whose name or details contain the search text, ignoring case and accents; empty when nothing is typed. */
 export function matchingIds(nodes: GraphNode[], query: string): Set<string> {
   const q = fold(query.trim());
-  return new Set(q ? nodes.filter((n) => fold(n.label).includes(q)).map((n) => n.id) : []);
+  return new Set(
+    q
+      ? nodes
+          .filter((n) => fold(n.label).includes(q) || n.detail.some((d) => fold(d).includes(q)))
+          .map((n) => n.id)
+      : [],
+  );
 }
 
 /** Table order: kinds as the API lists them, then the most comparable competitor first, then by name. */

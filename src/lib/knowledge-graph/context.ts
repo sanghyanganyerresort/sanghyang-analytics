@@ -11,11 +11,13 @@ import type { OutletKey } from "../market/outlet-filters";
 import {
   APP_MODULES,
   APP_MODULE_META,
+  type AdsAndBookingsSummary,
   type AppModuleKey,
   type GraphLinkFactor,
   type KnowledgeGraph,
   type OutletPromoImpactSignal,
   type VhpCloudLiveSummary,
+  type VhpPnlNonRupiahSummary,
 } from "./types";
 import { OWN_TEAM_SOURCE } from "../market/own-promos";
 
@@ -97,6 +99,9 @@ export interface CompetitorContextProfile {
     total: number;
     negative: number;
   }[];
+  reviewSentiment?: string | null;
+  roomTypes?: string[];
+  socialSummary?: string[];
 }
 
 export interface MacroIndicators {
@@ -136,6 +141,15 @@ export interface OutletKnowledgeContext {
   citations: CitationItem[];
   macro: MacroIndicators;
   vhpCloudSync?: VhpCloudLiveSummary | null;
+  pnlSummary?: VhpPnlNonRupiahSummary | null;
+  adsAndBookings?: AdsAndBookingsSummary | null;
+  newsSignals?: {
+    title: string;
+    kind: string | null;
+    publishedAt: string | null;
+    summary: string | null;
+    outlets: string[];
+  }[];
   weightedSynthesis: WeightedSynthesisSummary;
   digestHash: string;
   summaryStats: {
@@ -165,7 +179,9 @@ function extractProfileForOutlet(graph: KnowledgeGraph, key: string): SanghyangO
   const rateNode = graph.nodes.find((n) => n.id === `statistik:tarif:${nodeId}`);
   const sosmedNode = graph.nodes.find((n) => n.id === `sosmed:${nodeId}`);
   const kinerjaNode = graph.nodes.find((n) => n.id === `operasional:kinerja:${key}`);
-  const roomNodes = graph.nodes.filter((n) => n.kind === "kamar" && (linkedIds.has(n.id) || n.outlets.includes(key)));
+  const roomNodes = graph.nodes.filter(
+    (n) => n.kind === "kamar" && !n.id.startsWith("kamar:tempat:") && (linkedIds.has(n.id) || n.outlets.includes(key)),
+  );
   const strategyNodes = graph.nodes.filter((n) => n.kind === "strategi" && (linkedIds.has(n.id) || n.outlets.includes(key)));
   const internalSignals = graph.internalSignals?.[key as OutletKey] ?? null;
   const promoImpactSignals = (graph.outletPromoSignals ?? []).filter(
@@ -268,6 +284,8 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
     const visualNode = graph.nodes.find((n) => n.id === `visual:${cid}`);
     const rateNode = graph.nodes.find((n) => n.id === `statistik:tarif:${cid}`);
     const menuNode = graph.nodes.find((n) => n.id === `menu:${cid}`);
+    const roomTypeNode = graph.nodes.find((n) => n.id === `kamar:${cid}`);
+    const compSocialNode = graph.nodes.find((n) => n.id === `sosmed:${cid}`);
 
     const promoNodes = graph.nodes.filter((n) => (n.kind === "promo" || n.kind === "event") && linkedIds.has(n.id));
 
@@ -324,26 +342,30 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
         discount: p.detail.find((d) => d.startsWith("Diskon"))?.replace(/^Diskon\s*/, "") ?? null,
       })),
       reviewThemes,
+      reviewSentiment: cn.detail.find((d) => d.startsWith("Sentimen ulasan")) ?? null,
+      roomTypes: roomTypeNode?.detail ?? [],
+      socialSummary: compSocialNode?.detail ?? [],
     });
   }
 
-  // 3. Indikator makro
-  const tpkNode = graph.nodes.find((n) => n.id === "statistik:tpk");
-  let tpkPercent: number | null = null;
-  let tpkPeriod: string | null = null;
-  if (tpkNode) {
-    const tpkMatch = tpkNode.label.match(/(\d+(?:[.,]\d+)?)%/);
-    if (tpkMatch) tpkPercent = Number(tpkMatch[1].replace(",", "."));
-    const periodMatch = tpkNode.label.match(/\(([^)]+)\)/);
-    if (periodMatch) tpkPeriod = periodMatch[1];
-  }
-
-  const marketCapNode = graph.nodes.find((n) => n.id === "statistik:market-cap");
+  // 3. Indikator makro (TPK BPS Banten sudah dihapus)
   const macro: MacroIndicators = {
-    tpkPercent,
-    tpkPeriod,
-    marketCapMonthly: marketCapNode?.label ?? null,
+    tpkPercent: null,
+    tpkPeriod: null,
+    marketCapMonthly: null,
   };
+
+  // Berita kawasan relevan untuk konteks outlet atau keseluruhan resor
+  const newsNodes = graph.nodes
+    .filter((n) => n.kind === "berita" && (isAll || n.outlets.length === 0 || n.outlets.includes(outletKey)))
+    .slice(0, 12);
+  const newsSignals = newsNodes.map((n) => ({
+    title: n.label,
+    kind: n.detail.find((d) => d.startsWith("Jenis berita:"))?.replace(/^Jenis berita:\s*/, "") ?? null,
+    publishedAt: n.observedAt ? n.observedAt.slice(0, 10) : null,
+    summary: n.detail.find((d) => !d.startsWith("Terbit ") && !d.startsWith("Jenis berita:") && !d.startsWith("Lokasi:") && !d.startsWith("Kaitan outlet:")) ?? null,
+    outlets: n.outlets,
+  }));
 
   // 4. Ringkasan Sintesis Berbobot lintas modul
   const scoredCompetitors = competitors.filter((c): c is CompetitorContextProfile & { holisticScore: number } => c.holisticScore !== null);
@@ -459,9 +481,13 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
             businessDate: graph.vhpCloudSync.businessDate,
             latestAuditDate: graph.vhpCloudSync.latestAuditDate,
             occupancySummary: graph.vhpCloudSync.occupancySummary,
+            hkStatusCounts: graph.vhpCloudSync.hkStatusCounts ?? null,
           },
         }
       : {}),
+    ...(graph.pnlSummary ? { pnlSummary: graph.pnlSummary } : {}),
+    ...(graph.adsAndBookings ? { adsAndBookings: graph.adsAndBookings } : {}),
+    newsCount: newsSignals.length,
     moduleCoverage,
     citationsCount: citations.length,
   };
@@ -480,6 +506,9 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
     citations,
     macro,
     vhpCloudSync: graph.vhpCloudSync ?? null,
+    pnlSummary: graph.pnlSummary ?? null,
+    adsAndBookings: graph.adsAndBookings ?? null,
+    newsSignals,
     weightedSynthesis,
     digestHash,
     summaryStats: {

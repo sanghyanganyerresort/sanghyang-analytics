@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appRoute, appRouteSectionKey } from "./app-routes";
+import { appRoute, appRouteSectionKey, isAppRouteAllowed } from "./app-routes";
 import { nodeDestinations } from "./node-panel";
 
 describe("appRoute: links in the graph data point at pages of the old app", () => {
@@ -105,5 +105,45 @@ describe("appRoute: links in the graph data point at pages of the old app", () =
       "/marketing?bagian=media-sosial",
       "/marketing?bagian=strategy",
     ]);
+  });
+
+  it("filters restricted Marketing and /pengaturan links per user capabilities", () => {
+    const targetNode = {
+      href: "/pengaturan",
+      modules: ["operasional", "omset-strategi", "dashboard"] as (
+        | "operasional"
+        | "omset-strategi"
+        | "dashboard"
+      )[],
+    };
+
+    // farras / demon / fadil (admin)
+    expect(nodeDestinations(targetNode, { canAccessRestrictedMarketing: true, canAccessSettings: true }).map((p) => p.href)).toEqual([
+      "/pengaturan",
+      "/",
+      "/marketing?bagian=strategy",
+      "/laporan-resort",
+    ]);
+
+    // gm / owner / direksi (read-only: boleh Marketing penuh, tidak boleh /pengaturan)
+    expect(nodeDestinations(targetNode, { canAccessRestrictedMarketing: true, canAccessSettings: false }).map((p) => p.href)).toEqual([
+      "/",
+      "/marketing?bagian=strategy",
+      "/laporan-resort",
+    ]);
+
+    // awi / trian (bukan admin dan tidak boleh tab Marketing terbatas)
+    expect(nodeDestinations(targetNode, { canAccessRestrictedMarketing: false, canAccessSettings: false }).map((p) => p.href)).toEqual([
+      "/",
+      "/laporan-resort",
+    ]);
+
+    expect(isAppRouteAllowed("/marketing?bagian=insight-pasar&lihat=kompetitor", { canAccessRestrictedMarketing: false })).toBe(false);
+    expect(isAppRouteAllowed("/marketing?bagian=insight-pasar&lihat=berita", { canAccessRestrictedMarketing: false })).toBe(false);
+    expect(isAppRouteAllowed("/marketing?bagian=iklan&lihat=tiktok", { canAccessRestrictedMarketing: false })).toBe(false);
+    expect(isAppRouteAllowed("/marketing?bagian=strategy", { canAccessRestrictedMarketing: false })).toBe(false);
+    expect(isAppRouteAllowed("/marketing?bagian=media-sosial&lihat=resort", { canAccessRestrictedMarketing: false })).toBe(true);
+    expect(isAppRouteAllowed("/marketing?bagian=insight-pasar&lihat=harga", { canAccessRestrictedMarketing: false })).toBe(true);
+    expect(isAppRouteAllowed("/pengaturan", { canAccessSettings: false })).toBe(false);
   });
 });

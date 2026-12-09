@@ -31,7 +31,8 @@ import {
   type RoomTypeCategory,
   type StoredRoomTypesPayload,
 } from "./hotel-room-types";
-import { fetchWithTransientRetry, isCrawlAllowed, isProfileSource, PROFILE_CRAWLER_UA } from "./official-pages";
+import { isCrawlAllowed, isProfileSource } from "./official-pages";
+import { fetchPageWith403Fallback } from "./refresh-competitor-menus";
 import { extractBedroomsFromName, hasStudioBedroomConflict, primaryRoomName } from "./room-name-match";
 import {
   runStatusFor,
@@ -50,9 +51,8 @@ const MIN_PAGE_TEXT_CHARS = 150;
 const MAX_PROMPT_CHARS = 16_000;
 const MIN_QUOTE_CHARS = 8;
 const MAX_QUOTE_CHARS = 300;
-const FETCH_TIMEOUT_MS = 20_000;
 
-const ROOM_LINK_PATTERN = /room|kamar|accomm?odation|akomodasi|suite|villa|cottage|condo|bungalow|stay|living/i;
+const ROOM_LINK_PATTERN = /room|kamar|accomm?odation|akomodasi|suite|vill?a|cottage|condo|bungalow|stay|living/i;
 const BINARY_ASSET_PATTERN = /\.(pdf|jpe?g|png|webp|gif|svg|zip|docx?|xlsx?|mp4|mp3)(\?|$)/i;
 const VALID_CATEGORIES = new Set<RoomTypeCategory>(["standard", "suite", "villa", "condo", "cottage"]);
 
@@ -151,12 +151,29 @@ function canonicalLink(href: string, base: URL): string | null {
   return cleaned.endsWith("/") && resolved.pathname !== "/" ? cleaned.slice(0, -1) : cleaned;
 }
 
+const GENERIC_SUBPAGE_SEGMENT_RE = /^(?:overview|home|beranda|about|tentang|index(?:\.html?)?)$/i;
+
 /**
  * Menemukan tautan halaman kamar/akomodasi/vila secara dinamis dari HTML beranda pada origin yang sama.
+ * Jika `baseUrl` sudah menunjuk halaman spesifik satu properti dalam situs grup hotel (mis. `/pallazo.html` atau
+ * `/novusjiva/`), tautan saudara ke hotel lain di navbar global diabaikan.
  */
 export function discoverRoomLinks(baseUrl: string, html: string, maxLinks = 3): string[] {
   if (!URL.canParse(baseUrl)) return [];
   const base = new URL(baseUrl);
+  const basePathClean = base.pathname.replace(/\/+$/, "") || "/";
+  const isRootOrLocale = basePathClean === "/" || /^\/(?:id|en)(?:\/home|\/index(?:\.html?)?)?$/i.test(basePathClean);
+  const baseSegments = basePathClean.split("/").filter(Boolean);
+  const lastSeg = baseSegments.at(-1) ?? "";
+  const isGenericTail = baseSegments.length >= 2 && GENERIC_SUBPAGE_SEGMENT_RE.test(lastSeg);
+  const propertySlug = (isGenericTail ? baseSegments.at(-2) ?? "" : lastSeg)
+    .replace(/\.(html?|php|aspx?)$/i, "")
+    .toLowerCase();
+  const baseDirPrefix = isGenericTail
+    ? `/${baseSegments.slice(0, -1).join("/").toLowerCase()}/`
+    : /\.[a-z0-9]+$/i.test(lastSeg)
+      ? null
+      : `${basePathClean.toLowerCase()}/`;
   const scored = new Map<string, number>();
 
   for (const match of html.matchAll(ANCHOR_RE)) {
@@ -166,7 +183,15 @@ export function discoverRoomLinks(baseUrl: string, html: string, maxLinks = 3): 
     if (!url) continue;
 
     const pathname = new URL(url).pathname;
-    if (pathname === base.pathname || pathname === "/") continue;
+    const pathClean = pathname.replace(/\/+$/, "") || "/";
+    if (pathClean === basePathClean || pathClean === "/") continue;
+
+    if (!isRootOrLocale) {
+      const lowerPath = pathClean.toLowerCase();
+      const underBaseDir = baseDirPrefix !== null && lowerPath.startsWith(baseDirPrefix);
+      const matchesPropertySlug = propertySlug.length >= 4 && lowerPath.includes(propertySlug);
+      if (!underBaseDir && !matchesPropertySlug) continue;
+    }
 
     let score = 0;
     if (ROOM_LINK_PATTERN.test(pathname)) score += 3;
@@ -224,12 +249,19 @@ function significantTokens(text: string): string[] {
     .filter((w) => w.length >= 3);
 }
 
+function tokenGroundedInPage(token: string, normalizedPage: string): boolean {
+  if (normalizedPage.includes(token)) return true;
+  if (token === "villa") return normalizedPage.includes("vila");
+  if (token === "vila") return normalizedPage.includes("villa");
+  return false;
+}
+
 function nameGroundedInText(name: string, normalizedPage: string): boolean {
   const normName = normalizeForQuote(name);
   if (normalizedPage.includes(normName)) return true;
   const tokens = significantTokens(name);
   if (tokens.length === 0) return false;
-  const matched = tokens.filter((t) => normalizedPage.includes(t)).length;
+  const matched = tokens.filter((t) => tokenGroundedInPage(t, normalizedPage)).length;
   return matched >= Math.ceil(tokens.length * 0.6);
 }
 
@@ -474,16 +506,7 @@ function buildMultiBedroomNote(roomTypes: HotelRoomTypeSpec[]): string | null {
 }
 
 async function defaultFetchPage(url: string): Promise<{ url: string; html: string }> {
-  const res = await fetchWithTransientRetry(
-    url,
-    {
-      headers: { "User-Agent": PROFILE_CRAWLER_UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8" },
-      redirect: "follow",
-    },
-    { timeoutMs: FETCH_TIMEOUT_MS },
-  );
-  if (!res.ok) throw new Error(`HTTP ${res.status} saat membuka ${url}`);
-  return { url: res.url, html: await res.text() };
+  return fetchPageWith403Fallback(url, { robotsAlreadyChecked: true });
 }
 
 /**
@@ -586,11 +609,16 @@ export function roomTypesRefreshOutcome(result: RefreshRoomTypesResult): StepOut
     return skippedOutcome("Belum ada properti hotel/resort aktif dengan situs resmi untuk dibaca.");
   }
   const succeeded = Math.max(0, result.attempted - result.failures.length);
-  const status = verdictFromCounts(succeeded, result.failures.length);
+  // Properti yang masih segar (freshSkipped) tetap dihitung sehat dalam siklus ini agar 1 properti gagal
+  // pada hari ke-2..7 tidak berubah dari "sebagian" menjadi "gagal total" ketika mayoritas properti segar.
+  const healthyCount = succeeded + result.freshSkipped;
+  const status = verdictFromCounts(healthyCount, result.failures.length);
   const detail =
     status === "gagal"
       ? `Spesifikasi tipe kamar tidak dapat diperbarui (${result.failures.length} properti gagal).`
-      : `${result.updated} properti diperbarui (${result.roomTypesSaved} tipe kamar terverifikasi)${result.freshSkipped ? `, ${result.freshSkipped} masih segar` : ""}${result.failures.length ? `, ${result.failures.length} belum terbaca` : ""}.`;
+      : succeeded === 0 && result.freshSkipped > 0
+        ? `${result.freshSkipped} properti masih segar; ${result.failures.length} properti belum terbaca.`
+        : `${result.updated} properti diperbarui (${result.roomTypesSaved} tipe kamar terverifikasi)${result.freshSkipped ? `, ${result.freshSkipped} masih segar` : ""}${result.failures.length ? `, ${result.failures.length} belum terbaca` : ""}.`;
   return {
     status,
     detail: sanitizeAiModelText(detail),
@@ -708,6 +736,7 @@ export async function refreshDynamicRoomTypes(
         const homeAllowed = await checkRobots(prop.websiteUrl);
         if (!homeAllowed) {
           const msg = `${prop.name}: situs melarang perayap di robots.txt`;
+          console.warn(`[tipe_kamar] gagal: ${msg}`);
           result.failures.push(msg);
           if (log && runId && sourceId) {
             await log.recordScrapeError({ runId, sourceId, stage: "fetch", url: prop.websiteUrl, message: msg });
@@ -726,9 +755,20 @@ export async function refreshDynamicRoomTypes(
 
         for (const pageUrl of candidateUrls) {
           if (aiCalls >= maxGeminiCalls) break;
-          if (pageUrl !== home.url && !(await checkRobots(pageUrl))) continue;
-
-          const page = pageUrl === home.url ? home : await fetchPage(pageUrl);
+          let page: { url: string; html: string };
+          if (pageUrl === home.url) {
+            page = home;
+          } else {
+            try {
+              if (!(await checkRobots(pageUrl))) continue;
+              page = await fetchPage(pageUrl);
+            } catch (subErr) {
+              // Satu sub-tautan rusak/404 tidak boleh menggugurkan beranda atau sub-tautan lain yang sehat.
+              const subMsg = subErr instanceof Error ? subErr.message.slice(0, 120) : String(subErr);
+              console.warn(`[tipe_kamar] sub-tautan dilewati (${prop.name} -> ${pageUrl}): ${subMsg}`);
+              continue;
+            }
+          }
           const pageText = textFromHtml(page.html);
           if (pageText.length < MIN_PAGE_TEXT_CHARS) continue;
 
@@ -759,6 +799,7 @@ export async function refreshDynamicRoomTypes(
 
         if (freshRooms.length === 0) {
           const msg = `${prop.name}: tidak ada spesifikasi tipe kamar terverifikasi dari situs resmi`;
+          console.warn(`[tipe_kamar] gagal: ${msg}`);
           result.failures.push(msg);
           if (log && runId && sourceId) {
             await log.recordScrapeError({ runId, sourceId, stage: "extract", url: primarySourceUrl, message: msg });
@@ -790,6 +831,7 @@ export async function refreshDynamicRoomTypes(
         result.roomTypesSaved += mergedRooms.length;
       } catch (error) {
         const msg = `${prop.name}: ${error instanceof Error ? error.message.slice(0, 160) : String(error)}`;
+        console.warn(`[tipe_kamar] gagal: ${msg}`);
         result.failures.push(msg);
         if (log && runId && sourceId) {
           await log.recordScrapeError({ runId, sourceId, stage: "fetch", url: prop.websiteUrl ?? undefined, message: msg });

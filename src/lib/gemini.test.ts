@@ -162,6 +162,37 @@ describe("generateWithRetry", () => {
     expect(create).toHaveBeenCalledTimes(3);
     expect(new Set(create.mock.calls.map(([request]) => request.model))).toEqual(new Set(["gemini-4-hydrogen"]));
   });
+
+  it("timeout transien internal dicoba ulang satu kali, sedangkan abortSignal pemanggil langsung berhenti", async () => {
+    const timeoutErr = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    const createOk = vi
+      .fn()
+      .mockRejectedValueOnce(timeoutErr)
+      .mockResolvedValueOnce({ status: "completed", output_text: "pulih" });
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const res = await generateWithRetry({ contents: "halo" }, { create: createOk, sleep, env: ENV, grounding: GROUNDING });
+    expect(res.text).toBe("pulih");
+    expect(createOk).toHaveBeenCalledTimes(2);
+
+    // Timeout berturut-turut dibatasi maksimal 1 retry (total 2 panggilan) agar tidak membakar 4 x 90 dtk.
+    const createAlwaysTimeout = vi.fn().mockRejectedValue(timeoutErr);
+    await expect(
+      generateWithRetry({ contents: "halo" }, { create: createAlwaysTimeout, sleep, env: ENV, tries: 4, grounding: GROUNDING }),
+    ).rejects.toThrow(/timeout/i);
+    expect(createAlwaysTimeout).toHaveBeenCalledTimes(2);
+
+    // Bila abortSignal milik pemanggil sendiri yang membatalkan, jangan dicoba ulang.
+    const controller = new AbortController();
+    controller.abort();
+    const createCallerAbort = vi.fn().mockRejectedValue(timeoutErr);
+    await expect(
+      generateWithRetry(
+        { contents: "halo", config: { abortSignal: controller.signal } },
+        { create: createCallerAbort, sleep, env: ENV, grounding: GROUNDING },
+      ),
+    ).rejects.toThrow(/timeout/i);
+    expect(createCallerAbort).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("generateWithRetry: Knowledge Graph di setiap panggilan AI (keputusan pemilik 27 Nov 2026)", () => {

@@ -116,28 +116,17 @@ export interface LoadInternalSignalsOptions {
   client?: PrismaClient;
   /** Batas tanggal maksimum data VHP (untuk rentang historis KG); kosong = tanggal terbaru di DB. */
   asOf?: Date | string | null;
-  /** TPK hotel bintang Banten (BPS, %) untuk menghitung selisih tpkGapPts. */
+  /** Dipertahankan untuk kompatibilitas tanda tangan; TPK BPS Banten sudah dihapus sehingga tidak digunakan lagi. */
   tpkPercent?: number | null;
 }
 
-/** Menambahkan selisih terhadap TPK BPS tanpa mengulangi kueri DB. */
+/** @deprecated TPK BPS Banten sudah dihapus; fungsi ini dipertahankan sebagai no-op kompatibilitas. */
 export function attachTpkGap(
   signals: InternalOutletSignalsMap | null,
-  tpkPercent: number | null,
+  tpkPercent?: number | null,
 ): InternalOutletSignalsMap | null {
-  if (!signals || tpkPercent === null || !signals.resort.resortStay || signals.resort.resortStay.occPct === null) {
-    return signals;
-  }
-  return {
-    ...signals,
-    resort: {
-      ...signals.resort,
-      resortStay: {
-        ...signals.resort.resortStay,
-        tpkGapPts: round1(signals.resort.resortStay.occPct - tpkPercent),
-      },
-    },
-  };
+  void tpkPercent;
+  return signals;
 }
 
 function classifySegmentBucket(segment: string): keyof InternalResortStaySignal["segmentMixPct"] {
@@ -173,24 +162,23 @@ export async function loadInternalOutletSignals(
   options?: LoadInternalSignalsOptions,
 ): Promise<InternalOutletSignalsMap | null> {
   const asOfDay = toIsoDay(options?.asOf ?? null);
-  const tpkPercent = options?.tpkPercent ?? null;
+  void options?.tpkPercent;
 
   if (options?.client) {
-    return computeInternalOutletSignals(options.client, asOfDay, tpkPercent);
+    return computeInternalOutletSignals(options.client, asOfDay);
   }
 
   const base = await withCache(
-    () => computeInternalOutletSignals(db, asOfDay, null),
+    () => computeInternalOutletSignals(db, asOfDay),
     ["internal-outlet-signals", asOfDay ?? "latest"],
     { tags: [CACHE_TAGS.internalSignals], revalidate: CACHE_TTL.marketIntelligence },
   );
-  return attachTpkGap(base, tpkPercent);
+  return base;
 }
 
 async function computeInternalOutletSignals(
   client: PrismaClient,
   asOfDay: string | null,
-  tpkPercent: number | null,
 ): Promise<InternalOutletSignalsMap | null> {
   try {
     const propertyId = await resolvePropertyId(client);
@@ -629,7 +617,7 @@ async function computeInternalOutletSignals(
             occPct: occPctVal,
             prevOccPct: prevOccPctVal,
             occDeltaPts: occPctVal !== null && prevOccPctVal !== null ? round1(occPctVal - prevOccPctVal) : null,
-            tpkGapPts: occPctVal !== null && tpkPercent !== null ? round1(occPctVal - tpkPercent) : null,
+            tpkGapPts: null,
             nightsObserved: currOcc?.nights ?? 0,
             retailSegmentsOccSharePct: totalRoomsCurr > 0 ? round1((retailRoomsCurr / totalRoomsCurr) * 100) : null,
             directVsOtaRatio,

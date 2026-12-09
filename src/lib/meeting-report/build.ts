@@ -78,7 +78,6 @@ const DISCOVERED_POSTS_LIMIT = 80;
 const ALL_OUTLETS_LABEL = "Semua Outlet";
 
 const outletLabel = (key: string) => (OUTLET_MARKET_SHARE_DATA[key]?.outletName ?? key).replace(/\s*\(.*\)$/, "");
-const monthLabel = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" });
 const shortDay = (d: Date) => promoDayLabel(d, null);
 
 /** Ganti satu kata sambil mempertahankan bentuk hurufnya (PESAING -> KOMPETITOR, Pesaing -> Kompetitor). */
@@ -557,9 +556,7 @@ export async function buildMeetingReport(
 
   const publishedAt = now.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Jakarta" });
   if (outlet === "all") {
-    const methodologyItems = buildMethodology(
-      marketSize.tpk ? { percent: marketSize.tpk.percent, period: monthLabel(marketSize.tpk.period) } : null,
-    );
+    const methodologyItems = buildMethodology();
     const bodies = await Promise.all(OUTLET_KEYS.map((k) => buildOutletBody(k)));
     const chapters: ReportChapter[] = bodies.map((body, idx) => ({
       outletKey: body.outletKey,
@@ -660,11 +657,10 @@ export async function buildMeetingReport(
 }
 
 /** Metodologi ringkas halaman pertama laporan Semua Outlet. */
-function buildMethodology(tpk: { percent: number; period: string } | null) {
+function buildMethodology() {
   return [
     { label: "Daftar kompetitor", text: `${COMPSET_SELECTION} Jarak diukur dari Sanghyang menurut rute jalan.` },
     { label: "Tipe kamar", text: "spesifikasi dan luas (m²) mengutamakan situs resmi hotel dibanding OTA; jendela tanggal tarif tertulis di bawah tabel 2 Kamar & Resort." },
-    ...(tpk ? [{ label: "BPS Banten", text: `TPK hotel bintang ${tpk.percent.toLocaleString("id-ID")}% (${tpk.period}).` }] : []),
     {
       label: "Menu",
       text: `menu Sanghyang dari ${OFFICIAL_MENU_SOURCE.title} (dibaca ${OFFICIAL_MENU_READ}); menu kompetitor dari situs resmi, toko daring, dan foto menu Google Maps terverifikasi.`,

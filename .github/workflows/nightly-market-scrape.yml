@@ -19,8 +19,9 @@ jobs:
     name: Scrape berita dan tarif pasar
     runs-on: ubuntu-latest
     # Penalaran AI high membuat tiap panggilan ±15 detik (uji 26 Nov 2026: 14,7 detik untuk 25 promo, low 6,1 detik);
-    # hari sibuk ±150 panggilan. Repo publik, jadi menit Actions tidak dibayar.
-    timeout-minutes: 60
+    # hari sibuk ±150 panggilan. Repo publik, jadi menit Actions tidak dibayar; batas 90 menit memberi ruang aman bila
+    # ada lonjakan latensi 503 Gemini atau Google Travel tanpa membunuh job di tengah jalan sebelum heartbeat tersimpan.
+    timeout-minutes: 90
     permissions:
       contents: read
     # Seluruh tabel operasional VHP dan riset pasar berada dalam 1 schema PostgreSQL (public) di sanghyang-analytics (ADR-014).
@@ -119,7 +120,7 @@ jobs:
   room-rates:
     name: Tarif per tipe kamar
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: write # meng-commit berkas data tarif kamar ke main
     steps:

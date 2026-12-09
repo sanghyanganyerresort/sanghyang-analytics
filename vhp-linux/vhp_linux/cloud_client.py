@@ -6117,3 +6117,524 @@ def fetch_cloud_pos_recipes(
         },
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+
+
+# 18 laporan cetak bawaan NiteHist yang dipakai oleh 99 entri Marked VHP Report.
+_REPORT_ARCHIVE_NITEHIST_RFS: tuple[int, ...] = (
+    11, 16, 20, 21, 22, 24, 25, 52, 53, 54, 56, 58, 62, 65, 70, 74, 85, 93,
+)
+
+_REPORT_ARCHIVE_HTPARAM_NOS: tuple[int, ...] = (
+    1, 2, 3, 4, 10, 87, 110, 152, 221, 224, 269, 479, 558, 597, 795, 977, 1003, 1035,
+)
+
+
+def _clean_vhp_ooo_reason(raw: Any) -> str:
+    """Membuang sufiks kode internal VHP (mis. `$26`, `$76`) pada keterangan Out-of-Order."""
+    return re.sub(r"\$\d+\s*$", "", str(raw or "").strip()).strip()
+
+
+def _clean_vhp_gl_remark(raw: Any) -> str:
+    """Membuang sufiks metadata internal OpenEdge (`;&&9;...`) pada kolom bemerk jurnal GL."""
+    return re.sub(r";&&.*$", "", str(raw or "").strip()).strip()
+
+
+def _filter_resplan_12m_rows(rows: Any, date_from: str, date_to: str) -> list[dict[str, Any]]:
+    """Membatasi baris read-resplanbl.p pada rentang 12 bulan [date_from..date_to] agar tanggal anomali (2042/2066) tersaring."""
+    out: list[dict[str, Any]] = []
+    for r in rows or []:
+        dt = str(r.get("datum") or "").strip()[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt):
+            continue
+        if dt < date_from or dt > date_to:
+            continue
+        out.append(
+            {
+                "zikatnr": int(r.get("zikatnr") or 0),
+                "datum": dt,
+                "anzzim": list(r.get("anzzim") or []),
+            }
+        )
+    return out
+
+
+def fetch_cloud_report_archive(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    date_from: str,
+    date_to: str,
+    include_daily: bool = True,
+    include_gl_bs: bool = True,
+    include_master: bool = True,
+) -> dict[str, Any]:
+    """Menarik arsip baca-saja Marked VHP Report (NiteHist harian, GL Neraca/Trial Balance/Voucher, dan master).
+
+    100% read-only (VHP_CLOUD_READONLY=true): hanya memanggil prosedur allowlist `read-*bl.p` & `dump-gl-acctbl.p`.
+    Data yang ditarik mencakup cetakan teks Night Audit asli (termasuk nama tamu pada arsip privat terpisah)
+    yang hanya disimpan di tabel privat terkunci (`vhp_report_*`, service_role-only) dan hanya boleh dibaca
+    endpoint PDF GM/Direksi.
+    """
+    if not settings.cloud_readonly:
+        raise ForbiddenError("VHP_CLOUD_READONLY wajib aktif untuk fetch_cloud_report_archive.")
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    d_start = date.fromisoformat(date_from)
+    d_end = date.fromisoformat(date_to)
+    if d_end < d_start:
+        raise ValidationError(f"Rentang tanggal arsip laporan terbalik: {date_from} > {date_to}")
+
+    all_dates: list[str] = []
+    if include_daily:
+        cur_d = d_start
+        while cur_d <= d_end:
+            all_dates.append(cur_d.isoformat())
+            cur_d += timedelta(days=1)
+
+    # 1. Tarik tanggal bisnis, htparam 597 (tutup buku akuntansi), serta daftar kamar & resplan bila include_daily.
+    base_calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("today", "read-todaybl.p", {}),
+        ("htp_597", "read-htparambl.p", {"case-type": 1, "paramNo": 597}),
+    ]
+    if include_daily:
+        base_calls.extend(
+            [
+                ("zimmer", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}),
+                ("resplan_range", "read-resplanbl.p", {"case-type": 1, "zikatnr": 0, "datum1": date_from, "datum2": date_to}),
+            ]
+        )
+    base_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, base_calls))
+    bdate = str(base_res.get("today", {}).get("to-day") or "").strip()
+    if not bdate:
+        raise CloudUpstreamError("Gagal membaca business_date dari read-todaybl.p.")
+
+    htp_597_rows = base_res.get("htp_597", {}).get("t-htparam", [])
+    acct_close_date: str | None = None
+    if htp_597_rows:
+        raw_close = str(htp_597_rows[0].get("fdate") or "").strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_close):
+            acct_close_date = raw_close
+
+    fiscal_year = int(acct_close_date[:4]) if acct_close_date else int(bdate[:4])
+
+    # 2. Tarik Out-of-Order (OOO) untuk rentang tanggal dan kelompokkan per tanggal aktif di rentang.
+    room_nos = sorted(
+        {
+            str(r.get("zinr") or "").strip()
+            for r in base_res.get("zimmer", {}).get("t-zimmer", [])
+            if str(r.get("zinr") or "").strip()
+        }
+    )
+    ooo_by_date: dict[str, list[dict[str, Any]]] = {dt: [] for dt in all_dates}
+    if room_nos:
+        ooo_calls = [
+            (
+                f"ooo_{rm}",
+                "read-outorderbl.p",
+                {"case-type": 2, "rmNo": rm, "resNo": 0, "ci-date": date_from, "to-date": date_to},
+            )
+            for rm in room_nos
+        ]
+        ooo_res: dict[str, Any] = {}
+        for i in range(0, len(ooo_calls), 70):
+            ooo_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, ooo_calls[i : i + 70])))
+        seen_ooo: set[tuple[str, str, str, str]] = set()
+        for rm in room_nos:
+            for row in ooo_res.get(f"ooo_{rm}", {}).get("t-outorder", []):
+                zinr = str(row.get("zinr") or rm).strip()
+                g_start = str(row.get("gespstart") or "").strip()[:10]
+                g_end = str(row.get("gespende") or "").strip()[:10]
+                reason = _clean_vhp_ooo_reason(row.get("gespgrund"))
+                sig = (zinr, g_start, g_end, reason)
+                if sig in seen_ooo:
+                    continue
+                seen_ooo.add(sig)
+                compact = {
+                    "zinr": zinr,
+                    "gespgrund": reason,
+                    "gespstart": g_start or None,
+                    "gespende": g_end or None,
+                    "betriebsnr": int(row.get("betriebsnr") or 0),
+                }
+                for dt in all_dates:
+                    if (not g_start or dt >= g_start) and (not g_end or dt <= g_end):
+                        ooo_by_date[dt].append(compact)
+
+    # Kelompokkan resplan rentang tanggal per datum.
+    resplan_by_date: dict[str, list[dict[str, Any]]] = {dt: [] for dt in all_dates}
+    for row in base_res.get("resplan_range", {}).get("t-resplan", []):
+        dt = str(row.get("datum") or "").strip()[:10]
+        if dt in resplan_by_date:
+            resplan_by_date[dt].append(
+                {
+                    "zikatnr": int(row.get("zikatnr") or 0),
+                    "datum": dt,
+                    "anzzim": list(row.get("anzzim") or []),
+                }
+            )
+
+    # 3. Tarik 18 laporan cetak NiteHist per tanggal (batch aman 60 panggilan per gelombang).
+    nh_calls = [
+        (f"nh_{rf}_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": rf, "int2": 0, "date1": dt, "char1": ""})
+        for dt in all_dates
+        for rf in _REPORT_ARCHIVE_NITEHIST_RFS
+    ]
+    nh_res: dict[str, Any] = {}
+    for i in range(0, len(nh_calls), 60):
+        nh_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, nh_calls[i : i + 60])))
+
+    daily_archives: list[dict[str, Any]] = []
+    for dt in all_dates:
+        reports_map: dict[str, list[str]] = {}
+        for rf in _REPORT_ARCHIVE_NITEHIST_RFS:
+            ordered = _sort_nitehist_rows(nh_res.get(f"nh_{rf}_{dt}", {}).get("NiteHist", []))
+            lines = [str(item.get("line") or "") for item in ordered]
+            if lines:
+                reports_map[str(rf)] = lines
+        daily_archives.append(
+            {
+                "report_date": dt,
+                "nitehist_reports": reports_map,
+                "out_of_order": ooo_by_date.get(dt, []),
+                "resplan_rows": resplan_by_date.get(dt, []),
+            }
+        )
+
+    # 4. GL COA penuh (seluruh fs_type 1..10), mutasi jurnal aktif (Neraca + Laba Rugi untuk Trial Balance & Balance Sheet
+    #    selisih Rp 0,00 pada rentang custom), dan ringkasan header voucher (termasuk jtype=5 General Cashier).
+    gl_bs_accounts: list[dict[str, Any]] = []
+    gl_bs_movements: list[dict[str, Any]] = []
+    gl_vouchers: list[dict[str, Any]] = []
+    gl_departments_full: list[dict[str, Any]] = []
+    covered_movement_months: set[str] = set()
+    fixed_asset_additions: list[dict[str, Any]] = []
+
+    if include_gl_bs or include_master:
+        gld_calls = [(f"gld_{i}", "read-gl-departbl.p", {"deptNo": i}) for i in range(0, 100)]
+        gld_res: dict[str, Any] = {}
+        for i in range(0, len(gld_calls), 50):
+            gld_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, gld_calls[i : i + 50])))
+        seen_gld: set[int] = set()
+        for i in range(0, 100):
+            for row in gld_res.get(f"gld_{i}", {}).get("t-gl-depart", []):
+                nr = int(row.get("nr") or 0)
+                if nr not in seen_gld:
+                    seen_gld.add(nr)
+                    gl_departments_full.append({"nr": nr, "bezeich": str(row.get("bezeich") or "").strip()})
+        gl_dept_map = {int(d["nr"]): str(d["bezeich"]) for d in gl_departments_full}
+    else:
+        gl_dept_map = {}
+
+    if include_gl_bs:
+        gl_meta = _redact_sensitive_outputs(
+            _call_cloud_readonly_batch(
+                conn,
+                settings,
+                [
+                    ("coa_dump", "dump-gl-acctbl.p", {}),
+                    ("jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": "", "date1": None}),
+                ],
+            )
+        )
+        coa_rows = gl_meta.get("coa_dump", {}).get("t-gl-acct", [])
+        accts_by_code: dict[str, dict[str, Any]] = {}
+        for row in coa_rows:
+            fibu = str(row.get("fibukonto") or "").strip()
+            if not fibu:
+                continue
+            accts_by_code[fibu] = row
+
+        # Filter header GL aktif untuk tahun fiskal aktif sampai business_date.
+        min_active_ym = f"{fiscal_year:04d}-01"
+        max_active_ym = bdate[:7]
+        active_hdrs: list[dict[str, Any]] = []
+        for h in gl_meta.get("jouhdr", {}).get("t-gl-jouhdr", []):
+            if not _is_active_gl_record(h):
+                continue
+            dt = str(h.get("datum") or "").strip()
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt):
+                continue
+            ym = dt[:7]
+            if ym < min_active_ym or ym > max_active_ym:
+                continue
+            if h.get("jnr") is not None:
+                active_hdrs.append(h)
+
+        jline_calls = [
+            (
+                f"jl_{int(h['jnr'])}",
+                "read-gl-journal1bl.p",
+                {
+                    "case-type": 1,
+                    "int1": int(h["jnr"]),
+                    "int2": 0,
+                    "int3": 0,
+                    "deci1": 0,
+                    "deci2": 0,
+                    "char1": "",
+                    "char2": "",
+                    "char3": "",
+                    "date1": str(h["datum"]),
+                    "date2": str(h["datum"]),
+                },
+            )
+            for h in active_hdrs
+        ]
+        jline_res: dict[str, Any] = {}
+        for i in range(0, len(jline_calls), 80):
+            jline_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, jline_calls[i : i + 80])))
+
+        mov_agg: dict[tuple[str, str, int, str], list[float]] = {}
+        missing_accts: set[str] = set()
+        for h in active_hdrs:
+            jnr = int(h["jnr"])
+            dt = str(h["datum"])
+            ym = dt[:7]
+            jt = int(h.get("jtype") or 0)
+            v_dr = 0.0
+            v_cr = 0.0
+            for ln in jline_res.get(f"jl_{jnr}", {}).get("t-gl-journal", []):
+                if not _is_active_gl_record(ln):
+                    continue
+                fibu = str(ln.get("fibukonto") or "").strip()
+                if not fibu:
+                    continue
+                if fibu not in accts_by_code:
+                    missing_accts.add(fibu)
+                dr = float(ln.get("debit") or 0.0)
+                cr = float(ln.get("credit") or 0.0)
+                if abs(dr) < 0.005 and abs(cr) < 0.005:
+                    continue
+                v_dr += dr
+                v_cr += cr
+                covered_movement_months.add(ym)
+                key = (ym, dt, jt, fibu)
+                acc = mov_agg.get(key)
+                if acc is None:
+                    mov_agg[key] = [dr, cr]
+                else:
+                    acc[0] += dr
+                    acc[1] += cr
+                # Catat penambahan aset tetap dari RCV To GL (jtype=6, akun fs_type=2) untuk R149/R155.
+                acct_meta = accts_by_code.get(fibu)
+                if jt == 6 and acct_meta and int(acct_meta.get("fs-type") or 0) == 2 and dr >= 0.005:
+                    fixed_asset_additions.append(
+                        {
+                            "receive_date": dt,
+                            "art_no": fibu,
+                            "description": _clean_vhp_gl_remark(ln.get("bemerk") or acct_meta.get("bezeich")),
+                            "value": round(dr, 2),
+                            "supplier_name": str(h.get("refno") or h.get("bezeich") or "RCV To GL").strip(),
+                        }
+                    )
+            if abs(v_dr) >= 0.005 or abs(v_cr) >= 0.005:
+                gl_vouchers.append(
+                    {
+                        "jnr": jnr,
+                        "entry_date": dt,
+                        "jtype": jt,
+                        "refno": str(h.get("refno") or "").strip(),
+                        "description": str(h.get("bezeich") or "").strip(),
+                        "debit": round(v_dr, 2),
+                        "credit": round(v_cr, 2),
+                    }
+                )
+
+        if missing_accts:
+            miss_calls = [
+                (f"ac_{ac}", "read-gl-acctbl.p", {"case-type": 1, "frAcctNo": ac, "toAcctNo": ""})
+                for ac in sorted(missing_accts)
+            ]
+            miss_res: dict[str, Any] = {}
+            for i in range(0, len(miss_calls), 80):
+                miss_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, miss_calls[i : i + 80])))
+            for ac in sorted(missing_accts):
+                rows = miss_res.get(f"ac_{ac}", {}).get("t-gl-acct", [])
+                if rows:
+                    accts_by_code[ac] = rows[0]
+
+        # Sertakan pula seluruh bulan terbuka pasca accounting_close_date sampai business_date agar
+        # bulan yang seluruh vouchernya dibatalkan menjadi 0 baris tetap terhapus bersih saat persistensi.
+        if acct_close_date:
+            close_y, close_m = int(acct_close_date[:4]), int(acct_close_date[5:7])
+            cy, cm = (close_y + 1, 1) if close_m == 12 else (close_y, close_m + 1)
+            by, bm = int(bdate[:4]), int(bdate[5:7])
+            while (cy, cm) <= (by, bm):
+                covered_movement_months.add(f"{cy:04d}-{cm:02d}")
+                cy, cm = (cy + 1, 1) if cm == 12 else (cy, cm + 1)
+
+        for fibu, a in sorted(accts_by_code.items()):
+            dept_no = int(a.get("deptnr") or 0)
+            actual_raw = a.get("actual") or []
+            last_yr_raw = a.get("last-yr") or []
+            actual_months = [round(float(actual_raw[i] or 0.0), 2) if i < len(actual_raw) else 0.0 for i in range(12)]
+            opening_balance = round(float(last_yr_raw[11] or 0.0), 2) if len(last_yr_raw) > 11 else 0.0
+            gl_bs_accounts.append(
+                {
+                    "fiscal_year": fiscal_year,
+                    "fibukonto": fibu,
+                    "account_name": str(a.get("bezeich") or "").strip(),
+                    "fs_type": int(a.get("fs-type") or 0),
+                    "dept_no": dept_no,
+                    "dept_name": gl_dept_map.get(dept_no, f"DEPT {dept_no}"),
+                    "opening_balance": opening_balance,
+                    "actual_months": actual_months,
+                }
+            )
+
+        for (ym, dt, jt, fibu), (dr, cr) in sorted(mov_agg.items()):
+            gl_bs_movements.append(
+                {
+                    "period_month": ym,
+                    "entry_date": dt,
+                    "jtype": jt,
+                    "fibukonto": fibu,
+                    "debit": round(dr, 2),
+                    "credit": round(cr, 2),
+                }
+            )
+
+    # 5. Snapshot master ringan (hotel_info, htparams, gl_departments, gl_fstypes, stores, suppliers, open_bills, resplan_12m).
+    master_snapshot: dict[str, Any] | None = None
+    if include_master:
+        b_obj = date.fromisoformat(bdate)
+        rp_start = date(b_obj.year, b_obj.month, 1).isoformat()
+        rp_end = date(b_obj.year + 1, b_obj.month, 1) - timedelta(days=1)
+        m_calls: list[tuple[str, str, dict[str, Any]]] = [
+            ("hotel", "read-hotelinfobl.p", {}),
+            ("gl_fstype", "read-gl-fstypebl.p", {"case-type": 2, "int1": 0, "char1": "", "char2": ""}),
+            ("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}),
+            ("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}),
+            ("h_rezept", "read-h-rezeptbl.p", {"case-type": 2, "int1": 0, "int2": 0, "int3": 0, "char1": "", "date1": bdate}),
+            (
+                "open_bills",
+                "read-bill1bl.p",
+                {
+                    "case-type": 4,
+                    "billNo": 0,
+                    "resNo": 0,
+                    "reslinNo": 0,
+                    "actFlag": 0,
+                    "roomNo": "",
+                    "datum1": f"{fiscal_year:04d}-01-01",
+                    "datum2": bdate,
+                    "saldo1": 0,
+                    "saldo2": 0,
+                },
+            ),
+            ("resplan_12m", "read-resplanbl.p", {"case-type": 1, "zikatnr": 0, "datum1": rp_start, "datum2": rp_end.isoformat()}),
+            *[(f"lag_{i}", "read-l-lagerbl.p", {"lagerNo": i}) for i in range(1, 21)],
+            *[(f"htp_{p}", "read-htparambl.p", {"case-type": 1, "paramNo": p}) for p in _REPORT_ARCHIVE_HTPARAM_NOS],
+        ]
+        m_res: dict[str, Any] = {}
+        for i in range(0, len(m_calls), 45):
+            m_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, m_calls[i : i + 45])))
+
+        hotel_info = m_res.get("hotel", {}) or {}
+        htparams_compact: dict[str, Any] = {}
+        for p in _REPORT_ARCHIVE_HTPARAM_NOS:
+            rows = m_res.get(f"htp_{p}", {}).get("t-htparam", [])
+            if rows:
+                r0 = rows[0]
+                htparams_compact[str(p)] = {
+                    "paramnr": int(r0.get("paramnr") or p),
+                    "bezeichnung": str(r0.get("bezeichnung") or "").strip(),
+                    "fdate": r0.get("fdate"),
+                    "finteger": r0.get("finteger"),
+                    "fdecimal": r0.get("fdecimal"),
+                    "fchar": r0.get("fchar"),
+                    "flogic": r0.get("flogic"),
+                }
+
+        gl_fstypes_compact = [
+            {"nr": int(f.get("nr") or 0), "bezeich": str(f.get("bezeich") or "").strip()}
+            for f in m_res.get("gl_fstype", {}).get("t-gl-fstype", [])
+            if f.get("nr") is not None
+        ]
+        stores_compact = [
+            {"lager-nr": int(m_res[f"lag_{i}"]["t-lager"][0].get("lager-nr") or i), "bezeich": str(m_res[f"lag_{i}"]["t-lager"][0].get("bezeich") or "").strip()}
+            for i in range(1, 21)
+            if m_res.get(f"lag_{i}", {}).get("t-lager")
+        ]
+        suppliers_compact = [
+            {
+                "lief-nr": int(s.get("lief-nr") or 0),
+                "firma": str(s.get("firma") or "").strip(),
+                "anredefirma": str(s.get("anredefirma") or "").strip(),
+                "wohnort": str(s.get("wohnort") or "").strip(),
+                "adresse1": str(s.get("adresse1") or "").strip(),
+                "telefon": str(s.get("telefon") or "").strip(),
+                "namekontakt": str(s.get("namekontakt") or "").strip(),
+            }
+            for s in m_res.get("suppliers", {}).get("t-l-lieferant", [])
+            if str(s.get("firma") or "").strip()
+        ]
+        open_bills_compact = [
+            {
+                "rechnr": int(b.get("rechnr") or 0),
+                "resnr": int(b.get("resnr") or 0),
+                "zinr": str(b.get("zinr") or "").strip(),
+                "name": str(b.get("name") or "").strip(),
+                "bilname": str(b.get("bilname") or "").strip(),
+                "saldo": round(float(b.get("saldo") or 0.0), 2),
+                "gesamtumsatz": round(float(b.get("gesamtumsatz") or 0.0), 2),
+                "datum": str(b.get("datum") or "")[:10] or None,
+                "flag": int(b.get("flag") or 0),
+            }
+            for b in m_res.get("open_bills", {}).get("t-bill", [])
+            if abs(float(b.get("saldo") or 0.0)) >= 0.01
+        ]
+        resplan_12m_compact = _filter_resplan_12m_rows(
+            m_res.get("resplan_12m", {}).get("t-resplan", []),
+            rp_start,
+            rp_end.isoformat(),
+        )
+
+        master_snapshot = {
+            "business_date": bdate,
+            "accounting_close_date": acct_close_date,
+            "hotel_info": {
+                "htl-name": hotel_info.get("htl-name"),
+                "htl-city": hotel_info.get("htl-city"),
+                "htl-adr": hotel_info.get("htl-adr"),
+                "htl-tel": hotel_info.get("htl-tel"),
+                "lic-nr": hotel_info.get("lic-nr"),
+            },
+            "htparams": htparams_compact,
+            "gl_departments": gl_departments_full,
+            "gl_fstypes": gl_fstypes_compact,
+            "stores": stores_compact,
+            "suppliers": suppliers_compact,
+            "fixed_assets": fixed_asset_additions,
+            "open_bills": open_bills_compact,
+            "resplan_12m": resplan_12m_compact,
+            "h_rezept_count": len(m_res.get("h_rezept", {}).get("t-h-rezept", [])),
+            "inventory_articles_count": len(m_res.get("l_artikel", {}).get("t-l-artikel", [])),
+        }
+
+    return {
+        "stream": "report-archive",
+        "source": "VHP Cloud ReadOnly",
+        "readonly_enforced": True,
+        "private_archive_only": True,
+        "business_date": bdate,
+        "accounting_close_date": acct_close_date,
+        "fiscal_year": fiscal_year,
+        "date_from": date_from,
+        "date_to": date_to,
+        "daily_archives": daily_archives,
+        "gl_bs_accounts": gl_bs_accounts,
+        "gl_bs_movements": gl_bs_movements,
+        "covered_movement_months": sorted(covered_movement_months),
+        "gl_vouchers": gl_vouchers,
+        "master_snapshot": master_snapshot,
+        "summary": {
+            "daily_days": len(daily_archives),
+            "coa_count": len(gl_bs_accounts),
+            "bs_movement_rows": len(gl_bs_movements),
+            "voucher_rows": len(gl_vouchers),
+            "has_master": master_snapshot is not None,
+        },
+        "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }

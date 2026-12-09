@@ -643,4 +643,26 @@ describe("buildExecutivePnl", () => {
     expect(partialNov.transparencyNotes.some((n) => n.includes("akhir bulan") && n.includes("OUT To GL"))).toBe(true);
     expect(partialNov.transparencyNotes.some((n) => n.includes("termasuk OUT To GL & JV- INV"))).toBe(false);
   });
+
+  it("membatasi store_transfer pada rentang tanggal terpilih [sliceStart..sliceEnd] dan tidak membocorkan tanggal di luar rentang", () => {
+    const pnl = buildExecutivePnl({
+      start: "2026-11-01",
+      end: "2026-11-10",
+      prevStart: "2026-10-01",
+      prevEnd: "2026-10-10",
+      pnlEntries: [
+        { period_month: "2026-11", entry_date: "2026-11-05", source_kind: "store_transfer", jtype: -1, dept_no: 23, dept_name: "BAR", fs_type: 8, fibukonto: "53023001", account_name: "Transfer DBC", outlet_hint: "dragon_beach_club", amount: 5_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-25", source_kind: "store_transfer", jtype: -1, dept_no: 23, dept_name: "BAR", fs_type: 8, fibukonto: "53023001", account_name: "Transfer DBC Akhir Bulan", outlet_hint: "dragon_beach_club", amount: 12_000_000 },
+      ],
+      monthStatuses: [openNovStatus],
+      dailyRevenue: [{ date: "2026-11-05", outletId: "dragon_beach_club", nettRevenue: 30_000_000, grossRevenue: 36_300_000 }],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    const fnb = pnl.divisions.find((d) => d.id === "fnb")!;
+    const dbc = fnb.outlets.find((o) => o.id === "dragon_beach_club")!;
+    expect(dbc.storeTransferAmount).toBe(5_000_000);
+  });
 });

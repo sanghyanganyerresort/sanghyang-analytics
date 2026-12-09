@@ -107,9 +107,24 @@ vi.mock("@/lib/dashboard/dashboard-data", () => ({
   }),
 }));
 
+const executivePnlMock = vi.hoisted(() => ({
+  totals: { operatingRevenue: 954_571_758, totalOperatingCost: 805_600_000 },
+}));
+
+vi.mock("@/lib/dashboard/executive-pnl-query", () => ({
+  getExecutivePnlData: async (_propertyId: string, startDate: string, endDate: string) => ({
+    startDate,
+    endDate,
+    totals: executivePnlMock.totals,
+  }),
+}));
+
 import DashboardPage from "./page";
 import { DashboardFilterBar } from "@/components/dashboard-filter-bar";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
+import { ExecutivePnlDashboard } from "@/components/dashboard/executive-pnl-dashboard";
+import { ExecutiveVhpPdfButton } from "@/components/dashboard/executive-vhp-pdf-button";
+import { ReportButton } from "@/components/dashboard/report-sheet";
 import { dashboardFilterKey, normalizeDashboardRange } from "@/lib/dashboard/filter-range";
 
 function findElements(
@@ -372,5 +387,70 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     const sheet = reportBtn.props.sheet as { purchases: { total: number | null; notes: string[] } };
     expect(sheet.purchases.total).toBeNull();
     expect(sheet.purchases.notes).toEqual(["Pembelian VHP belum tersedia untuk tanggal 01/12/2026 dst."]);
+  });
+
+  it("menampilkan ExecutiveVhpPdfButton khusus GM/Direksi/Owner (normal & bulan tutup buku) sambil mempertahankan ReportButton untuk akun lain", async () => {
+    dashboardQueryState.mode = "range";
+    dashboardQueryState.startDate = "2026-11-01";
+    dashboardQueryState.endDate = "2026-11-30";
+    dashboardQueryState.data = {
+      meeting: {
+        id: "m-nov",
+        meeting_date: "2026-11-30",
+        period_start: "2026-11-01",
+        period_end: "2026-11-30",
+        total_revenue: 954_571_758,
+        total_purchase: 320_000_000,
+        total_inventory: 0,
+        inventory_filename: "(Belum diunggah)",
+      },
+      outlets: [],
+      suppliers: [],
+      purchaseGroups: [],
+      outletItems: [],
+      previous: null,
+    };
+
+    for (const username of ["gm", "owner", "direksi"]) {
+      authState.user = {
+        id: `u-${username}`,
+        role: "staff",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang Indah Spa Resort",
+        username,
+      };
+      const execTree = await DashboardPage({
+        searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
+      });
+      const [execDash] = findElements(execTree, (el) => el.type === ExecutivePnlDashboard);
+      expect(execDash, username).toBeDefined();
+      const pdfBtns = findElements(execDash.props.headerActions as ReactNode, (el) => el.type === ExecutiveVhpPdfButton);
+      const printBtns = findElements(execDash.props.headerActions as ReactNode, (el) => el.type === ReportButton);
+      expect(pdfBtns, username).toHaveLength(1);
+      expect(pdfBtns[0].props.startDate).toBe("2026-11-01");
+      expect(pdfBtns[0].props.endDate).toBe("2026-11-30");
+      expect(printBtns, username).toHaveLength(0);
+    }
+
+    // Cabang bulan tutup buku tanpa weekly_meetings (!query.data): GM/Direksi tetap mendapat ExecutiveVhpPdfButton
+    dashboardQueryState.data = null;
+    dashboardQueryState.startDate = "2026-10-01";
+    dashboardQueryState.endDate = "2026-10-31";
+    authState.user = {
+      id: "u-direksi",
+      role: "staff",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "direksi",
+    };
+    const closedTree = await DashboardPage({
+      searchParams: Promise.resolve({ mode: "range", startDate: "2026-10-01", endDate: "2026-10-31" }),
+    });
+    const [closedDash] = findElements(closedTree, (el) => el.type === ExecutivePnlDashboard);
+    expect(closedDash).toBeDefined();
+    const closedPdfBtns = findElements(closedDash.props.headerActions as ReactNode, (el) => el.type === ExecutiveVhpPdfButton);
+    expect(closedPdfBtns).toHaveLength(1);
+    expect(closedPdfBtns[0].props.startDate).toBe("2026-10-01");
+    expect(closedPdfBtns[0].props.endDate).toBe("2026-10-31");
   });
 });

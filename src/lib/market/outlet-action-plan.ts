@@ -79,7 +79,7 @@ export function buildInternalOperationalActionItems(sig: InternalOutletSignals |
     const lowRoom = stay.roomTypesByShare.length > 1 ? stay.roomTypesByShare[stay.roomTypesByShare.length - 1] : null;
     items.push({
       factor: "Operasional",
-      finding: `Okupansi VHP ${Math.round(resortOccPct)}% (${stay.nightsObserved} malam${stay.tpkGapPts !== null ? `, selisih ${stay.tpkGapPts >= 0 ? "+" : ""}${Math.round(stay.tpkGapPts)} poin vs TPK BPS` : ""}); segmen OTA ${Math.round(stay.segmentMixPct.ota)}%, Walk-In ${Math.round(stay.segmentMixPct.walkIn)}%, FIT ${Math.round(stay.segmentMixPct.fit)}%${topRoom && lowRoom ? `; terpadat ${topRoom.name}, terendah ${lowRoom.name}` : ""}.`,
+      finding: `Okupansi VHP ${Math.round(resortOccPct)}% (${stay.nightsObserved} malam${stay.occDeltaPts !== null ? `, ${stay.occDeltaPts >= 0 ? "+" : ""}${Math.round(stay.occDeltaPts)} poin vs bulan lalu` : ""}); segmen OTA ${Math.round(stay.segmentMixPct.ota)}%, Walk-In ${Math.round(stay.segmentMixPct.walkIn)}%, FIT ${Math.round(stay.segmentMixPct.fit)}%${topRoom && lowRoom ? `; terpadat ${topRoom.name}, terendah ${lowRoom.name}` : ""}.`,
       action:
         stay.segmentMixPct.ota >= 50
           ? `Kurangi ketergantungan OTA dengan paket reservasi langsung hari biasa (nilai tambah sarapan/Hot Spring Aquamedic) khusus tipe kamar berokupansi rendah${lowRoom ? ` (${lowRoom.name})` : ""}.`

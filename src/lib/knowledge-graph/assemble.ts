@@ -19,6 +19,7 @@ import { byText, newestArticleFirst, newestFirst } from "../market/stable-order"
 import {
   APP_MODULES,
   APP_MODULE_META,
+  type AdsAndBookingsSummary,
   type AppModuleKey,
   type GraphLink,
   type GraphLinkFactor,
@@ -29,6 +30,7 @@ import {
   type NodeKind,
   type OutletPromoImpactSignal,
   type VhpCloudLiveSummary,
+  type VhpPnlNonRupiahSummary,
 } from "./types";
 
 export interface CompetitorInput {
@@ -106,6 +108,60 @@ export interface ArticleInput {
   url: string | null;
   publisher: string;
   publishedAt: Date | null;
+  kind?: string | null;
+  location?: string | null;
+  distanceKm?: number | null;
+  readSummary?: string | null;
+  readNote?: string | null;
+  outlets?: string[];
+}
+
+export interface CompetitorRoomTypesInput {
+  placeId: string;
+  hotelName: string;
+  officialWebsiteUrl: string | null;
+  sourceSummary: string;
+  observedAt: string | null;
+  roomTypes: {
+    name: string;
+    category: string;
+    areaLabel: string;
+    smartTv: boolean | null;
+    bathtub: boolean | null;
+    weekdayPrice: number | null;
+    weekendPrice: number | null;
+    sourceUrl: string;
+    observedAt: string;
+  }[];
+}
+
+export interface CompetitorSocialInput {
+  competitorId: string;
+  platform: "instagram" | "tiktok";
+  handle: string | null;
+  followers: number | null;
+  postsInPeriod: number;
+  postsTotal: number;
+  avgLikes: number | null;
+  avgViews: number | null;
+  avgComments: number | null;
+  erFollowersPct: number | null;
+  latestPostDate: string | null;
+  commentPositive: number;
+  commentNeutral: number;
+  commentNegative: number;
+  topCommentThemes: string[];
+}
+
+export interface OwnSocialExtraMetrics {
+  avgLikes: number | null;
+  avgViews: number | null;
+  avgComments: number | null;
+  erFollowersPct: number | null;
+  commentPositive: number;
+  commentNeutral: number;
+  commentNegative: number;
+  topThemes: string[];
 }
 
 export interface FactInput {
@@ -198,7 +254,8 @@ export interface GraphInput {
   promos: PromoInput[];
   reviews: ReviewInput[];
   articles: ArticleInput[];
-  tpk: { percent: number; period: string; sourceTitle: string; sourceUrl: string } | null;
+  /** @deprecated TPK BPS Banten sudah dihapus; dipertahankan opsional untuk kompatibilitas pemanggil uji. */
+  tpk?: { percent: number; period: string; sourceTitle: string; sourceUrl: string } | null;
   marketSize: ResortMarketSize;
   ratesCapturedAt: string;
   /** @deprecated Tidak lagi dipakai membangun simpul pasif statistik:omset:*; digantikan internalSignals VHP. */
@@ -215,8 +272,14 @@ export interface GraphInput {
   socialAccounts?: { platform: string; label: string; url: string; owner: string; outlets: string[] }[];
   socialPosts?: { account: string; url: string; postedAt: string; postType: string; caption: string; likes: number | null; platform?: string }[];
   socialFollowers?: Record<string, { followers: number }>;
+  /** Metrik tambahan akun resmi Sanghyang (tayangan rata-rata, ER%, sentimen komentar). */
+  ownSocialExtras?: Record<string, OwnSocialExtraMetrics>;
+  /** Performa media sosial & sentimen komentar kompetitor (IG & TikTok). */
+  competitorSocial?: CompetitorSocialInput[];
   /** Tipe kamar resmi Sanghyang Resort. */
   officialRoomTypes?: OfficialRoomTypeInput[];
+  /** Tipe kamar & luas hotel kompetitor terverifikasi (situs resmi + OTA). */
+  competitorRoomTypes?: CompetitorRoomTypesInput[];
   /** Perbandingan tarif termasuk vs tanpa sarapan (terhubung ke /direksi). */
   breakfastRates?: BreakfastRateSummaryInput[];
   /** Ringkasan evaluasi paritas sarapan direksi (`/direksi`). */
@@ -233,6 +296,10 @@ export interface GraphInput {
   outletPromoSignals?: OutletPromoImpactSignal[];
   /** Status aliran otomatis VHP Cloud real-time & okupansi bebas PII. */
   vhpCloudSync?: VhpCloudLiveSummary | null;
+  /** Ringkasan P&L VHP bebas rupiah (margin %, porsi divisi %, status tutup buku). */
+  pnlSummary?: VhpPnlNonRupiahSummary | null;
+  /** Ringkasan iklan TikTok Ads & reservasi WhatsApp bebas rupiah. */
+  adsAndBookings?: AdsAndBookingsSummary | null;
   /** Waktu pembacaan dataset gaya visual & menu resmi (menghindari tanggal statis). */
   visualObservedAt?: string | null;
   officialMenuObservedAt?: string | null;
@@ -247,8 +314,8 @@ function containsWord(text: string, word: string): boolean {
   }
   return false;
 }
-const juta = (n: number) => (n >= 1e9 ? `Rp ${(n / 1e9).toLocaleString("id-ID", { maximumFractionDigits: 2 })} M` : `Rp ${(n / 1e6).toLocaleString("id-ID", { maximumFractionDigits: 1 })} Jt`);
 const monthLabel = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString("id-ID", { month: "long", year: "numeric", timeZone: "UTC" });
+const fmtPct = (v: number) => `${v.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%`;
 const slug = (text: string) => fold(text).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const clampScore = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
@@ -273,27 +340,31 @@ const dayLabel = (d: Date) => d.toLocaleDateString("id-ID", { day: "numeric", mo
 const money = (amount: number, currency: string) => `${currency === "IDR" ? "Rp" : currency} ${amount.toLocaleString("id-ID")}`;
 
 const DISPROVEN_FACILITY = /belerang|sulfur|vulkanik|onsen|40 ?(°|derajat)|(?<![×x] ?)24 jam|belasan hektar|\d+\+? hektar|pasir (pantai )?putih|infinity pool party|tanpa (bebatuan )?karang|bebas karang/i;
+const AI_AND_TOOL_PAREN = /\(\s*(?:dibaca|hasil|saran|laporan|menurut|sumber(?:\s+foto\s+menu)?\s+dibaca|sumber)?\s*(?:oleh\s+)?(?:gemini\s+[\d.]+(?:\s+flash[- ]lite)?|gemini|flash[- ]lite|flash\s+lite|claude|openai|chatgpt|gpt-?[\d\w]*|llm|crawl4ai|playwright)[^)]*\)/gi;
 const AI_AND_TOOL_LEAK = /\b(gemini\s+[\d.]+(?:\s+flash[- ]lite)?|gemini|flash[- ]lite|flash\s+lite|claude|openai|chatgpt|gpt-?[\d\w]*|llm|crawl4ai|playwright)\b/gi;
 
 function sanitizeVisibleText(raw: string): string {
-  return raw
-    .replace(/\(\s*(?:crawl|diperiksa)\s+Crawl4AI\s*,?\s*/gi, "(terakhir diperiksa ")
-    .replace(/\bdiperiksa\s+Crawl4AI\b/gi, "terakhir diperiksa")
-    .replace(/\bcrawl\s+Crawl4AI\b/gi, "terakhir diperiksa")
-    .replace(AI_AND_TOOL_LEAK, "")
-    .replace(/\bRegistri\s+pesaing\b/g, "Daftar kompetitor")
-    .replace(/\bregistri\s+pesaing\b/g, "daftar kompetitor")
-    .replace(/\bRegistri\s+pembanding\b/g, "Daftar kompetitor")
-    .replace(/\bregistri\s+pembanding\b/g, "daftar kompetitor")
-    .replace(/\bRegistri\b/g, "Daftar kompetitor")
-    .replace(/\bregistri\b/g, "daftar kompetitor")
-    .replace(/\bSitus resmi pesaing\b/g, "Situs resmi kompetitor")
-    .replace(/\bPesaing\b/g, "Kompetitor")
-    .replace(/\bpesaing\b/g, "kompetitor")
-    .replace(/\bhalaman\s+Untuk\s+Direksi\b/gi, "Insight Pasar · Harga")
-    .replace(/\bUntuk\s+Direksi\b/gi, "Evaluasi Harga")
-    .replace(/\s*\(\s*Direksi\s*\)/gi, "")
-    .replace(/\(\s*,?\s*\)/g, "")
+  return humanizeDashes(
+    raw
+      .replace(/\(\s*(?:crawl|diperiksa)\s+Crawl4AI\s*,?\s*/gi, "(terakhir diperiksa ")
+      .replace(/\bdiperiksa\s+Crawl4AI\b/gi, "terakhir diperiksa")
+      .replace(/\bcrawl\s+Crawl4AI\b/gi, "terakhir diperiksa")
+      .replace(AI_AND_TOOL_PAREN, "")
+      .replace(AI_AND_TOOL_LEAK, "")
+      .replace(/\bRegistri\s+pesaing\b/g, "Daftar kompetitor")
+      .replace(/\bregistri\s+pesaing\b/g, "daftar kompetitor")
+      .replace(/\bRegistri\s+pembanding\b/g, "Daftar kompetitor")
+      .replace(/\bregistri\s+pembanding\b/g, "daftar kompetitor")
+      .replace(/\bRegistri\b/g, "Daftar kompetitor")
+      .replace(/\bregistri\b/g, "daftar kompetitor")
+      .replace(/\bSitus resmi pesaing\b/g, "Situs resmi kompetitor")
+      .replace(/\bPesaing\b/g, "Kompetitor")
+      .replace(/\bpesaing\b/g, "kompetitor")
+      .replace(/\bhalaman\s+Untuk\s+Direksi\b/gi, "Insight Pasar · Harga")
+      .replace(/\bUntuk\s+Direksi\b/gi, "Evaluasi Harga")
+      .replace(/\s*\(\s*Direksi\s*\)/gi, "")
+      .replace(/\(\s*,?\s*\)/g, ""),
+  )
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -497,7 +568,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
           rt.bathtub !== null ? `Bathtub: ${rt.bathtub ? "Ada" : "Tidak"}` : "Bathtub: belum tercatat",
           ...(rt.weekdayPrice !== null || rt.weekendPrice !== null
             ? [
-                `Tarif: ${rt.weekdayPrice !== null ? money(rt.weekdayPrice, "IDR") : "—"} (biasa) / ${rt.weekendPrice !== null ? money(rt.weekendPrice, "IDR") : "—"} (akhir pekan)${rt.otaName ? ` via ${rt.otaName}` : ""}`,
+                `Tarif: ${rt.weekdayPrice !== null ? money(rt.weekdayPrice, "IDR") : "-"} (biasa) / ${rt.weekendPrice !== null ? money(rt.weekendPrice, "IDR") : "-" } (akhir pekan)${rt.otaName ? ` via ${rt.otaName}` : ""}`,
               ]
             : []),
           ...(rt.breakfastLabel ? [`Sarapan: ${rt.breakfastLabel}`] : []),
@@ -526,6 +597,17 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         modules: ["direksi", "market-intelligence"],
       });
     }
+  }
+
+  // Pre-agregasi sentimen ulasan per competitorId (dipakai di simpul outlet Sanghyang & kompetitor)
+  const reviewSentimentByComp = new Map<string, { total: number; pos: number; neu: number; neg: number }>();
+  for (const r of input.reviews) {
+    const cur = reviewSentimentByComp.get(r.competitorId) ?? { total: 0, pos: 0, neu: 0, neg: 0 };
+    cur.total++;
+    if (r.sentiment === "positive") cur.pos++;
+    else if (r.sentiment === "negative") cur.neg++;
+    else cur.neu++;
+    reviewSentimentByComp.set(r.competitorId, cur);
   }
 
   // 3. Kompetitor dengan bobot relevansi holistik
@@ -561,6 +643,12 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     // Bobot tampilan relasi tanpa skor mesin = ambang peran di mesin yang sama (inti >= 70, acuan >= 55).
     const roleFloor = kind === "pesaing" ? HOLISTIC_SCORE_THRESHOLDS.core : HOLISTIC_SCORE_THRESHOLDS.benchmark;
 
+    const revStats = reviewSentimentByComp.get(c.id);
+    const revSummary =
+      revStats && revStats.total > 0
+        ? `Sentimen ulasan tersimpan (${revStats.total}): ${revStats.pos} positif (${Math.round((revStats.pos / revStats.total) * 100)}%), ${revStats.neu} netral, ${revStats.neg} negatif`
+        : null;
+
     const facts = [
       c.category ? `Kategori ${c.category}` : null,
       c.starRating ? `Bintang ${c.starRating}` : null,
@@ -568,6 +656,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       tracked && bestHolistic ? `Skor relevansi holistik: ${bestHolistic.score}/100` : null,
       tracked && bestHolistic?.summary ? bestHolistic.summary : null,
       tracked || c.rating !== null ? ratingFact(c) : null,
+      tracked && revSummary ? revSummary : null,
       tracked && c.mapsUrl && !ownListing(c) && !ratedOnMaps(c)
         ? "Belum punya listing Google Maps sendiri; tautan utamanya adalah listing hotel induk"
         : null,
@@ -634,6 +723,47 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     const parent = c.parentId ? `tempat:${c.parentId}` : null;
     if (parent && nodes.has(venue) && nodes.has(parent)) {
       link(venue, parent, "berada di dalam", { weight: 88, modules: ["market-intelligence", "galeri-kompetitor"] });
+    }
+  }
+
+  // 2b. Tipe Kamar & Luas Hotel Kompetitor (situs resmi + OTA)
+  if (input.competitorRoomTypes?.length) {
+    const compByPlace = new Map(input.competitors.filter((c) => c.placeId).map((c) => [c.placeId as string, c]));
+    for (const entry of input.competitorRoomTypes) {
+      if (!entry.roomTypes.length) continue;
+      const comp = compByPlace.get(entry.placeId) ?? input.competitors.find((c) => slug(c.name) === slug(entry.hotelName));
+      const holder = comp ? holderByCompetitorId.get(comp.id) : undefined;
+      if (!comp || !holder || !nodes.has(holder)) continue;
+      const roomLines = entry.roomTypes.slice(0, 8).map((rt) => {
+        const specs = [
+          rt.areaLabel !== "Belum ada data" ? rt.areaLabel : null,
+          rt.smartTv !== null ? (rt.smartTv ? "Smart TV" : "TV Biasa") : null,
+          rt.bathtub !== null ? (rt.bathtub ? "Bathtub" : null) : null,
+          rt.weekdayPrice !== null || rt.weekendPrice !== null
+            ? `${rt.weekdayPrice !== null ? money(rt.weekdayPrice, "IDR") : "-"} (biasa) / ${rt.weekendPrice !== null ? money(rt.weekendPrice, "IDR") : "-"} (akhir pekan)`
+            : null,
+        ].filter(Boolean);
+        return `${rt.name} (${rt.category})${specs.length ? `: ${specs.join(", ")}` : ""}`;
+      });
+      const crid = add({
+        id: `kamar:tempat:${comp.id}`,
+        kind: "kamar",
+        label: `Tipe Kamar ${entry.hotelName} (${entry.roomTypes.length} tipe)`,
+        detail: [
+          ...(entry.sourceSummary ? [sanitizeVisibleText(entry.sourceSummary)] : []),
+          ...roomLines,
+        ],
+        sources: [{ label: entry.officialWebsiteUrl ? "Situs resmi & OTA" : "OTA Google Hotels", url: entry.officialWebsiteUrl ?? entry.roomTypes[0]?.sourceUrl ?? null }],
+        observedAt: entry.observedAt && /^\d{4}-\d{2}-\d{2}/.test(entry.observedAt) ? `${entry.observedAt.slice(0, 10)}T00:00:00.000Z` : input.now.toISOString(),
+        outlets: nodes.get(holder)?.outlets ?? ["resort"],
+        weight: 3.1,
+        modules: ["direksi", "market-intelligence"],
+        href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
+      });
+      link(holder, crid, "spesifikasi tipe kamar", {
+        weight: clampScore(60 + Math.min(35, entry.roomTypes.length * 4)),
+        modules: ["direksi", "market-intelligence"],
+      });
     }
   }
 
@@ -775,6 +905,18 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
   }
 
   // 6. Ulasan tamu & tema sentimen (Google Maps, OTA, Media Sosial)
+  const reviewHoldersFor = (r: ReviewInput): string[] => {
+    const baseHolder = holderByCompetitorId.get(r.competitorId);
+    if (!baseHolder) return [];
+    if (baseHolder === ownLodging) {
+      const tagged = r.themes
+        .filter((t) => ownKeys.has(t) && nodes.has(`outlet:${t}`))
+        .map((t) => `outlet:${t}`);
+      if (tagged.length > 0) return [...new Set(tagged)];
+    }
+    return [baseHolder];
+  };
+
   interface ThemeStat {
     total: number;
     positive: number;
@@ -784,27 +926,38 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     holders: Map<string, { n: number; pos: number; neg: number }>;
   }
   const themeStats = new Map<string, ThemeStat>();
+  const ownReviewSentimentByOutlet = new Map<string, { total: number; pos: number; neu: number; neg: number }>();
   for (const r of input.reviews) {
-    const holder = holderByCompetitorId.get(r.competitorId);
-    if (!holder) continue;
-    for (const theme of visibleThemes(r.themes).filter((t) => !ownKeys.has(t))) {
-      const t: ThemeStat = themeStats.get(theme) ?? { total: 0, positive: 0, negative: 0, sources: [], observedAt: r.capturedAt, holders: new Map() };
-      const h = t.holders.get(holder) ?? { n: 0, pos: 0, neg: 0 };
-      h.n++;
-      t.total++;
-      if (r.sentiment === "positive") {
-        h.pos++;
-        t.positive++;
-      } else if (r.sentiment === "negative") {
-        h.neg++;
-        t.negative++;
+    const holders = reviewHoldersFor(r);
+    if (!holders.length) continue;
+    for (const holder of holders) {
+      if (holder.startsWith("outlet:")) {
+        const os = ownReviewSentimentByOutlet.get(holder) ?? { total: 0, pos: 0, neu: 0, neg: 0 };
+        os.total++;
+        if (r.sentiment === "positive") os.pos++;
+        else if (r.sentiment === "negative") os.neg++;
+        else os.neu++;
+        ownReviewSentimentByOutlet.set(holder, os);
       }
-      if (t.sources.length < 3 && !t.sources.some((s) => s.url === r.sourceUrl)) {
-        t.sources.push({ label: `Ulasan ${r.source}`, url: r.sourceUrl });
+      for (const theme of visibleThemes(r.themes).filter((t) => !ownKeys.has(t))) {
+        const t: ThemeStat = themeStats.get(theme) ?? { total: 0, positive: 0, negative: 0, sources: [], observedAt: r.capturedAt, holders: new Map() };
+        const h = t.holders.get(holder) ?? { n: 0, pos: 0, neg: 0 };
+        h.n++;
+        t.total++;
+        if (r.sentiment === "positive") {
+          h.pos++;
+          t.positive++;
+        } else if (r.sentiment === "negative") {
+          h.neg++;
+          t.negative++;
+        }
+        if (t.sources.length < 3 && !t.sources.some((s) => s.url === r.sourceUrl)) {
+          t.sources.push({ label: `Ulasan ${r.source}`, url: r.sourceUrl });
+        }
+        if (r.capturedAt > t.observedAt) t.observedAt = r.capturedAt;
+        t.holders.set(holder, h);
+        themeStats.set(theme, t);
       }
-      if (r.capturedAt > t.observedAt) t.observedAt = r.capturedAt;
-      t.holders.set(holder, h);
-      themeStats.set(theme, t);
     }
   }
   for (const [theme, t] of themeStats) {
@@ -836,29 +989,56 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     }
   }
 
+  // Lengkapi detail sentimen ulasan langsung pada simpul outlet Sanghyang (mengikuti penandaan outlet pada tema ulasan)
+  for (const own of input.ownOutlets) {
+    const outletId = `outlet:${own.outletKey}`;
+    const row = input.competitors.find((c) => c.name === own.competitorName);
+    const outletNode = nodes.get(outletId);
+    const stats = ownReviewSentimentByOutlet.get(outletId) ?? (row ? reviewSentimentByComp.get(row.id) : undefined);
+    if (outletNode && stats && stats.total > 0) {
+      outletNode.detail.push(
+        `Sentimen ulasan tersimpan (${stats.total}): ${stats.pos} positif (${Math.round((stats.pos / stats.total) * 100)}%), ${stats.neu} netral, ${stats.neg} negatif`,
+      );
+    }
+  }
+
   // 7. Sinyal Berita Kawasan (/dashboard & /market-intelligence)
   for (const a of input.articles) {
     if (!a.url) continue;
     const title = fold(a.title);
     const matched = tokens.filter((t) => t.words.some((w) => containsWord(title, w))).map((t) => t.nodeId);
-    const outlets = [...new Set(matched.flatMap((m) => nodes.get(m)?.outlets ?? []))];
+    const classifiedOutlets = (a.outlets ?? []).filter((o) => ownKeys.has(o));
+    const outlets = [...new Set([...classifiedOutlets, ...matched.flatMap((m) => nodes.get(m)?.outlets ?? [])])];
+    const details = [
+      a.publishedAt ? `Terbit ${a.publishedAt.toISOString().slice(0, 10)}` : "Tanggal terbit tidak tercantum",
+      ...(a.kind ? [`Jenis berita: ${a.kind}`] : []),
+      ...(a.location ? [`Lokasi: ${a.location}${a.distanceKm !== null && a.distanceKm !== undefined ? ` (${Math.round(a.distanceKm)} km)` : ""}`] : []),
+      ...(a.readSummary ? [sanitizeVisibleText(a.readSummary)] : []),
+      ...(a.readNote ? [`Kaitan outlet: ${sanitizeVisibleText(a.readNote)}`] : []),
+    ];
     const id = add({
       id: `berita:${a.id}`,
       kind: "berita",
       label: withoutPublisher(a.title),
-      detail: [a.publishedAt ? `Terbit ${a.publishedAt.toISOString().slice(0, 10)}` : "Tanggal terbit tidak tercantum"],
+      detail: details,
       sources: [{ label: a.publisher, url: a.url }],
       observedAt: a.publishedAt?.toISOString() ?? null,
       outlets,
-      weight: matched.length ? 2.2 : 1.6,
+      weight: matched.length || classifiedOutlets.length ? 2.4 : 1.6,
       modules: ["dashboard", "market-intelligence"],
       href: "/laporan-resort",
     });
+    for (const oKey of classifiedOutlets) {
+      const oNode = `outlet:${oKey}`;
+      if (nodes.has(oNode) && !matched.includes(oNode)) {
+        link(id, oNode, "relevan untuk outlet", { weight: 80, modules: ["dashboard", "market-intelligence"] });
+      }
+    }
     if (matched.length) {
       for (const m of matched) {
         link(id, m, "menyebut", { weight: 78, modules: ["dashboard", "market-intelligence"] });
       }
-    } else {
+    } else if (classifiedOutlets.length === 0) {
       link(id, area, "tentang kawasan", { weight: 52, modules: ["dashboard", "market-intelligence"] });
     }
     link(id, platform("Google News", ["dashboard", "market-intelligence"]), "ditemukan lewat", {
@@ -867,70 +1047,12 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     });
   }
 
-  // 8. Statistik Makro Pasar (BPS TPK + Market Cap)
-  if (input.tpk) {
-    const tpk = add({
-      id: "statistik:tpk",
-      kind: "statistik",
-      label: `TPK hotel bintang Banten ${input.tpk.percent.toLocaleString("id-ID")}% (${monthLabel(input.tpk.period)})`,
-      detail: [input.tpk.sourceTitle],
-      sources: [{ label: "Rilis BPS Banten", url: input.tpk.sourceUrl }],
-      observedAt: `${input.tpk.period}-01T00:00:00.000Z`,
-      outlets: ["resort"],
-      weight: 6,
-      modules: ["dashboard", "direksi", "market-intelligence"],
-      href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
-    });
-    link(tpk, platform("BPS", ["dashboard", "direksi"]), "dirilis oleh", { weight: 95, modules: ["dashboard", "direksi"] });
-    const ms = input.marketSize;
-    if (ms.marketCapMonthly !== null) {
-      const cap = add({
-        id: "statistik:market-cap",
-        kind: "statistik",
-        label: `Market Cap kamar resort ${juta(ms.marketCapMonthly)}/bln`,
-        detail: [`Kamar × ${ms.daysPerMonth} hari × TPK × tarif OTA terbobot, perkiraan kasar`, `Tarif Google Travel terakhir diperiksa ${input.ratesCapturedAt}`],
-        sources: [
-          { label: "Rilis BPS Banten", url: input.tpk.sourceUrl },
-          { label: `Tarif OTA Google Travel (${input.ratesCapturedAt})`, url: null },
-        ],
-        observedAt: input.now.toISOString(),
-        outlets: ["resort"],
-        weight: 7,
-        modules: ["dashboard", "direksi", "market-intelligence"],
-        href: "/marketing?bagian=insight-pasar&lihat=harga&outlet=resort",
-      });
-      link(tpk, cap, "dipakai menghitung", { weight: 90, modules: ["dashboard", "direksi"] });
-      link(cap, platform("Google Travel", ["direksi", "market-intelligence"]), "tarif dibaca dari", {
-        weight: 85,
-        modules: ["direksi", "market-intelligence"],
-      });
-      const share = ms.sanghyang.actual?.share ?? ms.sanghyang.estimatedShare;
-      if (nodes.has("outlet:resort")) {
-        link(cap, "outlet:resort", share === null ? "pangsa belum ada data" : `pangsa ${share.toLocaleString("id-ID")}%`, {
-          weight: 88,
-          modules: ["dashboard", "direksi"],
-        });
-      }
-      for (const row of ms.rows) {
-        if (row.role === "sanghyang" || row.estimatedMonthlyRevenue === null) continue;
-        const holder = input.competitors.find((c) => c.placeId === row.hotelId && c.active);
-        const holderId = holder ? holderByCompetitorId.get(holder.id) : undefined;
-        if (holderId) {
-          link(
-            cap,
-            holderId,
-            `${juta(row.estimatedMonthlyRevenue)}/bln${row.share === null ? ", acuan" : `, pangsa ${row.share.toLocaleString("id-ID")}%`}`,
-            { weight: row.share !== null ? clampScore(40 + row.share * 2) : 45, modules: ["direksi", "market-intelligence"] },
-          );
-        }
-      }
-    }
-  }
+  // 8. (TPK BPS Banten & Market Cap berbasis BPS telah dihapus permanen sesuai keputusan pemilik.)
 
   // 9. Strategi, Evaluasi Harga, Target Bulanan, Potret & Sinyal Operasional VHP
   if (input.roomCorridors?.length && nodes.has("outlet:resort")) {
     const corridorDetails = input.roomCorridors.map((c) => {
-      const wd = c.weekdayFloor !== null ? `Lantai P25 hari biasa ${money(c.weekdayFloor, "IDR")} (median ${c.weekdayMedian ? money(c.weekdayMedian, "IDR") : "—"})` : "Koridor hari biasa belum cukup sampel";
+      const wd = c.weekdayFloor !== null ? `Lantai P25 hari biasa ${money(c.weekdayFloor, "IDR")} (median ${c.weekdayMedian ? money(c.weekdayMedian, "IDR") : "-"})` : "Koridor hari biasa belum cukup sampel";
       const we = c.weekendFloor !== null ? `akhir pekan ${money(c.weekendFloor, "IDR")}` : "";
       return `${c.room}: ${wd}${we ? `, ${we}` : ""}`;
     });
@@ -1017,7 +1139,6 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
 
   // 9b. Sinyal Operasional Internal VHP (5 keluarga simpul terabstraksi, 0 nominal rupiah)
   if (input.internalSignals) {
-    const fmtPct = (v: number) => `${v.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%`;
     const statusText = (s: "tercapai" | "on_track" | "tertinggal") =>
       s === "tercapai" ? "Tercapai" : s === "on_track" ? "Sesuai laju" : "Perlu percepatan";
     const vhpPlatform = platform("Operasional VHP", ["operasional", "omset-strategi", "dashboard"]);
@@ -1100,11 +1221,6 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
             `Perubahan OCC MoM: ${stay.occDeltaPts >= 0 ? "+" : ""}${stay.occDeltaPts.toLocaleString("id-ID")} poin (sebelumnya ${fmtPct(stay.prevOccPct)})`,
           );
         }
-        if (stay.tpkGapPts !== null) {
-          details.push(
-            `Selisih OCC vs TPK BPS Banten: ${stay.tpkGapPts >= 0 ? "+" : ""}${stay.tpkGapPts.toLocaleString("id-ID")} poin`,
-          );
-        }
         details.push(
           `Komposisi segmen: OTA ${fmtPct(stay.segmentMixPct.ota)}, Walk-In ${fmtPct(stay.segmentMixPct.walkIn)}, FIT ${fmtPct(stay.segmentMixPct.fit)}, Korporat ${fmtPct(stay.segmentMixPct.corp)}`,
         );
@@ -1119,9 +1235,9 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
           );
         }
 
-        const tpkGapAbs = stay.tpkGapPts !== null ? Math.min(40, Math.abs(stay.tpkGapPts)) : 15;
+        const occDeltaAbs = stay.occDeltaPts !== null ? Math.min(40, Math.abs(stay.occDeltaPts)) : 15;
         const otaWeight = Math.min(100, stay.segmentMixPct.ota);
-        const occEdgeWeight = clampScore(60 + tpkGapAbs * 0.7 + otaWeight * 0.2);
+        const occEdgeWeight = clampScore(60 + occDeltaAbs * 0.7 + otaWeight * 0.2);
         const oid = add({
           id: "operasional:okupansi:resort",
           kind: "operasional",
@@ -1137,17 +1253,11 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         link("outlet:resort", oid, "okupansi & segmen kamar", {
           weight: occEdgeWeight,
           factors: [
-            { key: "selisih_tpk", label: "Selisih OCC vs TPK BPS", score: clampScore(50 + tpkGapAbs), weight: 0.55 },
+            { key: "perubahan_occ_mom", label: "Perubahan OCC vs bulan lalu", score: clampScore(50 + occDeltaAbs), weight: 0.55 },
             { key: "ketergantungan_ota", label: "Porsi segmen OTA", score: clampScore(otaWeight), weight: 0.45 },
           ],
           modules: ["operasional", "direksi", "omset-strategi"],
         });
-        if (nodes.has("statistik:tpk")) {
-          link(oid, "statistik:tpk", "dibandingkan dengan TPK BPS", {
-            weight: 85,
-            modules: ["operasional", "direksi", "dashboard"],
-          });
-        }
         link(oid, vhpPlatform, "diolah dari", { weight: 88, modules: ["operasional", "direksi"] });
       }
 
@@ -1828,8 +1938,17 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
         (a) => a.outlets.includes(own.outletKey) && (a.platform === "instagram" || a.platform === "tiktok" || a.platform === "facebook"),
       );
       if (!accounts.length) continue;
-      const usernames = accounts.map((a) => a.label.replace(/^@/, "").toLowerCase());
-      const posts = (input.socialPosts ?? []).filter((p) => usernames.some((u) => p.account.toLowerCase().includes(u)));
+      const accountPairs = accounts.map((a) => ({
+        platform: a.platform,
+        handle: a.label.replace(/^@/, "").toLowerCase(),
+      }));
+      const posts = (input.socialPosts ?? []).filter((p) => {
+        const postPlatform =
+          p.platform ??
+          (p.url.includes("tiktok.com") ? "tiktok" : p.url.includes("facebook.com") ? "facebook" : "instagram");
+        const postAcc = p.account.replace(/^@/, "").toLowerCase();
+        return accountPairs.some((ap) => ap.platform === postPlatform && postAcc === ap.handle);
+      });
       let totalLikes = 0;
       for (const p of posts) if (p.likes) totalLikes += p.likes;
       const latestPostDay = posts.reduce<string | null>((best, p) => (!best || p.postedAt > best ? p.postedAt : best), null);
@@ -1843,12 +1962,24 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       }
       const hasIg = accounts.some((a) => a.platform === "instagram");
       const hasTt = accounts.some((a) => a.platform === "tiktok");
+      const extra = input.ownSocialExtras?.[own.outletKey];
       const details: string[] = [
         `Akun resmi: ${accounts.map((a) => `${a.label} (${a.platform === "tiktok" ? "TikTok" : a.platform === "facebook" ? "Facebook" : "Instagram"})`).join(", ")}`,
         totalFollowers > 0 ? `${totalFollowers.toLocaleString("id-ID")} total pengikut` : "Pengikut belum terbaca",
         posts.length > 0 ? `${posts.length} postingan resmi tercatat` : "Belum ada postingan baru",
       ];
       if (totalLikes > 0) details.push(`${totalLikes.toLocaleString("id-ID")} total suka`);
+      if (extra) {
+        if (extra.avgViews !== null) details.push(`Rata-rata tayangan per konten: ${Math.round(extra.avgViews).toLocaleString("id-ID")}`);
+        if (extra.avgLikes !== null) details.push(`Rata-rata suka per konten: ${extra.avgLikes.toLocaleString("id-ID", { maximumFractionDigits: 1 })}`);
+        if (extra.erFollowersPct !== null) details.push(`Engagement rate vs pengikut: ${extra.erFollowersPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%`);
+        const totalComments = extra.commentPositive + extra.commentNeutral + extra.commentNegative;
+        if (totalComments > 0) {
+          details.push(
+            `Komentar audiens (${totalComments}): ${extra.commentPositive} positif, ${extra.commentNeutral} netral, ${extra.commentNegative} negatif${extra.topThemes.length ? ` (topik: ${extra.topThemes.slice(0, 3).join(", ")})` : ""}`,
+          );
+        }
+      }
       const sources: GraphSource[] = accounts.map((a) => ({
         label: a.platform === "tiktok" ? "TikTok resmi" : a.platform === "facebook" ? "Facebook resmi" : "Instagram resmi",
         url: a.url,
@@ -1885,6 +2016,76 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       if (hasTt) {
         link(sid, platform("TikTok", ["marketing-sosmed", "market-intelligence"]), "dipantau di", {
           weight: 78,
+          modules: ["marketing-sosmed"],
+        });
+      }
+    }
+  }
+
+  // 13b. Simpul Media Sosial Kompetitor (Perbandingan Instagram & TikTok + Sentimen Komentar)
+  if (input.competitorSocial?.length) {
+    const socialByComp = new Map<string, CompetitorSocialInput[]>();
+    for (const s of input.competitorSocial) {
+      socialByComp.set(s.competitorId, [...(socialByComp.get(s.competitorId) ?? []), s]);
+    }
+    for (const [compId, items] of socialByComp) {
+      const holder = holderByCompetitorId.get(compId);
+      if (!holder || !nodes.has(holder)) continue;
+      const details: string[] = [];
+      let totalWeightScore = 0;
+      let latestPost: string | null = null;
+      const sources: GraphSource[] = [];
+      for (const item of items) {
+        const platLabel = item.platform === "tiktok" ? "TikTok" : "Instagram";
+        const parts = [
+          item.handle ? `@${item.handle}` : "Akun terpantau",
+          item.followers !== null ? `${item.followers.toLocaleString("id-ID")} pengikut` : null,
+          `${item.postsInPeriod} konten periode ini (${item.postsTotal} arsip)`,
+          item.avgLikes !== null ? `rata-rata ${item.avgLikes.toLocaleString("id-ID", { maximumFractionDigits: 1 })} suka` : null,
+          item.avgViews !== null ? `${Math.round(item.avgViews).toLocaleString("id-ID")} tayangan` : null,
+          item.erFollowersPct !== null ? `ER ${item.erFollowersPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%` : null,
+        ].filter(Boolean);
+        details.push(`${platLabel}: ${parts.join(", ")}`);
+        if (item.latestPostDate && (!latestPost || item.latestPostDate > latestPost)) latestPost = item.latestPostDate;
+        totalWeightScore = Math.max(
+          totalWeightScore,
+          clampScore(40 + Math.min(40, item.postsInPeriod * 5 + item.postsTotal * 0.5) + (item.followers ? 20 : 0)),
+        );
+        if (item.handle) {
+          sources.push({
+            label: `${platLabel} kompetitor`,
+            url: item.platform === "tiktok" ? `https://www.tiktok.com/@${item.handle}` : `https://www.instagram.com/${item.handle}/`,
+          });
+        }
+      }
+      const commentSample = items.find((i) => i.commentPositive + i.commentNeutral + i.commentNegative > 0);
+      if (commentSample) {
+        const tot = commentSample.commentPositive + commentSample.commentNeutral + commentSample.commentNegative;
+        details.push(
+          `Komentar sosmed (${tot}): ${commentSample.commentPositive} positif, ${commentSample.commentNeutral} netral, ${commentSample.commentNegative} negatif${commentSample.topCommentThemes.length ? ` (tema: ${commentSample.topCommentThemes.slice(0, 3).join(", ")})` : ""}`,
+        );
+      }
+      if (!details.length) continue;
+      const holderOutlets = nodes.get(holder)?.outlets ?? [];
+      const csid = add({
+        id: `sosmed:${holder}`,
+        kind: "sosmed",
+        label: `Sosmed ${placeName.get(holder) ?? nodes.get(holder)?.label}`,
+        detail: details,
+        sources: sources.length ? sources : [{ label: "Media sosial kompetitor", url: null }],
+        observedAt: latestPost ? `${latestPost}T00:00:00.000Z` : null,
+        outlets: holderOutlets,
+        weight: 2.9,
+        modules: ["marketing-sosmed", "market-intelligence"],
+        href: holderOutlets[0] ? `/marketing?bagian=media-sosial&lihat=${holderOutlets[0]}` : "/marketing?bagian=media-sosial",
+      });
+      link(holder, csid, "performa media sosial", {
+        weight: totalWeightScore || 60,
+        modules: ["marketing-sosmed", "market-intelligence"],
+      });
+      for (const item of items) {
+        link(csid, platform(item.platform === "tiktok" ? "TikTok" : "Instagram", ["marketing-sosmed", "market-intelligence"]), "dipantau di", {
+          weight: 74,
           modules: ["marketing-sosmed"],
         });
       }
@@ -2083,17 +2284,45 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     }
   }
 
-  // 14b. Simpul Aliran VHP Cloud Real-Time (kesegaran Night Audit & okupansi bebas PII, 0 nominal rupiah)
+  // 14b. Simpul Aliran VHP Cloud Real-Time (seluruh 8 stream, HK room status, arsip laporan, bebas PII & 0 nominal rupiah)
   if (input.vhpCloudSync && nodes.has("outlet:resort")) {
     const sync = input.vhpCloudSync;
     const occ = sync.occupancySummary;
+    const hk = sync.hkStatusCounts;
+    const arch = sync.reportArchiveSummary;
     const syncDetails: string[] = [
       `Status aliran otomatis VHP Cloud baca-saja: ${sync.status === "ok" ? "aktif normal" : sync.status === "partial" ? "aktif dengan catatan" : "gangguan"}`,
       ...(sync.businessDate ? [`Tanggal bisnis VHP Cloud: ${sync.businessDate}`] : []),
       ...(sync.latestAuditDate ? [`Night Audit terakhir tersinkron: ${sync.latestAuditDate}`] : []),
+      ...(sync.streams?.length
+        ? [`Aliran VHP Cloud tersinkron (${sync.streams.length}): ${sync.streams.map((s) => `${s.stream} (${s.status})`).join(", ")}`]
+        : []),
       ...(occ && occ.sleepingRooms > 0
         ? [
             `Okupansi live: ${occ.inHouse} kamar terisi dari ${occ.sleepingRooms} kamar tidur (${((occ.inHouse / occ.sleepingRooms) * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%), ${occ.reservedFuture} reservasi mendatang (${occ.activeReservations} total aktif, bebas PII)`,
+          ]
+        : []),
+      ...(hk && Object.keys(hk).length > 0
+        ? [
+            `Status kamar Housekeeping: ${Object.entries(hk).map(([k, v]) => `${k} ${v}`).join(", ")}`,
+          ]
+        : []),
+      ...(sync.roomCategories?.length
+        ? [
+            `Kategori kamar VHP (${sync.roomCategories.length} tipe): ${sync.roomCategories.map((c) => `${c.code} (${c.description}, ${c.maxRooms} unit)`).join(", ")}`,
+          ]
+        : []),
+      ...(arch
+        ? [
+            `Arsip laporan VHP: ${arch.daysArchived} hari tersimpan s.d. ${arch.latestArchiveDate ?? "-"}, ${arch.bsAccountsCount} akun Neraca/GL, ${arch.glVouchersCount} voucher GL`,
+            ...(typeof arch.outOfOrderRooms === "number" && arch.outOfOrderRooms > 0
+              ? [`Kamar Out-of-Order (OOO) terbaru: ${arch.outOfOrderRooms} unit`]
+              : []),
+            ...((arch.recipesCount ?? 0) > 0 || (arch.inventoryArticlesCount ?? 0) > 0 || (arch.suppliersCount ?? 0) > 0
+              ? [
+                  `Master VHP aktif: ${arch.recipesCount ?? 0} resep F&B, ${arch.inventoryArticlesCount ?? 0} artikel inventaris, ${arch.storesCount ?? 0} gudang, ${arch.suppliersCount ?? 0} pemasok, ${arch.fixedAssetsCount ?? 0} aset tetap`,
+                ]
+              : []),
           ]
         : []),
     ];
@@ -2105,7 +2334,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       sources: [{ label: "VHP Cloud Read-Only Stream", url: null }],
       observedAt: sync.lastSyncedAt,
       outlets: ["resort"],
-      weight: 5.2,
+      weight: 5.4,
       modules: ["operasional", "dashboard"],
       href: "/",
     });
@@ -2119,9 +2348,164 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     });
   }
 
-  // Sanitasi akhir seluruh teks yang tampil ke pengguna: 0 mesin AI, 0 Crawl4AI/Playwright, 0 registri, 0 pesaing
+  // 14c. Simpul Status Tutup Buku & Margin P&L VHP (100% dalam rasio persen, 0 nominal rupiah)
+  if (input.pnlSummary && nodes.has("outlet:resort")) {
+    const pnl = input.pnlSummary;
+    const statusLabel =
+      pnl.latestStatus === "closed_gl"
+        ? "Tutup buku GL resmi (closed_gl)"
+        : pnl.latestStatus === "gl_with_inv"
+          ? "Jurnal GL & HPP tersedia (gl_with_inv)"
+          : "Berjalan harian (live_provisional)";
+    const m = pnl.marginsPct;
+    const pnlDetails: string[] = [
+      `Bulan P&L terbaru ${monthLabel(pnl.latestMonth)}: ${statusLabel}${pnl.dataThrough ? ` s.d. ${pnl.dataThrough}` : ""}`,
+      `Kelengkapan tutup buku tahun berjalan: ${pnl.closedMonthsCount} dari ${pnl.totalMonthsCount} bulan berstatus GL final`,
+      `Kelengkapan jurnal bulan terbaru: Close Month ${pnl.hasCloseMonth ? "ya" : "belum"}, JV-INV ${pnl.hasJvInv ? "ya" : "belum"}, OUT To GL ${pnl.hasOutToGl ? "ya" : "belum"}, RCV To GL ${pnl.hasRcvToGl ? "ya" : "belum"}`,
+      `Komposisi kontribusi divisi: Room ${fmtPct(pnl.divisionSharePct.room)}, F&B ${fmtPct(pnl.divisionSharePct.fnb)}, Lainnya ${fmtPct(pnl.divisionSharePct.others)}`,
+      ...[
+        m.grossMarginPct !== null ? `Gross Margin ${fmtPct(m.grossMarginPct)}` : null,
+        m.departmentalMarginPct !== null ? `Departmental Margin ${fmtPct(m.departmentalMarginPct)}` : null,
+        m.gopMarginPct !== null ? `GOP Margin ${fmtPct(m.gopMarginPct)}` : null,
+        m.netMarginPct !== null ? `Net Margin ${fmtPct(m.netMarginPct)}` : null,
+        m.cogsPctOfRevenue !== null ? `Rasio HPP/COGS ${fmtPct(m.cogsPctOfRevenue)}` : null,
+        m.undistributedPctOfRevenue !== null ? `Biaya tak terdistribusi ${fmtPct(m.undistributedPctOfRevenue)}` : null,
+      ].filter((x): x is string => x !== null),
+      ...(pnl.outletSharePct.length
+        ? [
+            `Kontribusi & margin outlet teratas: ${pnl.outletSharePct
+              .slice(0, 5)
+              .map((o) => `${o.name} ${fmtPct(o.revenueSharePct)}${o.marginPct !== null ? ` (margin ${fmtPct(o.marginPct)})` : ""}`)
+              .join(", ")}`,
+          ]
+        : []),
+      ...(pnl.monthlyStatuses.some((ms) => ms.gopMarginPct !== null)
+        ? [
+            `Tren GOP Margin bulanan: ${pnl.monthlyStatuses
+              .filter((ms) => ms.gopMarginPct !== null)
+              .slice(-4)
+              .map((ms) => `${ms.month} ${fmtPct(ms.gopMarginPct!)} (${ms.status})`)
+              .join(", ")}`,
+          ]
+        : []),
+    ];
+    const pnlNodeId = add({
+      id: "operasional:pnl:resort",
+      kind: "operasional",
+      label: `Kesehatan Margin & Tutup Buku P&L (${monthLabel(pnl.latestMonth)})`,
+      detail: pnlDetails,
+      sources: [{ label: `Laporan P&L VHP (${pnl.latestMonth})`, url: null }],
+      observedAt: pnl.dataThrough ? `${pnl.dataThrough}T00:00:00.000Z` : input.now.toISOString(),
+      outlets: ["resort"],
+      weight: 4.8,
+      modules: ["operasional", "dashboard", "omset-strategi"],
+      href: "/",
+    });
+    link("outlet:resort", pnlNodeId, "rasio margin & tutup buku P&L", {
+      weight: 90,
+      modules: ["operasional", "dashboard", "omset-strategi"],
+    });
+    link(pnlNodeId, platform("VHP Cloud (Baca-Saja)", ["operasional", "dashboard"]), "disusun dari GL VHP", {
+      weight: 92,
+      modules: ["operasional"],
+    });
+  }
+
+  // 14d. Simpul Kanal Iklan TikTok Ads & Reservasi WhatsApp (bebas biaya/nominal rupiah, Zero Mock saat kosong)
+  if (input.adsAndBookings?.tiktokAds && nodes.has("outlet:resort")) {
+    const tt = input.adsAndBookings.tiktokAds;
+    if (tt.totalCampaigns > 0 || tt.impressions > 0 || tt.clicks > 0) {
+      const ttDetails: string[] = [
+        ...(tt.advertiserName ? [`Akun pengiklan: ${tt.advertiserName}`] : []),
+        `${tt.activeCampaigns} kampanye aktif dari ${tt.totalCampaigns} kampanye terdata`,
+        ...(tt.impressions > 0 ? [`Tayangan: ${tt.impressions.toLocaleString("id-ID")} · Jangkauan: ${tt.reach.toLocaleString("id-ID")}`] : []),
+        ...(tt.clicks > 0 ? [`Klik: ${tt.clicks.toLocaleString("id-ID")}${tt.ctrPct !== null ? ` (CTR ${fmtPct(tt.ctrPct)})` : ""} · Konversi: ${tt.conversions.toLocaleString("id-ID")}`] : []),
+        ...tt.campaigns.slice(0, 3).map((c) => `${c.name} (${c.objective || "kampanye"}, ${c.status})`),
+      ];
+      const ttAdsId = add({
+        id: "operasional:iklan:tiktok",
+        kind: "operasional",
+        label: `Performa Iklan TikTok (${tt.activeCampaigns} aktif)`,
+        detail: ttDetails,
+        sources: [{ label: "TikTok Ads Manager", url: null }],
+        observedAt: tt.latestDataDay ? `${tt.latestDataDay}T00:00:00.000Z` : input.now.toISOString(),
+        outlets: ["resort"],
+        weight: 3.4,
+        modules: ["marketing-sosmed", "dashboard", "operasional"],
+        href: "/marketing?bagian=iklan&lihat=tiktok",
+      });
+      link("outlet:resort", ttAdsId, "kampanye iklan berbayar", {
+        weight: 76,
+        modules: ["marketing-sosmed", "dashboard"],
+      });
+      link(ttAdsId, platform("TikTok", ["marketing-sosmed", "dashboard"]), "dijalankan di", {
+        weight: 78,
+        modules: ["marketing-sosmed"],
+      });
+    }
+  }
+  if (input.adsAndBookings?.waBookings && input.adsAndBookings.waBookings.totalBookings > 0 && nodes.has("outlet:resort")) {
+    const wa = input.adsAndBookings.waBookings;
+    const waId = add({
+      id: "operasional:iklan:wa-bookings",
+      kind: "operasional",
+      label: `Reservasi WhatsApp (${wa.totalBookings.toLocaleString("id-ID")} closing)`,
+      detail: [
+        `${wa.totalBookings.toLocaleString("id-ID")} reservasi kamar via WhatsApp (${wa.totalNights.toLocaleString("id-ID")} malam kamar)`,
+        ...(wa.latestCheckIn ? [`Check-in tercatat hingga ${wa.latestCheckIn}`] : []),
+      ],
+      sources: [{ label: "Catatan Booking WhatsApp CS", url: null }],
+      observedAt: wa.latestCheckIn ? `${wa.latestCheckIn}T00:00:00.000Z` : input.now.toISOString(),
+      outlets: ["resort"],
+      weight: 3.6,
+      modules: ["marketing-sosmed", "operasional", "dashboard"],
+      href: "/marketing?bagian=iklan&lihat=google",
+    });
+    link("outlet:resort", waId, "konversi reservasi langsung", {
+      weight: 82,
+      modules: ["marketing-sosmed", "operasional"],
+    });
+    link(waId, platform("WhatsApp", ["marketing-sosmed", "operasional"]), "diterima lewat", {
+      weight: 84,
+      modules: ["marketing-sosmed", "operasional"],
+    });
+  }
+  if (input.adsAndBookings?.googleAds && nodes.has("outlet:resort")) {
+    const ga = input.adsAndBookings.googleAds;
+    if (ga.activeCampaigns > 0 || ga.impressions > 0 || ga.clicks > 0 || (ga.ga4WaClicks ?? 0) > 0) {
+      const gaDetails: string[] = [
+        `Periode Google Ads & GA4: ${ga.latestWindow}`,
+        `${ga.activeCampaigns} kampanye aktif`,
+        `Tayangan: ${ga.impressions.toLocaleString("id-ID")} · Klik: ${ga.clicks.toLocaleString("id-ID")}${ga.ctrPct !== null ? ` (CTR ${fmtPct(ga.ctrPct)})` : ""}`,
+        `Konversi iklan: ${ga.conversions.toLocaleString("id-ID")} · Kontak iklan (WA/telepon): ${ga.contacts.toLocaleString("id-ID")}${ga.ga4WaClicks !== null ? ` · Total klik WA situs (GA4): ${ga.ga4WaClicks.toLocaleString("id-ID")}` : ""}`,
+        ...(ga.campaigns.length ? [`Kampanye utama: ${ga.campaigns.slice(0, 4).join(", ")}`] : []),
+      ];
+      const gaId = add({
+        id: "operasional:iklan:google",
+        kind: "operasional",
+        label: `Performa Google Ads & GA4 (${ga.activeCampaigns} aktif)`,
+        detail: gaDetails,
+        sources: [{ label: "Google Ads & GA4", url: null }],
+        observedAt: input.now.toISOString(),
+        outlets: ["resort"],
+        weight: 3.7,
+        modules: ["marketing-sosmed", "dashboard", "operasional"],
+        href: "/marketing?bagian=iklan&lihat=google",
+      });
+      link("outlet:resort", gaId, "kampanye pencarian & situs", {
+        weight: 80,
+        modules: ["marketing-sosmed", "dashboard"],
+      });
+      link(gaId, platform("Google Ads & GA4", ["marketing-sosmed", "dashboard"]), "dijalankan di", {
+        weight: 82,
+        modules: ["marketing-sosmed"],
+      });
+    }
+  }
+
+  // Sanitasi akhir seluruh teks yang tampil ke pengguna: 0 mesin AI, 0 Crawl4AI/Playwright, 0 registri, 0 pesaing, 0 rupiah untuk operasional
   for (const n of nodes.values()) {
-    if (n.kind === "dampak-promo") {
+    if (n.kind === "dampak-promo" || n.kind === "operasional") {
       n.label = sanitizePromoImpactText(n.label);
       n.detail = n.detail.map((d) => sanitizePromoImpactText(d)).filter(Boolean);
       n.sources = n.sources.map((s) => ({
@@ -2138,8 +2522,14 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     }
   }
   for (const l of links) {
-    const touchesPromoImpact = nodes.get(l.source)?.kind === "dampak-promo" || nodes.get(l.target)?.kind === "dampak-promo";
-    l.label = touchesPromoImpact ? sanitizePromoImpactText(l.label) : sanitizeVisibleText(l.label);
+    const srcKind = nodes.get(l.source)?.kind;
+    const tgtKind = nodes.get(l.target)?.kind;
+    const zeroRupiahLink =
+      srcKind === "dampak-promo" ||
+      tgtKind === "dampak-promo" ||
+      srcKind === "operasional" ||
+      tgtKind === "operasional";
+    l.label = zeroRupiahLink ? sanitizePromoImpactText(l.label) : sanitizeVisibleText(l.label);
   }
 
   // Ringkasan keterhubungan lintas modul aplikasi
@@ -2175,5 +2565,7 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     internalSignals: input.internalSignals ?? null,
     outletPromoSignals: cleanedPromoSignals,
     vhpCloudSync: input.vhpCloudSync ?? null,
+    pnlSummary: input.pnlSummary ?? null,
+    adsAndBookings: input.adsAndBookings ?? null,
   };
 }

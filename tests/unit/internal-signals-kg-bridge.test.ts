@@ -120,7 +120,7 @@ test("jembatan VHP internal-signals: memetakan 6 outlet nyata dari weekly_sales_
   assert.ok(resort.resortStay.occPct !== null && resort.resortStay.occPct > 0 && resort.resortStay.occPct <= 100);
   assert.ok(resort.resortStay.prevOccPct !== null && resort.resortStay.prevOccPct > 0);
   assert.equal(typeof resort.resortStay.occDeltaPts, "number");
-  assert.equal(typeof resort.resortStay.tpkGapPts, "number");
+  assert.equal(resort.resortStay.tpkGapPts, null, "TPK BPS sudah dihapus sehingga tpkGapPts bernilai null");
   assert.ok(resort.resortStay.retailSegmentsOccSharePct !== null && resort.resortStay.retailSegmentsOccSharePct > 0);
   assert.ok(resort.resortStay.directVsOtaRatio !== null && resort.resortStay.directVsOtaRatio > 0);
   const seg = resort.resortStay.segmentMixPct;
@@ -209,7 +209,7 @@ test("jembatan VHP -> Knowledge Graph: modul operasional, 5 keluarga simpul oper
   const occNode = novGraph.nodes.find((n) => n.id === "operasional:okupansi:resort");
   assert.ok(occNode, "simpul operasional:okupansi:resort wajib ada");
   assert.ok(occNode.detail.some((d) => /OCC|Okupansi/i.test(d)), "simpul okupansi menyebut OCC");
-  assert.ok(occNode.detail.some((d) => /TPK/i.test(d)), "simpul okupansi membandingkan vs TPK BPS");
+  assert.equal(occNode.detail.some((d) => /TPK\s*BPS/i.test(d)), false, "simpul okupansi tidak lagi menyebut TPK BPS");
 
   for (const key of ["sunset-grill", "dbistro", "dragon-beach-club", "dbar", "dspa"] as const) {
     const menuNode = novGraph.nodes.find((n) => n.id === `operasional:menu:${key}`);
@@ -265,14 +265,13 @@ test("jembatan VHP -> Knowledge Graph: modul operasional, 5 keluarga simpul oper
 });
 
 test("penutupan kebocoran rupiah pada loadResortMarketSize, /api/market-intelligence/summary, dan rekomendasi outlet", async () => {
-  // 1. loadResortMarketSize menghitung actual.share dari VHP tanpa field revenue rupiah
+  // 1. loadResortMarketSize tetap mengisi data VHP Front Office tanpa field revenue rupiah dan tanpa TPK BPS
   const ms = await loadResortMarketSize({ client: analyticsDb });
+  assert.equal(ms.tpk, null, "TPK BPS sudah dihapus");
+  assert.equal(ms.marketCapMonthly, null, "Market Cap tidak dikarang tanpa TPK BPS");
   assert.ok(ms.sanghyang.actual, "sanghyang.actual wajib terisi dari VHP Front Office");
   assert.equal("revenue" in ms.sanghyang.actual, false, "sanghyang.actual dilarang membawa field revenue rupiah");
-  assert.ok(
-    typeof ms.sanghyang.actual.share === "number" && ms.sanghyang.actual.share > 0 && ms.sanghyang.actual.share < 100,
-    `actual.share harus persen (0..100), dapat ${ms.sanghyang.actual.share}`,
-  );
+  assert.equal(ms.sanghyang.actual.share, null, "actual.share bernilai null tanpa TPK BPS");
   assert.match(ms.sanghyang.actual.sourceFile, /VHP/i, "sumber aktual harus menyebut VHP");
 
   // 2. Endpoint /api/market-intelligence/summary bebas revenueActual & bebas actual.revenue
@@ -292,7 +291,7 @@ test("penutupan kebocoran rupiah pada loadResortMarketSize, /api/market-intellig
   }
 
   // 3. Rekomendasi outlet (server & client helper) memanfaatkan internalSignals bila tersedia tanpa rupiah omset
-  const signals = await loadInternalOutletSignals({ client: analyticsDb, tpkPercent: ms.tpk?.percent ?? null });
+  const signals = await loadInternalOutletSignals({ client: analyticsDb });
   const enrichedSummary = {
     ...payload,
     internalSignals: signals,

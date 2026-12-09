@@ -238,21 +238,6 @@ export function taggingOutcome(r: { attempted: number; checked: number; tagged: 
   };
 }
 
-/** listed = kandidat rilis TPK yang ditemukan di BPS Banten; saved = yang judulnya terurai dan tersimpan. */
-export function macroOutcome(r: { saved: number; listed: number; skippedReason?: string }): StepOutcome {
-  if (r.skippedReason) {
-    return skippedOutcome(
-      "Rilis TPK baru tidak dicari; TPK terakhir yang tersimpan tetap dipakai beserta bulannya.",
-      `TPK BPS dilewati: ${r.skippedReason}`,
-    );
-  }
-  if (r.listed === 0) return skippedOutcome("BPS belum memuat rilis TPK hotel bintang Banten; TPK terakhir yang tersimpan tetap dipakai.");
-  if (r.saved === 0) {
-    return { status: "gagal", detail: "Judul rilis BPS tidak dikenali, jadi TPK baru tidak tersimpan.", issue: `TPK BPS gagal: ${r.listed} rilis ditemukan, tidak ada judul yang terurai` };
-  }
-  return { status: "berhasil", detail: `${r.saved} rilis TPK tersimpan dari BPS.`, issue: null };
-}
-
 /** Status ScrapeRun untuk satu langkah. Dilewati dicatat partial beserta pesan SKIP_PREFIX (lihat isSkippedRun). */
 export function runStatusFor(verdict: StepVerdict): "success" | "partial" | "failed" {
   return verdict === "berhasil" ? "success" : verdict === "gagal" ? "failed" : "partial";

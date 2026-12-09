@@ -48,12 +48,12 @@ test("stripAiModelMentions menghapus nama model/mesin AI sambil menjaga fakta da
   assert.match(kept, /Rp 1\.250\.000/);
 });
 
-test("buildDeterministicAnalysis tidak memakai angka TPK BPS cadangan 52.4 saat tpkPercent null (Zero Mock)", async () => {
+test("buildDeterministicAnalysis tidak memakai angka TPK BPS cadangan 52.4 dan bebas TPK BPS (Zero Mock)", async () => {
   const novRange = parseDayRange("2026-11-01", "2026-11-19");
   assert.ok(novRange && novRange !== "invalid");
   const graph = await buildKnowledgeGraph(novRange);
   const baseCtx = buildOutletKnowledgeContext(graph, "resort", rangeLabel(novRange));
-  const ctxWithoutTpk = {
+  const ctxWithoutMenu = {
     ...baseCtx,
     macro: { ...baseCtx.macro, tpkPercent: null, tpkPeriod: null },
     sanghyang: baseCtx.sanghyang
@@ -61,10 +61,10 @@ test("buildDeterministicAnalysis tidak memakai angka TPK BPS cadangan 52.4 saat 
       : null,
   };
 
-  const result = buildDeterministicAnalysis(ctxWithoutTpk, "test-zero-mock-tpk");
+  const result = buildDeterministicAnalysis(ctxWithoutMenu, "test-zero-mock-tpk");
   const joined = result.headToHeadNarrative.teramati.join(" ");
-  assert.doesNotMatch(joined, /52[.,]4%/, "tidak boleh memakai angka cadangan statis 52.4% saat TPK null");
-  assert.match(joined, /TPK BPS Banten belum tersedia/i, "ketiadaan TPK wajib dinyatakan jujur");
+  assert.doesNotMatch(joined, /52[.,]4%/, "tidak boleh memakai angka cadangan statis 52.4%");
+  assert.doesNotMatch(JSON.stringify(result), /TPK BPS|BPS Banten/i, "TPK BPS Banten sudah dihapus dan tidak boleh tampil");
 });
 
 test("synthesizeOutletAnalysis menghasilkan narasi Head-to-Head, rekomendasi 5 faktor AARRR, dan tepat 6 transkrip slide dari KG lokal (Zero Mock)", async () => {

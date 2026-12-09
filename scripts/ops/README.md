@@ -28,9 +28,8 @@ Direktori ini berisi skrip operasional aktif untuk pengumpulan data pasar, pemel
 11. **`ops/read-competitor-menus.ts`**: Pembacaan foto menu unggahan pengguna Google Maps (`foto-maps`) ke `src/lib/market/competitor-menu.data.json` (`--apply`).
 12. **`ops/import-official-menu.ts`**: Impor harga menu resmi Sunset Grill dan D'Bistro dari konten situs resmi Sanghyang ke `src/lib/market/official-menu.data.json`.
 13. **`ops/import-resort-room-rates.py`**: Konversi buku kerja analisis tarif kamar ke `src/lib/market/resort-room-rates.data.json`.
-14. **`ops/fetch-bps-tpk.ts`**: Pengambilan angka Tingkat Penghunian Kamar (TPK) hotel berbintang dari rilis resmi BPS Banten ke `MarketMacroStat`.
-15. **`ops/export_crawlai_for_ingest.py`**, **`ops/ingest-crawlai-evidence.ts`**, **`ops/ingest-crawl4ai-venues.ts`**: Validasi dan penyerapan bukti pasar serta listing Google Maps hasil render Crawl4AI ke basis data lokal dan `src/lib/market/review-topics.data.json`.
-16. **`ops/backfill-news-publishers.ts`**, **`ops/read-news-backlog.ts`**, **`ops/reset-news-readings.ts`**: Pemeliharaan asal penerbit dan pembacaan ulang isi berita kandidat.
+14. **`ops/export_crawlai_for_ingest.py`**, **`ops/ingest-crawlai-evidence.ts`**, **`ops/ingest-crawl4ai-venues.ts`**: Validasi dan penyerapan bukti pasar serta listing Google Maps hasil render Crawl4AI ke basis data lokal dan `src/lib/market/review-topics.data.json`.
+15. **`ops/backfill-news-publishers.ts`**, **`ops/read-news-backlog.ts`**, **`ops/reset-news-readings.ts`**: Pemeliharaan asal penerbit dan pembacaan ulang isi berita kandidat.
 
 ## 3. Registri Pembanding, Seed, & Klasifikasi
 

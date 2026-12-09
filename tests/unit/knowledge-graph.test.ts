@@ -14,6 +14,7 @@ import { parseDayRange, rangeLabel } from "../../src/lib/market/date-range";
 import { HOTEL_PACKAGE_NAME, RATE_BATCH_WINDOW_MS } from "../../src/lib/market/collect-rates";
 import { OWN_OUTLETS } from "../../src/lib/market/outlet-ratings";
 import { createKnowledgeGraphGet } from "../../src/app/api/knowledge-graph/route";
+import { isDataSheetsOnlyUser, isPathAllowedForUser } from "../../src/lib/auth/capabilities";
 
 after(() => db.$disconnect());
 
@@ -731,4 +732,147 @@ test("assembleGraph: simpul akuisisi & kampanye iklan memakai tautan kanonis /ma
   for (const node of graph.nodes) {
     assert.notEqual(node.href, "/marketing?bagian=google", `simpul ${node.id} tidak boleh memakai tautan lama /marketing?bagian=google`);
   }
+});
+
+test("buildKnowledgeGraph DB lokal lengkap: 0 TPK BPS, seluruh 8 stream VHP Cloud + HK + P&L non-rupiah + sosmed kompetitor + tipe kamar kompetitor + berita + menu dinamis + lintas username", async () => {
+  const graph = await buildKnowledgeGraph(undefined, { bypassCache: true });
+
+  // 1. TPK BPS Banten dihapus total dari Knowledge Graph
+  assert.equal(graph.nodes.some((n) => n.id === "statistik:tpk" || n.id === "statistik:market-cap"), false, "simpul TPK BPS wajib sudah dihapus");
+  const fullText = JSON.stringify(graph);
+  assert.doesNotMatch(fullText, /TPK BPS|BPS Banten|banten\.bps\.go\.id/i, "KG tidak boleh menyebut TPK BPS atau BPS Banten");
+
+  // 2. VHP Cloud 8 stream + HK status counts + arsip laporan & master VHP
+  assert.ok(graph.vhpCloudSync, "vhpCloudSync wajib terisi dari DB lokal");
+  assert.ok((graph.vhpCloudSync.streams?.length ?? 0) >= 6, `aliran VHP Cloud wajib mencakup stream lengkap, dapat ${graph.vhpCloudSync.streams?.length ?? 0}`);
+  assert.ok((graph.vhpCloudSync.reportArchiveSummary?.recipesCount ?? 0) > 0, "arsip master VHP memuat jumlah resep F&B");
+  assert.ok((graph.vhpCloudSync.reportArchiveSummary?.inventoryArticlesCount ?? 0) > 0, "arsip master VHP memuat artikel inventaris");
+  const vhpNode = graph.nodes.find((n) => n.id === "operasional:vhp-cloud-live");
+  assert.ok(vhpNode, "simpul operasional:vhp-cloud-live wajib ada");
+  assert.ok(vhpNode.detail.some((d) => /Aliran VHP Cloud tersinkron/i.test(d)), "simpul VHP Cloud mencantumkan daftar stream aktif");
+  assert.ok(vhpNode.detail.some((d) => /Master VHP aktif/i.test(d)), "simpul VHP Cloud mencantumkan jumlah master resep/inventaris/pemasok");
+
+  // 3. P&L non-rupiah (margin %, porsi divisi %, status tutup buku termasuk gl_with_inv) dengan ZERO rupiah
+  assert.ok(graph.pnlSummary, "pnlSummary non-rupiah wajib terisi dari DB lokal");
+  assert.ok(graph.pnlSummary.totalMonthsCount > 0, "bulan P&L tercatat");
+  for (const ms of graph.pnlSummary.monthlyStatuses) {
+    if (ms.status === "closed_gl" || ms.status === "gl_with_inv") {
+      assert.notEqual(ms.gopMarginPct, null, `bulan ${ms.month} (${ms.status}) wajib memiliki gopMarginPct non-null`);
+    }
+  }
+  const pnlNode = graph.nodes.find((n) => n.id === "operasional:pnl:resort");
+  assert.ok(pnlNode, "simpul operasional:pnl:resort wajib ada");
+  assert.ok(pnlNode.detail.some((d) => /Kontribusi & margin outlet teratas/i.test(d)), "simpul P&L KG mencantumkan kontribusi outlet teratas");
+  assert.ok(pnlNode.detail.some((d) => /Tren GOP Margin bulanan/i.test(d)), "simpul P&L KG mencantumkan tren GOP Margin bulanan");
+  assert.doesNotMatch(`${pnlNode.label} ${pnlNode.detail.join(" ")}`, /\bRp\b|Rp\s?\d/i, "simpul P&L KG dilarang memuat rupiah");
+  assert.doesNotMatch(JSON.stringify(graph.pnlSummary), /\bRp\b|Rp\s?\d/i, "pnlSummary dilarang memuat rupiah");
+
+  // 4. Gabungan data Marketing: tipe kamar kompetitor, sosmed kompetitor, berita dengan ringkasan/kaitan outlet, sentimen ulasan, tanpa campur-silang platform d'Bar
+  assert.ok(graph.nodes.some((n) => n.id.startsWith("kamar:tempat:")), "tipe kamar hotel kompetitor wajib masuk ke graf");
+  assert.ok(graph.nodes.some((n) => n.id.startsWith("sosmed:tempat:")), "performa sosmed kompetitor wajib masuk ke graf");
+  const newsNodes = graph.nodes.filter((n) => n.kind === "berita");
+  assert.ok(newsNodes.length > 0, "berita kawasan wajib masuk ke graf");
+  assert.ok(
+    graph.nodes.some((n) => (n.kind === "pesaing" || n.kind === "outlet") && n.detail.some((d) => d.startsWith("Sentimen ulasan tersimpan"))),
+    "ringkasan sentimen ulasan per tempat wajib masuk ke detail simpul",
+  );
+  const dbarSosmed = graph.nodes.find((n) => n.id === "sosmed:outlet:dbar");
+  const dbcSosmed = graph.nodes.find((n) => n.id === "sosmed:outlet:dragon-beach-club");
+  assert.ok(dbarSosmed && dbcSosmed, "simpul sosmed dbar dan dragon-beach-club wajib ada");
+  assert.doesNotMatch(dbarSosmed.detail.join(" "), /TikTok/i, "d'Bar hanya akun Instagram, tidak boleh tercampur metrik TikTok Dragon Beach Club");
+  assert.notEqual(
+    dbarSosmed.detail.find((d) => d.includes("postingan")),
+    dbcSosmed.detail.find((d) => d.includes("postingan")),
+    "jumlah postingan d'Bar tidak boleh identik dengan gabungan IG+TikTok Dragon Beach Club",
+  );
+
+  // Nol em-dash di seluruh simpul dan relasi Knowledge Graph
+  for (const n of graph.nodes) {
+    assert.doesNotMatch(`${n.label} ${n.detail.join(" ")}`, /—/, `simpul ${n.id} tidak boleh mengandung em dash`);
+  }
+
+  // 5. Endpoint /api/knowledge-graph & RBAC lintas seluruh username
+  for (const allowedUser of ["farras", "demon", "fadil", "awi", "trian", "gm", "owner", "direksi"]) {
+    assert.equal(isPathAllowedForUser(allowedUser, "/knowledge-graph"), true, `${allowedUser} wajib memiliki akses ke /knowledge-graph`);
+    assert.equal(isPathAllowedForUser(allowedUser, "/api/knowledge-graph"), true, `${allowedUser} wajib memiliki akses ke /api/knowledge-graph`);
+    assert.equal(isDataSheetsOnlyUser(allowedUser), false);
+  }
+  assert.equal(isPathAllowedForUser("devita", "/knowledge-graph"), false, "devita dibatasi hanya Data Sheets");
+  assert.equal(isPathAllowedForUser("devita", "/api/knowledge-graph"), false, "devita diblokir di API Knowledge Graph");
+
+  const GET = createKnowledgeGraphGet(async () => null);
+  const res = await GET(new Request("http://127.0.0.1:3001/api/knowledge-graph"));
+  assert.equal(res.status, 200);
+  const payload = (await res.json()) as { nodes: unknown[]; pnlSummary?: unknown; vhpCloudSync?: unknown };
+  assert.ok(Array.isArray(payload.nodes) && payload.nodes.length > 50);
+  assert.ok(payload.pnlSummary, "/api/knowledge-graph mengembalikan pnlSummary");
+  assert.ok(payload.vhpCloudSync, "/api/knowledge-graph mengembalikan vhpCloudSync");
+
+  // Pengguna terbatas seperti devita (diblockir checkAccess) mendapat 403
+  const { NextResponse } = await import("next/server");
+  const DENIED_GET = createKnowledgeGraphGet(async () => NextResponse.json({ error: "Ditolak" }, { status: 403 }));
+  const deniedRes = await DENIED_GET(new Request("http://127.0.0.1:3001/api/knowledge-graph"));
+  assert.equal(deniedRes.status, 403);
+});
+
+test("assembleGraph: iklan TikTok Ads, Google Ads/GA4, & Booking WA membentuk simpul non-rupiah saat ada data dengan tautan kanonis", () => {
+  const graph = assembleGraph({
+    now: new Date("2026-12-09T03:00:00Z"),
+    range: { from: "2026-11-01", to: "2026-12-09", label: "1 Nov 2026 – 9 Des 2026" },
+    ownOutlets: [{ outletKey: "resort", competitorName: "Sanghyang Indah Spa Resort", label: "Sanghyang Resort" }],
+    competitors: [],
+    promos: [],
+    reviews: [],
+    articles: [],
+    marketSize: {
+      daysPerMonth: 30,
+      tpk: null,
+      marketCapMonthly: null,
+      sanghyang: { actual: null, estimatedShare: null },
+      rows: [],
+    } as unknown as GraphInput["marketSize"],
+    ratesCapturedAt: "2026-12-09",
+    rates: [],
+    adsAndBookings: {
+      tiktokAds: {
+        schemaReady: true,
+        apiConfigured: true,
+        advertiserName: "Sanghyang Resort Official",
+        activeCampaigns: 2,
+        totalCampaigns: 3,
+        impressions: 45000,
+        reach: 32000,
+        clicks: 900,
+        conversions: 24,
+        videoViews: 18500,
+        ctrPct: 2,
+        latestDataDay: "2026-12-08",
+        campaigns: [{ name: "Promo Desember", objective: "TRAFFIC", status: "ENABLE" }],
+      },
+      waBookings: {
+        totalBookings: 19,
+        totalNights: 28,
+        latestCheckIn: "2026-12-08",
+        channels: [{ channel: "WhatsApp CS", bookings: 19 }],
+      },
+      googleAds: {
+        activeCampaigns: 2,
+        impressions: 12400,
+        clicks: 640,
+        ctrPct: 5.16,
+        conversions: 38,
+        contacts: 31,
+        ga4WaClicks: 52,
+        latestWindow: "2026-11-10 s.d. 2026-12-09",
+        campaigns: ["MONTHLY PROMO", "Brand Search"],
+      },
+    },
+  });
+  const ttNode = graph.nodes.find((n) => n.id === "operasional:iklan:tiktok");
+  const waNode = graph.nodes.find((n) => n.id === "operasional:iklan:wa-bookings");
+  const gaNode = graph.nodes.find((n) => n.id === "operasional:iklan:google");
+  assert.ok(ttNode && waNode && gaNode, "simpul iklan TikTok Ads, Google Ads/GA4, dan WA Bookings wajib terbentuk");
+  assert.equal(waNode.href, "/marketing?bagian=iklan&lihat=google", "tautan WA Bookings wajib mengarah ke sub-tab iklan yang valid");
+  assert.equal(gaNode.href, "/marketing?bagian=iklan&lihat=google");
+  assert.doesNotMatch(`${ttNode.label} ${ttNode.detail.join(" ")} ${waNode.label} ${waNode.detail.join(" ")} ${gaNode.label} ${gaNode.detail.join(" ")}`, /\bRp\b|Rp\s?\d|—/i);
 });

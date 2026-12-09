@@ -37,7 +37,12 @@ export function createKnowledgeGraphGet(checkAccess?: MarketingApiAccessGuard) {
       range = presetRange(period as RangePreset, new Date());
     }
 
-    const [graph, dataUpdatedAt] = await Promise.all([buildKnowledgeGraph(range ?? undefined), lastRefreshAt()]);
+    const [graph, dataUpdatedAt] = await Promise.all([
+      buildKnowledgeGraph(range ?? undefined, {
+        includeExternalAds: !checkAccess && process.env.NODE_ENV !== "test",
+      }),
+      lastRefreshAt(),
+    ]);
 
     if (moduleParam && moduleParam !== "all") {
       const mod = moduleParam as AppModuleKey;

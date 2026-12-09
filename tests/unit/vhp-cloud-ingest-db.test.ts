@@ -1530,3 +1530,300 @@ test("ingestVhpCloudPayload stream pnl: tetap memperbarui content_hash dan idemp
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }
 });
+
+test("Stream report-archive: persistensi idempoten ke 5 tabel privat vhp_report_* + summary sync_state bebas PII", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("DB lokal tidak tersedia.");
+    return;
+  }
+  const hasRaTables = await db.$queryRaw<{ ok: boolean }[]>`
+    SELECT (
+      to_regclass('public.vhp_report_daily_archive') IS NOT NULL
+      AND to_regclass('public.vhp_report_gl_bs_accounts') IS NOT NULL
+      AND to_regclass('public.vhp_report_gl_bs_movements') IS NOT NULL
+      AND to_regclass('public.vhp_report_gl_vouchers') IS NOT NULL
+      AND to_regclass('public.vhp_report_master_snapshot') IS NOT NULL
+    ) AS ok
+  `;
+  if (!hasRaTables[0]?.ok) {
+    t.skip("Migrasi 0114 belum diterapkan di DB uji.");
+    return;
+  }
+
+  const code = `TEST-RA-${Date.now()}`;
+  const propRows = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code) VALUES ('Uji Report Archive VHP', ${code}) RETURNING id::text AS id
+  `;
+  const propertyId = propRows[0].id;
+
+  try {
+    const raPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-11-01",
+      period_end: "2026-11-02",
+      business_date: "2026-12-09",
+      fetched_at: "2026-12-09T04:00:00Z",
+      streams: {
+        report_archive: {
+          private_archive_only: true,
+          business_date: "2026-12-09",
+          accounting_close_date: "2026-10-31",
+          fiscal_year: 2026,
+          date_from: "2026-11-01",
+          date_to: "2026-11-02",
+          daily_archives: [
+            {
+              report_date: "2026-11-01",
+              nitehist_reports: { "25": ["101 RAHMAT HIDAYAT 1,500,000"] },
+              out_of_order: [{ zinr: "508", gespgrund: "RENOV" }],
+              resplan_rows: [{ zikatnr: 1, datum: "2026-11-01", anzzim: [0, 4] }],
+            },
+            {
+              report_date: "2026-11-02",
+              nitehist_reports: { "25": ["102 SITI AMINAH 2,000,000"] },
+              out_of_order: [],
+              resplan_rows: [],
+            },
+          ],
+          gl_bs_accounts: [
+            {
+              fiscal_year: 2026,
+              fibukonto: "11001001",
+              account_name: "Cash on Hand",
+              fs_type: 1,
+              dept_no: 0,
+              dept_name: "GENERAL",
+              actual_months: [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 5000000, 0, 0],
+            },
+          ],
+          gl_bs_movements: [
+            { period_month: "2026-11", entry_date: "2026-11-01", jtype: 1, fibukonto: "11001001", debit: 1500000, credit: 0 },
+          ],
+          gl_vouchers: [
+            { jnr: 777, entry_date: "2026-11-01", jtype: 5, refno: "GC-777", description: "Setoran Kas", debit: 1500000, credit: 1500000 },
+          ],
+          master_snapshot: {
+            business_date: "2026-12-09",
+            accounting_close_date: "2026-10-31",
+            hotel_info: { "htl-name": "SANGHYANG INDAH SPA RESORT" },
+            htparams: { "597": { fdate: "2026-10-31" } },
+            gl_departments: [{ nr: 11, bezeich: "FRONT OFFICE" }],
+            gl_fstypes: [{ nr: 1, bezeich: "CURRENT ASSETS" }],
+            stores: [{ "lager-nr": 1, bezeich: "GENERAL STORE" }],
+            suppliers: [{ "lief-nr": 6, firma: "PT PERDANA" }],
+            fixed_assets: [],
+            open_bills: [],
+            resplan_12m: [],
+            h_rezept_count: 15,
+            inventory_articles_count: 500,
+          },
+        },
+      },
+    });
+
+    const r1 = await ingestVhpCloudPayload(raPayload, propertyId, db);
+    assert.equal(r1.ok, true);
+    if (!r1.ok) return;
+    assert.equal(r1.reportArchiveChanged, true);
+    assert.equal(r1.idempotentHit, false);
+    assert.equal(r1.counts.reportArchiveDays, 2);
+
+    const [dailyCnt, coaCnt, movCnt, vchCnt, mSnap] = await Promise.all([
+      db.$queryRaw<{ c: number }[]>`SELECT count(*)::int AS c FROM public.vhp_report_daily_archive WHERE property_id = ${propertyId}::uuid`,
+      db.$queryRaw<{ c: number }[]>`SELECT count(*)::int AS c FROM public.vhp_report_gl_bs_accounts WHERE property_id = ${propertyId}::uuid`,
+      db.$queryRaw<{ c: number }[]>`SELECT count(*)::int AS c FROM public.vhp_report_gl_bs_movements WHERE property_id = ${propertyId}::uuid`,
+      db.$queryRaw<{ c: number }[]>`SELECT count(*)::int AS c FROM public.vhp_report_gl_vouchers WHERE property_id = ${propertyId}::uuid`,
+      db.$queryRaw<{ version: number; h_rezept_count: number }[]>`SELECT version::int AS version, h_rezept_count::int AS h_rezept_count FROM public.vhp_report_master_snapshot WHERE property_id = ${propertyId}::uuid`,
+    ]);
+    assert.equal(dailyCnt[0].c, 2);
+    assert.equal(coaCnt[0].c, 1);
+    assert.equal(movCnt[0].c, 1);
+    assert.equal(vchCnt[0].c, 1);
+    assert.equal(mSnap[0].version, 1);
+    assert.equal(mSnap[0].h_rezept_count, 15);
+
+    // Pastikan summary vhp_cloud_sync_state TIDAK mengandung nama tamu (PII)
+    const overview = await getVhpCloudSyncOverview(propertyId, db);
+    const overviewStr = JSON.stringify(overview);
+    assert.equal(overviewStr.includes("RAHMAT HIDAYAT"), false, "nama tamu dilarang bocor ke vhp_cloud_sync_state");
+    assert.equal(overviewStr.includes("SITI AMINAH"), false, "nama tamu dilarang bocor ke vhp_cloud_sync_state");
+    assert.equal(overview.streams["report-archive"]?.summary?.daily_days, 2);
+
+    // Pengulangan payload identik WAJIB idempoten penuh (idempotentHit=true, reportArchiveChanged=false)
+    const r2 = await ingestVhpCloudPayload(raPayload, propertyId, db);
+    assert.equal(r2.ok, true);
+    if (!r2.ok) return;
+    assert.equal(r2.reportArchiveChanged, false);
+    assert.equal(r2.idempotentHit, true);
+
+    // Uji split POST (rolling daily lalu gl_master terpisah) tidak memicu ping-pong period_start pada stream 'all'
+    // dan pengulangan keduanya tetap 100% idempoten.
+    const rollingDaily = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-11-02",
+      period_end: "2026-11-02",
+      business_date: "2026-12-09",
+      fetched_at: "2026-12-09T04:10:00Z",
+      streams: {
+        report_archive: {
+          private_archive_only: true,
+          business_date: "2026-12-09",
+          accounting_close_date: "2026-10-31",
+          date_from: "2026-11-02",
+          date_to: "2026-11-02",
+          daily_archives: [
+            { report_date: "2026-11-02", nitehist_reports: { "25": ["102 SITI AMINAH 2,000,000"] }, out_of_order: [], resplan_rows: [] },
+          ],
+          gl_bs_accounts: [],
+          gl_bs_movements: [],
+          gl_vouchers: [],
+          master_snapshot: null,
+        },
+      },
+    });
+    const glMasterOnly = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-11-02",
+      period_end: "2026-11-02",
+      business_date: "2026-12-09",
+      fetched_at: "2026-12-09T04:11:00Z",
+      streams: {
+        report_archive: {
+          private_archive_only: true,
+          business_date: "2026-12-09",
+          accounting_close_date: "2026-10-31",
+          fiscal_year: 2026,
+          date_from: "2026-11-02",
+          date_to: "2026-11-02",
+          daily_archives: [],
+          gl_bs_accounts: [
+            {
+              fiscal_year: 2026,
+              fibukonto: "11001001",
+              account_name: "Cash on Hand",
+              fs_type: 1,
+              dept_no: 0,
+              dept_name: "GENERAL",
+              opening_balance: 4500000,
+              actual_months: [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 5000000, 0, 0],
+            },
+          ],
+          gl_bs_movements: [],
+          covered_movement_months: ["2026-11"],
+          gl_vouchers: [],
+          master_snapshot: null,
+        },
+      },
+    });
+    const rd1 = await ingestVhpCloudPayload(rollingDaily, propertyId, db);
+    const gm1 = await ingestVhpCloudPayload(glMasterOnly, propertyId, db);
+    assert.equal(rd1.ok && gm1.ok, true);
+    const ovAfterSplit = await getVhpCloudSyncOverview(propertyId, db);
+    assert.equal(ovAfterSplit.periodStart, "2026-11-01", "POST rolling report-archive tidak boleh menggeser all.period_start");
+    // covered_movement_months=['2026-11'] dengan gl_bs_movements=[] wajib membersihkan baris hantu
+    const movCleared = await db.$queryRaw<{ c: number }[]>`SELECT count(*)::int AS c FROM public.vhp_report_gl_bs_movements WHERE property_id = ${propertyId}::uuid AND period_month = '2026-11'`;
+    assert.equal(movCleared[0].c, 0);
+    // Pengulangan kedua POST split WAJIB 100% idempoten
+    const rd2 = await ingestVhpCloudPayload(rollingDaily, propertyId, db);
+    const gm2 = await ingestVhpCloudPayload(glMasterOnly, propertyId, db);
+    assert.equal(rd2.ok && !rd2.reportArchiveChanged && rd2.idempotentHit, true);
+    assert.equal(gm2.ok && !gm2.reportArchiveChanged && gm2.idempotentHit, true);
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});
+
+test("Stream bantu mandiri (pnl saja) tidak boleh menimpa all.summary.counts operasional menjadi 0 maupun memajukan all.period_end", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("DB lokal tidak tersedia.");
+    return;
+  }
+  const hasPnl = await db.$queryRaw<{ ok: boolean }[]>`
+    SELECT (to_regclass('public.vhp_pnl_entries') IS NOT NULL AND to_regclass('public.vhp_pnl_month_status') IS NOT NULL) AS ok
+  `;
+  if (!hasPnl[0]?.ok) {
+    t.skip("Tabel vhp_pnl_entries belum terpasang.");
+    return;
+  }
+
+  const code = `TEST-AUX-PRESERVE-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code) VALUES ('Uji Auxiliary Preserve', ${code}) RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  try {
+    // 1. Seed operasional penuh untuk 2026-12-01..2026-12-07
+    const opPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-07",
+      business_date: "2026-12-08",
+      fetched_at: "2026-12-08T04:00:00Z",
+      streams: {
+        fo_turnover: {
+          report_date: "2026-12-07",
+          grand_total_turnover: { day_net: 8_264_463, day_gross: 10_000_000, mtd_net: 82_644_628, mtd_gross: 100_000_000 },
+          departments_turnover: [
+            { dept_no: 0, name: "Front Office", day_net: 8_264_463, day_gross: 10_000_000, mtd_net: 82_644_628, mtd_gross: 100_000_000 },
+          ],
+        },
+        pos_journal: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-07",
+          items: [
+            { tx_date: "2026-12-05", dept_no: 1, department: "d'Bistro", bill_no: "1001", art_no: "10", qty: 2, description: "Nasi Goreng", amount: 150_000, category: "Food" },
+          ],
+          cancellations: [],
+        },
+      },
+    });
+    const rOp = await ingestVhpCloudPayload(opPayload, propertyId, db);
+    assert.equal(rOp.ok, true);
+
+    // 2. Kirim stream pnl mandiri dengan period_end = 2026-12-08
+    const pnlOnly = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-08",
+      business_date: "2026-12-09",
+      fetched_at: "2026-12-09T04:00:00Z",
+      streams: {
+        pnl: {
+          pii_masked: true,
+          business_date: "2026-12-09",
+          month_statuses: [
+            { period_month: "2026-12", status: "live_provisional", has_close_month: false, has_out_to_gl: false, has_jv_inv: false, has_rcv_to_gl: false, has_payroll: false, accounting_close_date: "2026-10-31", inventory_gl_date: "2026-11-30", rcv_gl_date: "2026-11-30", data_through: "2026-12-08" },
+          ],
+          entries: [
+            { period_month: "2026-12", entry_date: "2026-12-08", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 120_000_000 },
+          ],
+        },
+      },
+    });
+    const rPnl = await ingestVhpCloudPayload(pnlOnly, propertyId, db);
+    assert.equal(rPnl.ok, true);
+
+    const allRow = await db.$queryRaw<{ period_end: string; counts: Record<string, number> }[]>`
+      SELECT period_end::text AS period_end, summary->'counts' AS counts
+      FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    assert.equal(allRow[0].period_end.slice(0, 10), "2026-12-07", "POST pnl mandiri tidak boleh memajukan all.period_end melebihi operasional");
+    assert.equal(Number(allRow[0].counts.outlets), 1, "POST pnl mandiri tidak boleh menimpa counts.outlets menjadi 0");
+    assert.equal(Number(allRow[0].counts.posSalesLines), 1, "POST pnl mandiri tidak boleh menimpa counts.posSalesLines menjadi 0");
+    assert.equal(Number(allRow[0].counts.pnlEntries), 1, "POST pnl mandiri wajib memperbarui counts.pnlEntries");
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});

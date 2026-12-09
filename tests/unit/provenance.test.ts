@@ -109,14 +109,12 @@ test("D5 - Pemuatan omset dinamis dari database (OutletMonthlyRevenue)", async (
 
 test("D2 - Integritas Metrik Pasar & Zero Mock (pricing-benchmark)", async () => {
   const resort = getOutletMarketShare("resort");
-  // Data statis tidak boleh membawa Market Cap; angka itu dihitung server dari TPK BPS di basis data.
+  // Data statis tidak boleh membawa Market Cap; TPK BPS Banten juga sudah dihapus sehingga marketCapMonthly bernilai null.
   assert.equal(resort.totalMarketSizeEstimated, null, "Market Cap resort tidak boleh tertanam di modul statis");
 
   const market = await loadResortMarketSize();
-  assert.ok(market.tpk, "TPK BPS harus tersedia di MarketMacroStat");
-  const recomputed = calculatePrecisionMarketShare(market.tpk.percent / 100, "all");
-  const expected = recomputed.rows.filter((r) => r.countsInMarket && r.monthlyRevenue !== null).reduce((sum, r) => sum + (r.monthlyRevenue as number), 0);
-  assert.equal(market.marketCapMonthly, expected, "Market Cap = jumlah kamar × 30 × TPK BPS × tarif OTA untuk Sanghyang dan pembanding inti");
+  assert.equal(market.tpk, null, "TPK BPS Banten sudah dihapus dan tidak boleh memakai angka cadangan");
+  assert.equal(market.marketCapMonthly, null, "Market Cap tidak dikarang tanpa TPK");
   assert.ok(market.rows.every((r) => r.role !== "benchmark" || r.share === null), "Hotel acuan tidak ikut pangsa");
 
   // Outlet non-hotel wajib null untuk TAM (tidak ada data resmi BPS untuk warung/seafood/bar non-hotel)

@@ -8,6 +8,7 @@ import { PageHeader, SkeuoCard } from "@/components/skeuo/ui";
 import { NeedsBell, NeedsBellLoading } from "@/components/dashboard/needs-box";
 import { DataBanner } from "@/components/dashboard/upload-reminder";
 import { ReportButton } from "@/components/dashboard/report-sheet";
+import { ExecutiveVhpPdfButton } from "@/components/dashboard/executive-vhp-pdf-button";
 import { buildReportSheet } from "@/lib/dashboard/report-sheet";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { ExecutivePnlDashboard } from "@/components/dashboard/executive-pnl-dashboard";
@@ -80,9 +81,16 @@ export default async function DashboardPage({
             pnl={pnl}
             subtitle={`Periode ${rangeText(query.startDate, query.endDate)}`}
             headerActions={
-              <Suspense fallback={<NeedsBellLoading />}>
-                <NeedsBell reminders={d.reminders} readOnly={readOnly} />
-              </Suspense>
+              <>
+                <Suspense fallback={<NeedsBellLoading />}>
+                  <NeedsBell reminders={d.reminders} readOnly={readOnly} />
+                </Suspense>
+                <ExecutiveVhpPdfButton
+                  key={`${query.startDate}:${query.endDate}`}
+                  startDate={query.startDate}
+                  endDate={query.endDate}
+                />
+              </>
             }
             filter={filter}
             notices={notices}
@@ -139,7 +147,18 @@ export default async function DashboardPage({
       <ExecutivePnlDashboard
         pnl={pnl}
         subtitle={`Periode ${rangeText(meeting.period_start, meeting.period_end)}`}
-        headerActions={headerActions}
+        headerActions={
+          <>
+            <Suspense fallback={<NeedsBellLoading />}>
+              <NeedsBell reminders={d.reminders} readOnly={readOnly} />
+            </Suspense>
+            <ExecutiveVhpPdfButton
+              key={`${meeting.period_start}:${meeting.period_end}`}
+              startDate={meeting.period_start}
+              endDate={meeting.period_end}
+            />
+          </>
+        }
         filter={filter}
         notices={notices}
       />

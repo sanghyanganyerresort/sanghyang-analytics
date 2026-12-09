@@ -178,6 +178,12 @@ export async function fetchWithTransientRetry(
   throw lastError;
 }
 
+const ROBOTS_MAX_REDIRECTS = 5;
+
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
 /** true bila robots.txt situs mengizinkan URL ini. Galat jaringan saat membaca robots.txt dilempar (tidak dianggap izin). */
 export async function isCrawlAllowed(
   url: string,
@@ -186,12 +192,57 @@ export async function isCrawlAllowed(
   const { origin, pathname, search } = new URL(url);
   let rules = options?.bypassCache ? undefined : robotsCache.get(origin);
   if (!rules) {
-    const res = await fetchWithTransientRetry(
-      `${origin}/robots.txt`,
-      { headers: { "User-Agent": PROFILE_CRAWLER_UA }, redirect: "follow" },
-      { timeoutMs: ROBOTS_TIMEOUT_MS, retries: TRANSIENT_NETWORK_RETRIES, fetchImpl: options?.fetchImpl },
-    );
-    rules = robotsRulesForStatus(res.status, res.ok ? await res.text() : "");
+    let currentUrl = `${origin}/robots.txt`;
+    let resolvedRules: RobotsRules | null = null;
+    for (let hop = 0; hop <= ROBOTS_MAX_REDIRECTS; hop++) {
+      const res = await fetchWithTransientRetry(
+        currentUrl,
+        { headers: { "User-Agent": PROFILE_CRAWLER_UA }, redirect: "manual" },
+        { timeoutMs: ROBOTS_TIMEOUT_MS, retries: TRANSIENT_NETWORK_RETRIES, fetchImpl: options?.fetchImpl },
+      );
+
+      if (isRedirectStatus(res.status)) {
+        const location = res.headers.get("location");
+        await res.body?.cancel().catch(() => undefined);
+        if (!location || !URL.canParse(location, currentUrl)) {
+          resolvedRules = { disallow: [], allow: [] };
+          break;
+        }
+        const current = new URL(currentUrl);
+        const target = new URL(location, current);
+        if (/\/robots\.txt$/i.test(target.pathname)) {
+          currentUrl = target.toString();
+          continue;
+        }
+        if (target.origin !== current.origin) {
+          // Subdomain lama (mis. anyer.astonhotelsinternational.com/robots.txt) sering mengalihkan semua path ke halaman
+          // HTML besar di host utama; baca /robots.txt host tujuan agar aturan tetap dipatuhi tanpa mengunduh HTML 778 KB.
+          currentUrl = `${target.origin}/robots.txt`;
+          continue;
+        }
+        // Pengalihan same-origin dari /robots.txt ke halaman non-robots (mis. "/" atau "/404") berarti tidak ada berkas robots.txt.
+        resolvedRules = { disallow: [], allow: [] };
+        break;
+      }
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (res.ok && /\bhtml\b/i.test(contentType)) {
+        // Situs yang menjawab /robots.txt dengan beranda HTML penuh tidak memiliki berkas robots.txt.
+        // Batalkan stream agar soket langsung bebas dan tidak terkena timeout saat mengunduh halaman penuh.
+        await res.body?.cancel().catch(() => undefined);
+        resolvedRules = { disallow: [], allow: [] };
+        break;
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        resolvedRules = robotsRulesForStatus(res.status, "");
+        break;
+      }
+      resolvedRules = robotsRulesForStatus(res.status, await res.text());
+      break;
+    }
+    // RFC 9309 §2.3.1.2: pengalihan melampaui batas hop (loop) diperlakukan fail-closed.
+    rules = resolvedRules ?? { disallow: ["/"], allow: [] };
     if (!options?.bypassCache) robotsCache.set(origin, rules);
   }
   return robotsAllows(rules, `${pathname}${search}`);

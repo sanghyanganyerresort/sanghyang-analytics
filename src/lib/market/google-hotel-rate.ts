@@ -147,8 +147,9 @@ export async function ensureTotalPerNightPrices(page: Page): Promise<PriceModeAc
     option,
   );
   await closeDialog("Selesai");
-  // Harga dimuat ulang lewat jaringan sesudah pilihan diterapkan (teruji: harga 2 malam berganti dalam satu putaran ini).
-  await page.waitForNetworkIdle({ idleTime: 500, timeout: 15_000 });
+  // Harga dimuat ulang lewat jaringan sesudah pilihan diterapkan; tracker latar kadang menahan networkidle hingga timeout,
+  // namun kebenaran pilihan Total per malam tetap diverifikasi ketat lewat pembukaan ulang dialog di baris berikutnya.
+  await page.waitForNetworkIdle({ idleTime: 400, timeout: 8_000 }).catch(() => undefined);
   await openDialog();
   const applied = priceModeAction(await visibleOptions());
   await closeDialog("Batal");

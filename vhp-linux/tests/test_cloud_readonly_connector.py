@@ -523,3 +523,25 @@ def test_master_and_recipe_readonly_procedures_allowlist_and_load_h_artikel1_blo
             bad_audit = audit_rcode_readonly_safety(loose_bad.read_bytes())
             assert bad_audit["has_write_signals"] is True
             assert any("ecode_delete" in s for s in bad_audit["signals"])
+
+
+def test_report_archive_sanitizers_strip_vhp_suffixes_and_bound_resplan_12m():
+    """Sanitizer report-archive membuang sufiks internal VHP ($26, ;&&...) dan membatasi resplan_12m pada jendela 12 bulan."""
+    from vhp_linux.cloud_client import _clean_vhp_gl_remark, _clean_vhp_ooo_reason, _filter_resplan_12m_rows
+
+    assert _clean_vhp_ooo_reason("NON SALEABLE ROOM$26") == "NON SALEABLE ROOM"
+    assert _clean_vhp_ooo_reason("NON SALEABLE ROOM$76  ") == "NON SALEABLE ROOM"
+    assert _clean_vhp_ooo_reason("RENOVATION") == "RENOVATION"
+
+    assert _clean_vhp_gl_remark("FA261001001 - CASH ANYER;&&9;2783;FA261001001;FA261001001;") == "FA261001001 - CASH ANYER"
+    assert _clean_vhp_gl_remark("AC Split 2PK") == "AC Split 2PK"
+
+    rows = [
+        {"zikatnr": 1, "datum": "2026-11-30", "anzzim": [0, 3]},
+        {"zikatnr": 1, "datum": "2026-12-01", "anzzim": [0, 10]},
+        {"zikatnr": 1, "datum": "2027-11-30", "anzzim": [0, 2]},
+        {"zikatnr": 1, "datum": "2042-07-01", "anzzim": [0, 4]},
+        {"zikatnr": 1, "datum": "2066-01-29", "anzzim": [0, 1]},
+    ]
+    bounded = _filter_resplan_12m_rows(rows, "2026-12-01", "2027-11-30")
+    assert [r["datum"] for r in bounded] == ["2026-12-01", "2027-11-30"]

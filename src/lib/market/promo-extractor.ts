@@ -276,8 +276,11 @@ export interface ClassifyRawPostsDeps {
   fetchImage?: (url: string) => Promise<{ data: string; mimeType: string } | null>;
 }
 
+const POSTER_IMAGE_TIMEOUT_MS = 12_000;
+const DAILY_QUOTA_RE = /per\s*day|perday|daily|jatah harian/i;
+
 async function defaultFetchPosterImage(url: string): Promise<{ data: string; mimeType: string } | null> {
-  const res = await fetchAman(url);
+  const res = await fetchAman(url, { signal: AbortSignal.timeout(POSTER_IMAGE_TIMEOUT_MS) });
   if (!res.ok) return null;
   const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim() ?? "image/jpeg";
   if (!mimeType.startsWith("image/")) return null;
@@ -367,7 +370,13 @@ export async function classifyRawPosts(
       if (parsed.isPromo) result.promos++;
       else result.notPromos++;
     } catch (error) {
-      result.failures.push(`${row.competitor.name}: ${(error as Error).message}`);
+      const msg = (error as Error).message;
+      const entry = `${row.competitor.name}: ${msg}`;
+      console.warn(`[promo-extractor] gagal: ${entry.slice(0, 180)}`);
+      result.failures.push(entry);
+      if (DAILY_QUOTA_RE.test(msg)) {
+        break;
+      }
     }
   }
   return result;

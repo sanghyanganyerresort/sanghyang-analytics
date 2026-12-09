@@ -529,7 +529,14 @@ export async function scrapeNewGoogleReviews(
     }
     try {
       const started = Date.now();
-      const reviews = await scrapeReviewsFromGoogle(target, new Date(), browser);
+      let reviews: ParsedReview[];
+      try {
+        reviews = await scrapeReviewsFromGoogle(target, new Date(), browser);
+      } catch (firstErr) {
+        if (!/0 kartu ulasan terbaca/i.test((firstErr as Error).message)) throw firstErr;
+        // Google Travel kadang merender halaman ulasan kosong sesaat; ulang satu kali di konteks baru.
+        reviews = await scrapeReviewsFromGoogle(target, new Date(), browser);
+      }
       const stats = await ingestScrapedReviews(competitorId, target.competitorName, reviews);
       totalInserted += stats.inserted;
       totalSkipped += stats.skipped;

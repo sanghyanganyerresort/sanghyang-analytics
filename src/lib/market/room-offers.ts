@@ -448,12 +448,14 @@ export function pricesUrl(hotelId: string, checkin: string, checkout: string): s
   return `${entity}/prices?${params}`;
 }
 
-export type RoomOfferPageState = "offers" | "contact_property" | "sold_out" | "loading";
+export type RoomOfferPageState = "offers" | "contact_property" | "sold_out" | "rate_limited" | "loading";
 
 const ROOM_OFFER_CONTACT_RE =
   /contact this property|call or visit (?:site|website) for rates and availability|hubungi pihak properti ini/i;
 const ROOM_OFFER_SOLD_OUT_RE =
-  /available for\b|unavailable for your dates|no rooms available|sold out|tersedia untuk tanggal|tidak tersedia untuk tanggal/i;
+  /available for\b|unavailable for your dates|no rooms available|sold out|no prices available|prices? (?:are|aren't|not) available|couldn't find any prices|tersedia untuk tanggal|tidak tersedia untuk tanggal|tidak ada harga|harga tidak tersedia/i;
+const ROOM_OFFER_RATE_LIMIT_RE =
+  /unusual traffic|detected unusual traffic|systems have detected unusual|not a robot/i;
 
 export interface VisibleCheckTarget {
   checkVisibility?: () => boolean;
@@ -473,9 +475,10 @@ export const PRICE_MODE_CLOSE_LABELS = {
   apply: ["Done", "Selesai"] as const,
 };
 
-/** Mengklasifikasikan status tab Prices Google Travel agar halaman kontak properti atau penuh selesai dalam hitungan detik. */
+/** Mengklasifikasikan status tab Prices Google Travel agar halaman kontak properti, penuh, atau dibatasi selesai cepat. */
 export function classifyRoomOfferPageState(bodyText: string, hasAllOptionsHeading: boolean): RoomOfferPageState {
   if (hasAllOptionsHeading) return "offers";
+  if (ROOM_OFFER_RATE_LIMIT_RE.test(bodyText)) return "rate_limited";
   if (ROOM_OFFER_CONTACT_RE.test(bodyText)) return "contact_property";
   if (ROOM_OFFER_SOLD_OUT_RE.test(bodyText)) return "sold_out";
   return "loading";
@@ -485,6 +488,13 @@ class ContactPropertyError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ContactPropertyError";
+  }
+}
+
+class GoogleRateLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GoogleRateLimitError";
   }
 }
 
@@ -564,7 +574,9 @@ async function ensureRoomOffersTotalPerNight(page: Page, hotelName: string, chec
     targetRadio,
   );
   await closeDialog(PRICE_MODE_CLOSE_LABELS.apply);
-  await page.waitForNetworkIdle({ idleTime: 500, timeout: 15_000 });
+  // Tracker latar Google Travel kerap menahan networkidle hingga timeout walau harga sudah dimuat ulang;
+  // kebenaran pilihan Total per malam tetap diverifikasi ketat lewat pembukaan ulang dialog di bawah.
+  await page.waitForNetworkIdle({ idleTime: 400, timeout: 8_000 }).catch(() => undefined);
   await openDialog();
   const applied = priceModeAction(await visibleOptions());
   await closeDialog(PRICE_MODE_CLOSE_LABELS.cancel);
@@ -577,16 +589,63 @@ async function ensureRoomOffersTotalPerNight(page: Page, hotelName: string, chec
 async function crawlSample(page: Page, hotelId: string, checkin: string, checkout: string): Promise<HotelStayCrawl> {
   const names = hotelTitleNames(hotelId);
   const url = pricesUrl(hotelId, checkin, checkout);
-  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  await page.waitForFunction(() => [...document.querySelectorAll('[role="tab"]')].some((t) => t.textContent?.trim() === "Prices") || document.querySelector('a[aria-label^="View prices for "]'), { timeout: 60_000 });
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  if (page.url().includes("/sorry/")) {
+    throw new GoogleRateLimitError(`Google Travel membatasi akses (/sorry/) untuk ${names[0]} ${checkin}`);
+  }
+  await page
+    .waitForFunction(
+      (rateLimitSource: string) =>
+        location.pathname.includes("/sorry/") ||
+        new RegExp(rateLimitSource, "i").test(document.body?.innerText || "") ||
+        [...document.querySelectorAll('[role="tab"]')].some((t) => t.textContent?.trim() === "Prices") ||
+        Boolean(document.querySelector('a[aria-label^="View prices for "]')),
+      { timeout: 25_000 },
+      ROOM_OFFER_RATE_LIMIT_RE.source,
+    )
+    .catch(async () => {
+      const title = await page.title().catch(() => "");
+      throw new Error(`tab Prices tidak tampil dalam 25 dtk untuk ${names[0]} ${checkin} (judul: "${title}")`);
+    });
+  if (page.url().includes("/sorry/")) {
+    throw new GoogleRateLimitError(`Google Travel membatasi akses (/sorry/) untuk ${names[0]} ${checkin}`);
+  }
+  const initialBody = await page.evaluate(() => (document.body?.innerText || "").slice(0, 2000));
+  if (ROOM_OFFER_RATE_LIMIT_RE.test(initialBody)) {
+    throw new GoogleRateLimitError(`Google Travel menampilkan batas lalu lintas tidak biasa untuk ${names[0]} ${checkin}`);
+  }
   const pricesTabVisible = await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].some((t) => t.textContent?.trim() === "Prices" && (t as HTMLElement).checkVisibility()));
   if (!pricesTabVisible) {
     // Google menampilkan daftar hasil: buka kartu yang paling mirip nama hotel lewat URL-nya sendiri (membawa ts).
     const cards = await page.$$eval('a[aria-label^="View prices for "]', (els) => els.map((e) => ({ label: e.getAttribute("aria-label")!.slice("View prices for ".length), href: (e as HTMLAnchorElement).href })));
     const best = cards.map((c) => ({ ...c, score: titleScore(c.label, names) })).sort((a, b) => b.score - a.score)[0];
     if (!best || best.score < MIN_TITLE_SCORE) throw new Error(`tidak ada kartu hasil untuk ${names[0]}: ${cards.slice(0, 5).map((c) => c.label).join(", ")}`);
-    await page.goto(best.href, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await page.waitForFunction(() => [...document.querySelectorAll('[role="tab"]')].some((t) => t.textContent?.trim() === "Prices"), { timeout: 60_000 });
+    await page.goto(best.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await page
+      .waitForFunction(
+        (rateLimitSource: string) =>
+          location.pathname.includes("/sorry/") ||
+          new RegExp(rateLimitSource, "i").test(document.body?.innerText || "") ||
+          [...document.querySelectorAll('[role="tab"]')].some(
+            (t) =>
+              t.textContent?.trim() === "Prices" &&
+              (typeof (t as HTMLElement).checkVisibility === "function"
+                ? (t as HTMLElement).checkVisibility()
+                : (t as HTMLElement).offsetParent !== null),
+          ),
+        { timeout: 25_000 },
+        ROOM_OFFER_RATE_LIMIT_RE.source,
+      )
+      .catch(() => {
+        throw new Error(`tab Prices tidak tampil sesudah membuka kartu ${names[0]} ${checkin}`);
+      });
+    if (page.url().includes("/sorry/")) {
+      throw new GoogleRateLimitError(`Google Travel membatasi akses (/sorry/) untuk ${names[0]} ${checkin}`);
+    }
+    const cardBody = await page.evaluate(() => (document.body?.innerText || "").slice(0, 2000));
+    if (ROOM_OFFER_RATE_LIMIT_RE.test(cardBody)) {
+      throw new GoogleRateLimitError(`Google Travel menampilkan batas lalu lintas tidak biasa untuk ${names[0]} ${checkin}`);
+    }
   }
   const headings = await page.$$eval("h1", (hs) => hs.map((h) => h.textContent?.trim() ?? "").filter((h) => !/[\d,.]+\s+results$/.test(h)));
   if (!headings.some((h) => titleScore(h, names) >= MIN_TITLE_SCORE)) throw new Error(`panel bukan ${names[0]}: ${headings.join(" | ")}`);
@@ -594,28 +653,50 @@ async function crawlSample(page: Page, hotelId: string, checkin: string, checkou
   if (shown["Check-in"] !== enDay(checkin) || shown["Check-out"] !== enDay(checkout)) throw new Error(`tanggal di layar ${shown["Check-in"]}–${shown["Check-out"]}, diminta ${enDay(checkin)}–${enDay(checkout)}`);
 
   // Halaman memuat beberapa salinan panel; hanya salinan yang terlihat yang dipakai.
-  await page.evaluate(() => ([...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent?.trim() === "Prices" && (t as HTMLElement).checkVisibility()) as HTMLElement).click());
+  const clickedPricesTab = await page.evaluate(() => {
+    const tab = [...document.querySelectorAll('[role="tab"]')].find(
+      (t) =>
+        t.textContent?.trim() === "Prices" &&
+        (typeof (t as HTMLElement).checkVisibility === "function"
+          ? (t as HTMLElement).checkVisibility()
+          : (t as HTMLElement).offsetParent !== null),
+    ) as HTMLElement | undefined;
+    tab?.click();
+    return Boolean(tab);
+  });
+  if (!clickedPricesTab) {
+    throw new Error(`tab Prices tidak terlihat untuk diklik pada ${names[0]} ${checkin}`);
+  }
   // Jangan deklarasikan fungsi lokal bernama (const fn = ...) di callback browser: tsx/esbuild keepNames membungkusnya dengan __name() yang tidak ada di Chromium.
-  await page.waitForFunction(
-    (contactSource: string, soldOutSource: string) => {
-      if (
-        [...document.querySelectorAll("h2")].some(
-          (h) =>
-            h.textContent?.trim() === "All options" &&
-            (typeof (h as HTMLElement).checkVisibility === "function"
-              ? (h as HTMLElement).checkVisibility()
-              : (h as HTMLElement).offsetParent !== null),
-        )
-      ) {
-        return true;
-      }
-      const body = document.body.innerText || "";
-      return new RegExp(contactSource, "i").test(body) || new RegExp(soldOutSource, "i").test(body);
-    },
-    { timeout: 60_000 },
-    ROOM_OFFER_CONTACT_RE.source,
-    ROOM_OFFER_SOLD_OUT_RE.source,
-  );
+  await page
+    .waitForFunction(
+      (contactSource: string, soldOutSource: string, rateLimitSource: string) => {
+        if (
+          [...document.querySelectorAll("h2")].some(
+            (h) =>
+              h.textContent?.trim() === "All options" &&
+              (typeof (h as HTMLElement).checkVisibility === "function"
+                ? (h as HTMLElement).checkVisibility()
+                : (h as HTMLElement).offsetParent !== null),
+          )
+        ) {
+          return true;
+        }
+        const body = document.body.innerText || "";
+        return (
+          new RegExp(contactSource, "i").test(body) ||
+          new RegExp(soldOutSource, "i").test(body) ||
+          new RegExp(rateLimitSource, "i").test(body)
+        );
+      },
+      { timeout: 25_000 },
+      ROOM_OFFER_CONTACT_RE.source,
+      ROOM_OFFER_SOLD_OUT_RE.source,
+      ROOM_OFFER_RATE_LIMIT_RE.source,
+    )
+    .catch(() => {
+      throw new Error(`daftar 'All options' tidak tampil dalam 25 dtk untuk ${names[0]} ${checkin}`);
+    });
   const pageState = await page.evaluate(() => ({
     hasAllOptions: [...document.querySelectorAll("h2")].some(
       (h) =>
@@ -627,6 +708,9 @@ async function crawlSample(page: Page, hotelId: string, checkin: string, checkou
     body: document.body.innerText || "",
   }));
   const state = classifyRoomOfferPageState(pageState.body, pageState.hasAllOptions);
+  if (state === "rate_limited") {
+    throw new GoogleRateLimitError(`Google Travel membatasi permintaan untuk ${names[0]} ${checkin}`);
+  }
   if (state === "contact_property") {
     throw new ContactPropertyError(`${names[0]} tidak mempublikasikan tarif OTA di Google Travel (hubungi properti)`);
   }
@@ -644,7 +728,22 @@ async function crawlSample(page: Page, hotelId: string, checkin: string, checkou
       )
       ?.closest("section") ?? null;
   const inSection = `(${SECTION.toString()})()`;
-  await page.waitForFunction(`${inSection}?.querySelector("button[aria-label^='Visit site for ']")`, { timeout: 60_000 });
+  await page
+    .waitForFunction(`${inSection}?.querySelector("button[aria-label^='Visit site for ']")`, { timeout: 20_000 })
+    .catch(async () => {
+      const fallbackBody = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
+      const postState = classifyRoomOfferPageState(fallbackBody, false);
+      if (postState === "rate_limited") {
+        throw new GoogleRateLimitError(`Google Travel membatasi permintaan untuk ${names[0]} ${checkin}`);
+      }
+      if (postState === "contact_property") {
+        throw new ContactPropertyError(`${names[0]} tidak mempublikasikan tarif OTA di Google Travel (hubungi properti)`);
+      }
+      if (postState === "sold_out") {
+        throw new Error(`tidak tersedia untuk ${names[0]} ${checkin}`);
+      }
+      throw new Error(`tombol penawaran OTA tidak tampil dalam 20 dtk untuk ${names[0]} ${checkin}`);
+    });
   // Penawaran (sering yang lebih murah) disembunyikan di balik "View more options"; buka sampai 3 tingkat.
   const rowCount = () => page.evaluate(`(${inSection})?.querySelectorAll("button[aria-label^='Visit site for ']").length ?? 0`) as Promise<number>;
   for (let i = 0; i < 3; i++) {
@@ -668,7 +767,7 @@ async function crawlSample(page: Page, hotelId: string, checkin: string, checkou
  */
 export const WINDOW_SAMPLES = 1;
 
-/** Satu muat halaman di konteks baru: status SPA Google Travel tidak boleh terbawa antar sampel. */
+/** Satu muat halaman di konteks baru: status SPA Google Travel tidak boleh terbawa antar sampel tanggal utama. */
 async function freshSample(browser: Browser, hotelId: string, checkin: string, checkout: string): Promise<HotelStayCrawl> {
   const ctx = await browser.createBrowserContext();
   try {
@@ -677,6 +776,25 @@ async function freshSample(browser: Browser, hotelId: string, checkin: string, c
     return await crawlSample(page, hotelId, checkin, checkout);
   } finally {
     await ctx.close();
+  }
+}
+
+/**
+ * Muat halaman di tab baru pada konteks bersama (dipakai malam jendela H+1..H+14): DOM & memori SPA tetap bersih
+ * per halaman, sementara cookie pilihan "Total per malam" dipertahankan sehingga Google tidak perlu reload 96 kali.
+ */
+async function windowSample(
+  ctx: Awaited<ReturnType<Browser["createBrowserContext"]>>,
+  hotelId: string,
+  checkin: string,
+  checkout: string,
+): Promise<HotelStayCrawl> {
+  const page = await ctx.newPage();
+  try {
+    await page.setViewport({ width: 1280, height: 3200 });
+    return await crawlSample(page, hotelId, checkin, checkout);
+  } finally {
+    await page.close().catch(() => undefined);
   }
 }
 
@@ -713,8 +831,9 @@ export async function crawlRoomRates(
       const result: HotelCrawl = { hotelId, weekday: null, weekend: null, nights };
       const errors: string[] = [];
       let contactOnly = false;
+      let rateLimited = false;
       for (const stay of stays) {
-        if (contactOnly) break;
+        if (contactOnly || rateLimited) break;
         // Sanghyang dasar semua perbandingan: tambah sampel (maks EXTRA_SANGHYANG_SAMPLES) sampai tipe kamarnya tampil.
         const limit = hotelId === SANGHYANG ? samples + EXTRA_SANGHYANG_SAMPLES : samples;
         for (let n = 0; n < limit && (n < samples || !result[stay]?.rooms.length); n++) {
@@ -723,33 +842,58 @@ export async function crawlRoomRates(
             const prev = result[stay];
             result[stay] = prev ? { url: prev.url, offers: [...prev.offers, ...s.offers], rooms: [...prev.rooms, ...s.rooms] } : s;
           } catch (error) {
-            errors.push(`${stay} s${n + 1}: ${(error as Error).message.slice(0, 160)}`);
+            const msg = (error as Error).message.slice(0, 160);
+            errors.push(`${stay} s${n + 1}: ${msg}`);
             if (error instanceof ContactPropertyError) {
               contactOnly = true;
               result.unavailableStatus = "contact_property";
               result.unavailableReason = error.message;
               break;
             }
+            if (error instanceof GoogleRateLimitError) {
+              rateLimited = true;
+              break;
+            }
           }
         }
       }
-      if (!contactOnly) {
-        for (const night of extraNights) {
-          if (contactOnly) break;
-          for (let n = 0; n < WINDOW_SAMPLES; n++) {
-            try {
-              const sample = await freshSample(browser, hotelId, night.checkin, night.checkout);
-              nights.push({ checkin: night.checkin, offers: sample.offers, rooms: sample.rooms });
-            } catch (error) {
-              errors.push(`${night.checkin} s${n + 1}: ${(error as Error).message.slice(0, 160)}`);
-              if (error instanceof ContactPropertyError) {
-                contactOnly = true;
-                result.unavailableStatus = "contact_property";
-                result.unavailableReason = error.message;
-                break;
+      if (!contactOnly && !rateLimited && extraNights.length > 0) {
+        // Konteks jendela diisolasi per hotel agar cookie Total per malam dipakai ulang lintas 12 malam hotel yang sama
+        // tanpa meracuni sesi/cookie hotel berikutnya bila satu hotel mengalami kendala.
+        const windowCtx = await browser.createBrowserContext();
+        try {
+          let consecutiveWindowFailures = 0;
+          for (const night of extraNights) {
+            if (contactOnly || rateLimited) break;
+            for (let n = 0; n < WINDOW_SAMPLES; n++) {
+              try {
+                const sample = await windowSample(windowCtx, hotelId, night.checkin, night.checkout);
+                consecutiveWindowFailures = 0;
+                nights.push({ checkin: night.checkin, offers: sample.offers, rooms: sample.rooms });
+              } catch (error) {
+                const msg = (error as Error).message.slice(0, 160);
+                errors.push(`${night.checkin} s${n + 1}: ${msg}`);
+                if (error instanceof ContactPropertyError) {
+                  contactOnly = true;
+                  result.unavailableStatus = "contact_property";
+                  result.unavailableReason = error.message;
+                  break;
+                }
+                if (error instanceof GoogleRateLimitError) {
+                  rateLimited = true;
+                  break;
+                }
+                if (/tidak tampil dalam|Timed out|Waiting failed/i.test(msg)) {
+                  consecutiveWindowFailures++;
+                  // Hentikan loop jendela hotel ini setelah 4 timeout beruntun agar satu hotel bermasalah tidak membakar 15 menit.
+                  if (consecutiveWindowFailures >= 4) break;
+                }
               }
             }
+            if (consecutiveWindowFailures >= 4) break;
           }
+        } finally {
+          await windowCtx.close().catch(() => undefined);
         }
       }
       if (errors.length) result.error = errors.join("; ");
