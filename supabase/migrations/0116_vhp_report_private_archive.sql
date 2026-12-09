@@ -1,4 +1,4 @@
--- 0114_vhp_report_private_archive.sql
+-- 0116_vhp_report_private_archive.sql
 -- Menambahkan tabel arsip privat baca-saja untuk pembuatan Marked VHP Report PDF custom periode
 -- khusus akun GM dan Direksi (dengan nama tamu penuh sesuai keputusan pemilik 9 Des 2026):
 -- 1. public.vhp_report_daily_archive   : arsip harian Night Audit (18 rf), OOO, dan forecast harian.
@@ -16,7 +16,7 @@
 
 set local lock_timeout = '5s';
 
--- Perluas CHECK constraint stream pada vhp_cloud_sync_state agar menerima 'report-archive'.
+-- Perluas CHECK constraint stream pada vhp_cloud_sync_state agar menerima seluruh stream operasional, katalog, dan 'report-archive'.
 do $$
 declare
   v_con text;
@@ -38,7 +38,7 @@ $$;
 
 alter table public.vhp_cloud_sync_state
   add constraint vhp_cloud_sync_state_stream_check
-  check (stream in ('all', 'fo-turnover', 'pos-journal', 'fo-journal', 'receiving', 'occupancy', 'finance', 'pnl', 'report-archive'));
+  check (stream in ('all', 'fo-turnover', 'pos-journal', 'fo-journal', 'receiving', 'occupancy', 'finance', 'pnl', 'inventory-master', 'pos-recipes', 'report-archive'));
 
 -- 1. Arsip harian Night Audit, OOO, dan resplan harian (terkunci privat service_role-only).
 create table if not exists public.vhp_report_daily_archive (

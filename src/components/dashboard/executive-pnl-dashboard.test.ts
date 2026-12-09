@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildExecutivePnl } from "@/lib/dashboard/executive-pnl";
-import { ExecutivePnlDashboard, formatRevenueOutletSubtitle } from "./executive-pnl-dashboard";
+import { ExecutivePnlDashboard, PnlDivisionPieChart, formatRevenueOutletSubtitle } from "./executive-pnl-dashboard";
 
 describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
   it("menampilkan tepat 4 tab P&L (Ringkasan, Revenue, Profit, Cost) tanpa tab Purchase/Inventory atau peringatan RCV To GL", () => {
@@ -243,14 +243,88 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
         filter: null,
       }),
     );
-    // DivisionGroupedChart wajib responsif mobile (grid-cols-1 sm:grid-cols-3)
+    // PnlDivisionPieChart wajib responsif mobile (grid-cols-1 sm:grid-cols-3) dan menampilkan grafik pie SVG interaktif
     expect(html).toContain("grid-cols-1");
     expect(html).toContain("sm:grid-cols-3");
+    expect(html).toContain("Pie chart Revenue per divisi");
+    expect(html).toContain("Porsi Revenue");
+    expect(html).toContain("Porsi Cost");
 
-    // ExecutiveVhpPdfButton tidak boleh memakai token hilang border-ember-300 dan wajib validasi content-type PDF
+    // ExecutiveVhpPdfButton tidak boleh memakai token hilang border-ember-300, validasi PDF, dan nama unduhan tanpa 'Marked'
     const btnSrc = readFileSync(resolve(process.cwd(), "src/components/dashboard/executive-vhp-pdf-button.tsx"), "utf8");
     expect(btnSrc).not.toContain("border-ember-300");
     expect(btnSrc).toContain("border-ember-400");
     expect(btnSrc).toContain("application/pdf");
+    expect(btnSrc).not.toContain("`Marked VHP Report");
+    expect(btnSrc).not.toContain("Unduh Marked VHP Report");
+    expect(btnSrc).toContain("`VHP Report ${startDate} sd ${endDate}.pdf`");
+    expect(btnSrc).toContain("Unduh VHP Report PDF");
+  });
+
+  it("merender PnlDivisionPieChart dalam mode Revenue & Cost (termasuk kasus 100% satu irisan) serta navigasi klik di semua chart P&L", () => {
+    const pnl = buildExecutivePnl({
+      start: "2026-12-01",
+      end: "2026-12-07",
+      prevStart: "2026-11-01",
+      prevEnd: "2026-11-07",
+      pnlEntries: [
+        {
+          period_month: "2026-12",
+          entry_date: "2026-12-05",
+          source_kind: "gl_journal",
+          jtype: 5,
+          dept_no: 80,
+          dept_name: "ADMINISTRATION & GENERAL",
+          fs_type: 9,
+          fibukonto: "61180001",
+          account_name: "A&G Gaji",
+          outlet_hint: null,
+          amount: 25_000_000,
+        },
+      ],
+      monthStatuses: [],
+      dailyRevenue: [
+        { date: "2026-12-05", outletId: "room", nettRevenue: 80_000_000, grossRevenue: 96_800_000 },
+        { date: "2026-12-05", outletId: "dbistro", nettRevenue: 20_000_000, grossRevenue: 24_200_000 },
+      ],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    const revHtml = renderToStaticMarkup(
+      createElement(PnlDivisionPieChart, {
+        divisions: pnl.divisions,
+        undistributedCost: pnl.totals.undistributedCost,
+        defaultMode: "revenue",
+      }),
+    );
+    expect(revHtml).toContain("Pie chart Revenue per divisi");
+    expect(revHtml).toContain('role="button"');
+    expect(revHtml).toContain("Klik untuk buka rincian Revenue");
+
+    const costHtml = renderToStaticMarkup(
+      createElement(PnlDivisionPieChart, {
+        divisions: pnl.divisions,
+        undistributedCost: pnl.totals.undistributedCost,
+        defaultMode: "cost",
+      }),
+    );
+    expect(costHtml).toContain("Pie chart Cost per divisi");
+    expect(costHtml).toContain("Overhead Resor");
+    expect(costHtml).toContain("Buka tab Cost Overhead Resor");
+    // Bila hanya 1 irisan > 0 pada cost mode, renderer fallback ke lingkaran penuh <circle> tanpa NaN
+    expect(costHtml).not.toContain("NaN");
+
+    // Pastikan chart bulanan/harian & waterfall menyertakan target navigasi dan sinkronisasi profitScope / costScope
+    const dashSrc = readFileSync(
+      resolve(process.cwd(), "src/components/dashboard/executive-pnl-dashboard.tsx"),
+      "utf8",
+    );
+    expect(dashSrc).toContain("profitScope");
+    expect(dashSrc).toContain("costScope");
+    expect(dashSrc).toContain("onBarClick");
+    expect(dashSrc).toContain("onJump={jumpToTab}");
+    expect(dashSrc).not.toContain("DivisionGroupedChart");
   });
 });

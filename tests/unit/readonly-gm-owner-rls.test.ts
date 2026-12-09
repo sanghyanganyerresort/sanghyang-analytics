@@ -215,12 +215,12 @@ test("Migrasi 0104 RLS & RPC: akun gm dan owner bebas baca seluruh modul termasu
   });
   assert.deepEqual(farrasEng, { can_view: true, can_wo: true, can_eng: true });
 
-  // 8. Migrasi 0114: 5 tabel arsip privat Marked VHP Report (vhp_report_*) WAJIB terkunci service_role-only
+  // 8. Migrasi 0116: 5 tabel arsip privat Marked VHP Report (vhp_report_*) WAJIB terkunci service_role-only
   //    (SELECT & mutasi oleh anon maupun authenticated — termasuk gm, owner, dan farras — wajib ditolak 42501).
-  const has0114 = await db.$queryRaw<{ ok: boolean }[]>`
+  const has0116 = await db.$queryRaw<{ ok: boolean }[]>`
     SELECT to_regclass('public.vhp_report_daily_archive') IS NOT NULL AS ok
   `;
-  if (has0114[0]?.ok) {
+  if (has0116[0]?.ok) {
     const privateTables = [
       "vhp_report_daily_archive",
       "vhp_report_gl_bs_accounts",

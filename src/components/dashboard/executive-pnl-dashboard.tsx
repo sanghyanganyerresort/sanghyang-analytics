@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
   ArrowDownRight,
   ArrowUpRight,
   Building2,
+  ChevronRight,
   Coins,
   Layers,
   Receipt,
@@ -34,9 +36,25 @@ const DOWN = "#c62f1d";
 const ROOM_COLOR = "#1e3a5f";
 const FNB_COLOR = "#14532d";
 const OTHERS_COLOR = "#9a5b13";
+const OVERHEAD_COLOR = "#5b6472";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const dayShort = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
+
+function monthPeriodRange(monthIso: string, dataThrough?: string | null): { startDate: string; endDate: string } | null {
+  if (!/^\d{4}-\d{2}$/.test(monthIso)) return null;
+  const year = Number(monthIso.slice(0, 4));
+  const mon = Number(monthIso.slice(5, 7));
+  if (!Number.isInteger(year) || !Number.isInteger(mon) || mon < 1 || mon > 12) return null;
+  const lastDom = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  const startDate = `${monthIso}-01`;
+  const monthEnd = `${monthIso}-${String(lastDom).padStart(2, "0")}`;
+  const endDate =
+    dataThrough && /^\d{4}-\d{2}-\d{2}$/.test(dataThrough) && dataThrough >= startDate && dataThrough <= monthEnd
+      ? dataThrough
+      : monthEnd;
+  return { startDate, endDate };
+}
 
 const EXEC_TABS = [
   { id: "overview", label: "Ringkasan" },
@@ -46,6 +64,10 @@ const EXEC_TABS = [
 ] as const;
 
 type ExecTabId = (typeof EXEC_TABS)[number]["id"];
+type ProfitScopeId = "dept_profit" | "gop" | ExecutiveDivisionId;
+type CostScopeId = "all" | ExecutiveDivisionId | "undistributed" | "non_operating";
+type PnlJumpTarget = "all" | ExecutiveDivisionId | "undistributed" | "non_operating" | "gop";
+
 const EXEC_TITLES: Record<ExecTabId, string> = {
   overview: "Dashboard",
   revenue: "Revenue",
@@ -59,6 +81,7 @@ export interface ExecutivePnlDashboardProps {
   headerActions: React.ReactNode;
   filter: React.ReactNode;
   notices?: React.ReactNode;
+  onSelectPeriod?: (startDate: string, endDate: string) => void;
 }
 
 function pctChange(now: number, before: number | undefined | null): number | null {
@@ -187,10 +210,13 @@ function DataStatusBanner({
 }
 
 export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
+  const appRouter = useContext(AppRouterContext);
   const [tab, setTab] = useState<ExecTabId>("overview");
   const [basis, setBasis] = useState<PnlBasisMode>("live");
   const [selectedDivision, setSelectedDivision] = useState<"all" | ExecutiveDivisionId>("all");
   const [selectedOutlet, setSelectedOutlet] = useState<string>("all");
+  const [profitScope, setProfitScope] = useState<ProfitScopeId>("dept_profit");
+  const [costScope, setCostScope] = useState<CostScopeId>("all");
 
   const activePnl: ExecutivePnlPayload = useMemo(() => {
     if (basis === "gl" && props.pnl.glView && props.pnl.hasProvisionalAdjustments) {
@@ -208,9 +234,36 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
     return props.pnl;
   }, [basis, props.pnl]);
 
-  const jumpToTab = (nextTab: ExecTabId, division: "all" | ExecutiveDivisionId = "all", outlet = "all") => {
-    setSelectedDivision(division);
-    setSelectedOutlet(outlet);
+  const selectPeriod = (startDate: string, endDate: string) => {
+    if (props.onSelectPeriod) {
+      props.onSelectPeriod(startDate, endDate);
+      return;
+    }
+    const href = `/?${new URLSearchParams({ mode: "range", startDate, endDate })}`;
+    if (appRouter && typeof appRouter.push === "function") {
+      appRouter.push(href, { scroll: false });
+    }
+  };
+
+  const jumpToTab = (nextTab: ExecTabId, target: PnlJumpTarget = "all", outlet = "all") => {
+    if (nextTab === "revenue") {
+      setSelectedDivision(target === "room" || target === "fnb" || target === "others" ? target : "all");
+      setSelectedOutlet(outlet);
+    } else if (nextTab === "profit") {
+      setProfitScope(
+        target === "room" || target === "fnb" || target === "others" || target === "gop" ? target : "dept_profit",
+      );
+    } else if (nextTab === "cost") {
+      setCostScope(
+        target === "room" ||
+          target === "fnb" ||
+          target === "others" ||
+          target === "undistributed" ||
+          target === "non_operating"
+          ? target
+          : "all",
+      );
+    }
     setTab(nextTab);
     if (typeof window !== "undefined") window.scrollTo({ top: 0 });
   };
@@ -257,10 +310,27 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
               setSelectedOutlet("all");
             }}
             onOutletChange={setSelectedOutlet}
+            onSelectPeriod={selectPeriod}
           />
         )}
-        {tab === "profit" && <PnlProfitTab pnl={activePnl} basis={basis} />}
-        {tab === "cost" && <PnlCostTab pnl={activePnl} />}
+        {tab === "profit" && (
+          <PnlProfitTab
+            pnl={activePnl}
+            basis={basis}
+            scope={profitScope}
+            onScopeChange={setProfitScope}
+            onJump={jumpToTab}
+            onSelectPeriod={selectPeriod}
+          />
+        )}
+        {tab === "cost" && (
+          <PnlCostTab
+            pnl={activePnl}
+            costScope={costScope}
+            onCostScopeChange={setCostScope}
+            onSelectPeriod={selectPeriod}
+          />
+        )}
       </div>
 
       <nav
@@ -283,6 +353,7 @@ interface SingleBar {
   value: number;
   color: string;
   detail: string;
+  range?: { startDate: string; endDate: string };
 }
 
 export function formatRevenueOutletSubtitle(
@@ -305,10 +376,12 @@ function SkeuoBarChart({
   bars,
   label,
   legend,
+  onBarClick,
 }: {
   bars: SingleBar[];
   label: string;
   legend?: { color: string; text: string }[];
+  onBarClick?: (bar: SingleBar) => void;
 }) {
   const [active, setActive] = useState<string | null>(null);
   const max = Math.max(0, ...bars.map((b) => Math.max(0, b.value)));
@@ -324,27 +397,39 @@ function SkeuoBarChart({
       <div className="overflow-x-auto pb-1">
         <div className={cn(scrollable ? "min-w-[540px]" : "min-w-0")}>
           <div className={cn("mt-2 flex h-64 items-end justify-center border-b border-cream-300", dense ? "gap-0.5" : "gap-1.5")} role="list">
-            {bars.map((b) => (
-              <button
-                key={b.key}
-                type="button"
-                role="listitem"
-                aria-label={b.detail}
-                onMouseEnter={() => setActive(b.key)}
-                onFocus={() => setActive(b.key)}
-                className="flex h-full min-w-0 max-w-20 flex-1 flex-col items-center justify-end focus:outline-none"
-              >
-                {!dense && (
-                  <span className="mb-1 whitespace-nowrap text-xs font-semibold tabular-nums text-navy-700">
-                    {formatRpShort(b.value)}
-                  </span>
-                )}
-                <span
-                  className={cn("w-full max-w-14 rounded-t-md transition-all", active === b.key && "ring-2 ring-navy-900 ring-offset-2")}
-                  style={{ height: `${max > 0 ? (Math.max(0, b.value) / max) * 84 : 0}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
-                />
-              </button>
-            ))}
+            {bars.map((b) => {
+              const clickable = Boolean(onBarClick && b.range);
+              return (
+                <button
+                  key={b.key}
+                  type="button"
+                  role="listitem"
+                  aria-label={clickable ? `${b.detail}. Klik untuk buka periode ini.` : b.detail}
+                  title={clickable ? `${b.detail} · Klik untuk buka periode ini` : b.detail}
+                  onMouseEnter={() => setActive(b.key)}
+                  onFocus={() => setActive(b.key)}
+                  onClick={clickable ? () => onBarClick?.(b) : undefined}
+                  className={cn(
+                    "flex h-full min-w-0 max-w-20 flex-1 flex-col items-center justify-end focus:outline-none",
+                    clickable && "cursor-pointer",
+                  )}
+                >
+                  {!dense && (
+                    <span className="mb-1 whitespace-nowrap text-xs font-semibold tabular-nums text-navy-700">
+                      {formatRpShort(b.value)}
+                    </span>
+                  )}
+                  <span
+                    className={cn(
+                      "w-full max-w-14 rounded-t-md transition-all",
+                      clickable && "hover:brightness-110",
+                      active === b.key && "ring-2 ring-navy-900 ring-offset-2",
+                    )}
+                    style={{ height: `${max > 0 ? (Math.max(0, b.value) / max) * 84 : 0}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
+                  />
+                </button>
+              );
+            })}
           </div>
           <div className={cn("mt-1.5 flex justify-center", dense ? "gap-0.5" : "gap-1.5")}>
             {bars.map((b) => (
@@ -370,7 +455,15 @@ function SkeuoBarChart({
 }
 
 /** Grafik batang bi-directional (positif di atas nol = hijau, negatif di bawah nol = merah) untuk tren Profit & GOP. */
-function SignedBarChart({ bars, label }: { bars: SingleBar[]; label: string }) {
+function SignedBarChart({
+  bars,
+  label,
+  onBarClick,
+}: {
+  bars: SingleBar[];
+  label: string;
+  onBarClick?: (bar: SingleBar) => void;
+}) {
   const [active, setActive] = useState<string | null>(null);
   const maxAbs = Math.max(1, ...bars.map((b) => Math.abs(b.value)));
   const shown = bars.find((b) => b.key === active) ?? bars.at(-1);
@@ -390,15 +483,21 @@ function SignedBarChart({ bars, label }: { bars: SingleBar[]; label: string }) {
               const pos = b.value >= 0;
               const hPct = (Math.abs(b.value) / maxAbs) * 80;
               const isActive = active === b.key;
+              const clickable = Boolean(onBarClick && b.range);
               return (
                 <button
                   key={b.key}
                   type="button"
                   role="listitem"
-                  aria-label={b.detail}
+                  aria-label={clickable ? `${b.detail}. Klik untuk buka periode ini.` : b.detail}
+                  title={clickable ? `${b.detail} · Klik untuk buka periode ini` : b.detail}
                   onMouseEnter={() => setActive(b.key)}
                   onFocus={() => setActive(b.key)}
-                  className="flex h-full min-w-0 max-w-20 flex-1 flex-col focus:outline-none"
+                  onClick={clickable ? () => onBarClick?.(b) : undefined}
+                  className={cn(
+                    "flex h-full min-w-0 max-w-20 flex-1 flex-col focus:outline-none",
+                    clickable && "cursor-pointer",
+                  )}
                 >
                   <span className="flex h-1/2 w-full flex-col items-center justify-end pb-0.5">
                     {pos && (
@@ -457,113 +556,432 @@ function SignedBarChart({ bars, label }: { bars: SingleBar[]; label: string }) {
   );
 }
 
-/** Grafik perbandingan 3 batang per divisi (Revenue | Cost | Profit) sesuai sketsa papan tulis. */
-function DivisionGroupedChart({ divisions }: { divisions: ExecutiveDivisionSummary[] }) {
-  const [activeId, setActiveId] = useState<ExecutiveDivisionId>("fnb");
-  const maxVal = Math.max(1, ...divisions.flatMap((d) => [Math.abs(d.revenue), Math.abs(d.totalCost), Math.abs(d.profit)]));
-  const shown = divisions.find((d) => d.id === activeId) ?? divisions[0];
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+interface PieSliceItem {
+  key: string;
+  name: string;
+  color: string;
+  value: number;
+  sharePct: number;
+  revenue: number;
+  cost: number;
+  profit: number;
+  marginPct: number | null;
+  jumpTab: ExecTabId;
+  jumpTarget: PnlJumpTarget;
+  divisionId?: ExecutiveDivisionId;
+}
+
+/** Pie chart skeuomorfik P&L interaktif dengan switch Porsi Revenue / Cost dan klik navigasi ke tab rincian. */
+export function PnlDivisionPieChart({
+  divisions,
+  undistributedCost = 0,
+  onJump,
+  defaultMode = "revenue",
+}: {
+  divisions: ExecutiveDivisionSummary[];
+  undistributedCost?: number;
+  onJump?: (tab: ExecTabId, target?: PnlJumpTarget) => void;
+  defaultMode?: "revenue" | "cost";
+}) {
+  const [mode, setMode] = useState<"revenue" | "cost">(defaultMode);
+  const [activeKey, setActiveKey] = useState<string>("fnb");
+
+  const slices: PieSliceItem[] = useMemo(() => {
+    const colorOf = (id: ExecutiveDivisionId) =>
+      id === "room" ? ROOM_COLOR : id === "fnb" ? FNB_COLOR : OTHERS_COLOR;
+
+    if (mode === "revenue") {
+      const totalRev = divisions.reduce((s, d) => s + Math.max(0, d.revenue), 0);
+      return divisions.map((d) => {
+        const val = Math.max(0, d.revenue);
+        return {
+          key: d.id,
+          name: d.name,
+          color: colorOf(d.id),
+          value: val,
+          sharePct: totalRev > 0 ? (val / totalRev) * 100 : 0,
+          revenue: d.revenue,
+          cost: d.totalCost,
+          profit: d.profit,
+          marginPct: d.marginPct,
+          jumpTab: "revenue" as const,
+          jumpTarget: d.id,
+          divisionId: d.id,
+        };
+      });
+    }
+
+    const oh = Math.max(0, undistributedCost);
+    const totalCost = divisions.reduce((s, d) => s + Math.max(0, d.totalCost), 0) + oh;
+    const base: PieSliceItem[] = divisions.map((d) => {
+      const val = Math.max(0, d.totalCost);
+      return {
+        key: d.id,
+        name: d.name,
+        color: colorOf(d.id),
+        value: val,
+        sharePct: totalCost > 0 ? (val / totalCost) * 100 : 0,
+        revenue: d.revenue,
+        cost: d.totalCost,
+        profit: d.profit,
+        marginPct: d.marginPct,
+        jumpTab: "cost" as const,
+        jumpTarget: d.id,
+        divisionId: d.id,
+      };
+    });
+    if (oh > 0) {
+      base.push({
+        key: "undistributed",
+        name: "Overhead Resor",
+        color: OVERHEAD_COLOR,
+        value: oh,
+        sharePct: totalCost > 0 ? (oh / totalCost) * 100 : 0,
+        revenue: 0,
+        cost: oh,
+        profit: -oh,
+        marginPct: null,
+        jumpTab: "cost",
+        jumpTarget: "undistributed",
+      });
+    }
+    return base;
+  }, [divisions, mode, undistributedCost]);
+
+  const active = slices.find((s) => s.key === activeKey) ?? slices[0];
+  const totalValue = slices.reduce((s, it) => s + it.value, 0);
+
+  const cx = 120;
+  const cy = 120;
+  const radius = 94;
+  const renderedGeometry = useMemo(() => {
+    const positiveSlices = slices.filter((s) => s.value > 0 && totalValue > 0);
+    return positiveSlices.reduce<
+      Array<{
+        slice: PieSliceItem;
+        ratio: number;
+        pathD: string;
+        lx: number;
+        ly: number;
+        popX: number;
+        popY: number;
+      }>
+    >((acc, s) => {
+      const ratio = s.value / totalValue;
+      const sweep = ratio * 360;
+      const startDeg = -90 + acc.reduce((sum, item) => sum + item.ratio * 360, 0);
+      const endDeg = startDeg + sweep;
+      const midDeg = startDeg + sweep / 2;
+      const startRad = (startDeg * Math.PI) / 180;
+      const endRad = (endDeg * Math.PI) / 180;
+      const midRad = (midDeg * Math.PI) / 180;
+      const x1 = round2(cx + radius * Math.cos(startRad));
+      const y1 = round2(cy + radius * Math.sin(startRad));
+      const x2 = round2(cx + radius * Math.cos(endRad));
+      const y2 = round2(cy + radius * Math.sin(endRad));
+      const largeArc = sweep > 180 ? 1 : 0;
+      const pathD = `M ${cx} ${cy} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+      const lx = round2(cx + radius * 0.62 * Math.cos(midRad));
+      const ly = round2(cy + radius * 0.62 * Math.sin(midRad));
+      const popX = round2(5 * Math.cos(midRad));
+      const popY = round2(5 * Math.sin(midRad));
+      return [...acc, { slice: s, ratio, pathD, lx, ly, popX, popY }];
+    }, []);
+  }, [slices, totalValue]);
+
+  const divisionCards = slices.slice(0, 3);
+  const overheadSlice = slices[3];
+
+  const handleJump = (slice: PieSliceItem) => {
+    setActiveKey(slice.key);
+    onJump?.(slice.jumpTab, slice.jumpTarget);
+  };
 
   return (
-    <figure aria-label="Perbandingan Revenue, Cost, dan Profit per divisi">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-base font-semibold text-navy-900" aria-live="polite">
-          {shown.name} ({formatPct(shown.revenueSharePct)}): Revenue {formatRpShort(shown.revenue)} · Cost {formatRpShort(shown.totalCost)} · Profit{" "}
-          <span className={shown.profit >= 0 ? "text-naik" : "text-turun"}>{formatRpShort(shown.profit)}</span>
-        </p>
-        <p className="flex items-center gap-3 text-xs font-medium text-navy-700">
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: INK }} /> Revenue
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: DOWN }} /> Cost
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: UP }} /> Profit
-          </span>
-        </p>
+    <figure aria-label="Proporsi P&L per divisi dalam grafik pie interaktif">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="skeuo-inset inline-flex gap-1 p-1" role="group" aria-label="Mode pie chart P&L">
+          <button
+            type="button"
+            onClick={() => {
+              setMode("revenue");
+              if (activeKey === "undistributed") setActiveKey("fnb");
+            }}
+            aria-pressed={mode === "revenue"}
+            className={cn(
+              "rounded-full px-3 py-1 text-xs font-semibold transition-colors",
+              mode === "revenue" ? "skeuo-pill-dark" : "text-navy-700 hover:text-navy-900",
+            )}
+          >
+            Porsi Revenue
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("cost")}
+            aria-pressed={mode === "cost"}
+            className={cn(
+              "rounded-full px-3 py-1 text-xs font-semibold transition-colors",
+              mode === "cost" ? "skeuo-pill-dark" : "text-navy-700 hover:text-navy-900",
+            )}
+          >
+            Porsi Cost
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+          {active.divisionId ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onJump?.("revenue", active.divisionId)}
+                className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
+              >
+                Rincian Revenue <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onJump?.("profit", active.divisionId)}
+                className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
+              >
+                Profit <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onJump?.("cost", active.divisionId)}
+                className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
+              >
+                Cost <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onJump?.("cost", "undistributed")}
+              className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
+            >
+              Rincian Overhead <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-3 border-b border-cream-300 pb-2 sm:grid-cols-3 sm:gap-4">
-        {divisions.map((d) => {
-          const isSelected = d.id === activeId;
-          const items = [
-            { key: "rev", label: "Rev", value: d.revenue, color: INK },
-            { key: "cost", label: "Cost", value: d.totalCost, color: DOWN },
-            { key: "prof", label: "Profit", value: d.profit, color: d.profit >= 0 ? UP : DOWN },
-          ];
-          return (
+      {/* Ringkasan aktif di atas chart */}
+      <p className="mt-2.5 text-sm font-semibold text-navy-900 sm:text-base" aria-live="polite">
+        {active.divisionId ? (
+          <>
+            {active.name} ({formatPct(active.sharePct)}): Revenue {formatRpShort(active.revenue)} · Cost{" "}
+            <span className="text-turun">{formatRpShort(active.cost)}</span> · Profit{" "}
+            <span className={active.profit >= 0 ? "text-naik" : "text-turun"}>{formatRpShort(active.profit)}</span>
+            {active.marginPct !== null && (
+              <span className="ml-1 text-xs font-medium text-navy-600">(Margin {formatPct(active.marginPct)})</span>
+            )}
+          </>
+        ) : (
+          <>
+            {active.name} ({formatPct(active.sharePct)} dari Cost Operasional):{" "}
+            <span className="text-turun">{formatRp(active.cost)}</span>
+          </>
+        )}
+      </p>
+
+      <div className="mt-4 grid items-center gap-5 border-b border-cream-300 pb-4 md:grid-cols-[232px_minmax(0,1fr)]">
+        {/* Wadah SVG Pie Chart bergaya Skeuomorphic */}
+        <div className="skeuo-inset mx-auto flex h-[228px] w-[228px] shrink-0 items-center justify-center rounded-full p-2.5">
+          <svg
+            viewBox="0 0 240 240"
+            className="h-full w-full overflow-visible drop-shadow-[0_6px_12px_rgba(24,38,63,0.14)]"
+            role="img"
+            aria-label={`Pie chart ${mode === "revenue" ? "Revenue" : "Cost"} per divisi`}
+          >
+            <defs>
+              <radialGradient id="pnl-pie-sheen" cx="35%" cy="30%" r="70%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.22" />
+                <stop offset="65%" stopColor="#ffffff" stopOpacity="0.03" />
+                <stop offset="100%" stopColor="#0f172a" stopOpacity="0.14" />
+              </radialGradient>
+            </defs>
+            {renderedGeometry.length === 0 ? (
+              <g>
+                <circle cx={cx} cy={cy} r={radius} fill="#efe7d6" stroke="#d8ccb6" strokeWidth={2} />
+                <text x={cx} y={cy + 4} textAnchor="middle" fill="#4f5a69" fontSize="12" fontWeight="600">
+                  Belum ada data
+                </text>
+              </g>
+            ) : (
+              renderedGeometry.map(({ slice, ratio, pathD, lx, ly, popX, popY }) => {
+                const isActive = active.key === slice.key;
+                const actionLabel = `${slice.name}: ${formatPct(slice.sharePct)} (${formatRp(slice.value)}). Klik untuk buka rincian ${slice.jumpTab === "revenue" ? "Revenue" : "Cost"}.`;
+                const onKey = (e: React.KeyboardEvent<SVGElement>) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleJump(slice);
+                  }
+                };
+                return (
+                  <g
+                    key={slice.key}
+                    transform={isActive ? `translate(${popX}, ${popY})` : undefined}
+                    className="cursor-pointer transition-transform duration-150 focus:outline-none"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={actionLabel}
+                    onMouseEnter={() => setActiveKey(slice.key)}
+                    onFocus={() => setActiveKey(slice.key)}
+                    onClick={() => handleJump(slice)}
+                    onKeyDown={onKey}
+                  >
+                    {ratio >= 0.9999 ? (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={radius}
+                        fill={slice.color}
+                        stroke="#faf6ee"
+                        strokeWidth={2.5}
+                        opacity={active && !isActive ? 0.85 : 1}
+                      />
+                    ) : (
+                      <path
+                        d={pathD}
+                        fill={slice.color}
+                        stroke="#faf6ee"
+                        strokeWidth={2.5}
+                        strokeLinejoin="round"
+                        opacity={active && !isActive ? 0.85 : 1}
+                      />
+                    )}
+                    {ratio >= 0.9999 ? (
+                      <circle cx={cx} cy={cy} r={radius} fill="url(#pnl-pie-sheen)" className="pointer-events-none" />
+                    ) : (
+                      <path d={pathD} fill="url(#pnl-pie-sheen)" className="pointer-events-none" />
+                    )}
+                    {slice.sharePct >= 7 && (
+                      <text
+                        x={lx}
+                        y={ly + 4}
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        fontSize="11.5"
+                        fontWeight="700"
+                        className="pointer-events-none select-none"
+                      >
+                        {formatPct(slice.sharePct)}
+                      </text>
+                    )}
+                  </g>
+                );
+              })
+            )}
+          </svg>
+        </div>
+
+        {/* Kartu interaktif tiap irisan (klik langsung membuka tab rincian divisi/scope terkait) */}
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {divisionCards.map((slice) => {
+              const isSelected = active.key === slice.key;
+              return (
+                <button
+                  key={slice.key}
+                  type="button"
+                  onMouseEnter={() => setActiveKey(slice.key)}
+                  onFocus={() => setActiveKey(slice.key)}
+                  onClick={() => handleJump(slice)}
+                  aria-label={`Buka tab ${slice.jumpTab === "revenue" ? "Revenue" : "Cost"} divisi ${slice.name}`}
+                  className={cn(
+                    "cursor-pointer rounded-2xl border p-3 text-left transition-all focus:outline-none focus:ring-2 focus:ring-navy-700",
+                    isSelected
+                      ? "border-navy-300 bg-cream-200/80 shadow-sm"
+                      : "border-cream-300/80 bg-white/60 hover:bg-cream-200/45",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-navy-900">
+                      <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: slice.color }} />
+                      {slice.name}
+                    </span>
+                    <span className="rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold tabular-nums text-navy-800">
+                      {formatPct(slice.sharePct)}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-lg font-bold tabular-nums text-navy-900">
+                    {formatRpShort(mode === "revenue" ? slice.revenue : slice.cost)}
+                  </p>
+                  <div className="mt-1 space-y-0.5 text-[11px] tabular-nums text-navy-600">
+                    <p>
+                      {mode === "revenue" ? `Cost ${formatRpShort(slice.cost)}` : `Rev ${formatRpShort(slice.revenue)}`}
+                      {" · "}
+                      <span className={slice.profit >= 0 ? "font-semibold text-naik" : "font-semibold text-turun"}>
+                        Profit {formatRpShort(slice.profit)}
+                      </span>
+                    </p>
+                    <p className="inline-flex items-center gap-0.5 font-semibold text-navy-700">
+                      Buka {mode === "revenue" ? "Revenue" : "Cost"} <ChevronRight className="h-3 w-3" />
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {overheadSlice && (
             <button
-              key={d.id}
               type="button"
-              onMouseEnter={() => setActiveId(d.id)}
-              onFocus={() => setActiveId(d.id)}
-              onClick={() => setActiveId(d.id)}
+              onMouseEnter={() => setActiveKey(overheadSlice.key)}
+              onFocus={() => setActiveKey(overheadSlice.key)}
+              onClick={() => handleJump(overheadSlice)}
+              aria-label="Buka tab Cost Overhead Resor"
               className={cn(
-                "flex flex-col items-center rounded-2xl p-2 transition-colors focus:outline-none",
-                isSelected ? "bg-cream-200/70" : "hover:bg-cream-200/40",
+                "flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all focus:outline-none focus:ring-2 focus:ring-navy-700",
+                active.key === overheadSlice.key
+                  ? "border-navy-300 bg-cream-200/80 shadow-sm"
+                  : "border-cream-300/80 bg-white/60 hover:bg-cream-200/45",
               )}
             >
-              <div className="flex h-48 w-full items-end justify-center gap-2">
-                {items.map((it) => {
-                  const h = Math.max(0, (Math.abs(it.value) / maxVal) * 76);
-                  const isNegProfit = it.key === "prof" && it.value < 0;
-                  return (
-                    <div key={it.key} className="flex h-full flex-1 flex-col items-center justify-end">
-                      <span
-                        className={cn(
-                          "mb-1 whitespace-nowrap text-[11px] font-semibold tabular-nums",
-                          isNegProfit ? "text-turun" : "text-navy-700",
-                        )}
-                      >
-                        {formatRpShort(it.value)}
-                      </span>
-                      <span
-                        className={cn("w-full max-w-10 rounded-t-md", isNegProfit && "border-2 border-dashed border-red-900/50")}
-                        style={{
-                          height: `${h}%`,
-                          minHeight: Math.abs(it.value) > 0 ? 3 : 0,
-                          background: it.color,
-                          opacity: isNegProfit ? 0.55 : 1,
-                        }}
-                      />
-                      <span className="mt-1 text-[10px] font-medium text-navy-600">{it.label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="mt-2 text-center">
-                <p className="text-sm font-bold text-navy-900">{d.name}</p>
-                <p className="text-xs font-semibold tabular-nums text-navy-600">{formatPct(d.revenueSharePct)} porsi rev</p>
-              </div>
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-navy-900">
+                <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: overheadSlice.color }} />
+                {overheadSlice.name} (A&amp;G, HRD, S&amp;M, Engineering)
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-sm font-bold tabular-nums text-navy-900">
+                {formatRpShort(overheadSlice.cost)} ({formatPct(overheadSlice.sharePct)})
+                <ChevronRight className="h-4 w-4 text-navy-600" />
+              </span>
             </button>
-          );
-        })}
+          )}
+        </div>
       </div>
 
-      {/* Pita proporsi % Room | % F&B | % Others */}
+      {/* Pita proporsi interaktif yang dapat diklik per segmen */}
       <div className="mt-3">
         <div className="flex h-3.5 w-full overflow-hidden rounded-full bg-cream-200">
-          {divisions.map((d) => {
-            const color = d.id === "room" ? ROOM_COLOR : d.id === "fnb" ? FNB_COLOR : OTHERS_COLOR;
-            return (
-              <div
-                key={d.id}
-                style={{ width: `${Math.max(0, d.revenueSharePct)}%`, background: color }}
-                title={`${d.name}: ${formatPct(d.revenueSharePct)} (${formatRp(d.revenue)})`}
-              />
-            );
-          })}
+          {slices.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              onMouseEnter={() => setActiveKey(s.key)}
+              onClick={() => handleJump(s)}
+              style={{ width: `${Math.max(0, s.sharePct)}%`, background: s.color }}
+              title={`${s.name}: ${formatPct(s.sharePct)} (${formatRp(s.value)}) · Klik untuk rincian`}
+              aria-label={`Segmen ${s.name}: ${formatPct(s.sharePct)}. Klik untuk rincian.`}
+              className="h-full cursor-pointer transition-opacity hover:opacity-90 focus:outline-none"
+            />
+          ))}
         </div>
-        <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs font-semibold text-navy-700">
-          {divisions.map((d) => {
-            const color = d.id === "room" ? ROOM_COLOR : d.id === "fnb" ? FNB_COLOR : OTHERS_COLOR;
-            return (
-              <span key={d.id} className="inline-flex items-center gap-1.5 tabular-nums">
-                <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />
-                {d.name}: {formatPct(d.revenueSharePct)}
-              </span>
-            );
-          })}
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-navy-700">
+          {slices.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              onMouseEnter={() => setActiveKey(s.key)}
+              onClick={() => handleJump(s)}
+              className="inline-flex cursor-pointer items-center gap-1.5 tabular-nums hover:text-navy-950"
+            >
+              <span className="h-2.5 w-2.5 rounded-full" style={{ background: s.color }} />
+              {s.name}: {formatPct(s.sharePct)}
+            </button>
+          ))}
         </div>
       </div>
     </figure>
@@ -571,7 +989,15 @@ function DivisionGroupedChart({ divisions }: { divisions: ExecutiveDivisionSumma
 }
 
 /** Waterfall P&L ringkas sesuai Laporan P&L VHP (fs=7 -> COGS fs=8 -> Gross Profit -> OpEx fs=9 -> GOP -> Non-Op fs=10 -> Net Profit). */
-function PnlWaterfallCard({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasisMode }) {
+function PnlWaterfallCard({
+  pnl,
+  basis,
+  onJump,
+}: {
+  pnl: ExecutivePnlPayload;
+  basis: PnlBasisMode;
+  onJump?: (tab: ExecTabId, target?: PnlJumpTarget) => void;
+}) {
   const t = pnl.totals;
   const br = pnl.reconciliationBridge;
   const neg = (v: number) => (Math.abs(v) < 0.005 ? 0 : -v);
@@ -583,20 +1009,20 @@ function PnlWaterfallCard({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: Pnl
   const steps = [
     ...(Math.abs(t.otherIncome) >= 1
       ? [
-          { id: "dept_rev", label: "Revenue Departemen (Room + F&B + Others)", value: t.departmentalRevenue, kind: "plus" as const },
-          { id: "other_inc", label: "Other Income (Akun 46090099, termasuk FO Art 190)", value: t.otherIncome, kind: "plus" as const },
+          { id: "dept_rev", label: "Revenue Departemen (Room + F&B + Others)", value: t.departmentalRevenue, kind: "plus" as const, jumpTab: "revenue" as const, jumpTarget: "all" as const },
+          { id: "other_inc", label: "Other Income (Akun 46090099, termasuk FO Art 190)", value: t.otherIncome, kind: "plus" as const, jumpTab: "revenue" as const, jumpTarget: "all" as const },
         ]
       : []),
-    { id: "rev", label: "Total Operating Revenue (GL fs=7)", value: t.operatingRevenue, kind: "total" as const },
-    { id: "cogs", label: cogsLabel, value: neg(t.cogs), kind: "minus" as const },
-    { id: "gross_prof", label: "Gross Profit", value: t.grossProfit, kind: "subtotal" as const },
-    { id: "opex", label: "Biaya Operasional Departemen (fs=9)", value: neg(t.deptOpex), kind: "minus" as const },
-    { id: "undist", label: "Overhead Resor (A&G, HRD, S&M, Engineering)", value: neg(t.undistributedCost), kind: "minus" as const },
-    { id: "gop", label: "GOP (Gross Operating Profit)", value: t.gop, kind: "subtotal" as const },
+    { id: "rev", label: "Total Operating Revenue (GL fs=7)", value: t.operatingRevenue, kind: "total" as const, jumpTab: "revenue" as const, jumpTarget: "all" as const },
+    { id: "cogs", label: cogsLabel, value: neg(t.cogs), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "all" as const },
+    { id: "gross_prof", label: "Gross Profit", value: t.grossProfit, kind: "subtotal" as const, jumpTab: "profit" as const, jumpTarget: "dept_profit" as const },
+    { id: "opex", label: "Biaya Operasional Departemen (fs=9)", value: neg(t.deptOpex), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "all" as const },
+    { id: "undist", label: "Overhead Resor (A&G, HRD, S&M, Engineering)", value: neg(t.undistributedCost), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "undistributed" as const },
+    { id: "gop", label: "GOP (Gross Operating Profit)", value: t.gop, kind: "subtotal" as const, jumpTab: "profit" as const, jumpTarget: "gop" as const },
     ...(Math.abs(t.nonOperatingCost) >= 1
       ? [
-          { id: "non_op", label: "Beban Non-Operasional & Penyusutan (fs=10)", value: neg(t.nonOperatingCost), kind: "minus" as const },
-          { id: "net", label: "Laba / Rugi Bersih (Net Profit)", value: t.netProfit, kind: "subtotal" as const },
+          { id: "non_op", label: "Beban Non-Operasional & Penyusutan (fs=10)", value: neg(t.nonOperatingCost), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "non_operating" as const },
+          { id: "net", label: "Laba / Rugi Bersih (Net Profit)", value: t.netProfit, kind: "subtotal" as const, jumpTab: "profit" as const, jumpTarget: "gop" as const },
         ]
       : []),
   ];
@@ -607,7 +1033,7 @@ function PnlWaterfallCard({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: Pnl
         <div>
           <h2 className="text-lg font-semibold text-navy-900">Jembatan P&L Resor (Standar GL VHP)</h2>
           <p className="text-sm text-navy-600">
-            Selaras baris demi baris dengan Profit &amp; Loss Statement VHP (fs=7 hingga Laba Bersih)
+            Selaras baris demi baris dengan Profit &amp; Loss Statement VHP (fs=7 hingga Laba Bersih). Klik baris untuk rincian.
           </p>
         </div>
         <span className="text-xs font-semibold tabular-nums text-navy-600">
@@ -631,10 +1057,23 @@ function PnlWaterfallCard({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: Pnl
                   : s.value >= 0
                     ? UP
                     : DOWN;
+          const jumpScope: PnlJumpTarget = s.jumpTarget === "dept_profit" ? "all" : s.jumpTarget;
           return (
-            <div key={s.id} className={cn("rounded-xl px-3 py-2", isSub ? "skeuo-inset" : "")}>
+            <button
+              key={s.id}
+              type="button"
+              onClick={onJump ? () => onJump(s.jumpTab, jumpScope) : undefined}
+              className={cn(
+                "block w-full rounded-xl px-3 py-2 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-navy-700",
+                isSub ? "skeuo-inset" : "hover:bg-cream-200/60",
+                onJump && "cursor-pointer hover:brightness-[0.98]",
+              )}
+            >
               <div className="flex items-center justify-between gap-3 text-sm">
-                <span className={cn(isSub ? "font-bold text-navy-900" : "font-medium text-navy-700")}>{s.label}</span>
+                <span className={cn("inline-flex items-center gap-1.5", isSub ? "font-bold text-navy-900" : "font-medium text-navy-700")}>
+                  {s.label}
+                  {onJump && <ChevronRight className="h-3.5 w-3.5 text-navy-500" />}
+                </span>
                 <span
                   className={cn(
                     "whitespace-nowrap font-semibold tabular-nums",
@@ -648,7 +1087,7 @@ function PnlWaterfallCard({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: Pnl
               <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-cream-200">
                 <div className="h-full rounded-full" style={{ width: `${wPct}%`, background: barColor }} />
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
@@ -782,7 +1221,7 @@ function PnlOverviewTab({
 }: {
   pnl: ExecutivePnlPayload;
   basis: PnlBasisMode;
-  onJump: (tab: ExecTabId, division?: "all" | ExecutiveDivisionId, outlet?: string) => void;
+  onJump: (tab: ExecTabId, target?: PnlJumpTarget, outlet?: string) => void;
 }) {
   const { totals, previous, divisions } = pnl;
   const revPct = pctChange(totals.operatingRevenue, previous?.operatingRevenue);
@@ -823,43 +1262,83 @@ function PnlOverviewTab({
             </div>
 
             <dl className="mt-4 text-sm">
-              <div className="flex items-center justify-between gap-2 border-t border-cream-300 py-2">
-                <dt className="text-navy-600">Revenue Departemen</dt>
-                <dd className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.departmentalRevenue)}</dd>
+              <div className="border-t border-cream-300">
+                <button
+                  type="button"
+                  onClick={() => onJump("revenue")}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                >
+                  <dt className="text-navy-600">Revenue Departemen</dt>
+                  <dd className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.departmentalRevenue)}</dd>
+                </button>
               </div>
-              <div className="flex items-center justify-between gap-2 border-t border-cream-300 py-2">
-                <dt className="text-navy-600">Profit Departemen</dt>
-                <dd className={cn("font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
-                  {formatRpShort(totals.departmentalProfit)}
-                  {totals.departmentalMarginPct !== null && (
-                    <span className="ml-1 text-xs font-normal text-navy-600">({formatPct(totals.departmentalMarginPct)})</span>
-                  )}
-                </dd>
+              <div className="border-t border-cream-300">
+                <button
+                  type="button"
+                  onClick={() => onJump("profit")}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                >
+                  <dt className="text-navy-600">Profit Departemen</dt>
+                  <dd className={cn("font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
+                    {formatRpShort(totals.departmentalProfit)}
+                    {totals.departmentalMarginPct !== null && (
+                      <span className="ml-1 text-xs font-normal text-navy-600">({formatPct(totals.departmentalMarginPct)})</span>
+                    )}
+                  </dd>
+                </button>
               </div>
-              <div className="flex items-center justify-between gap-2 border-t border-cream-300 py-2">
-                <dt className="text-navy-600">Cost Departemen</dt>
-                <dd className="font-semibold tabular-nums text-turun">{formatRpShort(totals.totalDeptCost)}</dd>
+              <div className="border-t border-cream-300">
+                <button
+                  type="button"
+                  onClick={() => onJump("cost")}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                >
+                  <dt className="text-navy-600">Cost Departemen</dt>
+                  <dd className="font-semibold tabular-nums text-turun">{formatRpShort(totals.totalDeptCost)}</dd>
+                </button>
               </div>
-              <div className="flex items-center justify-between gap-2 border-t border-cream-300 py-2">
-                <dt className="text-navy-600">Overhead Resor</dt>
-                <dd className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</dd>
+              <div className="border-t border-cream-300">
+                <button
+                  type="button"
+                  onClick={() => onJump("cost", "undistributed")}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                >
+                  <dt className="text-navy-600">Overhead Resor</dt>
+                  <dd className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</dd>
+                </button>
               </div>
-              <div className="flex items-center justify-between gap-2 border-t border-cream-300 py-2">
-                <dt className="font-semibold text-navy-900">GOP Resor</dt>
-                <dd className={cn("font-bold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
-                  {formatRpShort(totals.gop)}
-                </dd>
+              <div className="border-t border-cream-300">
+                <button
+                  type="button"
+                  onClick={() => onJump("profit", "gop")}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                >
+                  <dt className="font-semibold text-navy-900">GOP Resor</dt>
+                  <dd className={cn("font-bold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
+                    {formatRpShort(totals.gop)}
+                  </dd>
+                </button>
               </div>
-              <div className="flex items-center justify-between gap-2 border-t border-cream-300 py-2">
-                <dt className="font-semibold text-navy-900">Net Profit</dt>
-                <dd className={cn("font-bold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
-                  {formatRpShort(totals.netProfit)}
-                </dd>
+              <div className="border-t border-cream-300">
+                <button
+                  type="button"
+                  onClick={() => onJump("profit", "gop")}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                >
+                  <dt className="font-semibold text-navy-900">Net Profit</dt>
+                  <dd className={cn("font-bold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
+                    {formatRpShort(totals.netProfit)}
+                  </dd>
+                </button>
               </div>
             </dl>
           </div>
 
-          <DivisionGroupedChart divisions={divisions} />
+          <PnlDivisionPieChart
+            divisions={divisions}
+            undistributedCost={totals.undistributedCost}
+            onJump={onJump}
+          />
         </div>
       </SkeuoCard>
 
@@ -925,12 +1404,17 @@ function PnlOverviewTab({
           return (
             <SkeuoCard key={div.id} className="p-5">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-cream-300 pb-4">
-                <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onJump("revenue", div.id)}
+                  className="flex cursor-pointer items-center gap-3 rounded-xl text-left transition-opacity hover:opacity-85 focus:outline-none focus:ring-2 focus:ring-navy-700"
+                >
                   <DivisionIcon id={div.id} />
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-xl font-bold text-navy-900">
+                      <h2 className="inline-flex items-center gap-1 text-xl font-bold text-navy-900">
                         {formatPct(div.revenueSharePct)} {div.name}
+                        <ChevronRight className="h-4 w-4 text-navy-500" />
                       </h2>
                       <DeltaBadge pct={divRevDelta} />
                     </div>
@@ -939,23 +1423,23 @@ function PnlOverviewTab({
                       {div.marginPct === null ? "—" : formatPct(div.marginPct)}
                     </p>
                   </div>
-                </div>
+                </button>
 
                 <div className="grid grid-cols-3 gap-3 text-right text-sm sm:gap-5">
-                  <div>
+                  <button type="button" onClick={() => onJump("revenue", div.id)} className="cursor-pointer rounded-lg px-1.5 py-0.5 text-right transition-colors hover:bg-cream-200/60">
                     <p className="text-xs text-navy-600">Revenue</p>
                     <p className="font-bold tabular-nums text-navy-900">{formatRpShort(div.revenue)}</p>
-                  </div>
-                  <div>
+                  </button>
+                  <button type="button" onClick={() => onJump("profit", div.id)} className="cursor-pointer rounded-lg px-1.5 py-0.5 text-right transition-colors hover:bg-cream-200/60">
                     <p className="text-xs text-navy-600">Profit</p>
                     <p className={cn("font-bold tabular-nums", div.profit >= 0 ? "text-naik" : "text-turun")}>
                       {formatRpShort(div.profit)}
                     </p>
-                  </div>
-                  <div>
+                  </button>
+                  <button type="button" onClick={() => onJump("cost", div.id)} className="cursor-pointer rounded-lg px-1.5 py-0.5 text-right transition-colors hover:bg-cream-200/60">
                     <p className="text-xs text-navy-600">Cost</p>
                     <p className="font-bold tabular-nums text-turun">{formatRpShort(div.totalCost)}</p>
-                  </div>
+                  </button>
                 </div>
               </div>
 
@@ -998,7 +1482,7 @@ function PnlOverviewTab({
       </div>
 
       {/* Jembatan P&L Resor & Transparansi Akuntansi */}
-      <PnlWaterfallCard pnl={pnl} basis={basis} />
+      <PnlWaterfallCard pnl={pnl} basis={basis} onJump={onJump} />
 
       <SkeuoCard className="p-4">
         <p className="text-sm font-semibold text-navy-900">Catatan Sumber Data dan Rekonsiliasi</p>
@@ -1020,12 +1504,14 @@ function PnlRevenueTab({
   selectedOutlet,
   onDivisionChange,
   onOutletChange,
+  onSelectPeriod,
 }: {
   pnl: ExecutivePnlPayload;
   selectedDivision: "all" | ExecutiveDivisionId;
   selectedOutlet: string;
   onDivisionChange: (d: "all" | ExecutiveDivisionId) => void;
   onOutletChange: (o: string) => void;
+  onSelectPeriod?: (startDate: string, endDate: string) => void;
 }) {
   const availableOutlets = useMemo(() => {
     return EXECUTIVE_OUTLET_SPECS.filter((o) => selectedDivision === "all" || o.division === selectedDivision);
@@ -1050,6 +1536,7 @@ function PnlRevenueTab({
       value: val,
       color,
       detail: `${m.label}${suffix}: ${formatRp(val)}${chgStr}`,
+      range: monthPeriodRange(m.month, m.dataThrough) ?? undefined,
     };
   });
 
@@ -1079,6 +1566,7 @@ function PnlRevenueTab({
       value: val,
       color,
       detail: `${dayShort(d.date)}: ${formatRp(val)}`,
+      range: { startDate: d.date, endDate: d.date },
     };
   });
 
@@ -1165,13 +1653,16 @@ function PnlRevenueTab({
             const parts = [`${closedN} bulan tutup buku GL`];
             if (glInvN > 0) parts.push(`${glInvN} bulan jurnal GL & HPP`);
             if (liveN > 0) parts.push(`${liveN} bulan berjalan live`);
-            return `Menampilkan ${pnl.monthlySeries.length} bulan pada tahun berjalan (${parts.join(", ")}). Arahkan kursor ke batang untuk detail.`;
+            return `Menampilkan ${pnl.monthlySeries.length} bulan pada tahun berjalan (${parts.join(", ")}). Arahkan kursor untuk detail atau klik batang untuk membuka bulan tersebut.`;
           })()}
         </p>
         <div className="mt-3">
           <SkeuoBarChart
             bars={monthBars}
             label="Tren revenue bulanan"
+            onBarClick={(b) => {
+              if (b.range) onSelectPeriod?.(b.range.startDate, b.range.endDate);
+            }}
             legend={[
               { color: INK, text: "bulan pertama" },
               { color: UP, text: "naik dari bulan lalu" },
@@ -1187,10 +1678,16 @@ function PnlRevenueTab({
         <SkeuoCard className="p-5">
           <h2 className="text-lg font-semibold text-navy-900">Revenue Departemen Harian pada Periode Terpilih</h2>
           <p className="text-sm text-navy-600">
-            {rangeText(pnl.period.start, pnl.period.end)} · Khusus Room, F&amp;B, dan Others (di luar Other Income 46090099)
+            {rangeText(pnl.period.start, pnl.period.end)} · Khusus Room, F&amp;B, dan Others (di luar Other Income 46090099). Klik batang untuk buka hari tersebut.
           </p>
           <div className="mt-3">
-            <SkeuoBarChart bars={dailyBars} label="Tren revenue harian" />
+            <SkeuoBarChart
+              bars={dailyBars}
+              label="Tren revenue harian"
+              onBarClick={(b) => {
+                if (b.range) onSelectPeriod?.(b.range.startDate, b.range.endDate);
+              }}
+            />
           </div>
         </SkeuoCard>
       )}
@@ -1248,8 +1745,21 @@ function PnlRevenueTab({
 
 /* =========================== TAB 3: PROFIT =========================== */
 
-function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasisMode }) {
-  const [scope, setScope] = useState<"dept_profit" | "gop" | ExecutiveDivisionId>("dept_profit");
+function PnlProfitTab({
+  pnl,
+  basis,
+  scope,
+  onScopeChange,
+  onJump,
+  onSelectPeriod,
+}: {
+  pnl: ExecutivePnlPayload;
+  basis: PnlBasisMode;
+  scope: ProfitScopeId;
+  onScopeChange: (next: ProfitScopeId) => void;
+  onJump: (tab: ExecTabId, target?: PnlJumpTarget) => void;
+  onSelectPeriod?: (startDate: string, endDate: string) => void;
+}) {
   const { totals, previous } = pnl;
 
   const pickVal = (m: ExecutivePnlMonthlyPoint): number => {
@@ -1273,6 +1783,7 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
       value: val,
       color,
       detail: `${m.label}${suffix}: ${formatRp(val)} (Revenue ${formatRpShort(m.operatingRevenue)})`,
+      range: monthPeriodRange(m.month, m.dataThrough) ?? undefined,
     };
   });
 
@@ -1287,7 +1798,11 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
       marginPct: number | null;
       note: string;
     }[] = [];
-    for (const d of pnl.divisions) {
+    const targetDivs =
+      scope === "room" || scope === "fnb" || scope === "others"
+        ? pnl.divisions.filter((d) => d.id === scope)
+        : pnl.divisions;
+    for (const d of targetDivs) {
       out.push({
         id: `div_${d.id}`,
         name: `Total Divisi ${d.name}`,
@@ -1312,23 +1827,25 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
       }
     }
     return out;
-  }, [pnl.divisions]);
+  }, [pnl.divisions, scope]);
 
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <SkeuoCard>
-          <div className="flex items-center gap-2">
-            <IconTile icon={TrendingUp} tone={totals.departmentalProfit >= 0 ? "green" : "red"} />
-            <p className="text-sm font-medium text-navy-700">Profit Departemen</p>
-          </div>
-          <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
-            {formatRpShort(totals.departmentalProfit)}
-          </p>
-          <div className="mt-1">
-            <DeltaBadge pct={pctChange(totals.departmentalProfit, previous?.departmentalProfit)} />
-          </div>
-        </SkeuoCard>
+        <button type="button" onClick={() => onScopeChange("dept_profit")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "dept_profit" && "ring-1 ring-navy-300")}>
+            <div className="flex items-center gap-2">
+              <IconTile icon={TrendingUp} tone={totals.departmentalProfit >= 0 ? "green" : "red"} />
+              <p className="text-sm font-medium text-navy-700">Profit Departemen</p>
+            </div>
+            <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
+              {formatRpShort(totals.departmentalProfit)}
+            </p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.departmentalProfit, previous?.departmentalProfit)} />
+            </div>
+          </SkeuoCard>
+        </button>
 
         <SkeuoCard>
           <div className="flex items-center gap-2">
@@ -1341,31 +1858,35 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
           <p className="mt-1 text-xs text-navy-600">dari Revenue Departemen</p>
         </SkeuoCard>
 
-        <SkeuoCard>
-          <div className="flex items-center gap-2">
-            <IconTile icon={totals.gop >= 0 ? ArrowUpRight : ArrowDownRight} tone={totals.gop >= 0 ? "green" : "red"} />
-            <p className="text-sm font-medium text-navy-700">GOP Resor</p>
-          </div>
-          <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
-            {formatRpShort(totals.gop)}
-          </p>
-          <p className="mt-1 text-xs text-navy-600">
-            Setelah Overhead {formatRpShort(totals.undistributedCost)}
-          </p>
-        </SkeuoCard>
+        <button type="button" onClick={() => onScopeChange("gop")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "gop" && "ring-1 ring-navy-300")}>
+            <div className="flex items-center gap-2">
+              <IconTile icon={totals.gop >= 0 ? ArrowUpRight : ArrowDownRight} tone={totals.gop >= 0 ? "green" : "red"} />
+              <p className="text-sm font-medium text-navy-700">GOP Resor</p>
+            </div>
+            <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
+              {formatRpShort(totals.gop)}
+            </p>
+            <p className="mt-1 text-xs text-navy-600">
+              Setelah Overhead {formatRpShort(totals.undistributedCost)}
+            </p>
+          </SkeuoCard>
+        </button>
 
-        <SkeuoCard>
-          <div className="flex items-center gap-2">
-            <IconTile icon={Layers} tone="muted" />
-            <p className="text-sm font-medium text-navy-700">Laba / Rugi Bersih</p>
-          </div>
-          <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
-            {formatRpShort(totals.netProfit)}
-          </p>
-          <p className="mt-1 text-xs text-navy-600">
-            GOP {formatRpShort(totals.gop)} − Non-Op {formatRpShort(totals.nonOperatingCost)}
-          </p>
-        </SkeuoCard>
+        <button type="button" onClick={() => onJump("cost", "non_operating")} className="cursor-pointer text-left">
+          <SkeuoCard className="h-full transition-shadow hover:shadow-md">
+            <div className="flex items-center gap-2">
+              <IconTile icon={Layers} tone="muted" />
+              <p className="text-sm font-medium text-navy-700">Laba / Rugi Bersih</p>
+            </div>
+            <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
+              {formatRpShort(totals.netProfit)}
+            </p>
+            <p className="mt-1 text-xs text-navy-600">
+              GOP {formatRpShort(totals.gop)} − Non-Op {formatRpShort(totals.nonOperatingCost)}
+            </p>
+          </SkeuoCard>
+        </button>
       </div>
 
       {/* Tren Profit Bulanan */}
@@ -1373,7 +1894,9 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-navy-900">Tren Profit Bulanan</h2>
-            <p className="text-sm text-navy-600">Pilih cakupan profit untuk membandingkan kinerja surplus dan defisit tiap bulan.</p>
+            <p className="text-sm text-navy-600">
+              Pilih cakupan profit atau klik batang bulan untuk membuka laporan bulan tersebut.
+            </p>
           </div>
           <div className="skeuo-inset flex flex-wrap gap-1 p-1">
             {(
@@ -1388,7 +1911,7 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setScope(opt.id)}
+                onClick={() => onScopeChange(opt.id)}
                 aria-pressed={scope === opt.id}
                 className={cn(
                   "rounded-full px-3 py-1 text-xs font-semibold sm:text-sm",
@@ -1401,11 +1924,17 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
           </div>
         </div>
         <div className="mt-4">
-          <SignedBarChart bars={profitBars} label="Tren profit bulanan" />
+          <SignedBarChart
+            bars={profitBars}
+            label="Tren profit bulanan"
+            onBarClick={(b) => {
+              if (b.range) onSelectPeriod?.(b.range.startDate, b.range.endDate);
+            }}
+          />
         </div>
       </SkeuoCard>
 
-      <PnlWaterfallCard pnl={pnl} basis={basis} />
+      <PnlWaterfallCard pnl={pnl} basis={basis} onJump={onJump} />
 
       <SkeuoCard className="p-5">
         <h2 className="text-lg font-semibold text-navy-900">Matriks Profit per Divisi dan Outlet</h2>
@@ -1472,8 +2001,17 @@ function PnlProfitTab({ pnl, basis }: { pnl: ExecutivePnlPayload; basis: PnlBasi
 
 /* =========================== TAB 4: COST =========================== */
 
-function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
-  const [costScope, setCostScope] = useState<"all" | ExecutiveDivisionId | "undistributed" | "non_operating">("all");
+function PnlCostTab({
+  pnl,
+  costScope,
+  onCostScopeChange,
+  onSelectPeriod,
+}: {
+  pnl: ExecutivePnlPayload;
+  costScope: CostScopeId;
+  onCostScopeChange: (next: CostScopeId) => void;
+  onSelectPeriod?: (startDate: string, endDate: string) => void;
+}) {
   const { totals, previous } = pnl;
 
   const pickMonthlyCost = (m: ExecutivePnlMonthlyPoint): number => {
@@ -1502,6 +2040,7 @@ function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
       value: val,
       color,
       detail: `${m.label}${suffix}: ${formatRp(val)}${chgStr}`,
+      range: monthPeriodRange(m.month, m.dataThrough) ?? undefined,
     };
   });
 
@@ -1521,16 +2060,18 @@ function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <SkeuoCard>
-          <div className="flex items-center gap-2">
-            <IconTile icon={Receipt} tone="ember" />
-            <p className="text-sm font-medium text-navy-700">Total Cost Operasional</p>
-          </div>
-          <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.totalOperatingCost)}</p>
-          <div className="mt-1">
-            <DeltaBadge pct={pctChange(totals.totalOperatingCost, previous?.totalOperatingCost)} invertColor />
-          </div>
-        </SkeuoCard>
+        <button type="button" onClick={() => onCostScopeChange("all")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "all" && "ring-1 ring-navy-300")}>
+            <div className="flex items-center gap-2">
+              <IconTile icon={Receipt} tone="ember" />
+              <p className="text-sm font-medium text-navy-700">Total Cost Operasional</p>
+            </div>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.totalOperatingCost)}</p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.totalOperatingCost, previous?.totalOperatingCost)} invertColor />
+            </div>
+          </SkeuoCard>
+        </button>
 
         <SkeuoCard>
           <p className="text-sm font-medium text-navy-700">COGS / HPP</p>
@@ -1546,11 +2087,13 @@ function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
           <p className="mt-1 text-xs text-navy-600">Room/HK, F&amp;B/Bar, Spa, Others</p>
         </SkeuoCard>
 
-        <SkeuoCard>
-          <p className="text-sm font-medium text-navy-700">Overhead Resor</p>
-          <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</p>
-          <p className="mt-1 text-xs text-navy-600">A&amp;G, HRD, S&amp;M, Engineering</p>
-        </SkeuoCard>
+        <button type="button" onClick={() => onCostScopeChange("undistributed")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "undistributed" && "ring-1 ring-navy-300")}>
+            <p className="text-sm font-medium text-navy-700">Overhead Resor</p>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</p>
+            <p className="mt-1 text-xs text-navy-600">A&amp;G, HRD, S&amp;M, Engineering</p>
+          </SkeuoCard>
+        </button>
       </div>
 
       {/* Tren Cost Bulanan */}
@@ -1558,7 +2101,9 @@ function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-navy-900">Tren Cost Bulanan</h2>
-            <p className="text-sm text-navy-600">Hijau berarti biaya turun (hemat), merah berarti biaya naik dibanding bulan sebelumnya.</p>
+            <p className="text-sm text-navy-600">
+              Hijau berarti biaya turun (hemat), merah berarti biaya naik dibanding bulan sebelumnya. Klik batang untuk buka bulan tersebut.
+            </p>
           </div>
           <div className="skeuo-inset flex flex-wrap gap-1 p-1">
             {(
@@ -1574,7 +2119,7 @@ function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setCostScope(opt.id)}
+                onClick={() => onCostScopeChange(opt.id)}
                 aria-pressed={costScope === opt.id}
                 className={cn(
                   "rounded-full px-3 py-1 text-xs font-semibold sm:text-sm",
@@ -1590,6 +2135,9 @@ function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
           <SkeuoBarChart
             bars={costBars}
             label="Tren biaya bulanan"
+            onBarClick={(b) => {
+              if (b.range) onSelectPeriod?.(b.range.startDate, b.range.endDate);
+            }}
             legend={[
               { color: INK, text: "bulan pertama" },
               { color: UP, text: "turun (hemat)" },
@@ -1605,13 +2153,18 @@ function PnlCostTab({ pnl }: { pnl: ExecutivePnlPayload }) {
         <h2 className="text-lg font-semibold text-navy-900">Overhead Resor (Tidak Terdistribusi ke Outlet)</h2>
         <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {pnl.undistributed.map((u) => (
-            <div key={u.id} className="skeuo-inset p-3.5">
+            <button
+              key={u.id}
+              type="button"
+              onClick={() => onCostScopeChange("undistributed")}
+              className="skeuo-inset cursor-pointer p-3.5 text-left transition-colors hover:bg-cream-200/70"
+            >
               <p className="text-sm font-semibold text-navy-800">{u.name}</p>
               <p className="mt-1 text-xl font-bold tabular-nums text-navy-900">{formatRpShort(u.amount)}</p>
               <p className="mt-0.5 text-xs tabular-nums text-navy-600">
                 {formatRp(u.amount)} · {u.pctOfRevenue === null ? "—" : `${formatPct(u.pctOfRevenue)} rev`}
               </p>
-            </div>
+            </button>
           ))}
         </div>
       </SkeuoCard>

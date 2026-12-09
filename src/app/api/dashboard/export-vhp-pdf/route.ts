@@ -62,7 +62,7 @@ export async function GET(req: Request) {
     const input = await loadMarkedVhpReportInput(me.propertyId, startDate, endDate);
     const rendered = await renderMarkedVhpPdf(input);
     const periodTag = formatPeriodShort(startDate, endDate).replace(/\//g, "-").replace(/\s+/g, " ");
-    const fileName = `Marked VHP Report ${periodTag}.pdf`;
+    const fileName = `VHP Report ${periodTag}.pdf`;
 
     return new Response(rendered.pdf as unknown as BodyInit, {
       status: 200,

@@ -65,7 +65,7 @@ export function ExecutiveVhpPdfButton({ startDate, endDate }: { startDate: strin
         setErrorState({ periodKey, message: "Berkas PDF kosong. Silakan coba lagi." });
         return;
       }
-      const fallbackName = `Marked VHP Report ${startDate} sd ${endDate}.pdf`;
+      const fallbackName = `VHP Report ${startDate} sd ${endDate}.pdf`;
       const filename = parseDownloadFilename(res.headers.get("content-disposition"), fallbackName);
       const url = URL.createObjectURL(blob);
       try {
@@ -95,7 +95,7 @@ export function ExecutiveVhpPdfButton({ startDate, endDate }: { startDate: strin
         onClick={handleDownload}
         disabled={loading}
         aria-busy={loading}
-        title={`Unduh Marked VHP Report PDF (${startDate} s.d. ${endDate})`}
+        title={`Unduh VHP Report PDF (${startDate} s.d. ${endDate})`}
         className="skeuo-pill-light inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold hover:brightness-[1.02] disabled:cursor-wait disabled:opacity-70 print:hidden"
       >
         {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}

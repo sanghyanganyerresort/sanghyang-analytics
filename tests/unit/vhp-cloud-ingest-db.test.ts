@@ -1546,7 +1546,7 @@ test("Stream report-archive: persistensi idempoten ke 5 tabel privat vhp_report_
     ) AS ok
   `;
   if (!hasRaTables[0]?.ok) {
-    t.skip("Migrasi 0114 belum diterapkan di DB uji.");
+    t.skip("Migrasi 0116 belum diterapkan di DB uji.");
     return;
   }
 

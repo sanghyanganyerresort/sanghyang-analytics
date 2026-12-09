@@ -901,7 +901,7 @@ def test_live_cloud_full_1to1_parity_partial_sync_and_idempotent_resync(tmp_path
         assert counts["artikel_active"] >= 260
         assert counts["artikel_pos_cloud"] >= 100
         assert counts["pos_transactions"] >= 100
-        assert counts["inv_stores"] == 13
+        assert counts["inv_stores"] == 24
         assert counts["inv_receivings"] >= 1000
         assert counts["inv_receiving_reconciled"] == 1
         assert counts["drr_cloud_source_nitehist"] == 1
