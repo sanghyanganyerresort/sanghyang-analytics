@@ -6679,7 +6679,8 @@ def fetch_cloud_inventory_transfers(
     for row in res.get("l_op", {}).get("t-l-op", []):
         if int(row.get("op-art") or 0) != 4:
             continue
-        if int(row.get("loeschflag") or 0) != 0:
+        # Di VHP OpenEdge l-op: loeschflag 0 = aktif normal, 1 = aktif non-PO (I2612...), 2 = dibatalkan/dihapus.
+        if int(row.get("loeschflag") or 0) >= 2:
             continue
         qty = round(float(row.get("anzahl") or 0.0), 4)
         if qty <= 0:
@@ -6801,7 +6802,8 @@ def fetch_cloud_inventory_audit(
     # Agregasi l-op aktif pada bulan yang diaudit untuk memisahkan receiving (op-art=1) dan transfer (op-art=2/4).
     op_agg: dict[tuple[str, str], dict[str, float]] = {}
     for row in op_rows:
-        if int(row.get("loeschflag") or 0) != 0:
+        # Di VHP OpenEdge l-op: loeschflag 0 = aktif normal, 1 = aktif non-PO (I2612...), 2 = dibatalkan/dihapus.
+        if int(row.get("loeschflag") or 0) >= 2:
             continue
         tx_date = str(row.get("datum") or "").strip()[:10]
         if not tx_date.startswith(period_ym):

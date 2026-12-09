@@ -1892,7 +1892,7 @@ def test_fetch_cloud_inventory_transfers_and_audit_readonly_filters() -> None:
                             "einzelpreis": 100000.0,
                             "lscheinnr": "T261209001",
                         },
-                        # Receiving op-art=1 di gudang 01 -> masuk receiving_in_qty di audit
+                        # Receiving op-art=1 di gudang 01 (PO aktif loeschflag=0) -> masuk receiving_in_qty di audit
                         {
                             "op-art": 1,
                             "loeschflag": 0,
@@ -1900,10 +1900,36 @@ def test_fetch_cloud_inventory_transfers_and_audit_readonly_filters() -> None:
                             "lager-nr": 1,
                             "pos": 0,
                             "artnr": 1100001,
-                            "anzahl": 10.0,
-                            "warenwert": 500000.0,
+                            "anzahl": 4.0,
+                            "warenwert": 200000.0,
                             "einzelpreis": 50000.0,
-                            "lscheinnr": "I261208001",
+                            "lscheinnr": "P261208001",
+                        },
+                        # Receiving non-PO / tunai di VHP (I2612..., loeschflag=1) tetap aktif & WAJIB masuk receiving_in_qty
+                        {
+                            "op-art": 1,
+                            "loeschflag": 1,
+                            "datum": "2026-12-02",
+                            "lager-nr": 1,
+                            "pos": 1,
+                            "artnr": 1100001,
+                            "anzahl": 6.0,
+                            "warenwert": 300000.0,
+                            "einzelpreis": 50000.0,
+                            "lscheinnr": "I261202005",
+                        },
+                        # Receiving dibatalkan (loeschflag=2) -> WAJIB dibuang
+                        {
+                            "op-art": 1,
+                            "loeschflag": 2,
+                            "datum": "2026-12-03",
+                            "lager-nr": 1,
+                            "pos": 1,
+                            "artnr": 1100001,
+                            "anzahl": 99.0,
+                            "warenwert": 4950000.0,
+                            "einzelpreis": 50000.0,
+                            "lscheinnr": "I261203999",
                         },
                         # Voided transfer (loeschflag=2) -> WAJIB dibuang
                         {
