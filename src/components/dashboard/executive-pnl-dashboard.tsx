@@ -400,34 +400,34 @@ function SkeuoBarChart({
             {bars.map((b) => {
               const clickable = Boolean(onBarClick && b.range);
               return (
-                <button
-                  key={b.key}
-                  type="button"
-                  role="listitem"
-                  aria-label={clickable ? `${b.detail}. Klik untuk buka periode ini.` : b.detail}
-                  title={clickable ? `${b.detail} · Klik untuk buka periode ini` : b.detail}
-                  onMouseEnter={() => setActive(b.key)}
-                  onFocus={() => setActive(b.key)}
-                  onClick={clickable ? () => onBarClick?.(b) : undefined}
-                  className={cn(
-                    "flex h-full min-w-0 max-w-20 flex-1 flex-col items-center justify-end focus:outline-none",
-                    clickable && "cursor-pointer",
-                  )}
-                >
-                  {!dense && (
-                    <span className="mb-1 whitespace-nowrap text-xs font-semibold tabular-nums text-navy-700">
-                      {formatRpShort(b.value)}
-                    </span>
-                  )}
-                  <span
+                <div key={b.key} role="listitem" className="flex h-full min-w-0 max-w-20 flex-1">
+                  <button
+                    type="button"
+                    aria-label={clickable ? `${b.detail}. Klik untuk buka periode ini.` : b.detail}
+                    title={clickable ? `${b.detail} · Klik untuk buka periode ini` : b.detail}
+                    onMouseEnter={() => setActive(b.key)}
+                    onFocus={() => setActive(b.key)}
+                    onClick={clickable ? () => onBarClick?.(b) : undefined}
                     className={cn(
-                      "w-full max-w-14 rounded-t-md transition-all",
-                      clickable && "hover:brightness-110",
-                      active === b.key && "ring-2 ring-navy-900 ring-offset-2",
+                      "flex h-full w-full flex-col items-center justify-end focus:outline-none",
+                      clickable && "cursor-pointer",
                     )}
-                    style={{ height: `${max > 0 ? (Math.max(0, b.value) / max) * 84 : 0}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
-                  />
-                </button>
+                  >
+                    {!dense && (
+                      <span className="mb-1 whitespace-nowrap text-xs font-semibold tabular-nums text-navy-700">
+                        {formatRpShort(b.value)}
+                      </span>
+                    )}
+                    <span
+                      className={cn(
+                        "w-full max-w-14 rounded-t-md transition-all",
+                        clickable && "hover:brightness-110",
+                        active === b.key && "ring-2 ring-navy-900 ring-offset-2",
+                      )}
+                      style={{ height: `${max > 0 ? (Math.max(0, b.value) / max) * 84 : 0}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
+                    />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -485,47 +485,47 @@ function SignedBarChart({
               const isActive = active === b.key;
               const clickable = Boolean(onBarClick && b.range);
               return (
-                <button
-                  key={b.key}
-                  type="button"
-                  role="listitem"
-                  aria-label={clickable ? `${b.detail}. Klik untuk buka periode ini.` : b.detail}
-                  title={clickable ? `${b.detail} · Klik untuk buka periode ini` : b.detail}
-                  onMouseEnter={() => setActive(b.key)}
-                  onFocus={() => setActive(b.key)}
-                  onClick={clickable ? () => onBarClick?.(b) : undefined}
-                  className={cn(
-                    "flex h-full min-w-0 max-w-20 flex-1 flex-col focus:outline-none",
-                    clickable && "cursor-pointer",
-                  )}
-                >
-                  <span className="flex h-1/2 w-full flex-col items-center justify-end pb-0.5">
-                    {pos && (
-                      <>
-                        <span className="mb-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-naik sm:text-xs">
-                          {formatRpShort(b.value)}
-                        </span>
-                        <span
-                          className={cn("w-full max-w-12 rounded-t-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
-                          style={{ height: `${hPct}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
-                        />
-                      </>
+                <div key={b.key} role="listitem" className="flex h-full min-w-0 max-w-20 flex-1">
+                  <button
+                    type="button"
+                    aria-label={clickable ? `${b.detail}. Klik untuk buka periode ini.` : b.detail}
+                    title={clickable ? `${b.detail} · Klik untuk buka periode ini` : b.detail}
+                    onMouseEnter={() => setActive(b.key)}
+                    onFocus={() => setActive(b.key)}
+                    onClick={clickable ? () => onBarClick?.(b) : undefined}
+                    className={cn(
+                      "flex h-full w-full flex-col focus:outline-none",
+                      clickable && "cursor-pointer",
                     )}
-                  </span>
-                  <span className="flex h-1/2 w-full flex-col items-center justify-start pt-0.5">
-                    {!pos && (
-                      <>
-                        <span
-                          className={cn("w-full max-w-12 rounded-b-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
-                          style={{ height: `${hPct}%`, minHeight: 3, background: b.color }}
-                        />
-                        <span className="mt-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-turun sm:text-xs">
-                          {formatRpShort(b.value)}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                </button>
+                  >
+                    <span className="flex h-1/2 w-full flex-col items-center justify-end pb-0.5">
+                      {pos && (
+                        <>
+                          <span className="mb-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-naik sm:text-xs">
+                            {formatRpShort(b.value)}
+                          </span>
+                          <span
+                            className={cn("w-full max-w-12 rounded-t-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
+                            style={{ height: `${hPct}%`, minHeight: b.value > 0 ? 3 : 0, background: b.color }}
+                          />
+                        </>
+                      )}
+                    </span>
+                    <span className="flex h-1/2 w-full flex-col items-center justify-start pt-0.5">
+                      {!pos && (
+                        <>
+                          <span
+                            className={cn("w-full max-w-12 rounded-b-md", isActive && "ring-2 ring-navy-900 ring-offset-1")}
+                            style={{ height: `${hPct}%`, minHeight: 3, background: b.color }}
+                          />
+                          <span className="mt-1 whitespace-nowrap text-[11px] font-semibold tabular-nums text-turun sm:text-xs">
+                            {formatRpShort(b.value)}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -792,7 +792,7 @@ export function PnlDivisionPieChart({
           <svg
             viewBox="0 0 240 240"
             className="h-full w-full overflow-visible drop-shadow-[0_6px_12px_rgba(24,38,63,0.14)]"
-            role="img"
+            role="group"
             aria-label={`Pie chart ${mode === "revenue" ? "Revenue" : "Cost"} per divisi`}
           >
             <defs>
@@ -810,7 +810,7 @@ export function PnlDivisionPieChart({
                 </text>
               </g>
             ) : (
-              renderedGeometry.map(({ slice, ratio, pathD, lx, ly, popX, popY }) => {
+              renderedGeometry.map(({ slice, pathD, lx, ly, popX, popY }) => {
                 const isActive = active.key === slice.key;
                 const actionLabel = `${slice.name}: ${formatPct(slice.sharePct)} (${formatRp(slice.value)}). Klik untuk buka rincian ${slice.jumpTab === "revenue" ? "Revenue" : "Cost"}.`;
                 const onKey = (e: React.KeyboardEvent<SVGElement>) => {
@@ -832,7 +832,7 @@ export function PnlDivisionPieChart({
                     onClick={() => handleJump(slice)}
                     onKeyDown={onKey}
                   >
-                    {ratio >= 0.9999 ? (
+                    {renderedGeometry.length === 1 ? (
                       <circle
                         cx={cx}
                         cy={cy}
@@ -852,7 +852,7 @@ export function PnlDivisionPieChart({
                         opacity={active && !isActive ? 0.85 : 1}
                       />
                     )}
-                    {ratio >= 0.9999 ? (
+                    {renderedGeometry.length === 1 ? (
                       <circle cx={cx} cy={cy} r={radius} fill="url(#pnl-pie-sheen)" className="pointer-events-none" />
                     ) : (
                       <path d={pathD} fill="url(#pnl-pie-sheen)" className="pointer-events-none" />
@@ -1191,14 +1191,19 @@ function OutletRowCard({
         </div>
       </div>
 
-      <div className="mt-2.5 space-y-1">
+      <button
+        type="button"
+        onClick={onInspect}
+        aria-label={`Buka rincian grafik ${outlet.name}`}
+        className="mt-2.5 block w-full cursor-pointer space-y-1 rounded-lg p-1 -m-1 text-left transition-colors hover:bg-cream-200/50 focus:outline-none focus:ring-2 focus:ring-navy-700"
+      >
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-200">
           <div className="h-full rounded-full" style={{ width: `${revW}%`, background: INK }} />
         </div>
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-cream-200">
           <div className="h-full rounded-full" style={{ width: `${costW}%`, background: DOWN }} />
         </div>
-      </div>
+      </button>
 
       {(outlet.costNote || outlet.storeTransferAmount > 0) && (
         <p className="mt-2 text-xs text-navy-600">
@@ -1238,7 +1243,11 @@ function PnlOverviewTab({
             <h2 className="text-lg font-semibold text-navy-900">Ringkasan P&L</h2>
             <p className="text-sm text-navy-600">{rangeText(pnl.period.start, pnl.period.end)}</p>
 
-            <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => onJump("revenue")}
+              className="mt-3 block w-full cursor-pointer rounded-xl p-1.5 -mx-1.5 text-left transition-colors hover:bg-cream-200/60 focus:outline-none focus:ring-2 focus:ring-navy-700"
+            >
               <p className="text-xs font-semibold uppercase tracking-wide text-navy-600">
                 Total Operating Revenue (GL fs=7)
               </p>
@@ -1259,79 +1268,79 @@ function PnlOverviewTab({
                   </p>
                 )}
               </div>
-            </div>
+            </button>
 
-            <dl className="mt-4 text-sm">
-              <div className="border-t border-cream-300">
+            <ul className="mt-4 text-sm">
+              <li className="border-t border-cream-300">
                 <button
                   type="button"
                   onClick={() => onJump("revenue")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <dt className="text-navy-600">Revenue Departemen</dt>
-                  <dd className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.departmentalRevenue)}</dd>
+                  <span className="text-navy-600">Revenue Departemen</span>
+                  <span className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.departmentalRevenue)}</span>
                 </button>
-              </div>
-              <div className="border-t border-cream-300">
+              </li>
+              <li className="border-t border-cream-300">
                 <button
                   type="button"
                   onClick={() => onJump("profit")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <dt className="text-navy-600">Profit Departemen</dt>
-                  <dd className={cn("font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
+                  <span className="text-navy-600">Profit Departemen</span>
+                  <span className={cn("font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.departmentalProfit)}
                     {totals.departmentalMarginPct !== null && (
                       <span className="ml-1 text-xs font-normal text-navy-600">({formatPct(totals.departmentalMarginPct)})</span>
                     )}
-                  </dd>
+                  </span>
                 </button>
-              </div>
-              <div className="border-t border-cream-300">
+              </li>
+              <li className="border-t border-cream-300">
                 <button
                   type="button"
                   onClick={() => onJump("cost")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <dt className="text-navy-600">Cost Departemen</dt>
-                  <dd className="font-semibold tabular-nums text-turun">{formatRpShort(totals.totalDeptCost)}</dd>
+                  <span className="text-navy-600">Cost Departemen</span>
+                  <span className="font-semibold tabular-nums text-turun">{formatRpShort(totals.totalDeptCost)}</span>
                 </button>
-              </div>
-              <div className="border-t border-cream-300">
+              </li>
+              <li className="border-t border-cream-300">
                 <button
                   type="button"
                   onClick={() => onJump("cost", "undistributed")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <dt className="text-navy-600">Overhead Resor</dt>
-                  <dd className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</dd>
+                  <span className="text-navy-600">Overhead Resor</span>
+                  <span className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</span>
                 </button>
-              </div>
-              <div className="border-t border-cream-300">
+              </li>
+              <li className="border-t border-cream-300">
                 <button
                   type="button"
                   onClick={() => onJump("profit", "gop")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <dt className="font-semibold text-navy-900">GOP Resor</dt>
-                  <dd className={cn("font-bold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
+                  <span className="font-semibold text-navy-900">GOP Resor</span>
+                  <span className={cn("font-bold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.gop)}
-                  </dd>
+                  </span>
                 </button>
-              </div>
-              <div className="border-t border-cream-300">
+              </li>
+              <li className="border-t border-cream-300">
                 <button
                   type="button"
                   onClick={() => onJump("profit", "gop")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <dt className="font-semibold text-navy-900">Net Profit</dt>
-                  <dd className={cn("font-bold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
+                  <span className="font-semibold text-navy-900">Net Profit</span>
+                  <span className={cn("font-bold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.netProfit)}
-                  </dd>
+                  </span>
                 </button>
-              </div>
-            </dl>
+              </li>
+            </ul>
           </div>
 
           <PnlDivisionPieChart
@@ -1709,10 +1718,14 @@ function PnlRevenueTab({
               header: "Outlet",
               sort: (o) => o.name,
               render: (o) => (
-                <div>
+                <button
+                  type="button"
+                  onClick={() => onOutletChange(o.id)}
+                  className="cursor-pointer rounded px-0.5 text-left hover:underline focus:outline-none focus:ring-2 focus:ring-navy-700"
+                >
                   <span className="font-semibold text-navy-900">{o.name}</span>
                   <span className="ml-2 text-xs text-navy-500">{o.divisionName}</span>
-                </div>
+                </button>
               ),
             },
             {
@@ -1757,7 +1770,7 @@ function PnlProfitTab({
   basis: PnlBasisMode;
   scope: ProfitScopeId;
   onScopeChange: (next: ProfitScopeId) => void;
-  onJump: (tab: ExecTabId, target?: PnlJumpTarget) => void;
+  onJump: (tab: ExecTabId, target?: PnlJumpTarget, outlet?: string) => void;
   onSelectPeriod?: (startDate: string, endDate: string) => void;
 }) {
   const { totals, previous } = pnl;
@@ -1790,6 +1803,8 @@ function PnlProfitTab({
   const profitRows = useMemo(() => {
     const out: {
       id: string;
+      divisionId: ExecutiveDivisionId;
+      outletId?: string;
       name: string;
       group: string;
       revenue: number;
@@ -1805,6 +1820,7 @@ function PnlProfitTab({
     for (const d of targetDivs) {
       out.push({
         id: `div_${d.id}`,
+        divisionId: d.id,
         name: `Total Divisi ${d.name}`,
         group: "Divisi",
         revenue: d.revenue,
@@ -1816,6 +1832,8 @@ function PnlProfitTab({
       for (const o of d.outlets) {
         out.push({
           id: o.id,
+          divisionId: d.id,
+          outletId: o.id,
           name: o.name,
           group: d.name,
           revenue: o.revenue,
@@ -1847,16 +1865,18 @@ function PnlProfitTab({
           </SkeuoCard>
         </button>
 
-        <SkeuoCard>
-          <div className="flex items-center gap-2">
-            <IconTile icon={Scale} tone="blue" />
-            <p className="text-sm font-medium text-navy-700">Margin Departemen</p>
-          </div>
-          <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">
-            {totals.departmentalMarginPct === null ? "—" : formatPct(totals.departmentalMarginPct)}
-          </p>
-          <p className="mt-1 text-xs text-navy-600">dari Revenue Departemen</p>
-        </SkeuoCard>
+        <button type="button" onClick={() => onScopeChange("dept_profit")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "dept_profit" && "ring-1 ring-navy-300")}>
+            <div className="flex items-center gap-2">
+              <IconTile icon={Scale} tone="blue" />
+              <p className="text-sm font-medium text-navy-700">Margin Departemen</p>
+            </div>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">
+              {totals.departmentalMarginPct === null ? "—" : formatPct(totals.departmentalMarginPct)}
+            </p>
+            <p className="mt-1 text-xs text-navy-600">dari Revenue Departemen</p>
+          </SkeuoCard>
+        </button>
 
         <button type="button" onClick={() => onScopeChange("gop")} className="cursor-pointer text-left">
           <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "gop" && "ring-1 ring-navy-300")}>
@@ -1952,10 +1972,14 @@ function PnlProfitTab({
               header: "Divisi / Outlet",
               sort: (r) => r.name,
               render: (r) => (
-                <div>
+                <button
+                  type="button"
+                  onClick={() => (r.outletId ? onJump("revenue", r.divisionId, r.outletId) : onScopeChange(r.divisionId))}
+                  className="cursor-pointer rounded px-0.5 text-left hover:underline focus:outline-none focus:ring-2 focus:ring-navy-700"
+                >
                   <span className={cn("text-navy-900", r.group === "Divisi" ? "font-bold" : "font-medium")}>{r.name}</span>
                   <p className="text-xs text-navy-500">{r.note}</p>
-                </div>
+                </button>
               ),
             },
             {
@@ -2073,19 +2097,23 @@ function PnlCostTab({
           </SkeuoCard>
         </button>
 
-        <SkeuoCard>
-          <p className="text-sm font-medium text-navy-700">COGS / HPP</p>
-          <p className="mt-2 text-2xl font-semibold tabular-nums text-turun">{formatRpShort(totals.cogs)}</p>
-          <p className="mt-1 text-xs text-navy-600">
-            {totals.operatingRevenue > 0 ? formatPct((totals.cogs / totals.operatingRevenue) * 100) : "—"} dari Revenue
-          </p>
-        </SkeuoCard>
+        <button type="button" onClick={() => onCostScopeChange("fnb")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "fnb" && "ring-1 ring-navy-300")}>
+            <p className="text-sm font-medium text-navy-700">COGS / HPP</p>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-turun">{formatRpShort(totals.cogs)}</p>
+            <p className="mt-1 text-xs text-navy-600">
+              {totals.operatingRevenue > 0 ? formatPct((totals.cogs / totals.operatingRevenue) * 100) : "—"} dari Revenue
+            </p>
+          </SkeuoCard>
+        </button>
 
-        <SkeuoCard>
-          <p className="text-sm font-medium text-navy-700">Biaya Operasional Dept</p>
-          <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.deptOpex)}</p>
-          <p className="mt-1 text-xs text-navy-600">Room/HK, F&amp;B/Bar, Spa, Others</p>
-        </SkeuoCard>
+        <button type="button" onClick={() => onCostScopeChange("all")} className="cursor-pointer text-left">
+          <SkeuoCard className="h-full transition-shadow hover:shadow-md">
+            <p className="text-sm font-medium text-navy-700">Biaya Operasional Dept</p>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.deptOpex)}</p>
+            <p className="mt-1 text-xs text-navy-600">Room/HK, F&amp;B/Bar, Spa, Others</p>
+          </SkeuoCard>
+        </button>
 
         <button type="button" onClick={() => onCostScopeChange("undistributed")} className="cursor-pointer text-left">
           <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "undistributed" && "ring-1 ring-navy-300")}>

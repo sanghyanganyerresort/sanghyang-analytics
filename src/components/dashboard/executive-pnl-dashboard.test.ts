@@ -326,5 +326,69 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
     expect(dashSrc).toContain("onBarClick");
     expect(dashSrc).toContain("onJump={jumpToTab}");
     expect(dashSrc).not.toContain("DivisionGroupedChart");
+    expect(dashSrc).not.toContain('<button type="button" role="listitem"');
+  });
+
+  it("menjaga aksesibilitas SVG group, anti-penimpaan irisan >=99,99%, HTML valid tanpa <dl> membungkus tombol, dan seluruh kartu/grafik dapat diklik", () => {
+    const extremePnl = buildExecutivePnl({
+      start: "2026-12-01",
+      end: "2026-12-07",
+      prevStart: "2026-11-01",
+      prevEnd: "2026-11-07",
+      pnlEntries: [],
+      monthStatuses: [],
+      dailyRevenue: [
+        { date: "2026-12-05", outletId: "room", nettRevenue: 100_000_000, grossRevenue: 121_000_000 },
+        { date: "2026-12-05", outletId: "dbistro", nettRevenue: 5_000, grossRevenue: 6_050 },
+      ],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    // Multi-irisan dengan rasio >= 0.9999 + irisan kecil positif: wajib tetap memakai <path> tanpa <circle> penuh
+    const extremePieHtml = renderToStaticMarkup(
+      createElement(PnlDivisionPieChart, {
+        divisions: extremePnl.divisions,
+        undistributedCost: extremePnl.totals.undistributedCost,
+        defaultMode: "revenue",
+      }),
+    );
+    expect(extremePieHtml).toContain('role="group"');
+    expect(extremePieHtml).not.toContain('role="img"');
+    expect(extremePieHtml).toContain("<path ");
+    expect(extremePieHtml).not.toContain("<circle ");
+
+    // Ringkasan P&L harus bebas dari <dl> membungkus <button>/<dt>/<dd> dan memakai grafik mini outlet yang dapat diklik
+    const overviewHtml = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl: extremePnl,
+        subtitle: "Periode 1–7 Des 2026",
+        headerActions: null,
+        filter: null,
+      }),
+    );
+    expect(overviewHtml).not.toContain("<dl");
+    expect(overviewHtml).toContain("Buka rincian grafik Room (Front Office &amp; HK)");
+
+    // Kasus tunggal 100% (hanya 1 irisan > 0): tetap memakai lingkaran penuh <circle>
+    const singleSliceHtml = renderToStaticMarkup(
+      createElement(PnlDivisionPieChart, {
+        divisions: extremePnl.divisions,
+        undistributedCost: 15_000_000,
+        defaultMode: "cost",
+      }),
+    );
+    expect(singleSliceHtml).toContain("<circle ");
+    expect(singleSliceHtml).not.toContain("NaN");
+
+    // Verifikasi seluruh kartu KPI di Profit & Cost dapat diklik (Margin Departemen, COGS / HPP, Biaya Operasional Dept)
+    const dashSrc = readFileSync(
+      resolve(process.cwd(), "src/components/dashboard/executive-pnl-dashboard.tsx"),
+      "utf8",
+    );
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onScopeChange\("dept_profit"\)\}[\s\S]{0,400}Margin Departemen/);
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onCostScopeChange\("fnb"\)\}[\s\S]{0,400}COGS \/ HPP/);
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onCostScopeChange\("all"\)\}[\s\S]{0,400}Biaya Operasional Dept/);
   });
 });
