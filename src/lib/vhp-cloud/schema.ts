@@ -533,21 +533,23 @@ function formatFixed(value: number | null | undefined, digits: number): string {
   // Nilai = rawDigits * 10^(exp - fracLenOrig). Kita butuh skala 10^digits -> geser sebesar (exp - fracLenOrig + digits).
   const shift = exp - fracLenOrig + digits;
 
+  const zero = BigInt(0);
+  const one = BigInt(1);
   let scaled: bigint;
   if (shift >= 0) {
     scaled = BigInt(rawDigits + "0".repeat(shift));
   } else {
     const drop = -shift;
     if (drop > rawDigits.length) {
-      scaled = 0n;
+      scaled = zero;
     } else {
       const keepStr = rawDigits.slice(0, rawDigits.length - drop) || "0";
       const roundDigit = rawDigits[rawDigits.length - drop];
-      scaled = BigInt(keepStr) + (roundDigit >= "5" ? 1n : 0n);
+      scaled = BigInt(keepStr) + (roundDigit >= "5" ? one : zero);
     }
   }
 
-  if (scaled === 0n) return (0).toFixed(digits);
+  if (scaled === zero) return (0).toFixed(digits);
   const s = scaled.toString();
   if (digits <= 0) return (neg ? "-" : "") + s;
   const padded = s.length <= digits ? "0".repeat(digits - s.length + 1) + s : s;
