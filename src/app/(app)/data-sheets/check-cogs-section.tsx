@@ -231,6 +231,7 @@ export function CheckCogsSection({
   const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [partialWarnings, setPartialWarnings] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
   const [pending, startTransition] = useTransition();
   const [recalcPending, setRecalcPending] = useState<boolean>(false);
@@ -256,20 +257,24 @@ export function CheckCogsSection({
           getVhpPosDailyAuditAction({ dateFrom, dateTo }),
           getVhpPosDailyConsumptionAction({ dateFrom, dateTo }).catch(() => ({
             ok: false as const,
-            error: "",
+            error: "Gagal memuat rincian pemakaian bahan resep.",
           })),
           getVhpInventoryAuditAlertsAction({ periodMonth: auditMonth, category: "unmatched_code" }).catch(() => ({
             ok: false as const,
-            error: "",
+            error: "Gagal memuat daftar barang berkode sementara.",
           })),
           getVhpInventoryAuditAlertsAction({
             periodMonth: auditMonth,
             category: "obsolete_recipe_ingredient",
-          }).catch(() => ({ ok: false as const, error: "" })),
+          }).catch(() => ({
+            ok: false as const,
+            error: "Gagal memuat daftar bahan resep berkode lama.",
+          })),
         ]);
         if (!active) return;
         if (!auditRes.ok) {
           setError(auditRes.error);
+          setPartialWarnings([]);
           setAuditRows([]);
           setConsumptionRows([]);
           setTempCodeAlerts([]);
@@ -277,7 +282,12 @@ export function CheckCogsSection({
           setLoadedOnce(true);
           return;
         }
+        const auxErrors: string[] = [];
+        if (!consRes.ok && consRes.error.trim()) auxErrors.push(consRes.error.trim());
+        if (!tempRes.ok && tempRes.error.trim()) auxErrors.push(tempRes.error.trim());
+        if (!obsoleteRes.ok && obsoleteRes.error.trim()) auxErrors.push(obsoleteRes.error.trim());
         setError(null);
+        setPartialWarnings(auxErrors);
         setSchemaReady(auditRes.data.schemaReady);
         setAuditRows(auditRes.data.rows);
         setConsumptionRows(consRes.ok && consRes.data.schemaReady ? consRes.data.rows : []);
@@ -287,6 +297,7 @@ export function CheckCogsSection({
       } catch {
         if (!active) return;
         setError("Gagal memuat data CHECK COGS. Coba muat ulang halaman.");
+        setPartialWarnings([]);
         setAuditRows([]);
         setConsumptionRows([]);
         setTempCodeAlerts([]);
@@ -691,6 +702,17 @@ export function CheckCogsSection({
       {error && (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm font-semibold text-rose-800">
           {error}
+        </div>
+      )}
+
+      {!error && partialWarnings.length > 0 && (
+        <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-950">
+          <p>Sebagian data pendukung CHECK COGS gagal dimuat:</p>
+          <ul className="mt-1 list-disc pl-5 text-xs font-medium">
+            {partialWarnings.map((msg, i) => (
+              <li key={i}>{msg}</li>
+            ))}
+          </ul>
         </div>
       )}
 

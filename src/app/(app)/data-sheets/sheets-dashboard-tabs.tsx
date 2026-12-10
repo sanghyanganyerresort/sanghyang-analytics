@@ -459,9 +459,22 @@ export function SheetsDashboardTabs({
               type="button"
               onClick={() => setOverride({ base: baseTab, tab: t.id })}
               aria-pressed={tab === t.id}
-              className={`rounded-lg px-5 py-2.5 text-base font-bold transition ${tab === t.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
+              className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-base font-bold transition ${tab === t.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
             >
-              {t.label}
+              {t.id === "check-cogs" && missingCogsCount > 0 ? (
+                <>
+                  <span>{t.label}</span>
+                  <span
+                    className={`inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
+                      tab === "check-cogs" ? "bg-white/20 text-white" : "bg-amber-600 text-white"
+                    }`}
+                  >
+                    {missingCogsCount}
+                  </span>
+                </>
+              ) : (
+                t.label
+              )}
             </button>
           ))}
         </div>

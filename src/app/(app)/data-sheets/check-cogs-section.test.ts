@@ -248,4 +248,34 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
     const editorTree = CheckCogsSection({ todayIso: "2026-12-10", canEdit: true, readOnly: false });
     expect(textOf(editorTree)).toContain("Hitung Ulang");
   });
+
+  it("menampilkan peringatan parsial secara jujur saat salah satu kueri pendukung (kode sementara / bahan kode lama) gagal", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [
+          makeAuditRow({ dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", qty_sold: 10, sales_amount: 1_000_000 }),
+        ],
+        totals: { totalSales: 1_000_000, totalCogs: 0, costedCount: 0, missingRecipeCount: 1, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+    actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { category?: string }) => {
+      if (args.category === "unmatched_code") {
+        return { ok: false, error: "Gagal membaca daftar kode sementara" };
+      }
+      return { ok: true, data: { schemaReady: true, periodMonth: "2026-12-01", alerts: [] } };
+    });
+
+    stateRuntime.cursor = 0;
+    CheckCogsSection({ todayIso: "2026-12-10", canEdit: false, readOnly: true });
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    stateRuntime.cursor = 0;
+    const loadedTree = CheckCogsSection({ todayIso: "2026-12-10", canEdit: false, readOnly: true });
+    const text = textOf(loadedTree);
+    expect(text).toContain("Banquet - Lunch Package");
+    expect(text).toContain("Gagal membaca daftar kode sementara");
+  });
 });

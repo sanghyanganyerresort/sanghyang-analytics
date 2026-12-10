@@ -1104,6 +1104,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(findElements(checkCogsTabTree, (el) => el.type === CheckCogsSection)).toHaveLength(1);
     const tabBtns = findElements(checkCogsTabTree, (el) => el.type === "button");
     expect(tabBtns.some((b) => b.props["aria-pressed"] === true && JSON.stringify(b.props.children).includes("CHECK COGS"))).toBe(true);
+    expect(tabBtns.some((b) => JSON.stringify(b.props.children).includes("CHECK COGS") && JSON.stringify(b.props.children).includes("23"))).toBe(true);
 
     // Fail-open bila kueri audit POS gagal: /data-sheets tetap merender normal tanpa crash
     authRuntime.user = { id: "u-farras", role: "admin", propertyId: "prop-1", username: "farras" };
