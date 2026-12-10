@@ -17,7 +17,7 @@ import { dropImplausibleValues, nameUnnamedStockTab, parseBeverageStore, priceTa
 import { readWorkbookRows } from "./workbook-reader";
 
 export interface SourceSyncResult {
-  source: SheetSource;
+  source: SheetSource | "vhp_cloud";
   label: string;
   status: "changed" | "unchanged" | "error" | "not_configured";
   message: string;

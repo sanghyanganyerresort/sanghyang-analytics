@@ -478,6 +478,12 @@ export const inventoryAuditStreamSchema = z.object({
   balances: z.array(inventoryAuditBalanceRowSchema),
 });
 
+export const openingHintRowSchema = z.object({
+  store_no: z.string().trim().min(1).max(8),
+  item_code: z.string().trim().min(1).max(64),
+  opening_qty: finiteNumber,
+});
+
 export const vhpCloudIngestPayloadSchema = z
   .object({
     source: z.literal("vhp_cloud_readonly"),
@@ -489,6 +495,7 @@ export const vhpCloudIngestPayloadSchema = z
     business_date: isoDateSchema.optional(),
     fetched_at: z.string().datetime({ offset: true }).optional(),
     dry_run: z.boolean().optional().default(false),
+    opening_hints: z.array(openingHintRowSchema).max(10_000).optional(),
     streams: z.object({
       fo_turnover: foTurnoverStreamSchema.optional(),
       pos_journal: posJournalStreamSchema.optional(),

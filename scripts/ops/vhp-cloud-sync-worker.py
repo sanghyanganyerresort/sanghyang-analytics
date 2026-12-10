@@ -1018,6 +1018,7 @@ def fetch_chunk_payload(
     expected_version: int | None,
     cloud_retries: int = 3,
     prefetched_fo: dict[str, Any] | None = None,
+    prefetched_aud: dict[str, Any] | None = None,
     ra_include_daily: bool = True,
     ra_include_gl_bs: bool = True,
     ra_include_master: bool = True,
@@ -1119,14 +1120,18 @@ def fetch_chunk_payload(
         payload_streams["inventory_transfers"] = _sanitize_inventory_transfers(tr_raw)
 
     if "inventory-audit" in streams:
-        aud_raw = _call_with_cloud_retry(
-            "inventory-audit",
-            lambda: fetch_cloud_inventory_audit(
-                conn,
-                settings,
-                period_month=None,
-            ),
-            retries=cloud_retries,
+        aud_raw = (
+            prefetched_aud
+            if prefetched_aud is not None
+            else _call_with_cloud_retry(
+                "inventory-audit",
+                lambda: fetch_cloud_inventory_audit(
+                    conn,
+                    settings,
+                    period_month=None,
+                ),
+                retries=cloud_retries,
+            )
         )
         payload_streams["inventory_audit"] = _sanitize_inventory_audit(aud_raw)
 
@@ -1557,6 +1562,29 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 next_expected_version = c_body["version"]
 
         # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl, inventory-transfers)
+        prefetched_aud_raw: dict[str, Any] | None = None
+        opening_hints: list[dict[str, Any]] = []
+        if wants_inventory_audit:
+            prefetched_aud_raw = _call_with_cloud_retry(
+                "inventory-audit",
+                lambda: fetch_cloud_inventory_audit(
+                    conn,
+                    settings,
+                    period_month=None,
+                ),
+                retries=args.retries,
+            )
+            san_aud_hints = _sanitize_inventory_audit(prefetched_aud_raw)
+            opening_hints = [
+                {
+                    "store_no": b["store_no"],
+                    "item_code": b["item_code"],
+                    "opening_qty": b["opening_qty"],
+                }
+                for b in san_aud_hints.get("balances") or []
+                if abs(float(b.get("opening_qty") or 0.0)) > 1e-6
+            ]
+
         if operational_streams:
             for idx, (c_start, c_end) in enumerate(chunks):
                 is_last_chunk = idx == len(chunks) - 1
@@ -1595,6 +1623,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     cloud_retries=args.retries,
                     inventory_intraday_end=inv_intraday_end,
                 )
+                if opening_hints and any(s in chunk_streams for s in ("receiving", "inventory-transfers", "pos-journal")):
+                    payload["opening_hints"] = opening_hints
 
                 fo_stream = payload["streams"].get("fo_turnover") or {}
                 summary_row: dict[str, Any] = {
@@ -1657,6 +1687,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 dry_run=bool(args.remote_dry_run),
                 expected_version=next_expected_version,
                 cloud_retries=args.retries,
+                prefetched_aud=prefetched_aud_raw,
             )
             aud_bytes = len(json.dumps(aud_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
             if aud_bytes > 4_000_000:

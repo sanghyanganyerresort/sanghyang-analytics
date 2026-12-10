@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import { syncSheetsNow } from "@/lib/actions/sheets";
 import type { SourceSyncResult } from "@/lib/sheets/sync";
@@ -13,10 +14,16 @@ const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
   not_configured: "belum diatur",
 };
 
+const POLL_INTERVAL_MS = 4000;
+const MAX_POLL_TICKS = 45;
+
 export function SyncButton() {
+  const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [results, setResults] = useState<SourceSyncResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [vhpPolling, setVhpPolling] = useState(false);
+  const [baselineSyncAt, setBaselineSyncAt] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const hasPopover = Boolean(error || results);
 
@@ -26,12 +33,14 @@ export function SyncButton() {
       if (e.key === "Escape") {
         setResults(null);
         setError(null);
+        setVhpPolling(false);
       }
     }
     function onClickOutside(e: MouseEvent) {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setResults(null);
         setError(null);
+        setVhpPolling(false);
       }
     }
     document.addEventListener("keydown", onKey);
@@ -42,14 +51,97 @@ export function SyncButton() {
     };
   }, [hasPopover]);
 
+  useEffect(() => {
+    if (!vhpPolling) return;
+    let cancelled = false;
+    let ticks = 0;
+
+    const timer = setInterval(async () => {
+      ticks += 1;
+      try {
+        const resp = await fetch("/api/data-sheets/vhp-sync", { cache: "no-store" });
+        if (!resp.ok || cancelled) return;
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          lastSyncedAt?: string | null;
+          workflowRun?: { status?: string; conclusion?: string | null } | null;
+        };
+        if (cancelled || !data.ok) return;
+
+        const advancedSync = Boolean(data.lastSyncedAt && data.lastSyncedAt !== baselineSyncAt);
+        const runDone = data.workflowRun?.status === "completed";
+        if (advancedSync || (runDone && ticks >= 2)) {
+          const okConclusion = !runDone || data.workflowRun?.conclusion === "success";
+          if (okConclusion) {
+            await fetch("/api/data-sheets/vhp-sync?revalidate=1", { cache: "no-store" }).catch(() => undefined);
+          }
+          if (cancelled) return;
+          setVhpPolling(false);
+          clearInterval(timer);
+          setResults((prev) =>
+            prev
+              ? prev.map((r) =>
+                  r.source === "vhp_cloud"
+                    ? {
+                        ...r,
+                        status: okConclusion ? "changed" : "error",
+                        message: okConclusion
+                          ? "Sinkronisasi VHP Cloud selesai; data terbaru dimuat ke halaman."
+                          : `Sinkronisasi VHP Cloud berakhir dengan status ${data.workflowRun?.conclusion ?? "gagal"}.`,
+                      }
+                    : r,
+                )
+              : prev,
+          );
+          if (okConclusion) {
+            router.refresh();
+          }
+          return;
+        }
+      } catch {
+        // Biarkan poll berikutnya mencoba ulang sampai batas MAX_POLL_TICKS.
+      }
+      if (ticks >= MAX_POLL_TICKS && !cancelled) {
+        setVhpPolling(false);
+        clearInterval(timer);
+        setResults((prev) =>
+          prev
+            ? prev.map((r) =>
+                r.source === "vhp_cloud"
+                  ? {
+                      ...r,
+                      status: "unchanged",
+                      message: "Penarikan VHP Cloud masih berjalan di latar; muat ulang halaman beberapa saat lagi.",
+                    }
+                  : r,
+              )
+            : prev,
+        );
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [vhpPolling, baselineSyncAt, router]);
+
   function onClick() {
     setError(null);
+    setVhpPolling(false);
     startTransition(async () => {
       try {
         const res = await syncSheetsNow();
         if (res.ok) {
           setError(null);
           setResults(res.results);
+          const bgActive = res.vhpSync?.state === "queued" || res.vhpSync?.state === "in_progress";
+          if (bgActive) {
+            setBaselineSyncAt(res.vhpSync?.beforeLastSyncedAt ?? null);
+            setVhpPolling(true);
+          } else {
+            router.refresh();
+          }
         } else {
           setResults(null);
           setError(res.error);
@@ -66,12 +158,14 @@ export function SyncButton() {
       <button
         type="button"
         onClick={onClick}
-        disabled={pending}
+        disabled={pending || vhpPolling}
         className="inline-flex min-h-11 items-center gap-2 rounded-full bg-navy-700 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
       >
-        <RefreshCw className={cn("h-4 w-4", pending && "animate-spin")} aria-hidden />
-        <span className="hidden sm:inline">{pending ? "Menarik data… (±20 detik)" : "Tarik Data Sekarang"}</span>
-        <span className="sr-only sm:hidden">{pending ? "Menarik data" : "Tarik Data Sekarang"}</span>
+        <RefreshCw className={cn("h-4 w-4", (pending || vhpPolling) && "animate-spin")} aria-hidden />
+        <span className="hidden sm:inline">
+          {pending ? "Menarik data… (±20 detik)" : vhpPolling ? "Menarik VHP Cloud…" : "Tarik Data Sekarang"}
+        </span>
+        <span className="sr-only sm:hidden">{pending || vhpPolling ? "Menarik data" : "Tarik Data Sekarang"}</span>
       </button>
       {/* Results open under the button so the top bar keeps its height. */}
       <div aria-live="polite">
@@ -88,6 +182,7 @@ export function SyncButton() {
               onClick={() => {
                 setResults(null);
                 setError(null);
+                setVhpPolling(false);
               }}
               className="mt-2 rounded-lg px-3 py-1.5 text-sm font-semibold text-navy-800 hover:bg-slate-100"
             >

@@ -423,4 +423,42 @@ describe("computeNightlyInventoryAuditAlerts", () => {
       { artNo: 3105, itemName: "Margarita", recipeNo: 201005, qtySold: 2, qtyConsumed: 0.25, cogs: 100_000 },
     ]);
   });
+
+  it("mengecualikan penyesuaian vhp_adj dari perbandingan receiving_mismatch agar penyeimbangan saldo tidak memicu alarm masuk palsu", () => {
+    const alerts = computeNightlyInventoryAuditAlerts(
+      baseInput({
+        masterItems: [{ item_code: "1100001", item_name: "Ayam Fillet", unit: "Kg" }],
+        vhpBalances: [
+          {
+            store_no: "01",
+            item_code: "1100001",
+            opening_qty: 10,
+            in_qty: 5,
+            out_qty: 0,
+            actual_qty: 15,
+            receiving_in_qty: 5,
+            transfer_in_qty: 0,
+            transfer_out_qty: 0,
+          },
+        ],
+        sheetItems: [
+          {
+            store: "main",
+            item_code: "1100001",
+            item_name: "Ayam Fillet",
+            unit: "Kg",
+            stock_awal: 10,
+            total_in: 8, // 5 in_vhp + 3 in_manual (vhp_adj)
+            total_transfer_in: 0,
+            total_out: 0,
+            total_transfer_out: 0,
+            stock_akhir: 15,
+          },
+        ],
+        sheetReceivingAdjByStoreItem: new Map([["main|1100001", 3]]),
+      }),
+    );
+
+    expect(alerts.filter((a) => a.category === "receiving_mismatch")).toEqual([]);
+  });
 });

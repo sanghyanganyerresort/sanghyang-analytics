@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   currentUser: vi.fn(),
   syncAllSheets: vi.fn(),
+  triggerVhpCloudSyncForDataSheets: vi.fn(),
   invalidateTags: vi.fn(),
   clearKnowledgeGraphGroundingMemo: vi.fn(),
   revalidatePath: vi.fn(),
@@ -28,12 +29,25 @@ vi.mock("@/lib/sheets/sync", () => ({
   syncAllSheets: mocks.syncAllSheets,
 }));
 
+vi.mock("@/lib/vhp-cloud/sync-trigger", () => ({
+  triggerVhpCloudSyncForDataSheets: mocks.triggerVhpCloudSyncForDataSheets,
+}));
+
 import { syncSheetsNow } from "./sheets";
 
 describe("syncSheetsNow server action", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.SHEETS_PROPERTY_ID = "prop-1";
+    mocks.triggerVhpCloudSyncForDataSheets.mockResolvedValue({
+      result: {
+        source: "vhp_cloud",
+        label: "Stok & Transaksi VHP Cloud",
+        status: "changed",
+        message: "Penarikan VHP Cloud dimulai di latar.",
+      },
+      vhpSync: { state: "queued", beforeLastSyncedAt: "2026-12-10T04:01:00Z" },
+    });
   });
 
   it("menolak devita, awi, dan fadil agar tidak dapat memicu sinkronisasi seluruh Google Sheets", async () => {
@@ -49,9 +63,10 @@ describe("syncSheetsNow server action", () => {
       if (!res.ok) expect(res.error).toMatch(/Trian, Demon, dan Farras/i);
     }
     expect(mocks.syncAllSheets).not.toHaveBeenCalled();
+    expect(mocks.triggerVhpCloudSyncForDataSheets).not.toHaveBeenCalled();
   });
 
-  it("mengizinkan trian, demon, dan farras menjalankan syncAllSheets pada properti yang cocok", async () => {
+  it("mengizinkan trian, demon, dan farras menjalankan syncAllSheets sekaligus memicu sinkronisasi VHP Cloud", async () => {
     for (const editor of ["trian", "demon", "farras"]) {
       mocks.currentUser.mockResolvedValue({
         id: `u-${editor}`,
@@ -64,7 +79,12 @@ describe("syncSheetsNow server action", () => {
       ]);
       const res = await syncSheetsNow();
       expect(res.ok, editor).toBe(true);
+      if (res.ok) {
+        expect(res.results.some((r) => r.source === "vhp_cloud")).toBe(true);
+        expect(res.vhpSync.state).toBe("queued");
+      }
     }
     expect(mocks.syncAllSheets).toHaveBeenCalledTimes(3);
+    expect(mocks.triggerVhpCloudSyncForDataSheets).toHaveBeenCalledTimes(3);
   });
 });

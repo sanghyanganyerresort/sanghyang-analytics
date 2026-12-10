@@ -2212,4 +2212,58 @@ def test_fetch_cloud_inventory_audit_infers_unclosed_month_from_active_rows_igno
     assert by_key[("01", "1100001")]["receiving_in_qty"] == 5.0
 
 
+def test_worker_forwards_opening_hints_and_reuses_single_audit_fetch(tmp_path: Path) -> None:
+    """Jika balances non-nol hadir, worker mengirim opening_hints di POST operasional & tetap memanggil fetch_cloud_inventory_audit 1x."""
+    from unittest.mock import patch
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    posted: list[dict[str, Any]] = []
+    aud_calls = {"n": 0}
+    ver = {"v": 10}
+
+    def fake_tr(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
+        return {"date_from": date_from, "date_to": date_to, "full_period_covered": True, "items": []}
+
+    def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
+        aud_calls["n"] += 1
+        return {
+            "business_date": "2026-12-10",
+            "period_month": period_month or "2026-12-01",
+            "full_vhp_snapshot": True,
+            "balances": [
+                {"store_no": "28", "item_code": "3304113", "opening_qty": 14.0, "in_qty": 15.0, "out_qty": 0.0, "actual_qty": 29.0},
+                {"store_no": "01", "item_code": "1109003", "opening_qty": 0.0, "in_qty": 1.0, "out_qty": 0.0, "actual_qty": 1.0},
+            ],
+        }
+
+    def fake_http(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, {"ok": True, "version": ver["v"], "streams": {}}
+        assert payload is not None
+        posted.append(payload)
+        ver["v"] += 1
+        return 200, {"ok": True, "version": ver["v"]}
+
+    args = worker.build_arg_parser().parse_args(
+        ["--streams", "inventory-transfers,inventory-audit", "--target-url", "http://127.0.0.1:3001/api/ingest/vhp-cloud", "--smart-incremental"]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-10", "2026-12-01", "2026-12-09")),
+        patch.object(worker, "fetch_cloud_inventory_transfers", side_effect=fake_tr),
+        patch.object(worker, "fetch_cloud_inventory_audit", side_effect=fake_aud),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        worker.run_sync_cycle(args)
+
+    assert aud_calls["n"] == 1
+    assert posted[0]["opening_hints"] == [{"store_no": "28", "item_code": "3304113", "opening_qty": 14.0}]
+    assert "opening_hints" not in posted[1]
 

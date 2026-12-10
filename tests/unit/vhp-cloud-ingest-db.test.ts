@@ -839,7 +839,12 @@ test("ingestVhpCloudPayload: idempoten, OCC 409, preservasi riwayat bulan lalu &
       "backfill historis tidak boleh menimpa angka occupancy aktif bulan berjalan",
     );
   } finally {
-    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
   }
 });
 
@@ -890,7 +895,12 @@ test("ingestVhpCloudPayload: OCC 409 pada properti baru (expected_version != 1) 
     assert.equal(meetingCount, 0, "OCC 409 tidak boleh menyisakan baris weekly_meetings");
     assert.equal(syncCount, 0, "OCC 409 tidak boleh menyisakan baris vhp_cloud_sync_state");
   } finally {
-    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
   }
 });
 
@@ -1306,7 +1316,12 @@ test("siklus penuh live stock-in -> deteksi RCV To GL otomatis: mengganti unggah
     assert.equal(resGlRepeat.idempotentHit, true);
     assert.equal(resGlRepeat.meetingId, null);
   } finally {
-    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
   }
 });
 
@@ -1432,7 +1447,12 @@ test("produksi first-run smart_pulse: saat manual Des 1-2 dan VHP Des 1-7 tanpa 
     assert.equal(Number(vhpRow[0].total_revenue), 217_800_000, "revenue VHP Des 1-7 wajib tetap utuh");
     assert.equal(Number(vhpRow[0].total_purchase), 61_219_604);
   } finally {
-    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
   }
 });
 
@@ -1527,7 +1547,12 @@ test("ingestVhpCloudPayload stream pnl: tetap memperbarui content_hash dan idemp
     if (!r3.ok) return;
     assert.equal(r3.pnlChanged, false, "pengulangan payload P&L identik wajib idempoten meski period_end < head aktif");
   } finally {
-    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
   }
 });
 
@@ -1735,7 +1760,12 @@ test("Stream report-archive: persistensi idempoten ke 5 tabel privat vhp_report_
     assert.equal(rd2.ok && !rd2.reportArchiveChanged && rd2.idempotentHit, true);
     assert.equal(gm2.ok && !gm2.reportArchiveChanged && gm2.idempotentHit, true);
   } finally {
-    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
   }
 });
 
@@ -1824,6 +1854,253 @@ test("Stream bantu mandiri (pnl saja) tidak boleh menimpa all.summary.counts ope
     assert.equal(Number(allRow[0].counts.posSalesLines), 1, "POST pnl mandiri tidak boleh menimpa counts.posSalesLines menjadi 0");
     assert.equal(Number(allRow[0].counts.pnlEntries), 1, "POST pnl mandiri wajib memperbarui counts.pnlEntries");
   } finally {
-    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
+  }
+});
+
+test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VHP, pertahankan Stok 30 Nov & *W-*, kecualikan gudang 02, dan selaraskan out_vhp pasca penyesuaian", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("DB lokal tidak tersedia.");
+    return;
+  }
+  const hasAudit = await db.$queryRaw<{ ok: boolean }[]>`
+    SELECT (
+      to_regclass('public.vhp_inventory_audit_alerts') IS NOT NULL
+      AND to_regclass('public.sheet_hk_items') IS NOT NULL
+      AND to_regclass('public.vhp_master_items') IS NOT NULL
+    ) AS ok
+  `;
+  if (!hasAudit[0]?.ok) {
+    t.skip("Tabel audit inventaris belum terpasang.");
+    return;
+  }
+
+  const todayWib = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+  const periodMonth = `${todayWib.slice(0, 7)}-01`;
+  const code = `TEST-INV-AUDIT-SYNC-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code) VALUES ('Uji Tarik Barang Baru VHP', ${code}) RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  try {
+    for (const store of ["main", "hk", "sg_food"] as const) {
+      await db.$executeRaw`
+        INSERT INTO public.sheet_hk_months (
+          property_id, store, period_month, sheet_name, content_hash, item_count, total_value, input_mode
+        )
+        VALUES (
+          ${propertyId}::uuid, ${store}, ${periodMonth}::date, ${store}, ${`web:${periodMonth}:1`}, 0, 0, 'web'
+        )
+        ON CONFLICT (property_id, store, period_month) DO NOTHING
+      `;
+    }
+
+    await db.$executeRaw`
+      INSERT INTO public.vhp_master_items (
+        property_id, item_code, item_name, main_group_no, subgroup_no, unit, content, vk_preis, ek_aktuell, ek_letzter, is_active
+      )
+      VALUES
+        (${propertyId}::uuid, '1100001', 'Ayam Broiler', 1, 1, 'Kg', 1, 38000, 39000, 37000, true),
+        (${propertyId}::uuid, '1100099', 'Daging Sapi Sirloin', 1, 1, 'Kg', 1, 145000, 150000, 140000, true),
+        (${propertyId}::uuid, '3302172', 'Kunci Pintu Digital', 3, 1, 'Pcs', 1, 250000, 260000, 245000, true),
+        (${propertyId}::uuid, '1100088', 'Item Jakarta', 1, 1, 'Kg', 1, 50000, 50000, 50000, true)
+    `;
+
+    // Seed barang lama (terkunci & tidak terkunci) + item manual *W-* + penyesuaian out_vhp sebelumnya
+    await db.$executeRaw`
+      INSERT INTO public.sheet_hk_items (
+        property_id, store, period_month, row_no, item_code, item_name, unit, content,
+        stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
+        average_price, last_price, stock_value, version, opening_locked, price_locked, metadata_locked
+      )
+      VALUES
+        (${propertyId}::uuid, 'main', ${periodMonth}::date, 1, '1100001', 'Ayam Broiler', 'Kg', 1, 10, 0, 0, 0, 0, 10, 38000, 39000, 380000, 1, true, true, true),
+        (${propertyId}::uuid, 'hk', ${periodMonth}::date, 1, 'HKW-MANUAL-01', 'Sapu Manual', 'Pcs', 1, 5, 0, 0, 0, 0, 5, null, null, null, 1, true, false, false),
+        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, 1, '3302172', 'Kunci Pintu Digital', 'Pcs', 1, 0, 4, 0, 4, 0, 0, 250000, 260000, 0, 1, false, false, false)
+    `;
+
+    // Simulasi out_vhp lama sebelum penyesuaian (ts < adj) dan gerakan penyesuaian vhp_adj pada hari yang sama
+    const adjDay = Number(todayWib.slice(8, 10));
+    await db.$executeRaw`
+      INSERT INTO public.sheet_hk_movements (
+        property_id, store, period_month, movement_date, item_code, day, qty_in, qty_out, location, note, movement_kind, vhp_source_hash, created_at
+      )
+      VALUES
+        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, ${todayWib}::date, '3302172', ${adjDay}::smallint, null, 4, 'Otomatis Kasir', 'POS lama', 'out_vhp', 'pos:old:3302172', now() - interval '2 minutes'),
+        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, ${todayWib}::date, '3302172', ${adjDay}::smallint, 4, null, null, 'Penyesuaian saldo VHP', 'in_manual', ${`vhp_adj:${todayWib}:sg_food:3302172`}, now() - interval '1 minute')
+    `;
+    await db.$executeRaw`SELECT public.recalc_web_stock_month(${propertyId}::uuid, 'sg_food', ${periodMonth}::date)`;
+
+    const auditPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: periodMonth,
+      period_end: todayWib,
+      business_date: todayWib,
+      fetched_at: new Date().toISOString(),
+      streams: {
+        inventory_audit: {
+          business_date: todayWib,
+          period_month: periodMonth,
+          full_vhp_snapshot: true,
+          balances: [
+            // Existing locked item: VHP opening=20, sheet=10 -> TIDAK boleh ubah Stok 30 Nov!
+            { store_no: "01", item_code: "1100001", opening_qty: 20, in_qty: 0, out_qty: 10, actual_qty: 10, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
+            // Barang baru VHP yang belum ada di /data-sheets -> WAJIB masuk ke main dengan stock_awal = 12.5!
+            { store_no: "01", item_code: "1100099", opening_qty: 12.5, in_qty: 0, out_qty: 0, actual_qty: 12.5, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
+            // Existing unlocked item: stock_awal=0 harus tetap 0, stock_akhir sudah disamakan ke 0 (4 - 4 out_vhp + 4 penyesuaian - 4 = 0... wait stock_awal=0+4-4=0)
+            { store_no: "29", item_code: "3302172", opening_qty: 2, in_qty: 0, out_qty: 2, actual_qty: 0, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
+            // Gudang 02 Jakarta -> WAJIB tetap dikecualikan!
+            { store_no: "02", item_code: "1100088", opening_qty: 9, in_qty: 0, out_qty: 0, actual_qty: 9, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
+          ],
+        },
+      },
+    });
+
+    const res = await ingestVhpCloudPayload(auditPayload, propertyId, db);
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+
+    const mainItems = await db.$queryRaw<{ item_code: string; item_name: string; stock_awal: string; stock_akhir: string; average_price: string | null }[]>`
+      SELECT item_code, item_name, stock_awal::text, stock_akhir::text, average_price::text
+      FROM public.sheet_hk_items
+      WHERE property_id = ${propertyId}::uuid AND store = 'main' AND period_month = ${periodMonth}::date
+      ORDER BY item_code
+    `;
+    const item1100001 = mainItems.find((i) => i.item_code === "1100001");
+    assert.ok(item1100001);
+    assert.equal(Number(item1100001.stock_awal), 10, "Stok 30 Nov (stock_awal) barang lama TIDAK boleh berubah");
+
+    const item1100099 = mainItems.find((i) => i.item_code === "1100099");
+    assert.ok(item1100099, "Barang baru VHP (1100099) wajib otomatis masuk ke /data-sheets");
+    assert.equal(item1100099.item_name, "Daging Sapi Sirloin");
+    assert.equal(Number(item1100099.stock_awal), 12.5, "Barang baru VHP wajib memakai stok awal VHP (12.5)");
+    assert.equal(Number(item1100099.stock_akhir), 12.5);
+    assert.equal(Number(item1100099.average_price), 145000);
+
+    const sgItem = await db.$queryRaw<{ stock_awal: string; stock_akhir: string }[]>`
+      SELECT stock_awal::text, stock_akhir::text FROM public.sheet_hk_items
+      WHERE property_id = ${propertyId}::uuid AND store = 'sg_food' AND period_month = ${periodMonth}::date AND item_code = '3302172'
+    `;
+    assert.equal(Number(sgItem[0].stock_awal), 0, "Stok 30 Nov unlocked barang lama tetap tidak boleh diubah");
+
+    const jktCount = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.sheet_hk_items
+      WHERE property_id = ${propertyId}::uuid AND period_month = ${periodMonth}::date AND item_code = '1100088'
+    `;
+    assert.equal(jktCount[0].c, 0, "Gudang 02 Jakarta wajib tetap dikecualikan");
+
+    const hkManual = await db.$queryRaw<{ stock_awal: string; stock_akhir: string }[]>`
+      SELECT stock_awal::text, stock_akhir::text FROM public.sheet_hk_items
+      WHERE property_id = ${propertyId}::uuid AND store = 'hk' AND period_month = ${periodMonth}::date AND item_code = 'HKW-MANUAL-01'
+    `;
+    assert.equal(Number(hkManual[0].stock_akhir), 5, "Item manual *W-* tidak boleh dinolkan");
+
+    // Pastikan balance_drift TIDAK muncul palsu untuk 3302172 karena out_vhp lama sudah diimbangi vhp_adj
+    const driftAlerts = await db.$queryRaw<{ item_code: string; category: string }[]>`
+      SELECT item_code, category FROM public.vhp_inventory_audit_alerts
+      WHERE property_id = ${propertyId}::uuid AND period_month = ${periodMonth}::date
+        AND item_code = '3302172' AND category = 'balance_drift'
+    `;
+    assert.equal(driftAlerts.length, 0, "out_vhp yang sudah diseimbangkan oleh vhp_adj tidak boleh memicu balance_drift palsu");
+
+    // Tambah out_vhp BARU sesudah vhp_adj -> stock_akhir turun jadi -1, tapi balance_drift tetap 0 (out_vhp baru dikecualikan)
+    await db.$executeRaw`
+      INSERT INTO public.sheet_hk_movements (
+        property_id, store, period_month, movement_date, item_code, day, qty_in, qty_out, location, note, movement_kind, vhp_source_hash
+      )
+      VALUES (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, ${todayWib}::date, '3302172', ${adjDay}::smallint, null, 1, 'Otomatis Kasir', 'POS baru', 'out_vhp', 'pos:new:3302172')
+    `;
+    await db.$executeRaw`SELECT public.recalc_web_stock_month(${propertyId}::uuid, 'sg_food', ${periodMonth}::date)`;
+    const res2 = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({
+        ...auditPayload,
+        fetched_at: new Date(Date.now() + 5000).toISOString(),
+        streams: {
+          inventory_audit: {
+            ...auditPayload.streams.inventory_audit!,
+            balances: [
+              ...auditPayload.streams.inventory_audit!.balances,
+            ],
+          },
+        },
+      }),
+      propertyId,
+      db,
+    );
+    assert.equal(res2.ok, true);
+    const sgAfter = await db.$queryRaw<{ stock_akhir: string }[]>`
+      SELECT stock_akhir::text FROM public.sheet_hk_items
+      WHERE property_id = ${propertyId}::uuid AND store = 'sg_food' AND period_month = ${periodMonth}::date AND item_code = '3302172'
+    `;
+    assert.equal(Number(sgAfter[0].stock_akhir), -1, "out_vhp baru tetap aktif memotong stok akhir secara live");
+    const driftAfter = await db.$queryRaw<{ item_code: string }[]>`
+      SELECT item_code FROM public.vhp_inventory_audit_alerts
+      WHERE property_id = ${propertyId}::uuid AND period_month = ${periodMonth}::date
+        AND item_code = '3302172' AND category = 'balance_drift'
+    `;
+    assert.equal(driftAfter.length, 0, "out_vhp baru sesudah vhp_adj tetap dikecualikan agar tidak memicu alarm palsu");
+
+    // 4. Uji opening_hints: saat receiving/transfer membuat item BARU dalam batch operasional, item baru memakai opening VHP, sementara item lama tetap terjaga
+    const opWithHintsPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: periodMonth,
+      period_end: todayWib,
+      business_date: todayWib,
+      fetched_at: new Date(Date.now() + 9000).toISOString(),
+      opening_hints: [
+        { store_no: "01", item_code: "1100001", opening_qty: 999 }, // item lama -> WAJIB diabaikan!
+        { store_no: "29", item_code: "1100777", opening_qty: 7.25 }, // item baru yang menerima transfer di batch sama!
+      ],
+      streams: {
+        inventory_transfers: {
+          date_from: periodMonth,
+          date_to: todayWib,
+          full_period_covered: false,
+          items: [
+            {
+              transfer_date: todayWib,
+              doc_no: "TF-HINT-01",
+              from_store_no: "01",
+              to_store_no: "29",
+              item_code: "1100777",
+              qty: 2,
+              amount: 20_000,
+              unit_price: 10_000,
+            },
+          ],
+        },
+      },
+    });
+    const resHint = await ingestVhpCloudPayload(opWithHintsPayload, propertyId, db);
+    assert.equal(resHint.ok, true);
+    const oldItemAfterHint = await db.$queryRaw<{ stock_awal: string }[]>`
+      SELECT stock_awal::text FROM public.sheet_hk_items
+      WHERE property_id = ${propertyId}::uuid AND store = 'main' AND period_month = ${periodMonth}::date AND item_code = '1100001'
+    `;
+    assert.equal(Number(oldItemAfterHint[0].stock_awal), 10, "opening_hints tidak boleh mengubah Stok 30 Nov barang lama");
+    const newHintItem = await db.$queryRaw<{ stock_awal: string; total_transfer_in: string; stock_akhir: string }[]>`
+      SELECT stock_awal::text, total_transfer_in::text, stock_akhir::text FROM public.sheet_hk_items
+      WHERE property_id = ${propertyId}::uuid AND store = 'sg_food' AND period_month = ${periodMonth}::date AND item_code = '1100777'
+    `;
+    assert.equal(Number(newHintItem[0].stock_awal), 7.25, "Barang baru yang lahir dari transfer wajib mendapat opening_qty VHP via opening_hints");
+    assert.equal(Number(newHintItem[0].total_transfer_in), 2);
+    assert.equal(Number(newHintItem[0].stock_akhir), 9.25);
+  } finally {
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
   }
 });

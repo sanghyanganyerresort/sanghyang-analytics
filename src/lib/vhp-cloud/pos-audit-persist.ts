@@ -144,6 +144,7 @@ async function bulkPostConsumptionGroupTx(
     dateTo?: string;
     rows: readonly BulkOutPostRow[];
     hasDeletedItemsTable: boolean;
+    openingHintMap?: ReadonlyMap<string, number>;
   },
 ): Promise<number> {
   const dedupedByHash = new Map<string, BulkOutPostRow>();
@@ -191,6 +192,7 @@ async function bulkPostConsumptionGroupTx(
       const batch = missingItems.slice(i, i + INSERT_CHUNK);
       const itemVals = batch.map((item) => {
         nextRowNo += 1;
+        const initOpening = Math.round((params.openingHintMap?.get(`${params.store}|${item.itemCode}`) ?? 0) * 10_000) / 10_000;
         return Prisma.sql`(
           ${params.propertyId}::uuid,
           ${params.store},
@@ -200,7 +202,7 @@ async function bulkPostConsumptionGroupTx(
           ${item.itemName},
           ${item.unit},
           ${item.contentSnapshot}::numeric,
-          0, 0, 0, 0, 0, 0,
+          ${initOpening}::numeric, 0, 0, 0, 0, ${initOpening}::numeric,
           ${item.unitCostSnapshot > 0 ? item.unitCostSnapshot : null}::numeric,
           ${item.unitCostSnapshot > 0 ? item.unitCostSnapshot : null}::numeric,
           NULL,
@@ -632,6 +634,7 @@ export async function persistPosAuditAndConsumptionTx(
     todayIso?: string;
     actorLabel: string;
     auditTitlePrefix?: string;
+    openingHintMap?: ReadonlyMap<string, number>;
   },
 ): Promise<{
   auditCount: number;
@@ -954,6 +957,7 @@ export async function persistPosAuditAndConsumptionTx(
           sourceHash: r.sourceHash,
         })),
         hasDeletedItemsTable,
+        openingHintMap: params.openingHintMap,
       });
       outPostedCount += groupInserted;
 
@@ -1014,6 +1018,7 @@ export async function reconcilePosOutWithObsoleteAlertsTx(
     periodMonth: string;
     todayIso?: string;
     actorLabel: string;
+    openingHintMap?: ReadonlyMap<string, number>;
   },
 ): Promise<{ outPostedCount: number; outDeletedCount: number }> {
   const { propertyId, periodMonth, actorLabel } = params;
@@ -1204,6 +1209,7 @@ export async function reconcilePosOutWithObsoleteAlertsTx(
         periodMonth,
         rows: postRows,
         hasDeletedItemsTable,
+        openingHintMap: params.openingHintMap,
       });
       outPostedCount += storePosted;
     }

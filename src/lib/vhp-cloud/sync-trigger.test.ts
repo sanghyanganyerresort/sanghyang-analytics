@@ -1,0 +1,238 @@
+import { describe, expect, it, vi } from "vitest";
+vi.mock("server-only", () => ({}));
+import { triggerVhpCloudSyncForDataSheets, VHP_MANUAL_SYNC_STREAMS, VHP_STREAM_WORKFLOW_FILE } from "./sync-trigger";
+
+describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => {
+  it("mengirim workflow_dispatch vhp-cloud-stream.yml pada target produksi dan mengembalikan status queued", async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
+      if (url.endsWith("/runs?per_page=1")) {
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 100,
+                status: "completed",
+                conclusion: "success",
+                event: "schedule",
+                created_at: "2026-12-10T02:00:00Z",
+                updated_at: "2026-12-10T02:05:00Z",
+                html_url: "https://github.com/org/repo/actions/runs/100",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/dispatches")) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      env: {
+        VERCEL: "1",
+        GITHUB_DISPATCH_TOKEN: "ghp_test_token_1234567890",
+        GITHUB_REPO: "sanghyanganyerresort/sanghyang-analytics",
+        GITHUB_DISPATCH_REF: "main",
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getOverview: async () => ({
+        propertyId: "prop-1",
+        source: "vhp_cloud_readonly",
+        status: "ok",
+        version: 12,
+        businessDate: "2026-12-10",
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-09",
+        lastSyncedAt: "2026-12-10T04:01:00Z",
+        lastChangedAt: "2026-12-10T03:56:00Z",
+        error: null,
+        streams: {},
+      }),
+      now: () => new Date("2026-12-10T06:00:00Z"),
+    });
+
+    expect(out.result.source).toBe("vhp_cloud");
+    expect(out.result.status).toBe("changed");
+    expect(out.vhpSync.state).toBe("queued");
+    expect(calls.some((c) => c.url.includes(`/workflows/${VHP_STREAM_WORKFLOW_FILE}/dispatches`) && c.method === "POST")).toBe(true);
+    const dispatchCall = calls.find((c) => c.method === "POST")!;
+    expect(JSON.parse(dispatchCall.body!)).toEqual({
+      ref: "main",
+      inputs: {
+        streams: VHP_MANUAL_SYNC_STREAMS,
+        chunk_by_month: "true",
+        force_full: "false",
+        dry_run: "false",
+      },
+    });
+  });
+
+  it("melaporkan status sedang berjalan tanpa error bila workflow VHP Cloud masih queued/in_progress", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          workflow_runs: [
+            {
+              id: 200,
+              status: "in_progress",
+              conclusion: null,
+              event: "workflow_dispatch",
+              created_at: "2026-12-10T05:59:00Z",
+              updated_at: "2026-12-10T05:59:30Z",
+              html_url: "https://github.com/org/repo/actions/runs/200",
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      env: {
+        VERCEL: "1",
+        GITHUB_DISPATCH_TOKEN: "ghp_test_token_1234567890",
+        GITHUB_REPO: "sanghyanganyerresort/sanghyang-analytics",
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getOverview: async () => ({
+        propertyId: "prop-1",
+        source: "vhp_cloud_readonly",
+        status: "ok",
+        version: 12,
+        businessDate: "2026-12-10",
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-09",
+        lastSyncedAt: "2026-12-10T04:01:00Z",
+        lastChangedAt: null,
+        error: null,
+        streams: {},
+      }),
+      now: () => new Date("2026-12-10T06:00:00Z"),
+    });
+
+    expect(out.result.status).toBe("unchanged");
+    expect(out.vhpSync.state).toBe("in_progress");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("menjalankan sinkronisasi worker lokal non-blocking saat mode lokal terkonfigurasi dan gagal jujur saat error", async () => {
+    const spawnCalls: Array<string[]> = [];
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      env: {
+        DATABASE_URL: "postgresql://user:pass@127.0.0.1:55432/sanghyang_analytics",
+        NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3001",
+        VHP_CLOUD_USERNAME: "op1",
+        VHP_CLOUD_PASSWORD: "secret",
+        CRON_SECRET: "local-cron-secret",
+      },
+      localWorkerAvailable: () => true,
+      runLocalWorker: async (args) => {
+        spawnCalls.push(args);
+        return { ok: true, summary: "Tersinkron 280 barang baru & 119 transfer" };
+      },
+      getOverview: async () => ({
+        propertyId: "prop-1",
+        source: "vhp_cloud_readonly",
+        status: "ok",
+        version: 15,
+        businessDate: "2026-12-10",
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-09",
+        lastSyncedAt: "2026-12-10T06:00:05Z",
+        lastChangedAt: "2026-12-10T06:00:05Z",
+        error: null,
+        streams: {},
+      }),
+    });
+
+    expect(out.result.status).toBe("changed");
+    expect(out.vhpSync.state).toBe("completed");
+    expect(spawnCalls[0]).toContain("http://127.0.0.1:3001/api/ingest/vhp-cloud");
+    expect(spawnCalls[0]).toContain(VHP_MANUAL_SYNC_STREAMS);
+  });
+
+  it("mengembalikan status error secara jujur jika GitHub menolak token dispatch (HTTP 403)", async () => {
+    const fetchMock = vi.fn(async () => new Response("forbidden", { status: 403 }));
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      env: {
+        VERCEL: "1",
+        GITHUB_DISPATCH_TOKEN: "bad_token",
+        GITHUB_REPO: "sanghyanganyerresort/sanghyang-analytics",
+      },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getOverview: async () => ({
+        propertyId: "prop-1",
+        source: "vhp_cloud_readonly",
+        status: "ok",
+        version: 1,
+        businessDate: "2026-12-10",
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-09",
+        lastSyncedAt: "2026-12-10T04:01:00Z",
+        lastChangedAt: null,
+        error: null,
+        streams: {},
+      }),
+    });
+
+    expect(out.result.status).toBe("error");
+    expect(out.vhpSync.state).toBe("error");
+  });
+
+  it("tetap mengarah ke loopback lokal meski VHP_VERCEL_INGEST_URL produksi terbawa dari .env.local", async () => {
+    const spawnCalls: Array<string[]> = [];
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      env: {
+        DATABASE_URL: "postgresql://user:pass@127.0.0.1:55432/sanghyang_analytics",
+        NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3001",
+        VHP_VERCEL_INGEST_URL: "https://analytics.sanghyang.com/api/ingest/vhp-cloud",
+        VHP_CLOUD_USERNAME: "op1",
+        VHP_CLOUD_PASSWORD: "secret",
+        VHP_INGEST_SECRET: "local-secret",
+      },
+      localWorkerAvailable: () => true,
+      runLocalWorker: async (args) => {
+        spawnCalls.push(args);
+        return { ok: true, summary: "ok" };
+      },
+      getOverview: async () => ({
+        propertyId: "prop-1",
+        source: "vhp_cloud_readonly",
+        status: "ok",
+        version: 1,
+        businessDate: "2026-12-10",
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-09",
+        lastSyncedAt: "2026-12-10T06:00:05Z",
+        lastChangedAt: null,
+        error: null,
+        streams: {},
+      }),
+    });
+
+    expect(out.result.status).toBe("changed");
+    expect(out.vhpSync.state).toBe("completed");
+    expect(spawnCalls[0]).toContain("http://127.0.0.1:3001/api/ingest/vhp-cloud");
+    expect(spawnCalls[0]).not.toContain("https://analytics.sanghyang.com/api/ingest/vhp-cloud");
+  });
+
+  it("menolak VHP_LOCAL_INGEST_URL yang tidak menunjuk loopback", async () => {
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      env: {
+        DATABASE_URL: "postgresql://user:pass@127.0.0.1:55432/sanghyang_analytics",
+        VHP_LOCAL_INGEST_URL: "https://evil.example/api/ingest/vhp-cloud",
+        VHP_CLOUD_USERNAME: "op1",
+        VHP_CLOUD_PASSWORD: "secret",
+        VHP_INGEST_SECRET: "local-secret",
+      },
+      localWorkerAvailable: () => true,
+    });
+
+    expect(out.result.status).toBe("error");
+    expect(out.vhpSync.state).toBe("error");
+  });
+});

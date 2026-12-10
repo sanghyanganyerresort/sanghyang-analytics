@@ -123,6 +123,8 @@ export interface NightlyInventoryAuditInput {
   sheetItems: ReadonlyArray<SheetItemAuditRow>;
   /** Total qty_out bertipe `out_vhp` per `${store}|${item_code}` untuk bulan aktif; dikeluarkan dari perbandingan saldo VHP. */
   sheetOutVhpByStoreItem: ReadonlyMap<string, number>;
+  /** Total penyesuaian `qty_in` bertipe `vhp_adj:%` per `${store}|${item_code}` agar tidak memicu receiving_mismatch palsu. */
+  sheetReceivingAdjByStoreItem?: ReadonlyMap<string, number>;
   masterItems: ReadonlyArray<VhpMasterAuditRow>;
   posConsumption: ReadonlyArray<PosConsumptionAuditRow>;
   customMapping?: Readonly<Record<string, WebStockStore>>;
@@ -343,8 +345,9 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
       });
     }
 
-    // 2b. Penerimaan barang (IN) vs VHP
-    const sheetIn = Number(sheet?.total_in ?? 0);
+    // 2b. Penerimaan barang (IN) vs VHP (kecualikan penyesuaian saldo VHP `vhp_adj:%` agar tidak memicu alarm palsu)
+    const receivingAdj = Number(input.sheetReceivingAdjByStoreItem?.get(key) ?? 0);
+    const sheetIn = round4(Number(sheet?.total_in ?? 0) - receivingAdj);
     const vhpReceiving = streamHasAnyOpBreakdown
       ? Number(vhp?.receivingInQty ?? 0)
       : store === "main"

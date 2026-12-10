@@ -8,6 +8,11 @@ const stateRuntime = vi.hoisted(() => ({
 }));
 
 const syncSheetsNowMock = vi.hoisted(() => vi.fn());
+const routerRefreshMock = vi.hoisted(() => vi.fn());
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: routerRefreshMock }),
+}));
 
 vi.mock("react", async () => {
   const actual = await vi.importActual<typeof import("react")>("react");
@@ -86,6 +91,7 @@ describe("SyncButton popover 11 sumber", () => {
     stateRuntime.slots = [];
     stateRuntime.cursor = 0;
     syncSheetsNowMock.mockReset();
+    routerRefreshMock.mockReset();
   });
 
   it("membatasi tinggi popover hasil sinkronisasi 11 sumber dengan max-h-[75vh] overflow-y-auto agar tombol Tutup tetap terjangkau di ponsel", async () => {
@@ -160,5 +166,29 @@ describe("SyncButton popover 11 sumber", () => {
     const treeThrow = renderOnce();
     expect(textOf(treeThrow)).toContain("Network down");
     expect(textOf(treeThrow)).not.toContain("Inventory HK");
+    expect(routerRefreshMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("menampilkan baris hasil Stok & Transaksi VHP Cloud dan menyegarkan router saat selesai sinkron", async () => {
+    const withVhp: SourceSyncResult[] = [
+      { source: "dml", label: "DML Pembelian Outlet", status: "unchanged", message: "ok" },
+      { source: "vhp_cloud", label: "Stok & Transaksi VHP Cloud", status: "changed", message: "Sinkron lokal selesai" },
+    ];
+    syncSheetsNowMock.mockResolvedValueOnce({
+      ok: true,
+      results: withVhp,
+      vhpSync: { state: "completed", beforeLastSyncedAt: "2026-12-10T06:00:00Z" },
+    });
+    const renderOnce = () => {
+      stateRuntime.cursor = 0;
+      return SyncButton();
+    };
+    const tree1 = renderOnce();
+    (findElement(tree1, (el) => el.type === "button")!.props.onClick as () => void)();
+    await Promise.resolve();
+    const tree2 = renderOnce();
+    expect(textOf(tree2)).toContain("Stok & Transaksi VHP Cloud");
+    expect(textOf(tree2)).toContain("Sinkron lokal selesai");
+    expect(routerRefreshMock).toHaveBeenCalledTimes(1);
   });
 });
