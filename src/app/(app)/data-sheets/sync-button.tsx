@@ -17,13 +17,69 @@ const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
 const POLL_INTERVAL_MS = 4000;
 const MAX_POLL_TICKS = 45;
 
+export interface VhpSyncPollEvaluation {
+  done: boolean;
+  ok: boolean;
+  conclusion: string | null;
+}
+
+/**
+ * Menentukan apakah polling sinkronisasi VHP Cloud sudah benar-benar selesai:
+ * - Menolak run lama yang sudah completed sebelum dispatch baru (`id === beforeRunId`).
+ * - Tetap menunggu selama run target masih `queued` / `in_progress` walau POST pertama sudah memajukan `lastSyncedAt`.
+ * - Jika GitHub Actions API tidak mengembalikan status run (`workflowRun === null`), jatuh balik ke perubahan `lastSyncedAt` DB.
+ */
+export function evaluateVhpSyncPollStatus(params: {
+  baselineSyncAt: string | null;
+  beforeRunId: number | null;
+  activeRunId: number | null;
+  lastSyncedAt: string | null | undefined;
+  workflowRun: { id?: number; status?: string; conclusion?: string | null } | null | undefined;
+}): VhpSyncPollEvaluation {
+  const { baselineSyncAt, beforeRunId, activeRunId, lastSyncedAt, workflowRun } = params;
+  const advancedSync = Boolean(lastSyncedAt && lastSyncedAt !== baselineSyncAt);
+
+  if (workflowRun && typeof workflowRun.id === "number") {
+    if (activeRunId !== null) {
+      if (workflowRun.id < activeRunId) {
+        return { done: false, ok: false, conclusion: null };
+      }
+      if (workflowRun.status === "completed") {
+        const conclusion = workflowRun.conclusion ?? null;
+        return { done: true, ok: conclusion === "success", conclusion };
+      }
+      return { done: false, ok: false, conclusion: null };
+    }
+
+    if (beforeRunId !== null && workflowRun.id === beforeRunId) {
+      // Masih run lama sebelum dispatch baru muncul di GitHub Actions API -> tunggu run baru.
+      return { done: false, ok: false, conclusion: null };
+    }
+
+    if (workflowRun.status === "completed") {
+      const conclusion = workflowRun.conclusion ?? null;
+      return { done: true, ok: conclusion === "success", conclusion };
+    }
+    return { done: false, ok: false, conclusion: null };
+  }
+
+  if (advancedSync) {
+    return { done: true, ok: true, conclusion: null };
+  }
+  return { done: false, ok: false, conclusion: null };
+}
+
 export function SyncButton() {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [results, setResults] = useState<SourceSyncResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [vhpPolling, setVhpPolling] = useState(false);
-  const [baselineSyncAt, setBaselineSyncAt] = useState<string | null>(null);
+  const [pollContext, setPollContext] = useState<{
+    baselineSyncAt: string | null;
+    beforeRunId: number | null;
+    activeRunId: number | null;
+  }>({ baselineSyncAt: null, beforeRunId: null, activeRunId: null });
   const wrapRef = useRef<HTMLDivElement>(null);
   const hasPopover = Boolean(error || results);
 
@@ -64,15 +120,19 @@ export function SyncButton() {
         const data = (await resp.json()) as {
           ok?: boolean;
           lastSyncedAt?: string | null;
-          workflowRun?: { status?: string; conclusion?: string | null } | null;
+          workflowRun?: { id?: number; status?: string; conclusion?: string | null } | null;
         };
         if (cancelled || !data.ok) return;
 
-        const advancedSync = Boolean(data.lastSyncedAt && data.lastSyncedAt !== baselineSyncAt);
-        const runDone = data.workflowRun?.status === "completed";
-        if (advancedSync || (runDone && ticks >= 2)) {
-          const okConclusion = !runDone || data.workflowRun?.conclusion === "success";
-          if (okConclusion) {
+        const evalRes = evaluateVhpSyncPollStatus({
+          baselineSyncAt: pollContext.baselineSyncAt,
+          beforeRunId: pollContext.beforeRunId,
+          activeRunId: pollContext.activeRunId,
+          lastSyncedAt: data.lastSyncedAt,
+          workflowRun: data.workflowRun,
+        });
+        if (evalRes.done) {
+          if (evalRes.ok) {
             await fetch("/api/data-sheets/vhp-sync?revalidate=1", { cache: "no-store" }).catch(() => undefined);
           }
           if (cancelled) return;
@@ -84,16 +144,16 @@ export function SyncButton() {
                   r.source === "vhp_cloud"
                     ? {
                         ...r,
-                        status: okConclusion ? "changed" : "error",
-                        message: okConclusion
+                        status: evalRes.ok ? "changed" : "error",
+                        message: evalRes.ok
                           ? "Sinkronisasi VHP Cloud selesai; data terbaru dimuat ke halaman."
-                          : `Sinkronisasi VHP Cloud berakhir dengan status ${data.workflowRun?.conclusion ?? "gagal"}.`,
+                          : `Sinkronisasi VHP Cloud berakhir dengan status ${evalRes.conclusion ?? "gagal"}.`,
                       }
                     : r,
                 )
               : prev,
           );
-          if (okConclusion) {
+          if (evalRes.ok) {
             router.refresh();
           }
           return;
@@ -124,7 +184,7 @@ export function SyncButton() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [vhpPolling, baselineSyncAt, router]);
+  }, [vhpPolling, pollContext, router]);
 
   function onClick() {
     setError(null);
@@ -137,7 +197,11 @@ export function SyncButton() {
           setResults(res.results);
           const bgActive = res.vhpSync?.state === "queued" || res.vhpSync?.state === "in_progress";
           if (bgActive) {
-            setBaselineSyncAt(res.vhpSync?.beforeLastSyncedAt ?? null);
+            setPollContext({
+              baselineSyncAt: res.vhpSync?.beforeLastSyncedAt ?? null,
+              beforeRunId: res.vhpSync?.beforeRunId ?? null,
+              activeRunId: res.vhpSync?.runId ?? null,
+            });
             setVhpPolling(true);
           } else {
             router.refresh();

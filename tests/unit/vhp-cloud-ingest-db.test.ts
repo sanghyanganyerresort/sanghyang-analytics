@@ -2086,11 +2086,12 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
       WHERE property_id = ${propertyId}::uuid AND store = 'main' AND period_month = ${periodMonth}::date AND item_code = '1100001'
     `;
     assert.equal(Number(oldItemAfterHint[0].stock_awal), 10, "opening_hints tidak boleh mengubah Stok 30 Nov barang lama");
-    const newHintItem = await db.$queryRaw<{ stock_awal: string; total_transfer_in: string; stock_akhir: string }[]>`
-      SELECT stock_awal::text, total_transfer_in::text, stock_akhir::text FROM public.sheet_hk_items
+    const newHintItem = await db.$queryRaw<{ stock_awal: string; total_transfer_in: string; stock_akhir: string; opening_locked: boolean }[]>`
+      SELECT stock_awal::text, total_transfer_in::text, stock_akhir::text, opening_locked FROM public.sheet_hk_items
       WHERE property_id = ${propertyId}::uuid AND store = 'sg_food' AND period_month = ${periodMonth}::date AND item_code = '1100777'
     `;
     assert.equal(Number(newHintItem[0].stock_awal), 7.25, "Barang baru yang lahir dari transfer wajib mendapat opening_qty VHP via opening_hints");
+    assert.equal(newHintItem[0].opening_locked, true, "Barang baru dengan stok awal non-nol VHP wajib terkunci opening_locked agar aman dari rollover bulan sebelumnya");
     assert.equal(Number(newHintItem[0].total_transfer_in), 2);
     assert.equal(Number(newHintItem[0].stock_akhir), 9.25);
   } finally {

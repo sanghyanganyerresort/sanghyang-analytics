@@ -28,6 +28,7 @@ export interface VhpSyncDispatchState {
   state: "completed" | "queued" | "in_progress" | "not_configured" | "error";
   workflowUrl?: string;
   beforeLastSyncedAt?: string | null;
+  beforeRunId?: number | null;
   runId?: number;
 }
 
@@ -406,6 +407,7 @@ export async function triggerVhpCloudSyncForDataSheets(
       vhpSync: {
         state: "queued",
         beforeLastSyncedAt: overviewBefore.lastSyncedAt,
+        beforeRunId: latestRun?.id ?? null,
       },
     };
   } catch (err) {

@@ -207,7 +207,7 @@ async function bulkPostConsumptionGroupTx(
           ${item.unitCostSnapshot > 0 ? item.unitCostSnapshot : null}::numeric,
           NULL,
           1,
-          false, false, false
+          ${initOpening !== 0}, false, false
         )`;
       });
       await tx.$executeRaw`

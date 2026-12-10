@@ -202,6 +202,21 @@ function extractAlertMenus(alert: VhpInventoryAuditAlertRow): PosMenuConsumption
   return out;
 }
 
+function mergeDeduplicatedAlerts(
+  primary: readonly VhpInventoryAuditAlertRow[],
+  secondary: readonly VhpInventoryAuditAlertRow[],
+): VhpInventoryAuditAlertRow[] {
+  const seen = new Map<string, VhpInventoryAuditAlertRow>();
+  for (const row of [...primary, ...secondary]) {
+    const key = `${row.category}|${row.store ?? "global"}|${row.item_code ?? row.id}`;
+    const prev = seen.get(key);
+    if (!prev || row.audit_date > prev.audit_date) {
+      seen.set(key, row);
+    }
+  }
+  return [...seen.values()];
+}
+
 /**
  * Tab CHECK COGS lintas seluruh departemen:
  * menampilkan langsung departemen mana saja yang menunya belum punya resep / COGS,
@@ -231,6 +246,8 @@ export function CheckCogsSection({
   const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [tempCodesError, setTempCodesError] = useState<string | null>(null);
+  const [obsoleteError, setObsoleteError] = useState<string | null>(null);
   const [partialWarnings, setPartialWarnings] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
   const [pending, startTransition] = useTransition();
@@ -252,8 +269,10 @@ export function CheckCogsSection({
     let active = true;
     startTransition(async () => {
       try {
+        const startMonth = monthStartIso(dateFrom);
         const auditMonth = monthStartIso(dateTo);
-        const [auditRes, consRes, tempRes, obsoleteRes] = await Promise.all([
+        const spansTwoMonths = startMonth !== auditMonth;
+        const [auditRes, consRes, tempRes, prevTempRes, obsoleteRes, prevObsoleteRes] = await Promise.all([
           getVhpPosDailyAuditAction({ dateFrom, dateTo }),
           getVhpPosDailyConsumptionAction({ dateFrom, dateTo }).catch(() => ({
             ok: false as const,
@@ -263,6 +282,12 @@ export function CheckCogsSection({
             ok: false as const,
             error: "Gagal memuat daftar barang berkode sementara.",
           })),
+          spansTwoMonths
+            ? getVhpInventoryAuditAlertsAction({ periodMonth: startMonth, category: "unmatched_code" }).catch(() => ({
+                ok: false as const,
+                error: "Gagal memuat daftar barang berkode sementara bulan sebelumnya.",
+              }))
+            : Promise.resolve(null),
           getVhpInventoryAuditAlertsAction({
             periodMonth: auditMonth,
             category: "obsolete_recipe_ingredient",
@@ -270,10 +295,21 @@ export function CheckCogsSection({
             ok: false as const,
             error: "Gagal memuat daftar bahan resep berkode lama.",
           })),
+          spansTwoMonths
+            ? getVhpInventoryAuditAlertsAction({
+                periodMonth: startMonth,
+                category: "obsolete_recipe_ingredient",
+              }).catch(() => ({
+                ok: false as const,
+                error: "Gagal memuat daftar bahan resep berkode lama bulan sebelumnya.",
+              }))
+            : Promise.resolve(null),
         ]);
         if (!active) return;
         if (!auditRes.ok) {
           setError(auditRes.error);
+          setTempCodesError(null);
+          setObsoleteError(null);
           setPartialWarnings([]);
           setAuditRows([]);
           setConsumptionRows([]);
@@ -283,20 +319,44 @@ export function CheckCogsSection({
           return;
         }
         const auxErrors: string[] = [];
+        const tempErrMsg = !tempRes.ok
+          ? tempRes.error.trim() || "Gagal memuat daftar barang berkode sementara."
+          : prevTempRes && !prevTempRes.ok
+            ? prevTempRes.error.trim() || "Gagal memuat daftar barang berkode sementara bulan sebelumnya."
+            : null;
+        const obsoleteErrMsg = !obsoleteRes.ok
+          ? obsoleteRes.error.trim() || "Gagal memuat daftar bahan resep berkode lama."
+          : prevObsoleteRes && !prevObsoleteRes.ok
+            ? prevObsoleteRes.error.trim() || "Gagal memuat daftar bahan resep berkode lama bulan sebelumnya."
+            : null;
         if (!consRes.ok && consRes.error.trim()) auxErrors.push(consRes.error.trim());
-        if (!tempRes.ok && tempRes.error.trim()) auxErrors.push(tempRes.error.trim());
-        if (!obsoleteRes.ok && obsoleteRes.error.trim()) auxErrors.push(obsoleteRes.error.trim());
+        if (tempErrMsg) auxErrors.push(tempErrMsg);
+        if (obsoleteErrMsg) auxErrors.push(obsoleteErrMsg);
+
+        const mergedTempAlerts = mergeDeduplicatedAlerts(
+          tempRes.ok && tempRes.data.schemaReady ? tempRes.data.alerts : [],
+          prevTempRes && prevTempRes.ok && prevTempRes.data.schemaReady ? prevTempRes.data.alerts : [],
+        );
+        const mergedObsoleteAlerts = mergeDeduplicatedAlerts(
+          obsoleteRes.ok && obsoleteRes.data.schemaReady ? obsoleteRes.data.alerts : [],
+          prevObsoleteRes && prevObsoleteRes.ok && prevObsoleteRes.data.schemaReady ? prevObsoleteRes.data.alerts : [],
+        );
+
         setError(null);
+        setTempCodesError(tempErrMsg);
+        setObsoleteError(obsoleteErrMsg);
         setPartialWarnings(auxErrors);
         setSchemaReady(auditRes.data.schemaReady);
         setAuditRows(auditRes.data.rows);
         setConsumptionRows(consRes.ok && consRes.data.schemaReady ? consRes.data.rows : []);
-        setTempCodeAlerts(tempRes.ok && tempRes.data.schemaReady ? tempRes.data.alerts : []);
-        setObsoleteAlerts(obsoleteRes.ok && obsoleteRes.data.schemaReady ? obsoleteRes.data.alerts : []);
+        setTempCodeAlerts(mergedTempAlerts);
+        setObsoleteAlerts(mergedObsoleteAlerts);
         setLoadedOnce(true);
       } catch {
         if (!active) return;
         setError("Gagal memuat data CHECK COGS. Coba muat ulang halaman.");
+        setTempCodesError(null);
+        setObsoleteError(null);
         setPartialWarnings([]);
         setAuditRows([]);
         setConsumptionRows([]);
@@ -441,14 +501,26 @@ export function CheckCogsSection({
 
           <span
             className={`inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-bold ${
-              missingSummary.totalMenuCount > 0
-                ? "border border-amber-300 bg-amber-50 text-amber-950"
-                : "border border-emerald-200 bg-emerald-50 text-emerald-900"
+              !loadedOnce && pending
+                ? "border border-slate-200 bg-slate-100 text-slate-700"
+                : error
+                  ? "border border-rose-200 bg-rose-50 text-rose-800"
+                  : auditRows.length === 0
+                    ? "border border-slate-200 bg-slate-100 text-slate-700"
+                    : missingSummary.totalMenuCount > 0
+                      ? "border border-amber-300 bg-amber-50 text-amber-950"
+                      : "border border-emerald-200 bg-emerald-50 text-emerald-900"
             }`}
           >
-            {missingSummary.totalMenuCount > 0
-              ? `${missingSummary.totalMenuCount} menu belum ada COGS di ${missingSummary.departments.length} departemen`
-              : "Semua menu terjual sudah punya COGS"}
+            {!loadedOnce && pending
+              ? "Memuat data..."
+              : error
+                ? "Gagal memuat data"
+                : auditRows.length === 0
+                  ? "Belum ada data penjualan kasir"
+                  : missingSummary.totalMenuCount > 0
+                    ? `${missingSummary.totalMenuCount} menu belum ada COGS di ${missingSummary.departments.length} departemen`
+                    : "Semua menu terjual sudah punya COGS"}
           </span>
         </div>
 
@@ -563,10 +635,14 @@ export function CheckCogsSection({
               Kode Sementara &amp; Bahan Kode Lama
             </p>
             <p className="mt-1 text-2xl font-extrabold tabular-nums text-blue-950">
-              {`${tempCodeAlerts.length.toLocaleString("id-ID")} / ${obsoleteAlerts.length.toLocaleString("id-ID")}`}
+              {!loadedOnce && pending
+                ? "Memuat..."
+                : `${tempCodesError ? "Gagal" : tempCodeAlerts.length.toLocaleString("id-ID")} / ${obsoleteError ? "Gagal" : obsoleteAlerts.length.toLocaleString("id-ID")}`}
             </p>
             <p className="mt-0.5 text-xs font-medium text-blue-900">
-              {`${tempCodeAlerts.length} barang kode sementara · ${obsoleteAlerts.length} bahan resep stok 0`}
+              {!loadedOnce && pending
+                ? "Mengambil data audit kode barang..."
+                : `${tempCodesError ? "kode sementara gagal dimuat" : `${tempCodeAlerts.length} barang kode sementara`} · ${obsoleteError ? "bahan kode lama gagal dimuat" : `${obsoleteAlerts.length} bahan resep stok 0`}`}
             </p>
           </div>
         </div>
@@ -680,7 +756,7 @@ export function CheckCogsSection({
             }`}
           >
             <Tag className="h-4 w-4" aria-hidden="true" />
-            {`Barang Kode Sementara (${filteredTempCodes.length})`}
+            {`Barang Kode Sementara (${tempCodesError ? "Gagal" : filteredTempCodes.length})`}
           </button>
           <button
             type="button"
@@ -693,7 +769,7 @@ export function CheckCogsSection({
             }`}
           >
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-            {`Bahan Resep Kode Lama (${filteredObsoleteAlerts.length})`}
+            {`Bahan Resep Kode Lama (${obsoleteError ? "Gagal" : filteredObsoleteAlerts.length})`}
           </button>
         </div>
         {pending && <span className="text-xs font-semibold text-slate-500">Memuat data...</span>}
@@ -793,7 +869,11 @@ export function CheckCogsSection({
           </div>
         )
       ) : activeSubTab === "temp_codes" ? (
-        filteredTempCodes.length === 0 ? (
+        tempCodesError ? (
+          <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center text-sm font-semibold text-amber-950">
+            {tempCodesError}
+          </div>
+        ) : filteredTempCodes.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
             Tidak ada barang berkode sementara (belum cocok Master Barang VHP) pada bulan ini.
           </div>
@@ -836,6 +916,10 @@ export function CheckCogsSection({
             </div>
           </div>
         )
+      ) : obsoleteError ? (
+        <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center text-sm font-semibold text-amber-950">
+          {obsoleteError}
+        </div>
       ) : filteredObsoleteAlerts.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
           Tidak ada bahan resep berkode lama (stok 0 di VHP) pada bulan dan saringan ini.

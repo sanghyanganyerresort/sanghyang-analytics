@@ -70,7 +70,9 @@ async function loadActiveMonthMissingCogsCount(
       }
     }
     return uniqueMenus.size;
-  } catch {
+  } catch (err) {
+    // Fail-open agar halaman /data-sheets tetap terbuka walau lencana CHECK COGS gagal dihitung sementara.
+    console.error("[data-sheets] Gagal menghitung lencana CHECK COGS:", err instanceof Error ? err.message : String(err));
     return 0;
   }
 }
@@ -530,7 +532,10 @@ export default async function DataSheetsPage({
       includeGlobal: false,
     })
       .then((res) => (res.schemaReady ? filterAndFormatInventoryAuditWarnings(res.alerts, me.username) : []))
-      .catch(() => [] as string[]),
+      .catch((err) => {
+        console.error("[data-sheets] Gagal membaca peringatan selisih stok VHP:", err instanceof Error ? err.message : String(err));
+        return [] as string[];
+      }),
   ]);
 
   const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");

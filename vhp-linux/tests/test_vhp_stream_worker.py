@@ -2153,7 +2153,8 @@ def test_worker_intraday_inventory_window_and_sanitizers(tmp_path: Path) -> None
     assert seen_rcv_to == ["2026-12-09", "2026-11-30"]
     assert seen_tr_to == ["2026-12-09", "2026-11-30"]
     # Worker tidak memaksa period_month agar anf-best-dat VHP yang menentukan bulan terbuka sejati
-    assert seen_aud_pm == [None]
+    # (1x pre-fetch opening_hints sebelum POST operasional + 1x audit segar sesudah POST operasional)
+    assert seen_aud_pm == [None, None]
     # inventory-audit dikirim pada POST TERPISAH setelah receiving + inventory_transfers dengan OCC berantai
     assert set(posted[0]["streams"].keys()) == {"receiving", "inventory_transfers"}
     assert posted[0]["expected_version"] == 5
@@ -2212,8 +2213,8 @@ def test_fetch_cloud_inventory_audit_infers_unclosed_month_from_active_rows_igno
     assert by_key[("01", "1100001")]["receiving_in_qty"] == 5.0
 
 
-def test_worker_forwards_opening_hints_and_reuses_single_audit_fetch(tmp_path: Path) -> None:
-    """Jika balances non-nol hadir, worker mengirim opening_hints di POST operasional & tetap memanggil fetch_cloud_inventory_audit 1x."""
+def test_worker_forwards_opening_hints_and_refetches_fresh_audit_after_operational_post(tmp_path: Path) -> None:
+    """Jika stream operasional (transfer/receiving) dikirim, worker mengirim opening_hints lalu menarik audit SEGAR pasca-POST agar tidak ada alarm palsu intraday."""
     from unittest.mock import patch
     from vhp_linux.config import load_settings
     from vhp_linux.db import connect_db
@@ -2231,12 +2232,22 @@ def test_worker_forwards_opening_hints_and_reuses_single_audit_fetch(tmp_path: P
 
     def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
         aud_calls["n"] += 1
+        # Simulasikan transaksi transfer baru masuk tepat saat fetch operasional berjalan (panggilan ke-2 memiliki transfer_in terbaru)
+        tr_in = 0.0 if aud_calls["n"] == 1 else 2.0
         return {
             "business_date": "2026-12-10",
             "period_month": period_month or "2026-12-01",
             "full_vhp_snapshot": True,
             "balances": [
-                {"store_no": "28", "item_code": "3304113", "opening_qty": 14.0, "in_qty": 15.0, "out_qty": 0.0, "actual_qty": 29.0},
+                {
+                    "store_no": "28",
+                    "item_code": "3304113",
+                    "opening_qty": 14.0,
+                    "in_qty": tr_in,
+                    "out_qty": 0.0,
+                    "actual_qty": 14.0 + tr_in,
+                    "transfer_in_qty": tr_in,
+                },
                 {"store_no": "01", "item_code": "1109003", "opening_qty": 0.0, "in_qty": 1.0, "out_qty": 0.0, "actual_qty": 1.0},
             ],
         }
@@ -2263,7 +2274,11 @@ def test_worker_forwards_opening_hints_and_reuses_single_audit_fetch(tmp_path: P
     ):
         worker.run_sync_cycle(args)
 
-    assert aud_calls["n"] == 1
+    assert aud_calls["n"] == 2
     assert posted[0]["opening_hints"] == [{"store_no": "28", "item_code": "3304113", "opening_qty": 14.0}]
     assert "opening_hints" not in posted[1]
+    # POST inventory-audit wajib membawa snapshot terbaru (panggilan ke-2 dengan transfer_in_qty=2.0), bukan pre-fetch basi!
+    aud_balances = {b["item_code"]: b for b in posted[1]["streams"]["inventory_audit"]["balances"]}
+    assert aud_balances["3304113"]["actual_qty"] == 16.0
+    assert aud_balances["3304113"]["transfer_in_qty"] == 2.0
 

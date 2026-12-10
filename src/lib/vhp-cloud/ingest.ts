@@ -590,7 +590,7 @@ async function postPhysicalReceivingToDailyInventory(
               ${c.unitPrice}::numeric,
               NULL,
               1,
-              false,
+              true,
               false,
               false
             )
@@ -1001,7 +1001,7 @@ async function postVhpTransfersToDailyInventory(
         NULL,
         NULL,
         1,
-        false,
+        true,
         false,
         false
       )
@@ -1711,7 +1711,7 @@ async function persistInventoryAuditAlertsTx(
             ${lastPrice}::numeric,
             ${stockVal}::numeric,
             1,
-            false, false, false
+            ${c.openingQty !== 0}, false, false
           )`;
         });
         const insertedRows = await tx.$queryRaw<{ item_code: string }[]>`

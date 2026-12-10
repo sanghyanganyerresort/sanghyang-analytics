@@ -1564,7 +1564,10 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl, inventory-transfers)
         prefetched_aud_raw: dict[str, Any] | None = None
         opening_hints: list[dict[str, Any]] = []
-        if wants_inventory_audit:
+        posted_operational_inventory = False
+        if wants_inventory_audit and any(
+            s in operational_streams for s in ("receiving", "inventory-transfers", "pos-journal")
+        ):
             prefetched_aud_raw = _call_with_cloud_retry(
                 "inventory-audit",
                 lambda: fetch_cloud_inventory_audit(
@@ -1669,11 +1672,15 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     raise RuntimeError(
                         f"Ingest gagal untuk {c_start}..{c_end} (HTTP {status_code}): {resp_body.get('error', resp_body)}"
                     )
+                if any(s in chunk_streams for s in ("receiving", "inventory-transfers", "pos-journal")):
+                    posted_operational_inventory = True
                 if isinstance(resp_body.get("version"), int):
                     next_expected_version = resp_body["version"]
 
         # 2b. Stream terpisah `inventory-audit`: dijalankan SETELAH receiving, inventory-transfers, dan pos-journal tersimpan
         #     dalam POST terpisah agar aman di bawah batas body 4,5 MB Vercel hingga akhir bulan dan tidak menghambat stream inti.
+        #     Bila stream operasional stok baru saja diposting, tarik ulang audit SEGAR agar mutasi intraday yang baru masuk
+        #     tidak pernah dianggap "lebih banyak dari VHP" akibat memakai snapshot pre-fetch sebelum POST operasional.
         if wants_inventory_audit:
             aud_payload = fetch_chunk_payload(
                 conn,
@@ -1687,7 +1694,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 dry_run=bool(args.remote_dry_run),
                 expected_version=next_expected_version,
                 cloud_retries=args.retries,
-                prefetched_aud=prefetched_aud_raw,
+                prefetched_aud=None if posted_operational_inventory else prefetched_aud_raw,
             )
             aud_bytes = len(json.dumps(aud_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
             if aud_bytes > 4_000_000:

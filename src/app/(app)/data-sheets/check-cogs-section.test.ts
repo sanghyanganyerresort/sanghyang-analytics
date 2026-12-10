@@ -277,5 +277,106 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
     const text = textOf(loadedTree);
     expect(text).toContain("Banquet - Lunch Package");
     expect(text).toContain("Gagal membaca daftar kode sementara");
+    // Tidak boleh menampilkan angka 0 palsu atau pesan kosong palsu untuk sub-tab yang gagal dimuat
+    expect(text).toContain("Barang Kode Sementara (Gagal)");
+    expect(text).not.toContain("Barang Kode Sementara (0)");
+
+    const tempTabBtn = findElement(
+      loadedTree,
+      (el) => el.type === "button" && textOf(el.props.children as ReactNode).includes("Barang Kode Sementara (Gagal)"),
+    );
+    expect(tempTabBtn).not.toBeNull();
+    (tempTabBtn!.props.onClick as () => void)();
+
+    stateRuntime.cursor = 0;
+    const tempErrTree = CheckCogsSection({ todayIso: "2026-12-10", canEdit: false, readOnly: true });
+    const tempErrText = textOf(tempErrTree);
+    expect(tempErrText).toContain("Gagal membaca daftar kode sementara");
+    expect(tempErrText).not.toContain("Tidak ada barang berkode sementara");
+  });
+
+  it("tidak menampilkan lencana hijau palsu 'Semua menu terjual sudah punya COGS' saat data penjualan kasir kosong (mis. Hari Ini sebelum Night Audit)", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [],
+        totals: { totalSales: 0, totalCogs: 0, costedCount: 0, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+
+    stateRuntime.cursor = 0;
+    CheckCogsSection({ todayIso: "2026-12-10", canEdit: false, readOnly: true });
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    stateRuntime.cursor = 0;
+    const emptyTree = CheckCogsSection({ todayIso: "2026-12-10", canEdit: false, readOnly: true });
+    const emptyText = textOf(emptyTree);
+    expect(emptyText).toContain("Belum ada data penjualan kasir");
+    expect(emptyText).not.toContain("Semua menu terjual sudah punya COGS");
+  });
+
+  it("memuat peringatan lintas dua bulan saat rentang 7 Hari melewati pergantian bulan", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [
+          makeAuditRow({ sale_date: "2026-12-30", dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", qty_sold: 10, sales_amount: 1_000_000 }),
+        ],
+        totals: { totalSales: 1_000_000, totalCogs: 0, costedCount: 0, missingRecipeCount: 1, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+    actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { periodMonth: string; category?: string }) => {
+      if (args.category === "unmatched_code" && args.periodMonth === "2026-12-01") {
+        return {
+          ok: true,
+          data: {
+            schemaReady: true,
+            periodMonth: "2026-12-01",
+            alerts: [
+              {
+                id: "dec-tmp-1",
+                audit_date: "2026-12-31",
+                period_month: "2026-12-01",
+                store: "hk",
+                category: "unmatched_code",
+                severity: "warning",
+                item_code: "HKW-SEPATU-BOOTS-1",
+                item_name: "Sepatu Boots",
+                sheet_qty: 1,
+                vhp_qty: null,
+                delta_qty: null,
+                summary_text: "Kode sementara Des",
+                details: {},
+                vhp_synced_at: "2026-12-31T01:00:00Z",
+              },
+            ],
+          },
+        };
+      }
+      return { ok: true, data: { schemaReady: true, periodMonth: args.periodMonth, alerts: [] } };
+    });
+
+    // Tanggal 2027-01-03, pilih preset 7 Hari (2026-12-28 s.d. 2027-01-03)
+    stateRuntime.cursor = 0;
+    const initTree = CheckCogsSection({ todayIso: "2027-01-03", canEdit: false, readOnly: true });
+    const btn7d = findElement(
+      initTree,
+      (el) => el.type === "button" && textOf(el.props.children as ReactNode).trim() === "7 Hari",
+    );
+    expect(btn7d).not.toBeNull();
+    (btn7d!.props.onClick as () => void)();
+    stateRuntime.effects.splice(0);
+
+    stateRuntime.cursor = 0;
+    CheckCogsSection({ todayIso: "2027-01-03", canEdit: false, readOnly: true });
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    stateRuntime.cursor = 0;
+    const crossMonthTree = CheckCogsSection({ todayIso: "2027-01-03", canEdit: false, readOnly: true });
+    expect(textOf(crossMonthTree)).toContain("Barang Kode Sementara (1)");
   });
 });

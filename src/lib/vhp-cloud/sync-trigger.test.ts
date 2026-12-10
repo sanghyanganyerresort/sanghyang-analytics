@@ -58,6 +58,7 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     expect(out.result.source).toBe("vhp_cloud");
     expect(out.result.status).toBe("changed");
     expect(out.vhpSync.state).toBe("queued");
+    expect(out.vhpSync.beforeRunId).toBe(100);
     expect(calls.some((c) => c.url.includes(`/workflows/${VHP_STREAM_WORKFLOW_FILE}/dispatches`) && c.method === "POST")).toBe(true);
     const dispatchCall = calls.find((c) => c.method === "POST")!;
     expect(JSON.parse(dispatchCall.body!)).toEqual({

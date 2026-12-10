@@ -39,7 +39,7 @@ vi.mock("@/lib/actions/sheets", () => ({
   syncSheetsNow: syncSheetsNowMock,
 }));
 
-import { SyncButton } from "./sync-button";
+import { evaluateVhpSyncPollStatus, SyncButton } from "./sync-button";
 
 function textOf(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -190,5 +190,88 @@ describe("SyncButton popover 11 sumber", () => {
     expect(textOf(tree2)).toContain("Stok & Transaksi VHP Cloud");
     expect(textOf(tree2)).toContain("Sinkron lokal selesai");
     expect(routerRefreshMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("evaluateVhpSyncPollStatus mengabaikan workflow run lama yang sudah completed dan menunggu run baru benar-benar selesai", () => {
+    // 1. Run lama id=100 sudah completed (sebelum dispatch baru) -> WAJIB tetap menunggu meski ticks >= 2!
+    const staleOldRun = evaluateVhpSyncPollStatus({
+      baselineSyncAt: "2026-12-10T10:00:00Z",
+      beforeRunId: 100,
+      activeRunId: null,
+      lastSyncedAt: "2026-12-10T10:00:00Z",
+      workflowRun: { id: 100, status: "completed", conclusion: "success" },
+    });
+    expect(staleOldRun.done).toBe(false);
+
+    // 2. Run lama id=100 sebelumnya failure -> tidak boleh melapor gagal palsu untuk dispatch baru!
+    const staleFailedOldRun = evaluateVhpSyncPollStatus({
+      baselineSyncAt: "2026-12-10T10:00:00Z",
+      beforeRunId: 100,
+      activeRunId: null,
+      lastSyncedAt: "2026-12-10T10:00:00Z",
+      workflowRun: { id: 100, status: "completed", conclusion: "failure" },
+    });
+    expect(staleFailedOldRun.done).toBe(false);
+
+    // 3. Run baru id=101 sudah jalan (in_progress) dan POST katalog pertama sudah memajukan lastSyncedAt -> WAJIB tetap menunggu sampai run 101 selesai agar receiving/transfer/audit tidak terpotong!
+    const midRunNew = evaluateVhpSyncPollStatus({
+      baselineSyncAt: "2026-12-10T10:00:00Z",
+      beforeRunId: 100,
+      activeRunId: null,
+      lastSyncedAt: "2026-12-10T10:05:15Z",
+      workflowRun: { id: 101, status: "in_progress", conclusion: null },
+    });
+    expect(midRunNew.done).toBe(false);
+
+    // 4. Run baru id=101 selesai success -> done=true, ok=true
+    const newRunDone = evaluateVhpSyncPollStatus({
+      baselineSyncAt: "2026-12-10T10:00:00Z",
+      beforeRunId: 100,
+      activeRunId: null,
+      lastSyncedAt: "2026-12-10T10:06:10Z",
+      workflowRun: { id: 101, status: "completed", conclusion: "success" },
+    });
+    expect(newRunDone).toEqual({ done: true, ok: true, conclusion: "success" });
+
+    // 5. Run baru id=101 selesai failure -> done=true, ok=false
+    const newRunFail = evaluateVhpSyncPollStatus({
+      baselineSyncAt: "2026-12-10T10:00:00Z",
+      beforeRunId: 100,
+      activeRunId: null,
+      lastSyncedAt: "2026-12-10T10:00:00Z",
+      workflowRun: { id: 101, status: "completed", conclusion: "failure" },
+    });
+    expect(newRunFail).toEqual({ done: true, ok: false, conclusion: "failure" });
+
+    // 6. Menempel pada run yang sedang berjalan (activeRunId=200) -> selesai hanya bila id >= 200 completed
+    expect(
+      evaluateVhpSyncPollStatus({
+        baselineSyncAt: "2026-12-10T10:00:00Z",
+        beforeRunId: null,
+        activeRunId: 200,
+        lastSyncedAt: "2026-12-10T10:05:10Z",
+        workflowRun: { id: 200, status: "in_progress", conclusion: null },
+      }).done,
+    ).toBe(false);
+    expect(
+      evaluateVhpSyncPollStatus({
+        baselineSyncAt: "2026-12-10T10:00:00Z",
+        beforeRunId: null,
+        activeRunId: 200,
+        lastSyncedAt: "2026-12-10T10:06:10Z",
+        workflowRun: { id: 200, status: "completed", conclusion: "success" },
+      }),
+    ).toEqual({ done: true, ok: true, conclusion: "success" });
+
+    // 7. Jika GitHub API tidak tersedia (workflowRun=null), gunakan kemajuan lastSyncedAt DB
+    expect(
+      evaluateVhpSyncPollStatus({
+        baselineSyncAt: "2026-12-10T10:00:00Z",
+        beforeRunId: 100,
+        activeRunId: null,
+        lastSyncedAt: "2026-12-10T10:06:10Z",
+        workflowRun: null,
+      }),
+    ).toEqual({ done: true, ok: true, conclusion: null });
   });
 });
