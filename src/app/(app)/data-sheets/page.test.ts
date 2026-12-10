@@ -103,6 +103,7 @@ vi.mock("./warnings-bell", () => ({ WarningsBell: () => null }));
 vi.mock("./hk-section", () => ({ HkSection: () => null }));
 vi.mock("./dml-section", () => ({ DmlSection: () => null }));
 vi.mock("./master-barang-section", () => ({ MasterBarangSection: () => null }));
+vi.mock("./check-cogs-section", () => ({ CheckCogsSection: () => null }));
 vi.mock("./out-cogs-section", () => ({ OutCogsSection: () => null }));
 vi.mock("./receiving-summary-section", () => ({ ReceivingSummarySection: () => null }));
 vi.mock("@/lib/engineering/queries", () => ({
@@ -112,6 +113,7 @@ vi.mock("@/lib/engineering/queries", () => ({
 
 import DataSheetsPage from "./page";
 import { AutoOpenWebMonths } from "./auto-open-web-months";
+import { CheckCogsSection } from "./check-cogs-section";
 import { DmlSection } from "./dml-section";
 import { HkSection } from "./hk-section";
 import { MasterBarangSection } from "./master-barang-section";
@@ -1035,14 +1037,15 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(outBtn.props["aria-pressed"]).toBe(true);
   });
 
-  it("mengelompokkan notifikasi WarningsBell Menu Belum Punya Resep per tanggal terbaru (strictly missing_recipe), aman fail-open, dan terisolasi dari devita", async () => {
+  it("tidak mencampur Menu Belum Punya Resep ke WarningsBell, melainkan mengirim jumlah menu tanpa COGS ke tombol CHECK COGS secara terisolasi dari devita", async () => {
     mockPosAudit.getVhpPosDailyAuditSummary.mockResolvedValue({
       schemaReady: true,
       rows: [
         { sale_date: "2026-12-07", dept_no: 1, outlet_name: "d'Bistro", art_no: 201, item_name: "Menu A", cost_status: "missing_recipe" },
+        { sale_date: "2026-12-08", dept_no: 1, outlet_name: "d'Bistro", art_no: 201, item_name: "Menu A", cost_status: "missing_recipe" },
         { sale_date: "2026-12-08", dept_no: 1, outlet_name: "d'Bistro", art_no: 202, item_name: "Menu B", cost_status: "missing_recipe" },
-        { sale_date: "2026-12-08", dept_no: 3, outlet_name: "d'Bar & DBC", art_no: 301, item_name: "Menu C", cost_status: "missing_recipe" },
-        // Status lain tidak boleh ikut dihitung sebagai missing_recipe
+        { sale_date: "2026-12-08", dept_no: 3, outlet_name: "d'Bar & DBC", art_no: 301, item_name: "Menu C", cost_status: "zero_cost_recipe" },
+        // Status lain tidak boleh ikut dihitung sebagai belum ada COGS
         { sale_date: "2026-12-08", dept_no: 2, outlet_name: "Room Service", art_no: 7000, item_name: "Open Item", cost_status: "open_item_no_recipe" },
         { sale_date: "2026-12-08", dept_no: 3, outlet_name: "d'Bar & DBC", art_no: 3952, item_name: "DBC PACKAGE", cost_status: "package_header_excluded" },
         { sale_date: "2026-12-08", dept_no: 4, outlet_name: "Sunset Grill", art_no: 1430, item_name: "Pizza", cost_status: "costed" },
@@ -1050,25 +1053,57 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       totals: { totalSales: 500_000, totalCogs: 100_000, costedCount: 1, missingRecipeCount: 3, packageHeaderCount: 1, openItemCount: 1 },
     });
 
-    authRuntime.user = { id: "u-trian", role: "staff", propertyId: "prop-1", username: "trian" };
-    const trianTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
-    const [bell] = findElements(trianTree, (el) => el.type === WarningsBell);
-    const groups = bell.props.groups as WarningGroup[];
-    const missingGroup = groups.find((g) => g.title === "Menu Belum Punya Resep (OUT Kasir)");
-    expect(missingGroup).toBeDefined();
-    expect(missingGroup?.items).toEqual([
-      "8 Des 2026: 2 menu di d'Bistro, d'Bar & DBC belum punya resep (OUT belum keluar)",
-      "7 Des 2026: 1 menu di d'Bistro belum punya resep (OUT belum keluar)",
-    ]);
+    for (const username of ["farras", "demon", "fadil", "trian", "awi", "gm", "owner", "direksi"]) {
+      authRuntime.user = { id: `u-${username}`, role: username === "farras" ? "admin" : "staff", propertyId: "prop-1", username };
+      const pageTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "check-cogs" }) });
+      const [bell] = findElements(pageTree, (el) => el.type === WarningsBell);
+      const groups = bell.props.groups as WarningGroup[];
+      expect(groups.some((g) => g.title.includes("Menu Belum Punya Resep")), username).toBe(false);
+      // Catatan Google Sheet lama juga tidak boleh muncul di WarningsBell
+      expect(groups.some((g) => g.title === "Main Store" || g.title.startsWith("DML")), username).toBe(false);
 
-    // Devita tidak boleh menerima grup peringatan POS ini sama sekali
+      const [tabs] = findElements(pageTree, (el) => el.type === SheetsDashboardTabs);
+      expect(tabs.key, username).toBe("check-cogs");
+      expect(tabs.props.allowCheckCogs, username).toBe(true);
+      expect(tabs.props.missingCogsCount, username).toBe(3);
+    }
+
+    // Devita tidak boleh mengakses ?tab=check-cogs maupun menjalankan query audit POS
     mockPosAudit.getVhpPosDailyAuditSummary.mockClear();
     authRuntime.user = { id: "u-devita", role: "staff", propertyId: "prop-1", username: "devita" };
-    const devitaTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
-    const [devitaBell] = findElements(devitaTree, (el) => el.type === WarningsBell);
-    const devitaGroups = devitaBell.props.groups as WarningGroup[];
-    expect(devitaGroups.some((g) => g.title === "Menu Belum Punya Resep (OUT Kasir)")).toBe(false);
+    const devitaTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "check-cogs" }) });
+    const [devitaTabs] = findElements(devitaTree, (el) => el.type === SheetsDashboardTabs);
+    expect(devitaTabs.key).toBe("hk");
+    expect(devitaTabs.props.allowCheckCogs).toBe(false);
+    expect(devitaTabs.props.missingCogsCount).toBe(0);
     expect(mockPosAudit.getVhpPosDailyAuditSummary).not.toHaveBeenCalled();
+
+    // Render SheetsDashboardTabs dengan allowCheckCogs=true: tombol CHECK COGS tampil di sebelah Master Barang
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const checkCogsTabTree = SheetsDashboardTabs({
+      initialTab: "check-cogs",
+      allowHk: true,
+      allowDml: true,
+      allowReceivingSummary: true,
+      allowOutCogs: true,
+      allowMasterCatalog: true,
+      allowCheckCogs: true,
+      missingCogsCount: 23,
+      canEdit: true,
+      readOnly: false,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      todayIso: "2026-12-10",
+    });
+    expect(findElements(checkCogsTabTree, (el) => el.type === CheckCogsSection)).toHaveLength(1);
+    const tabBtns = findElements(checkCogsTabTree, (el) => el.type === "button");
+    expect(tabBtns.some((b) => b.props["aria-pressed"] === true && JSON.stringify(b.props.children).includes("CHECK COGS"))).toBe(true);
 
     // Fail-open bila kueri audit POS gagal: /data-sheets tetap merender normal tanpa crash
     authRuntime.user = { id: "u-farras", role: "admin", propertyId: "prop-1", username: "farras" };
@@ -1130,7 +1165,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(totalEntries).toBe(1);
   });
 
-  it("menampilkan grup WarningsBell Audit Malam Stok vs VHP dengan isolasi RBAC ketat (devita hanya HK & Eng, tanpa resep kode lama) serta fail-open", async () => {
+  it("menampilkan grup WarningsBell khusus Selisih Barang VHP vs Data Sheets dengan isolasi RBAC ketat (devita hanya HK & Eng, tanpa resep kode lama/catatan sheet) serta fail-open", async () => {
     mockPosAudit.getVhpInventoryAuditAlerts.mockResolvedValue({
       schemaReady: true,
       alerts: [
@@ -1190,24 +1225,25 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     const devitaTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
     const [devitaBell] = findElements(devitaTree, (el) => el.type === WarningsBell);
     const devitaGroups = devitaBell.props.groups as WarningGroup[];
-    const devitaAudit = devitaGroups.find((g) => g.title === "Audit Malam Stok vs VHP");
+    expect(devitaGroups).toHaveLength(1);
+    const devitaAudit = devitaGroups.find((g) => g.title === "Selisih Barang VHP vs Data Sheets");
     expect(devitaAudit).toBeDefined();
     expect(devitaAudit?.items).toEqual([
       "HK Housekeeping: 1 barang stok awal berbeda dengan VHP (Bath Mat)",
     ]);
 
-    // 2. GM / Trian: menerima seluruh gudang dan resep kode lama
-    for (const username of ["gm", "trian"]) {
+    // 2. GM / Trian / Farras: menerima seluruh selisih barang gudang, tetapi TIDAK menerima resep kode lama di lonceng Peringatan
+    for (const username of ["gm", "trian", "farras"]) {
       authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
       const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
       const [bell] = findElements(tree, (el) => el.type === WarningsBell);
       const groups = bell.props.groups as WarningGroup[];
-      const auditGrp = groups.find((g) => g.title === "Audit Malam Stok vs VHP");
+      expect(groups, username).toHaveLength(1);
+      const auditGrp = groups.find((g) => g.title === "Selisih Barang VHP vs Data Sheets");
       expect(auditGrp, username).toBeDefined();
       expect(auditGrp?.items, username).toEqual([
         "HK Housekeeping: 1 barang stok awal berbeda dengan VHP (Bath Mat)",
         "Main Store: 1 barang masuk berbeda dengan penerimaan VHP (Ayam Fillet)",
-        "Resep Kasir: 1 bahan memakai kode lama dengan stok 0 di VHP (Bumbu Kode Lama)",
       ]);
     }
 

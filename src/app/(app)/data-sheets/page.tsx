@@ -3,7 +3,7 @@ import { getUserCapabilities } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
-import { formatDateTimeWIB, rangeText, todayISO } from "@/lib/format-date";
+import { formatDateTimeWIB, todayISO } from "@/lib/format-date";
 import {
   getDmlCatalogLines,
   getDmlLines,
@@ -47,55 +47,31 @@ import { getEngAccess, listJobs } from "@/lib/engineering/queries";
 import {
   getVhpInventoryAuditAlerts,
   getVhpPosDailyAuditSummary,
-  type VhpPosDailyAuditRow,
 } from "@/lib/sheets/vhp-master-queries";
 import { isVhpPosAutoPostOutEnabled } from "@/lib/vhp-cloud/recipe-cogs";
 import type { EngineeringJobsData } from "./engineering-jobs";
 
-/** Mengelompokkan menu terjual tanpa resep (`missing_recipe`) per tanggal terbaru untuk lonceng peringatan. */
-function formatPosMissingRecipeWarnings(rows: readonly VhpPosDailyAuditRow[]): string[] {
-  const byDate = new Map<string, { count: number; outlets: string[] }>();
-  for (const row of rows) {
-    if (row.cost_status !== "missing_recipe") continue;
-    let bucket = byDate.get(row.sale_date);
-    if (!bucket) {
-      bucket = { count: 0, outlets: [] };
-      byDate.set(row.sale_date, bucket);
-    }
-    bucket.count += 1;
-    const outlet = row.outlet_name.trim();
-    if (outlet && !bucket.outlets.includes(outlet)) {
-      bucket.outlets.push(outlet);
-    }
-  }
-  return [...byDate.entries()]
-    .sort(([a], [b]) => b.localeCompare(a))
-    .map(([saleDate, info]) => {
-      const outletLabel =
-        info.outlets.length === 0
-          ? "outlet kasir"
-          : info.outlets.length <= 3
-            ? info.outlets.join(", ")
-            : `${info.outlets.slice(0, 2).join(", ")} +${info.outlets.length - 2} outlet lain`;
-      return `${rangeText(saleDate, saleDate)}: ${info.count} menu di ${outletLabel} belum punya resep (OUT belum keluar)`;
-    });
-}
-
-/** Membaca peringatan menu tanpa resep bulan aktif secara aman (fail-open ke [] agar halaman stok tidak pernah gagal). */
-async function loadActiveMonthPosMissingRecipeWarnings(
+/** Menghitung jumlah menu unik yang belum memiliki COGS (`missing_recipe` atau `zero_cost_recipe`) bulan aktif untuk lencana tombol CHECK COGS. */
+async function loadActiveMonthMissingCogsCount(
   propertyId: string,
   todayIso: string,
-): Promise<string[]> {
+): Promise<number> {
   try {
     const monthStart = `${todayIso.slice(0, 7)}-01`;
     const audit = await getVhpPosDailyAuditSummary(propertyId, {
       dateFrom: monthStart,
       dateTo: todayIso,
     });
-    if (!audit.schemaReady || audit.rows.length === 0) return [];
-    return formatPosMissingRecipeWarnings(audit.rows);
+    if (!audit.schemaReady || audit.rows.length === 0) return 0;
+    const uniqueMenus = new Set<string>();
+    for (const row of audit.rows) {
+      if (row.cost_status === "missing_recipe" || row.cost_status === "zero_cost_recipe") {
+        uniqueMenus.add(`${row.dept_no}:${row.art_no}`);
+      }
+    }
+    return uniqueMenus.size;
   } catch {
-    return [];
+    return 0;
   }
 }
 
@@ -440,6 +416,7 @@ export default async function DataSheetsPage({
     if (requested === "master") return "master";
     if (requested === "barang-masuk") return "barang-masuk";
     if (requested === "out-cogs" && !dataSheetsOnly) return "out-cogs";
+    if (requested === "check-cogs" && !dataSheetsOnly) return "check-cogs";
     if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
     const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
     if (groupedMatch) return groupedMatch.store;
@@ -544,13 +521,13 @@ export default async function DataSheetsPage({
       );
 
   const allowedAuditStores = [...allowedTabs].filter((t): t is WebStockStore => isWebStockStore(t));
-  const [engineering, posMissingRecipeWarnings, nightlyInventoryAuditWarnings] = await Promise.all([
+  const [engineering, activeMonthMissingCogsCount, nightlyInventoryAuditWarnings] = await Promise.all([
     allowedTabs.has("eng") ? loadEngineeringJobs(me, propertyId, todayIso) : Promise.resolve(undefined),
-    !dataSheetsOnly ? loadActiveMonthPosMissingRecipeWarnings(propertyId, todayIso) : Promise.resolve<string[]>([]),
+    !dataSheetsOnly ? loadActiveMonthMissingCogsCount(propertyId, todayIso) : Promise.resolve(0),
     getVhpInventoryAuditAlerts(propertyId, {
       periodMonth: `${todayIso.slice(0, 7)}-01`,
       allowedStores: allowedAuditStores,
-      includeGlobal: !dataSheetsOnly,
+      includeGlobal: false,
     })
       .then((res) => (res.schemaReady ? filterAndFormatInventoryAuditWarnings(res.alerts, me.username) : []))
       .catch(() => [] as string[]),
@@ -575,27 +552,10 @@ export default async function DataSheetsPage({
   const visibleStates = states.filter((s) => allowedTabs.has(s.source));
   const initialTab = resolvedInitialTab;
   const visibleSheetSources = sheetPullSources().filter((s) => s.source !== "bev" && allowedTabs.has(s.source));
-  const warningGroups: WarningGroup[] = [
-    ...(allowHk && data.hkWebMeta.monthModes[hkMonth ?? ""] !== "web"
-      ? [{ title: "Inventory HK", items: visibleStates.find((x) => x.source === "hk")?.warnings ?? [] }]
-      : []),
-    ...data.stores.flatMap(({ store, items, webMeta }) => {
-      const meta = STORE_TABS.find((t) => t.store === store)!;
-      const storeMonths = hkMonths(items, Object.keys(webMeta.monthModes));
-      const month = chooseHkMonth(storeMonths, resolvedInitialTab === store ? params.hk : undefined);
-      if (webMeta.monthModes[month ?? ""] === "web") return [];
-      return [{ title: meta.title, items: visibleStates.find((x) => x.source === store)?.warnings ?? [] }];
-    }),
-    ...(allowDml && selectedDmlSheet && data.dmlWebMeta.sheetModes[selectedDmlSheet.sheet_name] !== "web"
-      ? [{ title: `DML ${selectedDmlSheet.sheet_name}`, items: selectedDmlSheet.warnings }]
-      : []),
-    ...(!dataSheetsOnly && posMissingRecipeWarnings.length > 0
-      ? [{ title: "Menu Belum Punya Resep (OUT Kasir)", items: posMissingRecipeWarnings }]
-      : []),
-    ...(nightlyInventoryAuditWarnings.length > 0
-      ? [{ title: "Audit Malam Stok vs VHP", items: nightlyInventoryAuditWarnings }]
-      : []),
-  ];
+  const warningGroups: WarningGroup[] =
+    nightlyInventoryAuditWarnings.length > 0
+      ? [{ title: "Selisih Barang VHP vs Data Sheets", items: nightlyInventoryAuditWarnings }]
+      : [];
 
   return (
     <div className="w-full space-y-4">
@@ -628,6 +588,8 @@ export default async function DataSheetsPage({
         allowHk={allowHk}
         allowDml={allowDml}
         allowMasterCatalog
+        allowCheckCogs={!dataSheetsOnly}
+        missingCogsCount={activeMonthMissingCogsCount}
         allowReceivingSummary
         allowOutCogs={!dataSheetsOnly}
         autoPostOutEnabled={isVhpPosAutoPostOutEnabled()}

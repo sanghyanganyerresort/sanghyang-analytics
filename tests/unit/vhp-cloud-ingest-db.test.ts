@@ -1912,7 +1912,7 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
         (${propertyId}::uuid, '1100088', 'Item Jakarta', 1, 1, 'Kg', 1, 50000, 50000, 50000, true)
     `;
 
-    // Seed barang lama (terkunci & tidak terkunci) + item manual *W-* + penyesuaian out_vhp sebelumnya
+    // Seed barang lama (terkunci & tidak terkunci) + item manual *W-* + pemakaian kasir out_vhp tanpa penyesuaian palsu
     await db.$executeRaw`
       INSERT INTO public.sheet_hk_items (
         property_id, store, period_month, row_no, item_code, item_name, unit, content,
@@ -1922,18 +1922,16 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
       VALUES
         (${propertyId}::uuid, 'main', ${periodMonth}::date, 1, '1100001', 'Ayam Broiler', 'Kg', 1, 10, 0, 0, 0, 0, 10, 38000, 39000, 380000, 1, true, true, true),
         (${propertyId}::uuid, 'hk', ${periodMonth}::date, 1, 'HKW-MANUAL-01', 'Sapu Manual', 'Pcs', 1, 5, 0, 0, 0, 0, 5, null, null, null, 1, true, false, false),
-        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, 1, '3302172', 'Kunci Pintu Digital', 'Pcs', 1, 0, 4, 0, 4, 0, 0, 250000, 260000, 0, 1, false, false, false)
+        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, 1, '3302172', 'Kunci Pintu Digital', 'Pcs', 1, 2, 0, 0, 4, 0, -2, 250000, 260000, null, 1, false, false, false)
     `;
 
-    // Simulasi out_vhp lama sebelum penyesuaian (ts < adj) dan gerakan penyesuaian vhp_adj pada hari yang sama
     const adjDay = Number(todayWib.slice(8, 10));
     await db.$executeRaw`
       INSERT INTO public.sheet_hk_movements (
         property_id, store, period_month, movement_date, item_code, day, qty_in, qty_out, location, note, movement_kind, vhp_source_hash, created_at
       )
       VALUES
-        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, ${todayWib}::date, '3302172', ${adjDay}::smallint, null, 4, 'Otomatis Kasir', 'POS lama', 'out_vhp', 'pos:old:3302172', now() - interval '2 minutes'),
-        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, ${todayWib}::date, '3302172', ${adjDay}::smallint, 4, null, null, 'Penyesuaian saldo VHP', 'in_manual', ${`vhp_adj:${todayWib}:sg_food:3302172`}, now() - interval '1 minute')
+        (${propertyId}::uuid, 'sg_food', ${periodMonth}::date, ${todayWib}::date, '3302172', ${adjDay}::smallint, null, 4, 'Otomatis Kasir', 'POS lama', 'out_vhp', 'pos:old:3302172', now() - interval '2 minutes')
     `;
     await db.$executeRaw`SELECT public.recalc_web_stock_month(${propertyId}::uuid, 'sg_food', ${periodMonth}::date)`;
 
@@ -1951,12 +1949,12 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
           period_month: periodMonth,
           full_vhp_snapshot: true,
           balances: [
-            // Existing locked item: VHP opening=20, sheet=10 -> TIDAK boleh ubah Stok 30 Nov!
+            // Existing locked item: VHP opening=20, sheet=10 -> ingest TIDAK boleh menimpa Stok 30 Nov, melainkan mengeluarkan warning!
             { store_no: "01", item_code: "1100001", opening_qty: 20, in_qty: 0, out_qty: 10, actual_qty: 10, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
             // Barang baru VHP yang belum ada di /data-sheets -> WAJIB masuk ke main dengan stock_awal = 12.5!
             { store_no: "01", item_code: "1100099", opening_qty: 12.5, in_qty: 0, out_qty: 0, actual_qty: 12.5, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
-            // Existing unlocked item: stock_awal=0 harus tetap 0, stock_akhir sudah disamakan ke 0 (4 - 4 out_vhp + 4 penyesuaian - 4 = 0... wait stock_awal=0+4-4=0)
-            { store_no: "29", item_code: "3302172", opening_qty: 2, in_qty: 0, out_qty: 2, actual_qty: 0, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
+            // Existing unlocked item: opening VHP=2 & actual VHP=2 (VHP belum potong resep), di app stock_awal=2 & out_vhp=4 -> stock_akhir=-2, effective=-2+4=2 === VHP!
+            { store_no: "29", item_code: "3302172", opening_qty: 2, in_qty: 0, out_qty: 0, actual_qty: 2, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
             // Gudang 02 Jakarta -> WAJIB tetap dikecualikan!
             { store_no: "02", item_code: "1100088", opening_qty: 9, in_qty: 0, out_qty: 0, actual_qty: 9, receiving_in_qty: 0, transfer_in_qty: 0, transfer_out_qty: 0 },
           ],
@@ -1976,7 +1974,7 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
     `;
     const item1100001 = mainItems.find((i) => i.item_code === "1100001");
     assert.ok(item1100001);
-    assert.equal(Number(item1100001.stock_awal), 10, "Stok 30 Nov (stock_awal) barang lama TIDAK boleh berubah");
+    assert.equal(Number(item1100001.stock_awal), 10, "Ingest berjalan tidak boleh menimpa Stok 30 Nov barang lama");
 
     const item1100099 = mainItems.find((i) => i.item_code === "1100099");
     assert.ok(item1100099, "Barang baru VHP (1100099) wajib otomatis masuk ke /data-sheets");
@@ -1989,7 +1987,7 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
       SELECT stock_awal::text, stock_akhir::text FROM public.sheet_hk_items
       WHERE property_id = ${propertyId}::uuid AND store = 'sg_food' AND period_month = ${periodMonth}::date AND item_code = '3302172'
     `;
-    assert.equal(Number(sgItem[0].stock_awal), 0, "Stok 30 Nov unlocked barang lama tetap tidak boleh diubah");
+    assert.equal(Number(sgItem[0].stock_awal), 2, "Stok 30 Nov barang lama tetap utuh");
 
     const jktCount = await db.$queryRaw<{ c: number }[]>`
       SELECT count(*)::int AS c FROM public.sheet_hk_items
@@ -2003,15 +2001,15 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
     `;
     assert.equal(Number(hkManual[0].stock_akhir), 5, "Item manual *W-* tidak boleh dinolkan");
 
-    // Pastikan balance_drift TIDAK muncul palsu untuk 3302172 karena out_vhp lama sudah diimbangi vhp_adj
+    // Pastikan balance_drift TIDAK muncul palsu untuk 3302172 karena seluruh out_vhp dikecualikan dari saldo VHP
     const driftAlerts = await db.$queryRaw<{ item_code: string; category: string }[]>`
       SELECT item_code, category FROM public.vhp_inventory_audit_alerts
       WHERE property_id = ${propertyId}::uuid AND period_month = ${periodMonth}::date
         AND item_code = '3302172' AND category = 'balance_drift'
     `;
-    assert.equal(driftAlerts.length, 0, "out_vhp yang sudah diseimbangkan oleh vhp_adj tidak boleh memicu balance_drift palsu");
+    assert.equal(driftAlerts.length, 0, "out_vhp tidak boleh memicu balance_drift palsu terhadap saldo VHP");
 
-    // Tambah out_vhp BARU sesudah vhp_adj -> stock_akhir turun jadi -1, tapi balance_drift tetap 0 (out_vhp baru dikecualikan)
+    // Tambah out_vhp BARU -> stock_akhir turun jadi -3, tetapi balance_drift tetap 0 (seluruh out_vhp dikecualikan)
     await db.$executeRaw`
       INSERT INTO public.sheet_hk_movements (
         property_id, store, period_month, movement_date, item_code, day, qty_in, qty_out, location, note, movement_kind, vhp_source_hash
@@ -2040,13 +2038,13 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
       SELECT stock_akhir::text FROM public.sheet_hk_items
       WHERE property_id = ${propertyId}::uuid AND store = 'sg_food' AND period_month = ${periodMonth}::date AND item_code = '3302172'
     `;
-    assert.equal(Number(sgAfter[0].stock_akhir), -1, "out_vhp baru tetap aktif memotong stok akhir secara live");
+    assert.equal(Number(sgAfter[0].stock_akhir), -3, "out_vhp baru tetap aktif memotong stok akhir secara live");
     const driftAfter = await db.$queryRaw<{ item_code: string }[]>`
       SELECT item_code FROM public.vhp_inventory_audit_alerts
       WHERE property_id = ${propertyId}::uuid AND period_month = ${periodMonth}::date
         AND item_code = '3302172' AND category = 'balance_drift'
     `;
-    assert.equal(driftAfter.length, 0, "out_vhp baru sesudah vhp_adj tetap dikecualikan agar tidak memicu alarm palsu");
+    assert.equal(driftAfter.length, 0, "seluruh out_vhp tetap dikecualikan agar tidak memicu alarm palsu");
 
     // 4. Uji opening_hints: saat receiving/transfer membuat item BARU dalam batch operasional, item baru memakai opening VHP, sementara item lama tetap terjaga
     const opWithHintsPayload = vhpCloudIngestPayloadSchema.parse({

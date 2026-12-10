@@ -16,6 +16,7 @@ import type {
   StoreWebMeta,
   SyncState,
 } from "@/lib/sheets/queries";
+import { CheckCogsSection } from "./check-cogs-section";
 import { DmlSection } from "./dml-section";
 import type { EngineeringJobsData } from "./engineering-jobs";
 import { HkSection } from "./hk-section";
@@ -92,6 +93,8 @@ export function SheetsDashboardTabs({
   allowHk = true,
   allowDml = true,
   allowMasterCatalog = false,
+  allowCheckCogs = false,
+  missingCogsCount = 0,
   allowReceivingSummary = false,
   allowOutCogs = false,
   autoPostOutEnabled,
@@ -124,6 +127,8 @@ export function SheetsDashboardTabs({
   allowHk?: boolean;
   allowDml?: boolean;
   allowMasterCatalog?: boolean;
+  allowCheckCogs?: boolean;
+  missingCogsCount?: number;
   allowReceivingSummary?: boolean;
   allowOutCogs?: boolean;
   autoPostOutEnabled?: boolean;
@@ -164,6 +169,7 @@ export function SheetsDashboardTabs({
     ...(allowReceivingSummary ? [{ id: "barang-masuk", label: "Barang Masuk" }] : []),
     ...(allowOutCogs ? [{ id: "out-cogs", label: "OUT Kasir & COGS" }] : []),
     ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
+    ...(allowCheckCogs ? [{ id: "check-cogs", label: "CHECK COGS" }] : []),
   ];
   const initialStore = stores.find((s) => s.id === initialTab);
   const initialTabId = initialStore ? tabOf(initialStore) : initialTab;
@@ -234,7 +240,7 @@ export function SheetsDashboardTabs({
       : [];
 
   const isSpecialTab = (id: string) =>
-    id === "dml" || id === "master" || id === "barang-masuk" || id === "out-cogs";
+    id === "dml" || id === "master" || id === "barang-masuk" || id === "out-cogs" || id === "check-cogs";
   const stockTabs = tabs.filter((t) => !isSpecialTab(t.id));
   const useDeptPanel = stockTabs.length > 4;
   const activeStockTab = stockTabs.find((t) => t.id === tab);
@@ -354,6 +360,34 @@ export function SheetsDashboardTabs({
               }`}
             >
               Master Barang
+            </button>
+          )}
+          {allowCheckCogs && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeptPickerOpen(false);
+                setOverride({ base: baseTab, tab: "check-cogs" });
+              }}
+              aria-pressed={tab === "check-cogs"}
+              className={`inline-flex items-center gap-2 rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+                tab === "check-cogs"
+                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                  : missingCogsCount > 0
+                    ? "border-amber-300 bg-amber-50 text-amber-950 hover:border-amber-400 hover:bg-amber-100"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+              }`}
+            >
+              <span>CHECK COGS</span>
+              {missingCogsCount > 0 && (
+                <span
+                  className={`inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
+                    tab === "check-cogs" ? "bg-white/20 text-white" : "bg-amber-600 text-white"
+                  }`}
+                >
+                  {missingCogsCount}
+                </span>
+              )}
             </button>
           )}
           {deptPickerOpen && (
@@ -477,6 +511,12 @@ export function SheetsDashboardTabs({
           canEdit={canEdit}
           readOnly={readOnly}
           autoPostOutEnabled={autoPostOutEnabled}
+        />
+      ) : tab === "check-cogs" && allowCheckCogs ? (
+        <CheckCogsSection
+          todayIso={todayIso ?? todayISO()}
+          canEdit={canEdit}
+          readOnly={readOnly}
         />
       ) : tab === "master" && allowMasterCatalog ? (
         <MasterBarangSection />

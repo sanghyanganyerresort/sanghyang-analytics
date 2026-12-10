@@ -424,7 +424,7 @@ describe("computeNightlyInventoryAuditAlerts", () => {
     ]);
   });
 
-  it("mengecualikan penyesuaian vhp_adj dari perbandingan receiving_mismatch agar penyeimbangan saldo tidak memicu alarm masuk palsu", () => {
+  it("melaporkan receiving_mismatch dan balance_drift secara jujur bila input manual IN melebihi penerimaan VHP (tanpa pengecualian vhp_adj)", () => {
     const alerts = computeNightlyInventoryAuditAlerts(
       baseInput({
         masterItems: [{ item_code: "1100001", item_name: "Ayam Fillet", unit: "Kg" }],
@@ -448,17 +448,22 @@ describe("computeNightlyInventoryAuditAlerts", () => {
             item_name: "Ayam Fillet",
             unit: "Kg",
             stock_awal: 10,
-            total_in: 8, // 5 in_vhp + 3 in_manual (vhp_adj)
+            total_in: 8, // 5 in_vhp + 3 in_manual yang belum ada di VHP
             total_transfer_in: 0,
             total_out: 0,
             total_transfer_out: 0,
-            stock_akhir: 15,
+            stock_akhir: 18,
           },
         ],
-        sheetReceivingAdjByStoreItem: new Map([["main|1100001", 3]]),
       }),
     );
 
-    expect(alerts.filter((a) => a.category === "receiving_mismatch")).toEqual([]);
+    const rcvAlerts = alerts.filter((a) => a.category === "receiving_mismatch");
+    expect(rcvAlerts).toHaveLength(1);
+    expect(rcvAlerts[0].deltaQty).toBe(3);
+
+    const driftAlerts = alerts.filter((a) => a.category === "balance_drift");
+    expect(driftAlerts).toHaveLength(1);
+    expect(driftAlerts[0].deltaQty).toBe(3);
   });
 });

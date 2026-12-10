@@ -1,11 +1,15 @@
 /**
- * Menyelaraskan stok /data-sheets terhadap saldo live VHP Cloud (100% baca-saja di VHP Cloud):
- * 1. Mengambil barang aktif VHP terpetakan yang belum ada di /data-sheets memakai Stok Awal VHP
- *    (gudang '02' GENERAL STORE JKT tetap dikecualikan).
- * 2. Menjaga seluruh "Stok 30 Nov" (`stock_awal`) barang lama TIDAK berubah sama sekali.
- * 3. Mempertahankan stok item kode manual (*W-*) agar tidak dinolkan.
- * 4. Menambahkan mutasi penyesuaian Desember (`in_manual` / `out_usage`, tag `vhp_adj:...`)
- *    untuk item non-manual yang `stock_akhir != VHP actual_qty`, lalu memanggil `recalc_web_stock_month`.
+ * Menyelaraskan stok awal ("Stok 30 Nov" / `stock_awal`) `/data-sheets` terhadap saldo live VHP Cloud
+ * secara 100% baca-saja di sisi VHP Cloud:
+ * 1. Menghapus seluruh baris mutasi penyesuaian lama (`vhp_source_hash LIKE 'vhp_adj:%'`) tanpa menyentuh
+ *    mutasi berjalan (`in_vhp`, `in_manual` non-adj, `transfer_in`, `transfer_out`, `out_vhp`, `out_usage` non-adj).
+ * 2. Menarik barang aktif VHP terpetakan yang belum ada di `/data-sheets` memakai Stok Awal VHP
+ *    (gudang `'02' GENERAL STORE (JKT)` tetap dikecualikan).
+ * 3. Memperbarui kolom `"Stok 30 Nov"` (`stock_awal`) barang non-manual agar sama dengan `opening_qty` VHP,
+ *    serta mengunci `opening_locked = true` agar tidak tertimpa rollover bulan sebelumnya.
+ * 4. Mempertahankan stok item kode manual (`*W-*`) agar tidak dinolkan.
+ * 5. Tidak pernah menimpa mutasi periode berjalan atau membuat mutasi penyeimbangan palsu; bila masih
+ *    ada selisih saldo di periode berjalan, dilaporkan sebagai peringatan (warning) agar ditinjau manual.
  *
  * Bawaan: dry-run (hanya audit & cetak rencana). Gunakan `--apply` untuk menulis.
  * Pada DB produksi wajib menyertakan `ALLOW_PRODUCTION_WRITE=1` (dijaga oleh src/lib/db.ts).
@@ -72,20 +76,28 @@ export interface MissingItemInsertPlan {
   lastPrice: number | null;
 }
 
-export interface BalanceAdjustmentPlan {
+export interface OpeningBalanceUpdatePlan {
   store: WebStockStore;
   itemCode: string;
   itemName: string;
-  currentStockAkhir: number;
+  currentStockAwal: number;
+  vhpOpeningQty: number;
+  deltaQty: number;
+}
+
+export interface RunningPeriodBalanceWarning {
+  store: WebStockStore;
+  itemCode: string;
+  itemName: string;
+  effectiveSheetBalance: number;
   vhpActualQty: number;
   deltaQty: number;
-  movementKind: "in_manual" | "out_usage";
-  qty: number;
 }
 
 export interface ReconcilePlanResult {
   newItemsToInsert: MissingItemInsertPlan[];
-  adjustments: BalanceAdjustmentPlan[];
+  openingUpdates: OpeningBalanceUpdatePlan[];
+  runningPeriodWarnings: RunningPeriodBalanceWarning[];
   preservedManualCodes: Array<{ store: WebStockStore; itemCode: string; stockAkhir: number }>;
   excludedUnmappedCount: number;
 }
@@ -109,6 +121,7 @@ export function buildVhpToAppReconcilePlan(params: {
   deletedKeys: ReadonlySet<string>;
   masterByCode: ReadonlyMap<string, MasterItemMeta>;
   vhpKnownCodes?: ReadonlySet<string>;
+  outVhpByStoreItem?: ReadonlyMap<string, number>;
   customMapping?: Readonly<Record<string, WebStockStore>>;
 }): ReconcilePlanResult {
   const {
@@ -118,6 +131,7 @@ export function buildVhpToAppReconcilePlan(params: {
     deletedKeys,
     masterByCode,
     vhpKnownCodes,
+    outVhpByStoreItem,
     customMapping,
   } = params;
 
@@ -182,7 +196,8 @@ export function buildVhpToAppReconcilePlan(params: {
     });
   }
 
-  const adjustments: BalanceAdjustmentPlan[] = [];
+  const openingUpdates: OpeningBalanceUpdatePlan[] = [];
+  const runningPeriodWarnings: RunningPeriodBalanceWarning[] = [];
   const preservedManualCodes: Array<{ store: WebStockStore; itemCode: string; stockAkhir: number }> = [];
 
   for (const [key, sheet] of [...sheetByKey.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -194,39 +209,44 @@ export function buildVhpToAppReconcilePlan(params: {
       });
       continue;
     }
+
     const vhp = vhpByStoreItem.get(key);
-    const vhpActual = round4(vhp?.actualQty ?? 0);
-    const curAkhir = round4(sheet.stock_akhir);
-    const delta = round4(vhpActual - curAkhir);
-    if (Math.abs(delta) <= QTY_EPS) continue;
+    const vhpOpening = round4(vhp?.openingQty ?? 0);
+    const curOpening = round4(sheet.stock_awal);
+    const openingDelta = round4(vhpOpening - curOpening);
 
-    adjustments.push({
-      store: sheet.store,
-      itemCode: sheet.item_code,
-      itemName: sheet.item_name,
-      currentStockAkhir: curAkhir,
-      vhpActualQty: vhpActual,
-      deltaQty: delta,
-      movementKind: delta > 0 ? "in_manual" : "out_usage",
-      qty: round4(Math.abs(delta)),
-    });
-  }
+    if (Math.abs(openingDelta) > QTY_EPS) {
+      openingUpdates.push({
+        store: sheet.store,
+        itemCode: sheet.item_code,
+        itemName: sheet.item_name,
+        currentStockAwal: curOpening,
+        vhpOpeningQty: vhpOpening,
+        deltaQty: openingDelta,
+      });
+    }
 
-  // Barang baru juga mungkin perlu penyesuaian jika in/out VHP di atas belum terposting sebagai movement lengkap
-  // (misalnya pemakaian non-POS di VHP `out_qty` yang tidak ada di `transfer_out` / `out_vhp`).
-  // Catatan: perhitungan pasca-insert di DB (`recalc_web_stock_month`) akan membaca `stock_akhir` sesungguhnya,
-  // namun di planner murni ini item baru dianggap `stock_akhir = openingQty`.
-  for (const ni of newItemsToInsert) {
-    const vhp = vhpByStoreItem.get(`${ni.store}|${ni.itemCode}`);
+    // Proyeksi saldo efektif setelah Stok 30 Nov diperbarui (dengan out_vhp dikecualikan karena VHP baru memotong resep saat tutup bulan).
+    const outVhp = round4(outVhpByStoreItem?.get(key) ?? 0);
+    const projectedEffectiveBalance = round4(sheet.stock_akhir + openingDelta + outVhp);
     const vhpActual = round4(vhp?.actualQty ?? 0);
-    const delta = round4(vhpActual - ni.openingQty);
-    if (Math.abs(delta) <= QTY_EPS) continue;
-    // Pada eksekusi DB nyata, delta dihitung ulang SETELAH recalc_web_stock_month agar movement in_vhp/transfer sudah diperhitungkan.
+    const balanceDelta = round4(projectedEffectiveBalance - vhpActual);
+    if (Math.abs(balanceDelta) > QTY_EPS) {
+      runningPeriodWarnings.push({
+        store: sheet.store,
+        itemCode: sheet.item_code,
+        itemName: sheet.item_name,
+        effectiveSheetBalance: projectedEffectiveBalance,
+        vhpActualQty: vhpActual,
+        deltaQty: balanceDelta,
+      });
+    }
   }
 
   return {
     newItemsToInsert,
-    adjustments,
+    openingUpdates,
+    runningPeriodWarnings,
     preservedManualCodes,
     excludedUnmappedCount,
   };
@@ -237,7 +257,7 @@ function fetchLiveVhpAuditFromPython(): VhpAuditSnapshotInput {
   const pyBin = fs.existsSync(venvPy) ? venvPy : "python3";
   const vhpLinuxDir = path.join(process.cwd(), "vhp-linux");
   const script = `
-import json, sys
+import json
 from pathlib import Path
 from vhp_linux.config import load_settings
 from vhp_linux.db import connect_db
@@ -288,7 +308,9 @@ export async function runReconcileCli() {
   }
 
   const dbTarget = getDatabaseTarget();
-  console.log(`Target DB: ${dbTarget} | Mode: ${apply ? "APPLY" : "DRY-RUN"} | VHP bdate=${snapshot.business_date} period=${snapshot.period_month}`);
+  console.log(
+    `Target DB: ${dbTarget} | Mode: ${apply ? "APPLY" : "DRY-RUN"} | VHP bdate=${snapshot.business_date} period=${snapshot.period_month}`,
+  );
 
   const monthRows = await db.$queryRaw<{ store: string; input_mode: string }[]>`
     SELECT store, input_mode
@@ -334,6 +356,36 @@ export async function runReconcileCli() {
       }));
   };
 
+  const loadOutVhpMap = async (): Promise<Map<string, number>> => {
+    const rows = await db.$queryRaw<{ store: string; item_code: string; qty_out: string }[]>`
+      SELECT store, item_code, coalesce(sum(coalesce(qty_out, 0)), 0)::text AS qty_out
+      FROM public.sheet_hk_movements
+      WHERE property_id = ${propertyId}::uuid
+        AND period_month = ${snapshot.period_month}::date
+        AND movement_kind = 'out_vhp'
+        AND reconciled_by_movement_id IS NULL
+      GROUP BY store, item_code
+    `;
+    const map = new Map<string, number>();
+    for (const r of rows) {
+      if (!isWebStockStore(r.store)) continue;
+      const code = normalizeVhpArticleCode(r.item_code);
+      if (code) map.set(`${r.store}|${code}`, Number(r.qty_out) || 0);
+    }
+    return map;
+  };
+
+  const loadLegacyAdjRows = async () =>
+    db.$queryRaw<{ store: string; cnt: number }[]>`
+      SELECT store, count(*)::int AS cnt
+      FROM public.sheet_hk_movements
+      WHERE property_id = ${propertyId}::uuid
+        AND period_month = ${snapshot.period_month}::date
+        AND vhp_source_hash LIKE 'vhp_adj:%'
+      GROUP BY store
+      ORDER BY store
+    `;
+
   const deletedRows = await db.$queryRaw<{ store: string; item_code: string }[]>`
     SELECT store, item_code
     FROM public.sheet_hk_deleted_items
@@ -369,7 +421,13 @@ export async function runReconcileCli() {
     const ekl = Number(m.ek_letzter) || 0;
     const avgPrice = vk > 0 ? vk : ek > 0 ? ek : null;
     const lastPrice = ek > 0 ? ek : ekl > 0 ? ekl : avgPrice;
-    masterByCode.set(code, { item_name: m.item_name.trim() || code, unit: m.unit?.trim() || null, content: c > 0 ? c : 1, avgPrice, lastPrice });
+    masterByCode.set(code, {
+      item_name: m.item_name.trim() || code,
+      unit: m.unit?.trim() || null,
+      content: c > 0 ? c : 1,
+      avgPrice,
+      lastPrice,
+    });
   }
   for (const b of snapshot.balances) {
     const code = normalizeVhpArticleCode(b.item_code);
@@ -383,7 +441,13 @@ export async function runReconcileCli() {
   `;
   const customMapping = parseVhpStoreMapping(customSettingRows[0]?.value ?? process.env.VHP_STORE_MAPPING_JSON);
 
-  const initialItems = await loadSheetItems();
+  const [initialItems, outVhpMap, legacyAdjSummary] = await Promise.all([
+    loadSheetItems(),
+    loadOutVhpMap(),
+    loadLegacyAdjRows(),
+  ]);
+  const legacyAdjTotal = legacyAdjSummary.reduce((sum, r) => sum + Number(r.cnt), 0);
+
   const initialPlan = buildVhpToAppReconcilePlan({
     snapshot,
     openWebStores,
@@ -391,16 +455,19 @@ export async function runReconcileCli() {
     deletedKeys,
     masterByCode,
     vhpKnownCodes,
+    outVhpByStoreItem: outVhpMap,
     customMapping,
   });
 
   console.log(
     JSON.stringify(
       {
+        legacy_vhp_adj_to_delete: legacyAdjTotal,
         excluded_unmapped_vhp_rows: initialPlan.excludedUnmappedCount,
         preserved_manual_items: initialPlan.preservedManualCodes.length,
         missing_vhp_items_to_insert: initialPlan.newItemsToInsert.length,
-        existing_nonmanual_adjustments: initialPlan.adjustments.length,
+        opening_balance_updates: initialPlan.openingUpdates.length,
+        running_period_balance_warnings_before_cleanup: initialPlan.runningPeriodWarnings.length,
       },
       null,
       2,
@@ -409,14 +476,7 @@ export async function runReconcileCli() {
 
   if (!apply) return;
 
-  const periodYm = snapshot.period_month.slice(0, 7);
-  let today = snapshot.business_date;
-  if (today.slice(0, 7) !== periodYm) {
-    const [y, m] = periodYm.split("-").map(Number);
-    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    today = `${periodYm}-${String(lastDay).padStart(2, "0")}`;
-  }
-  const dayNum = Number(today.slice(8, 10));
+  const today = snapshot.business_date;
 
   await db.$transaction(
     async (tx) => {
@@ -431,8 +491,35 @@ export async function runReconcileCli() {
         FROM ordered
       `;
 
-      // Tahap 1: Sisipkan barang aktif VHP yang belum ada memakai Stok Awal VHP (tanpa pernah menyentuh stock_awal yang sudah ada).
-      const touchedStoresInsert = new Set<WebStockStore>();
+      const touchedStores = new Set<WebStockStore>();
+
+      // Tahap 1: Hapus seluruh mutasi penyesuaian lama (`vhp_adj:%`) agar kolom IN/OUT bersih kembali ke transaksi VHP & manual asli.
+      const deletedAdjRows = await tx.$queryRaw<{ store: string; item_code: string }[]>`
+        DELETE FROM public.sheet_hk_movements
+        WHERE property_id = ${propertyId}::uuid
+          AND period_month = ${snapshot.period_month}::date
+          AND vhp_source_hash LIKE 'vhp_adj:%'
+        RETURNING store, item_code
+      `;
+      const deletedAdjByStore = new Map<WebStockStore, number>();
+      for (const row of deletedAdjRows) {
+        if (!isWebStockStore(row.store)) continue;
+        touchedStores.add(row.store);
+        deletedAdjByStore.set(row.store, (deletedAdjByStore.get(row.store) ?? 0) + 1);
+      }
+      for (const [store, count] of [...deletedAdjByStore.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        await tx.$executeRaw`
+          SELECT public._append_sheet_audit_log(
+            ${propertyId}::uuid, 'stock', ${store}, ${snapshot.period_month}, 'movement_delete', 'month',
+            ${snapshot.period_month}, NULL, ${`Hapus penyesuaian vhp_adj (${store})`},
+            ${`Menghapus ${count} mutasi penyesuaian vhp_adj agar IN/OUT hanya berisi transaksi VHP dan input manual asli`},
+            ${`Koreksi aturan pemilik: selisih awal diselesaikan di Stok 30 Nov (${today})`}, NULL,
+            ${JSON.stringify({ deleted_adj_count: count })}::jsonb, 'system:vhp-reconcile'
+          )
+        `;
+      }
+
+      // Tahap 2: Sisipkan barang aktif VHP yang belum ada memakai Stok Awal VHP (`opening_locked = true`).
       const byStoreNew = new Map<WebStockStore, MissingItemInsertPlan[]>();
       for (const ni of initialPlan.newItemsToInsert) {
         const list = byStoreNew.get(ni.store) ?? [];
@@ -460,7 +547,7 @@ export async function runReconcileCli() {
               ${c.itemCode}, ${c.itemName}, ${c.unit}, ${c.content}::numeric,
               ${c.openingQty}::numeric, 0, 0, 0, 0, ${c.openingQty}::numeric,
               ${c.avgPrice}::numeric, ${c.lastPrice}::numeric, ${stockVal}::numeric, 1,
-              false, false, false
+              true, false, false
             )`;
           });
           const ins = await tx.$queryRaw<{ item_code: string }[]>`
@@ -477,13 +564,12 @@ export async function runReconcileCli() {
           insertedStoreCount += ins.length;
         }
         if (insertedStoreCount > 0) {
-          touchedStoresInsert.add(store);
-          await tx.$executeRaw`SELECT public.recalc_web_stock_month(${propertyId}::uuid, ${store}, ${snapshot.period_month}::date)`;
+          touchedStores.add(store);
           await tx.$executeRaw`
             SELECT public._append_sheet_audit_log(
               ${propertyId}::uuid, 'stock', ${store}, ${snapshot.period_month}, 'item_create', 'month',
               ${snapshot.period_month}, NULL, ${`Sinkron barang baru VHP (${store})`},
-              ${`Menarik ${insertedStoreCount} barang aktif VHP dengan Stok Awal VHP tanpa mengubah Stok 30 Nov`},
+              ${`Menarik ${insertedStoreCount} barang aktif VHP dengan Stok Awal VHP`},
               ${`Penarikan barang aktif VHP (${today})`}, NULL,
               ${JSON.stringify({ inserted_count: insertedStoreCount })}::jsonb, 'system:vhp-reconcile'
             )
@@ -491,116 +577,65 @@ export async function runReconcileCli() {
         }
       }
 
-      // Tahap 2: Hitung penyesuaian stok akhir aktual SETELAH barang baru masuk & recalc selesai (supaya semua movement in_vhp/transfer ikut terhitung!).
-      const rawAfterInsert = await tx.$queryRaw<
-        {
-          store: string;
-          item_code: string;
-          item_name: string;
-          unit: string | null;
-          stock_awal: string;
-          stock_akhir: string;
-          opening_locked: boolean;
-        }[]
-      >`
-        SELECT store, item_code, item_name, unit,
-               coalesce(stock_awal, 0)::text AS stock_awal,
-               coalesce(stock_akhir, 0)::text AS stock_akhir,
-               opening_locked
-        FROM public.sheet_hk_items
-        WHERE property_id = ${propertyId}::uuid AND period_month = ${snapshot.period_month}::date
-      `;
-      const itemsAfterInsert: SheetItemSnapshotRow[] = rawAfterInsert
-        .filter((r) => isWebStockStore(r.store))
-        .map((r) => ({
-          store: r.store as WebStockStore,
-          item_code: r.item_code,
-          item_name: r.item_name,
-          unit: r.unit,
-          stock_awal: Number(r.stock_awal) || 0,
-          stock_akhir: Number(r.stock_akhir) || 0,
-          opening_locked: Boolean(r.opening_locked),
-        }));
-
-      const adjPlan = buildVhpToAppReconcilePlan({
-        snapshot,
-        openWebStores,
-        sheetItems: itemsAfterInsert,
-        deletedKeys,
-        masterByCode,
-        vhpKnownCodes,
-        customMapping,
-      });
-
-      const existingAdjHashes = await tx.$queryRaw<{ store: string; item_code: string; cnt: number }[]>`
-        SELECT store, item_code, count(*)::int AS cnt
-        FROM public.sheet_hk_movements
-        WHERE property_id = ${propertyId}::uuid
-          AND period_month = ${snapshot.period_month}::date
-          AND vhp_source_hash LIKE ${`vhp_adj:${today}:%`}
-        GROUP BY store, item_code
-      `;
-      const hashCountMap = new Map(existingAdjHashes.map((r) => [`${r.store}|${normalizeVhpArticleCode(r.item_code)}`, r.cnt]));
-
-      const touchedStoresAdj = new Set<WebStockStore>();
-      const adjByStore = new Map<WebStockStore, BalanceAdjustmentPlan[]>();
-      for (const a of adjPlan.adjustments) {
-        const list = adjByStore.get(a.store) ?? [];
-        list.push(a);
-        adjByStore.set(a.store, list);
+      // Tahap 3: Perbarui kolom "Stok 30 Nov" (`stock_awal`) barang non-manual agar sama dengan `opening_qty` VHP.
+      const updatesByStore = new Map<WebStockStore, OpeningBalanceUpdatePlan[]>();
+      for (const upd of initialPlan.openingUpdates) {
+        const list = updatesByStore.get(upd.store) ?? [];
+        list.push(upd);
+        updatesByStore.set(upd.store, list);
       }
 
-      for (const store of [...adjByStore.keys()].sort((a, b) => a.localeCompare(b))) {
-        const list = adjByStore.get(store)!;
-        let postedStoreCount = 0;
+      let updatedOpeningTotal = 0;
+      for (const store of [...updatesByStore.keys()].sort((a, b) => a.localeCompare(b))) {
+        const list = updatesByStore.get(store)!;
+        let updatedStoreCount = 0;
         for (let i = 0; i < list.length; i += INSERT_CHUNK) {
           const batch = list.slice(i, i + INSERT_CHUNK);
-          const vals = batch.map((a) => {
-            const seq = (hashCountMap.get(`${a.store}|${a.itemCode}`) ?? 0) + 1;
-            const sourceHash = `vhp_adj:${today}:${a.store}:${a.itemCode}${seq > 1 ? `:v${seq}` : ""}`;
-            const qtyIn = a.movementKind === "in_manual" ? a.qty : null;
-            const qtyOut = a.movementKind === "out_usage" ? a.qty : null;
-            const loc = a.movementKind === "out_usage" ? "Penyesuaian VHP" : null;
-            const note = `Penyesuaian saldo VHP (${today})`;
-            return Prisma.sql`(
-              ${propertyId}::uuid, ${a.store}, ${snapshot.period_month}::date, ${today}::date,
-              ${a.itemCode}, ${dayNum}::smallint, ${qtyIn}::numeric, ${qtyOut}::numeric,
-              ${loc}, ${note}, NULL, ${a.movementKind}, ${sourceHash}
-            )`;
-          });
-          const insMov = await tx.$queryRaw<{ id: string }[]>`
-            INSERT INTO public.sheet_hk_movements (
-              property_id, store, period_month, movement_date, item_code, day,
-              qty_in, qty_out, location, note, created_by, movement_kind, vhp_source_hash
-            )
-            VALUES ${Prisma.join(vals)}
-            ON CONFLICT (property_id, store, vhp_source_hash) WHERE vhp_source_hash IS NOT NULL DO NOTHING
-            RETURNING id::text AS id
+          const vals = batch.map((u) => Prisma.sql`(${u.itemCode}::text, ${u.vhpOpeningQty}::numeric)`);
+          const updated = await tx.$queryRaw<{ item_code: string }[]>`
+            UPDATE public.sheet_hk_items AS i
+            SET stock_awal = v.vhp_opening,
+                opening_locked = true,
+                version = i.version + 1,
+                updated_at = now()
+            FROM (VALUES ${Prisma.join(vals)}) AS v(item_code, vhp_opening)
+            WHERE i.property_id = ${propertyId}::uuid
+              AND i.store = ${store}
+              AND i.period_month = ${snapshot.period_month}::date
+              AND i.item_code = v.item_code
+            RETURNING i.item_code
           `;
-          postedStoreCount += insMov.length;
+          updatedStoreCount += updated.length;
         }
-        if (postedStoreCount > 0) {
-          touchedStoresAdj.add(store);
-          await tx.$executeRaw`SELECT public.recalc_web_stock_month(${propertyId}::uuid, ${store}, ${snapshot.period_month}::date)`;
+        updatedOpeningTotal += updatedStoreCount;
+        if (updatedStoreCount > 0) {
+          touchedStores.add(store);
           await tx.$executeRaw`
             SELECT public._append_sheet_audit_log(
-              ${propertyId}::uuid, 'stock', ${store}, ${snapshot.period_month}, 'movement_create', 'month',
-              ${snapshot.period_month}, NULL, ${`Penyesuaian STOK AKHIR ke VHP (${store})`},
-              ${`Menyelaraskan ${postedStoreCount} item agar STOK AKHIR sama dengan VHP tanpa mengubah Stok 30 Nov`},
-              ${`Penyesuaian saldo VHP per ${today}`}, NULL,
-              ${JSON.stringify({ adjusted_count: postedStoreCount, movement_date: today })}::jsonb, 'system:vhp-reconcile'
+              ${propertyId}::uuid, 'stock', ${store}, ${snapshot.period_month}, 'item_update', 'month',
+              ${snapshot.period_month}, NULL, ${`Selaraskan Stok 30 Nov ke VHP (${store})`},
+              ${`Memperbarui Stok 30 Nov (stock_awal) pada ${updatedStoreCount} barang non-manual sesuai saldo awal VHP tanpa membuat mutasi penyesuaian`},
+              ${`Penyelarasan Stok 30 Nov ke VHP (${today})`}, NULL,
+              ${JSON.stringify({ updated_opening_count: updatedStoreCount, sample_codes: list.slice(0, 50).map((u) => u.itemCode) })}::jsonb,
+              'system:vhp-reconcile'
             )
           `;
         }
+      }
+
+      // Tahap 4: Hitung ulang total bulanan seluruh gudang yang disentuh (mempertahankan seluruh mutasi VHP & manual asli).
+      const orderedTouched = [...touchedStores].sort((a, b) => a.localeCompare(b));
+      for (const store of orderedTouched) {
+        await tx.$executeRaw`SELECT public.recalc_web_stock_month(${propertyId}::uuid, ${store}, ${snapshot.period_month}::date)`;
       }
 
       console.log(
         JSON.stringify(
           {
             applied: true,
-            stores_inserted: [...touchedStoresInsert],
-            stores_adjusted: [...touchedStoresAdj],
-            adjusted_items_total: adjPlan.adjustments.length,
+            deleted_vhp_adj_total: deletedAdjRows.length,
+            updated_opening_total: updatedOpeningTotal,
+            touched_stores: orderedTouched,
           },
           null,
           2,
@@ -610,8 +645,14 @@ export async function runReconcileCli() {
     { maxWait: 10_000, timeout: 120_000 },
   );
 
-  // Verifikasi akhir pasca commit
-  const finalItems = await loadSheetItems();
+  // Verifikasi akhir pasca commit: pastikan 0 vhp_adj tersisa, 0 barang aktif VHP hilang, 0 selisih opening non-manual.
+  // Selisih periode berjalan (bila ada) dilaporkan sebagai warning — tidak pernah ditimpa!
+  const [finalItems, finalOutVhp, finalAdjSummary] = await Promise.all([
+    loadSheetItems(),
+    loadOutVhpMap(),
+    loadLegacyAdjRows(),
+  ]);
+  const remainingAdj = finalAdjSummary.reduce((sum, r) => sum + Number(r.cnt), 0);
   const verifyPlan = buildVhpToAppReconcilePlan({
     snapshot,
     openWebStores,
@@ -619,21 +660,27 @@ export async function runReconcileCli() {
     deletedKeys,
     masterByCode,
     vhpKnownCodes,
+    outVhpByStoreItem: finalOutVhp,
     customMapping,
   });
+
   console.log(
     JSON.stringify(
       {
+        post_verify_remaining_vhp_adj: remainingAdj,
         post_verify_remaining_missing: verifyPlan.newItemsToInsert.length,
-        post_verify_remaining_adjustments: verifyPlan.adjustments.length,
+        post_verify_remaining_opening_diffs: verifyPlan.openingUpdates.length,
         post_verify_preserved_manual: verifyPlan.preservedManualCodes.length,
+        post_verify_running_period_warnings: verifyPlan.runningPeriodWarnings.length,
+        running_period_warning_samples: verifyPlan.runningPeriodWarnings.slice(0, 20),
       },
       null,
       2,
     ),
   );
-  if (verifyPlan.newItemsToInsert.length > 0 || verifyPlan.adjustments.length > 0) {
-    throw new Error("Verifikasi pasca-sinkron masih menyisakan selisih yang belum seimbang!");
+
+  if (remainingAdj > 0 || verifyPlan.newItemsToInsert.length > 0 || verifyPlan.openingUpdates.length > 0) {
+    throw new Error("Verifikasi pasca-penyelarasan masih menyisakan vhp_adj, barang hilang, atau selisih Stok 30 Nov!");
   }
 }
 

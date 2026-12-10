@@ -1783,35 +1783,15 @@ async function persistInventoryAuditAlertsTx(
     }));
 
   const rawOutVhp = await tx.$queryRaw<{ store: string; item_code: string; qty_out: string }[]>`
-    WITH latest_adj AS (
-      SELECT DISTINCT ON (store, item_code)
-        store,
-        item_code,
-        movement_date AS adj_date,
-        created_at AS adj_created_at
-      FROM public.sheet_hk_movements
-      WHERE property_id = ${propertyId}::uuid
-        AND period_month = ${stream.period_month}::date
-        AND vhp_source_hash LIKE 'vhp_adj:%'
-      ORDER BY store, item_code, movement_date DESC, created_at DESC
-    )
-    SELECT m.store,
-           m.item_code,
-           coalesce(sum(coalesce(m.qty_out, 0)), 0)::text AS qty_out
-    FROM public.sheet_hk_movements m
-    LEFT JOIN latest_adj a
-      ON a.store = m.store
-     AND a.item_code = m.item_code
-    WHERE m.property_id = ${propertyId}::uuid
-      AND m.period_month = ${stream.period_month}::date
-      AND m.movement_kind = 'out_vhp'
-      AND m.reconciled_by_movement_id IS NULL
-      AND (
-        a.adj_date IS NULL
-        OR m.movement_date > a.adj_date
-        OR (m.movement_date = a.adj_date AND m.created_at > a.adj_created_at)
-      )
-    GROUP BY m.store, m.item_code
+    SELECT store,
+           item_code,
+           coalesce(sum(coalesce(qty_out, 0)), 0)::text AS qty_out
+    FROM public.sheet_hk_movements
+    WHERE property_id = ${propertyId}::uuid
+      AND period_month = ${stream.period_month}::date
+      AND movement_kind = 'out_vhp'
+      AND reconciled_by_movement_id IS NULL
+    GROUP BY store, item_code
   `;
   const sheetOutVhpByStoreItem = new Map<string, number>();
   for (const r of rawOutVhp) {
@@ -1819,25 +1799,6 @@ async function persistInventoryAuditAlertsTx(
     const code = normalizeVhpArticleCode(r.item_code);
     if (!code) continue;
     sheetOutVhpByStoreItem.set(`${r.store}|${code}`, Number(r.qty_out) || 0);
-  }
-
-  const rawInAdj = await tx.$queryRaw<{ store: string; item_code: string; qty_in: string }[]>`
-    SELECT store,
-           item_code,
-           coalesce(sum(coalesce(qty_in, 0)), 0)::text AS qty_in
-    FROM public.sheet_hk_movements
-    WHERE property_id = ${propertyId}::uuid
-      AND period_month = ${stream.period_month}::date
-      AND vhp_source_hash LIKE 'vhp_adj:%'
-      AND qty_in > 0
-    GROUP BY store, item_code
-  `;
-  const sheetReceivingAdjByStoreItem = new Map<string, number>();
-  for (const r of rawInAdj) {
-    if (!isWebStockStore(r.store)) continue;
-    const code = normalizeVhpArticleCode(r.item_code);
-    if (!code) continue;
-    sheetReceivingAdjByStoreItem.set(`${r.store}|${code}`, Number(r.qty_in) || 0);
   }
 
   const masterItems = rawMasterItems.map((m) => ({
@@ -1897,7 +1858,6 @@ async function persistInventoryAuditAlertsTx(
     vhpBalances: stream.balances,
     sheetItems,
     sheetOutVhpByStoreItem,
-    sheetReceivingAdjByStoreItem,
     masterItems,
     posConsumption,
     customMapping,
