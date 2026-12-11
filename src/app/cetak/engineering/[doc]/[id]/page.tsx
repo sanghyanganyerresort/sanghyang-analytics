@@ -10,7 +10,31 @@ type Doc = "wo" | "mr" | "rab" | "spk" | "bapp";
 const DOCS: readonly Doc[] = ["wo", "mr", "rab", "spk", "bapp"];
 
 // Bentuk lembar meniru formulir kertas yang dipakai sekarang (foto dari pemilik 5 Des 2026).
-const SHEET = "mx-auto w-full max-w-[210mm] bg-white p-[12mm] text-[12.5px] leading-snug text-black shadow-sm print:max-w-none print:p-0 print:shadow-none";
+const SHEET = "mx-auto box-border w-full max-w-[210mm] bg-white p-[12mm] text-[12.5px] leading-snug text-black shadow-sm print:w-full print:max-w-none print:p-0 print:shadow-none";
+
+/*
+ * Semua lembar Engineering (WO, MR, RAB, SPK, BAPP) harus muat di A4 tegak (pemilik, 11 Des 2026): RAB sempat keluar
+ * dari kertas karena teks panjang di tabel tidak bisa dipatahkan dan gaya tabel layar (huruf kapital, tanpa
+ * patah baris, jarak sel lebar) ikut terbawa; lembar cetak memakai gaya tabel kertasnya sendiri. `overflow-wrap: anywhere` memperkecil lebar minimum
+ * sel sehingga tabel menyusut ke lebar kertas; baris tabel dan foto tidak dipotong di antara dua halaman.
+ */
+const PRINT_CSS = `@page { size: A4 portrait; margin: 10mm; }
+[data-print-sheet] table thead th {
+  background: transparent !important; color: inherit !important; font-size: inherit !important;
+  letter-spacing: normal !important; text-transform: none !important; white-space: normal !important;
+  padding: 4px 6px !important; border-bottom: 1px solid #000 !important; vertical-align: bottom;
+}
+[data-print-sheet] table tbody td { padding: 3px 6px !important; border-bottom: 1px solid #000 !important; }
+[data-print-sheet] table tbody tr:hover { background: transparent !important; }
+@media print {
+  html, body { width: auto !important; min-width: 0 !important; }
+  [data-print-sheet] { width: 100%; overflow: visible; }
+  [data-print-sheet] table { width: 100% !important; max-width: 100%; }
+  [data-print-sheet] th, [data-print-sheet] td { overflow-wrap: anywhere; word-break: normal; }
+  [data-print-sheet] tr, [data-print-sheet] figure { break-inside: avoid; }
+  [data-print-sheet] img { max-width: 100%; height: auto; }
+  [data-print-sheet] * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}`;
 const LINE = "border-b border-dotted border-black";
 
 const timeOf = (iso: string) => new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
@@ -68,7 +92,7 @@ export default async function PrintEngineeringDoc({
 
   return (
     <div data-print-sheet className="min-h-screen bg-cream-200 px-3 py-6 print:bg-white print:p-0">
-      <style>{"@page { size: A4 portrait; margin: 12mm; }"}</style>
+      <style>{PRINT_CSS}</style>
       <PrintToolbar backHref={`/engineering/${detail.job.id}`} title={title} />
       {body}
     </div>
@@ -271,7 +295,16 @@ function RabSheet({ d }: { d: EngJobDetail }) {
           {job.department ? ` · Dept: ${departmentLabel(job.department, job.department_other)}` : ""} · Lokasi: {job.location}
         </p>
       </header>
-      <table className="mt-4 w-full border-collapse text-[11.5px]">
+      <table className="mt-4 w-full table-fixed border-collapse text-[11.5px]">
+        <colgroup>
+          <col className="w-[7%]" />
+          <col className="w-[25%]" />
+          <col className="w-[20%]" />
+          <col className="w-[9%]" />
+          <col className="w-[9%]" />
+          <col className="w-[15%]" />
+          <col className="w-[15%]" />
+        </colgroup>
         <thead>
           <tr className="bg-neutral-700 text-white">
             <th className="border border-black px-1.5 py-1">No</th>

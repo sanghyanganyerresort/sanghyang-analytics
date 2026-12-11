@@ -40,7 +40,14 @@ describe("cetak dokumen Engineering", () => {
 
   it("pembungkus halaman cetak memakai penanda data-print-sheet dan ukuran A4 portrait serta tabel barang WO", () => {
     expect(page).toMatch(/<div data-print-sheet className="min-h-screen/);
-    expect(page).toContain("@page { size: A4 portrait; margin: 12mm; }");
+    expect(page).toContain("@page { size: A4 portrait; margin: 10mm; }");
+    // Lembar cetak tidak boleh melebar keluar A4: sel tabel boleh dipatahkan dan gaya tabel layar tidak terbawa.
+    expect(page).toContain("overflow-wrap: anywhere");
+    expect(page).toContain("[data-print-sheet] table thead th");
+    expect(page).toContain("white-space: normal !important");
+    const rabSection = page.slice(page.indexOf("function RabSheet"), page.indexOf("function SectionRows"));
+    expect(rabSection).toContain("table-fixed");
+    expect((rabSection.match(/<col className="w-\[\d+%\]" \/>/g) ?? []).length).toBe(7);
     expect(page).toContain("Nama barang");
     expect(page).toContain("Unit price");
   });
