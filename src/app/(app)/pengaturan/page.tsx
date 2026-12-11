@@ -1,10 +1,11 @@
 import { cookies } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import Link from "next/link";
+import { redirect } from "next/navigation";
 import { KNOWLEDGE_GRAPH_NAV_COOKIE, knowledgeGraphNavShown } from "@/components/app-nav";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessSettings, PASSWORD_SETTINGS_HREF } from "@/lib/auth/capabilities";
 import { LOGIN_USERS_TAG } from "@/lib/auth/login-users";
 import { currentUser } from "@/lib/auth/role";
 import { emailToUsername, isAppAccount } from "@/lib/auth/username";
@@ -34,9 +35,9 @@ export default async function PengaturanPage() {
   }
 
   const me = await currentUser();
-  if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
-  // Staff, manager, dan akun baca-saja tidak memiliki akses ke halaman Pengaturan.
-  if (me?.role !== "admin" || isDataSheetsOnlyUser(me.username) || isReadOnlyUser(me.username)) notFound();
+  if (!me) redirect("/login");
+  // Selain admin developer, Pengaturan hanya berisi ganti kata sandi (pemilik, 11 Des 2026).
+  if (me.role !== "admin" || !canAccessSettings(me.username)) redirect(PASSWORD_SETTINGS_HREF);
 
   // ponytail: one page of accounts, paginate if this team ever passes 1000.
   const pid = me.propertyId;
@@ -85,6 +86,17 @@ export default async function PengaturanPage() {
           Kelola akun pengguna Sanghyang Analytics, target outlet, budget belanja, jenis kamar, aturan menu, dan menu Knowledge Graph, serta lihat sumber data dashboard. Hanya admin yang bisa membuka halaman ini.
         </p>
       </div>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h2 className="text-xl font-semibold text-slate-900">Kata sandi Anda</h2>
+        <p className="mt-1 text-base text-slate-600">Ganti kata sandi akun yang sedang dipakai.</p>
+        <Link
+          href={PASSWORD_SETTINGS_HREF}
+          className="mt-3 inline-flex min-h-11 items-center rounded-lg border border-slate-300 px-4 text-base font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-300"
+        >
+          Ganti kata sandi
+        </Link>
+      </section>
 
       {error && <p className="text-base text-red-600">Daftar user tidak dapat dimuat: {error.message}</p>}
 

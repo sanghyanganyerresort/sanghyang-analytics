@@ -344,7 +344,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(pressed(sg)).toEqual(["SG", "Beverage"]);
   });
 
-  it("membatasi devita khusus ke tab HK & Engineering dengan canEdit=false, dan memberi canEdit=true khusus trian/demon/farras", async () => {
+  it("membatasi devita khusus ke tab HK, Engineering, dan Laundry dengan canEdit=false, dan memberi canEdit=true khusus editor", async () => {
     authRuntime.user = { id: "u-devita", role: "staff", propertyId: "prop-1", username: "devita" };
     const devitaTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "main" }) });
     const [devitaTabs] = findElements(devitaTree, (el) => el.type === SheetsDashboardTabs);
@@ -353,7 +353,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(devitaTabs.props.allowHk).toBe(true);
     expect(devitaTabs.props.allowDml).toBe(false);
     expect(devitaTabs.props.canEdit).toBe(false);
-    expect((devitaTabs.props.stores as Array<{ id: string }>).map((s) => s.id)).toEqual(["eng"]);
+    expect((devitaTabs.props.stores as Array<{ id: string }>).map((s) => s.id)).toEqual(["eng", "laundry"]);
     // Pastikan syncStates lintas gudang (main, bev, dml) tidak bocor ke payload klien devita
     expect((devitaTabs.props.states as Array<{ source: string }>).map((s) => s.source)).toEqual(["hk", "eng"]);
     expect(findElements(devitaTree, (el) => el.type === SyncButton)).toHaveLength(0);
@@ -378,8 +378,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     const devitaButtons = findElements(devitaTabTree, (el) => el.type === "button").map((b) => b.props.children);
     expect(devitaButtons).toEqual(["Housekeeping (HK)", "Engineering"]);
 
-    for (const editor of ["trian", "demon", "farras"]) {
-      authRuntime.user = { id: `u-${editor}`, role: editor === "trian" ? "staff" : "admin", propertyId: "prop-1", username: editor };
+    for (const editor of ["awi", "trian", "demon", "farras"]) {
+      authRuntime.user = { id: `u-${editor}`, role: editor === "trian" || editor === "awi" ? "staff" : "admin", propertyId: "prop-1", username: editor };
       const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
       const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
       expect(tabs.props.canEdit, editor).toBe(true);
@@ -387,7 +387,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       expect(findElements(tree, (el) => el.type === SyncButton), editor).toHaveLength(1);
     }
 
-    for (const nonEditor of ["awi", "fadil"]) {
+    for (const nonEditor of ["staf_baru"]) {
       authRuntime.user = { id: `u-${nonEditor}`, role: "staff", propertyId: "prop-1", username: nonEditor };
       const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
       const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
@@ -1122,7 +1122,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       totals: { totalSales: 500_000, totalCogs: 100_000, costedCount: 1, missingRecipeCount: 3, packageHeaderCount: 1, openItemCount: 1 },
     });
 
-    for (const username of ["farras", "demon", "fadil", "trian", "awi", "gm", "owner", "direksi"]) {
+    // fadil (khusus Marketing) tidak punya Daily Inventory sama sekali sejak 11 Des 2026, jadi diuji terpisah di bawah.
+    for (const username of ["farras", "demon", "staf_baru", "trian", "awi", "gm", "owner", "direksi"]) {
       authRuntime.user = { id: `u-${username}`, role: username === "farras" ? "admin" : "staff", propertyId: "prop-1", username };
       const pageTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "check-cogs" }) });
       const [tabs] = findElements(pageTree, (el) => el.type === SheetsDashboardTabs);
@@ -1278,5 +1279,48 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     }
     // Halaman tidak membaca audit malam sendiri lagi; CHECK COGS memuatnya lewat aksi server yang menyaring gudang.
     expect(mockPosAudit.getVhpInventoryAuditAlerts).not.toHaveBeenCalled();
+  });
+  it("menampilkan hanya gudang akun departemen, tanpa Master Barang, OUT Kasir, dan DML, tetapi tetap dengan Buat WO", async () => {
+    for (const [username, stores] of [
+      ["gita", ["kitchen"]],
+      ["rahadika", ["sg_food", "sg_bev"]],
+      ["fela", ["souvenir", "sport", "sales"]],
+      ["farhan", ["eng"]],
+    ] as const) {
+      authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
+      for (const tab of ["master", "dml", "out-cogs", undefined]) {
+        const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab }) });
+        const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+        expect(tabs, `${username} ${tab}`).toBeDefined();
+        expect(tabs.key, `${username} ${tab}`).toBe(stores[0]);
+        expect((tabs.props.stores as Array<{ id: string }>).map((s) => s.id), username).toEqual(stores);
+        expect(tabs.props.allowHk, username).toBe(false);
+        expect(tabs.props.allowDml, username).toBe(false);
+        expect(tabs.props.allowMasterCatalog, username).toBe(false);
+        expect(tabs.props.allowOutCogs, username).toBe(false);
+        expect(tabs.props.checkCogsStockDifferencesOnly, username).toBe(true);
+        expect(tabs.props.canEdit, username).toBe(false);
+        expect(tabs.props.canRequestWo, username).toBe(true);
+        expect(findElements(tree, (el) => el.type === SyncButton), username).toHaveLength(0);
+      }
+    }
+  });
+
+  it("tidak membuka Daily Inventory bagi fadil", async () => {
+    authRuntime.user = { id: "u-fadil", role: "staff", propertyId: "prop-1", username: "fadil" };
+    const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    expect(findElements(tree, (el) => el.type === SheetsDashboardTabs)).toHaveLength(0);
+  });
+
+  it("tetap memberi Master Barang dan semua gudang kepada akun all-in dan developer", async () => {
+    for (const username of ["awi", "trian", "demon", "farras"]) {
+      authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "master" }) });
+      const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+      expect(tabs.key, username).toBe("master");
+      expect(tabs.props.allowMasterCatalog, username).toBe(true);
+      expect(tabs.props.allowDml, username).toBe(true);
+      expect(tabs.props.canRequestWo, username).toBe(true);
+    }
   });
 });

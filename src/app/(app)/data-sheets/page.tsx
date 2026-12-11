@@ -314,6 +314,8 @@ export default async function DataSheetsPage({
   // tetapi hanya daftar itu: menu tanpa resep, kasir, dan kode barang tetap tertutup. Gudangnya disaring di server.
   const checkCogsStockDifferencesOnly = dataSheetsOnly;
   const allowCheckCogs = !dataSheetsOnly || [...allowedTabs].some((t) => isWebStockStore(t));
+  // Akun tampilan sederhana (Engineering dan departemen) hanya mengisi gudangnya sendiri: tanpa Master Barang (pemilik, 11 Des 2026).
+  const allowMasterCatalog = !dataSheetsOnly;
 
   let data: {
     states: SyncState[];
@@ -414,7 +416,7 @@ export default async function DataSheetsPage({
     if (!requested) return defaultTab;
     if (requested === "hk" && allowHk) return "hk";
     if (requested === "dml" && allowDml) return "dml";
-    if (requested === "master") return "master";
+    if (requested === "master" && allowMasterCatalog) return "master";
     if (requested === "barang-masuk") return "barang-masuk";
     if (requested === "out-cogs" && !dataSheetsOnly) return "out-cogs";
     if (requested === "check-cogs" && allowCheckCogs) return "check-cogs";
@@ -576,10 +578,10 @@ export default async function DataSheetsPage({
         initialPart={params.part}
         allowHk={allowHk}
         allowDml={allowDml}
-        allowMasterCatalog
+        allowMasterCatalog={allowMasterCatalog}
         allowCheckCogs={allowCheckCogs}
         checkCogsStockDifferencesOnly={checkCogsStockDifferencesOnly}
-        canRequestWo={!readOnly && Boolean(propertyId)}
+        canRequestWo={caps.canRequestWo && Boolean(propertyId)}
         missingCogsCount={activeMonthMissingCogsCount}
         allowReceivingSummary
         allowOutCogs={!dataSheetsOnly}

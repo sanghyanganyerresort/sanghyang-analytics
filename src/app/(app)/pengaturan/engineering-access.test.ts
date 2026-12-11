@@ -23,7 +23,7 @@ describe("EngineeringAccessSettings: centang can_create_wo kini berarti Lihat se
   it("memberi label Lihat semua WO dengan penjelasan bahwa semua akun kecuali GM dan Direksi sudah bisa membuat WO", () => {
     const html = render();
     expect(html).toContain("Lihat semua WO");
-    expect(html).toContain("Semua akun kecuali GM dan Direksi sudah bisa membuat WO");
+    expect(html).toContain("Semua akun kecuali GM, Direksi, dan akun khusus Marketing sudah bisa membuat WO");
     expect(html).toContain(`aria-label="Lihat semua WO untuk ${formatDisplayUsername("awi")}"`);
     expect(html).not.toMatch(/>Buat WO</);
     expect(html).not.toContain("Petugas input WO");

@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessSettings, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -17,7 +17,7 @@ const READ_ONLY_FORBIDDEN_MESSAGE =
 export async function saveOutletTargets(_prev: TargetActionState, formData: FormData): Promise<TargetActionState> {
   const me = await currentUser();
   if (me && isReadOnlyUser(me.username)) return { error: READ_ONLY_FORBIDDEN_MESSAGE };
-  if (me?.role !== "admin" || !me.propertyId || isDataSheetsOnlyUser(me.username)) return { error: "Hanya admin yang bisa mengubah target." };
+  if (me?.role !== "admin" || !me.propertyId || !canAccessSettings(me.username)) return { error: "Hanya admin yang bisa mengubah target." };
 
   const known = new Set(mergeTargets([]).map((t) => t.outlet));
   const outlets = formData.getAll("outlet").map(String);

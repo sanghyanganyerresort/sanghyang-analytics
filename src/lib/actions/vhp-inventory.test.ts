@@ -294,7 +294,7 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     if (!badMonth.ok) expect(badMonth.error).toMatch(/bulan stok yang sama/i);
   });
 
-  it("getReceivingHistorySummaryAction membatasi devita ke hk/eng dan mengizinkan direksi membaca semua divisi", async () => {
+  it("getReceivingHistorySummaryAction membatasi devita ke hk/laundry/eng dan mengizinkan direksi membaca semua divisi", async () => {
     mocks.getReceivingHistorySummary.mockResolvedValue({
       schemaReady: true,
       dateFrom: "2026-12-01",
@@ -314,7 +314,7 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     const devitaAll = await getReceivingHistorySummaryAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09" });
     expect(devitaAll.ok).toBe(true);
     expect(mocks.getReceivingHistorySummary).toHaveBeenCalledWith("prop-1", {
-      allowedStores: ["hk", "eng"],
+      allowedStores: ["hk", "laundry", "eng"],
       dateFrom: "2026-12-01",
       dateTo: "2026-12-09",
       storeFilter: null,
@@ -354,7 +354,7 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
       { username: "owner", role: "viewer", pattern: /read-only/i },
       { username: "direksi", role: "viewer", pattern: /read-only/i },
       { username: "devita", role: "staff", pattern: /izin/i },
-      { username: "awi", role: "staff", pattern: /editor/i },
+      { username: "staf_baru", role: "staff", pattern: /editor/i },
       { username: "fadil", role: "staff", pattern: /editor/i },
     ]) {
       mocks.currentUser.mockResolvedValueOnce({

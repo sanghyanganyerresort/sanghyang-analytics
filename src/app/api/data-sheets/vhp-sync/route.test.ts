@@ -44,12 +44,12 @@ describe("GET /api/data-sheets/vhp-sync RBAC & status", () => {
     process.env.SHEETS_PROPERTY_ID = "prop-1";
   });
 
-  it("menolak unauthenticated (401) dan devita/awi/fadil/gm/owner/direksi (403)", async () => {
+  it("menolak unauthenticated (401) dan devita/staf_baru/fadil/gm/owner/direksi (403)", async () => {
     mocks.currentUser.mockResolvedValueOnce(null);
     const r401 = await GET(new NextRequest("http://127.0.0.1:3001/api/data-sheets/vhp-sync"));
     expect(r401.status).toBe(401);
 
-    for (const denied of ["devita", "awi", "fadil", "gm", "owner", "direksi"]) {
+    for (const denied of ["devita", "staf_baru", "fadil", "gm", "owner", "direksi"]) {
       mocks.currentUser.mockResolvedValueOnce({
         id: `u-${denied}`,
         role: denied === "gm" || denied === "owner" ? "manager" : "staff",

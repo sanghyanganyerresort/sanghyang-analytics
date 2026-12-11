@@ -103,3 +103,38 @@ describe("Buat WO in the rail for every account except read-only ones (owner, 10
     expect(isNavItemActive("/marketing", "/")).toBe(false);
   });
 });
+
+describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () => {
+  const nav = (opts: Parameters<typeof visibleNavItems>[0]) => visibleNavItems(opts).map((i) => `${i.label}:${i.href}`);
+
+  it("points Pengaturan straight at Ganti kata sandi for every signed-in non-admin account", () => {
+    expect(nav({ isAdmin: false, showKnowledgeGraph: false, canChangePassword: true })).toContain("Pengaturan:/pengaturan/kata-sandi");
+    expect(nav({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true, canChangePassword: true })).toEqual([
+      "Daily Inventory:/data-sheets",
+      "Buat WO:/engineering/baru",
+      "Pengaturan:/pengaturan/kata-sandi",
+    ]);
+  });
+
+  it("keeps the full Pengaturan page for admins, whatever canChangePassword says", () => {
+    for (const canChangePassword of [true, false]) {
+      const items = nav({ isAdmin: true, showKnowledgeGraph: false, canChangePassword });
+      expect(items).toContain("Pengaturan:/pengaturan");
+      expect(items).not.toContain("Pengaturan:/pengaturan/kata-sandi");
+    }
+  });
+
+  it("drops Daily Inventory and Buat WO for a Marketing-only account", () => {
+    expect(nav({ isAdmin: false, showKnowledgeGraph: false, canOpenDailyInventory: false, canRequestWo: false, canChangePassword: true })).toEqual([
+      "Dashboard:/",
+      "Laporan Resort:/laporan-resort",
+      "Marketing:/marketing",
+      "Pengaturan:/pengaturan/kata-sandi",
+    ]);
+  });
+
+  it("lights Pengaturan on the password page", () => {
+    expect(isNavItemActive("/pengaturan/kata-sandi", "/pengaturan/kata-sandi")).toBe(true);
+    expect(isNavItemActive("/pengaturan/kata-sandi", "/pengaturan")).toBe(true);
+  });
+});

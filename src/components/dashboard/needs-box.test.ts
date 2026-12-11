@@ -46,8 +46,8 @@ describe("NeedsBell RBAC untuk notifikasi Marketing / BOOKING BY WA", () => {
     state.capturedItems = [];
   });
 
-  it("tidak memanggil atau menampilkan notifikasi Import BOOKING BY WA maupun saldo iklan untuk awi dan trian", async () => {
-    for (const u of ["awi", "trian"]) {
+  it("tidak memanggil atau menampilkan notifikasi Import BOOKING BY WA maupun saldo iklan untuk staf biasa di luar peta akses", async () => {
+    for (const u of ["staf_baru", "staf_lain"]) {
       state.username = u;
       state.balanceCalls = 0;
       state.waImportCalls = 0;
@@ -60,8 +60,8 @@ describe("NeedsBell RBAC untuk notifikasi Marketing / BOOKING BY WA", () => {
     }
   });
 
-  it("menampilkan notifikasi Import BOOKING BY WA untuk farras, demon, dan fadil", async () => {
-    for (const u of ["farras", "demon", "fadil"]) {
+  it("menampilkan notifikasi Import BOOKING BY WA untuk farras, demon, fadil, awi, dan trian", async () => {
+    for (const u of ["farras", "demon", "fadil", "awi", "trian"]) {
       state.username = u;
       const el = await NeedsBell({ reminders: null });
       const props = (el as { props: { items: { title: string }[] } }).props;

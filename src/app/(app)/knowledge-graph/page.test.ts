@@ -71,13 +71,17 @@ describe("KnowledgeGraphPage akses lintas seluruh username", () => {
     }> = [
       { username: "farras", role: "admin", expectedRestricted: true, expectedSettings: true },
       { username: "demon", role: "admin", expectedRestricted: true, expectedSettings: true },
-      { username: "fadil", role: "admin", expectedRestricted: true, expectedSettings: true },
+      // fadil, awi, dan trian tidak membuka Pengaturan admin walau role admin (pemilik, 11 Des 2026).
+      { username: "fadil", role: "admin", expectedRestricted: true, expectedSettings: false },
       { username: "fadil", role: "staff", expectedRestricted: true, expectedSettings: false },
+      { username: "awi", role: "admin", expectedRestricted: true, expectedSettings: false },
+      { username: "staf_baru", role: "admin", expectedRestricted: false, expectedSettings: true },
       { username: "gm", role: "staff", expectedRestricted: true, expectedSettings: false },
       { username: "owner", role: "admin", expectedRestricted: true, expectedSettings: false },
       { username: "direksi", role: "staff", expectedRestricted: true, expectedSettings: false },
-      { username: "awi", role: "staff", expectedRestricted: false, expectedSettings: false },
-      { username: "trian", role: "staff", expectedRestricted: false, expectedSettings: false },
+      { username: "awi", role: "staff", expectedRestricted: true, expectedSettings: false },
+      { username: "trian", role: "staff", expectedRestricted: true, expectedSettings: false },
+      { username: "staf_baru", role: "staff", expectedRestricted: false, expectedSettings: false },
     ];
 
     for (const c of cases) {

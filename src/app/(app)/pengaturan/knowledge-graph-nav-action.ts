@@ -2,7 +2,7 @@
 
 import { cookies } from "next/headers";
 import { KNOWLEDGE_GRAPH_NAV_COOKIE } from "@/components/app-nav";
-import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessSettings, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 
 // Browsers cap a cookie's lifetime at 400 days (RFC 6265bis), so the choice lasts that long after its last change.
@@ -22,7 +22,7 @@ export async function saveKnowledgeGraphNav(show: boolean): Promise<KnowledgeGra
   if (me && isReadOnlyUser(me.username)) {
     return { error: READ_ONLY_FORBIDDEN_MESSAGE };
   }
-  if (me?.role !== "admin" || isDataSheetsOnlyUser(me.username)) {
+  if (me?.role !== "admin" || !canAccessSettings(me.username)) {
     return { error: "Hanya admin yang bisa mengubah menu ini." };
   }
   if (typeof show !== "boolean") return { error: "Pilihan tidak terbaca. Muat ulang halaman, lalu coba lagi." };

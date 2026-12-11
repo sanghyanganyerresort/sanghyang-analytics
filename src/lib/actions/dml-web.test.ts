@@ -146,7 +146,7 @@ describe("dml-web server actions", () => {
     expect(okSheet.ok).toBe(true);
   });
 
-  it("menolak devita pada seluruh aksi DML serta menolak edit/hapus DML bagi non-editor (awi/fadil) sementara tambah tetap boleh", async () => {
+  it("menolak devita pada seluruh aksi DML serta menolak edit/hapus DML bagi non-editor (staf_baru/fadil) sementara tambah tetap boleh", async () => {
     mocks.currentUser.mockResolvedValue({
       id: "u-devita",
       role: "staff",
@@ -161,12 +161,12 @@ describe("dml-web server actions", () => {
     expect((await deleteDmlWebSheet("03-12-26", "Alasan")).ok).toBe(false);
     expect(mocks.rpc).not.toHaveBeenCalled();
 
-    // awi boleh tambah baris DML, tapi tidak boleh edit/hapus baris atau hapus lembar
+    // staf_baru boleh tambah baris DML, tapi tidak boleh edit/hapus baris atau hapus lembar
     mocks.currentUser.mockResolvedValue({
-      id: "u-awi",
+      id: "u-staf-baru",
       role: "staff",
       propertyId: "prop-1",
-      username: "awi",
+      username: "staf_baru",
     });
     mocks.rpc.mockResolvedValueOnce({ data: { created: true }, error: null });
     expect(

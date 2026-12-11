@@ -293,8 +293,8 @@ describe("hk-stock server actions", () => {
     expect(devitaMain.ok).toBe(false);
     if (!devitaMain.ok) expect(devitaMain.error).toMatch(/tidak memiliki izin/i);
 
-    // Devita, awi, dan fadil ditolak saat edit barang (ikon pensil), hapus barang, atau ubah/hapus riwayat transaksi
-    for (const nonEditor of ["devita", "awi", "fadil"]) {
+    // Devita dan staf biasa ditolak saat edit barang (ikon pensil), hapus barang, atau ubah/hapus riwayat transaksi
+    for (const nonEditor of ["devita", "staf_baru", "staf_lain"]) {
       mocks.currentUser.mockResolvedValue({
         id: `u-${nonEditor}`,
         role: "staff",
@@ -403,11 +403,11 @@ describe("hk-stock server actions", () => {
     if (!translated.ok) expect(translated.error).toMatch(/bulan masa depan/i);
   });
 
-  it("membatasi pullStoreSheetAndRefreshOpening khusus editor (trian, demon, farras) dan menolak devita, awi, fadil", async () => {
+  it("membatasi pullStoreSheetAndRefreshOpening khusus editor (trian, demon, farras) dan menolak devita, staf_baru, fadil", async () => {
     const prevTarget = process.env.SHEETS_PROPERTY_ID;
     process.env.SHEETS_PROPERTY_ID = "prop-1";
     try {
-      for (const blocked of ["devita", "awi", "fadil"]) {
+      for (const blocked of ["devita", "staf_baru", "fadil"]) {
         mocks.currentUser.mockResolvedValue({
           id: `u-${blocked}`,
           role: "staff",
@@ -469,7 +469,8 @@ describe("hk-stock server actions", () => {
       propertyId: "prop-1",
       username: "devita",
     });
-    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "laundry", "hrd", "souvenir", "sport", "admin", "sales", "front_office"] as const) {
+    // Laundry termasuk gudang devita sejak 11 Des 2026, jadi tidak ada di daftar tolak ini.
+    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bar", "dbc", "bistro", "security", "spa", "banquet", "hrd", "souvenir", "sport", "admin", "sales", "front_office"] as const) {
       const blocked = await openHkWebMonth("2026-12-01", outlet);
       expect(blocked.ok, outlet).toBe(false);
       if (!blocked.ok) expect(blocked.error).toMatch(/tidak memiliki izin/i);
@@ -567,7 +568,7 @@ describe("hk-stock server actions", () => {
   });
 
   it("updateOrCancelWebStockTransfer hanya untuk editor ber-OCC & alasan wajib; reconcileManualInWithVhp menegakkan RBAC & read-only", async () => {
-    for (const nonEditor of ["devita", "awi", "fadil", "gm", "owner"]) {
+    for (const nonEditor of ["devita", "staf_baru", "fadil", "gm", "owner"]) {
       mocks.currentUser.mockResolvedValue({ id: `u-${nonEditor}`, role: "staff", propertyId: "prop-1", username: nonEditor });
       const blocked = await updateOrCancelWebStockTransfer({
         transferId: "tr-1",

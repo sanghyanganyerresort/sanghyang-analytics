@@ -50,8 +50,8 @@ describe("syncSheetsNow server action", () => {
     });
   });
 
-  it("menolak devita, awi, dan fadil agar tidak dapat memicu sinkronisasi seluruh Google Sheets", async () => {
-    for (const blocked of ["devita", "awi", "fadil"]) {
+  it("menolak devita, staf_baru, dan fadil agar tidak dapat memicu sinkronisasi seluruh Google Sheets", async () => {
+    for (const blocked of ["devita", "staf_baru", "fadil"]) {
       mocks.currentUser.mockResolvedValue({
         id: `u-${blocked}`,
         role: "staff",

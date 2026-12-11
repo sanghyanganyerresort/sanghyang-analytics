@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   role: "admin" as string | null,
-  username: "awi",
+  username: "farras",
   sets: [] as Array<{ name: string; value: string; options: Record<string, unknown> }>,
 }));
 
@@ -24,7 +24,7 @@ import { saveKnowledgeGraphNav } from "./knowledge-graph-nav-action";
 describe("saveKnowledgeGraphNav", () => {
   beforeEach(() => {
     state.role = "admin";
-    state.username = "awi";
+    state.username = "farras";
     state.sets = [];
   });
 

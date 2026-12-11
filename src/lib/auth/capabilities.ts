@@ -1,55 +1,12 @@
 import { emailToUsername } from "@/lib/auth/username";
 
-/**
- * Daftar bawaan username dengan akses penuh lintas fitur, termasuk Prediksi/Forecast di Dasbor utama (`/`).
- * Dapat dikonfigurasi lewat env `FULL_ACCESS_USERNAMES` (dipisah koma) bila diperlukan.
- */
-const DEFAULT_FULL_ACCESS_USERNAMES = ["farras"] as const;
+/** Halaman "Ganti kata sandi": satu-satunya bagian Pengaturan yang terbuka bagi setiap akun yang masuk. */
+export const PASSWORD_SETTINGS_HREF = "/pengaturan/kata-sandi";
 
 /**
- * Daftar bawaan username yang berhak membuka seluruh tab Marketing tingkat lanjut
- * (Kompetitor, Berita, Iklan Google/TikTok, Strategy) secara setara dengan `farras`,
- * tanpa membuka Prediksi/Forecast di Dasbor utama maupun mengubah hak akses halaman lain.
- * Dapat dikonfigurasi lewat env `MARKETING_FULL_ACCESS_USERNAMES` (dipisah koma) bila diperlukan.
+ * Rute halaman yang tertutup bagi akun baca-saja (Pengaturan & formulir buat WO/RAB).
+ * Halaman ganti kata sandi dikecualikan di `isPathAllowedForUser` (pemilik, 11 Des 2026).
  */
-const DEFAULT_MARKETING_FULL_ACCESS_USERNAMES = ["farras", "demon", "fadil"] as const;
-
-/**
- * Daftar bawaan username yang berhak mengedit / menghapus data tersimpan di `/data-sheets`
- * (ikon pensil edit/opname barang, hapus barang, ubah/hapus riwayat transaksi harian, dan ubah/hapus DML).
- * Penambahan barang baru (`+ Tambah Barang`) dan input harian IN/OUT tetap terbuka bagi admin divisi terkait.
- * Dapat dikonfigurasi lewat env `DATA_SHEETS_EDIT_USERNAMES` (dipisah koma) bila diperlukan.
- */
-const DEFAULT_DATA_SHEETS_EDIT_USERNAMES = ["trian", "demon", "farras"] as const;
-
-/**
- * Daftar bawaan username yang ruang aksesnya dibatasi khusus ke `/data-sheets`
- * (tanpa akses ke Dashboard utama, Laporan Resort, Marketing, Pengaturan, maupun API non-sheets).
- * Dapat dikonfigurasi lewat env `DATA_SHEETS_ONLY_USERNAMES` (dipisah koma) bila diperlukan.
- */
-const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = ["devita"] as const;
-
-/**
- * Daftar bawaan username dengan akses baca-saja (read-only) menyeluruh:
- * dapat membuka seluruh tab operasional & Marketing (kecuali Pengaturan),
- * tetapi dilarang melakukan mutasi apa pun (UI, Server Actions, API, maupun DB RLS/RPC).
- * Dapat dikonfigurasi lewat env `READ_ONLY_USERNAMES` (dipisah koma) bila diperlukan.
- */
-const DEFAULT_READ_ONLY_USERNAMES = ["gm", "owner", "direksi"] as const;
-
-const DISPLAY_USERNAME_MAP: Record<string, string> = {
-  gm: "GM",
-  owner: "Direksi",
-  direksi: "Direksi",
-};
-
-/** Mengubah username internal menjadi label tampilan standar (mis. `owner` -> `Direksi`, `gm` -> `GM`). */
-export function formatDisplayUsername(username: string): string {
-  const key = username.trim().toLowerCase();
-  return DISPLAY_USERNAME_MAP[key] ?? username;
-}
-
-/** Rute halaman yang tertutup bagi akun baca-saja (Pengaturan & formulir buat WO/RAB). */
 const READ_ONLY_BLOCKED_PREFIXES = ["/pengaturan", "/engineering/baru"] as const;
 
 /** Endpoint HTTP POST yang murni baca/ekspor (tidak mengubah DB dan tidak memanggil AI berkuota). */
@@ -104,14 +61,111 @@ export const ALL_DATA_SHEET_STOCK_STORES: readonly DataSheetStockStore[] = [
 ] as const;
 export const ALL_DATA_SHEET_TABS: readonly DataSheetTabId[] = [...ALL_DATA_SHEET_STOCK_STORES, "dml"] as const;
 
-/** Pemetaan pembatasan tab `/data-sheets` per username operasional (mis. Devita khusus HK & Engineering). */
-const SCOPED_DATA_SHEET_TABS: ReadonlyMap<string, readonly DataSheetTabId[]> = new Map([
-  ["devita", ["hk", "eng"]],
+/**
+ * Tingkat akses akun yang disetujui pemilik (11 Des 2026):
+ * - `developer`: akses penuh termasuk Pengaturan admin (demon, farras).
+ * - `all_in`: semua fitur, semua gudang termasuk DML, edit Daily Inventory, dan Buat WO, tanpa Pengaturan admin.
+ * - `marketing`: Dashboard, Laporan Resort, dan Marketing penuh; tanpa Daily Inventory dan tanpa WO.
+ * - `engineering` dan `department`: tampilan sederhana, hanya Daily Inventory gudang sendiri, Buat WO, dan Riwayat WO.
+ *   Langkah Engineering (Terima WO, RAB, MR, BAPP) tetap mengikuti tabel `eng_user_access` di database.
+ * - `read_only`: GM dan Direksi, lihat semua tanpa mengubah data.
+ */
+export type StaffAccessTier = "developer" | "all_in" | "marketing" | "engineering" | "department" | "read_only";
+
+export interface StaffAccess {
+  tier: StaffAccessTier;
+  /** Gudang Daily Inventory akun ini; wajib untuk `engineering` dan `department`. */
+  stores?: readonly DataSheetStockStore[];
+  /** Prediksi/Forecast di Dasbor; tetap khusus farras (AGENTS.md). */
+  forecast?: boolean;
+  /** Nama tampilan di bilah atas bila berbeda dari username. */
+  displayName?: string;
+}
+
+/**
+ * Satu-satunya sumber hak akses per username. Fungsi `_can_access_data_sheet_store`, `_is_data_sheets_only_user`,
+ * `_can_edit_data_sheets`, dan `_eng_access('create_wo')` di `supabase/migrations/0121_staff_store_access.sql` harus
+ * sama persis; `staff-access-parity.test.ts` membandingkan keduanya. Username yang tidak tercantum tetap mendapat
+ * perilaku bawaan sebelum peta ini ada (staf biasa, semua gudang, Pengaturan hanya bila role admin).
+ */
+export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, StaffAccess>([
+  ["farras", { tier: "developer", forecast: true }],
+  ["demon", { tier: "developer" }],
+  ["awi", { tier: "all_in" }],
+  ["trian", { tier: "all_in" }],
+  ["fadil", { tier: "marketing" }],
+  ["farhan", { tier: "engineering", stores: ["eng"] }],
+  ["devita", { tier: "engineering", stores: ["hk", "laundry", "eng"] }],
+  ["gita", { tier: "department", stores: ["kitchen"] }],
+  ["dian", { tier: "department", stores: ["kitchen"] }],
+  ["rahadika", { tier: "department", stores: ["sg_food", "sg_bev"] }],
+  ["supomo", { tier: "department", stores: ["bar"] }],
+  ["vino", { tier: "department", stores: ["dbc"] }],
+  ["fadli", { tier: "department", stores: ["dbc"] }],
+  ["lantita", { tier: "department", stores: ["bistro", "banquet"] }],
+  ["dewa", { tier: "department", stores: ["bistro", "banquet"] }],
+  ["yudi", { tier: "department", stores: ["main"] }],
+  ["meli", { tier: "department", stores: ["spa"], displayName: "Meli Indriani" }],
+  ["romi", { tier: "department", stores: ["spa"] }],
+  ["andri", { tier: "department", stores: ["security"] }],
+  ["fo", { tier: "department", stores: ["front_office"] }],
+  ["liani", { tier: "department", stores: ["hrd"] }],
+  ["friska", { tier: "department", stores: ["admin"] }],
+  ["fela", { tier: "department", stores: ["sales", "sport", "souvenir"] }],
+  ["gm", { tier: "read_only", displayName: "GM" }],
+  ["owner", { tier: "read_only", displayName: "Direksi" }],
+  ["direksi", { tier: "read_only", displayName: "Direksi" }],
 ]);
 
-// "/engineering" and its print pages: Devita (Daily Inventory only) is also the Engineering account (owner, 5 Dec 2026);
-// the page itself checks Engineering access from the database.
+const SIMPLE_VIEW_TIERS: ReadonlySet<StaffAccessTier> = new Set(["engineering", "department"]);
+
+function usernamesWhere(match: (access: StaffAccess) => boolean): string[] {
+  return [...STAFF_ACCESS].filter(([, access]) => match(access)).map(([username]) => username);
+}
+
+/** Akses penuh lintas fitur termasuk Forecast. Override env `FULL_ACCESS_USERNAMES` (dipisah koma). */
+const DEFAULT_FULL_ACCESS_USERNAMES = usernamesWhere((a) => a.forecast === true);
+
+/** Tab Marketing tingkat lanjut (Kompetitor, Berita, Iklan, Strategy). Override env `MARKETING_FULL_ACCESS_USERNAMES`. */
+const DEFAULT_MARKETING_FULL_ACCESS_USERNAMES = usernamesWhere(
+  (a) => a.tier === "developer" || a.tier === "all_in" || a.tier === "marketing",
+);
+
+/**
+ * Edit/hapus data tersimpan di `/data-sheets` (ikon pensil, opname, ubah/hapus riwayat dan DML). Input harian IN/OUT dan
+ * `+ Tambah Barang` tetap terbuka bagi admin divisi terkait. Override env `DATA_SHEETS_EDIT_USERNAMES`.
+ */
+const DEFAULT_DATA_SHEETS_EDIT_USERNAMES = usernamesWhere((a) => a.tier === "developer" || a.tier === "all_in");
+
+/** Tampilan sederhana: hanya Daily Inventory, Buat WO, dan ganti kata sandi. Override env `DATA_SHEETS_ONLY_USERNAMES`. */
+const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = usernamesWhere((a) => SIMPLE_VIEW_TIERS.has(a.tier));
+
+/**
+ * Baca-saja menyeluruh: semua tab operasional dan Marketing kecuali Pengaturan admin, tanpa mutasi apa pun
+ * (UI, Server Actions, API, maupun RLS/RPC). Override env `READ_ONLY_USERNAMES`.
+ */
+const DEFAULT_READ_ONLY_USERNAMES = usernamesWhere((a) => a.tier === "read_only");
+
+/** Mengubah username internal menjadi label tampilan (mis. `owner` -> `Direksi`, `meli` -> `Meli Indriani`). */
+export function formatDisplayUsername(username: string): string {
+  const key = username.trim().toLowerCase();
+  return STAFF_ACCESS.get(key)?.displayName ?? username;
+}
+
+// "/engineering" and its print pages: Engineering accounts such as Devita open WO/RAB there; the page itself checks
+// Engineering access from the database.
 const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = ["/data-sheets", "/engineering", "/cetak/engineering", "/login", "/api/health"] as const;
+
+/** Rute Daily Inventory, tertutup bagi akun tanpa gudang (akun Marketing). */
+const DAILY_INVENTORY_PREFIXES = ["/data-sheets", "/api/data-sheets"] as const;
+/** Formulir dan riwayat permintaan WO. */
+const WORK_ORDER_REQUEST_PREFIXES = ["/engineering/baru", "/engineering/saya"] as const;
+/** Semua halaman Engineering, tertutup bagi akun yang tidak punya Daily Inventory maupun hak Buat WO. */
+const ENGINEERING_PREFIXES = ["/engineering", "/cetak/engineering"] as const;
+
+function matchesPrefix(pathname: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
 
 export type RestrictedMarketingTabKey =
   | "insight:kompetitor"
@@ -174,6 +228,12 @@ export interface UserCapabilities {
   allowedDataSheetTabs: readonly DataSheetTabId[];
   /** Rute beranda bawaan sesudah login. */
   defaultHomePath: "/" | "/data-sheets";
+  /** Tingkat akses dari `STAFF_ACCESS`; null untuk username yang tidak tercantum (perilaku bawaan). */
+  accessTier: StaffAccessTier | null;
+  /** Boleh membuka Daily Inventory (minimal satu gudang atau DML). */
+  canAccessDailyInventory: boolean;
+  /** Boleh membuat permintaan WO dan membuka Riwayat WO (database tetap memeriksa `_eng_access('create_wo')`). */
+  canRequestWo: boolean;
 }
 
 function resolveCapabilityEnv(
@@ -230,6 +290,9 @@ export function getUserCapabilities(
       canEditDataSheets: false,
       allowedDataSheetTabs: [],
       defaultHomePath: "/",
+      accessTier: null,
+      canAccessDailyInventory: false,
+      canRequestWo: false,
     };
   }
   const activeEnv = resolveCapabilityEnv(env);
@@ -252,20 +315,28 @@ export function getUserCapabilities(
       activeEnv?.DATA_SHEETS_EDIT_USERNAMES,
       DEFAULT_DATA_SHEETS_EDIT_USERNAMES,
     ).has(username);
-  const allowedDataSheetTabs = SCOPED_DATA_SHEET_TABS.get(username) ?? ALL_DATA_SHEET_TABS;
+  const access = STAFF_ACCESS.get(username);
+  const accessTier = access?.tier ?? null;
+  const allowedDataSheetTabs: readonly DataSheetTabId[] =
+    access?.stores ?? (accessTier === "marketing" ? [] : ALL_DATA_SHEET_TABS);
+  // Pengaturan admin hanya untuk developer dan akun yang tidak tercantum (tetap butuh role admin di database).
+  const settingsTier = accessTier === null || accessTier === "developer";
 
   return {
     username,
     isReadOnly: readOnly,
     isExecutivePnlDashboard: readOnly,
     canMutate: !readOnly,
-    canAccessSettings: !dataSheetsOnly && !readOnly,
+    canAccessSettings: settingsTier && !dataSheetsOnly && !readOnly,
     canAccessRestrictedMarketing: !dataSheetsOnly && (fullAccess || marketingFullAccess || readOnly),
     canViewForecast: !dataSheetsOnly && fullAccess,
     dataSheetsOnly,
     canEditDataSheets: canEdit,
     allowedDataSheetTabs,
     defaultHomePath: dataSheetsOnly ? "/data-sheets" : "/",
+    accessTier,
+    canAccessDailyInventory: allowedDataSheetTabs.length > 0,
+    canRequestWo: !readOnly && accessTier !== "marketing",
   };
 }
 
@@ -378,10 +449,19 @@ export function defaultHomePathForUser(
   return getUserCapabilities(identifier, env).defaultHomePath;
 }
 
+export function canRequestWorkOrder(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).canRequestWo;
+}
+
 /**
  * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
- * - Akun terbatas `/data-sheets` (mis. `devita`): hanya `/data-sheets`, `/engineering`, `/login`, dan `/api/health`.
+ * - Setiap akun yang masuk boleh membuka halaman ganti kata sandi (`/pengaturan/kata-sandi`).
+ * - Akun tampilan sederhana (Engineering dan departemen): hanya `/data-sheets`, `/engineering`, `/login`, dan `/api/health`.
  * - Akun baca-saja (`gm`, `owner`): seluruh rute operasional & Marketing KECUALI `/pengaturan` dan `/engineering/baru`.
+ * - Akun tanpa gudang (Marketing): tanpa Daily Inventory; tanpa hak WO berarti tanpa halaman Engineering sama sekali.
  */
 export function isPathAllowedForUser(
   identifier: string | null | undefined,
@@ -389,15 +469,13 @@ export function isPathAllowedForUser(
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
-  if (caps.isReadOnly) {
-    return !READ_ONLY_BLOCKED_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-    );
-  }
-  if (!caps.dataSheetsOnly) return true;
-  return DATA_SHEETS_ONLY_ALLOWED_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-  );
+  if (caps.username && matchesPrefix(pathname, [PASSWORD_SETTINGS_HREF])) return true;
+  if (caps.isReadOnly) return !matchesPrefix(pathname, READ_ONLY_BLOCKED_PREFIXES);
+  if (caps.dataSheetsOnly) return matchesPrefix(pathname, DATA_SHEETS_ONLY_ALLOWED_PREFIXES);
+  if (!caps.canAccessDailyInventory && matchesPrefix(pathname, DAILY_INVENTORY_PREFIXES)) return false;
+  if (!caps.canRequestWo && matchesPrefix(pathname, WORK_ORDER_REQUEST_PREFIXES)) return false;
+  if (!caps.canRequestWo && !caps.canAccessDailyInventory && matchesPrefix(pathname, ENGINEERING_PREFIXES)) return false;
+  return true;
 }
 
 export function isRestrictedMarketingTabKey(tabKey: string): boolean {

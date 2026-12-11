@@ -108,7 +108,7 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     });
 
     state.row = null;
-    for (const username of ["awi", "trian", "fadil"]) {
+    for (const username of ["awi", "trian", "farhan", "gita", "staf_baru"]) {
       expect(await getEngAccess({ username, role: "staff", propertyId: PROP }), username).toEqual({
         schemaReady: true,
         isAdmin: false,
@@ -117,6 +117,13 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
         canView: false,
       });
     }
+
+    // Akun khusus Marketing tidak boleh meminta WO (pemilik, 11 Des 2026; sama dengan _eng_access di 0121), walau tabel tercentang.
+    for (const row of [null, { can_create_wo: true, can_engineer: false, can_view: false }]) {
+      state.row = row;
+      expect((await getEngAccess({ username: "fadil", role: "staff", propertyId: PROP })).canCreateWo, JSON.stringify(row)).toBe(false);
+    }
+    state.row = null;
 
     // Tanpa properti tidak ada tempat menyimpan WO, sama dengan _eng_access di database.
     expect((await getEngAccess({ username: "awi", role: "staff", propertyId: null })).canCreateWo).toBe(false);

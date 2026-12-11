@@ -54,6 +54,7 @@ vi.mock("@/lib/dashboard/settings-query", () => ({
 }));
 vi.mock("./data-sources", () => ({ DataSources: () => null }));
 
+import Link from "next/link";
 import PengaturanPage from "./page";
 import { UserAdmin, type ManagedUser } from "./user-admin";
 import { KnowledgeGraphNavToggle } from "./knowledge-graph-nav-toggle";
@@ -97,10 +98,30 @@ describe("PengaturanPage user filtering", () => {
     expect(userAdminEl!.props.users.map((u) => u.username)).toEqual(["awi", "demon"]);
     expect(userAdminEl!.props.users.map((u) => u.id)).toEqual(["u1", "u2"]);
   });
-  it("menolak akses Pengaturan dengan notFound untuk akun read-only gm dan owner meski role admin", async () => {
+  it("mengalihkan akun read-only gm dan owner ke Ganti kata sandi meski role admin", async () => {
     for (const username of ["gm", "owner"]) {
       authRuntime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", username };
-      await expect(PengaturanPage()).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(PengaturanPage()).rejects.toThrow("NEXT_REDIRECT:/pengaturan/kata-sandi");
+    }
+  });
+
+  it("mengalihkan staf, akun all-in, Marketing, Engineering, dan departemen ke Ganti kata sandi; developer admin tetap masuk", async () => {
+    for (const [username, role] of [
+      ["staf_baru", "staff"],
+      ["awi", "admin"],
+      ["trian", "admin"],
+      ["fadil", "staff"],
+      ["farhan", "staff"],
+      ["gita", "staff"],
+    ] as const) {
+      authRuntime.user = { id: `u-${username}`, role, propertyId: "prop-1", username };
+      await expect(PengaturanPage(), username).rejects.toThrow("NEXT_REDIRECT:/pengaturan/kata-sandi");
+    }
+    for (const username of ["farras", "demon"]) {
+      authRuntime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", username };
+      const tree = await PengaturanPage();
+      expect(findElementByType(tree, UserAdmin), username).not.toBeNull();
+      expect(findElementByType<{ href: string }>(tree, Link)?.props.href, username).toBe("/pengaturan/kata-sandi");
     }
   });
 });

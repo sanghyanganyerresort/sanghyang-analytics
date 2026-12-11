@@ -10,7 +10,7 @@ type Flags = { canCreateWo: boolean; canEngineer: boolean; canView: boolean };
 const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
   // Sejak 10 Des 2026 semua akun kecuali GM dan Direksi bisa membuat WO, jadi centang can_create_wo hanya membuka
   // daftar semua WO (hak lihat), bukan hak membuat WO.
-  { key: "canCreateWo", label: "Lihat semua WO", hint: "Semua akun kecuali GM dan Direksi sudah bisa membuat WO" },
+  { key: "canCreateWo", label: "Lihat semua WO", hint: "Semua akun kecuali GM, Direksi, dan akun khusus Marketing sudah bisa membuat WO" },
   { key: "canEngineer", label: "Engineering", hint: "Terima WO, pakai stok, MR, RAB, SPK, BAPP" },
   { key: "canView", label: "Lihat progres", hint: "Misalnya GM dan direksi" },
 ];
@@ -114,7 +114,7 @@ export function EngineeringAccessSettings({
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 className="text-xl font-semibold text-slate-900">Hak akses Engineering</h2>
-      <p className="mt-1 text-base text-slate-600">Semua akun kecuali GM dan Direksi sudah bisa membuat WO dan melihat WO buatannya sendiri. Di sini Anda mengatur siapa yang boleh melihat semua WO, mengerjakan langkah Engineering, atau hanya melihat progres.</p>
+      <p className="mt-1 text-base text-slate-600">Semua akun kecuali GM, Direksi, dan akun khusus Marketing sudah bisa membuat WO dan melihat WO buatannya sendiri. Di sini Anda mengatur siapa yang boleh melihat semua WO, mengerjakan langkah Engineering, atau hanya melihat progres.</p>
       <div className="mt-4 overflow-x-auto">
         <table className="w-full min-w-[640px] text-left text-base">
           <thead>

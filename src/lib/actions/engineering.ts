@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessSettings, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -647,7 +647,7 @@ export async function setEngUserAccess(input: {
 }): Promise<EngActionResult> {
   const { me, denied } = await requireMutableUser();
   if (denied) return denied;
-  if (me.role !== "admin") return { ok: false, error: "Hanya admin yang bisa mengatur hak akses." };
+  if (me.role !== "admin" || !canAccessSettings(me.username)) return { ok: false, error: "Hanya admin yang bisa mengatur hak akses." };
   const supabase = await createClient();
   const { error } = await supabase.rpc("eng_set_user_access", {
     p_username: input.username,
