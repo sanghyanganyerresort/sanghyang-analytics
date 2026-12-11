@@ -374,7 +374,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect((devitaTabs.props.stores as Array<{ id: string }>).map((s) => s.id)).toEqual(["eng", "laundry"]);
     // Pastikan syncStates lintas gudang (main, bev, dml) tidak bocor ke payload klien devita
     expect((devitaTabs.props.states as Array<{ source: string }>).map((s) => s.source)).toEqual(["hk", "eng"]);
-    expect(findElements(devitaTree, (el) => el.type === SyncButton)).toHaveLength(0);
+    // Tombol Tarik Data Sekarang terbuka untuk semua akun Daily Inventory (pemilik, 11 Des 2026).
+    expect(findElements(devitaTree, (el) => el.type === SyncButton)).toHaveLength(1);
 
     // Render SheetsDashboardTabs untuk devita: hanya HK Housekeeping & Engineering yang muncul di DOM
     hookState.slots = [];
@@ -411,7 +412,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
       expect(tabs.props.canEdit, nonEditor).toBe(false);
       expect(tabs.props.allowDml, nonEditor).toBe(true);
-      expect(findElements(tree, (el) => el.type === SyncButton), nonEditor).toHaveLength(0);
+      expect(findElements(tree, (el) => el.type === SyncButton), nonEditor).toHaveLength(1);
     }
 
     // Fail-closed saat username kosong: tidak boleh jatuh balik ke semua tab
@@ -1405,10 +1406,12 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     // Halaman tidak membaca audit malam sendiri lagi; CHECK COGS memuatnya lewat aksi server yang menyaring gudang.
     expect(mockPosAudit.getVhpInventoryAuditAlerts).not.toHaveBeenCalled();
   });
-  it("menampilkan hanya gudang akun departemen, tanpa Master Barang, OUT Kasir, dan DML, tetapi tetap dengan Buat WO", async () => {
+  it("menampilkan hanya gudang akun departemen, tanpa Master Barang, OUT Kasir, dan DML, tetapi tetap dengan Buat WO dan Tarik Data Sekarang", async () => {
     for (const [username, stores] of [
       ["gita", ["kitchen"]],
       ["rahadika", ["sg_food", "sg_bev"]],
+      ["ajo", ["sg_bev"]],
+      ["ridwan", ["sg_food"]],
       ["fela", ["souvenir", "sport", "sales"]],
       ["farhan", ["eng"]],
     ] as const) {
@@ -1426,7 +1429,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         expect(tabs.props.checkCogsStockDifferencesOnly, username).toBe(true);
         expect(tabs.props.canEdit, username).toBe(false);
         expect(tabs.props.canRequestWo, username).toBe(true);
-        expect(findElements(tree, (el) => el.type === SyncButton), username).toHaveLength(0);
+        expect(findElements(tree, (el) => el.type === SyncButton), username).toHaveLength(1);
       }
     }
   });

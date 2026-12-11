@@ -135,7 +135,7 @@ Aturan mengisi sheet DML:
 
 Cara data sheet masuk ke aplikasi:
 - Otomatis setiap Senin pukul 01.00 WIB. Tarikan harian sudah disiapkan tetapi ditahan pemilik (P10 GS-4).
-- Kapan saja: buka menu "Data Google Sheets", lalu klik "Tarik Data Sekarang" (sekitar 20 detik).
+- Kapan saja: buka menu "Data Google Sheets", lalu klik "Tarik Data Sekarang" (sekitar 20 detik). Sejak 11 Des 2026 tombol ini ada di semua akun yang membuka Daily Inventory, kecuali GM dan Direksi. Bila dua akun menekan bersamaan, tekanan kedua masuk antrean ("Menunggu antrean…") dan otomatis ditarik setelah tarikan pertama selesai.
 - Waktu tarikan terakhir terlihat di halaman itu.
 
 ## 8. Data Marketing

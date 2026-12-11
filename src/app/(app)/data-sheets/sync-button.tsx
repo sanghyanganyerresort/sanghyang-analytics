@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
-import { syncSheetsNow } from "@/lib/actions/sheets";
+import { dataPullQueueStatus, syncSheetsNow } from "@/lib/actions/sheets";
 import type { SourceSyncResult } from "@/lib/sheets/sync";
 import { cn } from "@/lib/utils";
 
@@ -16,6 +16,18 @@ const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
 
 const POLL_INTERVAL_MS = 4000;
 const MAX_POLL_TICKS = 45;
+/** Kunci tarikan dianggap macet sesudah 240 detik (0122), jadi menunggu sedikit lebih lama dari itu sudah cukup. */
+const MAX_QUEUE_TICKS = 75;
+
+/**
+ * Langkah berikut bagi akun yang mengantre: tunggu selama tarikan lain berjalan; bila kunci sudah lepas dan antrean
+ * sudah dilayani tarikan itu, muat ulang; bila kunci lepas tetapi antrean masih tercatat (tarikan lain gagal atau
+ * batas putarannya habis), tekan ulang sendiri.
+ */
+export function nextQueueStep(status: { running: boolean; pending: boolean }): "wait" | "served" | "retry" {
+  if (status.running) return "wait";
+  return status.pending ? "retry" : "served";
+}
 
 export interface VhpSyncPollEvaluation {
   done: boolean;
@@ -75,13 +87,16 @@ export function SyncButton() {
   const [results, setResults] = useState<SourceSyncResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [vhpPolling, setVhpPolling] = useState(false);
+  const [queuedBehind, setQueuedBehind] = useState<string | null | false>(false);
+  const waiting = queuedBehind !== false;
+  const [notice, setNotice] = useState<string | null>(null);
   const [pollContext, setPollContext] = useState<{
     baselineSyncAt: string | null;
     beforeRunId: number | null;
     activeRunId: number | null;
   }>({ baselineSyncAt: null, beforeRunId: null, activeRunId: null });
   const wrapRef = useRef<HTMLDivElement>(null);
-  const hasPopover = Boolean(error || results);
+  const hasPopover = Boolean(error || results || waiting || notice);
 
   useEffect(() => {
     if (!hasPopover) return;
@@ -89,6 +104,7 @@ export function SyncButton() {
       if (e.key === "Escape") {
         setResults(null);
         setError(null);
+        setNotice(null);
         setVhpPolling(false);
       }
     }
@@ -96,6 +112,7 @@ export function SyncButton() {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setResults(null);
         setError(null);
+        setNotice(null);
         setVhpPolling(false);
       }
     }
@@ -186,13 +203,65 @@ export function SyncButton() {
     };
   }, [vhpPolling, pollContext, router]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  /** Menunggu tarikan akun lain selesai, lalu memuat ulang atau menekan ulang sendiri (lihat nextQueueStep). */
+  async function waitInQueue(runningBy: string | null) {
+    setQueuedBehind(runningBy);
+    for (let tick = 0; tick < MAX_QUEUE_TICKS; tick += 1) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+      if (!mountedRef.current) return;
+      let res: Awaited<ReturnType<typeof dataPullQueueStatus>>;
+      try {
+        res = await dataPullQueueStatus();
+      } catch {
+        continue;
+      }
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        setQueuedBehind(false);
+        setError(res.error);
+        return;
+      }
+      const step = nextQueueStep(res.status);
+      if (step === "wait") {
+        if (res.status.runningBy) setQueuedBehind(res.status.runningBy);
+        continue;
+      }
+      setQueuedBehind(false);
+      if (step === "served") {
+        setNotice("Tarikan dari akun lain sudah ikut menarik data untuk Anda. Halaman dimuat ulang dengan data terbaru.");
+        router.refresh();
+      } else {
+        runPull();
+      }
+      return;
+    }
+    setQueuedBehind(false);
+    setError("Antrean terlalu lama. Muat ulang halaman, lalu tekan Tarik Data Sekarang lagi.");
+  }
+
   function onClick() {
+    runPull();
+  }
+
+  function runPull() {
     setError(null);
+    setNotice(null);
     setVhpPolling(false);
     startTransition(async () => {
       try {
         const res = await syncSheetsNow();
-        if (res.ok) {
+        if (res.ok && res.queued) {
+          setResults(null);
+          void waitInQueue(res.runningBy);
+        } else if (res.ok) {
           setError(null);
           setResults(res.results);
           const bgActive = res.vhpSync?.state === "queued" || res.vhpSync?.state === "in_progress";
@@ -222,36 +291,54 @@ export function SyncButton() {
       <button
         type="button"
         onClick={onClick}
-        disabled={pending || vhpPolling}
+        disabled={pending || vhpPolling || waiting}
         className="inline-flex min-h-11 items-center gap-2 rounded-full bg-navy-700 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
       >
-        <RefreshCw className={cn("h-4 w-4", (pending || vhpPolling) && "animate-spin")} aria-hidden />
+        <RefreshCw className={cn("h-4 w-4", (pending || vhpPolling || waiting) && "animate-spin")} aria-hidden />
         <span className="hidden sm:inline">
-          {pending ? "Menarik data… (±20 detik)" : vhpPolling ? "Menarik VHP Cloud…" : "Tarik Data Sekarang"}
+          {pending
+            ? "Menarik data… (±20 detik)"
+            : waiting
+              ? "Menunggu antrean…"
+              : vhpPolling
+                ? "Menarik VHP Cloud…"
+                : "Tarik Data Sekarang"}
         </span>
-        <span className="sr-only sm:hidden">{pending || vhpPolling ? "Menarik data" : "Tarik Data Sekarang"}</span>
+        <span className="sr-only sm:hidden">
+          {pending || vhpPolling ? "Menarik data" : waiting ? "Menunggu antrean" : "Tarik Data Sekarang"}
+        </span>
       </button>
       {/* Results open under the button so the top bar keeps its height. */}
       <div aria-live="polite">
         {hasPopover && (
           <div className="max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:top-20 max-sm:w-auto sm:absolute sm:right-0 sm:w-[min(92vw,26rem)] z-40 mt-2 max-h-[75vh] max-sm:max-h-[min(75dvh,calc(100dvh-6.5rem))] overflow-y-auto space-y-1 rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-xl">
             {error && <p className="text-rose-700">{error}</p>}
+            {notice && <p className="text-slate-600">{notice}</p>}
+            {waiting && (
+              <p className="text-slate-600">
+                Sedang ada tarikan data{queuedBehind ? ` oleh ${queuedBehind}` : " dari akun lain"}. Permintaan Anda
+                masuk antrean dan ditarik otomatis sesudahnya; halaman ini tidak perlu ditutup.
+              </p>
+            )}
             {results?.map((r) => (
               <p key={r.source} className={r.status === "error" ? "text-rose-700" : "text-slate-600"}>
                 <span className="font-semibold">{r.label}</span>: {STATUS_TEXT[r.status]} · {r.message}
               </p>
             ))}
-            <button
-              type="button"
-              onClick={() => {
-                setResults(null);
-                setError(null);
-                setVhpPolling(false);
-              }}
-              className="mt-2 rounded-lg px-3 py-1.5 text-sm font-semibold text-navy-800 hover:bg-slate-100"
-            >
-              Tutup
-            </button>
+            {!waiting && (
+              <button
+                type="button"
+                onClick={() => {
+                  setResults(null);
+                  setError(null);
+                  setNotice(null);
+                  setVhpPolling(false);
+                }}
+                className="mt-2 rounded-lg px-3 py-1.5 text-sm font-semibold text-navy-800 hover:bg-slate-100"
+              >
+                Tutup
+              </button>
+            )}
           </div>
         )}
       </div>

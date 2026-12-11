@@ -37,9 +37,10 @@ vi.mock("react", async () => {
 
 vi.mock("@/lib/actions/sheets", () => ({
   syncSheetsNow: syncSheetsNowMock,
+  dataPullQueueStatus: vi.fn(),
 }));
 
-import { evaluateVhpSyncPollStatus, SyncButton } from "./sync-button";
+import { evaluateVhpSyncPollStatus, nextQueueStep, SyncButton } from "./sync-button";
 
 function textOf(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -273,5 +274,20 @@ describe("SyncButton popover 11 sumber", () => {
         workflowRun: null,
       }),
     ).toEqual({ done: true, ok: true, conclusion: null });
+  });
+});
+
+describe("nextQueueStep (antrean Tarik Data Sekarang)", () => {
+  it("menunggu selama tarikan akun lain berjalan", () => {
+    expect(nextQueueStep({ running: true, pending: true })).toBe("wait");
+    expect(nextQueueStep({ running: true, pending: false })).toBe("wait");
+  });
+
+  it("selesai bila kunci lepas dan antrean sudah dilayani tarikan lain", () => {
+    expect(nextQueueStep({ running: false, pending: false })).toBe("served");
+  });
+
+  it("menekan ulang sendiri bila kunci lepas tetapi antrean belum terlayani", () => {
+    expect(nextQueueStep({ running: false, pending: true })).toBe("retry");
   });
 });

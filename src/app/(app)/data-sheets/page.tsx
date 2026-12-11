@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { AlertTriangle, CheckCircle2, CircleDashed, XCircle } from "lucide-react";
-import { getUserCapabilities } from "@/lib/auth/capabilities";
+import { canPullDataSheets, getUserCapabilities } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
@@ -555,7 +555,7 @@ export default async function DataSheetsPage({
     <div className="w-full space-y-4">
       <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
       <TopBarActions>
-        {!dataSheetsOnly && !readOnly && canEdit && <SyncButton />}
+        {canPullDataSheets(me.username) && <SyncButton />}
       </TopBarActions>
 
       {/* A sheet that cannot be pulled (no ID, or the last pull failed) is the only status worth a card. */}

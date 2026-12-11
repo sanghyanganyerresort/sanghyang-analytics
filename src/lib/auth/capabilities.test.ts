@@ -11,6 +11,7 @@ import {
   canEditDataSheets,
   canExportMarkedVhpReport,
   canRequestWorkOrder,
+  canPullDataSheets,
   canMutateAppData,
   canViewForecast,
   defaultHomePathForUser,
@@ -648,6 +649,8 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     gita: ["kitchen"],
     dian: ["kitchen"],
     rahadika: ["sg_food", "sg_bev"],
+    ajo: ["sg_bev"],
+    ridwan: ["sg_food"],
     supomo: ["bar"],
     vino: ["dbc"],
     fadli: ["dbc"],
@@ -812,5 +815,24 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     for (const id of ["awi", "trian", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
       expect(canAccessSettings(id), id).toBe(false);
     }
+  });
+});
+
+describe("canPullDataSheets (tombol Tarik Data Sekarang untuk semua akun Daily Inventory)", () => {
+  it("terbuka bagi developer, all in, Engineering, departemen, dan akun tak tercantum", () => {
+    for (const username of ["demon", "farras", "awi", "trian", "farhan", "devita", "gita", "ajo", "ridwan", "fela", "staf_baru"]) {
+      expect(canPullDataSheets(username, {}), username).toBe(true);
+    }
+  });
+
+  it("tertutup bagi akun baca-saja, akun tanpa gudang, dan sesi kosong", () => {
+    for (const username of ["gm", "owner", "direksi", "fadil", "", null]) {
+      expect(canPullDataSheets(username, {}), String(username)).toBe(false);
+    }
+  });
+
+  it("membiarkan akun departemen memeriksa status tarikan lewat /api/data-sheets", () => {
+    expect(isPathAllowedForUser("ajo", "/api/data-sheets/vhp-sync")).toBe(true);
+    expect(isPathAllowedForUser("fadil", "/api/data-sheets/vhp-sync")).toBe(false);
   });
 });

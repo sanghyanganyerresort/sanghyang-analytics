@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -13,20 +13,25 @@ import {
   isReadOnlyUser,
 } from "./capabilities";
 
-// The migration that carries the per-account map into Postgres. A later migration that redefines one of these
-// functions must move this pointer, so the database and STAFF_ACCESS can never drift apart unnoticed.
-const MIGRATION = "supabase/migrations/0121_staff_store_access.sql";
-const sql = readFileSync(join(process.cwd(), MIGRATION), "utf8");
-// Direksi (dashboard only) and the read-only list come from 0120 and are not redefined in 0121.
-const DIREKSI_MIGRATION = "supabase/migrations/0120_direksi_dashboard_only_and_password_escrow.sql";
-const direksiSql = readFileSync(join(process.cwd(), DIREKSI_MIGRATION), "utf8");
+// Every function is checked against its newest definition across all migrations, so a later migration that adds an
+// account (0122 added ajo and ridwan) is what the database really runs and what STAFF_ACCESS must match.
+const MIGRATION_DIR = join(process.cwd(), "supabase/migrations");
+const migrations = readdirSync(MIGRATION_DIR)
+  .filter((f) => /^\d{4}_.*\.sql$/.test(f))
+  .sort()
+  .map((f) => ({ file: f, sql: readFileSync(join(MIGRATION_DIR, f), "utf8") }));
+// The farhan grant lives in 0121 only.
+const sql = readFileSync(join(MIGRATION_DIR, "0121_staff_store_access.sql"), "utf8");
 
 // The env lists override the code defaults; parity is about the defaults, so read them with no env at all.
 const NO_ENV: Record<string, string | undefined> = {};
 
-function functionBody(name: string, source = sql): string {
-  const start = source.indexOf(`create or replace function public.${name}(`);
-  expect(start, `${name} tidak ditemukan`).toBeGreaterThanOrEqual(0);
+function functionBody(name: string): string {
+  const marker = `create or replace function public.${name}(`;
+  const latest = [...migrations].reverse().find((m) => m.sql.includes(marker));
+  expect(latest, `${name} tidak ditemukan`).toBeDefined();
+  const source = latest!.sql;
+  const start = source.lastIndexOf(marker);
   const end = source.indexOf("$$;", start);
   expect(end, `${name} tidak ditutup dengan $$;`).toBeGreaterThan(start);
   return source.slice(start, end);
@@ -40,7 +45,7 @@ function sorted(values: Iterable<string>): string[] {
   return [...values].sort();
 }
 
-describe("STAFF_ACCESS sama dengan 0121_staff_store_access.sql", () => {
+describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", () => {
   it("memberi setiap akun gudang yang sama di TypeScript dan _can_access_data_sheet_store", () => {
     const body = functionBody("_can_access_data_sheet_store");
     const explicit = new Map<string, string[]>();
@@ -107,11 +112,11 @@ describe("STAFF_ACCESS sama dengan 0121_staff_store_access.sql", () => {
     }
   });
 
-  it("memakai daftar Direksi dan baca-saja yang sama dengan 0120", () => {
-    const dashboardOnly = functionBody("_is_dashboard_only_user", direksiSql).match(/\)\) in \(([^)]*)\)/);
+  it("memakai daftar Direksi dan baca-saja yang sama dengan database", () => {
+    const dashboardOnly = functionBody("_is_dashboard_only_user").match(/\)\) in \(([^)]*)\)/);
     expect(dashboardOnly).not.toBeNull();
     expect(sorted(quotedList(dashboardOnly![1]))).toEqual(sorted([...STAFF_ACCESS.keys()].filter((u) => isDashboardOnlyUser(u, NO_ENV))));
-    const readOnly = functionBody("_is_readonly_user", direksiSql).match(/\)\) in \(([^)]*)\)/);
+    const readOnly = functionBody("_is_readonly_user").match(/\)\) in \(([^)]*)\)/);
     expect(readOnly).not.toBeNull();
     expect(sorted(quotedList(readOnly![1]))).toEqual(sorted([...STAFF_ACCESS.keys()].filter((u) => isReadOnlyUser(u, NO_ENV))));
   });

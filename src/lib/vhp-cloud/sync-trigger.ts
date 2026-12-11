@@ -315,7 +315,11 @@ export async function triggerVhpCloudSyncForDataSheets(
 
   try {
     const latestRun = await getLatestVhpWorkflowRun({ env, fetchImpl });
-    if (latestRun && latestRun.status !== "completed") {
+    // A run that is already executing may have read VHP before this press, so a new run is dispatched and GitHub holds
+    // it behind the running one (`concurrency: vhp-cloud-stream`, cancel-in-progress false). A run that is still
+    // waiting to start will read the latest data anyway, so the press simply joins it.
+    const runningRun = latestRun?.status === "in_progress" ? latestRun : null;
+    if (latestRun && latestRun.status !== "completed" && !runningRun) {
       return {
         result: {
           source: "vhp_cloud",
@@ -402,7 +406,9 @@ export async function triggerVhpCloudSyncForDataSheets(
         source: "vhp_cloud",
         label,
         status: "changed",
-        message: "Penarikan VHP Cloud dimulai di latar (±30–60 detik); stok akan diperbarui otomatis.",
+        message: runningRun
+          ? "Penarikan VHP Cloud lain sedang berjalan; permintaan ini masuk antrean dan otomatis jalan sesudahnya."
+          : "Penarikan VHP Cloud dimulai di latar (±30–60 detik); stok akan diperbarui otomatis.",
       },
       vhpSync: {
         state: "queued",

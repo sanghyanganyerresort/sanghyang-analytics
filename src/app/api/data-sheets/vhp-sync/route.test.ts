@@ -44,12 +44,12 @@ describe("GET /api/data-sheets/vhp-sync RBAC & status", () => {
     process.env.SHEETS_PROPERTY_ID = "prop-1";
   });
 
-  it("menolak unauthenticated (401) dan devita/staf_baru/fadil/gm/owner/direksi (403)", async () => {
+  it("menolak unauthenticated (401) dan akun tanpa tombol Tarik Data: fadil/gm/owner/direksi (403)", async () => {
     mocks.currentUser.mockResolvedValueOnce(null);
     const r401 = await GET(new NextRequest("http://127.0.0.1:3001/api/data-sheets/vhp-sync"));
     expect(r401.status).toBe(401);
 
-    for (const denied of ["devita", "staf_baru", "fadil", "gm", "owner", "direksi"]) {
+    for (const denied of ["fadil", "gm", "owner", "direksi"]) {
       mocks.currentUser.mockResolvedValueOnce({
         id: `u-${denied}`,
         role: denied === "gm" || denied === "owner" ? "manager" : "staff",
@@ -62,7 +62,7 @@ describe("GET /api/data-sheets/vhp-sync RBAC & status", () => {
     expect(mocks.getVhpCloudSyncOverview).not.toHaveBeenCalled();
   });
 
-  it("mengembalikan status VHP overview + workflow run untuk trian, demon, dan farras dengan no-store", async () => {
+  it("mengembalikan status VHP overview + workflow run untuk semua akun Daily Inventory dengan no-store", async () => {
     mocks.getVhpCloudSyncOverview.mockResolvedValue({
       propertyId: "prop-1",
       source: "vhp_cloud_readonly",
@@ -86,7 +86,7 @@ describe("GET /api/data-sheets/vhp-sync RBAC & status", () => {
       htmlUrl: "https://github.com/org/repo/actions/runs/999",
     });
 
-    for (const editor of ["trian", "demon", "farras"]) {
+    for (const editor of ["trian", "demon", "farras", "devita", "ajo", "ridwan", "staf_baru"]) {
       mocks.currentUser.mockResolvedValueOnce({
         id: `u-${editor}`,
         role: editor === "trian" ? "staff" : "admin",

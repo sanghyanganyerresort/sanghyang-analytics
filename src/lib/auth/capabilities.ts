@@ -108,6 +108,8 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["gita", { tier: "department", stores: ["kitchen"] }],
   ["dian", { tier: "department", stores: ["kitchen"] }],
   ["rahadika", { tier: "department", stores: ["sg_food", "sg_bev"] }],
+  ["ajo", { tier: "department", stores: ["sg_bev"] }],
+  ["ridwan", { tier: "department", stores: ["sg_food"], displayName: "Ridwan Yusuf" }],
   ["supomo", { tier: "department", stores: ["bar"] }],
   ["vino", { tier: "department", stores: ["dbc"] }],
   ["fadli", { tier: "department", stores: ["dbc"] }],
@@ -171,6 +173,8 @@ export function formatDisplayUsername(username: string): string {
 // Engineering access from the database. "/pengaturan" is open for changing own password only.
 const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
   "/data-sheets",
+  // Status tombol "Tarik Data Sekarang"; rutenya sendiri memeriksa canPullDataSheets.
+  "/api/data-sheets",
   "/engineering",
   "/cetak/engineering",
   "/pengaturan",
@@ -450,6 +454,18 @@ export function canEditDataSheets(
   env?: Record<string, string | undefined>,
 ): boolean {
   return getUserCapabilities(identifier, env).canEditDataSheets;
+}
+
+/**
+ * Tombol "Tarik Data Sekarang" di `/data-sheets` (pemilik, 11 Des 2026): setiap akun yang membuka Daily Inventory
+ * dan boleh mengubah data. GM dan Direksi (baca-saja) serta akun tanpa gudang tidak mendapatkannya.
+ */
+export function canPullDataSheets(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const caps = getUserCapabilities(identifier, env);
+  return caps.canMutate && caps.canAccessDailyInventory;
 }
 
 export function allowedDataSheetTabsForUser(

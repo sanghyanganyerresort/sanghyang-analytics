@@ -1,6 +1,6 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse, type NextRequest } from "next/server";
-import { canEditDataSheets, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canPullDataSheets } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -12,14 +12,14 @@ const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
 
 /**
  * Status sinkronisasi VHP Cloud untuk tombol "Tarik Data Sekarang" pada /data-sheets.
- * Hanya dapat diakses oleh editor penuh Data Sheets (trian, demon, farras).
+ * Terbuka bagi akun yang boleh menekan tombol itu (`canPullDataSheets`).
  */
 export async function GET(request?: NextRequest) {
   const me = await currentUser();
   if (!me?.propertyId || !me.username?.trim()) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401, headers: NO_STORE_HEADERS });
   }
-  if (isReadOnlyUser(me.username) || isDataSheetsOnlyUser(me.username) || !canEditDataSheets(me.username)) {
+  if (!canPullDataSheets(me.username)) {
     return NextResponse.json(
       { ok: false, error: "Anda tidak memiliki izin untuk memantau sinkronisasi VHP Cloud." },
       { status: 403, headers: NO_STORE_HEADERS },

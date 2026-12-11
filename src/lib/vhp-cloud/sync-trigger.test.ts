@@ -72,52 +72,71 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     });
   });
 
-  it("melaporkan status sedang berjalan tanpa error bila workflow VHP Cloud masih queued/in_progress", async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          workflow_runs: [
-            {
-              id: 200,
-              status: "in_progress",
-              conclusion: null,
-              event: "workflow_dispatch",
-              created_at: "2026-12-10T05:59:00Z",
-              updated_at: "2026-12-10T05:59:30Z",
-              html_url: "https://github.com/org/repo/actions/runs/200",
-            },
-          ],
-        }),
-        { status: 200 },
-      ),
+  function runsFetch(status: string) {
+    return vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Response(null, { status: 204 })
+        : new Response(
+            JSON.stringify({
+              workflow_runs: [
+                {
+                  id: 200,
+                  status,
+                  conclusion: null,
+                  event: "workflow_dispatch",
+                  created_at: "2026-12-10T05:59:00Z",
+                  updated_at: "2026-12-10T05:59:30Z",
+                  html_url: "https://github.com/org/repo/actions/runs/200",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
     );
+  }
 
-    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
-      env: {
-        VERCEL: "1",
-        GITHUB_DISPATCH_TOKEN: "ghp_test_token_1234567890",
-        GITHUB_REPO: "sanghyanganyerresort/sanghyang-analytics",
-      },
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      getOverview: async () => ({
-        propertyId: "prop-1",
-        source: "vhp_cloud_readonly",
-        status: "ok",
-        version: 12,
-        businessDate: "2026-12-10",
-        periodStart: "2026-12-01",
-        periodEnd: "2026-12-09",
-        lastSyncedAt: "2026-12-10T04:01:00Z",
-        lastChangedAt: null,
-        error: null,
-        streams: {},
-      }),
-      now: () => new Date("2026-12-10T06:00:00Z"),
-    });
+  const productionDeps = (fetchMock: ReturnType<typeof runsFetch>) => ({
+    env: {
+      VERCEL: "1",
+      GITHUB_DISPATCH_TOKEN: "ghp_test_token_1234567890",
+      GITHUB_REPO: "sanghyanganyerresort/sanghyang-analytics",
+    },
+    fetchImpl: fetchMock as unknown as typeof fetch,
+    getOverview: async () => ({
+      propertyId: "prop-1",
+      source: "vhp_cloud_readonly" as const,
+      status: "ok" as const,
+      version: 12,
+      businessDate: "2026-12-10",
+      periodStart: "2026-12-01",
+      periodEnd: "2026-12-09",
+      lastSyncedAt: "2026-12-10T04:01:00Z",
+      lastChangedAt: null,
+      error: null,
+      streams: {},
+    }),
+    now: () => new Date("2026-12-10T06:00:00Z"),
+  });
+
+  it("ikut menunggu run VHP Cloud yang masih antre belum mulai, tanpa memicu run baru", async () => {
+    const fetchMock = runsFetch("queued");
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", productionDeps(fetchMock));
 
     expect(out.result.status).toBe("unchanged");
-    expect(out.vhpSync.state).toBe("in_progress");
+    expect(out.vhpSync).toMatchObject({ state: "queued", runId: 200 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("mengantrekan run VHP Cloud baru di belakang run yang sedang berjalan", async () => {
+    const fetchMock = runsFetch("in_progress");
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", productionDeps(fetchMock));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1]?.method).toBe("POST");
+    expect(out.result.status).toBe("changed");
+    expect(out.result.message).toMatch(/masuk antrean/);
+    // The poller waits past run 200 for the newly dispatched run.
+    expect(out.vhpSync).toMatchObject({ state: "queued", beforeRunId: 200 });
   });
 
   it("menjalankan sinkronisasi worker lokal non-blocking saat mode lokal terkonfigurasi dan gagal jujur saat error", async () => {

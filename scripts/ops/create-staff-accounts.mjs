@@ -39,6 +39,8 @@ export const STAFF_USERNAMES = Object.freeze([
   "gita",
   "dian",
   "rahadika",
+  "ajo",
+  "ridwan",
   "supomo",
   "vino",
   "fadli",
