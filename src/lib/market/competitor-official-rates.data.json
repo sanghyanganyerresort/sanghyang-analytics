@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-10T17:12:13.961Z",
+  "observedAt": "2026-12-11T17:09:02.837Z",
   "checkInWeekday": "2026-12-15",
   "checkInWeekend": "2026-12-12",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-11 00:09 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-12 00:07 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -29,12 +29,12 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 1400000,
+            "price": 1000000,
             "breakfastIncluded": true,
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": 4,
+            "roomsLeft": 1,
             "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
@@ -57,12 +57,12 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 1600000,
+            "price": 1100000,
             "breakfastIncluded": true,
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": 4,
+            "roomsLeft": 1,
             "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
@@ -85,13 +85,13 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 2000000,
-            "breakfastIncluded": true,
-            "ratePlan": "ROOM BREAKFAST",
-            "ratePlanId": "17847",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
             "mealPlanCode": null,
-            "roomsLeft": 4,
-            "unavailableReason": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar tidak tampil di engine untuk check-in 2026-12-12",
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
         },
@@ -113,12 +113,12 @@
           "weekend": {
             "checkIn": "2026-12-12",
             "checkOut": "2026-12-13",
-            "price": 2200000,
+            "price": 1550000,
             "breakfastIncluded": true,
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": 4,
+            "roomsLeft": 1,
             "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
@@ -156,7 +156,7 @@
             "ratePlan": "Room Only",
             "ratePlanId": "ROO",
             "mealPlanCode": null,
-            "roomsLeft": 3,
+            "roomsLeft": 2,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-12&checkout=2026-12-13&adults=2"
           }
@@ -184,7 +184,7 @@
             "ratePlan": "Exclusive Weekend Offer",
             "ratePlanId": "ISQ903BAR",
             "mealPlanCode": null,
-            "roomsLeft": 3,
+            "roomsLeft": 2,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-12&checkout=2026-12-13&adults=2"
           }
@@ -324,7 +324,7 @@
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 5,
+            "roomsLeft": 4,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-15&checkout=2026-12-16&adults=2"
           },
@@ -352,7 +352,7 @@
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 2,
+            "roomsLeft": 1,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-15&checkout=2026-12-16&adults=2"
           },
