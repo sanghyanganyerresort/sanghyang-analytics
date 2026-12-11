@@ -1,6 +1,6 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse, type NextRequest } from "next/server";
-import { isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { timingSafeSecretMatch } from "@/lib/auth/cron-secret";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
     if (!me?.propertyId) {
       return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401, headers: NO_STORE_HEADERS });
     }
-    if (!me.username?.trim() || isDataSheetsOnlyUser(me.username)) {
+    if (!me.username?.trim() || isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
       return NextResponse.json(
         { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." },
         { status: 403, headers: NO_STORE_HEADERS },

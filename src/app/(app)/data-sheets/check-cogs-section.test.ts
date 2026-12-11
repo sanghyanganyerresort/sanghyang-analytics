@@ -584,4 +584,16 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
     expect(failedText).not.toContain("Tidak ada selisih dengan VHP.");
     expect(actionMocks.getVhpPosDailyAuditAction).not.toHaveBeenCalled();
   });
+
+  it("mode khusus Daily Inventory menampilkan pesan skema belum siap saat schemaReady=false (bukan pesan kosong palsu)", async () => {
+    actionMocks.getVhpInventoryAuditAlertsAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: false, periodMonth: "2026-12-01", alerts: [] },
+    });
+
+    const text = textOf(await renderStockDifferencesOnly());
+    expect(text).toContain("belum terpasang di database");
+    expect(text).not.toContain("Tidak ada selisih dengan VHP.");
+    expect(actionMocks.getVhpPosDailyAuditAction).not.toHaveBeenCalled();
+  });
 });

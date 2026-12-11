@@ -1465,3 +1465,16 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   2. Verifikasi `rls_on = true`, `anon`/`authenticated` `SELECT = false`, `service_role` `SELECT = true` pada kelima tabel `vhp_report_*`.
   3. Commit dan push perubahan kode (tanpa `.docx` dan tanpa berkas PDF lokal), pastikan deploy Vercel berstatus `READY` (termasuk dependensi `pdf-lib`).
   4. Picu 1x `workflow_dispatch` pada `.github/workflows/vhp-cloud-stream.yml` dengan `streams = report-archive`, `date_from = 2026-11-01`, `date_to =` (kosong = Night Audit terakhir) untuk mengisi arsip awal Nov–Des 2026 di produksi (otomatis terpecah sub-chunk <= 10 hari agar setiap POST tetap di bawah batas Vercel 4,5 MB). Jadwal harian selanjutnya otomatis menarik jendela bergulir 3 hari terakhir + GL Neraca & master snapshot.
+
+---
+
+## Tambahan 11 Des 2026: Pembatasan Penuh Direksi, Mode Baca-Saja GM Daily Inventory, Pembersihan Akun Duplikat Demon, dan Escrow Sandi Terenkripsi (`0120_direksi_dashboard_only_and_password_escrow.sql`)
+
+> [!IMPORTANT]
+> **Status 11 Des 2026: Diterapkan atomik & terverifikasi pada PostgreSQL lokal (`127.0.0.1:55432`) dan Supabase produksi (`fckrcmjcnfzqmyhdstwm`)** (`version = '20261211000200'`, `name = '0120_direksi_dashboard_only_and_password_escrow'`, mengikuti `0119_eng_wo_all_accounts`).
+
+- **Perubahan skema & akun produksi**:
+  1. Akun duplikat `demon@sanghyang-analytics.local` (`bec4669f-dd56-43f4-8ab1-f7294ea7cc99`, 0 referensi FK) telah dihapus dari Supabase Auth produksi (tersisa 8 akun aktif dengan satu `demon@gmail.com`).
+  2. Variabel lingkungan `PASSWORD_ESCROW_KEY` (64-char hex, tipe `sensitive`) telah dipasang di Vercel (`production` dan `preview`).
+  3. Migrasi `0120_direksi_dashboard_only_and_password_escrow.sql` menambahkan `_is_dashboard_only_user(text)`, menutup baca/tulis Direksi (`owner`/`direksi`) pada seluruh tabel Daily Inventory (`sheet_*`), Engineering (`_eng_access`, `eng_user_access`, `eng_jobs_read_own_wo`, `eng_job_events_read_own_wo`), 6 tabel Marketing, 7 tabel katalog/audit VHP, dan `vhp_cloud_sync_state` (menjaga `weekly_*` dan `vhp_pnl_*` untuk Dashboard `/`), menambahkan guard `FORBIDDEN_READONLY` (`42501`) pada 3 RPC DML (`upsert_web_dml_line`, `delete_web_dml_line`, `delete_web_dml_sheet`) plus trigger `trg_block_readonly_write` pada `sheet_hk_deleted_items`, `sheet_sync_state`, `vhp_cloud_sync_state`, serta membuat tabel privat `public.user_password_escrow` (`ENABLE` + `FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM public, anon, authenticated`, hanya `service_role`).
+  4. Verifikasi produksi mengonfirmasi `rls_on=t`, `force_rls=t`, `anon_sel=f`, `auth_sel=f`, `auth_ins=f`, `svc_sel=t`, `svc_ins=t`, `policy_count=0`, `eng_user_access` `owner`/`direksi` = `(f,f,f)`, `gm` = `(f,f,t)`, dan `devita` = `(t,t,t)`.

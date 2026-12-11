@@ -1,6 +1,6 @@
 import "server-only";
 
-import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getHkItems, getStoreWebMeta } from "@/lib/sheets/queries";
@@ -238,10 +238,14 @@ async function withJobColumns<R extends { error: { code?: string | null; message
 /**
  * Hak Engineering akun yang sedang masuk. Buat WO terbuka untuk setiap akun non-baca-saja yang punya properti (pemilik,
  * 10 Des 2026; sama dengan `_eng_access('create_wo')` di 0119). Admin selalu bisa melihat, tetapi langkah Engineering
- * mengikuti centang di Pengaturan seperti akun lain (pemilik, 7 Des 2026). Akun baca-saja selalu canView saja.
+ * mengikuti centang di Pengaturan seperti akun lain (pemilik, 7 Des 2026). Akun khusus Dashboard (Direksi) tidak
+ * memiliki akses Engineering; akun baca-saja operasional (GM) mendapat `canView` saja.
  */
 export async function getEngAccess(user: { username: string; role: string; propertyId: string | null }): Promise<EngAccess> {
   const normalizedUsername = user.username.trim().toLowerCase();
+  if (isDashboardOnlyUser(normalizedUsername)) {
+    return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
+  }
   const readOnly = isReadOnlyUser(normalizedUsername);
   const isAdmin = !readOnly && user.role === "admin";
   const none = { canCreateWo: false, canEngineer: false, canView: false };

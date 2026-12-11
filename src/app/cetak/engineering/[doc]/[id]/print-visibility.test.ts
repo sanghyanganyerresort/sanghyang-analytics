@@ -1,18 +1,21 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ReactElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { EngJobDetail } from "@/lib/engineering/queries";
+import { BappForm } from "@/app/(app)/engineering/[id]/job-actions";
 
 const runtime = vi.hoisted(() => ({ detail: null as unknown }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: () => {}, push: () => {} }),
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
 }));
+vi.mock("@/lib/actions/engineering", () => new Proxy({}, { get: () => async () => ({ ok: true }) }));
 vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => ({ id: "u-1", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" }),
 }));
@@ -128,5 +131,81 @@ describe("cetak dokumen Engineering", () => {
     expect(html).toContain("Tujuh Ratus Tiga Puluh Lima Ribu Rupiah");
     // Barang hotel bernomor lanjutan sesudah baris SPK.
     expect(html).toMatch(/<td[^>]*>2<\/td><td[^>]*>Freon R32/);
+  });
+
+  it("cetak WO menolak bypass URL langsung bila status WO masih masuk, dan mengizinkan setelah diterima", async () => {
+    const JOB_ID = "11111111-1111-4111-8111-111111111111";
+    const baseDetail = {
+      job: {
+        id: JOB_ID,
+        kind: "wo",
+        status: "masuk",
+        number: "WO/2026/12/0031",
+        job_date: "2026-12-11",
+        due_date: "2026-12-14",
+        created_at: "2026-12-11T03:00:00Z",
+        received_at: null,
+        department: "ROOM",
+        department_other: null,
+        location: "Kamar 101",
+        title: "AC bocor",
+        details: null,
+        classification: "normal",
+        requested_by: "awi",
+      },
+      events: [],
+      rabLines: [],
+      woLines: [],
+      mrs: [],
+      spk: null,
+      spks: [],
+      bapp: null,
+      stockUsage: [],
+    } as unknown as EngJobDetail;
+
+    runtime.detail = baseDetail;
+    await expect(
+      PrintEngineeringDoc({ params: Promise.resolve({ doc: "wo", id: JOB_ID }), searchParams: Promise.resolve({}) }),
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+
+    runtime.detail = {
+      ...baseDetail,
+      job: { ...baseDetail.job, status: "diterima", received_at: "2026-12-11T04:00:00Z" },
+    } as unknown as EngJobDetail;
+    const tree = await PrintEngineeringDoc({ params: Promise.resolve({ doc: "wo", id: JOB_ID }), searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(tree as ReactElement);
+    expect(html).toContain("WORK ORDER");
+    expect(html).toContain("WO/2026/12/0031");
+  });
+
+  it("BappForm tidak menampilkan Dibayarkan ke vendor Rp 0 atau Nol Rupiah saat nilai SPK Rp 0 dan hanya ada barang hotel", () => {
+    const JOB_ID = "11111111-1111-4111-8111-111111111111";
+    const html = renderToStaticMarkup(
+      createElement(BappForm, {
+        job: { id: JOB_ID, version: 4, kind: "wo", status: "dikerjakan", jobDate: "2026-12-10", title: "Pasang pipa", location: "Kamar 105", hasSpk: true },
+        prep: {
+          hasSpk: true,
+          spkNumbers: ["SPK/2026/12/0009"],
+          spkDate: "2026-12-10",
+          latestMrDate: null,
+          workTitle: "Pasang pipa",
+          workerName: "CV Uji",
+          spkLines: [{ scope: "Garansi jasa", quantity: 1, unit: "Ls", unitPrice: 0 }],
+          suggestedLines: [],
+          materialLines: [{ key: "stock:4400001", scope: "Kabel", quantity: 2, unit: "Mtr", unitPrice: 25000 }],
+          signers: { maker_name: null, maker_title: null, checker_name: null, checker_title: null, manager_name: null, manager_title: null },
+          departmentLabel: "Room",
+        },
+        today: "2026-12-11",
+        username: "devita",
+        pending: false,
+        onSubmit: () => {},
+      }),
+    );
+    expect(html).not.toContain("Dibayarkan ke vendor");
+    expect(html).not.toContain("Nol Rupiah");
+    expect(html).not.toContain("PPh 23 (2%)");
+    expect(html).toContain("Biaya barang dari hotel (tidak dibayar ke vendor)");
+    expect(html).toMatch(/Total biaya pekerjaan<\/dt><dd[^>]*>Rp 50\.000/);
   });
 });

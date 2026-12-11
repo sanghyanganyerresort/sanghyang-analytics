@@ -1,9 +1,9 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { CheckCircle2, Plus } from "lucide-react";
 import { SetupNeeded } from "@/components/setup-needed";
 import { PillLink } from "@/components/skeuo/ui";
-import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { formatDateTimeWIB, todayISO } from "@/lib/format-date";
@@ -19,6 +19,7 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
+  if (isDashboardOnlyUser(me.username)) redirect("/");
   if (isReadOnlyUser(me.username)) notFound();
   const access = await getEngAccess(me);
   if (!access.schemaReady) {

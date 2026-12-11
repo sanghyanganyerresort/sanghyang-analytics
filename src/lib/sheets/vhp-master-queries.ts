@@ -573,8 +573,19 @@ export const getReceivingHistorySummary = cache(
     },
   ): Promise<ReceivingHistorySummaryResult> => {
     const allowedSorted = [...new Set(params.allowedStores)].sort();
-    const effectiveStores = params.storeFilter ? [params.storeFilter] : allowedSorted;
     const allowedSet = new Set(allowedSorted);
+    if (params.storeFilter && !allowedSet.has(params.storeFilter)) {
+      return {
+        schemaReady: true,
+        dateFrom: params.dateFrom,
+        dateTo: params.dateTo,
+        allowedStores: allowedSorted,
+        counts: { vhpInCount: 0, manualInCount: 0, transferCount: 0 },
+        receivings: [],
+        transfers: [],
+      };
+    }
+    const effectiveStores = params.storeFilter ? [params.storeFilter] : allowedSorted;
 
     if (effectiveStores.length === 0) {
       return {
@@ -726,33 +737,37 @@ export const getReceivingHistorySummary = cache(
             .order("id", { ascending: true })
             .range(0, PAGE - 1);
 
-          if (!firstItems.error && firstItems.data) {
-            const allItems = [...firstItems.data];
-            const totalItems = firstItems.count ?? allItems.length;
-            if (allItems.length === PAGE && totalItems > PAGE) {
-              const rest = await Promise.all(
-                Array.from({ length: Math.min(Math.ceil(totalItems / PAGE) - 1, 10) }, (_, i) =>
-                  supabase
-                    .from("sheet_hk_items")
-                    .select("store, period_month, item_code, item_name, unit")
-                    .eq("property_id", propertyId)
-                    .in("store", movStores)
-                    .in("period_month", periodMonths)
-                    .order("id", { ascending: true })
-                    .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
-                ),
-              );
-              for (const r of rest) {
-                if (!r.error && r.data) allItems.push(...r.data);
+          if (firstItems.error) {
+            throw new Error(`Daftar barang stok gagal dibaca: ${firstItems.error.message}`);
+          }
+          const allItems = [...(firstItems.data ?? [])];
+          const totalItems = firstItems.count ?? allItems.length;
+          if (allItems.length === PAGE && totalItems > PAGE) {
+            const rest = await Promise.all(
+              Array.from({ length: Math.min(Math.ceil(totalItems / PAGE) - 1, 10) }, (_, i) =>
+                supabase
+                  .from("sheet_hk_items")
+                  .select("store, period_month, item_code, item_name, unit")
+                  .eq("property_id", propertyId)
+                  .in("store", movStores)
+                  .in("period_month", periodMonths)
+                  .order("id", { ascending: true })
+                  .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+              ),
+            );
+            for (const r of rest) {
+              if (r.error) {
+                throw new Error(`Daftar barang stok gagal dibaca: ${r.error.message}`);
               }
+              if (r.data) allItems.push(...r.data);
             }
-            for (const it of allItems) {
-              const key = `${String(it.store)}|${String(it.period_month).slice(0, 10)}|${String(it.item_code)}`;
-              itemLookup.set(key, {
-                item_name: String(it.item_name),
-                unit: it.unit ? String(it.unit) : null,
-              });
-            }
+          }
+          for (const it of allItems) {
+            const key = `${String(it.store)}|${String(it.period_month).slice(0, 10)}|${String(it.item_code)}`;
+            itemLookup.set(key, {
+              item_name: String(it.item_name),
+              unit: it.unit ? String(it.unit) : null,
+            });
           }
         }
 

@@ -614,7 +614,7 @@ export function SheetsDashboardTabs({
             title={part ? `${store.title} · ${part.label}` : store.title}
             sheetName={store.sheetName}
             splitNote={store.freeTextDestinations ? STORE_SPLIT_NOTE : ""}
-            enableWebInput={!readOnly && Boolean(store.webMeta && todayIso && isWebStockStore(store.id))}
+            enableWebInput={Boolean(store.webMeta && todayIso && isWebStockStore(store.id))}
             webMeta={store.webMeta}
             auditLogs={store.auditLogs}
             todayIso={todayIso}
@@ -638,7 +638,7 @@ export function SheetsDashboardTabs({
           syncedAt={synced("hk")}
           months={hkMonths}
           activeMonth={hkActiveMonth}
-          enableWebInput={!readOnly}
+          enableWebInput
           webMeta={hkWebMeta}
           auditLogs={hkAuditLogs}
           todayIso={todayIso}

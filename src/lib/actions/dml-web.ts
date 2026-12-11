@@ -22,6 +22,7 @@ const READ_ONLY_FORBIDDEN_MESSAGE =
   "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 
 function translateDmlError(message: string): string {
+  if (/FORBIDDEN_READONLY/.test(message)) return READ_ONLY_FORBIDDEN_MESSAGE;
   if (/FORBIDDEN_EDIT_ACCESS/.test(message)) return FORBIDDEN_EDIT_MESSAGE;
   if (/FORBIDDEN_STORE_ACCESS/.test(message)) return FORBIDDEN_DML_MESSAGE;
   if (/DML_LINE_CONFLICT/.test(message)) {

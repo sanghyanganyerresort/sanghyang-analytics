@@ -209,8 +209,19 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
           echo "::add-mask::${auth}"
           git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${auth}"
-          git pull --rebase origin main
-          git push origin HEAD:main
+          pushed=0
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              pushed=1
+              break
+            fi
+            echo "Push tarif kamar ditolak (percobaan ${attempt}/3); rebase ulang dari origin/main..."
+          done
+          if [ "${pushed}" -ne 1 ]; then
+            echo "::error::Gagal push tarif kamar setelah 3 percobaan." >&2
+            exit 1
+          fi
 
       - name: Report official room rate failure
         if: steps.official_rates.outcome == 'failure'

@@ -5,6 +5,7 @@ import {
   canAccessDataSheetStore,
   canEditDataSheets,
   getUserCapabilities,
+  isDashboardOnlyUser,
   isDataSheetsOnlyUser,
   isReadOnlyUser,
 } from "@/lib/auth/capabilities";
@@ -21,6 +22,7 @@ import {
   validateStockPeriodNotLocked,
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
+import { STOCK_DIFFERENCE_CATEGORIES } from "@/lib/sheets/inventory-audit-warnings";
 import {
   getReceivingHistorySummary,
   getVhpInventoryAuditAlerts,
@@ -109,7 +111,7 @@ function invalidateDailyInventoryCaches(propertyId: string) {
   revalidatePath("/knowledge-graph");
 }
 
-/** Mencari Master Barang VHP (terbuka untuk seluruh akun terlogin di properti, termasuk devita & gm/owner). */
+/** Mencari Master Barang VHP (terbuka untuk seluruh akun dengan akses Daily Inventory, termasuk devita & gm; tertutup untuk Direksi). */
 export async function searchVhpMasterItemsAction(input: {
   query?: string;
   mainGroupNo?: number | null;
@@ -120,6 +122,9 @@ export async function searchVhpMasterItemsAction(input: {
   const me = await currentUser();
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (isDashboardOnlyUser(me.username)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
   }
   try {
     const data = await searchVhpMasterItems(me.propertyId, input);
@@ -139,6 +144,9 @@ export async function getVhpMasterGroupsAction(): Promise<
   const me = await currentUser();
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (isDashboardOnlyUser(me.username)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
   }
   try {
     const data = await getVhpMasterGroups(me.propertyId);
@@ -318,7 +326,7 @@ export async function getVhpPosDailyAuditAction(input: {
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
-  if (isDataSheetsOnlyUser(me.username)) {
+  if (isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
     return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
   }
   if (!isValidIsoDate(input.dateFrom) || !isValidIsoDate(input.dateTo) || input.dateTo < input.dateFrom) {
@@ -345,7 +353,7 @@ export async function getVhpPosDailyConsumptionAction(input: {
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
-  if (isDataSheetsOnlyUser(me.username)) {
+  if (isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
     return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
   }
   if (input.store) {
@@ -713,6 +721,9 @@ export async function getReceivingHistorySummaryAction(input: {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
   const caps = getUserCapabilities(me.username);
+  if (caps.dashboardOnly) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
   const allowedStores = caps.allowedDataSheetTabs.filter((t): t is WebStockStore => isWebStockStore(t));
   if (allowedStores.length === 0) {
     return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
@@ -800,10 +811,14 @@ export async function getVhpInventoryAuditAlertsAction(input: {
     return { ok: false, error: "Bulan audit tidak valid." };
   }
   const caps = getUserCapabilities(me.username);
+  if (caps.dashboardOnly) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
   const allowedStores = caps.allowedDataSheetTabs.filter((t): t is WebStockStore => isWebStockStore(t));
   const includeGlobal = !caps.dataSheetsOnly;
+  const allowedStockDiffCategories: ReadonlySet<string> = new Set(STOCK_DIFFERENCE_CATEGORIES);
 
-  if (input.category === "obsolete_recipe_ingredient" && !includeGlobal) {
+  if (caps.dataSheetsOnly && input.category && !allowedStockDiffCategories.has(input.category)) {
     return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
   }
   if (allowedStores.length === 0 && !includeGlobal) {
@@ -817,6 +832,15 @@ export async function getVhpInventoryAuditAlertsAction(input: {
       includeGlobal,
       category: input.category ?? null,
     });
+    if (caps.dataSheetsOnly) {
+      return {
+        ok: true,
+        data: {
+          ...data,
+          alerts: data.alerts.filter((alert) => allowedStockDiffCategories.has(alert.category)),
+        },
+      };
+    }
     return { ok: true, data };
   } catch (err) {
     return {

@@ -3,6 +3,7 @@ import {
   availableActions,
   bappBlocker,
   bappDefaultPph23,
+  bappMaterialLines,
   bappPayment,
   buildBappLines,
   buildBappSuggestedLines,
@@ -533,6 +534,28 @@ describe("WO tanpa jalan pintas: barang, SPK, atau alasan tanpa barang sebelum B
     expect(noSpk.spkLines).toEqual([]);
     expect(noSpk.materialLines).toEqual([]);
     expect(noSpk.editableLines).toEqual([{ scope: "Kran wastafel", quantity: 1, unit: "pcs", unitPrice: 85000 }]);
+  });
+
+  it("bappMaterialLines memilih nama dan satuan dari baris paling awal menurut (created_at, id) walau input tidak terurut", () => {
+    const outOfOrder = bappMaterialLines({
+      mrs: [],
+      stockUsage: [
+        { id: "u-2", item_code: "ENG-7", item_name: "Freon Revisi", unit: "tabung", quantity: 0.5, created_at: "2026-12-11T02:00:00Z" },
+        { id: "u-1", item_code: "ENG-7", item_name: "Freon Awal", unit: "kg", quantity: 2, created_at: "2026-12-10T02:00:00Z" },
+        // Tie pada created_at: id lebih kecil ("u-a") menang seperti SQL 0119 order by u.created_at, u.id
+        { id: "u-b", item_code: "ENG-9", item_name: "Kabel B", unit: "roll", quantity: 1, created_at: "2026-12-10T03:00:00Z" },
+        { id: "u-a", item_code: "ENG-9", item_name: "Kabel A", unit: "meter", quantity: 3, created_at: "2026-12-10T03:00:00Z" },
+        // Baris paling awal tanpa satuan, baris berikutnya punya satuan: tetap pilih satuan paling awal yang tidak kosong
+        { id: "u-c2", item_code: "ENG-10", item_name: "Skrup Baru", unit: "dus", quantity: 1, created_at: "2026-12-10T05:00:00Z" },
+        { id: "u-c1", item_code: "ENG-10", item_name: "Skrup Awal", unit: null, quantity: 2, created_at: "2026-12-10T04:00:00Z" },
+      ],
+    });
+
+    expect(outOfOrder).toEqual([
+      { key: "stock:ENG-7", scope: "Freon Awal", quantity: 2.5, unit: "kg", unitPrice: null },
+      { key: "stock:ENG-9", scope: "Kabel A", quantity: 4, unit: "meter", unitPrice: null },
+      { key: "stock:ENG-10", scope: "Skrup Awal", quantity: 3, unit: "dus", unitPrice: null },
+    ]);
   });
 });
 

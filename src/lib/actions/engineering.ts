@@ -526,7 +526,12 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
         .from("eng_material_requests")
         .select("id, mr_date, status, created_at, eng_mr_lines(id, line_no, description, quantity, unit)")
         .eq("job_id", jobId),
-      supabase.from("eng_stock_usage").select("item_code, item_name, unit, quantity, created_at").eq("job_id", jobId),
+      supabase
+        .from("eng_stock_usage")
+        .select("id, item_code, item_name, unit, quantity, created_at")
+        .eq("job_id", jobId)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true }),
     ]);
   if (jobErr) return fail(jobErr.message);
   if (spkErr) return fail(spkErr.message);
@@ -544,7 +549,7 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   };
   const mrs = (mrRows ?? []) as MrRow[];
   if (mrs.some((m) => m.status !== "barang_datang")) return fail("MR_STILL_OPEN");
-  const usage = (usageRows ?? []) as { item_code: string; item_name: string; unit: string | null; quantity: unknown; created_at?: string }[];
+  const usage = (usageRows ?? []) as { id?: string; item_code: string; item_name: string; unit: string | null; quantity: unknown; created_at?: string }[];
   const spks = (spkRows ?? []) as { id: string; spk_date: string; eng_spk_lines?: { quantity: unknown; unit_price: unknown }[] }[];
   if (job.executor === "vendor" && spks.length === 0) return fail("SPK_REQUIRED");
   if (

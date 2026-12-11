@@ -1227,16 +1227,21 @@ export function BappForm({
         <p className="rounded-xl bg-cream-100 px-3 py-2.5 text-sm text-navy-600">Tanpa biaya (Rp 0).</p>
       ) : prep.hasSpk ? (
         <div className="rounded-xl bg-cream-100 p-3">
-          {pay.total > 0 && pph23Toggle}
-          <dl className="mt-2 space-y-1 text-sm">
-            <CostRow label="Jasa vendor (SPK)" value={formatRp(pay.total)} />
-            {pph23 && pay.total > 0 && <CostRow label="PPh 23 (2%)" value={`- ${formatRp(pay.pph23)}`} />}
-            <div className="border-t border-cream-300 pt-1">
-              <CostRow label="Dibayarkan ke vendor" value={formatRp(pay.net)} strong />
-            </div>
-          </dl>
-          <p className="mt-1 text-xs italic text-navy-600">{terbilang(pay.net)}</p>
-          <dl className="mt-3 space-y-1 text-sm">
+          {pay.total > 0 && (
+            <>
+              {pph23Toggle}
+              <dl className="mt-2 space-y-1 text-sm">
+                <CostRow label="Jasa vendor (SPK)" value={formatRp(pay.total)} />
+                {pph23 && <CostRow label="PPh 23 (2%)" value={`- ${formatRp(pay.pph23)}`} />}
+                <div className="border-t border-cream-300 pt-1">
+                  <CostRow label="Dibayarkan ke vendor" value={formatRp(pay.net)} strong />
+                </div>
+              </dl>
+              <p className="mt-1 text-xs italic text-navy-600">{terbilang(pay.net)}</p>
+            </>
+          )}
+          <dl className={cn("space-y-1 text-sm", pay.total > 0 && "mt-3")}>
+            {pay.total === 0 && <CostRow label="Jasa vendor (SPK)" value={formatRp(0)} />}
             <CostRow label="Biaya barang dari hotel (tidak dibayar ke vendor)" value={formatRp(pay.materialTotal)} />
             <div className="border-t border-cream-300 pt-1">
               <CostRow label="Total biaya pekerjaan" value={formatRp(pay.jobTotal)} strong />

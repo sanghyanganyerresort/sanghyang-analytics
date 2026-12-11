@@ -27,6 +27,14 @@ vi.mock("react", async () => {
 });
 const authRuntime = vi.hoisted(() => ({
   user: { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" },
+  redirects: [] as string[],
+}));
+
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    authRuntime.redirects.push(url);
+    throw new Error(`NEXT_REDIRECT:${url}`);
+  },
 }));
 
 const syncStatesFixture = vi.hoisted(() => ({
@@ -46,6 +54,7 @@ vi.mock("@/lib/auth/role", () => ({
 const mockHkItems = vi.hoisted(() => ({
   byStore: {} as Record<string, Array<Record<string, unknown>>>,
   movementsByStore: {} as Record<string, Array<Record<string, unknown>>>,
+  monthModesByStore: {} as Record<string, Record<string, "web" | "sheet">>,
 }));
 
 vi.mock("@/lib/sheets/queries", () => ({
@@ -56,9 +65,9 @@ vi.mock("@/lib/sheets/queries", () => ({
   getHkMovements: async (_propId: string, store?: string) => mockHkItems.movementsByStore[store ?? "hk"] ?? [],
   getStoreTransfers: async () => ({ schemaReady: true, transfers: [] }),
   getDmlLines: async () => [],
-  getStoreWebMeta: async () => ({
+  getStoreWebMeta: async (_propId: string, store?: string) => ({
     schemaReady: true,
-    monthModes: {},
+    monthModes: mockHkItems.monthModesByStore[store ?? "hk"] ?? {},
     monthUpdatedAt: {},
     itemVersions: {},
     lockedItems: {},
@@ -146,6 +155,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     hookState.cursor = 0;
     mockHkItems.byStore = {};
     mockHkItems.movementsByStore = {};
+    mockHkItems.monthModesByStore = {};
+    authRuntime.redirects = [];
     mockPosAudit.getVhpPosDailyAuditSummary.mockReset();
     mockPosAudit.getVhpPosDailyAuditSummary.mockResolvedValue({
       schemaReady: true,
@@ -167,16 +178,23 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     authRuntime.user = { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" };
   });
 
-  it("memberi tombol Buat WO di baris tab untuk akun biasa, tetapi tidak untuk GM dan Direksi", async () => {
+  it("memberi tombol Buat WO di baris tab untuk akun biasa, menyembunyikan untuk GM, dan mengalihkan Direksi ke /", async () => {
     const staffTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
     const [staffTabs] = findElements(staffTree, (el) => el.type === SheetsDashboardTabs);
     expect(staffTabs.props.canRequestWo).toBe(true);
 
-    for (const username of ["gm", "owner"]) {
+    authRuntime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", username: "gm" };
+    const roTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    const [roTabs] = findElements(roTree, (el) => el.type === SheetsDashboardTabs);
+    expect(roTabs.props.canRequestWo, "gm").toBe(false);
+
+    for (const username of ["owner", "direksi"]) {
+      authRuntime.redirects = [];
       authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
-      const roTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
-      const [roTabs] = findElements(roTree, (el) => el.type === SheetsDashboardTabs);
-      expect(roTabs.props.canRequestWo, username).toBe(false);
+      await expect(DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) }), username).rejects.toThrow(
+        "NEXT_REDIRECT:/",
+      );
+      expect(authRuntime.redirects, username).toEqual(["/"]);
     }
   });
 
@@ -505,43 +523,51 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(pressedSemua).toEqual(["Main Store", "Semua"]);
   });
 
-  it("menjalankan mode read-only bersih untuk gm dan owner: tanpa AutoOpenWebMonths, tanpa SyncButton, dan menonaktifkan input web", async () => {
-    for (const username of ["gm", "owner"]) {
-      authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
-      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
-      expect(findElements(tree, (el) => el.type === AutoOpenWebMonths), username).toHaveLength(0);
-      expect(findElements(tree, (el) => el.type === SyncButton), username).toHaveLength(0);
-
-      const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
-      expect(tabs, username).toBeDefined();
-      expect(tabs.props.readOnly, username).toBe(true);
-      expect(tabs.props.canEdit, username).toBe(false);
-      expect(tabs.props.autoOpeningDml, username).toBe(false);
-      expect(tabs.props.allowHk, username).toBe(true);
-      expect(tabs.props.allowDml, username).toBe(true);
-      expect((tabs.props.stores as Array<{ id: string }>).map((s) => s.id), username).toEqual([
-        "main",
-        "kitchen",
-        "sg_food",
-        "sg_bev",
-        "bar",
-        "dbc",
-        "bistro",
-        "eng",
-        "security",
-        "spa",
-        "banquet",
-        "laundry",
-        "hrd",
-        "souvenir",
-        "sport",
-        "admin",
-        "sales",
-        "front_office",
-      ]);
+  it("menjalankan mode read-only penuh untuk gm (fitur tampilan identik dengan Demon, tanpa mutasi) dan mengalihkan Direksi (owner/direksi) ke /", async () => {
+    for (const username of ["owner", "direksi"]) {
+      authRuntime.redirects = [];
+      authRuntime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", username };
+      await expect(DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) }), username).rejects.toThrow(
+        "NEXT_REDIRECT:/",
+      );
+      expect(authRuntime.redirects, username).toEqual(["/"]);
     }
 
-    // Pastikan SheetsDashboardTabs meneruskan readOnly=true dan enableWebInput=false ke HkSection serta readOnly=true ke DmlSection.
+    authRuntime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", username: "gm" };
+    const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    expect(findElements(tree, (el) => el.type === AutoOpenWebMonths), "gm").toHaveLength(0);
+    expect(findElements(tree, (el) => el.type === SyncButton), "gm").toHaveLength(0);
+
+    const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+    expect(tabs, "gm").toBeDefined();
+    expect(tabs.props.readOnly, "gm").toBe(true);
+    expect(tabs.props.canEdit, "gm").toBe(false);
+    expect(tabs.props.autoOpeningDml, "gm").toBe(false);
+    expect(tabs.props.allowHk, "gm").toBe(true);
+    expect(tabs.props.allowDml, "gm").toBe(true);
+    expect((tabs.props.stores as Array<{ id: string }>).map((s) => s.id), "gm").toEqual([
+      "main",
+      "kitchen",
+      "sg_food",
+      "sg_bev",
+      "bar",
+      "dbc",
+      "bistro",
+      "eng",
+      "security",
+      "spa",
+      "banquet",
+      "laundry",
+      "hrd",
+      "souvenir",
+      "sport",
+      "admin",
+      "sales",
+      "front_office",
+    ]);
+
+    // Pastikan SheetsDashboardTabs meneruskan readOnly=true namun enableWebInput=true ke HkSection (HK & Engineering Store)
+    // agar GM melihat tampilan identik dengan Demon tanpa bisa klik input, serta readOnly=true ke DmlSection.
     hookState.slots = [];
     hookState.cursor = 0;
     const hkReadOnlyTree = SheetsDashboardTabs({
@@ -561,7 +587,49 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     });
     const [hkEl] = findElements(hkReadOnlyTree, (el) => el.type === HkSection);
     expect(hkEl.props.readOnly).toBe(true);
-    expect(hkEl.props.enableWebInput).toBe(false);
+    expect(hkEl.props.enableWebInput).toBe(true);
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const engReadOnlyTree = SheetsDashboardTabs({
+      initialTab: "eng",
+      allowHk: true,
+      allowDml: true,
+      canEdit: false,
+      readOnly: true,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: [],
+      todayIso: "2026-12-06",
+      stores: [
+        {
+          id: "eng",
+          label: "Engineering Store",
+          title: "Engineering Store",
+          sheetName: "Google Sheets Engineering",
+          items: [],
+          usage: [],
+          months: ["2026-12-01"],
+          activeMonth: "2026-12-01",
+          webMeta: {
+            schemaReady: true,
+            monthModes: { "2026-12-01": "web" },
+            monthUpdatedAt: {},
+            itemVersions: {},
+            lockedItems: {},
+            lockedPrices: {},
+            movementNotes: {},
+          },
+        },
+      ],
+    });
+    const [engEl] = findElements(engReadOnlyTree, (el) => el.type === HkSection);
+    expect(engEl.props.readOnly).toBe(true);
+    expect(engEl.props.enableWebInput).toBe(true);
 
     hookState.slots = [];
     hookState.cursor = 0;
@@ -582,6 +650,43 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     });
     const [dmlEl] = findElements(dmlReadOnlyTree, (el) => el.type === DmlSection);
     expect(dmlEl.props.readOnly).toBe(true);
+  });
+
+  it("tetap memasang AutoOpenWebMonths ketika semua divisi stok sudah terbuka tetapi lembar DML web belum ada (anti-spinner macet)", async () => {
+    const todayMonth = `${new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7)}-01`;
+    const allStores = [
+      "hk",
+      "main",
+      "kitchen",
+      "sg_food",
+      "sg_bev",
+      "bar",
+      "dbc",
+      "bistro",
+      "eng",
+      "security",
+      "spa",
+      "banquet",
+      "laundry",
+      "hrd",
+      "souvenir",
+      "sport",
+      "admin",
+      "sales",
+      "front_office",
+    ];
+    for (const s of allStores) {
+      mockHkItems.monthModesByStore[s] = { [todayMonth]: "web" };
+    }
+    authRuntime.user = { id: "u-trian", role: "staff", propertyId: "prop-1", username: "trian" };
+    const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "dml" }) });
+    const [autoOpenEl] = findElements(tree, (el) => el.type === AutoOpenWebMonths);
+    expect(autoOpenEl).toBeDefined();
+    expect(autoOpenEl.props.targetMonth).toBeNull();
+    expect(autoOpenEl.props.stores).toEqual([]);
+    expect(typeof autoOpenEl.props.ensureDmlDate).toBe("string");
+    const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+    expect(tabs.props.autoOpeningDml).toBe(true);
   });
 
   it("tidak menampilkan kartu peringatan Google Sheet untuk bagian stok yang tarikannya sudah dihentikan", async () => {
@@ -1036,15 +1141,22 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(farrasTabs.props.canEdit).toBe(true);
     expect(farrasTabs.props.readOnly).toBe(false);
 
-    // 2. Read-only (gm/owner/direksi): boleh membuka tab OUT Kasir & COGS dalam mode baca-saja
-    for (const roUser of ["gm", "owner", "direksi"]) {
-      authRuntime.user = { id: `u-${roUser}`, role: "viewer", propertyId: "prop-1", username: roUser };
-      const roPage = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "out-cogs" }) });
-      const [roTabs] = findElements(roPage, (el) => el.type === SheetsDashboardTabs);
-      expect(roTabs.key, roUser).toBe("out-cogs");
-      expect(roTabs.props.allowOutCogs, roUser).toBe(true);
-      expect(roTabs.props.readOnly, roUser).toBe(true);
-      expect(roTabs.props.canEdit, roUser).toBe(false);
+    // 2. Read-only operasional (gm): boleh membuka tab OUT Kasir & COGS dalam mode baca-saja; Direksi dialihkan ke /
+    authRuntime.user = { id: "u-gm", role: "viewer", propertyId: "prop-1", username: "gm" };
+    const roPage = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "out-cogs" }) });
+    const [roTabs] = findElements(roPage, (el) => el.type === SheetsDashboardTabs);
+    expect(roTabs.key, "gm").toBe("out-cogs");
+    expect(roTabs.props.allowOutCogs, "gm").toBe(true);
+    expect(roTabs.props.readOnly, "gm").toBe(true);
+    expect(roTabs.props.canEdit, "gm").toBe(false);
+
+    for (const direksiUser of ["owner", "direksi"]) {
+      authRuntime.redirects = [];
+      authRuntime.user = { id: `u-${direksiUser}`, role: "viewer", propertyId: "prop-1", username: direksiUser };
+      await expect(DataSheetsPage({ searchParams: Promise.resolve({ tab: "out-cogs" }) }), direksiUser).rejects.toThrow(
+        "NEXT_REDIRECT:/",
+      );
+      expect(authRuntime.redirects, direksiUser).toEqual(["/"]);
     }
 
     // 3. Devita (dataSheetsOnly=true): ?tab=out-cogs jatuh balik ke hk, allowOutCogs=false, dan tidak pernah query audit POS
@@ -1122,7 +1234,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       totals: { totalSales: 500_000, totalCogs: 100_000, costedCount: 1, missingRecipeCount: 3, packageHeaderCount: 1, openItemCount: 1 },
     });
 
-    for (const username of ["farras", "demon", "fadil", "trian", "awi", "gm", "owner", "direksi"]) {
+    for (const username of ["farras", "demon", "fadil", "trian", "awi", "gm"]) {
       authRuntime.user = { id: `u-${username}`, role: username === "farras" ? "admin" : "staff", propertyId: "prop-1", username };
       const pageTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "check-cogs" }) });
       const [tabs] = findElements(pageTree, (el) => el.type === SheetsDashboardTabs);
@@ -1131,6 +1243,19 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       expect(tabs.props.checkCogsStockDifferencesOnly, username).toBe(false);
       expect(tabs.props.missingCogsCount, username).toBe(3);
     }
+
+    // Direksi (owner/direksi) langsung dialihkan ke / tanpa membaca audit POS
+    mockPosAudit.getVhpPosDailyAuditSummary.mockClear();
+    for (const direksiUser of ["owner", "direksi"]) {
+      authRuntime.redirects = [];
+      authRuntime.user = { id: `u-${direksiUser}`, role: "viewer", propertyId: "prop-1", username: direksiUser };
+      await expect(
+        DataSheetsPage({ searchParams: Promise.resolve({ tab: "check-cogs" }) }),
+        direksiUser,
+      ).rejects.toThrow("NEXT_REDIRECT:/");
+      expect(authRuntime.redirects, direksiUser).toEqual(["/"]);
+    }
+    expect(mockPosAudit.getVhpPosDailyAuditSummary).not.toHaveBeenCalled();
 
     // Devita membuka ?tab=check-cogs dalam mode terbatas (hanya Selisih dengan VHP) tanpa query audit POS
     mockPosAudit.getVhpPosDailyAuditSummary.mockClear();

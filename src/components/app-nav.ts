@@ -15,7 +15,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { href: NEW_WORK_ORDER_HREF, label: "Buat WO", icon: Wrench, woRequest: true },
   { href: "/laporan-resort", label: "Laporan Resort", icon: FileText },
   { href: "/marketing", label: "Marketing", icon: Megaphone },
-  { href: "/pengaturan", label: "Pengaturan", icon: Settings, adminOnly: true },
+  { href: "/pengaturan", label: "Pengaturan", icon: Settings },
   // Owner, 27 Nov 2026: only when "Tampilkan Knowledge Graph" is on in Pengaturan, right under Pengaturan.
   { href: KNOWLEDGE_GRAPH_HREF, label: "Knowledge Graph", icon: Network },
 ];
@@ -31,15 +31,24 @@ export function visibleNavItems({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  dashboardOnly = false,
   canRequestWo = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  dashboardOnly?: boolean;
   canRequestWo?: boolean;
 }): NavItem[] {
+  if (dashboardOnly) {
+    return NAV_ITEMS.filter((item) => item.href === "/" || item.href === "/pengaturan");
+  }
   const woAllowed = (item: NavItem) => !item.woRequest || canRequestWo;
-  if (dataSheetsOnly) return NAV_ITEMS.filter((item) => (item.href === "/data-sheets" || item.woRequest) && woAllowed(item));
+  if (dataSheetsOnly) {
+    return NAV_ITEMS.filter(
+      (item) => (item.href === "/data-sheets" || item.woRequest || item.href === "/pengaturan") && woAllowed(item),
+    );
+  }
   return NAV_ITEMS.filter(
     (item) => (!item.adminOnly || isAdmin) && (item.href !== KNOWLEDGE_GRAPH_HREF || showKnowledgeGraph) && woAllowed(item),
   );

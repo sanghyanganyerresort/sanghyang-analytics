@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getVhpPosDailyAuditSummary: vi.fn(),
   getVhpPosDailyConsumption: vi.fn(),
   getReceivingHistorySummary: vi.fn(),
+  getVhpInventoryAuditAlerts: vi.fn(),
   invalidateTags: vi.fn(),
   clearKnowledgeGraphGroundingMemo: vi.fn(),
   revalidatePath: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("@/lib/sheets/vhp-master-queries", () => ({
   getVhpPosDailyAuditSummary: mocks.getVhpPosDailyAuditSummary,
   getVhpPosDailyConsumption: mocks.getVhpPosDailyConsumption,
   getReceivingHistorySummary: mocks.getReceivingHistorySummary,
+  getVhpInventoryAuditAlerts: mocks.getVhpInventoryAuditAlerts,
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -64,6 +66,8 @@ import { CACHE_TAGS } from "@/lib/cache/tags";
 import {
   addItemFromVhpMasterAction,
   getReceivingHistorySummaryAction,
+  getVhpInventoryAuditAlertsAction,
+  getVhpMasterGroupsAction,
   getVhpPosDailyAuditAction,
   getVhpPosDailyConsumptionAction,
   recalculateVhpPosAuditAction,
@@ -294,7 +298,7 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     if (!badMonth.ok) expect(badMonth.error).toMatch(/bulan stok yang sama/i);
   });
 
-  it("getReceivingHistorySummaryAction membatasi devita ke hk/eng dan mengizinkan direksi membaca semua divisi", async () => {
+  it("getReceivingHistorySummaryAction membatasi devita ke hk/eng, mengizinkan gm semua divisi, dan menolak Direksi (owner/direksi) di semua aksi baca Daily Inventory", async () => {
     mocks.getReceivingHistorySummary.mockResolvedValue({
       schemaReady: true,
       dateFrom: "2026-12-01",
@@ -335,17 +339,105 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     if (!devitaMain.ok) expect(devitaMain.error).toMatch(/izin/i);
 
     mocks.currentUser.mockResolvedValueOnce({
-      id: "u-direksi",
+      id: "u-gm",
       role: "viewer",
       propertyId: "prop-1",
-      username: "direksi",
+      username: "gm",
     });
-    const direksiRes = await getReceivingHistorySummaryAction({
+    const gmRes = await getReceivingHistorySummaryAction({
       dateFrom: "2026-12-01",
       dateTo: "2026-12-09",
       store: "main",
     });
-    expect(direksiRes.ok).toBe(true);
+    expect(gmRes.ok).toBe(true);
+
+    // Direksi (owner / direksi) adalah akun khusus Dashboard dan WAJIB ditolak di semua aksi baca Daily Inventory / Master / Audit POS
+    mocks.getReceivingHistorySummary.mockClear();
+    for (const username of ["owner", "direksi"]) {
+      mocks.currentUser.mockResolvedValue({
+        id: `u-${username}`,
+        role: "viewer",
+        propertyId: "prop-1",
+        username,
+      });
+      const rcv = await getReceivingHistorySummaryAction({
+        dateFrom: "2026-12-01",
+        dateTo: "2026-12-09",
+        store: "main",
+      });
+      expect(rcv.ok, `${username} receiving`).toBe(false);
+      const search = await searchVhpMasterItemsAction({ query: "ayam" });
+      expect(search.ok, `${username} searchMaster`).toBe(false);
+      const groups = await getVhpMasterGroupsAction();
+      expect(groups.ok, `${username} masterGroups`).toBe(false);
+      const posAudit = await getVhpPosDailyAuditAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09" });
+      expect(posAudit.ok, `${username} posAudit`).toBe(false);
+      const posCons = await getVhpPosDailyConsumptionAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09" });
+      expect(posCons.ok, `${username} posCons`).toBe(false);
+      const alerts = await getVhpInventoryAuditAlertsAction({ periodMonth: "2026-12-01" });
+      expect(alerts.ok, `${username} auditAlerts`).toBe(false);
+    }
+    expect(mocks.getReceivingHistorySummary).not.toHaveBeenCalled();
+    expect(mocks.searchVhpMasterItems).not.toHaveBeenCalled();
+    expect(mocks.getVhpMasterGroups).not.toHaveBeenCalled();
+    expect(mocks.getVhpPosDailyAuditSummary).not.toHaveBeenCalled();
+    expect(mocks.getVhpPosDailyConsumption).not.toHaveBeenCalled();
+    expect(mocks.getVhpInventoryAuditAlerts).not.toHaveBeenCalled();
+  });
+
+  it("getVhpInventoryAuditAlertsAction menyaring kategori selisih stok secara ketat di server untuk devita dan mengizinkan gm", async () => {
+    mocks.currentUser.mockResolvedValue({
+      id: "u-devita",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "devita",
+    });
+
+    // Kategori di luar selisih stok wajib ditolak sebelum menyentuh DB
+    for (const blockedCat of ["unmatched_code", "master_name_mismatch", "obsolete_recipe_ingredient"] as const) {
+      const denied = await getVhpInventoryAuditAlertsAction({ periodMonth: "2026-12-01", category: blockedCat });
+      expect(denied.ok, blockedCat).toBe(false);
+      if (!denied.ok) expect(denied.error, blockedCat).toMatch(/izin/i);
+    }
+    expect(mocks.getVhpInventoryAuditAlerts).not.toHaveBeenCalled();
+
+    // Tanpa parameter category, server WAJIB menyaring keluaran hanya ke 4 kategori STOCK_DIFFERENCE_CATEGORIES
+    mocks.getVhpInventoryAuditAlerts.mockResolvedValueOnce({
+      schemaReady: true,
+      periodMonth: "2026-12-01",
+      alerts: [
+        { id: "a1", store: "hk", category: "balance_drift", severity: "error", item_code: "2200001", item_name: "Sabun" },
+        { id: "a2", store: "eng", category: "unmatched_code", severity: "warning", item_code: "ENG-01", item_name: "Lampu" },
+        { id: "a3", store: "hk", category: "master_name_mismatch", severity: "warning", item_code: "2200002", item_name: "Shampoo" },
+        { id: "a4", store: "eng", category: "receiving_mismatch", severity: "warning", item_code: "4400001", item_name: "Kabel" },
+      ],
+    });
+    const devitaAlerts = await getVhpInventoryAuditAlertsAction({ periodMonth: "2026-12-01" });
+    expect(devitaAlerts.ok).toBe(true);
+    if (devitaAlerts.ok) {
+      expect(devitaAlerts.data.alerts.map((a) => a.id)).toEqual(["a1", "a4"]);
+    }
+
+    // GM tetap dapat membaca semua kategori & peringatan global (baca-saja)
+    mocks.currentUser.mockResolvedValue({
+      id: "u-gm",
+      role: "viewer",
+      propertyId: "prop-1",
+      username: "gm",
+    });
+    mocks.getVhpInventoryAuditAlerts.mockResolvedValueOnce({
+      schemaReady: true,
+      periodMonth: "2026-12-01",
+      alerts: [{ id: "g1", store: null, category: "obsolete_recipe_ingredient", severity: "warning" }],
+    });
+    const gmAlerts = await getVhpInventoryAuditAlertsAction({
+      periodMonth: "2026-12-01",
+      category: "obsolete_recipe_ingredient",
+    });
+    expect(gmAlerts.ok).toBe(true);
+    if (gmAlerts.ok) {
+      expect(gmAlerts.data.alerts.map((a) => a.id)).toEqual(["g1"]);
+    }
   });
 
   it("recalculateVhpPosAuditAction menegakkan RBAC (hanya trian/demon/farras) dan validasi rentang tanggal (maks 31 hari & bukan masa depan)", async () => {

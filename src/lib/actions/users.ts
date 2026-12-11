@@ -1,10 +1,12 @@
 "use server";
 
+import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { isPasswordEscrowConfigured, upsertUserPasswordEscrow } from "@/lib/auth/password-escrow";
 import { currentUser } from "@/lib/auth/role";
-import { usernameToEmail } from "@/lib/auth/username";
+import { emailToUsername, isAppAccount, isReservedUsername, usernameToEmail } from "@/lib/auth/username";
 import { LOGIN_USERS_TAG } from "@/lib/auth/login-users";
 
 export type UserActionState = { error?: string; ok?: string } | undefined;
@@ -33,8 +35,8 @@ function readPassword(formData: FormData): string | null {
 }
 
 export async function createUser(_prev: UserActionState, formData: FormData): Promise<UserActionState> {
-  const { denied } = await adminOnly();
-  if (denied) return denied;
+  const { me, denied } = await adminOnly();
+  if (denied || !me) return denied ?? { error: "Hanya admin yang boleh mengelola user." };
 
   const username = String(formData.get("username") ?? "").trim().toLowerCase();
   if (!username) return { error: "Username wajib diisi." };
@@ -43,19 +45,59 @@ export async function createUser(_prev: UserActionState, formData: FormData): Pr
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(username)) {
     return { error: "Username hanya boleh huruf, angka, titik, garis bawah, dan strip." };
   }
+  if (isReservedUsername(username)) {
+    return { error: `Username "${username}" sudah dipakai atau merupakan alias akun yang sudah terdaftar.` };
+  }
   const password = readPassword(formData);
   if (!password) return { error: `Password minimal ${MIN_PASSWORD} karakter.` };
 
+  if (process.env.NODE_ENV === "production" && !isPasswordEscrowConfigured()) {
+    return { error: "Konfigurasi PASSWORD_ESCROW_KEY belum lengkap di server produksi." };
+  }
+
+  const targetEmail = usernameToEmail(username);
   const admin = createAdminClient();
-  const { error } = await admin.auth.admin.createUser({
-    email: usernameToEmail(username),
+
+  const { data: listed, error: listErr } = await admin.auth.admin.listUsers({ perPage: 1000 });
+  if (listErr) {
+    console.error("List users before create failed", { username, error: listErr.message });
+    return { error: `Gagal memeriksa daftar user: ${listErr.message}` };
+  }
+  const duplicateExists = (listed?.users ?? []).some((u) => {
+    const existingEmail = u.email?.trim().toLowerCase();
+    if (!existingEmail) return false;
+    return existingEmail === targetEmail || (isAppAccount(existingEmail) && emailToUsername(existingEmail) === username);
+  });
+  if (duplicateExists) {
+    return { error: `Username "${username}" sudah dipakai.` };
+  }
+
+  const { data: created, error } = await admin.auth.admin.createUser({
+    email: targetEmail,
     password,
     email_confirm: true, // no mailbox exists behind sanghyang-analytics.local; never wait for a click
   });
   if (error) {
-    console.error("Create user failed", { username, error });
+    console.error("Create user failed", { username, error: error.message });
     const taken = /already|registered|exists/i.test(error.message);
     return { error: taken ? `Username "${username}" sudah dipakai.` : `User tidak dapat dibuat: ${error.message}` };
+  }
+
+  if (created?.user?.id) {
+    try {
+      await upsertUserPasswordEscrow(admin, {
+        userId: created.user.id,
+        username,
+        plaintext: password,
+        updatedBy: me.username,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error("Create user escrow save failed", { userId: created.user.id, username, error: msg });
+      revalidatePath("/pengaturan");
+      revalidateTag(LOGIN_USERS_TAG, { expire: 0 });
+      return { error: `User "${username}" dibuat, tetapi arsip sandi terenkripsi gagal disimpan: ${msg}` };
+    }
   }
 
   revalidatePath("/pengaturan");
@@ -64,19 +106,42 @@ export async function createUser(_prev: UserActionState, formData: FormData): Pr
 }
 
 export async function resetPassword(_prev: UserActionState, formData: FormData): Promise<UserActionState> {
-  const { denied } = await adminOnly();
-  if (denied) return denied;
+  const { me, denied } = await adminOnly();
+  if (denied || !me) return denied ?? { error: "Hanya admin yang boleh mengelola user." };
 
-  const userId = String(formData.get("userId") ?? "");
+  const userId = String(formData.get("userId") ?? "").trim();
   const password = readPassword(formData);
   if (!userId) return { error: "User tidak dikenal." };
   if (!password) return { error: `Password minimal ${MIN_PASSWORD} karakter.` };
 
+  if (process.env.NODE_ENV === "production" && !isPasswordEscrowConfigured()) {
+    return { error: "Konfigurasi PASSWORD_ESCROW_KEY belum lengkap di server produksi." };
+  }
+
   const admin = createAdminClient();
+  const { data: targetData, error: targetErr } = await admin.auth.admin.getUserById(userId);
+  if (targetErr || !targetData?.user) {
+    return { error: "User tidak ditemukan." };
+  }
+
   const { error } = await admin.auth.admin.updateUserById(userId, { password });
   if (error) {
-    console.error("Reset password failed", { userId, error });
+    console.error("Reset password failed", { userId, error: error.message });
     return { error: `Password tidak dapat diubah: ${error.message}` };
+  }
+
+  const targetUsername = targetData.user.email ? emailToUsername(targetData.user.email) : userId;
+  try {
+    await upsertUserPasswordEscrow(admin, {
+      userId,
+      username: targetUsername,
+      plaintext: password,
+      updatedBy: me.username,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("Reset password escrow save failed", { userId, error: msg });
+    return { error: `Password berhasil diubah, tetapi arsip sandi terenkripsi gagal disimpan: ${msg}` };
   }
 
   revalidatePath("/pengaturan");
@@ -84,9 +149,82 @@ export async function resetPassword(_prev: UserActionState, formData: FormData):
   return { ok: "Password berhasil diubah." };
 }
 
+/**
+ * Mengubah password akun yang sedang login (terbuka untuk seluruh akun aktif, termasuk GM, Direksi, dan Devita).
+ * Identitas diambil murni dari sesi aktif `currentUser()` (tidak pernah membaca `userId` dari formData)
+ * untuk mencegah IDOR, memverifikasi password lama lewat klien stateless tanpa menyentuh cookie sesi,
+ * lalu menyimpan sandi baru terenkripsi AES-256-GCM ke `public.user_password_escrow`.
+ */
+export async function changeOwnPassword(_prev: UserActionState, formData: FormData): Promise<UserActionState> {
+  const me = await currentUser();
+  if (!me?.id || !me.username?.trim()) {
+    return { error: "Sesi login tidak valid. Silakan login ulang." };
+  }
+
+  const currentPassword = String(formData.get("currentPassword") ?? "");
+  const newPassword = String(formData.get("newPassword") ?? "");
+  const confirmPassword = String(formData.get("confirmPassword") ?? "");
+
+  if (!currentPassword) return { error: "Password saat ini wajib diisi." };
+  if (newPassword.length < MIN_PASSWORD) {
+    return { error: `Password baru minimal ${MIN_PASSWORD} karakter.` };
+  }
+  if (newPassword !== confirmPassword) {
+    return { error: "Konfirmasi password baru tidak cocok." };
+  }
+  if (newPassword === currentPassword) {
+    return { error: "Password baru tidak boleh sama dengan password saat ini." };
+  }
+
+  if (process.env.NODE_ENV === "production" && !isPasswordEscrowConfigured()) {
+    return { error: "Konfigurasi PASSWORD_ESCROW_KEY belum lengkap di server produksi." };
+  }
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const supabasePublishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
+  if (!supabaseUrl || !supabasePublishableKey) {
+    return { error: "Konfigurasi autentikasi belum lengkap." };
+  }
+
+  const verifyClient = createSupabaseClient(supabaseUrl, supabasePublishableKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const canonicalEmail = usernameToEmail(me.username);
+  const { error: verifyErr } = await verifyClient.auth.signInWithPassword({
+    email: canonicalEmail,
+    password: currentPassword,
+  });
+  if (verifyErr) {
+    return { error: "Password saat ini tidak sesuai." };
+  }
+
+  const admin = createAdminClient();
+  const { error: updateErr } = await admin.auth.admin.updateUserById(me.id, { password: newPassword });
+  if (updateErr) {
+    console.error("Change own password failed", { userId: me.id, error: updateErr.message });
+    return { error: `Password tidak dapat diubah: ${updateErr.message}` };
+  }
+
+  try {
+    await upsertUserPasswordEscrow(admin, {
+      userId: me.id,
+      username: me.username,
+      plaintext: newPassword,
+      updatedBy: me.username,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("Change own password escrow save failed", { userId: me.id, error: msg });
+    return { error: `Password berhasil diubah, tetapi arsip sandi terenkripsi gagal disimpan: ${msg}` };
+  }
+
+  revalidatePath("/pengaturan");
+  return { ok: "Password Anda berhasil diubah." };
+}
+
 export async function setUserActive(_prev: UserActionState, formData: FormData): Promise<UserActionState> {
   const { me, denied } = await adminOnly();
-  if (denied) return denied;
+  if (denied || !me) return denied ?? { error: "Hanya admin yang boleh mengelola user." };
 
   const userId = String(formData.get("userId") ?? "");
   const activate = formData.get("activate") === "1";
@@ -99,7 +237,7 @@ export async function setUserActive(_prev: UserActionState, formData: FormData):
     ban_duration: activate ? "none" : BAN_FOREVER,
   });
   if (error) {
-    console.error("Set user active failed", { userId, activate, error });
+    console.error("Set user active failed", { userId, activate, error: error.message });
     return { error: `Status user tidak dapat diubah: ${error.message}` };
   }
 

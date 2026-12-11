@@ -55,4 +55,23 @@ describe("getLoginUsernames", () => {
 
     await expect(getLoginUsernames()).rejects.toThrow("Invalid API key");
   });
+
+  it("deduplicates usernames and drops non-canonical shadow emails (demon@sanghyang-analytics.local, direksi@sanghyang-analytics.local)", async () => {
+    listUsersMock.mockResolvedValue({
+      data: {
+        users: [
+          { id: "1", email: "demon@gmail.com", banned_until: null },
+          { id: "2", email: "demon@sanghyang-analytics.local", banned_until: null },
+          { id: "3", email: "DEMON@GMAIL.COM", banned_until: null },
+          { id: "4", email: "owner@sanghyang-analytics.local", banned_until: null },
+          { id: "5", email: "direksi@sanghyang-analytics.local", banned_until: null },
+          { id: "6", email: "gm@sanghyang-analytics.local", banned_until: null },
+          { id: "7", email: "gm@sanghyang-analytics.local", banned_until: null },
+        ],
+      },
+      error: null,
+    });
+
+    await expect(getLoginUsernames()).resolves.toEqual(["demon", "gm", "owner"]);
+  });
 });

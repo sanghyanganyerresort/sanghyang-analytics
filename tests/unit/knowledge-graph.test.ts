@@ -792,13 +792,15 @@ test("buildKnowledgeGraph DB lokal lengkap: 0 TPK BPS, seluruh 8 stream VHP Clou
   }
 
   // 5. Endpoint /api/knowledge-graph & RBAC lintas seluruh username
-  for (const allowedUser of ["farras", "demon", "fadil", "awi", "trian", "gm", "owner", "direksi"]) {
+  for (const allowedUser of ["farras", "demon", "fadil", "awi", "trian", "gm"]) {
     assert.equal(isPathAllowedForUser(allowedUser, "/knowledge-graph"), true, `${allowedUser} wajib memiliki akses ke /knowledge-graph`);
     assert.equal(isPathAllowedForUser(allowedUser, "/api/knowledge-graph"), true, `${allowedUser} wajib memiliki akses ke /api/knowledge-graph`);
     assert.equal(isDataSheetsOnlyUser(allowedUser), false);
   }
-  assert.equal(isPathAllowedForUser("devita", "/knowledge-graph"), false, "devita dibatasi hanya Data Sheets");
-  assert.equal(isPathAllowedForUser("devita", "/api/knowledge-graph"), false, "devita diblokir di API Knowledge Graph");
+  for (const blockedUser of ["devita", "owner", "direksi"]) {
+    assert.equal(isPathAllowedForUser(blockedUser, "/knowledge-graph"), false, `${blockedUser} tidak boleh mengakses /knowledge-graph`);
+    assert.equal(isPathAllowedForUser(blockedUser, "/api/knowledge-graph"), false, `${blockedUser} diblokir di API Knowledge Graph`);
+  }
 
   const GET = createKnowledgeGraphGet(async () => null);
   const res = await GET(new Request("http://127.0.0.1:3001/api/knowledge-graph"));

@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   stockRows: [] as Record<string, unknown>[],
   usageRows: [] as Record<string, unknown>[],
   fromCalls: [] as string[],
+  orderCalls: [] as { table: string; column: string; ascending?: boolean }[],
   rpcCalls: [] as { fn: string; args: Record<string, unknown> }[],
   revalidated: [] as { path: string; type?: "layout" | "page" }[],
   rpcError: null as { code?: string; message: string } | null,
@@ -58,6 +59,10 @@ vi.mock("@/lib/supabase/server", () => ({
       const chain = {
         select: () => chain,
         eq: () => chain,
+        order: (column: string, opts?: { ascending?: boolean }) => {
+          state.orderCalls.push({ table, column, ascending: opts?.ascending });
+          return chain;
+        },
         limit: () => chain,
         in: async () => ({ data: table === "sheet_hk_items" ? state.stockRows : [], error: null }),
         maybeSingle: async () => {
@@ -114,6 +119,7 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     state.stockRows = [];
     state.usageRows = [];
     state.fromCalls = [];
+    state.orderCalls = [];
     state.rpcCalls = [];
     state.revalidated = [];
     state.rpcError = null;
@@ -680,5 +686,27 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     const other = await startEngWorkWithoutMaterial(JOB_ID, 2, "Ganti sekring");
     expect(other.ok).toBe(false);
     if (!other.ok) expect(other.error).toMatch(/alasan/i);
+  });
+
+  it("createEngBapp mengurutkan kueri eng_stock_usage secara deterministik (created_at asc, id asc) agar selaras dengan SQL 0119", async () => {
+    state.jobRow = { kind: "wo", status: "dikerjakan", job_date: "2026-12-01", executor: "vendor", version: 3 };
+    state.spkRows = [{ id: "22222222-2222-4222-8222-222222222222", spk_date: "2026-12-02", eng_spk_lines: [{ quantity: 1, unit_price: 500000 }] }];
+    state.usageRows = [
+      { id: "u-1", item_code: "ENG-7", item_name: "Freon R32", unit: "kg", quantity: "2", created_at: "2026-12-03T02:00:00Z" },
+    ];
+    const fd = new FormData();
+    fd.set("jobId", JOB_ID);
+    fd.set("version", "3");
+    fd.set("completedDate", "2026-12-04");
+    fd.set("workDone", "Pasang AC");
+    fd.set("workerName", "CV Dingin");
+    fd.set("materialPrices", JSON.stringify([{ key: "stock:ENG-7", unitPrice: 185000 }]));
+
+    const res = await createEngBapp(fd);
+    expect(res.ok).toBe(true);
+    expect(state.orderCalls.filter((o) => o.table === "eng_stock_usage")).toEqual([
+      { table: "eng_stock_usage", column: "created_at", ascending: true },
+      { table: "eng_stock_usage", column: "id", ascending: true },
+    ]);
   });
 });

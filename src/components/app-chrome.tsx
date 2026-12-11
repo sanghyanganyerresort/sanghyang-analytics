@@ -61,15 +61,17 @@ export function IconRail({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  dashboardOnly = false,
   canRequestWo = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  dashboardOnly?: boolean;
   canRequestWo?: boolean;
 }) {
   const pathname = usePathname();
-  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly, canRequestWo });
+  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly, dashboardOnly, canRequestWo });
   return (
     <nav
       aria-label="Menu utama"

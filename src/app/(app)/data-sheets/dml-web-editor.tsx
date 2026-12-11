@@ -84,13 +84,16 @@ export function DmlWebEditor({
   webMeta,
   catalogRows,
   canEdit = false,
+  readOnly = false,
 }: {
   sheet: DmlSheetSummary;
   lines: DmlLineRow[];
   webMeta: DmlWebMeta;
   catalogRows: DmlCatalogRow[];
   canEdit?: boolean;
+  readOnly?: boolean;
 }) {
+  const effectiveCanEdit = canEdit && !readOnly;
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
@@ -173,6 +176,7 @@ export function DmlWebEditor({
   }
 
   function openAddModal() {
+    if (readOnly) return;
     setFeedback(null);
     setFormError(null);
     setConfirmDeleteLineId(null);
@@ -183,7 +187,7 @@ export function DmlWebEditor({
   }
 
   function openEditModal(line: DmlLineRow) {
-    if (!line.id || !canEdit) return;
+    if (readOnly || !line.id || !effectiveCanEdit) return;
     setFeedback(null);
     setFormError(null);
     setConfirmDeleteLineId(null);
@@ -233,8 +237,9 @@ export function DmlWebEditor({
 
   function handleSubmitForm(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (readOnly) return;
     setFormError(null);
-    if (form.lineId && !canEdit) return;
+    if (form.lineId && !effectiveCanEdit) return;
     if (form.lineId) {
       const noteErr = validateChangeNote(form.changeNote, "Alasan perubahan baris DML");
       if (noteErr) {
@@ -273,7 +278,7 @@ export function DmlWebEditor({
   }
 
   function handleDeleteLine(lineId: string) {
-    if (!canEdit) return;
+    if (readOnly || !effectiveCanEdit) return;
     setFeedback(null);
     const noteErr = validateChangeNote(deleteLineReason, "Alasan penghapusan baris DML");
     if (noteErr) {
@@ -294,7 +299,7 @@ export function DmlWebEditor({
   }
 
   function handleDeleteSheet() {
-    if (!canEdit) return;
+    if (readOnly || !effectiveCanEdit) return;
     setFeedback(null);
     const noteErr = validateChangeNote(deleteSheetReason, "Alasan penghapusan lembar DML");
     if (noteErr) {
@@ -334,7 +339,7 @@ export function DmlWebEditor({
             <div>
               <div className="flex flex-wrap items-center gap-3">
                 <h3 className="text-xl font-bold text-slate-900 sm:text-2xl">
-                  {`Input DML ${formatDateID(sheet.list_date)}`}
+                  {readOnly ? `DML ${formatDateID(sheet.list_date)}` : `Input DML ${formatDateID(sheet.list_date)}`}
                 </h3>
                 <span className="rounded-full bg-emerald-100 px-3.5 py-1 text-sm font-bold text-emerald-800">
                   {`${lines.length} barang`}
@@ -344,23 +349,27 @@ export function DmlWebEditor({
                 </span>
               </div>
               <p className="mt-1 text-base text-slate-600">
-                {canEdit
-                  ? "Tambah, ubah, atau hapus barang belanja tiap outlet langsung di sini. Total langsung terhitung otomatis."
-                  : "Tambah barang belanja tiap outlet langsung di sini. Edit dan hapus baris tersimpan khusus akun Trian, Demon, dan Farras."}
+                {readOnly
+                  ? "Mode baca-saja. Anda dapat menyaring outlet, mencari barang, dan memantau daftar belanja harian."
+                  : effectiveCanEdit
+                    ? "Tambah, ubah, atau hapus barang belanja tiap outlet langsung di sini. Total langsung terhitung otomatis."
+                    : "Tambah barang belanja tiap outlet langsung di sini. Edit dan hapus baris tersimpan khusus akun Trian, Demon, dan Farras."}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                disabled={pending || !webMeta.schemaReady}
-                onClick={openAddModal}
-                className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-base font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-              >
-                <Plus className="h-5 w-5" aria-hidden />
-                Tambah Barang
-              </button>
-              {canEdit &&
+              {!readOnly && (
+                <button
+                  type="button"
+                  disabled={pending || !webMeta.schemaReady}
+                  onClick={openAddModal}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-base font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  <Plus className="h-5 w-5" aria-hidden />
+                  Tambah Barang
+                </button>
+              )}
+              {effectiveCanEdit &&
                 (confirmDeleteSheet ? (
                   <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5">
                     <input
@@ -533,14 +542,16 @@ export function DmlWebEditor({
           {paged.pageItems.length === 0 ? (
             <div className="p-12 text-center">
               <p className="text-lg font-semibold text-slate-700">Belum ada barang pada pilihan ini.</p>
-              <button
-                type="button"
-                onClick={openAddModal}
-                className="mt-4 inline-flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-base font-bold text-white hover:bg-emerald-800"
-              >
-                <Plus className="h-5 w-5" aria-hidden />
-                Tambah Barang Pertama
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={openAddModal}
+                  className="mt-4 inline-flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-base font-bold text-white hover:bg-emerald-800"
+                >
+                  <Plus className="h-5 w-5" aria-hidden />
+                  Tambah Barang Pertama
+                </button>
+              )}
             </div>
           ) : (
             <table className="w-full border-collapse text-left">
@@ -554,7 +565,7 @@ export function DmlWebEditor({
                   <th className="w-28 !px-3 !py-3.5 text-right !text-sm !font-bold">Diminta</th>
                   <th className="w-36 !px-3 !py-3.5 text-right !text-sm !font-bold">Total</th>
                   <th className="w-44 !px-3 !py-3.5 !text-sm !font-bold">Beli di / Dept</th>
-                  {canEdit && <th className="w-44 !px-3 !py-3.5 text-center !text-sm !font-bold">Aksi</th>}
+                  {effectiveCanEdit && <th className="w-44 !px-3 !py-3.5 text-center !text-sm !font-bold">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -594,7 +605,7 @@ export function DmlWebEditor({
                       <td className="px-3 py-3.5 text-base font-medium text-slate-700">
                         {line.purchase_channel ?? "-"}
                       </td>
-                      {canEdit && (
+                      {effectiveCanEdit && (
                         <td className="px-3 py-3.5 text-center">
                           {line.id && (
                             <div className="inline-flex items-center gap-1.5">
@@ -714,7 +725,7 @@ export function DmlWebEditor({
       </div>
 
       {/* Modal Tambah / Edit Barang DML */}
-      {formOpen && (
+      {!readOnly && formOpen && (
         <div
           role="dialog"
           aria-modal="true"

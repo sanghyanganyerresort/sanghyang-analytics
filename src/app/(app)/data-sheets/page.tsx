@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { AlertTriangle, CheckCircle2, CircleDashed, XCircle } from "lucide-react";
 import { getUserCapabilities } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
@@ -295,6 +296,7 @@ export default async function DataSheetsPage({
   const propertyId = me.propertyId;
   const params = await searchParams;
   const caps = getUserCapabilities(me.username);
+  if (caps.dashboardOnly) redirect("/");
   const allowedTabs = new Set<string>(caps.allowedDataSheetTabs);
   if (allowedTabs.size === 0) {
     return (
@@ -565,8 +567,12 @@ export default async function DataSheetsPage({
         </div>
       )}
 
-      {!readOnly && autoOpen && (
-        <AutoOpenWebMonths targetMonth={autoOpen.targetMonth} stores={autoOpen.stores} ensureDmlDate={ensureDmlDate} />
+      {!readOnly && (autoOpen || ensureDmlDate) && (
+        <AutoOpenWebMonths
+          targetMonth={autoOpen?.targetMonth ?? null}
+          stores={autoOpen?.stores ?? []}
+          ensureDmlDate={ensureDmlDate}
+        />
       )}
 
       {/* Interactive Tabs: HK, Store Sheets & DML Sections */}

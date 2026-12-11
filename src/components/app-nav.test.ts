@@ -39,13 +39,21 @@ describe("visibleNavItems", () => {
     ]);
   });
 
-  it("still hides Pengaturan from staff, so Knowledge Graph closes the list when the browser has it on", () => {
+  it("shows Pengaturan for staff too (for own password change), with Knowledge Graph closing the list when the browser has it on", () => {
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: true })).toEqual([
       "/",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
+      "/pengaturan",
       "/knowledge-graph",
+    ]);
+    expect(hrefs({ isAdmin: false, showKnowledgeGraph: false })).toEqual([
+      "/",
+      "/data-sheets",
+      "/laporan-resort",
+      "/marketing",
+      "/pengaturan",
     ]);
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: false })).not.toContain("/knowledge-graph");
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: false })).not.toContain("/upload-mingguan");
@@ -65,8 +73,30 @@ describe("Engineering lives inside Daily Inventory (owner, 7 Dec 2026)", () => {
     }
   });
 
-  it("gives Devita (Daily Inventory only) just Daily Inventory, where the Engineering tab holds WO and RAB", () => {
-    expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true }).map((i) => i.href)).toEqual(["/data-sheets"]);
+  it("gives Devita (Daily Inventory only) Daily Inventory and Pengaturan (for own password change)", () => {
+    expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true }).map((i) => i.href)).toEqual([
+      "/data-sheets",
+      "/pengaturan",
+    ]);
+  });
+
+  it("gives Direksi (dashboardOnly) ONLY Dashboard and Pengaturan even when KG cookie, admin, or canRequestWo flags are on", () => {
+    expect(
+      visibleNavItems({
+        isAdmin: true,
+        showKnowledgeGraph: true,
+        dashboardOnly: true,
+        canRequestWo: true,
+      }).map((i) => i.href),
+    ).toEqual(["/", "/pengaturan"]);
+    expect(
+      visibleNavItems({
+        isAdmin: false,
+        showKnowledgeGraph: false,
+        dashboardOnly: true,
+        canRequestWo: false,
+      }).map((i) => i.label),
+    ).toEqual(["Dashboard", "Pengaturan"]);
   });
 });
 
@@ -79,17 +109,21 @@ describe("Buat WO in the rail for every account except read-only ones (owner, 10
     }
   });
 
-  it("gives Daily-Inventory-only accounts such as Devita both Daily Inventory and Buat WO", () => {
+  it("gives Daily-Inventory-only accounts such as Devita Daily Inventory, Buat WO, and Pengaturan", () => {
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true }).map((i) => i.href)).toEqual([
       "/data-sheets",
       "/engineering/baru",
+      "/pengaturan",
     ]);
   });
 
   it("hides Buat WO when the layout does not allow it (read-only gm, owner, direksi) or does not say", () => {
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: true })).not.toContain("/engineering/baru");
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: true, canRequestWo: false }).map((i) => i.href)).not.toContain("/engineering/baru");
-    expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true }).map((i) => i.href)).toEqual(["/data-sheets"]);
+    expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true }).map((i) => i.href)).toEqual([
+      "/data-sheets",
+      "/pengaturan",
+    ]);
   });
 
   it("lights Buat WO on the request form and Riwayat WO, and Daily Inventory on other WO/RAB pages", () => {

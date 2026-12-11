@@ -31,11 +31,19 @@ const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = ["devita"] as const;
 
 /**
  * Daftar bawaan username dengan akses baca-saja (read-only) menyeluruh:
- * dapat membuka seluruh tab operasional & Marketing (kecuali Pengaturan),
+ * dapat membuka seluruh tab operasional & Marketing (dan /pengaturan ubah password sendiri),
  * tetapi dilarang melakukan mutasi apa pun (UI, Server Actions, API, maupun DB RLS/RPC).
  * Dapat dikonfigurasi lewat env `READ_ONLY_USERNAMES` (dipisah koma) bila diperlukan.
  */
 const DEFAULT_READ_ONLY_USERNAMES = ["gm", "owner", "direksi"] as const;
+
+/**
+ * Daftar bawaan username yang ruang aksesnya dibatasi khusus ke Dashboard eksekutif (`/`)
+ * dan halaman Pengaturan (ubah password sendiri), tanpa Daily Inventory, Engineering, Laporan Resort,
+ * Marketing, Knowledge Graph, maupun Riwayat.
+ * Dapat dikonfigurasi lewat env `DASHBOARD_ONLY_USERNAMES` (dipisah koma) bila diperlukan.
+ */
+export const DEFAULT_DASHBOARD_ONLY_USERNAMES = ["owner", "direksi"] as const;
 
 const DISPLAY_USERNAME_MAP: Record<string, string> = {
   gm: "GM",
@@ -49,8 +57,16 @@ export function formatDisplayUsername(username: string): string {
   return DISPLAY_USERNAME_MAP[key] ?? username;
 }
 
-/** Rute halaman yang tertutup bagi akun baca-saja (Pengaturan & formulir buat WO/RAB). */
-const READ_ONLY_BLOCKED_PREFIXES = ["/pengaturan", "/engineering/baru"] as const;
+/** Rute halaman yang tertutup bagi akun baca-saja (formulir buat WO/RAB & Riwayat WO pribadi). */
+const READ_ONLY_BLOCKED_PREFIXES = ["/engineering/baru", "/engineering/saya"] as const;
+
+/** Rute berawalan yang diizinkan bagi akun khusus Dashboard (Direksi): `/pengaturan`, `/login`, `/api/health`. */
+const DASHBOARD_ONLY_ALLOWED_PREFIXES = ["/pengaturan", "/login", "/api/health"] as const;
+/** Rute persis yang diizinkan bagi akun khusus Dashboard (Direksi): beranda `/` dan ekspor PDF VHP. */
+const DASHBOARD_ONLY_ALLOWED_EXACT_PATHS: ReadonlySet<string> = new Set([
+  "/",
+  "/api/dashboard/export-vhp-pdf",
+]);
 
 /** Endpoint HTTP POST yang murni baca/ekspor (tidak mengubah DB dan tidak memanggil AI berkuota). */
 const READ_ONLY_ALLOWED_POST_PATHS: ReadonlySet<string> = new Set([
@@ -110,8 +126,15 @@ const SCOPED_DATA_SHEET_TABS: ReadonlyMap<string, readonly DataSheetTabId[]> = n
 ]);
 
 // "/engineering" and its print pages: Devita (Daily Inventory only) is also the Engineering account (owner, 5 Dec 2026);
-// the page itself checks Engineering access from the database.
-const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = ["/data-sheets", "/engineering", "/cetak/engineering", "/login", "/api/health"] as const;
+// the page itself checks Engineering access from the database. "/pengaturan" is open for changing own password only.
+const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
+  "/data-sheets",
+  "/engineering",
+  "/cetak/engineering",
+  "/pengaturan",
+  "/login",
+  "/api/health",
+] as const;
 
 export type RestrictedMarketingTabKey =
   | "insight:kompetitor"
@@ -154,10 +177,12 @@ const RESTRICTED_QUERY_TABS: ReadonlySet<string> = new Set([
 export interface UserCapabilities {
   /** Username ternormalisasi (string kosong bila tidak dikenali). */
   username: string;
-  /** True bila akun bersifat baca-saja penuh (GM / Direksi): tidak boleh mengubah data maupun membuka Pengaturan. */
+  /** True bila akun bersifat baca-saja penuh (GM / Direksi): tidak boleh mengubah data maupun membuka Pengaturan admin. */
   isReadOnly: boolean;
   /** True bila akun menampilkan Dashboard P&L eksekutif khusus GM & Direksi (tab Ringkasan, Revenue, Profit, Cost). */
   isExecutivePnlDashboard: boolean;
+  /** True bila akun dibatasi khusus ke Dashboard (`/`) dan Pengaturan ubah password sendiri (Direksi). */
+  dashboardOnly: boolean;
   /** True bila akun boleh melakukan mutasi data (false saat kosong atau akun read-only). */
   canMutate: boolean;
   /** True bila akun berpotensi membuka halaman Pengaturan (tetap butuh role admin di DB). */
@@ -222,6 +247,7 @@ export function getUserCapabilities(
       username: "",
       isReadOnly: false,
       isExecutivePnlDashboard: false,
+      dashboardOnly: false,
       canMutate: false,
       canAccessSettings: false,
       canAccessRestrictedMarketing: false,
@@ -233,7 +259,13 @@ export function getUserCapabilities(
     };
   }
   const activeEnv = resolveCapabilityEnv(env);
-  const readOnly = readUsernameSet(activeEnv?.READ_ONLY_USERNAMES, DEFAULT_READ_ONLY_USERNAMES).has(username);
+  const dashboardOnly = readUsernameSet(
+    activeEnv?.DASHBOARD_ONLY_USERNAMES,
+    DEFAULT_DASHBOARD_ONLY_USERNAMES,
+  ).has(username);
+  const readOnly =
+    dashboardOnly ||
+    readUsernameSet(activeEnv?.READ_ONLY_USERNAMES, DEFAULT_READ_ONLY_USERNAMES).has(username);
   const fullAccess =
     !readOnly && readUsernameSet(activeEnv?.FULL_ACCESS_USERNAMES, DEFAULT_FULL_ACCESS_USERNAMES).has(username);
   const marketingFullAccess = readUsernameSet(
@@ -252,21 +284,31 @@ export function getUserCapabilities(
       activeEnv?.DATA_SHEETS_EDIT_USERNAMES,
       DEFAULT_DATA_SHEETS_EDIT_USERNAMES,
     ).has(username);
-  const allowedDataSheetTabs = SCOPED_DATA_SHEET_TABS.get(username) ?? ALL_DATA_SHEET_TABS;
+  const allowedDataSheetTabs = dashboardOnly
+    ? []
+    : (SCOPED_DATA_SHEET_TABS.get(username) ?? ALL_DATA_SHEET_TABS);
 
   return {
     username,
     isReadOnly: readOnly,
     isExecutivePnlDashboard: readOnly,
+    dashboardOnly,
     canMutate: !readOnly,
     canAccessSettings: !dataSheetsOnly && !readOnly,
-    canAccessRestrictedMarketing: !dataSheetsOnly && (fullAccess || marketingFullAccess || readOnly),
-    canViewForecast: !dataSheetsOnly && fullAccess,
+    canAccessRestrictedMarketing: !dataSheetsOnly && !dashboardOnly && (fullAccess || marketingFullAccess || readOnly),
+    canViewForecast: !dataSheetsOnly && !dashboardOnly && fullAccess,
     dataSheetsOnly,
     canEditDataSheets: canEdit,
     allowedDataSheetTabs,
     defaultHomePath: dataSheetsOnly ? "/data-sheets" : "/",
   };
+}
+
+export function isDashboardOnlyUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).dashboardOnly;
 }
 
 export function isReadOnlyUser(
@@ -380,8 +422,9 @@ export function defaultHomePathForUser(
 
 /**
  * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
- * - Akun terbatas `/data-sheets` (mis. `devita`): hanya `/data-sheets`, `/engineering`, `/login`, dan `/api/health`.
- * - Akun baca-saja (`gm`, `owner`): seluruh rute operasional & Marketing KECUALI `/pengaturan` dan `/engineering/baru`.
+ * - Akun khusus Dashboard (`owner`/`direksi`): hanya `/`, `/pengaturan` (+ sub-path), `/login`, `/api/health` (+ sub-path), dan `/api/dashboard/export-vhp-pdf`.
+ * - Akun baca-saja non-dashboardOnly (`gm`): seluruh rute operasional, Marketing, dan `/pengaturan` (ubah sandi) KECUALI `/engineering/baru` dan `/engineering/saya`.
+ * - Akun terbatas `/data-sheets` (mis. `devita`): hanya `/data-sheets`, `/engineering`, `/cetak/engineering`, `/pengaturan`, `/login`, dan `/api/health`.
  */
 export function isPathAllowedForUser(
   identifier: string | null | undefined,
@@ -389,6 +432,12 @@ export function isPathAllowedForUser(
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
+  if (caps.dashboardOnly) {
+    if (DASHBOARD_ONLY_ALLOWED_EXACT_PATHS.has(pathname)) return true;
+    return DASHBOARD_ONLY_ALLOWED_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+    );
+  }
   if (caps.isReadOnly) {
     return !READ_ONLY_BLOCKED_PREFIXES.some(
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
