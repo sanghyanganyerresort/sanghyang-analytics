@@ -10,7 +10,7 @@ import {
   upsertUserPasswordEscrow,
 } from "./password-escrow";
 
-const HEX_KEY = "0123456789abcdef".repeat(4);
+const HEX_KEY = randomBytes(32).toString("hex");
 const BASE64_KEY = randomBytes(32).toString("base64");
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_USER_ID = "22222222-2222-4222-8222-222222222222";

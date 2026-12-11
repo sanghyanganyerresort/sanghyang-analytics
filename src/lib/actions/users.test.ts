@@ -66,7 +66,7 @@ describe("users server actions: changeOwnPassword, anti-duplikat createUser, & e
     vi.clearAllMocks();
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
-    process.env.PASSWORD_ESCROW_KEY = "0123456789abcdef".repeat(4);
+    process.env.PASSWORD_ESCROW_KEY = Buffer.alloc(32, 0x2a).toString("hex");
 
     mocks.currentUser.mockResolvedValue({
       id: "11111111-1111-4111-8111-111111111111",
