@@ -285,6 +285,26 @@ const MAX_BATCH_ENTRIES = 300;
  */
 export const STOCK_BACKDATE_GRACE_DAYS = 3;
 
+/**
+ * Pembukaan sementara (pemilik 11 Des 2026): input boleh mundur sampai tanggal ini selama bulannya belum tutup buku
+ * (sampai akhir bulan + masa tenggang). Sesudah itu aturan backdate 3 hari kembali dengan sendirinya. Harus sama dengan
+ * `_stock_earliest_input_date` di basis data (migrasi 0123). `null` = tidak ada pembukaan.
+ */
+export const STOCK_INPUT_OPEN_FROM: string | null = "2026-12-01";
+
+/** Tanggal paling lama yang boleh diisi pada hari `todayIso`: hari ini - masa tenggang, atau tanggal pembukaan. */
+export function earliestStockInputDate(
+  todayIso: string,
+  graceDays = STOCK_BACKDATE_GRACE_DAYS,
+  openFrom: string | null = STOCK_INPUT_OPEN_FROM,
+): string {
+  const safeGrace = Math.max(0, Math.floor(graceDays));
+  const earliest = addDaysIso(todayIso, -safeGrace);
+  if (!openFrom || !isValidIsoDate(openFrom) || !isValidIsoDate(todayIso)) return earliest;
+  const openUntil = addDaysIso(monthEndIso(`${openFrom.slice(0, 7)}-01`), safeGrace);
+  return todayIso <= openUntil && openFrom < earliest ? openFrom : earliest;
+}
+
 export interface StockPeriodWindow {
   /** Tanggal pertama bulan aktif (YYYY-MM-01). */
   monthStart: string;
@@ -393,6 +413,7 @@ export function computeStockPeriodWindow(
   periodMonth: string,
   todayIso: string,
   graceDays = STOCK_BACKDATE_GRACE_DAYS,
+  openFrom: string | null = STOCK_INPUT_OPEN_FROM,
 ): StockPeriodWindow {
   const safeGrace = Math.max(0, Math.floor(graceDays));
   const monthStart = `${periodMonth.slice(0, 7)}-01`;
@@ -419,7 +440,7 @@ export function computeStockPeriodWindow(
     };
   }
 
-  const earliestBackdate = isValidIsoDate(todayIso) ? addDaysIso(todayIso, -safeGrace) : monthStart;
+  const earliestBackdate = isValidIsoDate(todayIso) ? earliestStockInputDate(todayIso, safeGrace, openFrom) : monthStart;
   const inputMinDate = earliestBackdate > monthStart ? earliestBackdate : monthStart;
   const inputMaxDate = isValidIsoDate(todayIso) && todayIso < monthEnd ? todayIso : monthEnd;
 
@@ -457,6 +478,7 @@ export function validateDailyMovementDateWindow(
   movementDate: string,
   todayIso: string,
   graceDays = STOCK_BACKDATE_GRACE_DAYS,
+  openFrom: string | null = STOCK_INPUT_OPEN_FROM,
 ): string | null {
   if (!isValidIsoDate(movementDate)) {
     return "Tanggal catatan tidak valid. Pilih tanggal yang benar.";
@@ -466,8 +488,11 @@ export function validateDailyMovementDateWindow(
   if (movementDate > todayIso) {
     return `Tanggal input stok tidak boleh melebihi hari ini (${fmtIsoId(todayIso)}).`;
   }
-  const earliest = addDaysIso(todayIso, -safeGrace);
+  const earliest = earliestStockInputDate(todayIso, safeGrace, openFrom);
   if (movementDate < earliest) {
+    if (earliest !== addDaysIso(todayIso, -safeGrace)) {
+      return `Tanggal input paling lama ${fmtIsoId(earliest)}.`;
+    }
     return `Tanggal input melewati masa tenggang backdate ${safeGrace} hari (paling lama ${fmtIsoId(earliest)}).`;
   }
   return null;

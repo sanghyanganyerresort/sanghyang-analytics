@@ -784,12 +784,13 @@ describe("HkDailyInput", () => {
     expect(findElement(treeHist, (el) => el.type === "button" && textOf(el).trim() === "Edit")).toBeNull();
     expect(findElement(treeHist, (el) => el.type === "button" && textOf(el).trim() === "Hapus")).toBeNull();
 
-    // Pada masa tenggang akhir periode (2 Jan 2027 untuk Des 2026): tampil spanduk Masa Tenggang 3 Hari (30-31 Des)
+    // Pada masa tenggang akhir periode (2 Jan 2027 untuk Des 2026): tampil spanduk Masa Tenggang 3 Hari. Desember 2026
+    // dibuka sejak 1 Des (pemilik 11 Des 2026), jadi rentangnya 1-31 Des.
     stateRuntime.slots = [];
     const treeGrace = renderNonEditor("2027-01-02");
     const graceText = textOf(treeGrace);
     expect(graceText).toContain("Masa Tenggang 3 Hari");
-    expect(graceText).toContain("30/12/2026");
+    expect(graceText).toContain("01/12/2026");
     expect(graceText).toContain("31/12/2026");
     expect(graceText).toContain("04/01/2027");
 

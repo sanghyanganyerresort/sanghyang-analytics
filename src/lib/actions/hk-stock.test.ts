@@ -215,15 +215,26 @@ describe("hk-stock server actions", () => {
   });
 
   it("menolak input harian melewati masa tenggang backdate 3 hari, tanggal masa depan, atau periode terkunci", async () => {
-    vi.setSystemTime(new Date("2026-12-10T03:00:00Z"));
-
+    // Pembukaan 1 Des 2026 sudah berakhir di Januari 2027, aturan 3 hari berlaku lagi
+    vi.setSystemTime(new Date("2027-01-10T03:00:00Z"));
     const tooOld = await recordHkDailyMovements({
       store: "hk",
-      movementDate: "2026-12-06",
+      movementDate: "2027-01-06",
       entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
     });
     expect(tooOld.ok).toBe(false);
     if (!tooOld.ok) expect(tooOld.error).toMatch(/masa tenggang backdate 3 hari/i);
+
+    // Selama pembukaan Desember 2026, tanggal 1 Des masih boleh diisi pada 10 Des
+    vi.setSystemTime(new Date("2026-12-10T03:00:00Z"));
+    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
+    const openDecember = await recordHkDailyMovements({
+      store: "hk",
+      movementDate: "2026-12-01",
+      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
+    });
+    expect(openDecember.ok).toBe(true);
+    mocks.rpc.mockClear();
 
     const future = await recordHkDailyMovements({
       store: "hk",

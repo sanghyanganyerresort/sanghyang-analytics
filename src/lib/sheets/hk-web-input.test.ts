@@ -25,6 +25,7 @@ import {
   sortHkItemsForInput,
   stockDayView,
   STOCK_BACKDATE_GRACE_DAYS,
+  STOCK_INPUT_OPEN_FROM,
   storeDisplayName,
   storeItemCodePrefix,
   suggestNextWebMonth,
@@ -551,7 +552,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(monthEndIso("2027-02-01")).toBe("2027-02-28");
 
     // Pertengahan bulan (10 Des): backdate 3 hari (7..10 Des), hari ke-4 (6 Des) & besok (11 Des) ditolak
-    const mid = computeStockPeriodWindow("2026-12-01", "2026-12-10");
+    const mid = computeStockPeriodWindow("2026-12-01", "2026-12-10", 3, null);
     expect(mid).toMatchObject({
       monthStart: "2026-12-01",
       monthEnd: "2026-12-31",
@@ -563,9 +564,9 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
       inputMaxDate: "2026-12-10",
       defaultDate: "2026-12-10",
     });
-    expect(validateDailyMovementDateWindow("2026-12-10", "2026-12-10")).toBeNull();
-    expect(validateDailyMovementDateWindow("2026-12-07", "2026-12-10")).toBeNull();
-    expect(validateDailyMovementDateWindow("2026-12-06", "2026-12-10")).toMatch(/masa tenggang backdate 3 hari/i);
+    expect(validateDailyMovementDateWindow("2026-12-10", "2026-12-10", 3, null)).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-12-07", "2026-12-10", 3, null)).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-12-06", "2026-12-10", 3, null)).toMatch(/masa tenggang backdate 3 hari/i);
     expect(validateDailyMovementDateWindow("2026-12-11", "2026-12-10")).toMatch(/tidak boleh melebihi hari ini/i);
 
     // Awal bulan berjalan (3 Des): batas bawah terjepit ke 1 Des (awal bulan web)
@@ -574,7 +575,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(early.inputMaxDate).toBe("2026-12-03");
 
     // Masa tenggang tutup periode (2 Jan 2027 untuk Des 2026): 30-31 Des masih terbuka
-    const rollover = computeStockPeriodWindow("2026-12-01", "2027-01-02");
+    const rollover = computeStockPeriodWindow("2026-12-01", "2027-01-02", 3, null);
     expect(rollover.periodLocked).toBe(false);
     expect(rollover.inEndOfPeriodGrace).toBe(true);
     expect(rollover.inputMinDate).toBe("2026-12-30");
@@ -611,7 +612,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
 
 describe("stockDayView: buka tanggal lama untuk dilihat, input tetap 3 hari", () => {
   it("bulan berjalan: navigasi dari tanggal 1 sampai hari ini, input hanya hari ini - 3 hari", () => {
-    const win = computeStockPeriodWindow("2026-12-01", "2026-12-08");
+    const win = computeStockPeriodWindow("2026-12-01", "2026-12-08", 3, null);
     expect(stockDayView(win, "2026-12-02")).toEqual({ viewMinDate: "2026-12-01", viewMaxDate: "2026-12-08", canInput: false });
     expect(stockDayView(win, "2026-12-05").canInput).toBe(true);
     expect(stockDayView(win, "2026-12-08").canInput).toBe(true);
@@ -620,6 +621,31 @@ describe("stockDayView: buka tanggal lama untuk dilihat, input tetap 3 hari", ()
   it("bulan terkunci: semua tanggal bulan itu bisa dibuka, tidak ada yang bisa diisi", () => {
     const win = computeStockPeriodWindow("2026-11-01", "2026-12-08");
     expect(stockDayView(win, "2026-11-15")).toEqual({ viewMinDate: "2026-11-01", viewMaxDate: "2026-11-30", canInput: false });
+  });
+});
+
+describe("Pembukaan input Desember 2026 (pemilik 11 Des 2026)", () => {
+  it("input boleh mundur sampai 1 Des 2026 selama Desember belum tutup buku", () => {
+    expect(STOCK_INPUT_OPEN_FROM).toBe("2026-12-01");
+    const win = computeStockPeriodWindow("2026-12-01", "2026-12-11");
+    expect(win.inputMinDate).toBe("2026-12-01");
+    expect(win.inputMaxDate).toBe("2026-12-11");
+    expect(stockDayView(win, "2026-12-02").canInput).toBe(true);
+    expect(validateDailyMovementDateWindow("2026-12-01", "2026-12-11")).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-11-30", "2026-12-11")).toMatch(/paling lama 01\/12\/2026/);
+    expect(validateDailyMovementDateWindow("2026-12-12", "2026-12-11")).toMatch(/tidak boleh melebihi hari ini/i);
+  });
+
+  it("masih berlaku selama masa tutup buku Desember (s.d. 3 Jan 2027)", () => {
+    expect(computeStockPeriodWindow("2026-12-01", "2027-01-03").inputMinDate).toBe("2026-12-01");
+    expect(validateDailyMovementDateWindow("2026-12-01", "2027-01-03")).toBeNull();
+  });
+
+  it("sesudah Desember terkunci, aturan 3 hari kembali otomatis", () => {
+    expect(computeStockPeriodWindow("2026-12-01", "2027-01-04").periodLocked).toBe(true);
+    expect(computeStockPeriodWindow("2027-01-01", "2027-01-10").inputMinDate).toBe("2027-01-07");
+    expect(validateDailyMovementDateWindow("2027-01-06", "2027-01-10")).toMatch(/masa tenggang backdate 3 hari/i);
+    expect(validateDailyMovementDateWindow("2026-12-20", "2027-01-04")).toMatch(/masa tenggang backdate 3 hari/i);
   });
 });
 
