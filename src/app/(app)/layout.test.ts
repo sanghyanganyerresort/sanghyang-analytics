@@ -60,8 +60,9 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     jar.values.set("sa-nav-knowledge-graph", "1");
     auth.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
     const props = await railProps();
-    expect(props).toEqual({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true });
-    expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets"]);
+    expect(props).toEqual({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true });
+    // Akun terbatas tetap boleh meminta WO ke Engineering.
+    expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets", "/engineering/baru"]);
   });
 
   it("menampilkan seluruh tab operasional dan Marketing tanpa tab Pengaturan untuk akun read-only gm dan owner", async () => {
@@ -79,6 +80,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         isAdmin: false,
         showKnowledgeGraph: false,
         dataSheetsOnly: false,
+        canRequestWo: false,
       });
       expect(topBar!.props.readOnly, username).toBe(true);
       const items = visibleNavItems(rail!.props);

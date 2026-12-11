@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, History, Plus } from "lucide-react";
+import { MY_WORK_ORDERS_HREF, NEW_WORK_ORDER_HREF } from "@/lib/engineering/model";
 import { todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { isWebStockStore } from "@/lib/sheets/hk-web-input";
@@ -94,6 +96,8 @@ export function SheetsDashboardTabs({
   allowDml = true,
   allowMasterCatalog = false,
   allowCheckCogs = false,
+  checkCogsStockDifferencesOnly = false,
+  canRequestWo = false,
   missingCogsCount = 0,
   allowReceivingSummary = false,
   allowOutCogs = false,
@@ -128,6 +132,10 @@ export function SheetsDashboardTabs({
   allowDml?: boolean;
   allowMasterCatalog?: boolean;
   allowCheckCogs?: boolean;
+  /** CHECK COGS shows only the "Selisih dengan VHP" list (Daily-Inventory-only accounts such as Devita). */
+  checkCogsStockDifferencesOnly?: boolean;
+  /** Every account except GM and Direksi can ask Engineering for a WO from here (owner, 11 Dec 2026). */
+  canRequestWo?: boolean;
   missingCogsCount?: number;
   allowReceivingSummary?: boolean;
   allowOutCogs?: boolean;
@@ -258,6 +266,29 @@ export function SheetsDashboardTabs({
     if (extras.length > 0) groups.push({ title: "Lainnya", items: extras });
     return groups;
   })();
+
+  // Spaced away from CHECK COGS so it is not mistaken for another tab (owner, 11 Dec 2026).
+  // Riwayat WO sits right beside Buat WO so requesters can follow what they sent (owner, 11 Dec 2026).
+  const requestWoButton = canRequestWo ? (
+    <div className="flex flex-wrap items-center gap-2.5 sm:ml-10">
+      <Link
+        href={NEW_WORK_ORDER_HREF}
+        data-request-wo
+        className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-5 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+      >
+        <Plus className="h-5 w-5" aria-hidden />
+        Buat WO
+      </Link>
+      <Link
+        href={MY_WORK_ORDERS_HREF}
+        data-wo-history
+        className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-white px-5 py-2.5 text-base font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+      >
+        <History className="h-5 w-5" aria-hidden />
+        Riwayat WO
+      </Link>
+    </div>
+  ) : null;
 
   return (
     <div className="space-y-4">
@@ -390,6 +421,7 @@ export function SheetsDashboardTabs({
               )}
             </button>
           )}
+          {requestWoButton}
           {deptPickerOpen && (
             <>
               <div
@@ -452,31 +484,34 @@ export function SheetsDashboardTabs({
           )}
         </div>
       ) : (
-        <div className="flex w-fit flex-wrap rounded-xl bg-slate-100 p-1.5">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setOverride({ base: baseTab, tab: t.id })}
-              aria-pressed={tab === t.id}
-              className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-base font-bold transition ${tab === t.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
-            >
-              {t.id === "check-cogs" && missingCogsCount > 0 ? (
-                <>
-                  <span>{t.label}</span>
-                  <span
-                    className={`inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
-                      tab === "check-cogs" ? "bg-white/20 text-white" : "bg-amber-600 text-white"
-                    }`}
-                  >
-                    {missingCogsCount}
-                  </span>
-                </>
-              ) : (
-                t.label
-              )}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex w-fit flex-wrap rounded-xl bg-slate-100 p-1.5">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setOverride({ base: baseTab, tab: t.id })}
+                aria-pressed={tab === t.id}
+                className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-base font-bold transition ${tab === t.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
+              >
+                {t.id === "check-cogs" && missingCogsCount > 0 ? (
+                  <>
+                    <span>{t.label}</span>
+                    <span
+                      className={`inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
+                        tab === "check-cogs" ? "bg-white/20 text-white" : "bg-amber-600 text-white"
+                      }`}
+                    >
+                      {missingCogsCount}
+                    </span>
+                  </>
+                ) : (
+                  t.label
+                )}
+              </button>
+            ))}
+          </div>
+          {requestWoButton}
         </div>
       )}
       {subButtons.length > 0 && (store || tab === "hk") && (
@@ -530,6 +565,7 @@ export function SheetsDashboardTabs({
           todayIso={todayIso ?? todayISO()}
           canEdit={canEdit}
           readOnly={readOnly}
+          stockDifferencesOnly={checkCogsStockDifferencesOnly}
         />
       ) : tab === "master" && allowMasterCatalog ? (
         <MasterBarangSection />

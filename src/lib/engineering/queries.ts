@@ -4,7 +4,7 @@ import { isReadOnlyUser } from "@/lib/auth/capabilities";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getHkItems, getStoreWebMeta } from "@/lib/sheets/queries";
-import type { Classification, Department, Executor, JobKind, JobStatus, MrStatus } from "./model";
+import type { BappLineSource, Classification, Department, Executor, JobKind, JobStatus, MrStatus } from "./model";
 
 export const ENGINEERING_BUCKET = "engineering-files";
 
@@ -34,6 +34,10 @@ export interface EngJob {
   executor: Executor | null;
   due_date: string | null;
   completed_at: string | null;
+  /** Tgl Terima: saat Engineering menekan Terima WO (kolom 0119; null bila belum diterima atau database lama). */
+  received_at?: string | null;
+  /** Alasan "Tidak perlu barang" (kolom 0119); terisi bila WO dikerjakan tanpa stok, MR, atau SPK. */
+  no_material_reason?: string | null;
   bapp_completed_date?: string | null;
   created_by: string;
   created_at: string;
@@ -69,6 +73,8 @@ export interface EngWoLine {
 }
 
 export interface EngMrLine {
+  /** Kunci harga barang MR pada BAPP ber-SPK ("mr:<id>"). */
+  id: string;
   line_no: number;
   description: string;
   art_no: string | null;
@@ -123,6 +129,8 @@ export interface EngBappLine {
   quantity: number;
   unit: string;
   unit_price: number;
+  /** Kolom 0119: "material" = barang dari hotel, tidak dibayarkan ke vendor. Database tanpa 0119 dibaca "spk". */
+  source: BappLineSource;
 }
 
 export interface EngBappSigners {
@@ -159,6 +167,7 @@ export interface EngStockUsage {
   quantity: number;
   movement_date: string;
   created_by: string;
+  created_at?: string;
 }
 
 export interface EngJobDetail {
@@ -190,8 +199,20 @@ export interface EngStockSnapshot {
 
 const JOB_COLUMNS_BASE =
   "id, kind, number, job_date, department, location, title, details, classification, requested_by, drawing_code, dimension, status, executor, due_date, completed_at, created_by, created_at, updated_at, version";
-const JOB_COLUMNS =
+const JOB_COLUMNS_0108 =
   "id, kind, number, job_date, department, department_other, location, title, details, classification, requested_by, drawing_code, dimension, status, executor, due_date, completed_at, created_by, created_at, updated_at, version";
+const JOB_COLUMNS = `${JOB_COLUMNS_0108}, received_at, no_material_reason`;
+/** Newest first; each later set drops the columns of one migration that may not be installed yet (0119, then 0108). */
+const JOB_COLUMN_SETS = [JOB_COLUMNS, JOB_COLUMNS_0108, JOB_COLUMNS_BASE] as const;
+
+const withJobDefaults = <T extends { department_other?: string | null; received_at?: string | null; no_material_reason?: string | null }>(
+  job: T,
+) => ({
+  ...job,
+  department_other: job.department_other ?? null,
+  received_at: job.received_at ?? null,
+  no_material_reason: job.no_material_reason ?? null,
+});
 
 const BAPP_SIGNER_COLUMNS = "maker_name, maker_title, checker_name, checker_title, manager_name, manager_title";
 
@@ -202,9 +223,22 @@ const isMissingColumn = (err: { code?: string | null; message?: string | null } 
 const isMissingSchema = (err: { code?: string | null; message?: string | null } | null): boolean =>
   !!err && (err.code === "42P01" || err.code === "PGRST205" || /eng_[a-z_]+.*(does not exist|could not find)/i.test(err.message ?? ""));
 
+/** Runs a job query with the newest column set, falling back while a column is missing on an older database. */
+async function withJobColumns<R extends { error: { code?: string | null; message?: string | null } | null }>(
+  run: (cols: string) => PromiseLike<R>,
+): Promise<R> {
+  let res = await run(JOB_COLUMN_SETS[0]);
+  for (const cols of JOB_COLUMN_SETS.slice(1)) {
+    if (!isMissingColumn(res.error)) break;
+    res = await run(cols);
+  }
+  return res;
+}
+
 /**
- * Hak Engineering akun yang sedang masuk. Admin selalu bisa melihat, tetapi Buat WO dan langkah Engineering mengikuti
- * centang di Pengaturan seperti akun lain (pemilik, 7 Des 2026: akun admin hanya memantau). Akun baca-saja selalu canView saja.
+ * Hak Engineering akun yang sedang masuk. Buat WO terbuka untuk setiap akun non-baca-saja yang punya properti (pemilik,
+ * 10 Des 2026; sama dengan `_eng_access('create_wo')` di 0119). Admin selalu bisa melihat, tetapi langkah Engineering
+ * mengikuti centang di Pengaturan seperti akun lain (pemilik, 7 Des 2026). Akun baca-saja selalu canView saja.
  */
 export async function getEngAccess(user: { username: string; role: string; propertyId: string | null }): Promise<EngAccess> {
   const normalizedUsername = user.username.trim().toLowerCase();
@@ -228,11 +262,11 @@ export async function getEngAccess(user: { username: string; role: string; prope
   }
   if (readOnly) return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
   const row = data as { can_create_wo: boolean; can_engineer: boolean; can_view: boolean } | null;
-  if (!row) return { schemaReady: true, isAdmin, ...none, canView: isAdmin };
+  if (!row) return { schemaReady: true, isAdmin, ...none, canCreateWo: true, canView: isAdmin };
   return {
     schemaReady: true,
     isAdmin,
-    canCreateWo: row.can_create_wo,
+    canCreateWo: true,
     canEngineer: row.can_engineer,
     canView: isAdmin || row.can_view || row.can_create_wo || row.can_engineer,
   };
@@ -247,38 +281,70 @@ export async function listJobs(propertyId: string): Promise<EngJob[]> {
       .eq("property_id", propertyId)
       .order("created_at", { ascending: false })
       .limit(1000);
-  const full = await fetchList(JOB_COLUMNS);
-  const { data, error } = isMissingColumn(full.error) ? await fetchList(JOB_COLUMNS_BASE) : full;
+  const { data, error } = await withJobColumns(fetchList);
   if (error) throw new Error(`Daftar pekerjaan Engineering gagal dibaca: ${error.message}`);
   type Row = EngJob & { department_other?: string | null; eng_bapp: { completed_date: string } | { completed_date: string }[] | null };
   return ((data ?? []) as unknown as Row[]).map(({ eng_bapp, ...job }) => ({
-    ...job,
-    department_other: job.department_other ?? null,
+    ...withJobDefaults(job),
     bapp_completed_date: (Array.isArray(eng_bapp) ? eng_bapp[0]?.completed_date : eng_bapp?.completed_date) ?? null,
   }));
+}
+
+/**
+ * "Riwayat WO": hanya WO yang dibuat akun ini. Peminta tanpa hak lihat Engineering membacanya lewat policy
+ * eng_jobs_read_own_wo (0119); filter created_by tetap dipasang supaya akun Engineering pun hanya melihat miliknya.
+ */
+export async function listMyWorkOrders(propertyId: string, username: string): Promise<EngJob[]> {
+  const creator = username.trim().toLowerCase();
+  if (!creator) return [];
+  const supabase = await createClient();
+  const { data, error } = await withJobColumns((cols) =>
+    supabase
+      .from("eng_jobs")
+      .select(cols)
+      .eq("property_id", propertyId)
+      .eq("kind", "wo")
+      .eq("created_by", creator)
+      .order("created_at", { ascending: false })
+      .limit(200),
+  );
+  if (error) throw new Error(`Daftar WO Anda gagal dibaca: ${error.message}`);
+  return ((data ?? []) as unknown as EngJob[]).map(withJobDefaults);
 }
 
 type BappRow = Omit<EngBapp, "photoBeforeUrl" | "photoAfterUrl">;
 const BAPP_BASE_COLUMNS = "id, number, completed_date, work_done, executor, worker_name, requester_signer, engineering_signer, photo_before_path, photo_after_path";
 
+const BAPP_LINE_COLUMNS = "line_no, scope, quantity, unit, unit_price";
+
 async function readBapp(
   supabase: Awaited<ReturnType<typeof createClient>>,
   jobId: string,
 ): Promise<{ data: BappRow | null; error: { message: string } | null }> {
-  const full = await supabase
-    .from("eng_bapp")
-    .select(`${BAPP_BASE_COLUMNS}, pph23, ${BAPP_SIGNER_COLUMNS}, eng_bapp_lines(line_no, scope, quantity, unit, unit_price)`)
-    .eq("job_id", jobId)
-    .maybeSingle();
+  const fetchFull = (lineCols: string) =>
+    supabase
+      .from("eng_bapp")
+      .select(`${BAPP_BASE_COLUMNS}, pph23, ${BAPP_SIGNER_COLUMNS}, eng_bapp_lines(${lineCols})`)
+      .eq("job_id", jobId)
+      .maybeSingle();
+  let full = await fetchFull(`${BAPP_LINE_COLUMNS}, source`);
+  // Database tanpa 0119 belum punya kolom source: semua barisnya rincian pekerjaan.
+  if (isMissingColumn(full.error)) full = await fetchFull(BAPP_LINE_COLUMNS);
   if (!full.error) {
     if (!full.data) return { data: null, error: null };
-    const { eng_bapp_lines, ...row } = full.data as unknown as Omit<BappRow, "lines"> & { eng_bapp_lines: EngBappLine[] | null };
+    type RawLine = Omit<EngBappLine, "source"> & { source?: string | null };
+    const { eng_bapp_lines, ...row } = full.data as unknown as Omit<BappRow, "lines"> & { eng_bapp_lines: RawLine[] | null };
     return {
       data: {
         ...row,
         lines: [...(eng_bapp_lines ?? [])]
           .sort((a, b) => a.line_no - b.line_no)
-          .map((l) => ({ ...l, quantity: num(l.quantity), unit_price: num(l.unit_price) })),
+          .map((l) => ({
+            ...l,
+            quantity: num(l.quantity),
+            unit_price: num(l.unit_price),
+            source: l.source === "material" ? ("material" as const) : ("spk" as const),
+          })),
       },
       error: null,
     };
@@ -342,8 +408,7 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   const supabase = await createClient();
   const fetchJob = (cols: string) =>
     supabase.from("eng_jobs").select(cols).eq("property_id", propertyId).eq("id", id).maybeSingle();
-  const fullJob = await fetchJob(JOB_COLUMNS);
-  const { data: job, error } = isMissingColumn(fullJob.error) ? await fetchJob(JOB_COLUMNS_BASE) : fullJob;
+  const { data: job, error } = await withJobColumns(fetchJob);
   if (error) throw new Error(`Pekerjaan gagal dibaca: ${error.message}`);
   if (!job) return null;
 
@@ -358,7 +423,7 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
       .then((r) => (isMissingSchema(r.error) || isMissingColumn(r.error) ? { data: [], error: null } : r)),
     supabase
       .from("eng_material_requests")
-      .select("id, number, mr_date, requested_by, checked_by, status, approval_photo_path, approved_at, arrived_at, created_at, eng_mr_lines(line_no, description, art_no, quantity, unit)")
+      .select("id, number, mr_date, requested_by, checked_by, status, approval_photo_path, approved_at, arrived_at, created_at, eng_mr_lines(id, line_no, description, art_no, quantity, unit)")
       .eq("job_id", id)
       .order("created_at"),
     supabase
@@ -368,7 +433,11 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
       .order("created_at", { ascending: true })
       .order("id", { ascending: true }),
     readBapp(supabase, id),
-    supabase.from("eng_stock_usage").select("item_code, item_name, unit, quantity, movement_date, created_by").eq("job_id", id).order("created_at"),
+    supabase
+      .from("eng_stock_usage")
+      .select("item_code, item_name, unit, quantity, movement_date, created_by, created_at")
+      .eq("job_id", id)
+      .order("created_at"),
   ]);
   const firstError = events.error ?? rab.error ?? wo.error ?? mrs.error ?? spk.error ?? bapp.error ?? usage.error;
   if (firstError) throw new Error(`Detail pekerjaan gagal dibaca: ${firstError.message}`);
@@ -395,7 +464,7 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   const rawJob = job as unknown as EngJob & { department_other?: string | null };
 
   return {
-    job: { ...rawJob, department_other: rawJob.department_other ?? null },
+    job: withJobDefaults(rawJob),
     events: (events.data ?? []) as EngEvent[],
     rabLines: ((rab.data ?? []) as EngRabLine[]).map((l) => ({ ...l, volume: num(l.volume), unit_price: num(l.unit_price) })),
     woLines: ((wo.data ?? []) as EngWoLine[]).map((l) => ({ ...l, quantity: num(l.quantity), unit_price: num(l.unit_price) })),
@@ -415,6 +484,41 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
       : null,
     stockUsage: ((usage.data ?? []) as EngStockUsage[]).map((u) => ({ ...u, quantity: num(u.quantity) })),
   };
+}
+
+/**
+ * Detail WO untuk peminta tanpa hak lihat Engineering: hanya WO buatan akun ini (policy eng_jobs_read_own_wo dan
+ * eng_job_events_read_own_wo, 0119) beserta riwayat tahapnya. Rincian barang, MR, SPK, BAPP, dan pemakaian stok
+ * sengaja tidak dibaca supaya harga dan dokumen Engineering tidak sampai ke peminta.
+ */
+export async function getMyWorkOrderDetail(
+  propertyId: string,
+  id: string,
+  username: string,
+): Promise<{ job: EngJob; events: EngEvent[] } | null> {
+  const creator = username.trim().toLowerCase();
+  if (!creator || !UUID_RE.test(id)) return null;
+  const supabase = await createClient();
+  const { data: job, error } = await withJobColumns((cols) =>
+    supabase
+      .from("eng_jobs")
+      .select(cols)
+      .eq("property_id", propertyId)
+      .eq("id", id)
+      .eq("kind", "wo")
+      .eq("created_by", creator)
+      .maybeSingle(),
+  );
+  if (error) throw new Error(`WO gagal dibaca: ${error.message}`);
+  if (!job) return null;
+  const events = await supabase
+    .from("eng_job_events")
+    .select("id, from_status, to_status, message, username, created_at")
+    .eq("property_id", propertyId)
+    .eq("job_id", id)
+    .order("created_at", { ascending: true });
+  if (events.error) throw new Error(`Riwayat WO gagal dibaca: ${events.error.message}`);
+  return { job: withJobDefaults(job as unknown as EngJob), events: (events.data ?? []) as EngEvent[] };
 }
 
 function parseNonNegativePrice(raw: unknown): number | null {

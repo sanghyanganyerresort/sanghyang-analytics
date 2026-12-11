@@ -16,6 +16,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           isAdmin={!dataSheetsOnly && !readOnly && me?.role === "admin"}
           showKnowledgeGraph={showKnowledgeGraph}
           dataSheetsOnly={dataSheetsOnly}
+          canRequestWo={Boolean(me?.propertyId) && !readOnly}
         />
         <main className="min-w-0 flex-1 pb-24 lg:pb-4">
           <TopBar

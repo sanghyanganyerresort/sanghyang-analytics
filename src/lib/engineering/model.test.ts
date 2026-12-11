@@ -4,14 +4,24 @@ import {
   bappBlocker,
   bappDefaultPph23,
   bappPayment,
+  buildBappLines,
   buildBappSuggestedLines,
   buildMrSuggestedLines,
+  checkMaterialPrices,
   defaultBappManagerTitle,
+  ENG_DB_UPDATE_MISSING_MESSAGE,
+  isMissingDbFunction,
   departmentLabel,
   dueText,
   engineeringErrorMessage,
   formatTanggal,
+  hasWorkRecord,
+  normalizeNoMaterialReason,
+  requesterStatusLabel,
+  requesterStepsFor,
+  statusLabel,
   isCompletedInMonthWib,
+  isJobPrintable,
   ENGINEERING_JOBS_HREF,
   isOverdue,
   jobNumberFromNote,
@@ -30,6 +40,9 @@ describe("batas waktu WO (keputusan pemilik 5 Des 2026)", () => {
   it("URGENT selesai di hari WO masuk, NORMAL paling lambat 3 hari", () => {
     expect(woDueDate("2026-12-02", "urgent")).toBe("2026-12-02");
     expect(woDueDate("2026-12-30", "normal")).toBe("2027-01-02");
+    expect(woDueDate("2026-12-07", "normal", 7)).toBe("2026-12-14");
+    expect(woDueDate("2026-12-07", "normal", 15)).toBe("");
+    expect(woDueDate("2026-12-07", "urgent", 7)).toBe("2026-12-07");
   });
 
   it("terlambat hanya bila lewat batas, belum selesai, dan tidak sedang menunggu MR", () => {
@@ -56,10 +69,18 @@ describe("tahap progres", () => {
     expect(stepPosition("rab", "menunggu_acc_mr")).toEqual({ index: 2, total: 5 });
   });
 
-  it("WO baru hanya bisa diterima; setelah diterima bisa pakai stok, MR, atau langsung dikerjakan", () => {
+  it("WO baru hanya bisa diterima; setelah diterima pilihannya pakai stok, tanpa barang (beralasan), MR, atau SPK vendor", () => {
     const base = { kind: "wo" as const, executor: null, hasOpenMr: false, hasSpk: false };
     expect(availableActions({ ...base, status: "masuk" })).toEqual(["receive"]);
-    expect(availableActions({ ...base, status: "diterima" })).toEqual(["use_stock", "start_self", "start_vendor", "create_mr", "create_spk"]);
+    expect(availableActions({ ...base, status: "diterima" })).toEqual(["use_stock", "no_material", "create_mr", "create_spk"]);
+  });
+
+  it("Cetak WO baru muncul setelah WO diterima; RAB tetap bisa dicetak sejak masuk", () => {
+    expect(isJobPrintable({ kind: "wo", status: "masuk" })).toBe(false);
+    for (const status of ["diterima", "menunggu_acc_mr", "menunggu_barang", "dikerjakan", "selesai"] as const) {
+      expect(isJobPrintable({ kind: "wo", status }), status).toBe(true);
+    }
+    expect(isJobPrintable({ kind: "rab", status: "masuk" })).toBe(true);
   });
 
   it("RAB tidak pernah memakai stok gudang", () => {
@@ -73,7 +94,7 @@ describe("tahap progres", () => {
     expect(availableActions({ ...job, hasSpk: false })).not.toContain("create_bapp");
     expect(availableActions({ ...job, hasSpk: true })).toContain("create_bapp");
     expect(bappBlocker({ status: "dikerjakan", executor: "vendor", hasSpk: false })).toMatch(/SPK/);
-    expect(bappBlocker({ status: "dikerjakan", executor: "sendiri", hasSpk: false })).toBeNull();
+    expect(bappBlocker({ kind: "wo", status: "dikerjakan", executor: "sendiri", hasSpk: false, hasStockUsage: true })).toBeNull();
   });
 });
 
@@ -119,11 +140,31 @@ describe("BAPP: pembayaran dan terbilang (contoh kertas BAPP Pembuatan Grill SG,
   ];
 
   it("dengan centang PPh 23: total 491.000, potong 9.820, dibayar 481.180", () => {
-    expect(bappPayment(grill, true)).toEqual({ total: 491000, pph23: 9820, net: 481180 });
+    expect(bappPayment(grill, true)).toEqual({ total: 491000, pph23: 9820, net: 481180, materialTotal: 0, jobTotal: 491000 });
   });
 
   it("tanpa centang PPh 23: dibayar sama dengan total", () => {
-    expect(bappPayment(grill, false)).toEqual({ total: 491000, pph23: 0, net: 491000 });
+    expect(bappPayment(grill, false)).toEqual({ total: 491000, pph23: 0, net: 491000, materialTotal: 0, jobTotal: 491000 });
+  });
+
+  it("PPh 23 dan yang dibayarkan ke vendor hanya dari jasa SPK; barang hotel masuk total biaya pekerjaan saja", () => {
+    const pay = bappPayment(
+      [
+        { quantity: 1, unitPrice: 750000, source: "spk" },
+        { quantity: 2, unitPrice: 185000, source: "material" },
+        { quantity: 3, unitPrice: 20000, source: "material" },
+      ],
+      true,
+    );
+    expect(pay).toEqual({ total: 750000, pph23: 15000, net: 735000, materialTotal: 430000, jobTotal: 1180000 });
+    // Barang hotel saja (SPK Rp 0): tidak ada PPh dan tidak ada yang dibayarkan ke vendor.
+    expect(bappPayment([{ quantity: 1, unitPrice: 0, source: "spk" }, { quantity: 1, unitPrice: 50000, source: "material" }], true)).toEqual({
+      total: 0,
+      pph23: 0,
+      net: 0,
+      materialTotal: 50000,
+      jobTotal: 50000,
+    });
   });
 
   it("terbilang sama dengan tulisan di kertas", () => {
@@ -182,10 +223,10 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
   });
 
   it("SPK dan pelaksana tidak saling bertentangan, dan vendor tanpa SPK tidak buntu", () => {
-    // WO diterima yang sudah punya SPK tidak boleh menawarkan kerjakan sendiri
+    // Jalan pintas mulai sendiri atau serahkan ke vendor tanpa dokumen tidak pernah ditawarkan lagi (pemilik, 11 Des 2026)
     const woWithSpk = availableActions({ kind: "wo", status: "diterima", executor: "vendor", hasOpenMr: false, hasSpk: true });
-    expect(woWithSpk).not.toContain("start_self");
-    expect(woWithSpk).toContain("start_vendor");
+    expect(woWithSpk).not.toContain("start_self" as never);
+    expect(woWithSpk).not.toContain("start_vendor" as never);
 
     // Vendor tanpa SPK pada tahap dikerjakan boleh kembali ke dikerjakan sendiri (mencegah deadlock)
     const vendorNoSpk = availableActions({ kind: "wo", status: "dikerjakan", executor: "vendor", hasOpenMr: false, hasSpk: false });
@@ -198,7 +239,7 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
     expect(vendorWithSpk).toContain("create_bapp");
 
     // Jika masih ada MR terbuka pada tahap dikerjakan, BAPP tetap diblokir
-    const openMrInWork = availableActions({ kind: "wo", status: "dikerjakan", executor: "sendiri", hasOpenMr: true, hasSpk: false });
+    const openMrInWork = availableActions({ kind: "wo", status: "dikerjakan", executor: "sendiri", hasOpenMr: true, hasSpk: false, hasStockUsage: true });
     expect(openMrInWork).not.toContain("create_bapp");
     expect(bappBlocker({ status: "dikerjakan", executor: "sendiri", hasSpk: false, hasOpenMr: true })).toMatch(/MR/);
 
@@ -362,5 +403,152 @@ describe("1 RAB beberapa SPK + 1 BAPP gabungan (pemilik, 7 Des 2026)", () => {
 
   it("engineeringErrorMessage memetakan TOO_MANY_SPK ke bahasa Indonesia", () => {
     expect(engineeringErrorMessage("TOO_MANY_SPK")).toMatch(/20 SPK/);
+  });
+});
+
+describe("WO tanpa jalan pintas: barang, SPK, atau alasan tanpa barang sebelum BAPP (pemilik, 11 Des 2026)", () => {
+  const wo = { kind: "wo" as const, executor: "sendiri" as const, hasOpenMr: false, hasSpk: false };
+
+  it("WO diterima menawarkan 'Tidak perlu barang' dan tidak lagi menawarkan mulai sendiri atau vendor tanpa SPK", () => {
+    const acts = availableActions({ ...wo, executor: null, status: "diterima" });
+    expect(acts).toContain("no_material");
+    expect(acts).toContain("use_stock");
+    expect(acts).toContain("create_mr");
+    expect(acts).toContain("create_spk");
+    expect(acts).not.toContain("start_vendor" as never);
+    expect(acts).not.toContain("start_self" as never);
+    expect(availableActions({ kind: "rab", status: "masuk", executor: null, hasOpenMr: false, hasSpk: false })).not.toContain("no_material");
+  });
+
+  it("BAPP WO butuh pemakaian stok, MR yang barangnya datang, SPK, atau alasan tanpa barang", () => {
+    const working = { ...wo, status: "dikerjakan" as const };
+    expect(availableActions(working)).not.toContain("create_bapp");
+    expect(bappBlocker(working)).toMatch(/Tidak perlu barang/);
+    for (const record of [{ hasStockUsage: true }, { hasArrivedMr: true }, { noMaterialReason: "Hanya setel ulang MCB" }]) {
+      expect(availableActions({ ...working, ...record }), JSON.stringify(record)).toContain("create_bapp");
+      expect(bappBlocker({ ...working, kind: "wo", ...record }), JSON.stringify(record)).toBeNull();
+    }
+    expect(availableActions({ ...working, executor: "vendor", hasSpk: true })).toContain("create_bapp");
+    // Alasan kosong (hanya spasi) tidak dihitung sebagai catatan.
+    expect(hasWorkRecord({ hasSpk: false, noMaterialReason: "   " })).toBe(false);
+    // RAB tidak memakai syarat ini: RAB masuk ke dikerjakan lewat MR atau SPK.
+    expect(availableActions({ kind: "rab", status: "dikerjakan", executor: "sendiri", hasOpenMr: false, hasSpk: false })).toContain("create_bapp");
+  });
+
+  it("WO lama yang terlanjur dikerjakan tanpa catatan bisa diberi alasan tanpa barang, tapi tidak setelah ada catatan", () => {
+    const legacy = { ...wo, status: "dikerjakan" as const };
+    expect(availableActions(legacy)).toContain("no_material");
+    expect(availableActions({ ...legacy, executor: "vendor" })).toEqual(expect.arrayContaining(["no_material", "switch_self"]));
+    expect(availableActions({ ...legacy, hasStockUsage: true })).not.toContain("no_material");
+    expect(availableActions({ ...legacy, noMaterialReason: "Sudah dicatat" })).not.toContain("no_material");
+    expect(availableActions({ ...legacy, executor: "vendor", hasSpk: true })).not.toContain("no_material");
+    expect(availableActions({ ...legacy, hasOpenMr: true })).not.toContain("no_material");
+  });
+
+  it("alasan tanpa barang wajib 3 sampai 300 huruf dan dirapikan", () => {
+    expect(normalizeNoMaterialReason("  Ganti   sekring  ")).toEqual({ ok: true, reason: "Ganti sekring" });
+    expect(normalizeNoMaterialReason("ok")).toEqual({ ok: false, code: "REASON_REQUIRED" });
+    expect(normalizeNoMaterialReason(undefined)).toEqual({ ok: false, code: "REASON_REQUIRED" });
+    expect(normalizeNoMaterialReason("a".repeat(300))).toMatchObject({ ok: true });
+    expect(normalizeNoMaterialReason("a".repeat(301))).toEqual({ ok: false, code: "REASON_TOO_LONG" });
+    expect(engineeringErrorMessage("ERROR: REASON_REQUIRED")).toMatch(/alasan/i);
+    expect(engineeringErrorMessage("REASON_TOO_LONG")).toMatch(/300/);
+    expect(engineeringErrorMessage("ERROR: NEEDS_MATERIAL_OR_REASON")).toMatch(/Tidak perlu barang/);
+    expect(engineeringErrorMessage("VENDOR_NEEDS_SPK")).toMatch(/SPK/);
+  });
+
+  it("BAPP dengan SPK memuat baris SPK ditambah barang gudang dan MR yang datang, tanpa rincian barang WO", () => {
+    const prep = buildBappLines({
+      spks: [{ lines: [{ scope: "Jasa pasang AC", quantity: 1, unit: "ls", unit_price: 750000 }] }],
+      mrs: [
+        { id: "mr-1", status: "barang_datang", lines: [{ id: "mrl-1", line_no: 1, description: "Pipa AC 1/4", quantity: 3, unit: "m" }] },
+        { id: "mr-2", status: "acc", lines: [{ id: "mrl-2", line_no: 1, description: "Belum datang", quantity: 1, unit: "pcs" }] },
+      ],
+      stockUsage: [
+        { item_code: "ENG-7", item_name: "Freon R32", unit: "kg", quantity: 2, created_at: "2026-12-10T02:00:00Z" },
+        { item_code: "ENG-2", item_name: "Isolasi", unit: null, quantity: 1, created_at: "2026-12-10T03:00:00Z" },
+        { item_code: "ENG-7", item_name: "Freon R32", unit: "kg", quantity: 0.5, created_at: "2026-12-11T02:00:00Z" },
+      ],
+      woLines: [{ description: "Permintaan peminta", quantity: 1, unit: "unit", unit_price: 0 }],
+      priceByCode: { "ENG-7": 185000.4 },
+    });
+    expect(prep.spkLines).toEqual([{ scope: "Jasa pasang AC", quantity: 1, unit: "ls", unitPrice: 750000 }]);
+    expect(prep.editableLines).toEqual([]);
+    // Kunci sama dengan eng_create_bapp: baris MR per id, barang gudang digabung per kode barang.
+    expect(prep.materialLines).toEqual([
+      { key: "mr:mrl-1", scope: "Pipa AC 1/4", quantity: 3, unit: "m", unitPrice: null },
+      { key: "stock:ENG-7", scope: "Freon R32", quantity: 2.5, unit: "kg", unitPrice: 185000 },
+      { key: "stock:ENG-2", scope: "Isolasi", quantity: 1, unit: "Pcs", unitPrice: null },
+    ]);
+  });
+
+  it("harga barang hotel harus menutup tepat daftar barang dari database, harga >= 0, nomor baris sesudah SPK", () => {
+    const expected = [
+      { key: "mr:mrl-1", quantity: 3 },
+      { key: "stock:ENG-7", quantity: 2 },
+    ];
+    const ok = checkMaterialPrices(expected, [{ key: "stock:ENG-7", unitPrice: 185000 }, { key: "mr:mrl-1", unitPrice: 0 }], 2);
+    expect(ok).toEqual({
+      ok: true,
+      prices: [
+        { key: "mr:mrl-1", unitPrice: 0 },
+        { key: "stock:ENG-7", unitPrice: 185000 },
+      ],
+      total: 370000,
+    });
+    expect(checkMaterialPrices(expected, [{ key: "mr:mrl-1", unitPrice: 1 }], 2)).toEqual({ ok: false, code: "MATERIAL_PRICE_MISSING:3" });
+    expect(checkMaterialPrices(expected, [{ key: "mr:mrl-1", unitPrice: 1 }, { key: "stock:ENG-7", unitPrice: -5 }], 2)).toEqual({
+      ok: false,
+      code: "LINE_NEGATIVE:3",
+    });
+    const extra = [{ key: "mr:mrl-1", unitPrice: 1 }, { key: "stock:ENG-7", unitPrice: 1 }, { key: "stock:LAIN", unitPrice: 1 }];
+    expect(checkMaterialPrices(expected, extra, 2)).toEqual({ ok: false, code: "MATERIAL_LIST_CHANGED" });
+    expect(checkMaterialPrices(expected, [{ key: "mr:mrl-1", unitPrice: 1 }, { key: "mr:mrl-1", unitPrice: 2 }], 2)).toEqual({
+      ok: false,
+      code: "MATERIAL_LIST_CHANGED",
+    });
+    expect(checkMaterialPrices(expected, { "mr:mrl-1": 1 }, 2)).toEqual({ ok: false, code: "MATERIAL_LIST_CHANGED" });
+    expect(checkMaterialPrices(expected, [{ key: "mr:mrl-1", unitPrice: "1" }], 2)).toMatchObject({ ok: false });
+    expect(checkMaterialPrices([], undefined, 1)).toEqual({ ok: true, prices: [], total: 0 });
+    expect(engineeringErrorMessage("MATERIAL_PRICE_MISSING:3")).toBe("Baris 3: isi harga satuan barangnya.");
+    expect(engineeringErrorMessage("ERROR: MATERIAL_LIST_CHANGED")).toMatch(/Muat ulang halaman/);
+  });
+
+  it("fungsi database 0119 yang belum terpasang dikenali, galat lain tidak", () => {
+    expect(isMissingDbFunction({ code: "PGRST202", message: "Could not find the function public.eng_start_without_material" }, "eng_start_without_material")).toBe(true);
+    expect(isMissingDbFunction({ code: "42883", message: "function public.eng_start_without_material(uuid, integer, text) does not exist" }, "eng_start_without_material")).toBe(true);
+    expect(isMissingDbFunction({ code: "42883", message: "operator does not exist: text = integer" }, "eng_start_without_material")).toBe(false);
+    expect(isMissingDbFunction({ message: "REASON_REQUIRED" }, "eng_start_without_material")).toBe(false);
+    expect(isMissingDbFunction(null, "eng_start_without_material")).toBe(false);
+    expect(ENG_DB_UPDATE_MISSING_MESSAGE).toBe("Pembaruan database Engineering belum dipasang.");
+  });
+
+  it("BAPP tanpa SPK tetap memakai barang MR dan gudang, atau rincian WO bila keduanya kosong", () => {
+    const noSpk = buildBappLines({
+      spks: [],
+      mrs: [],
+      stockUsage: [],
+      woLines: [{ description: "Kran wastafel", quantity: 1, unit: "pcs", unit_price: 85000 }],
+    });
+    expect(noSpk.spkLines).toEqual([]);
+    expect(noSpk.materialLines).toEqual([]);
+    expect(noSpk.editableLines).toEqual([{ scope: "Kran wastafel", quantity: 1, unit: "pcs", unitPrice: 85000 }]);
+  });
+});
+
+describe("label tahap untuk peminta WO (pemilik, 11 Des 2026)", () => {
+  it("bahasa sehari-hari tanpa singkatan, label Engineering tidak berubah", () => {
+    expect(requesterStatusLabel("wo", "masuk")).toBe("Menunggu diterima Engineering");
+    expect(requesterStatusLabel("wo", "diterima")).toBe("Diterima, sedang dicek");
+    expect(requesterStatusLabel("wo", "menunggu_acc_mr")).toBe("Menunggu persetujuan pembelian barang");
+    expect(requesterStatusLabel("wo", "menunggu_barang")).toBe("Menunggu barang datang");
+    expect(requesterStatusLabel("wo", "dikerjakan")).toBe("Sedang dikerjakan");
+    expect(requesterStatusLabel("wo", "selesai")).toBe("Selesai");
+    for (const step of requesterStepsFor("wo")) {
+      expect(step.label, step.status).not.toMatch(/\b(MR|BAPP|SPK|ACC|WO|RAB)\b/);
+    }
+    expect(requesterStepsFor("wo").map((s) => s.status)).toEqual(["masuk", "diterima", "menunggu_acc_mr", "menunggu_barang", "dikerjakan", "selesai"]);
+    expect(statusLabel("wo", "menunggu_acc_mr")).toBe("Menunggu ACC MR");
+    expect(statusLabel("wo", "selesai")).toBe("Selesai (BAPP)");
   });
 });

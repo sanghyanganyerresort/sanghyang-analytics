@@ -14,6 +14,17 @@ export type MrStatus = "menunggu_acc" | "acc" | "barang_datang";
 /** WO/RAB list lives in Daily Inventory's Engineering tab, next to the stock it draws from (owner, 7 Dec 2026). */
 export const ENGINEERING_JOBS_HREF = "/data-sheets?tab=eng";
 
+/** Any account except read-only ones may request a WO from the left menu (owner, 10 Dec 2026). */
+export const NEW_WORK_ORDER_HREF = "/engineering/baru";
+
+/** "Riwayat WO": the requester's own WOs, reachable without Engineering view rights. */
+export const MY_WORK_ORDERS_HREF = "/engineering/saya";
+
+export const DAILY_INVENTORY_HREF = "/data-sheets";
+
+/** "Kembali ke Daily Inventory" from WO pages: Engineering accounts return to its Engineering tab, requesters to the page itself. */
+export const dailyInventoryBackHref = (canView: boolean): string => (canView ? ENGINEERING_JOBS_HREF : DAILY_INVENTORY_HREF);
+
 /** Using WO stock writes the job number as the movement note (eng_use_stock), which ties a stock line back to its WO. */
 export function jobNumberFromNote(note: string | null | undefined): string | null {
   const match = note?.trim().match(/^(?:WO|RAB)\/\d{4}\/\d{2}\/\d+$/);
@@ -73,6 +84,28 @@ export const stepsFor = (kind: JobKind): readonly JobStep[] => (kind === "wo" ? 
 export function statusLabel(kind: JobKind, status: JobStatus): string {
   return stepsFor(kind).find((s) => s.status === status)?.label ?? status;
 }
+
+/**
+ * Peminta WO bukan orang Engineering: tahapnya ditulis tanpa singkatan seperti MR atau BAPP (pemilik, 11 Des 2026).
+ * Label Engineering (statusLabel) tidak berubah.
+ */
+const REQUESTER_STATUS_LABEL: Record<JobStatus, string> = {
+  masuk: "Menunggu diterima Engineering",
+  diterima: "Diterima, sedang dicek",
+  menunggu_acc_mr: "Menunggu persetujuan pembelian barang",
+  menunggu_barang: "Menunggu barang datang",
+  dikerjakan: "Sedang dikerjakan",
+  selesai: "Selesai",
+};
+
+export function requesterStatusLabel(kind: JobKind, status: JobStatus): string {
+  if (kind === "rab" && status === "masuk") return "Sudah dicatat Engineering";
+  return REQUESTER_STATUS_LABEL[status] ?? status;
+}
+
+/** Tahap yang sama dengan stepsFor, berlabel bahasa sehari-hari untuk halaman peminta. */
+export const requesterStepsFor = (kind: JobKind): readonly JobStep[] =>
+  stepsFor(kind).map((s) => ({ status: s.status, label: requesterStatusLabel(kind, s.status) }));
 
 /** Posisi tahap (1-based) dan jumlah tahap, untuk tulisan "Tahap 3 dari 6". */
 export function stepPosition(kind: JobKind, status: JobStatus): { index: number; total: number } {
@@ -151,16 +184,56 @@ export function scheduleBucket(job: { status: JobStatus; due_date: string | null
 }
 
 /** Batas waktu WO menurut keputusan pemilik: URGENT di hari WO masuk, NORMAL paling lambat 3 hari. */
-export function woDueDate(jobDateIso: string, classification: Classification): string {
+/** WO Normal: peminta memilih batas 1-14 hari, bawaan 3 (pemilik, 11 Des 2026; sama dengan eng_create_job di 0119). */
+export const WO_NORMAL_DAYS_DEFAULT = 3;
+export const WO_NORMAL_DAYS_MAX = 14;
+
+export function isValidNormalDays(days: number): boolean {
+  return Number.isInteger(days) && days >= 1 && days <= WO_NORMAL_DAYS_MAX;
+}
+
+export function woDueDate(jobDateIso: string, classification: Classification, normalDays = WO_NORMAL_DAYS_DEFAULT): string {
   if (!isValidIsoDate(jobDateIso)) return "";
   if (classification === "urgent") return jobDateIso;
+  if (!isValidNormalDays(normalDays)) return "";
   const d = new Date(`${jobDateIso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 3);
+  d.setUTCDate(d.getUTCDate() + normalDays);
   return d.toISOString().slice(0, 10);
 }
 
-/** Langkah yang bisa diambil Engineering pada tahap ini; dipakai tombol di halaman detail. */
-export type JobAction = "receive" | "use_stock" | "start_self" | "start_vendor" | "switch_self" | "create_mr" | "create_spk" | "create_bapp";
+/**
+ * Langkah yang bisa diambil Engineering pada tahap ini; dipakai tombol di halaman detail.
+ * "no_material" = "Tidak perlu barang: langsung dikerjakan" dengan alasan wajib (eng_start_without_material, 0119).
+ * Tidak ada lagi "mulai sendiri" atau "serahkan ke vendor" tanpa dokumen (pemilik, 11 Des 2026): WO diterima pindah ke
+ * dikerjakan hanya lewat pakai stok, MR yang barangnya datang, SPK (vendor), atau no_material.
+ */
+export type JobAction = "receive" | "use_stock" | "no_material" | "switch_self" | "create_mr" | "create_spk" | "create_bapp";
+
+/** Batas alasan "Tidak perlu barang", sama dengan constraint eng_jobs.no_material_reason (0119). */
+export const NO_MATERIAL_REASON_MIN_LEN = 3;
+export const NO_MATERIAL_REASON_MAX_LEN = 300;
+
+/** Alasan "Tidak perlu barang" yang dirapikan, atau kode galat bila di luar 3..300 huruf. */
+export function normalizeNoMaterialReason(
+  raw: unknown,
+): { ok: true; reason: string } | { ok: false; code: "REASON_REQUIRED" | "REASON_TOO_LONG" } {
+  const reason = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
+  if (reason.length < NO_MATERIAL_REASON_MIN_LEN) return { ok: false, code: "REASON_REQUIRED" };
+  if (reason.length > NO_MATERIAL_REASON_MAX_LEN) return { ok: false, code: "REASON_TOO_LONG" };
+  return { ok: true, reason };
+}
+
+/** Bukti pekerjaan WO yang membuka BAPP: barang gudang, MR yang barangnya datang, SPK, atau alasan tanpa barang. */
+export interface WorkRecord {
+  hasSpk: boolean;
+  hasStockUsage?: boolean;
+  hasArrivedMr?: boolean;
+  noMaterialReason?: string | null;
+}
+
+export function hasWorkRecord(job: WorkRecord): boolean {
+  return job.hasSpk || job.hasStockUsage === true || job.hasArrivedMr === true || Boolean(job.noMaterialReason?.trim());
+}
 
 export function availableActions(job: {
   kind: JobKind;
@@ -169,18 +242,23 @@ export function availableActions(job: {
   hasOpenMr: boolean;
   hasSpk: boolean;
   spkCount?: number;
+  hasStockUsage?: boolean;
+  hasArrivedMr?: boolean;
+  noMaterialReason?: string | null;
 }): JobAction[] {
   const { kind, status } = job;
   if (status === "selesai") return [];
   if (kind === "wo" && status === "masuk") return ["receive"];
   const spkCount = job.spkCount ?? (job.hasSpk ? 1 : 0);
   const hasSpk = job.hasSpk || spkCount > 0;
+  const recorded = kind !== "wo" || hasWorkRecord({ ...job, hasSpk });
   const out: JobAction[] = [];
   if (kind === "wo" && (status === "diterima" || status === "dikerjakan")) out.push("use_stock");
-  if (kind === "wo" && status === "diterima") {
-    if (!hasSpk) out.push("start_self");
-    out.push("start_vendor");
-  }
+  if (kind === "wo" && status === "diterima") out.push("no_material");
+  // WO lama yang sudah dikerjakan lewat jalan pintas sebelum aturan ini belum punya catatan apa pun; alasan tanpa barang
+  // tetap bisa dicatat supaya pekerjaannya tidak buntu menjelang BAPP.
+  if (kind === "wo" && status === "dikerjakan" && !recorded && !job.hasOpenMr) out.push("no_material");
+  // Hanya untuk pekerjaan lama yang tercatat vendor tanpa SPK; jalur baru ke vendor selalu lewat SPK.
   if (status === "dikerjakan" && job.executor === "vendor" && !hasSpk) {
     out.push("switch_self");
   }
@@ -191,16 +269,35 @@ export function availableActions(job: {
   const spkAllowed = (kind === "wo" && status === "diterima") || status === "menunggu_barang" || status === "dikerjakan";
   const canAddSpk = kind === "rab" ? spkCount < SPK_MAX_PER_RAB : !hasSpk;
   if (spkAllowed && canAddSpk) out.push("create_spk");
-  if (status === "dikerjakan" && !job.hasOpenMr && (job.executor !== "vendor" || hasSpk)) out.push("create_bapp");
+  if (status === "dikerjakan" && !job.hasOpenMr && (job.executor !== "vendor" || hasSpk) && recorded) out.push("create_bapp");
   return out;
 }
 
-/** Alasan BAPP belum bisa dibuat, ditulis untuk pemakai. Null bila sudah boleh. */
-export function bappBlocker(job: { status: JobStatus; executor: Executor | null; hasSpk: boolean; hasOpenMr?: boolean }): string | null {
+/** Cetak WO baru tersedia setelah WO diterima Engineering; RAB bisa dicetak sejak dibuat. */
+export function isJobPrintable(job: { kind: JobKind; status: JobStatus }): boolean {
+  return job.kind === "rab" || job.status !== "masuk";
+}
+
+const NEEDS_MATERIAL_OR_REASON_MESSAGE =
+  'Belum ada catatan barang untuk WO ini. Catat pemakaian stok gudang, MR yang barangnya sudah datang, atau SPK; bila memang tidak perlu barang, pilih "Tidak perlu barang" dan tulis alasannya.';
+
+/**
+ * Alasan BAPP belum bisa dibuat, ditulis untuk pemakai. Null bila sudah boleh. WO wajib punya catatan barang, SPK,
+ * atau alasan tanpa barang (pemilik, 11 Des 2026); syarat ini hanya diperiksa bila `kind` dikirim.
+ */
+export function bappBlocker(
+  job: {
+    kind?: JobKind;
+    status: JobStatus;
+    executor: Executor | null;
+    hasOpenMr?: boolean;
+  } & WorkRecord,
+): string | null {
   if (job.status === "selesai") return "Pekerjaan ini sudah selesai.";
   if (job.status !== "dikerjakan") return "BAPP dibuat setelah pekerjaan berjalan (tahap Sedang dikerjakan).";
   if (job.hasOpenMr) return "Selesaikan MR yang masih berjalan sebelum membuat BAPP.";
   if (job.executor === "vendor" && !job.hasSpk) return "Pekerjaan oleh vendor wajib melampirkan SPK sebelum BAPP.";
+  if (job.kind === "wo" && !hasWorkRecord(job)) return NEEDS_MATERIAL_OR_REASON_MESSAGE;
   return null;
 }
 
@@ -243,19 +340,41 @@ export const sumLines = (lines: readonly MoneyLine[]): number => lines.reduce((s
 /** PPh 23 untuk jasa, dipotong dari total BAPP bila dicentang (keputusan pemilik 5 Des 2026). */
 export const PPH23_RATE = 0.02;
 
-export function bappPayment(lines: readonly MoneyLine[], pph23: boolean): { total: number; pph23: number; net: number } {
-  const total = sumLines(lines);
-  const cut = pph23 ? Math.round(total * PPH23_RATE) : 0;
-  return { total, pph23: cut, net: total - cut };
+/**
+ * Asal baris BAPP (kolom eng_bapp_lines.source, 0119): "spk" = rincian pekerjaan (baris SPK, atau baris yang diisi
+ * Engineering pada pekerjaan tanpa SPK); "material" = barang dari hotel (gudang dan MR) pada BAPP ber-SPK.
+ */
+export type BappLineSource = "spk" | "material";
+
+export interface BappMoneyLine extends MoneyLine {
+  /** Kosong dibaca "spk", seperti baris BAPP sebelum 0119. */
+  source?: BappLineSource;
 }
 
-/** Vendor biasanya kena PPh 23; pekerjaan tim sendiri tidak. Pemakai tetap bisa mengubah centangnya. */
+export interface BappPaymentSummary {
+  /** Rincian pekerjaan (jasa vendor bila ada SPK): dasar PPh 23. */
+  total: number;
+  pph23: number;
+  /** Yang dibayarkan ke vendor (atau pelaksana) = total - PPh 23. */
+  net: number;
+  /** Barang dari hotel: tidak dibayarkan ke vendor dan tanpa PPh. */
+  materialTotal: number;
+  /** Total biaya pekerjaan = rincian pekerjaan (sebelum PPh) + barang dari hotel. */
+  jobTotal: number;
+}
+
+/** PPh 23 dan jumlah dibayarkan hanya dari baris pekerjaan; barang hotel dihitung terpisah (pemilik, 11 Des 2026). */
+export function bappPayment(lines: readonly BappMoneyLine[], pph23: boolean): BappPaymentSummary {
+  const total = sumLines(lines.filter((l) => l.source !== "material"));
+  const materialTotal = sumLines(lines.filter((l) => l.source === "material"));
+  const cut = pph23 ? Math.round(total * PPH23_RATE) : 0;
+  return { total, pph23: cut, net: total - cut, materialTotal, jobTotal: total + materialTotal };
+}
+
+/** Vendor biasanya kena PPh 23 (atas jasa SPK saja); pekerjaan tim sendiri tidak. Pemakai tetap bisa mengubah centangnya. */
 export const bappDefaultPph23 = (job: { hasSpk: boolean }): boolean => job.hasSpk;
 
 export const DEPT_OTHER_MAX_LEN = 120;
-export const WO_DESC_MAX_LEN = 200;
-export const WO_UNIT_MAX_LEN = 30;
-export const WO_MAX_LINES = 100;
 export const RAB_MAX_LINES = 200;
 export const STOCK_MAX_ENTRIES = 50;
 export const MR_DESC_MAX_LEN = 300;
@@ -355,6 +474,147 @@ export function buildBappSuggestedLines(input: {
   }));
 }
 
+/**
+ * Barang dari hotel pada BAPP ber-SPK. Uraian, jumlah, dan satuan disusun database sendiri (eng_create_bapp, 0119);
+ * formulir hanya mengirim harga satuan per `key`: "mr:<id baris MR>" atau "stock:<kode barang>".
+ */
+export interface BappMaterialLine {
+  key: string;
+  scope: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number | null;
+}
+
+type BappStockUsageRow = { item_code: string; item_name: string; unit: string | null; quantity: number; created_at?: string };
+type BappMrRow = {
+  id?: string;
+  status?: MrStatus;
+  created_at?: string;
+  lines: readonly { id?: string; line_no?: number; description: string; quantity: number; unit: string }[];
+};
+
+const isArrivedMr = (m: { status?: MrStatus }) => m.status === undefined || m.status === "barang_datang";
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Urutan dan kunci sama dengan eng_create_bapp: baris MR yang datang (per MR, lalu nomor baris), kemudian barang gudang
+ * digabung per kode barang (urut pemakaian pertama, lalu kode). Satuan gudang kosong ditulis "Pcs".
+ */
+export function bappMaterialLines(input: {
+  mrs: readonly BappMrRow[];
+  stockUsage: readonly BappStockUsageRow[];
+  priceByCode?: Record<string, number>;
+}): BappMaterialLine[] {
+  const prices = input.priceByCode ?? {};
+  const mrLines = [...input.mrs.filter(isArrivedMr)]
+    .sort((a, b) => byText(a.created_at ?? "", b.created_at ?? "") || byText(a.id ?? "", b.id ?? ""))
+    .flatMap((m) =>
+      [...m.lines]
+        .sort((a, b) => (a.line_no ?? 0) - (b.line_no ?? 0))
+        .map((l) => ({
+          key: `mr:${l.id ?? ""}`,
+          scope: l.description.trim().slice(0, BAPP_SCOPE_MAX_LEN),
+          quantity: l.quantity,
+          unit: l.unit.trim().slice(0, BAPP_UNIT_MAX_LEN),
+          unitPrice: null as number | null,
+        })),
+    );
+
+  const groups = new Map<string, { firstAt: string; name: string; unit: string | null; quantity: number }>();
+  for (const u of input.stockUsage) {
+    const g = groups.get(u.item_code);
+    const unit = u.unit?.trim() || null;
+    if (!g) {
+      groups.set(u.item_code, { firstAt: u.created_at ?? "", name: u.item_name, unit, quantity: u.quantity });
+      continue;
+    }
+    g.quantity += u.quantity;
+    if (!g.unit && unit) g.unit = unit;
+    if (u.created_at && u.created_at < g.firstAt) g.firstAt = u.created_at;
+  }
+  const stockLines = [...groups.entries()]
+    .sort(([codeA, a], [codeB, b]) => byText(a.firstAt, b.firstAt) || byText(codeA, codeB))
+    .map(([code, g]) => {
+      const avg = prices[code];
+      return {
+        key: `stock:${code}`,
+        scope: (g.name.trim() || code).slice(0, BAPP_SCOPE_MAX_LEN),
+        // Jumlah pecahan dijumlah ulang tanpa sisa pembulatan biner, seperti numeric di database.
+        quantity: Math.round(g.quantity * 1e6) / 1e6,
+        unit: (g.unit ?? "Pcs").slice(0, BAPP_UNIT_MAX_LEN),
+        unitPrice: typeof avg === "number" && Number.isFinite(avg) && avg >= 0 ? Math.round(avg) : null,
+      };
+    });
+  return [...mrLines, ...stockLines];
+}
+
+export type MaterialPriceCheck =
+  | { ok: true; prices: { key: string; unitPrice: number }[]; total: number }
+  | { ok: false; code: string };
+
+/**
+ * Daftar harga barang hotel dari formulir harus tepat menutup `expected`: setiap barang berharga >= 0, tanpa kunci asing
+ * atau ganda. Nomor baris di kode galat dimulai dari `firstLineNo` (sesudah baris SPK), sama dengan eng_create_bapp.
+ */
+export function checkMaterialPrices(
+  expected: readonly { key: string; quantity: number }[],
+  raw: unknown,
+  firstLineNo: number,
+): MaterialPriceCheck {
+  const entries = raw === undefined || raw === null ? [] : raw;
+  if (!Array.isArray(entries)) return { ok: false, code: "MATERIAL_LIST_CHANGED" };
+  if (entries.length > BAPP_MAX_LINES) return { ok: false, code: "TOO_MANY_LINES" };
+  const byKey = new Map<string, number>();
+  for (const entry of entries) {
+    const e = entry as Record<string, unknown> | null;
+    const key = typeof e?.key === "string" ? e.key : "";
+    if (!key || byKey.has(key)) return { ok: false, code: "MATERIAL_LIST_CHANGED" };
+    const price = e?.unitPrice;
+    if (typeof price !== "number" || !Number.isFinite(price)) return { ok: false, code: "INVALID_NUMBER:unitPrice" };
+    byKey.set(key, price);
+  }
+  const prices: { key: string; unitPrice: number }[] = [];
+  let total = 0;
+  for (const [i, line] of expected.entries()) {
+    const unitPrice = byKey.get(line.key);
+    if (unitPrice === undefined) return { ok: false, code: `MATERIAL_PRICE_MISSING:${firstLineNo + i}` };
+    if (unitPrice < 0) return { ok: false, code: `LINE_NEGATIVE:${firstLineNo + i}` };
+    prices.push({ key: line.key, unitPrice });
+    total += lineTotal({ quantity: line.quantity, unitPrice });
+  }
+  if (byKey.size !== expected.length) return { ok: false, code: "MATERIAL_LIST_CHANGED" };
+  return { ok: true, prices, total };
+}
+
+export interface BappLinesPrep {
+  /** Baris SPK, disalin database apa adanya; tampil tanpa bisa diubah. */
+  spkLines: (BappSuggestedLine & { unitPrice: number })[];
+  /** Tanpa SPK: rincian yang diisi Engineering, dikirim sebagai `lines`. Kosong bila ada SPK. */
+  editableLines: BappSuggestedLine[];
+  /** Dengan SPK: barang dari hotel, hanya harganya yang diisi (materialPrices). Kosong tanpa SPK. */
+  materialLines: BappMaterialLine[];
+}
+
+/** Baris awal formulir BAPP: SPK (bila ada) ditambah barang dari gudang Engineering dan MR yang barangnya sudah datang. */
+export function buildBappLines(input: {
+  spks: readonly { lines: readonly { scope: string; quantity: number; unit: string; unit_price: number }[] }[];
+  mrs: readonly BappMrRow[];
+  stockUsage: readonly BappStockUsageRow[];
+  woLines?: readonly { description: string; quantity: number; unit: string; unit_price: number }[];
+  priceByCode?: Record<string, number>;
+}): BappLinesPrep {
+  const spkLines = input.spks.flatMap((s) =>
+    s.lines.map((l) => ({ scope: l.scope, quantity: l.quantity, unit: l.unit, unitPrice: l.unit_price })),
+  );
+  const arrivedMrs = input.mrs.filter(isArrivedMr);
+  if (spkLines.length === 0) {
+    return { spkLines, editableLines: buildBappSuggestedLines({ ...input, mrs: arrivedMrs }), materialLines: [] };
+  }
+  // Rincian barang WO dari peminta tidak dipakai di sini: biaya jasanya sudah tercakup di SPK.
+  return { spkLines, editableLines: [], materialLines: bappMaterialLines(input) };
+}
+
 const SATUAN = ["", "Satu", "Dua", "Tiga", "Empat", "Lima", "Enam", "Tujuh", "Delapan", "Sembilan", "Sepuluh", "Sebelas"];
 
 function spellBelow1000(n: number): string {
@@ -400,6 +660,20 @@ export function parseLocalNumber(text: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** Untuk fungsi database yang baru ada di 0119, saat pembaruannya belum dipasang. */
+export const ENG_DB_UPDATE_MISSING_MESSAGE = "Pembaruan database Engineering belum dipasang.";
+
+/**
+ * Galat ketika fungsi `fn` belum ada di database: PGRST202 dari PostgREST, atau pesan Postgres yang menyebut fungsinya
+ * (42883 saja tidak cukup, karena kode itu juga muncul untuk operator yang tidak ada di dalam fungsi).
+ */
+export function isMissingDbFunction(error: { code?: string | null; message?: string | null } | null, fn: string): boolean {
+  if (!error) return false;
+  if (error.code === "PGRST202") return true;
+  const msg = error.message ?? "";
+  return msg.includes(fn) && /could not find the function|does not exist/i.test(msg);
+}
+
 /** Kode galat dari fungsi database (0098..0102) menjadi kalimat untuk pemakai. */
 export function engineeringErrorMessage(raw: string): string {
   const rules: [RegExp, string][] = [
@@ -415,6 +689,10 @@ export function engineeringErrorMessage(raw: string): string {
     [/RAB_STOCK_NOT_ALLOWED/, "RAB tidak boleh memakai stok gudang. Buat MR untuk barangnya."],
     [/MR_STILL_OPEN/, "Masih ada MR yang belum selesai (belum di-ACC atau barang belum datang)."],
     [/SPK_EXISTS/, "SPK untuk pekerjaan ini sudah ada, sehingga tidak bisa diubah ke dikerjakan sendiri."],
+    [/REASON_REQUIRED/, `Tulis alasan kenapa pekerjaan ini tidak perlu barang (${NO_MATERIAL_REASON_MIN_LEN} sampai ${NO_MATERIAL_REASON_MAX_LEN} huruf).`],
+    [/REASON_TOO_LONG/, `Alasan tanpa barang maksimal ${NO_MATERIAL_REASON_MAX_LEN} huruf.`],
+    [/NEEDS_MATERIAL_OR_REASON/, NEEDS_MATERIAL_OR_REASON_MESSAGE],
+    [/VENDOR_NEEDS_SPK/, "Pekerjaan oleh vendor dimulai dengan membuat SPK."],
     [/TOO_MANY_SPK/, "Jumlah SPK untuk RAB ini sudah mencapai batas maksimal (20 SPK)."],
     [/SPK_REQUIRED/, "Pekerjaan oleh vendor wajib melampirkan SPK sebelum BAPP."],
     [/PHOTO_REQUIRED/, "Foto lembar MR yang sudah ditandatangani wajib diunggah."],
@@ -423,6 +701,8 @@ export function engineeringErrorMessage(raw: string): string {
     [/CLASSIFICATION_REQUIRED/, "Pilih Urgent atau Normal."],
     [/LOCATION_REQUIRED/, "Isi lokasi pekerjaan."],
     [/TITLE_REQUIRED/, "Isi masalah atau nama pekerjaan."],
+    [/MATERIAL_LIST_CHANGED/, "Daftar barang pekerjaan ini berubah sejak halaman dibuka. Muat ulang halaman, lalu isi lagi harga barangnya."],
+    [/MATERIAL_PRICE_MISSING:(\d+)/, "Baris $1: isi harga satuan barangnya."],
     [/LINES_REQUIRED/, "Tambahkan minimal satu baris."],
     [/LINE_INCOMPLETE:(\d+)/, "Baris $1 belum lengkap."],
     [/LINE_NEGATIVE:(\d+)/, "Baris $1: jumlah harus lebih dari 0 dan harga tidak boleh negatif."],
@@ -430,6 +710,7 @@ export function engineeringErrorMessage(raw: string): string {
     [/TOO_MANY_(LINES|ENTRIES)/, "Barisnya terlalu banyak untuk sekali simpan."],
     [/FUTURE_DATE_NOT_ALLOWED/, "Tanggal tidak boleh melebihi hari ini."],
     [/DUE_BEFORE_START/, "Target selesai tidak boleh sebelum tanggal RAB."],
+    [/INVALID_NORMAL_DAYS/, "Batas hari WO Normal harus antara 1 sampai 14 hari."],
     [/MR_BEFORE_JOB/, "Tanggal MR tidak boleh sebelum tanggal WO atau RAB-nya."],
     [/SPK_BEFORE_JOB/, "Tanggal SPK tidak boleh sebelum tanggal WO atau RAB-nya."],
     [/BAPP_BEFORE_JOB/, "Tanggal selesai BAPP tidak boleh sebelum tanggal WO atau RAB-nya."],

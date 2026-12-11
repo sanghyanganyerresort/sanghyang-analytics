@@ -14,10 +14,11 @@ const state = vi.hoisted(() => ({
   spkRows: [] as Record<string, unknown>[],
   mrRows: [] as Record<string, unknown>[],
   stockRows: [] as Record<string, unknown>[],
+  usageRows: [] as Record<string, unknown>[],
   fromCalls: [] as string[],
   rpcCalls: [] as { fn: string; args: Record<string, unknown> }[],
   revalidated: [] as { path: string; type?: "layout" | "page" }[],
-  rpcError: null as { message: string } | null,
+  rpcError: null as { code?: string; message: string } | null,
   uploadCalled: false,
 }));
 
@@ -57,6 +58,7 @@ vi.mock("@/lib/supabase/server", () => ({
       const chain = {
         select: () => chain,
         eq: () => chain,
+        limit: () => chain,
         in: async () => ({ data: table === "sheet_hk_items" ? state.stockRows : [], error: null }),
         maybeSingle: async () => {
           if (table === "eng_jobs") return { data: state.jobRow, error: null };
@@ -65,7 +67,14 @@ vi.mock("@/lib/supabase/server", () => ({
         },
         then: (resolve: (val: unknown) => unknown) =>
           Promise.resolve({
-            data: table === "eng_material_requests" ? state.mrRows : table === "eng_spk" ? state.spkRows : [],
+            data:
+              table === "eng_material_requests"
+                ? state.mrRows
+                : table === "eng_spk"
+                  ? state.spkRows
+                  : table === "eng_stock_usage"
+                    ? state.usageRows
+                    : [],
             error: null,
           }).then(resolve),
       };
@@ -89,6 +98,7 @@ import {
   receiveEngJob,
   setEngUserAccess,
   startEngWork,
+  startEngWorkWithoutMaterial,
 } from "./engineering";
 
 const JOB_ID = "11111111-1111-4111-8111-111111111111";
@@ -102,6 +112,7 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     state.spkRows = [];
     state.mrRows = [];
     state.stockRows = [];
+    state.usageRows = [];
     state.fromCalls = [];
     state.rpcCalls = [];
     state.revalidated = [];
@@ -193,7 +204,7 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     if (!r1.ok) expect(r1.error).toMatch(/SPK/);
 
     // BAPP sebelum tanggal MR ditolak sebelum unggah foto
-    state.jobRow = { status: "dikerjakan", job_date: "2026-12-01", executor: "sendiri", version: 3 };
+    state.jobRow = { kind: "wo", status: "dikerjakan", job_date: "2026-12-01", executor: "sendiri", version: 3, no_material_reason: "Hanya setel ulang panel" };
     state.spkRows = [];
     state.mrRows = [{ mr_date: "2026-12-04", status: "barang_datang" }];
     const beforeMr = new FormData();
@@ -359,6 +370,28 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     expect(state.uploadCalled).toBe(false);
   });
 
+  it("akun baca-saja (gm, owner, direksi) tidak bisa membuat WO walau hak Engineering terbaca terbuka", async () => {
+    state.canCreateWo = true;
+    for (const username of ["gm", "owner", "direksi"]) {
+      state.user = { id: `u-${username}`, username, role: "admin", propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1", propertyName: "Sanghyang" };
+      const res = await createEngJob("wo", { jobDate: "2026-12-04", department: "ROOM", location: "101", title: "AC bocor", classification: "normal" });
+      expect(res.ok, username).toBe(false);
+      if (!res.ok) expect(res.error).toMatch(/read-only/);
+    }
+    expect(state.rpcCalls).toHaveLength(0);
+  });
+
+  it("akun staf biasa (awi) bisa meminta WO tanpa rincian barang dan Riwayat WO ikut diperbarui", async () => {
+    state.user = { id: "u-awi", username: "awi", role: "staff", propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1", propertyName: "Sanghyang" };
+    state.canEngineer = false;
+    const res = await createEngJob("wo", { jobDate: "2026-12-04", department: "ROOM", location: "101", title: "AC bocor", classification: "normal" });
+    expect(res.ok).toBe(true);
+    expect(state.rpcCalls).toHaveLength(1);
+    expect(state.rpcCalls[0].fn).toBe("eng_create_job");
+    expect(state.rpcCalls[0].args.p_payload).not.toHaveProperty("lines");
+    expect(state.revalidated.map((r) => r.path)).toContain("/engineering/saya");
+  });
+
   it("menolak RAB >200 baris, MR >50 baris, SPK >100 baris, dan pemakaian stok >50 barang sebelum RPC", async () => {
     const rabLines = Array.from({ length: 201 }, (_, i) => ({ section: "A", description: `Item ${i}`, volume: 1, unit: "pcs", unitPrice: 1000 }));
     const rRab = await createEngJob("rab", { jobDate: "2026-12-04", location: "Dapur", title: "Banyak", lines: rabLines });
@@ -397,7 +430,7 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     expect(state.rpcCalls).toHaveLength(0);
   });
 
-  it("WO & RAB menolak departemen Other tanpa keterangan, serta WO menerima rincian barang opsional", async () => {
+  it("WO & RAB menolak departemen Other tanpa keterangan, serta rincian barang dari peminta WO dibuang sebelum RPC", async () => {
     const missingOtherWo = await createEngJob("wo", {
       jobDate: "2026-12-07",
       department: "OTHER",
@@ -419,19 +452,9 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     });
     expect(missingOtherRab.ok).toBe(false);
 
-    const badWoLine = await createEngJob("wo", {
-      jobDate: "2026-12-07",
-      department: "OTHER",
-      departmentOther: "Security",
-      location: "Pos Depan",
-      title: "TES - Lampu pos",
-      classification: "urgent",
-      lines: [{ description: "Lampu LED", quantity: 0, unit: "pcs", unitPrice: 25000 }],
-    });
-    expect(badWoLine.ok).toBe(false);
     expect(state.rpcCalls).toHaveLength(0);
 
-    const okWo = await createEngJob("wo", {
+    const woWithLines = await createEngJob("wo", {
       jobDate: "2026-12-07",
       department: "OTHER",
       departmentOther: "Security",
@@ -440,18 +463,30 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
       classification: "urgent",
       lines: [
         { description: "Lampu LED 12W", quantity: 2, unit: "pcs", unitPrice: 35000 },
-        { description: "Fitting E27", quantity: 1, unit: "pcs", unitPrice: "" },
+        { description: "Fitting E27", quantity: 0, unit: "pcs", unitPrice: -1 },
       ],
     });
-    expect(okWo.ok).toBe(true);
-    expect(state.rpcCalls[0]?.args.p_payload).toMatchObject({
-      department: "OTHER",
-      departmentOther: "Security",
-      lines: [
-        { description: "Lampu LED 12W", quantity: 2, unit: "pcs", unitPrice: 35000 },
-        { description: "Fitting E27", quantity: 1, unit: "pcs", unitPrice: 0 },
-      ],
-    });
+    expect(woWithLines.ok).toBe(true);
+    expect(state.rpcCalls).toHaveLength(1);
+    expect(state.rpcCalls[0]?.args.p_payload).toMatchObject({ department: "OTHER", departmentOther: "Security" });
+    expect(state.rpcCalls[0]?.args.p_payload).not.toHaveProperty("lines");
+  });
+
+  it("createEngJob WO Normal mengirim batas hari pilihan peminta dan menolak di luar 1-14 hari", async () => {
+    const base = { jobDate: "2026-12-07", department: "ROOM", location: "101", title: "AC bocor" };
+    const tooMany = await createEngJob("wo", { ...base, classification: "normal", normalDays: 15 });
+    expect(tooMany.ok).toBe(false);
+    const zero = await createEngJob("wo", { ...base, classification: "normal", normalDays: 0 });
+    expect(zero.ok).toBe(false);
+    expect(state.rpcCalls).toHaveLength(0);
+
+    const seven = await createEngJob("wo", { ...base, classification: "normal", normalDays: 7 });
+    expect(seven.ok).toBe(true);
+    expect(state.rpcCalls[0]?.args.p_payload).toMatchObject({ classification: "normal", normalDays: 7 });
+
+    const urgent = await createEngJob("wo", { ...base, classification: "urgent", normalDays: 7 });
+    expect(urgent.ok).toBe(true);
+    expect(state.rpcCalls[1]?.args.p_payload).not.toHaveProperty("normalDays");
   });
 
   it("createEngBapp memeriksa tanggal SPK terakhir dan menjumlahkan biaya dari seluruh SPK pada RAB multi-SPK", async () => {
@@ -482,5 +517,168 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     const rOk = await createEngBapp(valid);
     expect(rOk.ok).toBe(true);
     expect((state.rpcCalls[0]?.args.p_payload as Record<string, unknown>).pph23).toBe(true);
+  });
+
+  it("startEngWorkWithoutMaterial mewajibkan alasan 3-300 huruf dan hak Engineering sebelum memanggil database", async () => {
+    for (const bad of ["", "  ", "ok", "a".repeat(301)]) {
+      const res = await startEngWorkWithoutMaterial(JOB_ID, 2, bad);
+      expect(res.ok, JSON.stringify(bad.length)).toBe(false);
+    }
+    const short = await startEngWorkWithoutMaterial(JOB_ID, 2, "ok");
+    if (!short.ok) expect(short.error).toMatch(/alasan/i);
+    const long = await startEngWorkWithoutMaterial(JOB_ID, 2, "a".repeat(301));
+    if (!long.ok) expect(long.error).toMatch(/300/);
+    expect(await startEngWorkWithoutMaterial("bukan-uuid", 2, "Ganti sekring")).toMatchObject({ ok: false });
+    expect(await startEngWorkWithoutMaterial(JOB_ID, 0, "Ganti sekring")).toMatchObject({ ok: false });
+    state.canEngineer = false;
+    expect(await startEngWorkWithoutMaterial(JOB_ID, 2, "Ganti sekring")).toMatchObject({ ok: false });
+    expect(state.rpcCalls).toHaveLength(0);
+
+    state.canEngineer = true;
+    const ok = await startEngWorkWithoutMaterial(JOB_ID, 2, "  Hanya   setel ulang MCB  ");
+    expect(ok.ok).toBe(true);
+    expect(state.rpcCalls).toEqual([
+      { fn: "eng_start_without_material", args: { p_job: JOB_ID, p_version: 2, p_reason: "Hanya setel ulang MCB" } },
+    ]);
+    expect(state.revalidated.map((r) => r.path)).toContain(`/engineering/${JOB_ID}`);
+
+    state.rpcCalls = [];
+    state.user = { id: "u-2", username: "gm", role: "staff", propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1", propertyName: "Sanghyang" };
+    expect(await startEngWorkWithoutMaterial(JOB_ID, 2, "Ganti sekring")).toMatchObject({ ok: false });
+    expect(state.rpcCalls).toHaveLength(0);
+  });
+
+  it("startEngWork tidak lagi bisa memulai WO diterima tanpa barang atau menyerahkan ke vendor tanpa SPK (pemilik, 11 Des 2026)", async () => {
+    state.jobRow = { status: "diterima", executor: null };
+    const self = await startEngWork(JOB_ID, 2, "sendiri");
+    expect(self.ok).toBe(false);
+    if (!self.ok) expect(self.error).toMatch(/Tidak perlu barang/);
+    const vendor = await startEngWork(JOB_ID, 2, "vendor");
+    expect(vendor.ok).toBe(false);
+    if (!vendor.ok) expect(vendor.error).toMatch(/SPK/);
+    state.jobRow = { status: "dikerjakan", executor: "sendiri" };
+    expect(await startEngWork(JOB_ID, 2, "sendiri")).toMatchObject({ ok: false });
+    expect(state.rpcCalls).toHaveLength(0);
+
+    // WO lama yang tercatat vendor tanpa SPK tetap bisa kembali ke tim sendiri.
+    state.jobRow = { status: "dikerjakan", executor: "vendor" };
+    const back = await startEngWork(JOB_ID, 2, "sendiri");
+    expect(back.ok).toBe(true);
+    expect(state.rpcCalls[0]).toEqual({ fn: "eng_start_work", args: { p_job: JOB_ID, p_version: 2, p_executor: "sendiri" } });
+  });
+
+  it("createEngBapp WO menolak bila belum ada stok, MR datang, SPK, atau alasan tanpa barang", async () => {
+    const bapp = () => {
+      const fd = new FormData();
+      fd.set("jobId", JOB_ID);
+      fd.set("version", "3");
+      fd.set("completedDate", "2026-12-04");
+      fd.set("workDone", "Ganti lampu koridor");
+      fd.set("workerName", "Team Engineering");
+      fd.set("lines", JSON.stringify([{ scope: "Lampu LED", quantity: 1, unit: "pcs", unitPrice: 45000 }]));
+      return fd;
+    };
+    const bare = await createEngBapp(bapp());
+    expect(bare.ok).toBe(false);
+    if (!bare.ok) expect(bare.error).toMatch(/Tidak perlu barang/);
+    expect(state.rpcCalls).toHaveLength(0);
+
+    state.usageRows = [{ id: "u-1" }];
+    expect(await createEngBapp(bapp())).toMatchObject({ ok: true });
+
+    state.usageRows = [];
+    state.rpcCalls = [];
+    state.mrRows = [{ mr_date: "2026-12-03", status: "barang_datang" }];
+    expect(await createEngBapp(bapp())).toMatchObject({ ok: true });
+
+    state.mrRows = [];
+    state.jobRow = { ...state.jobRow, no_material_reason: "Hanya setel ulang MCB" };
+    expect(await createEngBapp(bapp())).toMatchObject({ ok: true });
+    expect(state.fromCalls).toContain("eng_stock_usage");
+  });
+
+  it("createEngBapp dengan SPK: barang hotel disusun dari stok dan MR, formulir hanya mengirim harga, PPh 23 hanya dari jasa SPK", async () => {
+    state.jobRow = { kind: "wo", status: "dikerjakan", job_date: "2026-12-01", executor: "vendor", version: 3 };
+    state.spkRows = [{ id: "22222222-2222-4222-8222-222222222222", spk_date: "2026-12-02", eng_spk_lines: [{ quantity: 1, unit_price: 0 }] }];
+    state.mrRows = [
+      {
+        id: "mr-1",
+        mr_date: "2026-12-02",
+        status: "barang_datang",
+        created_at: "2026-12-02T02:00:00Z",
+        eng_mr_lines: [{ id: "mrl-1", line_no: 1, description: "Pipa AC 1/4", quantity: "3", unit: "m" }],
+      },
+    ];
+    state.usageRows = [{ item_code: "ENG-7", item_name: "Freon R32", unit: "kg", quantity: "2", created_at: "2026-12-03T02:00:00Z" }];
+    const bapp = (prices: unknown) => {
+      const fd = new FormData();
+      fd.set("jobId", JOB_ID);
+      fd.set("version", "3");
+      fd.set("completedDate", "2026-12-04");
+      fd.set("workDone", "Pasang AC kamar 101");
+      fd.set("workerName", "CV Dingin");
+      fd.set("pph23", "true");
+      if (prices !== undefined) fd.set("materialPrices", typeof prices === "string" ? prices : JSON.stringify(prices));
+      fd.set("lines", JSON.stringify([{ scope: "Diabaikan karena ada SPK", quantity: 1, unit: "ls", unitPrice: 1 }]));
+      return fd;
+    };
+    const prices = [
+      { key: "stock:ENG-7", unitPrice: 185000 },
+      { key: "mr:mrl-1", unitPrice: 20000 },
+    ];
+    const res = await createEngBapp(bapp(prices));
+    expect(res.ok).toBe(true);
+    const payload = state.rpcCalls[0]?.args.p_payload as Record<string, unknown>;
+    // Hanya kunci dan harga yang dikirim, dalam urutan database; uraian, jumlah, dan satuan tidak berasal dari formulir.
+    expect(payload.materialPrices).toEqual([
+      { key: "mr:mrl-1", unitPrice: 20000 },
+      { key: "stock:ENG-7", unitPrice: 185000 },
+    ]);
+    expect(payload).not.toHaveProperty("lines");
+    expect(payload).not.toHaveProperty("materialLines");
+    // SPK Rp 0: barang hotel Rp 430.000 tidak dibayarkan ke vendor, jadi PPh 23 tetap mati walau dicentang.
+    expect(payload.pph23).toBe(false);
+
+    state.spkRows = [{ id: "22222222-2222-4222-8222-222222222222", spk_date: "2026-12-02", eng_spk_lines: [{ quantity: 1, unit_price: 750000 }] }];
+    state.rpcCalls = [];
+    expect(await createEngBapp(bapp(prices))).toMatchObject({ ok: true });
+    expect((state.rpcCalls[0]?.args.p_payload as Record<string, unknown>).pph23).toBe(true);
+
+    state.rpcCalls = [];
+    // Harga barang kurang: nomor baris melanjutkan 1 baris SPK (MR = baris 2, gudang = baris 3).
+    const missing = await createEngBapp(bapp([{ key: "mr:mrl-1", unitPrice: 20000 }]));
+    expect(missing).toEqual({ ok: false, error: "Baris 3: isi harga satuan barangnya." });
+    const negative = await createEngBapp(bapp([{ key: "mr:mrl-1", unitPrice: -1 }, { key: "stock:ENG-7", unitPrice: 1 }]));
+    expect(negative.ok).toBe(false);
+    if (!negative.ok) expect(negative.error).toMatch(/Baris 2/);
+    const unknown = await createEngBapp(bapp([...prices, { key: "stock:LAIN", unitPrice: 1 }]));
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) expect(unknown.error).toMatch(/Muat ulang halaman/);
+    expect(await createEngBapp(bapp(undefined))).toMatchObject({ ok: false });
+    expect(await createEngBapp(bapp("{rusak"))).toMatchObject({ ok: false });
+    // Formulir lama yang masih mengirim materialLines tidak bisa mengisi barang sendiri.
+    const legacy = bapp(undefined);
+    legacy.set("materialLines", JSON.stringify([{ scope: "Barang karangan", quantity: 1, unit: "pcs", unitPrice: 1 }]));
+    expect(await createEngBapp(legacy)).toMatchObject({ ok: false });
+    expect(state.rpcCalls).toHaveLength(0);
+  });
+
+  it("startEngWork menolak akun tanpa hak Engineering sebelum membaca pekerjaan", async () => {
+    state.canEngineer = false;
+    state.jobRow = { status: "dikerjakan", executor: "vendor" };
+    const res = await startEngWork(JOB_ID, 2, "sendiri");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(/hak/);
+    expect(state.fromCalls).toHaveLength(0);
+    expect(state.rpcCalls).toHaveLength(0);
+  });
+
+  it("startEngWorkWithoutMaterial memberi pesan sederhana bila pembaruan database 0119 belum dipasang", async () => {
+    state.rpcError = { code: "PGRST202", message: "Could not find the function public.eng_start_without_material(p_job, p_reason, p_version) in the schema cache" };
+    expect(await startEngWorkWithoutMaterial(JOB_ID, 2, "Ganti sekring")).toEqual({ ok: false, error: "Pembaruan database Engineering belum dipasang." });
+    state.rpcError = { message: "ERROR: REASON_REQUIRED" };
+    const other = await startEngWorkWithoutMaterial(JOB_ID, 2, "Ganti sekring");
+    expect(other.ok).toBe(false);
+    if (!other.ok) expect(other.error).toMatch(/alasan/i);
   });
 });

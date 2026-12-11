@@ -51,6 +51,7 @@ import {
   consumptionStatusMeta,
   formatMenuBreakdownSummary,
   groupMissingRecipeRows,
+  monthStartPresetLabel,
   OutCogsSection,
 } from "./out-cogs-section";
 
@@ -167,6 +168,35 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
     stateRuntime.cursor = 0;
     const edTree = OutCogsSection({ todayIso: "2026-12-09", canEdit: true, readOnly: false });
     expect(textOf(edTree)).toContain("Hitung Ulang");
+  });
+
+  it("menamai preset awal bulan 'Sejak 1 <Bulan>' dan memakainya untuk Hitung Ulang dari tanggal 1 sampai hari ini", async () => {
+    expect(monthStartPresetLabel("2026-12-09")).toBe("Sejak 1 Desember");
+    expect(monthStartPresetLabel("2027-01-02")).toBe("Sejak 1 Januari");
+
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [],
+        totals: { totalSales: 0, totalCogs: 0, costedCount: 0, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+    actionMocks.getVhpPosDailyConsumptionAction.mockResolvedValue({ ok: true, data: { schemaReady: true, rows: [] } });
+    actionMocks.recalculateVhpPosAuditAction.mockResolvedValue({ ok: true, message: "ok" });
+
+    stateRuntime.cursor = 0;
+    const tree = OutCogsSection({ todayIso: "2026-12-09", canEdit: true, readOnly: false });
+    const text = textOf(tree);
+    expect(text).toContain("Sejak 1 Desember");
+    expect(text).not.toContain("Bulan Ini");
+    const presetBtn = findElement(tree, (el) => el.type === "button" && textOf(el).trim() === "Sejak 1 Desember");
+    expect(presetBtn?.props["aria-pressed"]).toBe(true);
+
+    const recalcBtn = findElement(tree, (el) => el.type === "button" && textOf(el).includes("Hitung Ulang"));
+    (recalcBtn?.props.onClick as () => void)();
+    await flushMicrotasks();
+    expect(actionMocks.recalculateVhpPosAuditAction).toHaveBeenCalledWith({ dateFrom: "2026-12-01", dateTo: "2026-12-09" });
   });
 
   it("menampilkan 3 kartu ringkas, tabel Menu Belum Punya Resep (strictly missing_recipe + info open item), tabel OUT bahan, badge status aktif, dan memanggil recalculateVhpPosAuditAction", async () => {

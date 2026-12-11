@@ -35,19 +35,14 @@ import { storeDestinationShares } from "@/lib/sheets/store-sheets";
 import { SyncButton } from "./sync-button";
 import { AutoOpenWebMonths } from "./auto-open-web-months";
 import { SheetsDashboardTabs, type LocationUsageGroup, type StoreTab } from "./sheets-dashboard-tabs";
-import { WarningsBell, type WarningGroup } from "./warnings-bell";
 import { TopBarActions } from "@/components/topbar-actions";
 import { hkLocationShares } from "@/lib/dashboard/dashboard-calc";
 import { formatDmlSheetName } from "@/lib/sheets/dml-web-input";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
-import { findStoresNeedingAutoOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
-import { filterAndFormatInventoryAuditWarnings } from "@/lib/sheets/inventory-audit-warnings";
+import { findStoresNeedingAutoOpen, isWebStockStore } from "@/lib/sheets/hk-web-input";
 import { jobNumberFromNote } from "@/lib/engineering/model";
 import { getEngAccess, listJobs } from "@/lib/engineering/queries";
-import {
-  getVhpInventoryAuditAlerts,
-  getVhpPosDailyAuditSummary,
-} from "@/lib/sheets/vhp-master-queries";
+import { getVhpPosDailyAuditSummary } from "@/lib/sheets/vhp-master-queries";
 import { isVhpPosAutoPostOutEnabled } from "@/lib/vhp-cloud/recipe-cogs";
 import type { EngineeringJobsData } from "./engineering-jobs";
 
@@ -315,6 +310,10 @@ export default async function DataSheetsPage({
   const readOnly = caps.isReadOnly;
   const dataSheetsOnly = caps.dataSheetsOnly;
   const allowedStoreDefs = STORE_TABS.filter((t) => allowedTabs.has(t.store));
+  // Akun khusus Daily Inventory (mis. Devita) tetap melihat selisih stok gudangnya dengan VHP lewat CHECK COGS,
+  // tetapi hanya daftar itu: menu tanpa resep, kasir, dan kode barang tetap tertutup. Gudangnya disaring di server.
+  const checkCogsStockDifferencesOnly = dataSheetsOnly;
+  const allowCheckCogs = !dataSheetsOnly || [...allowedTabs].some((t) => isWebStockStore(t));
 
   let data: {
     states: SyncState[];
@@ -418,7 +417,7 @@ export default async function DataSheetsPage({
     if (requested === "master") return "master";
     if (requested === "barang-masuk") return "barang-masuk";
     if (requested === "out-cogs" && !dataSheetsOnly) return "out-cogs";
-    if (requested === "check-cogs" && !dataSheetsOnly) return "check-cogs";
+    if (requested === "check-cogs" && allowCheckCogs) return "check-cogs";
     if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
     const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
     if (groupedMatch) return groupedMatch.store;
@@ -522,20 +521,10 @@ export default async function DataSheetsPage({
         todayIso,
       );
 
-  const allowedAuditStores = [...allowedTabs].filter((t): t is WebStockStore => isWebStockStore(t));
-  const [engineering, activeMonthMissingCogsCount, nightlyInventoryAuditWarnings] = await Promise.all([
+  // Selisih stok dengan VHP tidak dibaca di sini lagi: daftarnya ada di sub-tab "Selisih dengan VHP" pada CHECK COGS.
+  const [engineering, activeMonthMissingCogsCount] = await Promise.all([
     allowedTabs.has("eng") ? loadEngineeringJobs(me, propertyId, todayIso) : Promise.resolve(undefined),
     !dataSheetsOnly ? loadActiveMonthMissingCogsCount(propertyId, todayIso) : Promise.resolve(0),
-    getVhpInventoryAuditAlerts(propertyId, {
-      periodMonth: `${todayIso.slice(0, 7)}-01`,
-      allowedStores: allowedAuditStores,
-      includeGlobal: false,
-    })
-      .then((res) => (res.schemaReady ? filterAndFormatInventoryAuditWarnings(res.alerts, me.username) : []))
-      .catch((err) => {
-        console.error("[data-sheets] Gagal membaca peringatan selisih stok VHP:", err instanceof Error ? err.message : String(err));
-        return [] as string[];
-      }),
   ]);
 
   const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
@@ -557,16 +546,11 @@ export default async function DataSheetsPage({
   const visibleStates = states.filter((s) => allowedTabs.has(s.source));
   const initialTab = resolvedInitialTab;
   const visibleSheetSources = sheetPullSources().filter((s) => s.source !== "bev" && allowedTabs.has(s.source));
-  const warningGroups: WarningGroup[] =
-    nightlyInventoryAuditWarnings.length > 0
-      ? [{ title: "Selisih Barang VHP vs Data Sheets", items: nightlyInventoryAuditWarnings }]
-      : [];
 
   return (
     <div className="w-full space-y-4">
       <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
       <TopBarActions>
-        <WarningsBell groups={warningGroups} />
         {!dataSheetsOnly && !readOnly && canEdit && <SyncButton />}
       </TopBarActions>
 
@@ -593,7 +577,9 @@ export default async function DataSheetsPage({
         allowHk={allowHk}
         allowDml={allowDml}
         allowMasterCatalog
-        allowCheckCogs={!dataSheetsOnly}
+        allowCheckCogs={allowCheckCogs}
+        checkCogsStockDifferencesOnly={checkCogsStockDifferencesOnly}
+        canRequestWo={!readOnly && Boolean(propertyId)}
         missingCogsCount={activeMonthMissingCogsCount}
         allowReceivingSummary
         allowOutCogs={!dataSheetsOnly}

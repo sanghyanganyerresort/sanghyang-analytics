@@ -1,5 +1,6 @@
-import { Check } from "lucide-react";
-import { stepsFor, type JobKind, type JobStatus } from "@/lib/engineering/model";
+import Link from "next/link";
+import { ArrowLeft, Check } from "lucide-react";
+import { requesterStepsFor, stepsFor, type JobKind, type JobStatus } from "@/lib/engineering/model";
 import { cn } from "@/lib/utils";
 
 /** Tanda jenis dokumen; WO dan RAB dibedakan warna supaya daftar campuran tetap terbaca sekilas. */
@@ -21,8 +22,8 @@ export function UrgentTag() {
 }
 
 /** Tahap progres lengkap: lingkaran bernomor, tahap selesai bercentang, tahap sekarang ditebalkan. */
-export function ProgressStepper({ kind, status }: { kind: JobKind; status: JobStatus }) {
-  const steps = stepsFor(kind);
+export function ProgressStepper({ kind, status, requester = false }: { kind: JobKind; status: JobStatus; requester?: boolean }) {
+  const steps = requester ? requesterStepsFor(kind) : stepsFor(kind);
   const current = Math.max(0, steps.findIndex((s) => s.status === status));
   const stateOf = (i: number) => ({ done: i < current || status === "selesai", active: i === current && status !== "selesai" });
   return (
@@ -96,14 +97,14 @@ function ProgressStepperRow({
   );
 }
 
-/** Batang kecil tahap untuk daftar: "Tahap 3 dari 6". */
+/** Batang kecil tahap untuk daftar: "Langkah 3 dari 6". */
 export function MiniProgress({ index, total, label, late }: { index: number; total: number; label: string; late?: boolean }) {
   return (
     <div className="min-w-0">
       <div className="flex items-center justify-between gap-2 text-sm">
         <span className="truncate font-semibold text-navy-900">{label}</span>
         <span className="shrink-0 tabular-nums text-navy-500">
-          {index}/{total}
+          Langkah {index} dari {total}
         </span>
       </div>
       <div className="mt-1.5 flex gap-1" aria-hidden>
@@ -113,6 +114,24 @@ export function MiniProgress({ index, total, label, late }: { index: number; tot
       </div>
     </div>
   );
+}
+
+/** Tombol kembali berbentuk pil (44px, cincin fokus) di atas halaman WO. */
+export function BackLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <Link
+      href={href}
+      className="inline-flex min-h-11 items-center gap-2 rounded-full border border-cream-300 bg-white px-4 text-sm font-semibold text-navy-700 hover:bg-cream-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-300 focus-visible:ring-offset-2"
+    >
+      <ArrowLeft className="h-4 w-4" aria-hidden />
+      {children}
+    </Link>
+  );
+}
+
+/** Top link on WO pages; the target depends on the account (see dailyInventoryBackHref). */
+export function BackToDailyInventory({ href }: { href: string }) {
+  return <BackLink href={href}>Kembali ke Daily Inventory</BackLink>;
 }
 
 export const FIELD_LABEL = "text-sm font-semibold text-navy-700";

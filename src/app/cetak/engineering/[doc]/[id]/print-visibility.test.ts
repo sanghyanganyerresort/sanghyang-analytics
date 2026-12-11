@@ -1,6 +1,28 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { EngJobDetail } from "@/lib/engineering/queries";
+
+const runtime = vi.hoisted(() => ({ detail: null as unknown }));
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
+}));
+vi.mock("@/lib/auth/role", () => ({
+  currentUser: async () => ({ id: "u-1", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" }),
+}));
+vi.mock("@/lib/engineering/queries", () => ({
+  getEngAccess: async () => ({ schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: true, canView: true }),
+  getJobDetail: async () => runtime.detail,
+}));
+vi.mock("./print-toolbar", () => ({ PrintToolbar: () => null }));
+
+import PrintEngineeringDoc from "./page";
 
 const root = process.cwd();
 const globalsCss = readFileSync(join(root, "src/app/globals.css"), "utf8");
@@ -41,5 +63,63 @@ describe("cetak dokumen Engineering", () => {
     const bappSection = page.slice(page.indexOf("function BappSheet"));
     expect(bappSection).toContain('spks.map((s) => s.number).join(", ")');
     expect(bappSection).toContain("berdasarkan Surat Perintah Kerja Nomor");
+  });
+
+  it("lembar cetak WO punya Bagian Engineering berisi Tgl Terima dari received_at", () => {
+    const woSection = page.slice(page.indexOf("function WoSheet"), page.indexOf("function MrSheet"));
+    expect(woSection).toContain("Bagian Engineering");
+    expect(woSection).toContain('label="TGL TERIMA"');
+    expect(woSection).toContain("job.received_at");
+    expect(woSection.indexOf("Bagian Engineering")).toBeLessThan(woSection.indexOf("<Signatures"));
+  });
+
+  it("BAPP ber-SPK: PPh 23 dan jumlah dibayarkan ke vendor hanya dari jasa SPK; barang hotel tercetak terpisah", async () => {
+    const JOB_ID = "11111111-1111-4111-8111-111111111111";
+    runtime.detail = {
+      job: { id: JOB_ID, kind: "wo", number: "WO/2026/12/0030", title: "AC kamar 101 mati", department: "ROOM", department_other: null },
+      events: [],
+      rabLines: [],
+      woLines: [],
+      mrs: [],
+      spk: null,
+      spks: [{ id: "s-1", number: "SPK/2026/12/0004", work_title: "Pasang AC", lines: [] }],
+      bapp: {
+        id: "b-1",
+        number: "BAPP/2026/12/0002",
+        completed_date: "2026-12-11",
+        work_done: "Pasang AC",
+        executor: "vendor",
+        worker_name: "CV Dingin",
+        requester_signer: null,
+        engineering_signer: null,
+        maker_name: null,
+        maker_title: null,
+        checker_name: null,
+        checker_title: null,
+        manager_name: null,
+        manager_title: null,
+        pph23: true,
+        photoBeforeUrl: null,
+        photoAfterUrl: null,
+        lines: [
+          { line_no: 1, scope: "Jasa pasang AC", quantity: 1, unit: "Ls", unit_price: 750000, source: "spk" },
+          { line_no: 2, scope: "Freon R32", quantity: 2, unit: "kg", unit_price: 185000, source: "material" },
+        ],
+      },
+      stockUsage: [],
+    } as unknown as EngJobDetail;
+    const tree = await PrintEngineeringDoc({ params: Promise.resolve({ doc: "bapp", id: JOB_ID }), searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(tree as ReactElement);
+    expect(html).toContain("Biaya barang dari hotel (tidak dibayarkan ke vendor)");
+    expect(html).toMatch(/Jasa vendor \(SPK\)<\/td><td[^>]*>750\.000/);
+    expect(html).toMatch(/Biaya barang dari hotel<\/td><td[^>]*>370\.000/);
+    expect(html).toMatch(/Total biaya pekerjaan<\/td><td[^>]*>1\.120\.000/);
+    expect(html).toContain("yang harus dibayarkan ke vendor adalah");
+    expect(html).toMatch(/Total Penyelesaian \(jasa vendor\)<\/dt><dd[^>]*>750\.000/);
+    expect(html).toMatch(/PPH 23 \(2%\)<\/dt><dd[^>]*>- 15\.000/);
+    expect(html).toMatch(/Total<\/dt><dd[^>]*>735\.000/);
+    expect(html).toContain("Tujuh Ratus Tiga Puluh Lima Ribu Rupiah");
+    // Barang hotel bernomor lanjutan sesudah baris SPK.
+    expect(html).toMatch(/<td[^>]*>2<\/td><td[^>]*>Freon R32/);
   });
 });

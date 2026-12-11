@@ -2,40 +2,17 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { AlertCircle, Plus, Trash2 } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { createEngJob } from "@/lib/actions/engineering";
-import {
-  DEPARTMENTS,
-  DEPT_OTHER_MAX_LEN,
-  ENGINEERING_JOBS_HREF,
-  formatTanggal,
-  lineTotal,
-  parseLocalNumber,
-  WO_DESC_MAX_LEN,
-  WO_MAX_LINES,
-  WO_UNIT_MAX_LEN,
-  woDueDate,
-  type Classification,
-} from "@/lib/engineering/model";
-import { formatRp } from "@/lib/format-currency";
+import { DEPARTMENTS, DEPT_OTHER_MAX_LEN, formatTanggal, MY_WORK_ORDERS_HREF, WO_NORMAL_DAYS_DEFAULT, WO_NORMAL_DAYS_MAX, woDueDate, type Classification } from "@/lib/engineering/model";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
 
-type WoRow = { key: number; description: string; quantity: string; unit: string; unitPrice: string };
-let nextRowKey = 1;
-const newWoRow = (): WoRow => ({ key: nextRowKey++, description: "", quantity: "", unit: "", unitPrice: "" });
-
-const CELL = "min-h-10 w-full rounded-lg border border-cream-300 bg-white px-2.5 text-sm text-navy-900 outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-100";
-
-function woRowAmount(r: WoRow): number | null {
-  const qty = parseLocalNumber(r.quantity);
-  if (qty === null || qty <= 0) return null;
-  const price = r.unitPrice.trim() === "" ? 0 : parseLocalNumber(r.unitPrice);
-  if (price === null || price < 0) return null;
-  return lineTotal({ quantity: qty, unitPrice: price });
-}
-
-export function WoForm({ today }: { today: string }) {
+/**
+ * Permintaan WO dari akun mana pun (selain baca-saja). Barang yang dibutuhkan tidak diisi di sini: Engineering
+ * mengisinya sendiri lewat MR setelah WO diterima (pemilik, 10 Des 2026).
+ */
+export function WoForm({ today, canView, backHref }: { today: string; canView: boolean; backHref: string }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -45,14 +22,9 @@ export function WoForm({ today }: { today: string }) {
   const [location, setLocation] = useState("");
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
-  const [rows, setRows] = useState<WoRow[]>(() => [newWoRow()]);
   const [classification, setClassification] = useState<Classification | "">("");
+  const [normalDays, setNormalDays] = useState(WO_NORMAL_DAYS_DEFAULT);
   const [requestedBy, setRequestedBy] = useState("");
-
-  const updateRow = (key: number, patch: Partial<WoRow>) =>
-    setRows((all) => all.map((r) => (r.key === key ? { ...r, ...patch } : r)));
-
-  const grandTotal = rows.reduce((sum, r) => sum + (woRowAmount(r) ?? 0), 0);
 
   const missing = [
     !department && "departemen",
@@ -73,30 +45,6 @@ export function WoForm({ today }: { today: string }) {
       setError("Tanggal WO tidak boleh melebihi hari ini.");
       return;
     }
-    const lines: { description: string; quantity: number; unit: string; unitPrice: number }[] = [];
-    for (const [i, r] of rows.entries()) {
-      const blank = !r.description.trim() && !r.quantity.trim() && !r.unit.trim() && !r.unitPrice.trim();
-      if (blank) continue;
-      const quantity = parseLocalNumber(r.quantity);
-      const unitPrice = r.unitPrice.trim() === "" ? 0 : parseLocalNumber(r.unitPrice);
-      if (!r.description.trim() || !r.unit.trim() || quantity === null || quantity <= 0 || unitPrice === null || unitPrice < 0) {
-        setError(`Rincian barang baris ${i + 1}: isi nama barang, qty (> 0), satuan, dan unit price (angka saja, boleh 0).`);
-        return;
-      }
-      if (r.description.trim().length > WO_DESC_MAX_LEN) {
-        setError(`Rincian barang baris ${i + 1}: nama barang maksimal ${WO_DESC_MAX_LEN} karakter.`);
-        return;
-      }
-      if (r.unit.trim().length > WO_UNIT_MAX_LEN) {
-        setError(`Rincian barang baris ${i + 1}: satuan maksimal ${WO_UNIT_MAX_LEN} karakter.`);
-        return;
-      }
-      lines.push({ description: r.description.trim(), quantity, unit: r.unit.trim(), unitPrice });
-    }
-    if (lines.length > WO_MAX_LINES) {
-      setError(`Rincian barang maksimal ${WO_MAX_LINES} baris.`);
-      return;
-    }
     setError(null);
     startTransition(async () => {
       const res = await createEngJob("wo", {
@@ -107,14 +55,15 @@ export function WoForm({ today }: { today: string }) {
         title,
         details,
         classification,
+        normalDays: classification === "normal" ? normalDays : undefined,
         requestedBy,
-        ...(lines.length > 0 ? { lines } : {}),
       });
       if (!res.ok) {
         setError(res.error);
         return;
       }
-      router.push(`/engineering/${res.id}`);
+      // Peminta tanpa hak lihat Engineering diarahkan ke Riwayat WO, yang menandai WO barunya di antara permintaan lain.
+      router.push(canView ? `/engineering/${res.id}` : `${MY_WORK_ORDERS_HREF}?tersimpan=${encodeURIComponent(res.id ?? "")}`);
     });
   }
 
@@ -192,111 +141,13 @@ export function WoForm({ today }: { today: string }) {
         />
       </label>
 
-      <section className="space-y-2.5" aria-labelledby="wo-items-heading">
-        <div>
-          <h2 id="wo-items-heading" className={FIELD_LABEL}>
-            Rincian barang / kebutuhan <span className="font-normal text-navy-400">(boleh dikosongkan)</span>
-          </h2>
-          <p className="mt-0.5 text-sm text-navy-500">Isi jika barang atau perkiraan harganya sudah diketahui. Unit price boleh 0.</p>
-        </div>
-        <div className="overflow-x-auto rounded-xl border border-cream-200 bg-cream-50/60 p-2.5">
-          <table className="w-full min-w-[680px] border-separate border-spacing-y-1.5 text-left text-sm">
-            <thead>
-              <tr className="text-xs font-semibold text-navy-500">
-                <th className="w-8 px-1 text-center">No</th>
-                <th className="px-1">Nama barang</th>
-                <th className="w-24 px-1 text-right">Qty</th>
-                <th className="w-28 px-1">Satuan</th>
-                <th className="w-36 px-1 text-right">Unit price (Rp)</th>
-                <th className="w-36 px-1 text-right">Total (Rp)</th>
-                <th className="w-10 px-1">
-                  <span className="sr-only">Hapus</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, ri) => {
-                const amount = woRowAmount(r);
-                return (
-                  <tr key={r.key}>
-                    <td className="px-1 text-center tabular-nums text-navy-500">{ri + 1}</td>
-                    <td className="px-1">
-                      <input
-                        aria-label={`Nama barang baris ${ri + 1}`}
-                        value={r.description}
-                        onChange={(e) => updateRow(r.key, { description: e.target.value })}
-                        maxLength={WO_DESC_MAX_LEN}
-                        placeholder="Contoh: Lampu LED 12W"
-                        className={CELL}
-                      />
-                    </td>
-                    <td className="px-1">
-                      <input
-                        aria-label={`Qty baris ${ri + 1}`}
-                        inputMode="decimal"
-                        value={r.quantity}
-                        onChange={(e) => updateRow(r.key, { quantity: e.target.value })}
-                        placeholder="0"
-                        className={cn(CELL, "text-right tabular-nums")}
-                      />
-                    </td>
-                    <td className="px-1">
-                      <input
-                        aria-label={`Satuan baris ${ri + 1}`}
-                        value={r.unit}
-                        onChange={(e) => updateRow(r.key, { unit: e.target.value })}
-                        maxLength={WO_UNIT_MAX_LEN}
-                        placeholder="pcs"
-                        className={CELL}
-                      />
-                    </td>
-                    <td className="px-1">
-                      <input
-                        aria-label={`Unit price baris ${ri + 1}`}
-                        inputMode="numeric"
-                        value={r.unitPrice}
-                        onChange={(e) => updateRow(r.key, { unitPrice: e.target.value })}
-                        placeholder="0"
-                        className={cn(CELL, "text-right tabular-nums")}
-                      />
-                    </td>
-                    <td className="px-1 text-right font-semibold tabular-nums text-navy-900">{amount === null ? "-" : formatRp(amount)}</td>
-                    <td className="px-1 text-center">
-                      {rows.length > 1 && (
-                        <button
-                          type="button"
-                          aria-label={`Hapus baris ${ri + 1}`}
-                          onClick={() => setRows((all) => all.filter((x) => x.key !== r.key))}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-navy-500 hover:bg-red-50 hover:text-red-700"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden />
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-cream-200 px-1 pt-2.5">
-            <button type="button" onClick={() => setRows((all) => [...all, newWoRow()])} className={BTN_LIGHT}>
-              <Plus className="h-4 w-4" aria-hidden />
-              Tambah barang
-            </button>
-            <p className="text-base text-navy-700">
-              Total keseluruhan: <strong className="tabular-nums text-navy-900">{formatRp(grandTotal)}</strong>
-            </p>
-          </div>
-        </div>
-      </section>
-
       <fieldset>
         <legend className={FIELD_LABEL}>Klasifikasi</legend>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           {(
             [
               { id: "urgent", label: "Urgent", hint: "Selesai hari ini" },
-              { id: "normal", label: "Normal", hint: "Paling lambat 3 hari" },
+              { id: "normal", label: "Normal", hint: `Paling lambat ${normalDays} hari` },
             ] as const
           ).map((c) => (
             <label
@@ -316,9 +167,27 @@ export function WoForm({ today }: { today: string }) {
             </label>
           ))}
         </div>
-        {classification && woDueDate(jobDate, classification) && (
+        {classification === "normal" && (
+          <label className="mt-3 flex flex-wrap items-center gap-2 text-base text-navy-700">
+            <span className="font-semibold">Paling lambat</span>
+            <select
+              value={normalDays}
+              onChange={(e) => setNormalDays(Number(e.target.value))}
+              aria-label="Batas hari WO Normal"
+              className="min-h-11 rounded-xl border border-cream-300 bg-white px-3 text-base font-bold text-navy-900 focus:border-navy-700 focus:outline-none"
+            >
+              {Array.from({ length: WO_NORMAL_DAYS_MAX }, (_, i) => i + 1).map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <span className="font-semibold">hari</span>
+          </label>
+        )}
+        {classification && woDueDate(jobDate, classification, normalDays) && (
           <p className="mt-2 text-sm text-navy-600">
-            Batas selesai: <strong className="text-navy-900">{formatTanggal(woDueDate(jobDate, classification))}</strong>
+            Batas selesai: <strong className="text-navy-900">{formatTanggal(woDueDate(jobDate, classification, normalDays))}</strong>
           </p>
         )}
       </fieldset>
@@ -344,7 +213,7 @@ export function WoForm({ today }: { today: string }) {
       )}
 
       <div className="flex flex-wrap justify-end gap-2.5 border-t border-cream-200 pt-5">
-        <button type="button" onClick={() => router.push(ENGINEERING_JOBS_HREF)} className={BTN_LIGHT}>
+        <button type="button" onClick={() => router.push(backHref)} className={BTN_LIGHT}>
           Batal
         </button>
         <button type="submit" disabled={pending} className={BTN_DARK}>

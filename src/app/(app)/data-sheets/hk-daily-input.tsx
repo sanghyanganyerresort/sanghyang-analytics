@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -113,16 +113,6 @@ function monthBounds(periodMonth: string): { min: string; max: string } {
   };
 }
 
-/** Enter in a Masuk/Keluar box moves to the same box one row down, as in a spreadsheet. */
-function focusNextRowInput(e: ReactKeyboardEvent<HTMLInputElement>, col: "in" | "out", row: number) {
-  if (e.key !== "Enter") return;
-  e.preventDefault();
-  e.currentTarget
-    .closest("table")
-    ?.querySelector<HTMLInputElement>(`input[data-qty-col="${col}"][data-qty-row="${row + 1}"]`)
-    ?.focus();
-}
-
 const MORE_ITEM_CLASS =
   "inline-flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-base font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50";
 
@@ -130,6 +120,8 @@ function fmtQty(n: number | null | undefined): string {
   if (n === null || n === undefined) return "0";
   return n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
 }
+
+type RowPopupKind = "in" | "in_transfer" | "out" | "outgoing";
 
 interface RowDraft {
   qtyIn: string;
@@ -241,8 +233,8 @@ export function HkDailyInput({
   const transferDestinations = useMemo(() => getTransferDestinations(store), [store]);
   const isOutlet = isOutletWebStore(store);
 
-  // Popup per baris tabel saat mengklik sel IN, In Transfer, atau Outgoing
-  const [rowPopup, setRowPopup] = useState<{ kind: "in" | "in_transfer" | "outgoing"; itemCode: string } | null>(null);
+  // Popup per baris tabel saat mengklik sel IN, In Transfer, OUT, atau Outgoing
+  const [rowPopup, setRowPopup] = useState<{ kind: RowPopupKind; itemCode: string } | null>(null);
   const [popupAllMonth, setPopupAllMonth] = useState<boolean>(false);
 
   // State formulir di dalam Popup Outgoing (Transfer Keluar)
@@ -350,7 +342,9 @@ export function HkDailyInput({
 
   const itemByCode = useMemo(() => new Map(items.map((i) => [i.item_code, i])), [items]);
   const activeMultiLocCode = multiLocCode && itemByCode.has(multiLocCode) ? multiLocCode : null;
-  const anyModalOpen = Boolean(itemEditor || showHistoryModal || showAuditModal || activeMultiLocCode || isFullscreen);
+  const anyModalOpen = Boolean(
+    itemEditor || showHistoryModal || showAuditModal || activeMultiLocCode || rowPopup || isFullscreen,
+  );
 
   useEffect(() => {
     function onDocPointerDown(e: MouseEvent) {
@@ -388,6 +382,7 @@ export function HkDailyInput({
         else if (itemEditor) setItemEditor(null);
         else if (showHistoryModal) setShowHistoryModal(false);
         else if (activeMultiLocCode) setMultiLocCode(null);
+        else if (rowPopup) setRowPopup(null);
         else if (isFullscreen) setIsFullscreen(false);
       }
     }
@@ -396,7 +391,7 @@ export function HkDailyInput({
       if (isFullscreen) document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [anyModalOpen, isFullscreen, itemEditor, showHistoryModal, showAuditModal, activeMultiLocCode]);
+  }, [anyModalOpen, isFullscreen, itemEditor, showHistoryModal, showAuditModal, activeMultiLocCode, rowPopup]);
 
   // Tanggal lama di bulan ini boleh dibuka untuk dilihat; pengisian tetap dibatasi backdate 3 hari.
   const dayView = periodWindow
@@ -416,7 +411,7 @@ export function HkDailyInput({
     const map = new Map<string, { qtyIn: number; qtyOut: number }>();
     for (const m of movements) {
       if (m.movement_date !== movementDate) continue;
-      // OUT otomatis Kasir VHP & transfer antar-divisi sudah punya badge/kolom terpisah agar tidak tampil ganda.
+      // OUT otomatis Kasir VHP tampil sendiri di sel OUT, transfer antar-divisi di kolomnya; dikecualikan agar tidak tampil ganda.
       if (m.movement_kind === "out_vhp" || m.movement_kind === "transfer_out" || m.movement_kind === "transfer_in") {
         continue;
       }
@@ -633,6 +628,11 @@ export function HkDailyInput({
     return map;
   }, [vhpOutMovementsAll, movementDate]);
 
+  // Total OUT harian di sel = kasir VHP + OUT manual tersimpan + draf belum disimpan; Stok Akhir tetap dihitung terpisah.
+  function dayOutTotal(itemCode: string, savedOut: number, draftOut: number): number {
+    return (dayVhpOutByCode.get(itemCode) ?? 0) + savedOut + (draftOut > 0 ? draftOut : 0);
+  }
+
   const dayInByCode = useMemo(() => {
     const map = new Map<string, number>();
     for (const m of vhpInMovementsAll) {
@@ -664,10 +664,11 @@ export function HkDailyInput({
 
   const popupItem = rowPopup ? (itemByCode.get(rowPopup.itemCode) ?? null) : null;
 
-  function openRowPopup(kind: "in" | "in_transfer" | "outgoing", itemCode: string) {
+  function openRowPopup(kind: RowPopupKind, itemCode: string) {
     setRowPopup({ kind, itemCode });
     setPopupAllMonth(false);
     setFeedback(null);
+    setMultiLocCode(null);
     if (kind === "outgoing") {
       setTransferQty("");
       setTransferToStore("");
@@ -1830,7 +1831,7 @@ export function HkDailyInput({
                         <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
                         <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">IN</th>
                         <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">In Transfer</th>
-                        <th className="w-36 !px-2 !py-3.5 text-center !text-sm !font-bold !text-rose-800">OUT</th>
+                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-rose-800">OUT</th>
                         <th className="w-28 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">TRANSFER OUT</th>
                         <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Stok Akhir</th>
                         <th className="w-36 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
@@ -1848,16 +1849,11 @@ export function HkDailyInput({
                         const preview = computeItemPreviewStock(currentStock, qtyInNum, qtyOutNum);
                         const combinedLoc = formatLocationsSelection(d.selectedLocations, d.customLocation);
                         const missingLoc = qtyOutNum > 0 && !combinedLoc;
-                        const isSinglePreset =
-                          d.selectedLocations.length === 1 &&
-                          !d.customLocation &&
-                          storeLocations.includes(d.selectedLocations[0]);
-                        const multiOpen = activeMultiLocCode === item.item_code;
                         const savedToday = savedDayTotalsByCode.get(item.item_code);
                         const dayInVal = dayInByCode.get(item.item_code) ?? 0;
                         const dayInTrVal = dayInTransferByCode.get(item.item_code) ?? 0;
                         const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
-                        const dayVhpOutVal = dayVhpOutByCode.get(item.item_code) ?? 0;
+                        const dayOutVal = dayOutTotal(item.item_code, savedToday?.qtyOut ?? 0, qtyOutNum);
                         const hasDupWarn = duplicateItemCodes.has(item.item_code);
                         const hasTransferDupWarn = transferDuplicateItemCodes.has(item.item_code);
                         const isLockedOpname = Boolean(
@@ -1898,7 +1894,7 @@ export function HkDailyInput({
                                   <p title={item.item_name} className="text-sm font-semibold leading-snug text-slate-900">
                                     {item.item_name}
                                   </p>
-                                  {(lockBadgeLabel || (savedToday && savedToday.qtyOut > 0) || dayVhpOutVal > 0) && (
+                                  {(lockBadgeLabel || (savedToday && savedToday.qtyOut > 0)) && (
                                     <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-600">
                                       {lockBadgeLabel && (
                                         <span
@@ -1912,14 +1908,6 @@ export function HkDailyInput({
                                       {savedToday && savedToday.qtyOut > 0 ? (
                                         <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-bold text-blue-800">
                                           {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
-                                        </span>
-                                      ) : null}
-                                      {dayVhpOutVal > 0 ? (
-                                        <span
-                                          title="Pemakaian bahan otomatis dari resep kasir VHP (baca-saja)"
-                                          className="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-emerald-900"
-                                        >
-                                          {`Kasir VHP: -${fmtQty(dayVhpOutVal)}`}
                                         </span>
                                       ) : null}
                                     </p>
@@ -1983,105 +1971,30 @@ export function HkDailyInput({
                                 {fmtQty(dayInTrVal)}
                               </button>
                             </td>
-                            <td className="px-2 py-1.5 align-middle">
-                              <div className="space-y-1.5">
-                                <input
-                                  type="number"
-                                  inputMode="decimal"
-                                  min="0"
-                                  step="any"
-                                  value={d.qtyOut}
-                                  disabled={!dayCanInput}
-                                  onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
-                                  onKeyDown={(e) => focusNextRowInput(e, "out", idx)}
-                                  onFocus={(e) => e.currentTarget.select()}
-                                  onWheel={(e) => e.currentTarget.blur()}
-                                  data-qty-col="out"
-                                  data-qty-row={idx}
-                                  placeholder="0"
-                                  aria-label={`Keluar ${item.item_name}`}
-                                  className={`min-h-11 w-full rounded-xl border px-3 py-1.5 text-right text-lg font-bold tabular-nums focus:outline-none ${
-                                    qtyOutNum > 0
-                                      ? "border-rose-500 bg-rose-50 text-rose-900"
-                                      : "border-slate-300 bg-white text-slate-900 focus:border-rose-600"
-                                  }`}
-                                />
-                                {qtyOutNum > 0 && (
-                                  <div className="space-y-1.5">
-                                    <div className="flex items-center gap-1">
-                                      <select
-                                        value={isSinglePreset ? d.selectedLocations[0] : ""}
-                                        disabled={!dayCanInput}
-                                        onChange={(e) => handleQuickSelectLocation(item.item_code, e.target.value)}
-                                        aria-label={`Lokasi pemakaian ${item.item_name}`}
-                                        className={`min-h-9 min-w-0 flex-1 rounded-lg border px-2 py-1 text-xs font-semibold focus:outline-none disabled:opacity-50 ${
-                                          missingLoc
-                                            ? "border-amber-500 bg-amber-50 text-amber-900"
-                                            : "border-slate-300 bg-white text-slate-900 focus:border-blue-600"
-                                        }`}
-                                      >
-                                        <option value="">
-                                          {combinedLoc && !isSinglePreset
-                                            ? combinedLoc
-                                            : isOutlet
-                                              ? "Penjualan / pakai..."
-                                              : "Dipakai di mana..."}
-                                        </option>
-                                        {storeLocations.map((loc) => (
-                                          <option key={loc} value={loc}>
-                                            {loc}
-                                          </option>
-                                        ))}
-                                      </select>
-                                      <button
-                                        type="button"
-                                        disabled={!dayCanInput}
-                                        onClick={() => setMultiLocCode(multiOpen ? null : item.item_code)}
-                                        className={`min-h-9 shrink-0 rounded-lg border px-2 text-xs font-bold disabled:opacity-50 ${
-                                          multiOpen
-                                            ? "border-navy-800 bg-navy-800 text-white"
-                                            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                                        }`}
-                                        title="Pilih beberapa lokasi atau ketik lokasi lain"
-                                      >
-                                        {multiOpen ? "Tutup" : "+"}
-                                      </button>
-                                    </div>
-                                    {multiOpen && (
-                                      <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
-                                        <div className="flex flex-wrap gap-1">
-                                          {storeLocations.map((loc) => {
-                                            const active = d.selectedLocations.includes(loc);
-                                            return (
-                                              <button
-                                                key={loc}
-                                                type="button"
-                                                disabled={!dayCanInput}
-                                                onClick={() => toggleDraftLocation(item.item_code, loc)}
-                                                className={`rounded-full border px-2.5 py-1 text-xs font-semibold disabled:opacity-50 ${
-                                                  active
-                                                    ? "border-navy-800 bg-navy-800 text-white"
-                                                    : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                                                }`}
-                                              >
-                                                {loc}
-                                              </button>
-                                            );
-                                          })}
-                                        </div>
-                                        <input
-                                          type="text"
-                                          value={d.customLocation}
-                                          disabled={!dayCanInput}
-                                          onChange={(e) => patchDraft(item.item_code, { customLocation: e.target.value })}
-                                          placeholder="Ketik lokasi lain (opsional)"
-                                          className="mt-2 min-h-9 w-full rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-blue-600 focus:outline-none disabled:opacity-50"
-                                        />
-                                      </div>
-                                    )}
-                                  </div>
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <button
+                                type="button"
+                                onClick={() => openRowPopup("out", item.item_code)}
+                                aria-label={`OUT ${item.item_name}`}
+                                title={
+                                  missingLoc
+                                    ? "OUT belum pilih lokasi. Klik untuk lengkapi"
+                                    : "Klik untuk lihat OUT dari kasir VHP atau tambah OUT manual"
+                                }
+                                className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition ${
+                                  dayOutVal > 0
+                                    ? "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                                    : "border-slate-300 bg-white text-rose-700 hover:border-rose-400 hover:bg-rose-50/50"
+                                }`}
+                              >
+                                {missingLoc && (
+                                  <span
+                                    title="OUT belum pilih lokasi"
+                                    className="mr-auto inline-block h-2.5 w-2.5 rounded-full bg-amber-500"
+                                  />
                                 )}
-                              </div>
+                                {fmtQty(dayOutVal)}
+                              </button>
                             </td>
                             <td className="px-2 py-1.5 text-center align-middle">
                               <button
@@ -2175,7 +2088,7 @@ export function HkDailyInput({
                       const dayInVal = dayInByCode.get(item.item_code) ?? 0;
                       const dayInTrVal = dayInTransferByCode.get(item.item_code) ?? 0;
                       const dayOutTrVal = dayOutgoingByCode.get(item.item_code) ?? 0;
-                      const dayVhpOutVal = dayVhpOutByCode.get(item.item_code) ?? 0;
+                      const dayOutVal = dayOutTotal(item.item_code, savedToday?.qtyOut ?? 0, qtyOutNum);
                       const hasDupWarn = duplicateItemCodes.has(item.item_code);
                       const hasTransferDupWarn = transferDuplicateItemCodes.has(item.item_code);
                       const isLockedOpname = Boolean(
@@ -2226,18 +2139,11 @@ export function HkDailyInput({
                                   </span>
                                 )}
                               </p>
-                              {(savedToday && savedToday.qtyOut > 0) || dayVhpOutVal > 0 ? (
+                              {savedToday && savedToday.qtyOut > 0 ? (
                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                  {savedToday && savedToday.qtyOut > 0 && (
-                                    <span className="inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
-                                      {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
-                                    </span>
-                                  )}
-                                  {dayVhpOutVal > 0 && (
-                                    <span className="inline-block rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-900">
-                                      {`Kasir VHP: -${fmtQty(dayVhpOutVal)}`}
-                                    </span>
-                                  )}
+                                  <span className="inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
+                                    {`Tercatat ${formatDateID(movementDate)}: -${fmtQty(savedToday.qtyOut)}`}
+                                  </span>
                                 </div>
                               ) : null}
                             </div>
@@ -2252,7 +2158,7 @@ export function HkDailyInput({
                             </div>
                           </div>
 
-                          <div className="mt-3 grid grid-cols-3 gap-2">
+                          <div className="mt-3 grid grid-cols-2 gap-2">
                             <button
                               type="button"
                               onClick={() => openRowPopup("in", item.item_code)}
@@ -2275,6 +2181,23 @@ export function HkDailyInput({
                             </button>
                             <button
                               type="button"
+                              onClick={() => openRowPopup("out", item.item_code)}
+                              aria-label={`OUT ${item.item_name}`}
+                              className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold ${
+                                missingLoc
+                                  ? "border-amber-400 bg-amber-50 text-amber-900"
+                                  : dayOutVal > 0
+                                    ? "border-rose-300 bg-rose-50 text-rose-800"
+                                    : "border-slate-300 bg-white text-rose-700"
+                              }`}
+                            >
+                              <span className="block text-[11px] font-semibold">
+                                {missingLoc ? "OUT (pilih lokasi)" : "OUT"}
+                              </span>
+                              <span className="text-base tabular-nums">{fmtQty(dayOutVal)}</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => openRowPopup("outgoing", item.item_code)}
                               className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold ${
                                 hasTransferDupWarn
@@ -2286,61 +2209,6 @@ export function HkDailyInput({
                               <span className="text-base tabular-nums">{fmtQty(dayOutTrVal)}</span>
                             </button>
                           </div>
-
-                          <div className="mt-3">
-                            <label className="block text-sm font-bold text-rose-800">
-                              OUT
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                min="0"
-                                step="any"
-                                value={d.qtyOut}
-                                disabled={!dayCanInput}
-                                onChange={(e) => patchDraft(item.item_code, { qtyOut: e.target.value })}
-                                onFocus={(e) => e.currentTarget.select()}
-                                onWheel={(e) => e.currentTarget.blur()}
-                                placeholder="0"
-                                className="mt-1 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-lg font-bold tabular-nums"
-                              />
-                            </label>
-                          </div>
-
-                          {qtyOutNum > 0 && (
-                            <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3.5">
-                              <p className={`text-sm font-bold ${missingLoc ? "text-amber-800" : "text-slate-700"}`}>
-                                {isOutlet ? "Penjualan / Pemakaian" : "Dipakai di mana?"} {missingLoc ? "(wajib pilih)" : ""}
-                              </p>
-                              <div className="mt-2 flex flex-wrap gap-2">
-                                {storeLocations.map((loc) => {
-                                  const active = d.selectedLocations.includes(loc);
-                                  return (
-                                    <button
-                                      key={loc}
-                                      type="button"
-                                      disabled={!dayCanInput}
-                                      onClick={() => toggleDraftLocation(item.item_code, loc)}
-                                      className={`min-h-10 rounded-full border px-3.5 py-1.5 text-sm font-semibold disabled:opacity-50 ${
-                                        active
-                                          ? "border-navy-800 bg-navy-800 text-white"
-                                          : "border-slate-300 bg-slate-50 text-slate-700"
-                                      }`}
-                                    >
-                                      {loc}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                              <input
-                                type="text"
-                                value={d.customLocation}
-                                disabled={!dayCanInput}
-                                onChange={(e) => patchDraft(item.item_code, { customLocation: e.target.value })}
-                                placeholder="Lokasi lain (opsional)"
-                                className="mt-2.5 min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-base disabled:opacity-50"
-                              />
-                            </div>
-                          )}
 
                           <div className="mt-3 flex items-center gap-2">
                             <input
@@ -2538,7 +2406,9 @@ export function HkDailyInput({
               ? `Transfer keluar ${popupItem.item_name}`
               : rowPopup.kind === "in_transfer"
                 ? `Transfer masuk ${popupItem.item_name}`
-                : `Barang masuk ${popupItem.item_name}`
+                : rowPopup.kind === "out"
+                  ? `OUT ${popupItem.item_name}`
+                  : `Barang masuk ${popupItem.item_name}`
           }
           className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4"
           onClick={() => setRowPopup(null)}
@@ -2550,13 +2420,17 @@ export function HkDailyInput({
             <div className="border-b border-slate-200 px-6 py-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-xl font-bold text-slate-900">{popupItem.item_name}</h3>
+                  <h3 className="text-xl font-bold text-slate-900">
+                    {rowPopup.kind === "out" ? `OUT ${popupItem.item_name}` : popupItem.item_name}
+                  </h3>
                   <p className="mt-0.5 text-sm text-slate-600">
                     {rowPopup.kind === "outgoing"
                       ? `${formatDateID(movementDate)} · Transfer keluar dari ${storeShort}`
                       : rowPopup.kind === "in_transfer"
                         ? `${formatDateID(movementDate)} · Transfer masuk ke ${storeShort}`
-                        : `${formatDateID(movementDate)} · Barang masuk ke ${storeShort}`}
+                        : rowPopup.kind === "out"
+                          ? `${formatDateID(movementDate)} · ${isOutlet ? "Penjualan / pemakaian" : "Pemakaian"} dari ${storeShort}`
+                          : `${formatDateID(movementDate)} · Barang masuk ke ${storeShort}`}
                   </p>
                 </div>
                 <button
@@ -2926,6 +2800,211 @@ export function HkDailyInput({
                           </div>
                         ))}
                       </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* === POPUP 4: OUT (KASIR VHP + OUT MANUAL TERSIMPAN + TAMBAH OUT MANUAL LEWAT DRAF) === */}
+              {rowPopup.kind === "out" && (() => {
+                const code = popupItem.item_code;
+                const unit = popupItem.unit ?? "";
+                const kasirRows = vhpOutMovementsAll.filter(
+                  (m) => m.movement_date === movementDate && m.item_code === code,
+                );
+                // Sama dengan aturan savedDayTotalsByCode agar daftar ini cocok dengan angka "Tercatat".
+                const savedRows = movements.filter(
+                  (m) =>
+                    m.movement_date === movementDate &&
+                    m.item_code === code &&
+                    m.movement_kind !== "out_vhp" &&
+                    m.movement_kind !== "transfer_out" &&
+                    m.movement_kind !== "transfer_in" &&
+                    !m.reconciled_by_movement_id &&
+                    (m.qty_out ?? 0) > 0,
+                );
+                const d = drafts[code] ?? EMPTY_DRAFT;
+                const draftOut = Number(d.qtyOut || 0);
+                const combinedLoc = formatLocationsSelection(d.selectedLocations, d.customLocation);
+                const missingLoc = draftOut > 0 && !combinedLoc;
+                const isSinglePreset =
+                  d.selectedLocations.length === 1 && !d.customLocation && storeLocations.includes(d.selectedLocations[0]);
+                const multiOpen = activeMultiLocCode === code;
+                const total = dayOutTotal(code, savedDayTotalsByCode.get(code)?.qtyOut ?? 0, draftOut);
+                return (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/60 px-3.5 py-2.5">
+                      <p className="text-sm font-bold text-rose-900">Total OUT hari ini</p>
+                      <span data-out-popup-total={code} className="text-lg font-extrabold tabular-nums text-rose-800">
+                        {`${fmtQty(total)} ${unit}`.trim()}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-sm font-bold text-emerald-800">Dari kasir VHP</p>
+                      <p className="text-xs text-slate-600">Otomatis dari resep kasir, tidak bisa diubah di sini.</p>
+                      {kasirRows.length === 0 ? (
+                        <p className="rounded-xl bg-slate-50 p-3.5 text-sm text-slate-600">
+                          Belum ada OUT dari kasir VHP untuk barang ini pada tanggal ini.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 rounded-xl border border-emerald-200 bg-emerald-50/40">
+                          {kasirRows.map((m, i) => (
+                            <div
+                              key={m.id ?? `kasir-${i}`}
+                              data-out-kasir-row={code}
+                              className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
+                            >
+                              <div>
+                                <p className="font-bold text-slate-900">{m.location || "Kasir VHP"}</p>
+                                <p className="text-xs text-slate-600">{formatDateID(m.movement_date)}</p>
+                              </div>
+                              <span className="font-bold tabular-nums text-rose-800">
+                                {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-sm font-bold text-slate-800">OUT manual tersimpan</p>
+                      {savedRows.length === 0 ? (
+                        <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+                          Belum ada OUT manual tersimpan untuk barang ini pada tanggal ini.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                          {savedRows.map((m, i) => {
+                            const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
+                            return (
+                              <div
+                                key={m.id ?? `out-man-${i}`}
+                                className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
+                              >
+                                <div>
+                                  <p className="font-bold text-slate-900">{m.location || "Tanpa lokasi"}</p>
+                                  {note && <p className="text-xs text-slate-600">{note}</p>}
+                                </div>
+                                <span className="font-bold tabular-nums text-rose-800">
+                                  {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {dayCanInput ? (
+                      <div className="space-y-3 border-t border-slate-200 pt-4">
+                        <p className="text-sm font-bold text-slate-900">Tambah OUT manual</p>
+                        <label className="block text-sm font-bold text-slate-700">
+                          Qty
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="any"
+                            value={d.qtyOut}
+                            onChange={(e) => patchDraft(code, { qtyOut: e.target.value })}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onWheel={(e) => e.currentTarget.blur()}
+                            placeholder="0"
+                            aria-label={`Keluar ${popupItem.item_name}`}
+                            className={`mt-1 min-h-11 w-full rounded-xl border px-3 py-2 text-right text-lg font-bold tabular-nums focus:outline-none ${
+                              draftOut > 0
+                                ? "border-rose-500 bg-rose-50 text-rose-900"
+                                : "border-slate-300 bg-white text-slate-900 focus:border-rose-600"
+                            }`}
+                          />
+                        </label>
+                        {draftOut > 0 && (
+                          <div className="space-y-1.5">
+                            <p className={`text-sm font-bold ${missingLoc ? "text-amber-800" : "text-slate-700"}`}>
+                              {isOutlet ? "Penjualan / Pemakaian" : "Dipakai di mana?"} {missingLoc ? "(wajib pilih)" : ""}
+                            </p>
+                            <div className="flex items-center gap-1">
+                              <select
+                                value={isSinglePreset ? d.selectedLocations[0] : ""}
+                                onChange={(e) => handleQuickSelectLocation(code, e.target.value)}
+                                aria-label={`Lokasi pemakaian ${popupItem.item_name}`}
+                                className={`min-h-11 min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 text-sm font-semibold focus:outline-none ${
+                                  missingLoc
+                                    ? "border-amber-500 bg-amber-50 text-amber-900"
+                                    : "border-slate-300 bg-white text-slate-900 focus:border-blue-600"
+                                }`}
+                              >
+                                <option value="">
+                                  {combinedLoc && !isSinglePreset
+                                    ? combinedLoc
+                                    : isOutlet
+                                      ? "Penjualan / pakai..."
+                                      : "Dipakai di mana..."}
+                                </option>
+                                {storeLocations.map((loc) => (
+                                  <option key={loc} value={loc}>
+                                    {loc}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => setMultiLocCode(multiOpen ? null : code)}
+                                aria-expanded={multiOpen}
+                                className={`min-h-11 shrink-0 rounded-lg border px-3 text-sm font-bold ${
+                                  multiOpen
+                                    ? "border-navy-800 bg-navy-800 text-white"
+                                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                                }`}
+                                title="Pilih beberapa lokasi atau ketik lokasi lain"
+                              >
+                                {multiOpen ? "Tutup" : "+"}
+                              </button>
+                            </div>
+                            {multiOpen && (
+                              <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+                                <div className="flex flex-wrap gap-1.5">
+                                  {storeLocations.map((loc) => {
+                                    const active = d.selectedLocations.includes(loc);
+                                    return (
+                                      <button
+                                        key={loc}
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() => toggleDraftLocation(code, loc)}
+                                        className={`min-h-9 rounded-full border px-3 py-1 text-sm font-semibold ${
+                                          active
+                                            ? "border-navy-800 bg-navy-800 text-white"
+                                            : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                        }`}
+                                      >
+                                        {loc}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <input
+                                  type="text"
+                                  value={d.customLocation}
+                                  onChange={(e) => patchDraft(code, { customLocation: e.target.value })}
+                                  placeholder="Ketik lokasi lain (opsional)"
+                                  aria-label={`Lokasi lain ${popupItem.item_name}`}
+                                  className="mt-2 min-h-10 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm focus:border-blue-600 focus:outline-none"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <p className="text-xs text-slate-600">
+                          Angka ini masuk draf baris. Tekan Simpan Keluar di bawah tabel untuk menyimpan.
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+                        OUT manual tidak bisa ditambah untuk tanggal ini.
+                      </p>
                     )}
                   </div>
                 );

@@ -4,20 +4,13 @@ import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { signOut } from "@/lib/actions/auth";
-import { visibleNavItems } from "@/components/app-nav";
+import { isNavItemActive, visibleNavItems } from "@/components/app-nav";
 import { Bars } from "@/components/ui/bars";
 import { cn } from "@/lib/utils";
 import { formatDisplayUsername } from "@/lib/auth/capabilities";
 import { TOPBAR_ACTIONS_ID } from "@/components/topbar-actions";
 
 const ROLE_LABEL: Record<string, string> = { admin: "Admin", manager: "Manager", staff: "Staff" };
-
-function isActive(pathname: string, href: string) {
-  if (href === "/") return pathname === "/";
-  // WO/RAB detail and form pages belong to Daily Inventory's Engineering tab.
-  if (href === "/data-sheets" && pathname.startsWith("/engineering/")) return true;
-  return pathname === href || pathname.startsWith(`${href}/`);
-}
 
 /** Spinner shown on the clicked nav item until the next page renders. */
 function NavPending() {
@@ -68,20 +61,22 @@ export function IconRail({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  canRequestWo = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  canRequestWo?: boolean;
 }) {
   const pathname = usePathname();
-  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly });
+  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly, canRequestWo });
   return (
     <nav
       aria-label="Menu utama"
       className="skeuo-pill-dark z-30 flex gap-2.5 rounded-[2.25rem] p-2.5 print:hidden max-md:justify-center md:sticky md:top-6 md:flex-col md:self-start md:p-3"
     >
       {items.map((item) => {
-        const active = isActive(pathname, item.href);
+        const active = isNavItemActive(pathname, item.href);
         const Icon = item.icon;
         return (
           <Link

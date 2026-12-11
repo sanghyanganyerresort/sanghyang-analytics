@@ -10,35 +10,57 @@ import {
   availableActions,
   bappBlocker,
   bappPayment,
-  buildBappSuggestedLines,
+  buildBappLines,
   buildMrSuggestedLines,
+  DAILY_INVENTORY_HREF,
+  dailyInventoryBackHref,
   departmentLabel,
   dueText,
-  ENGINEERING_JOBS_HREF,
   formatTanggal,
   isoDateWib,
+  isJobPrintable,
   isOverdue,
   lineTotal,
   MR_STATUS_LABEL,
+  MY_WORK_ORDERS_HREF,
+  requesterStatusLabel,
   statusLabel,
+  stepPosition,
 } from "@/lib/engineering/model";
-import { getBappSignerDefaults, getEngAccess, getEngStockSnapshot, getJobDetail, type EngJobDetail } from "@/lib/engineering/queries";
+import {
+  getBappSignerDefaults,
+  getEngAccess,
+  getEngStockSnapshot,
+  getJobDetail,
+  getMyWorkOrderDetail,
+  type EngEvent,
+  type EngJob,
+  type EngJobDetail,
+} from "@/lib/engineering/queries";
 import { cn } from "@/lib/utils";
-import { KindTag, ProgressStepper, UrgentTag } from "../parts";
-import { JobActions, MrRowActions, type BappPrep, type MrPrep } from "./job-actions";
+import { BackLink, BackToDailyInventory, KindTag, ProgressStepper, UrgentTag } from "../parts";
+import { JobActions, type BappPrep, type MrPrep } from "./job-actions";
 
 export const metadata = { title: "Detail pekerjaan Engineering" };
 
 const PRINT_LINK =
-  "inline-flex min-h-10 items-center gap-1.5 rounded-full border border-cream-300 bg-white px-3.5 text-sm font-semibold text-navy-700 hover:bg-cream-100";
+  "inline-flex min-h-11 items-center gap-1.5 rounded-full border border-cream-300 bg-white px-3.5 text-sm font-semibold text-navy-700 hover:bg-cream-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-300";
 
 export default async function EngineeringJobPage({ params }: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
   const access = await getEngAccess(me);
-  if (!access.schemaReady || !access.canView) notFound();
+  if (!access.schemaReady) notFound();
   const { id } = await params;
+  if (!access.canView) {
+    // Peminta tanpa hak lihat Engineering hanya membuka WO buatannya sendiri, tanpa dokumen dan harga Engineering.
+    if (!access.canCreateWo) notFound();
+    const own = await getMyWorkOrderDetail(me.propertyId, id, me.username);
+    const creator = me.username.trim().toLowerCase();
+    if (!own || own.job.kind !== "wo" || own.job.created_by.trim().toLowerCase() !== creator) notFound();
+    return <RequesterWorkOrder job={own.job} events={own.events} today={todayISO()} />;
+  }
   const detail = await getJobDetail(me.propertyId, id);
   if (!detail) notFound();
 
@@ -46,10 +68,18 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   const { job, mrs, spks, bapp } = detail;
   const hasSpk = spks.length > 0;
   const hasOpenMr = mrs.some((m) => m.status !== "barang_datang");
+  // Bukti pekerjaan WO (stok, MR datang, SPK, atau alasan tanpa barang) menentukan kapan BAPP boleh dibuat.
+  const workRecord = {
+    hasSpk,
+    hasStockUsage: detail.stockUsage.length > 0,
+    hasArrivedMr: mrs.some((m) => m.status === "barang_datang"),
+    noMaterialReason: job.no_material_reason ?? null,
+  };
   const actions = access.canEngineer
-    ? availableActions({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, hasSpk, spkCount: spks.length })
+    ? availableActions({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, spkCount: spks.length, ...workRecord })
     : [];
-  const needStock = access.canEngineer && (actions.includes("use_stock") || (actions.includes("create_bapp") && !hasSpk && detail.stockUsage.length > 0));
+  // Harga rata-rata gudang juga dibutuhkan saat ada SPK: barang gudang ditambahkan ke BAPP sesudah baris SPK.
+  const needStock = access.canEngineer && (actions.includes("use_stock") || (actions.includes("create_bapp") && detail.stockUsage.length > 0));
   const stockSnapshot = needStock ? await getEngStockSnapshot(me.propertyId, today) : null;
   const stockItems = actions.includes("use_stock") ? (stockSnapshot?.items ?? []) : [];
   const stockMonthMode = stockSnapshot?.monthMode ?? null;
@@ -64,7 +94,10 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
           ? buildMrSuggestedLines(detail.woLines)
           : null
       : null;
-  const bappPrep: BappPrep | null = actions.includes("create_bapp")
+  const bappLines = actions.includes("create_bapp")
+    ? buildBappLines({ spks, mrs, stockUsage: detail.stockUsage, woLines: detail.woLines, priceByCode: stockSnapshot?.priceByCode })
+    : null;
+  const bappPrep: BappPrep | null = bappLines
     ? {
         hasSpk,
         spkNumbers: spks.map((s) => s.number),
@@ -72,101 +105,131 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
         latestMrDate,
         workTitle: spks.length === 1 ? spks[0].work_title : job.title,
         workerName: uniqueVendors.length > 0 ? uniqueVendors.join(", ").slice(0, 120) : "Team Engineering",
-        spkLines: spks.flatMap((s) => s.lines.map((l) => ({ scope: l.scope, quantity: l.quantity, unit: l.unit, unitPrice: l.unit_price }))),
-        // Tanpa SPK: barang dari MR dan dari gudang langsung jadi baris; bila kosong, ambil rincian barang WO.
-        suggestedLines: hasSpk
-          ? []
-          : buildBappSuggestedLines({
-              mrs,
-              stockUsage: detail.stockUsage,
-              woLines: detail.woLines,
-              priceByCode: stockSnapshot?.priceByCode,
-            }),
+        spkLines: bappLines.spkLines,
+        // Tanpa SPK: barang dari MR dan gudang (atau rincian barang WO) jadi rincian BAPP yang bisa diubah.
+        suggestedLines: bappLines.editableLines,
+        // Dengan SPK: barang dari hotel disusun database; formulir hanya mengisi harganya.
+        materialLines: bappLines.materialLines,
         signers: await getBappSignerDefaults(me.propertyId, job.department),
         departmentLabel: job.department ? departmentLabel(job.department, job.department_other) : null,
       }
     : null;
-  const late = isOverdue(job, today);
-  const blocker = job.status === "dikerjakan" ? bappBlocker({ status: job.status, executor: job.executor, hasSpk, hasOpenMr }) : null;
+  const blocker = job.status === "dikerjakan" ? bappBlocker({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, ...workRecord }) : null;
 
   return (
     <div className="w-full space-y-5">
-      <Link href={ENGINEERING_JOBS_HREF} className="text-sm font-semibold text-navy-600 underline-offset-4 hover:underline">
-        Kembali ke daftar pekerjaan
-      </Link>
+      <BackToDailyInventory href={dailyInventoryBackHref(true)} />
 
-      <header className="skeuo-card p-4 md:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <KindTag kind={job.kind} />
-              {job.classification === "urgent" && <UrgentTag />}
-              <span className="text-base font-semibold tabular-nums text-navy-600">{job.number}</span>
-            </div>
-            <h1 className="mt-2 text-2xl font-bold tracking-tight text-navy-900 md:text-3xl">{job.title}</h1>
-            <p className="mt-1 text-base text-navy-600">
-              {job.department ? `${departmentLabel(job.department, job.department_other)} · ` : ""}
-              {job.location}
-            </p>
+      <JobHeader job={job} today={today} completedDate={bapp?.completed_date ?? null} printable={isJobPrintable(job)} />
+
+      <Rincian job={job} rabLines={detail.rabLines} woLines={detail.woLines} />
+
+      {/* Tetap tampil setelah selesai: pesan berhasil BAPP dan tombol Cetak BAPP ada di sini. */}
+      {access.canEngineer && (
+        <section className="skeuo-card p-4 md:p-6" aria-labelledby="tindakan">
+          <h2 id="tindakan" className="text-lg font-bold text-navy-900">
+            Tindakan Engineering
+          </h2>
+          <p className="mt-1 text-sm text-navy-600">Sekarang: {statusLabel(job.kind, job.status)}</p>
+          {blocker && <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{blocker}</p>}
+          <JobActions
+            job={{
+              id: job.id,
+              version: job.version,
+              kind: job.kind,
+              status: job.status,
+              jobDate: job.job_date,
+              title: job.title,
+              location: job.location,
+              hasSpk,
+            }}
+            actions={actions}
+            stockItems={stockItems}
+            stockMonthMode={stockMonthMode}
+            today={today}
+            username={me.username}
+            mrPrep={mrPrep}
+            bappPrep={bappPrep}
+            openMrs={mrs.filter((m) => m.status !== "barang_datang").map((m) => ({ id: m.id, number: m.number, status: m.status }))}
+          />
+        </section>
+      )}
+      {!access.canEngineer && job.status !== "selesai" && (
+        <p className="skeuo-card p-4 text-sm text-navy-600">Langkah pekerjaan dikerjakan oleh akun Engineering. Halaman ini menampilkan progresnya.</p>
+      )}
+
+      <Dokumen detail={detail} />
+      <Riwayat events={detail.events} />
+    </div>
+  );
+}
+
+/** Peminta melihat progres WO-nya saja: tanpa langkah Engineering, dokumen terkait, maupun tombol cetak. */
+function RequesterWorkOrder({ job, events, today }: { job: EngJob; events: EngEvent[]; today: string }) {
+  return (
+    <div className="w-full space-y-5">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <BackLink href={MY_WORK_ORDERS_HREF}>Kembali ke Riwayat WO</BackLink>
+        <BackToDailyInventory href={DAILY_INVENTORY_HREF} />
+      </div>
+      <JobHeader job={job} today={today} completedDate={null} printable={false} requester />
+      <Rincian job={job} rabLines={[]} woLines={[]} />
+      <Riwayat events={events} />
+    </div>
+  );
+}
+
+function JobHeader({
+  job,
+  today,
+  completedDate,
+  printable,
+  requester = false,
+}: {
+  job: EngJob;
+  today: string;
+  completedDate: string | null;
+  printable: boolean;
+  /** Peminta membaca nama tahap bahasa sehari-hari, bukan istilah Engineering. */
+  requester?: boolean;
+}) {
+  const late = isOverdue(job, today);
+  const pos = stepPosition(job.kind, job.status);
+  return (
+    <header className="skeuo-card p-4 md:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <KindTag kind={job.kind} />
+            {job.classification === "urgent" && <UrgentTag />}
+            <span className="text-base font-semibold tabular-nums text-navy-600">{job.number}</span>
           </div>
-          <div className="text-left sm:text-right">
-            <p className="text-sm text-navy-500">{job.status === "selesai" ? "Selesai" : job.kind === "wo" ? "Batas selesai" : "Target selesai"}</p>
-            <p className={cn("text-lg font-bold", late ? "text-ember-700" : "text-navy-900")}>
-              {job.status === "selesai" ? formatTanggal(bapp?.completed_date ?? isoDateWib(job.completed_at)) : dueText(job, today)}
-            </p>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-navy-900 md:text-3xl">{job.title}</h1>
+          <p className="mt-1 text-base text-navy-600">
+            {job.department ? `${departmentLabel(job.department, job.department_other)} · ` : ""}
+            {job.location}
+          </p>
+        </div>
+        <div className="text-left sm:text-right">
+          <p className="text-sm text-navy-500">{job.status === "selesai" ? "Selesai" : job.kind === "wo" ? "Batas selesai" : "Target selesai"}</p>
+          <p className={cn("text-lg font-bold", late ? "text-ember-700" : "text-navy-900")}>
+            {job.status === "selesai" ? formatTanggal(completedDate ?? isoDateWib(job.completed_at)) : dueText(job, today)}
+          </p>
+          {printable && (
             <Link href={`/cetak/engineering/${job.kind}/${job.id}`} target="_blank" className={cn(PRINT_LINK, "mt-2")}>
               <Printer className="h-4 w-4" aria-hidden />
               Cetak {job.kind === "wo" ? "WO" : "RAB"}
             </Link>
-          </div>
-        </div>
-        <div className="mt-6 border-t border-cream-200 pt-5">
-          <ProgressStepper kind={job.kind} status={job.status} />
-        </div>
-      </header>
-
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="space-y-5">
-          <Rincian detail={detail} />
-          <Dokumen detail={detail} canEngineer={access.canEngineer} />
-        </div>
-
-        <aside className="space-y-5">
-          {access.canEngineer && job.status !== "selesai" && (
-            <section className="skeuo-card p-4 md:p-5" aria-labelledby="langkah">
-              <h2 id="langkah" className="text-lg font-bold text-navy-900">
-                Langkah berikutnya
-              </h2>
-              <p className="mt-1 text-sm text-navy-600">Sekarang: {statusLabel(job.kind, job.status)}</p>
-              {blocker && <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{blocker}</p>}
-              <JobActions
-                job={{
-                  id: job.id,
-                  version: job.version,
-                  kind: job.kind,
-                  status: job.status,
-                  jobDate: job.job_date,
-                  title: job.title,
-                  location: job.location,
-                  hasSpk,
-                }}
-                actions={actions}
-                stockItems={stockItems}
-                stockMonthMode={stockMonthMode}
-                today={today}
-                username={me.username}
-                mrPrep={mrPrep}
-                bappPrep={bappPrep}
-              />
-            </section>
           )}
-          {!access.canEngineer && job.status !== "selesai" && (
-            <p className="skeuo-card p-4 text-sm text-navy-600">Langkah pekerjaan dikerjakan oleh akun Engineering. Halaman ini menampilkan progresnya.</p>
-          )}
-          <Riwayat detail={detail} />
-        </aside>
+        </div>
       </div>
-    </div>
+      <div className="mt-6 border-t border-cream-200 pt-5">
+        <p className="mb-3 text-sm font-semibold text-navy-700">
+          Langkah {pos.index} dari {pos.total} · {requester ? requesterStatusLabel(job.kind, job.status) : statusLabel(job.kind, job.status)}
+        </p>
+        <ProgressStepper kind={job.kind} status={job.status} requester={requester} />
+      </div>
+    </header>
   );
 }
 
@@ -179,8 +242,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Rincian({ detail }: { detail: EngJobDetail }) {
-  const { job, rabLines, woLines } = detail;
+function Rincian({ job, rabLines, woLines }: { job: EngJob; rabLines: EngJobDetail["rabLines"]; woLines: EngJobDetail["woLines"] }) {
   const sections = [...new Set(rabLines.map((l) => l.section))];
   const total = rabLines.reduce((s, l) => s + lineTotal({ quantity: l.volume, unitPrice: l.unit_price }), 0);
   const woTotal = woLines.reduce((s, l) => s + lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }), 0);
@@ -193,9 +255,11 @@ function Rincian({ detail }: { detail: EngJobDetail }) {
         <Field label="Tanggal">{formatTanggal(job.job_date)}</Field>
         {job.kind === "wo" ? (
           <>
+            <Field label="Masuk">{formatDateTimeWIB(job.created_at)}</Field>
             <Field label="Departemen">{departmentLabel(job.department, job.department_other)}</Field>
             <Field label="Klasifikasi">{job.classification === "urgent" ? "Urgent" : "Normal"}</Field>
             <Field label="Diminta oleh">{job.requested_by ?? "-"}</Field>
+            <Field label="Tgl Terima">{job.received_at ? formatDateTimeWIB(job.received_at) : "Belum diterima Engineering"}</Field>
           </>
         ) : (
           <>
@@ -310,7 +374,55 @@ function Rincian({ detail }: { detail: EngJobDetail }) {
   );
 }
 
-function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: boolean }) {
+/**
+ * Ringkasan biaya BAPP. Dengan SPK, jasa vendor (dasar PPh 23 dan yang dibayarkan ke vendor) dipisah dari barang hotel,
+ * lalu keduanya dijumlah menjadi total biaya pekerjaan (pemilik, 11 Des 2026).
+ */
+function BappCost({ bapp, hasSpk }: { bapp: NonNullable<EngJobDetail["bapp"]>; hasSpk: boolean }) {
+  const pay = bappPayment(
+    bapp.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price, source: l.source })),
+    bapp.pph23,
+  );
+  if (pay.jobTotal <= 0) return <p className="mt-2 text-sm text-navy-600">Tanpa biaya (Rp 0)</p>;
+  if (!hasSpk) {
+    return (
+      <p className="mt-2 text-sm text-navy-700">
+        Total biaya pekerjaan {formatRp(pay.total)}
+        {bapp.pph23 ? ` · PPh 23 ${formatRp(pay.pph23)} · dibayar ` : " · tanpa PPh 23 · dibayar "}
+        <strong className="tabular-nums text-navy-900">{formatRp(pay.net)}</strong>
+      </p>
+    );
+  }
+  return (
+    <dl className="mt-2 space-y-0.5 text-sm text-navy-700">
+      <div className="flex justify-between gap-3">
+        <dt>Jasa vendor (SPK)</dt>
+        <dd className="tabular-nums">{formatRp(pay.total)}</dd>
+      </div>
+      <div className="flex justify-between gap-3">
+        <dt>{bapp.pph23 ? "PPh 23 (2%)" : "Tanpa PPh 23"}</dt>
+        <dd className="tabular-nums">{bapp.pph23 ? `- ${formatRp(pay.pph23)}` : "-"}</dd>
+      </div>
+      <div className="flex justify-between gap-3 font-semibold text-navy-900">
+        <dt>Dibayarkan ke vendor</dt>
+        <dd className="tabular-nums">{formatRp(pay.net)}</dd>
+      </div>
+      {pay.materialTotal > 0 && (
+        <div className="flex justify-between gap-3">
+          <dt>Biaya barang dari hotel (tidak dibayar ke vendor)</dt>
+          <dd className="tabular-nums">{formatRp(pay.materialTotal)}</dd>
+        </div>
+      )}
+      <div className="flex justify-between gap-3 border-t border-emerald-200 pt-0.5 font-semibold text-navy-900">
+        <dt>Total biaya pekerjaan</dt>
+        <dd className="tabular-nums">{formatRp(pay.jobTotal)}</dd>
+      </div>
+    </dl>
+  );
+}
+
+/** Arsip dokumen; tombol lanjut MR ada di Tindakan Engineering supaya tidak ganda. */
+function Dokumen({ detail }: { detail: EngJobDetail }) {
   const { job, mrs, spks, bapp, stockUsage } = detail;
   const empty = mrs.length === 0 && spks.length === 0 && !bapp && stockUsage.length === 0;
   return (
@@ -380,7 +492,6 @@ function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: b
                 <Printer className="h-4 w-4" aria-hidden />
                 Cetak MR
               </Link>
-              {canEngineer && <MrRowActions mrId={mr.id} jobId={job.id} status={mr.status} number={mr.number} />}
             </div>
           </article>
         ))}
@@ -412,20 +523,7 @@ function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: b
               Selesai {formatTanggal(bapp.completed_date)} · pelaksana {bapp.worker_name}
             </p>
             <p className="mt-2 whitespace-pre-line text-sm text-navy-800">{bapp.work_done}</p>
-            {bapp.lines.length > 0 &&
-              (() => {
-                const pay = bappPayment(bapp.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price })), bapp.pph23);
-                if (pay.total <= 0) {
-                  return <p className="mt-2 text-sm text-navy-600">Tanpa biaya (Rp 0)</p>;
-                }
-                return (
-                  <p className="mt-2 text-sm text-navy-700">
-                    Total {formatRp(pay.total)}
-                    {bapp.pph23 ? ` · PPh 23 ${formatRp(pay.pph23)} · dibayar ` : " · tanpa PPh 23 · dibayar "}
-                    <strong className="tabular-nums text-navy-900">{formatRp(pay.net)}</strong>
-                  </p>
-                );
-              })()}
+            {bapp.lines.length > 0 && <BappCost bapp={bapp} hasSpk={spks.length > 0} />}
             {(bapp.photoBeforeUrl || bapp.photoAfterUrl) && (
               <div className="mt-3 grid grid-cols-2 gap-3">
                 {[
@@ -454,14 +552,14 @@ function Dokumen({ detail, canEngineer }: { detail: EngJobDetail; canEngineer: b
   );
 }
 
-function Riwayat({ detail }: { detail: EngJobDetail }) {
+function Riwayat({ events }: { events: EngEvent[] }) {
   return (
     <section className="skeuo-card p-4 md:p-5" aria-labelledby="riwayat">
       <h2 id="riwayat" className="text-lg font-bold text-navy-900">
         Riwayat
       </h2>
       <ol className="mt-3 space-y-0">
-        {[...detail.events].reverse().map((ev, i, all) => (
+        {[...events].reverse().map((ev, i, all) => (
           <li key={ev.id} className="relative flex gap-3 pb-4 last:pb-0">
             {i < all.length - 1 && <span aria-hidden className="absolute left-[5px] top-3 h-full w-0.5 bg-cream-300" />}
             <span aria-hidden className={cn("relative mt-1.5 h-3 w-3 shrink-0 rounded-full", i === 0 ? "bg-navy-800" : "bg-cream-400")} />

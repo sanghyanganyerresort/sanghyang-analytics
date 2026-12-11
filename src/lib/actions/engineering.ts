@@ -10,16 +10,21 @@ import {
   BAPP_MAX_LINES,
   BAPP_SCOPE_MAX_LEN,
   BAPP_UNIT_MAX_LEN,
+  bappMaterialLines,
+  checkMaterialPrices,
   DEPT_OTHER_MAX_LEN,
+  ENG_DB_UPDATE_MISSING_MESSAGE,
   engineeringErrorMessage,
+  isMissingDbFunction,
+  isValidNormalDays,
   lineTotal,
   MR_MAX_LINES,
+  hasWorkRecord,
+  MY_WORK_ORDERS_HREF,
+  normalizeNoMaterialReason,
   RAB_MAX_LINES,
   SPK_MAX_LINES,
   STOCK_MAX_ENTRIES,
-  WO_DESC_MAX_LEN,
-  WO_MAX_LINES,
-  WO_UNIT_MAX_LEN,
   type Executor,
   type JobKind,
 } from "@/lib/engineering/model";
@@ -65,6 +70,36 @@ function parseOptionalIsoDate(raw: unknown): { ok: true; value: string | null } 
   return { ok: true, value: s };
 }
 
+function parseJsonField(formData: FormData, key: string): { ok: true; value: unknown } | { ok: false } {
+  const raw = formData.get(key);
+  if (typeof raw !== "string" || !raw) return { ok: true, value: undefined };
+  try {
+    return { ok: true, value: JSON.parse(raw) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Same rules as eng_create_bapp per line; returns the rounded total, or the error code for the first bad line. */
+function checkBappLines(lines: unknown): number | string {
+  if (!Array.isArray(lines)) return "LINES_REQUIRED";
+  if (lines.length > BAPP_MAX_LINES) return "TOO_MANY_LINES";
+  let total = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i] as Record<string, unknown> | null;
+    const scope = typeof l?.scope === "string" ? l.scope.trim() : "";
+    const unit = typeof l?.unit === "string" ? l.unit.trim() : "";
+    const qty = parseStrictNumber(l?.quantity);
+    const price = parseStrictNumber(l?.unitPrice);
+    if (!scope || !unit) return `LINE_INCOMPLETE:${i + 1}`;
+    if (scope.length > BAPP_SCOPE_MAX_LEN) return "TEXT_TOO_LONG:scope";
+    if (unit.length > BAPP_UNIT_MAX_LEN) return "TEXT_TOO_LONG:unit";
+    if (qty === null || qty <= 0 || price === null || price < 0) return `LINE_NEGATIVE:${i + 1}`;
+    total += lineTotal({ quantity: qty, unitPrice: price });
+  }
+  return total;
+}
+
 const READ_ONLY_FORBIDDEN_MESSAGE =
   "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 
@@ -82,6 +117,8 @@ async function requireMutableUser(): Promise<
 function refresh(jobId?: string) {
   // The WO/RAB list is rendered inside Daily Inventory's Engineering tab.
   revalidatePath("/data-sheets");
+  // The requester follows status and Tgl Terima on Riwayat WO.
+  revalidatePath(MY_WORK_ORDERS_HREF);
   if (jobId) revalidatePath(`/engineering/${jobId}`);
 }
 
@@ -172,27 +209,7 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
   const normalizedDepartmentOther = dept === "OTHER" ? deptOtherRaw : "";
 
   let normalizedDueDate: string | undefined;
-  let normalizedWoLines: { description: string; quantity: number; unit: string; unitPrice: number }[] | undefined;
-  if (kind === "wo" && payload.lines !== undefined && payload.lines !== null) {
-    if (!Array.isArray(payload.lines)) return fail("LINES_REQUIRED");
-    if (payload.lines.length > WO_MAX_LINES) return fail("TOO_MANY_LINES");
-    normalizedWoLines = [];
-    for (let i = 0; i < payload.lines.length; i++) {
-      const l = payload.lines[i] as Record<string, unknown> | null;
-      const desc = typeof l?.description === "string" ? l.description.trim() : "";
-      const unit = typeof l?.unit === "string" ? l.unit.trim() : "";
-      const qty = parseStrictNumber(l?.quantity);
-      const rawPrice = l?.unitPrice;
-      const price = rawPrice === undefined || rawPrice === null || (typeof rawPrice === "string" && rawPrice.trim() === "") ? 0 : parseStrictNumber(rawPrice);
-      if (!desc || !unit) return fail(`LINE_INCOMPLETE:${i + 1}`);
-      if (desc.length > WO_DESC_MAX_LEN) return fail("TEXT_TOO_LONG:description");
-      if (unit.length > WO_UNIT_MAX_LEN) return fail("TEXT_TOO_LONG:unit");
-      if (qty === null || qty <= 0 || price === null || price < 0) {
-        return fail(`LINE_NEGATIVE:${i + 1}`);
-      }
-      normalizedWoLines.push({ description: desc, quantity: qty, unit, unitPrice: price });
-    }
-  } else if (kind === "rab") {
+  if (kind === "rab") {
     const parsedDue = parseOptionalIsoDate(payload.dueDate);
     if (!parsedDue.ok) return fail("INVALID_DATE");
     if (parsedDue.value && parsedDue.value < jobDate) return fail("DUE_BEFORE_START");
@@ -209,12 +226,21 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
       }
     }
   }
+  // Peminta WO (semua akun non-baca-saja) tidak menulis rincian barang berharga; barang dan biaya dicatat
+  // Engineering lewat MR, SPK, dan BAPP. Rincian dari klien lama atau panggilan langsung dibuang di sini.
+  const requestPayload = kind === "wo" ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== "lines" && key !== "normalDays")) : payload;
+  let normalDays: number | undefined;
+  if (kind === "wo" && payload.classification === "normal" && payload.normalDays !== undefined && payload.normalDays !== null) {
+    const days = Number(payload.normalDays);
+    if (!isValidNormalDays(days)) return fail("INVALID_NORMAL_DAYS");
+    normalDays = days;
+  }
   const normalizedPayload = {
-    ...payload,
+    ...requestPayload,
     departmentOther: normalizedDepartmentOther,
     jobDate,
     ...(normalizedDueDate !== undefined ? { dueDate: normalizedDueDate } : {}),
-    ...(normalizedWoLines !== undefined ? { lines: normalizedWoLines } : {}),
+    ...(normalDays !== undefined ? { normalDays } : {}),
   };
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("eng_create_job", { p_kind: kind, p_payload: normalizedPayload });
@@ -236,32 +262,54 @@ export async function receiveEngJob(jobId: string, version: number): Promise<Eng
   return { ok: true, message: "WO diterima. Langkah berikutnya: cek stok gudang Engineering." };
 }
 
+/**
+ * Hanya untuk WO lama yang tercatat vendor tanpa SPK: kembalikan ke dikerjakan sendiri. Mulai sendiri atau serahkan ke
+ * vendor tanpa dokumen ditutup (pemilik, 11 Des 2026); vendor lewat SPK, tanpa barang lewat startEngWorkWithoutMaterial.
+ */
 export async function startEngWork(jobId: string, version: number, executor: Executor): Promise<EngActionResult> {
   const { me, denied } = await requireMutableUser();
   if (denied) return denied;
   if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
   if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+  if (executor !== "sendiri") return fail("VENDOR_NEEDS_SPK");
+  const access = await getEngAccess(me);
+  if (!access.canEngineer) return fail("FORBIDDEN_ENG");
   const supabase = await createClient();
-  let switchingFromVendor = false;
-  if (executor === "sendiri") {
-    const [{ data: jobRow, error: jobErr }, { data: spkRows, error: spkErr }] = await Promise.all([
-      supabase.from("eng_jobs").select("status, executor").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
-      supabase.from("eng_spk").select("id").eq("job_id", jobId),
-    ]);
-    if (jobErr) return fail(jobErr.message);
-    if (spkErr) return fail(spkErr.message);
-    if ((spkRows ?? []).length > 0) return fail("SPK_EXISTS");
-    switchingFromVendor = jobRow?.status === "dikerjakan" && jobRow?.executor === "vendor";
-  }
+  const [{ data: jobRow, error: jobErr }, { data: spkRows, error: spkErr }] = await Promise.all([
+    supabase.from("eng_jobs").select("status, executor").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
+    supabase.from("eng_spk").select("id").eq("job_id", jobId),
+  ]);
+  if (jobErr) return fail(jobErr.message);
+  if (spkErr) return fail(spkErr.message);
+  if ((spkRows ?? []).length > 0) return fail("SPK_EXISTS");
+  if (!jobRow) return fail("JOB_NOT_FOUND");
+  if (jobRow.status === "diterima") return fail("NEEDS_MATERIAL_OR_REASON");
+  if (jobRow.status !== "dikerjakan" || jobRow.executor !== "vendor") return fail("INVALID_STEP");
   const { error } = await supabase.rpc("eng_start_work", { p_job: jobId, p_version: version, p_executor: executor });
-  if (error) {
-    if (switchingFromVendor && /INVALID_STEP/.test(error.message)) {
-      return { ok: false, error: "Pembatalan pilihan vendor membutuhkan migrasi 0102_engineering_logic_fixes.sql di database." };
-    }
-    return fail(error.message);
-  }
+  if (error) return fail(error.message);
   refresh(jobId);
-  return { ok: true, message: executor === "vendor" ? "Pekerjaan diserahkan ke vendor. Buat SPK sebelum BAPP." : "Pekerjaan dikerjakan oleh tim Engineering." };
+  return { ok: true, message: "Pekerjaan dikerjakan oleh tim Engineering." };
+}
+
+/**
+ * "Tidak perlu barang: langsung dikerjakan" (pemilik, 11 Des 2026): WO diterima pindah ke dikerjakan oleh tim sendiri
+ * dengan alasan tertulis di riwayat. Alasan ini juga yang membuka BAPP untuk WO tanpa stok, MR, atau SPK.
+ */
+export async function startEngWorkWithoutMaterial(jobId: string, version: number, reason: string): Promise<EngActionResult> {
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
+  if (!UUID_RE.test(jobId)) return fail("JOB_NOT_FOUND");
+  if (!isValidVersion(version)) return fail("JOB_CONFLICT");
+  const access = await getEngAccess(me);
+  if (!access.canEngineer) return fail("FORBIDDEN_ENG");
+  const parsed = normalizeNoMaterialReason(reason);
+  if (!parsed.ok) return fail(parsed.code);
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("eng_start_without_material", { p_job: jobId, p_version: version, p_reason: parsed.reason });
+  if (isMissingDbFunction(error, "eng_start_without_material")) return { ok: false, error: ENG_DB_UPDATE_MISSING_MESSAGE };
+  if (error) return fail(error.message);
+  refresh(jobId);
+  return { ok: true, message: "WO dikerjakan tim Engineering tanpa barang. Alasannya tercatat di riwayat." };
 }
 
 export async function consumeEngStock(jobId: string, version: number, entries: { itemCode: string; qty: number }[]): Promise<EngActionResult> {
@@ -435,15 +483,14 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   if (completedDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
 
   const uploaded: string[] = [];
-  let lines: unknown = undefined;
-  const linesJson = formData.get("lines");
-  if (typeof linesJson === "string" && linesJson) {
-    try {
-      lines = JSON.parse(linesJson);
-    } catch {
-      return { ok: false, error: "Rincian biaya tidak terbaca. Muat ulang halaman, lalu coba lagi." };
-    }
-  }
+  const parsedLines = parseJsonField(formData, "lines");
+  if (!parsedLines.ok) return { ok: false, error: "Rincian biaya tidak terbaca. Muat ulang halaman, lalu coba lagi." };
+  const lines = parsedLines.value;
+  // With an SPK, the hotel's own materials (Engineering store and arrived MRs) are listed by the database itself; the
+  // form only sends their unit prices keyed by stock item or MR line (owner, 11 Dec 2026).
+  const parsedMaterial = parseJsonField(formData, "materialPrices");
+  if (!parsedMaterial.ok) return { ok: false, error: "Harga barang tidak terbaca. Muat ulang halaman, lalu coba lagi." };
+  const materialPrices = parsedMaterial.value;
 
   const text = (key: string) => String(formData.get(key) ?? "");
   const workDone = text("workDone");
@@ -470,21 +517,47 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   }
 
   const supabase = await createClient();
-  const [{ data: job, error: jobErr }, { data: spkRows, error: spkErr }, { data: mrRows, error: mrErr }] = await Promise.all([
-    supabase.from("eng_jobs").select("status, job_date, executor, version").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
-    supabase.from("eng_spk").select("id, spk_date, eng_spk_lines(quantity, unit_price)").eq("job_id", jobId),
-    supabase.from("eng_material_requests").select("mr_date, status").eq("job_id", jobId),
-  ]);
+  const [{ data: job, error: jobErr }, { data: spkRows, error: spkErr }, { data: mrRows, error: mrErr }, { data: usageRows, error: usageErr }] =
+    await Promise.all([
+      // "*" keeps this readable on a database without 0119 (no_material_reason), where the gate below then needs stock, MR, or SPK.
+      supabase.from("eng_jobs").select("*").eq("id", jobId).eq("property_id", me.propertyId!).maybeSingle(),
+      supabase.from("eng_spk").select("id, spk_date, eng_spk_lines(quantity, unit_price)").eq("job_id", jobId),
+      supabase
+        .from("eng_material_requests")
+        .select("id, mr_date, status, created_at, eng_mr_lines(id, line_no, description, quantity, unit)")
+        .eq("job_id", jobId),
+      supabase.from("eng_stock_usage").select("item_code, item_name, unit, quantity, created_at").eq("job_id", jobId),
+    ]);
   if (jobErr) return fail(jobErr.message);
   if (spkErr) return fail(spkErr.message);
   if (mrErr) return fail(mrErr.message);
+  if (usageErr) return fail(usageErr.message);
   if (!job) return fail("JOB_NOT_FOUND");
   if (typeof job.version === "number" && job.version !== version) return fail("JOB_CONFLICT");
   if (job.status !== "dikerjakan") return fail("INVALID_STEP");
-  const mrs = (mrRows ?? []) as { mr_date: string; status: string }[];
+  type MrRow = {
+    id?: string;
+    mr_date: string;
+    status: string;
+    created_at?: string;
+    eng_mr_lines?: { id?: string; line_no?: number; description: string; quantity: unknown; unit: string }[] | null;
+  };
+  const mrs = (mrRows ?? []) as MrRow[];
   if (mrs.some((m) => m.status !== "barang_datang")) return fail("MR_STILL_OPEN");
+  const usage = (usageRows ?? []) as { item_code: string; item_name: string; unit: string | null; quantity: unknown; created_at?: string }[];
   const spks = (spkRows ?? []) as { id: string; spk_date: string; eng_spk_lines?: { quantity: unknown; unit_price: unknown }[] }[];
   if (job.executor === "vendor" && spks.length === 0) return fail("SPK_REQUIRED");
+  if (
+    job.kind === "wo" &&
+    !hasWorkRecord({
+      hasSpk: spks.length > 0,
+      hasStockUsage: usage.length > 0,
+      hasArrivedMr: mrs.some((m) => m.status === "barang_datang"),
+      noMaterialReason: typeof job.no_material_reason === "string" ? job.no_material_reason : null,
+    })
+  ) {
+    return fail("NEEDS_MATERIAL_OR_REASON");
+  }
   if (completedDate < String(job.job_date)) return fail("BAPP_BEFORE_JOB");
   let latestSpkDate: string | null = null;
   for (const s of spks) {
@@ -497,47 +570,50 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   }
   if (latestMrDate && completedDate < latestMrDate) return fail("BAPP_BEFORE_MR");
 
-  let effectiveTotal = 0;
+  // PPh 23 base: with an SPK only the vendor's SPK lines; hotel materials are not paid to the vendor and carry no PPh.
+  let workTotal = 0;
+  let checkedPrices: { key: string; unitPrice: number }[] | null = null;
   if (spks.length > 0) {
-    effectiveTotal = spks.reduce(
-      (total, s) =>
-        total +
-        (s.eng_spk_lines ?? []).reduce(
-          (sum, l) => sum + lineTotal({ quantity: Number(l.quantity ?? 0), unitPrice: Number(l.unit_price ?? 0) }),
-          0,
-        ),
-      0,
-    );
-  } else if (lines !== undefined) {
-    if (!Array.isArray(lines)) return fail("LINES_REQUIRED");
-    if (lines.length > BAPP_MAX_LINES) return fail("TOO_MANY_LINES");
-    for (let i = 0; i < lines.length; i++) {
-      const l = lines[i] as Record<string, unknown> | null;
-      const scope = typeof l?.scope === "string" ? l.scope.trim() : "";
-      const unit = typeof l?.unit === "string" ? l.unit.trim() : "";
-      const qty = parseStrictNumber(l?.quantity);
-      const price = parseStrictNumber(l?.unitPrice);
-      if (!scope || !unit) return fail(`LINE_INCOMPLETE:${i + 1}`);
-      if (scope.length > BAPP_SCOPE_MAX_LEN) return fail("TEXT_TOO_LONG:scope");
-      if (unit.length > BAPP_UNIT_MAX_LEN) return fail("TEXT_TOO_LONG:unit");
-      if (qty === null || qty <= 0 || price === null || price < 0) return fail(`LINE_NEGATIVE:${i + 1}`);
-      effectiveTotal += lineTotal({ quantity: qty, unitPrice: price });
+    let spkLineCount = 0;
+    for (const s of spks) {
+      for (const l of s.eng_spk_lines ?? []) {
+        spkLineCount += 1;
+        workTotal += lineTotal({ quantity: Number(l.quantity ?? 0), unitPrice: Number(l.unit_price ?? 0) });
+      }
     }
+    const expected = bappMaterialLines({
+      mrs: mrs.map((m) => ({
+        id: m.id,
+        status: "barang_datang" as const,
+        created_at: m.created_at,
+        lines: (m.eng_mr_lines ?? []).map((l) => ({ ...l, quantity: Number(l.quantity) })),
+      })),
+      stockUsage: usage.map((u) => ({ ...u, quantity: Number(u.quantity) })),
+    });
+    const checked = checkMaterialPrices(expected, materialPrices, spkLineCount + 1);
+    if (!checked.ok) return fail(checked.code);
+    checkedPrices = checked.prices;
+  } else if (lines !== undefined) {
+    const checked = checkBappLines(lines);
+    if (typeof checked === "string") return fail(checked);
+    workTotal = checked;
   }
 
   const payload: Record<string, unknown> = {
     completedDate,
     workDone,
     workerName,
-    pph23: effectiveTotal > 0 && formData.get("pph23") === "true",
+    pph23: workTotal > 0 && formData.get("pph23") === "true",
     makerName,
     makerTitle,
     checkerName,
     checkerTitle,
     managerName,
     managerTitle,
-    // Bila pekerjaan punya SPK, database menyalin rincian dari SPK dan mengabaikan baris ini.
-    ...(lines !== undefined ? { lines } : {}),
+    // Bila pekerjaan punya SPK, database menyalin rincian dari SPK, mengabaikan `lines`, lalu menyusun barang hotel sendiri
+    // dan hanya memakai harga dari materialPrices.
+    ...(spks.length === 0 && lines !== undefined ? { lines } : {}),
+    ...(checkedPrices ? { materialPrices: checkedPrices } : {}),
   };
   try {
     if (photoFrom(formData, "photoBefore") || photoFrom(formData, "photoAfter")) await assertCanUploadFor(me, jobId);

@@ -1,6 +1,6 @@
 "use client";
 
-import { ClipboardList, Plus } from "lucide-react";
+import { ClipboardList } from "lucide-react";
 import { PillLink } from "@/components/skeuo/ui";
 import type { EngJob } from "@/lib/engineering/queries";
 import { JobList } from "../engineering/job-list";
@@ -23,18 +23,12 @@ export function EngineeringJobs({ data }: { data: EngineeringJobsData }) {
   }
   return (
     <div className="space-y-4">
-      {(data.canCreateWo || data.canEngineer) && (
+      {/* Buat WO lives in the Daily Inventory tab row for every account; RAB is Engineering's own (owner, 11 Dec 2026). */}
+      {data.canEngineer && (
         <div className="flex flex-wrap justify-end gap-2.5">
-          {data.canCreateWo && (
-            <PillLink href="/engineering/baru?jenis=wo" icon={Plus}>
-              Buat WO
-            </PillLink>
-          )}
-          {data.canEngineer && (
-            <PillLink href="/engineering/baru?jenis=rab" tone="light" icon={ClipboardList}>
-              Buat RAB
-            </PillLink>
-          )}
+          <PillLink href="/engineering/baru?jenis=rab" tone="light" icon={ClipboardList}>
+            Buat RAB
+          </PillLink>
         </div>
       )}
       <JobList jobs={data.jobs} today={data.today} />

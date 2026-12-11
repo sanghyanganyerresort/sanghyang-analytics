@@ -1,8 +1,9 @@
 // Items of the left rail and the switch that adds Knowledge Graph. Plain module (no "use client"), so the server layout
 // and Pengaturan can read the cookie name while the rail itself stays a client component.
-import { FileSpreadsheet, FileText, LayoutDashboard, Megaphone, Network, Settings, type LucideIcon } from "lucide-react";
+import { FileSpreadsheet, FileText, LayoutDashboard, Megaphone, Network, Settings, Wrench, type LucideIcon } from "lucide-react";
+import { NEW_WORK_ORDER_HREF } from "@/lib/engineering/model";
 
-export type NavItem = { href: string; label: string; icon: LucideIcon; adminOnly?: boolean };
+export type NavItem = { href: string; label: string; icon: LucideIcon; adminOnly?: boolean; woRequest?: boolean };
 
 export const KNOWLEDGE_GRAPH_HREF = "/knowledge-graph";
 
@@ -10,6 +11,8 @@ const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   // WO and RAB sit in this page's Engineering tab rather than a rail item of their own (owner, 7 Dec 2026).
   { href: "/data-sheets", label: "Daily Inventory", icon: FileSpreadsheet },
+  // Every account except read-only ones may request a WO, including Daily-Inventory-only ones (owner, 10 Dec 2026).
+  { href: NEW_WORK_ORDER_HREF, label: "Buat WO", icon: Wrench, woRequest: true },
   { href: "/laporan-resort", label: "Laporan Resort", icon: FileText },
   { href: "/marketing", label: "Marketing", icon: Megaphone },
   { href: "/pengaturan", label: "Pengaturan", icon: Settings, adminOnly: true },
@@ -23,15 +26,30 @@ export const KNOWLEDGE_GRAPH_NAV_COOKIE = "sa-nav-knowledge-graph";
 /** The switch writes "1" for on and "0" for off; a missing or unknown value keeps the rail as it was before. */
 export const knowledgeGraphNavShown = (value: string | undefined): boolean => value === "1";
 
+/** "Buat WO" stays hidden unless the caller says the account may request one (fail-closed for read-only accounts). */
 export function visibleNavItems({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  canRequestWo = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  canRequestWo?: boolean;
 }): NavItem[] {
-  if (dataSheetsOnly) return NAV_ITEMS.filter((item) => item.href === "/data-sheets");
-  return NAV_ITEMS.filter((item) => (!item.adminOnly || isAdmin) && (item.href !== KNOWLEDGE_GRAPH_HREF || showKnowledgeGraph));
+  const woAllowed = (item: NavItem) => !item.woRequest || canRequestWo;
+  if (dataSheetsOnly) return NAV_ITEMS.filter((item) => (item.href === "/data-sheets" || item.woRequest) && woAllowed(item));
+  return NAV_ITEMS.filter(
+    (item) => (!item.adminOnly || isAdmin) && (item.href !== KNOWLEDGE_GRAPH_HREF || showKnowledgeGraph) && woAllowed(item),
+  );
+}
+
+/** Rail highlight: WO request pages light up "Buat WO"; other WO/RAB pages belong to Daily Inventory's Engineering tab. */
+export function isNavItemActive(pathname: string, href: string): boolean {
+  if (href === "/") return pathname === "/";
+  const woRequestPage = pathname === NEW_WORK_ORDER_HREF || pathname.startsWith(`${NEW_WORK_ORDER_HREF}/`) || pathname.startsWith("/engineering/saya");
+  if (href === NEW_WORK_ORDER_HREF) return woRequestPage;
+  if (href === "/data-sheets" && pathname.startsWith("/engineering/") && !woRequestPage) return true;
+  return pathname === href || pathname.startsWith(`${href}/`);
 }

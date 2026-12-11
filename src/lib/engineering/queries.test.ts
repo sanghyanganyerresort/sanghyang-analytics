@@ -13,6 +13,12 @@ const state = vi.hoisted(() => ({
     average_price: unknown;
   }>,
   monthModes: {} as Record<string, "web" | "sheet">,
+  selects: [] as string[],
+  jobRows: [] as Record<string, unknown>[],
+  missingReceivedAt: false,
+  tables: [] as string[],
+  jobRow: null as Record<string, unknown> | null,
+  eventRows: [] as Record<string, unknown>[],
 }));
 
 vi.mock("server-only", () => ({}));
@@ -23,21 +29,33 @@ vi.mock("@/lib/sheets/queries", () => ({
 }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
-    from: () => {
+    from: (table: string) => {
+      state.tables.push(table);
+      let cols = "";
       const chain = {
-        select: () => chain,
+        select: (c: string) => {
+          cols = c;
+          state.selects.push(c);
+          return chain;
+        },
         eq: (col: string, val: unknown) => {
           state.eqCalls.push([col, val]);
           return chain;
         },
-        maybeSingle: async () => ({ data: state.row, error: state.error }),
+        order: () => chain,
+        limit: async () =>
+          state.missingReceivedAt && cols.includes("received_at")
+            ? { data: null, error: { code: "42703", message: "column eng_jobs.received_at does not exist" } }
+            : { data: state.jobRows, error: null },
+        maybeSingle: async () => (table === "eng_jobs" ? { data: state.jobRow, error: null } : { data: state.row, error: state.error }),
+        then: (resolve: (v: { data: unknown; error: null }) => unknown) => resolve({ data: state.eventRows, error: null }),
       };
       return chain;
     },
   }),
 }));
 
-import { getEngAccess, getEngStockSnapshot } from "./queries";
+import { getEngAccess, getEngStockSnapshot, getMyWorkOrderDetail, listMyWorkOrders } from "./queries";
 
 const PROP = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
 
@@ -48,6 +66,12 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     state.eqCalls = [];
     state.hkItems = [];
     state.monthModes = {};
+    state.selects = [];
+    state.jobRows = [];
+    state.missingReceivedAt = false;
+    state.tables = [];
+    state.jobRow = null;
+    state.eventRows = [];
   });
 
   it("admin hanya memantau: langkah Engineering mengikuti centang di Pengaturan, bukan peran admin (pemilik, 7 Des 2026)", async () => {
@@ -61,23 +85,24 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
       canView: true,
     });
 
-    // Admin tanpa baris hak tetap bisa melihat semua WO/RAB, tetapi tidak bisa membuat atau menjalankan langkah.
+    // Admin tanpa baris hak tetap bisa melihat semua WO/RAB dan meminta WO, tetapi tidak menjalankan langkah Engineering.
     state.row = null;
     expect(await getEngAccess({ username: "farras", role: "admin", propertyId: PROP })).toEqual({
       schemaReady: true,
       isAdmin: true,
-      canCreateWo: false,
+      canCreateWo: true,
       canEngineer: false,
       canView: true,
     });
   });
 
-  it("mematuhi eng_user_access untuk akun staf: devita (Engineering tanpa Buat WO) dan staf tanpa baris (awi/trian/fadil)", async () => {
+  it("Buat WO terbuka untuk semua akun non-baca-saja (pemilik, 10 Des 2026); langkah Engineering dan hak lihat tetap dari eng_user_access", async () => {
+    // Centang Buat WO yang mati di Pengaturan tidak lagi menutup permintaan WO.
     state.row = { can_create_wo: false, can_engineer: true, can_view: true };
     expect(await getEngAccess({ username: "devita", role: "staff", propertyId: PROP })).toEqual({
       schemaReady: true,
       isAdmin: false,
-      canCreateWo: false,
+      canCreateWo: true,
       canEngineer: true,
       canView: true,
     });
@@ -87,16 +112,19 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
       expect(await getEngAccess({ username, role: "staff", propertyId: PROP }), username).toEqual({
         schemaReady: true,
         isAdmin: false,
-        canCreateWo: false,
+        canCreateWo: true,
         canEngineer: false,
         canView: false,
       });
     }
+
+    // Tanpa properti tidak ada tempat menyimpan WO, sama dengan _eng_access di database.
+    expect((await getEngAccess({ username: "awi", role: "staff", propertyId: null })).canCreateWo).toBe(false);
   });
 
-  it("mengunci gm dan owner sebagai baca-saja (canView=true, canCreateWo=false, canEngineer=false) meski role admin atau tabel terubah", async () => {
+  it("mengunci gm, owner, dan direksi sebagai baca-saja (canView=true, canCreateWo=false, canEngineer=false) meski role admin atau tabel terubah", async () => {
     state.row = { can_create_wo: true, can_engineer: true, can_view: true };
-    for (const username of ["gm", "owner"]) {
+    for (const username of ["gm", "owner", "direksi", " GM "]) {
       expect(await getEngAccess({ username, role: "admin", propertyId: PROP }), username).toEqual({
         schemaReady: true,
         isAdmin: false,
@@ -139,5 +167,65 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     expect(snap.priceByCode).toEqual({ "ENG-1": 25000 });
     expect(snap.items.find((i) => i.item_code === "ENG-EMPTY")?.average_price).toBeNull();
     expect(snap.items.find((i) => i.item_code === "ENG-NEG")?.average_price).toBeNull();
+  });
+
+  it("listMyWorkOrders hanya membaca WO buatan akun ini dan tetap jalan di database tanpa kolom received_at (0119)", async () => {
+    state.jobRows = [{ id: "j-1", kind: "wo", number: "WO/2026/12/0001", department_other: undefined, received_at: "2026-12-10T02:00:00Z" }];
+    const mine = await listMyWorkOrders(PROP, " Awi ");
+    expect(state.eqCalls).toEqual([
+      ["property_id", PROP],
+      ["kind", "wo"],
+      ["created_by", "awi"],
+    ]);
+    expect(state.selects[0]).toContain("received_at");
+    expect(state.selects[0]).toContain("no_material_reason");
+    expect(mine[0]).toMatchObject({
+      number: "WO/2026/12/0001",
+      department_other: null,
+      received_at: "2026-12-10T02:00:00Z",
+      no_material_reason: null,
+    });
+
+    state.eqCalls = [];
+    state.selects = [];
+    state.missingReceivedAt = true;
+    state.jobRows = [{ id: "j-2", kind: "wo", number: "WO/2026/12/0002", department_other: "Kantor" }];
+    const old = await listMyWorkOrders(PROP, "awi");
+    expect(state.selects).toHaveLength(2);
+    expect(state.selects[1]).not.toContain("received_at");
+    expect(state.selects[1]).not.toContain("no_material_reason");
+    expect(state.selects[1]).toContain("department_other");
+    expect(old[0]).toMatchObject({ number: "WO/2026/12/0002", department_other: "Kantor", received_at: null, no_material_reason: null });
+
+    state.selects = [];
+    expect(await listMyWorkOrders(PROP, "  ")).toEqual([]);
+    expect(state.selects).toHaveLength(0);
+  });
+
+  it("getMyWorkOrderDetail hanya membaca WO buatan akun ini dan riwayatnya, tanpa rincian barang, MR, SPK, BAPP, atau stok", async () => {
+    const WO_ID = "55555555-5555-4555-8555-555555555551";
+    state.jobRow = { id: WO_ID, kind: "wo", number: "WO/2026/12/0009", created_by: "awi", received_at: null };
+    state.eventRows = [{ id: "e1", message: "WO dibuat", username: "awi", created_at: "2026-12-10T02:00:00Z" }];
+    const own = await getMyWorkOrderDetail(PROP, WO_ID, " Awi ");
+    expect(state.tables).toEqual(["eng_jobs", "eng_job_events"]);
+    expect(state.eqCalls).toEqual([
+      ["property_id", PROP],
+      ["id", WO_ID],
+      ["kind", "wo"],
+      ["created_by", "awi"],
+      ["property_id", PROP],
+      ["job_id", WO_ID],
+    ]);
+    expect(own).toMatchObject({ job: { number: "WO/2026/12/0009", department_other: null }, events: [{ message: "WO dibuat" }] });
+
+    state.tables = [];
+    state.jobRow = null;
+    expect(await getMyWorkOrderDetail(PROP, WO_ID, "awi")).toBeNull();
+    expect(state.tables).toEqual(["eng_jobs"]);
+
+    state.tables = [];
+    expect(await getMyWorkOrderDetail(PROP, "bukan-uuid", "awi")).toBeNull();
+    expect(await getMyWorkOrderDetail(PROP, WO_ID, "  ")).toBeNull();
+    expect(state.tables).toHaveLength(0);
   });
 });

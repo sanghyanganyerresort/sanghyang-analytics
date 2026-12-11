@@ -18,12 +18,21 @@ import {
   type ScheduleBucket,
 } from "@/lib/engineering/model";
 import type { EngJob } from "@/lib/engineering/queries";
+import { formatDateTimeWIB } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import { KindTag, MiniProgress, UrgentTag } from "./parts";
 
 type View = "berjalan" | "terlambat" | "selesai" | "semua";
 
 const BUCKET_ORDER: ScheduleBucket[] = ["terlambat", "hari_ini", "besok", "minggu_ini", "menunggu_mr", "nanti", "tanpa_batas", "selesai"];
+
+/** Judul kelompok di daftar: menyebut "Batas" agar tidak terbaca sebagai tanggal masuk, dan memakai kata tahap MR yang sama. */
+export const BUCKET_TITLE: Record<ScheduleBucket, string> = {
+  ...SCHEDULE_LABEL,
+  hari_ini: "Batas hari ini",
+  besok: "Batas besok",
+  menunggu_mr: "Menunggu ACC MR atau barang",
+};
 
 export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
   const [view, setView] = useState<View>("berjalan");
@@ -159,7 +168,7 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
           {groups.map(({ bucket, jobs: list }) => (
             <div key={bucket}>
               <h2 className={cn("mb-2 text-sm font-bold", bucket === "terlambat" ? "text-ember-700" : "text-navy-600")}>
-                {SCHEDULE_LABEL[bucket]} <span className="font-normal text-navy-400">({list.length})</span>
+                {BUCKET_TITLE[bucket]} <span className="font-normal text-navy-400">({list.length})</span>
               </h2>
               <ul className="divide-y divide-cream-200 overflow-hidden rounded-xl border border-cream-200 bg-white">
                 {list.map((job) => (
@@ -192,9 +201,15 @@ function JobRow({ job, today }: { job: EngJob; today: string }) {
           <p className="mt-1 truncate text-base font-semibold text-navy-900" title={job.title}>
             {job.title}
           </p>
-          <p className="truncate text-sm text-navy-500">
-            {job.department ? `${departmentLabel(job.department, job.department_other)} · ` : ""}
-            {job.location}
+          <p className="truncate text-sm text-navy-500">{job.location}</p>
+          <p className="text-sm text-navy-600" data-job-origin>
+            {job.department && (
+              <>
+                Dari <span className="font-semibold text-navy-800">{departmentLabel(job.department, job.department_other)}</span>
+                {" · "}
+              </>
+            )}
+            Masuk {formatDateTimeWIB(job.created_at)}
           </p>
         </div>
         <MiniProgress index={pos.index} total={pos.total} label={statusLabel(job.kind, job.status)} late={late} />

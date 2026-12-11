@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterAndFormatInventoryAuditWarnings } from "./inventory-audit-warnings";
+import { listVhpStockDifferences, STOCK_DIFFERENCE_LABEL } from "./inventory-audit-warnings";
 import type { VhpInventoryAuditAlertRow } from "./vhp-master-queries";
 
 function makeAlert(overrides: Partial<VhpInventoryAuditAlertRow>): VhpInventoryAuditAlertRow {
@@ -22,87 +22,43 @@ function makeAlert(overrides: Partial<VhpInventoryAuditAlertRow>): VhpInventoryA
   };
 }
 
-describe("filterAndFormatInventoryAuditWarnings (RBAC WarningsBell khusus selisih barang VHP)", () => {
-  const mixedAlerts: VhpInventoryAuditAlertRow[] = [
-    makeAlert({ id: "1", store: "hk", category: "opening_mismatch", severity: "error", item_name: "Bath Mat" }),
-    makeAlert({ id: "2", store: "hk", category: "opening_mismatch", severity: "warning", item_name: "Hand Towel" }),
-    makeAlert({ id: "3", store: "hk", category: "opening_mismatch", severity: "warning", item_name: "Pillow Case" }),
-    makeAlert({ id: "4", store: "eng", category: "balance_drift", severity: "warning", item_name: "Baterai A2" }),
-    makeAlert({ id: "5", store: "main", category: "receiving_mismatch", severity: "warning", item_name: "Ayam Fillet" }),
-    makeAlert({ id: "6", store: "sg_food", category: "transfer_mismatch", severity: "warning", item_name: "Gas LPG 50 Kg" }),
-    // Kategori non-selisih-stok berikut TIDAK boleh tampil di lonceng Peringatan (dikelola di CHECK COGS / Master)
-    makeAlert({ id: "7", store: "kitchen", category: "unmatched_code", severity: "warning", item_name: "Saus Manual" }),
-    makeAlert({ id: "8", store: "bistro", category: "master_name_mismatch", severity: "warning", item_name: "Kopi Arabika" }),
-    makeAlert({
-      id: "9",
-      store: null,
-      category: "obsolete_recipe_ingredient",
-      severity: "warning",
-      item_code: "1199999",
-      item_name: "Bumbu Kode Lama",
-      details: { total_cogs_preview: 10_460_000 },
-    }),
-  ];
-
-  it("membatasi devita secara ketat hanya ke HK & Engineering dan menyembunyikan gudang lain serta kategori non-selisih", () => {
-    const lines = filterAndFormatInventoryAuditWarnings(mixedAlerts, "devita");
-    expect(lines).toEqual([
-      "HK Housekeeping: 3 barang stok awal berbeda dengan VHP (Bath Mat, Hand Towel +1 lainnya)",
-      "Engineering: 1 barang sisa stok selisih dengan VHP (Baterai A2)",
+describe("listVhpStockDifferences (sub-tab Selisih dengan VHP di CHECK COGS)", () => {
+  it("hanya mengambil 4 kategori selisih stok, satu baris per barang, dengan label bahasa sehari-hari", () => {
+    const rows = listVhpStockDifferences([
+      makeAlert({ id: "1", store: "hk", category: "opening_mismatch", item_code: "A1", item_name: "Bath Mat", sheet_qty: 5, vhp_qty: 3, delta_qty: 2 }),
+      makeAlert({ id: "2", store: "eng", category: "balance_drift", item_code: "E1", item_name: "Baterai A2" }),
+      makeAlert({ id: "3", store: "main", category: "receiving_mismatch", item_code: "M1", item_name: "Ayam Fillet" }),
+      makeAlert({ id: "4", store: "sg_food", category: "transfer_mismatch", item_code: "S1", item_name: "Gas LPG 50 Kg" }),
+      makeAlert({ id: "5", store: "kitchen", category: "unmatched_code", item_name: "Saus Manual" }),
+      makeAlert({ id: "6", store: "bistro", category: "master_name_mismatch", item_name: "Kopi Arabika" }),
+      makeAlert({ id: "7", store: null, category: "obsolete_recipe_ingredient", item_name: "Bumbu Kode Lama" }),
     ]);
-    const joined = lines.join(" | ");
-    expect(joined).not.toContain("Main Store");
-    expect(joined).not.toContain("SG Food");
-    expect(joined).not.toContain("Kitchen");
-    expect(joined).not.toContain("Bistro");
-    expect(joined).not.toContain("Resep Kasir");
-    expect(joined).not.toContain("Bumbu Kode Lama");
-    expect(joined).not.toContain("Rp");
-    expect(joined).not.toContain("—");
-  });
 
-  it("hanya mengeluarkan 4 kategori selisih barang VHP untuk semua akun penuh/read-only (tanpa resep kode lama, unmatched_code, atau beda nama)", () => {
-    for (const username of ["gm", "owner", "direksi", "trian", "demon", "farras", "awi", "fadil"]) {
-      const lines = filterAndFormatInventoryAuditWarnings(mixedAlerts, username);
-      expect(lines, username).toHaveLength(4);
-      // Severity error (HK Housekeeping opening_mismatch) wajib tampil paling atas
-      expect(lines[0], username).toContain("HK Housekeeping: 3 barang stok awal berbeda dengan VHP");
-      expect(lines.some((l) => l.includes("Engineering: 1 barang sisa stok selisih dengan VHP")), username).toBe(true);
-      expect(lines.some((l) => l.includes("Main Store: 1 barang masuk berbeda dengan penerimaan VHP")), username).toBe(true);
-      expect(lines.some((l) => l.includes("SG Food: 1 barang mutasi transfer berbeda dengan VHP")), username).toBe(true);
-
-      const joined = lines.join("\n");
-      expect(joined, username).not.toContain("belum cocok dengan Master Barang VHP");
-      expect(joined, username).not.toContain("namanya berbeda dengan Master Barang VHP");
-      expect(joined, username).not.toContain("Resep Kasir");
-      expect(joined, username).not.toContain("Bumbu Kode Lama");
-      expect(joined, username).not.toContain("Rp");
-      expect(joined, username).not.toContain("10.460.000");
-      expect(joined, username).not.toContain("opening_mismatch");
-      expect(joined, username).not.toContain("—");
-    }
-  });
-
-  it("menghitung jumlah '+N lainnya' secara tepat dari total item selisih stok (bukan terpotong batas sampel 10 item)", () => {
-    const ninetyOneDrift = Array.from({ length: 91 }, (_, i) =>
-      makeAlert({
-        id: `drift-${i + 1}`,
-        store: "main",
-        category: "balance_drift",
-        severity: "warning",
-        item_code: String(1190000 + i),
-        item_name: `Barang Selisih ${i + 1}`,
-      }),
-    );
-    const lines = filterAndFormatInventoryAuditWarnings(ninetyOneDrift, "gm");
-    expect(lines).toEqual([
-      "Main Store: 91 barang sisa stok selisih dengan VHP (Barang Selisih 1, Barang Selisih 2 +89 lainnya)",
+    expect(rows.map((r) => [r.storeLabel, r.itemCode, r.categoryLabel])).toEqual([
+      ["Engineering", "E1", "Sisa stok berbeda"],
+      ["HK Housekeeping", "A1", "Stok awal berbeda"],
+      ["Main Store", "M1", "Barang masuk berbeda"],
+      ["SG Food", "S1", "Transfer berbeda"],
     ]);
+    const hk = rows.find((r) => r.itemCode === "A1")!;
+    expect([hk.appQty, hk.vhpQty, hk.deltaQty]).toEqual([5, 3, 2]);
+    expect(Object.values(STOCK_DIFFERENCE_LABEL).join(" ")).not.toMatch(/_mismatch|drift/);
   });
 
-  it("fail-closed saat username kosong atau daftar peringatan kosong", () => {
-    expect(filterAndFormatInventoryAuditWarnings(mixedAlerts, "")).toEqual([]);
-    expect(filterAndFormatInventoryAuditWarnings(mixedAlerts, null)).toEqual([]);
-    expect(filterAndFormatInventoryAuditWarnings([], "farras")).toEqual([]);
+  it("membuang baris tanpa gudang karena selisih stok selalu milik satu gudang", () => {
+    expect(listVhpStockDifferences([makeAlert({ store: null, category: "balance_drift" })])).toEqual([]);
+  });
+
+  it("memakai audit terbaru bila barang yang sama muncul lebih dari sekali, dan menaruh selisih besar paling atas", () => {
+    const rows = listVhpStockDifferences([
+      makeAlert({ id: "old", store: "main", item_code: "X", audit_date: "2026-12-08", delta_qty: -9 }),
+      makeAlert({ id: "new", store: "main", item_code: "X", audit_date: "2026-12-09", delta_qty: -1 }),
+      makeAlert({ id: "big", store: "spa", item_code: "Z", severity: "error", delta_qty: 7 }),
+    ]);
+    expect(rows.map((r) => r.id)).toEqual(["big", "new"]);
+  });
+
+  it("mengembalikan daftar kosong untuk masukan kosong", () => {
+    expect(listVhpStockDifferences([])).toEqual([]);
   });
 });

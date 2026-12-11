@@ -497,3 +497,21 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     }
   });
 });
+
+describe("permintaan WO untuk semua akun kecuali baca-saja (pemilik, 10 Des 2026)", () => {
+  it("membuka formulir WO dan Riwayat WO untuk staf, admin, dan akun Daily-Inventory-saja", () => {
+    for (const id of ["awi", "trian", "fadil", "farras", "demon", "devita", "devita@sanghyang-analytics.local"]) {
+      expect(isPathAllowedForUser(id, "/engineering/baru"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/engineering/saya"), id).toBe(true);
+      expect(isReadOnlyUser(id), id).toBe(false);
+    }
+  });
+
+  it("tetap menutup formulir WO bagi gm, owner, dan direksi", () => {
+    for (const id of ["gm", "owner", "direksi", "GM", "direksi@sanghyang-analytics.local"]) {
+      expect(isReadOnlyUser(id), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/engineering/baru"), id).toBe(false);
+      expect(isPathAllowedForUser(id, "/engineering/baru?jenis=wo".split("?")[0]), id).toBe(false);
+    }
+  });
+});

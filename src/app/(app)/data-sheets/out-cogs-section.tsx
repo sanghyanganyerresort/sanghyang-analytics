@@ -95,6 +95,13 @@ function monthStartIso(iso: string): string {
   return `${iso.slice(0, 7)}-01`;
 }
 
+/** Label preset awal bulan, mis. 2026-12-09 -> "Sejak 1 Desember", supaya staf tahu persis tanggal mulainya. */
+export function monthStartPresetLabel(todayIso: string): string {
+  const [y, m] = todayIso.split("-").map(Number);
+  const monthName = new Date(Date.UTC(y, (m || 1) - 1, 1)).toLocaleString("id-ID", { month: "long", timeZone: "UTC" });
+  return `Sejak 1 ${monthName}`;
+}
+
 function fmtQty(n: number): string {
   return n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
 }
@@ -482,7 +489,7 @@ export function OutCogsSection({
               [
                 { id: "today", label: "Hari Ini" },
                 { id: "7d", label: "7 Hari" },
-                { id: "month", label: "Bulan Ini" },
+                { id: "month", label: monthStartPresetLabel(todayIso) },
                 { id: "custom", label: "Pilih Tanggal" },
               ] as const
             ).map((opt) => (

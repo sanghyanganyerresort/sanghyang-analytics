@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Building2,
   CheckCircle2,
   ChefHat,
@@ -22,6 +23,7 @@ import {
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID } from "@/lib/format-date";
 import { isValidIsoDate, storeDisplayName } from "@/lib/sheets/hk-web-input";
+import { listVhpStockDifferences, type VhpStockDifferenceRow } from "@/lib/sheets/inventory-audit-warnings";
 import type {
   VhpInventoryAuditAlertRow,
   VhpPosDailyAuditRow,
@@ -31,7 +33,7 @@ import type { PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
 import { formatMenuBreakdownSummary } from "./out-cogs-section";
 
 type RangePreset = "today" | "7d" | "month" | "custom";
-type ActiveSubTab = "missing_cogs" | "temp_codes" | "obsolete_ingredients";
+type ActiveSubTab = "missing_cogs" | "temp_codes" | "obsolete_ingredients" | "stock_differences";
 
 export interface MissingCogsMenuEntry {
   dept_no: number;
@@ -220,23 +222,26 @@ function mergeDeduplicatedAlerts(
 /**
  * Tab CHECK COGS lintas seluruh departemen:
  * menampilkan langsung departemen mana saja yang menunya belum punya resep / COGS,
- * daftar barang berkode sementara (*W-*), dan bahan resep kode lama stok 0 di VHP.
+ * daftar barang berkode sementara (*W-*), bahan resep kode lama stok 0 di VHP, dan selisih stok dengan VHP.
+ * `stockDifferencesOnly` (akun khusus Daily Inventory) hanya memuat dan menampilkan selisih stok dengan VHP.
  */
 export function CheckCogsSection({
   todayIso,
   canEdit = false,
   readOnly = false,
+  stockDifferencesOnly = false,
 }: {
   todayIso: string;
   canEdit?: boolean;
   readOnly?: boolean;
+  stockDifferencesOnly?: boolean;
 }) {
   const router = useRouter();
   const [preset, setPreset] = useState<RangePreset>("month");
   const [customDate, setCustomDate] = useState<string>(todayIso);
   const [selectedDeptNo, setSelectedDeptNo] = useState<number | null>(null);
   const [search, setSearch] = useState<string>("");
-  const [activeSubTab, setActiveSubTab] = useState<ActiveSubTab>("missing_cogs");
+  const [activeSubTab, setActiveSubTab] = useState<ActiveSubTab>(stockDifferencesOnly ? "stock_differences" : "missing_cogs");
   const [reloadTick, setReloadTick] = useState<number>(0);
 
   const [schemaReady, setSchemaReady] = useState<boolean>(true);
@@ -244,16 +249,18 @@ export function CheckCogsSection({
   const [consumptionRows, setConsumptionRows] = useState<VhpPosDailyConsumptionRow[]>([]);
   const [tempCodeAlerts, setTempCodeAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
   const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
+  const [stockDifferences, setStockDifferences] = useState<VhpStockDifferenceRow[]>([]);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [tempCodesError, setTempCodesError] = useState<string | null>(null);
   const [obsoleteError, setObsoleteError] = useState<string | null>(null);
+  const [stockDifferencesError, setStockDifferencesError] = useState<string | null>(null);
   const [partialWarnings, setPartialWarnings] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
   const [pending, startTransition] = useTransition();
   const [recalcPending, setRecalcPending] = useState<boolean>(false);
 
-  const allowRecalculate = canEdit && !readOnly;
+  const allowRecalculate = canEdit && !readOnly && !stockDifferencesOnly;
 
   const { dateFrom, dateTo } = useMemo(() => {
     if (preset === "today") return { dateFrom: todayIso, dateTo: todayIso };
@@ -269,10 +276,25 @@ export function CheckCogsSection({
     let active = true;
     startTransition(async () => {
       try {
+        if (stockDifferencesOnly) {
+          // Akun ini tidak berhak atas audit kasir/COGS: hanya selisih stok gudangnya yang diminta ke server.
+          const stockOnlyRes = await getVhpInventoryAuditAlertsAction({ periodMonth: monthStartIso(todayIso) }).catch(() => ({
+            ok: false as const,
+            error: "Gagal memuat daftar selisih dengan VHP.",
+          }));
+          if (!active) return;
+          setError(null);
+          setStockDifferencesError(stockOnlyRes.ok ? null : stockOnlyRes.error.trim() || "Gagal memuat daftar selisih dengan VHP.");
+          setStockDifferences(
+            stockOnlyRes.ok && stockOnlyRes.data.schemaReady ? listVhpStockDifferences(stockOnlyRes.data.alerts) : [],
+          );
+          setLoadedOnce(true);
+          return;
+        }
         const startMonth = monthStartIso(dateFrom);
         const auditMonth = monthStartIso(dateTo);
         const spansTwoMonths = startMonth !== auditMonth;
-        const [auditRes, consRes, tempRes, prevTempRes, obsoleteRes, prevObsoleteRes] = await Promise.all([
+        const [auditRes, consRes, tempRes, prevTempRes, obsoleteRes, prevObsoleteRes, stockDiffRes] = await Promise.all([
           getVhpPosDailyAuditAction({ dateFrom, dateTo }),
           getVhpPosDailyConsumptionAction({ dateFrom, dateTo }).catch(() => ({
             ok: false as const,
@@ -304,17 +326,26 @@ export function CheckCogsSection({
                 error: "Gagal memuat daftar bahan resep berkode lama bulan sebelumnya.",
               }))
             : Promise.resolve(null),
+          // Audit malam menulis ulang seluruh selisih stok bulan berjalan setiap kali jalan, jadi isi bulan ini
+          // adalah selisih yang masih terbuka, terlepas dari rentang tanggal penjualan yang dipilih.
+          // Tanpa kategori: server menyaring gudang sesuai hak akses akun, lalu kategori disaring di sini.
+          getVhpInventoryAuditAlertsAction({ periodMonth: monthStartIso(todayIso) }).catch(() => ({
+            ok: false as const,
+            error: "Gagal memuat daftar selisih dengan VHP.",
+          })),
         ]);
         if (!active) return;
         if (!auditRes.ok) {
           setError(auditRes.error);
           setTempCodesError(null);
           setObsoleteError(null);
+          setStockDifferencesError(null);
           setPartialWarnings([]);
           setAuditRows([]);
           setConsumptionRows([]);
           setTempCodeAlerts([]);
           setObsoleteAlerts([]);
+          setStockDifferences([]);
           setLoadedOnce(true);
           return;
         }
@@ -329,9 +360,13 @@ export function CheckCogsSection({
           : prevObsoleteRes && !prevObsoleteRes.ok
             ? prevObsoleteRes.error.trim() || "Gagal memuat daftar bahan resep berkode lama bulan sebelumnya."
             : null;
+        const stockDiffErrMsg = !stockDiffRes.ok
+          ? stockDiffRes.error.trim() || "Gagal memuat daftar selisih dengan VHP."
+          : null;
         if (!consRes.ok && consRes.error.trim()) auxErrors.push(consRes.error.trim());
         if (tempErrMsg) auxErrors.push(tempErrMsg);
         if (obsoleteErrMsg) auxErrors.push(obsoleteErrMsg);
+        if (stockDiffErrMsg) auxErrors.push(stockDiffErrMsg);
 
         const mergedTempAlerts = mergeDeduplicatedAlerts(
           tempRes.ok && tempRes.data.schemaReady ? tempRes.data.alerts : [],
@@ -345,30 +380,36 @@ export function CheckCogsSection({
         setError(null);
         setTempCodesError(tempErrMsg);
         setObsoleteError(obsoleteErrMsg);
+        setStockDifferencesError(stockDiffErrMsg);
         setPartialWarnings(auxErrors);
         setSchemaReady(auditRes.data.schemaReady);
         setAuditRows(auditRes.data.rows);
         setConsumptionRows(consRes.ok && consRes.data.schemaReady ? consRes.data.rows : []);
         setTempCodeAlerts(mergedTempAlerts);
         setObsoleteAlerts(mergedObsoleteAlerts);
+        setStockDifferences(
+          stockDiffRes.ok && stockDiffRes.data.schemaReady ? listVhpStockDifferences(stockDiffRes.data.alerts) : [],
+        );
         setLoadedOnce(true);
       } catch {
         if (!active) return;
         setError("Gagal memuat data CHECK COGS. Coba muat ulang halaman.");
         setTempCodesError(null);
         setObsoleteError(null);
+        setStockDifferencesError(null);
         setPartialWarnings([]);
         setAuditRows([]);
         setConsumptionRows([]);
         setTempCodeAlerts([]);
         setObsoleteAlerts([]);
+        setStockDifferences([]);
         setLoadedOnce(true);
       }
     });
     return () => {
       active = false;
     };
-  }, [dateFrom, dateTo, reloadTick]);
+  }, [dateFrom, dateTo, todayIso, reloadTick, stockDifferencesOnly]);
 
   const missingSummary = useMemo(() => summarizeMissingCogsByDepartment(auditRows), [auditRows]);
 
@@ -415,6 +456,14 @@ export function CheckCogsSection({
       return queryTerms.every((t) => hay.includes(t));
     });
   }, [tempCodeAlerts, queryTerms]);
+
+  const filteredStockDifferences = useMemo(() => {
+    if (queryTerms.length === 0) return stockDifferences;
+    return stockDifferences.filter((r) => {
+      const hay = `${r.storeLabel} ${r.itemCode ?? ""} ${r.itemName ?? ""} ${r.categoryLabel}`.toLowerCase();
+      return queryTerms.every((t) => hay.includes(t));
+    });
+  }, [stockDifferences, queryTerms]);
 
   const menusByItemCode = useMemo(() => {
     const byCode = new Map<string, Map<string, PosMenuConsumptionPart>>();
@@ -483,6 +532,104 @@ export function CheckCogsSection({
     });
   }
 
+  const stockDifferencesContent =
+    stockDifferencesError ? (
+      <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center text-sm font-semibold text-amber-950">
+        {stockDifferencesError}
+      </div>
+    ) : filteredStockDifferences.length === 0 ? (
+      <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
+        Tidak ada selisih dengan VHP.
+      </div>
+    ) : (
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[880px] border-collapse text-left">
+            <thead className="border-b-2 border-slate-200 bg-slate-100">
+              <tr className="divide-x divide-slate-200">
+                <th className="w-44 px-3 py-3 text-sm font-bold text-slate-800">Gudang</th>
+                <th className="w-32 px-3 py-3 text-sm font-bold text-slate-800">Kode</th>
+                <th className="px-3 py-3 text-sm font-bold text-slate-800">Nama barang</th>
+                <th className="w-44 px-3 py-3 text-sm font-bold text-slate-800">Jenis selisih</th>
+                <th className="w-32 px-3 py-3 text-right text-sm font-bold text-slate-800">Jumlah di aplikasi</th>
+                <th className="w-32 px-3 py-3 text-right text-sm font-bold text-slate-800">Jumlah di VHP</th>
+                <th className="w-28 px-3 py-3 text-right text-sm font-bold text-slate-800">Selisih</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {filteredStockDifferences.map((r, idx) => (
+                <tr
+                  key={r.id}
+                  className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
+                >
+                  <td className="px-3 py-2.5 text-sm font-bold text-slate-900">{r.storeLabel}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-sm font-semibold tabular-nums text-slate-700">
+                    {r.itemCode ?? "-"}
+                  </td>
+                  <td className="px-3 py-2.5 text-sm font-semibold text-slate-900">{r.itemName ?? "-"}</td>
+                  <td className="px-3 py-2.5 text-sm text-slate-700">{r.categoryLabel}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums text-slate-900">
+                    {r.appQty !== null ? fmtQty(r.appQty) : "-"}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums text-slate-900">
+                    {r.vhpQty !== null ? fmtQty(r.vhpQty) : "-"}
+                  </td>
+                  <td
+                    className={`whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums ${
+                      r.severity === "error" ? "text-rose-700" : "text-amber-900"
+                    }`}
+                  >
+                    {r.deltaQty !== null ? `${r.deltaQty > 0 ? "+" : ""}${fmtQty(r.deltaQty)}` : "-"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+
+  if (stockDifferencesOnly) {
+    return (
+      <div className="space-y-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-600 text-white">
+              <ArrowLeftRight className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-slate-900">Selisih dengan VHP</h2>
+              <p className="text-sm text-slate-600">
+                Barang di gudang Anda yang jumlahnya berbeda dengan VHP bulan ini, dari pengecekan otomatis tiap malam.
+              </p>
+            </div>
+          </div>
+          <div className="relative mt-4 max-w-xl">
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari gudang, kode, atau nama barang..."
+              aria-label="Cari barang yang berbeda dengan VHP"
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
+            />
+          </div>
+        </div>
+        {!loadedOnce && pending ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm font-medium text-slate-500">
+            Memuat daftar selisih dengan VHP...
+          </div>
+        ) : (
+          stockDifferencesContent
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -494,7 +641,7 @@ export function CheckCogsSection({
             <div>
               <h2 className="text-xl font-bold text-slate-900">CHECK COGS Semua Departemen</h2>
               <p className="text-sm text-slate-600">
-                {`Daftar lengkap menu terjual yang belum memiliki resep/COGS di VHP, barang berkode sementara, dan bahan resep kode lama dari seluruh departemen sekaligus (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
+                {`Daftar lengkap menu terjual yang belum memiliki resep/COGS di VHP, barang berkode sementara, bahan resep kode lama, dan barang yang jumlahnya berbeda dengan VHP dari seluruh departemen sekaligus (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
               </p>
             </div>
           </div>
@@ -733,7 +880,7 @@ export function CheckCogsSection({
         </div>
       )}
 
-      {/* Sub-tab: Menu Belum Ada COGS, Barang Kode Sementara, Bahan Resep Kode Lama */}
+      {/* Sub-tab: Menu Belum Ada COGS, Barang Kode Sementara, Bahan Resep Kode Lama, Selisih dengan VHP */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
           <button
@@ -770,6 +917,19 @@ export function CheckCogsSection({
           >
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
             {`Bahan Resep Kode Lama (${obsoleteError ? "Gagal" : filteredObsoleteAlerts.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab("stock_differences")}
+            aria-pressed={activeSubTab === "stock_differences"}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
+              activeSubTab === "stock_differences"
+                ? "bg-navy-800 text-white shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+            {`Selisih dengan VHP (${stockDifferencesError ? "Gagal" : filteredStockDifferences.length})`}
           </button>
         </div>
         {pending && <span className="text-xs font-semibold text-slate-500">Memuat data...</span>}
@@ -916,6 +1076,8 @@ export function CheckCogsSection({
             </div>
           </div>
         )
+      ) : activeSubTab === "stock_differences" ? (
+        stockDifferencesContent
       ) : obsoleteError ? (
         <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center text-sm font-semibold text-amber-950">
           {obsoleteError}

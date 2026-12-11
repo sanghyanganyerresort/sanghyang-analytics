@@ -379,4 +379,209 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
     const crossMonthTree = CheckCogsSection({ todayIso: "2027-01-03", canEdit: false, readOnly: true });
     expect(textOf(crossMonthTree)).toContain("Barang Kode Sementara (1)");
   });
+
+  async function openStockDifferencesTab(todayIso = "2026-12-10") {
+    stateRuntime.cursor = 0;
+    CheckCogsSection({ todayIso, canEdit: false, readOnly: true });
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    stateRuntime.cursor = 0;
+    const loadedTree = CheckCogsSection({ todayIso, canEdit: false, readOnly: true });
+    const tabBtn = findElement(
+      loadedTree,
+      (el) => el.type === "button" && textOf(el.props.children as ReactNode).includes("Selisih dengan VHP"),
+    );
+    expect(tabBtn).not.toBeNull();
+    (tabBtn!.props.onClick as () => void)();
+    stateRuntime.effects.splice(0);
+
+    stateRuntime.cursor = 0;
+    return { loadedTree, tabTree: CheckCogsSection({ todayIso, canEdit: false, readOnly: true }) };
+  }
+
+  function makeStockAlert(overrides: Record<string, unknown>) {
+    return {
+      id: "s-1",
+      audit_date: "2026-12-09",
+      period_month: "2026-12-01",
+      store: "hk",
+      category: "balance_drift",
+      severity: "warning",
+      item_code: "3316012",
+      item_name: "Bath Mat",
+      sheet_qty: 200,
+      vhp_qty: 210,
+      delta_qty: -10,
+      summary_text: "Ringkasan",
+      details: {},
+      vhp_synced_at: "2026-12-09T02:00:00Z",
+      ...overrides,
+    };
+  }
+
+  it("sub-tab Selisih dengan VHP menampilkan satu baris per barang dengan gudang, kode, nama, jenis selisih, jumlah aplikasi, jumlah VHP, dan selisih", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, rows: [makeAuditRow({})], totals: {} },
+    });
+    actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { periodMonth: string; category?: string }) => {
+      if (args.category) return { ok: true, data: { schemaReady: true, periodMonth: args.periodMonth, alerts: [] } };
+      return {
+        ok: true,
+        data: {
+          schemaReady: true,
+          periodMonth: args.periodMonth,
+          alerts: [
+            makeStockAlert({ id: "hk-1", store: "hk", category: "opening_mismatch", severity: "error" }),
+            makeStockAlert({ id: "main-1", store: "main", category: "receiving_mismatch", item_code: "1100001", item_name: "Ayam Fillet", sheet_qty: 12.5, vhp_qty: 10, delta_qty: 2.5 }),
+            // Kategori lain sudah punya sub-tab sendiri, dan baris tanpa gudang bukan selisih stok.
+            makeStockAlert({ id: "tmp-1", store: "banquet", category: "unmatched_code", item_code: "BQW-ICE-TONG", item_name: "Ice tong" }),
+            makeStockAlert({ id: "obs-1", store: null, category: "obsolete_recipe_ingredient", item_code: "1199999", item_name: "Bumbu Kode Lama" }),
+          ],
+        },
+      };
+    });
+
+    const { loadedTree, tabTree } = await openStockDifferencesTab();
+    expect(textOf(loadedTree)).toContain("Selisih dengan VHP (2)");
+    // Tanpa kategori agar server menerapkan saringan gudang sesuai hak akses akun yang sedang masuk.
+    expect(actionMocks.getVhpInventoryAuditAlertsAction).toHaveBeenCalledWith({ periodMonth: "2026-12-01" });
+
+    const text = textOf(tabTree);
+    for (const header of ["Gudang", "Kode", "Nama barang", "Jenis selisih", "Jumlah di aplikasi", "Jumlah di VHP", "Selisih"]) {
+      expect(text).toContain(header);
+    }
+    expect(text).toContain("HK Housekeeping");
+    expect(text).toContain("Bath Mat");
+    expect(text).toContain("Stok awal berbeda");
+    expect(text).toContain("-10");
+    expect(text).toContain("Main Store");
+    expect(text).toContain("Ayam Fillet");
+    expect(text).toContain("Barang masuk berbeda");
+    expect(text).toContain("12,5");
+    expect(text).toContain("+2,5");
+    expect(text).not.toContain("Ice tong");
+    expect(text).not.toContain("Bumbu Kode Lama");
+    expect(text).not.toContain("opening_mismatch");
+
+    const rows = findElement(tabTree, (el) => el.type === "tbody");
+    expect((rows!.props.children as unknown[]).length).toBe(2);
+  });
+
+  it("hanya menampilkan gudang yang dikembalikan server untuk akun itu (misalnya HK dan Engineering saja)", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, rows: [makeAuditRow({})], totals: {} },
+    });
+    actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { periodMonth: string; category?: string }) => {
+      if (args.category) return { ok: true, data: { schemaReady: true, periodMonth: args.periodMonth, alerts: [] } };
+      return {
+        ok: true,
+        data: {
+          schemaReady: true,
+          periodMonth: args.periodMonth,
+          alerts: [
+            makeStockAlert({ id: "hk-1", store: "hk" }),
+            makeStockAlert({ id: "eng-1", store: "eng", item_code: "E1", item_name: "Baterai A2", category: "transfer_mismatch" }),
+          ],
+        },
+      };
+    });
+
+    const { tabTree } = await openStockDifferencesTab();
+    const text = textOf(tabTree);
+    expect(text).toContain("HK Housekeeping");
+    expect(text).toContain("Engineering");
+    expect(text).toContain("Transfer berbeda");
+    expect(text).not.toContain("Main Store");
+  });
+
+  it("menulis 'Tidak ada selisih dengan VHP.' saat daftar kosong, dan pesan galat (bukan angka 0) saat gagal dimuat", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, rows: [makeAuditRow({})], totals: {} },
+    });
+
+    const { tabTree } = await openStockDifferencesTab();
+    expect(textOf(tabTree)).toContain("Tidak ada selisih dengan VHP.");
+
+    stateRuntime.slots = [];
+    stateRuntime.effects = [];
+    actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { periodMonth: string; category?: string }) => {
+      if (args.category) return { ok: true, data: { schemaReady: true, periodMonth: args.periodMonth, alerts: [] } };
+      return { ok: false, error: "Gagal membaca selisih stok" };
+    });
+    const failed = await openStockDifferencesTab();
+    expect(textOf(failed.loadedTree)).toContain("Selisih dengan VHP (Gagal)");
+    const failedText = textOf(failed.tabTree);
+    expect(failedText).toContain("Gagal membaca selisih stok");
+    expect(failedText).not.toContain("Tidak ada selisih dengan VHP.");
+  });
+  async function renderStockDifferencesOnly(props: { canEdit?: boolean; readOnly?: boolean } = {}) {
+    stateRuntime.cursor = 0;
+    CheckCogsSection({ todayIso: "2026-12-10", stockDifferencesOnly: true, ...props });
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+    stateRuntime.cursor = 0;
+    const tree = CheckCogsSection({ todayIso: "2026-12-10", stockDifferencesOnly: true, ...props });
+    stateRuntime.effects.splice(0);
+    return tree;
+  }
+
+  it("mode khusus Daily Inventory (mis. Devita) hanya memuat dan menampilkan Selisih dengan VHP tanpa memanggil audit kasir/COGS", async () => {
+    actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { periodMonth: string; category?: string }) => ({
+      ok: true,
+      data: {
+        schemaReady: true,
+        periodMonth: args.periodMonth,
+        // Server sudah menyaring gudang sesuai hak akses akun (HK dan Engineering untuk Devita).
+        alerts: [
+          makeStockAlert({ id: "hk-1", store: "hk", category: "opening_mismatch", severity: "error" }),
+          makeStockAlert({ id: "eng-1", store: "eng", item_code: "E1", item_name: "Baterai A2", category: "transfer_mismatch" }),
+        ],
+      },
+    }));
+
+    // canEdit=true sengaja dikirim untuk membuktikan Hitung Ulang tetap tidak muncul di mode ini.
+    const tree = await renderStockDifferencesOnly({ canEdit: true, readOnly: false });
+    const text = textOf(tree);
+
+    expect(actionMocks.getVhpInventoryAuditAlertsAction).toHaveBeenCalledTimes(1);
+    expect(actionMocks.getVhpInventoryAuditAlertsAction).toHaveBeenCalledWith({ periodMonth: "2026-12-01" });
+    expect(actionMocks.getVhpPosDailyAuditAction).not.toHaveBeenCalled();
+    expect(actionMocks.getVhpPosDailyConsumptionAction).not.toHaveBeenCalled();
+    expect(actionMocks.recalculateVhpPosAuditAction).not.toHaveBeenCalled();
+
+    expect(text).toContain("Selisih dengan VHP");
+    expect(text).toContain("HK Housekeeping");
+    expect(text).toContain("Bath Mat");
+    expect(text).toContain("Engineering");
+    expect(text).toContain("Baterai A2");
+    expect((findElement(tree, (el) => el.type === "tbody")!.props.children as unknown[]).length).toBe(2);
+
+    for (const hidden of [
+      "CHECK COGS Semua Departemen",
+      "Menu Belum Ada COGS",
+      "Omzet Belum Terhitung COGS",
+      "Barang Kode Sementara",
+      "Bahan Resep Kode Lama",
+      "Hitung Ulang",
+      "Hari Ini",
+    ]) {
+      expect(text, hidden).not.toContain(hidden);
+    }
+    expect(findElement(tree, (el) => el.type === "button")).toBeNull();
+  });
+
+  it("mode khusus Daily Inventory menulis pesan kosong atau galat apa adanya", async () => {
+    expect(textOf(await renderStockDifferencesOnly())).toContain("Tidak ada selisih dengan VHP.");
+
+    stateRuntime.slots = [];
+    actionMocks.getVhpInventoryAuditAlertsAction.mockResolvedValue({ ok: false, error: "Akses gudang ini tidak diizinkan." });
+    const failedText = textOf(await renderStockDifferencesOnly());
+    expect(failedText).toContain("Akses gudang ini tidak diizinkan.");
+    expect(failedText).not.toContain("Tidak ada selisih dengan VHP.");
+    expect(actionMocks.getVhpPosDailyAuditAction).not.toHaveBeenCalled();
+  });
 });

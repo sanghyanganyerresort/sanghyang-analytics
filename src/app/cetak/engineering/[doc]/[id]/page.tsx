@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth/role";
-import { bappPayment, departmentLabel, formatTanggal, lineTotal, terbilang } from "@/lib/engineering/model";
+import { bappPayment, departmentLabel, formatTanggal, isoDateWib, lineTotal, terbilang } from "@/lib/engineering/model";
 import { getEngAccess, getJobDetail, type EngJobDetail, type EngSpk } from "@/lib/engineering/queries";
 import { PrintToolbar } from "./print-toolbar";
 
@@ -175,6 +175,18 @@ function WoSheet({ d }: { d: EngJobDetail }) {
           <span className={job.classification === "normal" ? "rounded-full border-2 border-black px-2 font-bold" : "line-through"}>NORMAL</span>
         </div>
       </div>
+      {/* Diisi Engineering, bukan peminta: tanggal WO diterima, sedangkan kebutuhan barang dicatat lewat MR. */}
+      <section className="mt-6 border-t-2 border-black pt-3" aria-label="Bagian Engineering">
+        <p className="font-bold uppercase">Bagian Engineering</p>
+        <div className="mt-3 space-y-3">
+          <Row
+            label="TGL TERIMA"
+            wide
+            value={job.received_at ? `${formatTanggal(isoDateWib(job.received_at), "long")}, ${timeOf(job.received_at)} WIB` : ""}
+          />
+          <p className="text-[11px]">Kebutuhan barang diisi Engineering lewat Material Request (MR).</p>
+        </div>
+      </section>
       <Signatures
         cols={[
           { label: "Requested by,", name: job.requested_by },
@@ -475,9 +487,31 @@ function BappSheet({ d }: { d: EngJobDetail }) {
   const b = bapp!;
   const spkNumbers = spks.map((s) => s.number).join(", ");
   const headerTitle = spks.length === 1 ? spks[0].work_title : job.title;
+  // PPh 23 dan jumlah yang dibayarkan ke vendor hanya dari jasa SPK; barang hotel dicetak terpisah (pemilik, 11 Des 2026).
   const pay = bappPayment(
-    b.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price })),
+    b.lines.map((l) => ({ quantity: l.quantity, unitPrice: l.unit_price, source: l.source })),
     b.pph23,
+  );
+  const workLines = b.lines.filter((l) => l.source !== "material");
+  const materialLines = b.lines.filter((l) => l.source === "material");
+  const lineRow = (l: (typeof b.lines)[number], no: number) => (
+    <tr key={l.line_no}>
+      <td className="border border-black px-1.5 py-0.5 text-center">{no}</td>
+      <td className="border border-black px-1.5 py-0.5 text-left">{l.scope}</td>
+      <td className="border border-black px-1.5 py-0.5 text-center tabular-nums">{l.quantity.toLocaleString("id-ID")}</td>
+      <td className="border border-black px-1.5 py-0.5 text-center">{l.unit}</td>
+      <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(l.unit_price)}</td>
+      <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }))}</td>
+    </tr>
+  );
+  const sumRow = (label: string, value: number, bold?: boolean) => (
+    <tr>
+      <td colSpan={3} className="border border-black" />
+      <td colSpan={2} className={`border border-black px-1.5 py-0.5 text-center ${bold ? "text-[14px] font-semibold" : ""}`}>
+        {label}
+      </td>
+      <td className={`border border-black px-1.5 py-0.5 text-right tabular-nums ${bold ? "font-bold" : ""}`}>{rupiah(value)}</td>
+    </tr>
   );
   // BAPP sebelum migrasi 0101 belum punya nama dan jabatan terpisah; pakai kolom lamanya.
   const signers = [
@@ -521,23 +555,22 @@ function BappSheet({ d }: { d: EngJobDetail }) {
             </tr>
           </thead>
           <tbody>
-            {b.lines.map((l, i) => (
-              <tr key={l.line_no}>
-                <td className="border border-black px-1.5 py-0.5 text-center">{i + 1}</td>
-                <td className="border border-black px-1.5 py-0.5 text-left">{l.scope}</td>
-                <td className="border border-black px-1.5 py-0.5 text-center tabular-nums">{l.quantity.toLocaleString("id-ID")}</td>
-                <td className="border border-black px-1.5 py-0.5 text-center">{l.unit}</td>
-                <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(l.unit_price)}</td>
-                <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">{rupiah(lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }))}</td>
-              </tr>
-            ))}
-            <tr>
-              <td colSpan={3} className="border border-black" />
-              <td colSpan={2} className="border border-black px-1.5 py-0.5 text-center text-[14px] font-semibold">
-                Total
-              </td>
-              <td className="border border-black px-1.5 py-0.5 text-right font-bold tabular-nums">{rupiah(pay.total)}</td>
-            </tr>
+            {workLines.map((l, i) => lineRow(l, i + 1))}
+            {materialLines.length === 0 ? (
+              sumRow("Total", pay.total, true)
+            ) : (
+              <>
+                {sumRow("Jasa vendor (SPK)", pay.total)}
+                <tr>
+                  <td colSpan={6} className="border border-black px-1.5 py-0.5 text-left font-semibold">
+                    Biaya barang dari hotel (tidak dibayarkan ke vendor)
+                  </td>
+                </tr>
+                {materialLines.map((l, i) => lineRow(l, workLines.length + i + 1))}
+                {sumRow("Biaya barang dari hotel", pay.materialTotal)}
+                {sumRow("Total biaya pekerjaan", pay.jobTotal, true)}
+              </>
+            )}
           </tbody>
         </table>
       )}
@@ -564,9 +597,9 @@ function BappSheet({ d }: { d: EngJobDetail }) {
 
       {b.lines.length > 0 && pay.total > 0 && (
         <section className="mt-4">
-          <p>Berdasarkan perhitungan diatas yang harus dibayarkan adalah :</p>
+          <p>Berdasarkan perhitungan diatas yang harus dibayarkan{spks.length > 0 ? " ke vendor" : ""} adalah :</p>
           <dl className="mt-2 grid w-[120mm] grid-cols-[1fr_auto] gap-x-6 pl-3">
-            <dt>Total Penyelesaian</dt>
+            <dt>{spks.length > 0 ? "Total Penyelesaian (jasa vendor)" : "Total Penyelesaian"}</dt>
             <dd className="text-right tabular-nums">{rupiah(pay.total)}</dd>
             {b.pph23 && (
               <>
