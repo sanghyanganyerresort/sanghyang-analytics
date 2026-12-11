@@ -709,4 +709,17 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
       { table: "eng_stock_usage", column: "id", ascending: true },
     ]);
   });
+
+  it("setEngUserAccess menolak akun dataSheetsOnly (devita) walaupun kolom role di DB adalah admin", async () => {
+    state.user = {
+      id: "u-devita",
+      username: "devita",
+      role: "admin",
+      propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      propertyName: "Sanghyang",
+    };
+    const res = await setEngUserAccess({ username: "awi", canCreateWo: true, canEngineer: true, canView: true });
+    expect(res).toEqual({ ok: false, error: "Hanya admin yang bisa mengatur hak akses." });
+    expect(state.rpcCalls).toHaveLength(0);
+  });
 });

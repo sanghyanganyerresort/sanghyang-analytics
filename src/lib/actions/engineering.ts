@@ -652,6 +652,7 @@ export async function setEngUserAccess(input: {
 }): Promise<EngActionResult> {
   const { me, denied } = await requireMutableUser();
   if (denied) return denied;
+  // canAccessSettings sudah menolak akun data-sheets-only (aturan teman) dan tier non-developer (pemilik, 11 Des 2026).
   if (me.role !== "admin" || !canAccessSettings(me.username)) return { ok: false, error: "Hanya admin yang bisa mengatur hak akses." };
   const supabase = await createClient();
   const { error } = await supabase.rpc("eng_set_user_access", {

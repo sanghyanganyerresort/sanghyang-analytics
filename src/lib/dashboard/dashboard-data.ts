@@ -1,7 +1,7 @@
 import "server-only";
 
 import { cache } from "react";
-import { canViewForecast } from "@/lib/auth/capabilities";
+import { canViewForecast, isExecutivePnlUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { withPropertySupabaseCache, type AdminSupabaseClient } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
@@ -176,12 +176,47 @@ export async function getUnifiedDashboardData(params: {
 }): Promise<UnifiedDashboardData> {
   const me = await currentUser();
   const errors: string[] = [];
-  // Sheets data does not depend on the chosen period: fetch it while the period is computed,
-  // instead of after it (each round-trip to the database counts).
-  const sheets = me?.propertyId ? loadSheets(me.propertyId, errors) : null;
   // Default view: the current month from the 1st up to the last day with data.
   const noFilter = !params.mode && !params.meetingId && !params.startDate && !params.endDate;
   const thisMonth = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7);
+
+  // Dashboard eksekutif GM/Direksi hanya memakai data P&L VHP dan status sinkron VHP Cloud:
+  // jangan membaca Google Sheets (HK/DML/Store) maupun memicu kueri SkeuoDashboard yang tidak dipakai.
+  if (me?.propertyId && isExecutivePnlUser(me.username)) {
+    const [raw, vhpCloudSync] = await Promise.all([
+      getPresentationData({ ...(noFilter ? { mode: "month", month: thisMonth } : params), compare: false }),
+      attempt("Status sinkron VHP Cloud", errors, () => getVhpCloudSyncIndicator(me.propertyId!)),
+    ]);
+    return {
+      query: raw,
+      ...EMPTY,
+      sourceErrors: errors,
+      reminders:
+        raw.allMeetings.length > 0
+          ? dataReminders({
+              today: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }),
+              meetings: raw.allMeetings,
+              notConnected: [],
+              vhpCloudSync: vhpCloudSync
+                ? {
+                    status: vhpCloudSync.status,
+                    lastSyncedAt: vhpCloudSync.lastSyncedAt,
+                    businessDate: vhpCloudSync.businessDate,
+                    latestAuditDate: vhpCloudSync.latestAuditDate,
+                    receivingStatus: vhpCloudSync.receivingStatus,
+                    receivingLastSyncedAt: vhpCloudSync.receivingLastSyncedAt,
+                    receivingInventoryRows: vhpCloudSync.receivingInventoryRows,
+                    receivingDateTo: vhpCloudSync.receivingDateTo,
+                  }
+                : null,
+            })
+          : null,
+    };
+  }
+
+  // Sheets data does not depend on the chosen period: fetch it while the period is computed,
+  // instead of after it (each round-trip to the database counts).
+  const sheets = me?.propertyId ? loadSheets(me.propertyId, errors) : null;
   const [raw, nettSources] = await Promise.all([
     getPresentationData({ ...(noFilter ? { mode: "month", month: thisMonth } : params), compare: false }),
     SHOW_NETT && me?.propertyId ? attempt("Revenue bersih", errors, () => loadNettSources(me.propertyId!)) : Promise.resolve(null),

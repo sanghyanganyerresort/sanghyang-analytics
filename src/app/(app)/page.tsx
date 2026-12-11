@@ -61,7 +61,11 @@ export default async function DashboardPage({
 
   const notices = d.sourceErrors.length > 0 && (
     <div role="alert" className="skeuo-inset px-4 py-3 text-sm text-ember-700">
-      <p className="font-semibold">Sebagian data Google Sheets gagal dibaca; angkanya tidak ditampilkan sebagai 0:</p>
+      <p className="font-semibold">
+        {executivePnlMode
+          ? "Sebagian status data VHP gagal dibaca:"
+          : "Sebagian data Google Sheets gagal dibaca; angkanya tidak ditampilkan sebagai 0:"}
+      </p>
       <ul className="mt-1 list-disc pl-5">
         {d.sourceErrors.map((e) => (
           <li key={e}>{e}</li>
@@ -113,6 +117,30 @@ export default async function DashboardPage({
   }
 
   const { meeting } = query.data;
+  if (executivePnlMode && me?.propertyId) {
+    const pnl = await getExecutivePnlData(me.propertyId, meeting.period_start, meeting.period_end);
+    return (
+      <ExecutivePnlDashboard
+        pnl={pnl}
+        subtitle={`Periode ${rangeText(meeting.period_start, meeting.period_end)}`}
+        headerActions={
+          <>
+            <Suspense fallback={<NeedsBellLoading />}>
+              <NeedsBell reminders={d.reminders} readOnly={readOnly} />
+            </Suspense>
+            <ExecutiveVhpPdfButton
+              key={`${meeting.period_start}:${meeting.period_end}`}
+              startDate={meeting.period_start}
+              endDate={meeting.period_end}
+            />
+          </>
+        }
+        filter={filter}
+        notices={notices}
+      />
+    );
+  }
+
   const purchaseNotes = query.data.range?.purchaseNotes ?? [];
   const purchaseGroups = query.data.purchaseGroups ?? [];
   const purchaseSum = query.data.purchaseGroups
@@ -140,30 +168,6 @@ export default async function DashboardPage({
       <ReportButton sheet={reportSheet} />
     </>
   );
-
-  if (executivePnlMode && me?.propertyId) {
-    const pnl = await getExecutivePnlData(me.propertyId, meeting.period_start, meeting.period_end);
-    return (
-      <ExecutivePnlDashboard
-        pnl={pnl}
-        subtitle={`Periode ${rangeText(meeting.period_start, meeting.period_end)}`}
-        headerActions={
-          <>
-            <Suspense fallback={<NeedsBellLoading />}>
-              <NeedsBell reminders={d.reminders} readOnly={readOnly} />
-            </Suspense>
-            <ExecutiveVhpPdfButton
-              key={`${meeting.period_start}:${meeting.period_end}`}
-              startDate={meeting.period_start}
-              endDate={meeting.period_end}
-            />
-          </>
-        }
-        filter={filter}
-        notices={notices}
-      />
-    );
-  }
 
   return (
     <SkeuoDashboard

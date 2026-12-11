@@ -65,6 +65,7 @@ const dashboardQueryState = vi.hoisted(() => ({
   startDate: "2026-11-01",
   endDate: "2026-11-25",
   data: null as Record<string, unknown> | null,
+  sourceErrors: [] as string[],
   revenueForecast: null as Record<string, unknown> | null,
   purchaseCharts: null as Record<string, unknown> | null,
 }));
@@ -81,7 +82,7 @@ vi.mock("@/lib/dashboard/dashboard-data", () => ({
       endDate: dashboardQueryState.endDate,
       month: "2026-11",
     },
-    sourceErrors: [],
+    sourceErrors: dashboardQueryState.sourceErrors,
     hkLedger: null,
     hkLocations: [],
     hkUnpricedEntries: 0,
@@ -151,6 +152,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     hookState.pushed = [];
     hookState.redirects = [];
     dashboardQueryState.data = null;
+    dashboardQueryState.sourceErrors = [];
     dashboardQueryState.revenueForecast = null;
     dashboardQueryState.purchaseCharts = null;
     authState.user = {
@@ -452,5 +454,49 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     expect(closedPdfBtns).toHaveLength(1);
     expect(closedPdfBtns[0].props.startDate).toBe("2026-10-01");
     expect(closedPdfBtns[0].props.endDate).toBe("2026-10-31");
+  });
+
+  it("notices pada Dashboard eksekutif GM/Direksi tidak menampilkan label Google Sheets saat terjadi galat status VHP", async () => {
+    dashboardQueryState.mode = "range";
+    dashboardQueryState.startDate = "2026-11-01";
+    dashboardQueryState.endDate = "2026-11-30";
+    dashboardQueryState.sourceErrors = ["Status sinkron VHP Cloud: timeout"];
+    dashboardQueryState.data = {
+      meeting: {
+        id: "m-nov",
+        meeting_date: "2026-11-30",
+        period_start: "2026-11-01",
+        period_end: "2026-11-30",
+        total_revenue: 954_571_758,
+        total_purchase: 320_000_000,
+        total_inventory: 0,
+        inventory_filename: "(Belum diunggah)",
+      },
+      outlets: [],
+      suppliers: [],
+      purchaseGroups: [],
+      outletItems: [],
+      previous: null,
+    };
+
+    for (const username of ["owner", "direksi", "gm"]) {
+      authState.user = {
+        id: `u-${username}`,
+        role: "staff",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang Indah Spa Resort",
+        username,
+      };
+      const execTree = await DashboardPage({
+        searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
+      });
+      const [execDash] = findElements(execTree, (el) => el.type === ExecutivePnlDashboard);
+      expect(execDash, username).toBeDefined();
+      const noticeNode = execDash.props.notices as ReactNode;
+      const noticeParagraphs = findElements(noticeNode, (el) => el.type === "p");
+      const noticeText = noticeParagraphs.map((p) => String(p.props.children ?? "")).join(" ");
+      expect(noticeText, username).not.toContain("Google Sheets");
+      expect(noticeText, username).toContain("VHP");
+    }
   });
 });
