@@ -19,9 +19,29 @@ const ESCROW_IV_BYTES = 12;
 const ESCROW_TAG_BYTES = 16;
 const ESCROW_AAD_SUFFIX = ":user_password_escrow:password_ciphertext";
 
+const FALLBACK_DOMAIN = "sanghyang-analytics.local";
+
+const EMAIL_TO_USERNAME_MAP = {
+  "demon@gmail.com": "demon",
+};
+
 const USERNAME_ALIAS_MAP = {
   direksi: "owner",
 };
+
+export function normalizeEscrowLookupUsername(rawInput) {
+  const cleaned = String(rawInput ?? "").trim().toLowerCase();
+  if (!cleaned) return "";
+  if (Object.hasOwn(EMAIL_TO_USERNAME_MAP, cleaned)) {
+    return EMAIL_TO_USERNAME_MAP[cleaned];
+  }
+  const stripped = cleaned.endsWith(`@${FALLBACK_DOMAIN}`)
+    ? cleaned.slice(0, -(FALLBACK_DOMAIN.length + 1))
+    : cleaned;
+  return Object.hasOwn(USERNAME_ALIAS_MAP, stripped)
+    ? USERNAME_ALIAS_MAP[stripped]
+    : stripped;
+}
 
 export function parseEnvFile(content) {
   const result = {};
@@ -144,10 +164,7 @@ async function main() {
     process.exit(1);
   }
 
-  const normalizedInput = username.trim().toLowerCase();
-  const canonicalUsername = Object.hasOwn(USERNAME_ALIAS_MAP, normalizedInput)
-    ? USERNAME_ALIAS_MAP[normalizedInput]
-    : normalizedInput;
+  const canonicalUsername = normalizeEscrowLookupUsername(username);
 
   const supabase = createClient(supabaseUrl, supabaseSecretKey, {
     auth: { autoRefreshToken: false, persistSession: false },

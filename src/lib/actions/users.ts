@@ -4,7 +4,7 @@ import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
-import { isPasswordEscrowConfigured, upsertUserPasswordEscrow } from "@/lib/auth/password-escrow";
+import { assertValidPasswordEscrowConfig, upsertUserPasswordEscrow } from "@/lib/auth/password-escrow";
 import { currentUser } from "@/lib/auth/role";
 import { emailToUsername, isAppAccount, isReservedUsername, usernameToEmail } from "@/lib/auth/username";
 import { LOGIN_USERS_TAG } from "@/lib/auth/login-users";
@@ -34,6 +34,15 @@ function readPassword(formData: FormData): string | null {
   return password.length >= MIN_PASSWORD ? password : null;
 }
 
+function validatePasswordEscrowBeforeMutation(): UserActionState | null {
+  try {
+    assertValidPasswordEscrowConfig();
+    return null;
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Konfigurasi PASSWORD_ESCROW_KEY tidak valid." };
+  }
+}
+
 export async function createUser(_prev: UserActionState, formData: FormData): Promise<UserActionState> {
   const { me, denied } = await adminOnly();
   if (denied || !me) return denied ?? { error: "Hanya admin yang boleh mengelola user." };
@@ -51,9 +60,8 @@ export async function createUser(_prev: UserActionState, formData: FormData): Pr
   const password = readPassword(formData);
   if (!password) return { error: `Password minimal ${MIN_PASSWORD} karakter.` };
 
-  if (process.env.NODE_ENV === "production" && !isPasswordEscrowConfigured()) {
-    return { error: "Konfigurasi PASSWORD_ESCROW_KEY belum lengkap di server produksi." };
-  }
+  const escrowErr = validatePasswordEscrowBeforeMutation();
+  if (escrowErr) return escrowErr;
 
   const targetEmail = usernameToEmail(username);
   const admin = createAdminClient();
@@ -114,14 +122,17 @@ export async function resetPassword(_prev: UserActionState, formData: FormData):
   if (!userId) return { error: "User tidak dikenal." };
   if (!password) return { error: `Password minimal ${MIN_PASSWORD} karakter.` };
 
-  if (process.env.NODE_ENV === "production" && !isPasswordEscrowConfigured()) {
-    return { error: "Konfigurasi PASSWORD_ESCROW_KEY belum lengkap di server produksi." };
-  }
+  const escrowErr = validatePasswordEscrowBeforeMutation();
+  if (escrowErr) return escrowErr;
 
   const admin = createAdminClient();
   const { data: targetData, error: targetErr } = await admin.auth.admin.getUserById(userId);
   if (targetErr || !targetData?.user) {
     return { error: "User tidak ditemukan." };
+  }
+  const targetEmail = targetData.user.email?.trim().toLowerCase() ?? "";
+  if (!targetEmail || !isAppAccount(targetEmail)) {
+    return { error: "Akun ini bukan akun Sanghyang Analytics dan tidak dapat dikelola dari sini." };
   }
 
   const { error } = await admin.auth.admin.updateUserById(userId, { password });
@@ -130,7 +141,7 @@ export async function resetPassword(_prev: UserActionState, formData: FormData):
     return { error: `Password tidak dapat diubah: ${error.message}` };
   }
 
-  const targetUsername = targetData.user.email ? emailToUsername(targetData.user.email) : userId;
+  const targetUsername = emailToUsername(targetEmail);
   try {
     await upsertUserPasswordEscrow(admin, {
       userId,
@@ -176,9 +187,8 @@ export async function changeOwnPassword(_prev: UserActionState, formData: FormDa
     return { error: "Password baru tidak boleh sama dengan password saat ini." };
   }
 
-  if (process.env.NODE_ENV === "production" && !isPasswordEscrowConfigured()) {
-    return { error: "Konfigurasi PASSWORD_ESCROW_KEY belum lengkap di server produksi." };
-  }
+  const escrowErr = validatePasswordEscrowBeforeMutation();
+  if (escrowErr) return escrowErr;
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const supabasePublishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
@@ -186,10 +196,15 @@ export async function changeOwnPassword(_prev: UserActionState, formData: FormDa
     return { error: "Konfigurasi autentikasi belum lengkap." };
   }
 
+  const canonicalEmail = usernameToEmail(me.username);
+  if (!isAppAccount(canonicalEmail)) {
+    return { error: "Akun ini bukan akun Sanghyang Analytics dan tidak dapat mengubah password di sini." };
+  }
+  const canonicalUsername = emailToUsername(canonicalEmail);
+
   const verifyClient = createSupabaseClient(supabaseUrl, supabasePublishableKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
-  const canonicalEmail = usernameToEmail(me.username);
   const { error: verifyErr } = await verifyClient.auth.signInWithPassword({
     email: canonicalEmail,
     password: currentPassword,
@@ -208,9 +223,9 @@ export async function changeOwnPassword(_prev: UserActionState, formData: FormDa
   try {
     await upsertUserPasswordEscrow(admin, {
       userId: me.id,
-      username: me.username,
+      username: canonicalUsername,
       plaintext: newPassword,
-      updatedBy: me.username,
+      updatedBy: canonicalUsername,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -226,13 +241,22 @@ export async function setUserActive(_prev: UserActionState, formData: FormData):
   const { me, denied } = await adminOnly();
   if (denied || !me) return denied ?? { error: "Hanya admin yang boleh mengelola user." };
 
-  const userId = String(formData.get("userId") ?? "");
+  const userId = String(formData.get("userId") ?? "").trim();
   const activate = formData.get("activate") === "1";
   if (!userId) return { error: "User tidak dikenal." };
   // Disabling yourself is how an admin locks the whole team out of Pengaturan.
   if (!activate && userId === me.id) return { error: "Tidak bisa menonaktifkan akun sendiri." };
 
   const admin = createAdminClient();
+  const { data: targetData, error: targetErr } = await admin.auth.admin.getUserById(userId);
+  if (targetErr || !targetData?.user) {
+    return { error: "User tidak ditemukan." };
+  }
+  const targetEmail = targetData.user.email?.trim().toLowerCase() ?? "";
+  if (!targetEmail || !isAppAccount(targetEmail)) {
+    return { error: "Akun ini bukan akun Sanghyang Analytics dan tidak dapat dikelola dari sini." };
+  }
+
   const { error } = await admin.auth.admin.updateUserById(userId, {
     ban_duration: activate ? "none" : BAN_FOREVER,
   });

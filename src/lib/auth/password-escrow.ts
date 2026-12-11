@@ -70,6 +70,22 @@ export function isPasswordEscrowConfigured(env?: Record<string, string | undefin
 }
 
 /**
+ * Memastikan konfigurasi `PASSWORD_ESCROW_KEY` sah sebelum memutasi Supabase Auth agar
+ * sandi akun dan arsip `public.user_password_escrow` tidak pernah menyimpang.
+ * Di produksi, kunci wajib terisi; di non-produksi, kunci kosong diperbolehkan, tetapi bila terisi formatnya wajib valid.
+ */
+export function assertValidPasswordEscrowConfig(env?: Record<string, string | undefined>): void {
+  const activeEnv = resolveEnv(env);
+  if (!isPasswordEscrowConfigured(activeEnv)) {
+    if (activeEnv.NODE_ENV === "production") {
+      throw new Error("Konfigurasi PASSWORD_ESCROW_KEY belum lengkap di server produksi.");
+    }
+    return;
+  }
+  parseEscrowKey(activeEnv);
+}
+
+/**
  * Mengenkripsi sandi dengan AES-256-GCM memakai IV acak 12-byte dan AAD terikat userId + nama kolom
  * (`${userId}:user_password_escrow:password_ciphertext`) sesuai standar keamanan dasar.
  */

@@ -456,15 +456,28 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
       }),
     );
 
-    // Daftar vertikal Hero Ringkasan self-reconciling (lengkap dengan (+) Other Income, (-) Cost Departemen, Profit 3 Divisi, (-) Overhead Resor, GOP Resor, (-) Non-Op & Penyusutan, Laba / Rugi Bersih)
-    expect(html).toContain("Revenue Departemen");
-    expect(html).toContain("(+) Other Income");
-    expect(html).toContain("(-) Cost Departemen");
-    expect(html).toContain("Profit 3 Divisi");
-    expect(html).toContain("(-) Overhead Resor");
-    expect(html).toContain("GOP Resor (Profit Operasional)");
-    expect(html).toContain("(-) Non-Op &amp; Penyusutan");
-    expect(html).toContain("Laba / Rugi Bersih");
+    // Daftar vertikal Hero Ringkasan harus urut top-to-bottom USALI agar setiap baris bisa dijumlahkan berurutan:
+    // Revenue Departemen − Cost Departemen = Profit 3 Divisi + Other Income − Overhead Resor = GOP Resor − Non-Op = Laba / Rugi Bersih
+    const heroBreakdownStart = html.indexOf("<ul");
+    const heroBreakdownEnd = html.indexOf("</ul>", heroBreakdownStart);
+    const heroListHtml = html.slice(heroBreakdownStart, heroBreakdownEnd);
+    const expectedOrder = [
+      "Revenue Departemen",
+      "(-) Cost Departemen",
+      "Profit 3 Divisi",
+      "(+) Other Income",
+      "(-) Overhead Resor",
+      "GOP Resor (Profit Operasional)",
+      "(-) Non-Op &amp; Penyusutan",
+      "Laba / Rugi Bersih",
+    ];
+    let prevIdx = -1;
+    for (const label of expectedOrder) {
+      const idx = heroListHtml.indexOf(label);
+      expect(idx, `label "${label}" wajib ada di daftar Hero Ringkasan`).toBeGreaterThan(-1);
+      expect(idx, `urutan "${label}" harus setelah baris sebelumnya`).toBeGreaterThan(prevIdx);
+      prevIdx = idx;
+    }
     // 3 Kartu KPI cepat semuanya berada pada level Operasional Resor (bukan Profit Departemen hijau)
     expect(html).toContain("Total Operating Revenue");
     expect(html).toContain("Total Cost Operasional");

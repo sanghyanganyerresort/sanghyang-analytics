@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import {
+  assertValidPasswordEscrowConfig,
   decryptEscrowPassword,
   encryptEscrowPassword,
   isPasswordEscrowConfigured,
@@ -199,5 +200,22 @@ describe("password-escrow AES-256-GCM", () => {
         env,
       ),
     ).toBe("SandiKedua2@");
+  });
+
+  it("assertValidPasswordEscrowConfig gagal cepat sebelum mutasi Auth bila kunci rusak (dev & prod) atau kosong di produksi", () => {
+    expect(() => assertValidPasswordEscrowConfig({ NODE_ENV: "development" })).not.toThrow();
+    expect(() => assertValidPasswordEscrowConfig({ NODE_ENV: "production" })).toThrow(/PASSWORD_ESCROW_KEY/);
+    expect(() =>
+      assertValidPasswordEscrowConfig({ NODE_ENV: "development", PASSWORD_ESCROW_KEY: "bad-key" }),
+    ).toThrow(/tidak valid/i);
+    expect(() =>
+      assertValidPasswordEscrowConfig({ NODE_ENV: "production", PASSWORD_ESCROW_KEY: "bad-key" }),
+    ).toThrow(/tidak valid/i);
+    expect(() =>
+      assertValidPasswordEscrowConfig({ NODE_ENV: "production", PASSWORD_ESCROW_KEY: HEX_KEY }),
+    ).not.toThrow();
+    expect(() =>
+      assertValidPasswordEscrowConfig({ NODE_ENV: "production", PASSWORD_ESCROW_KEY: BASE64_KEY }),
+    ).not.toThrow();
   });
 });

@@ -44,12 +44,15 @@ vi.mock("@/lib/supabase/admin", () => ({
     },
   }),
 }));
-vi.mock("@/lib/auth/password-escrow", () => ({
-  isPasswordEscrowConfigured: () => Boolean(process.env.PASSWORD_ESCROW_KEY?.trim()),
-  upsertUserPasswordEscrow: mocks.upsertUserPasswordEscrow,
-}));
+vi.mock("@/lib/auth/password-escrow", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/auth/password-escrow")>("@/lib/auth/password-escrow");
+  return {
+    ...actual,
+    upsertUserPasswordEscrow: mocks.upsertUserPasswordEscrow,
+  };
+});
 
-import { changeOwnPassword, createUser, resetPassword } from "./users";
+import { changeOwnPassword, createUser, resetPassword, setUserActive } from "./users";
 
 function makeForm(entries: Record<string, string>): FormData {
   const fd = new FormData();
@@ -237,5 +240,81 @@ describe("users server actions: changeOwnPassword, anti-duplikat createUser, & e
       plaintext: "ResetPass123!",
       updatedBy: "farras",
     });
+  });
+
+  it("gagal cepat sebelum mutasi Auth pada createUser, resetPassword, dan changeOwnPassword bila PASSWORD_ESCROW_KEY rusak (anti split-brain)", async () => {
+    process.env.PASSWORD_ESCROW_KEY = "bukan-kunci-valid";
+
+    const rCreate = await createUser(undefined, makeForm({ username: "budi", password: "Password123" }));
+    expect(rCreate?.error).toMatch(/PASSWORD_ESCROW_KEY/i);
+    expect(mocks.adminCreateUser).not.toHaveBeenCalled();
+
+    const rReset = await resetPassword(
+      undefined,
+      makeForm({ userId: "22222222-2222-4222-8222-222222222222", password: "Password123" }),
+    );
+    expect(rReset?.error).toMatch(/PASSWORD_ESCROW_KEY/i);
+    expect(mocks.adminUpdateUserById).not.toHaveBeenCalled();
+
+    const rOwn = await changeOwnPassword(
+      undefined,
+      makeForm({ currentPassword: "OldPassword1", newPassword: "NewPassword2!", confirmPassword: "NewPassword2!" }),
+    );
+    expect(rOwn?.error).toMatch(/PASSWORD_ESCROW_KEY/i);
+    expect(mocks.signInWithPassword).not.toHaveBeenCalled();
+    expect(mocks.adminUpdateUserById).not.toHaveBeenCalled();
+    expect(mocks.upsertUserPasswordEscrow).not.toHaveBeenCalled();
+  });
+
+  it("resetPassword, setUserActive, dan changeOwnPassword menolak akun non-aplikasi atau akun bayangan non-kanonik tanpa menyentuh Auth maupun escrow", async () => {
+    for (const nonAppEmail of ["lie011009@gmail.com", "demon@sanghyang-analytics.local"]) {
+      vi.clearAllMocks();
+      mocks.currentUser.mockResolvedValue({
+        id: "11111111-1111-4111-8111-111111111111",
+        role: "admin",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang",
+        username: "farras",
+      });
+      mocks.adminGetUserById.mockResolvedValueOnce({
+        data: { user: { id: "33333333-3333-4333-8333-333333333333", email: nonAppEmail } },
+        error: null,
+      });
+
+      const rReset = await resetPassword(
+        undefined,
+        makeForm({ userId: "33333333-3333-4333-8333-333333333333", password: "ResetPass123!" }),
+      );
+      expect(rReset?.error, `resetPassword ${nonAppEmail}`).toMatch(/bukan akun Sanghyang Analytics/i);
+      expect(mocks.adminUpdateUserById, `resetPassword ${nonAppEmail}`).not.toHaveBeenCalled();
+      expect(mocks.upsertUserPasswordEscrow, `resetPassword ${nonAppEmail}`).not.toHaveBeenCalled();
+
+      mocks.adminGetUserById.mockResolvedValueOnce({
+        data: { user: { id: "33333333-3333-4333-8333-333333333333", email: nonAppEmail } },
+        error: null,
+      });
+      const rActive = await setUserActive(
+        undefined,
+        makeForm({ userId: "33333333-3333-4333-8333-333333333333", activate: "0" }),
+      );
+      expect(rActive?.error, `setUserActive ${nonAppEmail}`).toMatch(/bukan akun Sanghyang Analytics/i);
+      expect(mocks.adminUpdateUserById, `setUserActive ${nonAppEmail}`).not.toHaveBeenCalled();
+    }
+
+    vi.clearAllMocks();
+    mocks.currentUser.mockResolvedValue({
+      id: "33333333-3333-4333-8333-333333333333",
+      role: "staff",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang",
+      username: "lie011009@gmail.com",
+    });
+    const rOwnNonApp = await changeOwnPassword(
+      undefined,
+      makeForm({ currentPassword: "OldPassword1", newPassword: "NewPassword2!", confirmPassword: "NewPassword2!" }),
+    );
+    expect(rOwnNonApp?.error).toMatch(/bukan akun Sanghyang Analytics/i);
+    expect(mocks.signInWithPassword).not.toHaveBeenCalled();
+    expect(mocks.adminUpdateUserById).not.toHaveBeenCalled();
   });
 });

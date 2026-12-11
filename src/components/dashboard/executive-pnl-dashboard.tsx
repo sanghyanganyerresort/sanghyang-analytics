@@ -1242,21 +1242,6 @@ function PnlOverviewTab({
                   <span className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.departmentalRevenue)}</span>
                 </button>
               </li>
-              {Math.abs(totals.otherIncome) >= 1 && (
-                <li className="border-t border-cream-300">
-                  <button
-                    type="button"
-                    onClick={() => onJump("revenue")}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
-                  >
-                    <span className="text-navy-600">(+) Other Income</span>
-                    <span className={cn("font-semibold tabular-nums", totals.otherIncome >= 0 ? "text-naik" : "text-turun")}>
-                      {totals.otherIncome > 0 ? "+" : ""}
-                      {formatRpShort(totals.otherIncome)}
-                    </span>
-                  </button>
-                </li>
-              )}
               <li className="border-t border-cream-300">
                 <button
                   type="button"
@@ -1278,7 +1263,7 @@ function PnlOverviewTab({
                 >
                   <span className="text-navy-600">
                     Profit 3 Divisi
-                    <span className="block text-[10px] text-navy-500">sebelum Other Inc &amp; Overhead</span>
+                    <span className="block text-[10px] text-navy-500">Rev Dept − Cost Dept</span>
                   </span>
                   <span className={cn("font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.departmentalProfit)}
@@ -1288,6 +1273,21 @@ function PnlOverviewTab({
                   </span>
                 </button>
               </li>
+              {Math.abs(totals.otherIncome) >= 1 && (
+                <li className="border-t border-cream-300">
+                  <button
+                    type="button"
+                    onClick={() => onJump("revenue")}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                  >
+                    <span className="text-navy-600">(+) Other Income</span>
+                    <span className={cn("font-semibold tabular-nums", totals.otherIncome >= 0 ? "text-naik" : "text-turun")}>
+                      {totals.otherIncome > 0 ? "+" : ""}
+                      {formatRpShort(totals.otherIncome)}
+                    </span>
+                  </button>
+                </li>
+              )}
               <li className="border-t border-cream-300">
                 <button
                   type="button"
@@ -1306,7 +1306,11 @@ function PnlOverviewTab({
                 >
                   <span className="font-semibold text-navy-900">
                     GOP Resor (Profit Operasional)
-                    <span className="block text-[11px] font-normal text-navy-500">Operating Rev − Cost Ops</span>
+                    <span className="block text-[11px] font-normal text-navy-500">
+                      {Math.abs(totals.otherIncome) >= 1
+                        ? "Profit 3 Divisi + Other Inc − Overhead"
+                        : "Profit 3 Divisi − Overhead"}
+                    </span>
                   </span>
                   <span className={cn("font-bold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.gop)}
