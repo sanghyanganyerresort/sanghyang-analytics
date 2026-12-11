@@ -36,7 +36,9 @@ const DOWN = "#c62f1d";
 const ROOM_COLOR = "#1e3a5f";
 const FNB_COLOR = "#14532d";
 const OTHERS_COLOR = "#9a5b13";
+const OTHER_INCOME_COLOR = "#0f766e";
 const OVERHEAD_COLOR = "#5b6472";
+const UNALLOCATED_COGS_COLOR = "#7c2d12";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const dayShort = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
@@ -64,9 +66,18 @@ const EXEC_TABS = [
 ] as const;
 
 type ExecTabId = (typeof EXEC_TABS)[number]["id"];
-type ProfitScopeId = "dept_profit" | "gop" | ExecutiveDivisionId;
-type CostScopeId = "all" | ExecutiveDivisionId | "undistributed" | "non_operating";
-type PnlJumpTarget = "all" | ExecutiveDivisionId | "undistributed" | "non_operating" | "gop";
+type ProfitScopeId = "gop" | "net_profit" | "dept_profit" | ExecutiveDivisionId;
+type CostScopeId = "all" | "cogs" | "dept_opex" | ExecutiveDivisionId | "undistributed" | "non_operating";
+type PnlJumpTarget =
+  | "all"
+  | ExecutiveDivisionId
+  | "undistributed"
+  | "non_operating"
+  | "gop"
+  | "net_profit"
+  | "dept_profit"
+  | "cogs"
+  | "dept_opex";
 
 const EXEC_TITLES: Record<ExecTabId, string> = {
   overview: "Dashboard",
@@ -82,6 +93,7 @@ export interface ExecutivePnlDashboardProps {
   filter: React.ReactNode;
   notices?: React.ReactNode;
   onSelectPeriod?: (startDate: string, endDate: string) => void;
+  initialTab?: ExecTabId;
 }
 
 function pctChange(now: number, before: number | undefined | null): number | null {
@@ -211,11 +223,11 @@ function DataStatusBanner({
 
 export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
   const appRouter = useContext(AppRouterContext);
-  const [tab, setTab] = useState<ExecTabId>("overview");
+  const [tab, setTab] = useState<ExecTabId>(props.initialTab ?? "overview");
   const [basis, setBasis] = useState<PnlBasisMode>("live");
   const [selectedDivision, setSelectedDivision] = useState<"all" | ExecutiveDivisionId>("all");
   const [selectedOutlet, setSelectedOutlet] = useState<string>("all");
-  const [profitScope, setProfitScope] = useState<ProfitScopeId>("dept_profit");
+  const [profitScope, setProfitScope] = useState<ProfitScopeId>("gop");
   const [costScope, setCostScope] = useState<CostScopeId>("all");
 
   const activePnl: ExecutivePnlPayload = useMemo(() => {
@@ -251,7 +263,14 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
       setSelectedOutlet(outlet);
     } else if (nextTab === "profit") {
       setProfitScope(
-        target === "room" || target === "fnb" || target === "others" || target === "gop" ? target : "dept_profit",
+        target === "room" ||
+          target === "fnb" ||
+          target === "others" ||
+          target === "gop" ||
+          target === "net_profit" ||
+          target === "dept_profit"
+          ? target
+          : "gop",
       );
     } else if (nextTab === "cost") {
       setCostScope(
@@ -259,7 +278,9 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
           target === "fnb" ||
           target === "others" ||
           target === "undistributed" ||
-          target === "non_operating"
+          target === "non_operating" ||
+          target === "cogs" ||
+          target === "dept_opex"
           ? target
           : "all",
       );
@@ -316,7 +337,6 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
         {tab === "profit" && (
           <PnlProfitTab
             pnl={activePnl}
-            basis={basis}
             scope={profitScope}
             onScopeChange={setProfitScope}
             onJump={jumpToTab}
@@ -362,13 +382,13 @@ export function formatRevenueOutletSubtitle(
   outletCount: number,
 ): string {
   if (selectedDivision === "all") {
-    return `Subtotal ${outletCount} outlet (${formatRp(pnl.totals.departmentalRevenue)}) ditambah Other Income 46090099 (${formatRp(pnl.totals.otherIncome)}) sama dengan Total Operating Revenue GL fs=7 (${formatRp(pnl.totals.operatingRevenue)}).`;
+    return `Subtotal ${outletCount} outlet (${formatRp(pnl.totals.departmentalRevenue)}) + Other Income 46090099 (${formatRp(pnl.totals.otherIncome)}) = Total Operating Revenue (${formatRp(pnl.totals.operatingRevenue)}), cocok 100% dengan grafik bulanan.`;
   }
   const div = pnl.divisions.find((d) => d.id === selectedDivision);
   if (!div) {
     return `Menampilkan ${outletCount} outlet pada periode terpilih.`;
   }
-  return `Menampilkan ${outletCount} outlet divisi ${div.name} dengan subtotal ${formatRp(div.revenue)} (${formatPct(div.revenueSharePct)} dari Total Revenue Departemen).`;
+  return `Menampilkan ${outletCount} outlet divisi ${div.name} dengan subtotal ${formatRp(div.revenue)} (${formatPct(div.revenueSharePct)} dari Revenue Departemen · ${formatPct(div.operatingRevenueSharePct)} dari Total Operating Revenue).`;
 }
 
 /** Grafik batang vertikal (non-negatif) konsisten dengan gaya Skeuomorphic RevenueTrend/PurchaseTrend. */
@@ -576,12 +596,16 @@ interface PieSliceItem {
 /** Pie chart skeuomorfik P&L interaktif dengan switch Porsi Revenue / Cost dan klik navigasi ke tab rincian. */
 export function PnlDivisionPieChart({
   divisions,
+  otherIncome = 0,
   undistributedCost = 0,
+  unallocatedCogs = 0,
   onJump,
   defaultMode = "revenue",
 }: {
   divisions: ExecutiveDivisionSummary[];
+  otherIncome?: number;
   undistributedCost?: number;
+  unallocatedCogs?: number;
   onJump?: (tab: ExecTabId, target?: PnlJumpTarget) => void;
   defaultMode?: "revenue" | "cost";
 }) {
@@ -593,8 +617,10 @@ export function PnlDivisionPieChart({
       id === "room" ? ROOM_COLOR : id === "fnb" ? FNB_COLOR : OTHERS_COLOR;
 
     if (mode === "revenue") {
-      const totalRev = divisions.reduce((s, d) => s + Math.max(0, d.revenue), 0);
-      return divisions.map((d) => {
+      const hasOtherIncome = Math.abs(otherIncome) >= 1;
+      const oiPos = otherIncome >= 1 ? otherIncome : 0;
+      const totalRev = divisions.reduce((s, d) => s + Math.max(0, d.revenue), 0) + oiPos;
+      const base: PieSliceItem[] = divisions.map((d) => {
         const val = Math.max(0, d.revenue);
         return {
           key: d.id,
@@ -611,10 +637,27 @@ export function PnlDivisionPieChart({
           divisionId: d.id,
         };
       });
+      if (hasOtherIncome) {
+        base.push({
+          key: "other_income",
+          name: "Other Income",
+          color: OTHER_INCOME_COLOR,
+          value: oiPos,
+          sharePct: totalRev > 0 ? (oiPos / totalRev) * 100 : 0,
+          revenue: otherIncome,
+          cost: 0,
+          profit: otherIncome,
+          marginPct: null,
+          jumpTab: "revenue",
+          jumpTarget: "all",
+        });
+      }
+      return base;
     }
 
     const oh = Math.max(0, undistributedCost);
-    const totalCost = divisions.reduce((s, d) => s + Math.max(0, d.totalCost), 0) + oh;
+    const unalloc = unallocatedCogs >= 1 ? unallocatedCogs : 0;
+    const totalCost = divisions.reduce((s, d) => s + Math.max(0, d.totalCost), 0) + oh + unalloc;
     const base: PieSliceItem[] = divisions.map((d) => {
       const val = Math.max(0, d.totalCost);
       return {
@@ -647,8 +690,23 @@ export function PnlDivisionPieChart({
         jumpTarget: "undistributed",
       });
     }
+    if (unalloc > 0) {
+      base.push({
+        key: "unallocated_cogs",
+        name: "HPP Umum / Lainnya",
+        color: UNALLOCATED_COGS_COLOR,
+        value: unalloc,
+        sharePct: totalCost > 0 ? (unalloc / totalCost) * 100 : 0,
+        revenue: 0,
+        cost: unalloc,
+        profit: -unalloc,
+        marginPct: null,
+        jumpTab: "cost",
+        jumpTarget: "cogs",
+      });
+    }
     return base;
-  }, [divisions, mode, undistributedCost]);
+  }, [divisions, mode, otherIncome, undistributedCost, unallocatedCogs]);
 
   const active = slices.find((s) => s.key === activeKey) ?? slices[0];
   const totalValue = slices.reduce((s, it) => s + it.value, 0);
@@ -692,7 +750,7 @@ export function PnlDivisionPieChart({
   }, [slices, totalValue]);
 
   const divisionCards = slices.slice(0, 3);
-  const overheadSlice = slices[3];
+  const extraSlices = slices.slice(3);
 
   const handleJump = (slice: PieSliceItem) => {
     setActiveKey(slice.key);
@@ -707,7 +765,7 @@ export function PnlDivisionPieChart({
             type="button"
             onClick={() => {
               setMode("revenue");
-              if (activeKey === "undistributed") setActiveKey("fnb");
+              if (activeKey === "undistributed" || activeKey === "unallocated_cogs") setActiveKey("fnb");
             }}
             aria-pressed={mode === "revenue"}
             className={cn(
@@ -719,7 +777,10 @@ export function PnlDivisionPieChart({
           </button>
           <button
             type="button"
-            onClick={() => setMode("cost")}
+            onClick={() => {
+              setMode("cost");
+              if (activeKey === "other_income") setActiveKey("fnb");
+            }}
             aria-pressed={mode === "cost"}
             className={cn(
               "rounded-full px-3 py-1 text-xs font-semibold transition-colors",
@@ -755,6 +816,22 @@ export function PnlDivisionPieChart({
                 Cost <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </>
+          ) : active.key === "other_income" ? (
+            <button
+              type="button"
+              onClick={() => onJump?.("revenue", "all")}
+              className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
+            >
+              Rincian Revenue <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          ) : active.key === "unallocated_cogs" ? (
+            <button
+              type="button"
+              onClick={() => onJump?.("cost", "cogs")}
+              className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
+            >
+              Rincian COGS / HPP <ChevronRight className="h-3.5 w-3.5" />
+            </button>
           ) : (
             <button
               type="button"
@@ -777,6 +854,11 @@ export function PnlDivisionPieChart({
             {active.marginPct !== null && (
               <span className="ml-1 text-xs font-medium text-navy-600">(Margin {formatPct(active.marginPct)})</span>
             )}
+          </>
+        ) : active.key === "other_income" ? (
+          <>
+            {active.name} ({formatPct(active.sharePct)} dari Operating Revenue):{" "}
+            <span className={active.revenue >= 0 ? "text-naik" : "text-turun"}>{formatRp(active.revenue)}</span>
           </>
         ) : (
           <>
@@ -926,30 +1008,46 @@ export function PnlDivisionPieChart({
             })}
           </div>
 
-          {overheadSlice && (
-            <button
-              type="button"
-              onMouseEnter={() => setActiveKey(overheadSlice.key)}
-              onFocus={() => setActiveKey(overheadSlice.key)}
-              onClick={() => handleJump(overheadSlice)}
-              aria-label="Buka tab Cost Overhead Resor"
-              className={cn(
-                "flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all focus:outline-none focus:ring-2 focus:ring-navy-700",
-                active.key === overheadSlice.key
-                  ? "border-navy-300 bg-cream-200/80 shadow-sm"
-                  : "border-cream-300/80 bg-white/60 hover:bg-cream-200/45",
-              )}
-            >
-              <span className="inline-flex items-center gap-2 text-sm font-semibold text-navy-900">
-                <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: overheadSlice.color }} />
-                {overheadSlice.name} (A&amp;G, HRD, S&amp;M, Engineering)
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-sm font-bold tabular-nums text-navy-900">
-                {formatRpShort(overheadSlice.cost)} ({formatPct(overheadSlice.sharePct)})
-                <ChevronRight className="h-4 w-4 text-navy-600" />
-              </span>
-            </button>
-          )}
+          {extraSlices.map((extra) => {
+            const isOtherInc = extra.key === "other_income";
+            const isUnallocCogs = extra.key === "unallocated_cogs";
+            const ariaLabel = isOtherInc
+              ? "Buka tab Revenue Other Income"
+              : isUnallocCogs
+                ? "Buka tab Cost HPP Umum / Lainnya"
+                : "Buka tab Cost Overhead Resor";
+            const titleLabel = isOtherInc
+              ? `${extra.name} (Akun 46090099 & pendapatan lain)`
+              : isUnallocCogs
+                ? `${extra.name} (dept 80 / umum)`
+                : `${extra.name} (A&G, HRD, S&M, Engineering)`;
+            const displayAmount = isOtherInc ? extra.revenue : extra.cost;
+            return (
+              <button
+                key={extra.key}
+                type="button"
+                onMouseEnter={() => setActiveKey(extra.key)}
+                onFocus={() => setActiveKey(extra.key)}
+                onClick={() => handleJump(extra)}
+                aria-label={ariaLabel}
+                className={cn(
+                  "flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all focus:outline-none focus:ring-2 focus:ring-navy-700",
+                  active.key === extra.key
+                    ? "border-navy-300 bg-cream-200/80 shadow-sm"
+                    : "border-cream-300/80 bg-white/60 hover:bg-cream-200/45",
+                )}
+              >
+                <span className="inline-flex items-center gap-2 text-sm font-semibold text-navy-900">
+                  <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: extra.color }} />
+                  {titleLabel}
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-sm font-bold tabular-nums text-navy-900">
+                  {formatRpShort(displayAmount)} ({formatPct(extra.sharePct)})
+                  <ChevronRight className="h-4 w-4 text-navy-600" />
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -985,149 +1083,6 @@ export function PnlDivisionPieChart({
         </div>
       </div>
     </figure>
-  );
-}
-
-/** Waterfall P&L ringkas sesuai Laporan P&L VHP (fs=7 -> COGS fs=8 -> Gross Profit -> OpEx fs=9 -> GOP -> Non-Op fs=10 -> Net Profit). */
-function PnlWaterfallCard({
-  pnl,
-  basis,
-  onJump,
-}: {
-  pnl: ExecutivePnlPayload;
-  basis: PnlBasisMode;
-  onJump?: (tab: ExecTabId, target?: PnlJumpTarget) => void;
-}) {
-  const t = pnl.totals;
-  const br = pnl.reconciliationBridge;
-  const neg = (v: number) => (Math.abs(v) < 0.005 ? 0 : -v);
-  const maxRef = Math.max(1, t.operatingRevenue, t.totalOperatingCost, Math.abs(t.gop), Math.abs(t.netProfit));
-  const showProvisionalBridge = basis === "live" && pnl.hasProvisionalAdjustments;
-  const cogsLabel = !showProvisionalBridge
-    ? "Cost of Sales / HPP (GL fs=8)"
-    : "Cost of Sales / HPP (GL + Stock-Out + Belanja F&B Live)";
-  const steps = [
-    ...(Math.abs(t.otherIncome) >= 1
-      ? [
-          { id: "dept_rev", label: "Revenue Departemen (Room + F&B + Others)", value: t.departmentalRevenue, kind: "plus" as const, jumpTab: "revenue" as const, jumpTarget: "all" as const },
-          { id: "other_inc", label: "Other Income (Akun 46090099, termasuk FO Art 190)", value: t.otherIncome, kind: "plus" as const, jumpTab: "revenue" as const, jumpTarget: "all" as const },
-        ]
-      : []),
-    { id: "rev", label: "Total Operating Revenue (GL fs=7)", value: t.operatingRevenue, kind: "total" as const, jumpTab: "revenue" as const, jumpTarget: "all" as const },
-    { id: "cogs", label: cogsLabel, value: neg(t.cogs), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "all" as const },
-    { id: "gross_prof", label: "Gross Profit", value: t.grossProfit, kind: "subtotal" as const, jumpTab: "profit" as const, jumpTarget: "dept_profit" as const },
-    { id: "opex", label: "Biaya Operasional Departemen (fs=9)", value: neg(t.deptOpex), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "all" as const },
-    { id: "undist", label: "Overhead Resor (A&G, HRD, S&M, Engineering)", value: neg(t.undistributedCost), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "undistributed" as const },
-    { id: "gop", label: "GOP (Gross Operating Profit)", value: t.gop, kind: "subtotal" as const, jumpTab: "profit" as const, jumpTarget: "gop" as const },
-    ...(Math.abs(t.nonOperatingCost) >= 1
-      ? [
-          { id: "non_op", label: "Beban Non-Operasional & Penyusutan (fs=10)", value: neg(t.nonOperatingCost), kind: "minus" as const, jumpTab: "cost" as const, jumpTarget: "non_operating" as const },
-          { id: "net", label: "Laba / Rugi Bersih (Net Profit)", value: t.netProfit, kind: "subtotal" as const, jumpTab: "profit" as const, jumpTarget: "gop" as const },
-        ]
-      : []),
-  ];
-
-  return (
-    <SkeuoCard className="p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h2 className="text-lg font-semibold text-navy-900">Jembatan P&L Resor (Standar GL VHP)</h2>
-          <p className="text-sm text-navy-600">
-            Selaras baris demi baris dengan Profit &amp; Loss Statement VHP (fs=7 hingga Laba Bersih). Klik baris untuk rincian.
-          </p>
-        </div>
-        <span className="text-xs font-semibold tabular-nums text-navy-600">
-          Margin Dept {t.departmentalMarginPct === null ? "—" : formatPct(t.departmentalMarginPct)} · Margin GOP{" "}
-          {t.gopMarginPct === null ? "—" : formatPct(t.gopMarginPct)}
-        </span>
-      </div>
-      <div className="mt-4 space-y-2.5">
-        {steps.map((s) => {
-          const wPct = Math.min(100, (Math.abs(s.value) / maxRef) * 100);
-          const isSub = s.kind === "subtotal" || s.kind === "total";
-          const barColor =
-            s.kind === "total"
-              ? INK
-              : s.kind === "minus"
-                ? DOWN
-                : s.kind === "plus"
-                  ? s.value >= 0
-                    ? UP
-                    : DOWN
-                  : s.value >= 0
-                    ? UP
-                    : DOWN;
-          const jumpScope: PnlJumpTarget = s.jumpTarget === "dept_profit" ? "all" : s.jumpTarget;
-          return (
-            <button
-              key={s.id}
-              type="button"
-              onClick={onJump ? () => onJump(s.jumpTab, jumpScope) : undefined}
-              className={cn(
-                "block w-full rounded-xl px-3 py-2 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-navy-700",
-                isSub ? "skeuo-inset" : "hover:bg-cream-200/60",
-                onJump && "cursor-pointer hover:brightness-[0.98]",
-              )}
-            >
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <span className={cn("inline-flex items-center gap-1.5", isSub ? "font-bold text-navy-900" : "font-medium text-navy-700")}>
-                  {s.label}
-                  {onJump && <ChevronRight className="h-3.5 w-3.5 text-navy-500" />}
-                </span>
-                <span
-                  className={cn(
-                    "whitespace-nowrap font-semibold tabular-nums",
-                    s.kind === "minus" ? "text-turun" : s.value >= 0 ? "text-navy-900" : "text-turun",
-                  )}
-                >
-                  {s.value > 0 && s.kind === "plus" ? "+" : ""}
-                  {formatRp(s.value)}
-                </span>
-              </div>
-              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-cream-200">
-                <div className="h-full rounded-full" style={{ width: `${wPct}%`, background: barColor }} />
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {showProvisionalBridge && (
-        <div className="skeuo-inset mt-4 p-3.5 text-xs text-navy-700">
-          <p className="font-semibold text-navy-900">Rekonsiliasi ke Buku Besar VHP (GL Aktual Pra-Tutup Buku)</p>
-          <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <p className="text-navy-600">COGS Tercatat GL VHP</p>
-              <p className="font-semibold tabular-nums text-navy-900">{formatRp(br.glCogs)}</p>
-              <p className="text-[11px] text-navy-600">
-                + Stock-Out {formatRpShort(br.provisionalStockOutCogs)} + F&amp;B Live {formatRpShort(br.provisionalFnbLivePurchase)}
-              </p>
-            </div>
-            <div>
-              <p className="text-navy-600">OpEx + Overhead GL VHP</p>
-              <p className="font-semibold tabular-nums text-navy-900">
-                {formatRp(br.glDeptOpex + br.glUndistributedCost)}
-              </p>
-              <p className="text-[11px] text-navy-600">
-                + Stock-Out Live {formatRpShort(br.provisionalStockOutDeptOpex + br.provisionalStockOutUndist)}
-              </p>
-            </div>
-            <div>
-              <p className="text-navy-600">GOP Sesuai GL VHP</p>
-              <p className={cn("font-semibold tabular-nums", br.glGop >= 0 ? "text-naik" : "text-turun")}>
-                {formatRp(br.glGop)}
-              </p>
-            </div>
-            <div>
-              <p className="text-navy-600">Net Profit Sesuai GL VHP</p>
-              <p className={cn("font-semibold tabular-nums", br.glNetProfit >= 0 ? "text-naik" : "text-turun")}>
-                {formatRp(br.glNetProfit)}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-    </SkeuoCard>
   );
 }
 
@@ -1230,15 +1185,21 @@ function PnlOverviewTab({
 }) {
   const { totals, previous, divisions } = pnl;
   const revPct = pctChange(totals.operatingRevenue, previous?.operatingRevenue);
+  const gopPct = pctChange(totals.gop, previous?.gop);
   const costPct = pctChange(totals.totalOperatingCost, previous?.totalOperatingCost);
-  const deptProfPct = pctChange(totals.departmentalProfit, previous?.departmentalProfit);
   const versus = previous ? rangeText(previous.start, previous.end) : null;
+  const unallocatedCogs = Math.max(
+    0,
+    round2(totals.totalDeptCost - divisions.reduce((s, d) => s + d.totalCost, 0)),
+  );
+  const showProvisionalBridge = basis === "live" && pnl.hasProvisionalAdjustments;
+  const br = pnl.reconciliationBridge;
 
   return (
     <div className="space-y-4">
       {/* Hero P&L Overview */}
       <SkeuoCard className="p-5">
-        <div className="grid gap-6 xl:grid-cols-[18.5rem_minmax(0,1fr)]">
+        <div className="grid gap-6 xl:grid-cols-[19.5rem_minmax(0,1fr)]">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-navy-900">Ringkasan P&L</h2>
             <p className="text-sm text-navy-600">{rangeText(pnl.period.start, pnl.period.end)}</p>
@@ -1281,29 +1242,50 @@ function PnlOverviewTab({
                   <span className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.departmentalRevenue)}</span>
                 </button>
               </li>
+              {Math.abs(totals.otherIncome) >= 1 && (
+                <li className="border-t border-cream-300">
+                  <button
+                    type="button"
+                    onClick={() => onJump("revenue")}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                  >
+                    <span className="text-navy-600">(+) Other Income</span>
+                    <span className={cn("font-semibold tabular-nums", totals.otherIncome >= 0 ? "text-naik" : "text-turun")}>
+                      {totals.otherIncome > 0 ? "+" : ""}
+                      {formatRpShort(totals.otherIncome)}
+                    </span>
+                  </button>
+                </li>
+              )}
               <li className="border-t border-cream-300">
                 <button
                   type="button"
-                  onClick={() => onJump("profit")}
+                  onClick={() => onJump("cost", "all")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <span className="text-navy-600">Profit Departemen</span>
+                  <span className="text-navy-600">
+                    (-) Cost Departemen
+                    <span className="block text-[11px] text-navy-500">COGS + Ops Dept</span>
+                  </span>
+                  <span className="font-semibold tabular-nums text-turun">{formatRpShort(totals.totalDeptCost)}</span>
+                </button>
+              </li>
+              <li className="border-t border-cream-300/70 bg-cream-100/50">
+                <button
+                  type="button"
+                  onClick={() => onJump("profit", "dept_profit")}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-left text-xs transition-colors hover:bg-cream-200/60"
+                >
+                  <span className="text-navy-600">
+                    Profit 3 Divisi
+                    <span className="block text-[10px] text-navy-500">sebelum Other Inc &amp; Overhead</span>
+                  </span>
                   <span className={cn("font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.departmentalProfit)}
                     {totals.departmentalMarginPct !== null && (
-                      <span className="ml-1 text-xs font-normal text-navy-600">({formatPct(totals.departmentalMarginPct)})</span>
+                      <span className="ml-1 font-normal text-navy-600">({formatPct(totals.departmentalMarginPct)})</span>
                     )}
                   </span>
-                </button>
-              </li>
-              <li className="border-t border-cream-300">
-                <button
-                  type="button"
-                  onClick={() => onJump("cost")}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
-                >
-                  <span className="text-navy-600">Cost Departemen</span>
-                  <span className="font-semibold tabular-nums text-turun">{formatRpShort(totals.totalDeptCost)}</span>
                 </button>
               </li>
               <li className="border-t border-cream-300">
@@ -1312,8 +1294,8 @@ function PnlOverviewTab({
                   onClick={() => onJump("cost", "undistributed")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <span className="text-navy-600">Overhead Resor</span>
-                  <span className="font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</span>
+                  <span className="text-navy-600">(-) Overhead Resor</span>
+                  <span className="font-semibold tabular-nums text-turun">{formatRpShort(totals.undistributedCost)}</span>
                 </button>
               </li>
               <li className="border-t border-cream-300">
@@ -1322,19 +1304,39 @@ function PnlOverviewTab({
                   onClick={() => onJump("profit", "gop")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <span className="font-semibold text-navy-900">GOP Resor</span>
+                  <span className="font-semibold text-navy-900">
+                    GOP Resor (Profit Operasional)
+                    <span className="block text-[11px] font-normal text-navy-500">Operating Rev − Cost Ops</span>
+                  </span>
                   <span className={cn("font-bold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.gop)}
                   </span>
                 </button>
               </li>
+              {Math.abs(totals.nonOperatingCost) >= 1 && (
+                <li className="border-t border-cream-300">
+                  <button
+                    type="button"
+                    onClick={() => onJump("cost", "non_operating")}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                  >
+                    <span className="text-navy-600">(-) Non-Op &amp; Penyusutan</span>
+                    <span className="font-semibold tabular-nums text-turun">{formatRpShort(totals.nonOperatingCost)}</span>
+                  </button>
+                </li>
+              )}
               <li className="border-t border-cream-300">
                 <button
                   type="button"
-                  onClick={() => onJump("profit", "gop")}
+                  onClick={() => onJump("profit", "net_profit")}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                 >
-                  <span className="font-semibold text-navy-900">Net Profit</span>
+                  <span className="font-semibold text-navy-900">
+                    Laba / Rugi Bersih
+                    {Math.abs(totals.nonOperatingCost) >= 1 && (
+                      <span className="block text-[11px] font-normal text-navy-500">GOP − Non-Op</span>
+                    )}
+                  </span>
                   <span className={cn("font-bold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.netProfit)}
                   </span>
@@ -1345,51 +1347,58 @@ function PnlOverviewTab({
 
           <PnlDivisionPieChart
             divisions={divisions}
+            otherIncome={totals.otherIncome}
             undistributedCost={totals.undistributedCost}
+            unallocatedCogs={unallocatedCogs}
             onJump={onJump}
           />
         </div>
       </SkeuoCard>
 
-      {/* 3 Pilar Kartu KPI cepat: Revenue / Profit / Cost */}
+      {/* 3 Pilar Kartu KPI cepat pada level Operasional Resor: Revenue / GOP Resor / Cost Operasional */}
       <div className="grid gap-3 md:grid-cols-3">
-        <button type="button" onClick={() => onJump("revenue")} className="text-left">
+        <button type="button" onClick={() => onJump("revenue")} className="cursor-pointer text-left">
           <SkeuoCard className="h-full transition-shadow hover:shadow-md">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <IconTile icon={Coins} tone="blue" />
-                <span className="text-base font-semibold text-navy-900">Revenue</span>
+                <span className="text-base font-semibold text-navy-900">Total Operating Revenue</span>
               </div>
               <DeltaBadge pct={revPct} />
             </div>
             <p className="mt-2.5 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.operatingRevenue)}</p>
-            <p className="mt-1 text-xs text-navy-600">
-              Room {formatPct(divisions[0].revenueSharePct)} · F&B {formatPct(divisions[1].revenueSharePct)} · Others {formatPct(divisions[2].revenueSharePct)}
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
+              Room {formatPct(divisions[0].operatingRevenueSharePct)} · F&amp;B {formatPct(divisions[1].operatingRevenueSharePct)} · Others{" "}
+              {formatPct(divisions[2].operatingRevenueSharePct)}
+              {Math.abs(totals.otherIncome) >= 1 && totals.otherIncomeSharePct !== null
+                ? ` · Other Inc ${formatPct(totals.otherIncomeSharePct)}`
+                : ""}
             </p>
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onJump("profit")} className="text-left">
+        <button type="button" onClick={() => onJump("profit", "gop")} className="cursor-pointer text-left">
           <SkeuoCard className="h-full transition-shadow hover:shadow-md">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <IconTile icon={TrendingUp} tone={totals.departmentalProfit >= 0 ? "green" : "red"} />
-                <span className="text-base font-semibold text-navy-900">Profit Departemen</span>
+                <IconTile icon={TrendingUp} tone={totals.gop >= 0 ? "green" : "red"} />
+                <span className="text-base font-semibold text-navy-900">GOP Resor (Profit Operasional)</span>
               </div>
-              <DeltaBadge pct={deptProfPct} />
+              <DeltaBadge pct={gopPct} />
             </div>
-            <p className={cn("mt-2.5 text-2xl font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
-              {formatRpShort(totals.departmentalProfit)}
+            <p className={cn("mt-2.5 text-2xl font-semibold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
+              {formatRpShort(totals.gop)}
             </p>
-            <p className="mt-1 text-xs text-navy-600">
-              Margin {totals.departmentalMarginPct === null ? "—" : formatPct(totals.departmentalMarginPct)} · GOP {formatRpShort(totals.gop)}
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
+              Revenue {formatRpShort(totals.operatingRevenue)} − Cost Ops {formatRpShort(totals.totalOperatingCost)} · Laba Bersih{" "}
+              {formatRpShort(totals.netProfit)}
             </p>
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onJump("cost")} className="text-left">
+        <button type="button" onClick={() => onJump("cost", "all")} className="cursor-pointer text-left">
           <SkeuoCard className="h-full transition-shadow hover:shadow-md">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <IconTile icon={Receipt} tone="ember" />
                 <span className="text-base font-semibold text-navy-900">Total Cost Operasional</span>
@@ -1397,8 +1406,8 @@ function PnlOverviewTab({
               <DeltaBadge pct={costPct} invertColor />
             </div>
             <p className="mt-2.5 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.totalOperatingCost)}</p>
-            <p className="mt-1 text-xs text-navy-600">
-              COGS {formatRpShort(totals.cogs)} · Dept {formatRpShort(totals.deptOpex)} · Overhead {formatRpShort(totals.undistributedCost)}
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
+              COGS {formatRpShort(totals.cogs)} · Ops Dept {formatRpShort(totals.deptOpex)} · Overhead {formatRpShort(totals.undistributedCost)}
             </p>
           </SkeuoCard>
         </button>
@@ -1490,11 +1499,49 @@ function PnlOverviewTab({
         })}
       </div>
 
-      {/* Jembatan P&L Resor & Transparansi Akuntansi */}
-      <PnlWaterfallCard pnl={pnl} basis={basis} onJump={onJump} />
-
+      {/* Transparansi Sumber Data & Rekonsiliasi Provisi */}
       <SkeuoCard className="p-4">
         <p className="text-sm font-semibold text-navy-900">Catatan Sumber Data dan Rekonsiliasi</p>
+        {showProvisionalBridge && (
+          <div className="skeuo-inset mt-3 p-3.5 text-xs text-navy-700">
+            <p className="font-semibold text-navy-900">Rekonsiliasi ke Buku Besar VHP (GL Aktual Pra-Tutup Buku)</p>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <p className="text-navy-600">COGS Tercatat GL VHP</p>
+                <p className="font-semibold tabular-nums text-navy-900">{formatRp(br.glCogs)}</p>
+                <p className="text-[11px] text-navy-600">
+                  + Stock-Out {formatRpShort(br.provisionalStockOutCogs)} + F&amp;B Live {formatRpShort(br.provisionalFnbLivePurchase)}
+                </p>
+              </div>
+              <div>
+                <p className="text-navy-600">OpEx + Overhead GL VHP</p>
+                <p className="font-semibold tabular-nums text-navy-900">
+                  {formatRp(br.glDeptOpex + br.glUndistributedCost)}
+                </p>
+                <p className="text-[11px] text-navy-600">
+                  + Stock-Out Live {formatRpShort(br.provisionalStockOutDeptOpex + br.provisionalStockOutUndist)}
+                </p>
+              </div>
+              <div>
+                <p className="text-navy-600">GOP Sesuai GL VHP</p>
+                <p className={cn("font-semibold tabular-nums", br.glGop >= 0 ? "text-naik" : "text-turun")}>
+                  {formatRp(br.glGop)}
+                </p>
+                {Math.abs(br.provisionalPreGlRevenue) >= 0.005 && (
+                  <p className="text-[11px] text-navy-600">
+                    + Revenue Pra-GL {formatRpShort(br.provisionalPreGlRevenue)}
+                  </p>
+                )}
+              </div>
+              <div>
+                <p className="text-navy-600">Net Profit Sesuai GL VHP</p>
+                <p className={cn("font-semibold tabular-nums", br.glNetProfit >= 0 ? "text-naik" : "text-turun")}>
+                  {formatRp(br.glNetProfit)}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
         <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-navy-700">
           {pnl.transparencyNotes.map((n) => (
             <li key={n}>{n}</li>
@@ -1707,6 +1754,28 @@ function PnlRevenueTab({
         <p className="mb-3 text-sm text-navy-600">
           {formatRevenueOutletSubtitle(pnl, selectedDivision, allOutlets.length)}
         </p>
+        {selectedDivision === "all" && (
+          <div className="skeuo-inset mb-3 grid gap-2 p-3 text-xs sm:grid-cols-3">
+            <div>
+              <p className="text-navy-600">Subtotal {allOutlets.length} Outlet (Rev Dept)</p>
+              <p className="mt-0.5 text-sm font-bold tabular-nums text-navy-900">
+                {formatRp(pnl.totals.departmentalRevenue)}
+              </p>
+            </div>
+            <div>
+              <p className="text-navy-600">(+) Other Income (Akun 46090099)</p>
+              <p className="mt-0.5 text-sm font-bold tabular-nums text-navy-900">
+                {formatRp(pnl.totals.otherIncome)}
+              </p>
+            </div>
+            <div>
+              <p className="text-navy-600">Total Operating Revenue (Cocok Grafik Bulanan)</p>
+              <p className="mt-0.5 text-sm font-bold tabular-nums text-naik">
+                {formatRp(pnl.totals.operatingRevenue)}
+              </p>
+            </div>
+          </div>
+        )}
         <DataTable
           rows={allOutlets}
           rowKey={(o) => o.id}
@@ -1760,14 +1829,12 @@ function PnlRevenueTab({
 
 function PnlProfitTab({
   pnl,
-  basis,
   scope,
   onScopeChange,
   onJump,
   onSelectPeriod,
 }: {
   pnl: ExecutivePnlPayload;
-  basis: PnlBasisMode;
   scope: ProfitScopeId;
   onScopeChange: (next: ProfitScopeId) => void;
   onJump: (tab: ExecTabId, target?: PnlJumpTarget, outlet?: string) => void;
@@ -1776,9 +1843,24 @@ function PnlProfitTab({
   const { totals, previous } = pnl;
 
   const pickVal = (m: ExecutivePnlMonthlyPoint): number => {
-    if (scope === "dept_profit") return m.departmentalProfit;
     if (scope === "gop") return m.gop;
+    if (scope === "net_profit") return m.netProfit;
+    if (scope === "dept_profit") return m.departmentalProfit;
     return m.byDivision[scope]?.profit ?? 0;
+  };
+
+  const scopeDetail = (m: ExecutivePnlMonthlyPoint): string => {
+    if (scope === "gop") {
+      return `Revenue ${formatRpShort(m.operatingRevenue)} − Cost Ops ${formatRpShort(m.totalDeptCost + m.undistributedCost)}`;
+    }
+    if (scope === "net_profit") {
+      return `GOP ${formatRpShort(m.gop)} − Non-Op ${formatRpShort(m.nonOperatingCost)}`;
+    }
+    if (scope === "dept_profit") {
+      return `Rev Dept ${formatRpShort(m.departmentalRevenue)} − Cost Dept ${formatRpShort(m.totalDeptCost)}`;
+    }
+    const divPt = m.byDivision[scope];
+    return `Rev Div ${formatRpShort(divPt?.revenue ?? 0)} − Cost Div ${formatRpShort(divPt?.cost ?? 0)}`;
   };
 
   const profitBars: SingleBar[] = pnl.monthlySeries.map((m) => {
@@ -1795,7 +1877,7 @@ function PnlProfitTab({
       label: m.label,
       value: val,
       color,
-      detail: `${m.label}${suffix}: ${formatRp(val)} (Revenue ${formatRpShort(m.operatingRevenue)})`,
+      detail: `${m.label}${suffix}: ${formatRp(val)} (${scopeDetail(m)})`,
       range: monthPeriodRange(m.month, m.dataThrough) ?? undefined,
     };
   });
@@ -1850,34 +1932,6 @@ function PnlProfitTab({
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <button type="button" onClick={() => onScopeChange("dept_profit")} className="cursor-pointer text-left">
-          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "dept_profit" && "ring-1 ring-navy-300")}>
-            <div className="flex items-center gap-2">
-              <IconTile icon={TrendingUp} tone={totals.departmentalProfit >= 0 ? "green" : "red"} />
-              <p className="text-sm font-medium text-navy-700">Profit Departemen</p>
-            </div>
-            <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
-              {formatRpShort(totals.departmentalProfit)}
-            </p>
-            <div className="mt-1">
-              <DeltaBadge pct={pctChange(totals.departmentalProfit, previous?.departmentalProfit)} />
-            </div>
-          </SkeuoCard>
-        </button>
-
-        <button type="button" onClick={() => onScopeChange("dept_profit")} className="cursor-pointer text-left">
-          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "dept_profit" && "ring-1 ring-navy-300")}>
-            <div className="flex items-center gap-2">
-              <IconTile icon={Scale} tone="blue" />
-              <p className="text-sm font-medium text-navy-700">Margin Departemen</p>
-            </div>
-            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">
-              {totals.departmentalMarginPct === null ? "—" : formatPct(totals.departmentalMarginPct)}
-            </p>
-            <p className="mt-1 text-xs text-navy-600">dari Revenue Departemen</p>
-          </SkeuoCard>
-        </button>
-
         <button type="button" onClick={() => onScopeChange("gop")} className="cursor-pointer text-left">
           <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "gop" && "ring-1 ring-navy-300")}>
             <div className="flex items-center gap-2">
@@ -1887,23 +1941,62 @@ function PnlProfitTab({
             <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
               {formatRpShort(totals.gop)}
             </p>
-            <p className="mt-1 text-xs text-navy-600">
-              Setelah Overhead {formatRpShort(totals.undistributedCost)}
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.gop, previous?.gop)} />
+            </div>
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
+              Revenue {formatRpShort(totals.operatingRevenue)} − Cost Ops {formatRpShort(totals.totalOperatingCost)}
             </p>
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onJump("cost", "non_operating")} className="cursor-pointer text-left">
-          <SkeuoCard className="h-full transition-shadow hover:shadow-md">
+        <button type="button" onClick={() => onScopeChange("net_profit")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "net_profit" && "ring-1 ring-navy-300")}>
             <div className="flex items-center gap-2">
-              <IconTile icon={Layers} tone="muted" />
+              <IconTile icon={Layers} tone={totals.netProfit >= 0 ? "green" : "red"} />
               <p className="text-sm font-medium text-navy-700">Laba / Rugi Bersih</p>
             </div>
             <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
               {formatRpShort(totals.netProfit)}
             </p>
-            <p className="mt-1 text-xs text-navy-600">
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.netProfit, previous?.netProfit)} />
+            </div>
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
               GOP {formatRpShort(totals.gop)} − Non-Op {formatRpShort(totals.nonOperatingCost)}
+            </p>
+          </SkeuoCard>
+        </button>
+
+        <button type="button" onClick={() => onScopeChange("gop")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "gop" && "ring-1 ring-navy-300")}>
+            <div className="flex items-center gap-2">
+              <IconTile icon={Scale} tone="blue" />
+              <p className="text-sm font-medium text-navy-700">Margin GOP</p>
+            </div>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">
+              {totals.gopMarginPct === null ? "—" : formatPct(totals.gopMarginPct)}
+            </p>
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
+              dari Operating Revenue · Margin Bersih {totals.netMarginPct === null ? "—" : formatPct(totals.netMarginPct)}
+            </p>
+          </SkeuoCard>
+        </button>
+
+        <button type="button" onClick={() => onScopeChange("dept_profit")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "dept_profit" && "ring-1 ring-navy-300")}>
+            <div className="flex items-center gap-2">
+              <IconTile icon={TrendingUp} tone={totals.departmentalProfit >= 0 ? "green" : "red"} />
+              <p className="text-sm font-medium text-navy-700">Profit 3 Divisi (Sebelum Overhead)</p>
+            </div>
+            <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.departmentalProfit >= 0 ? "text-naik" : "text-turun")}>
+              {formatRpShort(totals.departmentalProfit)}
+            </p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.departmentalProfit, previous?.departmentalProfit)} />
+            </div>
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
+              Rev Dept {formatRpShort(totals.departmentalRevenue)} − Cost Dept {formatRpShort(totals.totalDeptCost)}
             </p>
           </SkeuoCard>
         </button>
@@ -1921,8 +2014,9 @@ function PnlProfitTab({
           <div className="skeuo-inset flex flex-wrap gap-1 p-1">
             {(
               [
-                { id: "dept_profit", label: "Profit Departemen" },
                 { id: "gop", label: "GOP Resor" },
+                { id: "net_profit", label: "Laba / Rugi Bersih" },
+                { id: "dept_profit", label: "Profit 3 Divisi" },
                 { id: "room", label: "Room" },
                 { id: "fnb", label: "F&B" },
                 { id: "others", label: "Others" },
@@ -1953,8 +2047,6 @@ function PnlProfitTab({
           />
         </div>
       </SkeuoCard>
-
-      <PnlWaterfallCard pnl={pnl} basis={basis} onJump={onJump} />
 
       <SkeuoCard className="p-5">
         <h2 className="text-lg font-semibold text-navy-900">Matriks Profit per Divisi dan Outlet</h2>
@@ -2040,6 +2132,8 @@ function PnlCostTab({
 
   const pickMonthlyCost = (m: ExecutivePnlMonthlyPoint): number => {
     if (costScope === "all") return m.totalDeptCost + m.undistributedCost;
+    if (costScope === "cogs") return m.cogs;
+    if (costScope === "dept_opex") return m.deptOpex;
     if (costScope === "undistributed") return m.undistributedCost;
     if (costScope === "non_operating") return m.nonOperatingCost;
     return m.byDivision[costScope]?.cost ?? 0;
@@ -2070,9 +2164,13 @@ function PnlCostTab({
 
   const filteredRows = useMemo(
     () =>
-      pnl.costBreakdownRows.filter((r) =>
-        costScope === "all" ? r.divisionId !== "non_operating" : r.divisionId === costScope,
-      ),
+      pnl.costBreakdownRows.filter((r) => {
+        if (costScope === "all") return r.divisionId !== "non_operating";
+        if (costScope === "cogs") return r.category === "COGS / HPP";
+        if (costScope === "dept_opex") return r.category === "Biaya Operasional";
+        if (costScope === "undistributed") return r.category === "Overhead Resor";
+        return r.divisionId === costScope;
+      }),
     [pnl.costBreakdownRows, costScope],
   );
 
@@ -2094,23 +2192,35 @@ function PnlCostTab({
             <div className="mt-1">
               <DeltaBadge pct={pctChange(totals.totalOperatingCost, previous?.totalOperatingCost)} invertColor />
             </div>
+            {Math.abs(totals.nonOperatingCost) >= 1 && (
+              <p className="mt-1 text-xs tabular-nums text-navy-600">
+                + Non-Op &amp; Depr {formatRpShort(totals.nonOperatingCost)} (Total biaya GL:{" "}
+                {formatRpShort(round2(totals.totalOperatingCost + totals.nonOperatingCost))})
+              </p>
+            )}
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onCostScopeChange("fnb")} className="cursor-pointer text-left">
-          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "fnb" && "ring-1 ring-navy-300")}>
+        <button type="button" onClick={() => onCostScopeChange("cogs")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "cogs" && "ring-1 ring-navy-300")}>
             <p className="text-sm font-medium text-navy-700">COGS / HPP</p>
             <p className="mt-2 text-2xl font-semibold tabular-nums text-turun">{formatRpShort(totals.cogs)}</p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.cogs, previous?.cogs)} invertColor />
+            </div>
             <p className="mt-1 text-xs text-navy-600">
               {totals.operatingRevenue > 0 ? formatPct((totals.cogs / totals.operatingRevenue) * 100) : "—"} dari Revenue
             </p>
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onCostScopeChange("all")} className="cursor-pointer text-left">
-          <SkeuoCard className="h-full transition-shadow hover:shadow-md">
+        <button type="button" onClick={() => onCostScopeChange("dept_opex")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "dept_opex" && "ring-1 ring-navy-300")}>
             <p className="text-sm font-medium text-navy-700">Biaya Operasional Dept</p>
             <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.deptOpex)}</p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.deptOpex, previous?.deptOpex)} invertColor />
+            </div>
             <p className="mt-1 text-xs text-navy-600">Room/HK, F&amp;B/Bar, Spa, Others</p>
           </SkeuoCard>
         </button>
@@ -2119,6 +2229,9 @@ function PnlCostTab({
           <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "undistributed" && "ring-1 ring-navy-300")}>
             <p className="text-sm font-medium text-navy-700">Overhead Resor</p>
             <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.undistributedCost)}</p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(totals.undistributedCost, previous?.undistributedCost)} invertColor />
+            </div>
             <p className="mt-1 text-xs text-navy-600">A&amp;G, HRD, S&amp;M, Engineering</p>
           </SkeuoCard>
         </button>
@@ -2137,6 +2250,8 @@ function PnlCostTab({
             {(
               [
                 { id: "all", label: "Semua Operasional" },
+                { id: "cogs", label: "COGS / HPP" },
+                { id: "dept_opex", label: "Ops Dept" },
                 { id: "room", label: "Room" },
                 { id: "fnb", label: "F&B" },
                 { id: "others", label: "Others" },

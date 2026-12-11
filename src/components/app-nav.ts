@@ -1,7 +1,6 @@
 // Items of the left rail and the switch that adds Knowledge Graph. Plain module (no "use client"), so the server layout
 // and Pengaturan can read the cookie name while the rail itself stays a client component.
 import { FileSpreadsheet, FileText, LayoutDashboard, Megaphone, Network, Settings, Wrench, type LucideIcon } from "lucide-react";
-import { PASSWORD_SETTINGS_HREF } from "@/lib/auth/capabilities";
 import { NEW_WORK_ORDER_HREF } from "@/lib/engineering/model";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; adminOnly?: boolean; woRequest?: boolean };
@@ -16,7 +15,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { href: NEW_WORK_ORDER_HREF, label: "Buat WO", icon: Wrench, woRequest: true },
   { href: "/laporan-resort", label: "Laporan Resort", icon: FileText },
   { href: "/marketing", label: "Marketing", icon: Megaphone },
-  { href: "/pengaturan", label: "Pengaturan", icon: Settings, adminOnly: true },
+  { href: "/pengaturan", label: "Pengaturan", icon: Settings },
   // Owner, 27 Nov 2026: only when "Tampilkan Knowledge Graph" is on in Pengaturan, right under Pengaturan.
   { href: KNOWLEDGE_GRAPH_HREF, label: "Knowledge Graph", icon: Network },
 ];
@@ -29,37 +28,35 @@ export const knowledgeGraphNavShown = (value: string | undefined): boolean => va
 
 /**
  * "Buat WO" stays hidden unless the caller says the account may request one (fail-closed for read-only accounts).
- * Pengaturan opens the full admin page for admins; every other signed-in account gets the same rail item pointing
- * straight at "Ganti kata sandi" (owner, 11 Dec 2026). Accounts without a store (Marketing) have no Daily Inventory.
+ * Pengaturan is on every rail: admins get the full page, every other account only its own password change there
+ * (owner, 11 Dec 2026). Accounts without a store (Marketing) have no Daily Inventory.
  */
 export function visibleNavItems({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  dashboardOnly = false,
   canRequestWo = false,
   canOpenDailyInventory = true,
-  canChangePassword = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  dashboardOnly?: boolean;
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
-  canChangePassword?: boolean;
 }): NavItem[] {
-  const settings = (item: NavItem): NavItem[] => {
-    if (isAdmin) return [item];
-    return canChangePassword ? [{ ...item, href: PASSWORD_SETTINGS_HREF }] : [];
+  if (dashboardOnly) {
+    return NAV_ITEMS.filter((item) => item.href === "/" || item.href === "/pengaturan");
+  }
+  const keep = (item: NavItem): boolean => {
+    if (item.woRequest && !canRequestWo) return false;
+    if (item.href === "/data-sheets" && !canOpenDailyInventory) return false;
+    if (item.adminOnly && !isAdmin) return false;
+    if (dataSheetsOnly) return item.href === "/data-sheets" || Boolean(item.woRequest) || item.href === "/pengaturan";
+    return item.href !== KNOWLEDGE_GRAPH_HREF || showKnowledgeGraph;
   };
-  const keep = (item: NavItem): NavItem[] => {
-    if (item.woRequest && !canRequestWo) return [];
-    if (item.href === "/data-sheets" && !canOpenDailyInventory) return [];
-    if (item.adminOnly) return settings(item);
-    if (dataSheetsOnly) return item.href === "/data-sheets" || item.woRequest ? [item] : [];
-    if (item.href === KNOWLEDGE_GRAPH_HREF && !showKnowledgeGraph) return [];
-    return [item];
-  };
-  return NAV_ITEMS.flatMap(keep);
+  return NAV_ITEMS.filter(keep);
 }
 
 /** Rail highlight: WO request pages light up "Buat WO"; other WO/RAB pages belong to Daily Inventory's Engineering tab. */

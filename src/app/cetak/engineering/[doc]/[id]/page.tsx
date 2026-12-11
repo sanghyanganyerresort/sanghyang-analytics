@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth/role";
-import { bappPayment, departmentLabel, formatTanggal, isoDateWib, lineTotal, terbilang } from "@/lib/engineering/model";
+import { bappPayment, departmentLabel, formatTanggal, isJobPrintable, isoDateWib, lineTotal, terbilang } from "@/lib/engineering/model";
 import { getEngAccess, getJobDetail, type EngJobDetail, type EngSpk } from "@/lib/engineering/queries";
 import { PrintToolbar } from "./print-toolbar";
 
@@ -60,7 +60,7 @@ export default async function PrintEngineeringDoc({
   let title: string;
   switch (doc as Doc) {
     case "wo":
-      if (detail.job.kind !== "wo") notFound();
+      if (detail.job.kind !== "wo" || !isJobPrintable(detail.job)) notFound();
       title = `Work Order ${detail.job.number}`;
       body = <WoSheet d={detail} />;
       break;

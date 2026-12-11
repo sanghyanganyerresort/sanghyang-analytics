@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { setEngUserAccess, type EngActionResult } from "@/lib/actions/engineering";
-import { formatDisplayUsername, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { formatDisplayUsername, isDashboardOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import type { EngAccessRow } from "@/lib/engineering/queries";
 
 type Flags = { canCreateWo: boolean; canEngineer: boolean; canView: boolean };
@@ -12,11 +12,12 @@ const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
   // daftar semua WO (hak lihat), bukan hak membuat WO.
   { key: "canCreateWo", label: "Lihat semua WO", hint: "Semua akun kecuali GM, Direksi, dan akun khusus Marketing sudah bisa membuat WO" },
   { key: "canEngineer", label: "Engineering", hint: "Terima WO, pakai stok, MR, RAB, SPK, BAPP" },
-  { key: "canView", label: "Lihat progres", hint: "Misalnya GM dan direksi" },
+  { key: "canView", label: "Lihat progres", hint: "Misalnya GM" },
 ];
 
 function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
   const displayName = formatDisplayUsername(username);
+  const isDashboardOnly = isDashboardOnlyUser(username);
   const isReadOnly = isReadOnlyUser(username);
   const effectiveAdmin = isAdmin && !isReadOnly;
   const effective = (f: Flags): Flags => ({ ...f, canView: effectiveAdmin || f.canView || f.canCreateWo || f.canEngineer });
@@ -37,7 +38,9 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
     <tr className="border-b border-slate-100 last:border-0">
       <td className="px-3 py-2.5 font-medium text-slate-900">
         {displayName}
-        {isReadOnly ? (
+        {isDashboardOnly ? (
+          <span className="ml-2 text-sm font-normal text-slate-500">Khusus Dashboard</span>
+        ) : isReadOnly ? (
           <span className="ml-2 text-sm font-normal text-slate-500">Read-only (Lihat progres)</span>
         ) : effectiveAdmin ? (
           <span className="ml-2 text-sm font-normal text-slate-500">(admin, selalu bisa melihat)</span>
@@ -46,18 +49,24 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
       {COLUMNS.map((c) => {
         const implied = !isReadOnly && c.key === "canView" && viewImplied;
         const lockedWrite = isReadOnly && (c.key === "canCreateWo" || c.key === "canEngineer");
-        const lockedReadOnlyView = isReadOnly && c.key === "canView";
+        const lockedReadOnlyView = isReadOnly && !isDashboardOnly && c.key === "canView";
         // Admins always see progress, but Engineering steps follow these boxes like any account (owner, 7 Dec 2026).
         const adminView = effectiveAdmin && c.key === "canView";
-        const checked = isReadOnly ? c.key === "canView" : adminView || currentEffective[c.key];
-        const disabled = isReadOnly || adminView || pending || implied;
-        const title = lockedWrite
-          ? "Akun read-only tidak dapat diberi hak tulis"
-          : lockedReadOnlyView
-            ? "Otomatis aktif untuk akun read-only"
-            : implied
-              ? "Otomatis aktif karena akun bisa melihat semua WO atau punya hak Engineering"
-              : undefined;
+        const checked = isDashboardOnly
+          ? false
+          : isReadOnly
+            ? c.key === "canView"
+            : adminView || currentEffective[c.key];
+        const disabled = isDashboardOnly || isReadOnly || adminView || pending || implied;
+        const title = isDashboardOnly
+          ? "Akun khusus Dashboard tidak memiliki akses Engineering"
+          : lockedWrite
+            ? "Akun read-only tidak dapat diberi hak tulis"
+            : lockedReadOnlyView
+              ? "Otomatis aktif untuk akun read-only"
+              : implied
+                ? "Otomatis aktif karena akun bisa melihat semua WO atau punya hak Engineering"
+                : undefined;
         return (
           <td key={c.key} className="px-3 py-2.5 text-center">
             <input

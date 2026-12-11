@@ -129,9 +129,9 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     expect((await getEngAccess({ username: "awi", role: "staff", propertyId: null })).canCreateWo).toBe(false);
   });
 
-  it("mengunci gm, owner, dan direksi sebagai baca-saja (canView=true, canCreateWo=false, canEngineer=false) meski role admin atau tabel terubah", async () => {
+  it("mengunci gm sebagai baca-saja (canView=true saja) dan memblokir penuh Direksi (owner/direksi: canView=false) meski role admin atau tabel terubah", async () => {
     state.row = { can_create_wo: true, can_engineer: true, can_view: true };
-    for (const username of ["gm", "owner", "direksi", " GM "]) {
+    for (const username of ["gm", " GM "]) {
       expect(await getEngAccess({ username, role: "admin", propertyId: PROP }), username).toEqual({
         schemaReady: true,
         isAdmin: false,
@@ -140,6 +140,18 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
         canView: true,
       });
     }
+
+    state.tables = [];
+    for (const username of ["owner", "direksi", " Owner "]) {
+      expect(await getEngAccess({ username, role: "admin", propertyId: PROP }), username).toEqual({
+        schemaReady: true,
+        isAdmin: false,
+        canCreateWo: false,
+        canEngineer: false,
+        canView: false,
+      });
+    }
+    expect(state.tables).toHaveLength(0);
   });
 
   it("mengembalikan schemaReady=false saat migrasi 0098 belum terpasang dan melempar galat nyata bila query DB gagal", async () => {

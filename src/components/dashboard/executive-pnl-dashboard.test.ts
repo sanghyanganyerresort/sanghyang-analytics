@@ -86,10 +86,13 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
     expect(html).toContain("Watersport");
     expect(html).toContain("Sport, Recreation &amp; Souvenir");
     expect(html).toContain("Laundry &amp; Lainnya");
-    // Toggle 1-klik Operasional Live vs Buku Besar VHP (GL) & Jembatan Rekonsiliasi hadir pada bulan terbuka
+    // Toggle 1-klik Operasional Live vs Buku Besar VHP (GL) & catatan rekonsiliasi provisi hadir pada bulan terbuka
     expect(html).toContain("Operasional Live");
     expect(html).toContain("Buku Besar VHP (GL)");
     expect(html).toContain("Rekonsiliasi ke Buku Besar VHP (GL Aktual Pra-Tutup Buku)");
+    // Bagian Jembatan P&L Resor (Standar GL VHP) telah dihapus
+    expect(html).not.toContain("Jembatan P&amp;L Resor (Standar GL VHP)");
+    expect(html).not.toContain("Jembatan P&L Resor (Standar GL VHP)");
   });
 
   it("menampilkan lencana 'Jurnal GL VHP' (bukan 'Live harian') ketika periode berstatus gl_with_inv", () => {
@@ -230,6 +233,9 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
 
     const subAll = formatRevenueOutletSubtitle(pnl, "all", 11);
     expect(subAll).toContain("Subtotal 11 outlet");
+    expect(subAll).toContain("Other Income");
+    expect(subAll).toContain("Total Operating Revenue");
+    expect(subAll).toContain("grafik bulanan");
     const subFnb = formatRevenueOutletSubtitle(pnl, "fnb", 6);
     expect(subFnb).not.toContain("Subtotal 11 outlet");
     expect(subFnb).toContain("6 outlet");
@@ -382,13 +388,175 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
     expect(singleSliceHtml).toContain("<circle ");
     expect(singleSliceHtml).not.toContain("NaN");
 
-    // Verifikasi seluruh kartu KPI di Profit & Cost dapat diklik (Margin Departemen, COGS / HPP, Biaya Operasional Dept)
+    // Verifikasi penyelarasan level Operasional Resor, penghapusan PnlWaterfallCard, serta aksi klik KPI Profit & Cost yang akurat
     const dashSrc = readFileSync(
       resolve(process.cwd(), "src/components/dashboard/executive-pnl-dashboard.tsx"),
       "utf8",
     );
-    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onScopeChange\("dept_profit"\)\}[\s\S]{0,400}Margin Departemen/);
-    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onCostScopeChange\("fnb"\)\}[\s\S]{0,400}COGS \/ HPP/);
-    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onCostScopeChange\("all"\)\}[\s\S]{0,400}Biaya Operasional Dept/);
+    expect(dashSrc).not.toContain("PnlWaterfallCard");
+    expect(dashSrc).not.toContain("Jembatan P&L Resor (Standar GL VHP)");
+    expect(dashSrc).toContain('useState<ProfitScopeId>("gop")');
+    expect(dashSrc).toContain('"net_profit"');
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onScopeChange\("gop"\)\}[\s\S]{0,450}Margin GOP/);
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onScopeChange\("net_profit"\)\}[\s\S]{0,450}Laba \/ Rugi Bersih/);
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onScopeChange\("dept_profit"\)\}[\s\S]{0,450}Profit 3 Divisi/);
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onCostScopeChange\("cogs"\)\}[\s\S]{0,450}COGS \/ HPP/);
+    expect(dashSrc).toMatch(/onClick=\{\(\)\s*=>\s*onCostScopeChange\("dept_opex"\)\}[\s\S]{0,450}Biaya Operasional Dept/);
+    // Filter Overhead Resor pada Tab Cost wajib menyaring kategori "Overhead Resor" saja (tidak menyertakan other_unallocated_cogs berkategori "COGS / HPP")
+    expect(dashSrc).toContain('if (costScope === "undistributed") return r.category === "Overhead Resor";');
+  });
+
+  it("menyelaraskan 4 tab pada level Operasional Resor (Hero self-reconciling, KPI GOP merah saat rugi, dan irisan ke-4 Other Income di Pie Chart)", () => {
+    // Reproduksi kasus nyata Nov 2026: Revenue 954,6 jt vs Cost Ops 988,2 jt -> GOP -33,6 jt (merah), padahal Profit 3 Divisi +287,6 jt!
+    const novDeficitPnl = buildExecutivePnl({
+      start: "2026-11-01",
+      end: "2026-11-30",
+      prevStart: "2026-10-01",
+      prevEnd: "2026-10-31",
+      pnlEntries: [
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 270_653_720 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 21, dept_name: "REST", fs_type: 7, fibukonto: "41021001", account_name: "F&B", outlet_hint: null, amount: 521_792_933 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 26, dept_name: "SPA", fs_type: 7, fibukonto: "41726502", account_name: "Spa", outlet_hint: null, amount: 39_269_753 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 5, dept_no: 80, dept_name: "OTHER", fs_type: 7, fibukonto: "46090099", account_name: "Other Income", outlet_hint: null, amount: 122_855_352 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 0, dept_no: 21, dept_name: "REST", fs_type: 8, fibukonto: "51021001", account_name: "COGS", outlet_hint: null, amount: 213_259_967 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 5, dept_no: 40, dept_name: "HK", fs_type: 9, fibukonto: "61140001", account_name: "Dept Opex", outlet_hint: null, amount: 330_856_439 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 5, dept_no: 65, dept_name: "A&G", fs_type: 9, fibukonto: "70165001", account_name: "Overhead", outlet_hint: null, amount: 444_100_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 5, dept_no: 80, dept_name: "OTHER", fs_type: 10, fibukonto: "80080005", account_name: "Interest", outlet_hint: null, amount: 55_286_800 },
+      ],
+      monthStatuses: [
+        {
+          period_month: "2026-11",
+          status: "gl_with_inv",
+          has_close_month: false,
+          has_out_to_gl: true,
+          has_jv_inv: true,
+          has_rcv_to_gl: true,
+          has_payroll: true,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-11-30",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-11-30",
+        },
+      ],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    expect(novDeficitPnl.totals.departmentalProfit).toBeGreaterThan(0);
+    expect(novDeficitPnl.totals.gop).toBeLessThan(0);
+
+    const html = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl: novDeficitPnl,
+        subtitle: "Periode 1–30 Nov 2026",
+        headerActions: null,
+        filter: null,
+      }),
+    );
+
+    // Daftar vertikal Hero Ringkasan self-reconciling (lengkap dengan (+) Other Income, (-) Cost Departemen, Profit 3 Divisi, (-) Overhead Resor, GOP Resor, (-) Non-Op & Penyusutan, Laba / Rugi Bersih)
+    expect(html).toContain("Revenue Departemen");
+    expect(html).toContain("(+) Other Income");
+    expect(html).toContain("(-) Cost Departemen");
+    expect(html).toContain("Profit 3 Divisi");
+    expect(html).toContain("(-) Overhead Resor");
+    expect(html).toContain("GOP Resor (Profit Operasional)");
+    expect(html).toContain("(-) Non-Op &amp; Penyusutan");
+    expect(html).toContain("Laba / Rugi Bersih");
+    // 3 Kartu KPI cepat semuanya berada pada level Operasional Resor (bukan Profit Departemen hijau)
+    expect(html).toContain("Total Operating Revenue");
+    expect(html).toContain("Total Cost Operasional");
+    expect(html).toContain("Other Inc");
+    // Pie chart mode Revenue memuat irisan ke-4 Other Income
+    const pieRevHtml = renderToStaticMarkup(
+      createElement(PnlDivisionPieChart, {
+        divisions: novDeficitPnl.divisions,
+        otherIncome: novDeficitPnl.totals.otherIncome,
+        undistributedCost: novDeficitPnl.totals.undistributedCost,
+        defaultMode: "revenue",
+      }),
+    );
+    expect(pieRevHtml).toContain("Other Income");
+    expect(pieRevHtml).toContain("Buka tab Revenue Other Income");
+    expect(pieRevHtml).not.toContain("NaN");
+
+    // Verifikasi render nyata Tab Revenue, Tab Profit (default scope GOP), dan Tab Cost
+    const revenueTabHtml = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl: novDeficitPnl,
+        subtitle: "Periode 1–30 Nov 2026",
+        headerActions: null,
+        filter: null,
+        initialTab: "revenue",
+      }),
+    );
+    expect(revenueTabHtml).toContain("Subtotal 11 Outlet (Rev Dept)");
+    expect(revenueTabHtml).toContain("(+) Other Income (Akun 46090099)");
+    expect(revenueTabHtml).toContain("Total Operating Revenue (Cocok Grafik Bulanan)");
+
+    const profitTabHtml = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl: novDeficitPnl,
+        subtitle: "Periode 1–30 Nov 2026",
+        headerActions: null,
+        filter: null,
+        initialTab: "profit",
+      }),
+    );
+    expect(profitTabHtml).not.toContain("Jembatan P&amp;L Resor");
+    expect(profitTabHtml).toContain("GOP Resor");
+    expect(profitTabHtml).toContain("Laba / Rugi Bersih");
+    expect(profitTabHtml).toContain("Margin GOP");
+    expect(profitTabHtml).toContain("Profit 3 Divisi (Sebelum Overhead)");
+    // Urutan kartu KPI Tab Profit: GOP Resor -> Laba / Rugi Bersih -> Margin GOP -> Profit 3 Divisi
+    expect(profitTabHtml.indexOf("GOP Resor")).toBeLessThan(profitTabHtml.indexOf("Laba / Rugi Bersih"));
+    expect(profitTabHtml.indexOf("Laba / Rugi Bersih")).toBeLessThan(profitTabHtml.indexOf("Margin GOP"));
+    expect(profitTabHtml.indexOf("Margin GOP")).toBeLessThan(profitTabHtml.indexOf("Profit 3 Divisi (Sebelum Overhead)"));
+    // Baris detail aktif grafik Profit default (scope=gop) menampilkan Revenue − Cost Ops
+    expect(profitTabHtml).toContain("Cost Ops");
+
+    const costTabHtml = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl: novDeficitPnl,
+        subtitle: "Periode 1–30 Nov 2026",
+        headerActions: null,
+        filter: null,
+        initialTab: "cost",
+      }),
+    );
+    expect(costTabHtml).toContain("+ Non-Op &amp; Depr");
+    expect(costTabHtml).toContain("Total biaya GL:");
+    expect(costTabHtml).toContain(">COGS / HPP<");
+    expect(costTabHtml).toContain(">Ops Dept<");
+
+    // Kasus batas adversarial: periode kosong (revenue=0) & Other Income negatif tidak menghasilkan NaN atau Rp -0
+    const emptyPnl = buildExecutivePnl({
+      start: "2026-12-01",
+      end: "2026-12-01",
+      prevStart: "2026-11-01",
+      prevEnd: "2026-11-01",
+      pnlEntries: [
+        { period_month: "2026-12", entry_date: "2026-12-01", source_kind: "gl_journal", jtype: 5, dept_no: 80, dept_name: "OTHER", fs_type: 7, fibukonto: "46090099", account_name: "Reversal", outlet_hint: null, amount: -2_000_000 },
+      ],
+      monthStatuses: [],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+    expect(emptyPnl.totals.otherIncomeSharePct).toBeNull();
+    expect(emptyPnl.totals.netMarginPct).toBeNull();
+    const edgeHtml = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl: emptyPnl,
+        subtitle: "Periode 1 Des 2026",
+        headerActions: null,
+        filter: null,
+      }),
+    );
+    expect(edgeHtml).not.toContain("NaN");
+    expect(edgeHtml).not.toContain("Rp -0");
   });
 });

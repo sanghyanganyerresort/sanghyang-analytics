@@ -284,6 +284,7 @@ export function CheckCogsSection({
           }));
           if (!active) return;
           setError(null);
+          setSchemaReady(stockOnlyRes.ok ? stockOnlyRes.data.schemaReady : true);
           setStockDifferencesError(stockOnlyRes.ok ? null : stockOnlyRes.error.trim() || "Gagal memuat daftar selisih dengan VHP.");
           setStockDifferences(
             stockOnlyRes.ok && stockOnlyRes.data.schemaReady ? listVhpStockDifferences(stockOnlyRes.data.alerts) : [],
@@ -622,6 +623,12 @@ export function CheckCogsSection({
         {!loadedOnce && pending ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm font-medium text-slate-500">
             Memuat daftar selisih dengan VHP...
+          </div>
+        ) : stockDifferencesError ? (
+          stockDifferencesContent
+        ) : !schemaReady ? (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-950">
+            Tabel audit stok vs VHP belum terpasang di database.
           </div>
         ) : (
           stockDifferencesContent

@@ -16,10 +16,12 @@ export const getLoginUsernames = unstable_cache(
     const { data, error } = await createAdminClient().auth.admin.listUsers({ perPage: 1000 });
     if (error) throw error;
     const now = new Date();
-    return data.users
-      .filter((u) => u.email && isAppAccount(u.email) && !(u.banned_until && new Date(u.banned_until) > now))
-      .map((u) => emailToUsername(u.email!))
-      .sort((a, b) => a.localeCompare(b, "id-ID"));
+    const usernames = new Set(
+      data.users
+        .filter((u) => u.email && isAppAccount(u.email) && !(u.banned_until && new Date(u.banned_until) > now))
+        .map((u) => emailToUsername(u.email!)),
+    );
+    return [...usernames].sort((a, b) => a.localeCompare(b, "id-ID"));
   },
   ["login-usernames"],
   { tags: [LOGIN_USERS_TAG], revalidate: 300 }

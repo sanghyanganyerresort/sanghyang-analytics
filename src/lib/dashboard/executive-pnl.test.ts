@@ -112,12 +112,33 @@ describe("buildExecutivePnl", () => {
     // Dept Cost: Room (150M) + d'Bistro (20M) + dept23 (130M+120M=250M) + Kitchen (30M) + Spa (10M) = 460M
     expect(pnl.totals.totalDeptCost).toBe(460_000_000);
     expect(pnl.totals.departmentalProfit).toBe(270_000_000);
+    expect(pnl.totals.totalDepartmentalProfitUsali).toBe(370_000_000); // 830M - 460M = 270M + 100M
+    expect(pnl.totals.totalDepartmentalProfitUsali - pnl.totals.undistributedCost).toBe(pnl.totals.gop);
+    expect(pnl.totals.otherIncomeSharePct).toBeCloseTo((100_000_000 / 830_000_000) * 100, 2);
+    expect(pnl.totals.netMarginPct).toBeCloseTo((140_000_000 / 830_000_000) * 100, 2);
     expect(pnl.totals.grossProfit).toBe(830_000_000 - 150_000_000);
     expect(pnl.totals.undistributedCost).toBe(150_000_000);
     expect(pnl.totals.gop).toBe(220_000_000); // 830M - 460M - 150M = 220M (identik dengan formula VHP GL P&L Page 163)
     expect(pnl.totals.nonOperatingCost).toBe(80_000_000);
     expect(pnl.totals.netProfit).toBe(140_000_000);
     expect(pnl.hasProvisionalAdjustments).toBe(false);
+
+    // Porsi terhadap Operating Revenue vs Revenue Departemen
+    const roomDivOct = pnl.divisions.find((d) => d.id === "room")!;
+    const fnbDivOct = pnl.divisions.find((d) => d.id === "fnb")!;
+    const othersDivOct = pnl.divisions.find((d) => d.id === "others")!;
+    expect(roomDivOct.revenueSharePct).toBeCloseTo((250_000_000 / 730_000_000) * 100, 2);
+    expect(roomDivOct.operatingRevenueSharePct).toBeCloseTo((250_000_000 / 830_000_000) * 100, 2);
+    expect(
+      roomDivOct.operatingRevenueSharePct +
+        fnbDivOct.operatingRevenueSharePct +
+        othersDivOct.operatingRevenueSharePct +
+        (pnl.totals.otherIncomeSharePct ?? 0),
+    ).toBeCloseTo(100, 1);
+    expect(fnbDivOct.outlets.find((o) => o.id === "dragon_beach_club")!.operatingRevenueSharePct).toBeCloseTo(
+      (200_000_000 / 830_000_000) * 100,
+      2,
+    );
 
     // Check dept 23 revenue split exact & direct vs shared cost exact
     const fnb = pnl.divisions.find((d) => d.id === "fnb")!;
@@ -608,10 +629,98 @@ describe("buildExecutivePnl", () => {
     expect(pnl.totals.gop).toBe(480_000_000);
     expect(pnl.totals.nonOperatingCost).toBe(30_000_000);
     expect(pnl.totals.netProfit).toBe(450_000_000);
+    expect(pnl.totals.operatingRevenue - pnl.totals.totalOperatingCost).toBe(pnl.totals.gop);
+    expect(pnl.totals.gop - pnl.totals.nonOperatingCost).toBe(pnl.totals.netProfit);
+    // Prinsip matching: HPP dept=80 (59990001) tidak boleh mengurangi margin divisi Others (Spa/Watersport/S&R/Laundry)
+    const othersDiv = pnl.divisions.find((d) => d.id === "others")!;
+    expect(othersDiv.totalCost).toBe(0);
+    expect(othersDiv.profit).toBe(0);
+    expect(othersDiv.marginPct).toBeNull();
+    const otherCogsRow = pnl.costBreakdownRows.find((r) => r.id === "other_unallocated_cogs");
+    expect(otherCogsRow).toBeDefined();
+    expect(otherCogsRow?.division).toBe("Umum / Lainnya");
+    expect(otherCogsRow?.category).toBe("COGS / HPP");
+    expect(otherCogsRow?.amount).toBe(12_000_000);
     const opRowsSum = pnl.costBreakdownRows
       .filter((r) => r.divisionId !== "non_operating")
       .reduce((s, r) => s + r.amount, 0);
     expect(opRowsSum).toBe(pnl.totals.totalOperatingCost);
+  });
+
+  it("menghormati fs_type=8 pada dept 20, 30, 65, 70, 73, 74 agar tetap masuk COGS dan melengkapi metrik previous (MoM)", () => {
+    const entries: PnlEntryRow[] = [
+      // Periode lalu (Sep 2026) untuk verifikasi field previous baru
+      { period_month: "2026-09", entry_date: "2026-09-30", source_kind: "closed_gl", jtype: -1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 400_000_000 },
+      { period_month: "2026-09", entry_date: "2026-09-30", source_kind: "closed_gl", jtype: -1, dept_no: 80, dept_name: "OTHER", fs_type: 7, fibukonto: "46090099", account_name: "Other Income", outlet_hint: null, amount: 50_000_000 },
+      { period_month: "2026-09", entry_date: "2026-09-30", source_kind: "closed_gl", jtype: -1, dept_no: 21, dept_name: "FL", fs_type: 8, fibukonto: "51021001", account_name: "Food COGS", outlet_hint: null, amount: 80_000_000 },
+      { period_month: "2026-09", entry_date: "2026-09-30", source_kind: "closed_gl", jtype: -1, dept_no: 40, dept_name: "HK", fs_type: 9, fibukonto: "61140001", account_name: "HK Salaries", outlet_hint: null, amount: 120_000_000 },
+      { period_month: "2026-09", entry_date: "2026-09-30", source_kind: "closed_gl", jtype: -1, dept_no: 65, dept_name: "A&G", fs_type: 9, fibukonto: "70165001", account_name: "A&G", outlet_hint: null, amount: 100_000_000 },
+      { period_month: "2026-09", entry_date: "2026-09-30", source_kind: "closed_gl", jtype: -1, dept_no: 0, dept_name: "NONE", fs_type: 10, fibukonto: "80180001", account_name: "Depr", outlet_hint: null, amount: 40_000_000 },
+      // Periode berjalan (Okt 2026) dengan fs=8 di dept 20, 30, 65, 70, 73, 74
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 21, dept_name: "FL", fs_type: 7, fibukonto: "41021001", account_name: "FL Food", outlet_hint: null, amount: 300_000_000 },
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 20, dept_name: "F&B SERVICE", fs_type: 8, fibukonto: "50020001", account_name: "Service COGS", outlet_hint: null, amount: 5_000_000 },
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 30, dept_name: "F&B KITCHEN", fs_type: 8, fibukonto: "50030001", account_name: "Kitchen COGS", outlet_hint: null, amount: 15_000_000 },
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 65, dept_name: "A&G", fs_type: 8, fibukonto: "50065001", account_name: "A&G COGS", outlet_hint: null, amount: 2_000_000 },
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 70, dept_name: "HRD", fs_type: 8, fibukonto: "50070001", account_name: "HRD COGS", outlet_hint: null, amount: 3_000_000 },
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 73, dept_name: "S&M", fs_type: 8, fibukonto: "50073001", account_name: "S&M COGS", outlet_hint: null, amount: 4_000_000 },
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 74, dept_name: "ENG", fs_type: 8, fibukonto: "50074001", account_name: "ENG COGS", outlet_hint: null, amount: 6_000_000 },
+      // OpEx & Overhead normal (fs=9)
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 30, dept_name: "F&B KITCHEN", fs_type: 9, fibukonto: "62130001", account_name: "Kitchen Salaries", outlet_hint: null, amount: 25_000_000 },
+      { period_month: "2026-10", entry_date: "2026-10-31", source_kind: "closed_gl", jtype: -1, dept_no: 65, dept_name: "A&G", fs_type: 9, fibukonto: "70165001", account_name: "A&G Salaries", outlet_hint: null, amount: 40_000_000 },
+    ];
+
+    const sepClosedStatus: PnlMonthStatusRow = {
+      ...closedOctStatus,
+      period_month: "2026-09",
+      data_through: "2026-09-30",
+    };
+
+    const pnl = buildExecutivePnl({
+      start: "2026-10-01",
+      end: "2026-10-31",
+      prevStart: "2026-09-01",
+      prevEnd: "2026-09-30",
+      pnlEntries: entries,
+      monthStatuses: [sepClosedStatus, closedOctStatus],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    // Semua fs=8 (5M + 15M + 2M + 3M + 4M + 6M = 35M) wajib masuk COGS, tidak bocor ke deptOpex/undistributed
+    expect(pnl.totals.cogs).toBe(35_000_000);
+    expect(pnl.totals.deptOpex).toBe(25_000_000);
+    expect(pnl.totals.undistributedCost).toBe(40_000_000);
+    expect(pnl.totals.totalOperatingCost).toBe(100_000_000);
+    expect(pnl.totals.gop).toBe(200_000_000);
+    expect(pnl.totals.totalDepartmentalProfitUsali).toBe(240_000_000);
+    expect(pnl.totals.totalDepartmentalProfitUsali - pnl.totals.undistributedCost).toBe(pnl.totals.gop);
+    expect(pnl.totals.operatingRevenue - pnl.totals.totalOperatingCost).toBe(pnl.totals.gop);
+
+    // Dept 20 & 30 fs=8 masuk ke sharedCost divisi F&B (total F&B cost = 5M + 15M + 25M = 45M), Others tetap Rp 0
+    const fnb = pnl.divisions.find((d) => d.id === "fnb")!;
+    const others = pnl.divisions.find((d) => d.id === "others")!;
+    expect(fnb.totalCost).toBe(45_000_000);
+    expect(others.totalCost).toBe(0);
+
+    // Cost breakdown rows per kategori tie-out 100% Rp 0
+    const cogsRowsSum = pnl.costBreakdownRows.filter((r) => r.category === "COGS / HPP").reduce((s, r) => s + r.amount, 0);
+    const opexRowsSum = pnl.costBreakdownRows.filter((r) => r.category === "Biaya Operasional").reduce((s, r) => s + r.amount, 0);
+    const ohRowsSum = pnl.costBreakdownRows.filter((r) => r.category === "Overhead Resor").reduce((s, r) => s + r.amount, 0);
+    expect(cogsRowsSum).toBe(pnl.totals.cogs);
+    expect(opexRowsSum).toBe(pnl.totals.deptOpex);
+    expect(ohRowsSum).toBe(pnl.totals.undistributedCost);
+
+    // Previous summary (Sep 2026) memuat netProfit, otherIncome, nonOperatingCost, cogs, deptOpex, undistributedCost
+    expect(pnl.previous).not.toBeNull();
+    expect(pnl.previous!.otherIncome).toBe(50_000_000);
+    expect(pnl.previous!.cogs).toBe(80_000_000);
+    expect(pnl.previous!.deptOpex).toBe(120_000_000);
+    expect(pnl.previous!.undistributedCost).toBe(100_000_000);
+    expect(pnl.previous!.gop).toBe(150_000_000);
+    expect(pnl.previous!.nonOperatingCost).toBe(40_000_000);
+    expect(pnl.previous!.netProfit).toBe(110_000_000);
   });
 
   it("memberi catatan jujur untuk rentang parsial sebelum akhir bulan pada bulan berstatus gl_with_inv (tidak mengklaim OUT To GL & JV-INV tercakup)", () => {

@@ -49,9 +49,14 @@ describe("KnowledgeGraphPage akses lintas seluruh username", () => {
     };
   });
 
-  it("mengalihkan akun khusus Data Sheets (devita) ke /data-sheets", async () => {
+  it("mengalihkan akun khusus Data Sheets (devita) ke /data-sheets dan Direksi (owner/direksi) ke /", async () => {
     state.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
     await expect(KnowledgeGraphPage()).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
+
+    for (const username of ["owner", "direksi"]) {
+      state.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
+      await expect(KnowledgeGraphPage(), username).rejects.toThrow("NEXT_REDIRECT:/");
+    }
   });
 
   it("menampilkan penolakan saat marketingAccess menolak", async () => {
@@ -77,8 +82,7 @@ describe("KnowledgeGraphPage akses lintas seluruh username", () => {
       { username: "awi", role: "admin", expectedRestricted: true, expectedSettings: false },
       { username: "staf_baru", role: "admin", expectedRestricted: false, expectedSettings: true },
       { username: "gm", role: "staff", expectedRestricted: true, expectedSettings: false },
-      { username: "owner", role: "admin", expectedRestricted: true, expectedSettings: false },
-      { username: "direksi", role: "staff", expectedRestricted: true, expectedSettings: false },
+      // owner dan direksi (khusus Dashboard) dialihkan ke / di atas; awi dan trian (all-in) membuka tab Marketing terbatas.
       { username: "awi", role: "staff", expectedRestricted: true, expectedSettings: false },
       { username: "trian", role: "staff", expectedRestricted: true, expectedSettings: false },
       { username: "staf_baru", role: "staff", expectedRestricted: false, expectedSettings: false },

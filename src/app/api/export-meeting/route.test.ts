@@ -152,4 +152,47 @@ describe("GET /api/export-meeting", () => {
       expect(itemsSheet?.rows[0]).toEqual(["001100005", "Ayam Fillet", "Kg", 12.5, 606_250]);
     }
   });
+
+  it("menolak akun Direksi (owner/direksi) dan devita dengan 403 no-store, serta mengizinkan gm (200)", async () => {
+    authState.meetingData = {
+      meeting: {
+        title: "Minggu 1",
+        meeting_date: "2026-11-23",
+        period_start: "2026-11-16",
+        period_end: "2026-11-22",
+        total_revenue: 1000,
+        total_purchase: 500,
+        total_inventory: 200,
+        purchase_to_revenue_pct: 50,
+        inventory_to_revenue_ratio: 0.2,
+      },
+      outlets: [],
+      suppliers: [],
+      purchaseItems: [],
+      inventoryItems: [],
+    };
+
+    for (const denied of ["owner", "direksi", "devita"]) {
+      authState.user = {
+        id: `u-${denied}`,
+        role: "staff",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang",
+        username: denied,
+      };
+      const res = await GET(new NextRequest("http://localhost:3001/api/export-meeting"));
+      expect(res.status, denied).toBe(403);
+      expect(res.headers.get("cache-control"), denied).toBe("no-store");
+    }
+
+    authState.user = {
+      id: "u-gm",
+      role: "viewer",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang",
+      username: "gm",
+    };
+    const gmRes = await GET(new NextRequest("http://localhost:3001/api/export-meeting"));
+    expect(gmRes.status).toBe(200);
+  });
 });

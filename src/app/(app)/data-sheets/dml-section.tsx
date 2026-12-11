@@ -84,8 +84,8 @@ export function DmlSection({
   const hasMr = selected?.outlets.some((o) => o.outlet === "MR") ?? false;
   const selectedUpdated = selected ? (webMeta?.sheetUpdatedAt[selected.sheet_name] ?? null) : null;
 
-  const canEditWebSheet = isWebSheet && !readOnly;
-  const activeTab: "input" | "ringkasan" | "daftar" = canEditWebSheet
+  const showWebEditor = isWebSheet;
+  const activeTab: "input" | "ringkasan" | "daftar" = showWebEditor
     ? sheetView === "ringkasan"
       ? "ringkasan"
       : "input"
@@ -381,7 +381,7 @@ export function DmlSection({
 
           <div>
             <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
-              {canEditWebSheet ? (
+              {showWebEditor ? (
                 <>
                   <button
                     type="button"
@@ -389,7 +389,7 @@ export function DmlSection({
                     aria-pressed={activeTab === "input"}
                     className={pill(activeTab === "input")}
                   >
-                    Input &amp; Kelola Barang
+                    {readOnly ? `Daftar Barang (${lines.length})` : "Input & Kelola Barang"}
                   </button>
                   <button
                     type="button"
@@ -423,7 +423,7 @@ export function DmlSection({
             </div>
 
             <div className="mt-4">
-              {activeTab === "input" && canEditWebSheet && webMeta ? (
+              {activeTab === "input" && showWebEditor && webMeta ? (
                 <DmlWebEditor
                   key={selected.sheet_name}
                   sheet={selected}
@@ -431,8 +431,9 @@ export function DmlSection({
                   webMeta={webMeta}
                   catalogRows={catalogRows}
                   canEdit={canEdit}
+                  readOnly={readOnly}
                 />
-              ) : activeTab === "daftar" && !canEditWebSheet ? (
+              ) : activeTab === "daftar" && !showWebEditor ? (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <button

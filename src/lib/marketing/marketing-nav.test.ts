@@ -217,59 +217,58 @@ describe("buildUnifiedMarketingTabs: 9 tab Marketing terpadu ala Pluang", () => 
     expect(restrictedMarketingFallbackHref({ tab: "strategy" }, true)).toBeNull();
   });
 
-  it("akun baca-saja gm dan owner mendapatkan seluruh 9 tab Marketing (termasuk Kompetitor, Berita, Iklan, Strategy) tanpa pengalihan", () => {
-    for (const username of ["gm", "owner"]) {
-      expect(isReadOnlyUser(username), username).toBe(true);
-      const allowRestrictedTabs = canAccessRestrictedMarketing(username);
-      expect(allowRestrictedTabs, username).toBe(true);
+  it("akun baca-saja gm mendapatkan seluruh 9 tab Marketing tanpa pengalihan, sedangkan Direksi (owner/direksi) tidak diberi akses tab terbatas Marketing", () => {
+    expect(isReadOnlyUser("gm")).toBe(true);
+    const allowRestrictedTabs = canAccessRestrictedMarketing("gm");
+    expect(allowRestrictedTabs).toBe(true);
 
-      const tabs = buildUnifiedMarketingTabs({
-        outlet: "resort",
-        isCustomRange: true,
-        startDate: "2026-11-01",
-        endDate: "2026-11-30",
-        allowRestrictedTabs,
-      });
+    const tabs = buildUnifiedMarketingTabs({
+      outlet: "resort",
+      isCustomRange: true,
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      allowRestrictedTabs,
+    });
 
-      expect(tabs.map((t) => t.key), username).toEqual([
-        "insight:ringkasan",
-        "insight:kata-tamu",
-        "insight:kompetitor",
-        "insight:harga",
-        "insight:promo",
-        "insight:berita",
-        "media-sosial",
-        "iklan",
-        "strategy",
-      ]);
-      expect(tabs.map((t) => t.label), username).toEqual([
-        "Ringkasan",
-        "Kata Tamu",
-        "Kompetitor",
-        "Harga",
-        "Promo & Event",
-        "Berita",
-        "Media Sosial",
-        "Iklan",
-        "Strategy",
-      ]);
+    expect(tabs.map((t) => t.key)).toEqual([
+      "insight:ringkasan",
+      "insight:kata-tamu",
+      "insight:kompetitor",
+      "insight:harga",
+      "insight:promo",
+      "insight:berita",
+      "media-sosial",
+      "iklan",
+      "strategy",
+    ]);
+    expect(tabs.map((t) => t.label)).toEqual([
+      "Ringkasan",
+      "Kata Tamu",
+      "Kompetitor",
+      "Harga",
+      "Promo & Event",
+      "Berita",
+      "Media Sosial",
+      "Iklan",
+      "Strategy",
+    ]);
 
-      expect(
-        restrictedMarketingFallbackHref({ bagian: "insight-pasar", lihat: "kompetitor" }, allowRestrictedTabs),
-        username,
-      ).toBeNull();
-      expect(
-        restrictedMarketingFallbackHref({ bagian: "insight-pasar", lihat: "berita" }, allowRestrictedTabs),
-        username,
-      ).toBeNull();
-      expect(
-        restrictedMarketingFallbackHref({ bagian: "iklan", lihat: "tiktok" }, allowRestrictedTabs),
-        username,
-      ).toBeNull();
-      expect(
-        restrictedMarketingFallbackHref({ bagian: "strategy", outlet: "resort" }, allowRestrictedTabs),
-        username,
-      ).toBeNull();
+    expect(
+      restrictedMarketingFallbackHref({ bagian: "insight-pasar", lihat: "kompetitor" }, allowRestrictedTabs),
+    ).toBeNull();
+    expect(
+      restrictedMarketingFallbackHref({ bagian: "insight-pasar", lihat: "berita" }, allowRestrictedTabs),
+    ).toBeNull();
+    expect(
+      restrictedMarketingFallbackHref({ bagian: "iklan", lihat: "tiktok" }, allowRestrictedTabs),
+    ).toBeNull();
+    expect(
+      restrictedMarketingFallbackHref({ bagian: "strategy", outlet: "resort" }, allowRestrictedTabs),
+    ).toBeNull();
+
+    for (const direksiUser of ["owner", "direksi"]) {
+      expect(isReadOnlyUser(direksiUser), direksiUser).toBe(true);
+      expect(canAccessRestrictedMarketing(direksiUser), direksiUser).toBe(false);
     }
   });
 });

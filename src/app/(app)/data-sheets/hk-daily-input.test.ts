@@ -92,6 +92,7 @@ const vhpInvActions = vi.hoisted(() => ({
 vi.mock("@/lib/actions/vhp-inventory", () => vhpInvActions);
 
 import { HkDailyInput } from "./hk-daily-input";
+import { HkSection } from "./hk-section";
 
 function textOf(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -1444,9 +1445,9 @@ describe("HkDailyInput", () => {
     expect(modalText).toContain("Sambungkan ke Nomor Artikel VHP");
   });
 
-  it("menjumlahkan OUT kasir + OUT manual tersimpan di tombol sel OUT, spanduk peringatan duplikat OUT, dan tombol Cocokkan di modal Riwayat", async () => {
+  it("menjumlahkan OUT kasir + OUT manual tersimpan di tombol sel OUT, tanpa duplikasi badge Tercatat, dan tombol Cocokkan di modal Riwayat khusus editor", async () => {
     vi.clearAllMocks();
-    const renderWithVhpOut = () => {
+    const renderWithVhpOut = (canEdit = false) => {
       stateRuntime.cursor = 0;
       return HkDailyInput({
         store: "sg_food",
@@ -1487,13 +1488,13 @@ describe("HkDailyInput", () => {
           movementNotes: {},
         },
         todayIso: "2026-12-08",
-        canEdit: false,
+        canEdit,
       });
     };
 
-    const t1 = renderWithVhpOut();
+    const t1 = renderWithVhpOut(false);
     const t1Text = textOf(t1);
-    // Sel OUT = tombol seperti IN: kasir 3 + OUT manual tersimpan 3 = 6, tanpa label hijau "Kasir: x" dan tanpa isian ketik di sel.
+    // Sel OUT = tombol seperti IN: kasir 3 + OUT manual tersimpan 3 = 6, tanpa label hijau "Kasir: x", tanpa duplikasi badge Tercatat, dan tanpa isian ketik di sel.
     const outBtn = findElement(
       t1,
       (el) => el.type === "button" && el.props["aria-label"] === "OUT Air Mineral 600 Ml",
@@ -1511,14 +1512,13 @@ describe("HkDailyInput", () => {
     expect(textOf(emptyOutBtn).trim()).toBe("0");
     expect(String(emptyOutBtn!.props.className)).toContain("bg-white");
     expect(t1Text).not.toContain("Kasir VHP: -3");
-    expect(t1Text).toContain("Tercatat 08/12/2026: -3");
-    expect(t1Text).not.toContain("Tercatat 08/12/2026: -6");
+    expect(t1Text).not.toContain("Tercatat 08/12/2026");
     expect(t1Text).toContain("Ada 1 catatan Keluar Manual yang mirip dengan OUT Kasir VHP");
     expect(t1Text).not.toContain("Semua (2)");
 
     // Popup OUT memisahkan baris kasir VHP (baca-saja, dengan lokasinya) dan OUT manual tersimpan
     clickOutCell(t1, "Air Mineral 600 Ml");
-    const tPopup = renderWithVhpOut();
+    const tPopup = renderWithVhpOut(false);
     const popup = findElement(
       tPopup,
       (el) => el.props.role === "dialog" && el.props["aria-label"] === "OUT Air Mineral 600 Ml",
@@ -1532,7 +1532,7 @@ describe("HkDailyInput", () => {
     expect(textOf(kasirRow)).toContain("-3 Carton");
     expect(popupText).toContain("OUT manual tersimpan");
     expect(popupText).toContain("Pemakaian");
-    // canEdit=false (akun baca-saja) tetap mengikuti dayCanInput seperti isian OUT lama
+    // canEdit=false (staf non-editor seperti awi/devita) tetap mengikuti dayCanInput untuk input OUT baru
     expect(popupText).toContain("Tambah OUT manual");
 
     // Bila hanya ada out_vhp tanpa OUT manual, badge Tercatat tidak ikut tampil menggandakan Kasir VHP
@@ -1583,10 +1583,26 @@ describe("HkDailyInput", () => {
     expect(textOf(rowCells[7]).trim()).toBe("3");
     expect(textOf(rowCells[9]).trim()).toBe("21");
 
-    // Kembalikan state untuk alur modal Riwayat
+    // Non-editor (canEdit=false): di modal Riwayat tombol Cocokkan (Pakai Data VHP) tidak boleh tampil
     stateRuntime.slots = [];
     stateRuntime.cursor = 0;
-    const t1Again = renderWithVhpOut();
+    const tNonEd = renderWithVhpOut(false);
+    const openHistNonEd = findElement(
+      tNonEd,
+      (el) => el.type === "button" && textOf(el).trim() === "Cek di Riwayat",
+    );
+    expect(openHistNonEd).not.toBeNull();
+    (openHistNonEd!.props.onClick as () => void)();
+    const tHistNonEd = renderWithVhpOut(false);
+    expect(textOf(tHistNonEd)).toContain("Sama persis dengan OUT Kasir VHP");
+    expect(
+      findElement(tHistNonEd, (el) => el.type === "button" && textOf(el).trim() === "Cocokkan (Pakai Data VHP)"),
+    ).toBeNull();
+
+    // Editor (canEdit=true): di modal Riwayat tombol Cocokkan (Pakai Data VHP) tampil dan memanggil server action
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const t1Again = renderWithVhpOut(true);
 
     // Klik Cek di Riwayat -> buka modal Riwayat dan klik Cocokkan (Pakai Data VHP)
     const openHistFromBanner = findElement(
@@ -1596,7 +1612,7 @@ describe("HkDailyInput", () => {
     expect(openHistFromBanner).not.toBeNull();
     (openHistFromBanner!.props.onClick as () => void)();
 
-    const tHist = renderWithVhpOut();
+    const tHist = renderWithVhpOut(true);
     const histText = textOf(tHist);
     expect(histText).toContain("Otomatis Kasir VHP");
     expect(histText).toContain("Sama persis dengan OUT Kasir VHP");
@@ -1619,7 +1635,7 @@ describe("HkDailyInput", () => {
     vhpInvActions.reconcileManualOutWithVhpAction.mockRejectedValueOnce(new Error("Jaringan terputus"));
     (reconcileOutBtn!.props.onClick as () => void)();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const tAfterErr = renderWithVhpOut();
+    const tAfterErr = renderWithVhpOut(true);
     expect(textOf(tAfterErr)).toContain("Gagal mencocokkan catatan keluar manual dengan OUT Kasir VHP");
   });
 
@@ -1915,5 +1931,365 @@ describe("HkDailyInput", () => {
     const tVhpOnlyPopup = renderVhpOnly();
     expect(findElement(tVhpOnlyPopup, (el) => el.type === "button" && textOf(el).trim() === "Ubah")).toBeNull();
     expect(findElement(tVhpOnlyPopup, (el) => el.type === "button" && textOf(el).trim() === "Batalkan")).toBeNull();
+  });
+
+  it("mode readOnly (GM): membuka tabel harian penuh seperti Demon, namun menonaktifkan seluruh sel input, mutasi, dan mencegah spinner otomatis", () => {
+    vi.clearAllMocks();
+    const renderReadOnly = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "hk",
+        storeShort: "HK",
+        tab: "hk",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [
+          {
+            id: "vhp-in-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_vhp",
+          },
+          {
+            id: "man-in-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_manual",
+          },
+          {
+            id: "vhp-out-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: null,
+            qty_out: 3,
+            location: "POS",
+            movement_kind: "out_vhp",
+          },
+          {
+            id: "man-out-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: null,
+            qty_out: 3,
+            location: "Room",
+            movement_kind: "out_usage",
+          },
+        ],
+        months: ["2026-12-01", "2026-11-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web", "2026-11-01": "sheet" },
+          monthUpdatedAt: {},
+          itemVersions: { "2026-12-01|2200003": 1 },
+          movementNotes: {},
+        },
+        auditLogs: { schemaReady: true, logs: [], totalCount: 7 },
+        todayIso: "2026-12-08",
+        canEdit: false,
+        readOnly: true,
+      });
+    };
+
+    const tree = renderReadOnly();
+    const html = textOf(tree);
+    expect(html).toContain("Lembar Harian Stok HK (Desember 2026)");
+    expect(html).toContain("Article No");
+    expect(html).toContain("Nama Barang");
+    expect(html).toContain("Stok 30 Nov");
+    expect(html).toContain("IN");
+    expect(html).toContain("In Transfer");
+    expect(html).toContain("OUT");
+    expect(html).toContain("TRANSFER OUT");
+    expect(html).toContain("Stok Akhir");
+    expect(html).toContain("Catatan");
+    expect(html).toContain("Riwayat (4)");
+    expect(html).toContain("Log Permanen (7)");
+    expect(html).toContain("Layar Penuh");
+    expect(html).not.toContain("Bisa diisi untuk tanggal");
+    expect(html).not.toContain("Pengisian hanya untuk");
+    expect(html).not.toContain("Tambah Barang");
+    expect(html).not.toContain("Simpan Keluar");
+    expect(html).not.toContain("Tarik Final");
+    expect(
+      findElement(tree, (el) => el.type === "button" && el.props["aria-label"] === "Edit barang Air Mineral 600 Ml"),
+    ).toBeNull();
+
+    // Sel IN, In Transfer, OUT, TRANSFER OUT nonaktif & tidak membuka popup saat diklik
+    for (const label of [
+      "Masuk IN Air Mineral 600 Ml",
+      "In Transfer Air Mineral 600 Ml",
+      "OUT Air Mineral 600 Ml",
+      "TRANSFER OUT Air Mineral 600 Ml",
+    ]) {
+      const btn = findElement(tree, (el) => el.type === "button" && el.props["aria-label"] === label);
+      expect(btn, label).not.toBeNull();
+      expect(btn!.props.disabled, label).toBe(true);
+      (btn!.props.onClick as () => void)();
+      expect(findElement(renderReadOnly(), (el) => el.props.role === "dialog"), `popup ${label}`).toBeNull();
+    }
+
+    // Input catatan nonaktif
+    const noteInput = findElement(
+      tree,
+      (el) => el.type === "input" && el.props["aria-label"] === "Catatan Air Mineral 600 Ml",
+    );
+    expect(noteInput).not.toBeNull();
+    expect(noteInput!.props.disabled).toBe(true);
+
+    // Modal Riwayat tetap bisa dibuka dalam mode baca-saja, tanpa tombol Edit/Hapus/Cocokkan
+    const histBtn = findElement(tree, (el) => el.type === "button" && textOf(el).includes("Riwayat (4)"));
+    expect(histBtn).not.toBeNull();
+    (histBtn!.props.onClick as () => void)();
+    const histTree = renderReadOnly();
+    expect(textOf(histTree)).toContain("Riwayat Catatan Harian (HK)");
+    expect(findElement(histTree, (el) => el.type === "button" && textOf(el).trim() === "Edit")).toBeNull();
+    expect(findElement(histTree, (el) => el.type === "button" && textOf(el).trim() === "Hapus")).toBeNull();
+    expect(
+      findElement(histTree, (el) => el.type === "button" && textOf(el).trim() === "Cocokkan (Pakai Data VHP)"),
+    ).toBeNull();
+
+    // Saat readOnly=true pada bulan arsip (Desember belum dibuka), tidak boleh terjebak spinner otomatis
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const archiveReadOnly = textOf(
+      HkDailyInput({
+        items: SAMPLE_ITEMS,
+        movements: [],
+        months: ["2026-11-01"],
+        activeMonth: "2026-11-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-11-01": "sheet" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-01",
+        canEdit: false,
+        readOnly: true,
+      }),
+    );
+    expect(archiveReadOnly).not.toContain("Menyiapkan bulan Desember 2026 otomatis");
+    expect(archiveReadOnly).toContain("November 2026 adalah arsip Google Sheet");
+
+    // Saat readOnly=true pada gudang kosong, tidak menampilkan tombol Buka <bulan>
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const emptyReadOnly = textOf(
+      HkDailyInput({
+        store: "eng",
+        storeShort: "Engineering",
+        items: [],
+        movements: [],
+        months: [],
+        activeMonth: null,
+        webMeta: {
+          schemaReady: true,
+          monthModes: {},
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-03",
+        canEdit: false,
+        readOnly: true,
+      }),
+    );
+    expect(emptyReadOnly).not.toContain("Buka Desember 2026");
+
+    // HkSection dengan enableWebInput=true dan readOnly=true membuka tab Input Harian secara default dan meneruskan readOnly
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const sectionTree = HkSection({
+      store: "hk",
+      items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+      movements: [],
+      usage: [],
+      syncedAt: null,
+      months: ["2026-12-01"],
+      activeMonth: "2026-12-01",
+      enableWebInput: true,
+      webMeta: {
+        schemaReady: true,
+        monthModes: { "2026-12-01": "web" },
+        monthUpdatedAt: {},
+        itemVersions: {},
+        movementNotes: {},
+      },
+      todayIso: "2026-12-08",
+      canEdit: false,
+      readOnly: true,
+    });
+    const inputTabBtn = findElement(
+      sectionTree,
+      (el) => el.type === "button" && textOf(el).trim() === "Input Harian",
+    );
+    expect(inputTabBtn).not.toBeNull();
+    expect(inputTabBtn!.props["aria-pressed"]).toBe(true);
+    const hkDailyEl = findElement(sectionTree, (el) => el.type === HkDailyInput);
+    expect(hkDailyEl).not.toBeNull();
+    expect(hkDailyEl!.props.readOnly).toBe(true);
+  });
+
+  it("popup IN menyembunyikan tombol Cocokkan (Pakai Data VHP) untuk akun non-editor (canEdit=false)", () => {
+    const renderNonEditorIn = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "hk",
+        storeShort: "HK",
+        tab: "hk",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [
+          {
+            id: "vhp-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_vhp",
+          },
+          {
+            id: "man-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: 10,
+            qty_out: null,
+            location: null,
+            movement_kind: "in_manual",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: false,
+        readOnly: false,
+      });
+    };
+
+    const t0 = renderNonEditorIn();
+    const inBtn = findElement(
+      t0,
+      (el) => el.type === "button" && el.props["aria-label"] === "Masuk IN Air Mineral 600 Ml",
+    );
+    expect(inBtn).not.toBeNull();
+    (inBtn!.props.onClick as () => void)();
+    const tPopup = renderNonEditorIn();
+    expect(textOf(tPopup)).toContain("Sama persis dengan Receiving VHP");
+    expect(
+      findElement(tPopup, (el) => el.type === "button" && textOf(el).trim() === "Cocokkan (Pakai Data VHP)"),
+    ).toBeNull();
+  });
+
+  it("popup OUT mencegah ketik tanda minus dan menampilkan penanda error visual langsung pada sel tombol OUT bila draf negatif", () => {
+    const renderWithKasir = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "sg_food",
+        storeShort: "SG Food",
+        tab: "sg_food",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [
+          {
+            id: "vhp-out-k",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-08",
+            item_code: "2200003",
+            day: 8,
+            qty_in: null,
+            qty_out: 3,
+            location: "POS Sunset Grill",
+            movement_kind: "out_vhp",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: true,
+      });
+    };
+
+    const t0 = renderWithKasir();
+    clickOutCell(t0, "Air Mineral 600 Ml");
+    const tOpen = renderWithKasir();
+    const qtyInput = findElement(
+      tOpen,
+      (el) => el.type === "input" && el.props["aria-label"] === "Keluar Air Mineral 600 Ml",
+    );
+    expect(qtyInput).not.toBeNull();
+
+    // Cegah ketik tanda minus di UI lewat onKeyDown
+    const preventDefault = vi.fn();
+    expect(typeof qtyInput!.props.onKeyDown).toBe("function");
+    (qtyInput!.props.onKeyDown as (e: { key: string; preventDefault: () => void }) => void)({
+      key: "-",
+      preventDefault,
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+
+    // Bila draf negatif tetap masuk (mis. tempel / programmatic), sel tombol OUT langsung menampilkan penanda error (bukan 0 atau angka VHP 3)
+    (qtyInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "-4" } });
+    const tNeg = renderWithKasir();
+    const outBtns: ReactElement<Record<string, unknown>>[] = [];
+    findElement(tNeg, (el) => {
+      if (el.type === "button" && el.props["aria-label"] === "OUT Air Mineral 600 Ml") outBtns.push(el);
+      return false;
+    });
+    expect(outBtns).toHaveLength(2);
+    for (const btn of outBtns) {
+      expect(btn.props["data-out-invalid"]).toBe("true");
+      expect(String(btn.props.className)).toContain("border-rose-600");
+      expect(textOf(btn)).toContain("-4");
+      expect(textOf(btn).trim()).not.toBe("3");
+      expect(textOf(btn).trim()).not.toBe("0");
+    }
+    const popupNeg = findElement(tNeg, (el) => el.props.role === "dialog");
+    const qtyInputNeg = findElement(
+      popupNeg,
+      (el) => el.type === "input" && el.props["aria-label"] === "Keluar Air Mineral 600 Ml",
+    );
+    expect(qtyInputNeg?.props["aria-invalid"]).toBe(true);
+    expect(textOf(popupNeg)).toContain("Angka keluar tidak boleh negatif");
+    // Stok Akhir tidak boleh bertambah palsu menjadi 25 saat draf OUT negatif
+    const row = findElement(
+      tNeg,
+      (el) =>
+        el.type === "tr" &&
+        findElement(el.props.children as ReactNode, (c) => c.props["aria-label"] === "OUT Air Mineral 600 Ml") !== null,
+    );
+    const cells = (row!.props.children as ReactElement<Record<string, unknown>>[]).filter(isValidElement);
+    expect(textOf(cells[9]).trim()).toBe("21");
   });
 });

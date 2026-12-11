@@ -61,19 +61,19 @@ export function IconRail({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  dashboardOnly = false,
   canRequestWo = false,
   canOpenDailyInventory = true,
-  canChangePassword = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  dashboardOnly?: boolean;
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
-  canChangePassword?: boolean;
 }) {
   const pathname = usePathname();
-  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly, canRequestWo, canOpenDailyInventory, canChangePassword });
+  const items = visibleNavItems({ isAdmin, showKnowledgeGraph, dataSheetsOnly, dashboardOnly, canRequestWo, canOpenDailyInventory });
   return (
     <nav
       aria-label="Menu utama"

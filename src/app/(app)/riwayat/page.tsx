@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { listWeeklyMeetings } from "@/lib/actions/weekly-meeting";
-import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
@@ -10,6 +10,7 @@ export default async function RiwayatPage() {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
   if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
+  if (isDashboardOnlyUser(me?.username)) redirect("/");
   const readOnly = isReadOnlyUser(me?.username);
 
   const meetings = await listWeeklyMeetings();

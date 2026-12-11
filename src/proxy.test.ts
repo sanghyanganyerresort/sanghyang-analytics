@@ -114,12 +114,16 @@ describe("proxy auth guard", () => {
     expect(allowedSheet.status).toBe(200);
     expect(allowedSheet.headers.get("location")).toBeNull();
 
+    // Devita diizinkan membuka /pengaturan (ubah password sendiri saja)
+    const allowedSettings = await proxy(new NextRequest("http://localhost:3001/pengaturan"));
+    expect(allowedSettings.status).toBe(200);
+    expect(allowedSettings.headers.get("location")).toBeNull();
+
     for (const blockedPage of [
       "http://localhost:3001/",
       "http://localhost:3001/upload-mingguan",
       "http://localhost:3001/marketing?bagian=insight-pasar",
       "http://localhost:3001/laporan-resort",
-      "http://localhost:3001/pengaturan",
       "http://localhost:3001/riwayat",
       "http://localhost:3001/knowledge-graph",
     ]) {
@@ -150,71 +154,133 @@ describe("proxy auth guard", () => {
     expect(trianDash.status).toBe(200);
   });
 
-  it("enforces read-only guard for gm and owner: redirects /pengaturan and /engineering/baru to /, returns 403 on mutations, allows export-pdf and read routes", async () => {
+  it("enforces read-only guard for gm (allows /pengaturan, blocks /engineering/baru & /engineering/saya and mutations) and dashboard-only guard for owner/direksi", async () => {
     const readOnlyError = {
       ok: false,
       error: "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.",
     };
+    const forbiddenError = {
+      ok: false,
+      error: "Anda tidak memiliki izin untuk mengakses fitur ini.",
+    };
 
-    for (const email of ["gm@sanghyang-analytics.local", "owner@sanghyang-analytics.local"]) {
-      claimsState.claims = { sub: `user-${email}`, email };
+    // 1. GM: baca-saja menyeluruh + boleh buka /pengaturan (ubah sandi sendiri), blokir /engineering/baru & /engineering/saya
+    claimsState.claims = { sub: "user-gm", email: "gm@sanghyang-analytics.local" };
 
-      for (const blockedPage of [
-        "http://localhost:3001/pengaturan",
-        "http://localhost:3001/pengaturan?tab=users",
-        "http://localhost:3001/engineering/baru",
-        "http://localhost:3001/engineering/baru?kind=wo",
-      ]) {
-        const res = await proxy(new NextRequest(blockedPage));
-        expect(res.status, `${email} ${blockedPage}`).toBe(307);
-        const target = new URL(res.headers.get("location")!);
-        expect(target.pathname, `${email} ${blockedPage}`).toBe("/");
-        expect(target.search, `${email} ${blockedPage}`).toBe("");
-      }
+    for (const blockedPage of [
+      "http://localhost:3001/engineering/baru",
+      "http://localhost:3001/engineering/baru?kind=wo",
+      "http://localhost:3001/engineering/saya",
+    ]) {
+      const res = await proxy(new NextRequest(blockedPage));
+      expect(res.status, `gm ${blockedPage}`).toBe(307);
+      const target = new URL(res.headers.get("location")!);
+      expect(target.pathname, `gm ${blockedPage}`).toBe("/");
+      expect(target.search, `gm ${blockedPage}`).toBe("");
+    }
 
-      const blockedMutations: Array<{ url: string; method: string }> = [
-        { url: "http://localhost:3001/api/competitors", method: "POST" },
-        { url: "http://localhost:3001/api/competitors?id=11111111-1111-4111-8111-111111111111", method: "PATCH" },
-        { url: "http://localhost:3001/api/competitors?id=11111111-1111-4111-8111-111111111111", method: "DELETE" },
-        { url: "http://localhost:3001/api/admin/scraping", method: "POST" },
-        { url: "http://localhost:3001/marketing/laporan", method: "POST" },
-        { url: "http://localhost:3001/api/market-intelligence/goals", method: "PUT" },
-        { url: "http://localhost:3001/api/market-intelligence/generate-content", method: "POST" },
-        { url: "http://localhost:3001/api/market-intelligence/insights", method: "POST" },
-        { url: "http://localhost:3001/api/market-intelligence/refresh", method: "POST" },
-        { url: "http://localhost:3001/api/marketing-sosmed/browser-sync", method: "POST" },
-      ];
+    const blockedMutations: Array<{ url: string; method: string }> = [
+      { url: "http://localhost:3001/api/competitors", method: "POST" },
+      { url: "http://localhost:3001/api/competitors?id=11111111-1111-4111-8111-111111111111", method: "PATCH" },
+      { url: "http://localhost:3001/api/competitors?id=11111111-1111-4111-8111-111111111111", method: "DELETE" },
+      { url: "http://localhost:3001/api/admin/scraping", method: "POST" },
+      { url: "http://localhost:3001/marketing/laporan", method: "POST" },
+      { url: "http://localhost:3001/api/market-intelligence/goals", method: "PUT" },
+      { url: "http://localhost:3001/api/market-intelligence/generate-content", method: "POST" },
+      { url: "http://localhost:3001/api/market-intelligence/insights", method: "POST" },
+      { url: "http://localhost:3001/api/market-intelligence/refresh", method: "POST" },
+      { url: "http://localhost:3001/api/marketing-sosmed/browser-sync", method: "POST" },
+    ];
 
-      for (const { url, method } of blockedMutations) {
-        const res = await proxy(new NextRequest(url, { method }));
-        expect(res.status, `${email} ${method} ${url}`).toBe(403);
-        expect(await res.json(), `${email} ${method} ${url}`).toEqual(readOnlyError);
-      }
+    for (const { url, method } of blockedMutations) {
+      const res = await proxy(new NextRequest(url, { method }));
+      expect(res.status, `gm ${method} ${url}`).toBe(403);
+      expect(await res.json(), `gm ${method} ${url}`).toEqual(readOnlyError);
+    }
 
-      // POST /api/market-intelligence/export-pdf murni baca/ekspor sehingga tetap diizinkan
-      const exportPdfRes = await proxy(
-        new NextRequest("http://localhost:3001/api/market-intelligence/export-pdf", { method: "POST" }),
-      );
-      expect(exportPdfRes.status, `${email} export-pdf`).toBe(200);
-      expect(exportPdfRes.headers.get("location"), `${email} export-pdf`).toBeNull();
+    // POST /api/market-intelligence/export-pdf murni baca/ekspor sehingga tetap diizinkan bagi GM
+    const exportPdfRes = await proxy(
+      new NextRequest("http://localhost:3001/api/market-intelligence/export-pdf", { method: "POST" }),
+    );
+    expect(exportPdfRes.status, "gm export-pdf").toBe(200);
+    expect(exportPdfRes.headers.get("location"), "gm export-pdf").toBeNull();
 
-      // Seluruh rute baca utama tetap terbuka
-      for (const allowedRead of [
-        "http://localhost:3001/",
-        "http://localhost:3001/marketing",
-        "http://localhost:3001/marketing?bagian=strategy",
-        "http://localhost:3001/engineering",
-        "http://localhost:3001/engineering/11111111-1111-4111-8111-111111111111",
-        "http://localhost:3001/data-sheets",
-        "http://localhost:3001/laporan-resort",
-        "http://localhost:3001/riwayat",
-        "http://localhost:3001/api/market-intelligence/summary?period=30d",
-        "http://localhost:3001/api/export-meeting?id=123",
-      ]) {
-        const res = await proxy(new NextRequest(allowedRead));
-        expect(res.status, `${email} GET ${allowedRead}`).toBe(200);
-        expect(res.headers.get("location"), `${email} GET ${allowedRead}`).toBeNull();
-      }
+    // Seluruh rute baca utama + /pengaturan tetap terbuka bagi GM
+    for (const allowedRead of [
+      "http://localhost:3001/",
+      "http://localhost:3001/pengaturan",
+      "http://localhost:3001/marketing",
+      "http://localhost:3001/marketing?bagian=strategy",
+      "http://localhost:3001/engineering",
+      "http://localhost:3001/engineering/11111111-1111-4111-8111-111111111111",
+      "http://localhost:3001/data-sheets",
+      "http://localhost:3001/laporan-resort",
+      "http://localhost:3001/riwayat",
+      "http://localhost:3001/api/market-intelligence/summary?period=30d",
+      "http://localhost:3001/api/export-meeting?id=123",
+      "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10",
+    ]) {
+      const res = await proxy(new NextRequest(allowedRead));
+      expect(res.status, `gm GET ${allowedRead}`).toBe(200);
+      expect(res.headers.get("location"), `gm GET ${allowedRead}`).toBeNull();
+    }
+
+    // 2. Direksi (owner): HANYA Dashboard (/), /pengaturan, /api/dashboard/export-vhp-pdf (GET), /login, /api/health
+    claimsState.claims = { sub: "user-owner", email: "owner@sanghyang-analytics.local" };
+
+    for (const allowedDireksi of [
+      "http://localhost:3001/",
+      "http://localhost:3001/pengaturan",
+      "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10",
+    ]) {
+      const res = await proxy(new NextRequest(allowedDireksi));
+      expect(res.status, `owner ALLOW ${allowedDireksi}`).toBe(200);
+      expect(res.headers.get("location"), `owner ALLOW ${allowedDireksi}`).toBeNull();
+    }
+
+    // Server Action POST pada /pengaturan (ubah password sendiri / signOut) tetap lolos edge proxy
+    const ownPassPost = await proxy(new NextRequest("http://localhost:3001/pengaturan", { method: "POST" }));
+    expect(ownPassPost.status).toBe(200);
+
+    // Mutasi POST pada /api/dashboard/export-vhp-pdf tetap ditolak read-only (403)
+    const exportPdfPost = await proxy(
+      new NextRequest("http://localhost:3001/api/dashboard/export-vhp-pdf", { method: "POST" }),
+    );
+    expect(exportPdfPost.status).toBe(403);
+    expect(await exportPdfPost.json()).toEqual(readOnlyError);
+
+    for (const blockedDireksiPage of [
+      "http://localhost:3001/data-sheets",
+      "http://localhost:3001/marketing",
+      "http://localhost:3001/marketing?bagian=strategy",
+      "http://localhost:3001/laporan-resort",
+      "http://localhost:3001/laporan-resort/lihat",
+      "http://localhost:3001/engineering",
+      "http://localhost:3001/engineering/baru",
+      "http://localhost:3001/engineering/saya",
+      "http://localhost:3001/engineering/11111111-1111-4111-8111-111111111111",
+      "http://localhost:3001/cetak/engineering/mr/11111111-1111-4111-8111-111111111111",
+      "http://localhost:3001/riwayat",
+      "http://localhost:3001/knowledge-graph",
+    ]) {
+      const res = await proxy(new NextRequest(blockedDireksiPage));
+      expect(res.status, `owner BLOCK PAGE ${blockedDireksiPage}`).toBe(307);
+      const target = new URL(res.headers.get("location")!);
+      expect(target.pathname, `owner BLOCK PAGE ${blockedDireksiPage}`).toBe("/");
+      expect(target.search, `owner BLOCK PAGE ${blockedDireksiPage}`).toBe("");
+    }
+
+    for (const blockedDireksiApi of [
+      { url: "http://localhost:3001/api/market-intelligence/summary?period=30d", method: "GET" },
+      { url: "http://localhost:3001/api/market-intelligence/export-pdf", method: "POST" },
+      { url: "http://localhost:3001/api/export-meeting?id=123", method: "GET" },
+      { url: "http://localhost:3001/api/knowledge-graph", method: "GET" },
+      { url: "http://localhost:3001/api/competitors", method: "GET" },
+      { url: "http://localhost:3001/api/competitors", method: "POST" },
+    ]) {
+      const res = await proxy(new NextRequest(blockedDireksiApi.url, { method: blockedDireksiApi.method }));
+      expect(res.status, `owner BLOCK API ${blockedDireksiApi.method} ${blockedDireksiApi.url}`).toBe(403);
+      expect(await res.json(), `owner BLOCK API ${blockedDireksiApi.url}`).toEqual(forbiddenError);
     }
 
     // Tidak ada regresi untuk akun penuh (farras)

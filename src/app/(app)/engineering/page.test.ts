@@ -115,9 +115,16 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     runtime.stockCalls = 0;
   });
 
-  it("mengalihkan /engineering ke /data-sheets?tab=eng (daftar WO/RAB di tab Engineering Daily Inventory)", () => {
-    expect(() => EngineeringPage()).toThrow("NEXT_REDIRECT:/data-sheets?tab=eng");
+  it("mengalihkan /engineering ke /data-sheets?tab=eng untuk akun operasional, dan ke / untuk Direksi (owner/direksi)", async () => {
+    await expect(EngineeringPage()).rejects.toThrow("NEXT_REDIRECT:/data-sheets?tab=eng");
     expect(runtime.redirects).toEqual(["/data-sheets?tab=eng"]);
+
+    for (const username of ["owner", "direksi"]) {
+      runtime.redirects = [];
+      runtime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
+      await expect(EngineeringPage(), username).rejects.toThrow("NEXT_REDIRECT:/");
+      expect(runtime.redirects, username).toEqual(["/"]);
+    }
   });
 
   it("EngineeringJobs hanya menampilkan Buat RAB untuk akun Engineering; Buat WO pindah ke baris tab Daily Inventory", () => {
@@ -375,14 +382,28 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     expect(findElements(viewerPage, (el) => typeof el.props.href === "string").map((el) => el.props.href)).toContain("/engineering/saya");
   });
 
-  it("akun baca-saja tidak bisa membuka formulir WO maupun Riwayat WO", async () => {
-    for (const username of ["gm", "owner", "direksi"]) {
+  it("gm tidak bisa membuka formulir WO maupun Riwayat WO (notFound), sedangkan Direksi dialihkan ke / di semua rute Engineering", async () => {
+    runtime.user = { id: "u-gm", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
+    await expect(NewEngineeringDocPage({ searchParams: Promise.resolve({ jenis: "wo" }) }), "gm").rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(MyWorkOrdersPage({ searchParams: Promise.resolve({}) }), "gm").rejects.toThrow("NEXT_NOT_FOUND");
+
+    for (const username of ["owner", "direksi"]) {
+      runtime.redirects = [];
       runtime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
-      runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
-      await expect(NewEngineeringDocPage({ searchParams: Promise.resolve({ jenis: "wo" }) }), username).rejects.toThrow("NEXT_NOT_FOUND");
-      await expect(MyWorkOrdersPage({ searchParams: Promise.resolve({}) }), username).rejects.toThrow("NEXT_NOT_FOUND");
+      runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
+      await expect(NewEngineeringDocPage({ searchParams: Promise.resolve({ jenis: "wo" }) }), username).rejects.toThrow(
+        "NEXT_REDIRECT:/",
+      );
+      await expect(MyWorkOrdersPage({ searchParams: Promise.resolve({}) }), username).rejects.toThrow("NEXT_REDIRECT:/");
+      await expect(
+        EngineeringJobPage({ params: Promise.resolve({ id: "11111111-1111-4111-8111-111111111111" }) }),
+        username,
+      ).rejects.toThrow("NEXT_REDIRECT:/");
+      expect(runtime.redirects, username).toEqual(["/", "/", "/"]);
     }
     expect(runtime.myJobsArgs).toHaveLength(0);
+    expect(runtime.jobDetailCalls).toBe(0);
   });
 
   it("Riwayat WO menampilkan WO buatan sendiri dengan jam masuk, departemen, langkah, batas selesai, Tgl Terima, dan tautan detail", async () => {

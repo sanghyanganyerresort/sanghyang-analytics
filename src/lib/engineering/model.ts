@@ -486,7 +486,7 @@ export interface BappMaterialLine {
   unitPrice: number | null;
 }
 
-type BappStockUsageRow = { item_code: string; item_name: string; unit: string | null; quantity: number; created_at?: string };
+type BappStockUsageRow = { id?: string; item_code: string; item_name: string; unit: string | null; quantity: number; created_at?: string };
 type BappMrRow = {
   id?: string;
   status?: MrStatus;
@@ -496,6 +496,12 @@ type BappMrRow = {
 
 const isArrivedMr = (m: { status?: MrStatus }) => m.status === undefined || m.status === "barang_datang";
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const byOptionalIso = (a?: string, b?: string) => {
+  if (a && b) return byText(a, b);
+  if (a) return -1;
+  if (b) return 1;
+  return 0;
+};
 
 /**
  * Urutan dan kunci sama dengan eng_create_bapp: baris MR yang datang (per MR, lalu nomor baris), kemudian barang gudang
@@ -521,8 +527,12 @@ export function bappMaterialLines(input: {
         })),
     );
 
+  // Urutkan lebih dulu menurut (created_at, id) agar nama & satuan paling awal deterministik dan 100% selaras dengan SQL 0119.
+  const orderedUsage = [...input.stockUsage].sort(
+    (a, b) => byOptionalIso(a.created_at, b.created_at) || byText(a.id ?? "", b.id ?? ""),
+  );
   const groups = new Map<string, { firstAt: string; name: string; unit: string | null; quantity: number }>();
-  for (const u of input.stockUsage) {
+  for (const u of orderedUsage) {
     const g = groups.get(u.item_code);
     const unit = u.unit?.trim() || null;
     if (!g) {
@@ -531,10 +541,14 @@ export function bappMaterialLines(input: {
     }
     g.quantity += u.quantity;
     if (!g.unit && unit) g.unit = unit;
-    if (u.created_at && u.created_at < g.firstAt) g.firstAt = u.created_at;
+    if (u.created_at && (!g.firstAt || u.created_at < g.firstAt)) {
+      g.firstAt = u.created_at;
+      g.name = u.item_name;
+      if (unit) g.unit = unit;
+    }
   }
   const stockLines = [...groups.entries()]
-    .sort(([codeA, a], [codeB, b]) => byText(a.firstAt, b.firstAt) || byText(codeA, codeB))
+    .sort(([codeA, a], [codeB, b]) => byOptionalIso(a.firstAt || undefined, b.firstAt || undefined) || byText(codeA, codeB))
     .map(([code, g]) => {
       const avg = prices[code];
       return {

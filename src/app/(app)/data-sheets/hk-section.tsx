@@ -87,7 +87,7 @@ export function HkSection({
   /** Engineering tab only, for accounts with Engineering access: WO/RAB list right after Input Harian (owner, 8 Dec 2026). */
   engineering?: EngineeringJobsData;
 }) {
-  const showWebInput = enableWebInput && !readOnly;
+  const showWebInput = enableWebInput;
   const hasWebMode = enableWebInput || Boolean(webMeta);
   const VIEWS: { id: View; label: string }[] = [
     ...(showWebInput ?
@@ -216,6 +216,7 @@ export function HkSection({
           auditLogs={auditLogs}
           todayIso={todayIso}
           canEdit={canEdit}
+          readOnly={readOnly}
         />
       )}
       {activeView === "hk" && <Summary totals={totals} items={items} usage={usage} />}

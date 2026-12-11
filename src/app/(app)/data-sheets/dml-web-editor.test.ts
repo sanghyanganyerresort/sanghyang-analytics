@@ -357,7 +357,7 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
     expect(findElement(tree, (el) => el.type === "button" && textOf(el).includes("Hapus Lembar"))).toBeNull();
   });
 
-  it("menyembunyikan Buka Tanggal dan DmlWebEditor saat readOnly=true serta menampilkan tab baca-saja Ringkasan + Daftar Barang", () => {
+  it("menyembunyikan Buka Tanggal dan tombol input/edit/hapus saat readOnly=true sambil mempertahankan tampilan DML identik baca-saja", () => {
     const renderReadOnly = () => {
       stateRuntime.cursor = 0;
       return DmlSection({
@@ -379,22 +379,38 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
 
     const tree1 = renderReadOnly();
     expect(findElement(tree1, (el) => el.type === "form")).toBeNull();
-    expect(findElement(tree1, (el) => el.type === DmlWebEditor)).toBeNull();
+    const editorEl = findElement(tree1, (el) => el.type === DmlWebEditor);
+    expect(editorEl).not.toBeNull();
+    expect(editorEl?.props.readOnly).toBe(true);
+    expect(editorEl?.props.canEdit).toBe(false);
     const text1 = textOf(tree1);
     expect(text1).not.toContain("Buka Tanggal");
-    expect(text1).not.toContain("Input & Kelola Barang");
     expect(text1).toContain("Ringkasan per Outlet");
-    expect(text1).toMatch(/Daftar Barang \(\s*1\s*\)/);
     expect(text1).toContain("Unduh CSV");
     expect(text1).toContain("Log Permanen (12)");
 
-    // Pindah ke tab Daftar Barang menampilkan tabel read-only tanpa DmlWebEditor.
-    const listBtn = findElement(tree1, (el) => el.type === "button" && textOf(el).includes("Daftar Barang"));
-    expect(listBtn).not.toBeNull();
-    (listBtn?.props.onClick as () => void)();
-
-    const tree2 = renderReadOnly();
-    expect(findElement(tree2, (el) => el.type === DmlWebEditor)).toBeNull();
-    expect(textOf(tree2)).toContain("Ayam Fillet Segar");
+    // Render langsung DmlWebEditor dengan readOnly=true (meski canEdit=true): seluruh tombol mutasi hilang bersih
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const editorTree = DmlWebEditor({
+      sheet: SAMPLE_SHEET,
+      lines: SAMPLE_LINES,
+      webMeta: {
+        schemaReady: true,
+        sheetModes: { "02-12-26": "web" },
+        sheetUpdatedAt: { "02-12-26": "2026-12-02T09:00:00Z" },
+        lineVersions: { "line-1": 1 },
+      },
+      catalogRows: [],
+      canEdit: true,
+      readOnly: true,
+    });
+    expect(findElement(editorTree, (el) => el.type === "button" && textOf(el).includes("Tambah Barang"))).toBeNull();
+    expect(findElement(editorTree, (el) => el.type === "button" && textOf(el).trim() === "Edit")).toBeNull();
+    expect(findElement(editorTree, (el) => el.type === "button" && textOf(el).trim() === "Hapus")).toBeNull();
+    expect(findElement(editorTree, (el) => el.type === "button" && textOf(el).includes("Hapus Lembar"))).toBeNull();
+    const editorText = textOf(editorTree);
+    expect(editorText).toContain("Mode baca-saja");
+    expect(editorText).toContain("Ayam Fillet Segar");
   });
 });

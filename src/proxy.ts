@@ -93,9 +93,9 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(url);
     }
 
-    // Sabuk pengaman lapisan edge untuk akun baca-saja (gm/owner): tolak semua HTTP mutasi ke /api/** dan
+    // Sabuk pengaman lapisan edge untuk akun baca-saja (gm/owner/direksi): tolak semua HTTP mutasi ke /api/** dan
     // /marketing/laporan selain endpoint POST ekspor PDF baca-saja. Server Actions (Next-Action pada halaman)
-    // dijaga eksplisit di tiap fungsi "use server" agar signOut tetap berfungsi.
+    // dijaga eksplisit di tiap fungsi "use server" agar signOut dan changeOwnPassword tetap berfungsi.
     if (
       isReadOnlyUser(email) &&
       MUTATION_METHODS.has(request.method.toUpperCase()) &&

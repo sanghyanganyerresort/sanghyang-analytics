@@ -21,13 +21,32 @@ const FALLBACK_DOMAIN = "sanghyang-analytics.local";
 
 export function usernameToEmail(username: string): string {
   const key = username.trim().toLowerCase();
-  return EMAIL_BY_USERNAME[key] ?? LOGIN_ALIAS_TO_EMAIL[key] ?? `${key}@${FALLBACK_DOMAIN}`;
+  if (Object.hasOwn(EMAIL_BY_USERNAME, key)) return EMAIL_BY_USERNAME[key];
+  if (Object.hasOwn(LOGIN_ALIAS_TO_EMAIL, key)) return LOGIN_ALIAS_TO_EMAIL[key];
+  return `${key}@${FALLBACK_DOMAIN}`;
 }
 
-/** True for accounts that belong to this app (convention domain or explicitly mapped). */
+/** True bila username terpetakan khusus di `EMAIL_BY_USERNAME` atau merupakan alias di `LOGIN_ALIAS_TO_EMAIL`. */
+export function isReservedUsername(username: string): boolean {
+  const key = username.trim().toLowerCase();
+  return Object.hasOwn(EMAIL_BY_USERNAME, key) || Object.hasOwn(LOGIN_ALIAS_TO_EMAIL, key);
+}
+
+/**
+ * True hanya untuk email akun aplikasi kanonik:
+ * alamat berada pada domain konvensi atau peta eksplisit, dan `usernameToEmail(emailToUsername(key)) === key`
+ * sehingga akun bayangan non-kanonik (mis. `demon@sanghyang-analytics.local` atau `direksi@sanghyang-analytics.local`)
+ * selalu ditolak.
+ */
 export function isAppAccount(email: string): boolean {
   const key = email.trim().toLowerCase();
-  return key.endsWith(`@${FALLBACK_DOMAIN}`) || Object.values(EMAIL_BY_USERNAME).includes(key);
+  if (!key) return false;
+  const inDomain = key.endsWith(`@${FALLBACK_DOMAIN}`);
+  const isMapped = Object.values(EMAIL_BY_USERNAME).includes(key);
+  if (!inDomain && !isMapped) return false;
+  const username = emailToUsername(key);
+  if (!username || username.includes("@")) return false;
+  return usernameToEmail(username) === key;
 }
 
 /**

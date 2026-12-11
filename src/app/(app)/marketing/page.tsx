@@ -6,7 +6,12 @@ import { MediaSosialView } from "@/components/marketing/media-sosial-view";
 import { SnUnderlineTabs } from "@/components/marketing/sn-underline-tabs";
 import { StrategyView } from "@/components/marketing/strategy-view";
 import { TikTokAdsView } from "@/components/marketing/tiktok-ads-view";
-import { canAccessRestrictedMarketing, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import {
+  canAccessRestrictedMarketing,
+  isDashboardOnlyUser,
+  isDataSheetsOnlyUser,
+  isReadOnlyUser,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { rangeText, todayISO } from "@/lib/format-date";
 import {
@@ -129,6 +134,7 @@ export default async function MarketingPage({
 }) {
   const meCheck = await currentUser();
   if (isDataSheetsOnlyUser(meCheck?.username)) redirect("/data-sheets");
+  if (isDashboardOnlyUser(meCheck?.username)) redirect("/");
   const refused = await marketingAccess();
   if (refused) return <p className="rounded-xl border border-cream-300 bg-white p-6 text-base text-navy-700">{await refused.text()}</p>;
   const [q, me] = await Promise.all([searchParams, currentUser()]);

@@ -69,8 +69,10 @@ export interface ExecutiveOutletLine {
   division: ExecutiveDivisionId;
   revenue: number;
   grossRevenue: number;
-  /** Share terhadap total Operating Revenue resor (%). */
+  /** Share terhadap total Revenue Departemen (Room + F&B + Others, di luar Other Income) (%). */
   revenueSharePct: number;
+  /** Share terhadap total Operating Revenue resor (GL fs=7 termasuk Other Income) (%). */
+  operatingRevenueSharePct: number;
   /** Share terhadap total Revenue divisinya (%). */
   divisionSharePct: number;
   directCost: number;
@@ -104,8 +106,10 @@ export interface ExecutiveDivisionSummary {
   name: string;
   revenue: number;
   grossRevenue: number;
-  /** Persentase kontribusi revenue divisi terhadap Total Operating Revenue (% Room, % F&B, % Others). */
+  /** Persentase kontribusi revenue divisi terhadap Total Revenue Departemen (% Room, % F&B, % Others; di luar Other Income). */
   revenueSharePct: number;
+  /** Persentase kontribusi revenue divisi terhadap Total Operating Revenue resor (GL fs=7 termasuk Other Income). */
+  operatingRevenueSharePct: number;
   /** Biaya langsung seluruh outlet dalam divisi. */
   directCost: number;
   /** Biaya bersama dalam divisi (mis. F&B Kitchen, F&B Service, Pool Bar dept 23, Belanja F&B Live). */
@@ -183,15 +187,19 @@ export interface ExecutivePnlPeriodTotals {
   totalDeptCost: number;
   departmentalProfit: number;
   departmentalMarginPct: number | null;
+  /** Total Departmental Profit standar USALI (= operatingRevenue - totalDeptCost = departmentalProfit + otherIncome), tepat Rp 0 ke GOP setelah Overhead. */
+  totalDepartmentalProfitUsali: number;
   undistributedCost: number;
   totalOperatingCost: number;
   /** GOP sesuai P&L VHP (= grossProfit - deptOpex - undistributedCost = operatingRevenue - totalOperatingCost). */
   gop: number;
   gopMarginPct: number | null;
   otherIncome: number;
+  otherIncomeSharePct: number | null;
   nonOperatingCost: number;
   /** Net Profit sesuai P&L VHP (= gop - nonOperatingCost). */
   netProfit: number;
+  netMarginPct: number | null;
 }
 
 export interface ExecutivePnlReconciliationBridge {
@@ -220,10 +228,16 @@ export interface ExecutivePnlViewSnapshot {
     start: string;
     end: string;
     departmentalRevenue: number;
+    otherIncome: number;
     operatingRevenue: number;
+    cogs: number;
+    deptOpex: number;
+    undistributedCost: number;
     totalOperatingCost: number;
     departmentalProfit: number;
     gop: number;
+    nonOperatingCost: number;
+    netProfit: number;
     byDivision: Record<ExecutiveDivisionId, { revenue: number; cost: number; profit: number }>;
     byOutlet: Record<string, { revenue: number; cost: number; profit: number }>;
   } | null;
@@ -418,7 +432,9 @@ interface PeriodAccumulator {
   outletOpex: Record<string, number>;
   outletStoreTransfer: Record<string, number>;
   fnbKitchenCost: number;
+  fnbKitchenCogs: number;
   fnbServiceCost: number;
+  fnbServiceCogs: number;
   dept23SharedCogs: number;
   dept23SharedOpex: number;
   otherUnallocatedCogs: number;
@@ -473,7 +489,9 @@ function emptyAcc(): PeriodAccumulator {
     outletOpex,
     outletStoreTransfer,
     fnbKitchenCost: 0,
+    fnbKitchenCogs: 0,
     fnbServiceCost: 0,
+    fnbServiceCogs: 0,
     dept23SharedCogs: 0,
     dept23SharedOpex: 0,
     otherUnallocatedCogs: 0,
@@ -657,13 +675,23 @@ function addCostLine(
     return;
   }
   if (deptNo === 20) {
-    acc.fnbServiceCost += amount;
-    acc.sourceTagByKey["fnb_service"] = tag;
+    if (fsType === 8) {
+      acc.fnbServiceCogs += amount;
+      acc.sourceTagByKey["fnb_service_cogs"] = tag;
+    } else {
+      acc.fnbServiceCost += amount;
+      acc.sourceTagByKey["fnb_service"] = tag;
+    }
     return;
   }
   if (deptNo === 30) {
-    acc.fnbKitchenCost += amount;
-    acc.sourceTagByKey["fnb_kitchen"] = tag;
+    if (fsType === 8) {
+      acc.fnbKitchenCogs += amount;
+      acc.sourceTagByKey["fnb_kitchen_cogs"] = tag;
+    } else {
+      acc.fnbKitchenCost += amount;
+      acc.sourceTagByKey["fnb_kitchen"] = tag;
+    }
     return;
   }
 
@@ -688,8 +716,13 @@ function addCostLine(
     return;
   }
 
-  // Undistributed Operating Overhead (A&G, HRD, S&M, Engineering)
+  // Undistributed Operating Overhead (A&G, HRD, S&M, Engineering); tetap hormati fs=8 sebagai COGS
   if (deptNo === 65 || deptNo === 70 || deptNo === 73 || deptNo === 74) {
+    if (fsType === 8) {
+      acc.otherUnallocatedCogs += amount;
+      acc.sourceTagByKey["other_cogs"] = tag;
+      return;
+    }
     acc.undistributed[deptNo] = (acc.undistributed[deptNo] ?? 0) + amount;
     acc.sourceTagByKey[`undist_${deptNo}`] = tag;
     return;
@@ -766,6 +799,7 @@ function accumulateMonthSlice(
       if (e.dept_no === 23) {
         if (e.fs_type === 8) closedDept23Cogs += e.amount;
         else if (e.fs_type === 9) closedDept23Opex += e.amount;
+        else addCostLine(acc, e.dept_no, e.fs_type, e.outlet_hint, e.amount, "Final GL");
         continue;
       }
       addCostLine(acc, e.dept_no, e.fs_type, e.outlet_hint, e.amount, "Final GL");
@@ -1017,8 +1051,8 @@ function accumulateMonthSlice(
 
 function summarizeAcc(acc: PeriodAccumulator) {
   const outletMap = new Map<string, ExecutiveOutletLine>();
-  const departmentalRevenue = EXECUTIVE_OUTLET_SPECS.reduce((s, o) => s + acc.outletRev[o.id], 0);
-  const grossOperatingRevenue = EXECUTIVE_OUTLET_SPECS.reduce((s, o) => s + acc.outletGross[o.id], 0);
+  const departmentalRevenue = round2(EXECUTIVE_OUTLET_SPECS.reduce((s, o) => s + acc.outletRev[o.id], 0));
+  const grossOperatingRevenue = round2(EXECUTIVE_OUTLET_SPECS.reduce((s, o) => s + acc.outletGross[o.id], 0));
   const otherIncome = round2(acc.otherIncome);
   // Sesuai P&L VHP (fs=7): Total Operating Revenue mencakup Revenue Departemen + Other Income (46090099).
   const operatingRevenue = round2(departmentalRevenue + otherIncome);
@@ -1055,6 +1089,7 @@ function summarizeAcc(acc: PeriodAccumulator) {
       revenue: rev,
       grossRevenue: gross,
       revenueSharePct: pct(rev, departmentalRevenue) ?? 0,
+      operatingRevenueSharePct: pct(rev, operatingRevenue) ?? 0,
       divisionSharePct: pct(rev, divRev[spec.division]) ?? 0,
       directCost,
       cogs,
@@ -1090,6 +1125,16 @@ function summarizeAcc(acc: PeriodAccumulator) {
       note: "Gaji tetap staf Bar dan biaya operasional dept 23 tanpa penandaan outlet khusus pada jurnal VHP.",
     });
   }
+  if (Math.abs(acc.fnbKitchenCogs) >= 0.005) {
+    fnbSharedItems.push({
+      id: "fnb_kitchen_cogs",
+      label: "HPP F&B Kitchen (dept 30)",
+      division: "fnb",
+      amount: round2(acc.fnbKitchenCogs),
+      sourceTag: acc.sourceTagByKey["fnb_kitchen_cogs"] ?? (acc.usedClosedGl ? "Final GL" : "Jurnal GL"),
+      note: "Beban pokok penjualan (fs=8) pada departemen F&B Kitchen bersama.",
+    });
+  }
   if (Math.abs(acc.fnbKitchenCost) >= 0.005) {
     fnbSharedItems.push({
       id: "fnb_kitchen",
@@ -1098,6 +1143,16 @@ function summarizeAcc(acc: PeriodAccumulator) {
       amount: round2(acc.fnbKitchenCost),
       sourceTag: acc.sourceTagByKey["fnb_kitchen"] ?? (acc.usedClosedGl ? "Final GL" : "Jurnal GL"),
       note: "Gaji, gas, dan operasional dapur bersama untuk seluruh outlet F&B.",
+    });
+  }
+  if (Math.abs(acc.fnbServiceCogs) >= 0.005) {
+    fnbSharedItems.push({
+      id: "fnb_service_cogs",
+      label: "HPP F&B Service (dept 20)",
+      division: "fnb",
+      amount: round2(acc.fnbServiceCogs),
+      sourceTag: acc.sourceTagByKey["fnb_service_cogs"] ?? (acc.usedClosedGl ? "Final GL" : "Jurnal GL"),
+      note: "Beban pokok penjualan (fs=8) pada departemen F&B Service bersama.",
     });
   }
   if (Math.abs(acc.fnbServiceCost) >= 0.005) {
@@ -1122,21 +1177,11 @@ function summarizeAcc(acc: PeriodAccumulator) {
     });
   }
 
-  const othersSharedItems: SharedCostLine[] = [];
-  if (Math.abs(acc.otherUnallocatedCogs) >= 0.005) {
-    othersSharedItems.push({
-      id: "other_unallocated_cogs",
-      label: "HPP Lainnya (dept 80 / umum)",
-      division: "others",
-      amount: round2(acc.otherUnallocatedCogs),
-      sourceTag: acc.sourceTagByKey["other_cogs"] ?? (acc.usedClosedGl ? "Final GL" : "Jurnal GL"),
-      note: "Beban pokok penjualan (fs=8) pada departemen umum/lainnya (mis. akun 59990001) dihitung penuh dalam COGS sesuai GL VHP.",
-    });
-  }
-
+  // HPP umum/non-divisional (acc.otherUnallocatedCogs, mis. fs=8 dept 80) tidak dibebankan ke divisi Others
+  // agar prinsip matching divisi Spa/Watersport/S&R/Laundry tetap bersih, namun tetap penuh di totals.cogs & costBreakdownRows.
   const buildDiv = (id: ExecutiveDivisionId): ExecutiveDivisionSummary => {
     const outlets = EXECUTIVE_OUTLET_SPECS.filter((s) => s.division === id).map((s) => outletMap.get(s.id)!);
-    const sharedItems = id === "fnb" ? fnbSharedItems : id === "others" ? othersSharedItems : [];
+    const sharedItems = id === "fnb" ? fnbSharedItems : [];
     const revenue = round2(divRev[id]);
     const grossRevenue = round2(divGross[id]);
     const directCost = round2(outlets.reduce((s, o) => s + o.directCost, 0));
@@ -1149,6 +1194,7 @@ function summarizeAcc(acc: PeriodAccumulator) {
       revenue,
       grossRevenue,
       revenueSharePct: pct(revenue, departmentalRevenue) ?? 0,
+      operatingRevenueSharePct: pct(revenue, operatingRevenue) ?? 0,
       directCost,
       sharedCost,
       totalCost,
@@ -1175,6 +1221,8 @@ function summarizeAcc(acc: PeriodAccumulator) {
   const cogs = round2(
     EXECUTIVE_OUTLET_SPECS.reduce((s, o) => s + acc.outletCogs[o.id], 0) +
       acc.dept23SharedCogs +
+      acc.fnbKitchenCogs +
+      acc.fnbServiceCogs +
       acc.otherUnallocatedCogs +
       fnbLiveTotal,
   );
@@ -1186,6 +1234,7 @@ function summarizeAcc(acc: PeriodAccumulator) {
   );
   const totalDeptCost = round2(cogs + deptOpex);
   const departmentalProfit = round2(departmentalRevenue - totalDeptCost);
+  const totalDepartmentalProfitUsali = round2(operatingRevenue - totalDeptCost);
   const undistributedCost = round2(undistributed.reduce((s, u) => s + u.amount, 0));
   const totalOperatingCost = round2(totalDeptCost + undistributedCost);
   const grossProfit = round2(operatingRevenue - cogs);
@@ -1195,22 +1244,25 @@ function summarizeAcc(acc: PeriodAccumulator) {
   const netProfit = round2(gop - nonOperatingCost);
 
   const totals: ExecutivePnlPeriodTotals = {
-    departmentalRevenue: round2(departmentalRevenue),
+    departmentalRevenue,
     operatingRevenue,
-    grossOperatingRevenue: round2(grossOperatingRevenue),
+    grossOperatingRevenue,
     cogs,
     grossProfit,
     deptOpex,
     totalDeptCost,
     departmentalProfit,
     departmentalMarginPct: pct(departmentalProfit, departmentalRevenue),
+    totalDepartmentalProfitUsali,
     undistributedCost,
     totalOperatingCost,
     gop,
     gopMarginPct: pct(gop, operatingRevenue),
     otherIncome,
+    otherIncomeSharePct: pct(otherIncome, operatingRevenue),
     nonOperatingCost,
     netProfit,
+    netMarginPct: pct(netProfit, operatingRevenue),
   };
 
   const costBreakdownRows: ExecutivePnlPayload["costBreakdownRows"] = [];
@@ -1257,6 +1309,19 @@ function summarizeAcc(acc: PeriodAccumulator) {
         note: sh.note,
       });
     }
+  }
+  if (Math.abs(acc.otherUnallocatedCogs) >= 0.005) {
+    costBreakdownRows.push({
+      id: "other_unallocated_cogs",
+      division: "Umum / Lainnya",
+      divisionId: "undistributed",
+      outletOrDept: "HPP Lainnya (dept 80 / umum)",
+      category: "COGS / HPP",
+      amount: round2(acc.otherUnallocatedCogs),
+      pctOfRevenue: pct(acc.otherUnallocatedCogs, pctDenom),
+      sourceTag: acc.sourceTagByKey["other_cogs"] ?? (acc.usedClosedGl ? "Final GL" : "Jurnal GL"),
+      note: "Beban pokok penjualan (fs=8) di luar 3 divisi operasional (mis. akun 59990001 dept 80) dihitung penuh dalam COGS sesuai GL VHP tanpa mengurangi margin divisi Others.",
+    });
   }
   for (const u of undistributed) {
     if (Math.abs(u.amount) < 0.005) continue;
@@ -1394,16 +1459,25 @@ function buildPreviousSummary(
   prevEnd: string,
   prevEval: ReturnType<typeof evaluateRange>,
 ): ExecutivePnlViewSnapshot["previous"] {
-  const hasPrev = prevEval.totals.operatingRevenue > 0 || prevEval.totals.totalOperatingCost > 0;
+  const hasPrev =
+    Math.abs(prevEval.totals.operatingRevenue) > 0 ||
+    Math.abs(prevEval.totals.totalOperatingCost) > 0 ||
+    Math.abs(prevEval.totals.nonOperatingCost) > 0;
   if (!hasPrev) return null;
   return {
     start: prevStart,
     end: prevEnd,
     departmentalRevenue: prevEval.totals.departmentalRevenue,
+    otherIncome: prevEval.totals.otherIncome,
     operatingRevenue: prevEval.totals.operatingRevenue,
+    cogs: prevEval.totals.cogs,
+    deptOpex: prevEval.totals.deptOpex,
+    undistributedCost: prevEval.totals.undistributedCost,
     totalOperatingCost: prevEval.totals.totalOperatingCost,
     departmentalProfit: prevEval.totals.departmentalProfit,
     gop: prevEval.totals.gop,
+    nonOperatingCost: prevEval.totals.nonOperatingCost,
+    netProfit: prevEval.totals.netProfit,
     byDivision: Object.fromEntries(
       prevEval.divisions.map((d) => [d.id, { revenue: d.revenue, cost: d.totalCost, profit: d.profit }]),
     ) as Record<ExecutiveDivisionId, { revenue: number; cost: number; profit: number }>,

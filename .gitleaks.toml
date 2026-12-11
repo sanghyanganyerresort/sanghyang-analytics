@@ -24,3 +24,18 @@ regexes = [
     '''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA[A-Za-z0-9+/]+={0,2}$''',
     '''^[A-Z][A-Z0-9_]+=$'''
 ]
+
+# Positif palsu literal heksadesimal uji "0123456789abcdef" pada commit historis 3373e72 (sudah diganti ke generator runtime).
+[[allowlists]]
+description = "Positif palsu literal uji heksadesimal pada commit historis 3373e72"
+condition = "AND"
+targetRules = ["generic-api-key"]
+commits = ["3373e724547e69e89efd150272696ab55ad6d49c"]
+paths = [
+    '''^src/lib/auth/password-escrow\.test\.ts$''',
+    '''^src/lib/actions/users\.test\.ts$'''
+]
+regexTarget = "secret"
+regexes = [
+    '''^0123456789abcdef$'''
+]

@@ -1,13 +1,18 @@
 import { emailToUsername } from "@/lib/auth/username";
 
-/** Halaman "Ganti kata sandi": satu-satunya bagian Pengaturan yang terbuka bagi setiap akun yang masuk. */
-export const PASSWORD_SETTINGS_HREF = "/pengaturan/kata-sandi";
-
 /**
- * Rute halaman yang tertutup bagi akun baca-saja (Pengaturan & formulir buat WO/RAB).
- * Halaman ganti kata sandi dikecualikan di `isPathAllowedForUser` (pemilik, 11 Des 2026).
+ * Rute halaman yang tertutup bagi akun baca-saja (formulir buat WO/RAB & Riwayat WO pribadi).
+ * `/pengaturan` tetap terbuka: akun selain admin developer hanya melihat formulir ubah password sendiri di sana.
  */
-const READ_ONLY_BLOCKED_PREFIXES = ["/pengaturan", "/engineering/baru"] as const;
+const READ_ONLY_BLOCKED_PREFIXES = ["/engineering/baru", "/engineering/saya"] as const;
+
+/** Rute berawalan yang diizinkan bagi akun khusus Dashboard (Direksi): `/pengaturan`, `/login`, `/api/health`. */
+const DASHBOARD_ONLY_ALLOWED_PREFIXES = ["/pengaturan", "/login", "/api/health"] as const;
+/** Rute persis yang diizinkan bagi akun khusus Dashboard (Direksi): beranda `/` dan ekspor PDF VHP. */
+const DASHBOARD_ONLY_ALLOWED_EXACT_PATHS: ReadonlySet<string> = new Set([
+  "/",
+  "/api/dashboard/export-vhp-pdf",
+]);
 
 /** Endpoint HTTP POST yang murni baca/ekspor (tidak mengubah DB dan tidak memanggil AI berkuota). */
 const READ_ONLY_ALLOWED_POST_PATHS: ReadonlySet<string> = new Set([
@@ -68,7 +73,8 @@ export const ALL_DATA_SHEET_TABS: readonly DataSheetTabId[] = [...ALL_DATA_SHEET
  * - `marketing`: Dashboard, Laporan Resort, dan Marketing penuh; tanpa Daily Inventory dan tanpa WO.
  * - `engineering` dan `department`: tampilan sederhana, hanya Daily Inventory gudang sendiri, Buat WO, dan Riwayat WO.
  *   Langkah Engineering (Terima WO, RAB, MR, BAPP) tetap mengikuti tabel `eng_user_access` di database.
- * - `read_only`: GM dan Direksi, lihat semua tanpa mengubah data.
+ * - `read_only`: GM dan Direksi, tanpa mengubah data. GM melihat semua; Direksi (`dashboardOnly`) hanya Dashboard (`/`).
+ * Setiap akun boleh mengubah password sendiri di `/pengaturan`.
  */
 export type StaffAccessTier = "developer" | "all_in" | "marketing" | "engineering" | "department" | "read_only";
 
@@ -80,12 +86,15 @@ export interface StaffAccess {
   forecast?: boolean;
   /** Nama tampilan di bilah atas bila berbeda dari username. */
   displayName?: string;
+  /** Hanya Dashboard (`/`) dan ubah password sendiri di Pengaturan (Direksi, migrasi 0120). */
+  dashboardOnly?: boolean;
 }
 
 /**
  * Satu-satunya sumber hak akses per username. Fungsi `_can_access_data_sheet_store`, `_is_data_sheets_only_user`,
- * `_can_edit_data_sheets`, dan `_eng_access('create_wo')` di `supabase/migrations/0121_staff_store_access.sql` harus
- * sama persis; `staff-access-parity.test.ts` membandingkan keduanya. Username yang tidak tercantum tetap mendapat
+ * `_can_edit_data_sheets`, `_can_access_settings`, dan `_eng_access('create_wo')` di
+ * `supabase/migrations/0121_staff_store_access.sql` (serta `_is_dashboard_only_user` di 0120) harus sama persis;
+ * `staff-access-parity.test.ts` membandingkan keduanya. Username yang tidak tercantum tetap mendapat
  * perilaku bawaan sebelum peta ini ada (staf biasa, semua gudang, Pengaturan hanya bila role admin).
  */
 export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, StaffAccess>([
@@ -113,8 +122,8 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["friska", { tier: "department", stores: ["admin"] }],
   ["fela", { tier: "department", stores: ["sales", "sport", "souvenir"] }],
   ["gm", { tier: "read_only", displayName: "GM" }],
-  ["owner", { tier: "read_only", displayName: "Direksi" }],
-  ["direksi", { tier: "read_only", displayName: "Direksi" }],
+  ["owner", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
+  ["direksi", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
 ]);
 
 const SIMPLE_VIEW_TIERS: ReadonlySet<StaffAccessTier> = new Set(["engineering", "department"]);
@@ -137,7 +146,7 @@ const DEFAULT_MARKETING_FULL_ACCESS_USERNAMES = usernamesWhere(
  */
 const DEFAULT_DATA_SHEETS_EDIT_USERNAMES = usernamesWhere((a) => a.tier === "developer" || a.tier === "all_in");
 
-/** Tampilan sederhana: hanya Daily Inventory, Buat WO, dan ganti kata sandi. Override env `DATA_SHEETS_ONLY_USERNAMES`. */
+/** Tampilan sederhana: hanya Daily Inventory, Buat WO, dan ubah password sendiri. Override env `DATA_SHEETS_ONLY_USERNAMES`. */
 const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = usernamesWhere((a) => SIMPLE_VIEW_TIERS.has(a.tier));
 
 /**
@@ -146,6 +155,12 @@ const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = usernamesWhere((a) => SIMPLE_VIEW_TIE
  */
 const DEFAULT_READ_ONLY_USERNAMES = usernamesWhere((a) => a.tier === "read_only");
 
+/**
+ * Khusus Dashboard eksekutif (`/`) dan Pengaturan ubah password sendiri, tanpa Daily Inventory, Engineering,
+ * Laporan Resort, Marketing, Knowledge Graph, maupun Riwayat. Override env `DASHBOARD_ONLY_USERNAMES`.
+ */
+export const DEFAULT_DASHBOARD_ONLY_USERNAMES: readonly string[] = usernamesWhere((a) => a.dashboardOnly === true);
+
 /** Mengubah username internal menjadi label tampilan (mis. `owner` -> `Direksi`, `meli` -> `Meli Indriani`). */
 export function formatDisplayUsername(username: string): string {
   const key = username.trim().toLowerCase();
@@ -153,8 +168,15 @@ export function formatDisplayUsername(username: string): string {
 }
 
 // "/engineering" and its print pages: Engineering accounts such as Devita open WO/RAB there; the page itself checks
-// Engineering access from the database.
-const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = ["/data-sheets", "/engineering", "/cetak/engineering", "/login", "/api/health"] as const;
+// Engineering access from the database. "/pengaturan" is open for changing own password only.
+const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
+  "/data-sheets",
+  "/engineering",
+  "/cetak/engineering",
+  "/pengaturan",
+  "/login",
+  "/api/health",
+] as const;
 
 /** Rute Daily Inventory, tertutup bagi akun tanpa gudang (akun Marketing). */
 const DAILY_INVENTORY_PREFIXES = ["/data-sheets", "/api/data-sheets"] as const;
@@ -208,13 +230,15 @@ const RESTRICTED_QUERY_TABS: ReadonlySet<string> = new Set([
 export interface UserCapabilities {
   /** Username ternormalisasi (string kosong bila tidak dikenali). */
   username: string;
-  /** True bila akun bersifat baca-saja penuh (GM / Direksi): tidak boleh mengubah data maupun membuka Pengaturan. */
+  /** True bila akun bersifat baca-saja penuh (GM / Direksi): tidak boleh mengubah data maupun membuka Pengaturan admin. */
   isReadOnly: boolean;
   /** True bila akun menampilkan Dashboard P&L eksekutif khusus GM & Direksi (tab Ringkasan, Revenue, Profit, Cost). */
   isExecutivePnlDashboard: boolean;
+  /** True bila akun dibatasi khusus ke Dashboard (`/`) dan Pengaturan ubah password sendiri (Direksi). */
+  dashboardOnly: boolean;
   /** True bila akun boleh melakukan mutasi data (false saat kosong atau akun read-only). */
   canMutate: boolean;
-  /** True bila akun berpotensi membuka halaman Pengaturan (tetap butuh role admin di DB). */
+  /** True bila akun berpotensi membuka Pengaturan admin (tetap butuh role admin di DB); ubah password sendiri terbuka bagi semua. */
   canAccessSettings: boolean;
   /** Akses ke tab Kompetitor, Berita, Iklan (Google/TikTok Ads), dan Strategy di /marketing. */
   canAccessRestrictedMarketing: boolean;
@@ -282,6 +306,7 @@ export function getUserCapabilities(
       username: "",
       isReadOnly: false,
       isExecutivePnlDashboard: false,
+      dashboardOnly: false,
       canMutate: false,
       canAccessSettings: false,
       canAccessRestrictedMarketing: false,
@@ -296,7 +321,13 @@ export function getUserCapabilities(
     };
   }
   const activeEnv = resolveCapabilityEnv(env);
-  const readOnly = readUsernameSet(activeEnv?.READ_ONLY_USERNAMES, DEFAULT_READ_ONLY_USERNAMES).has(username);
+  const dashboardOnly = readUsernameSet(
+    activeEnv?.DASHBOARD_ONLY_USERNAMES,
+    DEFAULT_DASHBOARD_ONLY_USERNAMES,
+  ).has(username);
+  const readOnly =
+    dashboardOnly ||
+    readUsernameSet(activeEnv?.READ_ONLY_USERNAMES, DEFAULT_READ_ONLY_USERNAMES).has(username);
   const fullAccess =
     !readOnly && readUsernameSet(activeEnv?.FULL_ACCESS_USERNAMES, DEFAULT_FULL_ACCESS_USERNAMES).has(username);
   const marketingFullAccess = readUsernameSet(
@@ -317,8 +348,9 @@ export function getUserCapabilities(
     ).has(username);
   const access = STAFF_ACCESS.get(username);
   const accessTier = access?.tier ?? null;
-  const allowedDataSheetTabs: readonly DataSheetTabId[] =
-    access?.stores ?? (accessTier === "marketing" ? [] : ALL_DATA_SHEET_TABS);
+  const allowedDataSheetTabs: readonly DataSheetTabId[] = dashboardOnly
+    ? []
+    : (access?.stores ?? (accessTier === "marketing" ? [] : ALL_DATA_SHEET_TABS));
   // Pengaturan admin hanya untuk developer dan akun yang tidak tercantum (tetap butuh role admin di database).
   const settingsTier = accessTier === null || accessTier === "developer";
 
@@ -326,10 +358,11 @@ export function getUserCapabilities(
     username,
     isReadOnly: readOnly,
     isExecutivePnlDashboard: readOnly,
+    dashboardOnly,
     canMutate: !readOnly,
     canAccessSettings: settingsTier && !dataSheetsOnly && !readOnly,
-    canAccessRestrictedMarketing: !dataSheetsOnly && (fullAccess || marketingFullAccess || readOnly),
-    canViewForecast: !dataSheetsOnly && fullAccess,
+    canAccessRestrictedMarketing: !dataSheetsOnly && !dashboardOnly && (fullAccess || marketingFullAccess || readOnly),
+    canViewForecast: !dataSheetsOnly && !dashboardOnly && fullAccess,
     dataSheetsOnly,
     canEditDataSheets: canEdit,
     allowedDataSheetTabs,
@@ -338,6 +371,13 @@ export function getUserCapabilities(
     canAccessDailyInventory: allowedDataSheetTabs.length > 0,
     canRequestWo: !readOnly && accessTier !== "marketing",
   };
+}
+
+export function isDashboardOnlyUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).dashboardOnly;
 }
 
 export function isReadOnlyUser(
@@ -458,10 +498,12 @@ export function canRequestWorkOrder(
 
 /**
  * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
- * - Setiap akun yang masuk boleh membuka halaman ganti kata sandi (`/pengaturan/kata-sandi`).
- * - Akun tampilan sederhana (Engineering dan departemen): hanya `/data-sheets`, `/engineering`, `/login`, dan `/api/health`.
- * - Akun baca-saja (`gm`, `owner`): seluruh rute operasional & Marketing KECUALI `/pengaturan` dan `/engineering/baru`.
+ * - Akun khusus Dashboard (`owner`/`direksi`): hanya `/`, `/pengaturan` (+ sub-path), `/login`, `/api/health` (+ sub-path), dan `/api/dashboard/export-vhp-pdf`.
+ * - Akun baca-saja non-dashboardOnly (`gm`): seluruh rute operasional, Marketing, dan `/pengaturan` (ubah sandi) KECUALI `/engineering/baru` dan `/engineering/saya`.
+ * - Akun tampilan sederhana (Engineering dan departemen): hanya `/data-sheets`, `/engineering`, `/cetak/engineering`, `/pengaturan`, `/login`, dan `/api/health`.
  * - Akun tanpa gudang (Marketing): tanpa Daily Inventory; tanpa hak WO berarti tanpa halaman Engineering sama sekali.
+ * `/pengaturan` terbuka bagi setiap akun yang masuk; halamannya sendiri hanya menampilkan ubah password sendiri bagi
+ * akun tanpa `canAccessSettings`.
  */
 export function isPathAllowedForUser(
   identifier: string | null | undefined,
@@ -469,7 +511,9 @@ export function isPathAllowedForUser(
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
-  if (caps.username && matchesPrefix(pathname, [PASSWORD_SETTINGS_HREF])) return true;
+  if (caps.dashboardOnly) {
+    return DASHBOARD_ONLY_ALLOWED_EXACT_PATHS.has(pathname) || matchesPrefix(pathname, DASHBOARD_ONLY_ALLOWED_PREFIXES);
+  }
   if (caps.isReadOnly) return !matchesPrefix(pathname, READ_ONLY_BLOCKED_PREFIXES);
   if (caps.dataSheetsOnly) return matchesPrefix(pathname, DATA_SHEETS_ONLY_ALLOWED_PREFIXES);
   if (!caps.canAccessDailyInventory && matchesPrefix(pathname, DAILY_INVENTORY_PREFIXES)) return false;

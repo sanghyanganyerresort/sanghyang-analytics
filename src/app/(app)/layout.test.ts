@@ -34,7 +34,13 @@ function findElementByType<P>(node: ReactNode, targetType: unknown): ReactElemen
 
 async function railProps() {
   const tree = await AppLayout({ children: null });
-  const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean }>(tree, IconRail);
+  const rail = findElementByType<{
+    isAdmin: boolean;
+    showKnowledgeGraph: boolean;
+    dataSheetsOnly?: boolean;
+    dashboardOnly?: boolean;
+    canRequestWo?: boolean;
+  }>(tree, IconRail);
   expect(rail).not.toBeNull();
   return rail!.props;
 }
@@ -56,7 +62,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     expect((await railProps()).showKnowledgeGraph).toBe(false);
   });
 
-  it("hanya menampilkan menu Daily Inventory untuk akun terbatas devita meskipun cookie KG aktif", async () => {
+  it("menampilkan Daily Inventory, Buat WO, dan Pengaturan untuk akun terbatas devita meskipun cookie KG aktif", async () => {
     jar.values.set("sa-nav-knowledge-graph", "1");
     auth.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
     const props = await railProps();
@@ -64,22 +70,58 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       isAdmin: false,
       showKnowledgeGraph: false,
       dataSheetsOnly: true,
+      dashboardOnly: false,
       canRequestWo: true,
       canOpenDailyInventory: true,
-      canChangePassword: true,
     });
-    // Akun terbatas tetap boleh meminta WO ke Engineering; Pengaturan langsung ke ganti kata sandi.
-    expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan/kata-sandi"]);
+    // Akun terbatas tetap boleh meminta WO ke Engineering dan membuka Pengaturan (ubah sandi sendiri).
+    expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan"]);
   });
 
-  it("menampilkan seluruh tab operasional dan Marketing untuk akun read-only gm dan owner, dengan Pengaturan hanya ganti kata sandi", async () => {
-    for (const [username, role] of [
-      ["gm", "staff"],
-      ["owner", "admin"],
-    ] as const) {
-      auth.user = { id: `u-${username}`, role, propertyId: "prop-1", propertyName: "Sanghyang", username };
+  it("menampilkan seluruh tab operasional, Marketing, dan Pengaturan (tanpa Buat WO) untuk GM; hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
+    // 1. GM
+    jar.values.set("sa-nav-knowledge-graph", "0");
+    auth.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
+    const gmTree = await AppLayout({ children: null });
+    const gmRail = findElementByType<{
+      isAdmin: boolean;
+      showKnowledgeGraph: boolean;
+      dataSheetsOnly?: boolean;
+      dashboardOnly?: boolean;
+      canRequestWo?: boolean;
+    }>(gmTree, IconRail);
+    const gmTopBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(gmTree, TopBar);
+    expect(gmRail).not.toBeNull();
+    expect(gmTopBar).not.toBeNull();
+    expect(gmRail!.props).toEqual({
+      isAdmin: false,
+      showKnowledgeGraph: false,
+      dataSheetsOnly: false,
+      dashboardOnly: false,
+      canRequestWo: false,
+      canOpenDailyInventory: true,
+    });
+    expect(gmTopBar!.props.readOnly).toBe(true);
+    expect(visibleNavItems(gmRail!.props).map((i) => i.label)).toEqual([
+      "Dashboard",
+      "Daily Inventory",
+      "Laporan Resort",
+      "Marketing",
+      "Pengaturan",
+    ]);
+
+    // 2. Direksi (owner / direksi) — bahkan bila cookie KG aktif dan role di DB admin
+    jar.values.set("sa-nav-knowledge-graph", "1");
+    for (const username of ["owner", "direksi"] as const) {
+      auth.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
       const tree = await AppLayout({ children: null });
-      const rail = findElementByType<{ isAdmin: boolean; showKnowledgeGraph: boolean; dataSheetsOnly?: boolean }>(tree, IconRail);
+      const rail = findElementByType<{
+        isAdmin: boolean;
+        showKnowledgeGraph: boolean;
+        dataSheetsOnly?: boolean;
+        dashboardOnly?: boolean;
+        canRequestWo?: boolean;
+      }>(tree, IconRail);
       const topBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(tree, TopBar);
       expect(rail, username).not.toBeNull();
       expect(topBar, username).not.toBeNull();
@@ -87,21 +129,14 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         isAdmin: false,
         showKnowledgeGraph: false,
         dataSheetsOnly: false,
+        dashboardOnly: true,
         canRequestWo: false,
-        canOpenDailyInventory: true,
-        canChangePassword: true,
+        canOpenDailyInventory: false,
       });
       expect(topBar!.props.readOnly, username).toBe(true);
       const items = visibleNavItems(rail!.props);
-      expect(items.map((i) => i.label), username).toEqual([
-        "Dashboard",
-        "Daily Inventory",
-        "Laporan Resort",
-        "Marketing",
-        "Pengaturan",
-      ]);
-      expect(items.map((i) => i.href), username).not.toContain("/pengaturan");
-      expect(items.map((i) => i.href), username).toContain("/pengaturan/kata-sandi");
+      expect(items.map((i) => i.label), username).toEqual(["Dashboard", "Pengaturan"]);
+      expect(items.map((i) => i.href), username).toEqual(["/", "/pengaturan"]);
     }
   });
 
@@ -112,9 +147,9 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       const rail = findElementByType<Parameters<typeof visibleNavItems>[0]>(tree, IconRail);
       return visibleNavItems(rail!.props).map((i) => i.href);
     };
-    expect(await railFor("fadil", "staff")).toEqual(["/", "/laporan-resort", "/marketing", "/pengaturan/kata-sandi"]);
-    expect(await railFor("gita", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan/kata-sandi"]);
-    expect(await railFor("farhan", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan/kata-sandi"]);
+    expect(await railFor("fadil", "staff")).toEqual(["/", "/laporan-resort", "/marketing", "/pengaturan"]);
+    expect(await railFor("gita", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan"]);
+    expect(await railFor("farhan", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan"]);
     // awi dan trian tidak membuka Pengaturan admin walau role-nya admin di database.
     for (const username of ["awi", "trian"]) {
       expect(await railFor(username, "admin"), username).toEqual([
@@ -123,12 +158,12 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         "/engineering/baru",
         "/laporan-resort",
         "/marketing",
-        "/pengaturan/kata-sandi",
+        "/pengaturan",
       ]);
     }
     for (const username of ["farras", "demon"]) {
       expect(await railFor(username, "admin"), username).toContain("/pengaturan");
     }
-    expect(await railFor("staf_baru", "staff")).toContain("/pengaturan/kata-sandi");
+    expect(await railFor("staf_baru", "staff")).toContain("/pengaturan");
   });
 });

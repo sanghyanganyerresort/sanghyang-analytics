@@ -12,7 +12,11 @@
  * Alamat Supabase dan kunci rahasia dibaca dari .env.local tanpa dicetak. Kata sandi tidak pernah diambil dari
  * argumen, env, atau log. Akun yang sudah ada dilewati dan kata sandinya TIDAK diubah. Akun baru dibuat persis seperti
  * tombol "Tambah user" di Pengaturan (`createUser` di src/lib/actions/users.ts): email `<username>@sanghyang-analytics.local`,
- * kata sandi, dan email langsung terkonfirmasi; profil staf aktif beserta properti dibuat trigger `handle_new_auth_user`.
+ * kata sandi, dan email langsung terkonfirmasi, tanpa metadata tambahan; profil staf aktif beserta properti dibuat trigger
+ * `handle_new_auth_user`. Penjaga duplikatnya juga sama: username khusus (`demon` dengan alamat lamanya, alias `direksi`)
+ * tidak pernah dibuat, dan akun dianggap sudah ada bila emailnya sama atau akun aplikasi kanonik lain memakai username
+ * yang sama. Kata sandi awal TIDAK disimpan ke arsip sandi terenkripsi (`user_password_escrow`) sampai pemilik
+ * memutuskannya.
  * Hak akses tiap akun mengikuti `STAFF_ACCESS` (src/lib/auth/capabilities.ts), bukan skrip ini.
  */
 import fs from "node:fs";
@@ -53,26 +57,52 @@ export const STAFF_USERNAMES = Object.freeze([
 ]);
 
 const APP_DOMAIN = "sanghyang-analytics.local";
-// Akun lama dengan alamat asli; sama dengan EMAIL_BY_USERNAME di src/lib/auth/username.ts.
+// Akun lama dengan alamat asli dan alias login; sama dengan EMAIL_BY_USERNAME dan LOGIN_ALIAS_TO_EMAIL di
+// src/lib/auth/username.ts (diuji di create-staff-accounts.test.ts).
 const EMAIL_BY_USERNAME = Object.freeze({ demon: "demon@gmail.com" });
+const LOGIN_ALIAS_TO_EMAIL = Object.freeze({ direksi: "owner@sanghyang-analytics.local" });
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PASSWORD_LENGTH = 72;
 
 export function emailForUsername(username) {
   const key = String(username).trim().toLowerCase();
-  return EMAIL_BY_USERNAME[key] ?? `${key}@${APP_DOMAIN}`;
+  return EMAIL_BY_USERNAME[key] ?? LOGIN_ALIAS_TO_EMAIL[key] ?? `${key}@${APP_DOMAIN}`;
 }
 
-/** Memisahkan akun yang perlu dibuat dari yang sudah ada (dicocokkan lewat email, huruf kecil). */
+/** Username dengan alamat khusus atau alias login; `createUser` menolaknya, skrip ini tidak pernah membuatnya. */
+export function isReservedUsername(username) {
+  const key = String(username).trim().toLowerCase();
+  return Object.hasOwn(EMAIL_BY_USERNAME, key) || Object.hasOwn(LOGIN_ALIAS_TO_EMAIL, key);
+}
+
+/** Username akun aplikasi kanonik untuk sebuah email, atau null bila bukan akun aplikasi (sama dengan isAppAccount). */
+function canonicalAppUsername(email) {
+  const key = String(email).trim().toLowerCase();
+  const mapped = Object.keys(EMAIL_BY_USERNAME).find((u) => EMAIL_BY_USERNAME[u] === key);
+  const username = mapped ?? (key.endsWith(`@${APP_DOMAIN}`) ? key.slice(0, -(APP_DOMAIN.length + 1)) : null);
+  if (!username || username.includes("@")) return null;
+  return emailForUsername(username) === key ? username : null;
+}
+
+/**
+ * Memisahkan akun yang perlu dibuat dari yang sudah ada, dengan penjaga duplikat yang sama dengan `createUser`:
+ * sudah ada bila emailnya sama (huruf kecil) atau akun aplikasi kanonik lain memakai username yang sama.
+ * Username khusus (`demon`, `direksi`) masuk `reserved` dan tidak pernah dibuat.
+ */
 export function planAccounts(usernames, existingEmails) {
-  const existing = new Set([...existingEmails].map((e) => String(e).trim().toLowerCase()));
+  const existingList = [...existingEmails].map((e) => String(e).trim().toLowerCase());
+  const existing = new Set(existingList);
+  const existingUsernames = new Set(existingList.map(canonicalAppUsername).filter(Boolean));
   const toCreate = [];
   const skipped = [];
+  const reserved = [];
   for (const username of usernames) {
     const email = emailForUsername(username);
-    (existing.has(email) ? skipped : toCreate).push({ username, email });
+    if (existing.has(email) || existingUsernames.has(username)) skipped.push({ username, email });
+    else if (isReservedUsername(username)) reserved.push({ username, email });
+    else toCreate.push({ username, email });
   }
-  return { toCreate, skipped };
+  return { toCreate, skipped, reserved };
 }
 
 export function validateStartingPassword(password) {
@@ -166,17 +196,25 @@ export async function main(argv = process.argv.slice(2)) {
   const config = readSupabaseConfig(projectRoot);
   const admin = createClient(config.url, config.secretKey, { auth: { autoRefreshToken: false, persistSession: false } });
 
-  const { toCreate, skipped } = planAccounts(STAFF_USERNAMES, await listAllEmails(admin));
+  const { toCreate, skipped, reserved } = planAccounts(STAFF_USERNAMES, await listAllEmails(admin));
   console.log(`Supabase: ${config.host}`);
   console.log(`${toCreate.length} akun belum ada, ${skipped.length} sudah ada (dilewati, kata sandinya tidak diubah).`);
+  if (reserved.length > 0) {
+    console.log(`${reserved.length} akun khusus belum ada dan tidak dibuat skrip ini: ${reserved.map((r) => r.username).join(", ")}.`);
+  }
+  const untouched = [
+    ...skipped.map(({ username }) => ({ username, status: "dilewati (sudah ada)" })),
+    ...reserved.map(({ username }) => ({ username, status: "dilewati (akun khusus, tidak dibuat skrip)" })),
+  ];
 
   if (opts.dryRun) {
     for (const { username, email } of toCreate) console.log(`  akan dibuat: ${username} (${email})`);
     for (const { username } of skipped) console.log(`  sudah ada:   ${username}`);
+    for (const { username } of reserved) console.log(`  akun khusus: ${username}`);
     return 0;
   }
   if (toCreate.length === 0) {
-    printSummary(skipped.map(({ username }) => ({ username, status: "dilewati (sudah ada)" })));
+    printSummary(untouched);
     return 0;
   }
 
@@ -195,7 +233,7 @@ export async function main(argv = process.argv.slice(2)) {
     throw new Error("Tanpa layar ketik, tambahkan --yes untuk mengonfirmasi. Tidak ada akun yang dibuat.");
   }
 
-  const rows = skipped.map(({ username }) => ({ username, status: "dilewati (sudah ada)" }));
+  const rows = [...untouched];
   for (const { username, email } of toCreate) {
     const { error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
     // Pesan galat Supabase tidak memuat kata sandi; tetap hanya kode dan pesannya yang ditampilkan.

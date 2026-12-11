@@ -81,14 +81,24 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => runtime.currentUser,
 }));
-vi.mock("@/lib/marketing/web", () => ({
-  HTML_HEADERS: { "content-type": "text/html; charset=utf-8" },
-  marketingAccess: async () => runtime.marketingRefused,
-  adsBalanceData: async () => ({ balance: null, at: "2026-12-01T00:00:00Z" }),
-  weeklyReportPage: async () => "<html>Google Ads Report</html>",
-  importWaBookings: async () => null,
-  sanghyangPage: async () => "<html>Sanghyang Google Ads</html>",
-}));
+vi.mock("@/lib/marketing/web", async () => {
+  const { isDashboardOnlyUser, isDataSheetsOnlyUser } = await import("@/lib/auth/capabilities");
+  return {
+    HTML_HEADERS: { "content-type": "text/html; charset=utf-8" },
+    marketingAccess: async () => {
+      if (runtime.marketingRefused) return runtime.marketingRefused;
+      if (!runtime.currentUser) return new Response("Silakan login.", { status: 401 });
+      if (isDataSheetsOnlyUser(runtime.currentUser.username) || isDashboardOnlyUser(runtime.currentUser.username)) {
+        return new Response("Anda tidak memiliki izin untuk mengakses fitur ini.", { status: 403 });
+      }
+      return null;
+    },
+    adsBalanceData: async () => ({ balance: null, at: "2026-12-01T00:00:00Z" }),
+    weeklyReportPage: async () => "<html>Google Ads Report</html>",
+    importWaBookings: async () => null,
+    sanghyangPage: async () => "<html>Sanghyang Google Ads</html>",
+  };
+});
 vi.mock("@/lib/marketing/outlet-promo-audit-data", () => ({
   loadOutletPromoAudit: async () => {
     runtime.strategyLoaded += 1;
@@ -423,43 +433,51 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
     }
   });
 
-  it("requireMarketingMutationApiAccess dan requireFullMarketingMutationApiAccess menolak gm/owner (403) dan meloloskan farras/demon/fadil", async () => {
+  it("requireMarketingMutationApiAccess dan requireFullMarketingMutationApiAccess menolak gm (read-only) & owner/direksi (dashboard-only) dengan 403, meloloskan farras/demon/fadil", async () => {
     setUser(null);
     expect((await marketingMutationAccess())?.status).toBe(401);
     expect((await fullMarketingMutationAccess())?.status).toBe(401);
     expect((await requireMarketingMutationApiAccess())?.status).toBe(401);
     expect((await requireFullMarketingMutationApiAccess())?.status).toBe(401);
 
-    for (const readOnlyUser of ["gm", "owner"]) {
-      // Bahkan bila role di DB suatu saat dinaikkan ke admin, akun read-only tetap ditolak di semua mutasi
-      setUser(readOnlyUser, "admin");
-      // Akses baca Marketing penuh tetap terbuka
-      expect(await fullMarketingAccess(), `read fullMarketing ${readOnlyUser}`).toBeNull();
-      expect(await requireFullMarketingApiAccess(), `read api fullMarketing ${readOnlyUser}`).toBeNull();
-      // Forecast tetap ditolak
-      expect((await forecastAccess())?.status, `forecast ${readOnlyUser}`).toBe(403);
+    // GM: read-only penuh, akses baca Marketing penuh tetap terbuka, seluruh mutasi ditolak 403 READ_ONLY
+    setUser("gm", "admin");
+    expect(await fullMarketingAccess(), "read fullMarketing gm").toBeNull();
+    expect(await requireFullMarketingApiAccess(), "read api fullMarketing gm").toBeNull();
+    expect((await forecastAccess())?.status, "forecast gm").toBe(403);
 
-      const mMut = await marketingMutationAccess();
-      expect(mMut?.status, `marketingMutationAccess ${readOnlyUser}`).toBe(403);
-      expect(await mMut?.text(), `marketingMutationAccess text ${readOnlyUser}`).toBe(READ_ONLY_FORBIDDEN_MESSAGE);
+    const gmMut = await marketingMutationAccess();
+    expect(gmMut?.status, "marketingMutationAccess gm").toBe(403);
+    expect(await gmMut?.text(), "marketingMutationAccess text gm").toBe(READ_ONLY_FORBIDDEN_MESSAGE);
 
-      const fMut = await fullMarketingMutationAccess();
-      expect(fMut?.status, `fullMarketingMutationAccess ${readOnlyUser}`).toBe(403);
-      expect(await fMut?.text(), `fullMarketingMutationAccess text ${readOnlyUser}`).toBe(READ_ONLY_FORBIDDEN_MESSAGE);
+    const gmFullMut = await fullMarketingMutationAccess();
+    expect(gmFullMut?.status, "fullMarketingMutationAccess gm").toBe(403);
+    expect(await gmFullMut?.text(), "fullMarketingMutationAccess text gm").toBe(READ_ONLY_FORBIDDEN_MESSAGE);
 
-      const apiMut = await requireMarketingMutationApiAccess();
-      expect(apiMut?.status, `requireMarketingMutationApiAccess ${readOnlyUser}`).toBe(403);
-      expect(await apiMut?.json(), `requireMarketingMutationApiAccess json ${readOnlyUser}`).toEqual({
-        ok: false,
-        error: READ_ONLY_FORBIDDEN_MESSAGE,
-      });
+    const gmApiMut = await requireMarketingMutationApiAccess();
+    expect(gmApiMut?.status, "requireMarketingMutationApiAccess gm").toBe(403);
+    expect(await gmApiMut?.json(), "requireMarketingMutationApiAccess json gm").toEqual({
+      ok: false,
+      error: READ_ONLY_FORBIDDEN_MESSAGE,
+    });
 
-      const fullApiMut = await requireFullMarketingMutationApiAccess();
-      expect(fullApiMut?.status, `requireFullMarketingMutationApiAccess ${readOnlyUser}`).toBe(403);
-      expect(await fullApiMut?.json(), `requireFullMarketingMutationApiAccess json ${readOnlyUser}`).toEqual({
-        ok: false,
-        error: READ_ONLY_FORBIDDEN_MESSAGE,
-      });
+    const gmFullApiMut = await requireFullMarketingMutationApiAccess();
+    expect(gmFullApiMut?.status, "requireFullMarketingMutationApiAccess gm").toBe(403);
+    expect(await gmFullApiMut?.json(), "requireFullMarketingMutationApiAccess json gm").toEqual({
+      ok: false,
+      error: READ_ONLY_FORBIDDEN_MESSAGE,
+    });
+
+    // Direksi (owner / direksi): dashboard-only, akses baca & mutasi Marketing terbatas ditolak 403
+    for (const dashboardOnlyUser of ["owner", "direksi"]) {
+      setUser(dashboardOnlyUser, "admin");
+      expect((await fullMarketingAccess())?.status, `read fullMarketing ${dashboardOnlyUser}`).toBe(403);
+      expect((await requireFullMarketingApiAccess())?.status, `read api fullMarketing ${dashboardOnlyUser}`).toBe(403);
+      expect((await forecastAccess())?.status, `forecast ${dashboardOnlyUser}`).toBe(403);
+      expect((await marketingMutationAccess())?.status, `marketingMutationAccess ${dashboardOnlyUser}`).toBe(403);
+      expect((await fullMarketingMutationAccess())?.status, `fullMarketingMutationAccess ${dashboardOnlyUser}`).toBe(403);
+      expect((await requireMarketingMutationApiAccess())?.status, `apiMut ${dashboardOnlyUser}`).toBe(403);
+      expect((await requireFullMarketingMutationApiAccess())?.status, `fullApiMut ${dashboardOnlyUser}`).toBe(403);
     }
 
     // staf biasa (staf_a/staf_b) boleh mutasi Marketing standar, tetapi tetap ditolak di mutasi Marketing terbatas
@@ -485,7 +503,7 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
     }
   });
 
-  it("seluruh 10 API mutasi Marketing menolak gm/owner (403) dan GET scraping/refresh tidak memicu revalidasi untuk gm/owner", async () => {
+  it("seluruh 10 API mutasi Marketing menolak gm (READ_ONLY) & owner (403) dan GET scraping/refresh tidak memicu revalidasi untuk gm", async () => {
     const scrapingHandlers = createAdminScrapingHandlers();
     const extDownload = createExtensionDownloadGet();
     const compHandlers = createCompetitorsHandlers();
@@ -500,7 +518,7 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
 
     for (const readOnlyUser of ["gm", "owner"]) {
       setUser(readOnlyUser, "admin");
-      const expectedBody = { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+      const allowedErrors = new Set([READ_ONLY_FORBIDDEN_MESSAGE, RESTRICTED_FEATURE_FORBIDDEN_MESSAGE]);
 
       const checks: Array<{ label: string; res: Response }> = [
         {
@@ -593,24 +611,36 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
 
       for (const { label, res } of checks) {
         expect(res.status, `${readOnlyUser} ${label}`).toBe(403);
-        expect(await res.json(), `${readOnlyUser} ${label}`).toEqual(expectedBody);
+        const body = (await res.json()) as { ok: boolean; error: string };
+        expect(body.ok, `${readOnlyUser} ${label}`).toBe(false);
+        if (readOnlyUser === "gm") {
+          expect(body.error, `${readOnlyUser} ${label}`).toBe(READ_ONLY_FORBIDDEN_MESSAGE);
+        } else {
+          expect(allowedErrors.has(body.error), `${readOnlyUser} ${label}: ${body.error}`).toBe(true);
+        }
       }
 
-      // GET /api/admin/scraping?lite=1 dan GET /api/market-intelligence/refresh?revalidate=1 tetap 200 tetapi tidak mengonsumsi/memicu revalidasi
-      beginRefresh("lokal");
-      endRefresh(false);
-      const liteRes = await scrapingHandlers.GET(new Request("http://localhost:3001/api/admin/scraping?lite=1"));
-      expect(liteRes.status, `${readOnlyUser} scraping GET lite`).toBe(200);
-      const refRes = await refreshHandlers.GET(
-        new Request("http://localhost:3001/api/market-intelligence/refresh?revalidate=1"),
-      );
-      expect(refRes.status, `${readOnlyUser} refresh GET revalidate=1`).toBe(200);
-      const refBody = (await refRes.json()) as { revalidated: boolean };
-      expect(refBody.revalidated, `${readOnlyUser} refresh revalidated`).toBe(false);
-      expect(
-        consumePendingRefreshRevalidation(),
-        `${readOnlyUser} pending revalidation tidak boleh dikonsumsi akun read-only`,
-      ).toBe(true);
+      if (readOnlyUser === "gm") {
+        // GET /api/admin/scraping?lite=1 dan GET /api/market-intelligence/refresh?revalidate=1 tetap 200 tetapi tidak mengonsumsi/memicu revalidasi
+        beginRefresh("lokal");
+        endRefresh(false);
+        const liteRes = await scrapingHandlers.GET(new Request("http://localhost:3001/api/admin/scraping?lite=1"));
+        expect(liteRes.status, `${readOnlyUser} scraping GET lite`).toBe(200);
+        const refRes = await refreshHandlers.GET(
+          new Request("http://localhost:3001/api/market-intelligence/refresh?revalidate=1"),
+        );
+        expect(refRes.status, `${readOnlyUser} refresh GET revalidate=1`).toBe(200);
+        const refBody = (await refRes.json()) as { revalidated: boolean };
+        expect(refBody.revalidated, `${readOnlyUser} refresh revalidated`).toBe(false);
+        expect(
+          consumePendingRefreshRevalidation(),
+          `${readOnlyUser} pending revalidation tidak boleh dikonsumsi akun read-only`,
+        ).toBe(true);
+      } else {
+        // Direksi (owner): GET /api/admin/scraping?lite=1 ditolak 403 karena fullMarketingAccess menolak dashboard-only
+        const ownerLiteRes = await scrapingHandlers.GET(new Request("http://localhost:3001/api/admin/scraping?lite=1"));
+        expect(ownerLiteRes.status, "owner scraping GET lite").toBe(403);
+      }
     }
   });
 
@@ -740,15 +770,18 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
         readOnlyUser,
       ).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
 
+      const expectedMarketingError =
+        readOnlyUser === "gm" ? READ_ONLY_FORBIDDEN_MESSAGE : "Tidak ada akses ke Marketing.";
+
       // 4. social-promo.ts (2 aksi)
-      expect(await pullPromos(), readOnlyUser).toEqual({ error: READ_ONLY_FORBIDDEN_MESSAGE });
-      expect(await ignorePromoEvent("promo-1"), readOnlyUser).toEqual({ error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(await pullPromos(), readOnlyUser).toEqual({ error: expectedMarketingError });
+      expect(await ignorePromoEvent("promo-1"), readOnlyUser).toEqual({ error: expectedMarketingError });
 
       // 5. tiktok-ads.ts (2 aksi)
       expect(await uploadTikTokAdsReport(undefined, new FormData()), readOnlyUser).toEqual({
-        error: READ_ONLY_FORBIDDEN_MESSAGE,
+        error: expectedMarketingError,
       });
-      expect(await syncTikTokAdsFromApi(), readOnlyUser).toEqual({ error: READ_ONLY_FORBIDDEN_MESSAGE });
+      expect(await syncTikTokAdsFromApi(), readOnlyUser).toEqual({ error: expectedMarketingError });
 
       // 6. weekly-meeting.ts (deleteWeeklyMeeting saja)
       expect(await deleteWeeklyMeeting("meeting-1", 1), readOnlyUser).toEqual({
@@ -841,6 +874,17 @@ describe("MarketingPage & Views RBAC: tab terbatas terbuka untuk farras/demon/fa
       MarketingPage({ searchParams: Promise.resolve({ bagian: "insight-pasar", lihat: "ringkasan" }) }),
     ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
     expect(runtime.redirects).toEqual(["/data-sheets"]);
+
+    // Akun khusus Dashboard (Direksi: owner / direksi) langsung dialihkan ke / bahkan di tab Marketing ringkasan
+    for (const direksiUser of ["owner", "direksi"]) {
+      setUser(direksiUser, "admin");
+      runtime.redirects = [];
+      await expect(
+        MarketingPage({ searchParams: Promise.resolve({ bagian: "insight-pasar", lihat: "ringkasan" }) }),
+        direksiUser,
+      ).rejects.toThrow("NEXT_REDIRECT:/");
+      expect(runtime.redirects, direksiUser).toEqual(["/"]);
+    }
   });
 
   it("farras, demon, dan fadil dapat membuka Iklan: TikTok Ads dan Strategy dengan seluruh 9 tab terpadu identik", async () => {

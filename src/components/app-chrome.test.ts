@@ -20,7 +20,13 @@ vi.mock("@/lib/actions/auth", () => ({ signOut: async () => {} }));
 
 import { IconRail, TopBar } from "./app-chrome";
 
-function railLinks(props: { isAdmin: boolean; showKnowledgeGraph: boolean }) {
+function railLinks(props: {
+  isAdmin: boolean;
+  showKnowledgeGraph: boolean;
+  dataSheetsOnly?: boolean;
+  dashboardOnly?: boolean;
+  canRequestWo?: boolean;
+}) {
   const html = renderToStaticMarkup(createElement(IconRail, props));
   return [...html.matchAll(/<a\b[^>]*>/g)].map(([tag]) => ({
     href: tag.match(/href="([^"]*)"/)?.[1],
@@ -60,6 +66,17 @@ describe("IconRail Knowledge Graph item", () => {
     route.pathname = "/knowledge-graph";
     const links = railLinks({ isAdmin: true, showKnowledgeGraph: true });
     expect(links.filter((l) => l.current).map((l) => l.label)).toEqual(["Knowledge Graph"]);
+  });
+
+  it("shows ONLY Dashboard and Pengaturan in IconRail when dashboardOnly=true (Direksi)", () => {
+    const links = railLinks({
+      isAdmin: false,
+      showKnowledgeGraph: true,
+      dashboardOnly: true,
+      canRequestWo: false,
+    });
+    expect(links.map((l) => l.href)).toEqual(["/", "/pengaturan"]);
+    expect(links.map((l) => l.label)).toEqual(["Dashboard", "Pengaturan"]);
   });
 });
 

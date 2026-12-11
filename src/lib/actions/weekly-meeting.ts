@@ -3,7 +3,7 @@
 import { cache } from "react";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -217,7 +217,7 @@ const getWeeklyMeetingDataForProperty = cache(
 
 export async function getWeeklyMeetingData(meetingId?: string): Promise<FullWeeklyMeetingData | null> {
   const me = await currentUser();
-  if (!me?.propertyId || isDataSheetsOnlyUser(me.username)) return null;
+  if (!me?.propertyId || isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) return null;
   return getWeeklyMeetingDataForProperty(me.propertyId, meetingId ?? "__latest__");
 }
 

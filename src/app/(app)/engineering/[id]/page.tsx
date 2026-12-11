@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Printer } from "lucide-react";
 import { SetupNeeded } from "@/components/setup-needed";
+import { isDashboardOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { formatRp } from "@/lib/format-currency";
@@ -50,6 +51,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
+  if (isDashboardOnlyUser(me.username)) redirect("/");
   const access = await getEngAccess(me);
   if (!access.schemaReady) notFound();
   const { id } = await params;

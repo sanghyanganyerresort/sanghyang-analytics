@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { SetupNeeded } from "@/components/setup-needed";
+import { isDashboardOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { todayISO } from "@/lib/format-date";
@@ -16,6 +17,7 @@ export default async function NewEngineeringDocPage({ searchParams }: { searchPa
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
+  if (isDashboardOnlyUser(me.username)) redirect("/");
   const { jenis } = await searchParams;
   const kind = jenis === "rab" ? "rab" : "wo";
   const access = await getEngAccess(me);

@@ -4,9 +4,11 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_DATA_SHEET_TABS,
   STAFF_ACCESS,
+  canAccessSettings,
   canEditDataSheets,
   canRequestWorkOrder,
   getUserCapabilities,
+  isDashboardOnlyUser,
   isDataSheetsOnlyUser,
   isReadOnlyUser,
 } from "./capabilities";
@@ -15,16 +17,19 @@ import {
 // functions must move this pointer, so the database and STAFF_ACCESS can never drift apart unnoticed.
 const MIGRATION = "supabase/migrations/0121_staff_store_access.sql";
 const sql = readFileSync(join(process.cwd(), MIGRATION), "utf8");
+// Direksi (dashboard only) and the read-only list come from 0120 and are not redefined in 0121.
+const DIREKSI_MIGRATION = "supabase/migrations/0120_direksi_dashboard_only_and_password_escrow.sql";
+const direksiSql = readFileSync(join(process.cwd(), DIREKSI_MIGRATION), "utf8");
 
 // The env lists override the code defaults; parity is about the defaults, so read them with no env at all.
 const NO_ENV: Record<string, string | undefined> = {};
 
-function functionBody(name: string): string {
-  const start = sql.indexOf(`create or replace function public.${name}(`);
-  expect(start, `${name} tidak ditemukan di ${MIGRATION}`).toBeGreaterThanOrEqual(0);
-  const end = sql.indexOf("$$;", start);
+function functionBody(name: string, source = sql): string {
+  const start = source.indexOf(`create or replace function public.${name}(`);
+  expect(start, `${name} tidak ditemukan`).toBeGreaterThanOrEqual(0);
+  const end = source.indexOf("$$;", start);
   expect(end, `${name} tidak ditutup dengan $$;`).toBeGreaterThan(start);
-  return sql.slice(start, end);
+  return source.slice(start, end);
 }
 
 function quotedList(raw: string): string[] {
@@ -52,8 +57,10 @@ describe("STAFF_ACCESS sama dengan 0121_staff_store_access.sql", () => {
     for (const username of explicit.keys()) {
       expect(STAFF_ACCESS.has(username), `${username} ada di SQL tetapi tidak di STAFF_ACCESS`).toBe(true);
     }
+    // Dashboard-only accounts (Direksi) are refused before the per-account branches.
+    expect(body).toMatch(/if public\._is_dashboard_only_user\(v_u\) then\s+return false;/);
     for (const username of STAFF_ACCESS.keys()) {
-      const dbStores = explicit.get(username) ?? defaultStores;
+      const dbStores = isDashboardOnlyUser(username, NO_ENV) ? [] : (explicit.get(username) ?? defaultStores);
       const appStores = getUserCapabilities(username, NO_ENV).allowedDataSheetTabs;
       expect(sorted(dbStores), username).toEqual(sorted(appStores));
     }
@@ -85,6 +92,28 @@ describe("STAFF_ACCESS sama dengan 0121_staff_store_access.sql", () => {
     const appDenied = [...STAFF_ACCESS.keys()].filter((u) => !isReadOnlyUser(u, NO_ENV) && !canRequestWorkOrder(u, NO_ENV));
     expect(sorted(quotedList(list![1]))).toEqual(sorted(appDenied));
     expect(body).toContain("if public._is_readonly_user(v_username) then");
+    expect(body).toMatch(/if public\._is_dashboard_only_user\(v_username\) then\s+return false;/);
+  });
+
+  it("membuka Pengaturan admin di _can_access_settings untuk akun yang sama dengan TypeScript", () => {
+    const body = functionBody("_can_access_settings");
+    const list = body.match(/\)\) not in \(([^)]*)\)/);
+    expect(list).not.toBeNull();
+    const appDenied = [...STAFF_ACCESS.keys()].filter((u) => !canAccessSettings(u, NO_ENV));
+    expect(sorted(quotedList(list![1]))).toEqual(sorted(appDenied));
+    expect(canAccessSettings("staf_baru", NO_ENV)).toBe(true);
+    for (const rpc of ["eng_set_user_access", "save_division_budgets", "save_outlet_targets", "save_property_settings", "save_room_types"]) {
+      expect(functionBody(rpc), rpc).toContain("public._can_access_settings(");
+    }
+  });
+
+  it("memakai daftar Direksi dan baca-saja yang sama dengan 0120", () => {
+    const dashboardOnly = functionBody("_is_dashboard_only_user", direksiSql).match(/\)\) in \(([^)]*)\)/);
+    expect(dashboardOnly).not.toBeNull();
+    expect(sorted(quotedList(dashboardOnly![1]))).toEqual(sorted([...STAFF_ACCESS.keys()].filter((u) => isDashboardOnlyUser(u, NO_ENV))));
+    const readOnly = functionBody("_is_readonly_user", direksiSql).match(/\)\) in \(([^)]*)\)/);
+    expect(readOnly).not.toBeNull();
+    expect(sorted(quotedList(readOnly![1]))).toEqual(sorted([...STAFF_ACCESS.keys()].filter((u) => isReadOnlyUser(u, NO_ENV))));
   });
 
   it("memberi farhan hak Engineering penuh tanpa menyentuh baris devita", () => {
