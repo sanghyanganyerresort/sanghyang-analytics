@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canPullDataSheets, formatDisplayUsername, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { allowedDataSheetTabsForUser, canPullDataSheets, formatDisplayUsername, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -101,7 +101,11 @@ export async function syncSheetsNow(): Promise<SyncSheetsNowResult> {
   revalidatePath("/pengaturan");
   revalidatePath("/marketing");
   revalidatePath("/knowledge-graph");
-  return { ok: true, queued: false, results: last!.results, vhpSync: last!.vhpSync };
+  // The pull itself is property-wide, but each account only sees result lines for tabs it may open (DML is
+  // hidden from department accounts) plus the shared VHP Cloud line.
+  const visible = new Set<string>(allowedDataSheetTabsForUser(username));
+  const results = last!.results.filter((r) => r.source === "vhp_cloud" || visible.has(r.source));
+  return { ok: true, queued: false, results, vhpSync: last!.vhpSync };
 }
 
 /** Status antrean untuk akun yang sedang menunggu tarikan akun lain selesai. */

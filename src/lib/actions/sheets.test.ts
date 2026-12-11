@@ -107,6 +107,23 @@ describe("syncSheetsNow server action", () => {
     expect(rpcCallsNamed("data_pull_begin")[0][1]).toEqual({ p_property: "prop-1", p_username: "trian" });
   });
 
+  it("hanya menampilkan baris hasil bagian yang boleh dibuka akun itu, ditambah VHP Cloud", async () => {
+    mocks.rpc.mockImplementation(async (fn: string) => ({
+      data: fn === "data_pull_begin" ? { state: "started" } : { state: "done" },
+      error: null,
+    }));
+    for (const [username, expected] of [
+      ["ajo", ["vhp_cloud"]],
+      ["trian", ["dml", "vhp_cloud"]],
+    ] as const) {
+      asUser(username);
+      mocks.syncAllSheets.mockResolvedValueOnce([{ source: "dml", label: "DML", status: "changed", message: "2 sheet diperbarui dari 9" }]);
+      const res = await syncSheetsNow();
+      if (!res.ok || res.queued) throw new Error(`${username} seharusnya langsung menarik`);
+      expect(res.results.map((r) => r.source), username).toEqual(expected);
+    }
+  });
+
   it("memasukkan tekanan ke antrean tanpa menarik bila akun lain sedang menarik", async () => {
     mocks.rpc.mockResolvedValueOnce({ data: { state: "queued", running_by: "ridwan" }, error: null });
     asUser("ajo");
