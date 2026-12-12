@@ -63,6 +63,23 @@ describe("halaman login Sanghyang Analytics", () => {
     expect(html).toContain('<option value="owner">Direksi</option>');
   });
 
+  it("tidak menduplikasi LOCAL_DEV_AUTH_USER saat beda kapitalisasi dengan daftar user dari Supabase", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevDevUser = process.env.LOCAL_DEV_AUTH_USER;
+    (process.env as Record<string, string | undefined>).NODE_ENV = "development";
+    process.env.LOCAL_DEV_AUTH_USER = "Demon";
+    users.list = ["awi", "demon", "gm"];
+    try {
+      const html = await renderLogin();
+      const demonMatches = html.match(/<option[^>]*value="demon"|<option[^>]*value="Demon"/g) ?? [];
+      expect(demonMatches).toHaveLength(1);
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      if (prevDevUser === undefined) delete process.env.LOCAL_DEV_AUTH_USER;
+      else process.env.LOCAL_DEV_AUTH_USER = prevDevUser;
+    }
+  });
+
   it("kembali ke kolom ketik username bila daftar gagal dimuat", async () => {
     users.fail = true;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

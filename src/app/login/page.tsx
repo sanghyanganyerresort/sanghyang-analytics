@@ -47,7 +47,7 @@ export default async function LoginPage() {
       : undefined;
 
   const usernames =
-    devUser && !fetchedUsernames.includes(devUser)
+    devUser && !fetchedUsernames.some((u) => u.toLowerCase() === devUser.toLowerCase())
       ? [devUser, ...fetchedUsernames]
       : fetchedUsernames;
 

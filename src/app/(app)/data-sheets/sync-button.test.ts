@@ -291,7 +291,37 @@ describe("nextQueueStep (antrean Tarik Data Sekarang)", () => {
     expect(nextQueueStep({ running: false, pending: true })).toBe("retry");
   });
 
-  it("resolveServedVhpFollowUp melanjutkan polling bila run VHP Cloud masih aktif agar akun antrean tidak memuat data lama", () => {
+  it("menutup popover saat VHP Cloud masih berjalan tidak membatalkan polling latar", async () => {
+    syncSheetsNowMock.mockResolvedValueOnce({
+      ok: true,
+      queued: false,
+      results: [
+        { source: "vhp_cloud", label: "Stok & Transaksi VHP Cloud", status: "changed", message: "Penarikan VHP Cloud dimulai di latar." },
+      ],
+      vhpSync: { state: "queued", beforeRunId: 500, beforeLastSyncedAt: "2026-12-12T03:00:00Z" },
+    });
+    const renderOnce = () => {
+      stateRuntime.cursor = 0;
+      return SyncButton();
+    };
+    const tree1 = renderOnce();
+    (findElement(tree1, (el) => el.type === "button")!.props.onClick as () => void)();
+    await Promise.resolve();
+
+    const tree2 = renderOnce();
+    expect(textOf(tree2)).toContain("Menarik VHP Cloud…");
+    const closeBtn = findElement(tree2, (el) => el.type === "button" && textOf(el).trim() === "Tutup");
+    expect(closeBtn).not.toBeNull();
+    (closeBtn!.props.onClick as () => void)();
+
+    // Popover tertutup, tetapi tombol tetap dalam status polling latar ("Menarik VHP Cloud…") dan disabled!
+    const tree3 = renderOnce();
+    const triggerBtnAfterClose = findElement(tree3, (el) => el.type === "button");
+    expect(triggerBtnAfterClose?.props.disabled).toBe(true);
+    expect(textOf(triggerBtnAfterClose)).toContain("Menarik VHP Cloud…");
+  });
+
+  it("resolveServedVhpFollowUp melanjutkan polling bila run VHP Cloud masih aktif atau baru di-dispatch (beforeRunId belum terindeks GitHub)", () => {
     for (const activeStatus of ["queued", "waiting", "in_progress", "requested", "pending"]) {
       expect(
         resolveServedVhpFollowUp({
@@ -303,9 +333,52 @@ describe("nextQueueStep (antrean Tarik Data Sekarang)", () => {
       ).toEqual({
         action: "poll_vhp",
         activeRunId: 501,
+        beforeRunId: null,
         baselineSyncAt: "2026-12-12T03:00:00Z",
       });
     }
+
+    // Eventual consistency GitHub Actions: run baru baru saja di-dispatch (beforeRunId=500), tetapi GET /runs masih mengembalikan run 500 completed -> WAJIB polling menunggu run > 500!
+    expect(
+      resolveServedVhpFollowUp(
+        {
+          ok: true,
+          lastSyncedAt: "2026-12-12T02:00:00Z",
+          workflowRun: { id: 500, status: "completed", conclusion: "success" },
+        },
+        { state: "queued", runId: null, beforeRunId: 500, beforeLastSyncedAt: "2026-12-12T02:00:00Z" },
+      ),
+    ).toEqual({
+      action: "poll_vhp",
+      activeRunId: null,
+      beforeRunId: 500,
+      baselineSyncAt: "2026-12-12T02:00:00Z",
+    });
+
+    // Jika run baru id=501 (> beforeRunId=500) sudah benar-benar completed -> langsung refresh_now.
+    expect(
+      resolveServedVhpFollowUp(
+        {
+          ok: true,
+          lastSyncedAt: "2026-12-12T03:01:00Z",
+          workflowRun: { id: 501, status: "completed", conclusion: "success" },
+        },
+        { state: "queued", runId: null, beforeRunId: 500, beforeLastSyncedAt: "2026-12-12T02:00:00Z" },
+      ),
+    ).toEqual({ action: "refresh_now" });
+
+    // Jika lastVhpSync menunjuk runId=501 tetapi GitHub API sempat gagal (workflowRun=null) -> tetap poll activeRunId=501.
+    expect(
+      resolveServedVhpFollowUp(
+        { ok: true, lastSyncedAt: "2026-12-12T02:00:00Z", workflowRun: null },
+        { state: "queued", runId: 501, beforeRunId: null, beforeLastSyncedAt: "2026-12-12T02:00:00Z" },
+      ),
+    ).toEqual({
+      action: "poll_vhp",
+      activeRunId: 501,
+      beforeRunId: null,
+      baselineSyncAt: "2026-12-12T02:00:00Z",
+    });
 
     expect(
       resolveServedVhpFollowUp({

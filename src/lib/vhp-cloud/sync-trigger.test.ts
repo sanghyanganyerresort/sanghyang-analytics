@@ -141,6 +141,65 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     expect(out.vhpSync).toMatchObject({ state: "queued", beforeRunId: 200 });
   });
 
+  it("tidak mengirim dispatch ganda ketika recentDispatch baru dikirim beberapa detik lalu dan GitHub API masih menampilkan beforeRunId lama", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Response(null, { status: 204 })
+        : new Response(
+            JSON.stringify({
+              workflow_runs: [
+                {
+                  id: 100,
+                  status: "completed",
+                  conclusion: "success",
+                  event: "schedule",
+                  created_at: "2026-12-10T02:00:00Z",
+                  updated_at: "2026-12-10T02:05:00Z",
+                  html_url: "https://github.com/org/repo/actions/runs/100",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+    );
+    const nowMs = Date.parse("2026-12-10T06:00:05Z");
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      ...productionDeps(fetchMock),
+      now: () => new Date(nowMs),
+      recentDispatch: {
+        beforeRunId: 100,
+        dispatchedAtMs: nowMs - 4_000,
+        beforeLastSyncedAt: "2026-12-10T04:01:00Z",
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(out.result.status).toBe("unchanged");
+    expect(out.vhpSync).toEqual({
+      state: "queued",
+      beforeRunId: 100,
+      beforeLastSyncedAt: "2026-12-10T04:01:00Z",
+    });
+  });
+
+  it("tetap mengirim dispatch baru saat run sudah in_progress meski recentDispatch diisi", async () => {
+    const fetchMock = runsFetch("in_progress");
+    const nowMs = Date.parse("2026-12-10T06:00:05Z");
+    const out = await triggerVhpCloudSyncForDataSheets("prop-1", {
+      ...productionDeps(fetchMock),
+      now: () => new Date(nowMs),
+      recentDispatch: {
+        beforeRunId: 200,
+        dispatchedAtMs: nowMs - 4_000,
+        beforeLastSyncedAt: "2026-12-10T04:01:00Z",
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1]?.method).toBe("POST");
+    expect(out.vhpSync).toMatchObject({ state: "queued", beforeRunId: 200 });
+  });
+
   it("menjalankan sinkronisasi worker lokal non-blocking saat mode lokal terkonfigurasi dan gagal jujur saat error", async () => {
     const spawnCalls: Array<string[]> = [];
     const out = await triggerVhpCloudSyncForDataSheets("prop-1", {

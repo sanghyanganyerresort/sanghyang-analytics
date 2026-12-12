@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
-import { dataPullQueueStatus, syncSheetsNow } from "@/lib/actions/sheets";
+import { dataPullQueueStatus, syncSheetsNow, type DataPullVhpSyncSnapshot } from "@/lib/actions/sheets";
 import type { SourceSyncResult } from "@/lib/sheets/sync";
 import { cn } from "@/lib/utils";
 
@@ -31,32 +31,71 @@ export function nextQueueStep(status: { running: boolean; pending: boolean }): "
 }
 
 export type ServedVhpFollowUp =
-  | { action: "poll_vhp"; activeRunId: number; baselineSyncAt: string | null }
+  | { action: "poll_vhp"; activeRunId: number | null; beforeRunId: number | null; baselineSyncAt: string | null }
   | { action: "refresh_now" };
 
 /**
  * Menentukan tindak lanjut setelah antrean `data_pull_queue` dinyatakan terlayani oleh tarikan akun lain:
- * jika workflow VHP Cloud di latar masih berjalan/mengantre (`status !== "completed"`), lanjutkan polling
- * sampai VHP Cloud selesai sebelum menyegarkan halaman agar akun departemen tidak melihat stok lama.
+ * - Jika workflow VHP Cloud di latar masih berjalan/mengantre (`status !== "completed"`), lanjutkan polling `activeRunId`.
+ * - Jika GitHub Actions belum mengindeks run yang baru saja di-dispatch (`lastVhpSync` dari `data_pull_queue`),
+ *   lanjutkan polling dengan `beforeRunId`/`runId` agar akun antrean tidak menyegarkan halaman dengan stok lama.
  */
-export function resolveServedVhpFollowUp(data: {
-  ok?: boolean;
-  lastSyncedAt?: string | null;
-  workflowRun?: { id?: number; status?: string; conclusion?: string | null } | null;
-} | null): ServedVhpFollowUp {
-  if (
-    data?.ok &&
-    data.workflowRun &&
-    typeof data.workflowRun.id === "number" &&
-    data.workflowRun.status &&
-    data.workflowRun.status !== "completed"
-  ) {
+export function resolveServedVhpFollowUp(
+  data: {
+    ok?: boolean;
+    lastSyncedAt?: string | null;
+    workflowRun?: { id?: number; status?: string; conclusion?: string | null } | null;
+  } | null,
+  lastVhpSync?: DataPullVhpSyncSnapshot | null,
+): ServedVhpFollowUp {
+  const wf = data?.ok ? data.workflowRun : null;
+  if (wf && typeof wf.id === "number" && wf.status && wf.status !== "completed") {
     return {
       action: "poll_vhp",
-      activeRunId: data.workflowRun.id,
-      baselineSyncAt: data.lastSyncedAt ?? null,
+      activeRunId: wf.id,
+      beforeRunId: null,
+      baselineSyncAt: data?.lastSyncedAt ?? null,
     };
   }
+
+  if (lastVhpSync && (lastVhpSync.state === "queued" || lastVhpSync.state === "in_progress")) {
+    const baselineSyncAt = lastVhpSync.beforeLastSyncedAt ?? data?.lastSyncedAt ?? null;
+    if (typeof lastVhpSync.runId === "number") {
+      if (wf && typeof wf.id === "number" && wf.id >= lastVhpSync.runId && wf.status === "completed") {
+        return { action: "refresh_now" };
+      }
+      return {
+        action: "poll_vhp",
+        activeRunId: lastVhpSync.runId,
+        beforeRunId: null,
+        baselineSyncAt,
+      };
+    }
+    if (typeof lastVhpSync.beforeRunId === "number") {
+      if (wf && typeof wf.id === "number" && wf.id > lastVhpSync.beforeRunId && wf.status === "completed") {
+        return { action: "refresh_now" };
+      }
+      return {
+        action: "poll_vhp",
+        activeRunId: null,
+        beforeRunId: lastVhpSync.beforeRunId,
+        baselineSyncAt,
+      };
+    }
+    const syncAdvanced = Boolean(
+      data?.ok && data.lastSyncedAt && lastVhpSync.beforeLastSyncedAt && data.lastSyncedAt !== lastVhpSync.beforeLastSyncedAt,
+    );
+    if ((wf && wf.status === "completed") || syncAdvanced) {
+      return { action: "refresh_now" };
+    }
+    return {
+      action: "poll_vhp",
+      activeRunId: null,
+      beforeRunId: null,
+      baselineSyncAt,
+    };
+  }
+
   return { action: "refresh_now" };
 }
 
@@ -127,16 +166,20 @@ export function SyncButton() {
     activeRunId: number | null;
   }>({ baselineSyncAt: null, beforeRunId: null, activeRunId: null });
   const wrapRef = useRef<HTMLDivElement>(null);
+  const resultsOpenRef = useRef(false);
+  useEffect(() => {
+    resultsOpenRef.current = Boolean(results);
+  }, [results]);
   const hasPopover = Boolean(error || results || waiting || notice);
 
   useEffect(() => {
     if (!hasPopover) return;
+    // Menutup popover hanya menyembunyikan kartu status; polling VHP Cloud di latar tetap berjalan hingga selesai.
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setResults(null);
         setError(null);
         setNotice(null);
-        setVhpPolling(false);
       }
     }
     function onClickOutside(e: MouseEvent) {
@@ -144,7 +187,6 @@ export function SyncButton() {
         setResults(null);
         setError(null);
         setNotice(null);
-        setVhpPolling(false);
       }
     }
     document.addEventListener("keydown", onKey);
@@ -186,21 +228,28 @@ export function SyncButton() {
           if (cancelled) return;
           setVhpPolling(false);
           clearInterval(timer);
-          setResults((prev) =>
-            prev
-              ? prev.map((r) =>
-                  r.source === "vhp_cloud"
-                    ? {
-                        ...r,
-                        status: evalRes.ok ? "changed" : "error",
-                        message: evalRes.ok
-                          ? "Sinkronisasi VHP Cloud selesai; data terbaru dimuat ke halaman."
-                          : `Sinkronisasi VHP Cloud berakhir dengan status ${evalRes.conclusion ?? "gagal"}.`,
-                      }
-                    : r,
-                )
-              : prev,
-          );
+          const doneMessage = evalRes.ok
+            ? "Sinkronisasi VHP Cloud selesai; data terbaru dimuat ke halaman."
+            : `Sinkronisasi VHP Cloud berakhir dengan status ${evalRes.conclusion ?? "gagal"}.`;
+          if (resultsOpenRef.current) {
+            setResults((prev) =>
+              prev
+                ? prev.map((r) =>
+                    r.source === "vhp_cloud"
+                      ? {
+                          ...r,
+                          status: evalRes.ok ? "changed" : "error",
+                          message: doneMessage,
+                        }
+                      : r,
+                  )
+                : prev,
+            );
+          } else if (evalRes.ok) {
+            setNotice(doneMessage);
+          } else {
+            setError(doneMessage);
+          }
           if (evalRes.ok) {
             router.refresh();
           }
@@ -212,19 +261,24 @@ export function SyncButton() {
       if (ticks >= MAX_POLL_TICKS && !cancelled) {
         setVhpPolling(false);
         clearInterval(timer);
-        setResults((prev) =>
-          prev
-            ? prev.map((r) =>
-                r.source === "vhp_cloud"
-                  ? {
-                      ...r,
-                      status: "unchanged",
-                      message: "Penarikan VHP Cloud masih berjalan di latar; muat ulang halaman beberapa saat lagi.",
-                    }
-                  : r,
-              )
-            : prev,
-        );
+        const timeoutMessage = "Penarikan VHP Cloud masih berjalan di latar; muat ulang halaman beberapa saat lagi.";
+        if (resultsOpenRef.current) {
+          setResults((prev) =>
+            prev
+              ? prev.map((r) =>
+                  r.source === "vhp_cloud"
+                    ? {
+                        ...r,
+                        status: "unchanged",
+                        message: timeoutMessage,
+                      }
+                    : r,
+                )
+              : prev,
+          );
+        } else {
+          setNotice(timeoutMessage);
+        }
       }
     }, POLL_INTERVAL_MS);
 
@@ -279,7 +333,7 @@ export function SyncButton() {
           // Abaikan galat sementara dan lanjutkan refresh halaman.
         }
         if (!mountedRef.current) return;
-        const followUp = resolveServedVhpFollowUp(vhpData);
+        const followUp = resolveServedVhpFollowUp(vhpData, res.status.lastVhpSync);
         if (followUp.action === "poll_vhp") {
           setResults([
             {
@@ -291,7 +345,7 @@ export function SyncButton() {
           ]);
           setPollContext({
             baselineSyncAt: followUp.baselineSyncAt,
-            beforeRunId: null,
+            beforeRunId: followUp.beforeRunId,
             activeRunId: followUp.activeRunId,
           });
           setVhpPolling(true);
@@ -397,7 +451,6 @@ export function SyncButton() {
                   setResults(null);
                   setError(null);
                   setNotice(null);
-                  setVhpPolling(false);
                 }}
                 className="mt-2 rounded-lg px-3 py-1.5 text-sm font-semibold text-navy-800 hover:bg-slate-100"
               >

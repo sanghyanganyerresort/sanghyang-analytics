@@ -13,6 +13,14 @@ export const VHP_STREAM_WORKFLOW_FILE = "vhp-cloud-stream.yml";
 export const VHP_MANUAL_SYNC_STREAMS =
   "receiving,inventory-transfers,inventory-master,pos-recipes,pos-journal,inventory-audit";
 export const MIN_SECONDS_BETWEEN_VHP_DISPATCH = 120;
+/** Jendela tenggang eventual consistency GitHub Actions agar putaran rerun dalam proses yang sama tidak mengirim dispatch ganda. */
+export const RECENT_VHP_DISPATCH_GRACE_MS = 30_000;
+
+export interface RecentVhpDispatchContext {
+  beforeRunId: number | null;
+  dispatchedAtMs: number;
+  beforeLastSyncedAt: string | null;
+}
 
 export interface VhpWorkflowRunInfo {
   id: number;
@@ -200,6 +208,7 @@ export async function triggerVhpCloudSyncForDataSheets(
     localWorkerAvailable?: () => boolean;
     runLocalWorker?: (args: string[], env: Env) => Promise<{ ok: boolean; summary: string }>;
     now?: () => Date;
+    recentDispatch?: RecentVhpDispatchContext | null;
   } = {},
 ): Promise<VhpCloudSyncTriggerOutcome> {
   const env = deps.env ?? process.env;
@@ -335,6 +344,29 @@ export async function triggerVhpCloudSyncForDataSheets(
           runId: latestRun.id,
         },
       };
+    }
+
+    if (!runningRun && deps.recentDispatch) {
+      const elapsedMs = now().getTime() - deps.recentDispatch.dispatchedAtMs;
+      if (
+        elapsedMs >= 0 &&
+        elapsedMs < RECENT_VHP_DISPATCH_GRACE_MS &&
+        (latestRun?.id ?? null) === deps.recentDispatch.beforeRunId
+      ) {
+        return {
+          result: {
+            source: "vhp_cloud",
+            label,
+            status: "unchanged",
+            message: "Penarikan VHP Cloud baru saja dipicu di latar; halaman akan diperbarui otomatis setelah selesai.",
+          },
+          vhpSync: {
+            state: "queued",
+            beforeLastSyncedAt: deps.recentDispatch.beforeLastSyncedAt ?? overviewBefore.lastSyncedAt,
+            beforeRunId: deps.recentDispatch.beforeRunId,
+          },
+        };
+      }
     }
 
     const secondsSince = latestRun ? (now().getTime() - Date.parse(latestRun.updatedAt)) / 1000 : Infinity;

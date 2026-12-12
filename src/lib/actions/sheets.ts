@@ -8,7 +8,11 @@ import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { syncAllSheets, type SourceSyncResult } from "@/lib/sheets/sync";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { triggerVhpCloudSyncForDataSheets, type VhpSyncDispatchState } from "@/lib/vhp-cloud/sync-trigger";
+import {
+  triggerVhpCloudSyncForDataSheets,
+  type RecentVhpDispatchContext,
+  type VhpSyncDispatchState,
+} from "@/lib/vhp-cloud/sync-trigger";
 
 const READ_ONLY_FORBIDDEN_MESSAGE =
   "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
@@ -23,11 +27,20 @@ const MAX_PULL_ROUNDS = 3;
 /** Sama dengan nilai bawaan p_lease_seconds di data_pull_begin (0122): tarikan yang lebih lama dianggap macet. */
 const PULL_LEASE_MS = 240_000;
 
+export type DataPullVhpSyncSnapshot = {
+  state: VhpSyncDispatchState["state"];
+  runId: number | null;
+  beforeRunId: number | null;
+  beforeLastSyncedAt: string | null;
+};
+
 export type DataPullQueueStatus = {
   running: boolean;
   runningBy: string | null;
   /** Masih ada permintaan antre yang belum terlayani setelah kunci lepas; akun yang mengantre menekan ulang sendiri. */
   pending: boolean;
+  /** Konteks dispatch VHP Cloud dari tarikan terakhir yang baru selesai (<= PULL_LEASE_MS), untuk polling akun antrean. */
+  lastVhpSync: DataPullVhpSyncSnapshot | null;
 };
 
 export type SyncSheetsNowResult =
@@ -51,10 +64,53 @@ function displayName(username: string | null | undefined): string | null {
   return username ? formatDisplayUsername(username) : null;
 }
 
-async function pullOnce(propertyId: string) {
+function serializeVhpSyncSnapshot(vhpSync: VhpSyncDispatchState | undefined): DataPullVhpSyncSnapshot | null {
+  if (!vhpSync) return null;
+  return {
+    state: vhpSync.state,
+    runId: typeof vhpSync.runId === "number" ? vhpSync.runId : null,
+    beforeRunId: typeof vhpSync.beforeRunId === "number" ? vhpSync.beforeRunId : null,
+    beforeLastSyncedAt: typeof vhpSync.beforeLastSyncedAt === "string" ? vhpSync.beforeLastSyncedAt : null,
+  };
+}
+
+function parseVhpSyncSnapshot(raw: unknown): DataPullVhpSyncSnapshot | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const state = obj.state;
+  if (
+    state !== "completed" &&
+    state !== "queued" &&
+    state !== "in_progress" &&
+    state !== "not_configured" &&
+    state !== "error"
+  ) {
+    return null;
+  }
+  return {
+    state,
+    runId: typeof obj.runId === "number" ? obj.runId : null,
+    beforeRunId: typeof obj.beforeRunId === "number" ? obj.beforeRunId : null,
+    beforeLastSyncedAt: typeof obj.beforeLastSyncedAt === "string" ? obj.beforeLastSyncedAt : null,
+  };
+}
+
+function summarizePullErrors(results: readonly SourceSyncResult[], vhpSync: VhpSyncDispatchState): string | null {
+  const failed = results.filter((r) => r.status === "error");
+  if (failed.length === 0 && vhpSync.state !== "error") return null;
+  const msg = failed
+    .map((r) => `${r.label}: ${r.message}`)
+    .join("; ")
+    .trim();
+  return (msg || "Sinkronisasi VHP Cloud gagal.").slice(0, 300);
+}
+
+async function pullOnce(propertyId: string, recentDispatch?: RecentVhpDispatchContext | null) {
   const [sheetResults, vhpOutcome] = await Promise.all([
     syncAllSheets(propertyId),
-    triggerVhpCloudSyncForDataSheets(propertyId),
+    recentDispatch
+      ? triggerVhpCloudSyncForDataSheets(propertyId, { recentDispatch })
+      : triggerVhpCloudSyncForDataSheets(propertyId),
   ]);
   return { results: [...sheetResults, vhpOutcome.result] as SourceSyncResult[], vhpSync: vhpOutcome.vhpSync };
 }
@@ -79,17 +135,30 @@ export async function syncSheetsNow(): Promise<SyncSheetsNowResult> {
   const leaseToken = typeof beginState?.lease_token === "string" ? beginState.lease_token : null;
 
   let last: Awaited<ReturnType<typeof pullOnce>> | null = null;
+  let recentDispatch: RecentVhpDispatchContext | null = null;
   try {
     for (let round = 1; round <= MAX_PULL_ROUNDS; round += 1) {
-      last = await pullOnce(propertyId);
+      last = await pullOnce(propertyId, recentDispatch);
+      const vhpResult = last.results.find((r) => r.source === "vhp_cloud");
+      if (vhpResult?.status === "changed" && last.vhpSync?.state === "queued" && last.vhpSync.runId === undefined) {
+        recentDispatch = {
+          beforeRunId: last.vhpSync.beforeRunId ?? null,
+          dispatchedAtMs: Date.now(),
+          beforeLastSyncedAt: last.vhpSync.beforeLastSyncedAt ?? null,
+        };
+      }
+      const roundError = summarizePullErrors(last.results, last.vhpSync);
+      const roundSucceeded = roundError === null;
       const finish = await admin.rpc("data_pull_finish", {
         p_property: propertyId,
-        p_allow_rerun: round < MAX_PULL_ROUNDS,
+        p_allow_rerun: roundSucceeded && round < MAX_PULL_ROUNDS,
         p_lease_token: leaseToken,
-        p_succeeded: true,
-        p_error: null,
+        p_succeeded: roundSucceeded,
+        p_error: roundError,
+        p_vhp_sync: roundSucceeded ? serializeVhpSyncSnapshot(last.vhpSync) : null,
       });
       if (finish.error) throw new Error(`Antrean tarik data gagal diperbarui: ${finish.error.message}`);
+      if (!roundSucceeded) break;
       const finishState = (finish.data as { state?: string } | null)?.state;
       if (finishState !== "rerun") break;
     }
@@ -103,6 +172,7 @@ export async function syncSheetsNow(): Promise<SyncSheetsNowResult> {
         p_lease_token: leaseToken,
         p_succeeded: false,
         p_error: errMsg.slice(0, 300),
+        p_vhp_sync: null,
       });
     } catch {
       // Abaikan galat sekunder saat melepas kunci agar pesan galat utama tetap dilaporkan jujur.
@@ -130,16 +200,18 @@ export async function dataPullQueueStatus(): Promise<{ ok: true; status: DataPul
   if ("error" in target) return { ok: false, error: target.error };
   const { data, error } = await createAdminClient()
     .from("data_pull_queue")
-    .select("running_since, running_by, pending")
+    .select("running_since, running_by, pending, last_finished_at, last_vhp_sync")
     .eq("property_id", target.propertyId)
     .maybeSingle();
   if (error) return { ok: false, error: `Antrean tarik data gagal dibaca: ${error.message}` };
+  const finishedRecently = Boolean(data?.last_finished_at && Date.now() - Date.parse(data.last_finished_at) < PULL_LEASE_MS);
   return {
     ok: true,
     status: {
       running: Boolean(data?.running_since && Date.now() - Date.parse(data.running_since) < PULL_LEASE_MS),
       runningBy: displayName(data?.running_by ?? null),
       pending: Boolean(data?.pending),
+      lastVhpSync: finishedRecently ? parseVhpSyncSnapshot(data?.last_vhp_sync) : null,
     },
   };
 }

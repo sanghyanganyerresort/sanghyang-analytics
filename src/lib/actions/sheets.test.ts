@@ -113,6 +113,12 @@ describe("syncSheetsNow server action", () => {
       p_lease_token: "tok-1",
       p_succeeded: true,
       p_error: null,
+      p_vhp_sync: {
+        state: "queued",
+        runId: null,
+        beforeRunId: null,
+        beforeLastSyncedAt: "2026-12-10T04:01:00Z",
+      },
     });
   });
 
@@ -171,6 +177,71 @@ describe("syncSheetsNow server action", () => {
       p_lease_token: "tok-fail",
       p_succeeded: false,
       p_error: "Google Sheets tidak bisa diunduh",
+      p_vhp_sync: null,
+    });
+  });
+
+  it("melaporkan p_succeeded=false ke data_pull_finish ketika pullOnce mengembalikan error non-throwing (VHP Cloud atau DML gagal) agar antrean akun lain tidak mendapat sukses palsu", async () => {
+    mocks.rpc.mockImplementation(async (fn: string) => ({
+      data: fn === "data_pull_begin" ? { state: "started", lease_token: "tok-err" } : { state: "failed", pending: true },
+      error: null,
+    }));
+    mocks.syncAllSheets.mockResolvedValueOnce([{ source: "dml", label: "DML", status: "unchanged", message: "ok" }]);
+    mocks.triggerVhpCloudSyncForDataSheets.mockResolvedValueOnce({
+      result: {
+        source: "vhp_cloud",
+        label: "Stok & Transaksi VHP Cloud",
+        status: "error",
+        message: "GitHub Actions gagal dipicu (HTTP 502).",
+      },
+      vhpSync: { state: "error", beforeLastSyncedAt: "2026-12-10T04:01:00Z" },
+    });
+    asUser("ajo");
+    const res = await syncSheetsNow();
+    expect(res.ok).toBe(true);
+    if (res.ok && !res.queued) {
+      expect(res.vhpSync.state).toBe("error");
+      expect(res.results[0].status).toBe("error");
+    }
+    expect(rpcCallsNamed("data_pull_finish")).toHaveLength(1);
+    expect(rpcCallsNamed("data_pull_finish")[0][1]).toEqual({
+      p_property: "prop-1",
+      p_allow_rerun: false,
+      p_lease_token: "tok-err",
+      p_succeeded: false,
+      p_error: "Stok & Transaksi VHP Cloud: GitHub Actions gagal dipicu (HTTP 502).",
+      p_vhp_sync: null,
+    });
+  });
+
+  it("meneruskan recentDispatch ke putaran rerun agar tidak men-dispatch workflow VHP Cloud ganda saat GitHub API belum mengindeks run baru", async () => {
+    let finishCalls = 0;
+    mocks.rpc.mockImplementation(async (fn: string) => {
+      if (fn === "data_pull_begin") return { data: { state: "started", lease_token: "tok-rr" }, error: null };
+      finishCalls += 1;
+      return { data: { state: finishCalls === 1 ? "rerun" : "done" }, error: null };
+    });
+    mocks.syncAllSheets.mockResolvedValue([]);
+    mocks.triggerVhpCloudSyncForDataSheets
+      .mockResolvedValueOnce({
+        result: { source: "vhp_cloud", label: "VHP", status: "changed", message: "dimulai" },
+        vhpSync: { state: "queued", beforeRunId: 500, beforeLastSyncedAt: "2026-12-10T04:01:00Z" },
+      })
+      .mockResolvedValueOnce({
+        result: { source: "vhp_cloud", label: "VHP", status: "unchanged", message: "ikut run baru" },
+        vhpSync: { state: "queued", beforeRunId: 500, beforeLastSyncedAt: "2026-12-10T04:01:00Z" },
+      });
+
+    asUser("ajo");
+    const res = await syncSheetsNow();
+    expect(res.ok).toBe(true);
+    expect(mocks.triggerVhpCloudSyncForDataSheets).toHaveBeenCalledTimes(2);
+    expect(mocks.triggerVhpCloudSyncForDataSheets.mock.calls[0][1]).toBeUndefined();
+    expect(mocks.triggerVhpCloudSyncForDataSheets.mock.calls[1][1]).toMatchObject({
+      recentDispatch: {
+        beforeRunId: 500,
+        beforeLastSyncedAt: "2026-12-10T04:01:00Z",
+      },
     });
   });
 
@@ -186,20 +257,49 @@ describe("syncSheetsNow server action", () => {
     expect(mocks.syncAllSheets).toHaveBeenCalledTimes(1);
   });
 
-  it("melaporkan status antrean dengan nama tampilan akun yang sedang menarik", async () => {
-    mocks.queueRow = { running_since: new Date().toISOString(), running_by: "ridwan", pending: true };
+  it("melaporkan status antrean dengan nama tampilan akun yang sedang menarik serta konteks lastVhpSync yang masih segar", async () => {
+    mocks.queueRow = {
+      running_since: new Date().toISOString(),
+      running_by: "ridwan",
+      pending: true,
+      last_finished_at: null,
+      last_vhp_sync: null,
+    };
     asUser("ajo");
     expect(await dataPullQueueStatus()).toEqual({
       ok: true,
-      status: { running: true, runningBy: "Ridwan Yusuf", pending: true },
+      status: { running: true, runningBy: "Ridwan Yusuf", pending: true, lastVhpSync: null },
+    });
+    // Selesai baru saja dengan dispatch VHP Cloud: lastVhpSync disertakan agar akun antrean tetap menunggu run baru meski GitHub API terlambat mengindeks.
+    mocks.queueRow = {
+      running_since: null,
+      running_by: null,
+      pending: false,
+      last_finished_at: new Date().toISOString(),
+      last_vhp_sync: { state: "queued", runId: null, beforeRunId: 500, beforeLastSyncedAt: "2026-12-12T03:00:00Z" },
+    };
+    expect(await dataPullQueueStatus()).toEqual({
+      ok: true,
+      status: {
+        running: false,
+        runningBy: null,
+        pending: false,
+        lastVhpSync: { state: "queued", runId: null, beforeRunId: 500, beforeLastSyncedAt: "2026-12-12T03:00:00Z" },
+      },
     });
     // A pull that has held the lock past the lease counts as stuck, so the waiting account presses again itself.
-    mocks.queueRow = { running_since: new Date(Date.now() - 300_000).toISOString(), running_by: "ridwan", pending: true };
-    expect(await dataPullQueueStatus()).toMatchObject({ ok: true, status: { running: false, pending: true } });
+    mocks.queueRow = {
+      running_since: new Date(Date.now() - 300_000).toISOString(),
+      running_by: "ridwan",
+      pending: true,
+      last_finished_at: new Date(Date.now() - 600_000).toISOString(),
+      last_vhp_sync: { state: "queued", runId: null, beforeRunId: 400, beforeLastSyncedAt: null },
+    };
+    expect(await dataPullQueueStatus()).toMatchObject({ ok: true, status: { running: false, pending: true, lastVhpSync: null } });
     mocks.queueRow = null;
     expect(await dataPullQueueStatus()).toEqual({
       ok: true,
-      status: { running: false, runningBy: null, pending: false },
+      status: { running: false, runningBy: null, pending: false, lastVhpSync: null },
     });
   });
 });
