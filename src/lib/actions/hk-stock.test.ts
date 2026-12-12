@@ -263,6 +263,19 @@ describe("hk-stock server actions", () => {
     });
     expect(lockedMonth.ok).toBe(false);
     if (!lockedMonth.ok) expect(lockedMonth.error).toMatch(/sudah terkunci/i);
+
+    // Selama pembukaan Desember 2026, pesan galat RPC BACKDATE_GRACE_EXPIRED selaras (tidak menyebut 3 hari)
+    vi.setSystemTime(new Date("2026-12-12T03:00:00Z"));
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "BACKDATE_GRACE_EXPIRED:2026-12-01" } });
+    const rpcBackdateOpen = await recordHkDailyMovements({
+      store: "hk",
+      movementDate: "2026-12-01",
+      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
+    });
+    expect(rpcBackdateOpen.ok).toBe(false);
+    if (!rpcBackdateOpen.ok) {
+      expect(rpcBackdateOpen.error).toBe("Tanggal input paling lama 01/12/2026.");
+    }
   });
 
   it("membatasi akun devita hanya HK & Engineering, boleh tambah barang/input harian, dan menolak edit/hapus bagi non-editor", async () => {
@@ -350,11 +363,11 @@ describe("hk-stock server actions", () => {
       expect(delMov.ok, `delMov ${nonEditor}`).toBe(false);
     }
 
-    // Editor berizin (trian, demon, farras) lolos pengecekan RBAC edit
-    for (const editor of ["trian", "demon", "farras"]) {
+    // Editor berizin (awi, trian, demon, farras) lolos pengecekan RBAC edit
+    for (const editor of ["awi", "trian", "demon", "farras"]) {
       mocks.currentUser.mockResolvedValue({
         id: `u-${editor}`,
-        role: editor === "trian" ? "staff" : "admin",
+        role: editor === "trian" || editor === "awi" ? "staff" : "admin",
         propertyId: "prop-1",
         username: editor,
       });
@@ -414,7 +427,7 @@ describe("hk-stock server actions", () => {
     if (!translated.ok) expect(translated.error).toMatch(/bulan masa depan/i);
   });
 
-  it("membatasi pullStoreSheetAndRefreshOpening khusus editor (trian, demon, farras) dan menolak devita, staf_baru, fadil", async () => {
+  it("membatasi pullStoreSheetAndRefreshOpening khusus editor (awi, trian, demon, farras) dan menolak devita, staf_baru, fadil", async () => {
     const prevTarget = process.env.SHEETS_PROPERTY_ID;
     process.env.SHEETS_PROPERTY_ID = "prop-1";
     try {
@@ -431,22 +444,25 @@ describe("hk-stock server actions", () => {
       }
       expect(mocks.syncSingleStoreSheet).not.toHaveBeenCalled();
 
-      mocks.currentUser.mockResolvedValue({
-        id: "u-trian",
-        role: "staff",
-        propertyId: "prop-1",
-        username: "trian",
-      });
-      mocks.syncSingleStoreSheet.mockResolvedValueOnce({
-        source: "hk",
-        label: "HK",
-        status: "unchanged",
-        message: "ok",
-        carryOver: [],
-      });
-      const ok = await pullStoreSheetAndRefreshOpening("hk");
-      expect(ok.ok).toBe(true);
+      for (const editor of ["awi", "trian"]) {
+        mocks.currentUser.mockResolvedValue({
+          id: `u-${editor}`,
+          role: "staff",
+          propertyId: "prop-1",
+          username: editor,
+        });
+        mocks.syncSingleStoreSheet.mockResolvedValueOnce({
+          source: "hk",
+          label: "HK",
+          status: "unchanged",
+          message: "ok",
+          carryOver: [],
+        });
+        const ok = await pullStoreSheetAndRefreshOpening("hk");
+        expect(ok.ok, editor).toBe(true);
+      }
       expect(mocks.syncSingleStoreSheet).toHaveBeenCalledWith("prop-1", "hk");
+      expect(mocks.syncSingleStoreSheet).toHaveBeenCalledTimes(2);
     } finally {
       if (prevTarget === undefined) delete process.env.SHEETS_PROPERTY_ID;
       else process.env.SHEETS_PROPERTY_ID = prevTarget;

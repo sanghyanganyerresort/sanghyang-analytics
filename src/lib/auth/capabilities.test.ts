@@ -831,8 +831,12 @@ describe("canPullDataSheets (tombol Tarik Data Sekarang untuk semua akun Daily I
     }
   });
 
-  it("membiarkan akun departemen memeriksa status tarikan lewat /api/data-sheets", () => {
+  it("membiarkan akun departemen memeriksa status tarikan khusus lewat /api/data-sheets/vhp-sync tanpa membuka sub-path lain", () => {
     expect(isPathAllowedForUser("ajo", "/api/data-sheets/vhp-sync")).toBe(true);
+    expect(isPathAllowedForUser("ridwan", "/api/data-sheets/vhp-sync")).toBe(true);
+    expect(isPathAllowedForUser("ajo", "/api/data-sheets/admin-export")).toBe(false);
     expect(isPathAllowedForUser("fadil", "/api/data-sheets/vhp-sync")).toBe(false);
+    expect(isPathAllowedForUser("owner", "/api/data-sheets/vhp-sync")).toBe(false);
+    expect(isPathAllowedForUser("direksi", "/api/data-sheets/vhp-sync")).toBe(false);
   });
 });

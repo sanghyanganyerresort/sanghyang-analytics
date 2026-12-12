@@ -17,7 +17,7 @@ export type DmlWebActionResult =
 
 const FORBIDDEN_DML_MESSAGE = "Anda tidak memiliki izin untuk mengakses tab DML.";
 const FORBIDDEN_EDIT_MESSAGE =
-  "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Trian, Demon, dan Farras.";
+  "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Awi, Trian, Demon, dan Farras.";
 const READ_ONLY_FORBIDDEN_MESSAGE =
   "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 

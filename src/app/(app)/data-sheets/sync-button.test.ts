@@ -40,7 +40,7 @@ vi.mock("@/lib/actions/sheets", () => ({
   dataPullQueueStatus: vi.fn(),
 }));
 
-import { evaluateVhpSyncPollStatus, nextQueueStep, SyncButton } from "./sync-button";
+import { evaluateVhpSyncPollStatus, nextQueueStep, resolveServedVhpFollowUp, SyncButton } from "./sync-button";
 
 function textOf(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -289,5 +289,32 @@ describe("nextQueueStep (antrean Tarik Data Sekarang)", () => {
 
   it("menekan ulang sendiri bila kunci lepas tetapi antrean belum terlayani", () => {
     expect(nextQueueStep({ running: false, pending: true })).toBe("retry");
+  });
+
+  it("resolveServedVhpFollowUp melanjutkan polling bila run VHP Cloud masih aktif agar akun antrean tidak memuat data lama", () => {
+    for (const activeStatus of ["queued", "waiting", "in_progress", "requested", "pending"]) {
+      expect(
+        resolveServedVhpFollowUp({
+          ok: true,
+          lastSyncedAt: "2026-12-12T03:00:00Z",
+          workflowRun: { id: 501, status: activeStatus, conclusion: null },
+        }),
+        activeStatus,
+      ).toEqual({
+        action: "poll_vhp",
+        activeRunId: 501,
+        baselineSyncAt: "2026-12-12T03:00:00Z",
+      });
+    }
+
+    expect(
+      resolveServedVhpFollowUp({
+        ok: true,
+        lastSyncedAt: "2026-12-12T03:01:00Z",
+        workflowRun: { id: 501, status: "completed", conclusion: "success" },
+      }),
+    ).toEqual({ action: "refresh_now" });
+
+    expect(resolveServedVhpFollowUp(null)).toEqual({ action: "refresh_now" });
   });
 });

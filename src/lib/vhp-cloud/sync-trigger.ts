@@ -328,7 +328,8 @@ export async function triggerVhpCloudSyncForDataSheets(
           message: "Sinkronisasi VHP Cloud sedang berjalan di latar; halaman akan diperbarui otomatis setelah selesai.",
         },
         vhpSync: {
-          state: latestRun.status === "queued" ? "queued" : "in_progress",
+          // `!runningRun` memastikan status bukan `in_progress` (melainkan queued/waiting/requested/pending).
+          state: "queued",
           workflowUrl: latestRun.htmlUrl,
           beforeLastSyncedAt: overviewBefore.lastSyncedAt,
           runId: latestRun.id,

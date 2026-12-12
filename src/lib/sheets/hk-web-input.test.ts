@@ -647,6 +647,22 @@ describe("Pembukaan input Desember 2026 (pemilik 11 Des 2026)", () => {
     expect(validateDailyMovementDateWindow("2027-01-06", "2027-01-10")).toMatch(/masa tenggang backdate 3 hari/i);
     expect(validateDailyMovementDateWindow("2026-12-20", "2027-01-04")).toMatch(/masa tenggang backdate 3 hari/i);
   });
+
+  it("tetap selaras dengan definisi _stock_earliest_input_date di migrasi terbaru", async () => {
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const dir = join(process.cwd(), "supabase/migrations");
+    const files = readdirSync(dir)
+      .filter((f) => /^\d{4}_.*\.sql$/.test(f))
+      .sort()
+      .reverse();
+    const latestSql = files
+      .map((f) => readFileSync(join(dir, f), "utf8"))
+      .find((s) => s.includes("create or replace function public._stock_earliest_input_date("));
+    expect(latestSql).toBeDefined();
+    expect(latestSql).toContain(`date '${STOCK_INPUT_OPEN_FROM}'`);
+    expect(latestSql).toContain("set search_path = ''");
+  });
 });
 
 describe("Transfer 19 divisi aktif & Anti-dobel Opsi A (findVhpInDuplicateCandidates)", () => {

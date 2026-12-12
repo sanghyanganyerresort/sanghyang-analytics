@@ -5,7 +5,6 @@ import {
   canAccessDataSheetStore,
   canEditDataSheets,
   getUserCapabilities,
-  isDashboardOnlyUser,
   isDataSheetsOnlyUser,
   isReadOnlyUser,
 } from "@/lib/auth/capabilities";
@@ -111,7 +110,7 @@ function invalidateDailyInventoryCaches(propertyId: string) {
   revalidatePath("/knowledge-graph");
 }
 
-/** Mencari Master Barang VHP (terbuka untuk seluruh akun dengan akses Daily Inventory, termasuk devita & gm; tertutup untuk Direksi). */
+/** Mencari Master Barang VHP (terbuka untuk akun berhak Daily Inventory, termasuk devita & gm; tertutup untuk Marketing & Direksi). */
 export async function searchVhpMasterItemsAction(input: {
   query?: string;
   mainGroupNo?: number | null;
@@ -123,7 +122,7 @@ export async function searchVhpMasterItemsAction(input: {
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
-  if (isDashboardOnlyUser(me.username)) {
+  if (!getUserCapabilities(me.username).canAccessDailyInventory) {
     return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
   }
   try {
@@ -145,7 +144,7 @@ export async function getVhpMasterGroupsAction(): Promise<
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
-  if (isDashboardOnlyUser(me.username)) {
+  if (!getUserCapabilities(me.username).canAccessDailyInventory) {
     return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
   }
   try {
@@ -316,7 +315,7 @@ export async function reconcileManualOutWithVhpAction(input: {
   };
 }
 
-/** Membaca audit harian POS + COGS + daftar menu tanpa resep (terlarang untuk akun khusus Data Sheets seperti devita). */
+/** Membaca audit harian POS + COGS + daftar menu tanpa resep (terlarang untuk akun sederhana, Marketing, dan Direksi). */
 export async function getVhpPosDailyAuditAction(input: {
   dateFrom: string;
   dateTo: string;
@@ -326,7 +325,8 @@ export async function getVhpPosDailyAuditAction(input: {
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
-  if (isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
+  const caps = getUserCapabilities(me.username);
+  if (caps.dataSheetsOnly || !caps.canAccessDailyInventory) {
     return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
   }
   if (!isValidIsoDate(input.dateFrom) || !isValidIsoDate(input.dateTo) || input.dateTo < input.dateFrom) {
@@ -353,7 +353,8 @@ export async function getVhpPosDailyConsumptionAction(input: {
   if (!me?.propertyId || !me.username?.trim()) {
     return { ok: false, error: "Silakan login terlebih dahulu." };
   }
-  if (isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
+  const caps = getUserCapabilities(me.username);
+  if (caps.dataSheetsOnly || !caps.canAccessDailyInventory) {
     return { ok: false, error: FORBIDDEN_POS_AUDIT_MESSAGE };
   }
   if (input.store) {
@@ -411,7 +412,7 @@ function rangesOverlap(aFrom: string | null, aTo: string | null, bFrom: string, 
 /**
  * Menghitung ulang COGS, status resep, dan perkiraan OUT bahan kasir untuk rentang tanggal [dateFrom, dateTo]
  * dari baris `vhp_pos_daily_sales_audit` tersimpan memakai katalog resep & Master Barang VHP terbaru.
- * Hanya untuk akun editor non-read-only & non-dataSheetsOnly (Trian, Demon, Farras); maksimal 31 hari & bukan masa depan.
+ * Hanya untuk akun editor non-read-only & non-dataSheetsOnly (Awi, Trian, Demon, Farras); maksimal 31 hari & bukan masa depan.
  */
 export async function recalculateVhpPosAuditAction(input: {
   dateFrom: string;
@@ -811,11 +812,11 @@ export async function getVhpInventoryAuditAlertsAction(input: {
     return { ok: false, error: "Bulan audit tidak valid." };
   }
   const caps = getUserCapabilities(me.username);
-  if (caps.dashboardOnly) {
+  if (caps.dashboardOnly || !caps.canAccessDailyInventory) {
     return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
   }
   const allowedStores = caps.allowedDataSheetTabs.filter((t): t is WebStockStore => isWebStockStore(t));
-  const includeGlobal = !caps.dataSheetsOnly;
+  const includeGlobal = caps.canAccessDailyInventory && !caps.dataSheetsOnly;
   const allowedStockDiffCategories: ReadonlySet<string> = new Set(STOCK_DIFFERENCE_CATEGORIES);
 
   if (caps.dataSheetsOnly && input.category && !allowedStockDiffCategories.has(input.category)) {

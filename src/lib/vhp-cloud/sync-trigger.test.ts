@@ -118,13 +118,15 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     now: () => new Date("2026-12-10T06:00:00Z"),
   });
 
-  it("ikut menunggu run VHP Cloud yang masih antre belum mulai, tanpa memicu run baru", async () => {
-    const fetchMock = runsFetch("queued");
-    const out = await triggerVhpCloudSyncForDataSheets("prop-1", productionDeps(fetchMock));
+  it("ikut menunggu run VHP Cloud yang masih antre belum mulai (queued/waiting), tanpa memicu run baru", async () => {
+    for (const pendingStatus of ["queued", "waiting"]) {
+      const fetchMock = runsFetch(pendingStatus);
+      const out = await triggerVhpCloudSyncForDataSheets("prop-1", productionDeps(fetchMock));
 
-    expect(out.result.status).toBe("unchanged");
-    expect(out.vhpSync).toMatchObject({ state: "queued", runId: 200 });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(out.result.status, pendingStatus).toBe("unchanged");
+      expect(out.vhpSync, pendingStatus).toMatchObject({ state: "queued", runId: 200 });
+      expect(fetchMock, pendingStatus).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("mengantrekan run VHP Cloud baru di belakang run yang sedang berjalan", async () => {

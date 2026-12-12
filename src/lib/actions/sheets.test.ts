@@ -74,20 +74,22 @@ describe("syncSheetsNow server action", () => {
     });
   });
 
-  it("menolak akun tanpa Daily Inventory (fadil) dan akun baca-saja (gm) tanpa menyentuh antrean", async () => {
-    for (const blocked of ["fadil", "gm"]) {
+  it("menolak akun tanpa Daily Inventory (fadil) dan akun baca-saja (gm, owner, direksi) tanpa menyentuh antrean", async () => {
+    for (const blocked of ["fadil", "gm", "owner", "direksi"]) {
       asUser(blocked);
       const res = await syncSheetsNow();
       expect(res.ok, blocked).toBe(false);
+      const statusRes = await dataPullQueueStatus();
+      expect(statusRes.ok, `status ${blocked}`).toBe(false);
     }
     expect(mocks.rpc).not.toHaveBeenCalled();
     expect(mocks.syncAllSheets).not.toHaveBeenCalled();
     expect(mocks.triggerVhpCloudSyncForDataSheets).not.toHaveBeenCalled();
   });
 
-  it("mengizinkan semua akun Daily Inventory, termasuk departemen dan Engineering, menarik data", async () => {
+  it("mengizinkan semua akun Daily Inventory, termasuk departemen dan Engineering, menarik data dengan fencing token", async () => {
     mocks.rpc.mockImplementation(async (fn: string) => ({
-      data: fn === "data_pull_begin" ? { state: "started" } : { state: "done" },
+      data: fn === "data_pull_begin" ? { state: "started", lease_token: "tok-1" } : { state: "done" },
       error: null,
     }));
     const users = ["trian", "demon", "farras", "awi", "devita", "gita", "ajo", "ridwan", "staf_baru"];
@@ -105,16 +107,24 @@ describe("syncSheetsNow server action", () => {
     }
     expect(mocks.syncAllSheets).toHaveBeenCalledTimes(users.length);
     expect(rpcCallsNamed("data_pull_begin")[0][1]).toEqual({ p_property: "prop-1", p_username: "trian" });
+    expect(rpcCallsNamed("data_pull_finish")[0][1]).toEqual({
+      p_property: "prop-1",
+      p_allow_rerun: true,
+      p_lease_token: "tok-1",
+      p_succeeded: true,
+      p_error: null,
+    });
   });
 
   it("hanya menampilkan baris hasil bagian yang boleh dibuka akun itu, ditambah VHP Cloud", async () => {
     mocks.rpc.mockImplementation(async (fn: string) => ({
-      data: fn === "data_pull_begin" ? { state: "started" } : { state: "done" },
+      data: fn === "data_pull_begin" ? { state: "started", lease_token: "tok-2" } : { state: "done" },
       error: null,
     }));
     for (const [username, expected] of [
       ["ajo", ["vhp_cloud"]],
       ["trian", ["dml", "vhp_cloud"]],
+      ["awi", ["dml", "vhp_cloud"]],
     ] as const) {
       asUser(username);
       mocks.syncAllSheets.mockResolvedValueOnce([{ source: "dml", label: "DML", status: "changed", message: "2 sheet diperbarui dari 9" }]);
@@ -135,7 +145,7 @@ describe("syncSheetsNow server action", () => {
 
   it("menarik ulang untuk akun yang mengantre lalu melepas kunci, paling banyak tiga putaran", async () => {
     mocks.rpc.mockImplementation(async (fn: string) => ({
-      data: fn === "data_pull_begin" ? { state: "started" } : { state: "rerun" },
+      data: fn === "data_pull_begin" ? { state: "started", lease_token: "tok-3" } : { state: "rerun" },
       error: null,
     }));
     mocks.syncAllSheets.mockResolvedValue([]);
@@ -146,16 +156,34 @@ describe("syncSheetsNow server action", () => {
     expect(rpcCallsNamed("data_pull_finish").map(([, args]) => args.p_allow_rerun)).toEqual([true, true, false]);
   });
 
-  it("melepas kunci bila tarikan gagal agar akun yang mengantre tidak menunggu", async () => {
-    mocks.rpc.mockImplementation(async (fn: string) => ({
-      data: fn === "data_pull_begin" ? { state: "started" } : { state: "done" },
-      error: null,
-    }));
+  it("melepas kunci dengan p_succeeded=false dan token lease saat tarikan gagal, serta tidak menutupi galat utama bila RPC unlock gagal", async () => {
+    mocks.rpc.mockImplementation(async (fn: string) => {
+      if (fn === "data_pull_begin") return { data: { state: "started", lease_token: "tok-fail" }, error: null };
+      throw new Error("Koneksi DB terputus saat unlock");
+    });
     mocks.syncAllSheets.mockRejectedValueOnce(new Error("Google Sheets tidak bisa diunduh"));
     asUser("yudi");
     const res = await syncSheetsNow();
     expect(res).toEqual({ ok: false, error: "Google Sheets tidak bisa diunduh" });
-    expect(rpcCallsNamed("data_pull_finish").map(([, args]) => args.p_allow_rerun)).toEqual([false]);
+    expect(rpcCallsNamed("data_pull_finish")[0][1]).toEqual({
+      p_property: "prop-1",
+      p_allow_rerun: false,
+      p_lease_token: "tok-fail",
+      p_succeeded: false,
+      p_error: "Google Sheets tidak bisa diunduh",
+    });
+  });
+
+  it("berhenti bersih bila data_pull_finish melaporkan stale_lease (kunci sudah diambil alih sesi baru)", async () => {
+    mocks.rpc.mockImplementation(async (fn: string) => ({
+      data: fn === "data_pull_begin" ? { state: "started", lease_token: "tok-old" } : { state: "stale_lease" },
+      error: null,
+    }));
+    mocks.syncAllSheets.mockResolvedValueOnce([]);
+    asUser("ridwan");
+    const res = await syncSheetsNow();
+    expect(res.ok).toBe(true);
+    expect(mocks.syncAllSheets).toHaveBeenCalledTimes(1);
   });
 
   it("melaporkan status antrean dengan nama tampilan akun yang sedang menarik", async () => {

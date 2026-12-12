@@ -173,8 +173,8 @@ export function formatDisplayUsername(username: string): string {
 // Engineering access from the database. "/pengaturan" is open for changing own password only.
 const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
   "/data-sheets",
-  // Status tombol "Tarik Data Sekarang"; rutenya sendiri memeriksa canPullDataSheets.
-  "/api/data-sheets",
+  // Hanya endpoint status tombol "Tarik Data Sekarang" (prinsip hak minimum); rutenya sendiri memeriksa canPullDataSheets.
+  "/api/data-sheets/vhp-sync",
   "/engineering",
   "/cetak/engineering",
   "/pengaturan",

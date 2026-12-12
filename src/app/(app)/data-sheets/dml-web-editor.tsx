@@ -353,7 +353,7 @@ export function DmlWebEditor({
                   ? "Mode baca-saja. Anda dapat menyaring outlet, mencari barang, dan memantau daftar belanja harian."
                   : effectiveCanEdit
                     ? "Tambah, ubah, atau hapus barang belanja tiap outlet langsung di sini. Total langsung terhitung otomatis."
-                    : "Tambah barang belanja tiap outlet langsung di sini. Edit dan hapus baris tersimpan khusus akun Trian, Demon, dan Farras."}
+                    : "Tambah barang belanja tiap outlet langsung di sini. Edit dan hapus baris tersimpan khusus akun Awi, Trian, Demon, dan Farras."}
               </p>
             </div>
 

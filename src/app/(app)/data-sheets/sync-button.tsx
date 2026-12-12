@@ -15,9 +15,10 @@ const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
 };
 
 const POLL_INTERVAL_MS = 4000;
-const MAX_POLL_TICKS = 45;
+const MAX_POLL_TICKS = 60;
 /** Kunci tarikan dianggap macet sesudah 240 detik (0122), jadi menunggu sedikit lebih lama dari itu sudah cukup. */
 const MAX_QUEUE_TICKS = 75;
+const MAX_QUEUE_RETRIES = 3;
 
 /**
  * Langkah berikut bagi akun yang mengantre: tunggu selama tarikan lain berjalan; bila kunci sudah lepas dan antrean
@@ -27,6 +28,36 @@ const MAX_QUEUE_TICKS = 75;
 export function nextQueueStep(status: { running: boolean; pending: boolean }): "wait" | "served" | "retry" {
   if (status.running) return "wait";
   return status.pending ? "retry" : "served";
+}
+
+export type ServedVhpFollowUp =
+  | { action: "poll_vhp"; activeRunId: number; baselineSyncAt: string | null }
+  | { action: "refresh_now" };
+
+/**
+ * Menentukan tindak lanjut setelah antrean `data_pull_queue` dinyatakan terlayani oleh tarikan akun lain:
+ * jika workflow VHP Cloud di latar masih berjalan/mengantre (`status !== "completed"`), lanjutkan polling
+ * sampai VHP Cloud selesai sebelum menyegarkan halaman agar akun departemen tidak melihat stok lama.
+ */
+export function resolveServedVhpFollowUp(data: {
+  ok?: boolean;
+  lastSyncedAt?: string | null;
+  workflowRun?: { id?: number; status?: string; conclusion?: string | null } | null;
+} | null): ServedVhpFollowUp {
+  if (
+    data?.ok &&
+    data.workflowRun &&
+    typeof data.workflowRun.id === "number" &&
+    data.workflowRun.status &&
+    data.workflowRun.status !== "completed"
+  ) {
+    return {
+      action: "poll_vhp",
+      activeRunId: data.workflowRun.id,
+      baselineSyncAt: data.lastSyncedAt ?? null,
+    };
+  }
+  return { action: "refresh_now" };
 }
 
 export interface VhpSyncPollEvaluation {
@@ -212,7 +243,7 @@ export function SyncButton() {
   }, []);
 
   /** Menunggu tarikan akun lain selesai, lalu memuat ulang atau menekan ulang sendiri (lihat nextQueueStep). */
-  async function waitInQueue(runningBy: string | null) {
+  async function waitInQueue(runningBy: string | null, retryDepth = 0) {
     setQueuedBehind(runningBy);
     for (let tick = 0; tick < MAX_QUEUE_TICKS; tick += 1) {
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
@@ -236,10 +267,44 @@ export function SyncButton() {
       }
       setQueuedBehind(false);
       if (step === "served") {
-        setNotice("Tarikan dari akun lain sudah ikut menarik data untuk Anda. Halaman dimuat ulang dengan data terbaru.");
-        router.refresh();
+        let vhpData: {
+          ok?: boolean;
+          lastSyncedAt?: string | null;
+          workflowRun?: { id?: number; status?: string; conclusion?: string | null } | null;
+        } | null = null;
+        try {
+          const resp = await fetch("/api/data-sheets/vhp-sync", { cache: "no-store" });
+          if (resp.ok) vhpData = (await resp.json()) as typeof vhpData;
+        } catch {
+          // Abaikan galat sementara dan lanjutkan refresh halaman.
+        }
+        if (!mountedRef.current) return;
+        const followUp = resolveServedVhpFollowUp(vhpData);
+        if (followUp.action === "poll_vhp") {
+          setResults([
+            {
+              source: "vhp_cloud",
+              label: "Stok & Transaksi VHP Cloud",
+              status: "changed",
+              message: "Antrean tarikan selesai; menunggu sinkronisasi VHP Cloud di latar selesai…",
+            },
+          ]);
+          setPollContext({
+            baselineSyncAt: followUp.baselineSyncAt,
+            beforeRunId: null,
+            activeRunId: followUp.activeRunId,
+          });
+          setVhpPolling(true);
+        } else {
+          await fetch("/api/data-sheets/vhp-sync?revalidate=1", { cache: "no-store" }).catch(() => undefined);
+          if (!mountedRef.current) return;
+          setNotice("Tarikan dari akun lain sudah ikut menarik data untuk Anda. Halaman dimuat ulang dengan data terbaru.");
+          router.refresh();
+        }
+      } else if (retryDepth >= MAX_QUEUE_RETRIES) {
+        setError("Tarikan antrean gagal beberapa kali. Muat ulang halaman, lalu tekan Tarik Data Sekarang lagi.");
       } else {
-        runPull();
+        runPull(retryDepth + 1);
       }
       return;
     }
@@ -248,10 +313,10 @@ export function SyncButton() {
   }
 
   function onClick() {
-    runPull();
+    runPull(0);
   }
 
-  function runPull() {
+  function runPull(retryDepth = 0) {
     setError(null);
     setNotice(null);
     setVhpPolling(false);
@@ -260,7 +325,7 @@ export function SyncButton() {
         const res = await syncSheetsNow();
         if (res.ok && res.queued) {
           setResults(null);
-          void waitInQueue(res.runningBy);
+          void waitInQueue(res.runningBy, retryDepth);
         } else if (res.ok) {
           setError(null);
           setResults(res.results);

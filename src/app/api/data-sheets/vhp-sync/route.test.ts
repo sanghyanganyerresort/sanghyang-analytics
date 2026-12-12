@@ -86,10 +86,10 @@ describe("GET /api/data-sheets/vhp-sync RBAC & status", () => {
       htmlUrl: "https://github.com/org/repo/actions/runs/999",
     });
 
-    for (const editor of ["trian", "demon", "farras", "devita", "ajo", "ridwan", "staf_baru"]) {
+    for (const editor of ["awi", "trian", "demon", "farras", "devita", "ajo", "ridwan", "staf_baru"]) {
       mocks.currentUser.mockResolvedValueOnce({
         id: `u-${editor}`,
-        role: editor === "trian" ? "staff" : "admin",
+        role: editor === "demon" || editor === "farras" ? "admin" : "staff",
         propertyId: "prop-1",
         username: editor,
       });

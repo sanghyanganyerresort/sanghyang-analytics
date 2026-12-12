@@ -72,10 +72,11 @@ export async function syncSheetsNow(): Promise<SyncSheetsNowResult> {
 
   const begin = await admin.rpc("data_pull_begin", { p_property: propertyId, p_username: username });
   if (begin.error) return { ok: false, error: `Antrean tarik data gagal dibaca: ${begin.error.message}` };
-  const beginState = begin.data as { state?: string; running_by?: string | null } | null;
+  const beginState = begin.data as { state?: string; running_by?: string | null; lease_token?: string | null } | null;
   if (beginState?.state === "queued") {
     return { ok: true, queued: true, runningBy: displayName(beginState.running_by), queuedAt: new Date().toISOString() };
   }
+  const leaseToken = typeof beginState?.lease_token === "string" ? beginState.lease_token : null;
 
   let last: Awaited<ReturnType<typeof pullOnce>> | null = null;
   try {
@@ -84,14 +85,29 @@ export async function syncSheetsNow(): Promise<SyncSheetsNowResult> {
       const finish = await admin.rpc("data_pull_finish", {
         p_property: propertyId,
         p_allow_rerun: round < MAX_PULL_ROUNDS,
+        p_lease_token: leaseToken,
+        p_succeeded: true,
+        p_error: null,
       });
       if (finish.error) throw new Error(`Antrean tarik data gagal diperbarui: ${finish.error.message}`);
-      if ((finish.data as { state?: string } | null)?.state !== "rerun") break;
+      const finishState = (finish.data as { state?: string } | null)?.state;
+      if (finishState !== "rerun") break;
     }
   } catch (err) {
-    // Lepas kunci agar akun yang mengantre tidak menunggu sampai batas waktu kunci habis.
-    await admin.rpc("data_pull_finish", { p_property: propertyId, p_allow_rerun: false });
-    return { ok: false, error: err instanceof Error ? err.message : "Gagal menarik data." };
+    const errMsg = err instanceof Error ? err.message : "Gagal menarik data.";
+    // Lepas kunci hanya jika masih milik sesi ini (`p_lease_token`) dan pertahankan flag pending bila rerun antrean gagal.
+    try {
+      await admin.rpc("data_pull_finish", {
+        p_property: propertyId,
+        p_allow_rerun: false,
+        p_lease_token: leaseToken,
+        p_succeeded: false,
+        p_error: errMsg.slice(0, 300),
+      });
+    } catch {
+      // Abaikan galat sekunder saat melepas kunci agar pesan galat utama tetap dilaporkan jujur.
+    }
+    return { ok: false, error: errMsg };
   }
 
   invalidateTags(INVALIDATION_GROUPS.forSheetsMutation(propertyId));

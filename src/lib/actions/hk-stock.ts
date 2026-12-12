@@ -9,6 +9,8 @@ import { formatDateID, todayISO } from "@/lib/format-date";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { validateChangeNote } from "@/lib/sheets/audit-log";
 import {
+  addDaysIso,
+  earliestStockInputDate,
   formatLocationsSelection,
   isValidIsoDate,
   isWebStockStore,
@@ -34,7 +36,7 @@ export type HkStockActionResult =
 const CONFLICT_MESSAGE = "Data barang ini baru saja diubah di tempat lain. Muat ulang halaman, lalu simpan lagi.";
 const FORBIDDEN_STORE_MESSAGE = "Anda tidak memiliki izin untuk mengakses divisi stok ini.";
 const FORBIDDEN_EDIT_MESSAGE =
-  "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Trian, Demon, dan Farras.";
+  "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Awi, Trian, Demon, dan Farras.";
 const READ_ONLY_FORBIDDEN_MESSAGE =
   "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 
@@ -97,6 +99,11 @@ function translateRpcError(message: string): string {
   }
   const backdateExpired = /BACKDATE_GRACE_EXPIRED:(\d{4}-\d{2}-\d{2})/.exec(message);
   if (backdateExpired) {
+    const today = todayISO();
+    const earliest = earliestStockInputDate(today, STOCK_BACKDATE_GRACE_DAYS);
+    if (earliest !== addDaysIso(today, -STOCK_BACKDATE_GRACE_DAYS)) {
+      return `Tanggal input paling lama ${formatDateID(backdateExpired[1])}.`;
+    }
     return `Tanggal input melewati masa tenggang backdate ${STOCK_BACKDATE_GRACE_DAYS} hari (paling lama ${formatDateID(backdateExpired[1])}).`;
   }
   if (/BACKDATE_GRACE_EXPIRED/.test(message)) {
@@ -643,7 +650,7 @@ export async function createWebStockTransfer(input: {
   };
 }
 
-/** Mengoreksi jumlah/catatan atau membatalkan transfer antar-divisi (khusus editor: trian, demon, farras; ber-OCC). */
+/** Mengoreksi jumlah/catatan atau membatalkan transfer antar-divisi (khusus editor: awi, trian, demon, farras; ber-OCC). */
 export async function updateOrCancelWebStockTransfer(input: {
   transferId: string;
   expectedVersion: number;

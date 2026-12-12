@@ -3254,7 +3254,7 @@ export function HkDailyInput({
                     ? `Menampilkan ${filteredHistory.length} transaksi tersimpan (mode baca-saja).`
                     : canModifyRecords
                       ? `Menampilkan ${filteredHistory.length} transaksi. Setiap ubah atau hapus wajib menyertakan alasan dan tersimpan ke Log Permanen.`
-                      : `Menampilkan ${filteredHistory.length} transaksi tersimpan (baca saja; perubahan atau penghapusan khusus akun Trian, Demon, dan Farras).`}
+                      : `Menampilkan ${filteredHistory.length} transaksi tersimpan (baca saja; perubahan atau penghapusan khusus akun Awi, Trian, Demon, dan Farras).`}
                 </p>
               </div>
               <button

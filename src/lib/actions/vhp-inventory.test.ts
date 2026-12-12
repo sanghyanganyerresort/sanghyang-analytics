@@ -351,12 +351,12 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     });
     expect(gmRes.ok).toBe(true);
 
-    // Direksi (owner / direksi) adalah akun khusus Dashboard dan WAJIB ditolak di semua aksi baca Daily Inventory / Master / Audit POS
+    // Direksi (owner / direksi) dan Marketing (fadil) tidak punya akses Daily Inventory dan WAJIB ditolak di semua aksi baca Daily Inventory / Master / Audit POS
     mocks.getReceivingHistorySummary.mockClear();
-    for (const username of ["owner", "direksi"]) {
+    for (const username of ["owner", "direksi", "fadil"]) {
       mocks.currentUser.mockResolvedValue({
         id: `u-${username}`,
-        role: "viewer",
+        role: username === "fadil" ? "staff" : "viewer",
         propertyId: "prop-1",
         username,
       });
@@ -383,6 +383,54 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     expect(mocks.getVhpPosDailyAuditSummary).not.toHaveBeenCalled();
     expect(mocks.getVhpPosDailyConsumption).not.toHaveBeenCalled();
     expect(mocks.getVhpInventoryAuditAlerts).not.toHaveBeenCalled();
+
+    // Akun departemen (gita: kitchen) dan engineering (farhan: eng) hanya boleh baca Master (utk +Tambah Barang) & Peringatan selisih gudangnya
+    for (const staff of [
+      { username: "gita", allowedStore: "kitchen" as const, deniedStore: "bar" as const },
+      { username: "farhan", allowedStore: "eng" as const, deniedStore: "hk" as const },
+    ]) {
+      mocks.currentUser.mockResolvedValue({
+        id: `u-${staff.username}`,
+        role: "staff",
+        propertyId: "prop-1",
+        username: staff.username,
+      });
+      mocks.searchVhpMasterItems.mockResolvedValueOnce({ schemaReady: true, items: [], total: 0 });
+      expect((await searchVhpMasterItemsAction({ query: "air" })).ok, `${staff.username} searchMaster`).toBe(true);
+      expect((await getVhpPosDailyAuditAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09" })).ok, `${staff.username} posAudit`).toBe(false);
+      expect((await getVhpPosDailyConsumptionAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09" })).ok, `${staff.username} posCons`).toBe(false);
+      expect(
+        (await getReceivingHistorySummaryAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09", store: staff.deniedStore })).ok,
+        `${staff.username} deniedStore`,
+      ).toBe(false);
+      mocks.getReceivingHistorySummary.mockResolvedValueOnce({
+        schemaReady: true,
+        dateFrom: "2026-12-01",
+        dateTo: "2026-12-09",
+        allowedStores: [staff.allowedStore],
+        counts: { vhpInCount: 0, manualInCount: 0, transferCount: 0 },
+        receivings: [],
+        transfers: [],
+      });
+      expect(
+        (await getReceivingHistorySummaryAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09", store: staff.allowedStore })).ok,
+        `${staff.username} allowedStore`,
+      ).toBe(true);
+    }
+
+    // Akun all_in (awi) dapat mengakses POS Daily Audit sebagaimana trian/demon/farras
+    mocks.currentUser.mockResolvedValueOnce({
+      id: "u-awi",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "awi",
+    });
+    mocks.getVhpPosDailyAuditSummary.mockResolvedValueOnce({
+      schemaReady: true,
+      rows: [],
+      totals: { totalSales: 0, totalCogs: 0, costedCount: 0, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+    });
+    expect((await getVhpPosDailyAuditAction({ dateFrom: "2026-12-01", dateTo: "2026-12-09" })).ok, "awi posAudit").toBe(true);
   });
 
   it("getVhpInventoryAuditAlertsAction menyaring kategori selisih stok secara ketat di server untuk devita dan mengizinkan gm", async () => {
@@ -440,12 +488,14 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     }
   });
 
-  it("recalculateVhpPosAuditAction menegakkan RBAC (hanya trian/demon/farras) dan validasi rentang tanggal (maks 31 hari & bukan masa depan)", async () => {
+  it("recalculateVhpPosAuditAction menegakkan RBAC (hanya awi/trian/demon/farras) dan validasi rentang tanggal (maks 31 hari & bukan masa depan)", async () => {
     for (const denied of [
       { username: "gm", role: "viewer", pattern: /read-only/i },
       { username: "owner", role: "viewer", pattern: /read-only/i },
       { username: "direksi", role: "viewer", pattern: /read-only/i },
       { username: "devita", role: "staff", pattern: /izin/i },
+      { username: "farhan", role: "staff", pattern: /izin/i },
+      { username: "gita", role: "staff", pattern: /izin/i },
       { username: "staf_baru", role: "staff", pattern: /editor/i },
       { username: "fadil", role: "staff", pattern: /editor/i },
     ]) {
@@ -460,6 +510,18 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
       if (!r.ok) expect(r.error, denied.username).toMatch(denied.pattern);
       expect(mocks.dbTransaction).not.toHaveBeenCalled();
     }
+
+    // Akun editor all_in (awi) lolos RBAC hingga menyentuh transaksi database
+    mocks.currentUser.mockResolvedValueOnce({
+      id: "u-awi",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "awi",
+    });
+    mocks.dbTransaction.mockResolvedValueOnce({ ok: false, error: "Belum ada data penjualan kasir dari VHP untuk rentang tanggal ini" });
+    const awiAllowed = await recalculateVhpPosAuditAction({ dateFrom: "2026-12-01", dateTo: "2026-12-08" });
+    expect(awiAllowed.ok).toBe(false);
+    expect(mocks.dbTransaction).toHaveBeenCalledTimes(1);
 
     // Tanggal masa depan (hari ini 2026-12-09 WIB)
     const futureRes = await recalculateVhpPosAuditAction({ dateFrom: "2026-12-08", dateTo: "2026-12-10" });
