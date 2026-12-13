@@ -7,6 +7,7 @@ import type { DmlOutletTotal } from "./dml-parser";
 import {
   computeOutgoingDay1To8Discrepancies,
   isWebStockStore,
+  selectEffectivePostedDay1To8Transfers,
   type OutgoingCompareRow,
   type OutgoingDay1To8Discrepancy,
   type StockItemSection,
@@ -14,6 +15,7 @@ import {
   type StoreTransferRow,
   type WebStockStore,
 } from "./hk-web-input";
+import { normalizeVhpArticleCode } from "@/lib/vhp-cloud/transform";
 import type { SheetSource, StockStore } from "./source";
 
 export type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
@@ -885,11 +887,12 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
               transfer_date: String(r.transfer_date ?? "").slice(0, 10),
               from_store: fromStore,
               to_store: toStore,
-              item_code: String(r.item_code ?? ""),
+              item_code: normalizeVhpArticleCode(String(r.item_code ?? "")),
               item_name: String(r.item_name ?? r.item_code ?? ""),
               unit: r.unit ? String(r.unit) : null,
               qty,
               doc_no: r.doc_no ? String(r.doc_no) : null,
+              source: r.source ? String(r.source) : null,
             });
           }
           return out;
@@ -934,7 +937,7 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
           stagedRaw = [];
         }
 
-        const activePosted = toCompareRows(postedRaw);
+        const activePosted = selectEffectivePostedDay1To8Transfers(toCompareRows(postedRaw));
         const stagedRows = toCompareRows(stagedRaw);
         if (stagedRows.length > 0) {
           return computeOutgoingDay1To8Discrepancies({

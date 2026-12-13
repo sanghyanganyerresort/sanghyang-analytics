@@ -7,7 +7,7 @@ import { DataTable } from "@/components/ui/data-table";
 import { DateInputID } from "@/components/ui/date-input-id";
 import { createDmlWebSheet } from "@/lib/actions/dml-web";
 import { formatRp } from "@/lib/format-currency";
-import { formatDateID, formatDateTimeWIB, todayISO } from "@/lib/format-date";
+import { formatDateID, formatDateTimeID, todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { buildDmlCsv, suggestNewDmlDate } from "@/lib/sheets/dml-web-input";
 import type { DmlCatalogRow, DmlLineRow, DmlSheetSummary, DmlWebMeta } from "@/lib/sheets/queries";
@@ -216,8 +216,8 @@ export function DmlSection({
           </div>
           <p className="mt-0.5 text-base text-slate-600">
             {isWebSheet
-              ? `Dikelola langsung di web · terakhir diubah: ${selectedUpdated ? formatDateTimeWIB(selectedUpdated) : "-"}`
-              : `Dari Google Sheets DML · terakhir diperbarui: ${syncedAt ? formatDateTimeWIB(syncedAt) : "-"}`}
+              ? `Dikelola langsung di web · terakhir diubah: ${selectedUpdated ? formatDateTimeID(selectedUpdated) : "-"}`
+              : `Dari Google Sheets DML · terakhir diperbarui: ${syncedAt ? formatDateTimeID(syncedAt) : "-"}`}
           </p>
         </div>
 

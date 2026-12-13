@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { FileDown } from "lucide-react";
 import { busyMenus, soldMenus } from "@/lib/dashboard/outlet-menus";
 import { formatPct, formatRp, formatRpShort } from "@/lib/format-currency";
-import { rangeText } from "@/lib/format-date";
+import { formatDateID, rangeText } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import { DataTable } from "@/components/ui/data-table";
 import type { MenuActivityData } from "./revenue-charts";
@@ -14,7 +14,7 @@ type Menu = { art_no: string | null; description: string; total_qty: number; tot
 type Slow = MenuActivityData["least"][number];
 
 const porsi = (n: number) => `${n.toLocaleString("id-ID", { maximumFractionDigits: 1 })} porsi`;
-const day = (iso: string) => rangeText(iso, iso).replace(/ \d{4}$/, "");
+const day = (iso: string) => formatDateID(iso);
 
 function Head({ title, range, note }: { title: string; range: string; note?: string }) {
   return (
@@ -178,9 +178,8 @@ export function SlowMenus({ activity, outlet }: { activity: MenuActivityData; ou
   const current = Math.min(page, pages - 1);
   const slice = rows.slice(current * PAGE, current * PAGE + PAGE);
   const { deadDays, slowDays } = activity;
-  const noYear = (a: string, b: string) => rangeText(a, b).replace(/ \d{4}$/, "");
-  const longRange = noYear(activity.deadFrom, activity.lastDay);
-  const shortRange = noYear(activity.slowFrom, activity.lastDay);
+  const longRange = rangeText(activity.deadFrom, activity.lastDay);
+  const shortRange = rangeText(activity.slowFrom, activity.lastDay);
   return (
     <div>
       <Head

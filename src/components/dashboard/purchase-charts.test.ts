@@ -415,7 +415,7 @@ describe("PurchaseDivisionDetail: Ringkasan per kelompok, Barang dibeli, dan Sup
     expect(txt).toContain("Detail per divisi");
     expect(txt).toContain("Pilih divisi belanja, lalu pilih bagian yang ingin dilihat.");
     expect(txt).toContain("Purchase Engineering");
-    expect(txt).toContain("1–29 Nov 2026");
+    expect(txt).toContain("01/11/2026 – 29/11/2026");
     expect(txt).toContain("Rp 86.834.066");
     expect(txt).toContain("Nilai pembelian");
     expect(txt).toContain("32,6%");

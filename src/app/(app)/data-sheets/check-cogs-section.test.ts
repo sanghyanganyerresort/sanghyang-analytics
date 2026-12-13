@@ -136,9 +136,13 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
 
   it("summarizeMissingCogsByDepartment mengelompokkan seluruh departemen yang belum punya COGS (missing_recipe & zero_cost_recipe) sambil mengabaikan menu sudah punya resep / open item / paket header", () => {
     const summary = summarizeMissingCogsByDepartment([
+      // Menu Breakfast FIT & Banquet dikelola manual di tab khusus, bukan "Belum Ada Resep" di CHECK COGS
       makeAuditRow({ sale_date: "2026-12-02", dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", qty_sold: 60, sales_amount: 6_000_000 }),
       makeAuditRow({ sale_date: "2026-12-05", dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", qty_sold: 67, sales_amount: 7_050_000 }),
       makeAuditRow({ sale_date: "2026-12-08", dept_no: 1, outlet_name: "d'Bistro", art_no: 1603, item_name: "Breakfast FIT", qty_sold: 36, sales_amount: 7_200_000 }),
+      // Menu non-manual yang benar-benar belum ada resep / COGS Rp 0 tetap tampil lintas departemen
+      makeAuditRow({ sale_date: "2026-12-02", dept_no: 1, outlet_name: "d'Bistro", art_no: 1014, item_name: "PAKET AYAM GEPREK", qty_sold: 4, sales_amount: 260_000 }),
+      makeAuditRow({ sale_date: "2026-12-05", dept_no: 1, outlet_name: "d'Bistro", art_no: 1014, item_name: "PAKET AYAM GEPREK", qty_sold: 6, sales_amount: 390_000 }),
       makeAuditRow({ sale_date: "2026-12-08", dept_no: 1, outlet_name: "d'Bistro", art_no: 2974, item_name: "AYAM GEPREK & SOP AYAM", qty_sold: 3, sales_amount: 114_000, cost_status: "zero_cost_recipe" }),
       makeAuditRow({ sale_date: "2026-12-08", dept_no: 3, outlet_name: "d'Bar Karaoke & DBC", art_no: 9213, item_name: "MARLBORO ICE BLAST", qty_sold: 17, sales_amount: 1_360_000 }),
       // Status berikut tidak boleh masuk daftar belum ada COGS
@@ -148,19 +152,20 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
       makeAuditRow({ dept_no: 1, outlet_name: "d'Bistro", art_no: 9001, item_name: "Discount 10%", cost_status: "discount_or_voucher" }),
     ]);
 
-    expect(summary.totalMenuCount).toBe(4);
-    expect(summary.missingRecipeCount).toBe(3);
+    expect(summary.totalMenuCount).toBe(3);
+    expect(summary.missingRecipeCount).toBe(2);
     expect(summary.zeroCostCount).toBe(1);
-    expect(summary.totalSales).toBe(21_724_000);
+    expect(summary.manualBreakfastBanquetCount).toBe(2);
+    expect(summary.totalSales).toBe(2_124_000);
     expect(summary.departments.map((d) => ({ outlet: d.outlet_name, count: d.menuCount }))).toEqual([
       { outlet: "d'Bistro", count: 2 },
-      { outlet: "Banquet", count: 1 },
       { outlet: "d'Bar Karaoke & DBC", count: 1 },
     ]);
-    const lunch = summary.allMenus.find((m) => m.art_no === 1622)!;
-    expect(lunch.qty_sold).toBe(127);
-    expect(lunch.sales_amount).toBe(13_050_000);
-    expect(lunch.sale_dates).toEqual(["2026-12-02", "2026-12-05"]);
+    const geprek = summary.allMenus.find((m) => m.art_no === 1014)!;
+    expect(geprek.qty_sold).toBe(10);
+    expect(geprek.sales_amount).toBe(650_000);
+    expect(geprek.sale_dates).toEqual(["2026-12-02", "2026-12-05"]);
+    expect(summary.allMenus.some((m) => m.art_no === 1622 || m.art_no === 1603)).toBe(false);
   });
 
   it("menampilkan semua departemen yang belum ada COGS sekaligus, sub-tab Barang Kode Sementara, dan menjaga tombol Hitung Ulang khusus editor", async () => {
@@ -171,9 +176,11 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
         rows: [
           makeAuditRow({ dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", qty_sold: 127, sales_amount: 13_050_000 }),
           makeAuditRow({ dept_no: 1, outlet_name: "d'Bistro", art_no: 1603, item_name: "Breakfast FIT", qty_sold: 36, sales_amount: 7_200_000 }),
+          makeAuditRow({ dept_no: 1, outlet_name: "d'Bistro", art_no: 1014, item_name: "PAKET AYAM GEPREK", qty_sold: 5, sales_amount: 325_000 }),
+          makeAuditRow({ dept_no: 3, outlet_name: "d'Bar Karaoke & DBC", art_no: 9213, item_name: "MARLBORO ICE BLAST", qty_sold: 17, sales_amount: 1_360_000 }),
           makeAuditRow({ dept_no: 2, outlet_name: "Room Service", art_no: 599, item_name: "Sate Bebek", qty_sold: 1, sales_amount: 71_500 }),
         ],
-        totals: { totalSales: 20_321_500, totalCogs: 0, costedCount: 0, missingRecipeCount: 3, packageHeaderCount: 0, openItemCount: 0 },
+        totals: { totalSales: 22_006_500, totalCogs: 0, costedCount: 0, missingRecipeCount: 5, packageHeaderCount: 0, openItemCount: 0 },
       },
     });
     actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { category?: string }) => {
@@ -218,12 +225,14 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
     const text = textOf(loadedTree);
     expect(text).toContain("CHECK COGS Semua Departemen");
     expect(text).toContain("Semua Departemen (3)");
-    expect(text).toContain("Banquet (1)");
+    expect(text).toContain("d'Bar Karaoke & DBC (1)");
     expect(text).toContain("d'Bistro (1)");
     expect(text).toContain("Room Service (1)");
-    expect(text).toContain("Banquet - Lunch Package");
-    expect(text).toContain("Breakfast FIT");
+    expect(text).toContain("PAKET AYAM GEPREK");
+    expect(text).toContain("MARLBORO ICE BLAST");
     expect(text).toContain("Sate Bebek");
+    expect(text).toContain("2 menu Breakfast FIT/Banquet dikelola di tab khusus");
+    expect(text).not.toContain("Banquet - Lunch Package");
     expect(text).toContain("Barang Kode Sementara (1)");
     expect(text).not.toContain("Hitung Ulang");
     expect(text).not.toContain("—");
@@ -255,9 +264,9 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
       data: {
         schemaReady: true,
         rows: [
-          makeAuditRow({ dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", qty_sold: 10, sales_amount: 1_000_000 }),
+          makeAuditRow({ dept_no: 1, outlet_name: "d'Bistro", art_no: 1014, item_name: "PAKET AYAM GEPREK", qty_sold: 10, sales_amount: 650_000 }),
         ],
-        totals: { totalSales: 1_000_000, totalCogs: 0, costedCount: 0, missingRecipeCount: 1, packageHeaderCount: 0, openItemCount: 0 },
+        totals: { totalSales: 650_000, totalCogs: 0, costedCount: 0, missingRecipeCount: 1, packageHeaderCount: 0, openItemCount: 0 },
       },
     });
     actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { category?: string }) => {
@@ -275,7 +284,7 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
     stateRuntime.cursor = 0;
     const loadedTree = CheckCogsSection({ todayIso: "2026-12-10", canEdit: false, readOnly: true });
     const text = textOf(loadedTree);
-    expect(text).toContain("Banquet - Lunch Package");
+    expect(text).toContain("PAKET AYAM GEPREK");
     expect(text).toContain("Gagal membaca daftar kode sementara");
     // Tidak boleh menampilkan angka 0 palsu atau pesan kosong palsu untuk sub-tab yang gagal dimuat
     expect(text).toContain("Barang Kode Sementara (Gagal)");

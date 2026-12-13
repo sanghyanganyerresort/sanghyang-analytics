@@ -74,18 +74,11 @@ export function formatPeriodShort(start: string, end: string): string {
   return m1 === m2 ? `${d1}–${d2} ${MONTHS_ID[m2 - 1]}` : `${d1} ${MONTHS_ID[m1 - 1]} – ${d2} ${MONTHS_ID[m2 - 1]}`;
 }
 
-const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-
 /**
- * "1–21 Nov 2026", "30 Nov – 1 Des 2026", "22 Nov 2026". Plain module so server and client code can
- * both call it (23 Nov: calling it from a "use client" file on the server broke /marketing).
+ * Rentang tanggal dalam format baku DD/MM/YYYY: "01/11/2026 – 21/11/2026" atau "22/11/2026" untuk hari tunggal.
+ * Modul murni tanpa direktif client agar aman dipanggil dari Server maupun Client Component.
  */
 export function rangeText(from: string, to: string): string {
-  const [fy, fm, fd] = [from.slice(0, 4), from.slice(5, 7), Number(from.slice(8, 10))];
-  const [ty, tm, td] = [to.slice(0, 4), to.slice(5, 7), Number(to.slice(8, 10))];
-  const month = (m: string) => SHORT_MONTHS[Number(m) - 1];
-  if (from === to) return `${td} ${month(tm)} ${ty}`;
-  if (fy === ty && fm === tm) return `${fd}–${td} ${month(tm)} ${ty}`;
-  if (fy === ty) return `${fd} ${month(fm)} – ${td} ${month(tm)} ${ty}`;
-  return `${fd} ${month(fm)} ${fy} – ${td} ${month(tm)} ${ty}`;
+  if (from === to) return formatDateID(from);
+  return `${formatDateID(from)} – ${formatDateID(to)}`;
 }

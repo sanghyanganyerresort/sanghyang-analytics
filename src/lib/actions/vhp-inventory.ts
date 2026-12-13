@@ -1065,6 +1065,8 @@ export interface ManualMenuDailySaleItem {
   artNo: number;
   menuName: string;
   qtySold: number;
+  /** Jumlah porsi terjual pada saat terakhir pemakaian bahan manual disimpan (null bila belum pernah disimpan). */
+  savedQtySoldSnapshot: number | null;
   defaultStore: WebStockStore;
   savedLines: ManualMenuOutLineRecord[];
 }
@@ -1205,6 +1207,8 @@ export async function getManualMenuOutDailyAction(input: {
     const merged = new Map<string, ManualMenuDailySaleItem>();
     for (const r of salesRows) {
       const key = `${r.dept_no}:${r.art_no}`;
+      const savedLines = savedByKey.get(key) ?? [];
+      const savedMeta = savedMetaByKey.get(key);
       merged.set(key, {
         saleDate: input.saleDate,
         deptNo: r.dept_no,
@@ -1212,8 +1216,9 @@ export async function getManualMenuOutDailyAction(input: {
         artNo: r.art_no,
         menuName: r.item_name,
         qtySold: Number(r.qty_sold || 0),
+        savedQtySoldSnapshot: savedLines.length > 0 && savedMeta ? savedMeta.qtySold : null,
         defaultStore: pickDefaultStore(r.dept_no, r.item_name),
-        savedLines: savedByKey.get(key) ?? [],
+        savedLines,
       });
     }
     for (const [key, lines] of savedByKey.entries()) {
@@ -1231,6 +1236,7 @@ export async function getManualMenuOutDailyAction(input: {
         artNo,
         menuName,
         qtySold: meta?.qtySold ?? 0,
+        savedQtySoldSnapshot: meta?.qtySold ?? null,
         defaultStore: pickDefaultStore(deptNo, menuName),
         savedLines: lines,
       });

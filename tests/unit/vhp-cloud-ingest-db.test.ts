@@ -2165,6 +2165,135 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
         AND status = 'posted'
     `;
     assert.equal(postedDay10Vhp[0].c, 1, "transfer VHP tgl >= 9 tetap auto-post seperti biasa");
+
+    // 6. Regresi kunci per-tanggal manualDay1To8Keys: mencatat Outgoing manual tgl 5 untuk (main -> sg_food, 1100001)
+    //    TIDAK boleh memangkas/menghapus baris vhp_sync historis pada tgl 2 untuk rute & item yang sama.
+    const day2Date = `${periodMonth.slice(0, 7)}-02`;
+    await db.$executeRaw`
+      INSERT INTO public.sheet_stock_transfers (
+        property_id, period_month, transfer_date, from_store, to_store,
+        item_code, item_name, unit, qty, doc_no, status, source, vhp_source_hash
+      )
+      VALUES (
+        ${propertyId}::uuid, ${periodMonth}::date, ${day2Date}::date, 'main', 'sg_food',
+        '1100001', 'Bawang Putih', 'Kg', 4, 'TF-DAY2-HIST', 'posted', 'vhp_sync',
+        (SELECT vhp_source_hash FROM public.vhp_transfer_staging WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day5Date}::date AND item_code = '1100001' LIMIT 1) || '-day2'
+      )
+    `;
+    await db.$executeRaw`
+      INSERT INTO public.sheet_stock_transfers (
+        property_id, period_month, transfer_date, from_store, to_store,
+        item_code, item_name, unit, qty, doc_no, status, source
+      )
+      VALUES (
+        ${propertyId}::uuid, ${periodMonth}::date, ${day5Date}::date, 'main', 'sg_food',
+        '1100001', 'Bawang Putih', 'Kg', 3, 'MAN-DAY5', 'posted', 'web_manual'
+      )
+    `;
+    // Ambil hash kanonis yang dihasilkan ingest untuk TF-DAY2-HIST dengan menyinkronkan dulu full_period_covered: false
+    const day2SeedPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: periodMonth,
+      period_end: day10Date,
+      business_date: day10Date,
+      fetched_at: new Date(Date.now() + 20000).toISOString(),
+      streams: {
+        inventory_transfers: {
+          date_from: periodMonth,
+          date_to: day10Date,
+          full_period_covered: false,
+          items: [
+            {
+              transfer_date: day2Date,
+              doc_no: "TF-DAY2-HIST",
+              from_store_no: "01",
+              to_store_no: "29",
+              item_code: "1100001",
+              qty: 4,
+              amount: 40_000,
+              unit_price: 10_000,
+            },
+          ],
+        },
+      },
+    });
+    const resSeedDay2 = await ingestVhpCloudPayload(day2SeedPayload, propertyId, db);
+    assert.equal(resSeedDay2.ok, true);
+    // Samakan vhp_source_hash baris historis tgl 2 dengan hash kanonis di staging lalu jalankan full_period_covered: true
+    await db.$executeRaw`
+      UPDATE public.sheet_stock_transfers
+      SET vhp_source_hash = (
+        SELECT vhp_source_hash FROM public.vhp_transfer_staging
+        WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day2Date}::date AND doc_no = 'TF-DAY2-HIST'
+        LIMIT 1
+      )
+      WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day2Date}::date AND doc_no = 'TF-DAY2-HIST' AND source = 'vhp_sync'
+    `;
+    const fullSyncWithDay5Manual = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: periodMonth,
+      period_end: day10Date,
+      business_date: day10Date,
+      fetched_at: new Date(Date.now() + 25000).toISOString(),
+      streams: {
+        inventory_transfers: {
+          date_from: periodMonth,
+          date_to: day10Date,
+          full_period_covered: true,
+          items: [
+            {
+              transfer_date: day2Date,
+              doc_no: "TF-DAY2-HIST",
+              from_store_no: "01",
+              to_store_no: "29",
+              item_code: "1100001",
+              qty: 4,
+              amount: 40_000,
+              unit_price: 10_000,
+            },
+            {
+              transfer_date: day5Date,
+              doc_no: "TF-DAY5-GUARD",
+              from_store_no: "01",
+              to_store_no: "29",
+              item_code: "1100001",
+              qty: 3,
+              amount: 30_000,
+              unit_price: 10_000,
+            },
+            {
+              transfer_date: day10Date,
+              doc_no: "TF-DAY10-OK",
+              from_store_no: "01",
+              to_store_no: "29",
+              item_code: "1100001",
+              qty: 1,
+              amount: 10_000,
+              unit_price: 10_000,
+            },
+          ],
+        },
+      },
+    });
+    const resFullPruneCheck = await ingestVhpCloudPayload(fullSyncWithDay5Manual, propertyId, db);
+    assert.equal(resFullPruneCheck.ok, true);
+    const day2HistSurvives = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.sheet_stock_transfers
+      WHERE property_id = ${propertyId}::uuid
+        AND transfer_date = ${day2Date}::date
+        AND doc_no = 'TF-DAY2-HIST'
+        AND source = 'vhp_sync'
+        AND status = 'posted'
+    `;
+    assert.equal(
+      day2HistSurvives[0].c,
+      1,
+      "Outgoing manual tgl 5 TIDAK boleh memicu prune terhadap transfer vhp_sync historis tgl 2 pada rute & barang yang sama",
+    );
   } finally {
     await db.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(

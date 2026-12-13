@@ -83,28 +83,28 @@ describe("periodComparisonWindow (aturan tunggal previousPeriodMeta seragam deng
       to: "2026-10-31",
       days: 29,
       activeDays: 29,
-      label: "3–31 Okt 2026 (29 hari)",
+      label: "03/10/2026 – 31/10/2026 (29 hari)",
     });
     expect(periodComparisonWindow("2026-11-01", "2026-11-25")).toMatchObject({
       from: "2026-10-07",
       to: "2026-10-31",
       days: 25,
       activeDays: 25,
-      label: "7–31 Okt 2026 (25 hari)",
+      label: "07/10/2026 – 31/10/2026 (25 hari)",
     });
     expect(periodComparisonWindow("2026-10-01", "2026-10-31")).toMatchObject({
       from: "2026-09-01",
       to: "2026-09-30",
       days: 30,
       activeDays: 31,
-      label: "1–30 Sep 2026 (30 hari)",
+      label: "01/09/2026 – 30/09/2026 (30 hari)",
     });
     expect(periodComparisonWindow("2026-11-01", "2026-11-30")).toMatchObject({
       from: "2026-10-01",
       to: "2026-10-31",
       days: 31,
       activeDays: 30,
-      label: "1–31 Okt 2026 (31 hari)",
+      label: "01/10/2026 – 31/10/2026 (31 hari)",
     });
     expect(periodComparisonWindow("2026-09-01", "2026-11-29")).toMatchObject({
       from: "2026-06-03",
@@ -117,7 +117,7 @@ describe("periodComparisonWindow (aturan tunggal previousPeriodMeta seragam deng
       to: "2026-11-03",
       days: 3,
       activeDays: 3,
-      label: "1–3 Nov 2026 (3 hari)",
+      label: "01/11/2026 – 03/11/2026 (3 hari)",
     });
   });
 });
@@ -230,7 +230,7 @@ describe("promoMenuEffect (berbasis menu terjual kasir VHP + pembanding periode 
     expect(e.beforeQty).toBe(7);
     expect(e.changePct).toBeCloseTo(((2 / 4 - 7 / 29) / (7 / 29)) * 100, 6);
     const sentence = effectSentence(e, "2026-11-24");
-    expect(sentence).toContain("periode pembanding 3–31 Okt 2026");
+    expect(sentence).toContain("periode pembanding 03/10/2026 – 31/10/2026");
     expect(sentence).toContain("0,24 porsi/hari");
     expect(sentence).not.toContain("4 pekan sebelum promo");
     expect(sentence).not.toContain("—");
@@ -256,7 +256,7 @@ describe("promoMenuEffect (berbasis menu terjual kasir VHP + pembanding periode 
     expect(e.changePct).toBeNull();
     const sentence = effectSentence(e, "2026-11-25");
     expect(sentence).toContain("terjual 3 porsi");
-    expect(sentence).toContain("0 porsi pada periode pembanding 3–31 Okt 2026");
+    expect(sentence).toContain("0 porsi pada periode pembanding 03/10/2026 – 31/10/2026");
     expect(sentence).not.toContain("Tanpa pembanding");
     expect(sentence).not.toContain("—");
   });
@@ -342,9 +342,9 @@ describe("eventRevenueEffect (dampak event terhadap rata-rata hari yang sama dal
     expect(e.changePct).toBeCloseTo(((14_907_000 - 14_842_000) / 14_842_000) * 100, 6);
 
     const sentence = effectSentence(e, "2026-11-24");
-    expect(sentence).toContain("Jumat 6 Nov 2026");
+    expect(sentence).toContain("Jumat 06/11/2026");
     expect(sentence).toContain("Rp 14.907.000");
-    expect(sentence).toContain("rata-rata 4 Jumat pada 3–31 Okt 2026");
+    expect(sentence).toContain("rata-rata 4 Jumat pada 03/10/2026 – 31/10/2026");
     expect(sentence).toContain("Rp 14.842.000");
     expect(sentence).not.toContain("—");
   });
@@ -381,7 +381,7 @@ describe("eventRevenueEffect (dampak event terhadap rata-rata hari yang sama dal
     expect(e.beforeDataDays).toBe(3);
     expect(e.beforeAvg).toBe(10_000_000);
     expect(e.changePct).toBeCloseTo(50, 6);
-    expect(effectSentence(e, "2026-11-24")).toContain("rata-rata 3 hari pada 1–3 Nov 2026");
+    expect(effectSentence(e, "2026-11-24")).toContain("rata-rata 3 hari pada 01/11/2026 – 03/11/2026");
   });
 
   it("tetap melaporkan tanpa-pembanding jika jendela >= 7 hari memuat hari Jumat di kalender tetapi kasir tidak punya data Jumat", () => {
@@ -402,7 +402,7 @@ describe("eventRevenueEffect (dampak event terhadap rata-rata hari yang sama dal
     expect(e.scope).toBe("event");
     expect(e.state).toBe("menunggu");
     expect(e.changePct).toBeNull();
-    expect(effectSentence(e, "2026-11-24")).toContain("Belum ada data kasir pada hari event 27 Nov 2026");
+    expect(effectSentence(e, "2026-11-24")).toContain("Belum ada data kasir pada hari event 27/11/2026");
   });
 });
 
@@ -436,7 +436,7 @@ describe("effectSentence", () => {
       },
       "2026-11-24",
     );
-    expect(text).toBe("Rata-rata Rp 1.100.000 per hari selama 16–22 Nov 2026, naik 10,0% dari Rp 1.000.000 per hari pada periode pembanding 3–31 Okt 2026.");
+    expect(text).toBe("Rata-rata Rp 1.100.000 per hari selama 16/11/2026 – 22/11/2026, naik 10,0% dari Rp 1.000.000 per hari pada periode pembanding 03/10/2026 – 31/10/2026.");
     expect(text).not.toContain("—");
   });
 
@@ -463,10 +463,10 @@ describe("effectSentence", () => {
       beforeAvgQty: null,
     };
     expect(effectSentence({ ...base, state: "sementara", promoAvg: 900_000, beforeAvg: 1_000_000, changePct: -10 }, "2026-11-24")).toBe(
-      "Rata-rata Rp 900.000 per hari selama 1–24 Nov 2026, turun 10,0% dari Rp 1.000.000 per hari pada periode pembanding 3–31 Okt 2026. Data kasir baru sampai 24 Nov 2026.",
+      "Rata-rata Rp 900.000 per hari selama 01/11/2026 – 24/11/2026, turun 10,0% dari Rp 1.000.000 per hari pada periode pembanding 03/10/2026 – 31/10/2026. Data kasir baru sampai 24/11/2026.",
     );
     expect(effectSentence({ ...base, state: "menunggu", promoAvg: null, beforeAvg: null, changePct: null }, "2026-11-24")).toBe(
-      "Belum ada data kasir sejak promo mulai. Data kasir baru sampai 24 Nov 2026.",
+      "Belum ada data kasir sejak promo mulai. Data kasir baru sampai 24/11/2026.",
     );
   });
 });
@@ -598,7 +598,7 @@ describe("buildOutletPromoPanels", () => {
 
     const dbcPanel = panels.find((p) => p.revenueOutlet === "d'Bar Karaoke & DBC")!;
     const sgPanel = panels.find((p) => p.revenueOutlet === "Sunset Grill")!;
-    expect(dbcPanel.comparison).toMatchObject({ from: "2026-10-03", to: "2026-10-31", days: 29, label: "3–31 Okt 2026 (29 hari)" });
+    expect(dbcPanel.comparison).toMatchObject({ from: "2026-10-03", to: "2026-10-31", days: 29, label: "03/10/2026 – 31/10/2026 (29 hari)" });
     expect(sgPanel.comparison).toEqual(dbcPanel.comparison);
 
     expect(dbcPanel.points).toHaveLength(29);
@@ -616,8 +616,8 @@ describe("buildOutletPromoPanels", () => {
     expect(ig.effect.comparisonBasis).toBe("periode");
     expect([ig.effect.beforeFrom, ig.effect.beforeTo]).toEqual(["2026-10-03", "2026-10-31"]);
     expect([sgPromo.effect.beforeFrom, sgPromo.effect.beforeTo]).toEqual(["2026-10-03", "2026-10-31"]);
-    expect(ig.salesDetail?.comparisonLabel).toBe("3–31 Okt 2026 (29 hari)");
-    expect(sgPromo.salesDetail?.comparisonLabel).toBe("3–31 Okt 2026 (29 hari)");
+    expect(ig.salesDetail?.comparisonLabel).toBe("03/10/2026 – 31/10/2026 (29 hari)");
+    expect(sgPromo.salesDetail?.comparisonLabel).toBe("03/10/2026 – 31/10/2026 (29 hari)");
     expect(ig.effect.promoQty).toBe(2);
     expect(ig.effect.beforeQty).toBe(4);
     expect(sgPromo.salesDetail?.items[0]).toMatchObject({
@@ -630,17 +630,17 @@ describe("buildOutletPromoPanels", () => {
 
     const rainy = dbcPanel.lanes[1];
     expect(rainy.title).toBe("Rainy party with @dj_bebyjulia0");
-    expect(rainy.periodText).toBe("27 Nov 2026");
+    expect(rainy.periodText).toBe("27/11/2026");
     expect(rainy.effect.scope).toBe("event");
     expect(rainy.effect.state).toBe("menunggu");
 
     const mirella = dbcPanel.lanes[2];
-    expect(mirella.periodText).toBe("6 Nov 2026");
+    expect(mirella.periodText).toBe("06/11/2026");
     expect(mirella.effect.scope).toBe("event");
     expect(mirella.effect.state).toBe("dinilai");
     expect(mirella.effect.promoAmount).toBe(14_907_000);
     expect(mirella.effect.beforeAvg).toBe(14_842_000);
-    expect(mirella.salesDetail?.comparisonLabel).toBe("3–31 Okt 2026 (rata-rata 4 Jumat)");
+    expect(mirella.salesDetail?.comparisonLabel).toBe("03/10/2026 – 31/10/2026 (rata-rata 4 Jumat)");
   });
 
   it("adaptif lintas bulan: seluruh promo November hilang otomatis ketika periode bergeser ke Desember 2026", () => {
@@ -839,7 +839,7 @@ describe("buildOutletPromoPanels", () => {
     expect(detail.unmatchedSales).toBe(108_000);
     expect(detail.itemCount).toBe(2);
     expect(detail.matchedItemCount).toBe(1);
-    expect(detail.comparisonLabel).toBe("7–31 Okt 2026 (25 hari)");
+    expect(detail.comparisonLabel).toBe("07/10/2026 – 31/10/2026 (25 hari)");
     expect(detail.comparisonLabel).not.toContain("—");
 
     // Matched items muncul duluan (termasuk Martell qty 0 yg terjual di pembanding), diikuti non-promo.
@@ -902,7 +902,7 @@ describe("buildOutletPromoPanels", () => {
     const unmatched = panel.lanes.find((l) => l.id === "unmatched")!;
     expect(unmatched.effect.state).toBe("menu-tidak-cocok");
     expect(unmatched.salesDetail?.hasData).toBe(true);
-    expect(unmatched.salesDetail?.comparisonLabel).toBe("3–31 Okt 2026 (29 hari)");
+    expect(unmatched.salesDetail?.comparisonLabel).toBe("03/10/2026 – 31/10/2026 (29 hari)");
     expect(unmatched.salesDetail?.totalSales).toBe(125_000);
     expect(unmatched.salesDetail?.matchedItemCount).toBe(0);
     expect(unmatched.salesDetail?.matchedSharePct).toBeNull();
@@ -1017,9 +1017,9 @@ describe("buildOutletPromoPanels", () => {
       today: "2026-11-29",
     });
 
-    const html = renderToStaticMarkup(createElement(OutletPromoAudit, { panels, problem: null, range: "1–29 Nov 2026" }));
+    const html = renderToStaticMarkup(createElement(OutletPromoAudit, { panels, problem: null, range: "01/11/2026 – 29/11/2026" }));
     expect(html).toContain("Terjual 4 porsi, sementara");
-    expect(html).toContain("21–30 Nov 2026");
+    expect(html).toContain("21/11/2026 – 30/11/2026");
     expect(html).toContain("Menu belum cocok");
     expect(html).toContain("Promo lama Martell");
     expect(html).toContain("Aktif");
@@ -1137,7 +1137,7 @@ describe("summarizeOutletPromoSignals (ekspor sinyal Knowledge Graph & AI BEBAS 
       lifecycle: "aktif",
       comparisonFrom: "2026-10-03",
       comparisonTo: "2026-10-31",
-      comparisonLabel: "3–31 Okt 2026 (29 hari)",
+      comparisonLabel: "03/10/2026 – 31/10/2026 (29 hari)",
       effectState: "sementara",
       direction: "naik",
       unitLabel: "porsi",
@@ -1156,7 +1156,7 @@ describe("summarizeOutletPromoSignals (ekspor sinyal Knowledge Graph & AI BEBAS 
       entryKind: "event",
       comparisonFrom: "2026-10-03",
       comparisonTo: "2026-10-31",
-      comparisonLabel: "3–31 Okt 2026 (rata-rata 4 Jumat)",
+      comparisonLabel: "03/10/2026 – 31/10/2026 (rata-rata 4 Jumat)",
       effectState: "dinilai",
       direction: "naik",
       changePct: 50,
@@ -1208,7 +1208,7 @@ describe("summarizeOutletPromoSignals (ekspor sinyal Knowledge Graph & AI BEBAS 
     const signals = summarizeOutletPromoSignals(panels);
     expect(signals).toHaveLength(1);
     expect(signals[0].effectState).toBe("menunggu");
-    expect(signals[0].verdictSummary).toBe("Menunggu data kasir VHP pada hari event 27 Nov 2026.");
+    expect(signals[0].verdictSummary).toBe("Menunggu data kasir VHP pada hari event 27/11/2026.");
     expect(signals[0].verdictSummary).not.toContain("27–24");
   });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatDateID, formatDateTimeID, formatPeriodShort, formatTimeWIB, todayISO } from "./format-date";
+import { formatDateID, formatDateTimeID, formatPeriodShort, formatTimeWIB, rangeText, todayISO } from "./format-date";
 
 describe("formatDateID", () => {
   it("formats a plain YYYY-MM-DD string without timezone shift", () => {
@@ -41,5 +41,13 @@ describe("formatDateTimeID & formatTimeWIB", () => {
     expect(formatTimeWIB("2026-12-10T04:40:00Z")).toBe("11.40 WIB");
     expect(formatDateTimeID("2026-12-10T17:05:00Z")).toBe("11/12/2026, 00.05 WIB");
     expect(formatTimeWIB("2026-12-10T17:05:00Z")).toBe("00.05 WIB");
+  });
+});
+
+describe("rangeText", () => {
+  it("formats single days and date ranges strictly as DD/MM/YYYY", () => {
+    expect(rangeText("2026-12-13", "2026-12-13")).toBe("13/12/2026");
+    expect(rangeText("2026-12-01", "2026-12-13")).toBe("01/12/2026 – 13/12/2026");
+    expect(rangeText("2026-11-30", "2026-12-01")).toBe("30/11/2026 – 01/12/2026");
   });
 });

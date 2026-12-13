@@ -1234,6 +1234,9 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         { sale_date: "2026-12-08", dept_no: 1, outlet_name: "d'Bistro", art_no: 201, item_name: "Menu A", cost_status: "missing_recipe" },
         { sale_date: "2026-12-08", dept_no: 1, outlet_name: "d'Bistro", art_no: 202, item_name: "Menu B", cost_status: "missing_recipe" },
         { sale_date: "2026-12-08", dept_no: 3, outlet_name: "d'Bar & DBC", art_no: 301, item_name: "Menu C", cost_status: "zero_cost_recipe" },
+        // Menu Breakfast FIT & Banquet dikelola manual di tab khusus, tidak boleh menaikkan lencana CHECK COGS
+        { sale_date: "2026-12-08", dept_no: 1, outlet_name: "d'Bistro", art_no: 1603, item_name: "Breakfast FIT", cost_status: "missing_recipe" },
+        { sale_date: "2026-12-08", dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", cost_status: "missing_recipe" },
         // Status lain tidak boleh ikut dihitung sebagai belum ada COGS
         { sale_date: "2026-12-08", dept_no: 2, outlet_name: "Room Service", art_no: 7000, item_name: "Open Item", cost_status: "open_item_no_recipe" },
         { sale_date: "2026-12-08", dept_no: 3, outlet_name: "d'Bar & DBC", art_no: 3952, item_name: "DBC PACKAGE", cost_status: "package_header_excluded" },

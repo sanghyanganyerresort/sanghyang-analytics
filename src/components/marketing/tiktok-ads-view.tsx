@@ -6,7 +6,7 @@ import { AlertCircle, CheckCircle2, RefreshCw, Upload } from "lucide-react";
 import { StatusPill } from "@/components/skeuo/ui";
 import { syncTikTokAdsFromApi, uploadTikTokAdsReport } from "@/lib/actions/tiktok-ads";
 import { formatRp } from "@/lib/format-currency";
-import { formatDateID, formatDateTimeWIB, rangeText } from "@/lib/format-date";
+import { formatDateID, formatDateTimeID, rangeText } from "@/lib/format-date";
 import type { Ga4SourceQuality } from "@/lib/marketing/ga4";
 import type { TikTokAdsDashboardData, TikTokCampaignPeriodStat } from "@/lib/marketing/tiktok-ads";
 import { cn } from "@/lib/utils";
@@ -199,7 +199,7 @@ export function TikTokAdsView({
             </p>
             <p className="mt-0.5 text-sm opacity-85">
               {data.latestObservedAt
-                ? `Data terakhir diperbarui: ${formatDateTimeWIB(data.latestObservedAt)}`
+                ? `Data terakhir diperbarui: ${formatDateTimeID(data.latestObservedAt)}`
                 : "Belum ada laporan yang tersimpan."}
               {account?.phone_verified === false ? " · Nomor HP di Ads Manager belum diverifikasi." : ""}
               {activeNoAdsCount > 0 ? ` · ${activeNoAdsCount} kampanye aktif belum punya iklan.` : ""}

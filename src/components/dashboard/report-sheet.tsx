@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { FileDown } from "lucide-react";
 import { formatPct, formatRp } from "@/lib/format-currency";
+import { formatDateID, todayISO } from "@/lib/format-date";
 import type { ReportSheet } from "@/lib/dashboard/report-sheet";
 import { rangeText } from "./revenue-charts";
 
@@ -127,7 +128,7 @@ export function ReportButton({ sheet }: { sheet: ReportSheet }) {
     () => true,
     () => false,
   );
-  const printedOn = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Jakarta" });
+  const printedOn = formatDateID(todayISO());
   return (
     <>
       <button

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, ArrowRight, Lock, Search, ShieldCheck, X } from "lucide-react";
-import { formatDateTimeWIB } from "@/lib/format-date";
+import { formatDateID, formatDateTimeID } from "@/lib/format-date";
 import {
   auditActionMeta,
   buildAuditDiffs,
@@ -212,11 +212,11 @@ export function AuditLogModal({
                           <span className="ml-1 font-normal text-slate-500">{`(${log.actor_role})`}</span>
                         </span>
                         <span className="text-xs font-medium text-slate-500">
-                          Periode {log.period_key}
+                          Periode {/^\d{4}-\d{2}-\d{2}$/.test(log.period_key) ? formatDateID(log.period_key) : log.period_key}
                         </span>
                       </div>
                       <time className="text-xs font-semibold tabular-nums text-slate-500">
-                        {formatDateTimeWIB(log.created_at)}
+                        {formatDateTimeID(log.created_at)}
                       </time>
                     </div>
 

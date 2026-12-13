@@ -4,7 +4,7 @@ import { canPullDataSheets, getUserCapabilities } from "@/lib/auth/capabilities"
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
-import { formatDateTimeWIB, todayISO } from "@/lib/format-date";
+import { formatDateTimeID, todayISO } from "@/lib/format-date";
 import {
   getDmlCatalogLines,
   getDmlLines,
@@ -46,7 +46,7 @@ import { findStoresNeedingAutoOpen, isWebStockStore, type WebStockStore } from "
 import { jobNumberFromNote } from "@/lib/engineering/model";
 import { getEngAccess, listJobs } from "@/lib/engineering/queries";
 import { getVhpPosDailyAuditSummary } from "@/lib/sheets/vhp-master-queries";
-import { isVhpPosAutoPostOutEnabled } from "@/lib/vhp-cloud/recipe-cogs";
+import { isManualBreakfastOrBanquetMenu, isVhpPosAutoPostOutEnabled } from "@/lib/vhp-cloud/recipe-cogs";
 import type { EngineeringJobsData } from "./engineering-jobs";
 
 /** Menghitung jumlah menu unik yang belum memiliki COGS (`missing_recipe` atau `zero_cost_recipe`) bulan aktif untuk lencana tombol CHECK COGS. */
@@ -64,6 +64,7 @@ async function loadActiveMonthMissingCogsCount(
     const uniqueMenus = new Set<string>();
     for (const row of audit.rows) {
       if (row.cost_status === "missing_recipe" || row.cost_status === "zero_cost_recipe") {
+        if (isManualBreakfastOrBanquetMenu(row.item_name)) continue;
         uniqueMenus.add(`${row.dept_no}:${row.art_no}`);
       }
     }
@@ -177,9 +178,9 @@ function StatusCard({ label, state, configured }: { label: string; state: SyncSt
       ) : (
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
           <dt className="text-slate-500">Dicek</dt>
-          <dd className="text-slate-800">{formatDateTimeWIB(state.last_checked_at)}</dd>
+          <dd className="text-slate-800">{formatDateTimeID(state.last_checked_at)}</dd>
           <dt className="text-slate-500">Isi sheet berubah</dt>
-          <dd className="text-slate-800">{state.last_changed_at ? formatDateTimeWIB(state.last_changed_at) : "-"}</dd>
+          <dd className="text-slate-800">{state.last_changed_at ? formatDateTimeID(state.last_changed_at) : "-"}</dd>
           {state.status === "error" && (
             <>
               <dt className="text-rose-700">Galat</dt>

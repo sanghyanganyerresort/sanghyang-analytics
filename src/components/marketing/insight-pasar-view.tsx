@@ -627,7 +627,10 @@ export function InsightPasarView({
   });
   const activeUnifiedTabKey = activeUnifiedMarketingTabKey("insight-pasar", normalizedSubTab);
 
-  const periodDisplay = data?.range?.label ?? `${fmtDateShort(startDate)} - ${fmtDateShort(endDate)}`;
+  const periodDisplay =
+    data?.range?.from && data?.range?.to
+      ? `${fmtDateShort(data.range.from)} – ${fmtDateShort(data.range.to)}`
+      : `${fmtDateShort(startDate)} – ${fmtDateShort(endDate)}`;
 
   return (
     <div className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">

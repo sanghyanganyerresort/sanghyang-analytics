@@ -24,6 +24,7 @@ import {
   parseLocationsSelection,
   planOpeningStockCarryOver,
   previousMonthEndLabel,
+  selectEffectivePostedDay1To8Transfers,
   shiftDateWithinMonth,
   sortHkItemsForInput,
   stockDayView,
@@ -1110,5 +1111,29 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
     });
     expect(filtered).toHaveLength(1);
     expect(filtered[0].itemCode).toBe("2200001");
+  });
+
+  it("selectEffectivePostedDay1To8Transfers mencegah jumlah ganda web_manual + vhp_sync pada kunci yang sama serta menormalisasi kode barang", () => {
+    const posted = [
+      // Kunci sama memiliki web_manual & vhp_sync historis -> hanya web_manual yang dihitung (5 vs 5 -> 0 selisih)
+      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "01100001", item_name: "Ayam", unit: "Kg", qty: 5, source: "web_manual" },
+      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 5, source: "vhp_sync" },
+      // Kunci lain hanya punya vhp_sync historis -> tetap dipertahankan (3 vs 3 -> 0 selisih)
+      { transfer_date: "2026-12-04", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 3, source: "vhp_sync" },
+    ];
+    const staged = [
+      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 5 },
+      { transfer_date: "2026-12-04", from_store: "main" as const, to_store: "kitchen" as const, item_code: " 1100001 ", item_name: "Ayam", unit: "Kg", qty: 3 },
+    ];
+
+    const effective = selectEffectivePostedDay1To8Transfers(posted);
+    expect(effective).toHaveLength(2);
+    expect(
+      computeOutgoingDay1To8Discrepancies({
+        todayIso: "2026-12-09",
+        manualTransfers: effective,
+        vhpTransfers: staged,
+      }),
+    ).toEqual([]);
   });
 });

@@ -5,7 +5,7 @@ import { chartPoints, type ChartPoint, direction, dotStep, gridLines, monthName 
 import { sameOutlet } from "@/lib/dashboard/outlet-match";
 import type { RevenueCharts } from "@/lib/dashboard/revenue-trend";
 import { formatPct, formatRp, formatRpShort } from "@/lib/format-currency";
-import { formatDateTimeWIB } from "@/lib/format-date";
+import { formatDateTimeID } from "@/lib/format-date";
 import { FORECAST_HORIZON_MAX_DAYS, type ForecastDayPoint, type RevenueForecastPayload } from "@/lib/forecast/types";
 import { cn } from "@/lib/utils";
 
@@ -353,7 +353,7 @@ function formatTrainedLabel(trainedAt?: string): string | null {
   if (!trainedAt) return null;
   const parsed = Date.parse(trainedAt);
   if (Number.isNaN(parsed)) return null;
-  return formatDateTimeWIB(trainedAt);
+  return formatDateTimeID(trainedAt);
 }
 
 function Marker({ at, label, above = false }: { at: number; label: string; above?: boolean }) {

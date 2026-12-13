@@ -4,7 +4,7 @@ import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight, Download, Search, ShieldCheck } from "lucide-react";
 import { formatRp } from "@/lib/format-currency";
-import { formatDateID, formatDateTimeWIB } from "@/lib/format-date";
+import { formatDateID, formatDateTimeID } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
   buildHkMonthlyCsv,
@@ -155,10 +155,10 @@ export function HkSection({
             {jobsView ?
               "Work Order dan RAB; stok yang dipakai WO berkurang dari stok Engineering di tab sebelah"
             : isWebMonth ?
-              `Terakhir diubah ${monthUpdated ? formatDateTimeWIB(monthUpdated) : "-"}`
+              `Terakhir diubah ${monthUpdated ? formatDateTimeID(monthUpdated) : "-"}`
             : hasWebMode ?
               `Arsip ${monthLabel} dari Google Sheets`
-            : `Dari ${sheetName} · terakhir diperbarui: ${syncedAt ? formatDateTimeWIB(syncedAt) : "-"}`
+            : `Dari ${sheetName} · terakhir diperbarui: ${syncedAt ? formatDateTimeID(syncedAt) : "-"}`
             }
           </p>
         </div>

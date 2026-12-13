@@ -3,6 +3,7 @@
  * pada aplikasi tunggal Sanghyang Analytics.
  */
 import type { InternalOutletSignals, InternalOutletSignalsMap } from "@/lib/analytics/internal-signals-types";
+import { formatDateID, formatDateTimeID, todayISO } from "@/lib/format-date";
 import { humanizeDashes } from "@/lib/humanize-text";
 
 export type { InternalOutletSignals, InternalOutletSignalsMap };
@@ -1374,15 +1375,8 @@ export function knowledgeAnalysisOriginText(
   if (analysis.origin === "deterministic" || !analysis.generatedAt) {
     return `Susunan otomatis dari semua data${period}. Rekomendasi baru disusun saat Perbarui Semua Data berikutnya.`;
   }
-  const at = new Intl.DateTimeFormat("id-ID", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Asia/Jakarta",
-  }).format(new Date(analysis.generatedAt));
-  return `Disusun ${at} WIB dari semua data${period}. Disusun ulang setiap Perbarui Semua Data.`;
+  const at = formatDateTimeID(analysis.generatedAt);
+  return `Disusun ${at} dari semua data${period}. Disusun ulang setiap Perbarui Semua Data.`;
 }
 
 export function sanitizeStrategyText(text: string): string {
@@ -1431,9 +1425,10 @@ export function fmtCompactRupiah(n: number | null | undefined): string {
 
 export function fmtDateShort(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00+07:00`) : new Date(iso);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatDateID(iso);
+  const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Jakarta" });
+  return formatDateID(todayISO(d));
 }
 
 export function checkInLabel(iso: string | null | undefined): string {

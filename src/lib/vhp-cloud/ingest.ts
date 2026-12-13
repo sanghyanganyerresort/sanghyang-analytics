@@ -904,9 +904,9 @@ async function postVhpTransfersToDailyInventory(
   const manualDay1To8Keys = new Set<string>();
   if (hasDay1To8Candidate) {
     const manualRows = await tx.$queryRaw<
-      { period_month: string; from_store: string; to_store: string; item_code: string }[]
+      { transfer_date: string; from_store: string; to_store: string; item_code: string }[]
     >`
-      SELECT period_month::text AS period_month, from_store, to_store, item_code
+      SELECT transfer_date::text AS transfer_date, from_store, to_store, item_code
       FROM public.sheet_stock_transfers
       WHERE property_id = ${propertyId}::uuid
         AND source = 'web_manual'
@@ -917,16 +917,15 @@ async function postVhpTransfersToDailyInventory(
         AND extract(day from transfer_date) <= 8
     `;
     for (const m of manualRows) {
-      manualDay1To8Keys.add(`${m.period_month.slice(0, 10)}|${m.from_store}|${m.to_store}|${normalizeVhpArticleCode(m.item_code)}`);
+      manualDay1To8Keys.add(`${m.transfer_date.slice(0, 10)}|${m.from_store}|${m.to_store}|${normalizeVhpArticleCode(m.item_code)}`);
     }
   }
   const postableCandidates = openCandidates.filter((c) => {
     const dayNum = Number(c.transferDate.slice(8, 10));
     if (dayNum <= 8) {
-      // Tanggal 1-8 menjadi otoritas Outgoing manual web (data VHP masuk vhp_transfer_staging untuk lonceng cek tgl 9+).
-      // Jangan pernah menimpa atau dobel-posting Outgoing tgl 1-8; pertahankan hanya vhp_sync historis yang memang sudah
-      // terposting sebelumnya dan tidak memiliki input manual.
-      const k = `${c.periodMonth}|${c.fromStore}|${c.toStore}|${c.itemCode}`;
+      // Tanggal 1-8 menjadi otoritas Outgoing manual web per tanggal+rute+barang (data VHP masuk vhp_transfer_staging
+      // untuk lonceng cek tgl 9+). Jangan pernah menimpa/dobel-posting atau memangkas vhp_sync pada tanggal berbeda.
+      const k = `${c.transferDate}|${c.fromStore}|${c.toStore}|${c.itemCode}`;
       if (manualDay1To8Keys.has(k)) return false;
       if (hasStagingTable) {
         return existingHashes.has(c.sourceHash);

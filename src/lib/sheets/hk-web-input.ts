@@ -1452,6 +1452,34 @@ export interface OutgoingCompareRow {
   unit: string | null;
   qty: number;
   doc_no?: string | null;
+  source?: string | null;
+}
+
+function normalizeCompareItemCode(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
+  return /^\d+$/.test(cleaned) ? cleaned.replace(/^0+(?=\d)/, "") : cleaned || raw.trim().toUpperCase();
+}
+
+/**
+ * Memilih baris Outgoing aktif tgl 1-8 yang dipakai sebagai sisi web untuk pembandingan lonceng tgl 9+:
+ * pada kunci `(tanggal, asal, tujuan, kode_barang)` yang memiliki input manual (`web_manual`), hanya baris
+ * `web_manual` yang dihitung sehingga tidak terjumlah ganda dengan `vhp_sync` historis yang belum dipangkas.
+ */
+export function selectEffectivePostedDay1To8Transfers(
+  rows: readonly OutgoingCompareRow[],
+): OutgoingCompareRow[] {
+  const manualKeys = new Set<string>();
+  for (const r of rows) {
+    if (r.source === "web_manual") {
+      manualKeys.add(`${r.transfer_date}|${r.from_store}|${r.to_store}|${normalizeCompareItemCode(r.item_code)}`);
+    }
+  }
+  if (manualKeys.size === 0) return [...rows];
+  return rows.filter((r) => {
+    if (r.source === "web_manual") return true;
+    const key = `${r.transfer_date}|${r.from_store}|${r.to_store}|${normalizeCompareItemCode(r.item_code)}`;
+    return !manualKeys.has(key);
+  });
 }
 
 export interface OutgoingDay1To8Discrepancy {
@@ -1509,14 +1537,15 @@ export function computeOutgoingDay1To8Discrepancies(params: {
 
   const buckets = new Map<string, Bucket>();
   const ensure = (r: OutgoingCompareRow) => {
-    const key = `${r.transfer_date}|${r.from_store}|${r.to_store}|${r.item_code}`;
+    const normCode = normalizeCompareItemCode(r.item_code);
+    const key = `${r.transfer_date}|${r.from_store}|${r.to_store}|${normCode}`;
     let b = buckets.get(key);
     if (!b) {
       b = {
         transferDate: r.transfer_date,
         fromStore: r.from_store,
         toStore: r.to_store,
-        itemCode: r.item_code,
+        itemCode: normCode,
         itemName: r.item_name,
         unit: r.unit,
         manualQty: 0,

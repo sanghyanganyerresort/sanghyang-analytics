@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   clearKnowledgeGraphGroundingMemo: vi.fn(),
   revalidatePath: vi.fn(),
   dbTransaction: vi.fn(),
+  dbQueryRaw: vi.fn(),
 }));
 
 vi.mock("next/cache", () => ({
@@ -59,12 +60,14 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("@/lib/db", () => ({
   db: {
     $transaction: mocks.dbTransaction,
+    $queryRaw: mocks.dbQueryRaw,
   },
 }));
 
 import { CACHE_TAGS } from "@/lib/cache/tags";
 import {
   addItemFromVhpMasterAction,
+  getManualMenuOutDailyAction,
   getReceivingHistorySummaryAction,
   getVhpInventoryAuditAlertsAction,
   getVhpMasterGroupsAction,
@@ -1628,5 +1631,71 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
       if (prevAutoPost === undefined) delete process.env.VHP_POS_AUTO_POST_OUT;
       else process.env.VHP_POS_AUTO_POST_OUT = prevAutoPost;
     }
+  });
+
+  it("getManualMenuOutDailyAction menyertakan savedQtySoldSnapshot saat porsi POS bertambah dan menyaring baris tersimpan per hak gudang", async () => {
+    mocks.currentUser.mockResolvedValue({
+      id: "u-gita",
+      role: "staff",
+      propertyId: "prop-1",
+      username: "gita",
+    });
+
+    mocks.dbQueryRaw
+      // 1. salesRows (Breakfast FIT naik dari 10 porsi -> 25 porsi; Banquet belum pernah diisi)
+      .mockResolvedValueOnce([
+        { sale_date: "2026-12-10", dept_no: 1, outlet_name: "d'Bistro", art_no: 1603, item_name: "Breakfast FIT", qty_sold: 25 },
+        { sale_date: "2026-12-10", dept_no: 11, outlet_name: "Banquet", art_no: 1622, item_name: "Banquet - Lunch Package", qty_sold: 40 },
+      ])
+      // 2. catalogRows
+      .mockResolvedValueOnce([])
+      // 3. recentDateRows
+      .mockResolvedValueOnce([{ sale_date: "2026-12-10" }])
+      // 4. savedRows (1 baris kitchen milik gita + 1 baris bistro milik lantita -> bistro harus tersaring keluar untuk gita)
+      .mockResolvedValueOnce([
+        {
+          id: "line-kitchen",
+          dept_no: 1,
+          art_no: 1603,
+          menu_name: "Breakfast FIT",
+          qty_sold_snapshot: 10,
+          target_store: "kitchen",
+          item_code: "1100001",
+          item_name: "Telur Ayam",
+          unit: "Kg",
+          qty_per_portion: 0.1,
+          total_qty_out: 1,
+          note: "Buffet pagi",
+        },
+        {
+          id: "line-bistro",
+          dept_no: 1,
+          art_no: 1603,
+          menu_name: "Breakfast FIT",
+          qty_sold_snapshot: 10,
+          target_store: "bistro",
+          item_code: "2200001",
+          item_name: "Kopi Bubuk",
+          unit: "Kg",
+          qty_per_portion: 0.02,
+          total_qty_out: 0.2,
+          note: "Minuman buffet",
+        },
+      ]);
+
+    const res = await getManualMenuOutDailyAction({ saleDate: "2026-12-10" });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    const bf = res.items.find((i) => i.artNo === 1603)!;
+    expect(bf.qtySold).toBe(25);
+    expect(bf.savedQtySoldSnapshot).toBe(10);
+    expect(bf.savedLines).toHaveLength(1);
+    expect(bf.savedLines[0].targetStore).toBe("kitchen");
+
+    const bq = res.items.find((i) => i.artNo === 1622)!;
+    expect(bq.qtySold).toBe(40);
+    expect(bq.savedQtySoldSnapshot).toBeNull();
+    expect(bq.savedLines).toEqual([]);
   });
 });

@@ -655,7 +655,31 @@ describe("hk-stock server actions", () => {
       changeNote: "Coba hapus paksa",
     });
     expect(itemGuard.ok).toBe(false);
-    if (!itemGuard.ok) expect(itemGuard.error).toMatch(/transfer antar-divisi|Receiving VHP/i);
+    if (!itemGuard.ok) expect(itemGuard.error).toMatch(/Outgoing\/Ingoing|transaksi VHP|Barang Setengah Jadi/i);
+
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "WIP_IN_ONLY_QTY_IN" } });
+    const wipInErr = await updateHkMovement({
+      id: "mov-wip-in",
+      movementDate: "2026-12-03",
+      qtyIn: 0,
+      qtyOut: 2,
+      location: "Kitchen",
+      changeNote: "Coba ubah arah WIP IN",
+    });
+    expect(wipInErr.ok).toBe(false);
+    if (!wipInErr.ok) expect(wipInErr.error).toMatch(/WIP IN/i);
+
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "WIP_OUT_ONLY_QTY_OUT" } });
+    const wipOutErr = await updateHkMovement({
+      id: "mov-wip-out",
+      movementDate: "2026-12-03",
+      qtyIn: 2,
+      qtyOut: 0,
+      location: "",
+      changeNote: "Coba ubah arah WIP OUT",
+    });
+    expect(wipOutErr.ok).toBe(false);
+    if (!wipOutErr.ok) expect(wipOutErr.error).toMatch(/WIP OUT/i);
   });
 
   it("registerWipItemAction & recordWipProductionAction khusus F&B (Kitchen/Bistro/SG), serta saveManualMenuOutAction khusus Breakfast FIT & Banquet", async () => {

@@ -132,12 +132,12 @@ test("kartu tidak menulis tanggal baca sebagai tanggal mulai promo atau event", 
   // Fire Dance Novus Jiva: tanpa tanggal mulai, berlaku sampai Desember 2026 (dibaca 17 Nov 2026).
   const read = new Date("2026-11-17T10:07:00Z");
   assert.equal(startDateWritten({ startsAt: read, capturedAt: read }), false);
-  assert.equal(promoPeriodText({ startsAt: read.toISOString(), endsAt: "2026-12-31T16:59:59.000Z", startWritten: false }), "Berlaku s.d. 31 Des 2026");
-  assert.match(promoPeriodText({ startsAt: read.toISOString(), endsAt: null, startWritten: false }), /^Tanpa tanggal tertulis \(dibaca 17 Nov 2026\)$/);
+  assert.equal(promoPeriodText({ startsAt: read.toISOString(), endsAt: "2026-12-31T16:59:59.000Z", startWritten: false }), "Berlaku s.d. 31/12/2026");
+  assert.match(promoPeriodText({ startsAt: read.toISOString(), endsAt: null, startWritten: false }), /^Tanpa tanggal tertulis \(dibaca 17\/11\/2026\)$/);
   // Midweek Full Reset: 1 Okt–13 Des 2026 menurut kalender WIB.
-  assert.equal(promoPeriodText({ startsAt: "2026-09-30T17:00:00.000Z", endsAt: "2026-12-13T16:59:59.000Z", startWritten: true }), "1 Okt 2026 – 13 Des 2026");
+  assert.equal(promoPeriodText({ startsAt: "2026-09-30T17:00:00.000Z", endsAt: "2026-12-13T16:59:59.000Z", startWritten: true }), "01/10/2026 – 13/12/2026");
   // A Magical Mermaid Day: caption hanya menulis "7 November 2026", jadi satu hari penuh WIB dan satu tanggal di kartu.
-  assert.equal(promoPeriodText({ startsAt: "2026-11-06T17:00:00.000Z", endsAt: "2026-11-07T16:59:59.000Z", startWritten: true }), "7 Nov 2026");
+  assert.equal(promoPeriodText({ startsAt: "2026-11-06T17:00:00.000Z", endsAt: "2026-11-07T16:59:59.000Z", startWritten: true }), "07/11/2026");
 });
 
 test("event bertanggal tanpa tanggal selesai berakhir di hari itu; tanggal tercatat lama tidak dianggap tanggal acara", async () => {

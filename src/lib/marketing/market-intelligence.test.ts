@@ -1922,8 +1922,8 @@ describe("refresh-follow SSE dan status pembaruan", () => {
 describe("knowledgeAnalysisOriginText", () => {
   it("menyebut waktu WIB dan periode rekomendasi, tanpa nama mesin AI", () => {
     expect(
-      knowledgeAnalysisOriginText({ origin: "cache", rangeLabel: "28 Okt 2026 – 26 Nov 2026", generatedAt: "2026-11-26T18:54:10.000Z" }),
-    ).toBe("Disusun 27 Nov 2026, 01.54 WIB dari semua data periode 28 Okt 2026 – 26 Nov 2026. Disusun ulang setiap Perbarui Semua Data.");
+      knowledgeAnalysisOriginText({ origin: "cache", rangeLabel: "28/10/2026 – 26/11/2026", generatedAt: "2026-11-26T18:54:10.000Z" }),
+    ).toBe("Disusun 27/11/2026, 01.54 WIB dari semua data periode 28/10/2026 – 26/11/2026. Disusun ulang setiap Perbarui Semua Data.");
   });
   it("susunan otomatis ditulis apa adanya beserta kapan kesimpulan baru disusun", () => {
     expect(knowledgeAnalysisOriginText({ origin: "deterministic", rangeLabel: "29 Okt 2026 – 27 Nov 2026", generatedAt: null })).toBe(
@@ -1966,7 +1966,7 @@ describe("Media Sosial: periode, label sumber, dan catatan sambungan Meta", () =
     expect(socialSourceLabel(["meta", "extension"])).toBe("Meta + Ekstensi");
     expect(socialSourceLabel(["meta"])).toBe("Meta");
     expect(socialSourceLabel(["extension"])).toBe("Ekstensi");
-    expect(socialSourceLabel(["archive"], "2026-11-10")).toBe("Arsip 10 Nov 2026");
+    expect(socialSourceLabel(["archive"], "2026-11-10")).toBe("Arsip 10/11/2026");
     expect(socialSourceLabel(undefined)).toBe("Sumber belum tercatat");
     const types: SnSocialPost["postType"][] = ["reels", "feed", "carousel", "tiktok_video"];
     expect(types.map(socialPostTypeLabel)).toEqual(["Reels", "Foto", "Carousel", "Video TikTok"]);
@@ -1994,7 +1994,7 @@ describe("Media Sosial: periode, label sumber, dan catatan sambungan Meta", () =
 
   it("metaAccountNotes menyebut akun yang tersambung, yang gagal dibaca, dan yang datanya dari ekstensi", () => {
     expect(metaAccountNotes({ outlet: "sunset-grill", accounts: igAccounts, meta: status, posts: feed }).map((n) => n.text)).toEqual([
-      "@sunsetgrillsanghyang tersambung ke Meta: 25 postingan terbaru dibaca, paling lama 3 Nov 2026.",
+      "@sunsetgrillsanghyang tersambung ke Meta: 25 postingan terbaru dibaca, paling lama 03/11/2026.",
       "@sanghyangresort tersambung ke Meta, belum ada postingan yang terbaca.",
     ]);
     expect(metaAccountNotes({ outlet: "dspa", accounts: igAccounts, meta: status, posts: feed })[0]).toEqual({
@@ -2042,8 +2042,8 @@ describe("SocialPromoAuditView (KISS & YAGNI) dan MarketingFilterBar", () => {
       outletPromo: { panels: [], dataUntil: "2026-11-24", problem: "Sebagian penjualan kasir tidak bisa dibaca." },
     });
     expect(html).toContain("Audit Promo Outlet");
-    expect(html).toContain("Sunset Grill · 1–24 Nov 2026");
-    expect(html).toContain("24 Nov 2026");
+    expect(html).toContain("Sunset Grill · 01/11/2026 – 24/11/2026");
+    expect(html).toContain("24/11/2026");
     expect(html).toContain("Sebagian penjualan kasir tidak bisa dibaca.");
     expect(html).not.toContain("Menu promo dari postingan Instagram");
     expect(html).not.toContain("Tarik data");
@@ -2128,9 +2128,9 @@ describe("SocialPostGridCard: kartu grid Evaluasi efektivitas konten", () => {
   it("memuat foto no-referrer beralt, jenis, tanggal dan jam WIB, caption 3 baris, angka, sumber, skor, status, dan saran", () => {
     const html = renderToStaticMarkup(createElement(SocialPostGridCard, { post, followers: null, archiveDate: null }));
     expect(html).toContain('referrerPolicy="no-referrer"');
-    expect(html).toContain('alt="Pratinjau Foto @sanghyangresort, tayang 5 Nov 2026"');
+    expect(html).toContain('alt="Pratinjau Foto @sanghyangresort, tayang 05/11/2026"');
     expect(html).toContain(">Foto<");
-    expect(html).toContain("Tayang 5 Nov 2026, 10.00 WIB");
+    expect(html).toContain("Tayang 05/11/2026, 10.00 WIB");
     expect(html).toContain("line-clamp-3");
     expect(html).toContain("Meta + Ekstensi");
     expect(html).toContain(">Suka<");
@@ -2150,7 +2150,7 @@ describe("SocialPostGridCard: kartu grid Evaluasi efektivitas konten", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain("Belum ada foto pratinjau");
     expect(html.match(/Belum ada data/g)).toHaveLength(3);
-    expect(html).toContain("Arsip 10 Nov 2026");
-    expect(html).toContain("Tayang 5 Nov 2026<");
+    expect(html).toContain("Arsip 10/11/2026");
+    expect(html).toContain("Tayang 05/11/2026<");
   });
 });

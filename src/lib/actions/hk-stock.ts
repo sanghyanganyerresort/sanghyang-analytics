@@ -73,6 +73,12 @@ function translateRpcError(message: string): string {
   if (/WIP_FNB_STORE_ONLY/.test(message)) {
     return "Barang Setengah Jadi hanya berlaku untuk departemen F&B (Kitchen, d'Bistro, Sunset Grill).";
   }
+  if (/WIP_IN_ONLY_QTY_IN/.test(message)) {
+    return "Catatan produksi Barang Setengah Jadi (WIP IN) hanya dapat memiliki angka masuk (lebih dari 0) tanpa angka keluar.";
+  }
+  if (/WIP_OUT_ONLY_QTY_OUT/.test(message)) {
+    return "Catatan pemakaian bahan produksi WIP (WIP OUT) hanya dapat memiliki angka keluar (lebih dari 0) tanpa angka masuk.";
+  }
   if (/MENU_NOT_MANUAL_BREAKFAST_BANQUET/.test(message)) {
     return "Fitur pemakaian manual ini khusus untuk menu Breakfast FIT dan Banquet.";
   }
@@ -90,7 +96,7 @@ function translateRpcError(message: string): string {
     return "Catatan otomatis dari Receiving VHP atau OUT POS VHP tidak dapat diubah atau dihapus secara manual.";
   }
   if (/ITEM_HAS_LINKED_TRANSFERS/.test(message)) {
-    return "Barang ini terhubung dengan catatan transfer antar-divisi atau transaksi VHP sehingga tidak dapat dihapus.";
+    return "Barang ini terhubung dengan catatan Outgoing/Ingoing, transaksi VHP, Barang Setengah Jadi, atau pemakaian manual Breakfast FIT & Banquet sehingga tidak dapat dihapus.";
   }
   if (/RECONCILE_ITEM_MISMATCH/.test(message)) {
     return "Catatan manual dan data VHP harus untuk barang yang sama.";

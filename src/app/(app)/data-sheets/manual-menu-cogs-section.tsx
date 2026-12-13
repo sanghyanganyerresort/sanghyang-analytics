@@ -324,6 +324,10 @@ export function ManualMenuCogsSection({
               {items.map((it) => {
                 const key = `${it.deptNo}:${it.artNo}`;
                 const active = key === selectedKey;
+                const staleSnapshot =
+                  it.savedLines.length > 0 &&
+                  it.savedQtySoldSnapshot !== null &&
+                  Math.abs(it.savedQtySoldSnapshot - it.qtySold) > 1e-4;
                 return (
                   <button
                     key={key}
@@ -352,7 +356,11 @@ export function ManualMenuCogsSection({
                     </div>
                     <p className={`mt-1 text-xs ${active ? "text-white/80" : "text-slate-600"}`}>
                       {it.outletName} · #{it.artNo} ·{" "}
-                      {it.savedLines.length > 0 ? `${it.savedLines.length} bahan tersimpan` : "Belum diisi"}
+                      {staleSnapshot
+                        ? `Perlu simpan ulang (terpotong ${fmtQty(it.savedQtySoldSnapshot!)} porsi)`
+                        : it.savedLines.length > 0
+                          ? `${it.savedLines.length} bahan tersimpan`
+                          : "Belum diisi"}
                     </p>
                   </button>
                 );
@@ -375,6 +383,24 @@ export function ManualMenuCogsSection({
                   Kebal Timpa Sinkron VHP
                 </span>
               </div>
+
+              {selectedItem.savedLines.length > 0 &&
+                selectedItem.savedQtySoldSnapshot !== null &&
+                Math.abs(selectedItem.savedQtySoldSnapshot - selectedItem.qtySold) > 1e-4 && (
+                  <div
+                    role="status"
+                    className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                    <p>
+                      Potongan stok yang tersimpan masih memakai{" "}
+                      <strong className="tabular-nums">{fmtQty(selectedItem.savedQtySoldSnapshot)} porsi</strong>,
+                      sedangkan penjualan kasir VHP kini{" "}
+                      <strong className="tabular-nums">{fmtQty(selectedItem.qtySold)} porsi</strong>. Klik{" "}
+                      <strong>Simpan &amp; Potong Stok</strong> agar potongan stok diperbarui sesuai penjualan terbaru.
+                    </p>
+                  </div>
+                )}
 
               {/* Cari & tambah item VHP */}
               {!readOnly && (

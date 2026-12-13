@@ -28,7 +28,7 @@ import type {
   VhpPosDailyAuditRow,
   VhpPosDailyConsumptionRow,
 } from "@/lib/sheets/vhp-master-queries";
-import type { PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
+import { isManualBreakfastOrBanquetMenu, type PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
 import { formatMenuBreakdownSummary } from "./out-cogs-section";
 
 type RangePreset = "today" | "7d" | "month" | "custom";
@@ -62,20 +62,28 @@ export interface MissingCogsSummary {
   totalSales: number;
   missingRecipeCount: number;
   zeroCostCount: number;
+  /** Jumlah menu unik Breakfast FIT & Banquet yang dikecualikan karena diisi manual di tab Breakfast FIT & Banquet. */
+  manualBreakfastBanquetCount: number;
 }
 
 /**
  * Merangkum seluruh menu terjual yang belum memiliki COGS (`missing_recipe` atau `zero_cost_recipe`)
  * lintas semua departemen/outlet sekaligus, tanpa perlu membuka departemen satu per satu.
+ * Menu Breakfast FIT & Banquet dikecualikan karena pemakaian bahannya diisi manual di tab khusus.
  */
 export function summarizeMissingCogsByDepartment(
   rows: readonly VhpPosDailyAuditRow[],
 ): MissingCogsSummary {
   const byMenu = new Map<string, MissingCogsMenuEntry>();
+  const manualKeys = new Set<string>();
 
   for (const r of rows) {
     if (r.cost_status !== "missing_recipe" && r.cost_status !== "zero_cost_recipe") continue;
     const key = `${r.dept_no}:${r.art_no}`;
+    if (isManualBreakfastOrBanquetMenu(r.item_name)) {
+      manualKeys.add(key);
+      continue;
+    }
     let entry = byMenu.get(key);
     if (!entry) {
       entry = {
@@ -156,6 +164,7 @@ export function summarizeMissingCogsByDepartment(
     totalSales,
     missingRecipeCount,
     zeroCostCount,
+    manualBreakfastBanquetCount: manualKeys.size,
   };
 }
 
@@ -612,6 +621,9 @@ export function CheckCogsSection({
                 {missingSummary.departments.length > 0
                   ? `Tersebar di ${missingSummary.departments.length} departemen`
                   : "Tidak ada menu tanpa resep"}
+                {missingSummary.manualBreakfastBanquetCount > 0
+                  ? ` · ${missingSummary.manualBreakfastBanquetCount} menu Breakfast FIT/Banquet dikelola di tab khusus`
+                  : ""}
               </p>
             )}
           </div>
