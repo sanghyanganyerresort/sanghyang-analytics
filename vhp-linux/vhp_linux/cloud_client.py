@@ -5471,21 +5471,28 @@ def fetch_cloud_pnl_snapshot(
         if fibu:
             accts[fibu] = row
 
-    # 2. Bangun baris bulanan Closed GL (fs-type 7, 8, 9, 10) untuk semua bulan <= accounting_close pada tahun fiskal GL aktif.
+    # 2. Bangun baris bulanan Closed GL (fs-type 7, 8, 9, 10) untuk semua bulan tutup buku pada tahun fiskal GL aktif.
     #    Memakai tahun dari accounting_close (htparam 597) agar saat masuk Jan tahun baru sebelum tutup tahun GL,
     #    array gl-acct.actual[0..11] tahun lama tidak pernah melabeli bulan tahun baru sebagai closed_gl.
+    #    Untuk bulan lewat (ym < bdate[:7]) pada tahun fiskal GL aktif yang htparam 597-nya tertinggal,
+    #    deteksi otomatis juga aktif bila gl-acct.actual[m_idx] sudah terisi penuh (revenue + biaya >= 5 akun).
     acct_close = closing_dates["accounting_close"]
     gl_fiscal_year = int(acct_close[:4]) if acct_close else fiscal_year
     max_closed_ym = acct_close[:7] if acct_close else f"{fiscal_year:04d}-12"
+    current_bdate_ym = bdate[:7]
 
     closed_entries: list[dict[str, Any]] = []
     closed_month_set: set[str] = set()
     if include_closed_year:
         for m_idx in range(12):
             ym = f"{gl_fiscal_year:04d}-{m_idx + 1:02d}"
-            if ym > max_closed_ym:
+            within_htparam = ym <= max_closed_ym
+            completed_past_month = ym < current_bdate_ym
+            if not within_htparam and not completed_past_month:
                 continue
             month_rows: list[dict[str, Any]] = []
+            has_rev_acct = False
+            has_exp_acct = False
             for fibu, a in sorted(accts.items()):
                 fs = int(a.get("fs-type") or 0)
                 if fs not in (7, 8, 9, 10):
@@ -5496,6 +5503,10 @@ def fetch_cloud_pnl_snapshot(
                     continue
                 # Normalisasi tanda kanonis: Revenue (fs=7) positif = credit - debit (-raw_val); Cost/Expense (fs=8,9,10) positif = debit - credit (raw_val).
                 amount = round(-raw_val if fs == 7 else raw_val, 2)
+                if fs == 7:
+                    has_rev_acct = True
+                elif fs in (8, 9):
+                    has_exp_acct = True
                 dept_no = int(a.get("deptnr") or 0)
                 acct_name = str(a.get("bezeich") or "").strip()
                 hint = _classify_gl_outlet_hint(dept_no, fibu, acct_name, "", "")
@@ -5514,9 +5525,15 @@ def fetch_cloud_pnl_snapshot(
                         "amount": amount,
                     }
                 )
-            if month_rows:
+            auto_detected_close = (not within_htparam) and completed_past_month and has_rev_acct and has_exp_acct and len(month_rows) >= 5
+            if (within_htparam and month_rows) or auto_detected_close:
                 closed_month_set.add(ym)
                 closed_entries.extend(month_rows)
+
+    if closed_month_set:
+        latest_closed_end = _month_end_iso(max(closed_month_set))
+        if not closing_dates["accounting_close"] or latest_closed_end > str(closing_dates["accounting_close"]):
+            closing_dates["accounting_close"] = latest_closed_end
 
     # 3. Tarik header & detail GL journal aktif untuk semua bulan terbuka + bulan yang bersinggungan dengan [eff_from, eff_to].
     all_hdrs = meta_res.get("jouhdr", {}).get("t-gl-jouhdr", [])

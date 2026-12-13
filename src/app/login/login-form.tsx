@@ -1,23 +1,17 @@
 "use client";
 
-import { ChevronDown, CircleAlert, Eye, EyeOff } from "lucide-react";
+import { CircleAlert, Eye, EyeOff } from "lucide-react";
 import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { signIn } from "@/lib/actions/auth";
-import { formatDisplayUsername } from "@/lib/auth/capabilities";
 import styles from "./login.module.css";
 
-function formatLoginUsername(username: string): string {
-  return formatDisplayUsername(username);
-}
-
-export function LoginForm({ usernames }: { usernames: string[] }) {
+export function LoginForm() {
   const router = useRouter();
   const [state, formAction, pending] = useActionState(signIn, undefined);
   const [showPassword, setShowPassword] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
   const exiting = !!state?.ok;
-  const hasList = usernames.length > 0;
   const invalid = state?.error ? true : undefined;
   const describedBy = state?.error ? "login-error" : undefined;
 
@@ -34,9 +28,7 @@ export function LoginForm({ usernames }: { usernames: string[] }) {
   return (
     <div className="w-full max-w-sm">
       <h2 className={styles.heading}>Masuk</h2>
-      <p className={styles.help}>
-        {hasList ? "Pilih nama Anda, lalu masukkan password." : "Masukkan username dan password Anda."}
-      </p>
+      <p className={styles.help}>Masukkan username dan password Anda.</p>
 
       <form action={formAction} className="mt-8 space-y-7">
         <div>
@@ -44,45 +36,19 @@ export function LoginForm({ usernames }: { usernames: string[] }) {
             User
           </label>
           <div className="relative mt-1">
-            {hasList ? (
-              <>
-                <select
-                  id="username"
-                  name="username"
-                  required
-                  defaultValue=""
-                  aria-invalid={invalid}
-                  aria-describedby={describedBy}
-                  onChange={() => passwordRef.current?.focus()}
-                  className={`${styles.field} ${styles.select}`}
-                >
-                  <option value="" disabled>
-                    Pilih user…
-                  </option>
-                  {usernames.map((u) => (
-                    <option key={u} value={u}>
-                      {formatLoginUsername(u)}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown aria-hidden className={styles.chevron} size={18} />
-              </>
-            ) : (
-              // Fallback when the user list cannot be loaded: typing still works.
-              <input
-                id="username"
-                name="username"
-                type="text"
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-                placeholder="Masukkan username"
-                aria-invalid={invalid}
-                aria-describedby={describedBy}
-                className={styles.field}
-              />
-            )}
+            <input
+              id="username"
+              name="username"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              required
+              placeholder="Ketik username Anda"
+              aria-invalid={invalid}
+              aria-describedby={describedBy}
+              className={styles.field}
+            />
           </div>
         </div>
 

@@ -12,6 +12,7 @@ import {
   UtensilsCrossed,
   Waves,
 } from "lucide-react";
+import { formatDateID } from "@/lib/format-date";
 import {
   checkInLabel,
   fmtRupiah,
@@ -317,7 +318,7 @@ export function SnSourceList({ sources }: { sources?: SnSourceRef[] | null }) {
           ) : (
             sanitizePublicText(s.label)
           )}
-          {s.observedAt ? ` (${s.observedAt.slice(0, 10)})` : ""}
+          {s.observedAt ? ` (${formatDateID(s.observedAt.slice(0, 10))})` : ""}
         </span>
       ))}
     </span>
@@ -572,7 +573,9 @@ function SnHotelRoomTypesTable({ roomTypes }: { roomTypes: SnHotelRoomSubRow[] }
                     ) : (
                       <span className="block">{sanitizePublicText(rt.sourceLabel || "-")}</span>
                     )}
-                    {rt.observedAt && <span className="block text-navy-500">diperiksa {rt.observedAt.slice(0, 10)}</span>}
+                    {rt.observedAt && (
+                      <span className="block text-navy-500">diperiksa {formatDateID(rt.observedAt.slice(0, 10))}</span>
+                    )}
                   </td>
                 </tr>
               );
@@ -611,7 +614,7 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
       groundingLinks.set(s.url, {
         label: sanitizePublicText(s.label),
         url: s.url,
-        date: s.observedAt ? s.observedAt.slice(0, 10) : undefined,
+        date: s.observedAt ? formatDateID(s.observedAt.slice(0, 10)) : undefined,
       });
     }
   }
@@ -620,7 +623,7 @@ export function SnHotelDetailModal({ hotel, onClose }: { hotel: SnHotelMatrixEnt
       groundingLinks.set(rt.sourceUrl, {
         label: sanitizePublicText(rt.sourceLabel || (rt.sourcePriority === "official" ? "Situs resmi" : "Listing OTA")),
         url: rt.sourceUrl,
-        date: rt.observedAt ? rt.observedAt.slice(0, 10) : undefined,
+        date: rt.observedAt ? formatDateID(rt.observedAt.slice(0, 10)) : undefined,
       });
     }
     if (rt.officialRate?.sourceUrl && !groundingLinks.has(rt.officialRate.sourceUrl)) {

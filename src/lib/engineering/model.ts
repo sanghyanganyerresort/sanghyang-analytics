@@ -743,7 +743,7 @@ export function engineeringErrorMessage(raw: string): string {
     [/ITEM_NOT_FOUND:([^\s]+)/, "Barang $1 tidak ada di stok Engineering bulan ini."],
     [/INVALID_QTY/, "Jumlah barang harus lebih dari 0."],
     [/FORBIDDEN_STORE_ACCESS/, "Akun Anda tidak punya hak mengubah stok Engineering di Daily Inventory."],
-    [/BACKDATE_GRACE_EXPIRED/, "Pemakaian stok gudang hanya bisa dicatat maksimal mundur 3 hari."],
+    [/BACKDATE_GRACE_EXPIRED/, "Periode stok gudang tidak valid untuk tanggal ini. Muat ulang halaman lalu coba lagi."],
     [/FUTURE_MONTH_NOT_ALLOWED/, "Stok gudang untuk bulan depan belum dapat dibuka."],
     [/PERIOD_LOCKED|MONTH_READONLY_SHEET/, "Stok Engineering bulan ini terkunci atau masih arsip Google Sheet. Buka bulan web-nya dulu di Daily Inventory."],
     [/NEGATIVE|stok minus|negative/i, "Stok Engineering tidak cukup untuk jumlah ini."],

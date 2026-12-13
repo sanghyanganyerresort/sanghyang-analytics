@@ -12,6 +12,7 @@ import {
   getDmlWebMeta,
   getHkItems,
   getHkMovements,
+  getOutgoingDay1To8DiscrepanciesForProperty,
   getSheetAuditLogs,
   getStoreTransfers,
   getStoreWebMeta,
@@ -34,13 +35,14 @@ import { stockCategoriesPresent, stockCategory } from "@/lib/sheets/stock-catego
 import { outletDestinationShares } from "@/lib/sheets/outlet-sheets";
 import { storeDestinationShares } from "@/lib/sheets/store-sheets";
 import { SyncButton } from "./sync-button";
+import { OutgoingDiscrepancyBell } from "./outgoing-discrepancy-bell";
 import { AutoOpenWebMonths } from "./auto-open-web-months";
 import { SheetsDashboardTabs, type LocationUsageGroup, type StoreTab } from "./sheets-dashboard-tabs";
 import { TopBarActions } from "@/components/topbar-actions";
 import { hkLocationShares } from "@/lib/dashboard/dashboard-calc";
 import { formatDmlSheetName } from "@/lib/sheets/dml-web-input";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
-import { findStoresNeedingAutoOpen, isWebStockStore } from "@/lib/sheets/hk-web-input";
+import { findStoresNeedingAutoOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import { jobNumberFromNote } from "@/lib/engineering/model";
 import { getEngAccess, listJobs } from "@/lib/engineering/queries";
 import { getVhpPosDailyAuditSummary } from "@/lib/sheets/vhp-master-queries";
@@ -312,10 +314,12 @@ export default async function DataSheetsPage({
   const readOnly = caps.isReadOnly;
   const dataSheetsOnly = caps.dataSheetsOnly;
   const allowedStoreDefs = STORE_TABS.filter((t) => allowedTabs.has(t.store));
-  // Akun khusus Daily Inventory (mis. Devita) tetap melihat selisih stok gudangnya dengan VHP lewat CHECK COGS,
-  // tetapi hanya daftar itu: menu tanpa resep, kasir, dan kode barang tetap tertutup. Gudangnya disaring di server.
-  const checkCogsStockDifferencesOnly = dataSheetsOnly;
-  const allowCheckCogs = !dataSheetsOnly || [...allowedTabs].some((t) => isWebStockStore(t));
+  const allowedWebStores: WebStockStore[] = [...allowedTabs].filter((t): t is WebStockStore => isWebStockStore(t));
+  // Tabel Selisih dengan VHP dihapus atas keputusan pemilik (13 Des 2026); CHECK COGS fokus audit COGS/kode sementara (non-dataSheetsOnly).
+  const allowCheckCogs = !dataSheetsOnly;
+  // Fitur khusus pemakaian bahan manual Breakfast FIT & Banquet terbuka untuk akun F&B (Kitchen, d'Bistro, Banquet) dan full/editor/read-only non-dataSheetsOnly.
+  const allowManualMenuCogs =
+    !dataSheetsOnly || allowedTabs.has("kitchen") || allowedTabs.has("bistro") || allowedTabs.has("banquet");
   // Akun tampilan sederhana (Engineering dan departemen) hanya mengisi gudangnya sendiri: tanpa Master Barang (pemilik, 11 Des 2026).
   const allowMasterCatalog = !dataSheetsOnly;
 
@@ -421,6 +425,7 @@ export default async function DataSheetsPage({
     if (requested === "master" && allowMasterCatalog) return "master";
     if (requested === "barang-masuk") return "barang-masuk";
     if (requested === "out-cogs" && !dataSheetsOnly) return "out-cogs";
+    if (requested === "breakfast-banquet" && allowManualMenuCogs) return "breakfast-banquet";
     if (requested === "check-cogs" && allowCheckCogs) return "check-cogs";
     if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
     const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
@@ -442,21 +447,36 @@ export default async function DataSheetsPage({
     const shares = isOutletStore(store) ? outletDestinationShares : storeDestinationShares;
     const jobOf =
       store === "eng" ? (m: HkMovementRow) => jobNumberFromNote(webMeta.movementNotes[m.id ?? ""]?.note) : undefined;
-    // Main Store keeps its own Makanan/Minuman/Lain-lain split (owner, 3 Dec). Engineering, HK, Bar, and SG Food/Bev
-    // stay without sub-category tabs (owner, 8 Dec 2026); Bistro mirrors SG with Food and Beverage only.
+    const standardIts = its.filter((i) => i.item_section !== "semi_finished");
+    const wipIts = its.filter((i) => i.item_section === "semi_finished");
+    const wipCodes = new Set(wipIts.map((i) => i.item_code));
+    const wipMvs = mvs.filter((m) => wipCodes.has(m.item_code) || m.movement_kind === "wip_in");
+    const wipTrs = trs.filter((t) => wipCodes.has(t.item_code));
+    const standardMvs = mvs.filter((m) => !wipCodes.has(m.item_code) && m.movement_kind !== "wip_in");
+    const standardTrs = trs.filter((t) => !wipCodes.has(t.item_code));
+
+    // Main Store keeps its own Makanan/Minuman/Lain-lain split (owner, 3 Dec).
+    // F&B Food & Beverage stores (Main Kitchen, d'Bistro, Sunset Grill Food & Beverage) mendapatkan section Barang Setengah Jadi.
+    // Departemen non-F&B (HK, Eng, Bar, DBC, Spa, Banquet, dll.) tidak memakai section Barang Setengah Jadi.
     const categories =
-      store === "main" || store === "eng" || store === "bar" || store === "sg_food" || store === "sg_bev" || store === "bistro"
+      store === "main" ||
+      store === "eng" ||
+      store === "bar" ||
+      store === "sg_food" ||
+      store === "sg_bev" ||
+      store === "bistro" ||
+      store === "kitchen"
         ? []
-        : stockCategoriesPresent(its.map((i) => i.item_code));
+        : stockCategoriesPresent(standardIts.map((i) => i.item_code));
     const parts =
       store === "main"
         ? MAIN_STORE_PARTS.map(({ id, label }) => {
-            const partItems = its.filter((i) => mainStorePart(i.item_code) === id);
-            const partMovements = mvs.filter((m) => mainStorePart(m.item_code) === id);
-            const partTransfers = trs.filter((t) => mainStorePart(t.item_code) === id);
+            const partItems = standardIts.filter((i) => mainStorePart(i.item_code) === id);
+            const partMovements = standardMvs.filter((m) => mainStorePart(m.item_code) === id);
+            const partTransfers = standardTrs.filter((t) => mainStorePart(t.item_code) === id);
             return { id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage: usageByLocation(partItems, partMovements, shares) };
           })
-        : store === "bistro"
+        : store === "bistro" || store === "kitchen"
           ? [
               { id: "food", label: "Food", match: (c: string) => !["beverage", "material", "engineering", "project"].includes(stockCategory(c)), always: true },
               { id: "beverage", label: "Beverage", match: (c: string) => stockCategory(c) === "beverage", always: true },
@@ -465,21 +485,50 @@ export default async function DataSheetsPage({
               { id: "project", label: "Project", match: (c: string) => stockCategory(c) === "project", always: false },
             ]
               .map(({ id, label, match, always }) => {
-                const partItems = its.filter((i) => match(i.item_code));
-                const partMovements = mvs.filter((m) => match(m.item_code));
-                const partTransfers = trs.filter((t) => match(t.item_code));
+                const partItems = standardIts.filter((i) => match(i.item_code));
+                const partMovements = standardMvs.filter((m) => match(m.item_code));
+                const partTransfers = standardTrs.filter((t) => match(t.item_code));
                 return { id, label, always, items: partItems, movements: partMovements, transfers: partTransfers, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
               })
               .filter((p) => p.always || p.items.length > 0)
               .map(({ id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage }) => ({ id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage }))
-          : categories.length > 0
-            ? categories.map(({ id, label }) => {
-                const partItems = its.filter((i) => stockCategory(i.item_code) === id);
-                const partMovements = mvs.filter((m) => stockCategory(m.item_code) === id);
-                const partTransfers = trs.filter((t) => stockCategory(t.item_code) === id);
-                return { id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
-              })
-            : undefined;
+              .concat([
+                {
+                  id: "semi_finished",
+                  label: "Barang Setengah Jadi",
+                  items: wipIts,
+                  movements: wipMvs,
+                  transfers: wipTrs,
+                  usage: usageByLocation(wipIts, wipMvs, shares, jobOf),
+                },
+              ])
+          : store === "sg_food" || store === "sg_bev"
+            ? [
+                {
+                  id: "bahan",
+                  label: store === "sg_food" ? "Bahan Baku Food" : "Bahan Baku Beverage",
+                  items: standardIts,
+                  movements: standardMvs,
+                  transfers: standardTrs,
+                  usage: usageByLocation(standardIts, standardMvs, shares, jobOf),
+                },
+                {
+                  id: "semi_finished",
+                  label: "Barang Setengah Jadi",
+                  items: wipIts,
+                  movements: wipMvs,
+                  transfers: wipTrs,
+                  usage: usageByLocation(wipIts, wipMvs, shares, jobOf),
+                },
+              ]
+            : categories.length > 0
+              ? categories.map(({ id, label }) => {
+                  const partItems = standardIts.filter((i) => stockCategory(i.item_code) === id);
+                  const partMovements = standardMvs.filter((m) => stockCategory(m.item_code) === id);
+                  const partTransfers = standardTrs.filter((t) => stockCategory(t.item_code) === id);
+                  return { id, label, items: partItems, movements: partMovements, transfers: partTransfers, usage: usageByLocation(partItems, partMovements, shares, jobOf) };
+                })
+              : undefined;
     return {
       id: store,
       label: meta.label,
@@ -487,7 +536,7 @@ export default async function DataSheetsPage({
       sheetName: meta.sheetName,
       group: meta.group,
       parts,
-      hideAllPart: store === "bistro" ? true : undefined,
+      hideAllPart: store === "bistro" || store === "sg_food" || store === "sg_bev" ? true : undefined,
       freeTextDestinations: !isOutletStore(store),
       items: its,
       movements: mvs,
@@ -525,10 +574,10 @@ export default async function DataSheetsPage({
         todayIso,
       );
 
-  // Selisih stok dengan VHP tidak dibaca di sini lagi: daftarnya ada di sub-tab "Selisih dengan VHP" pada CHECK COGS.
-  const [engineering, activeMonthMissingCogsCount] = await Promise.all([
+  const [engineering, activeMonthMissingCogsCount, outgoingDiscrepancies] = await Promise.all([
     allowedTabs.has("eng") ? loadEngineeringJobs(me, propertyId, todayIso) : Promise.resolve(undefined),
     !dataSheetsOnly ? loadActiveMonthMissingCogsCount(propertyId, todayIso) : Promise.resolve(0),
+    getOutgoingDay1To8DiscrepanciesForProperty(propertyId, todayIso, allowedWebStores).catch(() => []),
   ]);
 
   const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
@@ -555,6 +604,7 @@ export default async function DataSheetsPage({
     <div className="w-full space-y-4">
       <h1 className="text-3xl font-bold tracking-tight text-slate-900">Daily Inventory</h1>
       <TopBarActions>
+        <OutgoingDiscrepancyBell discrepancies={outgoingDiscrepancies} />
         {canPullDataSheets(me.username) && <SyncButton />}
       </TopBarActions>
 
@@ -586,7 +636,8 @@ export default async function DataSheetsPage({
         allowDml={allowDml}
         allowMasterCatalog={allowMasterCatalog}
         allowCheckCogs={allowCheckCogs}
-        checkCogsStockDifferencesOnly={checkCogsStockDifferencesOnly}
+        allowManualMenuCogs={allowManualMenuCogs}
+        allowedWebStores={allowedWebStores}
         canRequestWo={caps.canRequestWo && Boolean(propertyId)}
         missingCogsCount={activeMonthMissingCogsCount}
         allowReceivingSummary

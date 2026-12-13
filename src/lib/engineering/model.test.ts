@@ -317,7 +317,7 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
     expect(engineeringErrorMessage("INVALID_USERNAME")).toMatch(/Username/);
     expect(engineeringErrorMessage("INVALID_EXECUTOR")).toMatch(/Pelaksana/);
     expect(engineeringErrorMessage("NO_PROPERTY")).toMatch(/properti/i);
-    expect(engineeringErrorMessage("BACKDATE_GRACE_EXPIRED:2026-12-04")).toMatch(/3 hari/);
+    expect(engineeringErrorMessage("BACKDATE_GRACE_EXPIRED:2026-12-04")).toMatch(/tidak valid/i);
     expect(engineeringErrorMessage("FUTURE_MONTH_NOT_ALLOWED:2026-12-01")).toMatch(/bulan depan/i);
   });
 });

@@ -47,6 +47,7 @@ const actionMocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/actions/vhp-inventory", () => actionMocks);
 
+import { DateInputID } from "@/components/ui/date-input-id";
 import {
   consumptionStatusMeta,
   formatMenuBreakdownSummary,
@@ -494,9 +495,9 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
     (customBtn!.props.onClick as () => void)();
     const tCustom = render();
     stateRuntime.effects = [];
-    const dateInput = findElement(tCustom, (el) => el.type === "input" && el.props.type === "date");
+    const dateInput = findElement(tCustom, (el) => el.type === DateInputID);
     expect(dateInput).not.toBeNull();
-    (dateInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "2026-02-30" } });
+    (dateInput!.props.onChange as (nextIso: string) => void)("2026-02-30");
     actionMocks.getVhpPosDailyAuditAction.mockClear();
     render();
     for (const eff of stateRuntime.effects.splice(0)) eff();

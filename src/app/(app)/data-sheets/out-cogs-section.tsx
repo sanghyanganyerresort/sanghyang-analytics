@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, ChefHat, ClipboardList, RefreshCw, Search, Utensils, X } from "lucide-react";
+import { DateInputID } from "@/components/ui/date-input-id";
 import {
   getVhpInventoryAuditAlertsAction,
   getVhpPosDailyAuditAction,
@@ -511,18 +512,17 @@ export function OutCogsSection({
           </div>
 
           {preset === "custom" && (
-            <input
-              type="date"
+            <DateInputID
               value={customDate}
               max={todayIso}
-              onChange={(e) => {
-                if (e.target.value) {
-                  setCustomDate(e.target.value);
+              onChange={(next) => {
+                if (next) {
+                  setCustomDate(next);
                   setFeedback(null);
                 }
               }}
               aria-label="Pilih tanggal OUT kasir"
-              className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
+              className="min-h-11 w-40 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
             />
           )}
 

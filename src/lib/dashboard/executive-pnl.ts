@@ -148,6 +148,8 @@ export interface ExecutivePnlMonthlyPoint {
   fnbRevenue: number;
   othersRevenue: number;
   cogs: number;
+  /** HPP umum/non-divisional (mis. fs=8 dept 80) di luar 3 divisi operasional agar Room + F&B + Others + HPP Umum + Overhead = Semua Operasional tepat Rp 0. */
+  unallocatedCogs: number;
   /** Gross Profit sesuai P&L VHP (= operatingRevenue - cogs). */
   grossProfit: number;
   deptOpex: number;
@@ -167,6 +169,8 @@ export interface ExecutivePnlMonthlyPoint {
 export interface ExecutivePnlDailyPoint {
   date: string;
   revenue: number;
+  otherIncome: number;
+  operatingRevenue: number;
   recordedCost: number;
   fnbLivePurchase: number;
   roomRevenue: number;
@@ -181,6 +185,8 @@ export interface ExecutivePnlPeriodTotals {
   operatingRevenue: number;
   grossOperatingRevenue: number;
   cogs: number;
+  /** HPP umum/non-divisional (mis. fs=8 dept 80) di luar 3 divisi operasional. */
+  unallocatedCogs: number;
   /** Gross Profit sesuai P&L VHP (= operatingRevenue - cogs). */
   grossProfit: number;
   deptOpex: number;
@@ -1248,6 +1254,7 @@ function summarizeAcc(acc: PeriodAccumulator) {
     operatingRevenue,
     grossOperatingRevenue,
     cogs,
+    unallocatedCogs: round2(acc.otherUnallocatedCogs),
     grossProfit,
     deptOpex,
     totalDeptCost,
@@ -1347,7 +1354,7 @@ function summarizeAcc(acc: PeriodAccumulator) {
       amount: round2(acc.depreciationCost),
       pctOfRevenue: pct(acc.depreciationCost, pctDenom),
       sourceTag: acc.sourceTagByKey["non_op"] ?? (acc.usedClosedGl ? "Final GL" : "Jurnal GL"),
-      note: "Beban penyusutan bangunan & peralatan hotel di bawah GOP.",
+      note: "Beban penyusutan bangunan & peralatan hotel.",
     });
   }
   if (Math.abs(acc.nonOperatingCost) >= 0.005) {
@@ -1360,7 +1367,7 @@ function summarizeAcc(acc: PeriodAccumulator) {
       amount: round2(acc.nonOperatingCost),
       pctOfRevenue: pct(acc.nonOperatingCost, pctDenom),
       sourceTag: acc.sourceTagByKey["non_op"] ?? (acc.usedClosedGl ? "Final GL" : "Jurnal GL"),
-      note: "Beban non-operasional di bawah GOP.",
+      note: "Beban non-operasional (asuransi, bunga pinjaman, dan pajak).",
     });
   }
   costBreakdownRows.sort((a, b) => b.amount - a.amount);
@@ -1439,6 +1446,7 @@ function buildMonthlySeries(
       fnbRevenue: byDivision.fnb.revenue,
       othersRevenue: byDivision.others.revenue,
       cogs: evaluated.totals.cogs,
+      unallocatedCogs: evaluated.totals.unallocatedCogs,
       grossProfit: evaluated.totals.grossProfit,
       deptOpex: evaluated.totals.deptOpex,
       totalDeptCost: evaluated.totals.totalDeptCost,
@@ -1497,21 +1505,31 @@ function buildDailySeries(
   const ensureDay = (dt: string) => {
     let cur = dailyMap.get(dt);
     if (!cur) {
-      cur = { date: dt, revenue: 0, recordedCost: 0, fnbLivePurchase: 0, roomRevenue: 0, fnbRevenue: 0, othersRevenue: 0 };
+      cur = {
+        date: dt,
+        revenue: 0,
+        otherIncome: 0,
+        operatingRevenue: 0,
+        recordedCost: 0,
+        fnbLivePurchase: 0,
+        roomRevenue: 0,
+        fnbRevenue: 0,
+        othersRevenue: 0,
+      };
       dailyMap.set(dt, cur);
     }
     return cur;
   };
-  const glDailyRevEntries = input.pnlEntries.filter(
-    (e) =>
-      e.source_kind === "gl_journal" &&
-      e.fs_type === 7 &&
-      DEPT_REV_NUMBERS.has(e.dept_no) &&
-      e.entry_date >= input.start &&
-      e.entry_date <= input.end,
+  const glDailyAllRevEntries = input.pnlEntries.filter(
+    (e) => e.source_kind === "gl_journal" && e.fs_type === 7 && e.entry_date >= input.start && e.entry_date <= input.end,
   );
+  const glDailyRevEntries = glDailyAllRevEntries.filter((e) => DEPT_REV_NUMBERS.has(e.dept_no));
+  const glDailyOtherIncEntries = glDailyAllRevEntries.filter((e) => !DEPT_REV_NUMBERS.has(e.dept_no));
   const glDailyIaDeptDates = new Set(
     glDailyRevEntries.filter((e) => e.jtype === 1).map((e) => e.entry_date),
+  );
+  const glDailyIaAllDates = new Set(
+    glDailyAllRevEntries.filter((e) => e.jtype === 1).map((e) => e.entry_date),
   );
   for (const e of glDailyRevEntries) {
     const d = ensureDay(e.entry_date);
@@ -1523,10 +1541,19 @@ function buildDailySeries(
       d.othersRevenue += e.amount;
     }
   }
+  for (const e of glDailyOtherIncEntries) {
+    ensureDay(e.entry_date).otherIncome += e.amount;
+  }
   if (includeProvisional) {
     for (const r of input.dailyRevenue) {
       if (r.date < input.start || r.date > input.end) continue;
-      if (glDailyIaDeptDates.has(r.date) || r.outletId === "fo_other_income") continue;
+      if (r.outletId === "fo_other_income") {
+        if (!glDailyIaAllDates.has(r.date)) {
+          ensureDay(r.date).otherIncome += r.nettRevenue;
+        }
+        continue;
+      }
+      if (glDailyIaDeptDates.has(r.date)) continue;
       const d = ensureDay(r.date);
       d.revenue += r.nettRevenue;
       const spec = EXECUTIVE_OUTLET_SPECS.find((s) => s.id === r.outletId);
@@ -1567,6 +1594,8 @@ function buildDailySeries(
     .map((d) => ({
       ...d,
       revenue: round2(d.revenue),
+      otherIncome: round2(d.otherIncome),
+      operatingRevenue: round2(d.revenue + d.otherIncome),
       recordedCost: round2(d.recordedCost),
       fnbLivePurchase: round2(d.fnbLivePurchase),
       roomRevenue: round2(d.roomRevenue),
@@ -1671,9 +1700,22 @@ export function buildExecutivePnl(input: BuildExecutivePnlInput): ExecutivePnlPa
         : usedAnyGlWithInv && !current.acc.usedLiveProvisional
           ? "gl_with_inv"
           : "live_provisional";
-  const anyStatus = input.monthStatuses.at(-1);
-  const accountingCloseDate = anyStatus?.accounting_close_date ?? null;
-  const inventoryGlDate = anyStatus?.inventory_gl_date ?? null;
+  let accountingCloseDate: string | null = null;
+  let inventoryGlDate: string | null = null;
+  for (const ms of input.monthStatuses) {
+    if (ms.accounting_close_date && (!accountingCloseDate || ms.accounting_close_date > accountingCloseDate)) {
+      accountingCloseDate = ms.accounting_close_date;
+    }
+    if (ms.status === "closed_gl" || ms.has_close_month) {
+      const closedEnd = monthEndIso(ms.period_month);
+      if (!accountingCloseDate || closedEnd > accountingCloseDate) {
+        accountingCloseDate = closedEnd;
+      }
+    }
+    if (ms.inventory_gl_date && (!inventoryGlDate || ms.inventory_gl_date > inventoryGlDate)) {
+      inventoryGlDate = ms.inventory_gl_date;
+    }
+  }
 
   const statusLabel =
     mode === "closed_gl"

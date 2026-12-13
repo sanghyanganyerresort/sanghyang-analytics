@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { AlertCircle, Plus, Trash2 } from "lucide-react";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { createEngJob } from "@/lib/actions/engineering";
 import { DEPARTMENTS, DEPT_OTHER_MAX_LEN, ENGINEERING_JOBS_HREF, lineTotal, parseLocalNumber } from "@/lib/engineering/model";
 import { formatRp } from "@/lib/format-currency";
@@ -131,13 +132,13 @@ export function RabForm({ today }: { today: string }) {
         <div className="grid gap-4 md:grid-cols-3">
           <label className="block">
             <span className={FIELD_LABEL}>Tanggal RAB</span>
-            <input type="date" value={jobDate} max={today} onChange={(e) => setJobDate(e.target.value)} className={cn(INPUT, "mt-1.5")} />
+            <DateInputID value={jobDate} max={today} onChange={(next) => setJobDate(next)} wrapperClassName="mt-1.5 w-full" className={INPUT} aria-label="Tanggal RAB" />
           </label>
           <label className="block">
             <span className={FIELD_LABEL}>
               Target selesai <span className="font-normal text-navy-400">(boleh kosong)</span>
             </span>
-            <input type="date" value={dueDate} min={jobDate} onChange={(e) => setDueDate(e.target.value)} className={cn(INPUT, "mt-1.5")} />
+            <DateInputID value={dueDate} min={jobDate} onChange={(next) => setDueDate(next)} wrapperClassName="mt-1.5 w-full" className={INPUT} aria-label="Target selesai RAB" />
           </label>
           <label className="block">
             <span className={FIELD_LABEL}>

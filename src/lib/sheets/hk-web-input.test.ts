@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   addDaysIso,
   buildHkMonthlyCsv,
+  buildItemAutoNotesForDate,
   computeItemPreviewStock,
+  computeOutgoingDay1To8Discrepancies,
   computeStockPeriodWindow,
   findSheetToWebTransitions,
   findStoresNeedingAutoOpen,
@@ -15,6 +17,7 @@ import {
   getTransferDestinations,
   HK_WEB_LOCATIONS,
   isOutletWebStore,
+  isVhpAutoSyncPeriodOpen,
   isWebStockStore,
   monthEndIso,
   paginateItems,
@@ -29,6 +32,8 @@ import {
   storeDisplayName,
   storeItemCodePrefix,
   suggestNextWebMonth,
+  supportsManualInColumn,
+  supportsSemiFinishedSection,
   TRANSFER_DESTINATION_STORES,
   validateDailyMovementBatch,
   validateDailyMovementDateWindow,
@@ -207,7 +212,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(computeItemPreviewStock(5, 0, 8)).toEqual({ nextClosing: -3, willBeNegative: true });
   });
 
-  it("menghasilkan CSV bulanan UTF-8 BOM yang valid untuk diunduh ke Excel (termasuk kolom In Transfer & Transfer Out)", () => {
+  it("menghasilkan CSV bulanan UTF-8 BOM yang valid untuk diunduh ke Excel (termasuk kolom Ingoing & Outgoing)", () => {
     const csv = buildHkMonthlyCsv([
       {
         period_month: "2026-12-01",
@@ -225,7 +230,7 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
       },
     ]);
     expect(csv.startsWith("\uFEFF")).toBe(true);
-    expect(csv).toContain("Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,In Transfer,Keluar,Transfer Out,Stok Akhir,Harga Rata-rata,Nilai Stok");
+    expect(csv).toContain("Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Ingoing,Keluar,Outgoing,Stok Akhir,Harga Rata-rata,Nilai Stok");
     expect(csv).toContain('2200003,"Air Mineral ""600 Ml""",Carton,21,10,3,4,2,28,1354,37912');
   });
 
@@ -544,61 +549,42 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(plan.inserts).toEqual([]);
   });
 
-  it("menerapkan masa tenggang (grace period) backdate 3 hari dan penguncian akhir periode secara presisi", () => {
+  it("membuka backdate tanpa batas hari untuk periode berjalan/lampau, tetap menolak masa depan, dan menjaga isVhpAutoSyncPeriodOpen untuk sync latar belakang", () => {
     expect(STOCK_BACKDATE_GRACE_DAYS).toBe(3);
     expect(addDaysIso("2026-12-31", 3)).toBe("2027-01-03");
     expect(monthEndIso("2026-12-01")).toBe("2026-12-31");
     expect(monthEndIso("2028-02-01")).toBe("2028-02-29");
     expect(monthEndIso("2027-02-01")).toBe("2027-02-28");
 
-    // Pertengahan bulan (10 Des): backdate 3 hari (7..10 Des), hari ke-4 (6 Des) & besok (11 Des) ditolak
-    const mid = computeStockPeriodWindow("2026-12-01", "2026-12-10", 3, null);
+    // Pertengahan bulan (10 Des): seluruh tanggal 1..10 Des bebas backdate, besok (11 Des) ditolak
+    const mid = computeStockPeriodWindow("2026-12-01", "2026-12-10");
     expect(mid).toMatchObject({
       monthStart: "2026-12-01",
       monthEnd: "2026-12-31",
-      graceDeadline: "2027-01-03",
-      locksOn: "2027-01-04",
       periodLocked: false,
       inEndOfPeriodGrace: false,
-      inputMinDate: "2026-12-07",
+      inputMinDate: "2026-12-01",
       inputMaxDate: "2026-12-10",
       defaultDate: "2026-12-10",
     });
-    expect(validateDailyMovementDateWindow("2026-12-10", "2026-12-10", 3, null)).toBeNull();
-    expect(validateDailyMovementDateWindow("2026-12-07", "2026-12-10", 3, null)).toBeNull();
-    expect(validateDailyMovementDateWindow("2026-12-06", "2026-12-10", 3, null)).toMatch(/masa tenggang backdate 3 hari/i);
+    expect(validateDailyMovementDateWindow("2026-12-10", "2026-12-10")).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-12-01", "2026-12-10")).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-11-15", "2026-12-10")).toBeNull();
     expect(validateDailyMovementDateWindow("2026-12-11", "2026-12-10")).toMatch(/tidak boleh melebihi hari ini/i);
 
-    // Awal bulan berjalan (3 Des): batas bawah terjepit ke 1 Des (awal bulan web)
-    const early = computeStockPeriodWindow("2026-12-01", "2026-12-03");
-    expect(early.inputMinDate).toBe("2026-12-01");
-    expect(early.inputMaxDate).toBe("2026-12-03");
+    // Bulan lalu tetap terbuka untuk backdate pengguna (periodLocked=false)
+    const pastMonth = computeStockPeriodWindow("2026-12-01", "2027-01-10");
+    expect(pastMonth.periodLocked).toBe(false);
+    expect(pastMonth.inputMinDate).toBe("2026-12-01");
+    expect(pastMonth.inputMaxDate).toBe("2026-12-31");
+    expect(pastMonth.defaultDate).toBe("2026-12-31");
+    expect(validateStockPeriodNotLocked("2026-12-01", "2027-01-10")).toBeNull();
 
-    // Masa tenggang tutup periode (2 Jan 2027 untuk Des 2026): 30-31 Des masih terbuka
-    const rollover = computeStockPeriodWindow("2026-12-01", "2027-01-02", 3, null);
-    expect(rollover.periodLocked).toBe(false);
-    expect(rollover.inEndOfPeriodGrace).toBe(true);
-    expect(rollover.inputMinDate).toBe("2026-12-30");
-    expect(rollover.inputMaxDate).toBe("2026-12-31");
-    expect(rollover.defaultDate).toBe("2026-12-31");
-    expect(validateStockPeriodNotLocked("2026-12-01", "2027-01-03")).toBeNull();
+    // Sync latar belakang otomatis VHP tetap melindungi bulan lampau (setelah +3 hari tutup bulan)
+    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-03")).toBe(true);
+    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-04")).toBe(false);
+    expect(isVhpAutoSyncPeriodOpen("2027-01-01", "2026-12-10")).toBe(false);
 
-    // Hari ke-4 bulan berikutnya (4 Jan 2027): Des 2026 terkunci otomatis
-    const locked = computeStockPeriodWindow("2026-12-01", "2027-01-04");
-    expect(locked.periodLocked).toBe(true);
-    expect(locked.inEndOfPeriodGrace).toBe(false);
-    expect(locked.inputMinDate).toBeNull();
-    expect(locked.inputMaxDate).toBeNull();
-    expect(validateStockPeriodNotLocked("2026-12-01", "2027-01-04")).toMatch(/sudah terkunci/i);
-
-    // Tahun kabisat Feb 2028: 3 Mar 2028 masih terbuka untuk 29 Feb, 4 Mar 2028 terkunci
-    expect(computeStockPeriodWindow("2028-02-01", "2028-03-03")).toMatchObject({
-      periodLocked: false,
-      inEndOfPeriodGrace: true,
-      inputMinDate: "2028-02-29",
-      inputMaxDate: "2028-02-29",
-    });
-    expect(computeStockPeriodWindow("2028-02-01", "2028-03-04").periodLocked).toBe(true);
     // Bulan masa depan (Januari 2027 saat hari ini 3 Des 2026) wajib ditolak
     expect(computeStockPeriodWindow("2027-01-01", "2026-12-03")).toMatchObject({
       isFutureMonth: true,
@@ -610,42 +596,37 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
   });
 });
 
-describe("stockDayView: buka tanggal lama untuk dilihat, input tetap 3 hari", () => {
-  it("bulan berjalan: navigasi dari tanggal 1 sampai hari ini, input hanya hari ini - 3 hari", () => {
-    const win = computeStockPeriodWindow("2026-12-01", "2026-12-08", 3, null);
-    expect(stockDayView(win, "2026-12-02")).toEqual({ viewMinDate: "2026-12-01", viewMaxDate: "2026-12-08", canInput: false });
+describe("stockDayView: backdate penuh untuk bulan berjalan & bulan lalu", () => {
+  it("bulan berjalan: seluruh tanggal 1 sampai hari ini bisa dibuka dan diisi", () => {
+    const win = computeStockPeriodWindow("2026-12-01", "2026-12-08");
+    expect(stockDayView(win, "2026-12-02")).toEqual({ viewMinDate: "2026-12-01", viewMaxDate: "2026-12-08", canInput: true });
     expect(stockDayView(win, "2026-12-05").canInput).toBe(true);
     expect(stockDayView(win, "2026-12-08").canInput).toBe(true);
   });
 
-  it("bulan terkunci: semua tanggal bulan itu bisa dibuka, tidak ada yang bisa diisi", () => {
+  it("bulan lalu mode web: semua tanggal bulan itu bisa dibuka dan diisi backdate", () => {
     const win = computeStockPeriodWindow("2026-11-01", "2026-12-08");
-    expect(stockDayView(win, "2026-11-15")).toEqual({ viewMinDate: "2026-11-01", viewMaxDate: "2026-11-30", canInput: false });
+    expect(stockDayView(win, "2026-11-15")).toEqual({ viewMinDate: "2026-11-01", viewMaxDate: "2026-11-30", canInput: true });
   });
 });
 
-describe("Pembukaan input Desember 2026 (pemilik 11 Des 2026)", () => {
-  it("input boleh mundur sampai 1 Des 2026 selama Desember belum tutup buku", () => {
-    expect(STOCK_INPUT_OPEN_FROM).toBe("2026-12-01");
+describe("Pembukaan backdate permanen tanpa batas hari (pemilik 13 Des 2026)", () => {
+  it("STOCK_INPUT_OPEN_FROM dibuka permanen mulai 2000-01-01 dan tidak terkunci ulang di Januari 2027", () => {
+    expect(STOCK_INPUT_OPEN_FROM).toBe("2000-01-01");
     const win = computeStockPeriodWindow("2026-12-01", "2026-12-11");
     expect(win.inputMinDate).toBe("2026-12-01");
     expect(win.inputMaxDate).toBe("2026-12-11");
     expect(stockDayView(win, "2026-12-02").canInput).toBe(true);
     expect(validateDailyMovementDateWindow("2026-12-01", "2026-12-11")).toBeNull();
-    expect(validateDailyMovementDateWindow("2026-11-30", "2026-12-11")).toMatch(/paling lama 01\/12\/2026/);
+    expect(validateDailyMovementDateWindow("2026-11-30", "2026-12-11")).toBeNull();
     expect(validateDailyMovementDateWindow("2026-12-12", "2026-12-11")).toMatch(/tidak boleh melebihi hari ini/i);
   });
 
-  it("masih berlaku selama masa tutup buku Desember (s.d. 3 Jan 2027)", () => {
-    expect(computeStockPeriodWindow("2026-12-01", "2027-01-03").inputMinDate).toBe("2026-12-01");
-    expect(validateDailyMovementDateWindow("2026-12-01", "2027-01-03")).toBeNull();
-  });
-
-  it("sesudah Desember terkunci, aturan 3 hari kembali otomatis", () => {
-    expect(computeStockPeriodWindow("2026-12-01", "2027-01-04").periodLocked).toBe(true);
-    expect(computeStockPeriodWindow("2027-01-01", "2027-01-10").inputMinDate).toBe("2027-01-07");
-    expect(validateDailyMovementDateWindow("2027-01-06", "2027-01-10")).toMatch(/masa tenggang backdate 3 hari/i);
-    expect(validateDailyMovementDateWindow("2026-12-20", "2027-01-04")).toMatch(/masa tenggang backdate 3 hari/i);
+  it("tetap terbuka di Januari 2027 tanpa mengembalikan batas 3 hari", () => {
+    expect(computeStockPeriodWindow("2026-12-01", "2027-01-04").periodLocked).toBe(false);
+    expect(computeStockPeriodWindow("2027-01-01", "2027-01-10").inputMinDate).toBe("2027-01-01");
+    expect(validateDailyMovementDateWindow("2027-01-01", "2027-01-10")).toBeNull();
+    expect(validateDailyMovementDateWindow("2026-12-20", "2027-01-04")).toBeNull();
   });
 
   it("tetap selaras dengan definisi _stock_earliest_input_date di migrasi terbaru", async () => {
@@ -1016,5 +997,118 @@ describe("Transfer 19 divisi aktif & Anti-dobel Opsi A (findVhpInDuplicateCandid
     expect(matches["mtr-cancelled"]).toBeUndefined();
     expect(matches["mtr-reconciled"]).toBeUndefined();
     expect(matches["mtr-second-legit"]).toBeUndefined();
+  });
+});
+
+describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus F&B, catatan log otomatis, dan lonceng Outgoing tgl 1-8", () => {
+  it("supportsManualInColumn hanya true untuk main, supportsSemiFinishedSection hanya F&B, dan Main Store menempatkan Kitchen di urutan pertama", () => {
+    expect(supportsManualInColumn("main")).toBe(true);
+    expect(supportsManualInColumn("hk")).toBe(false);
+    expect(supportsManualInColumn("eng")).toBe(false);
+    expect(supportsManualInColumn("kitchen")).toBe(false);
+
+    expect(supportsSemiFinishedSection("kitchen")).toBe(true);
+    expect(supportsSemiFinishedSection("bistro")).toBe(true);
+    expect(supportsSemiFinishedSection("sg_food")).toBe(true);
+    expect(supportsSemiFinishedSection("sg_bev")).toBe(true);
+    expect(supportsSemiFinishedSection("hk")).toBe(false);
+    expect(supportsSemiFinishedSection("eng")).toBe(false);
+    expect(supportsSemiFinishedSection("main")).toBe(false);
+    expect(supportsSemiFinishedSection("spa")).toBe(false);
+
+    expect(getTransferDestinations("main")[0]).toBe("kitchen");
+  });
+
+  it("buildItemAutoNotesForDate mengisi kolom Catatan otomatis dari log berjalan dan memakai jam WIB saat catatan kosong", () => {
+    const notes = buildItemAutoNotesForDate(
+      [
+        {
+          item_code: "2200003",
+          movement_date: "2026-12-10",
+          movement_kind: "out_usage",
+          qty_out: 2,
+          location: "SRD",
+          note: "Restock pagi",
+          created_at: "2026-12-10T02:15:00.000Z", // 09.15 WIB
+        },
+        {
+          item_code: "2200003",
+          movement_date: "2026-12-10",
+          movement_kind: "out_usage",
+          qty_out: 1,
+          location: "BC",
+          note: null,
+          created_at: "2026-12-10T07:30:00.000Z", // 14.30 WIB
+        },
+        {
+          item_code: "2200003",
+          movement_date: "2026-12-10",
+          movement_kind: "transfer_out",
+          qty_out: 3,
+          counterparty_store: "kitchen",
+          note: "",
+          created_at: "2026-12-10T09:05:00.000Z", // 16.05 WIB
+        },
+        // Beda tanggal -> dilewati
+        {
+          item_code: "2200003",
+          movement_date: "2026-12-09",
+          movement_kind: "out_usage",
+          qty_out: 9,
+          location: "SRD",
+          created_at: "2026-12-09T03:00:00.000Z",
+        },
+      ],
+      "2026-12-10",
+    );
+
+    expect(notes["2200003"]).toEqual([
+      "OUT -2 ke SRD · Restock pagi",
+      "OUT -1 ke BC · 14.30 WIB",
+      "Outgoing -3 ke Kitchen · 16.05 WIB",
+    ]);
+  });
+
+  it("computeOutgoingDay1To8Discrepancies diam pada tgl 1-8, diam saat 0 selisih pada tgl >=9, dan melaporkan detail selisih per tanggal", () => {
+    const manual = [
+      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 5 },
+      { transfer_date: "2026-12-05", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100002", item_name: "Gula", unit: "Kg", qty: 2 },
+    ];
+    const vhpMatch = [
+      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 5 },
+      { transfer_date: "2026-12-05", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100002", item_name: "Gula", unit: "Kg", qty: 2 },
+    ];
+    const vhpDiff = [
+      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 3, doc_no: "T001" },
+      { transfer_date: "2026-12-06", from_store: "main" as const, to_store: "bistro" as const, item_code: "2200001", item_name: "Air", unit: "Ctn", qty: 4, doc_no: "T002" },
+    ];
+
+    expect(
+      computeOutgoingDay1To8Discrepancies({ todayIso: "2026-12-08", manualTransfers: manual, vhpTransfers: vhpDiff }),
+    ).toEqual([]);
+
+    expect(
+      computeOutgoingDay1To8Discrepancies({ todayIso: "2026-12-09", manualTransfers: manual, vhpTransfers: vhpMatch }),
+    ).toEqual([]);
+
+    const diffs = computeOutgoingDay1To8Discrepancies({
+      todayIso: "2026-12-09",
+      manualTransfers: manual,
+      vhpTransfers: vhpDiff,
+    });
+    expect(diffs.map((d) => ({ date: d.transferDate, code: d.itemCode, kind: d.kind, diff: d.diffQty }))).toEqual([
+      { date: "2026-12-03", code: "1100001", kind: "qty_mismatch", diff: 2 },
+      { date: "2026-12-05", code: "1100002", kind: "only_manual", diff: 2 },
+      { date: "2026-12-06", code: "2200001", kind: "only_vhp", diff: -4 },
+    ]);
+
+    const filtered = computeOutgoingDay1To8Discrepancies({
+      todayIso: "2026-12-09",
+      manualTransfers: manual,
+      vhpTransfers: vhpDiff,
+      allowedStores: new Set(["bistro"]),
+    });
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].itemCode).toBe("2200001");
   });
 });

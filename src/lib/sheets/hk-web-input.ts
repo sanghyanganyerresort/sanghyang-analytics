@@ -4,6 +4,8 @@
  * pratinjau sisa stok, pembukaan bulan baru dari stok akhir bulan lalu, dan ekspor CSV bulanan.
  */
 
+import { formatTimeWIB } from "@/lib/format-date";
+
 export type StockMovementKind =
   | "legacy"
   | "in_vhp"
@@ -12,13 +14,20 @@ export type StockMovementKind =
   | "out_sales"
   | "out_usage"
   | "out_vhp"
-  | "transfer_out";
+  | "transfer_out"
+  | "wip_in"
+  | "wip_out"
+  | "out_manual_menu";
+
+export type StockItemSection = "standard" | "semi_finished";
 
 export interface HkStockItemSummary {
   period_month: string;
   item_code: string;
   item_name: string;
   unit: string | null;
+  item_section?: StockItemSection | null;
+  wip_recipe_no?: number | null;
   stock_awal: number | null;
   total_in: number | null;
   total_transfer_in?: number | null;
@@ -126,7 +135,29 @@ export const TRANSFER_DESTINATION_STORES: readonly WebStockStore[] = [
 ] as const;
 
 export function getTransferDestinations(fromStore: WebStockStore): WebStockStore[] {
-  return TRANSFER_DESTINATION_STORES.filter((s) => s !== fromStore);
+  const list = TRANSFER_DESTINATION_STORES.filter((s) => s !== fromStore);
+  // Alur utama pemilik: dari Main Store Outgoing ke Kitchen terlebih dahulu, baru Kitchen Outgoing ke dept lain.
+  if (fromStore === "main") {
+    return ["kitchen", ...list.filter((s) => s !== "kitchen")];
+  }
+  return list;
+}
+
+/** Kolom IN hanya ada di General Store (Main) karena Receiving VHP hanya masuk ke Main Store. */
+export function supportsManualInColumn(store: WebStockStore): boolean {
+  return store === "main";
+}
+
+const SEMI_FINISHED_FNB_STORES: ReadonlySet<WebStockStore> = new Set([
+  "kitchen",
+  "bistro",
+  "sg_food",
+  "sg_bev",
+]);
+
+/** Seksi Barang Setengah Jadi (WIP) hanya untuk departemen F&B yang memiliki Food & Beverage. */
+export function supportsSemiFinishedSection(store: WebStockStore): boolean {
+  return SEMI_FINISHED_FNB_STORES.has(store);
 }
 
 const OUTLET_WEB_STORES: ReadonlySet<WebStockStore> = new Set([
@@ -279,30 +310,22 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_BATCH_ENTRIES = 300;
 
 /**
- * Masa tenggang (grace period) backdate input masuk/keluar harian dan batas kunci akhir periode (dalam hari WIB).
- * - Input harian IN/OUT diperbolehkan dari `today - 3 hari` sampai `today` (tidak boleh tanggal masa depan).
- * - Bulan mode web otomatis terkunci penuh sesudah `akhir bulan + 3 hari` (mis. Desember terkunci mulai 4 Januari).
+ * Keputusan pemilik (13 Des 2026): seluruh /data-sheets dibuka untuk pengisian mundur (backdate) tanpa batasan hari.
+ * Hanya tanggal/bulan masa depan yang tetap ditolak. Selaras dengan `_stock_earliest_input_date` & `_assert_stock_period_open` (migrasi 0126).
  */
 export const STOCK_BACKDATE_GRACE_DAYS = 3;
+export const STOCK_INPUT_OPEN_FROM: string | null = "2000-01-01";
 
-/**
- * Pembukaan sementara (pemilik 11 Des 2026): input boleh mundur sampai tanggal ini selama bulannya belum tutup buku
- * (sampai akhir bulan + masa tenggang). Sesudah itu aturan backdate 3 hari kembali dengan sendirinya. Harus sama dengan
- * `_stock_earliest_input_date` di basis data (migrasi 0123). `null` = tidak ada pembukaan.
- */
-export const STOCK_INPUT_OPEN_FROM: string | null = "2026-12-01";
-
-/** Tanggal paling lama yang boleh diisi pada hari `todayIso`: hari ini - masa tenggang, atau tanggal pembukaan. */
+/** Tanggal paling lama yang boleh diisi (terbuka penuh tanpa batas backdate 3 hari; hanya bulan/tanggal masa depan yang ditolak). */
 export function earliestStockInputDate(
-  todayIso: string,
-  graceDays = STOCK_BACKDATE_GRACE_DAYS,
-  openFrom: string | null = STOCK_INPUT_OPEN_FROM,
+  _todayIso: string,
+  _graceDays = STOCK_BACKDATE_GRACE_DAYS,
+  _openFrom: string | null = STOCK_INPUT_OPEN_FROM,
 ): string {
-  const safeGrace = Math.max(0, Math.floor(graceDays));
-  const earliest = addDaysIso(todayIso, -safeGrace);
-  if (!openFrom || !isValidIsoDate(openFrom) || !isValidIsoDate(todayIso)) return earliest;
-  const openUntil = addDaysIso(monthEndIso(`${openFrom.slice(0, 7)}-01`), safeGrace);
-  return todayIso <= openUntil && openFrom < earliest ? openFrom : earliest;
+  void _todayIso;
+  void _graceDays;
+  void _openFrom;
+  return "2000-01-01";
 }
 
 export interface StockPeriodWindow {
@@ -404,44 +427,40 @@ export function monthEndIso(periodMonth: string): string {
 }
 
 /**
- * Menghitung jendela tanggal yang sah untuk 1 bulan stok web menurut aturan masa tenggang (grace period) 3 hari:
- * - Hari biasa di bulan berjalan: backdate paling lama `todayIso - 3 hari`, tidak boleh melebihi `todayIso`.
- * - Awal bulan berikutnya (hari ke-1 s.d. ke-3): bulan lalu tetap terbuka untuk tanggal yang masih dalam rentang 3 hari.
- * - Lewat hari ke-3 bulan berikutnya (`todayIso > monthEnd + 3 hari`): periode bulan lalu terkunci otomatis (`periodLocked = true`).
+ * Menghitung jendela tanggal yang sah untuk 1 bulan stok web.
+ * Seluruh bulan non-masa-depan dibuka terus tanpa batasan backdate 3 hari (keputusan pemilik 13 Des 2026).
  */
 export function computeStockPeriodWindow(
   periodMonth: string,
   todayIso: string,
   graceDays = STOCK_BACKDATE_GRACE_DAYS,
-  openFrom: string | null = STOCK_INPUT_OPEN_FROM,
+  _openFrom: string | null = STOCK_INPUT_OPEN_FROM,
 ): StockPeriodWindow {
+  void _openFrom;
   const safeGrace = Math.max(0, Math.floor(graceDays));
   const monthStart = `${periodMonth.slice(0, 7)}-01`;
   const monthEnd = monthEndIso(monthStart);
   const graceDeadline = addDaysIso(monthEnd, safeGrace);
   const locksOn = addDaysIso(monthEnd, safeGrace + 1);
-  const periodLocked = isValidIsoDate(todayIso) && todayIso > graceDeadline;
   const isFutureMonth = isValidIsoDate(todayIso) && todayIso < monthStart;
-  const inEndOfPeriodGrace = isValidIsoDate(todayIso) && !periodLocked && todayIso > monthEnd;
 
-  if (periodLocked || isFutureMonth) {
+  if (isFutureMonth) {
     return {
       monthStart,
       monthEnd,
       graceDeadline,
       locksOn,
-      periodLocked,
+      periodLocked: false,
       inEndOfPeriodGrace: false,
-      isFutureMonth,
+      isFutureMonth: true,
       inputMinDate: null,
       inputMaxDate: null,
       editMaxDate: null,
-      defaultDate: periodLocked ? monthEnd : monthStart,
+      defaultDate: monthStart,
     };
   }
 
-  const earliestBackdate = isValidIsoDate(todayIso) ? earliestStockInputDate(todayIso, safeGrace, openFrom) : monthStart;
-  const inputMinDate = earliestBackdate > monthStart ? earliestBackdate : monthStart;
+  const inputMinDate = monthStart;
   const inputMaxDate = isValidIsoDate(todayIso) && todayIso < monthEnd ? todayIso : monthEnd;
 
   return {
@@ -450,7 +469,7 @@ export function computeStockPeriodWindow(
     graceDeadline,
     locksOn,
     periodLocked: false,
-    inEndOfPeriodGrace,
+    inEndOfPeriodGrace: false,
     isFutureMonth: false,
     inputMinDate,
     inputMaxDate,
@@ -460,8 +479,7 @@ export function computeStockPeriodWindow(
 }
 
 /**
- * Tanggal yang boleh dibuka di lembar harian vs tanggal yang boleh diisi. Tanggal lama di bulan itu tetap bisa dibuka
- * untuk dilihat (pemilik 8 Des 2026); aturan backdate 3 hari hanya membatasi pengisian.
+ * Tanggal yang boleh dibuka di lembar harian vs tanggal yang boleh diisi (terbuka penuh hingga hari ini).
  */
 export function stockDayView(
   win: StockPeriodWindow,
@@ -473,32 +491,26 @@ export function stockDayView(
   return { viewMinDate, viewMaxDate, canInput };
 }
 
-/** Memvalidasi apakah tanggal input masuk/keluar harian berada di dalam jendela masa tenggang 3 hari WIB. */
+/** Memvalidasi tanggal input masuk/keluar harian: bebas backdate tanpa batas hari, hanya menolak tanggal masa depan. */
 export function validateDailyMovementDateWindow(
   movementDate: string,
   todayIso: string,
-  graceDays = STOCK_BACKDATE_GRACE_DAYS,
-  openFrom: string | null = STOCK_INPUT_OPEN_FROM,
+  _graceDays = STOCK_BACKDATE_GRACE_DAYS,
+  _openFrom: string | null = STOCK_INPUT_OPEN_FROM,
 ): string | null {
+  void _graceDays;
+  void _openFrom;
   if (!isValidIsoDate(movementDate)) {
     return "Tanggal catatan tidak valid. Pilih tanggal yang benar.";
   }
   if (!isValidIsoDate(todayIso)) return null;
-  const safeGrace = Math.max(0, Math.floor(graceDays));
   if (movementDate > todayIso) {
     return `Tanggal input stok tidak boleh melebihi hari ini (${fmtIsoId(todayIso)}).`;
-  }
-  const earliest = earliestStockInputDate(todayIso, safeGrace, openFrom);
-  if (movementDate < earliest) {
-    if (earliest !== addDaysIso(todayIso, -safeGrace)) {
-      return `Tanggal input paling lama ${fmtIsoId(earliest)}.`;
-    }
-    return `Tanggal input melewati masa tenggang backdate ${safeGrace} hari (paling lama ${fmtIsoId(earliest)}).`;
   }
   return null;
 }
 
-/** Memvalidasi apakah periode bulan stok web berada pada bulan berjalan atau masa tenggang (+3 hari) dan bukan bulan masa depan. */
+/** Memvalidasi periode bulan stok web: bulan berjalan & bulan lampau tetap terbuka untuk backdate, hanya menolak bulan masa depan. */
 export function validateStockPeriodNotLocked(
   periodMonth: string,
   todayIso: string,
@@ -512,10 +524,26 @@ export function validateStockPeriodNotLocked(
   if (win.isFutureMonth) {
     return `Periode bulan ${periodMonth.slice(0, 7)} belum memasuki bulan berjalan (${todayIso.slice(0, 7)}) sehingga belum dapat dibuka atau diubah.`;
   }
-  if (win.periodLocked) {
-    return `Periode bulan ${periodMonth.slice(0, 7)} sudah terkunci setelah masa tenggang ${Math.max(0, Math.floor(graceDays))} hari berakhir pada ${fmtIsoId(win.graceDeadline)}.`;
-  }
   return null;
+}
+
+/**
+ * Penjaga khusus sinkronisasi otomatis latar belakang VHP Cloud (`ingest.ts`, `pos-audit-persist.ts`):
+ * memastikan proses otomatis VHP hanya memutasi/prune bulan berjalan atau masa tenggang akhir bulan (+3 hari)
+ * tanpa menyentuh bulan arsip lampau, sementara input manual pengguna di `/data-sheets` tetap bebas backdate.
+ */
+export function isVhpAutoSyncPeriodOpen(
+  periodMonth: string,
+  todayIso: string,
+  graceDays = STOCK_BACKDATE_GRACE_DAYS,
+): boolean {
+  if (!isValidIsoDate(periodMonth) || !periodMonth.endsWith("-01")) return false;
+  if (!isValidIsoDate(todayIso)) return true;
+  const monthStart = `${periodMonth.slice(0, 7)}-01`;
+  if (todayIso < monthStart) return false;
+  const monthEnd = monthEndIso(monthStart);
+  const deadline = addDaysIso(monthEnd, Math.max(0, Math.floor(graceDays)));
+  return todayIso <= deadline;
 }
 
 /** Menggabungkan pilihan chip lokasi & ketikan bebas tanpa duplikat dengan pemisah " & " (selaras hkLocationShares). */
@@ -900,7 +928,7 @@ function csvCell(value: string | number | null | undefined): string {
 
 /** Membuat isi file CSV ber-BOM UTF-8 agar langsung terbaca rapi saat dibuka di Microsoft Excel. */
 export function buildHkMonthlyCsv(items: readonly HkStockItemSummary[]): string {
-  const header = "Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,In Transfer,Keluar,Transfer Out,Stok Akhir,Harga Rata-rata,Nilai Stok";
+  const header = "Kode Barang,Nama Barang,Satuan,Stok Awal,Masuk,Ingoing,Keluar,Outgoing,Stok Akhir,Harga Rata-rata,Nilai Stok";
   const lines = items.map((i) =>
     [
       csvCell(i.item_code),
@@ -1337,4 +1365,210 @@ export function planOpeningStockCarryOver(
   }
 
   return { updates, inserts };
+}
+
+export interface AutoNoteMovementInput {
+  item_code: string;
+  movement_date: string;
+  movement_kind?: StockMovementKind | null;
+  qty_in?: number | null;
+  qty_out?: number | null;
+  location?: string | null;
+  note?: string | null;
+  counterparty_store?: WebStockStore | null;
+  created_at?: string | null;
+  reconciled_by_movement_id?: string | null;
+}
+
+function fmtNoteQty(n: number): string {
+  const rounded = Math.round(n * 1000) / 1000;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toLocaleString("id-ID", { maximumFractionDigits: 3 });
+}
+
+/**
+ * Mengisi kolom Catatan otomatis dari log pergerakan berjalan pada tanggal terpilih (OUT, Outgoing, Ingoing, IN, WIP).
+ * Jika pengguna tidak mengisi keterangan manual, otomatis mencatat jam kejadian (HH.mm WIB) agar staf tidak perlu klik detail.
+ */
+export function buildItemAutoNotesForDate(
+  movements: readonly AutoNoteMovementInput[],
+  movementDate: string,
+): Record<string, string[]> {
+  const byCode: Record<string, Array<{ sortKey: string; text: string }>> = {};
+  for (const m of movements) {
+    if (m.movement_date !== movementDate) continue;
+    if (m.reconciled_by_movement_id) continue;
+    const kind = m.movement_kind ?? "legacy";
+    const qtyIn = Number(m.qty_in ?? 0);
+    const qtyOut = Number(m.qty_out ?? 0);
+    const cleanNote = m.note?.trim() ?? "";
+    const cleanLoc = m.location?.trim() ?? "";
+    const timeSuffix = m.created_at ? formatTimeWIB(m.created_at) : "";
+    const detailPart = cleanNote || timeSuffix;
+
+    let label = "";
+    if (kind === "transfer_out" && qtyOut > 0) {
+      const dst = m.counterparty_store ? storeDisplayName(m.counterparty_store) : cleanLoc.replace(/^Outgoing ke\s+|^Transfer ke\s+/i, "");
+      label = `Outgoing -${fmtNoteQty(qtyOut)}${dst ? ` ke ${dst}` : ""}`;
+    } else if (kind === "transfer_in" && qtyIn > 0) {
+      const src = m.counterparty_store ? storeDisplayName(m.counterparty_store) : cleanLoc.replace(/^Ingoing dari\s+/i, "");
+      label = `Ingoing +${fmtNoteQty(qtyIn)}${src ? ` dari ${src}` : ""}`;
+    } else if (kind === "wip_in" && qtyIn > 0) {
+      label = `Produksi +${fmtNoteQty(qtyIn)}`;
+    } else if (kind === "wip_out" && qtyOut > 0) {
+      label = `WIP OUT -${fmtNoteQty(qtyOut)}${cleanLoc ? ` (${cleanLoc})` : ""}`;
+    } else if (kind === "out_manual_menu" && qtyOut > 0) {
+      label = `OUT -${fmtNoteQty(qtyOut)}${cleanLoc ? ` (${cleanLoc})` : ""}`;
+    } else if (qtyOut > 0 && qtyIn === 0) {
+      const tag = kind === "out_vhp" ? "OUT Kasir" : "OUT";
+      label = `${tag} -${fmtNoteQty(qtyOut)}${cleanLoc ? ` ke ${cleanLoc}` : ""}`;
+    } else if (qtyIn > 0 && qtyOut === 0) {
+      const tag = kind === "in_vhp" ? "IN VHP" : "IN";
+      label = `${tag} +${fmtNoteQty(qtyIn)}`;
+    } else if (qtyIn > 0 && qtyOut > 0) {
+      label = `IN +${fmtNoteQty(qtyIn)} / OUT -${fmtNoteQty(qtyOut)}${cleanLoc ? ` ke ${cleanLoc}` : ""}`;
+    }
+
+    if (!label) continue;
+    const text = detailPart ? `${label} · ${detailPart}` : label;
+    const list = byCode[m.item_code] ?? [];
+    list.push({ sortKey: m.created_at ?? "", text });
+    byCode[m.item_code] = list;
+  }
+
+  const out: Record<string, string[]> = {};
+  for (const [code, entries] of Object.entries(byCode)) {
+    entries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+    out[code] = entries.map((e) => e.text);
+  }
+  return out;
+}
+
+export interface OutgoingCompareRow {
+  transfer_date: string;
+  from_store: WebStockStore;
+  to_store: WebStockStore;
+  item_code: string;
+  item_name: string;
+  unit: string | null;
+  qty: number;
+  doc_no?: string | null;
+}
+
+export interface OutgoingDay1To8Discrepancy {
+  key: string;
+  transferDate: string;
+  fromStore: WebStockStore;
+  toStore: WebStockStore;
+  itemCode: string;
+  itemName: string;
+  unit: string | null;
+  manualQty: number;
+  vhpQty: number;
+  diffQty: number;
+  kind: "only_manual" | "only_vhp" | "qty_mismatch";
+  docNos: string[];
+}
+
+/**
+ * Mulai tanggal 9 setiap bulan, bandingkan input Outgoing manual tanggal 1-8 dengan data transfer VHP Cloud.
+ * - Pada tanggal 1-8 (hari < 9): selalu mengembalikan [] agar lonceng peringatan tidak muncul saat masa input manual.
+ * - Mulai tanggal 9 (hari >= 9): mengembalikan daftar selisih rinci per tanggal; bila tidak ada selisih tetap [] (lonceng tersembunyi).
+ */
+export function computeOutgoingDay1To8Discrepancies(params: {
+  todayIso: string;
+  manualTransfers: readonly OutgoingCompareRow[];
+  vhpTransfers: readonly OutgoingCompareRow[];
+  allowedStores?: ReadonlySet<WebStockStore>;
+}): OutgoingDay1To8Discrepancy[] {
+  const { todayIso, manualTransfers, vhpTransfers, allowedStores } = params;
+  if (!isValidIsoDate(todayIso)) return [];
+  const todayDay = Number(todayIso.slice(8, 10));
+  if (todayDay < 9) return [];
+
+  const activeYm = todayIso.slice(0, 7);
+  const inWindow = (r: OutgoingCompareRow) => {
+    if (!isValidIsoDate(r.transfer_date)) return false;
+    if (r.transfer_date.slice(0, 7) !== activeYm) return false;
+    const d = Number(r.transfer_date.slice(8, 10));
+    if (d < 1 || d > 8) return false;
+    if (allowedStores && !allowedStores.has(r.from_store) && !allowedStores.has(r.to_store)) return false;
+    return r.qty > 0;
+  };
+
+  interface Bucket {
+    transferDate: string;
+    fromStore: WebStockStore;
+    toStore: WebStockStore;
+    itemCode: string;
+    itemName: string;
+    unit: string | null;
+    manualQty: number;
+    vhpQty: number;
+    docNos: Set<string>;
+  }
+
+  const buckets = new Map<string, Bucket>();
+  const ensure = (r: OutgoingCompareRow) => {
+    const key = `${r.transfer_date}|${r.from_store}|${r.to_store}|${r.item_code}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = {
+        transferDate: r.transfer_date,
+        fromStore: r.from_store,
+        toStore: r.to_store,
+        itemCode: r.item_code,
+        itemName: r.item_name,
+        unit: r.unit,
+        manualQty: 0,
+        vhpQty: 0,
+        docNos: new Set<string>(),
+      };
+      buckets.set(key, b);
+    }
+    if (!b.unit && r.unit) b.unit = r.unit;
+    if (r.doc_no?.trim()) b.docNos.add(r.doc_no.trim());
+    return b;
+  };
+
+  for (const r of manualTransfers) {
+    if (!inWindow(r)) continue;
+    ensure(r).manualQty += r.qty;
+  }
+  for (const r of vhpTransfers) {
+    if (!inWindow(r)) continue;
+    ensure(r).vhpQty += r.qty;
+  }
+
+  const discrepancies: OutgoingDay1To8Discrepancy[] = [];
+  for (const [key, b] of buckets.entries()) {
+    const manualQty = Math.round(b.manualQty * 10000) / 10000;
+    const vhpQty = Math.round(b.vhpQty * 10000) / 10000;
+    const diffQty = Math.round((manualQty - vhpQty) * 10000) / 10000;
+    if (Math.abs(diffQty) <= 1e-4) continue;
+    const kind: OutgoingDay1To8Discrepancy["kind"] =
+      manualQty > 0 && vhpQty === 0 ? "only_manual" : manualQty === 0 && vhpQty > 0 ? "only_vhp" : "qty_mismatch";
+    discrepancies.push({
+      key,
+      transferDate: b.transferDate,
+      fromStore: b.fromStore,
+      toStore: b.toStore,
+      itemCode: b.itemCode,
+      itemName: b.itemName,
+      unit: b.unit,
+      manualQty,
+      vhpQty,
+      diffQty,
+      kind,
+      docNos: [...b.docNos].sort(),
+    });
+  }
+
+  discrepancies.sort(
+    (a, b) =>
+      a.transferDate.localeCompare(b.transferDate) ||
+      a.fromStore.localeCompare(b.fromStore) ||
+      a.toStore.localeCompare(b.toStore) ||
+      a.itemCode.localeCompare(b.itemCode),
+  );
+  return discrepancies;
 }

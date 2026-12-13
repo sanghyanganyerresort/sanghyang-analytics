@@ -4,7 +4,8 @@ import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CalendarRange, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import { Bars } from "@/components/ui/bars";
-import { fmtDateShort } from "@/lib/marketing/market-intelligence-types";
+import { DateInputID } from "@/components/ui/date-input-id";
+import { formatDateID } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 
 const FIELD =
@@ -153,7 +154,7 @@ export function MarketingFilterBar({
           >
             <CalendarRange className="h-3.5 w-3.5 shrink-0 text-navy-700" aria-hidden />
             <span className="truncate">
-              Periode: {fmtDateShort(activeStartDate)} - {fmtDateShort(activeEndDate)}
+              Periode: {formatDateID(activeStartDate)} - {formatDateID(activeEndDate)}
             </span>
             {mobileOpen ? (
               <ChevronUp className="h-3.5 w-3.5 shrink-0 text-navy-600" aria-hidden />
@@ -185,22 +186,22 @@ export function MarketingFilterBar({
             Periode
           </span>
           <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
-            <input
-              type="date"
+            <DateInputID
               value={startDate}
               max={maxDate}
-              onChange={(e) => setStartDate(e.target.value)}
+              onChange={(next) => setStartDate(next)}
               aria-label="Dari tanggal"
-              className={COMPACT_FIELD}
+              wrapperClassName="min-w-0 flex-1 sm:flex-none"
+              className={`${COMPACT_FIELD} w-full sm:w-36`}
             />
             <span className="text-xs text-navy-500">s.d.</span>
-            <input
-              type="date"
+            <DateInputID
               value={endDate}
               max={maxDate}
-              onChange={(e) => setEndDate(e.target.value)}
+              onChange={(next) => setEndDate(next)}
               aria-label="Sampai tanggal"
-              className={COMPACT_FIELD}
+              wrapperClassName="min-w-0 flex-1 sm:flex-none"
+              className={`${COMPACT_FIELD} w-full sm:w-36`}
             />
           </div>
           <div className="flex w-full items-center gap-1.5 sm:w-auto">
@@ -253,23 +254,23 @@ export function MarketingFilterBar({
           <CalendarRange className="h-5 w-5 text-navy-700" aria-hidden />
           Periode
         </span>
-        <div className="flex w-full items-center gap-2 sm:w-auto [&>input]:flex-1">
-          <input
-            type="date"
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          <DateInputID
             value={startDate}
             max={maxDate}
-            onChange={(e) => setStartDate(e.target.value)}
+            onChange={(next) => setStartDate(next)}
             aria-label="Dari tanggal"
-            className={FIELD}
+            wrapperClassName="flex-1 sm:flex-none"
+            className={`${FIELD} w-full sm:w-40`}
           />
           <span className="text-base text-slate-500">s.d.</span>
-          <input
-            type="date"
+          <DateInputID
             value={endDate}
             max={maxDate}
-            onChange={(e) => setEndDate(e.target.value)}
+            onChange={(next) => setEndDate(next)}
             aria-label="Sampai tanggal"
-            className={FIELD}
+            wrapperClassName="flex-1 sm:flex-none"
+            className={`${FIELD} w-full sm:w-40`}
           />
         </div>
         <button
@@ -302,7 +303,7 @@ export function MarketingFilterBar({
           </span>
         ) : isCustomRange ? (
           <span className="inline-flex items-center rounded-full border border-navy-200 bg-cream-100 px-3 py-1 font-semibold text-navy-900">
-            Filter aktif: {fmtDateShort(activeStartDate)} – {fmtDateShort(activeEndDate)}
+            Filter aktif: {formatDateID(activeStartDate)} – {formatDateID(activeEndDate)}
           </span>
         ) : (
           <span>Periode bawaan aktif di semua tab · tekan Terapkan untuk menyaring rentang tertentu</span>

@@ -343,7 +343,15 @@ export function renderReports(reports: WeeklyReport[], preparedAt = new Date(), 
   if (!first) throw new Error("tidak ada laporan untuk dirender");
   const title = opts.title ?? `${first.title} · ${first.period.since}`;
   const range = opts.range ?? {};
-  const picker = opts.picker ?? `<form method="get" class="range"><label>Dari <input type="date" name="since" value="${esc(range.since ?? "")}" required></label><label>Sampai <input type="date" name="until" value="${esc(range.until ?? "")}"></label><button type="submit">Tampilkan</button><a href="?">Otomatis</a></form>`;
+  const isoToDmy = (v: string | undefined) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v ?? "");
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
+  };
+  const syncDmyJs =
+    "var m=/^(\\d{1,2})[\\/-](\\d{1,2})[\\/-](\\d{4})$/.exec(this.value.trim());this.previousElementSibling.value=m?(m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0')):'';";
+  const dmyField = (name: string, val: string | undefined, req: boolean) =>
+    `<input type="hidden" name="${name}" value="${esc(val ?? "")}"><input type="text" inputmode="numeric" placeholder="DD/MM/YYYY" maxlength="10" size="10" value="${esc(isoToDmy(val))}"${req ? " required" : ""} oninput="${syncDmyJs}" onchange="${syncDmyJs}">`;
+  const picker = opts.picker ?? `<form method="get" class="range"><label>Dari ${dmyField("since", range.since, true)}</label><label>Sampai ${dmyField("until", range.until, false)}</label><button type="submit">Tampilkan</button><a href="?">Otomatis</a></form>`;
   const toolbar = opts.toolbar ? `<div class="toolbar">${picker}<button type="button" onclick="window.print()">Cetak / simpan PDF</button></div>` : "";
   return `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="data:,"><style>${REPORT_CSS}</style></head><body>${toolbar}${reports.map((r) => reportBody(r, preparedAt)).join("")}</body></html>`;
 }

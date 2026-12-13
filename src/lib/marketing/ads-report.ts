@@ -391,7 +391,14 @@ export function reportPicker(
     { value: "minggu", label: "Per minggu" },
     { value: "bebas", label: "Tanggal bebas" },
   ];
-  const date = (name: string, value: string | undefined, label: string) => `<input type="date" name="${name}" value="${esc(value ?? "")}" aria-label="${esc(label)}">`;
+  const isoToDmy = (v: string | undefined) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v ?? "");
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
+  };
+  const syncDmyJs =
+    "var m=/^(\\d{1,2})[\\/-](\\d{1,2})[\\/-](\\d{4})$/.exec(this.value.trim());this.previousElementSibling.value=m?(m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0')):'';";
+  const date = (name: string, value: string | undefined, label: string) =>
+    `<input type="hidden" name="${name}" value="${esc(value ?? "")}"><input type="text" inputmode="numeric" placeholder="DD/MM/YYYY" maxlength="10" size="10" value="${esc(isoToDmy(value))}" aria-label="${esc(label)}" oninput="${syncDmyJs}" onchange="${syncDmyJs}">`;
   let fields: string;
   if (p.mode === "hari") {
     const days = dayOptions(now);

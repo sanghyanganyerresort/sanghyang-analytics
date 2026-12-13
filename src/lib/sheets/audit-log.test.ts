@@ -19,14 +19,24 @@ describe("audit-log helpers", () => {
       tone: "amber",
     });
     expect(auditActionMeta("transfer_create")).toEqual({
-      label: "Kirim Transfer",
+      label: "Outgoing",
       category: "movement",
       tone: "blue",
     });
     expect(auditActionMeta("transfer_cancel")).toEqual({
-      label: "Batal Transfer",
+      label: "Batal Outgoing",
       category: "movement",
       tone: "rose",
+    });
+    expect(auditActionMeta("wip_production")).toEqual({
+      label: "Produksi Setengah Jadi",
+      category: "movement",
+      tone: "blue",
+    });
+    expect(auditActionMeta("manual_menu_out")).toEqual({
+      label: "COGS Breakfast/Banquet",
+      category: "movement",
+      tone: "emerald",
     });
     expect(auditActionMeta("vhp_receiving_sync")).toEqual({
       label: "Receiving VHP",

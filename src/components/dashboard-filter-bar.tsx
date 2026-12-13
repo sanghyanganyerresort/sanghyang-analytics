@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CalendarRange, RotateCcw } from "lucide-react";
 import { Bars } from "@/components/ui/bars";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { dashboardFilterKey, normalizeDashboardRange, type DashboardFilterMode } from "@/lib/dashboard/filter-range";
 
 const FIELD = "h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-100";
@@ -49,21 +50,21 @@ export function DashboardFilterBar({
           <CalendarRange className="h-5 w-5 text-navy-700" />
           Periode
         </span>
-        <div className="flex w-full items-center gap-2 sm:w-auto [&>input]:flex-1">
-          <input
-            type="date"
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          <DateInputID
             value={startDate}
-            onChange={(e) => setDraft({ base: baseKey, startDate: e.target.value, endDate })}
+            onChange={(next) => setDraft({ base: baseKey, startDate: next, endDate })}
             aria-label="Dari tanggal"
-            className={FIELD}
+            wrapperClassName="flex-1 sm:flex-none"
+            className={`${FIELD} w-full sm:w-40`}
           />
           <span className="text-base text-slate-500">s.d.</span>
-          <input
-            type="date"
+          <DateInputID
             value={endDate}
-            onChange={(e) => setDraft({ base: baseKey, startDate, endDate: e.target.value })}
+            onChange={(next) => setDraft({ base: baseKey, startDate, endDate: next })}
             aria-label="Sampai tanggal"
-            className={FIELD}
+            wrapperClassName="flex-1 sm:flex-none"
+            className={`${FIELD} w-full sm:w-40`}
           />
         </div>
         <button

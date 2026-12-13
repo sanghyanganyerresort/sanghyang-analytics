@@ -4,6 +4,7 @@ import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CalendarPlus, CheckCircle2, Download, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { DataTable } from "@/components/ui/data-table";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { createDmlWebSheet } from "@/lib/actions/dml-web";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeWIB, todayISO } from "@/lib/format-date";
@@ -223,13 +224,12 @@ export function DmlSection({
         <div className="flex flex-wrap items-center gap-2.5">
           {!readOnly && webMeta?.schemaReady && (
             <form onSubmit={handleOpenDate} className="inline-flex flex-wrap items-center gap-2">
-              <input
-                type="date"
+              <DateInputID
                 required
                 value={newDate}
-                onChange={(e) => setNewDate(e.target.value)}
+                onChange={(next) => setNewDate(next)}
                 aria-label="Pilih tanggal DML baru"
-                className="min-h-12 rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                className="min-h-12 w-40 rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
               />
               <button
                 type="submit"

@@ -178,6 +178,62 @@ describe("cetak dokumen Engineering", () => {
     expect(html).toContain("WO/2026/12/0031");
   });
 
+  it("lembar cetak WO menampilkan daftar nama material yang diambil dari inventory Engineering", async () => {
+    const JOB_ID = "22222222-2222-4222-8222-222222222222";
+    runtime.detail = {
+      job: {
+        id: JOB_ID,
+        kind: "wo",
+        status: "dikerjakan",
+        number: "WO/2026/12/0045",
+        job_date: "2026-12-12",
+        due_date: "2026-12-15",
+        created_at: "2026-12-12T03:00:00Z",
+        received_at: "2026-12-12T04:00:00Z",
+        department: "ROOM",
+        department_other: null,
+        location: "Kamar 204",
+        title: "Ganti kran wastafel bocor",
+        details: null,
+        classification: "urgent",
+        requested_by: "awi",
+      },
+      events: [],
+      rabLines: [],
+      woLines: [],
+      mrs: [],
+      spk: null,
+      spks: [],
+      bapp: null,
+      stockUsage: [
+        {
+          item_code: "4454012",
+          item_name: "Kran Wastafel TOTO TX109",
+          unit: "Pcs",
+          quantity: 1,
+          movement_date: "2026-12-12",
+          created_by: "farhan",
+        },
+        {
+          item_code: "4454099",
+          item_name: "Seal Tape Onda 12mm",
+          unit: "Roll",
+          quantity: 2,
+          movement_date: "2026-12-12",
+          created_by: "farhan",
+        },
+      ],
+    } as unknown as EngJobDetail;
+
+    const tree = await PrintEngineeringDoc({ params: Promise.resolve({ doc: "wo", id: JOB_ID }), searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(tree as ReactElement);
+    expect(html).toContain("Material dari Inventory Gudang Engineering");
+    expect(html).toContain("Kran Wastafel TOTO TX109");
+    expect(html).toContain("4454012");
+    expect(html).toContain("Seal Tape Onda 12mm");
+    expect(html).toContain("12/12/2026");
+  });
+
   it("BappForm tidak menampilkan Dibayarkan ke vendor Rp 0 atau Nol Rupiah saat nilai SPK Rp 0 dan hanya ada barang hotel", () => {
     const JOB_ID = "11111111-1111-4111-8111-111111111111";
     const html = renderToStaticMarkup(

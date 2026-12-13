@@ -4,7 +4,16 @@ import { withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
 import type { DmlOutletTotal } from "./dml-parser";
-import type { StockMovementKind, StoreTransferRow } from "./hk-web-input";
+import {
+  computeOutgoingDay1To8Discrepancies,
+  isWebStockStore,
+  type OutgoingCompareRow,
+  type OutgoingDay1To8Discrepancy,
+  type StockItemSection,
+  type StockMovementKind,
+  type StoreTransferRow,
+  type WebStockStore,
+} from "./hk-web-input";
 import type { SheetSource, StockStore } from "./source";
 
 export type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
@@ -70,6 +79,8 @@ export interface HkItemRow {
   item_code: string;
   item_name: string;
   unit: string | null;
+  item_section?: StockItemSection | null;
+  wip_recipe_no?: number | null;
   stock_awal: number | null;
   total_in: number | null;
   total_transfer_in?: number | null;
@@ -234,7 +245,7 @@ function isMissing0112Schema(err: { code?: string | null; message?: string | nul
     err.code === "PGRST204" ||
     err.code === "42P01" ||
     err.code === "PGRST205" ||
-    (/total_transfer_in|total_transfer_out|movement_kind|transfer_id|counterparty_store|vhp_doc_no|vhp_delivery_note|vhp_supplier|reconciled_by_movement_id|sheet_stock_transfers/i.test(
+    (/item_section|wip_recipe_no|vhp_transfer_staging|total_transfer_in|total_transfer_out|movement_kind|transfer_id|counterparty_store|vhp_doc_no|vhp_delivery_note|vhp_supplier|reconciled_by_movement_id|sheet_stock_transfers/i.test(
       err.message ?? "",
     ) &&
       /does not exist|could not find|schema cache/i.test(err.message ?? ""))
@@ -249,20 +260,36 @@ export const getHkItems = cache(async (propertyId: string, store: StockStore = "
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
     query: async (supabase) => {
+      const wipCols =
+        "period_month, row_no, item_code, item_name, unit, item_section, wip_recipe_no, stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir, average_price, stock_value";
       const fullCols =
         "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir, average_price, stock_value";
       const legacyCols =
         "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value";
 
-      const first = await supabase
+      let activeCols = wipCols;
+      let first = await supabase
         .from("sheet_hk_items")
-        .select(fullCols, { count: "exact" })
+        .select(activeCols, { count: "exact" })
         .eq("property_id", propertyId)
         .eq("store", store)
         .order("period_month", { ascending: true })
         .order("row_no", { ascending: true, nullsFirst: false })
         .order("id", { ascending: true })
         .range(0, PAGE - 1);
+
+      if (first.error && isMissing0112Schema(first.error)) {
+        activeCols = fullCols;
+        first = await supabase
+          .from("sheet_hk_items")
+          .select(activeCols, { count: "exact" })
+          .eq("property_id", propertyId)
+          .eq("store", store)
+          .order("period_month", { ascending: true })
+          .order("row_no", { ascending: true, nullsFirst: false })
+          .order("id", { ascending: true })
+          .range(0, PAGE - 1);
+      }
 
       if (first.error) {
         if (isMissing0112Schema(first.error)) {
@@ -281,7 +308,7 @@ export const getHkItems = cache(async (propertyId: string, store: StockStore = "
         fail("Item HK", first.error.message);
       }
 
-      const all = [...((first.data ?? []) as HkItemRow[])];
+      const all = [...((first.data ?? []) as unknown as HkItemRow[])];
       const total = first.count ?? all.length;
       if (all.length < PAGE || total <= PAGE) return all;
 
@@ -289,7 +316,7 @@ export const getHkItems = cache(async (propertyId: string, store: StockStore = "
         Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
           supabase
             .from("sheet_hk_items")
-            .select(fullCols)
+            .select(activeCols)
             .eq("property_id", propertyId)
             .eq("store", store)
             .order("period_month", { ascending: true })
@@ -300,7 +327,7 @@ export const getHkItems = cache(async (propertyId: string, store: StockStore = "
       );
       for (const r of rest) {
         if (r.error) fail("Item HK", r.error.message);
-        all.push(...((r.data ?? []) as HkItemRow[]));
+        all.push(...((r.data ?? []) as unknown as HkItemRow[]));
       }
       return all;
     },
@@ -366,7 +393,7 @@ export const getHkMovements = cache(async (propertyId: string, store: StockStore
   }),
 );
 
-/** Membaca daftar transfer antar-divisi (TRANSFER OUT & In Transfer) untuk 1 divisi stok (graceful jika migrasi 0112/0117 belum terpasang). */
+/** Membaca daftar transfer antar-divisi (Outgoing & Ingoing) untuk 1 divisi stok (graceful jika migrasi 0112/0117 belum terpasang). */
 export const getStoreTransfers = cache(
   async (propertyId: string, store: StockStore, periodMonth?: string | null): Promise<StoreTransfersResult> =>
     withPropertySupabaseCache({
@@ -817,4 +844,120 @@ export const getDmlCatalogLines = cache(async (propertyId: string): Promise<DmlC
       return all;
     },
   }),
+);
+
+/**
+ * Mulai tanggal 9 tiap bulan, membandingkan Outgoing aktif tanggal 1-8 pada aplikasi terhadap data transfer VHP Cloud
+ * (`vhp_transfer_staging`) dengan paginasi penuh (tanpa terpotong batas 1.000 baris PostgREST).
+ * Pada tanggal 1-8 selalu `[]`. Bila semua transaksi tanggal 1-8 sudah cocok (termasuk data historis `vhp_sync`
+ * sebelum migrasi 0126), hasilnya `[]` sehingga lonceng tidak memunculkan peringatan palsu.
+ */
+export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
+  async (
+    propertyId: string,
+    todayIso: string,
+    allowedStores?: readonly WebStockStore[],
+  ): Promise<OutgoingDay1To8Discrepancy[]> => {
+    const todayDay = Number(todayIso.slice(8, 10));
+    if (!Number.isInteger(todayDay) || todayDay < 9) return [];
+
+    const ym = todayIso.slice(0, 7);
+    const startIso = `${ym}-01`;
+    const endIso = `${ym}-08`;
+    const allowedKey = allowedStores ? [...allowedStores].sort().join(",") : "all";
+
+    return withPropertySupabaseCache({
+      propertyId,
+      keyParts: ["sheets-outgoing-day1-8-diff-v2", ym, allowedKey],
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        const toCompareRows = (rows: unknown[] | null | undefined): OutgoingCompareRow[] => {
+          const out: OutgoingCompareRow[] = [];
+          for (const raw of rows ?? []) {
+            const r = raw as Record<string, unknown>;
+            const fromStore = String(r.from_store ?? "");
+            const toStore = String(r.to_store ?? "");
+            if (!isWebStockStore(fromStore) || !isWebStockStore(toStore)) continue;
+            const qty = Number(r.qty ?? 0);
+            if (!Number.isFinite(qty) || qty <= 0) continue;
+            out.push({
+              transfer_date: String(r.transfer_date ?? "").slice(0, 10),
+              from_store: fromStore,
+              to_store: toStore,
+              item_code: String(r.item_code ?? ""),
+              item_name: String(r.item_name ?? r.item_code ?? ""),
+              unit: r.unit ? String(r.unit) : null,
+              qty,
+              doc_no: r.doc_no ? String(r.doc_no) : null,
+            });
+          }
+          return out;
+        };
+
+        let postedRaw: Array<Record<string, unknown>> = [];
+        try {
+          postedRaw = await fetchPaged<Record<string, unknown>>("Outgoing tgl 1-8", (from, to) =>
+            supabase
+              .from("sheet_stock_transfers")
+              .select("transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, source", {
+                count: "exact",
+              })
+              .eq("property_id", propertyId)
+              .eq("status", "posted")
+              .is("reconciled_by_transfer_id", null)
+              .gte("transfer_date", startIso)
+              .lte("transfer_date", endIso)
+              .order("id", { ascending: true })
+              .range(from, to),
+          );
+        } catch {
+          return [];
+        }
+
+        let stagedRaw: Array<Record<string, unknown>> = [];
+        try {
+          stagedRaw = await fetchPaged<Record<string, unknown>>("Staging transfer VHP tgl 1-8", (from, to) =>
+            supabase
+              .from("vhp_transfer_staging")
+              .select("transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no", {
+                count: "exact",
+              })
+              .eq("property_id", propertyId)
+              .gte("transfer_date", startIso)
+              .lte("transfer_date", endIso)
+              .order("id", { ascending: true })
+              .range(from, to),
+          );
+        } catch {
+          // Tabel vhp_transfer_staging (0126) belum terpasang pada lingkungan target.
+          stagedRaw = [];
+        }
+
+        const activePosted = toCompareRows(postedRaw);
+        const stagedRows = toCompareRows(stagedRaw);
+        if (stagedRows.length > 0) {
+          return computeOutgoingDay1To8Discrepancies({
+            todayIso,
+            manualTransfers: activePosted,
+            vhpTransfers: stagedRows,
+            allowedStores: allowedStores ? new Set(allowedStores) : undefined,
+          });
+        }
+
+        // Sebelum vhp_transfer_staging terisi oleh sinkron VHP, bandingkan hanya bila ada input manual web_manual
+        // terhadap vhp_sync agar data historis vhp_sync murni tidak memicu alarm palsu.
+        const manualOnly = toCompareRows(postedRaw.filter((r) => r.source === "web_manual"));
+        const vhpPostedOnly = toCompareRows(postedRaw.filter((r) => r.source === "vhp_sync"));
+        if (manualOnly.length === 0) return [];
+
+        return computeOutgoingDay1To8Discrepancies({
+          todayIso,
+          manualTransfers: manualOnly,
+          vhpTransfers: vhpPostedOnly,
+          allowedStores: allowedStores ? new Set(allowedStores) : undefined,
+        });
+      },
+    });
+  },
 );

@@ -6,7 +6,7 @@ import { Check, ChevronDown, History, Plus } from "lucide-react";
 import { MY_WORK_ORDERS_HREF, NEW_WORK_ORDER_HREF } from "@/lib/engineering/model";
 import { todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
-import { isWebStockStore } from "@/lib/sheets/hk-web-input";
+import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   DmlCatalogRow,
   DmlLineRow,
@@ -22,6 +22,7 @@ import { CheckCogsSection } from "./check-cogs-section";
 import { DmlSection } from "./dml-section";
 import type { EngineeringJobsData } from "./engineering-jobs";
 import { HkSection } from "./hk-section";
+import { ManualMenuCogsSection } from "./manual-menu-cogs-section";
 import { MasterBarangSection } from "./master-barang-section";
 import { OutCogsSection } from "./out-cogs-section";
 import { ReceivingSummarySection } from "./receiving-summary-section";
@@ -96,7 +97,8 @@ export function SheetsDashboardTabs({
   allowDml = true,
   allowMasterCatalog = false,
   allowCheckCogs = false,
-  checkCogsStockDifferencesOnly = false,
+  allowManualMenuCogs = false,
+  allowedWebStores = [],
   canRequestWo = false,
   missingCogsCount = 0,
   allowReceivingSummary = false,
@@ -132,8 +134,10 @@ export function SheetsDashboardTabs({
   allowDml?: boolean;
   allowMasterCatalog?: boolean;
   allowCheckCogs?: boolean;
-  /** CHECK COGS shows only the "Selisih dengan VHP" list (Daily-Inventory-only accounts such as Devita). */
-  checkCogsStockDifferencesOnly?: boolean;
+  /** Fitur khusus pemakaian bahan manual untuk menu Breakfast FIT & Banquet. */
+  allowManualMenuCogs?: boolean;
+  /** Daftar gudang Daily Inventory yang boleh diakses akun ini. */
+  allowedWebStores?: readonly WebStockStore[];
   /** Every account except GM and Direksi can ask Engineering for a WO from here (owner, 11 Dec 2026). */
   canRequestWo?: boolean;
   missingCogsCount?: number;
@@ -176,6 +180,7 @@ export function SheetsDashboardTabs({
     ...(allowDml ? [{ id: "dml", label: "DML" }] : []),
     ...(allowReceivingSummary ? [{ id: "barang-masuk", label: "Barang Masuk" }] : []),
     ...(allowOutCogs ? [{ id: "out-cogs", label: "OUT Kasir & COGS" }] : []),
+    ...(allowManualMenuCogs ? [{ id: "breakfast-banquet", label: "Breakfast FIT & Banquet" }] : []),
     ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
     ...(allowCheckCogs ? [{ id: "check-cogs", label: "CHECK COGS" }] : []),
   ];
@@ -242,13 +247,18 @@ export function SheetsDashboardTabs({
   const groupPartButtons: { id: string; label: string; active: boolean; pick: () => void }[] =
     groupStores.length > 0 && store?.parts && store.parts.length > 0
       ? [
-          { id: "", label: "Semua", active: !part, pick: () => pickPart(store.id, "") },
+          ...(store.hideAllPart ? [] : [{ id: "", label: "Semua", active: !part, pick: () => pickPart(store.id, "") }]),
           ...store.parts.map((p) => ({ id: p.id, label: p.label, active: p.id === part?.id, pick: () => pickPart(store.id, p.id) })),
         ]
       : [];
 
   const isSpecialTab = (id: string) =>
-    id === "dml" || id === "master" || id === "barang-masuk" || id === "out-cogs" || id === "check-cogs";
+    id === "dml" ||
+    id === "master" ||
+    id === "barang-masuk" ||
+    id === "out-cogs" ||
+    id === "breakfast-banquet" ||
+    id === "check-cogs";
   const stockTabs = tabs.filter((t) => !isSpecialTab(t.id));
   const useDeptPanel = stockTabs.length > 4;
   const activeStockTab = stockTabs.find((t) => t.id === tab);
@@ -374,6 +384,23 @@ export function SheetsDashboardTabs({
               }`}
             >
               OUT Kasir &amp; COGS
+            </button>
+          )}
+          {allowManualMenuCogs && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeptPickerOpen(false);
+                setOverride({ base: baseTab, tab: "breakfast-banquet" });
+              }}
+              aria-pressed={tab === "breakfast-banquet"}
+              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+                tab === "breakfast-banquet"
+                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+              }`}
+            >
+              Breakfast FIT &amp; Banquet
             </button>
           )}
           {allowMasterCatalog && (
@@ -560,12 +587,17 @@ export function SheetsDashboardTabs({
           readOnly={readOnly}
           autoPostOutEnabled={autoPostOutEnabled}
         />
+      ) : tab === "breakfast-banquet" && allowManualMenuCogs ? (
+        <ManualMenuCogsSection
+          todayIso={todayIso ?? todayISO()}
+          allowedStores={allowedWebStores}
+          readOnly={readOnly}
+        />
       ) : tab === "check-cogs" && allowCheckCogs ? (
         <CheckCogsSection
           todayIso={todayIso ?? todayISO()}
           canEdit={canEdit}
           readOnly={readOnly}
-          stockDifferencesOnly={checkCogsStockDifferencesOnly}
         />
       ) : tab === "master" && allowMasterCatalog ? (
         <MasterBarangSection />

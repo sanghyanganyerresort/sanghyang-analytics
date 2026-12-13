@@ -7,6 +7,8 @@ import {
   computeVhpPosOutSourceHash,
   explodeRecipe,
   isDept3PackageHeader,
+  isManualBreakfastOrBanquetMenu,
+  isPosPackageHeader,
   isVhpPosAutoPostOutEnabled,
   mapPosOutletToDailyStore,
   posArticleKey,
@@ -780,5 +782,187 @@ describe("schema & cache tags: validasi inventory_master, pos_recipes, SHA-256 s
     expect(isVhpPosAutoPostOutEnabled("FALSE")).toBe(false);
     expect(isVhpPosAutoPostOutEnabled("off")).toBe(false);
     expect(isVhpPosAutoPostOutEnabled(" Off ")).toBe(false);
+  });
+
+  it("mendeteksi Dept 4 PAKET 6 SOJU sebagai package_header, merutekan rokok ke bistro/sg_bev, melindungi Breakfast FIT/Banquet, dan memotong WIP Dough Pizza", () => {
+    expect(
+      isPosPackageHeader({
+        deptNo: 4,
+        subgroupNo: 57,
+        recipeNo: 0,
+        unitPrice: 1_100_000,
+        itemName: "PAKET 6 SOJU",
+      }),
+    ).toBe(true);
+    expect(
+      isPosPackageHeader({
+        deptNo: 4,
+        subgroupNo: 57,
+        recipeNo: 0,
+        unitPrice: 0,
+        itemName: "PKG SOJU CHAM JOEN",
+      }),
+    ).toBe(false);
+
+    expect(
+      mapPosOutletToDailyStore({
+        deptNo: 1,
+        menuMainGroupNo: 3,
+        subgroupName: "Cigarette",
+        menuName: "SAMPOERNA MILD RED",
+        ingredientCode: "3301001",
+        ingredientMainGroupNo: 3,
+      }),
+    ).toBe("bistro");
+    expect(
+      mapPosOutletToDailyStore({
+        deptNo: 4,
+        menuMainGroupNo: 3,
+        subgroupName: "Cigarette",
+        menuName: "MARLBORO RED",
+        ingredientCode: "3301002",
+        ingredientMainGroupNo: 3,
+      }),
+    ).toBe("sg_bev");
+
+    expect(isManualBreakfastOrBanquetMenu("Breakfast FIT")).toBe(true);
+    expect(isManualBreakfastOrBanquetMenu("Breakfast FIT WD")).toBe(true);
+    expect(isManualBreakfastOrBanquetMenu("Breakfast Package FIT")).toBe(true);
+    expect(isManualBreakfastOrBanquetMenu("Banquet - Breakfast Package")).toBe(true);
+    expect(isManualBreakfastOrBanquetMenu("Banquet - Lunch Package")).toBe(true);
+    expect(isManualBreakfastOrBanquetMenu("Banquet - Welcome Drink")).toBe(true);
+    expect(isManualBreakfastOrBanquetMenu("Breakfast Kids Package")).toBe(false);
+
+    // Scoped WIP per (store, periodMonth): kitchen|2026-12-01 memotong WIP-103066 dengan selisih COGS Rp 0,
+    // sementara sg_food|2026-12-01 (yang tidak mendaftarkan WIP) & kitchen|2026-11-01 tetap memotong bahan mentah 1107009.
+    const scopedWipCatalogs = buildSampleCatalogs({
+      trackedWipByStoreMonth: new Map([["kitchen|2026-12-01", new Set([103066])]]),
+    });
+    const scopedResult = recomputePosAuditAndConsumptionFromStoredAudit(
+      [
+        {
+          saleDate: "2026-12-10",
+          deptNo: 1,
+          outletName: "d'Bistro",
+          artNo: 1430,
+          itemName: "BBQ Chicken Pizza",
+          qtySold: 2,
+          qtyCancelled: 0,
+          salesAmount: 160_000,
+          isComplimentaryOrZero: false,
+        },
+        {
+          saleDate: "2026-12-10",
+          deptNo: 4,
+          outletName: "Sunset Grill",
+          artNo: 1430,
+          itemName: "BBQ Chicken Pizza",
+          qtySold: 2,
+          qtyCancelled: 0,
+          salesAmount: 160_000,
+          isComplimentaryOrZero: false,
+        },
+        {
+          saleDate: "2026-11-28",
+          deptNo: 1,
+          outletName: "d'Bistro",
+          artNo: 1430,
+          itemName: "BBQ Chicken Pizza",
+          qtySold: 1,
+          qtyCancelled: 0,
+          salesAmount: 80_000,
+          isComplimentaryOrZero: false,
+        },
+      ],
+      {
+        ...scopedWipCatalogs,
+        posArticlesByKey: new Map([
+          ...scopedWipCatalogs.posArticlesByKey,
+          [
+            posArticleKey(1, 1430),
+            {
+              ...scopedWipCatalogs.posArticlesByKey.get(posArticleKey(4, 1430))!,
+              deptNo: 1,
+              deptName: "d'Bistro",
+            },
+          ],
+        ]),
+      },
+    );
+    const kitchenDecCodes = scopedResult.consumptionRows
+      .filter((c) => c.targetStore === "kitchen" && c.periodMonth === "2026-12-01")
+      .map((c) => c.itemCode);
+    const sgDecCodes = scopedResult.consumptionRows
+      .filter((c) => c.targetStore === "sg_food" && c.periodMonth === "2026-12-01")
+      .map((c) => c.itemCode);
+    const kitchenNovCodes = scopedResult.consumptionRows
+      .filter((c) => c.targetStore === "kitchen" && c.periodMonth === "2026-11-01")
+      .map((c) => c.itemCode);
+    expect(kitchenDecCodes).toContain("WIP-103066");
+    expect(kitchenDecCodes).not.toContain("1107009");
+    expect(sgDecCodes).not.toContain("WIP-103066");
+    expect(sgDecCodes).toContain("1107009");
+    expect(kitchenNovCodes).not.toContain("WIP-103066");
+    expect(kitchenNovCodes).toContain("1107009");
+    const kitchenDecCogs = scopedResult.consumptionRows
+      .filter((c) => c.deptNo === 1 && c.periodMonth === "2026-12-01")
+      .reduce((s, c) => s + c.totalCogs, 0);
+    const sgDecCogs = scopedResult.consumptionRows
+      .filter((c) => c.deptNo === 4 && c.periodMonth === "2026-12-01")
+      .reduce((s, c) => s + c.totalCogs, 0);
+    expect(Math.abs(kitchenDecCogs - sgDecCogs)).toBeLessThan(0.01);
+
+    const catalogs = buildSampleCatalogs({
+      trackedWipRecipeNos: new Set([103066]),
+    });
+    const pizzaWip = explodeRecipe(103072, 2, catalogs);
+    expect(pizzaWip.ingredients.map((i) => i.itemCode)).toContain("WIP-103066");
+    expect(pizzaWip.ingredients.map((i) => i.itemCode)).not.toContain("1107009");
+    const doughLine = pizzaWip.ingredients.find((i) => i.itemCode === "WIP-103066")!;
+    expect(doughLine.qtyStock).toBeCloseTo(2, 6);
+    expect(pizzaWip.totalCogs).toBeCloseTo(14116.666667, 4);
+
+    const bfCatalogs = buildSampleCatalogs({
+      posArticlesByKey: new Map([
+        ...catalogs.posArticlesByKey,
+        [
+          posArticleKey(1, 1603),
+          {
+            deptNo: 1,
+            deptName: "d'Bistro",
+            artNo: 1603,
+            itemName: "Breakfast FIT",
+            subgroupNo: 1,
+            subgroupName: "Food",
+            mainGroupNo: 1,
+            unitPrice: 120000,
+            artType: 0,
+            recipeNo: 106757,
+            stockArtNo: 0,
+            isOpenItem: false,
+            isActive: true,
+          },
+        ],
+      ]),
+    });
+    const bfAudit = recomputePosAuditAndConsumptionFromStoredAudit(
+      [
+        {
+          saleDate: "2026-12-10",
+          deptNo: 1,
+          outletName: "d'Bistro",
+          artNo: 1603,
+          itemName: "Breakfast FIT",
+          qtySold: 10,
+          qtyCancelled: 0,
+          salesAmount: 1_200_000,
+          isComplimentaryOrZero: false,
+        },
+      ],
+      bfCatalogs,
+    );
+    expect(bfAudit.auditRows).toHaveLength(1);
+    expect(bfAudit.auditRows[0].qtySold).toBe(10);
+    expect(bfAudit.consumptionRows).toHaveLength(0);
   });
 });

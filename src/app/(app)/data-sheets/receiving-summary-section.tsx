@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { ArrowRightLeft, PackageCheck, Search } from "lucide-react";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { getReceivingHistorySummaryAction } from "@/lib/actions/vhp-inventory";
 import { formatDateID } from "@/lib/format-date";
 import { storeDisplayName, type WebStockStore } from "@/lib/sheets/hk-web-input";
@@ -146,13 +147,12 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
           </div>
 
           {preset === "custom" && (
-            <input
-              type="date"
+            <DateInputID
               value={customDate}
               max={todayIso}
-              onChange={(e) => setCustomDate(e.target.value)}
+              onChange={(next) => setCustomDate(next)}
               aria-label="Pilih tanggal barang masuk"
-              className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
+              className="min-h-11 w-40 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
             />
           )}
 

@@ -41,6 +41,30 @@ export function formatDateTimeWIB(iso: string): string {
   return `${JAKARTA_DATETIME.format(new Date(iso))} WIB`;
 }
 
+const JAKARTA_DATETIME_PARTS = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Jakarta",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+/** "17/11/2026, 11.40 WIB" dalam format DD/MM/YYYY konsisten lintas lokal browser. */
+export function formatDateTimeID(iso: string): string {
+  const part = Object.fromEntries(JAKARTA_DATETIME_PARTS.formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+  const hh = part.hour === "24" ? "00" : part.hour;
+  return `${part.day}/${part.month}/${part.year}, ${hh}.${part.minute} WIB`;
+}
+
+/** "11.40 WIB" untuk penanda waktu catatan otomatis bila keterangan kosong. */
+export function formatTimeWIB(iso: string): string {
+  const part = Object.fromEntries(JAKARTA_DATETIME_PARTS.formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+  const hh = part.hour === "24" ? "00" : part.hour;
+  return `${hh}.${part.minute} WIB`;
+}
+
 const MONTHS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 
 /** Short period label for chart axes: "1–14 Nov", or "28 Okt – 3 Nov" across months. */

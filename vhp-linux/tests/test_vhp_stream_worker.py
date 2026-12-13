@@ -2282,3 +2282,89 @@ def test_worker_forwards_opening_hints_and_refetches_fresh_audit_after_operation
     assert aud_balances["3304113"]["actual_qty"] == 16.0
     assert aud_balances["3304113"]["transfer_in_qty"] == 2.0
 
+
+def test_fetch_cloud_pnl_snapshot_auto_detects_gl_close_month_and_guards_year_rollover() -> None:
+    """Deteksi otomatis tutup buku GL: Nov 2026 terbuka tetap gl_with_inv, begitu actual[10] atau htparam 597 maju langsung closed_gl; pergantian tahun aman."""
+    import sqlite3
+
+    from vhp_linux import cloud_client
+
+    conn = sqlite3.connect(":memory:")
+    fake_settings = type("S", (), {})()
+
+    def _make_coa(nov_closed: bool, dec_closed: bool = False) -> list[dict[str, Any]]:
+        def _arr(oct_v: float, nov_v: float, dec_v: float) -> list[float]:
+            vals = [0.0] * 12
+            vals[9] = oct_v
+            if nov_closed:
+                vals[10] = nov_v
+            if dec_closed:
+                vals[11] = dec_v
+            return vals
+
+        return [
+            {"fibukonto": "40011001", "bezeich": "Room Revenue", "fs-type": 7, "deptnr": 11, "actual": _arr(-250_000_000, -270_000_000, -300_000_000)},
+            {"fibukonto": "41021001", "bezeich": "F&B Food", "fs-type": 7, "deptnr": 21, "actual": _arr(-120_000_000, -140_000_000, -160_000_000)},
+            {"fibukonto": "51021001", "bezeich": "F&B COGS", "fs-type": 8, "deptnr": 21, "actual": _arr(40_000_000, 45_000_000, 50_000_000)},
+            {"fibukonto": "60111001", "bezeich": "FO Salaries", "fs-type": 9, "deptnr": 11, "actual": _arr(50_000_000, 52_000_000, 55_000_000)},
+            {"fibukonto": "70165001", "bezeich": "A&G Overhead", "fs-type": 9, "deptnr": 65, "actual": _arr(80_000_000, 82_000_000, 85_000_000)},
+        ]
+
+    def _run_case(bdate: str, htp597: str, nov_closed: bool, dec_closed: bool = False) -> dict[str, Any]:
+        coa = _make_coa(nov_closed=nov_closed, dec_closed=dec_closed)
+
+        def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for key, proc, _params in calls:
+                if proc == "read-todaybl.p":
+                    out[key] = {"to-day": bdate}
+                elif proc == "read-htparambl.p":
+                    val = htp597 if key == "htp_597" else "2026-11-30"
+                    out[key] = {"t-htparam": [{"fdate": val}]}
+                elif proc == "dump-gl-acctbl.p":
+                    out[key] = {"t-gl-acct": coa}
+                elif proc == "read-gl-jouhdrbl.p":
+                    out[key] = {
+                        "t-gl-jouhdr": [
+                            {"jnr": 101, "datum": "2026-11-30", "jtype": 3, "refno": "OUT TO GL 11/26", "bezeich": "OUT TO GL", "activeflag": 0},
+                            {"jnr": 102, "datum": "2026-11-30", "jtype": 0, "refno": "JV- INV 11/26", "bezeich": "JV- INV", "activeflag": 0},
+                        ]
+                    }
+                else:
+                    out[key] = {}
+            return out
+
+        with (
+            patch.object(cloud_client, "_require_cloud_live_prerequisites"),
+            patch.object(cloud_client, "_ensure_cloud_operator_verified"),
+            patch.object(cloud_client, "_call_cloud_readonly_batch", side_effect=fake_batch),
+        ):
+            return cloud_client.fetch_cloud_pnl_snapshot(conn, fake_settings, date_from=f"{bdate[:7]}-01", date_to=bdate)
+
+    # 1. Kondisi aktual 13 Des 2026: htparam 597 = 2026-10-31 dan actual[10] = 0 -> Nov 2026 tetap gl_with_inv, bukan closed_gl
+    res_open = _run_case("2026-12-13", "2026-10-31", nov_closed=False)
+    assert res_open["summary"]["closed_months"] == ["2026-10"]
+    assert res_open["closing_dates"]["accounting_close"] == "2026-10-31"
+    st_open = {s["period_month"]: s for s in res_open["month_statuses"]}
+    assert st_open["2026-11"]["status"] == "gl_with_inv"
+
+    # 2. Begitu akunting menyelesaikan Close Month Nov 2026 (actual[10] terisi walau htparam 597 belum bergeser),
+    #    sistem otomatis menandai 2026-11 sebagai closed_gl dan memajukan accounting_close ke 2026-11-30;
+    #    bulan berjalan Des 2026 tetap TIDAK tertandai tutup buku meski actual[11] terisi.
+    res_auto = _run_case("2026-12-13", "2026-10-31", nov_closed=True, dec_closed=True)
+    assert res_auto["summary"]["closed_months"] == ["2026-10", "2026-11"]
+    assert res_auto["closing_dates"]["accounting_close"] == "2026-11-30"
+    st_auto = {s["period_month"]: s for s in res_auto["month_statuses"]}
+    assert st_auto["2026-11"]["status"] == "closed_gl"
+    assert st_auto["2026-11"]["accounting_close_date"] == "2026-11-30"
+    assert st_auto["2026-12"]["status"] == "live_provisional"
+
+    # 3. Memasuki Januari 2027 (bdate = 2027-01-05): Des 2026 yang sudah selesai & actual[11] terisi otomatis closed_gl,
+    #    sedangkan Jan 2027 TIDAK pernah keliru memakai actual[0] milik tahun 2026.
+    res_jan27 = _run_case("2027-01-05", "2026-11-30", nov_closed=True, dec_closed=True)
+    assert res_jan27["summary"]["closed_months"] == ["2026-10", "2026-11", "2026-12"]
+    assert res_jan27["closing_dates"]["accounting_close"] == "2026-12-31"
+    assert "2027-01" not in res_jan27["summary"]["closed_months"]
+    conn.close()
+
+

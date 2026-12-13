@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { AlertCircle, Camera, CheckCircle2, Plus, Printer, Trash2, X } from "lucide-react";
+import { DateInputID } from "@/components/ui/date-input-id";
 import {
   approveEngMr,
   createEngBapp,
@@ -741,7 +742,7 @@ function MrForm({
       <div className="grid grid-cols-2 gap-2">
         <label className="block">
           <span className={FIELD_LABEL}>Tanggal</span>
-          <input type="date" value={mrDate} min={job.jobDate} max={today} onChange={(e) => setMrDate(e.target.value)} className={cn(INPUT, "mt-1")} />
+          <DateInputID value={mrDate} min={job.jobDate} max={today} onChange={(next) => setMrDate(next)} wrapperClassName="mt-1 w-full" className={INPUT} aria-label="Tanggal MR" />
         </label>
         <label className="block">
           <span className={FIELD_LABEL}>Diminta oleh</span>
@@ -1126,7 +1127,7 @@ export function BappForm({
     <div className="mt-3 space-y-3">
       <label className="block">
         <span className={FIELD_LABEL}>Tanggal selesai</span>
-        <input type="date" value={completedDate} min={minDate} max={today} onChange={(e) => setCompletedDate(e.target.value)} className={cn(INPUT, "mt-1")} />
+        <DateInputID value={completedDate} min={minDate} max={today} onChange={(next) => setCompletedDate(next)} wrapperClassName="mt-1 w-full" className={INPUT} aria-label="Tanggal selesai BAPP" />
       </label>
       <label className="block">
         <span className={FIELD_LABEL}>Pekerjaan yang selesai</span>

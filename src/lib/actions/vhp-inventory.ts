@@ -18,6 +18,7 @@ import {
   isValidIsoDate,
   isWebStockStore,
   storeDisplayName,
+  supportsSemiFinishedSection,
   validateStockPeriodNotLocked,
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
@@ -46,9 +47,13 @@ import {
 } from "@/lib/vhp-cloud/pos-audit-persist";
 import {
   computePosAuditAndConsumptionHash,
+  explodeRecipe,
   isVhpPosAutoPostOutEnabled,
   recomputePosAuditAndConsumptionFromStoredAudit,
   type StoredPosAuditSeedRow,
+  type VhpMasterItemEntry,
+  type VhpRecipeEntry,
+  type VhpRecipeLineEntry,
 } from "@/lib/vhp-cloud/recipe-cogs";
 import { normalizeVhpArticleCode } from "@/lib/vhp-cloud/transform";
 
@@ -847,6 +852,395 @@ export async function getVhpInventoryAuditAlertsAction(input: {
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Gagal membaca peringatan audit malam stok.",
+    };
+  }
+}
+
+export interface WipSubrecipeIngredient {
+  itemCode: string;
+  itemName: string;
+  unit: string | null;
+  qtyPerUnit: number;
+  content: number;
+}
+
+export interface WipSubrecipeOption {
+  recipeNo: number;
+  recipeName: string;
+  portion: number;
+  usedByCount: number;
+  ingredients: WipSubrecipeIngredient[];
+}
+
+/** Membaca daftar resep Barang Setengah Jadi (sub-resep VHP seperti Dough Pizza, Sauce, Simple Syrup) untuk departemen F&B. */
+export async function getWipSubrecipesAction(
+  store: WebStockStore,
+): Promise<{ ok: true; recipes: WipSubrecipeOption[] } | { ok: false; error: string }> {
+  const me = await currentUser();
+  if (!me?.propertyId || !me.username?.trim()) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (!isWebStockStore(store) || !supportsSemiFinishedSection(store)) {
+    return { ok: false, error: "Barang Setengah Jadi hanya tersedia untuk departemen F&B (Kitchen, d'Bistro, Sunset Grill)." };
+  }
+  if (!canAccessDataSheetStore(me.username, store)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+
+  try {
+    const subRows = await db.$queryRaw<
+      Array<{
+        recipe_no: number;
+        recipe_name: string;
+        portion: number;
+        used_by_count: number;
+      }>
+    >`
+      with used_subs as (
+        select
+          component_code::int as sub_recipe_no,
+          count(distinct recipe_no)::int as used_by_count
+        from public.vhp_recipe_lines
+        where property_id = ${me.propertyId}::uuid
+          and is_subrecipe = true
+          and component_code ~ '^[0-9]+$'
+        group by component_code::int
+      )
+      select
+        r.recipe_no,
+        r.recipe_name,
+        greatest(r.portion, 1)::int as portion,
+        coalesce(u.used_by_count, 0)::int as used_by_count
+      from public.vhp_recipes r
+      left join used_subs u on u.sub_recipe_no = r.recipe_no
+      where r.property_id = ${me.propertyId}::uuid
+        and (
+          u.used_by_count is not null
+          or r.recipe_name ~* '(dough|sauce|saus|syrup|stock|kaldu|bumbu|paste|puree|batter|adonan|garnis|base|marinade|oil|dressing|cream|broth|kimchi|pickle|acar|sambal|roti|bread|rice|nasi)'
+        )
+      order by coalesce(u.used_by_count, 0) desc, r.recipe_name asc
+      limit 150
+    `;
+
+    if (subRows.length === 0) {
+      return { ok: true, recipes: [] };
+    }
+
+    // Muat katalog resep + master bahan tanpa kolom harga rupiah agar ledakan sub-resep rekursif akurat
+    // (termasuk sub-resep bersarang & takaran bumbu mikro < 0,0001 Kg seperti BBQ Sauce / Simple Syrup).
+    const [allRecipeRows, allLineRows, allMasterRows] = await Promise.all([
+      db.$queryRaw<
+        Array<{
+          recipe_no: number;
+          recipe_name: string;
+          category_no: number;
+          portion: number;
+          raw_portion: number;
+        }>
+      >`
+        select recipe_no::int, recipe_name, category_no::int, greatest(portion, 1)::int as portion, raw_portion::int
+        from public.vhp_recipes
+        where property_id = ${me.propertyId}::uuid
+      `,
+      db.$queryRaw<
+        Array<{
+          recipe_no: number;
+          component_code: string;
+          qty: string | number;
+          is_subrecipe: boolean;
+          lost_pct: string | number;
+        }>
+      >`
+        select recipe_no::int, component_code, qty, is_subrecipe, lost_pct
+        from public.vhp_recipe_lines
+        where property_id = ${me.propertyId}::uuid
+          and qty > 0
+        order by recipe_no asc, line_no asc
+      `,
+      db.$queryRaw<
+        Array<{
+          item_code: string;
+          item_name: string;
+          main_group_no: number;
+          subgroup_no: number;
+          unit: string | null;
+          content: string | number | null;
+        }>
+      >`
+        select item_code, item_name, main_group_no::int, subgroup_no::int, unit, content
+        from public.vhp_master_items
+        where property_id = ${me.propertyId}::uuid
+      `,
+    ]);
+
+    const recipesByNo = new Map<number, VhpRecipeEntry>();
+    for (const r of allRecipeRows) {
+      recipesByNo.set(r.recipe_no, {
+        recipeNo: r.recipe_no,
+        recipeName: r.recipe_name,
+        categoryNo: r.category_no,
+        portion: r.portion,
+        rawPortion: r.raw_portion,
+        batchCostVhp: 0,
+        unitCostVhp: 0,
+      });
+    }
+    const recipeLinesByNo = new Map<number, VhpRecipeLineEntry[]>();
+    for (const ln of allLineRows) {
+      let arr = recipeLinesByNo.get(ln.recipe_no);
+      if (!arr) {
+        arr = [];
+        recipeLinesByNo.set(ln.recipe_no, arr);
+      }
+      arr.push({
+        recipeNo: ln.recipe_no,
+        componentCode: ln.component_code,
+        qty: Number(ln.qty) || 0,
+        isSubrecipe: Boolean(ln.is_subrecipe),
+        lostPct: Number(ln.lost_pct) || 0,
+      });
+    }
+    const masterItemsByCode = new Map<string, VhpMasterItemEntry>();
+    for (const m of allMasterRows) {
+      masterItemsByCode.set(m.item_code, {
+        itemCode: m.item_code,
+        itemName: m.item_name,
+        mainGroupNo: m.main_group_no,
+        subgroupNo: m.subgroup_no,
+        unit: m.unit,
+        content: Number(m.content) > 0 ? Number(m.content) : 1,
+        vkPreis: 0,
+        ekAktuell: 0,
+      });
+    }
+
+    const recipes: WipSubrecipeOption[] = subRows.map((r) => {
+      const exploded = explodeRecipe(r.recipe_no, 1, {
+        masterItemsByCode,
+        recipesByNo,
+        recipeLinesByNo,
+        trackedWipRecipeNos: undefined,
+      });
+      const ingredients: WipSubrecipeIngredient[] = exploded.ingredients
+        .filter((ing) => Number.isFinite(ing.qtyStock) && ing.qtyStock > 0)
+        .map((ing) => ({
+          itemCode: ing.itemCode,
+          itemName: ing.itemName,
+          unit: ing.unit,
+          qtyPerUnit: Math.round(ing.qtyStock * 1e8) / 1e8,
+          content: ing.content,
+        }));
+      return {
+        recipeNo: r.recipe_no,
+        recipeName: r.recipe_name,
+        portion: r.portion,
+        usedByCount: r.used_by_count,
+        ingredients,
+      };
+    });
+    return { ok: true, recipes };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal membaca daftar resep barang setengah jadi.",
+    };
+  }
+}
+
+export interface ManualMenuOutLineRecord {
+  id: string;
+  targetStore: WebStockStore;
+  itemCode: string;
+  itemName: string;
+  unit: string | null;
+  qtyPerPortion: number;
+  totalQtyOut: number;
+  note: string | null;
+}
+
+export interface ManualMenuDailySaleItem {
+  saleDate: string;
+  deptNo: number;
+  outletName: string;
+  artNo: number;
+  menuName: string;
+  qtySold: number;
+  defaultStore: WebStockStore;
+  savedLines: ManualMenuOutLineRecord[];
+}
+
+/** Membaca daftar penjualan harian menu Breakfast FIT & Banquet beserta bahan manual tersimpan (tanpa nominal rupiah). */
+export async function getManualMenuOutDailyAction(input: {
+  saleDate: string;
+}): Promise<{ ok: true; items: ManualMenuDailySaleItem[]; recentSaleDates: string[] } | { ok: false; error: string }> {
+  const me = await currentUser();
+  if (!me?.propertyId || !me.username?.trim()) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  const caps = getUserCapabilities(me.username);
+  if (!caps.canAccessDailyInventory) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  const canUseManualMenu =
+    !caps.dataSheetsOnly ||
+    canAccessDataSheetStore(me.username, "kitchen") ||
+    canAccessDataSheetStore(me.username, "bistro") ||
+    canAccessDataSheetStore(me.username, "banquet");
+  if (!canUseManualMenu) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  if (!isValidIsoDate(input.saleDate)) {
+    return { ok: false, error: "Tanggal tidak valid." };
+  }
+
+  try {
+    const [salesRows, catalogRows, recentDateRows] = await Promise.all([
+      db.$queryRaw<
+        Array<{
+          sale_date: Date | string;
+          dept_no: number;
+          outlet_name: string;
+          art_no: number;
+          item_name: string;
+          qty_sold: string | number;
+        }>
+      >`
+        select sale_date, dept_no, outlet_name, art_no, item_name, qty_sold
+        from public.vhp_pos_daily_sales_audit
+        where property_id = ${me.propertyId}::uuid
+          and sale_date = ${input.saleDate}::date
+          and qty_sold > 0
+          and (item_name ~* '\\mbreakfast\\M.*\\mfit\\M' or item_name ~* '\\mbanquet\\M')
+        order by dept_no asc, item_name asc
+      `,
+      db.$queryRaw<
+        Array<{
+          dept_no: number;
+          outlet_name: string;
+          art_no: number;
+          item_name: string;
+        }>
+      >`
+        select distinct dept_no, coalesce(dept_name, 'POS') as outlet_name, art_no, item_name
+        from public.vhp_pos_articles
+        where property_id = ${me.propertyId}::uuid
+          and is_active = true
+          and (item_name ~* '\\mbreakfast\\M.*\\mfit\\M' or item_name ~* '\\mbanquet\\M')
+        order by dept_no asc, item_name asc
+      `,
+      db.$queryRaw<Array<{ sale_date: string }>>`
+        select distinct sale_date::text as sale_date
+        from public.vhp_pos_daily_sales_audit
+        where property_id = ${me.propertyId}::uuid
+          and qty_sold > 0
+          and (item_name ~* '\\mbreakfast\\M.*\\mfit\\M' or item_name ~* '\\mbanquet\\M')
+        order by sale_date desc
+        limit 10
+      `,
+    ]);
+    const recentSaleDates = recentDateRows
+      .map((r) => String(r.sale_date).slice(0, 10))
+      .filter((d) => isValidIsoDate(d));
+
+    let savedRows: Array<{
+      id: string;
+      dept_no: number;
+      art_no: number;
+      menu_name: string;
+      qty_sold_snapshot: string | number;
+      target_store: string;
+      item_code: string;
+      item_name: string;
+      unit: string | null;
+      qty_per_portion: string | number;
+      total_qty_out: string | number;
+      note: string | null;
+    }> = [];
+    try {
+      savedRows = await db.$queryRaw`
+        select id, dept_no, art_no, menu_name, qty_sold_snapshot, target_store, item_code, item_name, unit, qty_per_portion, total_qty_out, note
+        from public.pos_manual_menu_out_lines
+        where property_id = ${me.propertyId}::uuid
+          and sale_date = ${input.saleDate}::date
+        order by created_at asc
+      `;
+    } catch {
+      // Tabel baru migrasi 0126 belum terpasang pada lingkungan target
+      savedRows = [];
+    }
+
+    const savedByKey = new Map<string, ManualMenuOutLineRecord[]>();
+    const savedMetaByKey = new Map<string, { menuName: string; qtySold: number }>();
+    for (const s of savedRows) {
+      if (!isWebStockStore(s.target_store)) continue;
+      if (!canAccessDataSheetStore(me.username, s.target_store)) continue;
+      const key = `${s.dept_no}:${s.art_no}`;
+      const list = savedByKey.get(key) ?? [];
+      list.push({
+        id: s.id,
+        targetStore: s.target_store,
+        itemCode: s.item_code,
+        itemName: s.item_name,
+        unit: s.unit,
+        qtyPerPortion: Number(s.qty_per_portion || 0),
+        totalQtyOut: Number(s.total_qty_out || 0),
+        note: s.note,
+      });
+      savedByKey.set(key, list);
+      if (!savedMetaByKey.has(key)) {
+        savedMetaByKey.set(key, { menuName: s.menu_name, qtySold: Number(s.qty_sold_snapshot || 0) });
+      }
+    }
+
+    const pickDefaultStore = (deptNo: number, menuName: string): WebStockStore => {
+      if (/welcome\s+drink/i.test(menuName)) {
+        if (canAccessDataSheetStore(me.username, "bistro")) return "bistro";
+      }
+      if (canAccessDataSheetStore(me.username, "kitchen")) return "kitchen";
+      if (deptNo === 11 && canAccessDataSheetStore(me.username, "banquet")) return "banquet";
+      if (canAccessDataSheetStore(me.username, "bistro")) return "bistro";
+      return "kitchen";
+    };
+
+    const merged = new Map<string, ManualMenuDailySaleItem>();
+    for (const r of salesRows) {
+      const key = `${r.dept_no}:${r.art_no}`;
+      merged.set(key, {
+        saleDate: input.saleDate,
+        deptNo: r.dept_no,
+        outletName: r.outlet_name,
+        artNo: r.art_no,
+        menuName: r.item_name,
+        qtySold: Number(r.qty_sold || 0),
+        defaultStore: pickDefaultStore(r.dept_no, r.item_name),
+        savedLines: savedByKey.get(key) ?? [],
+      });
+    }
+    for (const [key, lines] of savedByKey.entries()) {
+      if (merged.has(key)) continue;
+      const [deptStr, artStr] = key.split(":");
+      const meta = savedMetaByKey.get(key);
+      const deptNo = Number(deptStr);
+      const artNo = Number(artStr);
+      const cat = catalogRows.find((c) => c.dept_no === deptNo && c.art_no === artNo);
+      const menuName = meta?.menuName ?? cat?.item_name ?? `Menu #${artNo}`;
+      merged.set(key, {
+        saleDate: input.saleDate,
+        deptNo,
+        outletName: cat?.outlet_name ?? (deptNo === 11 ? "Banquet" : "d'Bistro"),
+        artNo,
+        menuName,
+        qtySold: meta?.qtySold ?? 0,
+        defaultStore: pickDefaultStore(deptNo, menuName),
+        savedLines: lines,
+      });
+    }
+
+    return { ok: true, items: [...merged.values()], recentSaleDates };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal membaca data menu Breakfast FIT & Banquet.",
     };
   }
 }

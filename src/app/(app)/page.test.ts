@@ -121,6 +121,7 @@ vi.mock("@/lib/dashboard/executive-pnl-query", () => ({
 }));
 
 import DashboardPage from "./page";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { DashboardFilterBar } from "@/components/dashboard-filter-bar";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { ExecutivePnlDashboard } from "@/components/dashboard/executive-pnl-dashboard";
@@ -206,21 +207,21 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
 
     // Start in custom range
     let tree = renderBar({ activeMode: "range", activeStartDate: "2026-11-10", activeEndDate: "2026-11-15" });
-    let [startInput, endInput] = findElements(tree, (el) => el.type === "input");
+    let [startInput, endInput] = findElements(tree, (el) => el.type === DateInputID);
     expect(startInput.props.value).toBe("2026-11-10");
     expect(endInput.props.value).toBe("2026-11-15");
 
     // Simulate Reset updating active props without remounting
     tree = renderBar({ activeMode: "day", activeStartDate: "2026-11-01", activeEndDate: "2026-11-25" });
-    [startInput, endInput] = findElements(tree, (el) => el.type === "input");
+    [startInput, endInput] = findElements(tree, (el) => el.type === DateInputID);
     expect(startInput.props.value).toBe("2026-11-01");
     expect(endInput.props.value).toBe("2026-11-25");
 
     // Enter reversed range and submit
-    (startInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "2026-11-20" } });
+    (startInput.props.onChange as (nextIso: string) => void)("2026-11-20");
     tree = renderBar({ activeMode: "day", activeStartDate: "2026-11-01", activeEndDate: "2026-11-25" });
-    [startInput, endInput] = findElements(tree, (el) => el.type === "input");
-    (endInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "2026-11-10" } });
+    [startInput, endInput] = findElements(tree, (el) => el.type === DateInputID);
+    (endInput.props.onChange as (nextIso: string) => void)("2026-11-10");
     tree = renderBar({ activeMode: "day", activeStartDate: "2026-11-01", activeEndDate: "2026-11-25" });
 
     const [form] = findElements(tree, (el) => el.type === "form");
@@ -228,7 +229,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     expect(hookState.pushed.at(-1)).toBe("/?mode=range&startDate=2026-11-10&endDate=2026-11-20");
 
     tree = renderBar({ activeMode: "day", activeStartDate: "2026-11-01", activeEndDate: "2026-11-25" });
-    [startInput, endInput] = findElements(tree, (el) => el.type === "input");
+    [startInput, endInput] = findElements(tree, (el) => el.type === DateInputID);
     expect(startInput.props.value).toBe("2026-11-10");
     expect(endInput.props.value).toBe("2026-11-20");
   });

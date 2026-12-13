@@ -6,7 +6,13 @@ import { ChevronDown, ChevronRight, Download, Search, ShieldCheck } from "lucide
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeWIB } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
-import { buildHkMonthlyCsv, storeDisplayName, type StoreTransferRow, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import {
+  buildHkMonthlyCsv,
+  storeDisplayName,
+  supportsManualInColumn,
+  type StoreTransferRow,
+  type WebStockStore,
+} from "@/lib/sheets/hk-web-input";
 import type {
   HkItemRow,
   HkMovementRow,
@@ -219,12 +225,12 @@ export function HkSection({
           readOnly={readOnly}
         />
       )}
-      {activeView === "hk" && <Summary totals={totals} items={items} usage={usage} />}
+      {activeView === "hk" && <Summary store={store} partId={partId} totals={totals} items={items} usage={usage} />}
       {activeView === "pemakaian" && (
         <Usage key={partId ?? "all"} store={store} usage={usage} transfers={transfers} splitNote={splitNote} />
       )}
       {activeView === "stock" && (
-        <Stock items={items} monthLabel={monthLabel} short={short} />
+        <Stock store={store} partId={partId} items={items} monthLabel={monthLabel} short={short} />
       )}
       <AuditLogModal
         open={showAuditModal}
@@ -239,14 +245,19 @@ export function HkSection({
 }
 
 function Summary({
+  store,
+  partId,
   totals,
   items,
   usage,
 }: {
+  store: WebStockStore;
+  partId?: string;
   totals: Record<"awal" | "masuk" | "ingoing" | "keluar" | "outgoing" | "akhir", number>;
   items: HkItemRow[];
   usage: LocationUsageGroup[];
 }) {
+  const showInCard = supportsManualInColumn(store) || partId === "semi_finished";
   const topItems = [...items]
     .filter((i) => (i.total_out ?? 0) > 0)
     .map((i) => ({
@@ -258,17 +269,20 @@ function Summary({
     }))
     .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || (b.total_out ?? 0) - (a.total_out ?? 0))
     .slice(0, 5);
+  const cards = [
+    { label: "Stok Awal", value: totals.awal, tone: "text-slate-900" },
+    ...(showInCard
+      ? [{ label: partId === "semi_finished" ? "Produksi (WIP)" : "Masuk (IN)", value: totals.masuk, tone: "text-emerald-800" }]
+      : []),
+    { label: "Terima Transfer (Ingoing)", value: totals.ingoing, tone: "text-sky-800" },
+    { label: "Keluar (OUT)", value: totals.keluar, tone: "text-rose-800" },
+    { label: "Outgoing", value: totals.outgoing, tone: "text-amber-800" },
+    { label: "Stok Akhir", value: totals.akhir, tone: "text-blue-800" },
+  ];
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        {[
-          { label: "Stok Awal", value: totals.awal, tone: "text-slate-900" },
-          { label: "Masuk (IN)", value: totals.masuk, tone: "text-emerald-800" },
-          { label: "Terima Transfer (Ingoing)", value: totals.ingoing, tone: "text-sky-800" },
-          { label: "Keluar (OUT)", value: totals.keluar, tone: "text-rose-800" },
-          { label: "Kirim Transfer (TRANSFER OUT)", value: totals.outgoing, tone: "text-amber-800" },
-          { label: "Stok Akhir", value: totals.akhir, tone: "text-blue-800" },
-        ].map((t) => (
+      <div className={`grid gap-3 sm:grid-cols-2 lg:grid-cols-3 ${showInCard ? "xl:grid-cols-6" : "xl:grid-cols-5"}`}>
+        {cards.map((t) => (
           <div
             key={t.label}
             className="rounded-xl border border-slate-200 bg-white p-4">
@@ -442,11 +456,11 @@ function Usage({
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex items-baseline justify-between gap-2">
-            <h3 className="text-lg font-bold text-slate-900">Kirim Transfer (TRANSFER OUT)</h3>
+            <h3 className="text-lg font-bold text-slate-900">Outgoing</h3>
             <span className="text-sm font-semibold text-amber-800">{outgoingTransfers.length} transaksi</span>
           </div>
           {outgoingTransfers.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-500">Belum ada kirim transfer pada bulan ini.</p>
+            <p className="mt-3 text-sm text-slate-500">Belum ada Outgoing pada bulan ini.</p>
           ) : (
             <div className="mt-3 overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -543,14 +557,19 @@ function Usage({
 }
 
 function Stock({
+  store,
+  partId,
   items,
   monthLabel,
   short,
 }: {
+  store: WebStockStore;
+  partId?: string;
   items: HkItemRow[];
   monthLabel: string;
   short: string;
 }) {
+  const showInCol = supportsManualInColumn(store) || partId === "semi_finished";
   const [search, setSearch] = useState("");
   const rows = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -626,15 +645,17 @@ function Stock({
             sort: (i) => i.stock_awal,
             render: (i) => qty(i.stock_awal),
           },
-          {
-            key: "in",
-            header: "Masuk",
-            align: "right",
-            sort: (i) => i.total_in,
-            render: (i) => (
-              <span className="text-emerald-800">{qty(i.total_in)}</span>
-            ),
-          },
+          ...(showInCol
+            ? [
+                {
+                  key: "in",
+                  header: partId === "semi_finished" ? "Produksi" : "Masuk",
+                  align: "right" as const,
+                  sort: (i: HkItemRow) => i.total_in,
+                  render: (i: HkItemRow) => <span className="text-emerald-800">{qty(i.total_in)}</span>,
+                },
+              ]
+            : []),
           {
             key: "ingoing",
             header: "Ingoing",
@@ -655,7 +676,7 @@ function Stock({
           },
           {
             key: "outgoing",
-            header: "TRANSFER OUT",
+            header: "Outgoing",
             align: "right",
             sort: (i) => i.total_transfer_out ?? 0,
             render: (i) => (

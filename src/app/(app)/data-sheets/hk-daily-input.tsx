@@ -34,20 +34,26 @@ import {
   pullStoreSheetAndRefreshOpening,
   reconcileManualInWithVhp,
   recordHkDailyMovements,
+  recordWipProductionAction,
+  registerWipItemAction,
   saveHkWebItem,
   updateHkMovement,
   updateOrCancelWebStockTransfer,
 } from "@/lib/actions/hk-stock";
 import {
   addItemFromVhpMasterAction,
+  getWipSubrecipesAction,
   reconcileManualOutWithVhpAction,
   reconcileManualTransferWithVhpAction,
   searchVhpMasterItemsAction,
+  type WipSubrecipeOption,
 } from "@/lib/actions/vhp-inventory";
 import type { VhpMasterItemRow } from "@/lib/sheets/vhp-master-queries";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { formatDateID } from "@/lib/format-date";
 import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
+  buildItemAutoNotesForDate,
   computeItemPreviewStock,
   computeStockPeriodWindow,
   findVhpInDuplicateCandidates,
@@ -57,16 +63,19 @@ import {
   getStoreLocations,
   getTransferDestinations,
   isOutletWebStore,
+  isWebStockStore,
   paginateItems,
   parseLocationsSelection,
   previousMonthEndLabel,
   shiftDateWithinMonth,
   sortHkItemsForInput,
-  STOCK_BACKDATE_GRACE_DAYS,
   stockDayView,
   storeDisplayName,
   suggestNextWebMonth,
+  supportsManualInColumn,
+  supportsSemiFinishedSection,
   validateDailyMovementDateWindow,
+  type AutoNoteMovementInput,
   type DailyMovementDraft,
   type StoreTransferRow,
   type WebStockStore,
@@ -119,6 +128,20 @@ const MORE_ITEM_CLASS =
 function fmtQty(n: number | null | undefined): string {
   if (n === null || n === undefined) return "0";
   return n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
+}
+
+function fmtPreciseQty(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n) || n === 0) return "0";
+  const maxFrac = Math.abs(n) < 0.001 ? 8 : 6;
+  return n.toLocaleString("id-ID", { maximumFractionDigits: maxFrac });
+}
+
+function formatScaledWipQty(qtyPerUnit: number, mult: number): string {
+  if (!Number.isFinite(qtyPerUnit) || !Number.isFinite(mult) || mult <= 0 || qtyPerUnit <= 0) return "0";
+  const raw = qtyPerUnit * mult;
+  const decimals = raw < 0.001 ? 8 : 6;
+  const fixed = raw.toFixed(decimals).replace(/\.?0+$/, "");
+  return fixed || "0";
 }
 
 type RowPopupKind = "in" | "in_transfer" | "out" | "outgoing";
@@ -234,6 +257,31 @@ export function HkDailyInput({
   const storeLocations = useMemo(() => getStoreLocations(store), [store]);
   const transferDestinations = useMemo(() => getTransferDestinations(store), [store]);
   const isOutlet = isOutletWebStore(store);
+  const showInColumn = supportsManualInColumn(store);
+  const isSemiFinishedPart = partId === "semi_finished" && supportsSemiFinishedSection(store);
+
+  // Modal produksi & opname awal Barang Setengah Jadi (khusus departemen F&B Food & Beverage)
+  const [wipModal, setWipModal] = useState<{
+    mode: "produce" | "opname";
+    recipeNo: number | null;
+    itemName: string;
+    unit: string;
+    qty: string;
+    note: string;
+    ingredients: Array<{
+      itemCode: string;
+      itemName: string;
+      unit: string | null;
+      qtyPerUnit: number;
+      qtyOut: string;
+    }>;
+  } | null>(null);
+  const [wipCatalog, setWipCatalog] = useState<WipSubrecipeOption[]>([]);
+  const [wipCatalogLoaded, setWipCatalogLoaded] = useState<boolean>(false);
+  const [wipCatalogLoading, setWipCatalogLoading] = useState<boolean>(false);
+  const [wipCatalogError, setWipCatalogError] = useState<string | null>(null);
+  const [wipSearch, setWipSearch] = useState<string>("");
+  const [wipModalError, setWipModalError] = useState<string | null>(null);
 
   // Popup per baris tabel saat mengklik sel IN, In Transfer, OUT, atau Outgoing
   const [rowPopup, setRowPopup] = useState<{ kind: RowPopupKind; itemCode: string } | null>(null);
@@ -269,7 +317,6 @@ export function HkDailyInput({
   );
   const isPeriodLocked = Boolean(isWebMonth && periodWindow?.periodLocked);
   const isFutureMonth = Boolean(isWebMonth && periodWindow?.isFutureMonth);
-  const inEndOfPeriodGrace = Boolean(isWebMonth && periodWindow?.inEndOfPeriodGrace);
   const canModifyRecords = !readOnly && canEdit && isWebMonth && !isPeriodLocked && !isFutureMonth;
   const firstWebMonth = useMemo(() => {
     const openMonth = months.find((m) => {
@@ -345,7 +392,7 @@ export function HkDailyInput({
   const itemByCode = useMemo(() => new Map(items.map((i) => [i.item_code, i])), [items]);
   const activeMultiLocCode = multiLocCode && itemByCode.has(multiLocCode) ? multiLocCode : null;
   const anyModalOpen = Boolean(
-    itemEditor || showHistoryModal || showAuditModal || activeMultiLocCode || rowPopup || isFullscreen,
+    itemEditor || wipModal || showHistoryModal || showAuditModal || activeMultiLocCode || rowPopup || isFullscreen,
   );
 
   useEffect(() => {
@@ -381,6 +428,7 @@ export function HkDailyInput({
           return;
         }
         if (showAuditModal) setShowAuditModal(false);
+        else if (wipModal) setWipModal(null);
         else if (itemEditor) setItemEditor(null);
         else if (showHistoryModal) setShowHistoryModal(false);
         else if (activeMultiLocCode) setMultiLocCode(null);
@@ -393,9 +441,9 @@ export function HkDailyInput({
       if (isFullscreen) document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [anyModalOpen, isFullscreen, itemEditor, showHistoryModal, showAuditModal, activeMultiLocCode, rowPopup]);
+  }, [anyModalOpen, isFullscreen, itemEditor, wipModal, showHistoryModal, showAuditModal, activeMultiLocCode, rowPopup]);
 
-  // Tanggal lama di bulan ini boleh dibuka untuk dilihat; pengisian tetap dibatasi backdate 3 hari.
+  // Pengisian backdate terbuka penuh di bulan berjalan maupun bulan lalu tanpa batas 3 hari.
   const dayView = periodWindow
     ? stockDayView(periodWindow, movementDate)
     : { viewMinDate: bounds.min, viewMaxDate: bounds.max, canInput: false };
@@ -403,7 +451,13 @@ export function HkDailyInput({
   const prevDate = shiftDateWithinMonth(movementDate, -1, dayView.viewMinDate, dayView.viewMaxDate);
   const nextDate = shiftDateWithinMonth(movementDate, 1, dayView.viewMinDate, dayView.viewMaxDate);
 
-  const orderedItems = useMemo(() => sortHkItemsForInput(items), [items]);
+  const sectionItems = useMemo(() => {
+    if (isSemiFinishedPart) {
+      return items.filter((i) => i.item_section === "semi_finished");
+    }
+    return items.filter((i) => (i.item_section ?? "standard") !== "semi_finished");
+  }, [items, isSemiFinishedPart]);
+  const orderedItems = useMemo(() => sortHkItemsForInput(sectionItems), [sectionItems]);
   const otherPartDraftCount = useMemo(
     () => Object.entries(drafts).filter(([code, d]) => !itemByCode.has(code) && hasDraftInput(d)).length,
     [drafts, itemByCode],
@@ -648,6 +702,62 @@ export function HkDailyInput({
     return map;
   }, [vhpInMovementsAll, manualInMovementsAll, movementDate]);
 
+  const dayWipInByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of movements) {
+      if (m.movement_date !== movementDate || m.movement_kind !== "wip_in" || m.reconciled_by_movement_id) continue;
+      map.set(m.item_code, (map.get(m.item_code) ?? 0) + (m.qty_in ?? 0));
+    }
+    return map;
+  }, [movements, movementDate]);
+
+  const autoNotesByCode = useMemo(() => {
+    const list: AutoNoteMovementInput[] = [];
+    const seenTransferIds = new Set<string>();
+    for (const m of movements) {
+      if (m.transfer_id) seenTransferIds.add(m.transfer_id);
+      const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
+      list.push({
+        item_code: m.item_code,
+        movement_date: m.movement_date,
+        movement_kind: m.movement_kind,
+        qty_in: m.qty_in,
+        qty_out: m.qty_out,
+        location: m.location,
+        note: meta?.note ?? null,
+        counterparty_store:
+          m.counterparty_store && isWebStockStore(m.counterparty_store) ? m.counterparty_store : null,
+        created_at: meta?.created_at ?? null,
+        reconciled_by_movement_id: m.reconciled_by_movement_id ?? null,
+      });
+    }
+    for (const tr of transfers) {
+      if (tr.status !== "posted" || tr.reconciled_by_transfer_id || seenTransferIds.has(tr.id)) continue;
+      if (tr.from_store === store) {
+        list.push({
+          item_code: tr.item_code,
+          movement_date: tr.transfer_date,
+          movement_kind: "transfer_out",
+          qty_out: tr.qty,
+          counterparty_store: tr.to_store,
+          note: tr.note,
+          created_at: tr.created_at,
+        });
+      } else if (tr.to_store === store) {
+        list.push({
+          item_code: tr.item_code,
+          movement_date: tr.transfer_date,
+          movement_kind: "transfer_in",
+          qty_in: tr.qty,
+          counterparty_store: tr.from_store,
+          note: tr.note,
+          created_at: tr.created_at,
+        });
+      }
+    }
+    return buildItemAutoNotesForDate(list, movementDate);
+  }, [movements, transfers, store, movementDate, webMeta.movementNotes]);
+
   const dayInTransferByCode = useMemo(() => {
     const map = new Map<string, number>();
     for (const tr of ingoingTransfersToday) {
@@ -668,6 +778,7 @@ export function HkDailyInput({
 
   function openRowPopup(kind: RowPopupKind, itemCode: string) {
     if (readOnly) return;
+    if (kind === "in" && !showInColumn) return;
     setRowPopup({ kind, itemCode });
     setPopupAllMonth(false);
     setFeedback(null);
@@ -682,6 +793,175 @@ export function HkDailyInput({
       setManualInQty("");
       setManualInNote("");
     }
+  }
+
+  function buildScaledWipIngredients(opt: WipSubrecipeOption, qtyVal: number) {
+    const mult = Number.isFinite(qtyVal) && qtyVal > 0 ? qtyVal : 1;
+    return opt.ingredients.map((ing) => ({
+      itemCode: ing.itemCode,
+      itemName: ing.itemName,
+      unit: ing.unit,
+      qtyPerUnit: ing.qtyPerUnit,
+      qtyOut: formatScaledWipQty(ing.qtyPerUnit, mult),
+    }));
+  }
+
+  async function ensureWipCatalogLoaded(): Promise<WipSubrecipeOption[]> {
+    if (wipCatalogLoaded) return wipCatalog;
+    setWipCatalogLoading(true);
+    setWipCatalogError(null);
+    try {
+      const res = await getWipSubrecipesAction(store);
+      if (!res.ok) {
+        setWipCatalogError(res.error);
+        return [];
+      }
+      setWipCatalog(res.recipes);
+      setWipCatalogLoaded(true);
+      return res.recipes;
+    } finally {
+      setWipCatalogLoading(false);
+    }
+  }
+
+  function openWipModal(mode: "produce" | "opname", presetRecipeNo?: number | null) {
+    if (readOnly || !isSemiFinishedPart) return;
+    setWipModalError(null);
+    setWipSearch("");
+    const existing = presetRecipeNo ? wipCatalog.find((r) => r.recipeNo === presetRecipeNo) : null;
+    const defaultQty = mode === "produce" ? "1" : "0";
+    setWipModal({
+      mode,
+      recipeNo: existing?.recipeNo ?? presetRecipeNo ?? null,
+      itemName: existing?.recipeName ?? "",
+      unit: "Porsi",
+      qty: defaultQty,
+      note: "",
+      ingredients: existing ? buildScaledWipIngredients(existing, Number(defaultQty)) : [],
+    });
+    void ensureWipCatalogLoaded().then((recipes) => {
+      if (!presetRecipeNo) return;
+      const found = recipes.find((r) => r.recipeNo === presetRecipeNo);
+      if (!found) return;
+      setWipModal((prev) =>
+        prev && prev.recipeNo === presetRecipeNo
+          ? {
+              ...prev,
+              itemName: found.recipeName,
+              ingredients: buildScaledWipIngredients(found, Number(prev.qty || 1)),
+            }
+          : prev,
+      );
+    });
+  }
+
+  function handleSelectWipRecipe(recipeNoStr: string) {
+    const num = Number(recipeNoStr);
+    const opt = wipCatalog.find((r) => r.recipeNo === num) ?? null;
+    setWipModal((prev) => {
+      if (!prev) return prev;
+      if (!opt) {
+        return { ...prev, recipeNo: null, itemName: "", ingredients: [] };
+      }
+      const q = Number(prev.qty || 1);
+      return {
+        ...prev,
+        recipeNo: opt.recipeNo,
+        itemName: opt.recipeName,
+        ingredients: buildScaledWipIngredients(opt, q),
+      };
+    });
+  }
+
+  function handleChangeWipQty(nextQty: string) {
+    const q = Number(nextQty);
+    setWipModal((prev) => {
+      if (!prev) return prev;
+      const mult = Number.isFinite(q) && q > 0 ? q : 0;
+      return {
+        ...prev,
+        qty: nextQty,
+        ingredients:
+          prev.mode === "produce"
+            ? prev.ingredients.map((ing) => ({
+                ...ing,
+                qtyOut: mult > 0 ? formatScaledWipQty(ing.qtyPerUnit, mult) : "0",
+              }))
+            : prev.ingredients,
+      };
+    });
+  }
+
+  function handleSubmitWipModal(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (readOnly || !wipModal || !activeMonth) return;
+    setWipModalError(null);
+    if (!wipModal.recipeNo) {
+      setWipModalError("Pilih barang setengah jadi dari daftar resep VHP terlebih dahulu.");
+      return;
+    }
+    const qtyNum = Number(wipModal.qty);
+    if (wipModal.mode === "opname") {
+      if (!Number.isFinite(qtyNum) || qtyNum < 0) {
+        setWipModalError("Stok awal tidak boleh negatif.");
+        return;
+      }
+      startTransition(async () => {
+        const res = await registerWipItemAction({
+          store,
+          periodMonth: activeMonth,
+          recipeNo: wipModal.recipeNo!,
+          itemName: wipModal.itemName.trim(),
+          unit: wipModal.unit.trim() || "Porsi",
+          stockAwal: qtyNum,
+          changeNote: wipModal.note.trim() || null,
+        });
+        if (res.ok) {
+          setFeedback({ ok: res.message });
+          setWipModal(null);
+          router.refresh();
+        } else {
+          setWipModalError(res.error);
+        }
+      });
+      return;
+    }
+
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setWipModalError("Jumlah produksi harus lebih dari 0.");
+      return;
+    }
+    const parsedIngs = wipModal.ingredients
+      .map((ing) => ({
+        itemCode: ing.itemCode,
+        itemName: ing.itemName,
+        unit: ing.unit,
+        qtyOut: Number(ing.qtyOut),
+      }))
+      .filter((ing) => Number.isFinite(ing.qtyOut) && ing.qtyOut > 0);
+    if (parsedIngs.length === 0) {
+      setWipModalError("Minimal 1 bahan baku penyusun harus memiliki jumlah keluar lebih dari 0.");
+      return;
+    }
+    startTransition(async () => {
+      const res = await recordWipProductionAction({
+        store,
+        movementDate,
+        recipeNo: wipModal.recipeNo!,
+        itemName: wipModal.itemName.trim(),
+        unit: wipModal.unit.trim() || "Porsi",
+        qtyProduced: qtyNum,
+        ingredients: parsedIngs,
+        note: wipModal.note.trim() || null,
+      });
+      if (res.ok) {
+        setFeedback({ ok: res.message });
+        setWipModal(null);
+        router.refresh();
+      } else {
+        setWipModalError(res.error);
+      }
+    });
   }
 
   function goToPage(nextPage: number) {
@@ -859,12 +1139,6 @@ export function HkDailyInput({
     if (isFutureMonth) {
       setFeedback({
         error: `Periode ${activeMonth ? monthNameId(activeMonth) : "masa depan"} belum memasuki bulan berjalan sehingga belum dapat diisi.`,
-      });
-      return;
-    }
-    if (isPeriodLocked && periodWindow) {
-      setFeedback({
-        error: `Periode ${activeMonth ? monthNameId(activeMonth) : "ini"} sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir pada ${formatDateID(periodWindow.graceDeadline)}.`,
       });
       return;
     }
@@ -1453,53 +1727,6 @@ export function HkDailyInput({
             </div>
           </div>
         </div>
-      ) : isPeriodLocked && periodWindow ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-6">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <Lock className="mt-1 h-6 w-6 shrink-0 text-slate-600" aria-hidden />
-              <div>
-                <h3 className="text-xl font-bold text-slate-900">
-                  {activeMonth ? `${monthNameId(activeMonth)} sudah terkunci (tutup periode)` : "Periode terkunci"}
-                </h3>
-                <p className="mt-1 text-base text-slate-600">
-                  {`Masa tenggang backdate ${STOCK_BACKDATE_GRACE_DAYS} hari untuk ${activeMonth ? monthNameId(activeMonth) : "periode ini"} berakhir pada ${formatDateID(periodWindow.graceDeadline)}. Catatan masuk/keluar, penambahan barang, dan koreksi periode ini dikunci agar stok akhir tutup buku tetap utuh.`}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setHistoryScope("month");
-                  setHistoryModalError(null);
-                  setShowHistoryModal(true);
-                }}
-                className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
-              >
-                <History className="h-5 w-5 text-navy-700" aria-hidden />
-                {`Riwayat (${movements.length})`}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowAuditModal(true)}
-                className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-100"
-              >
-                <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
-                {`Log Permanen (${auditCount})`}
-              </button>
-              {firstWebMonth && firstWebMonth !== activeMonth && (
-                <button
-                  type="button"
-                  onClick={() => router.push(`/data-sheets?tab=${activeTab}${partQuery}&hk=${firstWebMonth}`, { scroll: false })}
-                  className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2.5 text-base font-bold text-white hover:bg-navy-900"
-                >
-                  Pindah ke {monthNameId(firstWebMonth)}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
       ) : (
         <div
           className={
@@ -1535,7 +1762,29 @@ export function HkDailyInput({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {!readOnly && (
+                  {!readOnly && isSemiFinishedPart && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={pending || !webMeta.schemaReady || !dayCanInput}
+                        onClick={() => openWipModal("produce")}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-4 py-2 text-sm font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                      >
+                        <Plus className="h-4 w-4" aria-hidden />
+                        Catat Produksi Setengah Jadi
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pending || !webMeta.schemaReady}
+                        onClick={() => openWipModal("opname")}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-emerald-700 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+                      >
+                        <Package className="h-4 w-4" aria-hidden />
+                        Opname Awal Setengah Jadi
+                      </button>
+                    </>
+                  )}
+                  {!readOnly && !isSemiFinishedPart && (
                     <button
                       type="button"
                       disabled={pending || !webMeta.schemaReady}
@@ -1649,18 +1898,6 @@ export function HkDailyInput({
                 </div>
               )}
 
-              {!readOnly && inEndOfPeriodGrace && periodWindow && periodWindow.inputMinDate && periodWindow.inputMaxDate && (
-                <div
-                  role="status"
-                  className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950"
-                >
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden />
-                  <span>
-                    {`Masa Tenggang ${STOCK_BACKDATE_GRACE_DAYS} Hari: ${activeMonth ? monthNameId(activeMonth) : "bulan ini"} masih terbuka untuk backdate ${formatDateID(periodWindow.inputMinDate)} s.d. ${formatDateID(periodWindow.inputMaxDate)}, lalu terkunci otomatis mulai ${formatDateID(periodWindow.locksOn)}.`}
-                  </span>
-                </div>
-              )}
-
               {!readOnly && isWebMonth && !dayCanInput && (
                 <div
                   role="status"
@@ -1669,13 +1906,13 @@ export function HkDailyInput({
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-slate-600" aria-hidden />
                   <span>
                     {periodWindow?.inputMinDate && periodWindow?.inputMaxDate
-                      ? `Tanggal ${formatDateID(movementDate)} hanya bisa dilihat. Pengisian hanya untuk ${formatDateID(periodWindow.inputMinDate)} sampai ${formatDateID(periodWindow.inputMaxDate)}.`
+                      ? `Tanggal ${formatDateID(movementDate)} hanya bisa dilihat. Pengisian terbuka untuk ${formatDateID(periodWindow.inputMinDate)} sampai ${formatDateID(periodWindow.inputMaxDate)}.`
                       : `Tanggal ${formatDateID(movementDate)} hanya bisa dilihat.`}
                   </span>
                 </div>
               )}
 
-              {!readOnly && duplicateWarningCount > 0 && (
+              {showInColumn && !readOnly && duplicateWarningCount > 0 && (
                 <div
                   role="alert"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-950"
@@ -1703,7 +1940,7 @@ export function HkDailyInput({
                 >
                   <span className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden />
-                    {`Ada ${transferDuplicateWarningCount} catatan TRANSFER OUT manual yang mirip dengan Transfer VHP. Klik angka TRANSFER OUT pada barang bertanda kuning untuk mencocokkan.`}
+                    {`Ada ${transferDuplicateWarningCount} catatan Outgoing manual yang mirip dengan Transfer VHP. Klik angka Outgoing pada barang bertanda kuning untuk mencocokkan.`}
                   </span>
                   {Array.from(transferDuplicateItemCodes)[0] && (
                     <button
@@ -1711,7 +1948,7 @@ export function HkDailyInput({
                       onClick={() => openRowPopup("outgoing", Array.from(transferDuplicateItemCodes)[0])}
                       className="rounded-lg bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
                     >
-                      Cek Transfer
+                      Cek Outgoing
                     </button>
                   )}
                 </div>
@@ -1759,20 +1996,19 @@ export function HkDailyInput({
                     <ChevronLeft className="h-5 w-5" aria-hidden />
                     <span className="hidden sm:inline">Tgl Sebelumnya</span>
                   </button>
-                  <label className="inline-flex items-center gap-2 px-2 text-base font-bold text-navy-900">
+                  <div className="inline-flex items-center gap-2 px-2 text-base font-bold text-navy-900">
                     <CalendarDays className="h-5 w-5 text-blue-700" aria-hidden />
-                    <input
-                      type="date"
+                    <DateInputID
                       value={movementDate}
                       min={dayView.viewMinDate}
                       max={dayView.viewMaxDate}
                       aria-label="Tanggal input stok"
-                      onChange={(e) => {
-                        if (e.target.value) changeMovementDate(e.target.value);
+                      onChange={(nextIso) => {
+                        if (nextIso) changeMovementDate(nextIso);
                       }}
-                      className="min-h-11 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-lg font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                      className="w-[162px] border-blue-300 text-base font-bold"
                     />
-                  </label>
+                  </div>
                   <button
                     type="button"
                     disabled={!nextDate}
@@ -1835,25 +2071,32 @@ export function HkDailyInput({
             >
               {paged.pageItems.length === 0 ? (
                 <div className="p-12 text-center text-lg font-medium text-slate-600">
-                  Tidak ada barang yang cocok dengan filter saat ini.
+                  {isSemiFinishedPart
+                    ? "Belum ada Barang Setengah Jadi di bulan ini. Klik 'Opname Awal Setengah Jadi' atau 'Catat Produksi Setengah Jadi' untuk mulai mencatat (contoh: Dough Pizza)."
+                    : "Tidak ada barang yang cocok dengan filter saat ini."}
                 </div>
               ) : (
                 <>
                   {/* Tampilan Desktop: Tabel Harian Tunggal */}
-                  <table className="hidden min-w-[1180px] w-full table-fixed border-collapse text-left md:table">
+                  <table className="hidden min-w-[1140px] w-full table-fixed border-collapse text-left md:table">
                     <thead className="sticky top-0 z-20 border-b-2 border-slate-200 bg-slate-100">
                       <tr className="divide-x divide-slate-200">
                         <th className="w-12 !px-2 !py-3.5 text-center !text-sm !font-bold">No</th>
                         <th className="w-28 !px-3 !py-3.5 !text-sm !font-bold">Article No</th>
-                        <th className="w-[22%] !px-3 !py-3.5 !text-sm !font-bold">Nama Barang</th>
+                        <th className="w-[21%] !px-3 !py-3.5 !text-sm !font-bold">Nama Barang</th>
                         <th className="w-20 !px-3 !py-3.5 !text-sm !font-bold">Satuan</th>
                         <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
-                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">IN</th>
+                        {showInColumn && (
+                          <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">IN</th>
+                        )}
+                        {!showInColumn && isSemiFinishedPart && (
+                          <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">Produksi</th>
+                        )}
                         <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">In Transfer</th>
                         <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-rose-800">OUT</th>
-                        <th className="w-28 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">TRANSFER OUT</th>
+                        <th className="w-28 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">Outgoing</th>
                         <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Stok Akhir</th>
-                        <th className="w-36 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
+                        <th className="w-52 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -1952,30 +2195,50 @@ export function HkDailyInput({
                             <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
                               <span className="text-lg font-bold text-slate-700">{fmtQty(openingStock)}</span>
                             </td>
-                            <td className="px-2 py-1.5 text-center align-middle">
-                              <button
-                                type="button"
-                                disabled={readOnly}
-                                onClick={() => openRowPopup("in", item.item_code)}
-                                aria-label={`Masuk IN ${item.item_name}`}
-                                title={readOnly ? "Mode baca-saja" : "Klik untuk lihat Receiving VHP atau tambah Masuk Manual"}
-                                className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
-                                  hasDupWarn
-                                    ? "border-amber-400 bg-amber-50 text-amber-900 enabled:hover:bg-amber-100"
-                                    : dayInVal > 0
+                            {showInColumn && (
+                              <td className="px-2 py-1.5 text-center align-middle">
+                                <button
+                                  type="button"
+                                  disabled={readOnly}
+                                  onClick={() => openRowPopup("in", item.item_code)}
+                                  aria-label={`Masuk IN ${item.item_name}`}
+                                  title={readOnly ? "Mode baca-saja" : "Klik untuk lihat Receiving VHP atau tambah Masuk Manual"}
+                                  className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
+                                    hasDupWarn
+                                      ? "border-amber-400 bg-amber-50 text-amber-900 enabled:hover:bg-amber-100"
+                                      : dayInVal > 0
+                                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 enabled:hover:bg-emerald-100"
+                                        : "border-slate-300 bg-white text-emerald-700 enabled:hover:border-emerald-400 enabled:hover:bg-emerald-50/50"
+                                  }`}
+                                >
+                                  {hasDupWarn && (
+                                    <span
+                                      title="Ada catatan Masuk Manual mirip Receiving VHP"
+                                      className="mr-auto inline-block h-2.5 w-2.5 rounded-full bg-amber-500"
+                                    />
+                                  )}
+                                  {fmtQty(dayInVal)}
+                                </button>
+                              </td>
+                            )}
+                            {!showInColumn && isSemiFinishedPart && (
+                              <td className="px-2 py-1.5 text-center align-middle">
+                                <button
+                                  type="button"
+                                  disabled={readOnly || !dayCanInput}
+                                  onClick={() => openWipModal("produce", item.wip_recipe_no ?? null)}
+                                  aria-label={`Produksi ${item.item_name}`}
+                                  title={readOnly ? "Mode baca-saja" : "Klik untuk mencatat produksi barang setengah jadi dan memotong bahan baku"}
+                                  className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
+                                    (dayWipInByCode.get(item.item_code) ?? 0) > 0
                                       ? "border-emerald-300 bg-emerald-50 text-emerald-800 enabled:hover:bg-emerald-100"
                                       : "border-slate-300 bg-white text-emerald-700 enabled:hover:border-emerald-400 enabled:hover:bg-emerald-50/50"
-                                }`}
-                              >
-                                {hasDupWarn && (
-                                  <span
-                                    title="Ada catatan Masuk Manual mirip Receiving VHP"
-                                    className="mr-auto inline-block h-2.5 w-2.5 rounded-full bg-amber-500"
-                                  />
-                                )}
-                                {fmtQty(dayInVal)}
-                              </button>
-                            </td>
+                                  }`}
+                                >
+                                  {fmtQty(dayWipInByCode.get(item.item_code) ?? 0)}
+                                </button>
+                              </td>
+                            )}
                             <td className="px-2 py-1.5 text-center align-middle">
                               <button
                                 type="button"
@@ -2039,8 +2302,8 @@ export function HkDailyInput({
                                 type="button"
                                 disabled={readOnly}
                                 onClick={() => openRowPopup("outgoing", item.item_code)}
-                                aria-label={`TRANSFER OUT ${item.item_name}`}
-                                title={readOnly ? "Mode baca-saja" : "Klik untuk lihat transfer VHP atau kirim transfer keluar ke departemen lain"}
+                                aria-label={`Outgoing ${item.item_name}`}
+                                title={readOnly ? "Mode baca-saja" : "Klik untuk lihat Outgoing VHP atau kirim Outgoing ke departemen lain"}
                                 className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
                                   hasTransferDupWarn
                                     ? "border-amber-400 bg-amber-50 text-amber-900 enabled:hover:bg-amber-100"
@@ -2052,7 +2315,7 @@ export function HkDailyInput({
                                 {hasTransferDupWarn ? (
                                   <>
                                     <span
-                                      title="Ada catatan TRANSFER OUT manual mirip Transfer VHP"
+                                      title="Ada catatan Outgoing manual mirip Transfer VHP"
                                       className="mr-auto inline-block h-2.5 w-2.5 rounded-full bg-amber-500"
                                     />
                                     {fmtQty(dayOutTrVal)}
@@ -2081,6 +2344,21 @@ export function HkDailyInput({
                               )}
                             </td>
                             <td className="px-2 py-1.5 align-middle">
+                              {(autoNotesByCode[item.item_code]?.length ?? 0) > 0 && (
+                                <ul
+                                  data-auto-notes={item.item_code}
+                                  className="mb-1.5 space-y-1 text-[11px] leading-snug text-slate-700"
+                                >
+                                  {autoNotesByCode[item.item_code]!.map((entry, nIdx) => (
+                                    <li
+                                      key={`${item.item_code}-an-${nIdx}`}
+                                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium"
+                                    >
+                                      {entry}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
                               <div className="flex items-center gap-1">
                                 <input
                                   type="text"
@@ -2090,7 +2368,7 @@ export function HkDailyInput({
                                   onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
                                   placeholder="Catatan..."
                                   aria-label={`Catatan ${item.item_name}`}
-                                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50"
+                                  className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50"
                                 />
                                 {!readOnly && (isFilled || hasInvalidOut) && (
                                   <button
@@ -2195,20 +2473,33 @@ export function HkDailyInput({
                             </div>
                           </div>
 
-                          <div className="mt-3 grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              disabled={readOnly}
-                              onClick={() => openRowPopup("in", item.item_code)}
-                              className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold disabled:cursor-default ${
-                                hasDupWarn
-                                  ? "border-amber-400 bg-amber-50 text-amber-900"
-                                  : "border-emerald-200 bg-emerald-50/70 text-emerald-800"
-                              }`}
-                            >
-                              <span className="block text-[11px] font-semibold">IN</span>
-                              <span className="text-base tabular-nums">{fmtQty(dayInVal)}</span>
-                            </button>
+                          <div className={`mt-3 grid gap-2 ${showInColumn || isSemiFinishedPart ? "grid-cols-2" : "grid-cols-3"}`}>
+                            {showInColumn && (
+                              <button
+                                type="button"
+                                disabled={readOnly}
+                                onClick={() => openRowPopup("in", item.item_code)}
+                                className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold disabled:cursor-default ${
+                                  hasDupWarn
+                                    ? "border-amber-400 bg-amber-50 text-amber-900"
+                                    : "border-emerald-200 bg-emerald-50/70 text-emerald-800"
+                                }`}
+                              >
+                                <span className="block text-[11px] font-semibold">IN</span>
+                                <span className="text-base tabular-nums">{fmtQty(dayInVal)}</span>
+                              </button>
+                            )}
+                            {!showInColumn && isSemiFinishedPart && (
+                              <button
+                                type="button"
+                                disabled={readOnly || !dayCanInput}
+                                onClick={() => openWipModal("produce", item.wip_recipe_no ?? null)}
+                                className="min-h-11 rounded-xl border border-emerald-200 bg-emerald-50/70 px-2 py-1.5 text-center text-xs font-bold text-emerald-800 disabled:cursor-default"
+                              >
+                                <span className="block text-[11px] font-semibold">Produksi</span>
+                                <span className="text-base tabular-nums">{fmtQty(dayWipInByCode.get(item.item_code) ?? 0)}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={readOnly}
@@ -2251,12 +2542,24 @@ export function HkDailyInput({
                                   : "border-blue-200 bg-blue-50/70 text-blue-800"
                               }`}
                             >
-                              <span className="block text-[11px] font-semibold">TRANSFER OUT</span>
+                              <span className="block text-[11px] font-semibold">Outgoing</span>
                               <span className="text-base tabular-nums">{fmtQty(dayOutTrVal)}</span>
                             </button>
                           </div>
 
-                          <div className="mt-3 flex items-center gap-2">
+                          {(autoNotesByCode[item.item_code]?.length ?? 0) > 0 && (
+                            <ul className="mt-2.5 space-y-1 text-xs text-slate-700">
+                              {autoNotesByCode[item.item_code]!.map((entry, nIdx) => (
+                                <li
+                                  key={`${item.item_code}-mob-an-${nIdx}`}
+                                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium"
+                                >
+                                  {entry}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          <div className="mt-2.5 flex items-center gap-2">
                             <input
                               type="text"
                               maxLength={200}
@@ -2451,7 +2754,7 @@ export function HkDailyInput({
           aria-modal="true"
           aria-label={
             rowPopup.kind === "outgoing"
-              ? `Transfer keluar ${popupItem.item_name}`
+              ? `Outgoing ${popupItem.item_name}`
               : rowPopup.kind === "in_transfer"
                 ? `Transfer masuk ${popupItem.item_name}`
                 : rowPopup.kind === "out"
@@ -2469,11 +2772,15 @@ export function HkDailyInput({
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h3 className="text-xl font-bold text-slate-900">
-                    {rowPopup.kind === "out" ? `OUT ${popupItem.item_name}` : popupItem.item_name}
+                    {rowPopup.kind === "out"
+                      ? `OUT ${popupItem.item_name}`
+                      : rowPopup.kind === "outgoing"
+                        ? `Outgoing ${popupItem.item_name}`
+                        : popupItem.item_name}
                   </h3>
                   <p className="mt-0.5 text-sm text-slate-600">
                     {rowPopup.kind === "outgoing"
-                      ? `${formatDateID(movementDate)} · Transfer keluar dari ${storeShort}`
+                      ? `${formatDateID(movementDate)} · Outgoing dari ${storeShort}`
                       : rowPopup.kind === "in_transfer"
                         ? `${formatDateID(movementDate)} · Transfer masuk ke ${storeShort}`
                         : rowPopup.kind === "out"
@@ -2523,13 +2830,18 @@ export function HkDailyInput({
                     )}
 
                     <div className="space-y-2">
+                      {store === "main" && (
+                        <p className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-xs font-medium text-blue-950">
+                          Alur standar F&amp;B: kirim Outgoing dari Main Store ke <strong>Main Kitchen</strong> dulu, lalu dari Kitchen Outgoing ke departemen lain. Jika nomor artikel belum ada di departemen tujuan, sistem otomatis membuatnya.
+                        </p>
+                      )}
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-sm font-semibold text-slate-600">
                           {itemTransfers.length === 0
-                            ? "Belum ada transfer keluar untuk barang ini."
+                            ? "Belum ada Outgoing untuk barang ini."
                             : popupAllMonth
-                              ? `Daftar transfer keluar bulan ini (${itemTransfers.length})`
-                              : `Transfer keluar tanggal ${formatDateID(movementDate)} (${itemTransfers.length})`}
+                              ? `Daftar Outgoing bulan ini (${itemTransfers.length})`
+                              : `Outgoing tanggal ${formatDateID(movementDate)} (${itemTransfers.length})`}
                         </p>
                         <button
                           type="button"
@@ -2670,8 +2982,8 @@ export function HkDailyInput({
                         <div className="flex items-center justify-between gap-2">
                           <p className="text-sm font-bold text-slate-900">
                             {editingTransfer.mode === "cancel"
-                              ? `Batalkan Transfer ke ${storeDisplayName(editingTransfer.toStore)}`
-                              : `Ubah Transfer ke ${storeDisplayName(editingTransfer.toStore)}`}
+                              ? `Batalkan Outgoing ke ${storeDisplayName(editingTransfer.toStore)}`
+                              : `Ubah Outgoing ke ${storeDisplayName(editingTransfer.toStore)}`}
                           </p>
                           <button
                             type="button"
@@ -2770,7 +3082,7 @@ export function HkDailyInput({
                             value={transferQty}
                             onChange={(e) => setTransferQty(e.target.value)}
                             placeholder="0"
-                            aria-label="Qty transfer keluar"
+                            aria-label="Qty outgoing"
                             className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-right text-base font-bold tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none disabled:opacity-50"
                           />
                         </label>
@@ -2789,7 +3101,7 @@ export function HkDailyInput({
                         value={transferNote}
                         onChange={(e) => setTransferNote(e.target.value)}
                         placeholder="Catatan / No Bon (opsional)..."
-                        aria-label="Catatan transfer keluar"
+                        aria-label="Catatan outgoing"
                         className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:opacity-50"
                       />
                     </form>
@@ -2806,7 +3118,7 @@ export function HkDailyInput({
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-sm text-slate-600">
-                        Terisi otomatis saat departemen lain mengirim transfer keluar ke {storeShort}.
+                        Terisi otomatis saat departemen lain mengirim Outgoing ke {storeShort}.
                       </p>
                       <button
                         type="button"
@@ -3057,9 +3369,34 @@ export function HkDailyInput({
                             )}
                           </div>
                         )}
-                        <p className="text-xs text-slate-600">
-                          Angka ini masuk draf baris. Tekan Simpan Keluar di bawah tabel untuk menyimpan.
-                        </p>
+                        <label className="block text-sm font-bold text-slate-700">
+                          Keterangan / Catatan (opsional)
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={d.note}
+                            onChange={(e) => patchDraft(code, { note: e.target.value })}
+                            placeholder={
+                              store === "eng"
+                                ? "Contoh: Ganti lampu kamar 204 / WO-..."
+                                : "Ketik keterangan pemakaian (opsional)..."
+                            }
+                            aria-label={`Keterangan OUT ${popupItem.item_name}`}
+                            className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                          />
+                        </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <p className="text-xs text-slate-600">
+                            Keterangan langsung terhubung ke kolom Catatan di samping Stok Akhir. Tekan Simpan Keluar di bawah tabel untuk menyimpan.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setRowPopup(null)}
+                            className="min-h-10 shrink-0 rounded-xl bg-navy-800 px-4 py-2 text-sm font-bold text-white hover:bg-navy-900"
+                          >
+                            Terapkan ke Draf
+                          </button>
+                        </div>
                       </div>
                     ) : (
                       <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
@@ -3070,8 +3407,8 @@ export function HkDailyInput({
                 );
               })()}
 
-              {/* === POPUP 3: IN (RECEIVING VHP & MASUK MANUAL + ANTI-DOBEL) === */}
-              {rowPopup.kind === "in" && (() => {
+              {/* === POPUP 3: IN (RECEIVING VHP & MASUK MANUAL + ANTI-DOBEL, KHUSUS MAIN STORE) === */}
+              {rowPopup.kind === "in" && showInColumn && (() => {
                 const itemVhp = (popupAllMonth
                   ? vhpInMovementsAll
                   : vhpInMovementsAll.filter((m) => m.movement_date === movementDate)
@@ -3333,28 +3670,31 @@ export function HkDailyInput({
                     </button>
                   </div>
                   <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                    <label className="text-sm font-bold text-slate-700">
-                      Tanggal
-                      <input
-                        type="date"
+                    <div className="text-sm font-bold text-slate-700">
+                      <span className="mb-1 block">Tanggal</span>
+                      <DateInputID
                         value={editing.movementDate}
                         min={bounds.min}
                         max={editMaxDate}
-                        onChange={(e) => setEditing({ ...editing, movementDate: e.target.value })}
-                        className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base"
+                        aria-label="Tanggal transaksi"
+                        onChange={(nextIso) => setEditing({ ...editing, movementDate: nextIso })}
+                        className="w-full"
                       />
-                    </label>
-                    <label className="text-sm font-bold text-emerald-800">
-                      Masuk (IN)
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        value={editing.qtyIn}
-                        onChange={(e) => setEditing({ ...editing, qtyIn: e.target.value })}
-                        className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-bold"
-                      />
-                    </label>
+                    </div>
+                    {(showInColumn || Number(editing.qtyIn || 0) > 0) && (
+                      <label className="text-sm font-bold text-emerald-800">
+                        Masuk (IN)
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={editing.qtyIn}
+                          disabled={!showInColumn}
+                          onChange={(e) => setEditing({ ...editing, qtyIn: e.target.value })}
+                          className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-bold disabled:bg-slate-100"
+                        />
+                      </label>
+                    )}
                     <label className="text-sm font-bold text-rose-800">
                       Keluar (OUT)
                       <input
@@ -3455,21 +3795,30 @@ export function HkDailyInput({
                     const rowKey = m.id ?? `${m.movement_date}-${m.item_code}-${idx}`;
                     const isTransferMov = m.movement_kind === "transfer_in" || m.movement_kind === "transfer_out";
                     const isVhpMov = m.movement_kind === "in_vhp" || m.movement_kind === "out_vhp";
+                    const isManualMenuMov = m.movement_kind === "out_manual_menu";
                     const isReconciledMov = Boolean(m.reconciled_by_movement_id);
                     const outDupMatch = m.id && !isReconciledMov ? vhpOutDuplicateMatches[m.id] : undefined;
-                    const canDirectlyEdit = Boolean(m.id && canModifyRecords && !isTransferMov && !isVhpMov && !isReconciledMov);
+                    const canDirectlyEdit = Boolean(
+                      m.id && canModifyRecords && !isTransferMov && !isVhpMov && !isManualMenuMov && !isReconciledMov,
+                    );
                     const kindLabel =
                       m.movement_kind === "in_vhp"
                         ? "Receiving VHP"
                         : m.movement_kind === "out_vhp"
                           ? "Otomatis Kasir VHP"
-                          : m.movement_kind === "transfer_in"
-                            ? "Terima Transfer"
-                            : m.movement_kind === "transfer_out"
-                              ? "Kirim Transfer"
-                              : m.movement_kind === "in_manual"
-                                ? "Masuk Manual"
-                                : null;
+                          : m.movement_kind === "out_manual_menu"
+                            ? "Manual Breakfast/Banquet"
+                            : m.movement_kind === "wip_in"
+                              ? "Produksi Setengah Jadi"
+                              : m.movement_kind === "wip_out"
+                                ? "Bahan Produksi WIP"
+                                : m.movement_kind === "transfer_in"
+                                  ? "Ingoing"
+                                  : m.movement_kind === "transfer_out"
+                                    ? "Outgoing"
+                                    : m.movement_kind === "in_manual"
+                                      ? "Masuk Manual"
+                                      : null;
                     return (
                       <div key={rowKey} className="space-y-2 py-3.5 text-base">
                         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3532,7 +3881,11 @@ export function HkDailyInput({
                             </div>
                           ) : isTransferMov ? (
                             <span className="text-xs font-semibold text-slate-500">
-                              {readOnly ? "Transfer antar-divisi" : "Ubah lewat Kirim Transfer"}
+                              {readOnly ? "Outgoing antar-divisi" : "Ubah lewat Outgoing"}
+                            </span>
+                          ) : isManualMenuMov ? (
+                            <span className="text-xs font-semibold text-emerald-700">
+                              {readOnly ? "Manual Breakfast/Banquet" : "Ubah lewat Breakfast FIT & Banquet"}
                             </span>
                           ) : isVhpMov ? (
                             <span className="text-xs font-semibold text-emerald-700">Otomatis VHP</span>
@@ -4015,6 +4368,202 @@ export function HkDailyInput({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Produksi & Opname Awal Barang Setengah Jadi (F&B) */}
+      {!readOnly && wipModal && isSemiFinishedPart && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={wipModal.mode === "produce" ? "Catat Produksi Barang Setengah Jadi" : "Opname Awal Barang Setengah Jadi"}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setWipModal(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="text-xl font-bold text-slate-900">
+                  {wipModal.mode === "produce"
+                    ? `Catat Produksi Barang Setengah Jadi (${storeShort})`
+                    : `Opname Awal Barang Setengah Jadi (${storeShort})`}
+                </h3>
+                <p className="mt-0.5 text-sm text-slate-600">
+                  {wipModal.mode === "produce"
+                    ? `Tanggal ${formatDateID(movementDate)} · Menambah stok barang setengah jadi & memotong bahan baku penyusun otomatis.`
+                    : `Periode ${activeMonth ? monthNameId(activeMonth) : ""} · Masukkan hasil opname awal agar penjualan kasir langsung memotong stok setengah jadi ini.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWipModal(null)}
+                aria-label="Tutup modal barang setengah jadi"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-5 w-5" aria-hidden />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitWipModal} className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              {wipCatalogError && (
+                <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-800">
+                  {wipCatalogError}
+                </div>
+              )}
+              {wipModalError && (
+                <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-bold text-rose-800">
+                  {wipModalError}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-sm font-bold text-slate-800">
+                  Pilih Barang Setengah Jadi (dari Sub-Resep VHP)
+                  <input
+                    type="search"
+                    value={wipSearch}
+                    onChange={(e) => setWipSearch(e.target.value)}
+                    placeholder="Saring resep (contoh: Dough Pizza, Simple Syrup, Kimchi)..."
+                    className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                  />
+                </label>
+                <select
+                  required
+                  value={wipModal.recipeNo ?? ""}
+                  disabled={wipCatalogLoading}
+                  onChange={(e) => handleSelectWipRecipe(e.target.value)}
+                  aria-label="Dropdown barang setengah jadi VHP"
+                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+                >
+                  <option value="">
+                    {wipCatalogLoading ? "Memuat daftar sub-resep VHP..." : "Pilih barang setengah jadi..."}
+                  </option>
+                  {wipCatalog
+                    .filter((r) => {
+                      const q = wipSearch.trim().toLowerCase();
+                      return !q || r.recipeName.toLowerCase().includes(q) || String(r.recipeNo).includes(q);
+                    })
+                    .map((r) => (
+                      <option key={r.recipeNo} value={r.recipeNo}>
+                        {`${r.recipeName} (#${r.recipeNo} · dipakai ${r.usedByCount} menu)`}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="block text-sm font-bold text-slate-800 sm:col-span-1">
+                  {wipModal.mode === "produce" ? "Jumlah Produksi" : "Stok Awal Opname"}
+                  <input
+                    type="number"
+                    min={wipModal.mode === "produce" ? "0.001" : "0"}
+                    step="any"
+                    required
+                    value={wipModal.qty}
+                    onChange={(e) => handleChangeWipQty(e.target.value)}
+                    aria-label={wipModal.mode === "produce" ? "Jumlah produksi setengah jadi" : "Stok awal setengah jadi"}
+                    className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-right text-base font-bold tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </label>
+                <label className="block text-sm font-bold text-slate-800">
+                  Satuan
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={wipModal.unit}
+                    onChange={(e) => setWipModal({ ...wipModal, unit: e.target.value })}
+                    className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-semibold text-slate-900"
+                  />
+                </label>
+                <label className="block text-sm font-bold text-slate-800">
+                  Catatan (opsional)
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={wipModal.note}
+                    onChange={(e) => setWipModal({ ...wipModal, note: e.target.value })}
+                    placeholder="Contoh: Batch pagi"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                  />
+                </label>
+              </div>
+
+              {wipModal.mode === "produce" && (
+                <div className="space-y-2">
+                  <p className="text-sm font-bold text-slate-800">
+                    Bahan Baku yang Dipotong dari Stok ({wipModal.ingredients.length} bahan dari resep VHP)
+                  </p>
+                  {wipModal.ingredients.length === 0 ? (
+                    <p className="rounded-xl bg-slate-50 p-3.5 text-sm text-slate-600">
+                      Pilih barang setengah jadi di atas untuk melihat rincian tepung dan bahan baku penyusunnya.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70">
+                      {wipModal.ingredients.map((ing, idx) => (
+                        <div key={ing.itemCode} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-sm">
+                          <div className="min-w-0 flex-1">
+                            <p className="font-bold text-slate-900">{ing.itemName}</p>
+                            <p className="text-xs tabular-nums text-slate-500">
+                              {`${ing.itemCode} · standar ${fmtPreciseQty(ing.qtyPerUnit)} ${ing.unit ?? ""}/satuan`}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={ing.qtyOut}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setWipModal((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        ingredients: prev.ingredients.map((row, i) =>
+                                          i === idx ? { ...row, qtyOut: val } : row,
+                                        ),
+                                      }
+                                    : prev,
+                                );
+                              }}
+                              aria-label={`Qty bahan ${ing.itemName}`}
+                              className="min-h-10 w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-right text-sm font-bold tabular-nums text-rose-800"
+                            />
+                            <span className="w-12 text-xs font-semibold text-slate-600">{ing.unit ?? ""}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setWipModal(null)}
+                  className="min-h-11 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={pending || !wipModal.recipeNo}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-5 py-2 text-sm font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4" aria-hidden />
+                  {pending
+                    ? "Menyimpan..."
+                    : wipModal.mode === "produce"
+                      ? "Simpan Produksi & Potong Bahan"
+                      : "Simpan Opname Awal"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

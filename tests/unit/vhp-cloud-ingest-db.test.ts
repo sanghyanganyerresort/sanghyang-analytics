@@ -2094,6 +2094,77 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
     assert.equal(newHintItem[0].opening_locked, true, "Barang baru dengan stok awal non-nol VHP wajib terkunci opening_locked agar aman dari rollover bulan sebelumnya");
     assert.equal(Number(newHintItem[0].total_transfer_in), 2);
     assert.equal(Number(newHintItem[0].stock_akhir), 9.25);
+
+    // 5. Regresi pelindung Outgoing tanggal 1-8 (migrasi 0126): transfer VHP tanggal 5 selalu dicerminkan ke
+    //    vhp_transfer_staging tetapi TIDAK pernah auto-post vhp_sync menimpa input manual (meski sinkron berjalan tgl >= 9).
+    const day5Date = `${periodMonth.slice(0, 7)}-05`;
+    const day10Date = `${periodMonth.slice(0, 7)}-10`;
+    const day1To8GuardPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: periodMonth,
+      period_end: day10Date,
+      business_date: day10Date,
+      fetched_at: new Date(Date.now() + 15000).toISOString(),
+      streams: {
+        inventory_transfers: {
+          date_from: periodMonth,
+          date_to: day10Date,
+          full_period_covered: false,
+          items: [
+            {
+              transfer_date: day5Date,
+              doc_no: "TF-DAY5-GUARD",
+              from_store_no: "01",
+              to_store_no: "29",
+              item_code: "1100001",
+              qty: 3,
+              amount: 30_000,
+              unit_price: 10_000,
+            },
+            {
+              transfer_date: day10Date,
+              doc_no: "TF-DAY10-OK",
+              from_store_no: "01",
+              to_store_no: "29",
+              item_code: "1100001",
+              qty: 1,
+              amount: 10_000,
+              unit_price: 10_000,
+            },
+          ],
+        },
+      },
+    });
+    const resGuard = await ingestVhpCloudPayload(day1To8GuardPayload, propertyId, db);
+    assert.equal(resGuard.ok, true);
+    const stagingDay5 = await db.$queryRaw<{ qty: string; item_name: string }[]>`
+      SELECT qty::text, item_name FROM public.vhp_transfer_staging
+      WHERE property_id = ${propertyId}::uuid
+        AND transfer_date = ${day5Date}::date
+        AND item_code = '1100001'
+    `;
+    assert.equal(stagingDay5.length, 1, "transfer VHP tgl 5 wajib dicerminkan ke vhp_transfer_staging untuk komparasi lonceng tgl 9+");
+    assert.equal(Number(stagingDay5[0].qty), 3);
+    const postedDay5Vhp = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.sheet_stock_transfers
+      WHERE property_id = ${propertyId}::uuid
+        AND transfer_date = ${day5Date}::date
+        AND item_code = '1100001'
+        AND source = 'vhp_sync'
+        AND status = 'posted'
+    `;
+    assert.equal(postedDay5Vhp[0].c, 0, "transfer VHP tgl 1-8 TIDAK boleh auto-post vhp_sync menimpa atau menggandakan Outgoing manual");
+    const postedDay10Vhp = await db.$queryRaw<{ c: number }[]>`
+      SELECT count(*)::int AS c FROM public.sheet_stock_transfers
+      WHERE property_id = ${propertyId}::uuid
+        AND transfer_date = ${day10Date}::date
+        AND item_code = '1100001'
+        AND source = 'vhp_sync'
+        AND status = 'posted'
+    `;
+    assert.equal(postedDay10Vhp[0].c, 1, "transfer VHP tgl >= 9 tetap auto-post seperti biasa");
   } finally {
     await db.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(

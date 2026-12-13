@@ -7,8 +7,12 @@ const PAYMENT_ART_FROM = 9800;
 const MAX_RECIPE_DEPTH = 10;
 
 const DEPT3_PACKAGE_HEADER_RE = /\b(PACKAGE|PAKET|MAJESTIC|PROMO\s*2|BIRTHDAY|TP)\b/i;
+const DEPT4_PACKAGE_HEADER_RE = /\b(PAKET\s+\d+\s+SOJU|PROMO\s+SOJU\s+BOMB|PROMO\s+BINTANG\s+PITCHER)\b/i;
 const DEPT3_PACKAGE_CHILD_RE = /^(PKG|MC\b|MAJ\b|SP-|FREE\b)/i;
 const DISCOUNT_OR_VOUCHER_RE = /^(disc(\s|$)|discount\b|gift\s*voucher\b|dbc\s*gift\s*voucher\b)/i;
+const MANUAL_BREAKFAST_BANQUET_RE = /\b(breakfast\b.*\bfit|banquet)\b/i;
+const TOBACCO_SUBGROUP_RE = /\b(cigarette|tobacco|rokok)\b/i;
+const TOBACCO_NAME_RE = /\b(sampoerna|marlboro|esse|djarum|class\s+mild|la\s+ice|la\s+light)\b/i;
 const DBC_SUBGROUP_SET = new Set([41, 42, 43, 44, 45, 46, 47, 48, 49]);
 const NON_FNB_DEPT_SET = new Set([0, 5, 14, 20]);
 
@@ -77,6 +81,10 @@ export interface VhpRecipeCatalogs {
   recipeLinesByNo: ReadonlyMap<number, readonly VhpRecipeLineEntry[]>;
   deptNameByNo?: ReadonlyMap<number, string>;
   costBasis?: VhpCostBasis;
+  /** Nomor resep Barang Setengah Jadi (WIP) datar (kompatibel uji unit); utamakan `trackedWipByStoreMonth`. */
+  trackedWipRecipeNos?: ReadonlySet<number>;
+  /** Pemetaan `${store}|${periodMonth}` -> Set nomor resep WIP yang benar-benar terdaftar pada gudang & bulan tersebut. */
+  trackedWipByStoreMonth?: ReadonlyMap<string, ReadonlySet<number>>;
 }
 
 export interface ExplodedIngredientLine {
@@ -179,25 +187,38 @@ export function isVhpPosAutoPostOutEnabled(envValue: string | undefined = proces
 }
 
 /**
- * Mengidentifikasi header paket di Dept 3 (d'Bar Karaoke & DBC) yang subgrupnya (`zknr IN (45, 93)`)
- * menampung header paket DAN anak paket (`PKG`/`MC`/`MAJ`/`SP-`/`FREE`) sekaligus.
- * Header paket tidak memiliki resep (stok dipotong oleh baris anak paket Rp 0), sehingga wajib
- * dikecualikan dari daftar "Menu Tanpa Resep" agar tidak terjadi false positive.
+ * Mengidentifikasi header paket POS di Dept 3 (d'Bar & DBC, zknr 45/93) dan Dept 4 (Sunset Grill, zknr 57:
+ * mis. 4492 PAKET 6 SOJU, 4487 PROMO SOJU BOMB, 4490 PROMO BINTANG PITCHER) yang stoknya sudah dipotong
+ * oleh baris anak paket (`PKG ...`) Rp 0, sehingga wajib dikecualikan dari daftar "Menu Tanpa Resep".
  */
-export function isDept3PackageHeader(article: {
+export function isPosPackageHeader(article: {
   deptNo: number;
   subgroupNo: number;
   recipeNo: number;
   unitPrice: number;
   itemName: string;
 }): boolean {
-  if (article.deptNo !== 3) return false;
-  if (article.subgroupNo !== 45 && article.subgroupNo !== 93) return false;
   if (article.recipeNo > 0) return false;
   if (article.unitPrice <= 0) return false;
   const trimmed = article.itemName.trim();
   if (!trimmed) return false;
-  return DEPT3_PACKAGE_HEADER_RE.test(trimmed) && !DEPT3_PACKAGE_CHILD_RE.test(trimmed);
+  if (article.deptNo === 3 && (article.subgroupNo === 45 || article.subgroupNo === 93)) {
+    return DEPT3_PACKAGE_HEADER_RE.test(trimmed) && !DEPT3_PACKAGE_CHILD_RE.test(trimmed);
+  }
+  if (article.deptNo === 4 && article.subgroupNo === 57) {
+    return DEPT4_PACKAGE_HEADER_RE.test(trimmed) && !DEPT3_PACKAGE_CHILD_RE.test(trimmed);
+  }
+  return false;
+}
+
+export const isDept3PackageHeader = isPosPackageHeader;
+
+/**
+ * Mengidentifikasi menu POS Breakfast FIT dan Banquet yang pemakaian bahannya diisi manual oleh staf
+ * melalui fitur khusus (`pos_manual_menu_out_lines` / `out_manual_menu`) dan kebal timpa sinkronisasi VHP.
+ */
+export function isManualBreakfastOrBanquetMenu(itemName: string): boolean {
+  return MANUAL_BREAKFAST_BANQUET_RE.test(itemName.trim());
 }
 
 /** Mengidentifikasi baris diskon / voucher POS (`zknr = 700` atau nama Discount / Gift Voucher). */
@@ -249,9 +270,13 @@ export function mapPosOutletToDailyStore(params: {
   const normIngCode = normalizeVhpArticleCode(ingredientCode);
   const ingIsFood = ingredientMainGroupNo === 1 || normIngCode.startsWith("1");
   const ingIsBev = ingredientMainGroupNo === 2 || normIngCode.startsWith("2");
+  const ingIsTobacco =
+    normIngCode.startsWith("3301") ||
+    TOBACCO_SUBGROUP_RE.test(subgroupName ?? "") ||
+    TOBACCO_NAME_RE.test(menuName ?? "");
 
   if (deptNo === 4) {
-    if (ingIsBev) return "sg_bev";
+    if (ingIsBev || ingIsTobacco) return "sg_bev";
     if (ingIsFood) return "sg_food";
     return menuMainGroupNo === 2 ? "sg_bev" : "sg_food";
   }
@@ -269,13 +294,14 @@ export function mapPosOutletToDailyStore(params: {
     if (ingIsFood && menuMainGroupNo === 1) {
       return "kitchen";
     }
-    if (menuMainGroupNo === 1 && !ingIsBev) {
+    if (menuMainGroupNo === 1 && !ingIsBev && !ingIsTobacco) {
       return "kitchen";
     }
     return "bar";
   }
 
   if (deptNo === 1 || deptNo === 2) {
+    if (ingIsTobacco) return "bistro";
     if (menuMainGroupNo === 2) return "bistro";
     if (menuMainGroupNo === 1) return "kitchen";
     if (ingIsBev) return "bistro";
@@ -299,7 +325,7 @@ export function mapPosOutletToDailyStore(params: {
 export function explodeRecipe(
   recipeNo: number,
   qtyPortions: number,
-  catalogs: Pick<VhpRecipeCatalogs, "masterItemsByCode" | "recipesByNo" | "recipeLinesByNo" | "costBasis">,
+  catalogs: Pick<VhpRecipeCatalogs, "masterItemsByCode" | "recipesByNo" | "recipeLinesByNo" | "costBasis" | "trackedWipRecipeNos">,
 ): RecipeExplosionResult {
   const recipe = catalogs.recipesByNo.get(recipeNo);
   if (!recipe) {
@@ -362,6 +388,36 @@ export function explodeRecipe(
         if (!sub) {
           warnings.push(`Sub-resep ${line.componentCode} (induk ${curRecipeNo}) tidak ditemukan di h-rezept.`);
           hasZeroCostIngredient = true;
+          continue;
+        }
+        // Jika sub-resep terdaftar di seksi Barang Setengah Jadi (WIP), potong stok WIP-<subNo> langsung
+        // tanpa memotong bahan mentah ulang (bahan mentah sudah dipotong saat produksi WIP).
+        if (catalogs.trackedWipRecipeNos?.has(subNo)) {
+          const wipCode = `WIP-${subNo}`;
+          const wipQty = (multiplier * menge) / lossFactor;
+          const rawSub = explodeRecipe(subNo, 1, { ...catalogs, trackedWipRecipeNos: undefined });
+          let subUnitCost = rawSub.totalCogs > 0 ? rawSub.totalCogs : 0;
+          if (subUnitCost <= 0 && sub.unitCostVhp > 0) {
+            subUnitCost = sub.unitCostVhp;
+          }
+          if (subUnitCost <= 0) hasZeroCostIngredient = true;
+          const wipCogs = wipQty * subUnitCost;
+          const prevWip = acc.get(wipCode);
+          if (prevWip) {
+            prevWip.qtyStock += wipQty;
+            prevWip.cogs += wipCogs;
+          } else {
+            acc.set(wipCode, {
+              itemCode: wipCode,
+              itemName: sub.recipeName,
+              mainGroupNo: 0,
+              unit: "Porsi",
+              content: 1,
+              qtyStock: wipQty,
+              unitCost: subUnitCost,
+              cogs: wipCogs,
+            });
+          }
           continue;
         }
         const subPortion = Math.max(Math.trunc(sub.portion || 0), 1);
@@ -599,11 +655,22 @@ function evaluateAggregatedPosSales(
     const hasRecipe = recipeNo > 0 && catalogs.recipesByNo.has(recipeNo);
 
     if (hasRecipe) {
-      const exploded = explodeRecipe(recipeNo, item.qtySold, catalogs);
+      const salePeriodMonth = `${item.saleDate.slice(0, 7)}-01`;
+      const scopedTrackedWip = catalogs.trackedWipByStoreMonth
+        ? primaryStore
+          ? catalogs.trackedWipByStoreMonth.get(`${primaryStore}|${salePeriodMonth}`)
+          : undefined
+        : catalogs.trackedWipRecipeNos;
+      const itemCatalogs =
+        scopedTrackedWip === catalogs.trackedWipRecipeNos
+          ? catalogs
+          : { ...catalogs, trackedWipRecipeNos: scopedTrackedWip };
+
+      const exploded = explodeRecipe(recipeNo, item.qtySold, itemCatalogs);
       if (exploded.warnings.length > 0) {
         warnings.push(...exploded.warnings);
       }
-      const unitExplosion = explodeRecipe(recipeNo, 1, catalogs);
+      const unitExplosion = explodeRecipe(recipeNo, 1, itemCatalogs);
       const unitCost = Math.round(unitExplosion.totalCogs * 10_000) / 10_000;
       const totalCogs = Math.round(exploded.totalCogs * 100) / 100;
       const costStatus: PosAuditCostStatus = unitCost > 0 ? "costed" : "zero_cost_recipe";
@@ -628,6 +695,11 @@ function evaluateAggregatedPosSales(
         costStatus,
         targetStore: primaryStore,
       });
+
+      // Menu Breakfast FIT & Banquet dikelola manual melalui fitur khusus (out_manual_menu); jangan pernah timpa dengan out_vhp.
+      if (isManualBreakfastOrBanquetMenu(itemName)) {
+        continue;
+      }
 
       for (const ing of exploded.ingredients) {
         if (Math.abs(ing.qtyStock) < 1e-12) continue;

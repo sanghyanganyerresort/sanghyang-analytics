@@ -3,8 +3,6 @@
 import { useContext, useMemo, useState } from "react";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
-  ArrowDownRight,
-  ArrowUpRight,
   Building2,
   ChevronRight,
   Coins,
@@ -24,7 +22,7 @@ import type {
 } from "@/lib/dashboard/executive-pnl";
 import { EXECUTIVE_OUTLET_SPECS } from "@/lib/dashboard/executive-pnl";
 import { formatPct, formatRp, formatRpShort } from "@/lib/format-currency";
-import { rangeText } from "@/lib/format-date";
+import { formatDateID } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import { DataTable } from "@/components/ui/data-table";
 import { IconTile, PageHeader, SkeuoCard, StatusPill } from "@/components/skeuo/ui";
@@ -40,8 +38,9 @@ const OTHER_INCOME_COLOR = "#0f766e";
 const OVERHEAD_COLOR = "#5b6472";
 const UNALLOCATED_COGS_COLOR = "#7c2d12";
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-const dayShort = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
+const dayAxisLabel = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+const formatRangeID = (from: string, to: string) =>
+  from === to ? formatDateID(from) : `${formatDateID(from)} s.d. ${formatDateID(to)}`;
 
 function monthPeriodRange(monthIso: string, dataThrough?: string | null): { startDate: string; endDate: string } | null {
   if (!/^\d{4}-\d{2}$/.test(monthIso)) return null;
@@ -66,18 +65,18 @@ const EXEC_TABS = [
 ] as const;
 
 type ExecTabId = (typeof EXEC_TABS)[number]["id"];
-type ProfitScopeId = "gop" | "net_profit" | "dept_profit" | ExecutiveDivisionId;
-type CostScopeId = "all" | "cogs" | "dept_opex" | ExecutiveDivisionId | "undistributed" | "non_operating";
+type RevenueDivisionScope = "all" | ExecutiveDivisionId | "other_income";
+type ProfitScopeId = "net_profit" | "dept_profit" | ExecutiveDivisionId;
+type CostScopeId = "all" | ExecutiveDivisionId | "undistributed" | "unallocated_cogs" | "non_operating";
 type PnlJumpTarget =
   | "all"
   | ExecutiveDivisionId
+  | "other_income"
   | "undistributed"
+  | "unallocated_cogs"
   | "non_operating"
-  | "gop"
   | "net_profit"
-  | "dept_profit"
-  | "cogs"
-  | "dept_opex";
+  | "dept_profit";
 
 const EXEC_TITLES: Record<ExecTabId, string> = {
   overview: "Dashboard",
@@ -213,7 +212,7 @@ function DataStatusBanner({
         )}
         <span className="text-xs tabular-nums text-navy-600">
           {pnl.period.accountingCloseDate
-            ? `Tutup buku GL terakhir: ${dayShort(pnl.period.accountingCloseDate)} ${pnl.period.accountingCloseDate.slice(0, 4)}`
+            ? `Tutup buku GL terakhir: ${formatDateID(pnl.period.accountingCloseDate)}`
             : "Pembaruan otomatis harian VHP Cloud"}
         </span>
       </div>
@@ -225,9 +224,9 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
   const appRouter = useContext(AppRouterContext);
   const [tab, setTab] = useState<ExecTabId>(props.initialTab ?? "overview");
   const [basis, setBasis] = useState<PnlBasisMode>("live");
-  const [selectedDivision, setSelectedDivision] = useState<"all" | ExecutiveDivisionId>("all");
+  const [selectedDivision, setSelectedDivision] = useState<RevenueDivisionScope>("all");
   const [selectedOutlet, setSelectedOutlet] = useState<string>("all");
-  const [profitScope, setProfitScope] = useState<ProfitScopeId>("gop");
+  const [profitScope, setProfitScope] = useState<ProfitScopeId>("net_profit");
   const [costScope, setCostScope] = useState<CostScopeId>("all");
 
   const activePnl: ExecutivePnlPayload = useMemo(() => {
@@ -259,18 +258,19 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
 
   const jumpToTab = (nextTab: ExecTabId, target: PnlJumpTarget = "all", outlet = "all") => {
     if (nextTab === "revenue") {
-      setSelectedDivision(target === "room" || target === "fnb" || target === "others" ? target : "all");
+      setSelectedDivision(
+        target === "room" || target === "fnb" || target === "others" || target === "other_income" ? target : "all",
+      );
       setSelectedOutlet(outlet);
     } else if (nextTab === "profit") {
       setProfitScope(
         target === "room" ||
           target === "fnb" ||
           target === "others" ||
-          target === "gop" ||
           target === "net_profit" ||
           target === "dept_profit"
           ? target
-          : "gop",
+          : "net_profit",
       );
     } else if (nextTab === "cost") {
       setCostScope(
@@ -278,9 +278,8 @@ export function ExecutivePnlDashboard(props: ExecutivePnlDashboardProps) {
           target === "fnb" ||
           target === "others" ||
           target === "undistributed" ||
-          target === "non_operating" ||
-          target === "cogs" ||
-          target === "dept_opex"
+          target === "unallocated_cogs" ||
+          target === "non_operating"
           ? target
           : "all",
       );
@@ -378,11 +377,14 @@ interface SingleBar {
 
 export function formatRevenueOutletSubtitle(
   pnl: ExecutivePnlPayload,
-  selectedDivision: "all" | ExecutiveDivisionId,
+  selectedDivision: RevenueDivisionScope,
   outletCount: number,
 ): string {
   if (selectedDivision === "all") {
     return `Subtotal ${outletCount} outlet (${formatRp(pnl.totals.departmentalRevenue)}) + Other Income 46090099 (${formatRp(pnl.totals.otherIncome)}) = Total Operating Revenue (${formatRp(pnl.totals.operatingRevenue)}), cocok 100% dengan grafik bulanan.`;
+  }
+  if (selectedDivision === "other_income") {
+    return `Pendapatan non-departemen (Akun 46090099 & pendapatan lain) sebesar ${formatRp(pnl.totals.otherIncome)}${pnl.totals.otherIncomeSharePct !== null ? ` (${formatPct(pnl.totals.otherIncomeSharePct)} dari Total Operating Revenue)` : ""}.`;
   }
   const div = pnl.divisions.find((d) => d.id === selectedDivision);
   if (!div) {
@@ -474,7 +476,7 @@ function SkeuoBarChart({
   );
 }
 
-/** Grafik batang bi-directional (positif di atas nol = hijau, negatif di bawah nol = merah) untuk tren Profit & GOP. */
+/** Grafik batang bi-directional (positif di atas nol = hijau, negatif di bawah nol = merah) untuk tren Profit & Laba Bersih. */
 function SignedBarChart({
   bars,
   label,
@@ -649,7 +651,7 @@ export function PnlDivisionPieChart({
           profit: otherIncome,
           marginPct: null,
           jumpTab: "revenue",
-          jumpTarget: "all",
+          jumpTarget: "other_income",
         });
       }
       return base;
@@ -702,7 +704,7 @@ export function PnlDivisionPieChart({
         profit: -unalloc,
         marginPct: null,
         jumpTab: "cost",
-        jumpTarget: "cogs",
+        jumpTarget: "unallocated_cogs",
       });
     }
     return base;
@@ -819,18 +821,18 @@ export function PnlDivisionPieChart({
           ) : active.key === "other_income" ? (
             <button
               type="button"
-              onClick={() => onJump?.("revenue", "all")}
+              onClick={() => onJump?.("revenue", "other_income")}
               className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
             >
-              Rincian Revenue <ChevronRight className="h-3.5 w-3.5" />
+              Rincian Other Income <ChevronRight className="h-3.5 w-3.5" />
             </button>
           ) : active.key === "unallocated_cogs" ? (
             <button
               type="button"
-              onClick={() => onJump?.("cost", "cogs")}
+              onClick={() => onJump?.("cost", "unallocated_cogs")}
               className="inline-flex items-center gap-0.5 rounded-full bg-cream-200/80 px-2.5 py-1 text-navy-800 transition-colors hover:bg-cream-300"
             >
-              Rincian COGS / HPP <ChevronRight className="h-3.5 w-3.5" />
+              Rincian HPP Umum <ChevronRight className="h-3.5 w-3.5" />
             </button>
           ) : (
             <button
@@ -1185,13 +1187,11 @@ function PnlOverviewTab({
 }) {
   const { totals, previous, divisions } = pnl;
   const revPct = pctChange(totals.operatingRevenue, previous?.operatingRevenue);
-  const gopPct = pctChange(totals.gop, previous?.gop);
+  const netPct = pctChange(totals.netProfit, previous?.netProfit);
   const costPct = pctChange(totals.totalOperatingCost, previous?.totalOperatingCost);
-  const versus = previous ? rangeText(previous.start, previous.end) : null;
-  const unallocatedCogs = Math.max(
-    0,
-    round2(totals.totalDeptCost - divisions.reduce((s, d) => s + d.totalCost, 0)),
-  );
+  const versus = previous ? formatRangeID(previous.start, previous.end) : null;
+  const unallocatedCogs = Math.max(0, round2(totals.unallocatedCogs));
+  const totalAllCost = round2(totals.totalOperatingCost + totals.nonOperatingCost);
   const showProvisionalBridge = basis === "live" && pnl.hasProvisionalAdjustments;
   const br = pnl.reconciliationBridge;
 
@@ -1201,8 +1201,8 @@ function PnlOverviewTab({
       <SkeuoCard className="p-5">
         <div className="grid gap-6 xl:grid-cols-[19.5rem_minmax(0,1fr)]">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-navy-900">Ringkasan P&L</h2>
-            <p className="text-sm text-navy-600">{rangeText(pnl.period.start, pnl.period.end)}</p>
+            <h2 className="text-lg font-semibold text-navy-900">Ringkasan P&amp;L</h2>
+            <p className="text-sm text-navy-600">{formatRangeID(pnl.period.start, pnl.period.end)}</p>
 
             <button
               type="button"
@@ -1250,7 +1250,7 @@ function PnlOverviewTab({
                 >
                   <span className="text-navy-600">
                     (-) Cost Departemen
-                    <span className="block text-[11px] text-navy-500">COGS + Ops Dept</span>
+                    <span className="block text-[11px] text-navy-500">Room + F&amp;B + Others</span>
                   </span>
                   <span className="font-semibold tabular-nums text-turun">{formatRpShort(totals.totalDeptCost)}</span>
                 </button>
@@ -1277,7 +1277,7 @@ function PnlOverviewTab({
                 <li className="border-t border-cream-300">
                   <button
                     type="button"
-                    onClick={() => onJump("revenue")}
+                    onClick={() => onJump("revenue", "other_income")}
                     className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
                   >
                     <span className="text-navy-600">(+) Other Income</span>
@@ -1296,25 +1296,6 @@ function PnlOverviewTab({
                 >
                   <span className="text-navy-600">(-) Overhead Resor</span>
                   <span className="font-semibold tabular-nums text-turun">{formatRpShort(totals.undistributedCost)}</span>
-                </button>
-              </li>
-              <li className="border-t border-cream-300">
-                <button
-                  type="button"
-                  onClick={() => onJump("profit", "gop")}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
-                >
-                  <span className="font-semibold text-navy-900">
-                    GOP Resor (Profit Operasional)
-                    <span className="block text-[11px] font-normal text-navy-500">
-                      {Math.abs(totals.otherIncome) >= 1
-                        ? "Profit 3 Divisi + Other Inc − Overhead"
-                        : "Profit 3 Divisi − Overhead"}
-                    </span>
-                  </span>
-                  <span className={cn("font-bold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
-                    {formatRpShort(totals.gop)}
-                  </span>
                 </button>
               </li>
               {Math.abs(totals.nonOperatingCost) >= 1 && (
@@ -1337,9 +1318,11 @@ function PnlOverviewTab({
                 >
                   <span className="font-semibold text-navy-900">
                     Laba / Rugi Bersih
-                    {Math.abs(totals.nonOperatingCost) >= 1 && (
-                      <span className="block text-[11px] font-normal text-navy-500">GOP − Non-Op</span>
-                    )}
+                    <span className="block text-[11px] font-normal text-navy-500">
+                      {Math.abs(totals.nonOperatingCost) >= 1
+                        ? "Revenue − Cost Ops − Non-Op"
+                        : "Revenue − Cost Operasional"}
+                    </span>
                   </span>
                   <span className={cn("font-bold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
                     {formatRpShort(totals.netProfit)}
@@ -1359,7 +1342,7 @@ function PnlOverviewTab({
         </div>
       </SkeuoCard>
 
-      {/* 3 Pilar Kartu KPI cepat pada level Operasional Resor: Revenue / GOP Resor / Cost Operasional */}
+      {/* 3 Pilar Kartu KPI cepat: Revenue / Laba Rugi Bersih / Cost Operasional */}
       <div className="grid gap-3 md:grid-cols-3">
         <button type="button" onClick={() => onJump("revenue")} className="cursor-pointer text-left">
           <SkeuoCard className="h-full transition-shadow hover:shadow-md">
@@ -1381,21 +1364,21 @@ function PnlOverviewTab({
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onJump("profit", "gop")} className="cursor-pointer text-left">
+        <button type="button" onClick={() => onJump("profit", "net_profit")} className="cursor-pointer text-left">
           <SkeuoCard className="h-full transition-shadow hover:shadow-md">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <IconTile icon={TrendingUp} tone={totals.gop >= 0 ? "green" : "red"} />
-                <span className="text-base font-semibold text-navy-900">GOP Resor (Profit Operasional)</span>
+                <IconTile icon={TrendingUp} tone={totals.netProfit >= 0 ? "green" : "red"} />
+                <span className="text-base font-semibold text-navy-900">Laba / Rugi Bersih</span>
               </div>
-              <DeltaBadge pct={gopPct} />
+              <DeltaBadge pct={netPct} />
             </div>
-            <p className={cn("mt-2.5 text-2xl font-semibold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
-              {formatRpShort(totals.gop)}
+            <p className={cn("mt-2.5 text-2xl font-semibold tabular-nums", totals.netProfit >= 0 ? "text-naik" : "text-turun")}>
+              {formatRpShort(totals.netProfit)}
             </p>
             <p className="mt-1 text-xs tabular-nums text-navy-600">
-              Revenue {formatRpShort(totals.operatingRevenue)} − Cost Ops {formatRpShort(totals.totalOperatingCost)} · Laba Bersih{" "}
-              {formatRpShort(totals.netProfit)}
+              Revenue {formatRpShort(totals.operatingRevenue)} − Total Biaya {formatRpShort(totalAllCost)}
+              {totals.netMarginPct !== null ? ` · Margin ${formatPct(totals.netMarginPct)}` : ""}
             </p>
           </SkeuoCard>
         </button>
@@ -1411,7 +1394,9 @@ function PnlOverviewTab({
             </div>
             <p className="mt-2.5 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.totalOperatingCost)}</p>
             <p className="mt-1 text-xs tabular-nums text-navy-600">
-              COGS {formatRpShort(totals.cogs)} · Ops Dept {formatRpShort(totals.deptOpex)} · Overhead {formatRpShort(totals.undistributedCost)}
+              Room {formatRpShort(divisions[0].totalCost)} · F&amp;B {formatRpShort(divisions[1].totalCost)} · Others{" "}
+              {formatRpShort(divisions[2].totalCost)} · Overhead {formatRpShort(totals.undistributedCost)}
+              {unallocatedCogs >= 1 ? ` · HPP Umum ${formatRpShort(unallocatedCogs)}` : ""}
             </p>
           </SkeuoCard>
         </button>
@@ -1527,9 +1512,9 @@ function PnlOverviewTab({
                 </p>
               </div>
               <div>
-                <p className="text-navy-600">GOP Sesuai GL VHP</p>
-                <p className={cn("font-semibold tabular-nums", br.glGop >= 0 ? "text-naik" : "text-turun")}>
-                  {formatRp(br.glGop)}
+                <p className="text-navy-600">Operating Revenue GL VHP</p>
+                <p className="font-semibold tabular-nums text-navy-900">
+                  {formatRp(br.glOperatingRevenue)}
                 </p>
                 {Math.abs(br.provisionalPreGlRevenue) >= 0.005 && (
                   <p className="text-[11px] text-navy-600">
@@ -1538,7 +1523,7 @@ function PnlOverviewTab({
                 )}
               </div>
               <div>
-                <p className="text-navy-600">Net Profit Sesuai GL VHP</p>
+                <p className="text-navy-600">Laba / Rugi Bersih GL VHP</p>
                 <p className={cn("font-semibold tabular-nums", br.glNetProfit >= 0 ? "text-naik" : "text-turun")}>
                   {formatRp(br.glNetProfit)}
                 </p>
@@ -1567,17 +1552,27 @@ function PnlRevenueTab({
   onSelectPeriod,
 }: {
   pnl: ExecutivePnlPayload;
-  selectedDivision: "all" | ExecutiveDivisionId;
+  selectedDivision: RevenueDivisionScope;
   selectedOutlet: string;
-  onDivisionChange: (d: "all" | ExecutiveDivisionId) => void;
+  onDivisionChange: (d: RevenueDivisionScope) => void;
   onOutletChange: (o: string) => void;
   onSelectPeriod?: (startDate: string, endDate: string) => void;
 }) {
+  const hasOtherIncome = useMemo(
+    () =>
+      Math.abs(pnl.totals.otherIncome) >= 0.005 ||
+      pnl.monthlySeries.some((m) => Math.abs(m.otherIncome) >= 0.005) ||
+      pnl.dailySeries.some((d) => Math.abs(d.otherIncome) >= 0.005),
+    [pnl.dailySeries, pnl.monthlySeries, pnl.totals.otherIncome],
+  );
+
   const availableOutlets = useMemo(() => {
+    if (selectedDivision === "other_income") return [];
     return EXECUTIVE_OUTLET_SPECS.filter((o) => selectedDivision === "all" || o.division === selectedDivision);
   }, [selectedDivision]);
 
   const monthValue = (m: ExecutivePnlMonthlyPoint): number => {
+    if (selectedDivision === "other_income") return m.otherIncome;
     if (selectedOutlet !== "all") return m.byOutlet[selectedOutlet]?.revenue ?? 0;
     if (selectedDivision !== "all") return m.byDivision[selectedDivision]?.revenue ?? 0;
     return m.operatingRevenue;
@@ -1588,7 +1583,7 @@ function PnlRevenueTab({
     const prevVal = i > 0 ? monthValue(pnl.monthlySeries[i - 1]) : null;
     const chg = pctChange(val, prevVal);
     const color = !m.complete ? LIGHT : chg === null ? INK : chg >= 0 ? UP : DOWN;
-    const suffix = !m.complete && m.dataThrough ? ` (s.d. ${dayShort(m.dataThrough)}, bulan berjalan)` : "";
+    const suffix = !m.complete && m.dataThrough ? ` (s.d. ${formatDateID(m.dataThrough)}, bulan berjalan)` : "";
     const chgStr = m.complete && chg !== null ? ` · ${chg >= 0 ? "naik" : "turun"} ${formatPct(Math.abs(chg))} dari bulan lalu` : "";
     return {
       key: m.month,
@@ -1600,44 +1595,56 @@ function PnlRevenueTab({
     };
   });
 
+  const pickDailyRev = (d: ExecutivePnlPayload["dailySeries"][number]): number => {
+    if (selectedDivision === "room") return d.roomRevenue;
+    if (selectedDivision === "fnb") return d.fnbRevenue;
+    if (selectedDivision === "others") return d.othersRevenue;
+    if (selectedDivision === "other_income") return d.otherIncome;
+    return d.operatingRevenue;
+  };
+
   const dailyBars: SingleBar[] = pnl.dailySeries.map((d, i) => {
-    const val =
-      selectedDivision === "room"
-        ? d.roomRevenue
-        : selectedDivision === "fnb"
-          ? d.fnbRevenue
-          : selectedDivision === "others"
-            ? d.othersRevenue
-            : d.revenue;
-    const prevVal =
-      i > 0
-        ? selectedDivision === "room"
-          ? pnl.dailySeries[i - 1].roomRevenue
-          : selectedDivision === "fnb"
-            ? pnl.dailySeries[i - 1].fnbRevenue
-            : selectedDivision === "others"
-              ? pnl.dailySeries[i - 1].othersRevenue
-              : pnl.dailySeries[i - 1].revenue
-        : null;
+    const val = pickDailyRev(d);
+    const prevVal = i > 0 ? pickDailyRev(pnl.dailySeries[i - 1]) : null;
     const color = prevVal === null ? INK : val >= prevVal ? UP : DOWN;
     return {
       key: d.date,
-      label: dayShort(d.date),
+      label: dayAxisLabel(d.date),
       value: val,
       color,
-      detail: `${dayShort(d.date)}: ${formatRp(val)}`,
+      detail: `${formatDateID(d.date)}: ${formatRp(val)}`,
       range: { startDate: d.date, endDate: d.date },
     };
   });
 
   const allOutlets = useMemo(
     () =>
-      pnl.divisions
-        .filter((d) => selectedDivision === "all" || d.id === selectedDivision)
-        .flatMap((d) => d.outlets.map((o) => ({ ...o, divisionName: d.name })))
-        .sort((a, b) => b.revenue - a.revenue),
+      selectedDivision === "other_income"
+        ? []
+        : pnl.divisions
+            .filter((d) => selectedDivision === "all" || d.id === selectedDivision)
+            .flatMap((d) => d.outlets.map((o) => ({ ...o, divisionName: d.name })))
+            .sort((a, b) => b.revenue - a.revenue),
     [pnl.divisions, selectedDivision],
   );
+
+  const shareOf = (idx: number) =>
+    hasOtherIncome ? pnl.divisions[idx].operatingRevenueSharePct : pnl.divisions[idx].revenueSharePct;
+
+  const divisionPills: { id: RevenueDivisionScope; label: string }[] = [
+    { id: "all", label: "Semua" },
+    { id: "room", label: `Room (${formatPct(shareOf(0))})` },
+    { id: "fnb", label: `F&B (${formatPct(shareOf(1))})` },
+    { id: "others", label: `Others (${formatPct(shareOf(2))})` },
+    ...(hasOtherIncome
+      ? [
+          {
+            id: "other_income" as const,
+            label: `Other Income (${formatPct(pnl.totals.otherIncomeSharePct ?? 0)})`,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div className="space-y-4">
@@ -1646,14 +1653,7 @@ function PnlRevenueTab({
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold text-navy-700">Divisi:</span>
           <div className="skeuo-inset flex flex-wrap gap-1 p-1">
-            {(
-              [
-                { id: "all", label: "Semua" },
-                { id: "room", label: `Room (${formatPct(pnl.divisions[0].revenueSharePct)})` },
-                { id: "fnb", label: `F&B (${formatPct(pnl.divisions[1].revenueSharePct)})` },
-                { id: "others", label: `Others (${formatPct(pnl.divisions[2].revenueSharePct)})` },
-              ] as const
-            ).map((item) => (
+            {divisionPills.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -1670,36 +1670,38 @@ function PnlRevenueTab({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-semibold text-navy-700">Outlet:</span>
-          <div className="skeuo-inset flex flex-wrap gap-1 p-1">
-            <button
-              type="button"
-              onClick={() => onOutletChange("all")}
-              aria-pressed={selectedOutlet === "all"}
-              className={cn(
-                "rounded-full px-3 py-1 text-xs font-semibold sm:text-sm",
-                selectedOutlet === "all" ? "skeuo-pill-dark" : "text-navy-600 hover:text-navy-900",
-              )}
-            >
-              Semua outlet
-            </button>
-            {availableOutlets.map((o) => (
+        {selectedDivision !== "other_income" && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-navy-700">Outlet:</span>
+            <div className="skeuo-inset flex flex-wrap gap-1 p-1">
               <button
-                key={o.id}
                 type="button"
-                onClick={() => onOutletChange(o.id)}
-                aria-pressed={selectedOutlet === o.id}
+                onClick={() => onOutletChange("all")}
+                aria-pressed={selectedOutlet === "all"}
                 className={cn(
                   "rounded-full px-3 py-1 text-xs font-semibold sm:text-sm",
-                  selectedOutlet === o.id ? "skeuo-pill-dark" : "text-navy-600 hover:text-navy-900",
+                  selectedOutlet === "all" ? "skeuo-pill-dark" : "text-navy-600 hover:text-navy-900",
                 )}
               >
-                {o.name}
+                Semua outlet
               </button>
-            ))}
+              {availableOutlets.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => onOutletChange(o.id)}
+                  aria-pressed={selectedOutlet === o.id}
+                  className={cn(
+                    "rounded-full px-3 py-1 text-xs font-semibold sm:text-sm",
+                    selectedOutlet === o.id ? "skeuo-pill-dark" : "text-navy-600 hover:text-navy-900",
+                  )}
+                >
+                  {o.name}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </SkeuoCard>
 
       {/* Tren Revenue Per Bulan */}
@@ -1713,7 +1715,10 @@ function PnlRevenueTab({
             const parts = [`${closedN} bulan tutup buku GL`];
             if (glInvN > 0) parts.push(`${glInvN} bulan jurnal GL & HPP`);
             if (liveN > 0) parts.push(`${liveN} bulan berjalan live`);
-            return `Menampilkan ${pnl.monthlySeries.length} bulan pada tahun berjalan (${parts.join(", ")}). Arahkan kursor untuk detail atau klik batang untuk membuka bulan tersebut.`;
+            const sumNote = hasOtherIncome
+              ? "Semua = Room + F&B + Others + Other Income (selisih Rp 0)."
+              : "Semua = Room + F&B + Others (selisih Rp 0).";
+            return `${sumNote} Menampilkan ${pnl.monthlySeries.length} bulan (${parts.join(", ")}). Setiap batang menampilkan satu bulan penuh; klik batang untuk membuka bulan tersebut.`;
           })()}
         </p>
         <div className="mt-3">
@@ -1736,9 +1741,13 @@ function PnlRevenueTab({
       {/* Tren Revenue Harian pada periode aktif */}
       {dailyBars.length > 0 && selectedOutlet === "all" && (
         <SkeuoCard className="p-5">
-          <h2 className="text-lg font-semibold text-navy-900">Revenue Departemen Harian pada Periode Terpilih</h2>
+          <h2 className="text-lg font-semibold text-navy-900">Revenue Harian pada Periode Terpilih</h2>
           <p className="text-sm text-navy-600">
-            {rangeText(pnl.period.start, pnl.period.end)} · Khusus Room, F&amp;B, dan Others (di luar Other Income 46090099). Klik batang untuk buka hari tersebut.
+            {formatRangeID(pnl.period.start, pnl.period.end)} ·{" "}
+            {hasOtherIncome
+              ? "Semua = Room + F&B + Others + Other Income (selisih Rp 0)."
+              : "Semua = Room + F&B + Others (selisih Rp 0)."}{" "}
+            Klik batang untuk buka hari tersebut.
           </p>
           <div className="mt-3">
             <SkeuoBarChart
@@ -1844,21 +1853,26 @@ function PnlProfitTab({
   onJump: (tab: ExecTabId, target?: PnlJumpTarget, outlet?: string) => void;
   onSelectPeriod?: (startDate: string, endDate: string) => void;
 }) {
-  const { totals, previous } = pnl;
+  const { totals, previous, divisions } = pnl;
+
+  const hasUnallocatedCogs = useMemo(
+    () =>
+      Math.abs(totals.unallocatedCogs) >= 0.005 ||
+      pnl.monthlySeries.some((m) => Math.abs(m.unallocatedCogs) >= 0.005),
+    [pnl.monthlySeries, totals.unallocatedCogs],
+  );
 
   const pickVal = (m: ExecutivePnlMonthlyPoint): number => {
-    if (scope === "gop") return m.gop;
     if (scope === "net_profit") return m.netProfit;
     if (scope === "dept_profit") return m.departmentalProfit;
     return m.byDivision[scope]?.profit ?? 0;
   };
 
   const scopeDetail = (m: ExecutivePnlMonthlyPoint): string => {
-    if (scope === "gop") {
-      return `Revenue ${formatRpShort(m.operatingRevenue)} − Cost Ops ${formatRpShort(m.totalDeptCost + m.undistributedCost)}`;
-    }
     if (scope === "net_profit") {
-      return `GOP ${formatRpShort(m.gop)} − Non-Op ${formatRpShort(m.nonOperatingCost)}`;
+      const opsCost = round2(m.totalDeptCost + m.undistributedCost);
+      const nonOpPart = Math.abs(m.nonOperatingCost) >= 1 ? ` − Non-Op ${formatRpShort(m.nonOperatingCost)}` : "";
+      return `Revenue ${formatRpShort(m.operatingRevenue)} − Cost Ops ${formatRpShort(opsCost)}${nonOpPart}`;
     }
     if (scope === "dept_profit") {
       return `Rev Dept ${formatRpShort(m.departmentalRevenue)} − Cost Dept ${formatRpShort(m.totalDeptCost)}`;
@@ -1874,7 +1888,7 @@ function PnlProfitTab({
       m.status === "gl_with_inv"
         ? " (jurnal GL & HPP, menunggu tutup buku)"
         : !m.isFinalGl && m.dataThrough
-          ? ` (s.d. ${dayShort(m.dataThrough)}, belum tutup buku GL)`
+          ? ` (s.d. ${formatDateID(m.dataThrough)}, belum tutup buku GL)`
           : "";
     return {
       key: m.month,
@@ -1935,25 +1949,7 @@ function PnlProfitTab({
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <button type="button" onClick={() => onScopeChange("gop")} className="cursor-pointer text-left">
-          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "gop" && "ring-1 ring-navy-300")}>
-            <div className="flex items-center gap-2">
-              <IconTile icon={totals.gop >= 0 ? ArrowUpRight : ArrowDownRight} tone={totals.gop >= 0 ? "green" : "red"} />
-              <p className="text-sm font-medium text-navy-700">GOP Resor</p>
-            </div>
-            <p className={cn("mt-2 text-2xl font-semibold tabular-nums", totals.gop >= 0 ? "text-naik" : "text-turun")}>
-              {formatRpShort(totals.gop)}
-            </p>
-            <div className="mt-1">
-              <DeltaBadge pct={pctChange(totals.gop, previous?.gop)} />
-            </div>
-            <p className="mt-1 text-xs tabular-nums text-navy-600">
-              Revenue {formatRpShort(totals.operatingRevenue)} − Cost Ops {formatRpShort(totals.totalOperatingCost)}
-            </p>
-          </SkeuoCard>
-        </button>
-
+      <div className="grid gap-3 sm:grid-cols-3">
         <button type="button" onClick={() => onScopeChange("net_profit")} className="cursor-pointer text-left">
           <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "net_profit" && "ring-1 ring-navy-300")}>
             <div className="flex items-center gap-2">
@@ -1967,22 +1963,23 @@ function PnlProfitTab({
               <DeltaBadge pct={pctChange(totals.netProfit, previous?.netProfit)} />
             </div>
             <p className="mt-1 text-xs tabular-nums text-navy-600">
-              GOP {formatRpShort(totals.gop)} − Non-Op {formatRpShort(totals.nonOperatingCost)}
+              Revenue {formatRpShort(totals.operatingRevenue)} − Cost Ops {formatRpShort(totals.totalOperatingCost)}
+              {Math.abs(totals.nonOperatingCost) >= 1 ? ` − Non-Op ${formatRpShort(totals.nonOperatingCost)}` : ""}
             </p>
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onScopeChange("gop")} className="cursor-pointer text-left">
-          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "gop" && "ring-1 ring-navy-300")}>
+        <button type="button" onClick={() => onScopeChange("net_profit")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", scope === "net_profit" && "ring-1 ring-navy-300")}>
             <div className="flex items-center gap-2">
               <IconTile icon={Scale} tone="blue" />
-              <p className="text-sm font-medium text-navy-700">Margin GOP</p>
+              <p className="text-sm font-medium text-navy-700">Margin Bersih</p>
             </div>
             <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">
-              {totals.gopMarginPct === null ? "—" : formatPct(totals.gopMarginPct)}
+              {totals.netMarginPct === null ? "—" : formatPct(totals.netMarginPct)}
             </p>
             <p className="mt-1 text-xs tabular-nums text-navy-600">
-              dari Operating Revenue · Margin Bersih {totals.netMarginPct === null ? "—" : formatPct(totals.netMarginPct)}
+              dari Total Operating Revenue ({formatRpShort(totals.operatingRevenue)})
             </p>
           </SkeuoCard>
         </button>
@@ -2000,7 +1997,9 @@ function PnlProfitTab({
               <DeltaBadge pct={pctChange(totals.departmentalProfit, previous?.departmentalProfit)} />
             </div>
             <p className="mt-1 text-xs tabular-nums text-navy-600">
-              Rev Dept {formatRpShort(totals.departmentalRevenue)} − Cost Dept {formatRpShort(totals.totalDeptCost)}
+              Room {formatRpShort(divisions[0].profit)} + F&amp;B {formatRpShort(divisions[1].profit)} + Others{" "}
+              {formatRpShort(divisions[2].profit)}
+              {Math.abs(totals.unallocatedCogs) >= 1 ? ` − HPP Umum ${formatRpShort(totals.unallocatedCogs)}` : ""}
             </p>
           </SkeuoCard>
         </button>
@@ -2012,13 +2011,14 @@ function PnlProfitTab({
           <div>
             <h2 className="text-lg font-semibold text-navy-900">Tren Profit Bulanan</h2>
             <p className="text-sm text-navy-600">
-              Pilih cakupan profit atau klik batang bulan untuk membuka laporan bulan tersebut.
+              {hasUnallocatedCogs
+                ? "Profit 3 Divisi = Room + F&B + Others − HPP Umum; Laba / Rugi Bersih = Profit 3 Divisi + Other Income − Overhead − Non-Op (selisih Rp 0). Setiap batang menampilkan satu bulan penuh."
+                : "Profit 3 Divisi = Room + F&B + Others; Laba / Rugi Bersih = Profit 3 Divisi + Other Income − Overhead − Non-Op (selisih Rp 0). Setiap batang menampilkan satu bulan penuh."}
             </p>
           </div>
           <div className="skeuo-inset flex flex-wrap gap-1 p-1">
             {(
               [
-                { id: "gop", label: "GOP Resor" },
                 { id: "net_profit", label: "Laba / Rugi Bersih" },
                 { id: "dept_profit", label: "Profit 3 Divisi" },
                 { id: "room", label: "Room" },
@@ -2132,13 +2132,19 @@ function PnlCostTab({
   onCostScopeChange: (next: CostScopeId) => void;
   onSelectPeriod?: (startDate: string, endDate: string) => void;
 }) {
-  const { totals, previous } = pnl;
+  const { totals, previous, divisions } = pnl;
+
+  const hasUnallocatedCogs = useMemo(
+    () =>
+      Math.abs(totals.unallocatedCogs) >= 0.005 ||
+      pnl.monthlySeries.some((m) => Math.abs(m.unallocatedCogs) >= 0.005),
+    [pnl.monthlySeries, totals.unallocatedCogs],
+  );
 
   const pickMonthlyCost = (m: ExecutivePnlMonthlyPoint): number => {
-    if (costScope === "all") return m.totalDeptCost + m.undistributedCost;
-    if (costScope === "cogs") return m.cogs;
-    if (costScope === "dept_opex") return m.deptOpex;
+    if (costScope === "all") return round2(m.totalDeptCost + m.undistributedCost);
     if (costScope === "undistributed") return m.undistributedCost;
+    if (costScope === "unallocated_cogs") return m.unallocatedCogs;
     if (costScope === "non_operating") return m.nonOperatingCost;
     return m.byDivision[costScope]?.cost ?? 0;
   };
@@ -2153,7 +2159,7 @@ function PnlCostTab({
       m.status === "gl_with_inv"
         ? " (jurnal GL & HPP, menunggu tutup buku)"
         : !m.isFinalGl && m.dataThrough
-          ? ` (s.d. ${dayShort(m.dataThrough)}, belum tutup buku GL)`
+          ? ` (s.d. ${formatDateID(m.dataThrough)}, belum tutup buku GL)`
           : "";
     const chgStr = m.isFinalGl && chg !== null ? ` · ${chg >= 0 ? "naik" : "turun"} ${formatPct(Math.abs(chg))} dari bulan lalu` : "";
     return {
@@ -2170,9 +2176,8 @@ function PnlCostTab({
     () =>
       pnl.costBreakdownRows.filter((r) => {
         if (costScope === "all") return r.divisionId !== "non_operating";
-        if (costScope === "cogs") return r.category === "COGS / HPP";
-        if (costScope === "dept_opex") return r.category === "Biaya Operasional";
         if (costScope === "undistributed") return r.category === "Overhead Resor";
+        if (costScope === "unallocated_cogs") return r.id === "other_unallocated_cogs";
         return r.divisionId === costScope;
       }),
     [pnl.costBreakdownRows, costScope],
@@ -2183,9 +2188,19 @@ function PnlCostTab({
     [pnl.divisions],
   );
 
+  const costFilterOptions: { id: CostScopeId; label: string }[] = [
+    { id: "all", label: "Semua Operasional" },
+    { id: "room", label: "Room" },
+    { id: "fnb", label: "F&B" },
+    { id: "others", label: "Others" },
+    { id: "undistributed", label: "Overhead" },
+    ...(hasUnallocatedCogs ? [{ id: "unallocated_cogs" as const, label: "HPP Umum" }] : []),
+    { id: "non_operating", label: "Non-Op & Depr" },
+  ];
+
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className={cn("grid gap-3 sm:grid-cols-2", hasUnallocatedCogs ? "lg:grid-cols-6" : "lg:grid-cols-5")}>
         <button type="button" onClick={() => onCostScopeChange("all")} className="cursor-pointer text-left">
           <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "all" && "ring-1 ring-navy-300")}>
             <div className="flex items-center gap-2">
@@ -2196,36 +2211,45 @@ function PnlCostTab({
             <div className="mt-1">
               <DeltaBadge pct={pctChange(totals.totalOperatingCost, previous?.totalOperatingCost)} invertColor />
             </div>
-            {Math.abs(totals.nonOperatingCost) >= 1 && (
-              <p className="mt-1 text-xs tabular-nums text-navy-600">
-                + Non-Op &amp; Depr {formatRpShort(totals.nonOperatingCost)} (Total biaya GL:{" "}
-                {formatRpShort(round2(totals.totalOperatingCost + totals.nonOperatingCost))})
-              </p>
-            )}
-          </SkeuoCard>
-        </button>
-
-        <button type="button" onClick={() => onCostScopeChange("cogs")} className="cursor-pointer text-left">
-          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "cogs" && "ring-1 ring-navy-300")}>
-            <p className="text-sm font-medium text-navy-700">COGS / HPP</p>
-            <p className="mt-2 text-2xl font-semibold tabular-nums text-turun">{formatRpShort(totals.cogs)}</p>
-            <div className="mt-1">
-              <DeltaBadge pct={pctChange(totals.cogs, previous?.cogs)} invertColor />
-            </div>
-            <p className="mt-1 text-xs text-navy-600">
-              {totals.operatingRevenue > 0 ? formatPct((totals.cogs / totals.operatingRevenue) * 100) : "—"} dari Revenue
+            <p className="mt-1 text-xs tabular-nums text-navy-600">
+              {hasUnallocatedCogs ? "Room + F&B + Others + Overhead + HPP Umum" : "Room + F&B + Others + Overhead"}
+              {Math.abs(totals.nonOperatingCost) >= 1
+                ? ` · + Non-Op & Depr ${formatRpShort(totals.nonOperatingCost)} (Total biaya GL: ${formatRpShort(round2(totals.totalOperatingCost + totals.nonOperatingCost))})`
+                : ""}
             </p>
           </SkeuoCard>
         </button>
 
-        <button type="button" onClick={() => onCostScopeChange("dept_opex")} className="cursor-pointer text-left">
-          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "dept_opex" && "ring-1 ring-navy-300")}>
-            <p className="text-sm font-medium text-navy-700">Biaya Operasional Dept</p>
-            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(totals.deptOpex)}</p>
+        <button type="button" onClick={() => onCostScopeChange("room")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "room" && "ring-1 ring-navy-300")}>
+            <p className="text-sm font-medium text-navy-700">Cost Room</p>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(divisions[0].totalCost)}</p>
             <div className="mt-1">
-              <DeltaBadge pct={pctChange(totals.deptOpex, previous?.deptOpex)} invertColor />
+              <DeltaBadge pct={pctChange(divisions[0].totalCost, previous?.byDivision.room.cost)} invertColor />
             </div>
-            <p className="mt-1 text-xs text-navy-600">Room/HK, F&amp;B/Bar, Spa, Others</p>
+            <p className="mt-1 text-xs text-navy-600">Front Office &amp; Housekeeping</p>
+          </SkeuoCard>
+        </button>
+
+        <button type="button" onClick={() => onCostScopeChange("fnb")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "fnb" && "ring-1 ring-navy-300")}>
+            <p className="text-sm font-medium text-navy-700">Cost F&amp;B</p>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-turun">{formatRpShort(divisions[1].totalCost)}</p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(divisions[1].totalCost, previous?.byDivision.fnb.cost)} invertColor />
+            </div>
+            <p className="mt-1 text-xs text-navy-600">HPP bahan, Kitchen, Service, Bar &amp; Outlet</p>
+          </SkeuoCard>
+        </button>
+
+        <button type="button" onClick={() => onCostScopeChange("others")} className="cursor-pointer text-left">
+          <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "others" && "ring-1 ring-navy-300")}>
+            <p className="text-sm font-medium text-navy-700">Cost Others</p>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">{formatRpShort(divisions[2].totalCost)}</p>
+            <div className="mt-1">
+              <DeltaBadge pct={pctChange(divisions[2].totalCost, previous?.byDivision.others.cost)} invertColor />
+            </div>
+            <p className="mt-1 text-xs text-navy-600">Spa, Watersport, S&amp;R, Laundry</p>
           </SkeuoCard>
         </button>
 
@@ -2239,6 +2263,18 @@ function PnlCostTab({
             <p className="mt-1 text-xs text-navy-600">A&amp;G, HRD, S&amp;M, Engineering</p>
           </SkeuoCard>
         </button>
+
+        {hasUnallocatedCogs && (
+          <button type="button" onClick={() => onCostScopeChange("unallocated_cogs")} className="cursor-pointer text-left">
+            <SkeuoCard className={cn("h-full transition-shadow hover:shadow-md", costScope === "unallocated_cogs" && "ring-1 ring-navy-300")}>
+              <p className="text-sm font-medium text-navy-700">HPP Umum</p>
+              <p className="mt-2 text-2xl font-semibold tabular-nums text-navy-900">
+                {formatRpShort(totals.unallocatedCogs)}
+              </p>
+              <p className="mt-1 text-xs text-navy-600">COGS non-divisi (di luar Room, F&amp;B, Others)</p>
+            </SkeuoCard>
+          </button>
+        )}
       </div>
 
       {/* Tren Cost Bulanan */}
@@ -2247,22 +2283,14 @@ function PnlCostTab({
           <div>
             <h2 className="text-lg font-semibold text-navy-900">Tren Cost Bulanan</h2>
             <p className="text-sm text-navy-600">
-              Hijau berarti biaya turun (hemat), merah berarti biaya naik dibanding bulan sebelumnya. Klik batang untuk buka bulan tersebut.
+              {hasUnallocatedCogs
+                ? "Semua Operasional = Room + F&B + Others + Overhead + HPP Umum (selisih Rp 0; Non-Op & Depr di luar Operasional)."
+                : "Semua Operasional = Room + F&B + Others + Overhead (selisih Rp 0; Non-Op & Depr di luar Operasional)."}{" "}
+              Setiap batang menampilkan satu bulan penuh, sedangkan kartu di atas mengikuti rentang tanggal filter.
             </p>
           </div>
           <div className="skeuo-inset flex flex-wrap gap-1 p-1">
-            {(
-              [
-                { id: "all", label: "Semua Operasional" },
-                { id: "cogs", label: "COGS / HPP" },
-                { id: "dept_opex", label: "Ops Dept" },
-                { id: "room", label: "Room" },
-                { id: "fnb", label: "F&B" },
-                { id: "others", label: "Others" },
-                { id: "undistributed", label: "Overhead" },
-                { id: "non_operating", label: "Non-Op & Depr" },
-              ] as const
-            ).map((opt) => (
+            {costFilterOptions.map((opt) => (
               <button
                 key={opt.id}
                 type="button"

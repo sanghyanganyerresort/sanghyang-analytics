@@ -42,7 +42,10 @@ import {
   pullStoreSheetAndRefreshOpening,
   reconcileManualInWithVhp,
   recordHkDailyMovements,
+  recordWipProductionAction,
+  registerWipItemAction,
   saveHkWebItem,
+  saveManualMenuOutAction,
   updateHkMovement,
   updateOrCancelWebStockTransfer,
 } from "./hk-stock";
@@ -50,6 +53,7 @@ import {
 describe("hk-stock server actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.rpc.mockReset();
     vi.useFakeTimers();
     // Tetapkan tanggal WIB 2026-12-03 10:00 WIB agar seluruh uji masa tenggang deterministik
     vi.setSystemTime(new Date("2026-12-03T03:00:00Z"));
@@ -214,30 +218,40 @@ describe("hk-stock server actions", () => {
     }
   });
 
-  it("menolak input harian melewati masa tenggang backdate 3 hari, tanggal masa depan, atau periode terkunci", async () => {
-    // Pembukaan 1 Des 2026 sudah berakhir di Januari 2027, aturan 3 hari berlaku lagi
+  it("membuka backdate tanpa batas hari, menolak tanggal masa depan, dan membatasi input IN manual khusus General Store (Main)", async () => {
+    // 1. Input IN manual di departemen selain Main Store (mis. HK) ditolak
     vi.setSystemTime(new Date("2027-01-10T03:00:00Z"));
-    const tooOld = await recordHkDailyMovements({
+    const hkManualIn = await recordHkDailyMovements({
       store: "hk",
       movementDate: "2027-01-06",
       entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
     });
-    expect(tooOld.ok).toBe(false);
-    if (!tooOld.ok) expect(tooOld.error).toMatch(/masa tenggang backdate 3 hari/i);
+    expect(hkManualIn.ok).toBe(false);
+    if (!hkManualIn.ok) expect(hkManualIn.error).toMatch(/General Store \(Main\)/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
 
-    // Selama pembukaan Desember 2026, tanggal 1 Des masih boleh diisi pada 10 Des
-    vi.setSystemTime(new Date("2026-12-10T03:00:00Z"));
-    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
-    const openDecember = await recordHkDailyMovements({
-      store: "hk",
-      movementDate: "2026-12-01",
+    // 2. Backdate tanpa batas 3 hari: tanggal lama (mis. 06 Jan atau 01 Des bulan sebelumnya) diizinkan untuk Main Store IN & HK OUT
+    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2027-01-01" }, error: null });
+    const mainBackdate = await recordHkDailyMovements({
+      store: "main",
+      movementDate: "2027-01-01",
       entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
     });
-    expect(openDecember.ok).toBe(true);
+    expect(mainBackdate.ok).toBe(true);
+
+    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
+    const prevMonthBackdate = await recordHkDailyMovements({
+      store: "hk",
+      movementDate: "2026-12-15",
+      entries: [{ itemCode: "2200003", qtyIn: 0, qtyOut: 2, location: "SRD" }],
+    });
+    expect(prevMonthBackdate.ok).toBe(true);
     mocks.rpc.mockClear();
 
+    // 3. Tanggal masa depan tetap ditolak sebelum RPC
+    vi.setSystemTime(new Date("2026-12-10T03:00:00Z"));
     const future = await recordHkDailyMovements({
-      store: "hk",
+      store: "main",
       movementDate: "2026-12-11",
       entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
     });
@@ -245,40 +259,18 @@ describe("hk-stock server actions", () => {
     if (!future.ok) expect(future.error).toMatch(/tidak boleh melebihi hari ini/i);
     expect(mocks.rpc).not.toHaveBeenCalled();
 
-    // Tepat batas 3 hari (07 Des saat hari ini 10 Des) diperbolehkan
-    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
-    const exactGrace = await recordHkDailyMovements({
-      store: "hk",
-      movementDate: "2026-12-07",
-      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
+    // 4. Terjemahan galat IN_ONLY_MAIN_STORE dari RPC database
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "IN_ONLY_MAIN_STORE" } });
+    const rpcInOnly = await recordHkDailyMovements({
+      store: "main",
+      movementDate: "2026-12-10",
+      entries: [{ itemCode: "2200003", qtyIn: 1, qtyOut: 0, location: "" }],
     });
-    expect(exactGrace.ok).toBe(true);
-
-    // 4 Jan 2027 -> Desember 2026 terkunci penuh
-    vi.setSystemTime(new Date("2027-01-04T03:00:00Z"));
-    const lockedMonth = await recordHkDailyMovements({
-      store: "hk",
-      movementDate: "2026-12-31",
-      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
-    });
-    expect(lockedMonth.ok).toBe(false);
-    if (!lockedMonth.ok) expect(lockedMonth.error).toMatch(/sudah terkunci/i);
-
-    // Selama pembukaan Desember 2026, pesan galat RPC BACKDATE_GRACE_EXPIRED selaras (tidak menyebut 3 hari)
-    vi.setSystemTime(new Date("2026-12-12T03:00:00Z"));
-    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "BACKDATE_GRACE_EXPIRED:2026-12-01" } });
-    const rpcBackdateOpen = await recordHkDailyMovements({
-      store: "hk",
-      movementDate: "2026-12-01",
-      entries: [{ itemCode: "2200003", qtyIn: 2, qtyOut: 0, location: "" }],
-    });
-    expect(rpcBackdateOpen.ok).toBe(false);
-    if (!rpcBackdateOpen.ok) {
-      expect(rpcBackdateOpen.error).toBe("Tanggal input paling lama 01/12/2026.");
-    }
+    expect(rpcInOnly.ok).toBe(false);
+    if (!rpcInOnly.ok) expect(rpcInOnly.error).toMatch(/General Store \(Main\)/i);
   });
 
-  it("membatasi akun devita hanya HK & Engineering, boleh tambah barang/input harian, dan menolak edit/hapus bagi non-editor", async () => {
+  it("membatasi akun devita hanya HK & Engineering, boleh tambah barang/input harian OUT, dan menolak edit/hapus bagi non-editor", async () => {
     mocks.currentUser.mockResolvedValue({
       id: "u-devita",
       role: "staff",
@@ -286,14 +278,14 @@ describe("hk-stock server actions", () => {
       username: "devita",
     });
 
-    // Devita boleh input harian & tambah barang di HK dan Engineering
+    // Devita boleh input harian OUT & tambah barang di HK dan Engineering (IN manual khusus Main Store)
     mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
-    const devitaEngIn = await recordHkDailyMovements({
+    const devitaEngOut = await recordHkDailyMovements({
       store: "eng",
       movementDate: "2026-12-02",
-      entries: [{ itemCode: "ENW-LAMPU", qtyIn: 4, qtyOut: 0, location: "" }],
+      entries: [{ itemCode: "ENW-LAMPU", qtyIn: 0, qtyOut: 4, location: "Kamar 101" }],
     });
-    expect(devitaEngIn.ok).toBe(true);
+    expect(devitaEngOut.ok).toBe(true);
 
     mocks.rpc.mockResolvedValueOnce({ data: { created: true, item_code: "ENW-KABEL" }, error: null });
     const devitaAdd = await saveHkWebItem({
@@ -647,7 +639,7 @@ describe("hk-stock server actions", () => {
     mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "USE_TRANSFER_RPC" } });
     const transferGuard = await deleteHkMovement("mov-tr", "Hapus transfer");
     expect(transferGuard.ok).toBe(false);
-    if (!transferGuard.ok) expect(transferGuard.error).toMatch(/Kirim Transfer/i);
+    if (!transferGuard.ok) expect(transferGuard.error).toMatch(/Outgoing|Kirim Transfer/i);
 
     mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "VHP_MOVEMENT_READONLY" } });
     const vhpGuard = await deleteHkMovement("mov-vhp", "Hapus VHP");
@@ -664,5 +656,104 @@ describe("hk-stock server actions", () => {
     });
     expect(itemGuard.ok).toBe(false);
     if (!itemGuard.ok) expect(itemGuard.error).toMatch(/transfer antar-divisi|Receiving VHP/i);
+  });
+
+  it("registerWipItemAction & recordWipProductionAction khusus F&B (Kitchen/Bistro/SG), serta saveManualMenuOutAction khusus Breakfast FIT & Banquet", async () => {
+    // Non-F&B store (hk/eng) ditolak untuk Barang Setengah Jadi
+    const badWip = await registerWipItemAction({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      recipeNo: 103066,
+      itemName: "DOUGH PIZZA NEW",
+      stockAwal: 5,
+    });
+    expect(badWip.ok).toBe(false);
+    if (!badWip.ok) expect(badWip.error).toMatch(/F&B/i);
+
+    // Kitchen diterima dan memanggil RPC register_wip_item & record_wip_production
+    mocks.rpc.mockResolvedValueOnce({ data: { item_code: "WIP-103066" }, error: null });
+    const okWip = await registerWipItemAction({
+      store: "kitchen",
+      periodMonth: "2026-12-01",
+      recipeNo: 103066,
+      itemName: "DOUGH PIZZA NEW",
+      stockAwal: 5,
+    });
+    expect(okWip.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith("register_wip_item", expect.objectContaining({ p_store: "kitchen", p_recipe_no: 103066 }));
+
+    mocks.rpc.mockResolvedValueOnce({ data: { ok: true }, error: null });
+    const okProd = await recordWipProductionAction({
+      store: "kitchen",
+      movementDate: "2026-12-03",
+      recipeNo: 103066,
+      itemName: "DOUGH PIZZA NEW",
+      qtyProduced: 5,
+      ingredients: [{ itemCode: "1107030", qtyOut: 0.75, itemName: "Tepung Terigu", unit: "Kg" }],
+    });
+    expect(okProd.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith("record_wip_production", expect.objectContaining({ p_store: "kitchen", p_qty_produced: 5 }));
+
+    // Menu bukan Breakfast FIT / Banquet ditolak
+    const badMenu = await saveManualMenuOutAction({
+      saleDate: "2026-12-03",
+      deptNo: 1,
+      artNo: 101,
+      menuName: "Nasi Goreng",
+      qtySold: 5,
+      lines: [{ targetStore: "kitchen", itemCode: "1107030", qtyPerPortion: 0.2 }],
+    });
+    expect(badMenu.ok).toBe(false);
+    if (!badMenu.ok) expect(badMenu.error).toMatch(/Breakfast FIT dan Banquet/i);
+
+    // Breakfast FIT (termasuk varian "Breakfast Package FIT") diterima dan memanggil RPC save_pos_manual_menu_out
+    mocks.rpc.mockResolvedValueOnce({ data: { lines_saved: 1 }, error: null });
+    const okMenu = await saveManualMenuOutAction({
+      saleDate: "2026-12-03",
+      deptNo: 1,
+      artNo: 1603,
+      menuName: "Breakfast Package FIT",
+      qtySold: 20,
+      lines: [{ targetStore: "kitchen", itemCode: "1101001", itemName: "Telur Ayam", unit: "Kg", qtyPerPortion: 0.1 }],
+    });
+    expect(okMenu.ok).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "save_pos_manual_menu_out",
+      expect.objectContaining({ p_menu_name: "Breakfast Package FIT", p_qty_sold: 20 }),
+    );
+
+    // deleteHkMovement menerjemahkan guard USE_MANUAL_MENU_RPC dari migrasi 0126
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "USE_MANUAL_MENU_RPC" } });
+    const manualGuard = await deleteHkMovement("mov-manual-menu", "Coba hapus langsung");
+    expect(manualGuard.ok).toBe(false);
+    if (!manualGuard.ok) expect(manualGuard.error).toMatch(/Breakfast FIT & Banquet/i);
+
+    // Akun non-F&B (marketing fadil & security andri) tetap ditolak oleh saveManualMenuOutAction bahkan saat lines: []
+    for (const blockedUser of ["fadil", "andri"]) {
+      mocks.currentUser.mockResolvedValue({ id: `u-${blockedUser}`, role: "staff", propertyId: "prop-1", username: blockedUser });
+      const blockedRes = await saveManualMenuOutAction({
+        saleDate: "2026-12-03",
+        deptNo: 1,
+        artNo: 1603,
+        menuName: "Breakfast FIT",
+        qtySold: 10,
+        lines: [],
+      });
+      expect(blockedRes.ok).toBe(false);
+      if (!blockedRes.ok) expect(blockedRes.error).toMatch(/tidak memiliki izin/i);
+    }
+
+    // Akun kitchen (gita) diizinkan menyimpan bahan kitchen untuk Breakfast FIT
+    mocks.currentUser.mockResolvedValue({ id: "u-gita", role: "staff", propertyId: "prop-1", username: "gita" });
+    mocks.rpc.mockResolvedValueOnce({ data: { lines_saved: 1 }, error: null });
+    const gitaRes = await saveManualMenuOutAction({
+      saleDate: "2026-12-03",
+      deptNo: 1,
+      artNo: 1603,
+      menuName: "Breakfast FIT",
+      qtySold: 10,
+      lines: [{ targetStore: "kitchen", itemCode: "1101001", itemName: "Telur Ayam", unit: "Kg", qtyPerPortion: 0.1 }],
+    });
+    expect(gitaRes.ok).toBe(true);
   });
 });

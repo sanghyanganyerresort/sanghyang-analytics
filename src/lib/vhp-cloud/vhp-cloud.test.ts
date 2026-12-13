@@ -1773,8 +1773,8 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
     expect(deletedTombstones).toEqual(["main:3304084", "sg_food:3304084"]);
     expect(recalcCalls).toEqual(["main|2026-12-01", "sg_food|2026-12-01"]);
     expect(auditActions).toEqual(["vhp_transfer_sync", "vhp_transfer_sync"]);
-    // transfer_out menyertakan location 'Transfer ke sg_food' konsisten dengan migrasi 0112
-    expect(ops.some((o) => o === "insert_movement:out:main:Transfer ke sg_food")).toBe(true);
+    // transfer_out menyertakan location 'Outgoing ke sg_food' konsisten dengan migrasi 0126
+    expect(ops.some((o) => o === "insert_movement:out:main:Outgoing ke sg_food")).toBe(true);
 
     // Run 2: Payload identik -> idempoten (0 posted, 0 pruned) dan jalur cepat melewati transfer sg_food yang sudah tersinkron
     ops.length = 0;

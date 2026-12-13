@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { todayISO } from "@/lib/format-date";
-import { isWebStockStore, validateStockPeriodNotLocked, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { isVhpAutoSyncPeriodOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import { aggregateObsoleteAlertMenus, flattenAggregatedMenuBreakdowns } from "./inventory-audit";
 import {
   posArticleKey,
@@ -604,6 +604,40 @@ export async function loadVhpRecipeCatalogsTx(
       ? options.costBasisParam1024Override
       : Number(costBasisRows[0]?.param_1024 ?? 0);
 
+  let trackedWipByStoreMonth: Map<string, Set<number>> | undefined;
+  try {
+    const wipColCheck = await tx.$queryRaw<{ has_wip_col: number }[]>`
+      SELECT count(*)::int AS has_wip_col
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'sheet_hk_items'
+        AND column_name IN ('item_section', 'wip_recipe_no')
+    `;
+    if ((wipColCheck[0]?.has_wip_col ?? 0) >= 2) {
+      const wipRows = await tx.$queryRaw<{ store: string; period_month: string; wip_recipe_no: number }[]>`
+        SELECT DISTINCT store, period_month::text AS period_month, wip_recipe_no::int AS wip_recipe_no
+        FROM public.sheet_hk_items
+        WHERE property_id = ${propertyId}::uuid
+          AND item_section = 'semi_finished'
+          AND wip_recipe_no IS NOT NULL
+      `;
+      if (wipRows.length > 0) {
+        trackedWipByStoreMonth = new Map();
+        for (const w of wipRows) {
+          const key = `${w.store}|${w.period_month.slice(0, 10)}`;
+          let set = trackedWipByStoreMonth.get(key);
+          if (!set) {
+            set = new Set();
+            trackedWipByStoreMonth.set(key, set);
+          }
+          set.add(w.wip_recipe_no);
+        }
+      }
+    }
+  } catch {
+    // Fail-open jika lingkungan uji/mock belum memiliki kolom WIP migrasi 0126.
+  }
+
   return {
     masterItemsByCode,
     posArticlesByKey,
@@ -611,6 +645,7 @@ export async function loadVhpRecipeCatalogsTx(
     recipeLinesByNo,
     deptNameByNo,
     costBasis: resolveCostBasisFromParam1024(resolvedParam1024),
+    trackedWipByStoreMonth,
   };
 }
 
@@ -758,7 +793,7 @@ export async function persistPosAuditAndConsumptionTx(
     for (const prev of existingPosted) {
       if (!activeHashes.has(prev.source_hash)) {
         const pm = prev.period_month.slice(0, 10);
-        if (validateStockPeriodNotLocked(pm, today) !== null) continue;
+        if (!isVhpAutoSyncPeriodOpen(pm, today)) continue;
         const key = `${prev.target_store}|${pm}`;
         let bucket = staleByStoreMonth.get(key);
         if (!bucket) {
@@ -785,7 +820,7 @@ export async function persistPosAuditAndConsumptionTx(
     const lockStores = new Set<string>();
     for (const b of staleByStoreMonth.values()) lockStores.add(b.store);
     for (const g of activeGrouped.values()) {
-      if (validateStockPeriodNotLocked(g.periodMonth, today) === null) {
+      if (isVhpAutoSyncPeriodOpen(g.periodMonth, today)) {
         lockStores.add(g.store);
       }
     }
@@ -920,7 +955,7 @@ export async function persistPosAuditAndConsumptionTx(
           AND period_month = ${group.periodMonth}::date
       `;
       const mode = monthRows[0]?.input_mode ?? null;
-      const periodOpen = mode === "web" && validateStockPeriodNotLocked(group.periodMonth, today) === null;
+      const periodOpen = mode === "web" && isVhpAutoSyncPeriodOpen(group.periodMonth, today);
       if (!periodOpen) {
         await tx.$executeRaw`
           UPDATE public.vhp_pos_daily_consumption
@@ -1023,7 +1058,7 @@ export async function reconcilePosOutWithObsoleteAlertsTx(
 ): Promise<{ outPostedCount: number; outDeletedCount: number }> {
   const { propertyId, periodMonth, actorLabel } = params;
   const today = params.todayIso ?? todayISO();
-  if (!/^\d{4}-\d{2}-01$/.test(periodMonth) || validateStockPeriodNotLocked(periodMonth, today) !== null) {
+  if (!/^\d{4}-\d{2}-01$/.test(periodMonth) || !isVhpAutoSyncPeriodOpen(periodMonth, today)) {
     return { outPostedCount: 0, outDeletedCount: 0 };
   }
 

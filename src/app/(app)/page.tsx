@@ -12,7 +12,7 @@ import { ExecutiveVhpPdfButton } from "@/components/dashboard/executive-vhp-pdf-
 import { buildReportSheet } from "@/lib/dashboard/report-sheet";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { ExecutivePnlDashboard } from "@/components/dashboard/executive-pnl-dashboard";
-import { rangeText } from "@/lib/format-date";
+import { formatDateID, rangeText } from "@/lib/format-date";
 import { canViewForecast, isDataSheetsOnlyUser, isExecutivePnlUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { getUnifiedDashboardData } from "@/lib/dashboard/dashboard-data";
@@ -108,7 +108,7 @@ export default async function DashboardPage({
         {filter}
         <SkeuoCard className="py-10 text-center">
           <p className="text-xl font-semibold text-navy-800">
-            Tidak ada data pada rentang {query.startDate} s.d. {query.endDate}
+            Tidak ada data pada rentang {query.startDate ? formatDateID(query.startDate) : "-"} s.d. {query.endDate ? formatDateID(query.endDate) : "-"}
           </p>
           <p className="mt-2 text-navy-400">Pilih tanggal lain atau Reset untuk kembali ke sesi terbaru.</p>
         </SkeuoCard>

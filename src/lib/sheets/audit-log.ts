@@ -45,7 +45,14 @@ export type SheetAuditAction =
   | "transfer_update"
   | "transfer_cancel"
   | "vhp_receiving_sync"
-  | "in_reconcile";
+  | "vhp_pos_out_sync"
+  | "vhp_transfer_sync"
+  | "in_reconcile"
+  | "out_reconcile"
+  | "transfer_reconcile"
+  | "wip_register"
+  | "wip_production"
+  | "manual_menu_out";
 
 export interface SheetAuditLogRow {
   id: string;
@@ -53,7 +60,7 @@ export interface SheetAuditLogRow {
   store: SheetAuditStore;
   period_key: string;
   action: SheetAuditAction;
-  entity_type: "month" | "item" | "movement" | "dml_sheet" | "dml_line" | "transfer";
+  entity_type: "month" | "item" | "movement" | "dml_sheet" | "dml_line" | "transfer" | "wip_batch" | "manual_menu_out";
   entity_id: string | null;
   item_code: string | null;
   item_name: string | null;
@@ -98,11 +105,18 @@ const ACTION_META: Record<SheetAuditAction, AuditActionMeta> = {
   dml_line_create: { label: "Tambah Barang DML", category: "dml", tone: "emerald" },
   dml_line_update: { label: "Ubah Barang DML", category: "dml", tone: "amber" },
   dml_line_delete: { label: "Hapus Barang DML", category: "dml", tone: "rose" },
-  transfer_create: { label: "Kirim Transfer", category: "movement", tone: "blue" },
-  transfer_update: { label: "Ubah Transfer", category: "movement", tone: "amber" },
-  transfer_cancel: { label: "Batal Transfer", category: "movement", tone: "rose" },
+  transfer_create: { label: "Outgoing", category: "movement", tone: "blue" },
+  transfer_update: { label: "Ubah Outgoing", category: "movement", tone: "amber" },
+  transfer_cancel: { label: "Batal Outgoing", category: "movement", tone: "rose" },
   vhp_receiving_sync: { label: "Receiving VHP", category: "system", tone: "emerald" },
+  vhp_pos_out_sync: { label: "OUT Kasir VHP", category: "system", tone: "emerald" },
+  vhp_transfer_sync: { label: "Outgoing VHP", category: "system", tone: "emerald" },
   in_reconcile: { label: "Cocokkan Data VHP", category: "movement", tone: "emerald" },
+  out_reconcile: { label: "Cocokkan OUT VHP", category: "movement", tone: "emerald" },
+  transfer_reconcile: { label: "Cocokkan Outgoing VHP", category: "movement", tone: "emerald" },
+  wip_register: { label: "Daftar Setengah Jadi", category: "item", tone: "emerald" },
+  wip_production: { label: "Produksi Setengah Jadi", category: "movement", tone: "blue" },
+  manual_menu_out: { label: "COGS Breakfast/Banquet", category: "movement", tone: "emerald" },
 };
 
 export function auditActionMeta(action: string): AuditActionMeta {

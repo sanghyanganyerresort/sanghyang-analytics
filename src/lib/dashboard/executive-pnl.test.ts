@@ -774,4 +774,67 @@ describe("buildExecutivePnl", () => {
     const dbc = fnb.outlets.find((o) => o.id === "dragon_beach_club")!;
     expect(dbc.storeTransferAmount).toBe(5_000_000);
   });
+
+  it("otomatis memajukan accountingCloseDate dari status closed_gl terbaru dan memastikan tie-out Rp 0 untuk unallocatedCogs serta daily otherIncome", () => {
+    const pnl = buildExecutivePnl({
+      start: "2026-12-01",
+      end: "2026-12-05",
+      prevStart: "2026-11-01",
+      prevEnd: "2026-11-05",
+      pnlEntries: [
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "closed_gl", jtype: -1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 200_000_000 },
+        { period_month: "2026-12", entry_date: "2026-12-03", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 50_000_000 },
+        { period_month: "2026-12", entry_date: "2026-12-03", source_kind: "gl_journal", jtype: 1, dept_no: 80, dept_name: "OTHER", fs_type: 7, fibukonto: "46090099", account_name: "Other Income", outlet_hint: null, amount: 4_500_000 },
+        { period_month: "2026-12", entry_date: "2026-12-03", source_kind: "gl_journal", jtype: 5, dept_no: 80, dept_name: "OTHER", fs_type: 8, fibukonto: "59990001", account_name: "HPP Umum", outlet_hint: null, amount: 1_250_000 },
+        { period_month: "2026-12", entry_date: "2026-12-03", source_kind: "gl_journal", jtype: 5, dept_no: 65, dept_name: "A&G", fs_type: 9, fibukonto: "70165001", account_name: "A&G", outlet_hint: null, amount: 10_000_000 },
+      ],
+      monthStatuses: [
+        // Sengaja tidak urut dan baris terakhir memiliki accounting_close_date lama (2026-10-31)
+        {
+          period_month: "2026-11",
+          status: "closed_gl",
+          has_close_month: true,
+          has_out_to_gl: true,
+          has_jv_inv: true,
+          has_rcv_to_gl: true,
+          has_payroll: true,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-11-30",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-11-30",
+        },
+        {
+          period_month: "2026-12",
+          status: "live_provisional",
+          has_close_month: false,
+          has_out_to_gl: false,
+          has_jv_inv: false,
+          has_rcv_to_gl: false,
+          has_payroll: false,
+          accounting_close_date: "2026-10-31",
+          inventory_gl_date: "2026-10-31",
+          rcv_gl_date: "2026-11-30",
+          data_through: "2026-12-05",
+        },
+      ],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+
+    // Otomatis memajukan accountingCloseDate ke 2026-11-30 dari bulan closed_gl 2026-11
+    expect(pnl.period.accountingCloseDate).toBe("2026-11-30");
+    expect(pnl.period.inventoryGlDate).toBe("2026-11-30");
+    // MECE Cost: Room + F&B + Others + Overhead + unallocatedCogs === totalOperatingCost (Rp 0)
+    expect(pnl.totals.unallocatedCogs).toBe(1_250_000);
+    const sumCost =
+      pnl.divisions.reduce((s, d) => s + d.totalCost, 0) + pnl.totals.undistributedCost + pnl.totals.unallocatedCogs;
+    expect(sumCost).toBe(pnl.totals.totalOperatingCost);
+    // Daily Revenue MECE: room + fnb + others + otherIncome === operatingRevenue (Rp 0)
+    expect(pnl.dailySeries).toHaveLength(1);
+    expect(pnl.dailySeries[0].revenue).toBe(50_000_000);
+    expect(pnl.dailySeries[0].otherIncome).toBe(4_500_000);
+    expect(pnl.dailySeries[0].operatingRevenue).toBe(54_500_000);
+  });
 });

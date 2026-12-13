@@ -1,7 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canAccessDataSheetStore, canEditDataSheets, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import {
+  canAccessDataSheetStore,
+  canEditDataSheets,
+  getUserCapabilities,
+  isDataSheetsOnlyUser,
+  isReadOnlyUser,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -9,14 +15,13 @@ import { formatDateID, todayISO } from "@/lib/format-date";
 import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import { validateChangeNote } from "@/lib/sheets/audit-log";
 import {
-  addDaysIso,
-  earliestStockInputDate,
   formatLocationsSelection,
   isValidIsoDate,
   isWebStockStore,
-  STOCK_BACKDATE_GRACE_DAYS,
   storeDisplayName,
   storeItemCodePrefix,
+  supportsManualInColumn,
+  supportsSemiFinishedSection,
   TRANSFER_DESTINATION_STORES,
   validateDailyMovementBatch,
   validateDailyMovementDateWindow,
@@ -49,18 +54,37 @@ function translateRpcError(message: string): string {
   if (/FORBIDDEN_READONLY/.test(message)) return READ_ONLY_FORBIDDEN_MESSAGE;
   if (/FORBIDDEN_EDIT_ACCESS/.test(message)) return FORBIDDEN_EDIT_MESSAGE;
   if (/FORBIDDEN_STORE_ACCESS/.test(message)) return FORBIDDEN_STORE_MESSAGE;
-  if (/SAME_STORE_TRANSFER/.test(message)) return "Divisi tujuan transfer tidak boleh sama dengan divisi pengirim.";
-  if (/INVALID_DESTINATION_STORE/.test(message)) return "Divisi tujuan transfer tidak valid.";
+  if (/SAME_STORE_TRANSFER/.test(message)) return "Divisi tujuan Outgoing tidak boleh sama dengan divisi pengirim.";
+  if (/INVALID_DESTINATION_STORE/.test(message)) return "Divisi tujuan Outgoing tidak valid.";
   if (/TRANSFER_CONFLICT/.test(message)) {
-    return "Data transfer ini baru saja diubah di tempat lain. Muat ulang halaman, lalu coba lagi.";
+    return "Data Outgoing ini baru saja diubah di tempat lain. Muat ulang halaman, lalu coba lagi.";
   }
-  if (/TRANSFER_NOT_FOUND/.test(message)) return "Data transfer tidak ditemukan.";
-  if (/TRANSFER_NOT_ACTIVE/.test(message)) return "Transfer ini sudah dibatalkan atau tidak aktif.";
+  if (/TRANSFER_NOT_FOUND/.test(message)) return "Data Outgoing tidak ditemukan.";
+  if (/TRANSFER_NOT_ACTIVE/.test(message)) return "Outgoing ini sudah dibatalkan atau tidak aktif.";
   if (/USE_TRANSFER_RPC/.test(message)) {
-    return "Catatan transfer tidak dapat diubah di sini. Gunakan menu Kirim Transfer (TRANSFER OUT).";
+    return "Catatan Outgoing tidak dapat diubah di sini. Gunakan menu Outgoing.";
+  }
+  if (/USE_MANUAL_MENU_RPC/.test(message)) {
+    return "Catatan ini berasal dari pemakaian Breakfast FIT / Banquet. Ubah melalui tab Breakfast FIT & Banquet.";
+  }
+  if (/IN_ONLY_MAIN_STORE/.test(message)) {
+    return "Kolom IN hanya tersedia di General Store (Main). Departemen lain menerima barang lewat Outgoing dari Main Store atau Kitchen.";
+  }
+  if (/WIP_FNB_STORE_ONLY/.test(message)) {
+    return "Barang Setengah Jadi hanya berlaku untuk departemen F&B (Kitchen, d'Bistro, Sunset Grill).";
+  }
+  if (/MENU_NOT_MANUAL_BREAKFAST_BANQUET/.test(message)) {
+    return "Fitur pemakaian manual ini khusus untuk menu Breakfast FIT dan Banquet.";
+  }
+  const vhpMissing = /VHP_ITEM_NOT_REGISTERED:(\S+)/.exec(message);
+  if (vhpMissing) {
+    return `Kode barang ${vhpMissing[1]} tidak terdaftar di master inventory VHP. Pilih item dari daftar VHP.`;
+  }
+  if (/EMPTY_INGREDIENTS/.test(message)) {
+    return "Tambahkan minimal 1 bahan baku penyusun sebelum menyimpan produksi Barang Setengah Jadi.";
   }
   if (/VHP_TRANSFER_READONLY/.test(message)) {
-    return "Catatan transfer otomatis dari VHP tidak dapat diubah atau dihapus secara manual.";
+    return "Catatan Outgoing otomatis dari VHP tidak dapat diubah atau dihapus secara manual.";
   }
   if (/VHP_MOVEMENT_READONLY/.test(message)) {
     return "Catatan otomatis dari Receiving VHP atau OUT POS VHP tidak dapat diubah atau dihapus secara manual.";
@@ -90,24 +114,8 @@ function translateRpcError(message: string): string {
   if (/FUTURE_MONTH_NOT_ALLOWED/.test(message)) {
     return "Periode bulan masa depan belum dapat dibuka atau diubah.";
   }
-  const periodLocked = /PERIOD_LOCKED:(\d{4}-\d{2}-\d{2})/.exec(message);
-  if (periodLocked) {
-    return `Periode bulan ini sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir pada ${formatDateID(periodLocked[1])}.`;
-  }
-  if (/PERIOD_LOCKED/.test(message)) {
-    return `Periode bulan ini sudah terkunci setelah masa tenggang ${STOCK_BACKDATE_GRACE_DAYS} hari berakhir.`;
-  }
-  const backdateExpired = /BACKDATE_GRACE_EXPIRED:(\d{4}-\d{2}-\d{2})/.exec(message);
-  if (backdateExpired) {
-    const today = todayISO();
-    const earliest = earliestStockInputDate(today, STOCK_BACKDATE_GRACE_DAYS);
-    if (earliest !== addDaysIso(today, -STOCK_BACKDATE_GRACE_DAYS)) {
-      return `Tanggal input paling lama ${formatDateID(backdateExpired[1])}.`;
-    }
-    return `Tanggal input melewati masa tenggang backdate ${STOCK_BACKDATE_GRACE_DAYS} hari (paling lama ${formatDateID(backdateExpired[1])}).`;
-  }
-  if (/BACKDATE_GRACE_EXPIRED/.test(message)) {
-    return `Tanggal input melewati masa tenggang backdate ${STOCK_BACKDATE_GRACE_DAYS} hari.`;
+  if (/PERIOD_LOCKED|BACKDATE_GRACE_EXPIRED/.test(message)) {
+    return "Migrasi database terbaru (0126) belum diterapkan sehingga aturan batas tanggal lama masih aktif.";
   }
   const futureDate = /FUTURE_DATE_NOT_ALLOWED:(\d{4}-\d{2}-\d{2})/.exec(message);
   if (futureDate) {
@@ -282,6 +290,12 @@ export async function recordHkDailyMovements(input: {
 
   const validated = validateDailyMovementBatch(input.movementDate, input.entries);
   if (validated.error) return { ok: false, error: validated.error };
+  if (!supportsManualInColumn(validStore) && validated.entries.some((e) => e.qtyIn > 0 || e.movementKind === "in_manual")) {
+    return {
+      ok: false,
+      error: "Input IN manual hanya tersedia di General Store (Main). Departemen lain menerima barang lewat Outgoing dari Main Store / Kitchen.",
+    };
+  }
 
   const today = todayISO();
   const periodMonth = `${input.movementDate.slice(0, 7)}-01`;
@@ -306,7 +320,7 @@ export async function recordHkDailyMovements(input: {
   return {
     ok: true,
     periodMonth: savedMonth,
-    message: `Tersimpan ${totalInserted} catatan harian ${storeDisplayName(validStore)} untuk tanggal ${input.movementDate}. Stok akhir sudah terhitung otomatis dan tercatat di Log Permanen.`,
+    message: `Tersimpan ${totalInserted} catatan harian ${storeDisplayName(validStore)} untuk tanggal ${formatDateID(input.movementDate)}. Stok akhir sudah terhitung otomatis dan tercatat di Log Permanen.`,
   };
 }
 
@@ -600,14 +614,14 @@ export async function createWebStockTransfer(input: {
   }
   const validTo = resolveStore(input.toStore);
   if (!validTo || !(TRANSFER_DESTINATION_STORES as readonly string[]).includes(validTo)) {
-    return { ok: false, error: "Pilih divisi tujuan transfer yang valid." };
+    return { ok: false, error: "Pilih divisi tujuan Outgoing yang valid." };
   }
   if (validFrom === validTo) {
-    return { ok: false, error: "Divisi tujuan transfer tidak boleh sama dengan divisi pengirim." };
+    return { ok: false, error: "Divisi tujuan Outgoing tidak boleh sama dengan divisi pengirim." };
   }
 
   if (!isValidIsoDate(input.transferDate)) {
-    return { ok: false, error: "Tanggal transfer tidak valid." };
+    return { ok: false, error: "Tanggal Outgoing tidak valid." };
   }
   const today = todayISO();
   const periodMonth = `${input.transferDate.slice(0, 7)}-01`;
@@ -617,17 +631,17 @@ export async function createWebStockTransfer(input: {
   if (dateErr) return { ok: false, error: dateErr };
 
   const itemCode = String(input.itemCode ?? "").trim();
-  if (!itemCode) return { ok: false, error: "Pilih barang yang akan ditransfer terlebih dahulu." };
+  if (!itemCode) return { ok: false, error: "Pilih barang yang akan dikirim Outgoing terlebih dahulu." };
 
   const qty = Number(input.qty);
   if (!Number.isFinite(qty) || qty <= 0) {
-    return { ok: false, error: "Jumlah transfer harus lebih dari 0." };
+    return { ok: false, error: "Jumlah Outgoing harus lebih dari 0." };
   }
 
   const docNo = String(input.docNo ?? "").trim();
   if (docNo.length > 80) return { ok: false, error: "Nomor bon maksimal 80 karakter." };
   const note = String(input.note ?? "").trim();
-  if (note.length > 300) return { ok: false, error: "Catatan transfer maksimal 300 karakter." };
+  if (note.length > 300) return { ok: false, error: "Catatan Outgoing maksimal 300 karakter." };
 
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("create_web_stock_transfer", {
@@ -642,11 +656,14 @@ export async function createWebStockTransfer(input: {
   if (error) return { ok: false, error: translateRpcError(error.message) };
 
   invalidateAfterHkStockChange(me.propertyId);
-  const res = (data ?? {}) as { item_name?: string; period_month?: string };
+  const res = (data ?? {}) as { item_name?: string; period_month?: string; auto_created_dest_item?: boolean };
+  const autoCreatedHint = res.auto_created_dest_item
+    ? ` Artikel tujuan belum ada sehingga otomatis dibuat di ${storeDisplayName(validTo)}.`
+    : "";
   return {
     ok: true,
     periodMonth: res.period_month ?? periodMonth,
-    message: `Transfer ${res.item_name ?? itemCode} (${qty}) dari ${storeDisplayName(validFrom)} ke ${storeDisplayName(validTo)} berhasil dicatat dan langsung masuk ke stok tujuan.`,
+    message: `Outgoing ${res.item_name ?? itemCode} (${qty}) dari ${storeDisplayName(validFrom)} ke ${storeDisplayName(validTo)} berhasil dicatat.${autoCreatedHint}`,
   };
 }
 
@@ -666,17 +683,17 @@ export async function updateOrCancelWebStockTransfer(input: {
   if (!canEditDataSheets(me.username)) {
     return { ok: false, error: FORBIDDEN_EDIT_MESSAGE };
   }
-  if (!input.transferId?.trim()) return { ok: false, error: "ID transfer tidak valid." };
+  if (!input.transferId?.trim()) return { ok: false, error: "ID Outgoing tidak valid." };
   if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1) {
-    return { ok: false, error: "Versi data transfer tidak valid. Muat ulang halaman lalu coba lagi." };
+    return { ok: false, error: "Versi data Outgoing tidak valid. Muat ulang halaman lalu coba lagi." };
   }
   if (input.action !== "update" && input.action !== "cancel") {
-    return { ok: false, error: "Tindakan transfer tidak valid." };
+    return { ok: false, error: "Tindakan Outgoing tidak valid." };
   }
 
   const noteErr = validateChangeNote(
     input.changeNote,
-    input.action === "cancel" ? "Alasan pembatalan transfer" : "Alasan koreksi transfer",
+    input.action === "cancel" ? "Alasan pembatalan Outgoing" : "Alasan koreksi Outgoing",
   );
   if (noteErr) return { ok: false, error: noteErr };
 
@@ -684,7 +701,7 @@ export async function updateOrCancelWebStockTransfer(input: {
   if (input.action === "update") {
     const q = Number(input.qty);
     if (!Number.isFinite(q) || q <= 0) {
-      return { ok: false, error: "Jumlah transfer harus lebih dari 0." };
+      return { ok: false, error: "Jumlah Outgoing harus lebih dari 0." };
     }
     qtyParam = q;
   }
@@ -692,7 +709,7 @@ export async function updateOrCancelWebStockTransfer(input: {
   const docNo = String(input.docNo ?? "").trim();
   if (docNo.length > 80) return { ok: false, error: "Nomor bon maksimal 80 karakter." };
   const note = String(input.note ?? "").trim();
-  if (note.length > 300) return { ok: false, error: "Catatan transfer maksimal 300 karakter." };
+  if (note.length > 300) return { ok: false, error: "Catatan Outgoing maksimal 300 karakter." };
 
   const supabase = await createClient();
   const { error } = await supabase.rpc("update_or_cancel_web_stock_transfer", {
@@ -711,8 +728,8 @@ export async function updateOrCancelWebStockTransfer(input: {
     ok: true,
     message:
       input.action === "cancel"
-        ? "Transfer berhasil dibatalkan. Stok kedua divisi sudah dihitung ulang dan tercatat di Log Permanen."
-        : "Transfer berhasil dikoreksi. Stok kedua divisi sudah dihitung ulang dan tercatat di Log Permanen.",
+        ? "Outgoing berhasil dibatalkan. Stok kedua divisi sudah dihitung ulang dan tercatat di Log Permanen."
+        : "Outgoing berhasil dikoreksi. Stok kedua divisi sudah dihitung ulang dan tercatat di Log Permanen.",
   };
 }
 
@@ -753,5 +770,222 @@ export async function reconcileManualInWithVhp(input: {
   return {
     ok: true,
     message: "Catatan masuk manual berhasil dicocokkan dengan data Receiving VHP. Stok sudah dihitung ulang tanpa hitung ganda.",
+  };
+}
+
+/** Mendaftarkan atau mengatur opname awal Barang Setengah Jadi (WIP) pada departemen F&B (Kitchen, d'Bistro, Sunset Grill). */
+export async function registerWipItemAction(input: {
+  store: WebStockStore;
+  periodMonth: string;
+  recipeNo: number;
+  itemName: string;
+  unit?: string | null;
+  stockAwal?: number;
+  changeNote?: string | null;
+}): Promise<HkStockActionResult> {
+  const me = await currentUser();
+  if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+  const validStore = resolveStore(input.store);
+  if (!validStore || !supportsSemiFinishedSection(validStore)) {
+    return { ok: false, error: "Barang Setengah Jadi hanya berlaku untuk departemen F&B (Kitchen, d'Bistro, Sunset Grill)." };
+  }
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  if (!/^\d{4}-\d{2}-01$/.test(input.periodMonth)) {
+    return { ok: false, error: "Format bulan tidak valid." };
+  }
+  const periodErr = validateStockPeriodNotLocked(input.periodMonth, todayISO());
+  if (periodErr) return { ok: false, error: periodErr };
+  if (!Number.isInteger(input.recipeNo) || input.recipeNo <= 0) {
+    return { ok: false, error: "Pilih resep barang setengah jadi VHP terlebih dahulu." };
+  }
+  const itemName = String(input.itemName ?? "").trim();
+  if (itemName.length < 2) return { ok: false, error: "Nama barang setengah jadi minimal 2 huruf." };
+  const stockAwal = Number(input.stockAwal ?? 0);
+  if (!Number.isFinite(stockAwal) || stockAwal < 0) {
+    return { ok: false, error: "Stok awal tidak boleh negatif." };
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("register_wip_item", {
+    p_store: validStore,
+    p_period_month: input.periodMonth,
+    p_recipe_no: input.recipeNo,
+    p_item_name: itemName,
+    p_unit: input.unit?.trim() || "Porsi",
+    p_stock_awal: stockAwal,
+    p_change_note: input.changeNote?.trim() || null,
+  });
+  if (error) return { ok: false, error: translateRpcError(error.message) };
+
+  invalidateAfterHkStockChange(me.propertyId);
+  const res = (data ?? {}) as { item_code?: string };
+  return {
+    ok: true,
+    periodMonth: input.periodMonth,
+    message: `Barang setengah jadi "${itemName}" (${res.item_code ?? `WIP-${input.recipeNo}`}) tersimpan di ${storeDisplayName(validStore)}. Penjualan kasir otomatis memotong stok ini.`,
+  };
+}
+
+/** Mencatat produksi Barang Setengah Jadi: menambah stok WIP (+wip_in) dan memotong bahan baku penyusun (-wip_out) secara atomik. */
+export async function recordWipProductionAction(input: {
+  store: WebStockStore;
+  movementDate: string;
+  recipeNo: number;
+  itemName: string;
+  unit?: string | null;
+  qtyProduced: number;
+  ingredients: Array<{
+    itemCode: string;
+    qtyOut: number;
+    store?: WebStockStore;
+    itemName?: string | null;
+    unit?: string | null;
+  }>;
+  note?: string | null;
+}): Promise<HkStockActionResult> {
+  const me = await currentUser();
+  if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+  const validStore = resolveStore(input.store);
+  if (!validStore || !supportsSemiFinishedSection(validStore)) {
+    return { ok: false, error: "Barang Setengah Jadi hanya berlaku untuk departemen F&B (Kitchen, d'Bistro, Sunset Grill)." };
+  }
+  if (!canAccessDataSheetStore(me.username, validStore)) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  const today = todayISO();
+  const dateErr = validateDailyMovementDateWindow(input.movementDate, today);
+  if (dateErr) return { ok: false, error: dateErr };
+  if (!Number.isInteger(input.recipeNo) || input.recipeNo <= 0) {
+    return { ok: false, error: "Pilih barang setengah jadi dari daftar resep VHP." };
+  }
+  const qtyProduced = Number(input.qtyProduced);
+  if (!Number.isFinite(qtyProduced) || qtyProduced <= 0) {
+    return { ok: false, error: "Jumlah produksi harus lebih dari 0." };
+  }
+  if (!Array.isArray(input.ingredients) || input.ingredients.length === 0) {
+    return { ok: false, error: "Tambahkan minimal 1 bahan baku penyusun." };
+  }
+  for (const ing of input.ingredients) {
+    const ingStore = ing.store ? resolveStore(ing.store) : validStore;
+    if (!ingStore || !canAccessDataSheetStore(me.username, ingStore)) {
+      return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+    }
+    if (!ing.itemCode?.trim() || !Number.isFinite(Number(ing.qtyOut)) || Number(ing.qtyOut) <= 0) {
+      return { ok: false, error: "Kode bahan baku dan jumlah keluar harus lebih dari 0." };
+    }
+  }
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("record_wip_production", {
+    p_store: validStore,
+    p_movement_date: input.movementDate,
+    p_recipe_no: input.recipeNo,
+    p_item_name: input.itemName.trim(),
+    p_unit: input.unit?.trim() || "Porsi",
+    p_qty_produced: qtyProduced,
+    p_ingredients: input.ingredients.map((i) => ({
+      itemCode: i.itemCode.trim(),
+      qtyOut: Number(i.qtyOut),
+      store: i.store ?? validStore,
+      itemName: i.itemName ?? null,
+      unit: i.unit ?? null,
+    })),
+    p_note: input.note?.trim() || null,
+  });
+  if (error) return { ok: false, error: translateRpcError(error.message) };
+
+  invalidateAfterHkStockChange(me.propertyId);
+  return {
+    ok: true,
+    periodMonth: `${input.movementDate.slice(0, 7)}-01`,
+    message: `Produksi ${input.itemName.trim()} (+${qtyProduced} ${input.unit?.trim() || "Porsi"}) tanggal ${formatDateID(input.movementDate)} tersimpan; ${input.ingredients.length} bahan baku otomatis terpotong.`,
+  };
+}
+
+/** Menyimpan pemakaian bahan baku manual khusus menu Breakfast FIT & Banquet (otomatis dikali qty terjual & kebal timpa VHP). */
+export async function saveManualMenuOutAction(input: {
+  saleDate: string;
+  deptNo: number;
+  artNo: number;
+  menuName: string;
+  qtySold: number;
+  lines: Array<{
+    targetStore: WebStockStore;
+    itemCode: string;
+    itemName?: string | null;
+    unit?: string | null;
+    qtyPerPortion: number;
+  }>;
+  note?: string | null;
+}): Promise<HkStockActionResult> {
+  const me = await currentUser();
+  if (!me?.propertyId) return { ok: false, error: "Silakan login terlebih dahulu." };
+  if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
+  const caps = getUserCapabilities(me.username);
+  const canUseManualMenu =
+    caps.canAccessDailyInventory &&
+    (!caps.dataSheetsOnly ||
+      canAccessDataSheetStore(me.username, "kitchen") ||
+      canAccessDataSheetStore(me.username, "bistro") ||
+      canAccessDataSheetStore(me.username, "banquet"));
+  if (!canUseManualMenu) {
+    return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+  }
+  const today = todayISO();
+  const dateErr = validateDailyMovementDateWindow(input.saleDate, today);
+  if (dateErr) return { ok: false, error: dateErr };
+  const menuName = String(input.menuName ?? "").trim();
+  if (!/\bbreakfast\b.*\bfit\b/i.test(menuName) && !/\bbanquet\b/i.test(menuName)) {
+    return { ok: false, error: "Fitur ini khusus untuk menu Breakfast FIT dan Banquet." };
+  }
+  const qtySold = Number(input.qtySold);
+  if (!Number.isFinite(qtySold) || qtySold <= 0) {
+    return { ok: false, error: "Jumlah penjualan menu harus lebih dari 0." };
+  }
+  if (!Array.isArray(input.lines)) {
+    return { ok: false, error: "Daftar bahan baku tidak valid." };
+  }
+  for (const ln of input.lines) {
+    const targetStore = resolveStore(ln.targetStore);
+    if (!targetStore || !canAccessDataSheetStore(me.username, targetStore)) {
+      return { ok: false, error: FORBIDDEN_STORE_MESSAGE };
+    }
+    if (!ln.itemCode?.trim() || !Number.isFinite(Number(ln.qtyPerPortion)) || Number(ln.qtyPerPortion) <= 0) {
+      return { ok: false, error: "Setiap baris bahan wajib memilih item VHP dan takaran per porsi > 0." };
+    }
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("save_pos_manual_menu_out", {
+    p_sale_date: input.saleDate,
+    p_dept_no: input.deptNo,
+    p_art_no: input.artNo,
+    p_menu_name: menuName,
+    p_qty_sold: qtySold,
+    p_lines: input.lines.map((l) => ({
+      targetStore: l.targetStore,
+      itemCode: l.itemCode.trim(),
+      itemName: l.itemName ?? null,
+      unit: l.unit ?? null,
+      qtyPerPortion: Number(l.qtyPerPortion),
+    })),
+    p_note: input.note?.trim() || null,
+  });
+  if (error) return { ok: false, error: translateRpcError(error.message) };
+
+  invalidateAfterHkStockChange(me.propertyId);
+  const res = (data ?? {}) as { lines_saved?: number };
+  const count = res.lines_saved ?? input.lines.length;
+  return {
+    ok: true,
+    periodMonth: `${input.saleDate.slice(0, 7)}-01`,
+    message:
+      count > 0
+        ? `Tersimpan ${count} bahan pemakaian ${menuName} (${qtySold} porsi, ${formatDateID(input.saleDate)}). Stok inventory otomatis terpotong dan terlindungi dari timpa data VHP.`
+        : `Pemakaian manual ${menuName} tanggal ${formatDateID(input.saleDate)} dikosongkan dan stok dihitung ulang.`,
   };
 }

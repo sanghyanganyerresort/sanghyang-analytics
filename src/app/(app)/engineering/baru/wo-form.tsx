@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { AlertCircle } from "lucide-react";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { createEngJob } from "@/lib/actions/engineering";
 import { DEPARTMENTS, DEPT_OTHER_MAX_LEN, formatTanggal, MY_WORK_ORDERS_HREF, WO_NORMAL_DAYS_DEFAULT, WO_NORMAL_DAYS_MAX, woDueDate, type Classification } from "@/lib/engineering/model";
 import { cn } from "@/lib/utils";
@@ -102,7 +103,7 @@ export function WoForm({ today, canView, backHref }: { today: string; canView: b
       <div className="grid gap-4 md:grid-cols-2">
         <label className="block">
           <span className={FIELD_LABEL}>Tanggal</span>
-          <input type="date" value={jobDate} max={today} onChange={(e) => setJobDate(e.target.value)} className={cn(INPUT, "mt-1.5")} />
+          <DateInputID value={jobDate} max={today} onChange={(next) => setJobDate(next)} wrapperClassName="mt-1.5 w-full" className={INPUT} aria-label="Tanggal WO" />
         </label>
         <label className="block">
           <span className={FIELD_LABEL}>Lokasi</span>

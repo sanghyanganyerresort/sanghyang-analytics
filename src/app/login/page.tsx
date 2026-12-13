@@ -1,7 +1,5 @@
 import type { Metadata } from "next";
 import type { StaticImageData } from "next/image";
-import { connection } from "next/server";
-import { getLoginUsernames } from "@/lib/auth/login-users";
 import aerial1280Avif from "./assets/resort-aerial-canopy-01-1280.avif";
 import aerial1280Webp from "./assets/resort-aerial-canopy-01-1280.webp";
 import aerial1920Avif from "./assets/resort-aerial-canopy-01-1920.avif";
@@ -19,9 +17,6 @@ export const metadata: Metadata = {
   description: TAGLINE,
 };
 
-/** Never let a slow or unreachable Supabase block the login screen: fall back to typing. */
-const FALLBACK_AFTER_MS = 3000;
-
 const srcSet = (...images: StaticImageData[]) => images.map((image) => `${image.src} ${image.width}w`).join(", ");
 
 // The official AVIF and WebP derivatives of sanghyang.com are served as they are (static imports land in
@@ -31,26 +26,6 @@ const PHOTO_SIZES = `(min-width: 64rem) ${Math.ceil((aerial1920Webp.width / aeri
 const LOGO_SIZES = "(min-width: 64rem) 12.5rem, (min-width: 40rem) 10rem, 8rem";
 
 export default async function LoginPage() {
-  await connection(); // render per request so the user list is never baked in at build time
-  const fetchedUsernames = await Promise.race([
-    getLoginUsernames().catch((err: unknown) => {
-      const detail = err instanceof Error ? err.message : "unknown";
-      console.warn(`[auth] gagal memuat daftar user login: ${detail}`);
-      return [] as string[];
-    }),
-    new Promise<string[]>((resolve) => setTimeout(() => resolve([]), FALLBACK_AFTER_MS)),
-  ]);
-
-  const devUser =
-    process.env.NODE_ENV === "development" && process.env.LOCAL_DEV_AUTH_USER
-      ? process.env.LOCAL_DEV_AUTH_USER.trim()
-      : undefined;
-
-  const usernames =
-    devUser && !fetchedUsernames.some((u) => u.toLowerCase() === devUser.toLowerCase())
-      ? [devUser, ...fetchedUsernames]
-      : fetchedUsernames;
-
   // One DOM order for both layouts: on phones the photo is a short strip above the intro and the form; on desktop
   // the intro moves onto the bottom of the photo column.
   return (
@@ -99,7 +74,7 @@ export default async function LoginPage() {
       </header>
 
       <div className="flex justify-center px-5 pb-12 pt-10 sm:px-8 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:items-center lg:px-12 lg:py-16">
-        <LoginForm usernames={usernames} />
+        <LoginForm />
       </div>
     </main>
   );

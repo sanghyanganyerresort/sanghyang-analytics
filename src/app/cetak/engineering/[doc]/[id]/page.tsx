@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { currentUser } from "@/lib/auth/role";
+import { formatDateID } from "@/lib/format-date";
 import { bappPayment, departmentLabel, formatTanggal, isJobPrintable, isoDateWib, lineTotal, terbilang } from "@/lib/engineering/model";
 import { getEngAccess, getJobDetail, type EngJobDetail, type EngSpk } from "@/lib/engineering/queries";
 import { PrintToolbar } from "./print-toolbar";
@@ -127,7 +128,7 @@ function Signatures({ cols }: { cols: { label: string; name?: string | null }[] 
 }
 
 function WoSheet({ d }: { d: EngJobDetail }) {
-  const { job, woLines } = d;
+  const { job, woLines, stockUsage } = d;
   const problems = [job.title, ...(job.details ?? "").split("\n").map((s) => s.replace(/^[-•\s]+/, "").trim()).filter(Boolean)];
   const woTotal = woLines.reduce((sum, l) => sum + lineTotal({ quantity: l.quantity, unitPrice: l.unit_price }), 0);
   return (
@@ -189,6 +190,37 @@ function WoSheet({ d }: { d: EngJobDetail }) {
           </tbody>
         </table>
       )}
+      {stockUsage.length > 0 && (
+        <div className="mt-5">
+          <p className="mb-1.5 text-[11.5px] font-bold uppercase">Material dari Inventory Gudang Engineering</p>
+          <table className="w-full border-collapse text-[11.5px]">
+            <thead>
+              <tr className="font-bold">
+                <th className="w-10 border border-black px-1.5 py-1 text-center">No</th>
+                <th className="w-24 border border-black px-1.5 py-1 text-center">Tanggal</th>
+                <th className="w-24 border border-black px-1.5 py-1 text-left">Kode</th>
+                <th className="border border-black px-1.5 py-1 text-left">Nama Material</th>
+                <th className="w-20 border border-black px-1.5 py-1 text-right">Qty</th>
+                <th className="w-20 border border-black px-1.5 py-1 text-center">Satuan</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stockUsage.map((u, idx) => (
+                <tr key={`${u.item_code}-${u.movement_date}-${idx}`}>
+                  <td className="border border-black px-1.5 py-0.5 text-center">{idx + 1}</td>
+                  <td className="border border-black px-1.5 py-0.5 text-center tabular-nums">{formatDateID(u.movement_date)}</td>
+                  <td className="border border-black px-1.5 py-0.5 font-mono text-[10.5px]">{u.item_code}</td>
+                  <td className="border border-black px-1.5 py-0.5">{u.item_name}</td>
+                  <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">
+                    {u.quantity.toLocaleString("id-ID", { maximumFractionDigits: 3 })}
+                  </td>
+                  <td className="border border-black px-1.5 py-0.5 text-center">{u.unit ?? "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <div className="mt-5 space-y-3">
         <Row label="TIME COMPLETION" wide value={d.bapp ? formatTanggal(d.bapp.completed_date, "long") : `Batas: ${formatTanggal(job.due_date, "long")}`} />
         <div className="flex items-end gap-2">
@@ -208,7 +240,11 @@ function WoSheet({ d }: { d: EngJobDetail }) {
             wide
             value={job.received_at ? `${formatTanggal(isoDateWib(job.received_at), "long")}, ${timeOf(job.received_at)} WIB` : ""}
           />
-          <p className="text-[11px]">Kebutuhan barang diisi Engineering lewat Material Request (MR).</p>
+          <p className="text-[11px]">
+            {stockUsage.length > 0
+              ? "Material inventory tercatat di atas; kebutuhan pembelian barang tambahan diisi Engineering lewat Material Request (MR)."
+              : "Kebutuhan barang diisi Engineering lewat Material Request (MR)."}
+          </p>
         </div>
       </section>
       <Signatures
