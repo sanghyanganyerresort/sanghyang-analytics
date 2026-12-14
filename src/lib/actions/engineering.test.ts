@@ -21,6 +21,9 @@ const state = vi.hoisted(() => ({
   revalidated: [] as { path: string; type?: "layout" | "page" }[],
   rpcError: null as { code?: string; message: string } | null,
   uploadCalled: false,
+  driveConfigured: false,
+  driveUploads: [] as Record<string, unknown>[],
+  driveDeleted: [] as string[][],
 }));
 
 vi.mock("server-only", () => ({}));
@@ -38,6 +41,26 @@ vi.mock("@/lib/auth/role", () => ({
 vi.mock("@/lib/engineering/queries", () => ({
   ENGINEERING_BUCKET: "engineering-files",
   getEngAccess: async () => ({ schemaReady: true, isAdmin: false, canCreateWo: state.canCreateWo, canEngineer: state.canEngineer, canView: true }),
+}));
+vi.mock("@/lib/engineering/gdrive", () => ({
+  isGoogleDriveBappConfigured: () => state.driveConfigured,
+  uploadBappPhotosToGoogleDrive: async (input: Record<string, unknown>) => {
+    state.driveUploads.push(input);
+    const prop = String(input.propertyId);
+    const job = String(input.jobId);
+    const photos = (input.photos as { slot: "before" | "after" }[]) ?? [];
+    const uploadedFileIds: string[] = [];
+    const paths: Partial<Record<"before" | "after", string>> = {};
+    for (const p of photos) {
+      const fid = p.slot === "before" ? "1DriveBeforeFile12345" : "1DriveAfterFile67890";
+      uploadedFileIds.push(fid);
+      paths[p.slot] = `gdrive:${prop}/${job}/${fid}`;
+    }
+    return { folderId: "1DriveBappFolder12345", monthFolderId: "1DriveMonthFolder123", uploadedFileIds, paths };
+  },
+  deleteDriveItems: async (ids: string[]) => {
+    if (ids.length > 0) state.driveDeleted.push(ids);
+  },
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({
@@ -124,6 +147,9 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     state.revalidated = [];
     state.rpcError = null;
     state.uploadCalled = false;
+    state.driveConfigured = false;
+    state.driveUploads = [];
+    state.driveDeleted = [];
   });
 
   it("menolak version tidak valid (NaN/0/negatif) agar OCC tidak bisa dilewati", async () => {
@@ -721,5 +747,56 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     const res = await setEngUserAccess({ username: "awi", canCreateWo: true, canEngineer: true, canView: true });
     expect(res).toEqual({ ok: false, error: "Hanya admin yang bisa mengatur hak akses." });
     expect(state.rpcCalls).toHaveLength(0);
+  });
+
+  it("createEngBapp mengunggah foto sebelum & sesudah ke Google Drive Pilihan A saat aktif, dan membersihkan folder Drive bila RPC gagal", async () => {
+    state.driveConfigured = true;
+    state.jobRow = {
+      id: JOB_ID,
+      kind: "wo",
+      number: "WO/2026/12/0007",
+      title: "Perbaikan AC Kamar 207",
+      status: "dikerjakan",
+      job_date: "2026-12-01",
+      executor: "sendiri",
+      no_material_reason: "Pengencangan baut",
+      version: 3,
+    };
+    const makeForm = () => {
+      const fd = new FormData();
+      fd.set("jobId", JOB_ID);
+      fd.set("version", "3");
+      fd.set("completedDate", "2026-12-14");
+      fd.set("workDone", "AC sudah dingin kembali");
+      fd.set("workerName", "Team Engineering");
+      fd.set("photoBefore", new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "before.jpg", { type: "image/jpeg" }));
+      fd.set(
+        "photoAfter",
+        new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "after.png", { type: "image/png" }),
+      );
+      return fd;
+    };
+
+    const ok = await createEngBapp(makeForm());
+    expect(ok.ok).toBe(true);
+    expect(state.uploadCalled).toBe(false);
+    expect(state.driveUploads).toHaveLength(1);
+    expect(state.driveUploads[0]).toMatchObject({
+      jobId: JOB_ID,
+      jobNumber: "WO/2026/12/0007",
+      jobTitle: "Perbaikan AC Kamar 207",
+      completedDate: "2026-12-14",
+    });
+    expect(state.rpcCalls[0]?.args.p_payload).toMatchObject({
+      photoBeforePath: `gdrive:2e439433-e59f-4e56-93eb-32f6ee129bf1/${JOB_ID}/1DriveBeforeFile12345`,
+      photoAfterPath: `gdrive:2e439433-e59f-4e56-93eb-32f6ee129bf1/${JOB_ID}/1DriveAfterFile67890`,
+    });
+    expect(state.driveDeleted).toHaveLength(0);
+
+    // Rollback saat RPC eng_create_bapp gagal: file dan folder BAPP Drive ikut dihapus
+    state.rpcError = { message: "JOB_CONFLICT" };
+    const failed = await createEngBapp(makeForm());
+    expect(failed.ok).toBe(false);
+    expect(state.driveDeleted).toEqual([["1DriveBeforeFile12345", "1DriveAfterFile67890", "1DriveBappFolder12345"]]);
   });
 });

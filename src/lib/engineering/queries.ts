@@ -1,6 +1,7 @@
 import "server-only";
 
 import { canRequestWorkOrder, isDashboardOnlyUser, isReadOnlyUser, woPeerUsernames } from "@/lib/auth/capabilities";
+import { parseGdrivePhotoPath } from "@/lib/engineering/gdrive";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getHkItems, getStoreWebMeta } from "@/lib/sheets/queries";
@@ -466,12 +467,15 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
   const mrRows = (mrs.data ?? []) as MrRow[];
   const bappRow = bapp.data;
   // Only files inside this job's own folder are signed, so a stored path can never expose another job's photo.
+  // BAPP photos stored in Google Drive (`gdrive:<property_id>/<job_id>/<file_id>`) are served via our private authenticated route.
   const ownFolder = `${propertyId}/${id}/`;
   const own = (p: string | null | undefined): string | null => (p && p.startsWith(ownFolder) && !p.includes("..") ? p : null);
+  const bappBeforeDrive = parseGdrivePhotoPath(bappRow?.photo_before_path, propertyId, id);
+  const bappAfterDrive = parseGdrivePhotoPath(bappRow?.photo_after_path, propertyId, id);
   const urls = await signedUrls([
     ...mrRows.map((m) => own(m.approval_photo_path)),
-    own(bappRow?.photo_before_path),
-    own(bappRow?.photo_after_path),
+    bappBeforeDrive ? null : own(bappRow?.photo_before_path),
+    bappAfterDrive ? null : own(bappRow?.photo_after_path),
   ]);
   const spkRows = (spk.data ?? []) as SpkRow[];
   const spks: EngSpk[] = spkRows.map(({ eng_spk_lines, ...s }) => ({
@@ -497,8 +501,16 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
     bapp: bappRow
       ? {
           ...bappRow,
-          photoBeforeUrl: bappRow.photo_before_path ? (urls.get(bappRow.photo_before_path) ?? null) : null,
-          photoAfterUrl: bappRow.photo_after_path ? (urls.get(bappRow.photo_after_path) ?? null) : null,
+          photoBeforeUrl: bappBeforeDrive
+            ? `/api/engineering/photo/${id}/before`
+            : bappRow.photo_before_path
+              ? (urls.get(bappRow.photo_before_path) ?? null)
+              : null,
+          photoAfterUrl: bappAfterDrive
+            ? `/api/engineering/photo/${id}/after`
+            : bappRow.photo_after_path
+              ? (urls.get(bappRow.photo_after_path) ?? null)
+              : null,
         }
       : null,
     stockUsage: ((usage.data ?? []) as EngStockUsage[]).map((u) => ({ ...u, quantity: num(u.quantity) })),

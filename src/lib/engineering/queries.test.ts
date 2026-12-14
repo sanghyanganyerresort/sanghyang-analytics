@@ -20,10 +20,23 @@ const state = vi.hoisted(() => ({
   tables: [] as string[],
   jobRow: null as Record<string, unknown> | null,
   eventRows: [] as Record<string, unknown>[],
+  bappRow: null as Record<string, unknown> | null,
+  signedUrlPaths: [] as string[][],
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn() }));
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: () => ({
+    storage: {
+      from: () => ({
+        createSignedUrls: async (paths: string[]) => {
+          state.signedUrlPaths.push(paths);
+          return { data: paths.map((p) => ({ path: p, signedUrl: `https://signed.example/${p}` })), error: null };
+        },
+      }),
+    },
+  }),
+}));
 vi.mock("@/lib/sheets/queries", () => ({
   getHkItems: vi.fn(async () => state.hkItems),
   getStoreWebMeta: vi.fn(async () => ({ monthModes: state.monthModes })),
@@ -52,15 +65,21 @@ vi.mock("@/lib/supabase/server", () => ({
           state.missingReceivedAt && cols.includes("received_at")
             ? { data: null, error: { code: "42703", message: "column eng_jobs.received_at does not exist" } }
             : { data: state.jobRows, error: null },
-        maybeSingle: async () => (table === "eng_jobs" ? { data: state.jobRow, error: null } : { data: state.row, error: state.error }),
-        then: (resolve: (v: { data: unknown; error: null }) => unknown) => resolve({ data: state.eventRows, error: null }),
+        maybeSingle: async () =>
+          table === "eng_jobs"
+            ? { data: state.jobRow, error: null }
+            : table === "eng_bapp"
+              ? { data: state.bappRow, error: null }
+              : { data: state.row, error: state.error },
+        then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
+          resolve({ data: table === "eng_job_events" ? state.eventRows : [], error: null }),
       };
       return chain;
     },
   }),
 }));
 
-import { getEngAccess, getEngStockSnapshot, getMyWorkOrderDetail, listAllWorkOrders, listMyWorkOrders } from "./queries";
+import { getEngAccess, getEngStockSnapshot, getJobDetail, getMyWorkOrderDetail, listAllWorkOrders, listMyWorkOrders } from "./queries";
 
 const PROP = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
 
@@ -78,6 +97,8 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     state.tables = [];
     state.jobRow = null;
     state.eventRows = [];
+    state.bappRow = null;
+    state.signedUrlPaths = [];
   });
 
   it("admin hanya memantau: langkah Engineering mengikuti centang di Pengaturan, bukan peran admin (pemilik, 7 Des 2026)", async () => {
@@ -299,5 +320,47 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     await listAllWorkOrders(PROP);
     expect(state.selects).toHaveLength(2);
     expect(state.selects[1]).not.toContain("received_at");
+  });
+
+  it("getJobDetail mengarahkan foto BAPP Google Drive ke /api/engineering/photo tanpa memanggil signedUrl Supabase, dan tetap mendukung jalur Supabase lama", async () => {
+    const JOB_ID = "55555555-5555-4555-8555-555555555553";
+    state.jobRow = { id: JOB_ID, kind: "wo", number: "WO/2026/12/0030", created_by: "devita", received_at: null };
+    state.bappRow = {
+      id: "b-1",
+      number: "BAPP/2026/12/0001",
+      completed_date: "2026-12-14",
+      work_done: "Selesai",
+      executor: "sendiri",
+      worker_name: "Team Engineering",
+      requester_signer: null,
+      engineering_signer: null,
+      photo_before_path: `gdrive:${PROP}/${JOB_ID}/1DriveBeforeFile12345`,
+      photo_after_path: `gdrive:${PROP}/${JOB_ID}/1DriveAfterFile67890`,
+      pph23: false,
+      maker_name: null,
+      maker_title: null,
+      checker_name: null,
+      checker_title: null,
+      manager_name: null,
+      manager_title: null,
+      eng_bapp_lines: [],
+    };
+    const driveDetail = await getJobDetail(PROP, JOB_ID);
+    expect(driveDetail?.bapp?.photoBeforeUrl).toBe(`/api/engineering/photo/${JOB_ID}/before`);
+    expect(driveDetail?.bapp?.photoAfterUrl).toBe(`/api/engineering/photo/${JOB_ID}/after`);
+    expect(state.signedUrlPaths).toHaveLength(0);
+
+    // Jalur Supabase lama tetap mendapat signed URL, sedangkan jalur gdrive pekerjaan lain ditolak (null)
+    state.bappRow = {
+      ...state.bappRow,
+      photo_before_path: `${PROP}/${JOB_ID}/bapp-sebelum-11111111-1111-4111-8111-111111111111.jpg`,
+      photo_after_path: `gdrive:${PROP}/99999999-9999-4999-8999-999999999999/1OtherJobFile12345`,
+    };
+    const mixedDetail = await getJobDetail(PROP, JOB_ID);
+    expect(mixedDetail?.bapp?.photoBeforeUrl).toBe(
+      `https://signed.example/${PROP}/${JOB_ID}/bapp-sebelum-11111111-1111-4111-8111-111111111111.jpg`,
+    );
+    expect(mixedDetail?.bapp?.photoAfterUrl).toBeNull();
+    expect(state.signedUrlPaths).toHaveLength(1);
   });
 });

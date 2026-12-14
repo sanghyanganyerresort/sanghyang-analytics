@@ -248,6 +248,8 @@ const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
   "/api/data-sheets/vhp-sync",
   "/engineering",
   "/cetak/engineering",
+  // Foto BAPP privat dari Google Drive; rutenya sendiri memeriksa RLS & getEngAccess().canView.
+  "/api/engineering/photo",
   "/pengaturan",
   "/login",
   "/api/health",
@@ -258,7 +260,7 @@ const DAILY_INVENTORY_PREFIXES = ["/data-sheets", "/api/data-sheets"] as const;
 /** Formulir dan riwayat permintaan WO. */
 const WORK_ORDER_REQUEST_PREFIXES = ["/engineering/baru", "/engineering/saya"] as const;
 /** Semua halaman Engineering, tertutup bagi akun yang tidak punya Daily Inventory maupun hak Buat WO. */
-const ENGINEERING_PREFIXES = ["/engineering", "/cetak/engineering"] as const;
+const ENGINEERING_PREFIXES = ["/engineering", "/cetak/engineering", "/api/engineering/photo"] as const;
 /** Endpoint API khusus Dashboard P&L (`/api/dashboard/export-vhp-pdf`, dll.), tertutup saat Dashboard disembunyikan. */
 const DASHBOARD_API_PREFIXES = ["/api/dashboard"] as const;
 

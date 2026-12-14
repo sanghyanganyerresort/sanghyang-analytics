@@ -223,6 +223,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(isPathAllowedForUser(id, "/engineering"), id).toBe(true);
       expect(isPathAllowedForUser(id, "/engineering/baru"), id).toBe(true);
       expect(isPathAllowedForUser(id, "/cetak/engineering/mr/abc"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/api/engineering/photo/11111111-1111-4111-8111-111111111111/before"), id).toBe(true);
       expect(isPathAllowedForUser(id, "/engineeringx"), id).toBe(false);
 
       for (const blockedPath of [
@@ -400,6 +401,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         "/api/export-meeting",
         "/api/knowledge-graph",
         "/api/competitors",
+        "/api/engineering/photo/11111111-1111-4111-8111-111111111111/before",
         "/api/dashboard/export-vhp-pdf/extra",
         "/api/dashboard/other",
       ]) {
@@ -806,6 +808,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       "/engineering/saya",
       "/engineering/11111111-1111-4111-8111-111111111111",
       "/cetak/engineering/wo/abc",
+      "/api/engineering/photo/11111111-1111-4111-8111-111111111111/before",
     ]) {
       expect(isPathAllowedForUser("fadil", path), path).toBe(false);
     }

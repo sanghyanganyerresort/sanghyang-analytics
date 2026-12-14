@@ -29,6 +29,7 @@ import {
   type JobKind,
 } from "@/lib/engineering/model";
 import { ENGINEERING_BUCKET, getEngAccess } from "@/lib/engineering/queries";
+import { deleteDriveItems, isGoogleDriveBappConfigured, uploadBappPhotosToGoogleDrive } from "@/lib/engineering/gdrive";
 import { todayISO } from "@/lib/format-date";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -161,19 +162,24 @@ async function assertCanUploadFor(
   }
 }
 
-/** Foto disimpan di bucket privat; hanya jalurnya yang masuk database. Pemanggil wajib lolos assertCanUploadFor dulu. */
-async function uploadPhoto(propertyId: string, jobId: string, label: string, file: File): Promise<string> {
-  if (!UUID_RE.test(jobId)) throw new Error("Pekerjaan tidak dikenali.");
-  const ext = PHOTO_TYPES.get(file.type);
+async function validatePhotoFile(file: File): Promise<{ ext: "jpg" | "png" | "webp"; contentType: string; buf: Buffer }> {
+  const ext = PHOTO_TYPES.get(file.type) as "jpg" | "png" | "webp" | undefined;
   if (!ext) throw new Error("Foto harus berformat JPG, PNG, atau WEBP.");
   if (file.size === 0) throw new Error("File foto kosong.");
   if (file.size > MAX_PHOTO_BYTES) throw new Error("Ukuran foto maksimal 6 MB.");
   const buf = Buffer.from(await file.arrayBuffer());
   if (!matchesImageMagicBytes(buf, ext)) throw new Error("Isi berkas tidak sesuai format JPG, PNG, atau WEBP.");
+  return { ext, contentType: file.type, buf };
+}
+
+/** Foto disimpan di bucket privat Supabase; hanya jalurnya yang masuk database. Pemanggil wajib lolos assertCanUploadFor dulu. */
+async function uploadPhoto(propertyId: string, jobId: string, label: string, file: File): Promise<string> {
+  if (!UUID_RE.test(jobId)) throw new Error("Pekerjaan tidak dikenali.");
+  const { ext, contentType, buf } = await validatePhotoFile(file);
   const path = `${propertyId}/${jobId}/${label}-${randomUUID()}.${ext}`;
   const { error } = await createAdminClient()
     .storage.from(ENGINEERING_BUCKET)
-    .upload(path, buf, { contentType: file.type, upsert: false });
+    .upload(path, buf, { contentType, upsert: false });
   if (error) throw new Error(`Foto gagal diunggah: ${error.message}`);
   return path;
 }
@@ -483,6 +489,7 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
   if (completedDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
 
   const uploaded: string[] = [];
+  let uploadedDriveIds: string[] = [];
   const parsedLines = parseJsonField(formData, "lines");
   if (!parsedLines.ok) return { ok: false, error: "Rincian biaya tidak terbaca. Muat ulang halaman, lalu coba lagi." };
   const lines = parsedLines.value;
@@ -621,22 +628,53 @@ export async function createEngBapp(formData: FormData): Promise<EngActionResult
     ...(checkedPrices ? { materialPrices: checkedPrices } : {}),
   };
   try {
-    if (photoFrom(formData, "photoBefore") || photoFrom(formData, "photoAfter")) await assertCanUploadFor(me, jobId);
-    for (const key of ["photoBefore", "photoAfter"] as const) {
-      const file = photoFrom(formData, key);
-      if (file) {
-        const path = await uploadPhoto(me.propertyId!, jobId, key === "photoBefore" ? "bapp-sebelum" : "bapp-sesudah", file);
-        uploaded.push(path);
-        payload[`${key}Path`] = path;
+    const beforeFile = photoFrom(formData, "photoBefore");
+    const afterFile = photoFrom(formData, "photoAfter");
+    if (beforeFile || afterFile) {
+      await assertCanUploadFor(me, jobId);
+      if (isGoogleDriveBappConfigured()) {
+        const prepared: { slot: "before" | "after"; ext: "jpg" | "png" | "webp"; contentType: string; bytes: Buffer }[] = [];
+        if (beforeFile) {
+          const checked = await validatePhotoFile(beforeFile);
+          prepared.push({ slot: "before", ext: checked.ext, contentType: checked.contentType, bytes: checked.buf });
+        }
+        if (afterFile) {
+          const checked = await validatePhotoFile(afterFile);
+          prepared.push({ slot: "after", ext: checked.ext, contentType: checked.contentType, bytes: checked.buf });
+        }
+        const driveResult = await uploadBappPhotosToGoogleDrive({
+          propertyId: me.propertyId!,
+          jobId,
+          jobNumber: typeof job.number === "string" ? job.number : "",
+          jobTitle: typeof job.title === "string" ? job.title : "",
+          completedDate,
+          photos: prepared,
+        });
+        uploadedDriveIds = [...driveResult.uploadedFileIds, driveResult.folderId];
+        if (driveResult.paths.before) payload.photoBeforePath = driveResult.paths.before;
+        if (driveResult.paths.after) payload.photoAfterPath = driveResult.paths.after;
+      } else {
+        for (const [key, file] of [
+          ["photoBefore", beforeFile],
+          ["photoAfter", afterFile],
+        ] as const) {
+          if (file) {
+            const path = await uploadPhoto(me.propertyId!, jobId, key === "photoBefore" ? "bapp-sebelum" : "bapp-sesudah", file);
+            uploaded.push(path);
+            payload[`${key}Path`] = path;
+          }
+        }
       }
     }
   } catch (e) {
     await removePhotos(uploaded);
+    await deleteDriveItems(uploadedDriveIds);
     return { ok: false, error: (e as Error).message };
   }
   const { data, error } = await supabase.rpc("eng_create_bapp", { p_job: jobId, p_version: version, p_payload: payload });
   if (error) {
     await removePhotos(uploaded);
+    await deleteDriveItems(uploadedDriveIds);
     return fail(error.message);
   }
   const res = data as { id: string; number: string };

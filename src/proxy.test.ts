@@ -221,6 +221,7 @@ describe("proxy auth guard", () => {
       "http://localhost:3001/engineering",
       "http://localhost:3001/engineering/saya",
       "http://localhost:3001/engineering/11111111-1111-4111-8111-111111111111",
+      "http://localhost:3001/api/engineering/photo/11111111-1111-4111-8111-111111111111/before",
       "http://localhost:3001/data-sheets",
       "http://localhost:3001/laporan-resort",
       "http://localhost:3001/riwayat",
@@ -284,6 +285,7 @@ describe("proxy auth guard", () => {
       { url: "http://localhost:3001/api/knowledge-graph", method: "GET" },
       { url: "http://localhost:3001/api/competitors", method: "GET" },
       { url: "http://localhost:3001/api/competitors", method: "POST" },
+      { url: "http://localhost:3001/api/engineering/photo/11111111-1111-4111-8111-111111111111/before", method: "GET" },
     ]) {
       const res = await proxy(new NextRequest(blockedDireksiApi.url, { method: blockedDireksiApi.method }));
       expect(res.status, `owner BLOCK API ${blockedDireksiApi.method} ${blockedDireksiApi.url}`).toBe(403);
