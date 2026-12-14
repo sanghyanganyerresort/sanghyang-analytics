@@ -184,15 +184,17 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     authRuntime.user = { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" };
   });
 
-  it("memberi tombol Buat WO di baris tab untuk akun biasa, menyembunyikan untuk GM, dan mengalihkan Direksi ke /", async () => {
+  it("memberi tombol Buat WO & Riwayat WO di baris tab untuk akun biasa, hanya Riwayat WO untuk GM, dan mengalihkan Direksi ke /", async () => {
     const staffTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
     const [staffTabs] = findElements(staffTree, (el) => el.type === SheetsDashboardTabs);
     expect(staffTabs.props.canRequestWo).toBe(true);
+    expect(staffTabs.props.canViewWoHistory).toBe(true);
 
     authRuntime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", username: "gm" };
     const roTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
     const [roTabs] = findElements(roTree, (el) => el.type === SheetsDashboardTabs);
     expect(roTabs.props.canRequestWo, "gm").toBe(false);
+    expect(roTabs.props.canViewWoHistory, "gm").toBe(true);
 
     for (const username of ["owner", "direksi"]) {
       authRuntime.redirects = [];
@@ -204,7 +206,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     }
   });
 
-  it("menampilkan Buat WO sebagai tautan ke formulir WO, terpisah dari CHECK COGS", () => {
+  it("menampilkan Buat WO sebagai tautan ke formulir WO, terpisah dari CHECK COGS, dan Riwayat WO saja untuk GM", () => {
     const html = renderToStaticMarkup(
       SheetsDashboardTabs({
         initialTab: "hk",
@@ -228,6 +230,23 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(historyTag).toContain('href="/engineering/saya"');
     expect(historyTag).toContain("Riwayat WO");
     expect(html.indexOf("Buat WO")).toBeLessThan(html.indexOf("Riwayat WO"));
+    const gmHistoryOnly = renderToStaticMarkup(
+      SheetsDashboardTabs({
+        initialTab: "hk",
+        states: [],
+        dmlSheets: [],
+        selectedDmlSheet: undefined,
+        dmlLines: [],
+        hkItems: [],
+        hkUsageGroups: [],
+        hkMonths: [],
+        stores: [],
+        canRequestWo: false,
+        canViewWoHistory: true,
+      } as unknown as Parameters<typeof SheetsDashboardTabs>[0]),
+    );
+    expect(gmHistoryOnly).not.toContain("Buat WO");
+    expect(gmHistoryOnly.match(/<a[^>]*data-wo-history[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "").toContain('href="/engineering/saya"');
     const without = renderToStaticMarkup(
       SheetsDashboardTabs({
         initialTab: "hk", states: [], dmlSheets: [], selectedDmlSheet: undefined, dmlLines: [], hkItems: [],
@@ -238,16 +257,16 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(without).not.toContain("Riwayat WO");
   });
 
-  it("menampilkan Buat WO dan Riwayat WO berdampingan juga di tata letak panel departemen", () => {
+  it("menampilkan Buat WO dan Riwayat WO berdampingan juga di tata letak panel departemen (dan Riwayat WO saja untuk GM)", () => {
     const store = (id: string) => ({ id, label: id.toUpperCase(), title: id, sheetName: id, items: [], usage: [], months: [] });
     const stores = ["spa", "bistro", "room", "dbar", "eng"].map(store);
-    const render = (canRequestWo: boolean) => {
+    const render = (canRequestWo: boolean, canViewWoHistory?: boolean) => {
       hookState.slots = [];
       hookState.cursor = 0;
       return renderToStaticMarkup(
         SheetsDashboardTabs({
           initialTab: "spa", states: [], dmlSheets: [], selectedDmlSheet: undefined, dmlLines: [], hkItems: [],
-          hkUsageGroups: [], hkMonths: [], stores, canRequestWo,
+          hkUsageGroups: [], hkMonths: [], stores, canRequestWo, canViewWoHistory,
         } as unknown as Parameters<typeof SheetsDashboardTabs>[0]),
       );
     };
@@ -255,6 +274,9 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(html).toContain("aria-haspopup");
     expect(html).toMatch(/<a[^>]*data-request-wo[^>]*href="\/engineering\/baru"|<a[^>]*href="\/engineering\/baru"[^>]*data-request-wo/);
     expect(html.match(/<a[^>]*data-wo-history[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "").toContain('href="/engineering/saya"');
+    const gmPanel = render(false, true);
+    expect(gmPanel).not.toContain("Buat WO");
+    expect(gmPanel.match(/<a[^>]*data-wo-history[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "").toContain('href="/engineering/saya"');
     const without = render(false);
     expect(without).not.toContain("Buat WO");
     expect(without).not.toContain("Riwayat WO");

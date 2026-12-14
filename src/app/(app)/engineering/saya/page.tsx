@@ -3,24 +3,35 @@ import { notFound, redirect } from "next/navigation";
 import { CheckCircle2, Plus } from "lucide-react";
 import { SetupNeeded } from "@/components/setup-needed";
 import { PillLink } from "@/components/skeuo/ui";
-import { isDashboardOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import {
+  canViewAllWorkOrders,
+  formatDisplayUsername,
+  isDashboardOnlyUser,
+  isReadOnlyUser,
+  woPeerUsernames,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { formatDateTimeWIB, todayISO } from "@/lib/format-date";
 import { DAILY_INVENTORY_HREF, departmentLabel, dueText, isOverdue, NEW_WORK_ORDER_HREF, requesterStatusLabel, stepPosition } from "@/lib/engineering/model";
-import { getEngAccess, listMyWorkOrders } from "@/lib/engineering/queries";
+import { getEngAccess, listAllWorkOrders, listMyWorkOrders } from "@/lib/engineering/queries";
 import { cn } from "@/lib/utils";
 import { BackToDailyInventory, UrgentTag } from "../parts";
 
 export const metadata = { title: "Riwayat WO" };
 
-/** Riwayat WO: WO yang dibuat akun ini, supaya peminta tanpa hak lihat Engineering tetap bisa memantau permintaannya. */
+/**
+ * Riwayat WO:
+ * - Peminta divisi: WO buatan sendiri serta rekan 1 divisi yang sama (keputusan pemilik 14 Des 2026).
+ * - Engineering (farhan/devita): WO buatan tim Engineering (seluruh WO/RAB juga tetap tampil di tab Engineering -> Pekerjaan).
+ * - Pak Trian, GM, dan developer admin: seluruh WO lintas departemen (GM baca-saja tanpa tombol Buat WO).
+ */
 export default async function MyWorkOrdersPage({ searchParams }: { searchParams: Promise<{ tersimpan?: string }> }) {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
   if (isDashboardOnlyUser(me.username)) redirect("/");
-  if (isReadOnlyUser(me.username)) notFound();
+  const readOnly = isReadOnlyUser(me.username);
   const access = await getEngAccess(me);
   if (!access.schemaReady) {
     return (
@@ -29,11 +40,31 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
       </p>
     );
   }
-  if (!access.canCreateWo) notFound();
+  const canViewAll = access.canView && (access.isAdmin || canViewAllWorkOrders(me.username));
+  if (!access.canCreateWo && !canViewAll) notFound();
 
-  const [{ tersimpan }, jobs] = await Promise.all([searchParams, listMyWorkOrders(me.propertyId, me.username)]);
+  const peers = woPeerUsernames(me.username);
+  const isSharedDivision = !canViewAll && peers.length > 1;
+  const showCreatorColumn = canViewAll || isSharedDivision;
+  const showCreateButton = !readOnly && access.canCreateWo;
+
+  const [{ tersimpan }, jobs] = await Promise.all([
+    searchParams,
+    canViewAll ? listAllWorkOrders(me.propertyId) : listMyWorkOrders(me.propertyId, me.username),
+  ]);
   const saved = tersimpan ? jobs.find((j) => j.id === tersimpan) : undefined;
   const today = todayISO();
+
+  const subtitle = canViewAll
+    ? "Semua Work Order dari seluruh departemen beserta status pengerjaannya di Engineering."
+    : isSharedDivision
+      ? "Work Order yang dikirim oleh divisi Anda ke Engineering. Rekan satu divisi bisa saling memantau progresnya."
+      : "Work Order yang Anda kirim ke Engineering. Statusnya berubah saat Engineering mengerjakannya.";
+  const emptyText = canViewAll
+    ? "Belum ada Work Order yang masuk dari departemen mana pun."
+    : isSharedDivision
+      ? "Belum ada WO yang dibuat di divisi Anda."
+      : "Belum ada WO yang Anda buat.";
 
   return (
     <div className="w-full max-w-5xl space-y-5">
@@ -41,11 +72,13 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-navy-900 md:text-4xl">Riwayat WO</h1>
-          <p className="mt-1 text-base text-navy-600">Work Order yang Anda kirim ke Engineering. Statusnya berubah saat Engineering mengerjakannya.</p>
+          <p className="mt-1 text-base text-navy-600">{subtitle}</p>
         </div>
-        <PillLink href={NEW_WORK_ORDER_HREF} icon={Plus}>
-          Buat WO
-        </PillLink>
+        {showCreateButton && (
+          <PillLink href={NEW_WORK_ORDER_HREF} icon={Plus}>
+            Buat WO
+          </PillLink>
+        )}
       </div>
 
       {saved && (
@@ -55,9 +88,9 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
         </p>
       )}
 
-      <section className="skeuo-card p-4 md:p-5" aria-label="Daftar WO Anda">
+      <section className="skeuo-card p-4 md:p-5" aria-label={canViewAll ? "Daftar semua WO" : "Daftar WO Anda"}>
         {jobs.length === 0 ? (
-          <p className="text-base text-navy-600">Belum ada WO yang Anda buat.</p>
+          <p className="text-base text-navy-600">{emptyText}</p>
         ) : (
           <>
           {/* Ponsel: satu kartu per WO, seluruh kartu bisa disentuh untuk membuka detailnya. */}
@@ -82,6 +115,9 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
                     <span className="block text-sm text-navy-500">
                       {departmentLabel(j.department, j.department_other)} · {j.location}
                     </span>
+                    {showCreatorColumn && (
+                      <span className="block text-sm text-navy-600">Dibuat oleh {formatDisplayUsername(j.created_by)}</span>
+                    )}
                     <span className="mt-2 block text-sm font-semibold text-navy-800">{`Langkah ${pos.index} dari ${pos.total} · ${requesterStatusLabel(j.kind, j.status)}`}</span>
                     <span className="mt-1 block text-sm text-navy-600">Masuk {formatDateTimeWIB(j.created_at)}</span>
                     <span className={cn("block text-sm", late ? "font-bold text-ember-700" : "text-navy-600")}>Batas selesai {dueText(j, today)}</span>
@@ -98,6 +134,7 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
                   <th className="px-3 py-2">No. WO</th>
                   <th className="px-3 py-2">Masuk</th>
                   <th className="px-3 py-2">Departemen</th>
+                  {showCreatorColumn && <th className="px-3 py-2">Pembuat</th>}
                   <th className="px-3 py-2">Masalah</th>
                   <th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2">Batas selesai</th>
@@ -117,6 +154,9 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">{formatDateTimeWIB(j.created_at)}</td>
                       <td className="px-3 py-2.5">{departmentLabel(j.department, j.department_other)}</td>
+                      {showCreatorColumn && (
+                        <td className="whitespace-nowrap px-3 py-2.5 text-navy-700">{formatDisplayUsername(j.created_by)}</td>
+                      )}
                       <td className="px-3 py-2.5">
                         {j.classification === "urgent" && (
                           <span className="mr-1.5">

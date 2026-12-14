@@ -13,7 +13,7 @@ import { buildReportSheet } from "@/lib/dashboard/report-sheet";
 import { SkeuoDashboard } from "@/components/dashboard/skeuo-dashboard";
 import { ExecutivePnlDashboard } from "@/components/dashboard/executive-pnl-dashboard";
 import { formatDateID, rangeText } from "@/lib/format-date";
-import { canViewForecast, isDataSheetsOnlyUser, isExecutivePnlUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canViewDashboard, canViewForecast, defaultHomePathForUser, isExecutivePnlUser, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { getUnifiedDashboardData } from "@/lib/dashboard/dashboard-data";
 import { getExecutivePnlData } from "@/lib/dashboard/executive-pnl-query";
@@ -26,7 +26,8 @@ export default async function DashboardPage({
   if (!isSupabaseConfigured()) return <SetupNeeded />;
 
   const [params, me] = await Promise.all([searchParams, currentUser()]);
-  if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
+  const homePath = defaultHomePathForUser(me?.username);
+  if (me && !canViewDashboard(me.username) && homePath !== "/") redirect(homePath);
   const allowForecast = canViewForecast(me?.username);
   const readOnly = isReadOnlyUser(me?.username);
   const executivePnlMode = isExecutivePnlUser(me?.username);

@@ -145,5 +145,14 @@ describe("appRoute: links in the graph data point at pages of the old app", () =
     expect(isAppRouteAllowed("/marketing?bagian=media-sosial&lihat=resort", { canAccessRestrictedMarketing: false })).toBe(true);
     expect(isAppRouteAllowed("/marketing?bagian=insight-pasar&lihat=harga", { canAccessRestrictedMarketing: false })).toBe(true);
     expect(isAppRouteAllowed("/pengaturan", { canAccessSettings: false })).toBe(false);
+    expect(isAppRouteAllowed("/", { canViewDashboard: false })).toBe(false);
+    expect(isAppRouteAllowed("/?mode=range&startDate=2026-11-01&endDate=2026-11-30", { canViewDashboard: false })).toBe(false);
+    expect(
+      nodeDestinations(targetNode, {
+        canAccessRestrictedMarketing: true,
+        canAccessSettings: false,
+        canViewDashboard: false,
+      }).map((p) => p.href),
+    ).toEqual(["/marketing?bagian=strategy", "/laporan-resort"]);
   });
 });

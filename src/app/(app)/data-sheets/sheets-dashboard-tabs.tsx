@@ -100,6 +100,7 @@ export function SheetsDashboardTabs({
   allowManualMenuCogs = false,
   allowedWebStores = [],
   canRequestWo = false,
+  canViewWoHistory = canRequestWo,
   missingCogsCount = 0,
   allowReceivingSummary = false,
   allowOutCogs = false,
@@ -140,6 +141,8 @@ export function SheetsDashboardTabs({
   allowedWebStores?: readonly WebStockStore[];
   /** Every account except GM and Direksi can ask Engineering for a WO from here (owner, 11 Dec 2026). */
   canRequestWo?: boolean;
+  /** Riwayat WO terbuka untuk semua peminta WO dan GM (baca-saja melihat seluruh WO lintas departemen, 14 Des 2026). */
+  canViewWoHistory?: boolean;
   missingCogsCount?: number;
   allowReceivingSummary?: boolean;
   allowOutCogs?: boolean;
@@ -278,25 +281,31 @@ export function SheetsDashboardTabs({
   })();
 
   // Spaced away from CHECK COGS so it is not mistaken for another tab (owner, 11 Dec 2026).
-  // Riwayat WO sits right beside Buat WO so requesters can follow what they sent (owner, 11 Dec 2026).
-  const requestWoButton = canRequestWo ? (
+  // Riwayat WO sits right beside Buat WO so requesters can follow what they sent (owner, 11 Dec 2026),
+  // and also appears alone for GM (read-only) to monitor all department WOs (owner, 14 Dec 2026).
+  const showWoHistory = canRequestWo || canViewWoHistory;
+  const requestWoButton = showWoHistory ? (
     <div className="flex flex-wrap items-center gap-2.5 sm:ml-10">
-      <Link
-        href={NEW_WORK_ORDER_HREF}
-        data-request-wo
-        className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-5 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
-      >
-        <Plus className="h-5 w-5" aria-hidden />
-        Buat WO
-      </Link>
-      <Link
-        href={MY_WORK_ORDERS_HREF}
-        data-wo-history
-        className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-white px-5 py-2.5 text-base font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
-      >
-        <History className="h-5 w-5" aria-hidden />
-        Riwayat WO
-      </Link>
+      {canRequestWo && (
+        <Link
+          href={NEW_WORK_ORDER_HREF}
+          data-request-wo
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-5 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+        >
+          <Plus className="h-5 w-5" aria-hidden />
+          Buat WO
+        </Link>
+      )}
+      {showWoHistory && (
+        <Link
+          href={MY_WORK_ORDERS_HREF}
+          data-wo-history
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-white px-5 py-2.5 text-base font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+        >
+          <History className="h-5 w-5" aria-hidden />
+          Riwayat WO
+        </Link>
+      )}
     </div>
   ) : null;
 

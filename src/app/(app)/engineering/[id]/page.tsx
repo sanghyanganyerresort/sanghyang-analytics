@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Printer } from "lucide-react";
 import { SetupNeeded } from "@/components/setup-needed";
-import { isDashboardOnlyUser } from "@/lib/auth/capabilities";
+import { canViewAllWorkOrders, canViewRequesterWorkOrder, isDashboardOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { formatRp } from "@/lib/format-currency";
@@ -56,11 +56,10 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   if (!access.schemaReady) notFound();
   const { id } = await params;
   if (!access.canView) {
-    // Peminta tanpa hak lihat Engineering hanya membuka WO buatannya sendiri, tanpa dokumen dan harga Engineering.
+    // Peminta tanpa hak lihat semua WO hanya membuka WO buatan sendiri atau rekan 1 divisinya, tanpa dokumen & harga Engineering.
     if (!access.canCreateWo) notFound();
     const own = await getMyWorkOrderDetail(me.propertyId, id, me.username);
-    const creator = me.username.trim().toLowerCase();
-    if (!own || own.job.kind !== "wo" || own.job.created_by.trim().toLowerCase() !== creator) notFound();
+    if (!own || own.job.kind !== "wo" || !canViewRequesterWorkOrder(me.username, own.job.created_by)) notFound();
     return <RequesterWorkOrder job={own.job} events={own.events} today={todayISO()} />;
   }
   const detail = await getJobDetail(me.propertyId, id);
@@ -118,9 +117,14 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
     : null;
   const blocker = job.status === "dikerjakan" ? bappBlocker({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, ...workRecord }) : null;
 
+  const showHistoryBack = job.kind === "wo" && (access.isAdmin || canViewAllWorkOrders(me.username));
+
   return (
     <div className="w-full space-y-5">
-      <BackToDailyInventory href={dailyInventoryBackHref(true)} />
+      <div className="flex flex-wrap items-center gap-2.5">
+        {showHistoryBack && <BackLink href={MY_WORK_ORDERS_HREF}>Kembali ke Riwayat WO</BackLink>}
+        <BackToDailyInventory href={dailyInventoryBackHref(true)} />
+      </div>
 
       <JobHeader job={job} today={today} completedDate={bapp?.completed_date ?? null} printable={isJobPrintable(job)} />
 

@@ -4,6 +4,7 @@ import { KnowledgeGraphView } from "@/components/knowledge-graph/knowledge-graph
 import {
   canAccessRestrictedMarketing,
   canAccessSettings,
+  canViewDashboard,
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
 } from "@/lib/auth/capabilities";
@@ -30,6 +31,7 @@ export default async function KnowledgeGraphPage() {
     <KnowledgeGraphView
       canAccessRestrictedMarketing={canAccessRestrictedMarketing(me?.username)}
       canAccessSettings={canAccessSettings(me?.username) && me?.role === "admin"}
+      canViewDashboard={canViewDashboard(me?.username)}
     />
   );
 }

@@ -18,6 +18,8 @@ const runtime = vi.hoisted(() => ({
   redirects: [] as string[],
   myJobs: [] as EngJob[],
   myJobsArgs: [] as [string, string][],
+  allJobs: [] as EngJob[],
+  allJobsArgs: [] as string[],
   ownDetail: null as { job: EngJob; events: EngJobDetail["events"] } | null,
   ownDetailArgs: [] as [string, string, string][],
   jobDetailCalls: 0,
@@ -46,6 +48,10 @@ vi.mock("@/lib/engineering/queries", () => ({
   listMyWorkOrders: async (propertyId: string, username: string) => {
     runtime.myJobsArgs.push([propertyId, username]);
     return runtime.myJobs;
+  },
+  listAllWorkOrders: async (propertyId: string) => {
+    runtime.allJobsArgs.push(propertyId);
+    return runtime.allJobs;
   },
   getJobDetail: async () => {
     runtime.jobDetailCalls += 1;
@@ -109,6 +115,8 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     runtime.redirects = [];
     runtime.myJobs = [];
     runtime.myJobsArgs = [];
+    runtime.allJobs = [];
+    runtime.allJobsArgs = [];
     runtime.ownDetail = null;
     runtime.ownDetailArgs = [];
     runtime.jobDetailCalls = 0;
@@ -382,11 +390,51 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     expect(findElements(viewerPage, (el) => typeof el.props.href === "string").map((el) => el.props.href)).toContain("/engineering/saya");
   });
 
-  it("gm tidak bisa membuka formulir WO maupun Riwayat WO (notFound), sedangkan Direksi dialihkan ke / di semua rute Engineering", async () => {
-    runtime.user = { id: "u-gm", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
+  it("gm tidak bisa membuka formulir WO (notFound) tetapi bisa memantau semua WO di Riwayat WO baca-saja, sedangkan Direksi dialihkan ke / di semua rute Engineering", async () => {
+    runtime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
     runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
+    runtime.allJobs = [
+      {
+        id: "44444444-4444-4444-8444-444444444499",
+        kind: "wo",
+        number: "WO/2026/12/0099",
+        job_date: "2026-12-14",
+        department: "OTHER",
+        department_other: "Main Kitchen",
+        location: "Main Kitchen",
+        title: "Chiller kurang dingin",
+        details: null,
+        classification: "urgent",
+        requested_by: "Gita",
+        drawing_code: null,
+        dimension: null,
+        status: "masuk",
+        executor: null,
+        due_date: "2026-12-14",
+        completed_at: null,
+        received_at: null,
+        created_by: "gita",
+        created_at: "2026-12-14T02:00:00Z",
+        updated_at: "2026-12-14T02:00:00Z",
+        version: 1,
+      },
+    ];
     await expect(NewEngineeringDocPage({ searchParams: Promise.resolve({ jenis: "wo" }) }), "gm").rejects.toThrow("NEXT_NOT_FOUND");
-    await expect(MyWorkOrdersPage({ searchParams: Promise.resolve({}) }), "gm").rejects.toThrow("NEXT_NOT_FOUND");
+    const gmHistory = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
+    expect(runtime.allJobsArgs).toEqual(["prop-1"]);
+    expect(runtime.myJobsArgs).toHaveLength(0);
+    const gmDump = dumpTree(gmHistory);
+    expect(gmDump).toContain("Chiller kurang dingin");
+    expect(gmDump).toContain("Pembuat");
+    expect(gmDump).toContain("gita");
+    expect(gmDump).not.toContain("Buat WO");
+    expect(findElements(gmHistory, (el) => el.props.href === "/engineering/baru")).toHaveLength(0);
+
+    // Akun Marketing (fadil) tanpa hak WO maupun canView tetap ditolak (notFound)
+    runtime.allJobsArgs = [];
+    runtime.user = { id: "u-fadil", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "fadil" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
+    await expect(MyWorkOrdersPage({ searchParams: Promise.resolve({}) }), "fadil").rejects.toThrow("NEXT_NOT_FOUND");
 
     for (const username of ["owner", "direksi"]) {
       runtime.redirects = [];
@@ -404,6 +452,125 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     }
     expect(runtime.myJobsArgs).toHaveLength(0);
     expect(runtime.jobDetailCalls).toBe(0);
+  });
+
+  it("Riwayat WO menampilkan WO rekan 1 divisi (Kitchen: dian melihat WO gita; Engineering: farhan melihat WO devita) beserta kolom Pembuat", async () => {
+    const sample = (overrides: Partial<EngJob>): EngJob => ({
+      id: "44444444-4444-4444-8444-444444444451",
+      kind: "wo",
+      number: "WO/2026/12/0015",
+      job_date: "2026-12-14",
+      department: "OTHER",
+      department_other: "Main Kitchen",
+      location: "Main Kitchen",
+      title: "Kompor 4 tungku macet",
+      details: null,
+      classification: "normal",
+      requested_by: "Gita",
+      drawing_code: null,
+      dimension: null,
+      status: "masuk",
+      executor: null,
+      due_date: "2026-12-17",
+      completed_at: null,
+      received_at: null,
+      created_by: "gita",
+      created_at: "2026-12-14T02:00:00Z",
+      updated_at: "2026-12-14T02:00:00Z",
+      version: 1,
+      ...overrides,
+    });
+
+    runtime.user = { id: "u-dian", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "dian" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: false };
+    runtime.myJobs = [sample({})];
+    const dianTree = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
+    expect(runtime.myJobsArgs).toEqual([["prop-1", "dian"]]);
+    expect(runtime.allJobsArgs).toHaveLength(0);
+    const dianDump = dumpTree(dianTree);
+    expect(dianDump).toContain("Pembuat");
+    expect(dianDump).toContain("Dibuat oleh ");
+    expect(dianDump).toContain("gita");
+    expect(dianDump).toContain("Rekan satu divisi");
+    expect(dianDump).toContain("Buat WO");
+
+    // Engineering (farhan/devita): di Riwayat WO tetap memakai listMyWorkOrders (WO buatan farhan & devita), bukan listAllWorkOrders
+    runtime.myJobsArgs = [];
+    runtime.allJobsArgs = [];
+    runtime.user = { id: "u-farhan", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "farhan" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: true, canView: true };
+    runtime.myJobs = [sample({ id: "44444444-4444-4444-8444-444444444452", created_by: "devita", title: "Panel genset" })];
+    const farhanTree = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
+    expect(runtime.myJobsArgs).toEqual([["prop-1", "farhan"]]);
+    expect(runtime.allJobsArgs).toHaveLength(0);
+    const farhanDump = dumpTree(farhanTree);
+    expect(farhanDump).toContain("Pembuat");
+    expect(farhanDump).toContain("devita");
+  });
+
+  it("Riwayat WO untuk Pak Trian (trian) menampilkan seluruh WO lintas departemen beserta Pembuat dan tombol Buat WO", async () => {
+    runtime.user = { id: "u-trian", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "trian" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: true };
+    runtime.allJobs = [
+      {
+        id: "44444444-4444-4444-8444-444444444461",
+        kind: "wo",
+        number: "WO/2026/12/0021",
+        job_date: "2026-12-14",
+        department: "OTHER",
+        department_other: "Main Kitchen",
+        location: "Main Kitchen",
+        title: "Exhaust kitchen bising",
+        details: null,
+        classification: "normal",
+        requested_by: "Gita",
+        drawing_code: null,
+        dimension: null,
+        status: "diterima",
+        executor: null,
+        due_date: "2026-12-17",
+        completed_at: null,
+        received_at: "2026-12-14T03:00:00Z",
+        created_by: "gita",
+        created_at: "2026-12-14T02:00:00Z",
+        updated_at: "2026-12-14T03:00:00Z",
+        version: 2,
+      },
+      {
+        id: "44444444-4444-4444-8444-444444444462",
+        kind: "wo",
+        number: "WO/2026/12/0022",
+        job_date: "2026-12-14",
+        department: "SPA",
+        department_other: null,
+        location: "Ruang Treatment 2",
+        title: "Pemanas air spa mati",
+        details: null,
+        classification: "urgent",
+        requested_by: "Meli",
+        drawing_code: null,
+        dimension: null,
+        status: "masuk",
+        executor: null,
+        due_date: "2026-12-14",
+        completed_at: null,
+        received_at: null,
+        created_by: "meli",
+        created_at: "2026-12-14T02:30:00Z",
+        updated_at: "2026-12-14T02:30:00Z",
+        version: 1,
+      },
+    ];
+    const tree = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
+    expect(runtime.allJobsArgs).toEqual(["prop-1"]);
+    expect(runtime.myJobsArgs).toHaveLength(0);
+    const dump = dumpTree(tree);
+    expect(dump).toContain("Semua Work Order dari seluruh departemen");
+    expect(dump).toContain("Exhaust kitchen bising");
+    expect(dump).toContain("Pemanas air spa mati");
+    expect(dump).toContain("gita");
+    expect(dump).toContain("Meli Indriani");
+    expect(dump).toContain("Buat WO");
   });
 
   it("Riwayat WO menampilkan WO buatan sendiri dengan jam masuk, departemen, langkah, batas selesai, Tgl Terima, dan tautan detail", async () => {
@@ -643,7 +810,7 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
       expect(riwayatDump).toContain("Diterima Engineering, cek stok");
     });
 
-    it("tidak bisa membuka WO milik akun lain, RAB, atau WO yang tidak ditemukan", async () => {
+    it("tidak bisa membuka WO milik akun lain di luar divisi, RAB, atau WO yang tidak ditemukan; tetapi rekan 1 divisi boleh membuka WO sedivisinya", async () => {
       runtime.ownDetail = null;
       await expect(EngineeringJobPage({ params: Promise.resolve({ id: WO_ID }) })).rejects.toThrow("NEXT_NOT_FOUND");
 
@@ -654,6 +821,45 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
       await expect(EngineeringJobPage({ params: Promise.resolve({ id: WO_ID }) })).rejects.toThrow("NEXT_NOT_FOUND");
       expect(runtime.jobDetailCalls).toBe(0);
 
+      // Rekan 1 divisi (Kitchen: dian membuka WO gita) -> lolos dalam mode peminta tanpa dokumen/harga Engineering
+      runtime.user = { id: "u-dian", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "dian" };
+      runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: false };
+      runtime.ownDetail = { job: ownJob("gita"), events: [] };
+      const peerPage = await EngineeringJobPage({ params: Promise.resolve({ id: WO_ID }) });
+      expect(byName(peerPage, "RequesterWorkOrder")).toHaveLength(1);
+      expect(runtime.jobDetailCalls).toBe(0);
+
+      // Lintas divisi (dian mencoba membuka WO vino/DBC) -> tetap notFound
+      runtime.ownDetail = { job: ownJob("vino"), events: [] };
+      await expect(EngineeringJobPage({ params: Promise.resolve({ id: WO_ID }) })).rejects.toThrow("NEXT_NOT_FOUND");
+
+      // Pak Trian dan GM (canView=true, canEngineer=false) bisa membuka WO departemen mana pun tanpa Tindakan Engineering
+      for (const monitor of [
+        { username: "trian", canCreateWo: true },
+        { username: "gm", canCreateWo: false },
+      ]) {
+        runtime.user = { id: `u-${monitor.username}`, role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: monitor.username };
+        runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: monitor.canCreateWo, canEngineer: false, canView: true };
+        runtime.detail = {
+          job: ownJob("gita"),
+          events: [],
+          rabLines: [],
+          woLines: [],
+          mrs: [],
+          spk: null,
+          spks: [],
+          bapp: null,
+          stockUsage: [],
+        };
+        const monitorTree = await EngineeringJobPage({ params: Promise.resolve({ id: WO_ID }) });
+        expect(findElements(monitorTree, (el) => el.type === JobActions), monitor.username).toHaveLength(0);
+        const backLinks = findElements(monitorTree, (el) => el.type === BackLink);
+        expect(backLinks.map((el) => [el.props.href, el.props.children]), monitor.username).toEqual([
+          ["/engineering/saya", "Kembali ke Riwayat WO"],
+        ]);
+      }
+
+      runtime.user = { id: "u-awi", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "awi" };
       runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
       runtime.ownDetailArgs = [];
       await expect(EngineeringJobPage({ params: Promise.resolve({ id: WO_ID }) })).rejects.toThrow("NEXT_NOT_FOUND");

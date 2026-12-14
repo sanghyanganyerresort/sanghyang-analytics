@@ -73,12 +73,13 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       dashboardOnly: false,
       canRequestWo: true,
       canOpenDailyInventory: true,
+      canViewDashboard: false,
     });
     // Akun terbatas tetap boleh meminta WO ke Engineering dan membuka Pengaturan (ubah sandi sendiri).
     expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan"]);
   });
 
-  it("menampilkan seluruh tab operasional, Marketing, dan Pengaturan (tanpa Buat WO) untuk GM; hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
+  it("menyembunyikan sementara Dashboard untuk GM sambil mempertahankan Daily Inventory, Laporan Resort, Marketing, dan Pengaturan (tanpa Buat WO); hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
     // 1. GM
     jar.values.set("sa-nav-knowledge-graph", "0");
     auth.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
@@ -89,6 +90,8 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       dataSheetsOnly?: boolean;
       dashboardOnly?: boolean;
       canRequestWo?: boolean;
+      canOpenDailyInventory?: boolean;
+      canViewDashboard?: boolean;
     }>(gmTree, IconRail);
     const gmTopBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(gmTree, TopBar);
     expect(gmRail).not.toBeNull();
@@ -100,10 +103,10 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       dashboardOnly: false,
       canRequestWo: false,
       canOpenDailyInventory: true,
+      canViewDashboard: false,
     });
     expect(gmTopBar!.props.readOnly).toBe(true);
     expect(visibleNavItems(gmRail!.props).map((i) => i.label)).toEqual([
-      "Dashboard",
       "Daily Inventory",
       "Laporan Resort",
       "Marketing",
@@ -132,6 +135,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         dashboardOnly: true,
         canRequestWo: false,
         canOpenDailyInventory: false,
+        canViewDashboard: true,
       });
       expect(topBar!.props.readOnly, username).toBe(true);
       const items = visibleNavItems(rail!.props);

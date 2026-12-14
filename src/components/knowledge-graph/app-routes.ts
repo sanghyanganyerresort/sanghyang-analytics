@@ -5,6 +5,7 @@ export type AppRoute = { href: string; label: string };
 export type RouteAccess = {
   canAccessRestrictedMarketing?: boolean;
   canAccessSettings?: boolean;
+  canViewDashboard?: boolean;
 };
 
 const isOutlet = (value: string | null): value is OutletKey => value !== null && (OUTLET_KEYS as readonly string[]).includes(value);
@@ -114,9 +115,12 @@ export function appRoute(href: string): AppRoute {
  * (mis. `/pengaturan` hanya untuk admin, serta tab Kompetitor/Berita/Iklan/Strategy hanya untuk pemilik izin Marketing penuh).
  */
 export function isAppRouteAllowed(href: string, access: RouteAccess = {}): boolean {
-  const { canAccessRestrictedMarketing = true, canAccessSettings = true } = access;
+  const { canAccessRestrictedMarketing = true, canAccessSettings = true, canViewDashboard = true } = access;
   const canonical = appRoute(href).href;
   const url = new URL(canonical, "http://app.invalid");
+  if (url.pathname === "/") {
+    return canViewDashboard;
+  }
   if (url.pathname === "/pengaturan" || url.pathname.startsWith("/pengaturan/")) {
     return canAccessSettings;
   }

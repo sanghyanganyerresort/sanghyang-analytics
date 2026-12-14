@@ -45,8 +45,8 @@ describe("GET /api/dashboard/export-vhp-pdf RBAC & validasi", () => {
     expect(state.loadedArgs).toHaveLength(0);
   });
 
-  it("menolak akun non-GM/non-Direksi/non-farras (awi, trian, demon, fadil, devita) dengan HTTP 403", async () => {
-    for (const username of ["awi", "trian", "demon", "fadil", "devita"]) {
+  it("menolak akun tanpa izin (gm sementara hideDashboard, awi, trian, demon, fadil, devita) dengan HTTP 403", async () => {
+    for (const username of ["gm", "awi", "trian", "demon", "fadil", "devita"]) {
       state.user = { id: `u-${username}`, username, propertyId: "prop-1", role: "staff" };
       const res = await GET(
         new Request("http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-11-01&endDate=2026-11-30"),
@@ -57,7 +57,7 @@ describe("GET /api/dashboard/export-vhp-pdf RBAC & validasi", () => {
   });
 
   it("menolak tanggal tidak valid, terbalik, atau melebihi 366 hari dengan HTTP 400", async () => {
-    state.user = { id: "u-gm", username: "gm", propertyId: "prop-1", role: "staff" };
+    state.user = { id: "u-owner", username: "owner", propertyId: "prop-1", role: "staff" };
     const badUrls = [
       "http://localhost:3001/api/dashboard/export-vhp-pdf",
       "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-02-30&endDate=2026-03-01",
@@ -71,8 +71,8 @@ describe("GET /api/dashboard/export-vhp-pdf RBAC & validasi", () => {
     expect(state.loadedArgs).toHaveLength(0);
   });
 
-  it("mengembalikan PDF binary dengan Content-Disposition & Cache-Control: no-store untuk gm, owner, direksi, dan farras", async () => {
-    for (const username of ["gm", "owner", "direksi", "farras"]) {
+  it("mengembalikan PDF binary dengan Content-Disposition & Cache-Control: no-store untuk owner, direksi, dan farras", async () => {
+    for (const username of ["owner", "direksi", "farras"]) {
       state.user = { id: `u-${username}`, username, propertyId: "prop-1", role: "staff" };
       const res = await GET(
         new Request("http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-08"),
@@ -86,7 +86,7 @@ describe("GET /api/dashboard/export-vhp-pdf RBAC & validasi", () => {
       const bytes = new Uint8Array(await res.arrayBuffer());
       expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
     }
-    expect(state.loadedArgs).toHaveLength(4);
+    expect(state.loadedArgs).toHaveLength(3);
     expect(state.loadedArgs[0]).toEqual({ propertyId: "prop-1", startDate: "2026-12-01", endDate: "2026-12-08" });
   });
 

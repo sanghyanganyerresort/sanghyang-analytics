@@ -1,6 +1,6 @@
 import "server-only";
 
-import { canRequestWorkOrder, isDashboardOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canRequestWorkOrder, isDashboardOnlyUser, isReadOnlyUser, woPeerUsernames } from "@/lib/auth/capabilities";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getHkItems, getStoreWebMeta } from "@/lib/sheets/queries";
@@ -296,12 +296,27 @@ export async function listJobs(propertyId: string): Promise<EngJob[]> {
 }
 
 /**
- * "Riwayat WO": hanya WO yang dibuat akun ini. Peminta tanpa hak lihat Engineering membacanya lewat policy
- * eng_jobs_read_own_wo (0119); filter created_by tetap dipasang supaya akun Engineering pun hanya melihat miliknya.
+ * "Riwayat WO" untuk peminta & rekan 1 divisi: menampilkan WO buatan akun ini serta rekan sedivisinya
+ * (`woPeerUsernames` selaras dengan `_wo_division_group` & policy `eng_jobs_read_own_wo` di migrasi 0128).
  */
 export async function listMyWorkOrders(propertyId: string, username: string): Promise<EngJob[]> {
-  const creator = username.trim().toLowerCase();
-  if (!creator) return [];
+  const peers = woPeerUsernames(username);
+  if (peers.length === 0) return [];
+  const supabase = await createClient();
+  const { data, error } = await withJobColumns((cols) => {
+    const base = supabase.from("eng_jobs").select(cols).eq("property_id", propertyId).eq("kind", "wo");
+    const filtered = peers.length === 1 ? base.eq("created_by", peers[0]) : base.in("created_by", peers);
+    return filtered.order("created_at", { ascending: false }).limit(200);
+  });
+  if (error) throw new Error(`Daftar WO Anda gagal dibaca: ${error.message}`);
+  return ((data ?? []) as unknown as EngJob[]).map(withJobDefaults);
+}
+
+/**
+ * Seluruh WO lintas departemen untuk pemantau penuh (Pak Trian, GM, developer admin) di halaman Riwayat WO.
+ * Dijaga oleh RLS `eng_jobs_read` (`_eng_access('view')`).
+ */
+export async function listAllWorkOrders(propertyId: string): Promise<EngJob[]> {
   const supabase = await createClient();
   const { data, error } = await withJobColumns((cols) =>
     supabase
@@ -309,11 +324,10 @@ export async function listMyWorkOrders(propertyId: string, username: string): Pr
       .select(cols)
       .eq("property_id", propertyId)
       .eq("kind", "wo")
-      .eq("created_by", creator)
       .order("created_at", { ascending: false })
-      .limit(200),
+      .limit(500),
   );
-  if (error) throw new Error(`Daftar WO Anda gagal dibaca: ${error.message}`);
+  if (error) throw new Error(`Daftar semua WO gagal dibaca: ${error.message}`);
   return ((data ?? []) as unknown as EngJob[]).map(withJobDefaults);
 }
 
@@ -492,28 +506,28 @@ export async function getJobDetail(propertyId: string, id: string): Promise<EngJ
 }
 
 /**
- * Detail WO untuk peminta tanpa hak lihat Engineering: hanya WO buatan akun ini (policy eng_jobs_read_own_wo dan
- * eng_job_events_read_own_wo, 0119) beserta riwayat tahapnya. Rincian barang, MR, SPK, BAPP, dan pemakaian stok
- * sengaja tidak dibaca supaya harga dan dokumen Engineering tidak sampai ke peminta.
+ * Detail WO untuk peminta tanpa hak lihat Engineering: WO buatan akun ini atau rekan 1 divisinya
+ * (policy `eng_jobs_read_own_wo` dan `eng_job_events_read_own_wo`, 0128) beserta riwayat tahapnya.
+ * Rincian barang, MR, SPK, BAPP, dan pemakaian stok sengaja tidak dibaca supaya harga & dokumen Engineering aman.
  */
 export async function getMyWorkOrderDetail(
   propertyId: string,
   id: string,
   username: string,
 ): Promise<{ job: EngJob; events: EngEvent[] } | null> {
-  const creator = username.trim().toLowerCase();
-  if (!creator || !UUID_RE.test(id)) return null;
+  const peers = woPeerUsernames(username);
+  if (peers.length === 0 || !UUID_RE.test(id)) return null;
   const supabase = await createClient();
-  const { data: job, error } = await withJobColumns((cols) =>
-    supabase
+  const { data: job, error } = await withJobColumns((cols) => {
+    const base = supabase
       .from("eng_jobs")
       .select(cols)
       .eq("property_id", propertyId)
       .eq("id", id)
-      .eq("kind", "wo")
-      .eq("created_by", creator)
-      .maybeSingle(),
-  );
+      .eq("kind", "wo");
+    const filtered = peers.length === 1 ? base.eq("created_by", peers[0]) : base.in("created_by", peers);
+    return filtered.maybeSingle();
+  });
   if (error) throw new Error(`WO gagal dibaca: ${error.message}`);
   if (!job) return null;
   const events = await supabase

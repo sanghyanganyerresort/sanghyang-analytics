@@ -26,6 +26,7 @@ import { NodePanel } from "./node-panel";
 const KgView = KnowledgeGraphView as ComponentType<{
   canAccessRestrictedMarketing?: boolean;
   canAccessSettings?: boolean;
+  canViewDashboard?: boolean;
 }>;
 
 function sampleGraph() {
@@ -228,6 +229,17 @@ describe("KnowledgeGraphView & NodePanel rendering serta RBAC lintas akun", () =
     expect(awiHtml).toContain('href="/marketing?bagian=insight-pasar&amp;lihat=harga"');
     expect(awiHtml).toContain('href="/"');
     expect(awiHtml).toContain('href="/laporan-resort"');
+
+    const gmHtml = renderToStaticMarkup(
+      createElement(KgView, {
+        canAccessRestrictedMarketing: true,
+        canAccessSettings: false,
+        canViewDashboard: false,
+      }),
+    );
+    expect(gmHtml).not.toContain('href="/"');
+    expect(gmHtml).toContain('href="/laporan-resort"');
+    expect(gmHtml).toContain('href="/marketing?bagian=strategy"');
   });
 
   it("NodePanel merender simpul VHP Cloud, P&L non-rupiah, tipe kamar, sosmed, iklan, & target dengan tautan sesuai RBAC tanpa Gemini/TPK BPS", () => {

@@ -22,6 +22,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           dashboardOnly={dashboardOnly}
           canRequestWo={Boolean(me?.propertyId) && caps.canRequestWo}
           canOpenDailyInventory={caps.canAccessDailyInventory}
+          canViewDashboard={caps.canViewDashboard}
         />
         <main className="min-w-0 flex-1 pb-24 lg:pb-4">
           <TopBar

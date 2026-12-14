@@ -159,4 +159,21 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
       "Pengaturan:/pengaturan",
     ]);
   });
+
+  it("hides only Dashboard when canViewDashboard is false (GM temporary hide) without touching other sections", () => {
+    expect(
+      nav({
+        isAdmin: false,
+        showKnowledgeGraph: false,
+        canRequestWo: false,
+        canOpenDailyInventory: true,
+        canViewDashboard: false,
+      }),
+    ).toEqual([
+      "Daily Inventory:/data-sheets",
+      "Laporan Resort:/laporan-resort",
+      "Marketing:/marketing",
+      "Pengaturan:/pengaturan",
+    ]);
+  });
 });

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_DATA_SHEET_TABS,
   STAFF_ACCESS,
+  WO_DIVISION_GROUPS,
   canAccessSettings,
   canEditDataSheets,
   canRequestWorkOrder,
@@ -20,8 +21,9 @@ const migrations = readdirSync(MIGRATION_DIR)
   .filter((f) => /^\d{4}_.*\.sql$/.test(f))
   .sort()
   .map((f) => ({ file: f, sql: readFileSync(join(MIGRATION_DIR, f), "utf8") }));
-// The farhan grant lives in 0121 only.
+// The farhan grant lives in 0121 only; trian grant and WO division groups live in 0128.
 const sql = readFileSync(join(MIGRATION_DIR, "0121_staff_store_access.sql"), "utf8");
+const sql0128 = readFileSync(join(MIGRATION_DIR, "0128_wo_division_and_trian_gm_visibility.sql"), "utf8");
 
 // The env lists override the code defaults; parity is about the defaults, so read them with no env at all.
 const NO_ENV: Record<string, string | undefined> = {};
@@ -124,5 +126,37 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
   it("memberi farhan hak Engineering penuh tanpa menyentuh baris devita", () => {
     expect(sql).toMatch(/select p\.id, 'farhan', true, true, true, now\(\), 'migration:0121'/);
     expect(sql).not.toMatch(/'devita', (true|false), (true|false), (true|false)/);
+  });
+
+  it("menyamakan grup divisi WO antara WO_DIVISION_GROUPS di TypeScript dan _wo_division_group di database", () => {
+    const body = functionBody("_wo_division_group");
+    const sqlGroups = new Map<string, string[]>();
+    const seenUsers = new Set<string>();
+    for (const m of body.matchAll(/when '([^']+)' then '([^']+)'/g)) {
+      const [, user, group] = m;
+      expect(seenUsers.has(user), `akun ganda di _wo_division_group: ${user}`).toBe(false);
+      seenUsers.add(user);
+      const list = sqlGroups.get(group) ?? [];
+      list.push(user);
+      sqlGroups.set(group, list);
+    }
+    expect(sorted(sqlGroups.keys())).toEqual(sorted(Object.keys(WO_DIVISION_GROUPS)));
+    for (const [group, members] of Object.entries(WO_DIVISION_GROUPS)) {
+      expect(sorted(sqlGroups.get(group) ?? []), group).toEqual(sorted(members));
+    }
+
+    const checkerBody = functionBody("_can_read_requester_wo");
+    expect(checkerBody).toContain("public._is_dashboard_only_user(v_me)");
+    expect(checkerBody).toContain("v_me = 'fadil'");
+    expect(checkerBody).toContain("public._wo_division_group(v_me)");
+    expect(checkerBody).toContain("public._wo_division_group(v_creator)");
+  });
+
+  it("memberi Pak Trian (trian) hak lihat seluruh WO tanpa hak Engineering dan tanpa mengubah awi/devita/farhan di 0128", () => {
+    expect(sql0128).toMatch(/select p\.id, 'trian', true, false, true, now\(\), 'migration:0128'/);
+    expect(sql0128).not.toMatch(/can_engineer\s*=\s*true/i);
+    for (const untouched of ["awi", "devita", "farhan", "fadil", "owner", "direksi"]) {
+      expect(sql0128, untouched).not.toMatch(new RegExp(`'${untouched}',\\s*(true|false)`));
+    }
   });
 });

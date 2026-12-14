@@ -98,13 +98,15 @@ function ScoreCell({ node }: { node: GraphNode }) {
 export function KnowledgeGraphView({
   canAccessRestrictedMarketing = true,
   canAccessSettings = true,
+  canViewDashboard = true,
 }: {
   canAccessRestrictedMarketing?: boolean;
   canAccessSettings?: boolean;
+  canViewDashboard?: boolean;
 } = {}) {
   const routeAccess = useMemo(
-    () => ({ canAccessRestrictedMarketing, canAccessSettings }),
-    [canAccessRestrictedMarketing, canAccessSettings],
+    () => ({ canAccessRestrictedMarketing, canAccessSettings, canViewDashboard }),
+    [canAccessRestrictedMarketing, canAccessSettings, canViewDashboard],
   );
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [error, setError] = useState<string | null>(null);

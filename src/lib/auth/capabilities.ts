@@ -1,10 +1,12 @@
 import { emailToUsername } from "@/lib/auth/username";
 
 /**
- * Rute halaman yang tertutup bagi akun baca-saja (formulir buat WO/RAB & Riwayat WO pribadi).
+ * Rute halaman yang tertutup bagi akun baca-saja (formulir buat WO/RAB).
+ * `/engineering/saya` (Riwayat WO) dibuka untuk GM secara baca-saja agar bisa melihat seluruh WO lintas departemen
+ * (keputusan pemilik 14 Des 2026); Direksi (`dashboardOnly`) tetap diblokir ketat di `DASHBOARD_ONLY_ALLOWED_*`.
  * `/pengaturan` tetap terbuka: akun selain admin developer hanya melihat formulir ubah password sendiri di sana.
  */
-const READ_ONLY_BLOCKED_PREFIXES = ["/engineering/baru", "/engineering/saya"] as const;
+const READ_ONLY_BLOCKED_PREFIXES = ["/engineering/baru"] as const;
 
 /** Rute berawalan yang diizinkan bagi akun khusus Dashboard (Direksi): `/pengaturan`, `/login`, `/api/health`. */
 const DASHBOARD_ONLY_ALLOWED_PREFIXES = ["/pengaturan", "/login", "/api/health"] as const;
@@ -88,6 +90,11 @@ export interface StaffAccess {
   displayName?: string;
   /** Hanya Dashboard (`/`) dan ubah password sendiri di Pengaturan (Direksi, migrasi 0120). */
   dashboardOnly?: boolean;
+  /**
+   * Sembunyikan sementara bagian Dashboard (`/` berisi 4 tab: Ringkasan, Revenue, Profit, Cost) dan ekspor PDF VHP.
+   * Permintaan pemilik 14 Des 2026 khusus akun `gm`; hapus flag ini untuk menampilkannya kembali.
+   */
+  hideDashboard?: boolean;
 }
 
 /**
@@ -123,7 +130,7 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["liani", { tier: "department", stores: ["hrd"] }],
   ["friska", { tier: "department", stores: ["admin"] }],
   ["fela", { tier: "department", stores: ["sales", "sport", "souvenir"] }],
-  ["gm", { tier: "read_only", displayName: "GM" }],
+  ["gm", { tier: "read_only", displayName: "GM", hideDashboard: true }],
   ["owner", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
   ["direksi", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
 ]);
@@ -163,6 +170,70 @@ const DEFAULT_READ_ONLY_USERNAMES = usernamesWhere((a) => a.tier === "read_only"
  */
 export const DEFAULT_DASHBOARD_ONLY_USERNAMES: readonly string[] = usernamesWhere((a) => a.dashboardOnly === true);
 
+/**
+ * Grup divisi WO untuk saling melihat antar-rekan 1 departemen di Riwayat WO (keputusan pemilik 14 Des 2026).
+ * Harus sama persis dengan `public._wo_division_group` di `supabase/migrations/0128_wo_division_and_trian_gm_visibility.sql`;
+ * `staff-access-parity.test.ts` memverifikasi keduanya.
+ */
+export const WO_DIVISION_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  kitchen: ["gita", "dian"],
+  sg: ["rahadika", "ajo", "ridwan"],
+  dbc: ["vino", "fadli"],
+  bistro_banquet: ["lantita", "dewa"],
+  spa: ["meli", "romi"],
+  eng: ["farhan", "devita"],
+} as const;
+
+const WO_DIVISION_BY_USERNAME: ReadonlyMap<string, string> = new Map(
+  Object.entries(WO_DIVISION_GROUPS).flatMap(([group, members]) => members.map((m) => [m, group] as const)),
+);
+
+/** Mengembalikan kode grup divisi WO akun ini, atau `null` bila berdiri sendiri. */
+export function woDivisionGroup(identifier: string | null | undefined): string | null {
+  const username = normalizeCapabilityUsername(identifier);
+  if (!username) return null;
+  return WO_DIVISION_BY_USERNAME.get(username) ?? null;
+}
+
+/**
+ * Daftar username pembuat WO yang boleh dilihat akun ini di Riwayat WO sedivisi.
+ * Rekan 1 divisi menerima seluruh anggota divisinya; akun tunggal hanya menerima dirinya sendiri.
+ */
+export function woPeerUsernames(identifier: string | null | undefined): string[] {
+  const username = normalizeCapabilityUsername(identifier);
+  if (!username) return [];
+  const group = WO_DIVISION_BY_USERNAME.get(username);
+  return group ? [...WO_DIVISION_GROUPS[group]] : [username];
+}
+
+/** True bila peminta tanpa hak lihat semua WO boleh melihat WO milik `creatorUsername` (diri sendiri atau 1 divisi). */
+export function canViewRequesterWorkOrder(
+  viewerIdentifier: string | null | undefined,
+  creatorUsername: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const viewer = normalizeCapabilityUsername(viewerIdentifier);
+  const creator = normalizeCapabilityUsername(creatorUsername);
+  if (!viewer || !creator) return false;
+  if (isDashboardOnlyUser(viewer, env) || !canRequestWorkOrder(viewer, env)) return false;
+  return woPeerUsernames(viewer).includes(creator);
+}
+
+/**
+ * True untuk akun manajemen/pemantau yang melihat SELURUH WO lintas departemen di Riwayat WO
+ * (keputusan pemilik 14 Des 2026: Pak Trian, GM, serta developer admin demon & farras).
+ */
+export function canViewAllWorkOrders(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const caps = getUserCapabilities(identifier, env);
+  if (!caps.username || caps.dashboardOnly) return false;
+  if (caps.accessTier === "developer") return true;
+  if (caps.isReadOnly) return true;
+  return caps.username === "trian";
+}
+
 /** Mengubah username internal menjadi label tampilan (mis. `owner` -> `Direksi`, `meli` -> `Meli Indriani`). */
 export function formatDisplayUsername(username: string): string {
   const key = username.trim().toLowerCase();
@@ -188,6 +259,8 @@ const DAILY_INVENTORY_PREFIXES = ["/data-sheets", "/api/data-sheets"] as const;
 const WORK_ORDER_REQUEST_PREFIXES = ["/engineering/baru", "/engineering/saya"] as const;
 /** Semua halaman Engineering, tertutup bagi akun yang tidak punya Daily Inventory maupun hak Buat WO. */
 const ENGINEERING_PREFIXES = ["/engineering", "/cetak/engineering"] as const;
+/** Endpoint API khusus Dashboard P&L (`/api/dashboard/export-vhp-pdf`, dll.), tertutup saat Dashboard disembunyikan. */
+const DASHBOARD_API_PREFIXES = ["/api/dashboard"] as const;
 
 function matchesPrefix(pathname: string, prefixes: readonly string[]): boolean {
   return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
@@ -258,6 +331,8 @@ export interface UserCapabilities {
   defaultHomePath: "/" | "/data-sheets";
   /** Tingkat akses dari `STAFF_ACCESS`; null untuk username yang tidak tercantum (perilaku bawaan). */
   accessTier: StaffAccessTier | null;
+  /** Boleh membuka bagian Dashboard (`/`) termasuk 4 tab P&L eksekutif bila akun read-only. */
+  canViewDashboard: boolean;
   /** Boleh membuka Daily Inventory (minimal satu gudang atau DML). */
   canAccessDailyInventory: boolean;
   /** Boleh membuat permintaan WO dan membuka Riwayat WO (database tetap memeriksa `_eng_access('create_wo')`). */
@@ -320,6 +395,7 @@ export function getUserCapabilities(
       allowedDataSheetTabs: [],
       defaultHomePath: "/",
       accessTier: null,
+      canViewDashboard: false,
       canAccessDailyInventory: false,
       canRequestWo: false,
     };
@@ -357,6 +433,9 @@ export function getUserCapabilities(
     : (access?.stores ?? (accessTier === "marketing" ? [] : ALL_DATA_SHEET_TABS));
   // Pengaturan admin hanya untuk developer dan akun yang tidak tercantum (tetap butuh role admin di database).
   const settingsTier = accessTier === null || accessTier === "developer";
+  // Sembunyikan sementara Dashboard hanya bila akun masih punya halaman tujuan `/data-sheets` (anti redirect-loop).
+  const hideDashboard = !dashboardOnly && access?.hideDashboard === true && allowedDataSheetTabs.length > 0;
+  const canViewDashboard = !dataSheetsOnly && !hideDashboard;
 
   return {
     username,
@@ -366,12 +445,13 @@ export function getUserCapabilities(
     canMutate: !readOnly,
     canAccessSettings: settingsTier && !dataSheetsOnly && !readOnly,
     canAccessRestrictedMarketing: !dataSheetsOnly && !dashboardOnly && (fullAccess || marketingFullAccess || readOnly),
-    canViewForecast: !dataSheetsOnly && !dashboardOnly && fullAccess,
+    canViewForecast: !dataSheetsOnly && !dashboardOnly && !hideDashboard && fullAccess,
     dataSheetsOnly,
     canEditDataSheets: canEdit,
     allowedDataSheetTabs,
-    defaultHomePath: dataSheetsOnly ? "/data-sheets" : "/",
+    defaultHomePath: canViewDashboard ? "/" : "/data-sheets",
     accessTier,
+    canViewDashboard,
     canAccessDailyInventory: allowedDataSheetTabs.length > 0,
     canRequestWo: !readOnly && accessTier !== "marketing",
   };
@@ -398,16 +478,24 @@ export function isExecutivePnlUser(
   return getUserCapabilities(identifier, env).isExecutivePnlDashboard;
 }
 
+export function canViewDashboard(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).canViewDashboard;
+}
+
 /**
  * Hak akses mengunduh paket PDF Marked VHP Report (mencakup data arsip privat Night Audit + nama tamu).
- * Terbatas ketat untuk GM, Direksi/Owner, serta akun akses penuh (farras); akun lain ditolak (fail-closed).
+ * Terbatas ketat untuk akun yang boleh membuka Dashboard eksekutif (Direksi/Owner, atau GM bila Dashboard tidak disembunyikan)
+ * serta akun akses penuh (farras); akun lain ditolak (fail-closed).
  */
 export function canExportMarkedVhpReport(
   identifier: string | null | undefined,
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
-  return !caps.dataSheetsOnly && (caps.isExecutivePnlDashboard || caps.canViewForecast);
+  return caps.canViewDashboard && (caps.isExecutivePnlDashboard || caps.canViewForecast);
 }
 
 export function canMutateAppData(
@@ -515,7 +603,7 @@ export function canRequestWorkOrder(
 /**
  * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
  * - Akun khusus Dashboard (`owner`/`direksi`): hanya `/`, `/pengaturan` (+ sub-path), `/login`, `/api/health` (+ sub-path), dan `/api/dashboard/export-vhp-pdf`.
- * - Akun baca-saja non-dashboardOnly (`gm`): seluruh rute operasional, Marketing, dan `/pengaturan` (ubah sandi) KECUALI `/engineering/baru` dan `/engineering/saya`.
+ * - Akun baca-saja non-dashboardOnly (`gm`): seluruh rute operasional, Marketing, `/engineering/saya` (Riwayat WO baca-saja), dan `/pengaturan` (ubah sandi) KECUALI `/engineering/baru`, serta `/` & `/api/dashboard/*` selama `hideDashboard` aktif.
  * - Akun tampilan sederhana (Engineering dan departemen): hanya `/data-sheets`, `/engineering`, `/cetak/engineering`, `/pengaturan`, `/login`, dan `/api/health`.
  * - Akun tanpa gudang (Marketing): tanpa Daily Inventory; tanpa hak WO berarti tanpa halaman Engineering sama sekali.
  * `/pengaturan` terbuka bagi setiap akun yang masuk; halamannya sendiri hanya menampilkan ubah password sendiri bagi
@@ -530,8 +618,13 @@ export function isPathAllowedForUser(
   if (caps.dashboardOnly) {
     return DASHBOARD_ONLY_ALLOWED_EXACT_PATHS.has(pathname) || matchesPrefix(pathname, DASHBOARD_ONLY_ALLOWED_PREFIXES);
   }
-  if (caps.isReadOnly) return !matchesPrefix(pathname, READ_ONLY_BLOCKED_PREFIXES);
+  const isDashboardPath = pathname === "/" || matchesPrefix(pathname, DASHBOARD_API_PREFIXES);
+  if (caps.isReadOnly) {
+    if (!caps.canViewDashboard && isDashboardPath) return false;
+    return !matchesPrefix(pathname, READ_ONLY_BLOCKED_PREFIXES);
+  }
   if (caps.dataSheetsOnly) return matchesPrefix(pathname, DATA_SHEETS_ONLY_ALLOWED_PREFIXES);
+  if (caps.username && !caps.canViewDashboard && isDashboardPath) return false;
   if (!caps.canAccessDailyInventory && matchesPrefix(pathname, DAILY_INVENTORY_PREFIXES)) return false;
   if (!caps.canRequestWo && matchesPrefix(pathname, WORK_ORDER_REQUEST_PREFIXES)) return false;
   if (!caps.canRequestWo && !caps.canAccessDailyInventory && matchesPrefix(pathname, ENGINEERING_PREFIXES)) return false;

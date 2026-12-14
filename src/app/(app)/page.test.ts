@@ -68,56 +68,64 @@ const dashboardQueryState = vi.hoisted(() => ({
   sourceErrors: [] as string[],
   revenueForecast: null as Record<string, unknown> | null,
   purchaseCharts: null as Record<string, unknown> | null,
+  unifiedCalls: 0,
 }));
 
 vi.mock("@/lib/dashboard/dashboard-data", () => ({
-  getUnifiedDashboardData: async () => ({
-    query: {
-      allMeetings: [{ id: "m1" }],
-      data: dashboardQueryState.data,
-      matchedCount: dashboardQueryState.data ? 1 : 0,
-      mode: dashboardQueryState.mode,
-      selectedMeetingId: "m1",
-      startDate: dashboardQueryState.startDate,
-      endDate: dashboardQueryState.endDate,
-      month: "2026-11",
-    },
-    sourceErrors: dashboardQueryState.sourceErrors,
-    hkLedger: null,
-    hkLocations: [],
-    hkUnpricedEntries: 0,
-    hkSyncedAt: null,
-    dmlPurchases: [],
-    dmlTotalAmount: 0,
-    dmlSheetsUsed: [],
-    revenueMerged: [],
-    monthToDate: null,
-    outletTargets: [],
-    divisionBudgets: [],
-    roomTypes: null,
-    dbarSplit: null,
-    revenueCharts: null,
-    revenueForecast: dashboardQueryState.revenueForecast,
-    purchaseCharts: dashboardQueryState.purchaseCharts,
-    previousRevenue: null,
-    roomSegments: null,
-    occupancy: null,
-    menuActivity: null,
-    inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
-    reminders: null,
-  }),
+  getUnifiedDashboardData: async () => {
+    dashboardQueryState.unifiedCalls += 1;
+    return {
+      query: {
+        allMeetings: [{ id: "m1" }],
+        data: dashboardQueryState.data,
+        matchedCount: dashboardQueryState.data ? 1 : 0,
+        mode: dashboardQueryState.mode,
+        selectedMeetingId: "m1",
+        startDate: dashboardQueryState.startDate,
+        endDate: dashboardQueryState.endDate,
+        month: "2026-11",
+      },
+      sourceErrors: dashboardQueryState.sourceErrors,
+      hkLedger: null,
+      hkLocations: [],
+      hkUnpricedEntries: 0,
+      hkSyncedAt: null,
+      dmlPurchases: [],
+      dmlTotalAmount: 0,
+      dmlSheetsUsed: [],
+      revenueMerged: [],
+      monthToDate: null,
+      outletTargets: [],
+      divisionBudgets: [],
+      roomTypes: null,
+      dbarSplit: null,
+      revenueCharts: null,
+      revenueForecast: dashboardQueryState.revenueForecast,
+      purchaseCharts: dashboardQueryState.purchaseCharts,
+      previousRevenue: null,
+      roomSegments: null,
+      occupancy: null,
+      menuActivity: null,
+      inventory: { departments: [], stockTotal: null, usageTotal: null, notConnected: [] },
+      reminders: null,
+    };
+  },
 }));
 
 const executivePnlMock = vi.hoisted(() => ({
   totals: { operatingRevenue: 954_571_758, totalOperatingCost: 805_600_000 },
+  calls: 0,
 }));
 
 vi.mock("@/lib/dashboard/executive-pnl-query", () => ({
-  getExecutivePnlData: async (_propertyId: string, startDate: string, endDate: string) => ({
-    startDate,
-    endDate,
-    totals: executivePnlMock.totals,
-  }),
+  getExecutivePnlData: async (_propertyId: string, startDate: string, endDate: string) => {
+    executivePnlMock.calls += 1;
+    return {
+      startDate,
+      endDate,
+      totals: executivePnlMock.totals,
+    };
+  },
 }));
 
 import DashboardPage from "./page";
@@ -156,6 +164,8 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     dashboardQueryState.sourceErrors = [];
     dashboardQueryState.revenueForecast = null;
     dashboardQueryState.purchaseCharts = null;
+    dashboardQueryState.unifiedCalls = 0;
+    executivePnlMock.calls = 0;
     authState.user = {
       id: "u-farras",
       role: "staff",
@@ -392,7 +402,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
     expect(sheet.purchases.notes).toEqual(["Pembelian VHP belum tersedia untuk tanggal 01/12/2026 dst."]);
   });
 
-  it("menampilkan ExecutiveVhpPdfButton khusus GM/Direksi/Owner (normal & bulan tutup buku) sambil mempertahankan ReportButton untuk akun lain", async () => {
+  it("menampilkan ExecutiveVhpPdfButton khusus Direksi/Owner (normal & bulan tutup buku) sambil mengalihkan GM ke /data-sheets selama Dashboard disembunyikan", async () => {
     dashboardQueryState.mode = "range";
     dashboardQueryState.startDate = "2026-11-01";
     dashboardQueryState.endDate = "2026-11-30";
@@ -414,7 +424,90 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    for (const username of ["gm", "owner", "direksi"]) {
+    // Akun GM: seluruh 4 bagian Dashboard (Ringkasan, Revenue, Profit, Cost) disembunyikan sementara (14 Des 2026) -> redirect ke /data-sheets tanpa memanggil kueri P&L
+    authState.user = {
+      id: "u-gm",
+      role: "staff",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "gm",
+    };
+    await expect(
+      DashboardPage({
+        searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
+      }),
+    ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
+    expect(hookState.redirects).toEqual(["/data-sheets"]);
+    expect(dashboardQueryState.unifiedCalls).toBe(0);
+    expect(executivePnlMock.calls).toBe(0);
+
+    // Termasuk cabang bulan tutup buku (!query.data): GM tetap dialihkan sebelum kueri apa pun
+    dashboardQueryState.data = null;
+    hookState.redirects = [];
+    await expect(
+      DashboardPage({
+        searchParams: Promise.resolve({ mode: "range", startDate: "2026-10-01", endDate: "2026-10-31" }),
+      }),
+    ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
+    expect(hookState.redirects).toEqual(["/data-sheets"]);
+    expect(dashboardQueryState.unifiedCalls).toBe(0);
+    expect(executivePnlMock.calls).toBe(0);
+
+    // Variasi penulisan huruf/email akun GM juga dialihkan sebelum kueri apa pun
+    for (const rawGm of ["GM", "gm@sanghyang-analytics.local"]) {
+      hookState.redirects = [];
+      authState.user = {
+        id: "u-gm",
+        role: "staff",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang Indah Spa Resort",
+        username: rawGm,
+      };
+      await expect(
+        DashboardPage({
+          searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
+        }),
+        rawGm,
+      ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
+      expect(hookState.redirects, rawGm).toEqual(["/data-sheets"]);
+    }
+    expect(dashboardQueryState.unifiedCalls).toBe(0);
+    expect(executivePnlMock.calls).toBe(0);
+
+    // Sesi login dengan username kosong tidak boleh memicu redirect loop ke "/"
+    hookState.redirects = [];
+    authState.user = {
+      id: "u-empty-email",
+      role: "staff",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "",
+    };
+    const emptyUserTree = await DashboardPage({
+      searchParams: Promise.resolve({ mode: "range", startDate: "2026-10-01", endDate: "2026-10-31" }),
+    });
+    expect(emptyUserTree).toBeTruthy();
+    expect(hookState.redirects).toEqual([]);
+
+    dashboardQueryState.data = {
+      meeting: {
+        id: "m-nov",
+        meeting_date: "2026-11-30",
+        period_start: "2026-11-01",
+        period_end: "2026-11-30",
+        total_revenue: 954_571_758,
+        total_purchase: 320_000_000,
+        total_inventory: 0,
+        inventory_filename: "(Belum diunggah)",
+      },
+      outlets: [],
+      suppliers: [],
+      purchaseGroups: [],
+      outletItems: [],
+      previous: null,
+    };
+
+    for (const username of ["owner", "direksi"]) {
       authState.user = {
         id: `u-${username}`,
         role: "staff",
@@ -480,7 +573,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    for (const username of ["owner", "direksi", "gm"]) {
+    for (const username of ["owner", "direksi"]) {
       authState.user = {
         id: `u-${username}`,
         role: "staff",

@@ -22,7 +22,15 @@ function sessionContent(m: SavedWeeklyMeeting): string {
 }
 
 /** Saved VHP sessions, newest first, 10 per page; every header sorts. */
-export function MeetingsTable({ meetings, readOnly = false }: { meetings: SavedWeeklyMeeting[]; readOnly?: boolean }) {
+export function MeetingsTable({
+  meetings,
+  readOnly = false,
+  canViewDashboard = true,
+}: {
+  meetings: SavedWeeklyMeeting[];
+  readOnly?: boolean;
+  canViewDashboard?: boolean;
+}) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4">
       <DataTable
@@ -57,9 +65,11 @@ export function MeetingsTable({ meetings, readOnly = false }: { meetings: SavedW
             align: "right",
             render: (m) => (
               <div className="flex items-center justify-end gap-2">
-                <Link href={`/?meeting=${m.id}`} title="Lihat Dashboard" className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100">
-                  <Eye className="h-4 w-4" />
-                </Link>
+                {canViewDashboard && (
+                  <Link href={`/?meeting=${m.id}`} title="Lihat Dashboard" className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100">
+                    <Eye className="h-4 w-4" />
+                  </Link>
+                )}
                 <a href={`/api/export-meeting?meetingId=${m.id}`} title="Export Excel" className="rounded-lg border border-slate-200 p-1.5 text-emerald-700 hover:bg-emerald-50">
                   <Download className="h-4 w-4" />
                 </a>

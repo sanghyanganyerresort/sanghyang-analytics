@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   row: null as { can_create_wo: boolean; can_engineer: boolean; can_view: boolean } | null,
   error: null as { code?: string; message: string } | null,
   eqCalls: [] as [string, unknown][],
+  inCalls: [] as [string, unknown[]][],
   hkItems: [] as Array<{
     period_month: string;
     item_code: string;
@@ -42,6 +43,10 @@ vi.mock("@/lib/supabase/server", () => ({
           state.eqCalls.push([col, val]);
           return chain;
         },
+        in: (col: string, vals: unknown[]) => {
+          state.inCalls.push([col, vals]);
+          return chain;
+        },
         order: () => chain,
         limit: async () =>
           state.missingReceivedAt && cols.includes("received_at")
@@ -55,7 +60,7 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 
-import { getEngAccess, getEngStockSnapshot, getMyWorkOrderDetail, listMyWorkOrders } from "./queries";
+import { getEngAccess, getEngStockSnapshot, getMyWorkOrderDetail, listAllWorkOrders, listMyWorkOrders } from "./queries";
 
 const PROP = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
 
@@ -64,6 +69,7 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     state.row = null;
     state.error = null;
     state.eqCalls = [];
+    state.inCalls = [];
     state.hkItems = [];
     state.monthModes = {};
     state.selects = [];
@@ -246,5 +252,52 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     expect(await getMyWorkOrderDetail(PROP, "bukan-uuid", "awi")).toBeNull();
     expect(await getMyWorkOrderDetail(PROP, WO_ID, "  ")).toBeNull();
     expect(state.tables).toHaveLength(0);
+  });
+
+  it("listMyWorkOrders dan getMyWorkOrderDetail membaca WO rekan sedivisi memakai .in('created_by', peers)", async () => {
+    const WO_ID = "55555555-5555-4555-8555-555555555552";
+    state.jobRows = [{ id: WO_ID, kind: "wo", number: "WO/2026/12/0012", created_by: "gita", received_at: null }];
+    const kitchenJobs = await listMyWorkOrders(PROP, " Dian ");
+    expect(state.eqCalls).toEqual([
+      ["property_id", PROP],
+      ["kind", "wo"],
+    ]);
+    expect(state.inCalls).toEqual([["created_by", ["gita", "dian"]]]);
+    expect(kitchenJobs).toHaveLength(1);
+
+    state.eqCalls = [];
+    state.inCalls = [];
+    await listMyWorkOrders(PROP, "ridwan");
+    expect(state.inCalls).toEqual([["created_by", ["rahadika", "ajo", "ridwan"]]]);
+
+    state.eqCalls = [];
+    state.inCalls = [];
+    state.tables = [];
+    state.jobRow = { id: WO_ID, kind: "wo", number: "WO/2026/12/0012", created_by: "gita", received_at: null };
+    state.eventRows = [{ id: "e1", message: "WO dibuat", username: "gita", created_at: "2026-12-10T02:00:00Z" }];
+    const peerDetail = await getMyWorkOrderDetail(PROP, WO_ID, "dian");
+    expect(state.tables).toEqual(["eng_jobs", "eng_job_events"]);
+    expect(state.inCalls).toEqual([["created_by", ["gita", "dian"]]]);
+    expect(peerDetail?.job.created_by).toBe("gita");
+  });
+
+  it("listAllWorkOrders membaca seluruh WO lintas departemen tanpa filter created_by dan tahan tanpa kolom received_at", async () => {
+    state.jobRows = [
+      { id: "j-a", kind: "wo", number: "WO/2026/12/0020", created_by: "gita", department: "KITCHEN", received_at: null },
+      { id: "j-b", kind: "wo", number: "WO/2026/12/0019", created_by: "meli", department: "SPA", received_at: "2026-12-12T04:00:00Z" },
+    ];
+    const all = await listAllWorkOrders(PROP);
+    expect(state.eqCalls).toEqual([
+      ["property_id", PROP],
+      ["kind", "wo"],
+    ]);
+    expect(state.inCalls).toEqual([]);
+    expect(all.map((j) => j.number)).toEqual(["WO/2026/12/0020", "WO/2026/12/0019"]);
+
+    state.selects = [];
+    state.missingReceivedAt = true;
+    await listAllWorkOrders(PROP);
+    expect(state.selects).toHaveLength(2);
+    expect(state.selects[1]).not.toContain("received_at");
   });
 });

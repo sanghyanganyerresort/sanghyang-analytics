@@ -26,6 +26,8 @@ function railLinks(props: {
   dataSheetsOnly?: boolean;
   dashboardOnly?: boolean;
   canRequestWo?: boolean;
+  canOpenDailyInventory?: boolean;
+  canViewDashboard?: boolean;
 }) {
   const html = renderToStaticMarkup(createElement(IconRail, props));
   return [...html.matchAll(/<a\b[^>]*>/g)].map(([tag]) => ({
@@ -77,6 +79,18 @@ describe("IconRail Knowledge Graph item", () => {
     });
     expect(links.map((l) => l.href)).toEqual(["/", "/pengaturan"]);
     expect(links.map((l) => l.label)).toEqual(["Dashboard", "Pengaturan"]);
+  });
+
+  it("hides Dashboard in IconRail when canViewDashboard=false (GM temporary hide) while keeping all other sections", () => {
+    const links = railLinks({
+      isAdmin: false,
+      showKnowledgeGraph: false,
+      canRequestWo: false,
+      canOpenDailyInventory: true,
+      canViewDashboard: false,
+    });
+    expect(links.map((l) => l.href)).toEqual(["/data-sheets", "/laporan-resort", "/marketing", "/pengaturan"]);
+    expect(links.map((l) => l.label)).toEqual(["Daily Inventory", "Laporan Resort", "Marketing", "Pengaturan"]);
   });
 });
 

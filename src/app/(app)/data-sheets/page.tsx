@@ -640,6 +640,7 @@ export default async function DataSheetsPage({
         allowManualMenuCogs={allowManualMenuCogs}
         allowedWebStores={allowedWebStores}
         canRequestWo={caps.canRequestWo && Boolean(propertyId)}
+        canViewWoHistory={(caps.canRequestWo || (readOnly && !caps.dashboardOnly)) && Boolean(propertyId)}
         missingCogsCount={activeMonthMissingCogsCount}
         allowReceivingSummary
         allowOutCogs={!dataSheetsOnly}

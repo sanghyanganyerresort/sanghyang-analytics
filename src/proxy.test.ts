@@ -154,7 +154,7 @@ describe("proxy auth guard", () => {
     expect(trianDash.status).toBe(200);
   });
 
-  it("enforces read-only guard for gm (allows /pengaturan, blocks /engineering/baru & /engineering/saya and mutations) and dashboard-only guard for owner/direksi", async () => {
+  it("enforces read-only guard for gm (allows /pengaturan & /engineering/saya, blocks /, /engineering/baru and mutations) and dashboard-only guard for owner/direksi", async () => {
     const readOnlyError = {
       ok: false,
       error: "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.",
@@ -164,20 +164,28 @@ describe("proxy auth guard", () => {
       error: "Anda tidak memiliki izin untuk mengakses fitur ini.",
     };
 
-    // 1. GM: baca-saja menyeluruh + boleh buka /pengaturan (ubah sandi sendiri), blokir /engineering/baru & /engineering/saya
+    // 1. GM: baca-saja menyeluruh + boleh buka /pengaturan (ubah sandi sendiri) & /engineering/saya (Riwayat WO baca-saja),
+    // blokir / (Dashboard sementara disembunyikan), /api/dashboard/export-vhp-pdf, & /engineering/baru; redirect ke /data-sheets
     claimsState.claims = { sub: "user-gm", email: "gm@sanghyang-analytics.local" };
 
     for (const blockedPage of [
+      "http://localhost:3001/",
+      "http://localhost:3001/?mode=range&startDate=2026-11-01&endDate=2026-11-30",
       "http://localhost:3001/engineering/baru",
       "http://localhost:3001/engineering/baru?kind=wo",
-      "http://localhost:3001/engineering/saya",
     ]) {
       const res = await proxy(new NextRequest(blockedPage));
       expect(res.status, `gm ${blockedPage}`).toBe(307);
       const target = new URL(res.headers.get("location")!);
-      expect(target.pathname, `gm ${blockedPage}`).toBe("/");
+      expect(target.pathname, `gm ${blockedPage}`).toBe("/data-sheets");
       expect(target.search, `gm ${blockedPage}`).toBe("");
     }
+
+    const blockedDashboardPdfRes = await proxy(
+      new NextRequest("http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10"),
+    );
+    expect(blockedDashboardPdfRes.status, "gm GET export-vhp-pdf").toBe(403);
+    expect(await blockedDashboardPdfRes.json(), "gm GET export-vhp-pdf").toEqual(forbiddenError);
 
     const blockedMutations: Array<{ url: string; method: string }> = [
       { url: "http://localhost:3001/api/competitors", method: "POST" },
@@ -205,20 +213,19 @@ describe("proxy auth guard", () => {
     expect(exportPdfRes.status, "gm export-pdf").toBe(200);
     expect(exportPdfRes.headers.get("location"), "gm export-pdf").toBeNull();
 
-    // Seluruh rute baca utama + /pengaturan tetap terbuka bagi GM
+    // Seluruh rute baca non-Dashboard + /pengaturan tetap terbuka bagi GM
     for (const allowedRead of [
-      "http://localhost:3001/",
       "http://localhost:3001/pengaturan",
       "http://localhost:3001/marketing",
       "http://localhost:3001/marketing?bagian=strategy",
       "http://localhost:3001/engineering",
+      "http://localhost:3001/engineering/saya",
       "http://localhost:3001/engineering/11111111-1111-4111-8111-111111111111",
       "http://localhost:3001/data-sheets",
       "http://localhost:3001/laporan-resort",
       "http://localhost:3001/riwayat",
       "http://localhost:3001/api/market-intelligence/summary?period=30d",
       "http://localhost:3001/api/export-meeting?id=123",
-      "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10",
     ]) {
       const res = await proxy(new NextRequest(allowedRead));
       expect(res.status, `gm GET ${allowedRead}`).toBe(200);

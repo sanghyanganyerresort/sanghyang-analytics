@@ -38,6 +38,7 @@ export function visibleNavItems({
   dashboardOnly = false,
   canRequestWo = false,
   canOpenDailyInventory = true,
+  canViewDashboard = true,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
@@ -45,11 +46,13 @@ export function visibleNavItems({
   dashboardOnly?: boolean;
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
+  canViewDashboard?: boolean;
 }): NavItem[] {
   if (dashboardOnly) {
     return NAV_ITEMS.filter((item) => item.href === "/" || item.href === "/pengaturan");
   }
   const keep = (item: NavItem): boolean => {
+    if (item.href === "/" && !canViewDashboard) return false;
     if (item.woRequest && !canRequestWo) return false;
     if (item.href === "/data-sheets" && !canOpenDailyInventory) return false;
     if (item.adminOnly && !isAdmin) return false;
