@@ -148,6 +148,16 @@ export function supportsManualInColumn(store: WebStockStore): boolean {
   return store === "main";
 }
 
+/** Departemen yang masih diizinkan mengisi OUT manual; departemen lain terpotong otomatis dari kasir VHP (transfer tetap lewat Outgoing). */
+export const MANUAL_OUT_ALLOWED_STORES: readonly WebStockStore[] = ["eng", "hk", "kitchen", "spa"];
+
+const MANUAL_OUT_ALLOWED_STORE_SET: ReadonlySet<WebStockStore> = new Set(MANUAL_OUT_ALLOWED_STORES);
+
+/** True bila departemen diizinkan mencatat OUT manual harian (Engineering, Housekeeping, Kitchen, Spa). */
+export function supportsManualOutColumn(store: WebStockStore): boolean {
+  return MANUAL_OUT_ALLOWED_STORE_SET.has(store);
+}
+
 const SEMI_FINISHED_FNB_STORES: ReadonlySet<WebStockStore> = new Set([
   "kitchen",
   "bistro",
@@ -226,13 +236,13 @@ export const STORE_WEB_LOCATIONS: Record<WebStockStore, readonly string[]> = {
     "Spa",
     "Front Office",
   ],
-  // Outlet: tujuan keluar sama dengan kolom keluar di tab opname masing-masing (sheet 3 Des 2026).
-  kitchen: ["Pemakaian", "Transfer SG", "Transfer DBC"],
-  sg_food: ["Pemakaian", "Transfer"],
-  sg_bev: ["Pemakaian", "Transfer"],
-  bistro: ["Pemakaian", "Transfer"],
-  bar: ["Terjual botol", "Terjual mixing", "Transfer"],
-  dbc: ["Terjual botol", "Terjual mixing", "Transfer"],
+  // Outlet: transfer antar departemen wajib lewat Outgoing, bukan preset lokasi OUT manual.
+  kitchen: ["Pemakaian"],
+  sg_food: ["Pemakaian"],
+  sg_bev: ["Pemakaian"],
+  bistro: ["Pemakaian"],
+  bar: ["Terjual botol", "Terjual mixing"],
+  dbc: ["Terjual botol", "Terjual mixing"],
   security: ["Pemakaian"],
   spa: ["Pemakaian", "Tamu Spa"],
   banquet: ["Pemakaian", "Acara"],

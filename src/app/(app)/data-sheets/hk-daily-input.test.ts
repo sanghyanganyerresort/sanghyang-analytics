@@ -896,9 +896,9 @@ describe("HkDailyInput", () => {
     const renderPart = (partId: string, items: typeof foodItems) => {
       stateRuntime.cursor = 0;
       return HkDailyInput({
-        store: "main",
-        storeShort: `Main Store ${partId}`,
-        tab: "main",
+        store: "kitchen",
+        storeShort: `Kitchen ${partId}`,
+        tab: "kitchen",
         partId,
         items,
         movements: [],
@@ -978,9 +978,9 @@ describe("HkDailyInput", () => {
     const renderPart = (partId: string | undefined, items: typeof foodItems) => {
       stateRuntime.cursor = 0;
       return HkDailyInput({
-        store: "main",
-        storeShort: partId ? `Main Store ${partId}` : "Main Store",
-        tab: "main",
+        store: "kitchen",
+        storeShort: partId ? `Kitchen ${partId}` : "Kitchen",
+        tab: "kitchen",
         partId,
         items,
         movements: [],
@@ -999,7 +999,7 @@ describe("HkDailyInput", () => {
     (bevOut?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "20" } });
     const treeBev2 = renderPart("minuman", bevItems);
     const bevLoc = findElement(treeBev2, (el) => el.type === "select" && el.props["aria-label"] === "Lokasi pemakaian Air Mineral 600 Ml");
-    (bevLoc?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Kitchen" } });
+    (bevLoc?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Pemakaian" } });
 
     // Pindah ke Makanan, isi draf stok minus, lalu klik Simpan untuk memunculkan konfirmasi stok minus.
     clickOutCell(renderPart("makanan", foodItems), "Beras Premium");
@@ -1008,7 +1008,7 @@ describe("HkDailyInput", () => {
     (foodOut?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "15" } });
     const treeFood2 = renderPart("makanan", foodItems);
     const foodLoc = findElement(treeFood2, (el) => el.type === "select" && el.props["aria-label"] === "Lokasi pemakaian Beras Premium");
-    (foodLoc?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Kitchen" } });
+    (foodLoc?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "Pemakaian" } });
 
     const treeFood3 = renderPart("makanan", foodItems);
     const saveFoodBtn = findElement(treeFood3, (el) => el.type === "button" && textOf(el).includes("Simpan Keluar (1 Barang)"));
@@ -1288,7 +1288,7 @@ describe("HkDailyInput", () => {
     expect(tableText).toContain("In Transfer");
     expect(tableText).toContain("Outgoing");
     expect(tableText).toContain("Stok Akhir");
-    expect(tableText).toContain("Simpan Keluar");
+    expect(tableText).not.toContain("Simpan Keluar");
     expect(tableText).not.toContain("—");
 
     // 2. Klik sel Outgoing pada baris Air Mineral 600 Ml -> muncul popup Ke Departemen + Qty + Simpan (tanpa Minuman LH)
@@ -1539,8 +1539,9 @@ describe("HkDailyInput", () => {
     expect(textOf(kasirRow)).toContain("-3 Carton");
     expect(popupText).toContain("OUT manual tersimpan");
     expect(popupText).toContain("Pemakaian");
-    // canEdit=false (staf non-editor seperti awi/devita) tetap mengikuti dayCanInput untuk input OUT baru
-    expect(popupText).toContain("Tambah OUT manual");
+    // SG Food termasuk departemen dengan OUT manual terkunci (otomatis dari kasir VHP), sehingga form Tambah OUT manual tidak tampil
+    expect(popupText).toContain("OUT manual dikunci untuk departemen ini");
+    expect(popupText).not.toContain("Tambah OUT manual");
 
     // Bila hanya ada out_vhp tanpa OUT manual, badge Tercatat tidak ikut tampil menggandakan Kasir VHP
     stateRuntime.slots = [];
@@ -1651,9 +1652,9 @@ describe("HkDailyInput", () => {
     const renderWithKasir = (kasirQty: number) => {
       stateRuntime.cursor = 0;
       return HkDailyInput({
-        store: "sg_food",
-        storeShort: "SG Food",
-        tab: "sg_food",
+        store: "kitchen",
+        storeShort: "Kitchen",
+        tab: "kitchen",
         items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
         movements: [
           {
@@ -2219,9 +2220,9 @@ describe("HkDailyInput", () => {
     const renderWithKasir = () => {
       stateRuntime.cursor = 0;
       return HkDailyInput({
-        store: "sg_food",
-        storeShort: "SG Food",
-        tab: "sg_food",
+        store: "kitchen",
+        storeShort: "Kitchen",
+        tab: "kitchen",
         items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
         movements: [
           {
@@ -2438,5 +2439,59 @@ describe("HkDailyInput", () => {
     expect(txt).toContain("DOUGH PIZZA NEW");
     expect(findElement(t0, (el) => el.type === "button" && el.props["aria-label"] === "Produksi DOUGH PIZZA NEW")).not.toBeNull();
     expect(findElement(t0, (el) => el.type === "button" && el.props["aria-label"] === "Masuk IN DOUGH PIZZA NEW")).toBeNull();
+  });
+
+  it("departemen dengan OUT manual terkunci (mis. DBC) tetap menampilkan OUT kasir VHP & Outgoing, tetapi menyembunyikan form Tambah OUT manual, input Catatan draf, dan Simpan Keluar", () => {
+    const renderDbc = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "dbc",
+        storeShort: "DBC Beverage",
+        tab: "dbc",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [
+          {
+            id: "vhp-dbc-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-15",
+            item_code: "2200003",
+            day: 15,
+            qty_in: null,
+            qty_out: 2,
+            location: "POS DBC",
+            movement_kind: "out_vhp",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-15",
+        canEdit: false,
+      });
+    };
+
+    const t0 = renderDbc();
+    expect(textOf(t0)).not.toContain("Simpan Keluar");
+    expect(findElement(t0, (el) => el.type === "input" && el.props["aria-label"] === "Catatan Air Mineral 600 Ml")).toBeNull();
+    expect(findElement(t0, (el) => el.type === "button" && el.props["aria-label"] === "Outgoing Air Mineral 600 Ml")).not.toBeNull();
+
+    // Klik sel OUT tetap membuka rincian Kasir VHP tetapi tanpa form Tambah OUT manual
+    clickOutCell(t0, "Air Mineral 600 Ml");
+    const tPopup = renderDbc();
+    const popup = findElement(
+      tPopup,
+      (el) => el.props.role === "dialog" && el.props["aria-label"] === "OUT Air Mineral 600 Ml",
+    );
+    expect(popup).not.toBeNull();
+    expect(textOf(popup)).toContain("Dari kasir VHP");
+    expect(textOf(popup)).toContain("POS DBC");
+    expect(textOf(popup)).toContain("OUT manual dikunci untuk departemen ini");
+    expect(findElement(popup, (el) => el.type === "input" && el.props["aria-label"] === "Keluar Air Mineral 600 Ml")).toBeNull();
   });
 });

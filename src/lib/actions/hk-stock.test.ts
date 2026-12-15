@@ -780,4 +780,60 @@ describe("hk-stock server actions", () => {
     });
     expect(gitaRes.ok).toBe(true);
   });
+
+  it("mengunci input OUT manual untuk seluruh departemen kecuali Engineering, Housekeeping, Kitchen, dan Spa serta menerjemahkan galat OUT_MANUAL_LOCKED_STORE", async () => {
+    vi.setSystemTime(new Date("2026-12-15T03:00:00Z"));
+    mocks.currentUser.mockResolvedValue({ id: "u-farras", role: "staff", propertyId: "prop-1", username: "farras" });
+
+    // Departemen terkunci (mis. DBC, Bar, SG Food, SG Bev, Bistro, Main Store): ditolak sebelum RPC
+    for (const lockedStore of ["dbc", "bar", "sg_food", "sg_bev", "bistro", "main"] as const) {
+      const res = await recordHkDailyMovements({
+        store: lockedStore,
+        movementDate: "2026-12-15",
+        entries: [{ itemCode: "2201200", qtyIn: 0, qtyOut: 1, location: "Pemakaian", movementKind: "out_sales" }],
+      });
+      expect(res.ok, lockedStore).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toMatch(/dikunci/i);
+        expect(res.error).toMatch(/Outgoing/i);
+      }
+    }
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    // Main Store masih tetap bisa input IN manual (Receiving)
+    mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
+    const mainInOk = await recordHkDailyMovements({
+      store: "main",
+      movementDate: "2026-12-15",
+      entries: [{ itemCode: "2200003", qtyIn: 5, qtyOut: 0, location: "", movementKind: "in_manual" }],
+    });
+    expect(mainInOk.ok).toBe(true);
+
+    // Engineering, HK, Kitchen, dan Spa tetap diizinkan input OUT manual
+    for (const allowedStore of ["eng", "hk", "kitchen", "spa"] as const) {
+      mocks.rpc.mockResolvedValueOnce({ data: { inserted: 1, period_month: "2026-12-01" }, error: null });
+      const res = await recordHkDailyMovements({
+        store: allowedStore,
+        movementDate: "2026-12-15",
+        entries: [{ itemCode: "2200003", qtyIn: 0, qtyOut: 2, location: "Pemakaian" }],
+      });
+      expect(res.ok, allowedStore).toBe(true);
+    }
+
+    // Terjemahan galat OUT_MANUAL_LOCKED_STORE dari RPC database (record & update)
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "OUT_MANUAL_LOCKED_STORE" } });
+    const rpcLocked = await updateHkMovement({
+      id: "mov-dbc-1",
+      movementDate: "2026-12-15",
+      qtyIn: 0,
+      qtyOut: 1,
+      location: "Pemakaian",
+      changeNote: "Coba ubah OUT di departemen terkunci",
+    });
+    expect(rpcLocked.ok).toBe(false);
+    if (!rpcLocked.ok) {
+      expect(rpcLocked.error).toMatch(/OUT manual untuk departemen ini dikunci/i);
+      expect(rpcLocked.error).toMatch(/Engineering, Housekeeping, Kitchen, dan Spa/i);
+    }
+  });
 });

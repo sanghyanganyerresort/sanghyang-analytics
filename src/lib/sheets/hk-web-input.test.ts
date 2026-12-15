@@ -34,7 +34,9 @@ import {
   storeItemCodePrefix,
   suggestNextWebMonth,
   supportsManualInColumn,
+  supportsManualOutColumn,
   supportsSemiFinishedSection,
+  MANUAL_OUT_ALLOWED_STORES,
   TRANSFER_DESTINATION_STORES,
   validateDailyMovementBatch,
   validateDailyMovementDateWindow,
@@ -1135,5 +1137,38 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
         vhpTransfers: staged,
       }),
     ).toEqual([]);
+  });
+
+  it("supportsManualOutColumn hanya mengizinkan Engineering, Housekeeping, Kitchen, dan Spa serta tidak menyertakan preset Transfer di lokasi OUT outlet", () => {
+    expect(MANUAL_OUT_ALLOWED_STORES).toEqual(["eng", "hk", "kitchen", "spa"]);
+    expect(supportsManualOutColumn("eng")).toBe(true);
+    expect(supportsManualOutColumn("hk")).toBe(true);
+    expect(supportsManualOutColumn("kitchen")).toBe(true);
+    expect(supportsManualOutColumn("spa")).toBe(true);
+
+    for (const locked of [
+      "main",
+      "bev",
+      "sg_food",
+      "sg_bev",
+      "bar",
+      "dbc",
+      "bistro",
+      "security",
+      "banquet",
+      "laundry",
+      "hrd",
+      "souvenir",
+      "sport",
+      "admin",
+      "sales",
+      "front_office",
+    ] as const) {
+      expect(supportsManualOutColumn(locked), locked).toBe(false);
+    }
+
+    for (const outlet of ["kitchen", "sg_food", "sg_bev", "bistro", "bar", "dbc"] as const) {
+      expect(getStoreLocations(outlet).some((loc) => /transfer/i.test(loc)), outlet).toBe(false);
+    }
   });
 });

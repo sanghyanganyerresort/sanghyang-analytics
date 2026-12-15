@@ -21,6 +21,7 @@ import {
   storeDisplayName,
   storeItemCodePrefix,
   supportsManualInColumn,
+  supportsManualOutColumn,
   supportsSemiFinishedSection,
   TRANSFER_DESTINATION_STORES,
   validateDailyMovementBatch,
@@ -69,6 +70,9 @@ function translateRpcError(message: string): string {
   }
   if (/IN_ONLY_MAIN_STORE/.test(message)) {
     return "Kolom IN hanya tersedia di General Store (Main). Departemen lain menerima barang lewat Outgoing dari Main Store atau Kitchen.";
+  }
+  if (/OUT_MANUAL_LOCKED_STORE/.test(message)) {
+    return "Input OUT manual untuk departemen ini dikunci karena terisi otomatis dari penjualan kasir VHP. Untuk kirim barang ke departemen lain, gunakan Outgoing. OUT manual hanya dibuka untuk Engineering, Housekeeping, Kitchen, dan Spa.";
   }
   if (/WIP_FNB_STORE_ONLY/.test(message)) {
     return "Barang Setengah Jadi hanya berlaku untuk departemen F&B (Kitchen, d'Bistro, Sunset Grill).";
@@ -300,6 +304,18 @@ export async function recordHkDailyMovements(input: {
     return {
       ok: false,
       error: "Input IN manual hanya tersedia di General Store (Main). Departemen lain menerima barang lewat Outgoing dari Main Store / Kitchen.",
+    };
+  }
+  if (
+    !supportsManualOutColumn(validStore) &&
+    validated.entries.some(
+      (e) => e.qtyOut > 0 || e.movementKind === "out_sales" || e.movementKind === "out_usage",
+    )
+  ) {
+    return {
+      ok: false,
+      error:
+        "Input OUT manual untuk departemen ini dikunci karena terisi otomatis dari penjualan kasir VHP. Untuk kirim barang ke departemen lain, gunakan Outgoing. OUT manual hanya dibuka untuk Engineering, Housekeeping, Kitchen, dan Spa.",
     };
   }
 

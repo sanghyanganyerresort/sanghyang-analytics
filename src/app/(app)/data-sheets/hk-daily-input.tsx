@@ -73,6 +73,7 @@ import {
   storeDisplayName,
   suggestNextWebMonth,
   supportsManualInColumn,
+  supportsManualOutColumn,
   supportsSemiFinishedSection,
   validateDailyMovementDateWindow,
   type AutoNoteMovementInput,
@@ -170,6 +171,7 @@ function hasDraftInput(d: RowDraft | undefined): boolean {
 interface EditMovementState {
   id: string;
   itemName: string;
+  movementKind: HkMovementRow["movement_kind"] | null;
   movementDate: string;
   qtyIn: string;
   qtyOut: string;
@@ -258,6 +260,7 @@ export function HkDailyInput({
   const transferDestinations = useMemo(() => getTransferDestinations(store), [store]);
   const isOutlet = isOutletWebStore(store);
   const showInColumn = supportsManualInColumn(store);
+  const canManualOut = supportsManualOutColumn(store);
   const isSemiFinishedPart = partId === "semi_finished" && supportsSemiFinishedSection(store);
 
   // Modal produksi & opname awal Barang Setengah Jadi (khusus departemen F&B Food & Beverage)
@@ -1148,6 +1151,13 @@ export function HkDailyInput({
       });
       return;
     }
+    if (!canManualOut) {
+      setFeedback({
+        error:
+          "Input OUT manual untuk departemen ini dikunci karena terisi otomatis dari penjualan kasir VHP. Gunakan Outgoing untuk kirim barang ke departemen lain.",
+      });
+      return;
+    }
     const graceErr = validateDailyMovementDateWindow(movementDate, todayIso);
     if (graceErr) {
       setFeedback({ error: graceErr });
@@ -1411,6 +1421,7 @@ export function HkDailyInput({
     setEditing({
       id: m.id,
       itemName: itemByCode.get(m.item_code)?.item_name ?? m.item_code,
+      movementKind: m.movement_kind ?? null,
       movementDate: m.movement_date,
       qtyIn: m.qty_in ? String(m.qty_in) : "",
       qtyOut: m.qty_out ? String(m.qty_out) : "",
@@ -2265,11 +2276,13 @@ export function HkDailyInput({
                                 title={
                                   readOnly
                                     ? "Mode baca-saja"
-                                    : hasInvalidOut
-                                      ? "Angka OUT tidak boleh negatif. Klik untuk perbaiki"
-                                      : missingLoc
-                                        ? "OUT belum pilih lokasi. Klik untuk lengkapi"
-                                        : "Klik untuk lihat OUT dari kasir VHP atau tambah OUT manual"
+                                    : !canManualOut
+                                      ? "Klik untuk lihat rincian OUT otomatis dari kasir VHP (OUT manual dikunci)"
+                                      : hasInvalidOut
+                                        ? "Angka OUT tidak boleh negatif. Klik untuk perbaiki"
+                                        : missingLoc
+                                          ? "OUT belum pilih lokasi. Klik untuk lengkapi"
+                                          : "Klik untuk lihat OUT dari kasir VHP atau tambah OUT manual"
                                 }
                                 className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
                                   hasInvalidOut
@@ -2359,28 +2372,30 @@ export function HkDailyInput({
                                   ))}
                                 </ul>
                               )}
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="text"
-                                  maxLength={200}
-                                  value={d.note}
-                                  disabled={readOnly || !dayCanInput}
-                                  onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
-                                  placeholder="Catatan..."
-                                  aria-label={`Catatan ${item.item_name}`}
-                                  className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50"
-                                />
-                                {!readOnly && (isFilled || hasInvalidOut) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => clearDraftRow(item.item_code)}
-                                    aria-label={`Kosongkan baris ${item.item_name}`}
-                                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                                  >
-                                    <X className="h-4 w-4" aria-hidden />
-                                  </button>
-                                )}
-                              </div>
+                              {canManualOut && (
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    maxLength={200}
+                                    value={d.note}
+                                    disabled={readOnly || !dayCanInput}
+                                    onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
+                                    placeholder="Catatan..."
+                                    aria-label={`Catatan ${item.item_name}`}
+                                    className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50"
+                                  />
+                                  {!readOnly && (isFilled || hasInvalidOut) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => clearDraftRow(item.item_code)}
+                                      aria-label={`Kosongkan baris ${item.item_name}`}
+                                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                                    >
+                                      <X className="h-4 w-4" aria-hidden />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </td>
                           </tr>
                         );
@@ -2559,28 +2574,30 @@ export function HkDailyInput({
                               ))}
                             </ul>
                           )}
-                          <div className="mt-2.5 flex items-center gap-2">
-                            <input
-                              type="text"
-                              maxLength={200}
-                              value={d.note}
-                              disabled={readOnly || !dayCanInput}
-                              onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
-                              placeholder="Catatan transaksi (opsional)..."
-                              aria-label={`Catatan ${item.item_name}`}
-                              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-800 focus:border-blue-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50"
-                            />
-                            {!readOnly && (isFilled || hasInvalidOut) && (
-                              <button
-                                type="button"
-                                onClick={() => clearDraftRow(item.item_code)}
-                                aria-label={`Kosongkan baris ${item.item_name}`}
-                                className="inline-flex min-h-11 shrink-0 items-center rounded-xl border border-slate-300 bg-white px-3 text-slate-600"
-                              >
-                                <X className="h-5 w-5" aria-hidden />
-                              </button>
-                            )}
-                          </div>
+                          {canManualOut && (
+                            <div className="mt-2.5 flex items-center gap-2">
+                              <input
+                                type="text"
+                                maxLength={200}
+                                value={d.note}
+                                disabled={readOnly || !dayCanInput}
+                                onChange={(e) => patchDraft(item.item_code, { note: e.target.value })}
+                                placeholder="Catatan transaksi (opsional)..."
+                                aria-label={`Catatan ${item.item_name}`}
+                                className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-800 focus:border-blue-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50"
+                              />
+                              {!readOnly && (isFilled || hasInvalidOut) && (
+                                <button
+                                  type="button"
+                                  onClick={() => clearDraftRow(item.item_code)}
+                                  aria-label={`Kosongkan baris ${item.item_name}`}
+                                  className="inline-flex min-h-11 shrink-0 items-center rounded-xl border border-slate-300 bg-white px-3 text-slate-600"
+                                >
+                                  <X className="h-5 w-5" aria-hidden />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -2689,7 +2706,7 @@ export function HkDailyInput({
                       )}
                     </div>
 
-                    {!readOnly && (
+                    {!readOnly && canManualOut && (
                       <div className="flex flex-wrap items-center gap-3">
                         {otherPartDraftCount > 0 && (
                           <span className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-sm font-semibold text-amber-900">
@@ -3229,36 +3246,49 @@ export function HkDailyInput({
                       )}
                     </div>
 
-                    <div className="space-y-2">
-                      <p className="text-sm font-bold text-slate-800">OUT manual tersimpan</p>
-                      {savedRows.length === 0 ? (
-                        <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
-                          Belum ada OUT manual tersimpan untuk barang ini pada tanggal ini.
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-                          {savedRows.map((m, i) => {
-                            const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
-                            return (
-                              <div
-                                key={m.id ?? `out-man-${i}`}
-                                className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
-                              >
-                                <div>
-                                  <p className="font-bold text-slate-900">{m.location || "Tanpa lokasi"}</p>
-                                  {note && <p className="text-xs text-slate-600">{note}</p>}
+                    {(canManualOut || savedRows.length > 0) && (
+                      <div className="space-y-2">
+                        <p className="text-sm font-bold text-slate-800">OUT manual tersimpan</p>
+                        {savedRows.length === 0 ? (
+                          <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+                            Belum ada OUT manual tersimpan untuk barang ini pada tanggal ini.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                            {savedRows.map((m, i) => {
+                              const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
+                              return (
+                                <div
+                                  key={m.id ?? `out-man-${i}`}
+                                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
+                                >
+                                  <div>
+                                    <p className="font-bold text-slate-900">{m.location || "Tanpa lokasi"}</p>
+                                    {note && <p className="text-xs text-slate-600">{note}</p>}
+                                  </div>
+                                  <span className="font-bold tabular-nums text-rose-800">
+                                    {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
+                                  </span>
                                 </div>
-                                <span className="font-bold tabular-nums text-rose-800">
-                                  {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-                    {dayCanInput ? (
+                    {!canManualOut ? (
+                      <div
+                        data-out-locked={code}
+                        className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-700"
+                      >
+                        <p className="font-bold text-slate-900">OUT manual dikunci untuk departemen ini</p>
+                        <p className="mt-1 text-xs text-slate-600">
+                          Pemotongan stok OUT terisi otomatis dari penjualan kasir VHP. Untuk kirim barang ke departemen lain, gunakan kolom{" "}
+                          <span className="font-semibold text-blue-800">Outgoing</span>.
+                        </p>
+                      </div>
+                    ) : dayCanInput ? (
                       <div className="space-y-3 border-t border-slate-200 pt-4">
                         <p className="text-sm font-bold text-slate-900">Tambah OUT manual</p>
                         <label className="block text-sm font-bold text-slate-700">
@@ -3695,17 +3725,20 @@ export function HkDailyInput({
                         />
                       </label>
                     )}
-                    <label className="text-sm font-bold text-rose-800">
-                      Keluar (OUT)
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        value={editing.qtyOut}
-                        onChange={(e) => setEditing({ ...editing, qtyOut: e.target.value })}
-                        className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-bold"
-                      />
-                    </label>
+                    {(canManualOut || editing.movementKind === "wip_out" || Number(editing.qtyOut || 0) > 0) && (
+                      <label className="text-sm font-bold text-rose-800">
+                        Keluar (OUT)
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={editing.qtyOut}
+                          disabled={!canManualOut && editing.movementKind !== "wip_out"}
+                          onChange={(e) => setEditing({ ...editing, qtyOut: e.target.value })}
+                          className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-bold disabled:bg-slate-100"
+                        />
+                      </label>
+                    )}
                   </div>
                   {Number(editing.qtyOut || 0) > 0 && (
                     <div className="mt-3">
