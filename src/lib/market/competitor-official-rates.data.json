@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-14T17:14:15.881Z",
+  "observedAt": "2026-12-15T17:08:01.213Z",
   "checkInWeekday": "2026-12-16",
   "checkInWeekend": "2026-12-19",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-15 00:12 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-16 00:06 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -156,7 +156,7 @@
             "ratePlan": "Room Only",
             "ratePlanId": "ROO",
             "mealPlanCode": null,
-            "roomsLeft": 3,
+            "roomsLeft": 1,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-19&checkout=2026-12-20&adults=2"
           }
@@ -212,7 +212,7 @@
             "ratePlan": "Exclusive Weekend Offer",
             "ratePlanId": "ISQ903BAR",
             "mealPlanCode": null,
-            "roomsLeft": 2,
+            "roomsLeft": 4,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-19&checkout=2026-12-20&adults=2"
           }
@@ -296,7 +296,7 @@
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 2,
+            "roomsLeft": 3,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-16&checkout=2026-12-17&adults=2"
           },
@@ -492,15 +492,15 @@
           }
         },
         {
-          "roomName": "Two Bedroom Standard",
-          "engineRoomName": "Two Bedroom Standard",
+          "roomName": "Two Bedroom Deluxe",
+          "engineRoomName": "Two Bedroom Deluxe",
           "weekday": {
             "checkIn": "2026-12-16",
             "checkOut": "2026-12-17",
-            "price": 1470150,
+            "price": 1633500,
             "breakfastIncluded": false,
             "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
-            "ratePlanId": "2",
+            "ratePlanId": "B",
             "mealPlanCode": null,
             "roomsLeft": null,
             "unavailableReason": null,
@@ -520,27 +520,27 @@
           }
         },
         {
-          "roomName": "Two Bedroom Deluxe",
-          "engineRoomName": "Two Bedroom Deluxe",
+          "roomName": "Two Bedroom Standard",
+          "engineRoomName": "Two Bedroom Standard",
           "weekday": {
             "checkIn": "2026-12-16",
             "checkOut": "2026-12-17",
-            "price": 1633500,
-            "breakfastIncluded": false,
-            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
-            "ratePlanId": "B",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
             "mealPlanCode": null,
             "roomsLeft": null,
-            "unavailableReason": null,
+            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-16",
             "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
           },
           "weekend": {
             "checkIn": "2026-12-19",
             "checkOut": "2026-12-20",
-            "price": 1633500,
+            "price": 1470150,
             "breakfastIncluded": false,
             "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
-            "ratePlanId": "B",
+            "ratePlanId": "2",
             "mealPlanCode": null,
             "roomsLeft": null,
             "unavailableReason": null,
