@@ -1387,7 +1387,48 @@ export interface AutoNoteMovementInput {
   note?: string | null;
   counterparty_store?: WebStockStore | null;
   created_at?: string | null;
+  actor_name?: string | null;
   reconciled_by_movement_id?: string | null;
+}
+
+/** Merapikan username penginput stok menjadi label singkat terbaca manusia; mengembalikan null untuk akun sistem/VHP. */
+export function formatStockActorLabel(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const low = trimmed.toLowerCase();
+  if (low.startsWith("system:") || low === "system" || low === "vhp" || low.startsWith("vhp:")) {
+    return null;
+  }
+  const base = trimmed.includes("@") ? trimmed.split("@")[0] : trimmed;
+  const words = base
+    .replace(/[._-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return null;
+  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ");
+}
+
+/** Merapikan catatan & nomor bon transfer agar nomor dokumen VHP tidak tampil dua kali. */
+export function cleanTransferNote(
+  docNo: string | null | undefined,
+  note: string | null | undefined,
+): string {
+  const doc = docNo?.trim() ?? "";
+  let clean = note?.trim() ?? "";
+  if (clean && doc) {
+    const escapedDoc = doc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    clean = clean
+      .replace(new RegExp(`^(?:Outgoing|Transfer)\\s+VHP\\s*\\|\\s*Dok:\\s*${escapedDoc}$`, "i"), "")
+      .replace(new RegExp(`\\|?\\s*Dok:\\s*${escapedDoc}`, "i"), "")
+      .replace(/^(?:Outgoing|Transfer)\s+VHP$/i, "")
+      .trim();
+  }
+  const parts: string[] = [];
+  if (doc) parts.push(`Bon: ${doc}`);
+  if (clean) parts.push(clean);
+  return parts.join(" · ");
 }
 
 function fmtNoteQty(n: number): string {
@@ -1397,7 +1438,7 @@ function fmtNoteQty(n: number): string {
 
 /**
  * Mengisi kolom Catatan otomatis dari log pergerakan berjalan pada tanggal terpilih (OUT, Outgoing, Ingoing, IN, WIP).
- * Jika pengguna tidak mengisi keterangan manual, otomatis mencatat jam kejadian (HH.mm WIB) agar staf tidak perlu klik detail.
+ * Menampilkan nama penginput manusia (bila bukan transaksi otomatis VHP) dan jam kejadian (HH.mm WIB) saat keterangan kosong.
  */
 export function buildItemAutoNotesForDate(
   movements: readonly AutoNoteMovementInput[],
@@ -1413,7 +1454,7 @@ export function buildItemAutoNotesForDate(
     const cleanNote = m.note?.trim() ?? "";
     const cleanLoc = m.location?.trim() ?? "";
     const timeSuffix = m.created_at ? formatTimeWIB(m.created_at) : "";
-    const detailPart = cleanNote || timeSuffix;
+    const actor = kind === "in_vhp" || kind === "out_vhp" ? null : formatStockActorLabel(m.actor_name);
 
     let label = "";
     if (kind === "transfer_out" && qtyOut > 0) {
@@ -1439,7 +1480,15 @@ export function buildItemAutoNotesForDate(
     }
 
     if (!label) continue;
-    const text = detailPart ? `${label} · ${detailPart}` : label;
+    const parts = [label];
+    if (cleanNote) {
+      parts.push(cleanNote);
+      if (actor) parts.push(`oleh ${actor}`);
+    } else {
+      if (actor) parts.push(`oleh ${actor}`);
+      if (timeSuffix) parts.push(timeSuffix);
+    }
+    const text = parts.join(" · ");
     const list = byCode[m.item_code] ?? [];
     list.push({ sortKey: m.created_at ?? "", text });
     byCode[m.item_code] = list;
@@ -1451,6 +1500,264 @@ export function buildItemAutoNotesForDate(
     out[code] = entries.map((e) => e.text);
   }
   return out;
+}
+
+export type StoreMutationGroup = "in" | "in_transfer" | "out" | "outgoing";
+
+export interface StoreMutationEntry {
+  id: string;
+  date: string;
+  createdAt: string;
+  timeWib: string;
+  group: StoreMutationGroup;
+  kindLabel: string;
+  itemCode: string;
+  itemName: string;
+  unit: string;
+  qty: number;
+  direction: "+" | "-";
+  targetOrSource: string;
+  actorLabel: string | null;
+  isVhp: boolean;
+  note: string;
+}
+
+export interface StoreMutationTimelineResult {
+  rows: StoreMutationEntry[];
+  counts: {
+    all: number;
+    in: number;
+    in_transfer: number;
+    out: number;
+    outgoing: number;
+  };
+}
+
+/**
+ * Menggabungkan seluruh mutasi stok (Masuk IN, In Transfer, Keluar OUT, Outgoing) menjadi satu linimasa
+ * seragam yang bisa disaring menurut rentang tanggal, jenis mutasi, dan kata kunci pencarian.
+ */
+export function buildStoreMutationTimeline(params: {
+  store: WebStockStore;
+  items: readonly { item_code: string; item_name: string; unit: string | null }[];
+  movements: readonly {
+    id?: string;
+    movement_date: string;
+    item_code: string;
+    qty_in: number | null;
+    qty_out: number | null;
+    location: string | null;
+    movement_kind?: StockMovementKind | null;
+    transfer_id?: string | null;
+    counterparty_store?: string | null;
+    vhp_doc_no?: string | null;
+    vhp_delivery_note?: string | null;
+    vhp_supplier?: string | null;
+    reconciled_by_movement_id?: string | null;
+  }[];
+  transfers: readonly StoreTransferRow[];
+  movementNotes?: Readonly<
+    Record<string, { note: string | null; created_at: string | null; actor_username?: string | null }>
+  >;
+  dateFrom?: string;
+  dateTo?: string;
+  groupFilter?: "all" | StoreMutationGroup;
+  search?: string;
+}): StoreMutationTimelineResult {
+  const { store, items, movements, transfers, movementNotes = {}, dateFrom, dateTo, groupFilter = "all", search } = params;
+  const itemByCode = new Map(items.map((it) => [it.item_code, it]));
+  const transferById = new Map(transfers.map((tr) => [tr.id, tr]));
+  const seenTransferIds = new Set<string>();
+  const allEntries: StoreMutationEntry[] = [];
+
+  for (let idx = 0; idx < movements.length; idx++) {
+    const m = movements[idx];
+    if (m.reconciled_by_movement_id) continue;
+    const kind = m.movement_kind ?? "legacy";
+    const meta = m.id ? movementNotes[m.id] : undefined;
+    const item = itemByCode.get(m.item_code);
+    const itemName = item?.item_name ?? m.item_code;
+    const unit = item?.unit ?? "";
+
+    // Transfer movements: pakai metadata transfer (doc_no, created_by_username, source) bila tersedia
+    if (kind === "transfer_out" || kind === "transfer_in") {
+      const linked = m.transfer_id ? transferById.get(m.transfer_id) : undefined;
+      if (linked) {
+        if (linked.status !== "posted" || linked.reconciled_by_transfer_id) continue;
+        seenTransferIds.add(linked.id);
+      } else if (m.transfer_id) {
+        seenTransferIds.add(m.transfer_id);
+      }
+      const isOut = kind === "transfer_out";
+      const q = isOut ? Number(m.qty_out ?? linked?.qty ?? 0) : Number(m.qty_in ?? linked?.qty ?? 0);
+      if (q <= 0) continue;
+      const counterRaw =
+        (isOut ? linked?.to_store : linked?.from_store) ??
+        (m.counterparty_store && isWebStockStore(m.counterparty_store) ? m.counterparty_store : null);
+      const targetOrSource = counterRaw
+        ? isOut
+          ? `Ke ${storeDisplayName(counterRaw)}`
+          : `Dari ${storeDisplayName(counterRaw)}`
+        : m.location?.trim() || (isOut ? "Outgoing" : "In Transfer");
+      const createdAt = linked?.created_at ?? meta?.created_at ?? "";
+      const isVhp = linked?.source === "vhp_sync";
+      const actorLabel = isVhp
+        ? null
+        : formatStockActorLabel(linked?.created_by_username ?? meta?.actor_username ?? null);
+      const cleanNote = linked
+        ? cleanTransferNote(linked.doc_no, linked.note)
+        : (meta?.note?.trim() ?? "");
+
+      allEntries.push({
+        id: m.id ?? `mv-tr-${idx}`,
+        date: m.movement_date,
+        createdAt,
+        timeWib: createdAt ? formatTimeWIB(createdAt) : "",
+        group: isOut ? "outgoing" : "in_transfer",
+        kindLabel: isOut ? "Outgoing" : "In Transfer",
+        itemCode: m.item_code,
+        itemName: linked?.item_name || itemName,
+        unit: linked?.unit ?? unit,
+        qty: q,
+        direction: isOut ? "-" : "+",
+        targetOrSource,
+        actorLabel,
+        isVhp,
+        note: cleanNote,
+      });
+      continue;
+    }
+
+    const qIn = Number(m.qty_in ?? 0);
+    const qOut = Number(m.qty_out ?? 0);
+    const createdAt = meta?.created_at ?? "";
+    const timeWib = createdAt ? formatTimeWIB(createdAt) : "";
+
+    if (qIn > 0) {
+      const isVhp = kind === "in_vhp";
+      const actorLabel = isVhp ? null : formatStockActorLabel(meta?.actor_username ?? null);
+      const targetOrSource =
+        kind === "in_vhp"
+          ? m.vhp_supplier?.trim() || "Receiving VHP"
+          : kind === "wip_in"
+            ? "Produksi Setengah Jadi"
+            : "Masuk Manual";
+      const noteParts = isVhp
+        ? [m.vhp_doc_no ? `Dok: ${m.vhp_doc_no}` : null, m.vhp_delivery_note ? `SJ: ${m.vhp_delivery_note}` : null]
+            .filter(Boolean)
+            .join(" · ")
+        : (meta?.note?.trim() ?? "");
+      allEntries.push({
+        id: m.id ? `${m.id}-in` : `mv-in-${idx}`,
+        date: m.movement_date,
+        createdAt,
+        timeWib,
+        group: "in",
+        kindLabel: kind === "in_vhp" ? "Receiving VHP" : kind === "wip_in" ? "Produksi WIP" : "Masuk (IN)",
+        itemCode: m.item_code,
+        itemName,
+        unit,
+        qty: qIn,
+        direction: "+",
+        targetOrSource,
+        actorLabel,
+        isVhp,
+        note: noteParts,
+      });
+    }
+
+    if (qOut > 0) {
+      const isVhp = kind === "out_vhp";
+      const actorLabel = isVhp ? null : formatStockActorLabel(meta?.actor_username ?? null);
+      const kindLabel =
+        kind === "out_vhp"
+          ? "OUT Kasir VHP"
+          : kind === "out_manual_menu"
+            ? "Breakfast / Banquet"
+            : kind === "wip_out"
+              ? "Bahan Produksi WIP"
+              : "Keluar (OUT)";
+      allEntries.push({
+        id: m.id ? `${m.id}-out` : `mv-out-${idx}`,
+        date: m.movement_date,
+        createdAt,
+        timeWib,
+        group: "out",
+        kindLabel,
+        itemCode: m.item_code,
+        itemName,
+        unit,
+        qty: qOut,
+        direction: "-",
+        targetOrSource: m.location?.trim() || (isVhp ? "Kasir VHP" : "Pemakaian"),
+        actorLabel,
+        isVhp,
+        note: isVhp ? "" : (meta?.note?.trim() ?? ""),
+      });
+    }
+  }
+
+  for (const tr of transfers) {
+    if (tr.status !== "posted" || tr.reconciled_by_transfer_id || seenTransferIds.has(tr.id)) continue;
+    const isOut = tr.from_store === store;
+    const isIn = tr.to_store === store;
+    if (!isOut && !isIn) continue;
+    const isVhp = tr.source === "vhp_sync";
+    const createdAt = tr.created_at ?? "";
+    allEntries.push({
+      id: `tr-${tr.id}`,
+      date: tr.transfer_date,
+      createdAt,
+      timeWib: createdAt ? formatTimeWIB(createdAt) : "",
+      group: isOut ? "outgoing" : "in_transfer",
+      kindLabel: isOut ? "Outgoing" : "In Transfer",
+      itemCode: tr.item_code,
+      itemName: tr.item_name || itemByCode.get(tr.item_code)?.item_name || tr.item_code,
+      unit: tr.unit ?? itemByCode.get(tr.item_code)?.unit ?? "",
+      qty: tr.qty,
+      direction: isOut ? "-" : "+",
+      targetOrSource: isOut ? `Ke ${storeDisplayName(tr.to_store)}` : `Dari ${storeDisplayName(tr.from_store)}`,
+      actorLabel: isVhp ? null : formatStockActorLabel(tr.created_by_username),
+      isVhp,
+      note: cleanTransferNote(tr.doc_no, tr.note),
+    });
+  }
+
+  const tokens = (search ?? "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const inRangeAndSearch = allEntries.filter((entry) => {
+    if (dateFrom && entry.date < dateFrom) return false;
+    if (dateTo && entry.date > dateTo) return false;
+    if (tokens.length > 0) {
+      const hay = `${entry.itemCode} ${entry.itemName} ${entry.targetOrSource} ${entry.actorLabel ?? ""} ${entry.isVhp ? "vhp" : ""} ${entry.note} ${entry.kindLabel}`.toLowerCase();
+      if (!tokens.every((t) => hay.includes(t))) return false;
+    }
+    return true;
+  });
+
+  const counts = {
+    all: inRangeAndSearch.length,
+    in: 0,
+    in_transfer: 0,
+    out: 0,
+    outgoing: 0,
+  };
+  for (const e of inRangeAndSearch) {
+    counts[e.group] += 1;
+  }
+
+  const rows = (groupFilter === "all" ? inRangeAndSearch : inRangeAndSearch.filter((e) => e.group === groupFilter)).sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      b.createdAt.localeCompare(a.createdAt) ||
+      a.itemName.localeCompare(b.itemName, "id"),
+  );
+
+  return { rows, counts };
 }
 
 export interface OutgoingCompareRow {

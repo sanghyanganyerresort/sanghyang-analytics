@@ -54,12 +54,14 @@ import { formatDateID } from "@/lib/format-date";
 import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
   buildItemAutoNotesForDate,
+  cleanTransferNote,
   computeItemPreviewStock,
   computeStockPeriodWindow,
   findVhpInDuplicateCandidates,
   findVhpOutDuplicateCandidates,
   findVhpTransferDuplicateCandidates,
   formatLocationsSelection,
+  formatStockActorLabel,
   getStoreLocations,
   getTransferDestinations,
   isOutletWebStore,
@@ -717,9 +719,16 @@ export function HkDailyInput({
   const autoNotesByCode = useMemo(() => {
     const list: AutoNoteMovementInput[] = [];
     const seenTransferIds = new Set<string>();
+    const transferById = new Map(transfers.map((tr) => [tr.id, tr]));
     for (const m of movements) {
+      const linkedTr = m.transfer_id ? transferById.get(m.transfer_id) : undefined;
       if (m.transfer_id) seenTransferIds.add(m.transfer_id);
       const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
+      const isVhpTransfer = linkedTr?.source === "vhp_sync";
+      const noteText = linkedTr ? cleanTransferNote(linkedTr.doc_no, linkedTr.note) : (meta?.note ?? null);
+      const actorRaw = isVhpTransfer
+        ? null
+        : (linkedTr?.created_by_username ?? meta?.actor_username ?? null);
       list.push({
         item_code: m.item_code,
         movement_date: m.movement_date,
@@ -727,15 +736,18 @@ export function HkDailyInput({
         qty_in: m.qty_in,
         qty_out: m.qty_out,
         location: m.location,
-        note: meta?.note ?? null,
+        note: noteText || null,
         counterparty_store:
           m.counterparty_store && isWebStockStore(m.counterparty_store) ? m.counterparty_store : null,
-        created_at: meta?.created_at ?? null,
+        created_at: linkedTr?.created_at ?? meta?.created_at ?? null,
+        actor_name: actorRaw,
         reconciled_by_movement_id: m.reconciled_by_movement_id ?? null,
       });
     }
     for (const tr of transfers) {
       if (tr.status !== "posted" || tr.reconciled_by_transfer_id || seenTransferIds.has(tr.id)) continue;
+      const cleanTrNote = cleanTransferNote(tr.doc_no, tr.note);
+      const trActor = tr.source === "vhp_sync" ? null : tr.created_by_username;
       if (tr.from_store === store) {
         list.push({
           item_code: tr.item_code,
@@ -743,8 +755,9 @@ export function HkDailyInput({
           movement_kind: "transfer_out",
           qty_out: tr.qty,
           counterparty_store: tr.to_store,
-          note: tr.note,
+          note: cleanTrNote || null,
           created_at: tr.created_at,
+          actor_name: trActor,
         });
       } else if (tr.to_store === store) {
         list.push({
@@ -753,8 +766,9 @@ export function HkDailyInput({
           movement_kind: "transfer_in",
           qty_in: tr.qty,
           counterparty_store: tr.from_store,
-          note: tr.note,
+          note: cleanTrNote || null,
           created_at: tr.created_at,
+          actor_name: trActor,
         });
       }
     }
@@ -2089,25 +2103,25 @@ export function HkDailyInput({
               ) : (
                 <>
                   {/* Tampilan Desktop: Tabel Harian Tunggal */}
-                  <table className="hidden min-w-[1140px] w-full table-fixed border-collapse text-left md:table">
+                  <table className="hidden min-w-[1240px] w-full table-fixed border-collapse text-left md:table">
                     <thead className="sticky top-0 z-20 border-b-2 border-slate-200 bg-slate-100">
                       <tr className="divide-x divide-slate-200">
-                        <th className="w-12 !px-2 !py-3.5 text-center !text-sm !font-bold">No</th>
-                        <th className="w-28 !px-3 !py-3.5 !text-sm !font-bold">Article No</th>
-                        <th className="w-[21%] !px-3 !py-3.5 !text-sm !font-bold">Nama Barang</th>
-                        <th className="w-20 !px-3 !py-3.5 !text-sm !font-bold">Satuan</th>
-                        <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">{`Stok ${prevEnd.short}`}</th>
+                        <th className="w-11 !px-2 !py-3.5 text-center !text-xs !font-bold">No</th>
+                        <th className="w-36 !px-3 !py-3.5 !text-xs !font-bold">Article No</th>
+                        <th className="w-[21%] !px-3 !py-3.5 !text-xs !font-bold">Nama Barang</th>
+                        <th className="w-20 !px-3 !py-3.5 !text-xs !font-bold">Satuan</th>
+                        <th className="w-28 whitespace-nowrap !px-3 !py-3.5 text-right !text-xs !font-bold">{`Stok ${prevEnd.short}`}</th>
                         {showInColumn && (
-                          <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">IN</th>
+                          <th className="w-24 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-emerald-800">IN</th>
                         )}
                         {!showInColumn && isSemiFinishedPart && (
-                          <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-emerald-800">Produksi</th>
+                          <th className="w-24 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-emerald-800">Produksi</th>
                         )}
-                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">In Transfer</th>
-                        <th className="w-24 !px-2 !py-3.5 text-center !text-sm !font-bold !text-rose-800">OUT</th>
-                        <th className="w-28 !px-2 !py-3.5 text-center !text-sm !font-bold !text-blue-800">Outgoing</th>
-                        <th className="w-24 !px-3 !py-3.5 text-right !text-sm !font-bold">Stok Akhir</th>
-                        <th className="w-52 !px-3 !py-3.5 !text-sm !font-bold">Catatan</th>
+                        <th className="w-28 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-blue-800">In Transfer</th>
+                        <th className="w-24 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-rose-800">OUT</th>
+                        <th className="w-28 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-blue-800">Outgoing</th>
+                        <th className="w-28 whitespace-nowrap !px-3 !py-3.5 text-right !text-xs !font-bold">Stok Akhir</th>
+                        <th className="w-60 !px-3 !py-3.5 !text-xs !font-bold">Catatan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -2165,7 +2179,7 @@ export function HkDailyInput({
                             <td className="px-2 py-2 text-center align-middle text-sm font-medium tabular-nums text-slate-500">
                               {globalNo}
                             </td>
-                            <td className="whitespace-nowrap px-3 py-2 align-middle text-sm font-bold tabular-nums text-slate-900">
+                            <td className="break-words px-3 py-2 align-middle text-sm font-bold leading-snug tabular-nums text-slate-900">
                               {item.item_code}
                             </td>
                             <td className="px-3 py-2 align-middle">
@@ -2899,7 +2913,13 @@ export function HkDailyInput({
                                       )}
                                     </p>
                                     <p className="text-xs text-slate-500">
-                                      {[formatDateID(tr.transfer_date), tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note]
+                                      {[
+                                        formatDateID(tr.transfer_date),
+                                        !isVhpSync && formatStockActorLabel(tr.created_by_username)
+                                          ? `Oleh: ${formatStockActorLabel(tr.created_by_username)}`
+                                          : null,
+                                        cleanTransferNote(tr.doc_no, tr.note) || null,
+                                      ]
                                         .filter(Boolean)
                                         .join(" · ")}
                                       {tr.status === "cancelled" ? " · Dibatalkan" : ""}
@@ -3166,7 +3186,13 @@ export function HkDailyInput({
                                 )}
                               </p>
                               <p className="text-xs text-slate-500">
-                                {[formatDateID(tr.transfer_date), tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note]
+                                {[
+                                  formatDateID(tr.transfer_date),
+                                  tr.source !== "vhp_sync" && formatStockActorLabel(tr.created_by_username)
+                                    ? `Oleh: ${formatStockActorLabel(tr.created_by_username)}`
+                                    : null,
+                                  cleanTransferNote(tr.doc_no, tr.note) || null,
+                                ]
                                   .filter(Boolean)
                                   .join(" · ")}
                               </p>
@@ -3256,7 +3282,9 @@ export function HkDailyInput({
                         ) : (
                           <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
                             {savedRows.map((m, i) => {
-                              const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
+                              const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
+                              const note = meta?.note ?? null;
+                              const actor = formatStockActorLabel(meta?.actor_username);
                               return (
                                 <div
                                   key={m.id ?? `out-man-${i}`}
@@ -3264,7 +3292,11 @@ export function HkDailyInput({
                                 >
                                   <div>
                                     <p className="font-bold text-slate-900">{m.location || "Tanpa lokasi"}</p>
-                                    {note && <p className="text-xs text-slate-600">{note}</p>}
+                                    {(actor || note) && (
+                                      <p className="text-xs text-slate-600">
+                                        {[actor ? `Oleh: ${actor}` : null, note].filter(Boolean).join(" · ")}
+                                      </p>
+                                    )}
                                   </div>
                                   <span className="font-bold tabular-nums text-rose-800">
                                     {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
@@ -3490,7 +3522,9 @@ export function HkDailyInput({
                       ) : (
                         <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
                           {itemManual.map((m, idx) => {
-                            const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
+                            const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
+                            const note = meta?.note ?? null;
+                            const actor = formatStockActorLabel(meta?.actor_username);
                             const match = m.id ? vhpDuplicateMatches[m.id] : undefined;
                             const isReconciled = Boolean(m.reconciled_by_movement_id);
                             return (
@@ -3500,6 +3534,9 @@ export function HkDailyInput({
                                     <p className={`font-bold ${isReconciled ? "line-through text-slate-400" : "text-slate-900"}`}>
                                       {`${formatDateID(m.movement_date)}${note ? ` · ${note}` : ""}`}
                                     </p>
+                                    {actor && (
+                                      <p className="text-xs text-slate-600">{`Oleh: ${actor}`}</p>
+                                    )}
                                     {isReconciled && (
                                       <p className="text-xs font-semibold text-slate-500">Sudah dicocokkan (Pakai Data VHP)</p>
                                     )}
@@ -3824,10 +3861,15 @@ export function HkDailyInput({
                 <div className="divide-y divide-slate-100">
                   {filteredHistory.map((m, idx) => {
                     const item = itemByCode.get(m.item_code);
-                    const note = m.id ? webMeta.movementNotes[m.id]?.note : null;
+                    const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
+                    const note = meta?.note ?? null;
+                    const linkedTr = m.transfer_id ? transfers.find((t) => t.id === m.transfer_id) : undefined;
                     const rowKey = m.id ?? `${m.movement_date}-${m.item_code}-${idx}`;
                     const isTransferMov = m.movement_kind === "transfer_in" || m.movement_kind === "transfer_out";
-                    const isVhpMov = m.movement_kind === "in_vhp" || m.movement_kind === "out_vhp";
+                    const isVhpMov = m.movement_kind === "in_vhp" || m.movement_kind === "out_vhp" || linkedTr?.source === "vhp_sync";
+                    const actorName = isVhpMov
+                      ? null
+                      : formatStockActorLabel(linkedTr?.created_by_username ?? meta?.actor_username ?? null);
                     const isManualMenuMov = m.movement_kind === "out_manual_menu";
                     const isReconciledMov = Boolean(m.reconciled_by_movement_id);
                     const outDupMatch = m.id && !isReconciledMov ? vhpOutDuplicateMatches[m.id] : undefined;
@@ -3883,6 +3925,9 @@ export function HkDailyInput({
                                 <span className="ml-2 font-bold text-rose-700">
                                   -{fmtQty(m.qty_out)} {item?.unit ?? ""} keluar ({m.location ?? "Lokasi tidak diisi"})
                                 </span>
+                              ) : null}
+                              {actorName ? (
+                                <span className="ml-2 font-medium text-slate-600">· oleh {actorName}</span>
                               ) : null}
                               {note ? <span className="ml-2 text-slate-500">· {note}</span> : null}
                             </p>

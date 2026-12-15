@@ -1511,4 +1511,75 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       expect(tabs.props.canRequestWo, username).toBe(true);
     }
   });
+
+  it("meringkas menu sekunder ke dalam dropdown Menu Lainnya pada mode multi-departemen (>4 gudang) agar baris atas tidak penuh", () => {
+    const sampleStores = ["main", "kitchen", "bar", "dbc", "eng"].map((id) => ({
+      id,
+      label: id.toUpperCase(),
+      title: id.toUpperCase(),
+      sheetName: id,
+      items: [],
+      usage: [],
+      months: ["2026-12-01"],
+      activeMonth: "2026-12-01",
+    }));
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const closedTree = SheetsDashboardTabs({
+      initialTab: "main",
+      allowHk: true,
+      allowDml: true,
+      allowReceivingSummary: true,
+      allowOutCogs: true,
+      allowManualMenuCogs: true,
+      allowMasterCatalog: true,
+      allowCheckCogs: true,
+      missingCogsCount: 12,
+      canRequestWo: true,
+      canViewWoHistory: true,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: ["2026-12-01"],
+      stores: sampleStores,
+      todayIso: "2026-12-15",
+    });
+
+    const trigger = findElements(closedTree, (el) => el.type === "button" && Boolean(el.props["data-more-tools-trigger"]))[0];
+    expect(trigger).toBeDefined();
+    // Saat menu tertutup, 4 menu sekunder tidak memenuhi baris atas
+    expect(findElements(closedTree, (el) => el.type === "button" && el.props.role === "menuitem")).toHaveLength(0);
+
+    // Klik Menu Lainnya -> 4 menu sekunder tampil rapi di dropdown
+    (trigger.props.onClick as () => void)();
+    hookState.cursor = 0;
+    const openTree = SheetsDashboardTabs({
+      initialTab: "main",
+      allowHk: true,
+      allowDml: true,
+      allowReceivingSummary: true,
+      allowOutCogs: true,
+      allowManualMenuCogs: true,
+      allowMasterCatalog: true,
+      allowCheckCogs: true,
+      missingCogsCount: 12,
+      canRequestWo: true,
+      canViewWoHistory: true,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: ["2026-12-01"],
+      stores: sampleStores,
+      todayIso: "2026-12-15",
+    });
+    const menuItems = findElements(openTree, (el) => el.type === "button" && el.props.role === "menuitem");
+    expect(menuItems).toHaveLength(4);
+  });
 });

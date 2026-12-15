@@ -2494,4 +2494,79 @@ describe("HkDailyInput", () => {
     expect(textOf(popup)).toContain("OUT manual dikunci untuk departemen ini");
     expect(findElement(popup, (el) => el.type === "input" && el.props["aria-label"] === "Keluar Air Mineral 600 Ml")).toBeNull();
   });
+
+  it("menampilkan nama penginput di Catatan otomatis serta membungkus kode barang panjang agar tidak menimpa Nama Barang", () => {
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const tree = HkDailyInput({
+      store: "dbc",
+      storeShort: "DBC",
+      tab: "dbc",
+      items: [
+        {
+          period_month: "2026-12-01",
+          item_code: "DCW-SYRUP-MONIN-GR",
+          item_name: "Syrup Monin Grenadine",
+          unit: "Btl",
+          stock_awal: 2,
+          total_in: 0,
+          total_out: 0,
+          total_transfer_out: 1,
+          stock_akhir: 1,
+          average_price: null,
+          stock_value: 0,
+        },
+      ],
+      movements: [],
+      transfers: [
+        {
+          id: "tr-actor-1",
+          period_month: "2026-12-01",
+          transfer_date: "2026-12-02",
+          from_store: "dbc",
+          to_store: "bar",
+          item_code: "DCW-SYRUP-MONIN-GR",
+          item_name: "Syrup Monin Grenadine",
+          unit: "Btl",
+          content: null,
+          qty: 1,
+          unit_price: null,
+          doc_no: null,
+          note: null,
+          status: "posted",
+          source: "web_manual",
+          version: 1,
+          created_by_username: "fadli",
+          created_at: "2026-12-14T12:59:00.000Z",
+          updated_at: "2026-12-14T12:59:00.000Z",
+        },
+      ],
+      months: ["2026-12-01"],
+      activeMonth: "2026-12-01",
+      webMeta: {
+        schemaReady: true,
+        monthModes: { "2026-12-01": "web" },
+        monthUpdatedAt: {},
+        itemVersions: {},
+        movementNotes: {},
+      },
+      todayIso: "2026-12-02",
+      canEdit: true,
+    });
+
+    // Kolom Article No memakai break-words tanpa whitespace-nowrap agar kode panjang tidak menimpa kolom Nama Barang
+    const codeCell = findElement(
+      tree,
+      (el) => el.type === "td" && textOf(el).trim() === "DCW-SYRUP-MONIN-GR",
+    );
+    expect(codeCell).not.toBeNull();
+    expect(String(codeCell!.props.className)).toContain("break-words");
+    expect(String(codeCell!.props.className)).not.toContain("whitespace-nowrap");
+
+    // Kolom Catatan menampilkan nama penginput "oleh Fadli"
+    const autoNoteEl = findElement(tree, (el) => el.props["data-auto-notes"] === "DCW-SYRUP-MONIN-GR");
+    expect(autoNoteEl).not.toBeNull();
+    expect(textOf(autoNoteEl)).toContain("oleh Fadli");
+    expect(textOf(autoNoteEl)).toContain("19.59 WIB");
+  });
 });

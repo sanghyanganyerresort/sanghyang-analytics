@@ -504,7 +504,7 @@ export function CheckCogsSection({
             <div>
               <h2 className="text-xl font-bold text-slate-900">CHECK COGS Semua Departemen</h2>
               <p className="text-sm text-slate-600">
-                {`Daftar lengkap menu terjual yang belum memiliki resep/COGS di VHP, barang berkode sementara, dan bahan resep kode lama dari seluruh departemen sekaligus (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
+                {`Daftar lengkap menu terjual yang belum memiliki resep/COGS di VHP, barang berkode sementara, dan bahan resep yang stoknya belum masuk gudang VHP dari seluruh departemen (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
               </p>
             </div>
           </div>
@@ -642,7 +642,7 @@ export function CheckCogsSection({
 
           <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3">
             <p className="text-xs font-bold uppercase tracking-wide text-blue-900">
-              Kode Sementara &amp; Bahan Kode Lama
+              Kode Sementara &amp; Belum Masuk Stok
             </p>
             <p className="mt-1 text-2xl font-extrabold tabular-nums text-blue-950">
               {!loadedOnce && pending
@@ -779,7 +779,7 @@ export function CheckCogsSection({
             }`}
           >
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-            {`Bahan Resep Kode Lama (${obsoleteError ? "Gagal" : filteredObsoleteAlerts.length})`}
+            {`Bahan Resep Belum Masuk Stok (${obsoleteError ? "Gagal" : filteredObsoleteAlerts.length})`}
           </button>
         </div>
         {pending && <span className="text-xs font-semibold text-slate-500">Memuat data...</span>}
@@ -932,52 +932,70 @@ export function CheckCogsSection({
         </div>
       ) : filteredObsoleteAlerts.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
-          Tidak ada bahan resep berkode lama (stok 0 di VHP) pada bulan dan saringan ini.
+          Tidak ada bahan resep yang belum masuk stok gudang VHP pada bulan dan saringan ini.
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[880px] border-collapse text-left">
-              <thead className="border-b-2 border-slate-200 bg-slate-100">
-                <tr className="divide-x divide-slate-200">
-                  <th className="w-28 px-3 py-3 text-sm font-bold text-slate-800">Article No</th>
-                  <th className="px-3 py-3 text-sm font-bold text-slate-800">Nama Bahan di Resep</th>
-                  <th className="w-44 px-3 py-3 text-sm font-bold text-slate-800">Outlet Terkait</th>
-                  <th className="w-60 px-3 py-3 text-sm font-bold text-slate-800">Dipakai di Menu Apa</th>
-                  <th className="w-36 px-3 py-3 text-right text-sm font-bold text-slate-800">Perkiraan Terpakai</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {filteredObsoleteAlerts.map((a, idx) => {
-                  const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
-                  const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
-                  const menus = a.item_code
-                    ? (menusByItemCode.get(a.item_code) ?? extractAlertMenus(a))
-                    : extractAlertMenus(a);
-                  const menuSummary = formatMenuBreakdownSummary(menus);
-                  return (
-                    <tr
-                      key={a.id}
-                      className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
-                    >
-                      <td className="whitespace-nowrap px-3 py-2.5 text-sm font-bold tabular-nums text-slate-900">
-                        {a.item_code ?? "-"}
-                      </td>
-                      <td className="px-3 py-2.5 text-sm font-semibold text-slate-900">{a.item_name ?? "-"}</td>
-                      <td className="px-3 py-2.5 text-xs text-slate-700">
-                        {outlets.length > 0 ? outlets.join(", ") : "-"}
-                      </td>
-                      <td title={menuSummary.fullText} className="px-3 py-2.5 text-xs text-slate-700">
-                        {menuSummary.shortText}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums text-amber-900">
-                        {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-700">
+            Bahan di bawah ini terpakai di resep penjualan kasir, tetapi stok awal dan barang masuknya di seluruh gudang VHP masih 0. Sistem menahannya di sini agar stok Daily Inventory tidak minus palsu. Prioritaskan mengganti kode <strong>Minuman</strong> dan kode nonaktif <strong>(xxx)</strong> di resep VHP; bahan segar belanja pasar harian (DML) wajar bila tidak disimpan di gudang.
+          </div>
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[920px] border-collapse text-left">
+                <thead className="border-b-2 border-slate-200 bg-slate-100">
+                  <tr className="divide-x divide-slate-200">
+                    <th className="w-28 px-3 py-3 text-sm font-bold text-slate-800">Article No</th>
+                    <th className="px-3 py-3 text-sm font-bold text-slate-800">Nama Bahan di Resep</th>
+                    <th className="w-40 px-3 py-3 text-sm font-bold text-slate-800">Jenis</th>
+                    <th className="w-40 px-3 py-3 text-sm font-bold text-slate-800">Outlet Terkait</th>
+                    <th className="w-56 px-3 py-3 text-sm font-bold text-slate-800">Dipakai di Menu Apa</th>
+                    <th className="w-32 px-3 py-3 text-right text-sm font-bold text-slate-800">Perkiraan Terpakai</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredObsoleteAlerts.map((a, idx) => {
+                    const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
+                    const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+                    const menus = a.item_code
+                      ? (menusByItemCode.get(a.item_code) ?? extractAlertMenus(a))
+                      : extractAlertMenus(a);
+                    const menuSummary = formatMenuBreakdownSummary(menus);
+                    const isXxx = Boolean(a.item_name && /xxx/i.test(a.item_name));
+                    const isBev = Boolean(a.item_code && a.item_code.startsWith("22"));
+                    const kindBadge = isXxx
+                      ? { label: "Kode nonaktif (xxx)", cls: "bg-amber-100 text-amber-950" }
+                      : isBev
+                        ? { label: "Minuman (prioritas)", cls: "bg-rose-100 text-rose-900" }
+                        : { label: "Belum ada di stok VHP", cls: "bg-slate-100 text-slate-700" };
+                    return (
+                      <tr
+                        key={a.id}
+                        className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
+                      >
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm font-bold tabular-nums text-slate-900">
+                          {a.item_code ?? "-"}
+                        </td>
+                        <td className="px-3 py-2.5 text-sm font-semibold text-slate-900">{a.item_name ?? "-"}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-xs">
+                          <span className={`inline-block rounded-full px-2.5 py-0.5 font-bold ${kindBadge.cls}`}>
+                            {kindBadge.label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-slate-700">
+                          {outlets.length > 0 ? outlets.join(", ") : "-"}
+                        </td>
+                        <td title={menuSummary.fullText} className="px-3 py-2.5 text-xs text-slate-700">
+                          {menuSummary.shortText}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums text-amber-900">
+                          {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

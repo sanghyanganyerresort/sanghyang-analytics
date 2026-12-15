@@ -2,14 +2,19 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronRight, Download, Search, ShieldCheck } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Search, ShieldCheck } from "lucide-react";
+import { DateInputID } from "@/components/ui/date-input-id";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeID } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
+  addDaysIso,
   buildHkMonthlyCsv,
-  storeDisplayName,
+  buildStoreMutationTimeline,
+  monthEndIso,
+  paginateItems,
   supportsManualInColumn,
+  type StoreMutationGroup,
   type StoreTransferRow,
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
@@ -60,7 +65,6 @@ export function HkSection({
   short = "HK",
   title = "HK Housekeeping",
   sheetName = "Google Sheets HK",
-  splitNote = 'Lokasi gabungan (misal "SRD & BC") dibagi rata ke tiap lokasi.',
   enableWebInput = false,
   webMeta,
   auditLogs,
@@ -101,7 +105,7 @@ export function HkSection({
     : []),
     ...(engineering ? [{ id: "jobs" as const, label: "Pekerjaan" }] : []),
     { id: "hk", label: "Ringkasan" },
-    { id: "pemakaian", label: "Pemakaian & Transfer" },
+    { id: "pemakaian", label: "Mutasi Stok" },
     { id: "stock", label: "Stok Terakhir" },
   ];
   const [view, setView] = useState<View>(showWebInput ? "input" : engineering ? "jobs" : "hk");
@@ -227,7 +231,17 @@ export function HkSection({
       )}
       {activeView === "hk" && <Summary store={store} partId={partId} totals={totals} items={items} usage={usage} />}
       {activeView === "pemakaian" && (
-        <Usage key={partId ?? "all"} store={store} usage={usage} transfers={transfers} splitNote={splitNote} />
+        <Usage
+          key={`${store}|${month ?? "none"}|${partId ?? "all"}`}
+          store={store}
+          items={items}
+          movements={movements}
+          transfers={transfers}
+          webMeta={webMeta}
+          usage={usage}
+          activeMonth={month}
+          todayIso={todayIso}
+        />
       )}
       {activeView === "stock" && (
         <Stock store={store} partId={partId} items={items} monthLabel={monthLabel} short={short} />
@@ -338,220 +352,414 @@ function Summary({
   );
 }
 
+const MUTATION_PAGE_SIZE = 50;
+
 function Usage({
   store,
-  usage,
+  items,
+  movements,
   transfers,
-  splitNote,
+  webMeta,
+  usage,
+  activeMonth,
+  todayIso,
 }: {
   store: WebStockStore;
-  usage: LocationUsageGroup[];
+  items: HkItemRow[];
+  movements: HkMovementRow[];
   transfers: StoreTransferRow[];
-  splitNote: string;
+  webMeta?: StoreWebMeta;
+  usage: LocationUsageGroup[];
+  activeMonth: string | null;
+  todayIso?: string;
 }) {
-  const [open, setOpen] = useState<string | null>(usage[0]?.label ?? null);
-  const total = usage.reduce((s, g) => s + g.value, 0);
-  const postedTransfers = transfers.filter((t) => t.status === "posted" && !t.reconciled_by_transfer_id);
-  const outgoingTransfers = postedTransfers.filter((t) => t.from_store === store);
-  const ingoingTransfers = postedTransfers.filter((t) => t.to_store === store);
+  const monthStart = activeMonth ?? `${(todayIso ?? "2026-12-01").slice(0, 7)}-01`;
+  const monthEnd = monthEndIso(monthStart);
+  const effectiveToday =
+    todayIso && todayIso >= monthStart && todayIso <= monthEnd ? todayIso : monthEnd;
+
+  const [preset, setPreset] = useState<"month" | "7d" | "today" | "custom">("month");
+  const [dateFrom, setDateFrom] = useState<string>(monthStart);
+  const [dateTo, setDateTo] = useState<string>(effectiveToday);
+  const [groupFilter, setGroupFilter] = useState<"all" | StoreMutationGroup>("all");
+  const [search, setSearch] = useState<string>("");
+  const [page, setPage] = useState<number>(1);
+  const [showLocationSummary, setShowLocationSummary] = useState<boolean>(false);
+  const [openLoc, setOpenLoc] = useState<string | null>(usage[0]?.label ?? null);
+
+  function applyPreset(next: "month" | "7d" | "today") {
+    setPreset(next);
+    setPage(1);
+    if (next === "month") {
+      setDateFrom(monthStart);
+      setDateTo(effectiveToday);
+    } else if (next === "today") {
+      setDateFrom(effectiveToday);
+      setDateTo(effectiveToday);
+    } else {
+      const start7 = addDaysIso(effectiveToday, -6);
+      setDateFrom(start7 < monthStart ? monthStart : start7);
+      setDateTo(effectiveToday);
+    }
+  }
+
+  const timeline = useMemo(
+    () =>
+      buildStoreMutationTimeline({
+        store,
+        items,
+        movements,
+        transfers,
+        movementNotes: webMeta?.movementNotes,
+        dateFrom,
+        dateTo,
+        groupFilter,
+        search,
+      }),
+    [store, items, movements, transfers, webMeta?.movementNotes, dateFrom, dateTo, groupFilter, search],
+  );
+
+  const paged = useMemo(
+    () => paginateItems(timeline.rows, page, MUTATION_PAGE_SIZE),
+    [timeline.rows, page],
+  );
+
+  const showInTab = supportsManualInColumn(store) || timeline.counts.in > 0;
+  const totalUsageVal = usage.reduce((s, g) => s + g.value, 0);
+
+  const filterButtons: { id: "all" | StoreMutationGroup; label: string; count: number }[] = [
+    { id: "all", label: "Semua", count: timeline.counts.all },
+    ...(showInTab ? [{ id: "in" as const, label: "Masuk (IN)", count: timeline.counts.in }] : []),
+    { id: "in_transfer", label: "In Transfer", count: timeline.counts.in_transfer },
+    { id: "out", label: "Keluar (OUT)", count: timeline.counts.out },
+    { id: "outgoing", label: "Outgoing", count: timeline.counts.outgoing },
+  ];
+
+  const badgeStyle = (g: StoreMutationGroup, isVhp: boolean) => {
+    if (g === "in") return "bg-emerald-100 text-emerald-900";
+    if (g === "in_transfer") return "bg-sky-100 text-sky-900";
+    if (g === "outgoing") return "bg-amber-100 text-amber-950";
+    return isVhp ? "bg-teal-100 text-teal-900" : "bg-rose-100 text-rose-900";
+  };
+
+  const qtyColor = (direction: "+" | "-", g: StoreMutationGroup) => {
+    if (direction === "+") return g === "in" ? "text-emerald-800" : "text-sky-800";
+    return g === "outgoing" ? "text-amber-900" : "text-rose-800";
+  };
+
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex items-baseline justify-between gap-3">
-          <h3 className="text-lg font-bold text-slate-900">
-            Pemakaian Keluar (OUT) per lokasi
-          </h3>
-          <p className="text-base font-semibold tabular-nums text-slate-900">
-            Total {rp(total)}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-bold text-slate-900">Mutasi Stok</h3>
+            <p className="text-sm text-slate-600">
+              {`Rincian seluruh pergerakan barang (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)})`}
+            </p>
+          </div>
+          <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
+            {(
+              [
+                { id: "today", label: "Hari Ini" },
+                { id: "7d", label: "7 Hari" },
+                { id: "month", label: "Bulan Ini" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => applyPreset(opt.id)}
+                aria-pressed={preset === opt.id}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  preset === opt.id ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Baris filter rentang tanggal + cari */}
+        <div className="mt-4 flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-1.5">
+            <span className="text-xs font-bold text-slate-600">Dari</span>
+            <DateInputID
+              value={dateFrom}
+              min={monthStart}
+              max={dateTo || monthEnd}
+              aria-label="Dari tanggal mutasi"
+              onChange={(nextIso) => {
+                setPreset("custom");
+                setDateFrom(nextIso);
+                if (dateTo && nextIso > dateTo) setDateTo(nextIso);
+                setPage(1);
+              }}
+              className="w-[156px]"
+            />
+            <span className="text-xs font-bold text-slate-600">s.d.</span>
+            <DateInputID
+              value={dateTo}
+              min={dateFrom || monthStart}
+              max={monthEnd}
+              aria-label="Sampai tanggal mutasi"
+              onChange={(nextIso) => {
+                setPreset("custom");
+                setDateTo(nextIso);
+                if (dateFrom && nextIso < dateFrom) setDateFrom(nextIso);
+                setPage(1);
+              }}
+              className="w-[156px]"
+            />
+          </div>
+
+          <div className="relative min-w-[220px] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Cari barang, kode, divisi, atau nama penginput..."
+              aria-label="Cari mutasi stok"
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Saringan jenis mutasi */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {filterButtons.map((btn) => {
+            const active = groupFilter === btn.id;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => {
+                  setGroupFilter(btn.id);
+                  setPage(1);
+                }}
+                aria-pressed={active}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                  active
+                    ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                }`}
+              >
+                <span>{btn.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                    active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {btn.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tabel mutasi terpadu */}
+        {paged.pageItems.length === 0 ? (
+          <p className="mt-4 rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-600">
+            Belum ada mutasi stok pada rentang tanggal dan saringan ini.
           </p>
-        </div>
-        {splitNote && <p className="text-sm text-slate-600">{splitNote}</p>}
-        <div className="mt-3 divide-y divide-slate-100">
-          {usage.length === 0 ? (
-            <p className="py-4 text-sm text-slate-500">Belum ada pemakaian keluar (OUT) pada bulan ini.</p>
-          ) : (
-            usage.map((g) => {
-              const isOpen = open === g.label;
-              return (
-                <div key={g.label}>
-                  <button
-                    type="button"
-                    onClick={() => setOpen(isOpen ? null : g.label)}
-                    className="flex w-full items-center justify-between gap-3 py-3 text-left">
-                    <span className="flex items-center gap-2 text-base font-semibold text-slate-900">
-                      {isOpen ?
-                        <ChevronDown className="h-4 w-4 text-slate-400" />
-                      : <ChevronRight className="h-4 w-4 text-slate-400" />}
-                      {g.label}
-                      <span className="text-sm font-normal text-slate-500">
-                        {g.items.length} barang
+        ) : (
+          <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full min-w-[920px] border-collapse text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-100 text-xs font-bold uppercase text-slate-600">
+                <tr className="divide-x divide-slate-200">
+                  <th className="w-32 px-3 py-3">Tanggal</th>
+                  <th className="w-36 px-3 py-3">Jenis</th>
+                  <th className="px-3 py-3">Barang</th>
+                  <th className="w-40 px-3 py-3">Dari / Tujuan</th>
+                  <th className="w-28 px-3 py-3 text-right">Jumlah</th>
+                  <th className="w-32 px-3 py-3">Oleh / Sumber</th>
+                  <th className="w-48 px-3 py-3">Catatan / Bon</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {paged.pageItems.map((row, idx) => (
+                  <tr
+                    key={row.id}
+                    className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
+                  >
+                    <td className="whitespace-nowrap px-3 py-2.5 text-slate-700 tabular-nums">
+                      <span className="font-semibold">{formatDateID(row.date)}</span>
+                      {row.timeWib && (
+                        <span className="block text-[11px] text-slate-500">{row.timeWib}</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5">
+                      <span
+                        className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${badgeStyle(row.group, row.isVhp)}`}
+                      >
+                        {row.kindLabel}
                       </span>
-                    </span>
-                    <span className="text-base font-bold tabular-nums text-slate-900">
-                      {rp(g.value)}
-                    </span>
-                  </button>
-                  {isOpen && (
-                    <DataTable
-                      className="mb-3 pl-6"
-                      rows={g.items}
-                      rowKey={(it) => it.code}
-                      initialSort={{ key: "value", dir: "desc" }}
-                      columns={[
-                        {
-                          key: "name",
-                          header: "Barang",
-                          sort: (it) => it.name,
-                          render: (it) => (
-                            <span className="text-slate-800">{it.name}</span>
-                          ),
-                        },
-                        {
-                          key: "qty",
-                          header: "Keluar",
-                          align: "right",
-                          sort: (it) => it.qty,
-                          render: (it) => `${qty(it.qty)} ${it.unit ?? ""}`,
-                        },
-                        ...(g.items.some((it) => it.jobs?.length) ?
-                          [
-                            {
-                              key: "jobs",
-                              header: "Untuk WO",
-                              sort: (it: (typeof g.items)[number]) => it.jobs?.[0] ?? "",
-                              render: (it: (typeof g.items)[number]) => (
-                                <span className="text-sm font-semibold text-navy-700">{it.jobs?.join(", ") || "-"}</span>
-                              ),
-                            },
-                          ]
-                        : []),
-                        {
-                          key: "price",
-                          header: "Harga rata-rata",
-                          align: "right",
-                          sort: (it) => it.averagePrice,
-                          render: (it) => rp(it.averagePrice),
-                        },
-                        {
-                          key: "value",
-                          header: "Nilai",
-                          align: "right",
-                          sort: (it) => it.cost,
-                          render: (it) => (
-                            <span className="font-semibold text-slate-900">
-                              {rp(it.cost)}
-                            </span>
-                          ),
-                        },
-                      ]}
-                    />
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="font-semibold text-slate-900">{row.itemName}</span>
+                      <span className="block text-xs tabular-nums text-slate-500">{row.itemCode}</span>
+                    </td>
+                    <td className="px-3 py-2.5 font-medium text-slate-800">{row.targetOrSource}</td>
+                    <td
+                      className={`whitespace-nowrap px-3 py-2.5 text-right font-bold tabular-nums ${qtyColor(row.direction, row.group)}`}
+                    >
+                      {`${row.direction}${qty(row.qty)} ${row.unit}`.trim()}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-xs">
+                      {row.isVhp ? (
+                        <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-900">
+                          VHP
+                        </span>
+                      ) : row.actorLabel ? (
+                        <span className="font-semibold text-slate-800">{row.actorLabel}</span>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-xs text-slate-600">{row.note || "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {paged.totalPages > 1 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="text-slate-600">
+              {`Menampilkan ${paged.startIndex}-${paged.endIndex} dari ${timeline.rows.length} transaksi`}
+            </span>
+            <div className="inline-flex items-center gap-2">
+              <button
+                type="button"
+                disabled={paged.page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden />
+                Sebelumnya
+              </button>
+              <span className="px-2 font-bold text-slate-700 tabular-nums">
+                {`${paged.page} / ${paged.totalPages}`}
+              </span>
+              <button
+                type="button"
+                disabled={paged.page >= paged.totalPages}
+                onClick={() => setPage((p) => Math.min(paged.totalPages, p + 1))}
+                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              >
+                Berikutnya
+                <ChevronRight className="h-4 w-4" aria-hidden />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3 className="text-lg font-bold text-slate-900">Outgoing</h3>
-            <span className="text-sm font-semibold text-amber-800">{outgoingTransfers.length} transaksi</span>
-          </div>
-          {outgoingTransfers.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-500">Belum ada Outgoing pada bulan ini.</p>
-          ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-3">Tanggal</th>
-                    <th className="py-2 pr-3">Ke Divisi</th>
-                    <th className="py-2 pr-3">Barang</th>
-                    <th className="py-2 text-right">Jumlah</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {outgoingTransfers.map((tr) => (
-                    <tr key={tr.id}>
-                      <td className="whitespace-nowrap py-2 pr-3 text-slate-600">{formatDateID(tr.transfer_date)}</td>
-                      <td className="py-2 pr-3 font-semibold text-slate-800">{storeDisplayName(tr.to_store)}</td>
-                      <td className="py-2 pr-3 text-slate-800">
-                        <span className="inline-flex flex-wrap items-center gap-1.5">
-                          <span>{tr.item_name}</span>
-                          {tr.source === "vhp_sync" && (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
-                              VHP
-                            </span>
-                          )}
-                        </span>
-                        {(tr.doc_no || tr.note) && (
-                          <span className="block text-xs text-slate-500">
-                            {[tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note].filter(Boolean).join(" · ")}
-                          </span>
+      {/* Ringkasan Pemakaian (OUT) per lokasi — hanya tampil bila departemen ini punya pemakaian OUT */}
+      {usage.length > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <button
+            type="button"
+            onClick={() => setShowLocationSummary((v) => !v)}
+            aria-expanded={showLocationSummary}
+            className="flex w-full items-center justify-between gap-3 text-left"
+          >
+            <span className="flex items-center gap-2 text-base font-bold text-slate-900">
+              {showLocationSummary ? (
+                <ChevronDown className="h-4 w-4 text-slate-500" aria-hidden />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-slate-500" aria-hidden />
+              )}
+              {`Ringkasan Pemakaian Keluar (OUT) per Lokasi (${usage.length} lokasi)`}
+            </span>
+            <span className="text-sm font-bold tabular-nums text-slate-900">{`Total ${rp(totalUsageVal)}`}</span>
+          </button>
+          {showLocationSummary && (
+            <div className="mt-3 divide-y divide-slate-100 border-t border-slate-100 pt-2">
+              {usage.map((g) => {
+                const isOpen = openLoc === g.label;
+                return (
+                  <div key={g.label}>
+                    <button
+                      type="button"
+                      onClick={() => setOpenLoc(isOpen ? null : g.label)}
+                      className="flex w-full items-center justify-between gap-3 py-2.5 text-left"
+                    >
+                      <span className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                        {isOpen ? (
+                          <ChevronDown className="h-4 w-4 text-slate-400" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 text-slate-400" />
                         )}
-                      </td>
-                      <td className="whitespace-nowrap py-2 text-right font-bold tabular-nums text-amber-800">
-                        -{qty(tr.qty)} {tr.unit ?? ""}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        {g.label}
+                        <span className="text-xs font-normal text-slate-500">{`${g.items.length} barang`}</span>
+                      </span>
+                      <span className="text-sm font-bold tabular-nums text-slate-900">{rp(g.value)}</span>
+                    </button>
+                    {isOpen && (
+                      <DataTable
+                        className="mb-3 pl-6"
+                        rows={g.items}
+                        rowKey={(it) => it.code}
+                        initialSort={{ key: "value", dir: "desc" }}
+                        columns={[
+                          {
+                            key: "name",
+                            header: "Barang",
+                            sort: (it) => it.name,
+                            render: (it) => <span className="text-slate-800">{it.name}</span>,
+                          },
+                          {
+                            key: "qty",
+                            header: "Keluar",
+                            align: "right",
+                            sort: (it) => it.qty,
+                            render: (it) => `${qty(it.qty)} ${it.unit ?? ""}`,
+                          },
+                          ...(g.items.some((it) => it.jobs?.length)
+                            ? [
+                                {
+                                  key: "jobs",
+                                  header: "Untuk WO",
+                                  sort: (it: (typeof g.items)[number]) => it.jobs?.[0] ?? "",
+                                  render: (it: (typeof g.items)[number]) => (
+                                    <span className="text-sm font-semibold text-navy-700">{it.jobs?.join(", ") || "-"}</span>
+                                  ),
+                                },
+                              ]
+                            : []),
+                          {
+                            key: "price",
+                            header: "Harga rata-rata",
+                            align: "right",
+                            sort: (it) => it.averagePrice,
+                            render: (it) => rp(it.averagePrice),
+                          },
+                          {
+                            key: "value",
+                            header: "Nilai",
+                            align: "right",
+                            sort: (it) => it.cost,
+                            render: (it) => <span className="font-semibold text-slate-900">{rp(it.cost)}</span>,
+                          },
+                        ]}
+                      />
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3 className="text-lg font-bold text-slate-900">Terima Transfer (Ingoing)</h3>
-            <span className="text-sm font-semibold text-sky-800">{ingoingTransfers.length} transaksi</span>
-          </div>
-          {ingoingTransfers.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-500">Belum ada terima transfer pada bulan ini.</p>
-          ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-3">Tanggal</th>
-                    <th className="py-2 pr-3">Dari Divisi</th>
-                    <th className="py-2 pr-3">Barang</th>
-                    <th className="py-2 text-right">Jumlah</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {ingoingTransfers.map((tr) => (
-                    <tr key={tr.id}>
-                      <td className="whitespace-nowrap py-2 pr-3 text-slate-600">{formatDateID(tr.transfer_date)}</td>
-                      <td className="py-2 pr-3 font-semibold text-slate-800">{storeDisplayName(tr.from_store)}</td>
-                      <td className="py-2 pr-3 text-slate-800">
-                        <span className="inline-flex flex-wrap items-center gap-1.5">
-                          <span>{tr.item_name}</span>
-                          {tr.source === "vhp_sync" && (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
-                              VHP
-                            </span>
-                          )}
-                        </span>
-                        {(tr.doc_no || tr.note) && (
-                          <span className="block text-xs text-slate-500">
-                            {[tr.doc_no ? `Bon: ${tr.doc_no}` : null, tr.note].filter(Boolean).join(" · ")}
-                          </span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap py-2 text-right font-bold tabular-nums text-sky-800">
-                        +{qty(tr.qty)} {tr.unit ?? ""}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
+      )}
     </div>
   );
 }

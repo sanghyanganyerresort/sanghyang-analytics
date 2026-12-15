@@ -193,6 +193,7 @@ export function SheetsDashboardTabs({
   const baseTab = tabs.some((t) => t.id === initialTabId) ? initialTabId : fallbackTab;
   const [override, setOverride] = useState<{ base: string; tab: string } | null>(null);
   const [deptPickerOpen, setDeptPickerOpen] = useState(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   // Store picked inside a grouped tab, and the part picked inside a split store; "" means the default.
   const [groupPick, setGroupPick] = useState<Record<string, string>>(
     initialStore?.group ? { [initialStore.group.id]: initialStore.id } : {},
@@ -280,19 +281,27 @@ export function SheetsDashboardTabs({
     return groups;
   })();
 
+  const secondaryTools = [
+    ...(allowReceivingSummary ? [{ id: "barang-masuk", label: "Barang Masuk" }] : []),
+    ...(allowOutCogs ? [{ id: "out-cogs", label: "OUT Kasir & COGS" }] : []),
+    ...(allowManualMenuCogs ? [{ id: "breakfast-banquet", label: "Breakfast FIT & Banquet" }] : []),
+    ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
+  ];
+  const activeSecondaryTool = secondaryTools.find((t) => t.id === tab);
+
   // Spaced away from CHECK COGS so it is not mistaken for another tab (owner, 11 Dec 2026).
   // Riwayat WO sits right beside Buat WO so requesters can follow what they sent (owner, 11 Dec 2026),
   // and also appears alone for GM (read-only) to monitor all department WOs (owner, 14 Dec 2026).
   const showWoHistory = canRequestWo || canViewWoHistory;
   const requestWoButton = showWoHistory ? (
-    <div className="flex flex-wrap items-center gap-2.5 sm:ml-10">
+    <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
       {canRequestWo && (
         <Link
           href={NEW_WORK_ORDER_HREF}
           data-request-wo
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-5 py-2.5 text-base font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
         >
-          <Plus className="h-5 w-5" aria-hidden />
+          <Plus className="h-4 w-4" aria-hidden />
           Buat WO
         </Link>
       )}
@@ -300,9 +309,9 @@ export function SheetsDashboardTabs({
         <Link
           href={MY_WORK_ORDERS_HREF}
           data-wo-history
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-white px-5 py-2.5 text-base font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-white px-4 py-2 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
         >
-          <History className="h-5 w-5" aria-hidden />
+          <History className="h-4 w-4" aria-hidden />
           Riwayat WO
         </Link>
       )}
@@ -313,17 +322,23 @@ export function SheetsDashboardTabs({
     <div className="space-y-4">
       {useDeptPanel ? (
         <div
-          className="relative flex flex-wrap items-center gap-2.5"
+          className="relative flex flex-wrap items-center gap-2"
           onKeyDown={(e) => {
-            if (e.key === "Escape" && deptPickerOpen) setDeptPickerOpen(false);
+            if (e.key === "Escape") {
+              if (deptPickerOpen) setDeptPickerOpen(false);
+              if (moreToolsOpen) setMoreToolsOpen(false);
+            }
           }}
         >
           <button
             type="button"
-            onClick={() => setDeptPickerOpen((open) => !open)}
+            onClick={() => {
+              setMoreToolsOpen(false);
+              setDeptPickerOpen((open) => !open);
+            }}
             aria-expanded={deptPickerOpen}
             aria-haspopup="dialog"
-            className={`inline-flex items-center gap-2.5 rounded-xl border-2 px-4 py-2.5 text-base font-bold transition ${
+            className={`inline-flex min-h-11 items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
               !isSpecialTab(tab)
                 ? "border-navy-800 bg-navy-800 text-white shadow-sm hover:bg-navy-900"
                 : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
@@ -349,10 +364,11 @@ export function SheetsDashboardTabs({
               type="button"
               onClick={() => {
                 setDeptPickerOpen(false);
+                setMoreToolsOpen(false);
                 setOverride({ base: baseTab, tab: "dml" });
               }}
               aria-pressed={tab === "dml"}
-              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+              className={`min-h-11 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
                 tab === "dml"
                   ? "border-navy-800 bg-navy-800 text-white shadow-sm"
                   : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
@@ -361,83 +377,16 @@ export function SheetsDashboardTabs({
               DML
             </button>
           )}
-          {allowReceivingSummary && (
-            <button
-              type="button"
-              onClick={() => {
-                setDeptPickerOpen(false);
-                setOverride({ base: baseTab, tab: "barang-masuk" });
-              }}
-              aria-pressed={tab === "barang-masuk"}
-              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
-                tab === "barang-masuk"
-                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
-                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
-              }`}
-            >
-              Barang Masuk
-            </button>
-          )}
-          {allowOutCogs && (
-            <button
-              type="button"
-              onClick={() => {
-                setDeptPickerOpen(false);
-                setOverride({ base: baseTab, tab: "out-cogs" });
-              }}
-              aria-pressed={tab === "out-cogs"}
-              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
-                tab === "out-cogs"
-                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
-                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
-              }`}
-            >
-              OUT Kasir &amp; COGS
-            </button>
-          )}
-          {allowManualMenuCogs && (
-            <button
-              type="button"
-              onClick={() => {
-                setDeptPickerOpen(false);
-                setOverride({ base: baseTab, tab: "breakfast-banquet" });
-              }}
-              aria-pressed={tab === "breakfast-banquet"}
-              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
-                tab === "breakfast-banquet"
-                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
-                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
-              }`}
-            >
-              Breakfast FIT &amp; Banquet
-            </button>
-          )}
-          {allowMasterCatalog && (
-            <button
-              type="button"
-              onClick={() => {
-                setDeptPickerOpen(false);
-                setOverride({ base: baseTab, tab: "master" });
-              }}
-              aria-pressed={tab === "master"}
-              className={`rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
-                tab === "master"
-                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
-                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
-              }`}
-            >
-              Master Barang
-            </button>
-          )}
           {allowCheckCogs && (
             <button
               type="button"
               onClick={() => {
                 setDeptPickerOpen(false);
+                setMoreToolsOpen(false);
                 setOverride({ base: baseTab, tab: "check-cogs" });
               }}
               aria-pressed={tab === "check-cogs"}
-              className={`inline-flex items-center gap-2 rounded-xl border-2 px-5 py-2.5 text-base font-bold transition ${
+              className={`inline-flex min-h-11 items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
                 tab === "check-cogs"
                   ? "border-navy-800 bg-navy-800 text-white shadow-sm"
                   : missingCogsCount > 0
@@ -448,7 +397,7 @@ export function SheetsDashboardTabs({
               <span>CHECK COGS</span>
               {missingCogsCount > 0 && (
                 <span
-                  className={`inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
+                  className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
                     tab === "check-cogs" ? "bg-white/20 text-white" : "bg-amber-600 text-white"
                   }`}
                 >
@@ -456,6 +405,87 @@ export function SheetsDashboardTabs({
                 </span>
               )}
             </button>
+          )}
+          {secondaryTools.length === 1 && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeptPickerOpen(false);
+                setMoreToolsOpen(false);
+                setOverride({ base: baseTab, tab: secondaryTools[0].id });
+              }}
+              aria-pressed={tab === secondaryTools[0].id}
+              className={`min-h-11 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
+                tab === secondaryTools[0].id
+                  ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+              }`}
+            >
+              {secondaryTools[0].label}
+            </button>
+          )}
+          {secondaryTools.length > 1 && (
+            <div className="relative">
+              <button
+                type="button"
+                data-more-tools-trigger
+                onClick={() => {
+                  setDeptPickerOpen(false);
+                  setMoreToolsOpen((open) => !open);
+                }}
+                aria-expanded={moreToolsOpen}
+                aria-haspopup="menu"
+                className={`inline-flex min-h-11 items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
+                  activeSecondaryTool
+                    ? "border-navy-800 bg-navy-800 text-white shadow-sm hover:bg-navy-900"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
+                }`}
+              >
+                <span>{activeSecondaryTool ? activeSecondaryTool.label : "Menu Lainnya"}</span>
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${moreToolsOpen ? "rotate-180" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
+              {moreToolsOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    aria-hidden="true"
+                    onClick={() => setMoreToolsOpen(false)}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Menu Lainnya Daily Inventory"
+                    className="absolute left-0 top-full z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl"
+                  >
+                    {secondaryTools.map((tool) => {
+                      const isActive = tab === tool.id;
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOverride({ base: baseTab, tab: tool.id });
+                            setMoreToolsOpen(false);
+                          }}
+                          aria-pressed={isActive}
+                          className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-semibold transition ${
+                            isActive
+                              ? "bg-navy-800 font-bold text-white shadow-sm"
+                              : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                          }`}
+                        >
+                          <span>{tool.label}</span>
+                          {isActive && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
           )}
           {requestWoButton}
           {deptPickerOpen && (

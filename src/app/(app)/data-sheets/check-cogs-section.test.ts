@@ -410,7 +410,7 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
     expect(text).not.toContain("Selisih dengan VHP");
     expect(text).toContain("Menu Belum Ada COGS");
     expect(text).toContain("Barang Kode Sementara");
-    expect(text).toContain("Bahan Resep Kode Lama");
+    expect(text).toContain("Bahan Resep Belum Masuk Stok");
     // Pastikan tidak lagi memanggil getVhpInventoryAuditAlertsAction tanpa kategori (yang sebelumnya dipakai Tabel Selisih)
     for (const call of actionMocks.getVhpInventoryAuditAlertsAction.mock.calls) {
       expect(call[0]).toHaveProperty("category");

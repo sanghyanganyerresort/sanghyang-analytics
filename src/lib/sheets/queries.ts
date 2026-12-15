@@ -126,7 +126,10 @@ export interface StoreWebMeta {
   lockedItems?: Record<string, boolean>;
   /** True bila harga rata-rata barang pernah dikoreksi manual di web, dilindungi dari timpaan harga sheet. */
   lockedPrices?: Record<string, boolean>;
-  movementNotes: Record<string, { note: string | null; created_at: string | null }>;
+  movementNotes: Record<
+    string,
+    { note: string | null; created_at: string | null; actor_username?: string | null }
+  >;
 }
 
 const PAGE = 1000;
@@ -600,15 +603,20 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         }
       }
 
-      // Ambil catatan transaksi hanya untuk bulan web (dan berpaginasi penuh) agar tidak pernah terpotong 1000 baris.
+      // Ambil catatan transaksi + penginput hanya untuk bulan web (berpaginasi penuh) agar tidak terpotong 1000 baris.
       const moveRows =
         webMonthList.length > 0
-          ? await fetchPaged<{ id: string; note?: string | null; created_at?: string | null }>(
+          ? await fetchPaged<{
+              id: string;
+              note?: string | null;
+              created_at?: string | null;
+              created_by?: string | null;
+            }>(
               "Catatan pergerakan web stok",
               (from, to) =>
                 supabase
                   .from("sheet_hk_movements")
-                  .select("id, note, created_at", { count: "exact" })
+                  .select("id, note, created_at, created_by", { count: "exact" })
                   .eq("property_id", propertyId)
                   .eq("store", store)
                   .in("period_month", webMonthList)
@@ -616,6 +624,37 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
                   .range(from, to),
             )
           : [];
+
+      const actorUserIds = [
+        ...new Set(
+          moveRows
+            .map((mv) => mv.created_by)
+            .filter((uid): uid is string => typeof uid === "string" && uid.length > 0),
+        ),
+      ];
+      const actorByUserId = new Map<string, string>();
+      if (actorUserIds.length > 0) {
+        const actorQueries = await Promise.all(
+          actorUserIds.map((uid) =>
+            supabase
+              .from("sheet_audit_logs")
+              .select("actor_user_id, actor_username")
+              .eq("property_id", propertyId)
+              .eq("actor_user_id", uid)
+              .not("actor_username", "is", null)
+              .limit(1),
+          ),
+        );
+        for (const res of actorQueries) {
+          if (res.error) continue;
+          const row = (res.data ?? [])[0] as
+            | { actor_user_id?: string | null; actor_username?: string | null }
+            | undefined;
+          if (row?.actor_user_id && row.actor_username) {
+            actorByUserId.set(row.actor_user_id, row.actor_username);
+          }
+        }
+      }
 
       const itemVersions: Record<string, number> = {};
       const lockedItems: Record<string, boolean> = {};
@@ -627,9 +666,16 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         if (it.price_locked) lockedPrices[key] = true;
       }
 
-      const movementNotes: Record<string, { note: string | null; created_at: string | null }> = {};
+      const movementNotes: Record<
+        string,
+        { note: string | null; created_at: string | null; actor_username?: string | null }
+      > = {};
       for (const mv of moveRows) {
-        movementNotes[mv.id] = { note: mv.note ?? null, created_at: mv.created_at ?? null };
+        movementNotes[mv.id] = {
+          note: mv.note ?? null,
+          created_at: mv.created_at ?? null,
+          actor_username: mv.created_by ? (actorByUserId.get(mv.created_by) ?? null) : null,
+        };
       }
 
       return {

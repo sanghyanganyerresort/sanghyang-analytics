@@ -3,6 +3,8 @@ import {
   addDaysIso,
   buildHkMonthlyCsv,
   buildItemAutoNotesForDate,
+  buildStoreMutationTimeline,
+  cleanTransferNote,
   computeItemPreviewStock,
   computeOutgoingDay1To8Discrepancies,
   computeStockPeriodWindow,
@@ -12,6 +14,7 @@ import {
   findVhpOutDuplicateCandidates,
   findVhpTransferDuplicateCandidates,
   formatLocationsSelection,
+  formatStockActorLabel,
   generateWebItemCode,
   getStoreLocations,
   getTransferDestinations,
@@ -1170,5 +1173,152 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
     for (const outlet of ["kitchen", "sg_food", "sg_bev", "bistro", "bar", "dbc"] as const) {
       expect(getStoreLocations(outlet).some((loc) => /transfer/i.test(loc)), outlet).toBe(false);
     }
+  });
+
+  it("formatStockActorLabel & cleanTransferNote merapikan nama penginput dan menghapus duplikasi nomor bon VHP", () => {
+    expect(formatStockActorLabel("fadli")).toBe("Fadli");
+    expect(formatStockActorLabel("pak_trian")).toBe("Pak Trian");
+    expect(formatStockActorLabel("meli@sanghyang-analytics.local")).toBe("Meli");
+    expect(formatStockActorLabel("system:vhp-transfer")).toBeNull();
+    expect(formatStockActorLabel("VHP")).toBeNull();
+    expect(formatStockActorLabel("")).toBeNull();
+
+    expect(cleanTransferNote("T261214003", "Outgoing VHP | Dok: T261214003")).toBe("Bon: T261214003");
+    expect(cleanTransferNote("T261210035", "Transfer VHP | Dok: T261210035")).toBe("Bon: T261210035");
+    expect(cleanTransferNote("BON-01", "Untuk dapur")).toBe("Bon: BON-01 · Untuk dapur");
+    expect(cleanTransferNote(null, "Ke dbar")).toBe("Ke dbar");
+  });
+
+  it("buildItemAutoNotesForDate menampilkan nama penginput pada transaksi manual dan tidak menampilkannya pada transaksi otomatis VHP", () => {
+    const notes = buildItemAutoNotesForDate(
+      [
+        {
+          item_code: "2201200",
+          movement_date: "2026-12-02",
+          movement_kind: "transfer_out",
+          qty_out: 1,
+          counterparty_store: "bar",
+          note: null,
+          created_at: "2026-12-14T12:59:00.000Z", // 19.59 WIB
+          actor_name: "fadli",
+        },
+        {
+          item_code: "2201200",
+          movement_date: "2026-12-02",
+          movement_kind: "out_vhp",
+          qty_out: 2,
+          location: "POS DBC",
+          note: null,
+          created_at: "2026-12-02T14:00:00.000Z",
+          actor_name: "system:vhp",
+        },
+      ],
+      "2026-12-02",
+    );
+    expect(notes["2201200"]).toEqual([
+      "OUT Kasir -2 ke POS DBC · 21.00 WIB",
+      "Outgoing -1 ke Bar · oleh Fadli · 19.59 WIB",
+    ]);
+  });
+
+  it("buildStoreMutationTimeline menyaring rentang tanggal, jenis mutasi, kata kunci penginput, dan mencegah duplikasi transfer", () => {
+    const items = [
+      { item_code: "2201200", item_name: "Bailey's 700ml", unit: "Btl" },
+      { item_code: "1100001", item_name: "Ayam", unit: "Kg" },
+    ];
+    const transfers = [
+      {
+        id: "tr-1",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-02",
+        from_store: "dbc" as const,
+        to_store: "bar" as const,
+        item_code: "2201200",
+        item_name: "Bailey's 700ml",
+        unit: "Btl",
+        content: null,
+        qty: 1,
+        unit_price: null,
+        doc_no: null,
+        note: "Ke dbar",
+        status: "posted" as const,
+        source: "web_manual" as const,
+        version: 1,
+        created_by_username: "fadli",
+        created_at: "2026-12-14T12:59:00.000Z",
+        updated_at: "2026-12-14T12:59:00.000Z",
+      },
+      {
+        id: "tr-vhp",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-14",
+        from_store: "main" as const,
+        to_store: "dbc" as const,
+        item_code: "2201200",
+        item_name: "Bailey's 700ml",
+        unit: "Btl",
+        content: null,
+        qty: 6,
+        unit_price: null,
+        doc_no: "T261214003",
+        note: "Outgoing VHP | Dok: T261214003",
+        status: "posted" as const,
+        source: "vhp_sync" as const,
+        version: 1,
+        created_by_username: "system:vhp-transfer",
+        created_at: "2026-12-14T14:00:00.000Z",
+        updated_at: "2026-12-14T14:00:00.000Z",
+      },
+    ];
+    const movements = [
+      // Duplikat transfer_out untuk tr-1 -> harus digabung menjadi 1 baris
+      {
+        id: "mv-tr-1",
+        movement_date: "2026-12-02",
+        item_code: "2201200",
+        qty_in: null,
+        qty_out: 1,
+        location: "Outgoing ke Bar",
+        movement_kind: "transfer_out" as const,
+        transfer_id: "tr-1",
+        counterparty_store: "bar",
+      },
+      {
+        id: "mv-out-1",
+        movement_date: "2026-12-05",
+        item_code: "1100001",
+        qty_in: null,
+        qty_out: 2,
+        location: "POS DBC",
+        movement_kind: "out_vhp" as const,
+      },
+    ];
+
+    const full = buildStoreMutationTimeline({
+      store: "dbc",
+      items,
+      movements,
+      transfers,
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-15",
+    });
+    expect(full.counts).toEqual({ all: 3, in: 0, in_transfer: 1, out: 1, outgoing: 1 });
+    expect(full.rows.map((r) => ({ date: r.date, group: r.group, actor: r.actorLabel, isVhp: r.isVhp, note: r.note }))).toEqual([
+      { date: "2026-12-14", group: "in_transfer", actor: null, isVhp: true, note: "Bon: T261214003" },
+      { date: "2026-12-05", group: "out", actor: null, isVhp: true, note: "" },
+      { date: "2026-12-02", group: "outgoing", actor: "Fadli", isVhp: false, note: "Ke dbar" },
+    ]);
+
+    const onlyEarly = buildStoreMutationTimeline({
+      store: "dbc",
+      items,
+      movements,
+      transfers,
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-03",
+      search: "fadli",
+    });
+    expect(onlyEarly.rows).toHaveLength(1);
+    expect(onlyEarly.rows[0].actorLabel).toBe("Fadli");
   });
 });
