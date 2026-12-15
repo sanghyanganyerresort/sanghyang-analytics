@@ -26,12 +26,20 @@ function fmtQty(n: number): string {
 }
 
 /** Tab ringkasan riwayat Barang Masuk (Receiving VHP & manual) dan Transfer antar departemen. */
-export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
+export function ReceivingSummarySection({
+  todayIso,
+  fixedStore,
+}: {
+  todayIso: string;
+  /** Jika diisi, mengunci tampilan khusus ke satu departemen (dipakai di dalam tab departemen). */
+  fixedStore?: WebStockStore;
+}) {
   const [preset, setPreset] = useState<RangePreset>("month");
   const [customDate, setCustomDate] = useState<string>(todayIso);
   const [storeFilter, setStoreFilter] = useState<string>("");
   const [search, setSearch] = useState<string>("");
   const [activeList, setActiveList] = useState<ActiveList>("receiving");
+  const [userPickedList, setUserPickedList] = useState<boolean>(false);
 
   const [allowedStores, setAllowedStores] = useState<WebStockStore[]>([]);
   const [counts, setCounts] = useState({ vhpInCount: 0, manualInCount: 0, transferCount: 0 });
@@ -40,6 +48,8 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+
+  const effectiveStore: WebStockStore | null = fixedStore ?? ((storeFilter || null) as WebStockStore | null);
 
   const { dateFrom, dateTo } = useMemo(() => {
     if (preset === "today") return { dateFrom: todayIso, dateTo: todayIso };
@@ -57,7 +67,7 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
       const res = await getReceivingHistorySummaryAction({
         dateFrom,
         dateTo,
-        store: (storeFilter || null) as WebStockStore | null,
+        store: effectiveStore,
       });
       if (!active) return;
       if (!res.ok) {
@@ -75,7 +85,12 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
     return () => {
       active = false;
     };
-  }, [dateFrom, dateTo, storeFilter]);
+  }, [dateFrom, dateTo, effectiveStore]);
+
+  const effectiveActiveList: ActiveList =
+    fixedStore && !userPickedList && loadedOnce && receivings.length === 0 && transfers.length > 0
+      ? "transfer"
+      : activeList;
 
   const queryTerms = useMemo(
     () =>
@@ -113,9 +128,13 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
               <PackageCheck className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-slate-900">Barang Masuk</h2>
+              <h2 className="text-xl font-bold text-slate-900">
+                {fixedStore ? `Barang Masuk · ${storeDisplayName(fixedStore)}` : "Barang Masuk"}
+              </h2>
               <p className="text-sm text-slate-600">
-                {`Ringkasan barang masuk dari VHP, masuk manual, dan distribusi antar departemen (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
+                {fixedStore
+                  ? `Ringkasan barang masuk dari VHP, masuk manual, dan distribusi transfer untuk ${storeDisplayName(fixedStore)} (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`
+                  : `Ringkasan barang masuk dari VHP, masuk manual, dan distribusi antar departemen (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
               </p>
             </div>
           </div>
@@ -156,19 +175,21 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
             />
           )}
 
-          <select
-            value={storeFilter}
-            onChange={(e) => setStoreFilter(e.target.value)}
-            aria-label="Saring departemen"
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 focus:border-navy-800 focus:outline-none"
-          >
-            <option value="">Semua Departemen</option>
-            {allowedStores.map((st) => (
-              <option key={st} value={st}>
-                {storeDisplayName(st)}
-              </option>
-            ))}
-          </select>
+          {!fixedStore && (
+            <select
+              value={storeFilter}
+              onChange={(e) => setStoreFilter(e.target.value)}
+              aria-label="Saring departemen"
+              className="min-h-11 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 focus:border-navy-800 focus:outline-none"
+            >
+              <option value="">Semua Departemen</option>
+              {allowedStores.map((st) => (
+                <option key={st} value={st}>
+                  {storeDisplayName(st)}
+                </option>
+              ))}
+            </select>
+          )}
 
           <div className="relative min-w-[220px] flex-1">
             <Search
@@ -214,10 +235,13 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
         <div className="inline-flex rounded-xl bg-slate-100 p-1">
           <button
             type="button"
-            onClick={() => setActiveList("receiving")}
-            aria-pressed={activeList === "receiving"}
+            onClick={() => {
+              setUserPickedList(true);
+              setActiveList("receiving");
+            }}
+            aria-pressed={effectiveActiveList === "receiving"}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
-              activeList === "receiving" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+              effectiveActiveList === "receiving" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
             }`}
           >
             <PackageCheck className="h-4 w-4" aria-hidden="true" />
@@ -225,10 +249,13 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
           </button>
           <button
             type="button"
-            onClick={() => setActiveList("transfer")}
-            aria-pressed={activeList === "transfer"}
+            onClick={() => {
+              setUserPickedList(true);
+              setActiveList("transfer");
+            }}
+            aria-pressed={effectiveActiveList === "transfer"}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
-              activeList === "transfer" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+              effectiveActiveList === "transfer" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
             }`}
           >
             <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
@@ -248,7 +275,7 @@ export function ReceivingSummarySection({ todayIso }: { todayIso: string }) {
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm font-medium text-slate-500">
           Memuat riwayat barang masuk...
         </div>
-      ) : activeList === "receiving" ? (
+      ) : effectiveActiveList === "receiving" ? (
         filteredReceivings.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
             Belum ada catatan barang masuk pada rentang tanggal dan saringan ini.

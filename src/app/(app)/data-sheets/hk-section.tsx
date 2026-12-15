@@ -14,6 +14,7 @@ import {
   monthEndIso,
   paginateItems,
   supportsManualInColumn,
+  supportsPosOutCogsTab,
   type StoreMutationGroup,
   type StoreTransferRow,
   type WebStockStore,
@@ -27,6 +28,8 @@ import type { LocationUsageGroup } from "./sheets-dashboard-tabs";
 import { AuditLogModal } from "./audit-log-modal";
 import { EngineeringJobs, type EngineeringJobsData } from "./engineering-jobs";
 import { HkDailyInput } from "./hk-daily-input";
+import { OutCogsSection } from "./out-cogs-section";
+import { ReceivingSummarySection } from "./receiving-summary-section";
 import { DataTable } from "@/components/ui/data-table";
 
 const qty = (n: number | null) =>
@@ -47,7 +50,7 @@ const MONTHS = [
   "Desember",
 ];
 
-type View = "jobs" | "input" | "hk" | "pemakaian" | "stock";
+type View = "jobs" | "input" | "barang-masuk" | "out-cogs" | "hk" | "pemakaian" | "stock";
 
 /** One stock sheet (HK, Main Store, Engineering, beverage store), one month tab at a time (the latest unless picked). */
 export function HkSection({
@@ -71,6 +74,9 @@ export function HkSection({
   todayIso,
   canEdit = false,
   readOnly = false,
+  allowReceivingSummary = false,
+  allowOutCogs = false,
+  autoPostOutEnabled,
   engineering,
 }: {
   store?: WebStockStore;
@@ -94,23 +100,36 @@ export function HkSection({
   todayIso?: string;
   canEdit?: boolean;
   readOnly?: boolean;
+  allowReceivingSummary?: boolean;
+  allowOutCogs?: boolean;
+  autoPostOutEnabled?: boolean;
   /** Engineering tab only, for accounts with Engineering access: WO/RAB list right after Input Harian (owner, 8 Dec 2026). */
   engineering?: EngineeringJobsData;
 }) {
   const showWebInput = enableWebInput;
   const hasWebMode = enableWebInput || Boolean(webMeta);
+  const showReceivingTab = Boolean(allowReceivingSummary && todayIso);
+  const showOutCogsTab = Boolean(allowOutCogs && todayIso && supportsPosOutCogsTab(store));
   const VIEWS: { id: View; label: string }[] = [
-    ...(showWebInput ?
-      [{ id: "input" as const, label: "Input Harian" }]
-    : []),
+    ...(showWebInput ? [{ id: "input" as const, label: "Input Harian" }] : []),
     ...(engineering ? [{ id: "jobs" as const, label: "Pekerjaan" }] : []),
+    ...(showReceivingTab ? [{ id: "barang-masuk" as const, label: "Barang Masuk" }] : []),
+    ...(showOutCogsTab ? [{ id: "out-cogs" as const, label: "OUT Kasir & COGS" }] : []),
     { id: "hk", label: "Ringkasan" },
     { id: "pemakaian", label: "Mutasi Stok" },
     { id: "stock", label: "Stok Terakhir" },
   ];
   const [view, setView] = useState<View>(showWebInput ? "input" : engineering ? "jobs" : "hk");
-  const activeView: View = !showWebInput && view === "input" ? "hk" : view;
+  const activeView: View =
+    (!showWebInput && view === "input") ||
+    (!showReceivingTab && view === "barang-masuk") ||
+    (!showOutCogsTab && view === "out-cogs")
+      ? "hk"
+      : view;
   const jobsView = activeView === "jobs";
+  const receivingView = activeView === "barang-masuk";
+  const outCogsView = activeView === "out-cogs";
+  const standaloneSubView = jobsView || receivingView || outCogsView;
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -142,9 +161,15 @@ export function HkSection({
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-2xl font-bold text-slate-900">
-              {jobsView ? `${title} · Pekerjaan` : `${title} ${monthLabel}`}
+              {jobsView
+                ? `${title} · Pekerjaan`
+                : receivingView
+                  ? `${title} · Barang Masuk`
+                  : outCogsView
+                    ? `${title} · OUT Kasir & COGS`
+                    : `${title} ${monthLabel}`}
             </h2>
-            {hasWebMode && !jobsView && (
+            {hasWebMode && !standaloneSubView && (
               <span
                 className={`rounded-full px-3 py-0.5 text-sm font-bold ${
                   isWebMonth ?
@@ -156,18 +181,21 @@ export function HkSection({
             )}
           </div>
           <p className="mt-0.5 text-base text-slate-600">
-            {jobsView ?
-              "Work Order dan RAB; stok yang dipakai WO berkurang dari stok Engineering di tab sebelah"
-            : isWebMonth ?
-              `Terakhir diubah ${monthUpdated ? formatDateTimeID(monthUpdated) : "-"}`
-            : hasWebMode ?
-              `Arsip ${monthLabel} dari Google Sheets`
-            : `Dari ${sheetName} · terakhir diperbarui: ${syncedAt ? formatDateTimeID(syncedAt) : "-"}`
-            }
+            {jobsView
+              ? "Work Order dan RAB; stok yang dipakai WO berkurang dari stok Engineering di tab sebelah"
+              : receivingView
+                ? "Riwayat barang masuk dari VHP, masuk manual, dan transfer khusus departemen ini"
+                : outCogsView
+                  ? "Penjualan kasir, modal bahan, menu belum punya resep, dan bahan keluar yang ditahan khusus departemen ini"
+                  : isWebMonth
+                    ? `Terakhir diubah ${monthUpdated ? formatDateTimeID(monthUpdated) : "-"}`
+                    : hasWebMode
+                      ? `Arsip ${monthLabel} dari Google Sheets`
+                      : `Dari ${sheetName} · terakhir diperbarui: ${syncedAt ? formatDateTimeID(syncedAt) : "-"}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {months.length > 1 && month && !jobsView && (
+          {months.length > 1 && month && !standaloneSubView && (
             <label className="flex items-center gap-2 text-base font-semibold text-slate-700">
               Bulan
               <select
@@ -195,7 +223,7 @@ export function HkSection({
               </button>
             ))}
           </div>
-          {activeView !== "input" && !jobsView && auditLogs && (
+          {activeView !== "input" && !standaloneSubView && auditLogs && (
             <button
               type="button"
               onClick={() => setShowAuditModal(true)}
@@ -209,6 +237,19 @@ export function HkSection({
       </div>
 
       {jobsView && engineering && <EngineeringJobs data={engineering} />}
+      {receivingView && showReceivingTab && todayIso && (
+        <ReceivingSummarySection key={`rcv|${store}`} todayIso={todayIso} fixedStore={store} />
+      )}
+      {outCogsView && showOutCogsTab && todayIso && (
+        <OutCogsSection
+          key={`out|${store}`}
+          todayIso={todayIso}
+          canEdit={canEdit}
+          readOnly={readOnly}
+          autoPostOutEnabled={autoPostOutEnabled}
+          fixedStore={store}
+        />
+      )}
       {activeView === "input" && showWebInput && webMeta && todayIso && (
         <HkDailyInput
           key={`${store}|${month ?? "none"}|${isWebMonth ? "web" : "sheet"}|${todayIso}`}

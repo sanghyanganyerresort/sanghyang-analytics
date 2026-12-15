@@ -50,6 +50,7 @@ vi.mock("@/lib/actions/vhp-inventory", () => actionMocks);
 import { DateInputID } from "@/components/ui/date-input-id";
 import {
   consumptionStatusMeta,
+  filterObsoleteAlertsForStore,
   formatMenuBreakdownSummary,
   groupMissingRecipeRows,
   monthStartPresetLabel,
@@ -951,5 +952,203 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
     const consText = textOf(tCons);
     expect(consText).toContain("Ditahan (Kode Lama)");
     expect(consText).toContain("Pratinjau");
+  });
+
+  it("mode fixedStore mengunci data OUT Kasir & COGS khusus ke departemen tersebut (memisahkan DBC dari d'Bar), otomatis menampilkan Bahan Kode Lama saat 0 kurang resep, dan menyembunyikan dropdown outlet tunggal", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [
+          {
+            sale_date: "2026-12-01",
+            dept_no: 3,
+            outlet_name: "d'Bar Karaoke & DBC",
+            art_no: 3101,
+            item_name: "DBC TEQUILA JOSE CUERVO BOTTLE",
+            subgroup_no: 45,
+            subgroup_name: "DBC SPIRIT",
+            qty_sold: 1,
+            qty_cancelled: 0,
+            sales_amount: 1_200_000,
+            is_complimentary_or_zero: false,
+            is_package_header: false,
+            is_open_item: false,
+            recipe_no_snapshot: 804006,
+            unit_cost_snapshot: 400_000,
+            total_cogs: 400_000,
+            cost_status: "costed",
+            target_store: "dbc",
+          },
+          {
+            sale_date: "2026-12-01",
+            dept_no: 3,
+            outlet_name: "d'Bar Karaoke & DBC",
+            art_no: 3201,
+            item_name: "PKG HEINEKEN PITCHER",
+            subgroup_no: 21,
+            subgroup_name: "BEER",
+            qty_sold: 2,
+            qty_cancelled: 0,
+            sales_amount: 500_000,
+            is_complimentary_or_zero: false,
+            is_package_header: false,
+            is_open_item: false,
+            recipe_no_snapshot: 801004,
+            unit_cost_snapshot: 100_000,
+            total_cogs: 200_000,
+            cost_status: "costed",
+            target_store: "bar",
+          },
+        ],
+        totals: { totalSales: 1_700_000, totalCogs: 600_000, costedCount: 2, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+      },
+    });
+    actionMocks.getVhpPosDailyConsumptionAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        rows: [
+          {
+            id: "cons-dbc-1",
+            sale_date: "2026-12-01",
+            period_month: "2026-12-01",
+            dept_no: 3,
+            outlet_name: "d'Bar Karaoke & DBC",
+            target_store: "dbc",
+            item_code: "2201020",
+            item_name: "Tequilla Jose Cuervo 750Ml",
+            unit: "Btl",
+            content_snapshot: 750,
+            qty_consumed: 1,
+            unit_cost_snapshot: 400_000,
+            total_cogs: 400_000,
+            menu_breakdown: [
+              { artNo: 3101, itemName: "DBC TEQUILA JOSE CUERVO BOTTLE", recipeNo: 804006, qtySold: 1, qtyConsumed: 1, cogs: 400_000 },
+            ],
+            posted_movement_id: null,
+            posted_status: "preview",
+          },
+        ],
+      },
+    });
+    actionMocks.getVhpInventoryAuditAlertsAction.mockResolvedValue({
+      ok: true,
+      data: {
+        schemaReady: true,
+        alerts: [
+          {
+            id: "obs-dbc-tequila",
+            audit_date: "2026-12-15",
+            period_month: "2026-12-01",
+            store: null,
+            category: "obsolete_recipe_ingredient",
+            severity: "warning",
+            item_code: "2201020",
+            item_name: "Tequilla Jose Cuervo 750Ml",
+            sheet_qty: 16.6,
+            vhp_qty: 0,
+            delta_qty: -16.6,
+            summary_text: "Tequila kode lama",
+            details: { unit: "Btl", outlets: ["d'Bar Karaoke & DBC"], target_stores: ["bar", "dbc"] },
+            vhp_synced_at: "2026-12-15T02:00:00Z",
+          },
+          {
+            id: "obs-bar-heineken",
+            audit_date: "2026-12-15",
+            period_month: "2026-12-01",
+            store: null,
+            category: "obsolete_recipe_ingredient",
+            severity: "warning",
+            item_code: "2201004",
+            item_name: "Beer Heineken Can 330Ml",
+            sheet_qty: 28,
+            vhp_qty: 0,
+            delta_qty: -28,
+            summary_text: "Heineken kode lama",
+            details: { unit: "Can", outlets: ["d'Bar Karaoke & DBC"], target_stores: ["bar"] },
+            vhp_synced_at: "2026-12-15T02:00:00Z",
+          },
+        ],
+      },
+    });
+
+    const render = () => {
+      stateRuntime.cursor = 0;
+      return OutCogsSection({ todayIso: "2026-12-15", canEdit: true, readOnly: false, fixedStore: "dbc" });
+    };
+
+    render();
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    // Kueri pemakaian bahan langsung membawa store: "dbc"
+    expect(actionMocks.getVhpPosDailyConsumptionAction).toHaveBeenCalledWith({
+      store: "dbc",
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-15",
+    });
+
+    const tree = render();
+    const txt = textOf(tree);
+    expect(txt).toContain("OUT Kasir & COGS · DBC");
+    // Hanya penjualan DBC (Rp 1.200.000), bukan gabungan d'Bar (Rp 1.700.000)
+    expect(txt).toContain("Rp 1.200.000");
+    expect(txt).not.toContain("Rp 1.700.000");
+    // Hanya 1 bahan kode lama milik DBC (Tequila), bukan Heineken milik d'Bar
+    expect(txt).toContain("Bahan Kode Lama (1)");
+    expect(txt).toContain("Tequilla Jose Cuervo 750Ml");
+    expect(txt).toContain("DBC TEQUILA JOSE CUERVO BOTTLE (1x)");
+    // Qty menampilkan khusus DBC (1 Btl), bukan 16,6 Btl gabungan semua outlet
+    expect(txt).toContain("1 Btl");
+    expect(txt).not.toContain("16,6 Btl");
+    expect(txt).not.toContain("Beer Heineken Can 330Ml");
+    // Outlet tunggal di dalam DBC -> dropdown Saring outlet tidak ditampilkan
+    expect(findElement(tree, (el) => el.type === "select" && el.props["aria-label"] === "Saring outlet")).toBeNull();
+    // Otomatis membuka tab Bahan Kode Lama saat Menu Belum Punya Resep = 0 dan Bahan Kode Lama > 0
+    const obsTabBtn = findElement(tree, (el) => el.type === "button" && textOf(el).includes("Bahan Kode Lama (1)"));
+    expect(obsTabBtn?.props["aria-pressed"]).toBe(true);
+
+    // Uji helper filterObsoleteAlertsForStore saat restrictToRangeHits=true (mode Pilih Tanggal)
+    const restricted = filterObsoleteAlertsForStore(
+      [
+        {
+          id: "a1",
+          audit_date: "2026-12-15",
+          period_month: "2026-12-01",
+          store: null,
+          category: "obsolete_recipe_ingredient",
+          severity: "warning",
+          item_code: "2201020",
+          item_name: "Tequila",
+          sheet_qty: 16.6,
+          vhp_qty: 0,
+          delta_qty: -16.6,
+          summary_text: "",
+          details: { target_stores: ["dbc"] },
+          vhp_synced_at: "",
+        },
+        {
+          id: "a2",
+          audit_date: "2026-12-15",
+          period_month: "2026-12-01",
+          store: null,
+          category: "obsolete_recipe_ingredient",
+          severity: "warning",
+          item_code: "2201010",
+          item_name: "Chivas",
+          sheet_qty: 7,
+          vhp_qty: 0,
+          delta_qty: -7,
+          summary_text: "",
+          details: { target_stores: ["dbc"] },
+          vhp_synced_at: "",
+        },
+      ],
+      "dbc",
+      new Set(["2201020"]),
+      true,
+    );
+    expect(restricted.map((a) => a.item_code)).toEqual(["2201020"]);
   });
 });

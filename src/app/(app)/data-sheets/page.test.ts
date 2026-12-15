@@ -1522,6 +1522,15 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       usage: [],
       months: ["2026-12-01"],
       activeMonth: "2026-12-01",
+      webMeta: {
+        schemaReady: true,
+        monthModes: { "2026-12-01": "web" as const },
+        monthUpdatedAt: {},
+        itemVersions: {},
+        lockedItems: {},
+        lockedPrices: {},
+        movementNotes: {},
+      },
     }));
 
     hookState.slots = [];
@@ -1581,5 +1590,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     });
     const menuItems = findElements(openTree, (el) => el.type === "button" && el.props.role === "menuitem");
     expect(menuItems).toHaveLength(4);
+    const [hkSectionEl] = findElements(closedTree, (el) => el.type === HkSection);
+    expect(hkSectionEl.props.allowReceivingSummary).toBe(true);
+    expect(hkSectionEl.props.allowOutCogs).toBe(true);
   });
 });

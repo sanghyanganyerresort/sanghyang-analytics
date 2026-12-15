@@ -170,6 +170,25 @@ export function supportsSemiFinishedSection(store: WebStockStore): boolean {
   return SEMI_FINISHED_FNB_STORES.has(store);
 }
 
+/** Departemen yang memiliki penjualan kasir POS dan pemotongan resep otomatis dari VHP. */
+export const POS_OUT_COGS_STORES: readonly WebStockStore[] = [
+  "kitchen",
+  "sg_food",
+  "sg_bev",
+  "bar",
+  "dbc",
+  "bistro",
+  "banquet",
+  "spa",
+];
+
+const POS_OUT_COGS_STORE_SET: ReadonlySet<WebStockStore> = new Set(POS_OUT_COGS_STORES);
+
+/** True bila departemen memiliki penjualan kasir POS sehingga tab OUT Kasir & COGS relevan ditampilkan di dalam departemennya. */
+export function supportsPosOutCogsTab(store: WebStockStore): boolean {
+  return POS_OUT_COGS_STORE_SET.has(store);
+}
+
 const OUTLET_WEB_STORES: ReadonlySet<WebStockStore> = new Set([
   "kitchen",
   "sg_food",

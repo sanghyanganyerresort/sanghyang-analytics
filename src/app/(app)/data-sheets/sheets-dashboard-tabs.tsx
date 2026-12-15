@@ -282,8 +282,8 @@ export function SheetsDashboardTabs({
   })();
 
   const secondaryTools = [
-    ...(allowReceivingSummary ? [{ id: "barang-masuk", label: "Barang Masuk" }] : []),
-    ...(allowOutCogs ? [{ id: "out-cogs", label: "OUT Kasir & COGS" }] : []),
+    ...(allowReceivingSummary ? [{ id: "barang-masuk", label: "Barang Masuk (Semua)" }] : []),
+    ...(allowOutCogs ? [{ id: "out-cogs", label: "OUT Kasir & COGS (Semua)" }] : []),
     ...(allowManualMenuCogs ? [{ id: "breakfast-banquet", label: "Breakfast FIT & Banquet" }] : []),
     ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
   ];
@@ -470,7 +470,7 @@ export function SheetsDashboardTabs({
                             setOverride({ base: baseTab, tab: tool.id });
                             setMoreToolsOpen(false);
                           }}
-                          aria-pressed={isActive}
+                          aria-current={isActive ? "page" : undefined}
                           className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-semibold transition ${
                             isActive
                               ? "bg-navy-800 font-bold text-white shadow-sm"
@@ -691,6 +691,9 @@ export function SheetsDashboardTabs({
             todayIso={todayIso}
             canEdit={canEdit}
             readOnly={readOnly}
+            allowReceivingSummary={allowReceivingSummary}
+            allowOutCogs={allowOutCogs}
+            autoPostOutEnabled={autoPostOutEnabled}
             engineering={store.id === "eng" ? engineering : undefined}
           />
         )
@@ -715,6 +718,9 @@ export function SheetsDashboardTabs({
           todayIso={todayIso}
           canEdit={canEdit}
           readOnly={readOnly}
+          allowReceivingSummary={allowReceivingSummary}
+          allowOutCogs={allowOutCogs}
+          autoPostOutEnabled={autoPostOutEnabled}
         />
       ) : null}
     </div>

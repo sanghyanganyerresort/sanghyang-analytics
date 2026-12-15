@@ -12,7 +12,7 @@ import {
 } from "@/lib/actions/vhp-inventory";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID } from "@/lib/format-date";
-import { isValidIsoDate, storeDisplayName } from "@/lib/sheets/hk-web-input";
+import { isValidIsoDate, storeDisplayName, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   VhpInventoryAuditAlertRow,
   VhpPosDailyAuditRow,
@@ -169,17 +169,37 @@ export function consumptionStatusMeta(
   }
 }
 
+/** Menyaring peringatan `obsolete_recipe_ingredient` khusus ke satu departemen target bila tab dibuka di dalam departemen. */
+export function filterObsoleteAlertsForStore(
+  alerts: readonly VhpInventoryAuditAlertRow[],
+  fixedStore: WebStockStore | undefined,
+  consumptionItemCodes: ReadonlySet<string>,
+  restrictToRangeHits = false,
+): VhpInventoryAuditAlertRow[] {
+  if (!fixedStore) return [...alerts];
+  return alerts.filter((a) => {
+    const hasConsumptionHit = Boolean(a.item_code && consumptionItemCodes.has(a.item_code));
+    if (restrictToRangeHits) return hasConsumptionHit;
+    if (hasConsumptionHit) return true;
+    const rawStores = Array.isArray(a.details?.target_stores) ? a.details.target_stores : [];
+    return rawStores.some((s) => String(s) === fixedStore);
+  });
+}
+
 /** Tab OUT Kasir & COGS: ringkasan penjualan kasir, modal bahan, daftar menu tanpa resep, bahan kode lama, dan OUT bahan VHP. */
 export function OutCogsSection({
   todayIso,
   canEdit = false,
   readOnly = false,
   autoPostOutEnabled,
+  fixedStore,
 }: {
   todayIso: string;
   canEdit?: boolean;
   readOnly?: boolean;
   autoPostOutEnabled?: boolean;
+  /** Jika diisi, mengunci seluruh angka, menu tanpa resep, bahan ditahan, dan OUT kasir khusus ke departemen ini. */
+  fixedStore?: WebStockStore;
 }) {
   const router = useRouter();
   const [preset, setPreset] = useState<RangePreset>("month");
@@ -187,6 +207,7 @@ export function OutCogsSection({
   const [outletFilter, setOutletFilter] = useState<string>("");
   const [search, setSearch] = useState<string>("");
   const [activeTable, setActiveTable] = useState<ActiveTable>("missing_recipe");
+  const [userPickedTable, setUserPickedTable] = useState<boolean>(false);
   const [reloadTick, setReloadTick] = useState<number>(0);
 
   const [schemaReady, setSchemaReady] = useState<boolean>(true);
@@ -221,7 +242,7 @@ export function OutCogsSection({
         const auditMonth = monthStartIso(dateTo);
         const [auditRes, consRes, obsoleteRes, prevObsoleteRes] = await Promise.all([
           getVhpPosDailyAuditAction({ dateFrom, dateTo }),
-          getVhpPosDailyConsumptionAction({ dateFrom, dateTo }),
+          getVhpPosDailyConsumptionAction(fixedStore ? { store: fixedStore, dateFrom, dateTo } : { dateFrom, dateTo }),
           getVhpInventoryAuditAlertsAction({ periodMonth: auditMonth, category: "obsolete_recipe_ingredient" }).catch(
             () => ({ ok: false as const, error: "" }),
           ),
@@ -273,34 +294,44 @@ export function OutCogsSection({
     return () => {
       active = false;
     };
-  }, [dateFrom, dateTo, reloadTick]);
+  }, [dateFrom, dateTo, fixedStore, reloadTick]);
+
+  const storeAuditRows = useMemo(() => {
+    if (!fixedStore) return auditRows;
+    return auditRows.filter((r) => r.target_store === fixedStore);
+  }, [auditRows, fixedStore]);
+
+  const storeConsumptionRows = useMemo(() => {
+    if (!fixedStore) return consumptionRows;
+    return consumptionRows.filter((c) => c.target_store === fixedStore);
+  }, [consumptionRows, fixedStore]);
 
   const outletOptions = useMemo(() => {
     const map = new Map<number, string>();
-    for (const r of auditRows) {
+    for (const r of storeAuditRows) {
       if (!map.has(r.dept_no)) map.set(r.dept_no, r.outlet_name);
     }
-    for (const c of consumptionRows) {
+    for (const c of storeConsumptionRows) {
       if (!map.has(c.dept_no)) map.set(c.dept_no, c.outlet_name);
     }
     return [...map.entries()]
       .sort(([a], [b]) => a - b)
       .map(([deptNo, outletName]) => ({ deptNo, outletName }));
-  }, [auditRows, consumptionRows]);
+  }, [storeAuditRows, storeConsumptionRows]);
 
   const effectiveOutletFilter =
     outletFilter && outletOptions.some((o) => String(o.deptNo) === outletFilter) ? outletFilter : "";
   const selectedDeptNo = effectiveOutletFilter ? Number(effectiveOutletFilter) : null;
 
   const outletAuditRows = useMemo(() => {
-    if (selectedDeptNo === null || !Number.isFinite(selectedDeptNo)) return auditRows;
-    return auditRows.filter((r) => r.dept_no === selectedDeptNo);
-  }, [auditRows, selectedDeptNo]);
+    if (selectedDeptNo === null || !Number.isFinite(selectedDeptNo)) return storeAuditRows;
+    return storeAuditRows.filter((r) => r.dept_no === selectedDeptNo);
+  }, [storeAuditRows, selectedDeptNo]);
 
   const outletConsumptionRows = useMemo(() => {
-    if (selectedDeptNo === null || !Number.isFinite(selectedDeptNo)) return consumptionRows;
-    return consumptionRows.filter((c) => c.dept_no === selectedDeptNo);
-  }, [consumptionRows, selectedDeptNo]);
+    if (selectedDeptNo === null || !Number.isFinite(selectedDeptNo)) return storeConsumptionRows;
+    return storeConsumptionRows.filter((c) => c.dept_no === selectedDeptNo);
+  }, [storeConsumptionRows, selectedDeptNo]);
 
   const selectedOutletName = useMemo(() => {
     if (selectedDeptNo === null || !Number.isFinite(selectedDeptNo)) return null;
@@ -400,29 +431,59 @@ export function OutCogsSection({
     });
   }, [missingMenuGroups, queryTerms]);
 
+  const storeQtyByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of outletConsumptionRows) {
+      map.set(c.item_code, (map.get(c.item_code) ?? 0) + Number(c.qty_consumed ?? 0));
+    }
+    return map;
+  }, [outletConsumptionRows]);
+
+  const storeConsumptionCodeSet = useMemo(() => new Set(storeQtyByCode.keys()), [storeQtyByCode]);
+
+  const storeObsoleteAlerts = useMemo(
+    () =>
+      filterObsoleteAlertsForStore(
+        obsoleteAlerts,
+        fixedStore,
+        storeConsumptionCodeSet,
+        Boolean(fixedStore && preset !== "month"),
+      ),
+    [obsoleteAlerts, fixedStore, storeConsumptionCodeSet, preset],
+  );
+
   const menusForObsoleteAlert = (alert: VhpInventoryAuditAlertRow): PosMenuConsumptionPart[] => {
     const rangeMenus = alert.item_code ? menusByItemCode.get(alert.item_code) ?? [] : [];
     if (rangeMenus.length > 0) return rangeMenus;
-    if (selectedDeptNo === null) {
+    if (!fixedStore && selectedDeptNo === null) {
       return extractAlertMenus(alert);
     }
     return [];
   };
 
   const filteredObsoleteAlerts = useMemo(() => {
-    return obsoleteAlerts.filter((a) => {
+    return storeObsoleteAlerts.filter((a) => {
       const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
       if (selectedOutletName && !outlets.some((o) => o.toLowerCase() === selectedOutletName.toLowerCase())) {
         return false;
       }
       if (queryTerms.length === 0) return true;
       const rangeMenus = a.item_code ? menusByItemCode.get(a.item_code) ?? [] : [];
-      const menus = rangeMenus.length > 0 ? rangeMenus : selectedDeptNo === null ? extractAlertMenus(a) : [];
+      const menus = rangeMenus.length > 0 ? rangeMenus : !fixedStore && selectedDeptNo === null ? extractAlertMenus(a) : [];
       const menusText = menus.map((m) => m.itemName).join(" ");
       const hay = `${a.item_code ?? ""} ${a.item_name ?? ""} ${outlets.join(" ")} ${menusText}`.toLowerCase();
       return queryTerms.every((t) => hay.includes(t));
     });
-  }, [obsoleteAlerts, selectedOutletName, selectedDeptNo, queryTerms, menusByItemCode]);
+  }, [storeObsoleteAlerts, selectedOutletName, selectedDeptNo, fixedStore, queryTerms, menusByItemCode]);
+
+  const effectiveActiveTable: ActiveTable =
+    fixedStore && !userPickedTable && loadedOnce
+      ? missingMenuGroups.length > 0
+        ? "missing_recipe"
+        : storeObsoleteAlerts.length > 0
+          ? "obsolete_ingredients"
+          : "consumption"
+      : activeTable;
 
   const filteredConsumptionRows = useMemo(() => {
     if (queryTerms.length === 0) return outletConsumptionRows;
@@ -465,9 +526,13 @@ export function OutCogsSection({
               <Utensils className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-slate-900">OUT Kasir &amp; COGS</h2>
+              <h2 className="text-xl font-bold text-slate-900">
+                {fixedStore ? `OUT Kasir & COGS · ${storeDisplayName(fixedStore)}` : "OUT Kasir & COGS"}
+              </h2>
               <p className="text-sm text-slate-600">
-                {`Ringkasan penjualan kasir, modal bahan, daftar menu tanpa resep, dan perkiraan bahan keluar dari VHP (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
+                {fixedStore
+                  ? `Penjualan kasir, modal bahan, menu belum punya resep, dan bahan keluar yang ditahan khusus ${storeDisplayName(fixedStore)} (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`
+                  : `Ringkasan penjualan kasir, modal bahan, daftar menu tanpa resep, dan perkiraan bahan keluar dari VHP (${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}).`}
               </p>
             </div>
           </div>
@@ -526,19 +591,21 @@ export function OutCogsSection({
             />
           )}
 
-          <select
-            value={effectiveOutletFilter}
-            onChange={(e) => setOutletFilter(e.target.value)}
-            aria-label="Saring outlet"
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 focus:border-navy-800 focus:outline-none"
-          >
-            <option value="">Semua Outlet</option>
-            {outletOptions.map((o) => (
-              <option key={o.deptNo} value={String(o.deptNo)}>
-                {o.outletName}
-              </option>
-            ))}
-          </select>
+          {(!fixedStore || outletOptions.length > 1) && (
+            <select
+              value={effectiveOutletFilter}
+              onChange={(e) => setOutletFilter(e.target.value)}
+              aria-label="Saring outlet"
+              className="min-h-11 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 focus:border-navy-800 focus:outline-none"
+            >
+              <option value="">Semua Outlet</option>
+              {outletOptions.map((o) => (
+                <option key={o.deptNo} value={String(o.deptNo)}>
+                  {o.outletName}
+                </option>
+              ))}
+            </select>
+          )}
 
           <div className="relative min-w-[220px] flex-1">
             <Search
@@ -653,14 +720,14 @@ export function OutCogsSection({
         </div>
       )}
 
-      {obsoleteAlerts.length > 0 && (
+      {storeObsoleteAlerts.length > 0 && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50/80 p-4 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
               <div>
                 <h3 className="text-base font-bold text-amber-950">
-                  {`Bahan Resep Pakai Kode Lama / Stok 0 di VHP (${obsoleteAlerts.length} bahan)`}
+                  {`Bahan Resep Pakai Kode Lama / Stok 0 di VHP (${storeObsoleteAlerts.length} bahan)`}
                 </h3>
                 <p className="mt-0.5 text-sm text-amber-900">
                   {isAutoPostActive
@@ -701,6 +768,9 @@ export function OutCogsSection({
                       const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
                       const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
                       const menuSummary = formatMenuBreakdownSummary(menusForObsoleteAlert(a));
+                      const displayQty = fixedStore
+                        ? (a.item_code ? (storeQtyByCode.get(a.item_code) ?? 0) : 0)
+                        : a.sheet_qty;
                       return (
                         <tr key={a.id} className="divide-x divide-slate-100">
                           <td className="whitespace-nowrap px-3 py-2 font-bold tabular-nums text-slate-900">
@@ -714,7 +784,7 @@ export function OutCogsSection({
                             {menuSummary.shortText}
                           </td>
                           <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums text-amber-900">
-                            {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
+                            {displayQty !== null ? `${fmtQty(displayQty)}${unit ? ` ${unit}` : ""}` : "-"}
                           </td>
                         </tr>
                       );
@@ -732,10 +802,13 @@ export function OutCogsSection({
         <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
           <button
             type="button"
-            onClick={() => setActiveTable("missing_recipe")}
-            aria-pressed={activeTable === "missing_recipe"}
+            onClick={() => {
+              setUserPickedTable(true);
+              setActiveTable("missing_recipe");
+            }}
+            aria-pressed={effectiveActiveTable === "missing_recipe"}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
-              activeTable === "missing_recipe" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+              effectiveActiveTable === "missing_recipe" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
             }`}
           >
             <ChefHat className="h-4 w-4" aria-hidden="true" />
@@ -743,10 +816,13 @@ export function OutCogsSection({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTable("obsolete_ingredients")}
-            aria-pressed={activeTable === "obsolete_ingredients"}
+            onClick={() => {
+              setUserPickedTable(true);
+              setActiveTable("obsolete_ingredients");
+            }}
+            aria-pressed={effectiveActiveTable === "obsolete_ingredients"}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
-              activeTable === "obsolete_ingredients"
+              effectiveActiveTable === "obsolete_ingredients"
                 ? "bg-navy-800 text-white shadow-sm"
                 : "text-slate-600 hover:text-slate-900"
             }`}
@@ -756,10 +832,13 @@ export function OutCogsSection({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTable("consumption")}
-            aria-pressed={activeTable === "consumption"}
+            onClick={() => {
+              setUserPickedTable(true);
+              setActiveTable("consumption");
+            }}
+            aria-pressed={effectiveActiveTable === "consumption"}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
-              activeTable === "consumption" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+              effectiveActiveTable === "consumption" ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
             }`}
           >
             <ClipboardList className="h-4 w-4" aria-hidden="true" />
@@ -783,7 +862,7 @@ export function OutCogsSection({
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm font-medium text-slate-500">
           Memuat data OUT Kasir &amp; COGS...
         </div>
-      ) : activeTable === "missing_recipe" ? (
+      ) : effectiveActiveTable === "missing_recipe" ? (
         <div className="space-y-3">
           {filteredMissingGroups.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
@@ -844,7 +923,7 @@ export function OutCogsSection({
             </div>
           )}
         </div>
-      ) : activeTable === "obsolete_ingredients" ? (
+      ) : effectiveActiveTable === "obsolete_ingredients" ? (
         filteredObsoleteAlerts.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
             Tidak ada bahan resep berkode lama (stok 0 di VHP) pada bulan dan saringan ini.
@@ -868,6 +947,9 @@ export function OutCogsSection({
                     const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
                     const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
                     const menuSummary = formatMenuBreakdownSummary(menusForObsoleteAlert(a));
+                    const displayQty = fixedStore
+                      ? (a.item_code ? (storeQtyByCode.get(a.item_code) ?? 0) : 0)
+                      : a.sheet_qty;
                     return (
                       <tr
                         key={a.id}
@@ -884,7 +966,7 @@ export function OutCogsSection({
                           {menuSummary.shortText}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums text-amber-900">
-                          {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
+                          {displayQty !== null ? `${fmtQty(displayQty)}${unit ? ` ${unit}` : ""}` : "-"}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 text-center">
                           <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">

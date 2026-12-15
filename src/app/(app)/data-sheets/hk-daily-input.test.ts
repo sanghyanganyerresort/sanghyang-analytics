@@ -103,6 +103,38 @@ const vhpInvActions = vi.hoisted(() => ({
     ok: true,
     message: "Transfer manual berhasil dicocokkan dengan data Transfer VHP.",
   })),
+  getReceivingHistorySummaryAction: vi.fn(async () => ({
+    ok: true,
+    data: {
+      schemaReady: true,
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-15",
+      allowedStores: ["dbc"],
+      counts: { vhpInCount: 0, manualInCount: 0, transferCount: 0 },
+      receivings: [],
+      transfers: [],
+    },
+  })),
+  getVhpPosDailyAuditAction: vi.fn(async () => ({
+    ok: true,
+    data: {
+      schemaReady: true,
+      rows: [],
+      totals: { totalSales: 0, totalCogs: 0, costedCount: 0, missingRecipeCount: 0, packageHeaderCount: 0, openItemCount: 0 },
+    },
+  })),
+  getVhpPosDailyConsumptionAction: vi.fn(async () => ({
+    ok: true,
+    data: { schemaReady: true, rows: [] },
+  })),
+  getVhpInventoryAuditAlertsAction: vi.fn(async () => ({
+    ok: true,
+    data: { schemaReady: true, periodMonth: "2026-12-01", alerts: [] },
+  })),
+  recalculateVhpPosAuditAction: vi.fn(async () => ({
+    ok: true,
+    message: "ok",
+  })),
 }));
 
 vi.mock("@/lib/actions/vhp-inventory", () => vhpInvActions);
@@ -143,6 +175,24 @@ function findElement(
     return findElement(el.props.children as ReactNode, predicate);
   }
   return null;
+}
+
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  out: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, out);
+    return out;
+  }
+  if (isValidElement(node)) {
+    const el = node as ReactElement<Record<string, unknown>>;
+    if (predicate(el)) out.push(el);
+    findElements(el.props.children as ReactNode, predicate, out);
+  }
+  return out;
 }
 
 /** Sel OUT kini tombol seperti IN: klik membuka popup "out" berisi isian OUT manual. */
@@ -2568,5 +2618,57 @@ describe("HkDailyInput", () => {
     expect(autoNoteEl).not.toBeNull();
     expect(textOf(autoNoteEl)).toContain("oleh Fadli");
     expect(textOf(autoNoteEl)).toContain("19.59 WIB");
+  });
+
+  it("HkSection menempatkan tab Barang Masuk dan OUT Kasir & COGS sejajar di samping Input Harian untuk departemen POS dan menyembunyikan OUT Kasir di departemen non-POS / akun tanpa izin", () => {
+    const baseProps = {
+      items: [],
+      movements: [],
+      transfers: [],
+      usage: [],
+      syncedAt: null,
+      months: ["2026-12-01"],
+      activeMonth: "2026-12-01",
+      enableWebInput: true,
+      webMeta: {
+        schemaReady: true,
+        monthModes: { "2026-12-01": "web" as const },
+        monthUpdatedAt: {},
+        itemVersions: {},
+        movementNotes: {},
+      },
+      todayIso: "2026-12-15",
+      canEdit: true,
+      readOnly: false,
+      allowReceivingSummary: true,
+      allowOutCogs: true,
+    };
+
+    // 1. Departemen POS (DBC) dengan allowOutCogs=true -> Input Harian, Barang Masuk, OUT Kasir & COGS, Ringkasan, Mutasi Stok, Stok Terakhir
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const dbcTree = HkSection({ ...baseProps, store: "dbc", tab: "dbc", short: "DBC", title: "Dragon Beach Club (DBC)" });
+    const dbcViewBtns = findElements(dbcTree, (el) => el.type === "button" && el.props["aria-pressed"] !== undefined)
+      .map((b) => textOf(b).trim())
+      .filter((t) => ["Input Harian", "Barang Masuk", "OUT Kasir & COGS", "Ringkasan", "Mutasi Stok", "Stok Terakhir"].includes(t));
+    expect(dbcViewBtns).toEqual(["Input Harian", "Barang Masuk", "OUT Kasir & COGS", "Ringkasan", "Mutasi Stok", "Stok Terakhir"]);
+
+    // 2. Departemen non-POS (General Store / Main) -> ada Barang Masuk, TANPA OUT Kasir & COGS
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const mainTree = HkSection({ ...baseProps, store: "main", tab: "main", short: "Main Store", title: "General Store (Main)" });
+    const mainViewBtns = findElements(mainTree, (el) => el.type === "button" && el.props["aria-pressed"] !== undefined)
+      .map((b) => textOf(b).trim())
+      .filter((t) => ["Input Harian", "Barang Masuk", "OUT Kasir & COGS", "Ringkasan", "Mutasi Stok", "Stok Terakhir"].includes(t));
+    expect(mainViewBtns).toEqual(["Input Harian", "Barang Masuk", "Ringkasan", "Mutasi Stok", "Stok Terakhir"]);
+
+    // 3. Departemen POS (DBC) tapi akun tanpa izin COGS (allowOutCogs=false) -> ada Barang Masuk, TANPA OUT Kasir & COGS
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const staffDbcTree = HkSection({ ...baseProps, store: "dbc", tab: "dbc", short: "DBC", title: "DBC", allowOutCogs: false });
+    const staffDbcBtns = findElements(staffDbcTree, (el) => el.type === "button" && el.props["aria-pressed"] !== undefined)
+      .map((b) => textOf(b).trim())
+      .filter((t) => ["Input Harian", "Barang Masuk", "OUT Kasir & COGS", "Ringkasan", "Mutasi Stok", "Stok Terakhir"].includes(t));
+    expect(staffDbcBtns).toEqual(["Input Harian", "Barang Masuk", "Ringkasan", "Mutasi Stok", "Stok Terakhir"]);
   });
 });
