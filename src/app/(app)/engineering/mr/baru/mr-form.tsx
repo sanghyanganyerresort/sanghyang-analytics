@@ -73,18 +73,19 @@ export function DeptMrForm({
   const [vhpLoading, setVhpLoading] = useState(false);
   const [vhpNote, setVhpNote] = useState<string | null>(null);
 
+  const trimmedVhpQuery = vhpQuery.trim();
+  const vhpTooShort = trimmedVhpQuery.length < 2;
+  const shownVhpLoading = !vhpTooShort && vhpLoading;
+  const shownVhpResults = vhpTooShort ? [] : vhpResults;
+  const shownVhpNote = vhpTooShort ? "Ketik minimal 2 huruf nama atau kode barang VHP." : vhpNote;
+
   useEffect(() => {
-    if (pickerLineKey === null || !canSearchVhpMaster) return;
-    const trimmed = vhpQuery.trim();
-    if (trimmed.length < 2) {
-      setVhpResults([]);
-      setVhpNote("Ketik minimal 2 huruf nama atau kode barang VHP.");
-      return;
-    }
+    if (pickerLineKey === null || !canSearchVhpMaster || vhpTooShort) return;
     let active = true;
-    setVhpLoading(true);
     const timer = setTimeout(() => {
-      void searchVhpMasterItemsAction({ query: trimmed, limit: 12 }).then((res) => {
+      if (!active) return;
+      setVhpLoading(true);
+      void searchVhpMasterItemsAction({ query: trimmedVhpQuery, limit: 12 }).then((res) => {
         if (!active) return;
         setVhpLoading(false);
         if (!res.ok) {
@@ -105,7 +106,7 @@ export function DeptMrForm({
       active = false;
       clearTimeout(timer);
     };
-  }, [pickerLineKey, vhpQuery, canSearchVhpMaster]);
+  }, [pickerLineKey, trimmedVhpQuery, vhpTooShort, canSearchVhpMaster]);
 
   const updateLine = (key: number, patch: Partial<DraftLine>) => {
     setLines((all) => all.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -379,11 +380,11 @@ export function DeptMrForm({
                       className={cn(INPUT, "min-h-10 pl-9 text-sm")}
                     />
                   </label>
-                  {vhpLoading && <p className="mt-2 text-xs text-navy-500">Mencari di Master Barang VHP...</p>}
-                  {!vhpLoading && vhpNote && <p className="mt-2 text-xs text-navy-500">{vhpNote}</p>}
-                  {!vhpLoading && vhpResults.length > 0 && (
+                  {shownVhpLoading && <p className="mt-2 text-xs text-navy-500">Mencari di Master Barang VHP...</p>}
+                  {!shownVhpLoading && shownVhpNote && <p className="mt-2 text-xs text-navy-500">{shownVhpNote}</p>}
+                  {!shownVhpLoading && shownVhpResults.length > 0 && (
                     <ul className="mt-2 max-h-52 divide-y divide-cream-200 overflow-y-auto rounded-lg border border-cream-200 bg-white">
-                      {vhpResults.map((item) => (
+                      {shownVhpResults.map((item) => (
                         <li key={item.item_code}>
                           <button
                             type="button"

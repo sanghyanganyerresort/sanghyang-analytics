@@ -321,7 +321,7 @@ export function SheetsDashboardTabs({
               <Link
                 href={NEW_WORK_ORDER_HREF}
                 data-request-wo
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-3.5 py-1.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-3.5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
               >
                 <Plus className="h-4 w-4" aria-hidden />
                 Buat WO
@@ -330,7 +330,7 @@ export function SheetsDashboardTabs({
             <Link
               href={MY_WORK_ORDERS_HREF}
               data-wo-history
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-white px-3.5 py-1.5 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-white px-3.5 py-2 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
             >
               <History className="h-4 w-4" aria-hidden />
               Riwayat WO
@@ -345,7 +345,7 @@ export function SheetsDashboardTabs({
                 <Link
                   href={NEW_MATERIAL_REQUEST_HREF}
                   data-request-mr
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-navy-800 bg-navy-800 px-3.5 py-1.5 text-sm font-bold text-white shadow-sm transition hover:bg-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border-2 border-navy-800 bg-navy-800 px-3.5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
                 >
                   <Plus className="h-4 w-4" aria-hidden />
                   Buat MR
@@ -354,7 +354,7 @@ export function SheetsDashboardTabs({
               <Link
                 href={MY_MATERIAL_REQUESTS_HREF}
                 data-mr-history
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-slate-400 bg-white px-3.5 py-1.5 text-sm font-bold text-slate-800 shadow-sm transition hover:border-navy-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border-2 border-slate-400 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 shadow-sm transition hover:border-navy-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
               >
                 <ClipboardList className="h-4 w-4" aria-hidden />
                 Riwayat MR
@@ -369,7 +369,7 @@ export function SheetsDashboardTabs({
             <Link
               href={PANTAUAN_HARIAN_PATH}
               data-daily-monitor
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-navy-800 bg-navy-800 px-3.5 py-1.5 text-sm font-bold text-white shadow-sm transition hover:bg-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border-2 border-navy-800 bg-navy-800 px-3.5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
             >
               <LayoutDashboard className="h-4 w-4" aria-hidden />
               Pantauan Harian
@@ -378,7 +378,7 @@ export function SheetsDashboardTabs({
             <Link
               href={PANTAUAN_HARIAN_PATH}
               data-daily-monitor
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:border-navy-800 hover:text-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:border-navy-800 hover:text-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
             >
               <Eye className="h-4 w-4" aria-hidden />
               Pantauan GM

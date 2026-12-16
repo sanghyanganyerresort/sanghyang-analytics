@@ -1203,33 +1203,38 @@ async function queryRecentMaterialRequests(
     "id, job_id, number, mr_date, requested_by, department, department_other, status, created_by, created_at";
   const legacySelect = "id, job_id, number, mr_date, requested_by, status, created_by, created_at";
 
-  let res = await supabase
+  const fullRes = await supabase
     .from("eng_material_requests")
     .select(fullSelect)
     .eq("property_id", propertyId)
     .order("created_at", { ascending: false })
     .limit(MAX_RECENT_MRS);
 
-  if (res.error && isMissingColumnError(res.error)) {
+  let data: unknown[] | null = fullRes.data as unknown[] | null;
+  let error = fullRes.error;
+
+  if (error && isMissingColumnError(error)) {
     // ZERO-FALLBACK: migrasi 0132 (kolom department & department_other pada eng_material_requests)
     // mungkin belum terpasang di lingkungan target; baca kolom dasar 0098 secara eksplisit.
-    res = await supabase
+    const legacyRes = await supabase
       .from("eng_material_requests")
       .select(legacySelect)
       .eq("property_id", propertyId)
       .order("created_at", { ascending: false })
       .limit(MAX_RECENT_MRS);
+    data = legacyRes.data as unknown[] | null;
+    error = legacyRes.error;
   }
 
-  if (res.error) {
-    if (isMissingRelationError(res.error)) {
+  if (error) {
+    if (isMissingRelationError(error)) {
       // ZERO-FALLBACK: tabel eng_material_requests belum ada di lingkungan lama; kembalikan kosong.
       return [];
     }
-    throw new Error(`Daftar Material Request gagal dibaca: ${res.error.message}`);
+    throw new Error(`Daftar Material Request gagal dibaca: ${error.message}`);
   }
 
-  return (res.data ?? []) as unknown as RawMrRow[];
+  return (data ?? []) as RawMrRow[];
 }
 
 async function queryNegativeStockRows(
