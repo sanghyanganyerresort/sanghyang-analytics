@@ -33,7 +33,7 @@ export function LoginForm() {
       <form action={formAction} className="mt-8 space-y-7">
         <div>
           <label className={styles.label} htmlFor="username">
-            User
+            Username
           </label>
           <div className="relative mt-1">
             <input
@@ -89,9 +89,11 @@ export function LoginForm() {
 
         <button type="submit" disabled={pending || exiting} className={styles.submit}>
           {exiting
-            ? destination === "/data-sheets"
-              ? "Membuka Stok & Sheets…"
-              : "Membuka dashboard…"
+            ? destination === "/pantauan-harian"
+              ? "Membuka Pantauan Harian…"
+              : destination === "/data-sheets"
+                ? "Membuka Daily Inventory…"
+                : "Membuka dashboard…"
             : pending
               ? "Memproses…"
               : "Masuk"}

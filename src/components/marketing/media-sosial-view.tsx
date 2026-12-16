@@ -44,6 +44,60 @@ import { SnUnderlineTabs } from "./sn-underline-tabs";
 
 export type MediaSosialSubTab = "akun" | "kompetitor";
 
+const NOOP_ASYNC = async () => {};
+const NOOP_EXT_SYNC: UseSocialExtensionSyncResult = {
+  checking: false,
+  extensionInstalled: false,
+  extensionVersion: null,
+  requiredVersion: null,
+  needsUpdate: false,
+  assetsMissing: false,
+  isIncognito: false,
+  incognitoWarning: null,
+  state: null,
+  savingBatch: false,
+  savedPostsTotal: 0,
+  savedCommentsTotal: 0,
+  error: null,
+  refreshDetection: async () => false,
+  startSync: NOOP_ASYNC,
+  resumeSync: NOOP_ASYNC,
+  skipTarget: NOOP_ASYNC,
+  focusPausedTab: NOOP_ASYNC,
+  cancelSync: NOOP_ASYNC,
+  flushPending: NOOP_ASYNC,
+};
+
+function SocialExtensionSyncBridge({
+  onSynced,
+  onChange,
+}: {
+  onSynced: () => void;
+  onChange: (sync: UseSocialExtensionSyncResult) => void;
+}) {
+  const sync = useSocialExtensionSync(onSynced);
+  useEffect(() => {
+    onChange(sync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    onChange,
+    sync.checking,
+    sync.extensionInstalled,
+    sync.extensionVersion,
+    sync.requiredVersion,
+    sync.needsUpdate,
+    sync.assetsMissing,
+    sync.isIncognito,
+    sync.incognitoWarning,
+    sync.state,
+    sync.savingBatch,
+    sync.savedPostsTotal,
+    sync.savedCommentsTotal,
+    sync.error,
+  ]);
+  return null;
+}
+
 const MEDIA_SUB_TABS: readonly { key: MediaSosialSubTab; label: string }[] = [
   { key: "akun", label: "Akun Sanghyang" },
   { key: "kompetitor", label: "Kompetitor" },
@@ -116,8 +170,8 @@ function PlatformSummaryPanel({
   const metrics = [
     { key: "followers", label: "Pengikut", value: numOrDash(stats.followers) },
     { key: "posts", label: "Postingan", value: numOrDash(stats.posts) },
-    { key: "views", label: "Views", value: numOrDash(stats.views?.total) },
-    { key: "likes", label: "Likes", value: numOrDash(stats.likes?.total) },
+    { key: "views", label: "Tayangan", value: numOrDash(stats.views?.total) },
+    { key: "likes", label: "Suka", value: numOrDash(stats.likes?.total) },
   ];
 
   const hasAccount = stats.accounts > 0;
@@ -332,7 +386,7 @@ export function SocialPostGridCard({
           <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(post.metrics?.comments)}</dd>
         </div>
         <div>
-          <dt className="text-[11px] font-semibold text-navy-600">Views</dt>
+          <dt className="text-[11px] font-semibold text-navy-600">Tayangan</dt>
           <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(post.metrics?.views)}</dd>
         </div>
       </dl>
@@ -354,7 +408,7 @@ export function SocialPostGridCard({
         </dl>
         {typeof post.audit.engagementRatePercent === "number" && (
           <p className="text-[11px] tabular-nums text-navy-600">
-            Interaksi {post.audit.engagementRatePercent.toLocaleString("id-ID")}% dari views
+            Interaksi {post.audit.engagementRatePercent.toLocaleString("id-ID")}% dari tayangan
           </p>
         )}
         {(post.audit.recommendedRevisionHeadline || post.audit.actionDirective) && (
@@ -434,7 +488,8 @@ export function MediaSosialView({
     setReloadTick((t) => t + 1);
     router.refresh?.();
   }, [router]);
-  const extSync = useSocialExtensionSync(reloadPosts);
+  const [liveExtSync, setLiveExtSync] = useState<UseSocialExtensionSyncResult>(NOOP_EXT_SYNC);
+  const extSync = readOnly ? NOOP_EXT_SYNC : liveExtSync;
 
   // Menyegarkan Media Sosial otomatis saat "Perbarui Semua Data" selesai.
   useEffect(() => {
@@ -589,6 +644,7 @@ export function MediaSosialView({
 
   return (
     <div className="min-w-0 space-y-4">
+      {!readOnly && <SocialExtensionSyncBridge onSynced={reloadPosts} onChange={setLiveExtSync} />}
       <SkeuoCard className="min-w-0 space-y-5 p-4 sm:p-5">
         <header className="min-w-0 space-y-3">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-navy-500">
@@ -671,7 +727,7 @@ export function MediaSosialView({
             <div className="space-y-2.5 border-b border-cream-200 pb-4">
               <p role="note" className="text-xs leading-relaxed text-navy-600">
                 {latestDay ? `Postingan akun Instagram & TikTok resmi terakhir tercatat ${fmtDateShort(latestDay)}` : "Postingan akun resmi belum terbaca"}
-                {" "}(postingan akun induk masuk ke unit bisnis yang disebut di keterangannya). Suka dan komentar Instagram dibaca dari Meta untuk akun yang tersambung; views, shares, dan TikTok dibaca dari Ekstensi Chrome.
+                {" "}(postingan akun induk masuk ke unit bisnis yang disebut di keterangannya). Suka dan komentar Instagram dibaca dari Meta untuk akun yang tersambung; tayangan, bagikan, dan TikTok dibaca dari Ekstensi Chrome.
               </p>
               {!readOnly && <SnExtensionPanel sync={extSync} compact outletKey={activeOutlet} outletLabel={outletLabel} />}
             </div>
@@ -761,8 +817,8 @@ export function MediaSosialView({
                       ·
                     </span>
                     <span className="tabular-nums">
-                      <span className="font-semibold text-navy-900">Views terpantau:</span>{" "}
-                      {stats.views ? `${fmtInt(stats.views.total)} views` : "Belum ada data"}
+                      <span className="font-semibold text-navy-900">Tayangan terpantau:</span>{" "}
+                      {stats.views ? `${fmtInt(stats.views.total)} tayangan` : "Belum ada data"}
                     </span>
                   </div>
                 </div>

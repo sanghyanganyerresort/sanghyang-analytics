@@ -396,8 +396,15 @@ export function ManualMenuCogsSection({
                       Potongan stok yang tersimpan masih memakai{" "}
                       <strong className="tabular-nums">{fmtQty(selectedItem.savedQtySoldSnapshot)} porsi</strong>,
                       sedangkan penjualan kasir VHP kini{" "}
-                      <strong className="tabular-nums">{fmtQty(selectedItem.qtySold)} porsi</strong>. Klik{" "}
-                      <strong>Simpan &amp; Potong Stok</strong> agar potongan stok diperbarui sesuai penjualan terbaru.
+                      <strong className="tabular-nums">{fmtQty(selectedItem.qtySold)} porsi</strong>.{" "}
+                      {readOnly ? (
+                        "Potongan stok perlu diperbarui oleh tim sesuai penjualan terbaru."
+                      ) : (
+                        <>
+                          Klik <strong>Simpan &amp; Potong Stok</strong> agar potongan stok diperbarui sesuai penjualan
+                          terbaru.
+                        </>
+                      )}
                     </p>
                   </div>
                 )}
@@ -472,7 +479,9 @@ export function ManualMenuCogsSection({
                     {draftLines.length === 0 ? (
                       <tr>
                         <td colSpan={readOnly ? 4 : 5} className="px-4 py-8 text-center text-sm text-slate-500">
-                          Belum ada bahan dipilih. Cari bahan VHP di kolom pencarian di atas untuk menambahkan.
+                          {readOnly
+                            ? "Belum ada rincian bahan yang dicatat untuk menu ini."
+                            : "Belum ada bahan dipilih. Cari bahan VHP di kolom pencarian di atas untuk menambahkan."}
                         </td>
                       </tr>
                     ) : (
@@ -490,41 +499,51 @@ export function ManualMenuCogsSection({
                               </span>
                             </td>
                             <td className="px-3 py-2">
-                              <select
-                                value={ln.targetStore}
-                                disabled={readOnly}
-                                onChange={(e) =>
-                                  setDraftLines((prev) =>
-                                    prev.map((p) =>
-                                      p.uid === ln.uid ? { ...p, targetStore: e.target.value as WebStockStore } : p,
-                                    ),
-                                  )
-                                }
-                                className="min-h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900"
-                              >
-                                {usableStores.map((st) => (
-                                  <option key={st} value={st}>
-                                    {storeDisplayName(st)}
-                                  </option>
-                                ))}
-                              </select>
+                              {readOnly ? (
+                                <span className="text-sm font-medium text-slate-800">
+                                  {storeDisplayName(ln.targetStore)}
+                                </span>
+                              ) : (
+                                <select
+                                  value={ln.targetStore}
+                                  onChange={(e) =>
+                                    setDraftLines((prev) =>
+                                      prev.map((p) =>
+                                        p.uid === ln.uid ? { ...p, targetStore: e.target.value as WebStockStore } : p,
+                                      ),
+                                    )
+                                  }
+                                  className="min-h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900"
+                                >
+                                  {usableStores.map((st) => (
+                                    <option key={st} value={st}>
+                                      {storeDisplayName(st)}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                             </td>
                             <td className="px-3 py-2">
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                disabled={readOnly}
-                                value={ln.qtyPerPortion}
-                                onChange={(e) =>
-                                  setDraftLines((prev) =>
-                                    prev.map((p) =>
-                                      p.uid === ln.uid ? { ...p, qtyPerPortion: e.target.value } : p,
-                                    ),
-                                  )
-                                }
-                                aria-label={`Takaran per porsi ${ln.itemName}`}
-                                className="min-h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-right text-sm font-semibold tabular-nums text-slate-900"
-                              />
+                              {readOnly ? (
+                                <span className="block text-right text-sm font-semibold tabular-nums text-slate-900">
+                                  {ln.qtyPerPortion || "-"}
+                                </span>
+                              ) : (
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={ln.qtyPerPortion}
+                                  onChange={(e) =>
+                                    setDraftLines((prev) =>
+                                      prev.map((p) =>
+                                        p.uid === ln.uid ? { ...p, qtyPerPortion: e.target.value } : p,
+                                      ),
+                                    )
+                                  }
+                                  aria-label={`Takaran per porsi ${ln.itemName}`}
+                                  className="min-h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-right text-sm font-semibold tabular-nums text-slate-900"
+                                />
+                              )}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums text-rose-700">
                               -{fmtQty(totalOut)} {ln.unit ?? ""}
@@ -553,17 +572,22 @@ export function ManualMenuCogsSection({
               <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
                 <div className="min-w-[240px] flex-1">
                   <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
-                    Catatan Pemakaian (Opsional)
+                    Catatan Pemakaian {readOnly ? "" : "(Opsional)"}
                   </label>
-                  <input
-                    type="text"
-                    disabled={readOnly}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    maxLength={300}
-                    placeholder="Contoh: Buffet Breakfast FIT 36 pax / Banquet Wedding"
-                    className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
-                  />
+                  {readOnly ? (
+                    <p className="mt-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+                      {note.trim() || "Tidak ada catatan pemakaian."}
+                    </p>
+                  ) : (
+                    <input
+                      type="text"
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      maxLength={300}
+                      placeholder="Contoh: Buffet Breakfast FIT 36 pax / Banquet Wedding"
+                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
+                    />
+                  )}
                 </div>
                 {!readOnly && (
                   <button

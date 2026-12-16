@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { RotateCcw, Search } from "lucide-react";
 import {
   DEPARTMENTS,
   departmentLabel,
@@ -22,7 +22,7 @@ import { formatDateTimeWIB } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import { KindTag, MiniProgress, UrgentTag } from "./parts";
 
-type View = "berjalan" | "terlambat" | "selesai" | "semua";
+type View = "berjalan" | "urgent" | "belum_diterima" | "menunggu_acc_mr" | "terlambat" | "selesai" | "semua";
 
 const BUCKET_ORDER: ScheduleBucket[] = ["terlambat", "hari_ini", "besok", "minggu_ini", "menunggu_mr", "nanti", "tanpa_batas", "selesai"];
 
@@ -41,28 +41,48 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
   const [query, setQuery] = useState("");
 
   const monthPrefix = today.slice(0, 7);
+
+  const baseFiltered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return jobs.filter((j) => {
+      if (kind !== "semua" && j.kind !== kind) return false;
+      if (dept && j.department !== dept) return false;
+      if (
+        q &&
+        ![j.number, j.title, j.location, j.department_other ?? "", j.details ?? "", j.requested_by ?? ""].some((t) =>
+          t.toLowerCase().includes(q),
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [jobs, kind, dept, query]);
+
   const counts = useMemo(
     () => ({
-      berjalan: jobs.filter((j) => j.status !== "selesai").length,
-      terlambat: jobs.filter((j) => isOverdue(j, today)).length,
-      selesai: jobs.filter((j) => isCompletedInMonthWib(j, monthPrefix)).length,
-      semua: jobs.length,
+      berjalan: baseFiltered.filter((j) => j.status !== "selesai").length,
+      urgent: baseFiltered.filter((j) => j.classification === "urgent" && j.status !== "selesai").length,
+      belum_diterima: baseFiltered.filter((j) => j.kind === "wo" && j.status === "masuk").length,
+      menunggu_acc_mr: baseFiltered.filter((j) => j.status === "menunggu_acc_mr").length,
+      terlambat: baseFiltered.filter((j) => isOverdue(j, today)).length,
+      selesai: baseFiltered.filter((j) => isCompletedInMonthWib(j, monthPrefix)).length,
+      semua: baseFiltered.length,
     }),
-    [jobs, today, monthPrefix],
+    [baseFiltered, today, monthPrefix],
   );
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return jobs.filter((j) => {
+    return baseFiltered.filter((j) => {
       if (view === "berjalan" && j.status === "selesai") return false;
+      if (view === "urgent" && (j.classification !== "urgent" || j.status === "selesai")) return false;
+      if (view === "belum_diterima" && !(j.kind === "wo" && j.status === "masuk")) return false;
+      if (view === "menunggu_acc_mr" && j.status !== "menunggu_acc_mr") return false;
       if (view === "terlambat" && !isOverdue(j, today)) return false;
       if (view === "selesai" && !isCompletedInMonthWib(j, monthPrefix)) return false;
-      if (kind !== "semua" && j.kind !== kind) return false;
-      if (dept && j.department !== dept) return false;
-      if (q && ![j.number, j.title, j.location, j.department_other ?? "", j.details ?? "", j.requested_by ?? ""].some((t) => t.toLowerCase().includes(q))) return false;
       return true;
     });
-  }, [jobs, view, kind, dept, query, today, monthPrefix]);
+  }, [baseFiltered, view, today, monthPrefix]);
 
   const groups = useMemo(() => {
     const map = new Map<ScheduleBucket, EngJob[]>();
@@ -84,8 +104,19 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
     return BUCKET_ORDER.filter((b) => map.has(b)).map((b) => ({ bucket: b, jobs: map.get(b)! }));
   }, [visible, today]);
 
+  const hasFilter = view !== "berjalan" || kind !== "semua" || dept !== "" || query.trim() !== "";
+  const resetFilters = () => {
+    setView("berjalan");
+    setKind("semua");
+    setDept("");
+    setQuery("");
+  };
+
   const tabs: { id: View; label: string; count: number; tone?: "red" }[] = [
     { id: "berjalan", label: "Berjalan", count: counts.berjalan },
+    { id: "urgent", label: "Urgent", count: counts.urgent, tone: "red" },
+    { id: "belum_diterima", label: "Belum diterima", count: counts.belum_diterima },
+    { id: "menunggu_acc_mr", label: "Menunggu ACC MR", count: counts.menunggu_acc_mr },
     { id: "terlambat", label: "Terlambat", count: counts.terlambat, tone: "red" },
     { id: "selesai", label: "Selesai bulan ini", count: counts.selesai },
     { id: "semua", label: "Semua", count: counts.semua },
@@ -93,7 +124,7 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
 
   return (
     <section className="skeuo-card p-4 md:p-5">
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Saring pekerjaan">
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Saring pekerjaan">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -116,6 +147,16 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
             </span>
           </button>
         ))}
+        {hasFilter && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-navy-600 hover:bg-cream-100 hover:text-navy-900"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden />
+            Reset saringan
+          </button>
+        )}
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
@@ -160,9 +201,21 @@ export function JobList({ jobs, today }: { jobs: EngJob[]; today: string }) {
       </div>
 
       {groups.length === 0 ? (
-        <p className="mt-6 rounded-xl bg-cream-100 px-4 py-6 text-center text-base text-navy-600">
-          {jobs.length === 0 ? "Belum ada WO atau RAB." : "Tidak ada pekerjaan yang cocok dengan saringan ini."}
-        </p>
+        <div className="mt-6 rounded-xl bg-cream-100 px-4 py-6 text-center">
+          <p className="text-base text-navy-600">
+            {jobs.length === 0 ? "Belum ada WO atau RAB." : "Tidak ada pekerjaan yang cocok dengan saringan ini."}
+          </p>
+          {jobs.length > 0 && hasFilter && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-cream-300 bg-white px-4 text-sm font-semibold text-navy-700 hover:bg-cream-50"
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden />
+              Reset saringan
+            </button>
+          )}
+        </div>
       ) : (
         <div className="mt-5 space-y-6">
           {groups.map(({ bucket, jobs: list }) => (

@@ -78,6 +78,8 @@ export function HkSection({
   allowOutCogs = false,
   autoPostOutEnabled,
   engineering,
+  initialView,
+  onViewChange,
 }: {
   store?: WebStockStore;
   items: HkItemRow[];
@@ -105,6 +107,8 @@ export function HkSection({
   autoPostOutEnabled?: boolean;
   /** Engineering tab only, for accounts with Engineering access: WO/RAB list right after Input Harian (owner, 8 Dec 2026). */
   engineering?: EngineeringJobsData;
+  initialView?: "input" | "jobs" | "hk" | "stock";
+  onViewChange?: (view: View) => void;
 }) {
   const showWebInput = enableWebInput;
   const hasWebMode = enableWebInput || Boolean(webMeta);
@@ -119,7 +123,14 @@ export function HkSection({
     { id: "pemakaian", label: "Mutasi Stok" },
     { id: "stock", label: "Stok Terakhir" },
   ];
-  const [view, setView] = useState<View>(showWebInput ? "input" : engineering ? "jobs" : "hk");
+  const defaultView: View = (() => {
+    if (initialView === "jobs" && engineering) return "jobs";
+    if (initialView === "hk" || initialView === "stock") return initialView;
+    if (initialView === "input" && showWebInput) return "input";
+    if (readOnly) return engineering ? "jobs" : "hk";
+    return showWebInput ? "input" : engineering ? "jobs" : "hk";
+  })();
+  const [view, setView] = useState<View>(defaultView);
   const activeView: View =
     (!showWebInput && view === "input") ||
     (!showReceivingTab && view === "barang-masuk") ||
@@ -216,7 +227,10 @@ export function HkSection({
               <button
                 key={v.id}
                 type="button"
-                onClick={() => setView(v.id)}
+                onClick={() => {
+                  setView(v.id);
+                  onViewChange?.(v.id);
+                }}
                 aria-pressed={activeView === v.id}
                 className={`min-h-11 rounded-lg px-4 py-2 text-base font-bold transition ${activeView === v.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}>
                 {v.label}
@@ -847,7 +861,7 @@ function Stock({
     <div className="rounded-xl border border-slate-200 bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-lg font-bold text-slate-900">
-          Stock terakhir · {items.length} barang
+          Stok Terakhir · {items.length} barang
         </h3>
         <div className="flex flex-wrap items-center gap-2">
           <label className="relative w-full max-w-xs sm:w-64">
@@ -879,6 +893,14 @@ function Stock({
         rank
         empty="Tidak ada barang yang cocok."
         columns={[
+          {
+            key: "code",
+            header: "Kode Barang",
+            sort: (i) => i.item_code,
+            render: (i) => (
+              <span className="code-wrap font-mono text-xs font-semibold text-slate-700">{i.item_code}</span>
+            ),
+          },
           {
             key: "name",
             header: "Barang",

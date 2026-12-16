@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { EngAccess, EngJob, EngJobDetail } from "@/lib/engineering/queries";
+import type { DeptMaterialRequest, EngAccess, EngJob, EngJobDetail } from "@/lib/engineering/queries";
 
 const runtime = vi.hoisted(() => ({
   user: { id: "u-1", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang Indah Spa Resort", username: "demon" } as {
@@ -20,6 +20,8 @@ const runtime = vi.hoisted(() => ({
   myJobsArgs: [] as [string, string][],
   allJobs: [] as EngJob[],
   allJobsArgs: [] as string[],
+  mrResult: { schemaPending: false, items: [] as DeptMaterialRequest[] },
+  mrArgs: [] as [string, string, boolean][],
   ownDetail: null as { job: EngJob; events: EngJobDetail["events"] } | null,
   ownDetailArgs: [] as [string, string, string][],
   jobDetailCalls: 0,
@@ -35,10 +37,13 @@ vi.mock("next/navigation", () => ({
     runtime.redirects.push(url);
     throw new Error(`NEXT_REDIRECT:${url}`);
   },
-  useRouter: () => ({ refresh: () => {} }),
+  useRouter: () => ({ refresh: () => {}, push: () => {} }),
 }));
 vi.mock("@/lib/config", () => ({ isSupabaseConfigured: () => true }));
 vi.mock("@/lib/actions/engineering", () => new Proxy({}, { get: () => async () => ({ ok: true, message: "" }) }));
+vi.mock("@/lib/actions/vhp-inventory", () => ({
+  searchVhpMasterItemsAction: async () => ({ ok: true, data: { schemaReady: true, items: [], total: 0 } }),
+}));
 vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => runtime.user,
 }));
@@ -53,6 +58,11 @@ vi.mock("@/lib/engineering/queries", () => ({
     runtime.allJobsArgs.push(propertyId);
     return runtime.allJobs;
   },
+  listMaterialRequests: async (propertyId: string, viewerUsername: string, canViewAll: boolean) => {
+    runtime.mrArgs.push([propertyId, viewerUsername, canViewAll]);
+    return runtime.mrResult;
+  },
+  getStandaloneMrForPrint: async () => null,
   getJobDetail: async () => {
     runtime.jobDetailCalls += 1;
     return runtime.detail;
@@ -85,7 +95,12 @@ import { WoForm } from "./baru/wo-form";
 import { RabForm } from "./baru/rab-form";
 import EngineeringJobPage from "./[id]/page";
 import MyWorkOrdersPage from "./saya/page";
+import MaterialRequestsPage from "./mr/page";
+import NewMaterialRequestPage from "./mr/baru/page";
+import { DeptMrForm } from "./mr/baru/mr-form";
 import { BappForm, bappLinesField, JobActions, NoMaterialForm, noMaterialReasonError, type BappPrep, type MrPrep } from "./[id]/job-actions";
+
+const renderHtml = (node: ReactNode): string => renderToStaticMarkup(node as ReactElement).replace(/<!-- -->/g, "");
 
 /** JSON dump of rendered text; element types are dropped because next/link's module object is circular. */
 const dumpTree = (node: ReactNode): string => JSON.stringify(node, (key, value) => (key === "type" || key === "_owner" ? undefined : value));
@@ -117,15 +132,17 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     runtime.myJobsArgs = [];
     runtime.allJobs = [];
     runtime.allJobsArgs = [];
+    runtime.mrResult = { schemaPending: false, items: [] };
+    runtime.mrArgs = [];
     runtime.ownDetail = null;
     runtime.ownDetailArgs = [];
     runtime.jobDetailCalls = 0;
     runtime.stockCalls = 0;
   });
 
-  it("mengalihkan /engineering ke /data-sheets?tab=eng untuk akun operasional, dan ke / untuk Direksi (owner/direksi)", async () => {
-    await expect(EngineeringPage()).rejects.toThrow("NEXT_REDIRECT:/data-sheets?tab=eng");
-    expect(runtime.redirects).toEqual(["/data-sheets?tab=eng"]);
+  it("mengalihkan /engineering ke /data-sheets?tab=eng&view=jobs untuk akun operasional, dan ke / untuk Direksi (owner/direksi)", async () => {
+    await expect(EngineeringPage()).rejects.toThrow("NEXT_REDIRECT:/data-sheets?tab=eng&view=jobs");
+    expect(runtime.redirects).toEqual(["/data-sheets?tab=eng&view=jobs"]);
 
     for (const username of ["owner", "direksi"]) {
       runtime.redirects = [];
@@ -264,7 +281,7 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     const tables = findElements(rincianTree, (el) => el.type === "table");
     expect(tables).toHaveLength(1);
     const textDump = JSON.stringify(rincianTree);
-    expect(textDump).toContain("Other — Accounting");
+    expect(textDump).toContain("Lainnya — Accounting");
     expect(textDump).toContain("Lampu LED 12W");
     expect(textDump).toContain("Nama barang");
     expect(textDump).toContain("Unit price");
@@ -384,9 +401,9 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: true, canView: true };
     const viewerPage = await NewEngineeringDocPage({ searchParams: Promise.resolve({ jenis: "wo" }) });
     const [viewerForm] = findElements(viewerPage, (el) => el.type === WoForm);
-    expect(viewerForm.props).toMatchObject({ canView: true, backHref: "/data-sheets?tab=eng" });
+    expect(viewerForm.props).toMatchObject({ canView: true, backHref: "/data-sheets?tab=eng&view=jobs" });
     const [viewerBack] = findElements(viewerPage, (el) => el.type === BackToDailyInventory);
-    expect(viewerBack.props.href).toBe("/data-sheets?tab=eng");
+    expect(viewerBack.props.href).toBe("/data-sheets?tab=eng&view=jobs");
     expect(findElements(viewerPage, (el) => typeof el.props.href === "string").map((el) => el.props.href)).toContain("/engineering/saya");
   });
 
@@ -423,11 +440,12 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     const gmHistory = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
     expect(runtime.allJobsArgs).toEqual(["prop-1"]);
     expect(runtime.myJobsArgs).toHaveLength(0);
-    const gmDump = dumpTree(gmHistory);
-    expect(gmDump).toContain("Chiller kurang dingin");
-    expect(gmDump).toContain("Pembuat");
-    expect(gmDump).toContain("gita");
-    expect(gmDump).not.toContain("Buat WO");
+    const gmHtml = renderHtml(gmHistory);
+    expect(gmHtml).toContain("Riwayat Semua WO");
+    expect(gmHtml).toContain("Chiller kurang dingin");
+    expect(gmHtml).toContain("Pembuat");
+    expect(gmHtml).toContain("gita");
+    expect(gmHtml).not.toContain("Buat WO");
     expect(findElements(gmHistory, (el) => el.props.href === "/engineering/baru")).toHaveLength(0);
 
     // Akun Marketing (fadil) tanpa hak WO maupun canView tetap ditolak (notFound)
@@ -487,12 +505,12 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     const dianTree = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
     expect(runtime.myJobsArgs).toEqual([["prop-1", "dian"]]);
     expect(runtime.allJobsArgs).toHaveLength(0);
-    const dianDump = dumpTree(dianTree);
-    expect(dianDump).toContain("Pembuat");
-    expect(dianDump).toContain("Dibuat oleh ");
-    expect(dianDump).toContain("gita");
-    expect(dianDump).toContain("Rekan satu divisi");
-    expect(dianDump).toContain("Buat WO");
+    const dianHtml = renderHtml(dianTree);
+    expect(dianHtml).toContain("Pembuat");
+    expect(dianHtml).toContain("Dibuat oleh ");
+    expect(dianHtml).toContain("gita");
+    expect(dianHtml).toContain("Rekan satu divisi");
+    expect(dianHtml).toContain("Buat WO");
 
     // Engineering (farhan/devita): di Riwayat WO tetap memakai listMyWorkOrders (WO buatan farhan & devita), bukan listAllWorkOrders
     runtime.myJobsArgs = [];
@@ -503,9 +521,9 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     const farhanTree = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
     expect(runtime.myJobsArgs).toEqual([["prop-1", "farhan"]]);
     expect(runtime.allJobsArgs).toHaveLength(0);
-    const farhanDump = dumpTree(farhanTree);
-    expect(farhanDump).toContain("Pembuat");
-    expect(farhanDump).toContain("devita");
+    const farhanHtml = renderHtml(farhanTree);
+    expect(farhanHtml).toContain("Pembuat");
+    expect(farhanHtml).toContain("devita");
   });
 
   it("Riwayat WO untuk Pak Trian (trian) menampilkan seluruh WO lintas departemen beserta Pembuat dan tombol Buat WO", async () => {
@@ -564,13 +582,14 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     const tree = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
     expect(runtime.allJobsArgs).toEqual(["prop-1"]);
     expect(runtime.myJobsArgs).toHaveLength(0);
-    const dump = dumpTree(tree);
-    expect(dump).toContain("Semua Work Order dari seluruh departemen");
-    expect(dump).toContain("Exhaust kitchen bising");
-    expect(dump).toContain("Pemanas air spa mati");
-    expect(dump).toContain("gita");
-    expect(dump).toContain("Meli Indriani");
-    expect(dump).toContain("Buat WO");
+    const html = renderHtml(tree);
+    expect(html).toContain("Riwayat Semua WO");
+    expect(html).toContain("Semua Work Order dari seluruh departemen");
+    expect(html).toContain("Exhaust kitchen bising");
+    expect(html).toContain("Pemanas air spa mati");
+    expect(html).toContain("gita");
+    expect(html).toContain("Meli Indriani");
+    expect(html).toContain("Buat WO");
   });
 
   it("Riwayat WO menampilkan WO buatan sendiri dengan jam masuk, departemen, langkah, batas selesai, Tgl Terima, dan tautan detail", async () => {
@@ -597,7 +616,7 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     ];
     const tree = await MyWorkOrdersPage({ searchParams: Promise.resolve({ tersimpan: "44444444-4444-4444-8444-444444444441" }) });
     expect(runtime.myJobsArgs).toEqual([["prop-1", "awi"]]);
-    const dump = dumpTree(tree);
+    const html = renderHtml(tree);
     for (const text of [
       "Riwayat WO",
       "No. WO",
@@ -615,21 +634,21 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
       "10 Des 2026, 09.00 WIB",
       "08 Des 2026, 11.30 WIB",
     ]) {
-      expect(dump, text).toContain(text);
+      expect(html, text).toContain(text);
     }
-    expect(dump).not.toContain("WO Saya");
-    expect(dump).toContain("sudah terkirim ke Engineering");
+    expect(html).not.toContain("WO Saya");
+    expect(html).toContain("sudah terkirim ke Engineering");
     const [back] = findElements(tree, (el) => el.type === BackToDailyInventory);
     expect(back.props.href).toBe("/data-sheets");
-    const hrefs = findElements(tree, (el) => typeof el.props.href === "string").map((el) => el.props.href);
-    expect([...new Set(hrefs)]).toEqual([
+    const hrefs = [...new Set([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]))];
+    expect(hrefs).toEqual([
       "/data-sheets",
       "/engineering/baru",
       "/engineering/44444444-4444-4444-8444-444444444441",
       "/engineering/44444444-4444-4444-8444-444444444442",
     ]);
     // Istilah Engineering tidak dipakai di halaman peminta.
-    expect(dump).not.toContain("cek stok");
+    expect(html).not.toContain("cek stok");
   });
 
   it("Riwayat WO di ponsel: kartu yang seluruhnya bisa disentuh; di layar lebar tabel dengan judul masalah sebagai tautan", async () => {
@@ -662,21 +681,26 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
       },
     ];
     const tree = await MyWorkOrdersPage({ searchParams: Promise.resolve({}) });
-    const [cards] = findElements(tree, (el) => el.props["data-wo-cards"] === true);
-    expect(String(cards.props.className)).toContain("sm:hidden");
-    const [cardLink] = findElements(cards, (el) => typeof el.props.href === "string");
-    expect(cardLink.props.href).toBe("/engineering/44444444-4444-4444-8444-444444444443");
-    expect(String(cardLink.props.className)).toContain("block");
-    expect(String(cardLink.props.className)).toContain("focus-visible:ring-2");
-    const cardDump = dumpTree(cardLink);
-    for (const text of ["Kran bocor", "Langkah 3 dari 6 · Menunggu persetujuan pembelian barang", "Masuk ", "Batas selesai ", "Tgl Terima "]) {
-      expect(cardDump, text).toContain(text);
+    const html = renderHtml(tree);
+    expect(html).toMatch(/<ul[^>]*data-wo-cards[^>]*class="[^"]*sm:hidden/);
+    const cardsHtml = html.slice(html.indexOf("data-wo-cards"), html.indexOf("data-wo-table"));
+    expect(cardsHtml).toContain('href="/engineering/44444444-4444-4444-8444-444444444443"');
+    expect(cardsHtml).toContain("block");
+    expect(cardsHtml).toContain("focus-visible:ring-2");
+    for (const text of [
+      "Kran bocor",
+      "Langkah 3 dari 6 · Menunggu persetujuan pembelian barang",
+      "Masuk ",
+      "Batas selesai Ditunda, menunggu persetujuan barang",
+      "Tgl Terima ",
+    ]) {
+      expect(cardsHtml, text).toContain(text);
     }
-    const [table] = findElements(tree, (el) => el.props["data-wo-table"] === true);
-    expect(String(table.props.className)).toMatch(/\bhidden\b.*sm:block/);
-    const titleLinks = findElements(table, (el) => typeof el.props.href === "string" && el.props.children === "Kran bocor");
-    expect(titleLinks).toHaveLength(1);
-    expect(dumpTree(tree)).not.toContain("Menunggu ACC MR");
+    expect(html).toMatch(/<div[^>]*data-wo-table[^>]*class="[^"]*\bhidden\b[^"]*sm:block/);
+    const tableHtml = html.slice(html.indexOf("data-wo-table"));
+    expect(tableHtml).toContain(">Kran bocor</a>");
+    expect(html).not.toContain("Menunggu ACC MR");
+    expect(html).not.toContain("ACC MR");
   });
 
   it("detail WO menampilkan Tgl Terima dari kolom received_at", async () => {
@@ -905,7 +929,9 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
       expect(findElements(tree, (el) => el.type === "aside")).toHaveLength(0);
       expect(sectionOrder(tree)).toEqual(["Rincian", "Tindakan", "Dokumen", "Riwayat"]);
       const [back] = findElements(tree, (el) => el.type === BackToDailyInventory);
-      expect(back.props.href).toBe("/data-sheets?tab=eng");
+      expect(back.props.href).toBe("/data-sheets?tab=eng&view=jobs");
+      const historyBackLinks = findElements(tree, (el) => el.type === BackLink);
+      expect(historyBackLinks.map((el) => [el.props.href, el.props.children])).toEqual([["/engineering/saya", "Kembali ke Riwayat WO"]]);
       expect(headerHrefs(tree).filter((h) => String(h).startsWith("/cetak/"))).toEqual([]);
     });
 
@@ -1239,5 +1265,78 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
       expect(cls, marker).toContain("focus-visible:ring-2");
       expect(cls, marker).toContain("min-h-11");
     }
+  });
+
+  it("pesan missing EngineeringJobs ramah dan tidak menyebut nama file migrasi", () => {
+    const missingHtml = renderHtml(EngineeringJobs({ data: { state: "missing" } }));
+    expect(missingHtml).not.toContain("0098_engineering_work_orders.sql");
+    expect(missingHtml).toContain("Hubungi admin");
+  });
+
+  it("Buat MR semua departemen menolak akun read-only/marketing/direksi dan mengisi departemen bawaan untuk staf", async () => {
+    runtime.redirects = [];
+    runtime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
+    await expect(NewMaterialRequestPage()).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
+
+    runtime.redirects = [];
+    runtime.user = { id: "u-fadil", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "fadil" };
+    await expect(NewMaterialRequestPage()).rejects.toThrow("NEXT_REDIRECT:/");
+
+    runtime.redirects = [];
+    runtime.user = { id: "u-gita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gita" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: false };
+    const page = await NewMaterialRequestPage();
+    const [form] = findElements(page, (el) => el.type === DeptMrForm);
+    expect(form).toBeDefined();
+    expect(form!.props).toMatchObject({
+      defaultDepartment: "KITCHEN",
+      defaultRequestedBy: "gita",
+      backHref: "/data-sheets",
+      canSearchVhpMaster: true,
+    });
+  });
+
+  it("Riwayat MR menampilkan MR mandiri tanpa tombol ACC/Barang datang, membuka baca-saja untuk GM, dan menolak fadil/direksi", async () => {
+    runtime.user = { id: "u-fadil", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "fadil" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
+    await expect(MaterialRequestsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("NEXT_NOT_FOUND");
+
+    runtime.redirects = [];
+    runtime.user = { id: "u-owner", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "owner" };
+    await expect(MaterialRequestsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("NEXT_REDIRECT:/");
+
+    runtime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
+    runtime.mrResult = {
+      schemaPending: false,
+      items: [
+        {
+          id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+          job_id: null,
+          number: "MR/2026/12/0101",
+          mr_date: "2026-12-16",
+          requested_by: "Gita",
+          checked_by: "Chef",
+          department: "KITCHEN",
+          department_other: null,
+          location: "Main Kitchen",
+          purpose: "Keperluan stok harian dapur",
+          status: "menunggu_acc",
+          created_by: "gita",
+          created_at: "2026-12-16T02:00:00Z",
+          lines: [{ id: "l-1", line_no: 1, description: "Minyak goreng", art_no: "1001", quantity: 5, unit: "Jerigen" }],
+        },
+      ],
+    };
+    const gmTree = await MaterialRequestsPage({ searchParams: Promise.resolve({}) });
+    expect(runtime.mrArgs).toEqual([["prop-1", "gm", true]]);
+    const gmHtml = renderHtml(gmTree);
+    expect(gmHtml).toContain("Riwayat Semua MR");
+    expect(gmHtml).toContain("MR/2026/12/0101");
+    expect(gmHtml).toContain("Tercatat · Menunggu tindak lanjut");
+    expect(gmHtml).toContain('href="/cetak/engineering/mr/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"');
+    expect(gmHtml).not.toContain("Buat MR");
+    expect(gmHtml).not.toContain("Sudah di-ACC GM dan direksi");
+    expect(gmHtml).not.toContain("Barang sudah datang");
   });
 });

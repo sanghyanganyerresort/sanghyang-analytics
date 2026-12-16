@@ -1,9 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertTriangle, Bell, X } from "lucide-react";
+import { AlertTriangle, Bell, Check, Copy, X } from "lucide-react";
 import { formatDateID } from "@/lib/format-date";
-import { storeDisplayName, type OutgoingDay1To8Discrepancy } from "@/lib/sheets/hk-web-input";
+import { storeDisplayName, type OutgoingDay1To8Discrepancy, type WebStockStore } from "@/lib/sheets/hk-web-input";
 
 function fmtQty(n: number): string {
   const r = Math.round(n * 1000) / 1000;
@@ -31,16 +31,67 @@ export function OutgoingDiscrepancyBell({
   discrepancies: readonly OutgoingDay1To8Discrepancy[];
 }) {
   const [open, setOpen] = useState(false);
+  const [deptFilter, setDeptFilter] = useState<string>("ALL");
+  const [copiedWa, setCopiedWa] = useState(false);
+
+  const deptOptions = useMemo(() => {
+    const set = new Set<WebStockStore>();
+    for (const d of discrepancies) {
+      set.add(d.fromStore);
+      set.add(d.toStore);
+    }
+    return [...set]
+      .map((store) => ({ store, label: storeDisplayName(store) }))
+      .sort((a, b) => a.label.localeCompare(b.label, "id"));
+  }, [discrepancies]);
+
+  const effectiveDeptFilter =
+    deptFilter === "ALL" || deptOptions.some((o) => o.store === deptFilter) ? deptFilter : "ALL";
+
+  const filteredDiscrepancies = useMemo(() => {
+    if (effectiveDeptFilter === "ALL") return discrepancies;
+    return discrepancies.filter(
+      (d) => d.fromStore === effectiveDeptFilter || d.toStore === effectiveDeptFilter,
+    );
+  }, [discrepancies, effectiveDeptFilter]);
 
   const groupedByDate = useMemo(() => {
     const map = new Map<string, OutgoingDay1To8Discrepancy[]>();
-    for (const d of discrepancies) {
+    for (const d of filteredDiscrepancies) {
       const list = map.get(d.transferDate) ?? [];
       list.push(d);
       map.set(d.transferDate, list);
     }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [discrepancies]);
+  }, [filteredDiscrepancies]);
+
+  async function handleCopyWa() {
+    const scopeLabel =
+      effectiveDeptFilter === "ALL"
+        ? "Semua Departemen"
+        : storeDisplayName(effectiveDeptFilter as WebStockStore);
+    const lines: string[] = [
+      `*Selisih Outgoing Tgl 1-8 (${scopeLabel})*`,
+      `Total: ${filteredDiscrepancies.length} temuan`,
+    ];
+    for (const [dateIso, rows] of groupedByDate) {
+      lines.push(`\n*Tanggal ${formatDateID(dateIso)}* (${rows.length})`);
+      for (const r of rows) {
+        const unit = r.unit ? ` ${r.unit}` : "";
+        const diffTxt = r.diffQty > 0 ? `+${fmtQty(r.diffQty)}` : fmtQty(r.diffQty);
+        lines.push(
+          `- ${storeDisplayName(r.fromStore)} -> ${storeDisplayName(r.toStore)} | ${r.itemName} (${r.itemCode}): Manual ${fmtQty(r.manualQty)}${unit} vs VHP ${fmtQty(r.vhpQty)}${unit} (Selisih ${diffTxt}, ${kindLabel(r.kind).text})`,
+        );
+      }
+    }
+    try {
+      await navigator.clipboard?.writeText(lines.join("\n"));
+      setCopiedWa(true);
+      window.setTimeout(() => setCopiedWa(false), 2000);
+    } catch {
+      // Clipboard tidak tersedia di lingkungan non-secure.
+    }
+  }
 
   if (discrepancies.length === 0) return null;
 
@@ -94,8 +145,53 @@ export function OutgoingDiscrepancyBell({
               </button>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-slate-50 px-5 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-xs font-bold text-slate-600" htmlFor="outgoing-discrepancy-dept-filter">
+                  Departemen:
+                </label>
+                <select
+                  id="outgoing-discrepancy-dept-filter"
+                  value={effectiveDeptFilter}
+                  onChange={(e) => setDeptFilter(e.target.value)}
+                  aria-label="Saring departemen selisih Outgoing"
+                  className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-800 focus:border-navy-800 focus:outline-none"
+                >
+                  <option value="ALL">{`Semua Departemen (${discrepancies.length})`}</option>
+                  {deptOptions.map((opt) => (
+                    <option key={opt.store} value={opt.store}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={filteredDiscrepancies.length === 0}
+                onClick={handleCopyWa}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {copiedWa ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                    <span className="text-emerald-700">Tersalin!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    Salin untuk WA
+                  </>
+                )}
+              </button>
+            </div>
+
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              {groupedByDate.map(([dateIso, rows]) => (
+              {groupedByDate.length === 0 ? (
+                <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-600">
+                  Tidak ada selisih Outgoing untuk departemen pilihan ini.
+                </p>
+              ) : (
+                groupedByDate.map(([dateIso, rows]) => (
                 <div key={dateIso} className="overflow-hidden rounded-xl border border-slate-200">
                   <div className="flex items-center justify-between bg-slate-100 px-4 py-2">
                     <span className="text-sm font-bold text-slate-900">
@@ -154,7 +250,8 @@ export function OutgoingDiscrepancyBell({
                     </table>
                   </div>
                 </div>
-              ))}
+              ))
+              )}
             </div>
 
             <div className="flex justify-end border-t border-slate-200 bg-slate-50 px-5 py-3">

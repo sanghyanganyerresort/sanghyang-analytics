@@ -1,11 +1,10 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy, Lightbulb, Loader2, Sparkles, X } from "lucide-react";
 import {
   OUTLET_TABS,
-  fmtDateShort,
   formatMarketingClientError,
   isOutletKey,
   marketingApiErrorFromResponse,
@@ -40,6 +39,8 @@ export interface StrategyViewProps {
   outletPromo?: OutletPromoAuditData;
   /** True untuk akun baca-saja (gm/owner): menyembunyikan panel Buat Draf Konten dan tombol Buat promo. */
   readOnly?: boolean;
+  /** Slot bilah tab Marketing (SnUnderlineTabs) agar posisinya seragam di bawah pemilih outlet & judul. */
+  tabsSlot?: ReactNode;
 }
 
 const FORMAT_OPTIONS: readonly { key: ContentDraftFormat; label: string }[] = [
@@ -48,15 +49,6 @@ const FORMAT_OPTIONS: readonly { key: ContentDraftFormat; label: string }[] = [
 ] as const;
 
 const EMPTY_OUTLET_PROMO: OutletPromoAuditData = { panels: [], dataUntil: null, problem: null };
-
-function cleanPeriodLabel(raw: string | null | undefined, startDate: string, endDate: string): string {
-  const text = (raw ?? "").replace(/\u2014/g, "-").trim();
-  if (text) return text;
-  const from = fmtDateShort(startDate);
-  const to = fmtDateShort(endDate);
-  if (from === "\u2014" || to === "\u2014") return `${startDate} s.d. ${endDate}`;
-  return `${from} s.d. ${to}`;
-}
 
 function filterOutletPromoForSelection(
   outletPromo: OutletPromoAuditData | undefined,
@@ -129,6 +121,7 @@ export interface StrategyViewContentProps {
   onChangeDraftTab: (fmt: ContentDraftFormat) => void;
   onCopyText: (text: string, id: string) => void;
   readOnly?: boolean;
+  tabsSlot?: ReactNode;
 }
 
 /**
@@ -169,6 +162,7 @@ export function StrategyViewContent({
   onChangeDraftTab,
   onCopyText,
   readOnly = false,
+  tabsSlot,
 }: StrategyViewContentProps) {
   const seeds = extractVhpContentSeeds(summary?.internalSignals, selectedOutlet);
   const activeSeed = seeds.find((s) => s.id === selectedSeedId) ?? null;
@@ -179,12 +173,19 @@ export function StrategyViewContent({
 
   const hasPromoAuditSection = Boolean(outletPromo);
   const scopedOutletPromo = filterOutletPromoForSelection(outletPromo, selectedOutlet);
-  const periodText = cleanPeriodLabel(summary?.range?.label, startDate, endDate);
 
   return (
     <div className="space-y-6">
-      {/* Strip kontrol outlet compact (tanpa double header / kartu raksasa) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cream-200 pb-3">
+      {/* Header seragam dengan Insight Pasar & Media Sosial: outlet selector di atas, lalu judul dan SnUnderlineTabs */}
+      <header className="min-w-0 space-y-3">
+        <nav aria-label="Jejak lokasi Strategy" className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-navy-500">
+          <span>Marketing</span>
+          <span aria-hidden>/</span>
+          <span>Strategy</span>
+          <span aria-hidden>/</span>
+          <span className="font-semibold text-navy-900">{outletLabel}</span>
+        </nav>
+
         <SnOutletSelector
           variant="compact"
           selectedOutlet={selectedOutlet}
@@ -193,10 +194,18 @@ export function StrategyViewContent({
           onSelectOutlet={onSelectOutlet}
           ariaLabel="Pilih unit bisnis untuk Strategy"
         />
-        <span className="shrink-0 text-xs text-navy-600">
-          Periode data: <strong className="font-semibold text-navy-900">{periodText}</strong>
-        </span>
-      </div>
+
+        <div className="border-t border-cream-200 pt-3">
+          <h2 className="text-xl font-semibold tracking-tight text-navy-900 sm:text-2xl">Strategy Pemasaran</h2>
+          <p className="mt-0.5 text-xs text-navy-600">
+            {readOnly
+              ? "Kinerja menu dan promo VHP serta rekomendasi prioritas pemasaran Sanghyang."
+              : "Kinerja menu dan promo VHP, rekomendasi prioritas, serta generator konten promo Sanghyang."}
+          </p>
+        </div>
+
+        {tabsSlot}
+      </header>
 
       {error && (
         <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800">
@@ -244,6 +253,14 @@ export function StrategyViewContent({
       )}
 
       {/* FOKUS 2: REKOMENDASI PRIORITAS + PANEL BUAT KONTEN PROMO SANGHYANG */}
+      {summary && readOnly && selectedOutlet === "all" && (
+        <section
+          aria-label="Catatan rekomendasi strategi"
+          className="rounded-2xl border border-cream-300 bg-cream-50/70 px-4 py-3 text-sm text-navy-700"
+        >
+          Pilih salah satu outlet di atas untuk melihat rincian rekomendasi strategi.
+        </section>
+      )}
       {summary && (selectedOutlet !== "all" || !readOnly) && (
         <section
           aria-labelledby={readOnly ? undefined : "fokus-aksi-heading"}
@@ -563,6 +580,7 @@ export function StrategyView({
   initialOutlet,
   outletPromo,
   readOnly = false,
+  tabsSlot,
 }: StrategyViewProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -787,6 +805,7 @@ export function StrategyView({
       onChangeDraftTab={setDraftTab}
       onCopyText={(text, id) => void handleCopy(text, id)}
       readOnly={readOnly}
+      tabsSlot={tabsSlot}
     />
   );
 }

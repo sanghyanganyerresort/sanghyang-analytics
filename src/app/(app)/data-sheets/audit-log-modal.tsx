@@ -102,7 +102,7 @@ export function AuditLogModal({
               <h3 className="text-xl font-bold text-slate-900">{`Log Perubahan Permanen (${title})`}</h3>
               <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
                 <Lock className="h-3 w-3" aria-hidden />
-                Append-Only
+                Riwayat Permanen
               </span>
             </div>
             <p className="mt-1 text-sm text-slate-600">
@@ -125,10 +125,10 @@ export function AuditLogModal({
             <div className="flex items-start gap-2.5">
               <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
               <div>
-                <p className="font-bold">Tabel log audit permanen belum aktif di database ini</p>
+                <p className="font-bold">Riwayat perubahan permanen belum aktif</p>
                 <p className="mt-0.5 font-normal">
                   {auditLogs.schemaMessage ??
-                    "Jalankan migrasi 0092_sheet_audit_logs_and_guards.sql terlebih dahulu agar seluruh perubahan tercatat permanen."}
+                    "Hubungi pengelola sistem untuk mengaktifkan pencatatan riwayat permanen."}
                 </p>
               </div>
             </div>
@@ -265,8 +265,8 @@ export function AuditLogModal({
           <span className="inline-flex items-center gap-1.5 font-medium">
             <Lock className="h-3.5 w-3.5 text-slate-500" aria-hidden />
             {auditLogs?.totalCount && auditLogs.totalCount > logs.length
-              ? `Menampilkan ${filtered.length} dari ${logs.length} log terbaru (total ${auditLogs.totalCount} log permanen di PostgreSQL).`
-              : `Menampilkan ${filtered.length} dari ${logs.length} log permanen terbaru (terkunci di PostgreSQL).`}
+              ? `Menampilkan ${filtered.length} dari ${logs.length} catatan terbaru (total ${auditLogs.totalCount} catatan tersimpan permanen dan tidak bisa diubah).`
+              : `Menampilkan ${filtered.length} dari ${logs.length} catatan terbaru (tersimpan permanen dan tidak bisa diubah).`}
           </span>
           <button
             type="button"

@@ -7,7 +7,7 @@ import { defaultHomePathForUser } from "@/lib/auth/capabilities";
 import { usernameToEmail } from "@/lib/auth/username";
 
 export async function signIn(
-  _prevState: { error?: string; ok?: boolean; redirectTo?: "/" | "/data-sheets" } | undefined,
+  _prevState: { error?: string; ok?: boolean; redirectTo?: "/" | "/data-sheets" | "/pantauan-harian" } | undefined,
   formData: FormData,
 ) {
   const username = String(formData.get("username") ?? "").trim();

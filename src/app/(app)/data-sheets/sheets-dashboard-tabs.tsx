@@ -2,8 +2,14 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Check, ChevronDown, History, Plus } from "lucide-react";
-import { MY_WORK_ORDERS_HREF, NEW_WORK_ORDER_HREF } from "@/lib/engineering/model";
+import { Check, ChevronDown, ClipboardList, Eye, History, LayoutDashboard, Plus } from "lucide-react";
+import { PANTAUAN_HARIAN_PATH } from "@/lib/auth/capabilities";
+import {
+  MY_MATERIAL_REQUESTS_HREF,
+  MY_WORK_ORDERS_HREF,
+  NEW_MATERIAL_REQUEST_HREF,
+  NEW_WORK_ORDER_HREF,
+} from "@/lib/engineering/model";
 import { todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
@@ -92,6 +98,7 @@ const DEPT_PICKER_GROUPS: { title: string; ids: string[] }[] = [
 export function SheetsDashboardTabs({
   initialTab = "hk",
   initialPart,
+  initialView,
   allowHk = true,
   allowDml = true,
   allowMasterCatalog = false,
@@ -100,6 +107,7 @@ export function SheetsDashboardTabs({
   allowedWebStores = [],
   canRequestWo = false,
   canViewWoHistory = canRequestWo,
+  canViewDailyMonitor = false,
   missingCogsCount = 0,
   allowReceivingSummary = false,
   allowOutCogs = false,
@@ -128,6 +136,7 @@ export function SheetsDashboardTabs({
 }: {
   initialTab?: string;
   initialPart?: string;
+  initialView?: "input" | "jobs" | "hk" | "stock";
   allowHk?: boolean;
   allowDml?: boolean;
   allowMasterCatalog?: boolean;
@@ -140,6 +149,8 @@ export function SheetsDashboardTabs({
   canRequestWo?: boolean;
   /** Riwayat WO terbuka untuk semua peminta WO dan GM (baca-saja melihat seluruh WO lintas departemen, 14 Des 2026). */
   canViewWoHistory?: boolean;
+  /** Akses Pantauan Harian (GM dan admin tertentu). */
+  canViewDailyMonitor?: boolean;
   missingCogsCount?: number;
   allowReceivingSummary?: boolean;
   allowOutCogs?: boolean;
@@ -189,6 +200,17 @@ export function SheetsDashboardTabs({
   const baseTab = tabs.some((t) => t.id === initialTabId) ? initialTabId : fallbackTab;
   const [override, setOverride] = useState<{ base: string; tab: string } | null>(null);
   const [deptPickerOpen, setDeptPickerOpen] = useState(false);
+  const [subViewByTab, setSubViewByTab] = useState<Record<string, string>>({});
+  const switchTab = (nextTab: string) => {
+    setDeptPickerOpen(false);
+    setSubViewByTab((cur) => {
+      if (!(nextTab in cur)) return cur;
+      const next = { ...cur };
+      delete next[nextTab];
+      return next;
+    });
+    setOverride({ base: baseTab, tab: nextTab });
+  };
   // Store picked inside a grouped tab, and the part picked inside a split store; "" means the default.
   const [groupPick, setGroupPick] = useState<Record<string, string>>(
     initialStore?.group ? { [initialStore.group.id]: initialStore.id } : {},
@@ -283,31 +305,86 @@ export function SheetsDashboardTabs({
     ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
   ];
 
-  // Spaced away from CHECK COGS so it is not mistaken for another tab (owner, 11 Dec 2026).
-  // Riwayat WO sits right beside Buat WO so requesters can follow what they sent (owner, 11 Dec 2026),
-  // and also appears alone for GM (read-only) to monitor all department WOs (owner, 14 Dec 2026).
   const showWoHistory = canRequestWo || canViewWoHistory;
-  const requestWoButton = showWoHistory ? (
-    <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-      {canRequestWo && (
-        <Link
-          href={NEW_WORK_ORDER_HREF}
-          data-request-wo
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
-        >
-          <Plus className="h-4 w-4" aria-hidden />
-          Buat WO
-        </Link>
-      )}
-      {showWoHistory && (
-        <Link
-          href={MY_WORK_ORDERS_HREF}
-          data-wo-history
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-emerald-700 bg-white px-4 py-2 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
-        >
-          <History className="h-4 w-4" aria-hidden />
-          Riwayat WO
-        </Link>
+  const showActionStrip = showWoHistory || canViewDailyMonitor;
+  const visibleNonPanelTabs = tabs.filter((t) => t.id !== "barang-masuk");
+  const activeSubView = subViewByTab[tab];
+  const hideSubPartBars =
+    activeSubView === "jobs" || activeSubView === "barang-masuk" || activeSubView === "out-cogs";
+
+  const actionStrip = showActionStrip ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {showWoHistory && (
+          <div className="inline-flex flex-wrap items-center gap-2">
+            {canRequestWo && (
+              <Link
+                href={NEW_WORK_ORDER_HREF}
+                data-request-wo
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-emerald-700 px-3.5 py-1.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+              >
+                <Plus className="h-4 w-4" aria-hidden />
+                Buat WO
+              </Link>
+            )}
+            <Link
+              href={MY_WORK_ORDERS_HREF}
+              data-wo-history
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-white px-3.5 py-1.5 text-sm font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+            >
+              <History className="h-4 w-4" aria-hidden />
+              Riwayat WO
+            </Link>
+          </div>
+        )}
+        {showWoHistory && (
+          <>
+            <span className="hidden h-6 w-px bg-slate-300/80 sm:inline-block" aria-hidden="true" />
+            <div className="inline-flex flex-wrap items-center gap-2">
+              {canRequestWo && (
+                <Link
+                  href={NEW_MATERIAL_REQUEST_HREF}
+                  data-request-mr
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-navy-800 bg-navy-800 px-3.5 py-1.5 text-sm font-bold text-white shadow-sm transition hover:bg-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+                >
+                  <Plus className="h-4 w-4" aria-hidden />
+                  Buat MR
+                </Link>
+              )}
+              <Link
+                href={MY_MATERIAL_REQUESTS_HREF}
+                data-mr-history
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-slate-400 bg-white px-3.5 py-1.5 text-sm font-bold text-slate-800 shadow-sm transition hover:border-navy-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+              >
+                <ClipboardList className="h-4 w-4" aria-hidden />
+                Riwayat MR
+              </Link>
+            </div>
+          </>
+        )}
+      </div>
+      {canViewDailyMonitor && (
+        <div className="inline-flex items-center sm:ml-auto">
+          {readOnly ? (
+            <Link
+              href={PANTAUAN_HARIAN_PATH}
+              data-daily-monitor
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 border-navy-800 bg-navy-800 px-3.5 py-1.5 text-sm font-bold text-white shadow-sm transition hover:bg-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+            >
+              <LayoutDashboard className="h-4 w-4" aria-hidden />
+              Pantauan Harian
+            </Link>
+          ) : (
+            <Link
+              href={PANTAUAN_HARIAN_PATH}
+              data-daily-monitor
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:border-navy-800 hover:text-navy-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-400 focus-visible:ring-offset-2"
+            >
+              <Eye className="h-4 w-4" aria-hidden />
+              Pantauan GM
+            </Link>
+          )}
+        </div>
       )}
     </div>
   ) : null;
@@ -350,10 +427,7 @@ export function SheetsDashboardTabs({
           {allowDml && (
             <button
               type="button"
-              onClick={() => {
-                setDeptPickerOpen(false);
-                setOverride({ base: baseTab, tab: "dml" });
-              }}
+              onClick={() => switchTab("dml")}
               aria-pressed={tab === "dml"}
               className={`min-h-11 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
                 tab === "dml"
@@ -367,10 +441,7 @@ export function SheetsDashboardTabs({
           {allowCheckCogs && (
             <button
               type="button"
-              onClick={() => {
-                setDeptPickerOpen(false);
-                setOverride({ base: baseTab, tab: "check-cogs" });
-              }}
+              onClick={() => switchTab("check-cogs")}
               aria-pressed={tab === "check-cogs"}
               className={`inline-flex min-h-11 items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
                 tab === "check-cogs"
@@ -396,10 +467,7 @@ export function SheetsDashboardTabs({
             <button
               key={tool.id}
               type="button"
-              onClick={() => {
-                setDeptPickerOpen(false);
-                setOverride({ base: baseTab, tab: tool.id });
-              }}
+              onClick={() => switchTab(tool.id)}
               aria-pressed={tab === tool.id}
               className={`min-h-11 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
                 tab === tool.id
@@ -410,7 +478,6 @@ export function SheetsDashboardTabs({
               {tool.label}
             </button>
           ))}
-          {requestWoButton}
           {deptPickerOpen && (
             <>
               <div
@@ -421,7 +488,7 @@ export function SheetsDashboardTabs({
               <div
                 role="dialog"
                 aria-label="Pilih Departemen"
-                className="absolute left-0 top-full z-40 mt-2 w-full max-w-4xl rounded-2xl border border-slate-200 bg-white p-4 shadow-xl"
+                className="absolute left-0 top-full z-40 mt-2 max-h-[70vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl"
               >
                 <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2.5">
                   <span className="text-sm font-bold text-slate-700">
@@ -448,10 +515,7 @@ export function SheetsDashboardTabs({
                             <button
                               key={item.id}
                               type="button"
-                              onClick={() => {
-                                setOverride({ base: baseTab, tab: item.id });
-                                setDeptPickerOpen(false);
-                              }}
+                              onClick={() => switchTab(item.id)}
                               aria-pressed={isActive}
                               className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-semibold transition ${
                                 isActive
@@ -475,11 +539,11 @@ export function SheetsDashboardTabs({
       ) : (
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex w-fit flex-wrap rounded-xl bg-slate-100 p-1.5">
-            {tabs.map((t) => (
+            {visibleNonPanelTabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setOverride({ base: baseTab, tab: t.id })}
+                onClick={() => switchTab(t.id)}
                 aria-pressed={tab === t.id}
                 className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-base font-bold transition ${tab === t.id ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`}
               >
@@ -500,10 +564,10 @@ export function SheetsDashboardTabs({
               </button>
             ))}
           </div>
-          {requestWoButton}
         </div>
       )}
-      {subButtons.length > 0 && (store || tab === "hk") && (
+      {actionStrip}
+      {!hideSubPartBars && subButtons.length > 0 && (store || tab === "hk") && (
         // Its own row under the tabs: beside them the SG Food / Bev choice was easy to miss (owner, 3 Dec 2026).
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-base font-semibold text-slate-700">Bagian {store ? (store.group?.label ?? store.label) : "Housekeeping (HK)"}:</span>
@@ -522,7 +586,7 @@ export function SheetsDashboardTabs({
           </div>
         </div>
       )}
-      {groupPartButtons.length > 0 && store && (
+      {!hideSubPartBars && groupPartButtons.length > 0 && store && (
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-base font-semibold text-slate-700">Jenis {store.label}:</span>
           <div className="inline-flex flex-wrap gap-1 rounded-xl border-2 border-navy-800/20 bg-white p-1.5">
@@ -616,6 +680,10 @@ export function SheetsDashboardTabs({
             allowOutCogs={allowOutCogs}
             autoPostOutEnabled={autoPostOutEnabled}
             engineering={store.id === "eng" ? engineering : undefined}
+            initialView={tab === initialTabId ? initialView : undefined}
+            onViewChange={(nextView) =>
+              setSubViewByTab((cur) => (cur[tab] === nextView ? cur : { ...cur, [tab]: nextView }))
+            }
           />
         )
       ) : allowHk ? (
@@ -642,6 +710,10 @@ export function SheetsDashboardTabs({
           allowReceivingSummary={allowReceivingSummary}
           allowOutCogs={allowOutCogs}
           autoPostOutEnabled={autoPostOutEnabled}
+          initialView={tab === initialTabId ? initialView : undefined}
+          onViewChange={(nextView) =>
+            setSubViewByTab((cur) => (cur[tab] === nextView ? cur : { ...cur, [tab]: nextView }))
+          }
         />
       ) : null}
     </div>

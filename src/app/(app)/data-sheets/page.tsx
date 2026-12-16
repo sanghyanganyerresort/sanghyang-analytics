@@ -172,7 +172,7 @@ function StatusCard({ label, state, configured }: { label: string; state: SyncSt
         <h2 className="text-lg font-bold text-slate-900">{label}</h2>
       </div>
       {!configured ? (
-        <p className="mt-2 text-base text-slate-600">ID sheet belum diisi di pengaturan server (env).</p>
+        <p className="mt-2 text-base text-slate-600">Sumber data belum terhubung. Hubungi pengelola sistem.</p>
       ) : !state ? (
         <p className="mt-2 text-base text-slate-600">Belum pernah ditarik.</p>
       ) : (
@@ -277,11 +277,11 @@ function LoadError({ message }: { message: string }) {
   const missingTable = /could not find the table|does not exist|schema cache/i.test(message);
   return (
     <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-base text-rose-800">
-      <p className="font-semibold">Data Google Sheets belum bisa dibaca.</p>
+      <p className="font-semibold">Data Daily Inventory belum bisa dibaca.</p>
       <p className="mt-1">{message}</p>
       {missingTable && (
         <p className="mt-2">
-          Tabel belum ada di database: migrasi <code className="rounded bg-rose-100 px-1">0061_google_sheets_sync.sql</code> perlu dijalankan.
+          Struktur penyimpanan data belum siap. Hubungi pengelola sistem untuk mengaktifkannya.
         </p>
       )}
     </div>
@@ -291,7 +291,7 @@ function LoadError({ message }: { message: string }) {
 export default async function DataSheetsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ dml?: string; tab?: string; hk?: string; part?: string }>;
+  searchParams: Promise<{ dml?: string; tab?: string; hk?: string; part?: string; view?: string }>;
 }) {
   if (!isSupabaseConfigured()) return <SetupNeeded />;
   const me = await currentUser();
@@ -327,7 +327,6 @@ export default async function DataSheetsPage({
   let data: {
     states: SyncState[];
     dmlSheets: Awaited<ReturnType<typeof getDmlSheets>>;
-    dmlAuditLogs: SheetAuditLogsResult;
     dmlVhpPurchases: DmlVhpWindowData | null;
     hkItems: HkItemRow[];
     hkMovements: HkMovementRow[];
@@ -349,7 +348,6 @@ export default async function DataSheetsPage({
       states,
       dmlSheetsAll,
       dmlWebMetaAll,
-      dmlAuditLogs,
       hkItems,
       hkMovements,
       hkTransfers,
@@ -360,7 +358,6 @@ export default async function DataSheetsPage({
       getSyncStates(propertyId),
       allowDml ? getDmlSheets(propertyId) : Promise.resolve([]),
       allowDml ? getDmlWebMeta(propertyId) : Promise.resolve(EMPTY_DML_WEB_META),
-      allowDml ? getSheetAuditLogs(propertyId, "dml") : Promise.resolve(EMPTY_AUDIT_LOGS),
       allowHk ? getHkItems(propertyId) : Promise.resolve([]),
       allowHk ? getHkMovements(propertyId) : Promise.resolve([]),
       allowHk ? getStoreTransfers(propertyId, "hk") : Promise.resolve(EMPTY_STORE_TRANSFERS),
@@ -393,7 +390,6 @@ export default async function DataSheetsPage({
     data = {
       states,
       dmlSheets,
-      dmlAuditLogs,
       dmlVhpPurchases,
       hkItems,
       hkMovements,
@@ -578,6 +574,11 @@ export default async function DataSheetsPage({
 
   const visibleStates = states.filter((s) => allowedTabs.has(s.source));
   const initialTab = resolvedInitialTab;
+  const rawView = params.view?.trim();
+  const initialView: "input" | "jobs" | "hk" | "stock" | undefined =
+    rawView === "input" || rawView === "jobs" || rawView === "hk" || rawView === "stock"
+      ? rawView
+      : undefined;
   const visibleSheetSources = sheetPullSources().filter((s) => s.source !== "bev" && allowedTabs.has(s.source));
 
   return (
@@ -612,6 +613,7 @@ export default async function DataSheetsPage({
         key={initialTab}
         initialTab={initialTab}
         initialPart={params.part}
+        initialView={initialView}
         allowHk={allowHk}
         allowDml={allowDml}
         allowMasterCatalog={allowMasterCatalog}
@@ -620,6 +622,7 @@ export default async function DataSheetsPage({
         allowedWebStores={allowedWebStores}
         canRequestWo={caps.canRequestWo && Boolean(propertyId)}
         canViewWoHistory={(caps.canRequestWo || (readOnly && !caps.dashboardOnly)) && Boolean(propertyId)}
+        canViewDailyMonitor={caps.canViewDailyMonitor}
         missingCogsCount={activeMonthMissingCogsCount}
         allowReceivingSummary
         allowOutCogs={!dataSheetsOnly}
@@ -631,7 +634,6 @@ export default async function DataSheetsPage({
         selectedDmlSheet={selectedDmlSheet}
         dmlLines={lines}
         dmlVhpPurchases={data.dmlVhpPurchases}
-        dmlAuditLogs={data.dmlAuditLogs}
         autoOpeningDml={false}
         hkItems={hkItems}
         hkMovements={hkMovements}

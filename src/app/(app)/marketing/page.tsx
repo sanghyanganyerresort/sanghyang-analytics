@@ -320,28 +320,6 @@ export default async function MarketingPage({
 
       {allowRestrictedTabs && section === "strategy" && (
         <SkeuoCard className="min-w-0 space-y-5 p-4 sm:p-5">
-          <header className="min-w-0 space-y-3">
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-navy-500">
-              <nav aria-label="Jejak lokasi Strategy" className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span>Marketing</span>
-                <span aria-hidden>/</span>
-                <span className="font-semibold text-navy-900">Strategy</span>
-              </nav>
-              <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
-                Periode: <strong className="font-semibold text-navy-900">{periodLabel}</strong>
-              </span>
-            </div>
-            <div className="border-t border-cream-200 pt-3">
-              <h2 className="text-xl font-semibold tracking-tight text-navy-900 sm:text-2xl">Strategy Pemasaran</h2>
-              <p className="mt-0.5 text-xs text-navy-600">
-                {readOnly
-                  ? "Kinerja menu dan promo VHP serta rekomendasi prioritas pemasaran Sanghyang."
-                  : "Kinerja menu dan promo VHP, rekomendasi prioritas, serta generator konten promo Sanghyang."}
-              </p>
-            </div>
-            <SnUnderlineTabs items={unifiedTabs} activeKey="strategy" ariaLabel="Navigasi Marketing" />
-          </header>
-
           <StrategyView
             startDate={startDate}
             endDate={endDate}
@@ -349,6 +327,9 @@ export default async function MarketingPage({
             initialOutlet={validOutlet}
             outletPromo={outletPromo}
             readOnly={readOnly}
+            tabsSlot={
+              <SnUnderlineTabs items={unifiedTabs} activeKey="strategy" ariaLabel="Navigasi Marketing" />
+            }
           />
         </SkeuoCard>
       )}

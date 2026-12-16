@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ALL_DATA_SHEET_TABS,
+  ALL_MR_VIEWER_USERNAMES,
   STAFF_ACCESS,
   WO_DIVISION_GROUPS,
   canAccessSettings,
@@ -158,5 +159,14 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     for (const untouched of ["awi", "devita", "farhan", "fadil", "owner", "direksi"]) {
       expect(sql0128, untouched).not.toMatch(new RegExp(`'${untouched}',\\s*(true|false)`));
     }
+  });
+
+  it("menyamakan daftar akun pemantau seluruh MR antara ALL_MR_VIEWER_USERNAMES di TypeScript dan _can_read_all_mr di database (0132)", () => {
+    const body = functionBody("_can_read_all_mr");
+    const list = body.match(/v_me in \(([^)]*)\)/);
+    expect(list).not.toBeNull();
+    expect(sorted(quotedList(list![1]))).toEqual(sorted(ALL_MR_VIEWER_USERNAMES));
+    expect(body).toContain("public._is_dashboard_only_user(v_me)");
+    expect(body).toContain("v_me = 'fadil'");
   });
 });

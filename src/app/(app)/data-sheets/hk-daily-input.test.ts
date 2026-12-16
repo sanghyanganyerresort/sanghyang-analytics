@@ -589,7 +589,7 @@ describe("HkDailyInput", () => {
     const tree4 = renderOnce();
     const text4 = textOf(tree4);
     expect(text4).toContain("Log Perubahan Permanen (HK)");
-    expect(text4).toContain("Append-Only");
+    expect(text4).toContain("Riwayat Permanen");
     expect(text4).toContain("@farras");
     expect(text4).toContain("Hasil opname fisik 2 Des");
     expect(text4).not.toContain("Hapus Log");
@@ -2089,18 +2089,34 @@ describe("HkDailyInput", () => {
     // Kolom IN tidak ada di HK (hanya Main Store)
     expect(findElement(tree, (el) => el.type === "button" && el.props["aria-label"] === "Masuk IN Air Mineral 600 Ml")).toBeNull();
 
-    // Sel In Transfer, OUT, Outgoing nonaktif & tidak membuka popup saat diklik
+    // Sel bernilai 0 tetap nonaktif pada mode baca-saja (In Transfer & Outgoing = 0)
     for (const label of [
       "In Transfer Air Mineral 600 Ml",
-      "OUT Air Mineral 600 Ml",
       "Outgoing Air Mineral 600 Ml",
     ]) {
       const btn = findElement(tree, (el) => el.type === "button" && el.props["aria-label"] === label);
       expect(btn, label).not.toBeNull();
       expect(btn!.props.disabled, label).toBe(true);
-      (btn!.props.onClick as () => void)();
-      expect(findElement(renderReadOnly(), (el) => el.props.role === "dialog"), `popup ${label}`).toBeNull();
     }
+
+    // Sel yang punya transaksi (OUT = 6) dapat diklik GM untuk melihat rincian mode lihat saja tanpa form input/simpan/ubah/hapus
+    const outBtn = findElement(tree, (el) => el.type === "button" && el.props["aria-label"] === "OUT Air Mineral 600 Ml");
+    expect(outBtn).not.toBeNull();
+    expect(outBtn!.props.disabled).toBe(false);
+    (outBtn!.props.onClick as () => void)();
+    const roPopupTree = renderReadOnly();
+    const roDialog = findElement(roPopupTree, (el) => el.props.role === "dialog" && el.props["aria-label"] === "OUT Air Mineral 600 Ml");
+    expect(roDialog).not.toBeNull();
+    expect(textOf(roDialog)).toContain("Mode lihat saja");
+    expect(textOf(roDialog)).toContain("POS");
+    expect(textOf(roDialog)).toContain("Room");
+    expect(findElement(roDialog, (el) => el.type === "form")).toBeNull();
+    expect(findElement(roDialog, (el) => el.type === "input")).toBeNull();
+    expect(textOf(roDialog)).not.toContain("Tambah OUT manual");
+    expect(textOf(roDialog)).not.toContain("Terapkan ke Draf");
+    // Tutup popup OUT sebelum membuka Riwayat
+    const closePopupBtn = findElement(roDialog, (el) => el.type === "button" && el.props["aria-label"] === "Tutup popup");
+    (closePopupBtn!.props.onClick as () => void)();
 
     // Input catatan nonaktif
     const noteInput = findElement(
@@ -2171,12 +2187,58 @@ describe("HkDailyInput", () => {
     );
     expect(emptyReadOnly).not.toContain("Buka Desember 2026");
 
-    // HkSection dengan enableWebInput=true dan readOnly=true membuka tab Input Harian secara default dan meneruskan readOnly
+    // HkSection dengan enableWebInput=true dan readOnly=true (GM) langsung membuka tab Ringkasan secara default (bukan Input Harian terkunci)
     stateRuntime.slots = [];
     stateRuntime.cursor = 0;
-    const sectionTree = HkSection({
-      store: "hk",
-      items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+    const renderRoSection = () => {
+      stateRuntime.cursor = 0;
+      return HkSection({
+        store: "hk",
+        items: SAMPLE_ITEMS.map((i) => ({ ...i, period_month: "2026-12-01" })),
+        movements: [],
+        usage: [],
+        syncedAt: null,
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        enableWebInput: true,
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {},
+        },
+        todayIso: "2026-12-08",
+        canEdit: false,
+        readOnly: true,
+      });
+    };
+    const sectionTree = renderRoSection();
+    const summaryTabBtn = findElement(
+      sectionTree,
+      (el) => el.type === "button" && textOf(el).trim() === "Ringkasan",
+    );
+    expect(summaryTabBtn).not.toBeNull();
+    expect(summaryTabBtn!.props["aria-pressed"]).toBe(true);
+    const inputTabBtn = findElement(
+      sectionTree,
+      (el) => el.type === "button" && textOf(el).trim() === "Input Harian",
+    );
+    expect(inputTabBtn).not.toBeNull();
+    expect(inputTabBtn!.props["aria-pressed"]).toBe(false);
+    // Saat GM mengklik Input Harian, tetap meneruskan readOnly=true ke HkDailyInput
+    (inputTabBtn!.props.onClick as () => void)();
+    const afterInputClick = renderRoSection();
+    const hkDailyEl = findElement(afterInputClick, (el) => el.type === HkDailyInput);
+    expect(hkDailyEl).not.toBeNull();
+    expect(hkDailyEl!.props.readOnly).toBe(true);
+
+    // HkSection Engineering dengan initialView="jobs" langsung membuka tab Pekerjaan
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const engJobsTree = HkSection({
+      store: "eng",
+      items: [],
       movements: [],
       usage: [],
       syncedAt: null,
@@ -2191,18 +2253,14 @@ describe("HkDailyInput", () => {
         movementNotes: {},
       },
       todayIso: "2026-12-08",
-      canEdit: false,
-      readOnly: true,
+      canEdit: true,
+      readOnly: false,
+      initialView: "jobs",
+      engineering: { state: "ready", jobs: [], today: "2026-12-08", canCreateWo: true, canEngineer: true },
     });
-    const inputTabBtn = findElement(
-      sectionTree,
-      (el) => el.type === "button" && textOf(el).trim() === "Input Harian",
-    );
-    expect(inputTabBtn).not.toBeNull();
-    expect(inputTabBtn!.props["aria-pressed"]).toBe(true);
-    const hkDailyEl = findElement(sectionTree, (el) => el.type === HkDailyInput);
-    expect(hkDailyEl).not.toBeNull();
-    expect(hkDailyEl!.props.readOnly).toBe(true);
+    const jobsBtn = findElement(engJobsTree, (el) => el.type === "button" && textOf(el).trim() === "Pekerjaan");
+    expect(jobsBtn).not.toBeNull();
+    expect(jobsBtn!.props["aria-pressed"]).toBe(true);
   });
 
   it("popup IN (Main Store) menyembunyikan tombol Cocokkan (Pakai Data VHP) untuk akun non-editor (canEdit=false)", () => {

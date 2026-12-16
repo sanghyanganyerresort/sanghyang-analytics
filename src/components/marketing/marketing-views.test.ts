@@ -324,8 +324,8 @@ describe("Marketing clients HTTP 401 session-expired handling", () => {
     await flushEffects();
     const tree = renderWithHooks(MediaSosialView, props);
     const text = collectText(tree);
-    expect(text).toContain("Views terpantau");
-    expect(text).toContain("1.034 views");
+    expect(text).toContain("Tayangan terpantau");
+    expect(text).toContain("1.034 tayangan");
     expect(text).not.toContain("Catat postingan tayang");
     expect(text).not.toContain("dicatat tim");
     expect(text).not.toContain("Dicatat tim");
@@ -2386,8 +2386,8 @@ describe("Redesain Pluang Tampilan A & Perbandingan Sosmed Kompetitor", () => {
     await flushEffects();
     let tree = renderWithHooks(MediaSosialView, props);
     const kontenText = collectText(tree).replace(/\s+/g, " ");
-    expect(kontenText).toContain("Views terpantau");
-    expect(kontenText).toContain("1.034 views");
+    expect(kontenText).toContain("Tayangan terpantau");
+    expect(kontenText).toContain("1.034 tayangan");
     expect(kontenText).not.toContain("Dicatat tim");
     expect(kontenText).not.toContain("Catat postingan tayang");
     expect(kontenText).not.toContain("Audit Promo Outlet");

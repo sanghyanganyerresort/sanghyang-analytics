@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useTransition, type FormEvent } from "react";
-import { ChevronLeft, ChevronRight, Package, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Package, Search, X } from "lucide-react";
 import { getVhpMasterGroupsAction, searchVhpMasterItemsAction } from "@/lib/actions/vhp-inventory";
 import type { VhpMasterGroupsResult, VhpMasterItemRow } from "@/lib/sheets/vhp-master-queries";
 
@@ -86,6 +86,16 @@ export function MasterBarangSection() {
     };
   }, [appliedQuery, mainGroupNo, page]);
 
+  useEffect(() => {
+    const trimmed = queryInput.trim();
+    if (trimmed === appliedQuery) return;
+    const handle = window.setTimeout(() => {
+      setPage(1);
+      setAppliedQuery(trimmed);
+    }, 300);
+    return () => window.clearTimeout(handle);
+  }, [queryInput, appliedQuery]);
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const startNo = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const endNo = Math.min(page * PAGE_SIZE, total);
@@ -136,8 +146,22 @@ export function MasterBarangSection() {
               }}
               placeholder="Cari nama barang atau kode artikel VHP..."
               aria-label="Cari Master Barang VHP"
-              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-9 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
             />
+            {queryInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQueryInput("");
+                  setAppliedQuery("");
+                  setPage(1);
+                }}
+                aria-label="Hapus pencarian Master Barang"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           <select
@@ -194,7 +218,7 @@ export function MasterBarangSection() {
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
           {appliedQuery || mainGroupNo
             ? "Tidak ada barang di Master Barang VHP yang cocok dengan pencarian tersebut."
-            : "Data Master Barang VHP belum ditarik. Setelah pembaruan ditayangkan, daftar resmi dari VHP akan otomatis terisi di sini."}
+            : "Data Master Barang VHP belum tersedia. Daftar resmi akan terisi otomatis setelah sinkronisasi VHP berjalan."}
         </div>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

@@ -115,10 +115,18 @@ body {
 h1, h2, h3 { letter-spacing: -0.01em; line-height: 1.25; }
 
 button, label, a { -webkit-tap-highlight-color: transparent; }
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, label:focus-visible {
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, label:focus-visible {
   outline: 3px solid var(--color-navy-900);
   outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--color-lemon);
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 /* Colour-only transitions: instant feedback, no layout shift. */
 button, a { transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
@@ -153,6 +161,23 @@ table tbody tr:last-child td { border-bottom: 0 !important; }
 /* Compact tables (owner, 23 Nov: "tidak usah digeser"): headers may wrap, tighter cells. */
 table.table-compact thead th { white-space: normal !important; padding: 0.5rem 0.6rem !important; line-height: 1.25; vertical-align: bottom; }
 table.table-compact tbody td { padding: 0.5rem 0.6rem !important; }
+/* Daily Inventory input table: breathing room at 1280px-1366px without colliding columns. */
+table.table-daily-input thead th { white-space: normal !important; padding: 0.6rem 0.5rem !important; line-height: 1.25; font-size: 11px !important; letter-spacing: .02em !important; vertical-align: bottom; }
+table.table-daily-input tbody td { padding: 0.6rem 0.5rem !important; }
+/* Wrap-safe article/code cells so long temporary codes never spill into Nama Barang. */
+.code-wrap { white-space: normal !important; word-break: break-word; overflow-wrap: anywhere; }
+/* Keep last-row bottom border on A4 print sheets (beats table tbody tr:last-child td). */
+[data-print-sheet] table tbody tr:last-child td { border-bottom: 1px solid #000 !important; }
+[data-print-sheet] table.mr-open-rows tbody td { border-bottom: 0 !important; }
+[data-print-sheet] table.mr-open-rows tbody tr:last-child td { border-bottom: 1px solid #000 !important; }
+/* Portrait named page for standalone Engineering/MR print sheets so global landscape @page never overrides them. */
+@page portrait-a4 {
+  size: A4 portrait;
+  margin: 10mm;
+}
+[data-print-sheet] {
+  page: portrait-a4;
+}
 
 /* Money and counts never break across lines; rows centre their content. */
 .tabular-nums { white-space: nowrap; }

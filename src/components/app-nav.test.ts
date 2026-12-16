@@ -100,41 +100,52 @@ describe("Engineering lives inside Daily Inventory (owner, 7 Dec 2026)", () => {
   });
 });
 
-describe("Buat WO in the rail for every account except read-only ones (owner, 10 Dec 2026)", () => {
-  it("shows Buat WO right under Daily Inventory for staff and admins who may request a WO", () => {
+describe("Buat WO dan Buat MR in the rail for every account except read-only ones (owner, 10 & 16 Dec 2026)", () => {
+  it("shows Buat WO and Buat MR right under Daily Inventory for staff and admins who may request a WO/MR", () => {
     for (const isAdmin of [true, false]) {
       const items = visibleNavItems({ isAdmin, showKnowledgeGraph: false, canRequestWo: true });
-      expect(items.map((i) => i.href).slice(0, 3)).toEqual(["/", "/data-sheets", "/engineering/baru"]);
+      expect(items.map((i) => i.href).slice(0, 4)).toEqual(["/", "/data-sheets", "/engineering/baru", "/engineering/mr/baru"]);
       expect(items.find((i) => i.href === "/engineering/baru")?.label).toBe("Buat WO");
+      expect(items.find((i) => i.href === "/engineering/mr/baru")?.label).toBe("Buat MR");
     }
   });
 
-  it("gives Daily-Inventory-only accounts such as Devita Daily Inventory, Buat WO, and Pengaturan", () => {
+  it("gives Daily-Inventory-only accounts such as Devita Daily Inventory, Buat WO, Buat MR, and Pengaturan", () => {
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true }).map((i) => i.href)).toEqual([
       "/data-sheets",
       "/engineering/baru",
+      "/engineering/mr/baru",
       "/pengaturan",
     ]);
   });
 
-  it("hides Buat WO when the layout does not allow it (read-only gm, owner, direksi) or does not say", () => {
+  it("hides Buat WO and Buat MR when the layout does not allow it (read-only gm, owner, direksi) or does not say", () => {
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: true })).not.toContain("/engineering/baru");
+    expect(hrefs({ isAdmin: false, showKnowledgeGraph: true })).not.toContain("/engineering/mr/baru");
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: true, canRequestWo: false }).map((i) => i.href)).not.toContain("/engineering/baru");
+    expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: true, canRequestWo: false }).map((i) => i.href)).not.toContain("/engineering/mr/baru");
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true }).map((i) => i.href)).toEqual([
       "/data-sheets",
       "/pengaturan",
     ]);
   });
 
-  it("lights Buat WO on the request form and Riwayat WO, and Daily Inventory on other WO/RAB pages", () => {
-    expect(isNavItemActive("/engineering/baru", "/engineering/baru")).toBe(true);
-    expect(isNavItemActive("/engineering/saya", "/engineering/baru")).toBe(true);
-    expect(isNavItemActive("/engineering/baru", "/data-sheets")).toBe(false);
-    expect(isNavItemActive("/engineering/saya", "/data-sheets")).toBe(false);
-    expect(isNavItemActive("/engineering/11111111-1111-4111-8111-111111111111", "/data-sheets")).toBe(true);
-    expect(isNavItemActive("/engineering/11111111-1111-4111-8111-111111111111", "/engineering/baru")).toBe(false);
-    expect(isNavItemActive("/data-sheets", "/data-sheets")).toBe(true);
-    expect(isNavItemActive("/marketing", "/")).toBe(false);
+  it("lights Buat WO on WO request/history, Buat MR on MR form/history, and Daily Inventory for read-only GM on /engineering/saya & /engineering/mr", () => {
+    expect(isNavItemActive("/engineering/baru", "/engineering/baru", true)).toBe(true);
+    expect(isNavItemActive("/engineering/saya", "/engineering/baru", true)).toBe(true);
+    expect(isNavItemActive("/engineering/mr/baru", "/engineering/mr/baru", true)).toBe(true);
+    expect(isNavItemActive("/engineering/mr", "/engineering/mr/baru", true)).toBe(true);
+    expect(isNavItemActive("/engineering/baru", "/data-sheets", true)).toBe(false);
+    expect(isNavItemActive("/engineering/saya", "/data-sheets", true)).toBe(false);
+    expect(isNavItemActive("/engineering/mr", "/data-sheets", true)).toBe(false);
+    // Akun baca-saja (GM) tanpa ikon Buat WO/MR tetap menyorot Daily Inventory saat membuka Riwayat WO atau Riwayat MR.
+    expect(isNavItemActive("/engineering/saya", "/data-sheets", false)).toBe(true);
+    expect(isNavItemActive("/engineering/mr", "/data-sheets", false)).toBe(true);
+    expect(isNavItemActive("/engineering/11111111-1111-4111-8111-111111111111", "/data-sheets", true)).toBe(true);
+    expect(isNavItemActive("/engineering/11111111-1111-4111-8111-111111111111", "/engineering/baru", true)).toBe(false);
+    expect(isNavItemActive("/pantauan-harian", "/pantauan-harian", false)).toBe(true);
+    expect(isNavItemActive("/data-sheets", "/data-sheets", true)).toBe(true);
+    expect(isNavItemActive("/marketing", "/", true)).toBe(false);
   });
 });
 
@@ -147,6 +158,7 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
     expect(nav({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true })).toEqual([
       "Daily Inventory:/data-sheets",
       "Buat WO:/engineering/baru",
+      "Buat MR:/engineering/mr/baru",
       "Pengaturan:/pengaturan",
     ]);
   });
@@ -160,7 +172,7 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
     ]);
   });
 
-  it("hides only Dashboard when canViewDashboard is false (GM temporary hide) without touching other sections", () => {
+  it("shows Pantauan Harian at top when showDailyMonitorNav is true and hides Dashboard when canViewDashboard is false (GM)", () => {
     expect(
       nav({
         isAdmin: false,
@@ -168,8 +180,10 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
         canRequestWo: false,
         canOpenDailyInventory: true,
         canViewDashboard: false,
+        showDailyMonitorNav: true,
       }),
     ).toEqual([
+      "Pantauan Harian:/pantauan-harian",
       "Daily Inventory:/data-sheets",
       "Laporan Resort:/laporan-resort",
       "Marketing:/marketing",

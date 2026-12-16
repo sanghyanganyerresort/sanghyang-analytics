@@ -2,7 +2,18 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, CheckCircle2, ChefHat, ClipboardList, RefreshCw, Search, Utensils, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChefHat,
+  ClipboardList,
+  Copy,
+  RefreshCw,
+  Search,
+  Utensils,
+  X,
+} from "lucide-react";
 import { DateInputID } from "@/components/ui/date-input-id";
 import {
   getVhpInventoryAuditAlertsAction,
@@ -18,6 +29,7 @@ import type {
   VhpPosDailyAuditRow,
   VhpPosDailyConsumptionRow,
 } from "@/lib/sheets/vhp-master-queries";
+import { isManualBreakfastOrBanquetMenu } from "@/lib/sheets/manual-menu-filter";
 import type { PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
 
 type RangePreset = "today" | "7d" | "month" | "custom";
@@ -34,11 +46,12 @@ export interface MissingRecipeMenuGroup {
   sale_dates: string[];
 }
 
-/** Mengelompokkan baris audit `missing_recipe` per menu unik `(dept_no, art_no)` agar jumlah & daftarnya tidak berulang lintas tanggal. */
+/** Mengelompokkan baris audit `missing_recipe` atau `zero_cost_recipe` (di luar Breakfast FIT/Banquet manual) per menu unik `(dept_no, art_no)` agar sinkron 100% dengan CHECK COGS. */
 export function groupMissingRecipeRows(rows: readonly VhpPosDailyAuditRow[]): MissingRecipeMenuGroup[] {
   const byMenu = new Map<string, MissingRecipeMenuGroup>();
   for (const r of rows) {
-    if (r.cost_status !== "missing_recipe") continue;
+    if (r.cost_status !== "missing_recipe" && r.cost_status !== "zero_cost_recipe") continue;
+    if (isManualBreakfastOrBanquetMenu(r.item_name)) continue;
     const key = `${r.dept_no}:${r.art_no}`;
     let grp = byMenu.get(key);
     if (!grp) {
@@ -215,7 +228,7 @@ export function OutCogsSection({
   const [consumptionRows, setConsumptionRows] = useState<VhpPosDailyConsumptionRow[]>([]);
   const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
   const [obsoleteMonthAlerts, setObsoleteMonthAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
-  const [showObsoleteList, setShowObsoleteList] = useState<boolean>(false);
+  const [copiedWa, setCopiedWa] = useState<boolean>(false);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
@@ -351,7 +364,10 @@ export function OutCogsSection({
       if (r.total_cogs !== null && r.total_cogs !== undefined) {
         totalCogs += Number(r.total_cogs);
       }
-      if (r.cost_status === "missing_recipe") {
+      if (
+        (r.cost_status === "missing_recipe" || r.cost_status === "zero_cost_recipe") &&
+        !isManualBreakfastOrBanquetMenu(r.item_name)
+      ) {
         missingRecipeRowCount += 1;
       } else if (r.cost_status === "open_item_no_recipe") {
         openItemCount += 1;
@@ -516,6 +532,47 @@ export function OutCogsSection({
       }
     });
   }
+
+  function buildWaSummaryText(): string {
+    const scopeLabel = fixedStore ? storeDisplayName(fixedStore) : selectedOutletName ?? "Semua Outlet";
+    const periodLabel = `${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}`;
+    if (effectiveActiveTable === "obsolete_ingredients") {
+      const header = `*OUT Kasir & COGS (${scopeLabel}) - Bahan Kode Lama* (${periodLabel})\nTotal: ${filteredObsoleteAlerts.length} bahan`;
+      const lines = filteredObsoleteAlerts.map((a, idx) => {
+        const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+        const displayQty = fixedStore
+          ? a.item_code
+            ? (storeQtyByCode.get(a.item_code) ?? 0)
+            : 0
+          : a.sheet_qty;
+        const qtyTxt = displayQty !== null ? `${fmtQty(displayQty)}${unit ? ` ${unit}` : ""}` : "-";
+        return `${idx + 1}. ${a.item_code ?? "-"} - ${a.item_name ?? "-"} (perkiraan ${qtyTxt})`;
+      });
+      return [header, ...lines].join("\n");
+    }
+    const header = `*OUT Kasir & COGS (${scopeLabel}) - Menu Belum Punya Resep* (${periodLabel})\nTotal: ${filteredMissingGroups.length} menu`;
+    const lines = filteredMissingGroups.map(
+      (r, idx) =>
+        `${idx + 1}. [${r.outlet_name}] #${r.art_no} ${r.item_name} (${fmtQty(r.qty_sold)} porsi, ${formatRp(r.sales_amount)})`,
+    );
+    return [header, ...lines].join("\n");
+  }
+
+  async function handleCopyWa() {
+    const text = buildWaSummaryText();
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedWa(true);
+      window.setTimeout(() => setCopiedWa(false), 2000);
+    } catch {
+      setFeedback({ error: "Gagal menyalin teks ke clipboard." });
+    }
+  }
+
+  const showCopyWa = effectiveActiveTable === "missing_recipe" || effectiveActiveTable === "obsolete_ingredients";
+  const canCopyWa =
+    (effectiveActiveTable === "missing_recipe" && filteredMissingGroups.length > 0) ||
+    (effectiveActiveTable === "obsolete_ingredients" && filteredObsoleteAlerts.length > 0);
 
   return (
     <div className="space-y-4">
@@ -721,79 +778,36 @@ export function OutCogsSection({
       )}
 
       {storeObsoleteAlerts.length > 0 && (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50/80 p-4 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="rounded-2xl border border-amber-300 bg-amber-50/80 px-4 py-3 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
               <div>
-                <h3 className="text-base font-bold text-amber-950">
+                <h3 className="text-sm font-bold text-amber-950">
                   {`Bahan Resep Pakai Kode Lama / Stok 0 di VHP (${storeObsoleteAlerts.length} bahan)`}
                 </h3>
-                <p className="mt-0.5 text-sm text-amber-900">
-                  {isAutoPostActive
-                    ? "Bahan berikut terpakai oleh resep menu terjual bulan ini, tetapi stoknya 0 di seluruh gudang VHP. Potong stok otomatis untuk kode lama ini ditahan agar tidak membuat stok minus; perbarui kode bahan di resep VHP lalu tekan Hitung Ulang."
-                    : "Bahan berikut terpakai oleh resep menu terjual bulan ini, tetapi stoknya 0 di seluruh gudang VHP. Perbarui kode bahan di resep VHP lalu tekan Hitung Ulang."}
+                <p className="mt-0.5 text-xs text-amber-900">
+                  {readOnly
+                    ? isAutoPostActive
+                      ? "Potong stok otomatis untuk kode lama ini ditahan agar tidak membuat stok minus; perbarui kode bahan di resep VHP agar pemotongan stok bisa dihitung ulang oleh tim."
+                      : "Stok bahan ini 0 di seluruh gudang VHP; perbarui kode bahan di resep VHP agar pemotongan stok bisa dihitung ulang oleh tim."
+                    : isAutoPostActive
+                      ? "Potong stok otomatis untuk kode lama ini ditahan agar tidak membuat stok minus; perbarui kode bahan di resep VHP lalu tekan Hitung Ulang."
+                      : "Stok bahan ini 0 di seluruh gudang VHP; perbarui kode bahan di resep VHP lalu tekan Hitung Ulang."}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setShowObsoleteList((v) => !v)}
-              className="rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
+              onClick={() => {
+                setUserPickedTable(true);
+                setActiveTable("obsolete_ingredients");
+              }}
+              className="shrink-0 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
             >
-              {showObsoleteList ? "Sembunyikan Daftar" : "Lihat Daftar Bahan"}
+              Lihat di Tab Bahan Kode Lama
             </button>
           </div>
-          {showObsoleteList && (
-            <div className="mt-3 overflow-x-auto rounded-xl border border-amber-200 bg-white">
-              <table className="w-full min-w-[720px] border-collapse text-left text-sm">
-                <thead className="border-b border-amber-200 bg-amber-50/60">
-                  <tr className="divide-x divide-amber-100">
-                    <th className="w-28 px-3 py-2 font-bold text-slate-800">Article No</th>
-                    <th className="px-3 py-2 font-bold text-slate-800">Nama Bahan di Resep</th>
-                    <th className="w-44 px-3 py-2 font-bold text-slate-800">Outlet Terkait</th>
-                    <th className="w-56 px-3 py-2 font-bold text-slate-800">Dipakai di Menu Apa</th>
-                    <th className="w-36 px-3 py-2 text-right font-bold text-slate-800">Perkiraan Terpakai</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredObsoleteAlerts.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-4 text-center text-xs text-slate-600">
-                        Tidak ada bahan kode lama yang cocok dengan saringan ini.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredObsoleteAlerts.map((a) => {
-                      const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
-                      const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
-                      const menuSummary = formatMenuBreakdownSummary(menusForObsoleteAlert(a));
-                      const displayQty = fixedStore
-                        ? (a.item_code ? (storeQtyByCode.get(a.item_code) ?? 0) : 0)
-                        : a.sheet_qty;
-                      return (
-                        <tr key={a.id} className="divide-x divide-slate-100">
-                          <td className="whitespace-nowrap px-3 py-2 font-bold tabular-nums text-slate-900">
-                            {a.item_code ?? "-"}
-                          </td>
-                          <td className="px-3 py-2 font-semibold text-slate-900">{a.item_name ?? "-"}</td>
-                          <td className="px-3 py-2 text-xs text-slate-700">
-                            {outlets.length > 0 ? outlets.join(", ") : "-"}
-                          </td>
-                          <td title={menuSummary.fullText} className="px-3 py-2 text-xs text-slate-700">
-                            {menuSummary.shortText}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums text-amber-900">
-                            {displayQty !== null ? `${fmtQty(displayQty)}${unit ? ` ${unit}` : ""}` : "-"}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
         </div>
       )}
 
@@ -845,7 +859,29 @@ export function OutCogsSection({
             {`Pemakaian Bahan dari Kasir (${filteredConsumptionRows.length})`}
           </button>
         </div>
-        {pending && <span className="text-xs font-semibold text-slate-500">Memuat data...</span>}
+        <div className="flex items-center gap-2">
+          {showCopyWa && (
+            <button
+              type="button"
+              disabled={!canCopyWa}
+              onClick={handleCopyWa}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {copiedWa ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  <span className="text-emerald-700">Tersalin!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  Salin untuk WA
+                </>
+              )}
+            </button>
+          )}
+          {pending && <span className="text-xs font-semibold text-slate-500">Memuat data...</span>}
+        </div>
       </div>
 
       {error && (

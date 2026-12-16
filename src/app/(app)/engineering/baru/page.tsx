@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { SetupNeeded } from "@/components/setup-needed";
-import { isDashboardOnlyUser } from "@/lib/auth/capabilities";
+import { formatDisplayUsername, isDashboardOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { todayISO } from "@/lib/format-date";
-import { dailyInventoryBackHref, MY_WORK_ORDERS_HREF } from "@/lib/engineering/model";
+import { dailyInventoryBackHref, defaultDepartmentForUsername, MY_WORK_ORDERS_HREF } from "@/lib/engineering/model";
 import { getEngAccess } from "@/lib/engineering/queries";
 import { BackToDailyInventory } from "../parts";
 import { RabForm } from "./rab-form";
@@ -42,7 +42,17 @@ export default async function NewEngineeringDocPage({ searchParams }: { searchPa
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-navy-900 md:text-4xl">{kind === "wo" ? "Buat Work Order" : "Buat RAB"}</h1>
         <p className="mt-1 text-base text-navy-600">Nomor dibuat otomatis saat disimpan.</p>
       </div>
-      {kind === "wo" ? <WoForm today={todayISO()} canView={access.canView} backHref={backHref} /> : <RabForm today={todayISO()} />}
+      {kind === "wo" ? (
+        <WoForm
+          today={todayISO()}
+          canView={access.canView}
+          backHref={backHref}
+          defaultDepartment={defaultDepartmentForUsername(me.username)}
+          defaultRequestedBy={formatDisplayUsername(me.username)}
+        />
+      ) : (
+        <RabForm today={todayISO()} />
+      )}
     </div>
   );
 }

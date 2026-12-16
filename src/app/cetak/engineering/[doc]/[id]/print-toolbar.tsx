@@ -1,14 +1,18 @@
 "use client";
 
-import { Printer } from "lucide-react";
+import { ArrowLeft, Printer } from "lucide-react";
 
 export function PrintToolbar({ backHref, title }: { backHref: string; title: string }) {
   return (
     <div className="mx-auto mb-4 flex w-full max-w-[210mm] flex-wrap items-center justify-between gap-3 print:hidden">
-      <a href={backHref} className="text-sm font-semibold text-navy-600 underline-offset-4 hover:underline">
+      <a
+        href={backHref}
+        className="inline-flex min-h-11 items-center gap-2 rounded-full border border-cream-300 bg-white px-4 text-sm font-semibold text-navy-700 hover:bg-cream-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-300"
+      >
+        <ArrowLeft className="h-4 w-4" aria-hidden />
         Kembali
       </a>
-      <p className="text-sm text-navy-600">{title}</p>
+      <p className="text-sm font-medium text-navy-700">{title}</p>
       <button
         type="button"
         onClick={() => window.print()}

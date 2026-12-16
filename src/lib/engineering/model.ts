@@ -11,14 +11,20 @@ export type Classification = "urgent" | "normal";
 export type Executor = "sendiri" | "vendor";
 export type MrStatus = "menunggu_acc" | "acc" | "barang_datang";
 
-/** WO/RAB list lives in Daily Inventory's Engineering tab, next to the stock it draws from (owner, 7 Dec 2026). */
-export const ENGINEERING_JOBS_HREF = "/data-sheets?tab=eng";
+/** WO/RAB list lives in Daily Inventory's Engineering tab, landing directly on the Pekerjaan sub-tab. */
+export const ENGINEERING_JOBS_HREF = "/data-sheets?tab=eng&view=jobs";
 
 /** Any account except read-only ones may request a WO from the left menu (owner, 10 Dec 2026). */
 export const NEW_WORK_ORDER_HREF = "/engineering/baru";
 
 /** "Riwayat WO": the requester's own WOs, reachable without Engineering view rights. */
 export const MY_WORK_ORDERS_HREF = "/engineering/saya";
+
+/** Standalone Material Request form for all departments (owner, 16 Dec 2026). */
+export const NEW_MATERIAL_REQUEST_HREF = "/engineering/mr/baru";
+
+/** "Riwayat MR": standalone & WO-linked Material Requests visible by role/division (owner, 16 Dec 2026). */
+export const MY_MATERIAL_REQUESTS_HREF = "/engineering/mr";
 
 export const DAILY_INVENTORY_HREF = "/data-sheets";
 
@@ -35,13 +41,54 @@ export const DEPARTMENTS = [
   { id: "SPA", label: "SPA" },
   { id: "BISTRO", label: "Bistro" },
   { id: "ROOM", label: "Room" },
-  { id: "SG", label: "SG" },
+  { id: "SG", label: "Sunset Grill" },
   { id: "DBC", label: "DBC" },
-  { id: "DBAR", label: "DBar" },
-  { id: "HK", label: "HK" },
-  { id: "OTHER", label: "Other" },
+  { id: "DBAR", label: "D'Bar" },
+  { id: "HK", label: "Housekeeping (HK)" },
+  { id: "KITCHEN", label: "Main Kitchen" },
+  { id: "BANQUET", label: "Banquet" },
+  { id: "MAIN_STORE", label: "Main Store" },
+  { id: "LAUNDRY", label: "Laundry" },
+  { id: "SECURITY", label: "Security" },
+  { id: "FRONT_OFFICE", label: "Front Office" },
+  { id: "HRD", label: "HRD" },
+  { id: "ADMIN", label: "Admin & General" },
+  { id: "SALES", label: "Sales & Marketing" },
+  { id: "SPORT", label: "Sport & Rekreasi" },
+  { id: "SOUVENIR", label: "Souvenir" },
+  { id: "ENGINEERING", label: "Engineering" },
+  { id: "OTHER", label: "Lainnya" },
 ] as const;
 export type Department = (typeof DEPARTMENTS)[number]["id"];
+
+const USERNAME_DEFAULT_DEPARTMENT: Readonly<Record<string, Department>> = {
+  gita: "KITCHEN",
+  dian: "KITCHEN",
+  rahadika: "SG",
+  ajo: "SG",
+  ridwan: "SG",
+  supomo: "DBAR",
+  vino: "DBC",
+  fadli: "DBC",
+  lantita: "BISTRO",
+  dewa: "BISTRO",
+  yudi: "MAIN_STORE",
+  meli: "SPA",
+  romi: "SPA",
+  andri: "SECURITY",
+  fo: "FRONT_OFFICE",
+  liani: "HRD",
+  friska: "ADMIN",
+  fela: "SALES",
+  farhan: "ENGINEERING",
+  devita: "HK",
+};
+
+/** Mengembalikan departemen bawaan berdasarkan akun login agar staf tidak perlu memilih ulang tiap kali buat WO/MR. */
+export function defaultDepartmentForUsername(username: string | null | undefined): Department | "" {
+  const key = username?.trim().toLowerCase() ?? "";
+  return USERNAME_DEFAULT_DEPARTMENT[key] ?? "";
+}
 
 export const departmentLabel = (id: string | null | undefined, other?: string | null): string => {
   const base = DEPARTMENTS.find((d) => d.id === id)?.label ?? "-";
@@ -322,6 +369,25 @@ export function dueText(job: { status: JobStatus; due_date: string | null }, tod
   if (job.status === "selesai") return formatTanggal(job.due_date);
   if (job.status === "menunggu_acc_mr") return "Ditunda, menunggu ACC MR";
   if (job.status === "menunggu_barang") return "Ditunda, menunggu barang";
+  const d = daysBetween(todayIso, job.due_date);
+  if (isOverdue(job, todayIso)) return `Terlambat ${-d} hari`;
+  if (d === 0) return "Hari ini";
+  if (d === 1) return "Besok";
+  return formatTanggal(job.due_date);
+}
+
+/** Teks batas waktu bahasa sehari-hari untuk peminta WO (tanpa singkatan teknis seperti ACC MR). */
+export function requesterDueText(
+  job: { status: JobStatus; due_date: string | null; bapp_completed_date?: string | null; completed_at?: string | null },
+  todayIso: string,
+): string {
+  if (job.status === "selesai") {
+    const doneDate = job.bapp_completed_date ?? job.completed_at?.slice(0, 10) ?? job.due_date;
+    return doneDate ? `Selesai ${formatTanggal(doneDate)}` : "Selesai";
+  }
+  if (!job.due_date) return "Tanpa batas waktu";
+  if (job.status === "menunggu_acc_mr") return "Ditunda, menunggu persetujuan barang";
+  if (job.status === "menunggu_barang") return "Ditunda, menunggu barang datang";
   const d = daysBetween(todayIso, job.due_date);
   if (isOverdue(job, todayIso)) return `Terlambat ${-d} hari`;
   if (d === 0) return "Hari ini";
@@ -747,7 +813,7 @@ export function engineeringErrorMessage(raw: string): string {
     [/FUTURE_MONTH_NOT_ALLOWED/, "Stok gudang untuk bulan depan belum dapat dibuka."],
     [/PERIOD_LOCKED|MONTH_READONLY_SHEET/, "Stok Engineering bulan ini terkunci atau masih arsip Google Sheet. Buka bulan web-nya dulu di Daily Inventory."],
     [/NEGATIVE|stok minus|negative/i, "Stok Engineering tidak cukup untuk jumlah ini."],
-    [/PGRST202|could not find the function|eng_jobs.*does not exist|relation "public\.eng_/i, "Tabel Engineering belum terpasang di database (migrasi 0098_engineering_work_orders.sql)."],
+    [/PGRST202|could not find the function|eng_jobs.*does not exist|relation "public\.eng_/i, "Fitur Work Order dan Material Request sedang diperbarui. Hubungi admin bila pesan ini masih muncul."],
   ];
   for (const [re, msg] of rules) {
     const m = re.exec(raw);

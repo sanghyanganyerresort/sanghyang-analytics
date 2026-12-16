@@ -424,7 +424,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    // Akun GM: seluruh 4 bagian Dashboard (Ringkasan, Revenue, Profit, Cost) disembunyikan sementara (14 Des 2026) -> redirect ke /data-sheets tanpa memanggil kueri P&L
+    // Akun GM: seluruh 4 bagian Dashboard (Ringkasan, Revenue, Profit, Cost) disembunyikan sementara (14 Des 2026) -> redirect ke /pantauan-harian tanpa memanggil kueri P&L
     authState.user = {
       id: "u-gm",
       role: "staff",
@@ -436,8 +436,8 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       DashboardPage({
         searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
       }),
-    ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
-    expect(hookState.redirects).toEqual(["/data-sheets"]);
+    ).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
+    expect(hookState.redirects).toEqual(["/pantauan-harian"]);
     expect(dashboardQueryState.unifiedCalls).toBe(0);
     expect(executivePnlMock.calls).toBe(0);
 
@@ -448,8 +448,8 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       DashboardPage({
         searchParams: Promise.resolve({ mode: "range", startDate: "2026-10-01", endDate: "2026-10-31" }),
       }),
-    ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
-    expect(hookState.redirects).toEqual(["/data-sheets"]);
+    ).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
+    expect(hookState.redirects).toEqual(["/pantauan-harian"]);
     expect(dashboardQueryState.unifiedCalls).toBe(0);
     expect(executivePnlMock.calls).toBe(0);
 
@@ -468,8 +468,8 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
           searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
         }),
         rawGm,
-      ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
-      expect(hookState.redirects, rawGm).toEqual(["/data-sheets"]);
+      ).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
+      expect(hookState.redirects, rawGm).toEqual(["/pantauan-harian"]);
     }
     expect(dashboardQueryState.unifiedCalls).toBe(0);
     expect(executivePnlMock.calls).toBe(0);

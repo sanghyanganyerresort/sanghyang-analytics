@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { isManualBreakfastOrBanquetMenu } from "@/lib/sheets/manual-menu-filter";
 import type { PosJournalStream } from "./schema";
 import { normalizeVhpArticleCode } from "./transform";
+
+export { isManualBreakfastOrBanquetMenu };
 
 const PAYMENT_ART_FROM = 9800;
 const MAX_RECIPE_DEPTH = 10;
@@ -10,7 +13,6 @@ const DEPT3_PACKAGE_HEADER_RE = /\b(PACKAGE|PAKET|MAJESTIC|PROMO\s*2|BIRTHDAY|TP
 const DEPT4_PACKAGE_HEADER_RE = /\b(PAKET\s+\d+\s+SOJU|PROMO\s+SOJU\s+BOMB|PROMO\s+BINTANG\s+PITCHER)\b/i;
 const DEPT3_PACKAGE_CHILD_RE = /^(PKG|MC\b|MAJ\b|SP-|FREE\b)/i;
 const DISCOUNT_OR_VOUCHER_RE = /^(disc(\s|$)|discount\b|gift\s*voucher\b|dbc\s*gift\s*voucher\b)/i;
-const MANUAL_BREAKFAST_BANQUET_RE = /\b(breakfast\b.*\bfit|banquet)\b/i;
 const TOBACCO_SUBGROUP_RE = /\b(cigarette|tobacco|rokok)\b/i;
 const TOBACCO_NAME_RE = /\b(sampoerna|marlboro|esse|djarum|class\s+mild|la\s+ice|la\s+light)\b/i;
 const DBC_SUBGROUP_SET = new Set([41, 42, 43, 44, 45, 46, 47, 48, 49]);
@@ -212,14 +214,6 @@ export function isPosPackageHeader(article: {
 }
 
 export const isDept3PackageHeader = isPosPackageHeader;
-
-/**
- * Mengidentifikasi menu POS Breakfast FIT dan Banquet yang pemakaian bahannya diisi manual oleh staf
- * melalui fitur khusus (`pos_manual_menu_out_lines` / `out_manual_menu`) dan kebal timpa sinkronisasi VHP.
- */
-export function isManualBreakfastOrBanquetMenu(itemName: string): boolean {
-  return MANUAL_BREAKFAST_BANQUET_RE.test(itemName.trim());
-}
 
 /** Mengidentifikasi baris diskon / voucher POS (`zknr = 700` atau nama Discount / Gift Voucher). */
 export function isPosDiscountOrVoucher(article: {

@@ -98,6 +98,26 @@ export interface EngMr {
   photoUrl: string | null;
 }
 
+export interface DeptMaterialRequest {
+  id: string;
+  job_id: string | null;
+  job_kind?: JobKind | null;
+  job_number?: string | null;
+  job_title?: string | null;
+  number: string;
+  mr_date: string;
+  requested_by: string;
+  checked_by: string | null;
+  department: Department | null;
+  department_other: string | null;
+  location: string | null;
+  purpose: string | null;
+  status: MrStatus;
+  created_by: string;
+  created_at: string;
+  lines: EngMrLine[];
+}
+
 export interface EngSpkLine {
   line_no: number;
   scope: string;
@@ -422,6 +442,148 @@ async function signedUrls(paths: (string | null)[]): Promise<Map<string, string>
 const num = (v: unknown): number => Number(v ?? 0);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type LinkedMrJob = {
+  kind?: JobKind | null;
+  number?: string | null;
+  title?: string | null;
+  department?: Department | null;
+  department_other?: string | null;
+  location?: string | null;
+};
+
+type RawDeptMrRow = {
+  id: string;
+  job_id: string | null;
+  number: string;
+  mr_date: string;
+  requested_by: string;
+  checked_by: string | null;
+  department?: Department | null;
+  department_other?: string | null;
+  location?: string | null;
+  purpose?: string | null;
+  status: MrStatus;
+  created_by: string;
+  created_at: string;
+  eng_jobs?: LinkedMrJob | LinkedMrJob[] | null;
+  eng_mr_lines?: EngMrLine[] | null;
+};
+
+const MR_LIST_COLUMNS_0132 =
+  "id, job_id, number, mr_date, requested_by, checked_by, department, department_other, location, purpose, status, created_by, created_at, eng_jobs(kind, number, title, department, department_other, location), eng_mr_lines(id, line_no, description, art_no, quantity, unit)";
+
+const MR_LIST_COLUMNS_LEGACY =
+  "id, job_id, number, mr_date, requested_by, checked_by, status, created_by, created_at, eng_jobs(kind, number, title, department, location), eng_mr_lines(id, line_no, description, art_no, quantity, unit)";
+
+function mapDeptMaterialRequestRow(row: RawDeptMrRow): DeptMaterialRequest {
+  const linkedJob = Array.isArray(row.eng_jobs) ? (row.eng_jobs[0] ?? null) : (row.eng_jobs ?? null);
+  const department = (row.department ?? linkedJob?.department ?? null) as Department | null;
+  const departmentOther = row.department ? (row.department_other ?? null) : (linkedJob?.department_other ?? null);
+  const location = row.location ?? linkedJob?.location ?? null;
+  return {
+    id: row.id,
+    job_id: row.job_id ?? null,
+    job_kind: linkedJob?.kind ?? null,
+    job_number: linkedJob?.number ?? null,
+    job_title: linkedJob?.title ?? null,
+    number: row.number,
+    mr_date: row.mr_date,
+    requested_by: row.requested_by,
+    checked_by: row.checked_by ?? null,
+    department,
+    department_other: departmentOther,
+    location,
+    purpose: row.purpose ?? null,
+    status: row.status,
+    created_by: row.created_by,
+    created_at: row.created_at,
+    lines: [...(row.eng_mr_lines ?? [])]
+      .sort((a, b) => a.line_no - b.line_no)
+      .map((l) => ({ ...l, quantity: num(l.quantity) })),
+  };
+}
+
+/**
+ * Daftar Material Request (MR mandiri departemen maupun MR yang terikat WO/RAB).
+ * Akun pemantau penuh melihat seluruh MR properti; staf departemen hanya melihat MR sendiri dan rekan sedivisinya.
+ */
+export async function listMaterialRequests(
+  propertyId: string,
+  viewerUsername: string,
+  canViewAll: boolean,
+): Promise<{ schemaPending: boolean; items: DeptMaterialRequest[] }> {
+  const peers = canViewAll ? [] : woPeerUsernames(viewerUsername);
+  if (!canViewAll && peers.length === 0) {
+    return { schemaPending: false, items: [] };
+  }
+  const supabase = await createClient();
+  const buildQuery = (cols: string) => {
+    const base = supabase.from("eng_material_requests").select(cols).eq("property_id", propertyId);
+    const filtered = canViewAll
+      ? base
+      : peers.length === 1
+        ? base.eq("created_by", peers[0])
+        : base.in("created_by", peers);
+    return filtered.order("created_at", { ascending: false }).limit(300);
+  };
+
+  const full = await buildQuery(MR_LIST_COLUMNS_0132);
+  if (!full.error) {
+    return {
+      schemaPending: false,
+      items: ((full.data ?? []) as unknown as RawDeptMrRow[]).map(mapDeptMaterialRequestRow),
+    };
+  }
+  if (isMissingSchema(full.error)) {
+    return { schemaPending: true, items: [] };
+  }
+  if (isMissingColumn(full.error)) {
+    const legacy = await buildQuery(MR_LIST_COLUMNS_LEGACY);
+    if (legacy.error) {
+      if (isMissingSchema(legacy.error) || isMissingColumn(legacy.error)) {
+        return { schemaPending: true, items: [] };
+      }
+      throw new Error(`Daftar Material Request gagal dibaca: ${legacy.error.message}`);
+    }
+    return {
+      schemaPending: true,
+      items: ((legacy.data ?? []) as unknown as RawDeptMrRow[]).map(mapDeptMaterialRequestRow),
+    };
+  }
+  throw new Error(`Daftar Material Request gagal dibaca: ${full.error.message}`);
+}
+
+/**
+ * Membaca 1 Material Request (baik MR mandiri tanpa WO maupun MR yang terikat WO/RAB) untuk lembar cetak A4.
+ * Dijaga RLS `eng_material_requests_read_dept` (migrasi 0132).
+ */
+export async function getStandaloneMrForPrint(propertyId: string, mrId: string): Promise<DeptMaterialRequest | null> {
+  if (!UUID_RE.test(mrId)) return null;
+  const supabase = await createClient();
+  const fetchOne = (cols: string) =>
+    supabase
+      .from("eng_material_requests")
+      .select(cols)
+      .eq("property_id", propertyId)
+      .eq("id", mrId)
+      .maybeSingle();
+
+  const full = await fetchOne(MR_LIST_COLUMNS_0132);
+  if (!full.error) {
+    return full.data ? mapDeptMaterialRequestRow(full.data as unknown as RawDeptMrRow) : null;
+  }
+  if (isMissingSchema(full.error)) return null;
+  if (isMissingColumn(full.error)) {
+    const legacy = await fetchOne(MR_LIST_COLUMNS_LEGACY);
+    if (legacy.error) {
+      if (isMissingSchema(legacy.error) || isMissingColumn(legacy.error)) return null;
+      throw new Error(`Material Request gagal dibaca: ${legacy.error.message}`);
+    }
+    return legacy.data ? mapDeptMaterialRequestRow(legacy.data as unknown as RawDeptMrRow) : null;
+  }
+  throw new Error(`Material Request gagal dibaca: ${full.error.message}`);
+}
 
 export async function getJobDetail(propertyId: string, id: string): Promise<EngJobDetail | null> {
   if (!UUID_RE.test(id)) return null;

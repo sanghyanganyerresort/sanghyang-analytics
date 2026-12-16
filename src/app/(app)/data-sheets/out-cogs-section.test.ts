@@ -564,7 +564,7 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
 
     const expandBtn = findElement(
       tCollapsed,
-      (el) => el.type === "button" && textOf(el).trim() === "Lihat Daftar Bahan",
+      (el) => el.type === "button" && textOf(el).trim() === "Lihat di Tab Bahan Kode Lama",
     );
     expect(expandBtn).not.toBeNull();
     (expandBtn!.props.onClick as () => void)();
@@ -577,7 +577,7 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
     expect(expandedText).toContain("2,5 Kg");
   });
 
-  it("mengelompokkan menu tanpa resep per menu unik lintas tanggal, menampilkan tab khusus Bahan Kode Lama beserta menu pemakainya, dan menandai baris kode lama sebagai Ditahan (Kode Lama)", async () => {
+  it("mengelompokkan menu tanpa resep per menu unik lintas tanggal (mengecualikan Breakfast FIT & Banquet agar selaras CHECK COGS), menampilkan tab khusus Bahan Kode Lama beserta menu pemakainya, dan menandai baris kode lama sebagai Ditahan (Kode Lama)", async () => {
     expect(consumptionStatusMeta("preview", { isObsolete: true }).label).toBe("Ditahan (Kode Lama)");
 
     const grouped = groupMissingRecipeRows([
@@ -586,9 +586,9 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
         dept_no: 1,
         outlet_name: "d'Bistro",
         art_no: 1640,
-        item_name: "Breakfast FIT WD",
+        item_name: "Nasi Goreng Sanghyang",
         subgroup_no: 10,
-        subgroup_name: "BREAKFAST",
+        subgroup_name: "MAIN COURSE",
         qty_sold: 10,
         qty_cancelled: 0,
         sales_amount: 1_000_000,
@@ -606,12 +606,32 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
         dept_no: 1,
         outlet_name: "d'Bistro",
         art_no: 1640,
-        item_name: "Breakfast FIT WD",
+        item_name: "Nasi Goreng Sanghyang",
         subgroup_no: 10,
-        subgroup_name: "BREAKFAST",
+        subgroup_name: "MAIN COURSE",
         qty_sold: 5,
         qty_cancelled: 0,
         sales_amount: 500_000,
+        is_complimentary_or_zero: false,
+        is_package_header: false,
+        is_open_item: false,
+        recipe_no_snapshot: 0,
+        unit_cost_snapshot: null,
+        total_cogs: null,
+        cost_status: "zero_cost_recipe",
+        target_store: "kitchen",
+      },
+      {
+        sale_date: "2026-12-08",
+        dept_no: 1,
+        outlet_name: "d'Bistro",
+        art_no: 1641,
+        item_name: "Breakfast FIT WD",
+        subgroup_no: 10,
+        subgroup_name: "BREAKFAST",
+        qty_sold: 20,
+        qty_cancelled: 0,
+        sales_amount: 2_000_000,
         is_complimentary_or_zero: false,
         is_package_header: false,
         is_open_item: false,
@@ -623,6 +643,7 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
       },
     ]);
     expect(grouped).toHaveLength(1);
+    expect(grouped[0].item_name).toBe("Nasi Goreng Sanghyang");
     expect(grouped[0].qty_sold).toBe(15);
     expect(grouped[0].sales_amount).toBe(1_500_000);
     expect(grouped[0].sale_dates).toEqual(["2026-12-07", "2026-12-08"]);
@@ -637,9 +658,9 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
             dept_no: 1,
             outlet_name: "d'Bistro",
             art_no: 1640,
-            item_name: "Breakfast FIT WD",
+            item_name: "Nasi Goreng Sanghyang",
             subgroup_no: 10,
-            subgroup_name: "BREAKFAST",
+            subgroup_name: "MAIN COURSE",
             qty_sold: 5,
             qty_cancelled: 0,
             sales_amount: 500_000,
@@ -657,9 +678,9 @@ describe("OutCogsSection (tab OUT Kasir & COGS)", () => {
             dept_no: 1,
             outlet_name: "d'Bistro",
             art_no: 1640,
-            item_name: "Breakfast FIT WD",
+            item_name: "Nasi Goreng Sanghyang",
             subgroup_no: 10,
-            subgroup_name: "BREAKFAST",
+            subgroup_name: "MAIN COURSE",
             qty_sold: 10,
             qty_cancelled: 0,
             sales_amount: 1_000_000,

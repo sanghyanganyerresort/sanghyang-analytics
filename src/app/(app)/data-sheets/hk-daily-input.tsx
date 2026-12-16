@@ -88,6 +88,32 @@ import { AuditLogModal } from "./audit-log-modal";
 
 const PAGE_SIZE = 50;
 
+const NON_POS_KASIR_STORES = new Set<WebStockStore>([
+  "hk",
+  "eng",
+  "main",
+  "laundry",
+  "security",
+  "front_office",
+  "hrd",
+  "admin",
+  "sales",
+  "sport",
+  "souvenir",
+]);
+
+function buildPaginationItems(current: number, total: number): Array<number | "ellipsis"> {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const items: Array<number | "ellipsis"> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) items.push("ellipsis");
+  for (let p = start; p <= end; p++) items.push(p);
+  if (end < total - 1) items.push("ellipsis");
+  items.push(total);
+  return items;
+}
+
 const MONTHS = [
   "Januari",
   "Februari",
@@ -348,6 +374,7 @@ export function HkDailyInput({
   const partScope = partId ?? "";
   const [movementDate, setMovementDate] = useState<string>(defaultDate);
   const [search, setSearch] = useState<string>("");
+  const [quickFilter, setQuickFilter] = useState<"all" | "negative" | "active_today">("all");
   const [pageState, setPageState] = useState<{ scope: string; num: number }>({ scope: partScope, num: 1 });
   const page = pageState.scope === partScope ? pageState.num : 1;
   const setPage = (nextPage: number) => setPageState({ scope: partScope, num: nextPage });
@@ -543,20 +570,6 @@ export function HkDailyInput({
     }
     return bad;
   }, [orderedItems, drafts]);
-
-  const filteredItems = useMemo(() => {
-    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return orderedItems.filter((item) => {
-      if (tokens.length === 0) return true;
-      const hay = `${item.item_name} ${item.item_code}`.toLowerCase();
-      return tokens.every((t) => hay.includes(t));
-    });
-  }, [orderedItems, search]);
-
-  const paged = useMemo(
-    () => paginateItems(filteredItems, page, PAGE_SIZE),
-    [filteredItems, page],
-  );
 
   const dayHistoryCount = useMemo(
     () => movements.filter((m) => m.movement_date === movementDate).length,
@@ -791,10 +804,54 @@ export function HkDailyInput({
     return map;
   }, [outgoingTransfersTodayActive]);
 
+  const activeTodayCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of orderedItems) {
+      const code = item.item_code;
+      const saved = savedDayTotalsByCode.get(code);
+      const draft = drafts[code];
+      const draftOut = Number(draft?.qtyOut || 0);
+      if (
+        (dayInByCode.get(code) ?? 0) > 0 ||
+        (dayWipInByCode.get(code) ?? 0) > 0 ||
+        (dayInTransferByCode.get(code) ?? 0) > 0 ||
+        (dayOutgoingByCode.get(code) ?? 0) > 0 ||
+        (dayVhpOutByCode.get(code) ?? 0) > 0 ||
+        (saved?.qtyIn ?? 0) > 0 ||
+        (saved?.qtyOut ?? 0) > 0 ||
+        draftOut > 0
+      ) {
+        set.add(code);
+      }
+    }
+    return set;
+  }, [orderedItems, savedDayTotalsByCode, drafts, dayInByCode, dayWipInByCode, dayInTransferByCode, dayOutgoingByCode, dayVhpOutByCode]);
+
+  const negativeStockCount = useMemo(
+    () => orderedItems.filter((item) => (item.stock_akhir ?? 0) < 0).length,
+    [orderedItems],
+  );
+  const activeTodayCount = activeTodayCodes.size;
+
+  const filteredItems = useMemo(() => {
+    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return orderedItems.filter((item) => {
+      if (quickFilter === "negative" && (item.stock_akhir ?? 0) >= 0) return false;
+      if (quickFilter === "active_today" && !activeTodayCodes.has(item.item_code)) return false;
+      if (tokens.length === 0) return true;
+      const hay = `${item.item_name} ${item.item_code}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+  }, [orderedItems, quickFilter, activeTodayCodes, search]);
+
+  const paged = useMemo(
+    () => paginateItems(filteredItems, page, PAGE_SIZE),
+    [filteredItems, page],
+  );
+
   const popupItem = rowPopup ? (itemByCode.get(rowPopup.itemCode) ?? null) : null;
 
   function openRowPopup(kind: RowPopupKind, itemCode: string) {
-    if (readOnly) return;
     if (kind === "in" && !showInColumn) return;
     setRowPopup({ kind, itemCode });
     setPopupAllMonth(false);
@@ -2051,33 +2108,93 @@ export function HkDailyInput({
                   </button>
                 </div>
 
-                <div className="relative min-w-[240px] flex-1 max-w-lg">
+                {movementDate !== todayIso && todayIso >= dayView.viewMinDate && todayIso <= dayView.viewMaxDate && (
+                  <button
+                    type="button"
+                    onClick={() => changeMovementDate(todayIso)}
+                    className="min-h-11 rounded-xl border border-navy-800/30 bg-white px-3.5 py-2 text-sm font-bold text-navy-800 shadow-sm transition hover:bg-navy-50"
+                  >
+                    Hari Ini
+                  </button>
+                )}
+
+                <div className="relative min-w-[220px] flex-1 max-w-md">
                   <Search className="pointer-events-none absolute left-3.5 top-3.5 h-5 w-5 text-slate-400" aria-hidden />
                   <input
                     type="text"
-                        value={search}
-                        onChange={(e) => {
-                          setSearch(e.target.value);
-                          setPage(1);
-                        }}
-                        placeholder="Cari nama atau kode barang..."
-                        aria-label="Cari nama atau kode barang"
-                        className="min-h-12 w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-11 pr-10 text-base font-medium focus:border-blue-600 focus:outline-none"
-                      />
-                      {search && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearch("");
-                            setPage(1);
-                          }}
-                          aria-label="Hapus pencarian"
-                          className="absolute right-3 top-3.5 rounded p-0.5 text-slate-400 hover:text-slate-700"
-                        >
-                          <X className="h-5 w-5" aria-hidden />
-                        </button>
-                      )}
-                    </div>
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Cari nama atau kode barang..."
+                    aria-label="Cari nama atau kode barang"
+                    className="min-h-12 w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-11 pr-10 text-base font-medium focus:border-blue-600 focus:outline-none"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch("");
+                        setPage(1);
+                      }}
+                      aria-label="Hapus pencarian"
+                      className="absolute right-3 top-3.5 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-5 w-5" aria-hidden />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Saringan cepat barang">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickFilter("all");
+                      setPage(1);
+                    }}
+                    aria-pressed={quickFilter === "all"}
+                    className={`min-h-10 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                      quickFilter === "all"
+                        ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    Semua
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickFilter("negative");
+                      setPage(1);
+                    }}
+                    aria-pressed={quickFilter === "negative"}
+                    className={`min-h-10 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                      quickFilter === "negative"
+                        ? "border-rose-700 bg-rose-700 text-white shadow-sm"
+                        : negativeStockCount > 0
+                          ? "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    {`Stok Minus (${negativeStockCount})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickFilter("active_today");
+                      setPage(1);
+                    }}
+                    aria-pressed={quickFilter === "active_today"}
+                    className={`min-h-10 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                      quickFilter === "active_today"
+                        ? "border-navy-800 bg-navy-800 text-white shadow-sm"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    {`Ada Transaksi Hari Ini (${activeTodayCount})`}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -2096,32 +2213,34 @@ export function HkDailyInput({
             >
               {paged.pageItems.length === 0 ? (
                 <div className="p-12 text-center text-lg font-medium text-slate-600">
-                  {isSemiFinishedPart
-                    ? "Belum ada Barang Setengah Jadi di bulan ini. Klik 'Opname Awal Setengah Jadi' atau 'Catat Produksi Setengah Jadi' untuk mulai mencatat (contoh: Dough Pizza)."
+                  {isSemiFinishedPart && orderedItems.length === 0
+                    ? readOnly
+                      ? "Belum ada Barang Setengah Jadi di bulan ini."
+                      : "Belum ada Barang Setengah Jadi di bulan ini. Klik 'Opname Awal Setengah Jadi' atau 'Catat Produksi Setengah Jadi' untuk mulai mencatat (contoh: Dough Pizza)."
                     : "Tidak ada barang yang cocok dengan filter saat ini."}
                 </div>
               ) : (
                 <>
                   {/* Tampilan Desktop: Tabel Harian Tunggal */}
-                  <table className="hidden min-w-[1240px] w-full table-fixed border-collapse text-left md:table">
+                  <table className="table-daily-input hidden min-w-[980px] w-full border-collapse text-left md:table">
                     <thead className="sticky top-0 z-20 border-b-2 border-slate-200 bg-slate-100">
                       <tr className="divide-x divide-slate-200">
-                        <th className="w-11 !px-2 !py-3.5 text-center !text-xs !font-bold">No</th>
-                        <th className="w-36 !px-3 !py-3.5 !text-xs !font-bold">Article No</th>
-                        <th className="w-[21%] !px-3 !py-3.5 !text-xs !font-bold">Nama Barang</th>
-                        <th className="w-20 !px-3 !py-3.5 !text-xs !font-bold">Satuan</th>
-                        <th className="w-28 whitespace-nowrap !px-3 !py-3.5 text-right !text-xs !font-bold">{`Stok ${prevEnd.short}`}</th>
+                        <th className="w-10 text-center !text-xs !font-bold">No</th>
+                        <th className="w-28 max-w-[120px] !text-xs !font-bold">Article No</th>
+                        <th className="min-w-[180px] !text-xs !font-bold">Nama Barang</th>
+                        <th className="w-20 whitespace-nowrap !text-xs !font-bold">Satuan</th>
+                        <th className="w-24 text-right !text-xs !font-bold">{`Stok ${prevEnd.short}`}</th>
                         {showInColumn && (
-                          <th className="w-24 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-emerald-800">IN</th>
+                          <th className="w-20 text-center !text-xs !font-bold !text-emerald-800">IN</th>
                         )}
                         {!showInColumn && isSemiFinishedPart && (
-                          <th className="w-24 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-emerald-800">Produksi</th>
+                          <th className="w-24 text-center !text-xs !font-bold !text-emerald-800">Produksi</th>
                         )}
-                        <th className="w-28 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-blue-800">In Transfer</th>
-                        <th className="w-24 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-rose-800">OUT</th>
-                        <th className="w-28 whitespace-nowrap !px-2 !py-3.5 text-center !text-xs !font-bold !text-blue-800">Outgoing</th>
-                        <th className="w-28 whitespace-nowrap !px-3 !py-3.5 text-right !text-xs !font-bold">Stok Akhir</th>
-                        <th className="w-60 !px-3 !py-3.5 !text-xs !font-bold">Catatan</th>
+                        <th className="w-24 text-center !text-xs !font-bold !text-blue-800">In Transfer</th>
+                        <th className="w-20 text-center !text-xs !font-bold !text-rose-800">OUT</th>
+                        <th className="w-24 text-center !text-xs !font-bold !text-blue-800">Outgoing</th>
+                        <th className="w-24 text-right !text-xs !font-bold">Stok Akhir</th>
+                        <th className="min-w-[150px] !text-xs !font-bold">Catatan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -2170,7 +2289,7 @@ export function HkDailyInput({
                               hasInvalidOut
                                 ? "bg-rose-50/70"
                                 : isFilled
-                                  ? "bg-blue-50/80"
+                                  ? "bg-amber-50/70 ring-1 ring-inset ring-amber-200/70"
                                   : idx % 2 === 1
                                     ? "bg-slate-50/50 hover:bg-slate-100/60"
                                     : "bg-white hover:bg-slate-50"
@@ -2179,7 +2298,7 @@ export function HkDailyInput({
                             <td className="px-2 py-2 text-center align-middle text-sm font-medium tabular-nums text-slate-500">
                               {globalNo}
                             </td>
-                            <td className="break-words px-3 py-2 align-middle text-sm font-bold leading-snug tabular-nums text-slate-900">
+                            <td className="code-wrap break-words max-w-[120px] px-2 py-2 align-middle font-mono text-xs font-bold leading-snug text-slate-900">
                               {item.item_code}
                             </td>
                             <td className="px-3 py-2 align-middle">
@@ -2191,7 +2310,7 @@ export function HkDailyInput({
                                   {lockBadgeLabel && (
                                     <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-600">
                                       <span
-                                        title="Nilai yang dikoreksi manual di web terlindungi dari timpaan tarikan Google Sheet"
+                                        title="Nilai yang dikoreksi manual di web terlindungi dari timpaan sinkronisasi otomatis"
                                         className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900"
                                       >
                                         <Lock className="h-3 w-3" aria-hidden />
@@ -2224,10 +2343,16 @@ export function HkDailyInput({
                               <td className="px-2 py-1.5 text-center align-middle">
                                 <button
                                   type="button"
-                                  disabled={readOnly}
+                                  disabled={readOnly && dayInVal === 0}
                                   onClick={() => openRowPopup("in", item.item_code)}
                                   aria-label={`Masuk IN ${item.item_name}`}
-                                  title={readOnly ? "Mode baca-saja" : "Klik untuk lihat Receiving VHP atau tambah Masuk Manual"}
+                                  title={
+                                    readOnly
+                                      ? dayInVal > 0
+                                        ? "Klik untuk lihat rincian barang masuk hari ini"
+                                        : "Belum ada transaksi IN hari ini"
+                                      : "Klik untuk lihat Receiving VHP atau tambah Masuk Manual"
+                                  }
                                   className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
                                     hasDupWarn
                                       ? "border-amber-400 bg-amber-50 text-amber-900 enabled:hover:bg-amber-100"
@@ -2267,10 +2392,16 @@ export function HkDailyInput({
                             <td className="px-2 py-1.5 text-center align-middle">
                               <button
                                 type="button"
-                                disabled={readOnly}
+                                disabled={readOnly && dayInTrVal === 0}
                                 onClick={() => openRowPopup("in_transfer", item.item_code)}
                                 aria-label={`In Transfer ${item.item_name}`}
-                                title={readOnly ? "Mode baca-saja" : "Klik untuk lihat rincian transfer masuk dari departemen lain"}
+                                title={
+                                  readOnly
+                                    ? dayInTrVal > 0
+                                      ? "Klik untuk lihat rincian transfer masuk hari ini"
+                                      : "Belum ada transfer masuk hari ini"
+                                    : "Klik untuk lihat rincian transfer masuk dari departemen lain"
+                                }
                                 className={`inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
                                   dayInTrVal > 0
                                     ? "border-blue-300 bg-blue-50 text-blue-800 enabled:hover:bg-blue-100"
@@ -2283,13 +2414,15 @@ export function HkDailyInput({
                             <td className="px-2 py-1.5 text-center align-middle">
                               <button
                                 type="button"
-                                disabled={readOnly}
+                                disabled={readOnly && dayOutVal === 0}
                                 onClick={() => openRowPopup("out", item.item_code)}
                                 aria-label={`OUT ${item.item_name}`}
                                 data-out-invalid={hasInvalidOut ? "true" : undefined}
                                 title={
                                   readOnly
-                                    ? "Mode baca-saja"
+                                    ? dayOutVal > 0
+                                      ? "Klik untuk lihat rincian transaksi OUT hari ini"
+                                      : "Belum ada transaksi OUT hari ini"
                                     : !canManualOut
                                       ? "Klik untuk lihat rincian OUT otomatis dari kasir VHP (OUT manual dikunci)"
                                       : hasInvalidOut
@@ -2327,10 +2460,16 @@ export function HkDailyInput({
                             <td className="px-2 py-1.5 text-center align-middle">
                               <button
                                 type="button"
-                                disabled={readOnly}
+                                disabled={readOnly && dayOutTrVal === 0}
                                 onClick={() => openRowPopup("outgoing", item.item_code)}
                                 aria-label={`Outgoing ${item.item_name}`}
-                                title={readOnly ? "Mode baca-saja" : "Klik untuk lihat Outgoing VHP atau kirim Outgoing ke departemen lain"}
+                                title={
+                                  readOnly
+                                    ? dayOutTrVal > 0
+                                      ? "Klik untuk lihat rincian Outgoing hari ini"
+                                      : "Belum ada Outgoing hari ini"
+                                    : "Klik untuk lihat Outgoing VHP atau kirim Outgoing ke departemen lain"
+                                }
                                 className={`relative inline-flex min-h-11 w-full items-center justify-end rounded-xl border px-3 py-1.5 text-base font-bold tabular-nums transition disabled:cursor-default ${
                                   hasTransferDupWarn
                                     ? "border-amber-400 bg-amber-50 text-amber-900 enabled:hover:bg-amber-100"
@@ -2366,9 +2505,11 @@ export function HkDailyInput({
                               >
                                 {fmtQty(preview.nextClosing)}
                               </span>
-                              {isFilled && preview.willBeNegative && (
+                              {isFilled && preview.willBeNegative ? (
                                 <span className="block text-xs font-bold text-amber-700">Minus</span>
-                              )}
+                              ) : !isFilled && currentStock < 0 ? (
+                                <span className="block text-xs font-bold text-rose-700">Minus</span>
+                              ) : null}
                             </td>
                             <td className="px-2 py-1.5 align-middle">
                               {(autoNotesByCode[item.item_code]?.length ?? 0) > 0 && (
@@ -2458,7 +2599,7 @@ export function HkDailyInput({
                               : null;
 
                       return (
-                        <div key={item.item_code} className={`p-4 ${hasInvalidOut ? "bg-rose-50/70" : isFilled ? "bg-blue-50/70" : "bg-white"}`}>
+                        <div key={item.item_code} className={`p-4 ${hasInvalidOut ? "bg-rose-50/70" : isFilled ? "bg-amber-50/70 ring-1 ring-inset ring-amber-200/70" : "bg-white"}`}>
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
@@ -2493,12 +2634,24 @@ export function HkDailyInput({
                             </div>
                             <div className="shrink-0 text-right tabular-nums">
                               <p className="text-xs font-semibold text-slate-500">Stok Akhir</p>
-                              <p className={`text-lg font-extrabold ${isFilled && preview.willBeNegative ? "text-amber-700" : "text-slate-900"}`}>
+                              <p
+                                className={`text-lg font-extrabold ${
+                                  isFilled
+                                    ? preview.willBeNegative
+                                      ? "text-amber-700"
+                                      : "text-blue-800"
+                                    : currentStock < 0
+                                      ? "text-rose-700"
+                                      : "text-slate-900"
+                                }`}
+                              >
                                 {fmtQty(preview.nextClosing)}
                               </p>
-                              {isFilled && preview.willBeNegative && (
+                              {isFilled && preview.willBeNegative ? (
                                 <span className="block text-xs font-bold text-amber-700">Minus</span>
-                              )}
+                              ) : !isFilled && currentStock < 0 ? (
+                                <span className="block text-xs font-bold text-rose-700">Minus</span>
+                              ) : null}
                             </div>
                           </div>
 
@@ -2506,7 +2659,7 @@ export function HkDailyInput({
                             {showInColumn && (
                               <button
                                 type="button"
-                                disabled={readOnly}
+                                disabled={readOnly && dayInVal === 0}
                                 onClick={() => openRowPopup("in", item.item_code)}
                                 className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold disabled:cursor-default ${
                                   hasDupWarn
@@ -2531,7 +2684,7 @@ export function HkDailyInput({
                             )}
                             <button
                               type="button"
-                              disabled={readOnly}
+                              disabled={readOnly && dayInTrVal === 0}
                               onClick={() => openRowPopup("in_transfer", item.item_code)}
                               className="min-h-11 rounded-xl border border-blue-200 bg-blue-50/70 px-2 py-1.5 text-center text-xs font-bold text-blue-800 disabled:cursor-default"
                             >
@@ -2540,7 +2693,7 @@ export function HkDailyInput({
                             </button>
                             <button
                               type="button"
-                              disabled={readOnly}
+                              disabled={readOnly && dayOutVal === 0}
                               onClick={() => openRowPopup("out", item.item_code)}
                               aria-label={`OUT ${item.item_name}`}
                               data-out-invalid={hasInvalidOut ? "true" : undefined}
@@ -2563,7 +2716,7 @@ export function HkDailyInput({
                             </button>
                             <button
                               type="button"
-                              disabled={readOnly}
+                              disabled={readOnly && dayOutTrVal === 0}
                               onClick={() => openRowPopup("outgoing", item.item_code)}
                               className={`min-h-11 rounded-xl border px-2 py-1.5 text-center text-xs font-bold disabled:cursor-default ${
                                 hasTransferDupWarn
@@ -2691,21 +2844,31 @@ export function HkDailyInput({
                             <ChevronLeft className="h-5 w-5" aria-hidden />
                             Sebelumnya
                           </button>
-                          {Array.from({ length: paged.totalPages }, (_, i) => i + 1).map((p) => (
-                            <button
-                              key={p}
-                              type="button"
-                              onClick={() => goToPage(p)}
-                              aria-current={paged.page === p ? "page" : undefined}
-                              className={`min-h-11 min-w-11 rounded-lg border px-3 py-2 text-base font-bold ${
-                                paged.page === p
-                                  ? "border-navy-800 bg-navy-800 text-white"
-                                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                              }`}
-                            >
-                              {p}
-                            </button>
-                          ))}
+                          {buildPaginationItems(paged.page, paged.totalPages).map((entry, idx) =>
+                            entry === "ellipsis" ? (
+                              <span
+                                key={`ellipsis-${idx}`}
+                                aria-hidden="true"
+                                className="inline-flex min-h-11 min-w-8 items-center justify-center px-1 text-base font-bold text-slate-400"
+                              >
+                                ...
+                              </span>
+                            ) : (
+                              <button
+                                key={entry}
+                                type="button"
+                                onClick={() => goToPage(entry)}
+                                aria-current={paged.page === entry ? "page" : undefined}
+                                className={`min-h-11 min-w-11 rounded-lg border px-3 py-2 text-base font-bold ${
+                                  paged.page === entry
+                                    ? "border-navy-800 bg-navy-800 text-white"
+                                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                                }`}
+                              >
+                                {entry}
+                              </button>
+                            ),
+                          )}
                           <button
                             type="button"
                             disabled={paged.page >= paged.totalPages}
@@ -2779,7 +2942,7 @@ export function HkDailyInput({
       )}
 
       {/* Popup Outgoing / In Transfer / IN saat mengklik sel angka pada baris barang */}
-      {!readOnly && rowPopup && popupItem && isWebMonth && (
+      {rowPopup && popupItem && isWebMonth && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2817,6 +2980,7 @@ export function HkDailyInput({
                         : rowPopup.kind === "out"
                           ? `${formatDateID(movementDate)} · ${isOutlet ? "Penjualan / pemakaian" : "Pemakaian"} dari ${storeShort}`
                           : `${formatDateID(movementDate)} · Barang masuk ke ${storeShort}`}
+                    {readOnly ? " · Mode lihat saja" : ""}
                   </p>
                 </div>
                 <button
@@ -3087,61 +3251,63 @@ export function HkDailyInput({
                       </form>
                     )}
 
-                    <form onSubmit={handleSendTransfer} className="space-y-3 border-t border-slate-200 pt-4">
-                      <div className="grid gap-3 sm:grid-cols-[1fr_110px_auto] sm:items-end">
-                        <label className="block text-sm font-bold text-slate-800">
-                          Ke Departemen
-                          <select
-                            required
-                            disabled={!dayCanInput}
-                            value={transferToStore}
-                            onChange={(e) => setTransferToStore(e.target.value as WebStockStore | "")}
-                            aria-label="Ke Departemen"
-                            className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                    {!readOnly && (
+                      <form onSubmit={handleSendTransfer} className="space-y-3 border-t border-slate-200 pt-4">
+                        <div className="grid gap-3 sm:grid-cols-[1fr_110px_auto] sm:items-end">
+                          <label className="block text-sm font-bold text-slate-800">
+                            Ke Departemen
+                            <select
+                              required
+                              disabled={!dayCanInput}
+                              value={transferToStore}
+                              onChange={(e) => setTransferToStore(e.target.value as WebStockStore | "")}
+                              aria-label="Ke Departemen"
+                              className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                            >
+                              <option value="">Pilih departemen...</option>
+                              {transferDestinations.map((dest) => (
+                                <option key={dest} value={dest}>
+                                  {storeDisplayName(dest)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="block text-sm font-bold text-slate-800">
+                            Qty
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min="0"
+                              step="any"
+                              required
+                              disabled={!dayCanInput}
+                              value={transferQty}
+                              onChange={(e) => setTransferQty(e.target.value)}
+                              placeholder="0"
+                              aria-label="Qty outgoing"
+                              className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-right text-base font-bold tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            disabled={pending || !dayCanInput || !transferSchemaReady}
+                            className="min-h-11 rounded-xl bg-navy-800 px-5 py-2 text-base font-bold text-white hover:bg-navy-900 disabled:opacity-50"
                           >
-                            <option value="">Pilih departemen...</option>
-                            {transferDestinations.map((dest) => (
-                              <option key={dest} value={dest}>
-                                {storeDisplayName(dest)}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="block text-sm font-bold text-slate-800">
-                          Qty
-                          <input
-                            type="number"
-                            inputMode="decimal"
-                            min="0"
-                            step="any"
-                            required
-                            disabled={!dayCanInput}
-                            value={transferQty}
-                            onChange={(e) => setTransferQty(e.target.value)}
-                            placeholder="0"
-                            aria-label="Qty outgoing"
-                            className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-right text-base font-bold tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none disabled:opacity-50"
-                          />
-                        </label>
-                        <button
-                          type="submit"
-                          disabled={pending || !dayCanInput || !transferSchemaReady}
-                          className="min-h-11 rounded-xl bg-navy-800 px-5 py-2 text-base font-bold text-white hover:bg-navy-900 disabled:opacity-50"
-                        >
-                          {pending ? "Menyimpan..." : "Simpan"}
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        maxLength={300}
-                        disabled={!dayCanInput}
-                        value={transferNote}
-                        onChange={(e) => setTransferNote(e.target.value)}
-                        placeholder="Catatan / No Bon (opsional)..."
-                        aria-label="Catatan outgoing"
-                        className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:opacity-50"
-                      />
-                    </form>
+                            {pending ? "Menyimpan..." : "Simpan"}
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          maxLength={300}
+                          disabled={!dayCanInput}
+                          value={transferNote}
+                          onChange={(e) => setTransferNote(e.target.value)}
+                          placeholder="Catatan / No Bon (opsional)..."
+                          aria-label="Catatan outgoing"
+                          className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                        />
+                      </form>
+                    )}
                   </>
                 );
               })()}
@@ -3244,33 +3410,35 @@ export function HkDailyInput({
                       </span>
                     </div>
 
-                    <div className="space-y-2">
-                      <p className="text-sm font-bold text-emerald-800">Dari kasir VHP</p>
-                      <p className="text-xs text-slate-600">Otomatis dari resep kasir, tidak bisa diubah di sini.</p>
-                      {kasirRows.length === 0 ? (
-                        <p className="rounded-xl bg-slate-50 p-3.5 text-sm text-slate-600">
-                          Belum ada OUT dari kasir VHP untuk barang ini pada tanggal ini.
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-slate-100 rounded-xl border border-emerald-200 bg-emerald-50/40">
-                          {kasirRows.map((m, i) => (
-                            <div
-                              key={m.id ?? `kasir-${i}`}
-                              data-out-kasir-row={code}
-                              className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
-                            >
-                              <div>
-                                <p className="font-bold text-slate-900">{m.location || "Kasir VHP"}</p>
-                                <p className="text-xs text-slate-600">{formatDateID(m.movement_date)}</p>
+                    {(!NON_POS_KASIR_STORES.has(store) || kasirRows.length > 0) && (
+                      <div className="space-y-2">
+                        <p className="text-sm font-bold text-emerald-800">Dari kasir VHP</p>
+                        <p className="text-xs text-slate-600">Otomatis dari resep kasir, tidak bisa diubah di sini.</p>
+                        {kasirRows.length === 0 ? (
+                          <p className="rounded-xl bg-slate-50 p-3.5 text-sm text-slate-600">
+                            Belum ada OUT dari kasir VHP untuk barang ini pada tanggal ini.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 rounded-xl border border-emerald-200 bg-emerald-50/40">
+                            {kasirRows.map((m, i) => (
+                              <div
+                                key={m.id ?? `kasir-${i}`}
+                                data-out-kasir-row={code}
+                                className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
+                              >
+                                <div>
+                                  <p className="font-bold text-slate-900">{m.location || "Kasir VHP"}</p>
+                                  <p className="text-xs text-slate-600">{formatDateID(m.movement_date)}</p>
+                                </div>
+                                <span className="font-bold tabular-nums text-rose-800">
+                                  {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
+                                </span>
                               </div>
-                              <span className="font-bold tabular-nums text-rose-800">
-                                {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {(canManualOut || savedRows.length > 0) && (
                       <div className="space-y-2">
@@ -3309,7 +3477,11 @@ export function HkDailyInput({
                       </div>
                     )}
 
-                    {!canManualOut ? (
+                    {readOnly ? (
+                      <p className="rounded-xl bg-slate-50 p-3 text-xs font-medium text-slate-600">
+                        Mode lihat saja: menampilkan rincian transaksi pada tanggal ini.
+                      </p>
+                    ) : !canManualOut ? (
                       <div
                         data-out-locked={code}
                         className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-700"
@@ -3658,7 +3830,7 @@ export function HkDailyInput({
                     ? `Menampilkan ${filteredHistory.length} transaksi tersimpan (mode baca-saja).`
                     : canModifyRecords
                       ? `Menampilkan ${filteredHistory.length} transaksi. Setiap ubah atau hapus wajib menyertakan alasan dan tersimpan ke Log Permanen.`
-                      : `Menampilkan ${filteredHistory.length} transaksi tersimpan (baca saja; perubahan atau penghapusan khusus akun Awi, Trian, Demon, dan Farras).`}
+                      : `Menampilkan ${filteredHistory.length} transaksi tersimpan (baca saja; perubahan atau penghapusan khusus akun pengelola data).`}
                 </p>
               </div>
               <button
@@ -4382,7 +4554,7 @@ export function HkDailyInput({
                     {`Hapus "${itemEditor.itemName}" (${itemEditor.itemCode}) dari ${storeShort} bulan ${activeMonth ? monthNameId(activeMonth) : "ini"}?`}
                   </p>
                   <p className="text-xs text-rose-800">
-                    Arsip bulan sebelumnya tetap aman, barang yang dihapus tidak akan muncul kembali saat tarikan Google Sheet, dan penghapusan ini tercatat permanen di Log Audit.
+                    Arsip bulan sebelumnya tetap aman, barang yang dihapus tidak akan muncul kembali saat sinkronisasi otomatis, dan penghapusan ini tercatat permanen di Log Audit.
                   </p>
 
                   {itemEditor.deleteHasMovements !== null && itemEditor.deleteHasMovements > 0 && (

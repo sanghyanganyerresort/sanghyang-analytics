@@ -10,7 +10,7 @@ import { loginFontVariables } from "./fonts";
 import { LoginForm } from "./login-form";
 import styles from "./login.module.css";
 
-const TAGLINE = "A comprehensive analytics workspace for resort operations, marketing and market intelligence.";
+const TAGLINE = "Ruang kerja analitik untuk operasional resort, pemasaran, dan riset pasar Sanghyang.";
 
 export const metadata: Metadata = {
   title: "Sanghyang Analytics",

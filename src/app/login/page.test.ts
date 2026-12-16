@@ -9,7 +9,7 @@ vi.mock("./fonts", () => ({ loginFontVariables: "" }));
 
 import LoginPage, { metadata } from "./page";
 
-const TAGLINE = "A comprehensive analytics workspace for resort operations, marketing and market intelligence.";
+const TAGLINE = "Ruang kerja analitik untuk operasional resort, pemasaran, dan riset pasar Sanghyang.";
 
 async function renderLogin() {
   return renderToStaticMarkup(await LoginPage());
@@ -38,6 +38,7 @@ describe("halaman login Sanghyang Analytics", () => {
     expect(html).not.toContain("<select");
     expect(html).not.toContain("<option");
     expect(html).toMatch(/<input[^>]*id="username"[^>]*type="text"[^>]*name="username"/);
+    expect(html).toContain(">Username<");
     expect(html).toContain("Masukkan username dan password Anda.");
   });
 });

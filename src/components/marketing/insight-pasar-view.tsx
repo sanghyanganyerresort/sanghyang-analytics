@@ -9,6 +9,7 @@ import {
   ChevronUp,
   ExternalLink,
   FileDown,
+  Info,
   Loader2,
   MapPin,
   Newspaper,
@@ -49,7 +50,7 @@ import {
 } from "@/lib/marketing/marketing-nav";
 import { cn } from "@/lib/utils";
 import { SnEntityHeader, type SnEntityHeaderMetric, type SnEntityHeaderVerdict } from "./sn-entity-header";
-import { SnExtensionPanel, useSocialExtensionSync } from "./sn-extension-panel";
+import { SnExtensionPanel, useSocialExtensionSync, type UseSocialExtensionSyncResult } from "./sn-extension-panel";
 import { SnInsightOverview, type OverviewTargetTab } from "./sn-insight-overview";
 import {
   SnComparisonCard,
@@ -65,6 +66,60 @@ export type InsightSubTab = "ringkasan" | "kata-tamu" | "kompetitor" | "harga" |
 
 const REVIEW_PAGE_SIZE = 15;
 const NEWS_FIRST_PAGE = 8;
+
+const NOOP_ASYNC = async () => {};
+const NOOP_EXT_SYNC: UseSocialExtensionSyncResult = {
+  checking: false,
+  extensionInstalled: false,
+  extensionVersion: null,
+  requiredVersion: null,
+  needsUpdate: false,
+  assetsMissing: false,
+  isIncognito: false,
+  incognitoWarning: null,
+  state: null,
+  savingBatch: false,
+  savedPostsTotal: 0,
+  savedCommentsTotal: 0,
+  error: null,
+  refreshDetection: async () => false,
+  startSync: NOOP_ASYNC,
+  resumeSync: NOOP_ASYNC,
+  skipTarget: NOOP_ASYNC,
+  focusPausedTab: NOOP_ASYNC,
+  cancelSync: NOOP_ASYNC,
+  flushPending: NOOP_ASYNC,
+};
+
+function SocialExtensionSyncBridge({
+  onSynced,
+  onChange,
+}: {
+  onSynced: () => void;
+  onChange: (sync: UseSocialExtensionSyncResult) => void;
+}) {
+  const sync = useSocialExtensionSync(onSynced);
+  useEffect(() => {
+    onChange(sync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    onChange,
+    sync.checking,
+    sync.extensionInstalled,
+    sync.extensionVersion,
+    sync.requiredVersion,
+    sync.needsUpdate,
+    sync.assetsMissing,
+    sync.isIncognito,
+    sync.incognitoWarning,
+    sync.state,
+    sync.savingBatch,
+    sync.savedPostsTotal,
+    sync.savedCommentsTotal,
+    sync.error,
+  ]);
+  return null;
+}
 
 const OUTLINE_PILL_BASE =
   "shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap";
@@ -204,7 +259,8 @@ export function InsightPasarView({
     setReloadTick((t) => t + 1);
     router.refresh?.();
   }, [router]);
-  const extSync = useSocialExtensionSync(reloadData);
+  const [liveExtSync, setLiveExtSync] = useState<UseSocialExtensionSyncResult>(NOOP_EXT_SYNC);
+  const extSync = readOnly ? NOOP_EXT_SYNC : liveExtSync;
 
   const queryKey = isCustomRange
     ? `period=30d&from=${encodeURIComponent(startDate)}&to=${encodeURIComponent(endDate)}&t=${reloadTick}`
@@ -662,7 +718,11 @@ export function InsightPasarView({
             : "border-cream-300 bg-white text-navy-800 hover:border-navy-600",
         )}
       >
-        <RefreshCw className={cn("h-3.5 w-3.5", extActive && "animate-spin")} aria-hidden />
+        {readOnly ? (
+          <Info className="h-3.5 w-3.5" aria-hidden />
+        ) : (
+          <RefreshCw className={cn("h-3.5 w-3.5", extActive && "animate-spin")} aria-hidden />
+        )}
         <span>{readOnly ? "Status Data" : "Status & Sinkronisasi"}</span>
         {showSyncPanel ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
       </button>
@@ -690,6 +750,7 @@ export function InsightPasarView({
 
   return (
     <div className="min-w-0 w-full">
+      {!readOnly && <SocialExtensionSyncBridge onSynced={reloadData} onChange={setLiveExtSync} />}
       {/* Tata letak 1 kolom lebar penuh seragam dengan Media Sosial, Iklan, dan Strategy (pemilik, 16 Des 2026). */}
       <SkeuoCard className="min-w-0 space-y-5 p-4 sm:p-5">
         <SnEntityHeader
@@ -766,7 +827,7 @@ export function InsightPasarView({
         {loading && !data && (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-navy-600">
             <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
-            Memuat data Insight Pasar dari server lokal…
+            Memuat data Insight Pasar…
           </div>
         )}
 

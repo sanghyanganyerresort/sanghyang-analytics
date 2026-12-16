@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { canAccessSettings, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessSettings, canRequestWorkOrder, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -12,13 +12,17 @@ import {
   BAPP_UNIT_MAX_LEN,
   bappMaterialLines,
   checkMaterialPrices,
+  DEPARTMENTS,
   DEPT_OTHER_MAX_LEN,
   ENG_DB_UPDATE_MISSING_MESSAGE,
   engineeringErrorMessage,
   isMissingDbFunction,
   isValidNormalDays,
   lineTotal,
+  MR_DESC_MAX_LEN,
   MR_MAX_LINES,
+  MR_UNIT_MAX_LEN,
+  MY_MATERIAL_REQUESTS_HREF,
   hasWorkRecord,
   MY_WORK_ORDERS_HREF,
   normalizeNoMaterialReason,
@@ -34,7 +38,9 @@ import { todayISO } from "@/lib/format-date";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
-export type EngActionResult = { ok: true; message: string; id?: string } | { ok: false; error: string };
+export type EngActionResult = { ok: true; message: string; id?: string; number?: string } | { ok: false; error: string };
+
+const VALID_DEPARTMENT_SET: ReadonlySet<string> = new Set(DEPARTMENTS.map((d) => d.id));
 
 const MAX_PHOTO_BYTES = 6 * 1024 * 1024;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -120,6 +126,7 @@ function refresh(jobId?: string) {
   revalidatePath("/data-sheets");
   // The requester follows status and Tgl Terima on Riwayat WO.
   revalidatePath(MY_WORK_ORDERS_HREF);
+  revalidatePath(MY_MATERIAL_REQUESTS_HREF);
   if (jobId) revalidatePath(`/engineering/${jobId}`);
 }
 
@@ -401,7 +408,93 @@ export async function createEngMr(jobId: string, version: number, payload: Recor
   if (error) return fail(error.message);
   const res = data as { id: string; number: string };
   refresh(jobId);
-  return { ok: true, id: res.id, message: `MR ${res.number} tersimpan. Cetak lalu mintakan tanda tangan GM dan direksi.` };
+  return { ok: true, id: res.id, number: res.number, message: `MR ${res.number} tersimpan. Cetak lalu mintakan tanda tangan GM dan direksi.` };
+}
+
+/**
+ * Membuat Material Request (MR) mandiri dari departemen mana pun tanpa harus membuat WO lebih dulu
+ * (keputusan pemilik 16 Des 2026; dijaga RPC `eng_create_dept_mr` di migrasi 0132).
+ */
+export async function createDeptMaterialRequest(payload: {
+  department: string;
+  departmentOther?: string;
+  mrDate: string;
+  requestedBy: string;
+  checkedBy?: string;
+  location?: string;
+  purpose?: string;
+  lines: Array<{ description: string; artNo?: string; quantity: number; unit: string }>;
+}): Promise<EngActionResult> {
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
+  if (!canRequestWorkOrder(me.username)) return fail("FORBIDDEN_ENG");
+
+  const department = typeof payload.department === "string" ? payload.department.trim().toUpperCase() : "";
+  if (!VALID_DEPARTMENT_SET.has(department)) return fail("DEPARTMENT_REQUIRED");
+  const deptOtherRaw = typeof payload.departmentOther === "string" ? payload.departmentOther.trim() : "";
+  if (department === "OTHER") {
+    if (!deptOtherRaw) return fail("DEPARTMENT_OTHER_REQUIRED");
+    if (deptOtherRaw.length > DEPT_OTHER_MAX_LEN) return fail("TEXT_TOO_LONG:departmentOther");
+  }
+  const departmentOther = department === "OTHER" ? deptOtherRaw : "";
+
+  const today = todayISO();
+  const parsedDate = parseOptionalIsoDate(payload.mrDate);
+  if (!parsedDate.ok) return fail("INVALID_DATE");
+  const mrDate = parsedDate.value ?? today;
+  if (mrDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
+
+  const requestedBy = typeof payload.requestedBy === "string" ? payload.requestedBy.trim() : "";
+  if (!requestedBy) return fail("REQUESTED_BY_REQUIRED");
+  if (requestedBy.length > 120) return fail("TEXT_TOO_LONG:requestedBy");
+
+  const checkedBy = typeof payload.checkedBy === "string" ? payload.checkedBy.trim() : "";
+  if (checkedBy.length > 120) return fail("TEXT_TOO_LONG:checkedBy");
+  const location = typeof payload.location === "string" ? payload.location.trim() : "";
+  if (location.length > 200) return fail("TEXT_TOO_LONG:location");
+  const purpose = typeof payload.purpose === "string" ? payload.purpose.trim() : "";
+  if (purpose.length > 1000) return fail("TEXT_TOO_LONG:purpose");
+
+  if (!Array.isArray(payload.lines) || payload.lines.length === 0) return fail("LINES_REQUIRED");
+  if (payload.lines.length > MR_MAX_LINES) return fail("TOO_MANY_LINES");
+
+  const normalizedLines: Array<{ description: string; artNo: string; quantity: number; unit: string }> = [];
+  for (let i = 0; i < payload.lines.length; i++) {
+    const line = payload.lines[i];
+    const description = typeof line?.description === "string" ? line.description.trim() : "";
+    const artNo = typeof line?.artNo === "string" ? line.artNo.trim() : "";
+    const unit = typeof line?.unit === "string" ? line.unit.trim() : "";
+    const quantity = parseStrictNumber(line?.quantity);
+    if (!description || !unit) return fail(`LINE_INCOMPLETE:${i + 1}`);
+    if (description.length > MR_DESC_MAX_LEN) return fail("TEXT_TOO_LONG:description");
+    if (artNo.length > 40) return fail("TEXT_TOO_LONG:artNo");
+    if (unit.length > MR_UNIT_MAX_LEN) return fail("TEXT_TOO_LONG:unit");
+    if (quantity === null || quantity <= 0) return fail(`LINE_NEGATIVE:${i + 1}`);
+    normalizedLines.push({ description, artNo, quantity, unit });
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("eng_create_dept_mr", {
+    p_payload: {
+      department,
+      departmentOther,
+      mrDate,
+      requestedBy,
+      checkedBy,
+      location,
+      purpose,
+      lines: normalizedLines,
+    },
+  });
+  if (isMissingDbFunction(error, "eng_create_dept_mr")) {
+    return { ok: false, error: "Fitur buat MR semua departemen sedang menunggu pembaruan database. Hubungi admin." };
+  }
+  if (error) return fail(error.message);
+  const res = data as { id: string; number: string };
+  revalidatePath(MY_MATERIAL_REQUESTS_HREF);
+  revalidatePath("/data-sheets");
+  revalidatePath("/pantauan-harian");
+  return { ok: true, id: res.id, number: res.number, message: `MR ${res.number} berhasil dibuat.` };
 }
 
 /** Pressing the button is the record that GM and directors signed the paper MR; no photo (owner, 7 Dec 2026). */

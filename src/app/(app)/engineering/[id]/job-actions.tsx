@@ -467,7 +467,7 @@ export function PickedStockSummary({
     });
   if (rows.length === 0) return null;
   return (
-    <div data-picked-summary className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+    <div data-picked-summary className="z-20 max-h-56 overflow-y-auto rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
       <p className="text-sm font-bold text-navy-900">Dipilih ({rows.length} barang)</p>
       <ul className="mt-1.5 divide-y divide-emerald-100">
         {rows.map((r) => (
@@ -666,7 +666,7 @@ export function UseStockForm({
         )}
       </div>
       {error && <p role="alert" className="text-sm font-medium text-red-700">{error}</p>}
-      <div className="sticky bottom-0 -mx-1 space-y-2 bg-white/95 px-1 py-2 backdrop-blur">
+      <div className="sticky bottom-0 z-20 -mx-1 space-y-2 bg-white/95 px-1 py-2 backdrop-blur">
         <PickedStockSummary items={items} picked={picked} onRemove={(code) => setQty(code, "")} />
         {confirming ? (
           <StockUseConfirm count={confirming.length} pending={pending} onConfirm={() => onSubmit(confirming)} onBack={() => setConfirming(null)} />
@@ -739,7 +739,7 @@ function MrForm({
 
   return (
     <div className="mt-3 space-y-3">
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <label className="block">
           <span className={FIELD_LABEL}>Tanggal</span>
           <DateInputID value={mrDate} min={job.jobDate} max={today} onChange={(next) => setMrDate(next)} wrapperClassName="mt-1 w-full" className={INPUT} aria-label="Tanggal MR" />
@@ -774,7 +774,7 @@ function MrForm({
                 </button>
               )}
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2 pl-7">
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3 sm:pl-7">
               <input aria-label={`No. Art baris ${i + 1}`} value={l.artNo} onChange={(e) => update(l.key, { artNo: e.target.value })} maxLength={40} placeholder="No. Art" className={cn(INPUT, "min-h-10 text-sm")} />
               <input aria-label={`Jumlah baris ${i + 1}`} inputMode="decimal" value={l.quantity} onChange={(e) => update(l.key, { quantity: e.target.value })} placeholder="Jumlah" className={cn(INPUT, "min-h-10 text-right text-sm tabular-nums")} />
               <input aria-label={`Satuan baris ${i + 1}`} value={l.unit} onChange={(e) => update(l.key, { unit: e.target.value })} maxLength={30} placeholder="Satuan" className={cn(INPUT, "min-h-10 text-sm")} />
@@ -882,9 +882,20 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
   return (
     <div className="mt-3 space-y-3">
       {field("vendorName", "Nama vendor", { placeholder: "Penerima order", maxLength: 120 })}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {field("vendorPhone", "No. HP", { optional: true, maxLength: 40 })}
-        {field("spkDate", "Tanggal SPK", { type: "date", min: job.jobDate, max: today })}
+        <label className="block">
+          <span className={FIELD_LABEL}>Tanggal SPK</span>
+          <DateInputID
+            value={f.spkDate}
+            min={job.jobDate}
+            max={today}
+            onChange={(next) => setF((x) => ({ ...x, spkDate: next }))}
+            wrapperClassName="mt-1 w-full"
+            className={INPUT}
+            aria-label="Tanggal SPK"
+          />
+        </label>
       </div>
       {field("vendorAddress", "Alamat vendor", { optional: true, maxLength: 300 })}
       {field("workTitle", "Pekerjaan", { maxLength: 200 })}
@@ -900,7 +911,7 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
                 </button>
               )}
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2">
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
               <input aria-label={`Jumlah baris ${i + 1}`} inputMode="decimal" value={l.quantity} onChange={(e) => update(l.key, { quantity: e.target.value })} placeholder="Jumlah" className={cn(INPUT, "min-h-10 text-right text-sm tabular-nums")} />
               <input aria-label={`Satuan baris ${i + 1}`} value={l.unit} onChange={(e) => update(l.key, { unit: e.target.value })} maxLength={30} placeholder="Mtr" className={cn(INPUT, "min-h-10 text-sm")} />
               <input aria-label={`Harga satuan baris ${i + 1}`} inputMode="numeric" value={l.unitPrice} onChange={(e) => update(l.key, { unitPrice: e.target.value })} placeholder="Harga" className={cn(INPUT, "min-h-10 text-right text-sm tabular-nums")} />
@@ -915,16 +926,16 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
           Total <strong className="tabular-nums text-navy-900">{formatRp(total)}</strong>
         </p>
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {field("workDays", "Waktu kerja (hari)", { inputMode: "numeric" })}
         {field("paymentDays", "Tempo bayar (hari)", { inputMode: "numeric" })}
       </div>
       {field("bankName", "Bank vendor", { optional: true, placeholder: "BRI", maxLength: 60 })}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {field("bankAccount", "No. rekening", { optional: true, maxLength: 40 })}
         {field("bankHolder", "Atas nama", { optional: true, maxLength: 120 })}
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {field("contactPerson", "Kontak person", { optional: true, maxLength: 120 })}
         {field("giverName", "Pemberi kerja", { optional: true, maxLength: 120 })}
       </div>
@@ -937,12 +948,56 @@ function SpkForm({ job, today, pending, onSubmit }: { job: JobInfo; today: strin
 }
 
 function PhotoPicker({ label, file, onChange }: { label: string; file: File | null; onChange: (f: File | null) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  function clearFile() {
+    onChange(null);
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
   return (
-    <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-dashed border-cream-400 bg-white px-3 text-sm text-navy-700 hover:bg-cream-50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-navy-300">
-      <Camera className="h-4 w-4 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1 truncate">{file ? file.name : label}</span>
-      <input type="file" accept="image/*" className="sr-only" onChange={(e) => onChange(e.target.files?.[0] ?? null)} />
-    </label>
+    <div className="rounded-xl border border-dashed border-cream-400 bg-white p-2">
+      <div className="flex items-center gap-2">
+        <label className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm text-navy-700 hover:bg-cream-50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-navy-300">
+          <Camera className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{file ? file.name : label}</span>
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            onChange={(e) => onChange(e.target.files?.[0] ?? null)}
+          />
+        </label>
+        {file && (
+          <button
+            type="button"
+            onClick={clearFile}
+            aria-label={`Hapus ${label}`}
+            className={ROW_DELETE}
+          >
+            <X className="h-4 w-4" aria-hidden />
+          </button>
+        )}
+      </div>
+      {previewUrl && (
+        <div className="mt-2 overflow-hidden rounded-lg border border-cream-200 bg-cream-50">
+          {/* eslint-disable-next-line @next/next/no-img-element -- pratinjau lokal blob URL sebelum unggah */}
+          <img src={previewUrl} alt={`Pratinjau ${label.toLowerCase()}`} className="h-36 w-full object-cover" />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1109,7 +1164,7 @@ export function BappForm({
   const signerPair = (nameKey: keyof typeof signers, titleKey: keyof typeof signers, label: string) => (
     <fieldset className="rounded-xl border border-cream-200 bg-white p-2.5">
       <legend className={cn(FIELD_LABEL, "px-1")}>{label}</legend>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <input aria-label={`${label}: nama`} value={signers[nameKey]} onChange={setSigner(nameKey)} maxLength={120} placeholder="Nama" className={cn(INPUT, "min-h-10 text-sm")} />
         <input aria-label={`${label}: jabatan`} value={signers[titleKey]} onChange={setSigner(titleKey)} maxLength={80} placeholder="Jabatan" className={cn(INPUT, "min-h-10 text-sm")} />
       </div>
@@ -1209,7 +1264,7 @@ export function BappForm({
                   <Trash2 className="h-4 w-4" aria-hidden />
                 </button>
               </div>
-              <div className="mt-2 grid grid-cols-3 gap-2">
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <input aria-label={`Jumlah baris ${i + 1}`} inputMode="decimal" value={l.quantity} onChange={(e) => update(l.key, { quantity: e.target.value })} placeholder="Jumlah" className={cn(INPUT, "min-h-10 text-right text-sm tabular-nums")} />
                 <input aria-label={`Satuan baris ${i + 1}`} value={l.unit} onChange={(e) => update(l.key, { unit: e.target.value })} maxLength={30} placeholder="Zak" className={cn(INPUT, "min-h-10 text-sm")} />
                 <input aria-label={`Harga satuan baris ${i + 1}`} inputMode="numeric" value={l.unitPrice} onChange={(e) => update(l.key, { unitPrice: e.target.value })} placeholder="Harga" className={cn(INPUT, "min-h-10 text-right text-sm tabular-nums")} />

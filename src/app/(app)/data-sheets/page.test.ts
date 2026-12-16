@@ -236,7 +236,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     }
   });
 
-  it("menampilkan Buat WO sebagai tautan ke formulir WO, terpisah dari CHECK COGS, dan Riwayat WO saja untuk GM", () => {
+  it("menampilkan Buat WO & MR sebagai tautan di strip aksi, terpisah dari CHECK COGS, dan Riwayat WO/MR + Pantauan Harian untuk GM", () => {
     const html = renderToStaticMarkup(
       SheetsDashboardTabs({
         initialTab: "hk",
@@ -250,6 +250,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         stores: [],
         allowCheckCogs: true,
         canRequestWo: true,
+        canViewDailyMonitor: true,
       } as unknown as Parameters<typeof SheetsDashboardTabs>[0]),
     );
     const woTag = html.match(/<a[^>]*data-request-wo[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
@@ -260,6 +261,16 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(historyTag).toContain('href="/engineering/saya"');
     expect(historyTag).toContain("Riwayat WO");
     expect(html.indexOf("Buat WO")).toBeLessThan(html.indexOf("Riwayat WO"));
+    const mrTag = html.match(/<a[^>]*data-request-mr[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(mrTag).toContain('href="/engineering/mr/baru"');
+    expect(mrTag).toContain("Buat MR");
+    const mrHistoryTag = html.match(/<a[^>]*data-mr-history[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(mrHistoryTag).toContain('href="/engineering/mr"');
+    expect(mrHistoryTag).toContain("Riwayat MR");
+    const monitorTag = html.match(/<a[^>]*data-daily-monitor[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(monitorTag).toContain('href="/pantauan-harian"');
+    expect(monitorTag).toContain("Pantauan GM");
+
     const gmHistoryOnly = renderToStaticMarkup(
       SheetsDashboardTabs({
         initialTab: "hk",
@@ -271,12 +282,20 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
         hkUsageGroups: [],
         hkMonths: [],
         stores: [],
+        readOnly: true,
         canRequestWo: false,
         canViewWoHistory: true,
+        canViewDailyMonitor: true,
       } as unknown as Parameters<typeof SheetsDashboardTabs>[0]),
     );
     expect(gmHistoryOnly).not.toContain("Buat WO");
+    expect(gmHistoryOnly).not.toContain("Buat MR");
     expect(gmHistoryOnly.match(/<a[^>]*data-wo-history[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "").toContain('href="/engineering/saya"');
+    expect(gmHistoryOnly.match(/<a[^>]*data-mr-history[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "").toContain('href="/engineering/mr"');
+    const gmMonitorTag = gmHistoryOnly.match(/<a[^>]*data-daily-monitor[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(gmMonitorTag).toContain('href="/pantauan-harian"');
+    expect(gmMonitorTag).toContain("Pantauan Harian");
+
     const without = renderToStaticMarkup(
       SheetsDashboardTabs({
         initialTab: "hk", states: [], dmlSheets: [], selectedDmlSheet: undefined, dmlLines: [], hkItems: [],
@@ -285,6 +304,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     );
     expect(without).not.toContain("Buat WO");
     expect(without).not.toContain("Riwayat WO");
+    expect(without).not.toContain("Buat MR");
+    expect(without).not.toContain("Riwayat MR");
   });
 
   it("menampilkan Buat WO dan Riwayat WO berdampingan juga di tata letak panel departemen (dan Riwayat WO saja untuk GM)", () => {
@@ -1189,12 +1210,17 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(masterBtn.props["aria-pressed"]).toBe(true);
   });
 
-  it("mendukung ?tab=barang-masuk dan menampilkan tab Barang Masuk", async () => {
+  it("mendukung ?tab=barang-masuk dan ?view=jobs tanpa menduplikasi tombol Barang Masuk di baris tab atas", async () => {
     const pageTree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "barang-masuk" }) });
     const [tabs] = findElements(pageTree, (el) => el.type === SheetsDashboardTabs);
     expect(tabs).toBeDefined();
     expect(tabs.key).toBe("barang-masuk");
     expect(tabs.props.allowReceivingSummary).toBe(true);
+
+    const engJobsPage = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "eng", view: "jobs" }) });
+    const [engTabs] = findElements(engJobsPage, (el) => el.type === SheetsDashboardTabs);
+    expect(engTabs.key).toBe("eng");
+    expect(engTabs.props.initialView).toBe("jobs");
 
     hookState.slots = [];
     hookState.cursor = 0;
@@ -1213,9 +1239,9 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       todayIso: "2026-12-09",
     });
     expect(findElements(tabTree, (el) => el.type === ReceivingSummarySection)).toHaveLength(1);
-    const btn = findElements(tabTree, (el) => el.type === "button" && el.props.children === "Barang Masuk")[0];
-    expect(btn).toBeDefined();
-    expect(btn.props["aria-pressed"]).toBe(true);
+    // Tombol Barang Masuk tidak lagi diduplikasi di baris tab atas (sudah ada di sub-tab HkSection tiap departemen)
+    const dupBtn = findElements(tabTree, (el) => el.type === "button" && el.props.children === "Barang Masuk")[0];
+    expect(dupBtn).toBeUndefined();
   });
 
   it("mendukung ?tab=out-cogs dengan RBAC ketat (devita tersembunyi & tidak query audit, gm/owner/direksi baca-saja, editor penuh)", async () => {

@@ -5,10 +5,12 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   FileSpreadsheet,
   Search,
 } from "lucide-react";
@@ -128,6 +130,7 @@ export function DmlSection({
   const [search, setSearch] = useState("");
   const [outsideSearch, setOutsideSearch] = useState("");
   const [compareName, setCompareName] = useState("");
+  const [copiedWa, setCopiedWa] = useState(false);
 
   const effectiveToday = todayIso ?? todayISO();
   const currentSheetKey = selected?.sheet_name ?? "";
@@ -529,6 +532,51 @@ export function DmlSection({
       ? Math.round(((summary.lessCount + summary.moreCount) / summary.dmlUniqueItemCount) * 1000) / 10
       : 0;
 
+  async function handleCopyWa() {
+    if (!selected || !reconciliation || !summary || !vhpWindow) return;
+    const outletScope = activeOutletFilter === "ALL" ? "Semua Outlet" : activeOutletFilter;
+    const linesOut: string[] = [
+      `*Ringkasan DML ${formatDateID(selected.list_date)}* (${outletScope})`,
+      `Periode VHP: ${rangeText(vhpWindow.dateFrom, vhpWindow.dateTo)}`,
+      `Sudah Dibeli: ${summary.purchasedItemCount}/${summary.dmlUniqueItemCount} barang | Belum Dibeli: ${summary.unpurchasedCount} barang | Di Luar DML: ${summary.outsideDmlCount} barang`,
+    ];
+    if (activeView === "outside") {
+      linesOut.push(`\n*Di Luar DML (${filteredOutsideItems.length} barang)*`);
+      filteredOutsideItems.forEach((it, idx) => {
+        linesOut.push(
+          `${idx + 1}. ${it.artNo} - ${it.description}: ${fmtQty(it.vhpQty)}${it.unit ? ` ${it.unit}` : ""}${it.suppliers.length > 0 ? ` (${it.suppliers.join(", ")})` : ""}`,
+        );
+      });
+    } else {
+      const targetItems =
+        statusFilter === "all"
+          ? outletAndSearchItems.filter((it) => it.status === "unpurchased")
+          : filteredReconcileItems;
+      const listTitle =
+        statusFilter === "all"
+          ? `Belum Dibeli di VHP (${targetItems.length} barang)`
+          : `${dmlMatchStatusLabel(statusFilter)} (${targetItems.length} barang)`;
+      linesOut.push(`\n*${listTitle}*`);
+      if (targetItems.length === 0) {
+        linesOut.push("Semua barang pada saringan ini sudah tercatat.");
+      } else {
+        targetItems.forEach((it, idx) => {
+          const outletsTxt = it.outlets.map((o) => `${o.outlet} ${fmtQty(o.qtyReq)}`).join(", ");
+          linesOut.push(
+            `${idx + 1}. ${it.itemName} (${fmtQty(it.dmlQty)}${it.dmlUnit ? ` ${it.dmlUnit}` : ""}) - ${outletsTxt}`,
+          );
+        });
+      }
+    }
+    try {
+      await navigator.clipboard?.writeText(linesOut.join("\n"));
+      setCopiedWa(true);
+      window.setTimeout(() => setCopiedWa(false), 2000);
+    } catch {
+      // Clipboard tidak tersedia.
+    }
+  }
+
   return (
     <div className="space-y-4" aria-busy={pending}>
       {/* Kartu kepala: sumber Google Sheet, periode pencocokan VHP, dan pemilih tanggal aktif */}
@@ -738,6 +786,23 @@ export function DmlSection({
                   {`Ringkasan per Outlet (${reconciliation.outlets.length})`}
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={handleCopyWa}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+              >
+                {copiedWa ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                    <span className="text-emerald-700">Tersalin!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    Salin untuk WA
+                  </>
+                )}
+              </button>
             </div>
 
             {activeView === "reconcile" && (

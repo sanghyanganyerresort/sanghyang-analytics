@@ -13,7 +13,9 @@ import {
   canRequestWorkOrder,
   canPullDataSheets,
   canMutateAppData,
+  canViewAllMaterialRequests,
   canViewAllWorkOrders,
+  canViewDailyMonitor,
   canViewDashboard,
   canViewForecast,
   canViewRequesterWorkOrder,
@@ -73,6 +75,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         defaultHomePath: "/",
         accessTier: "developer",
         canViewDashboard: true,
+        canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: true,
       });
@@ -104,6 +107,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         defaultHomePath: "/",
         accessTier: "developer",
         canViewDashboard: true,
+        canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: true,
       });
@@ -131,6 +135,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         defaultHomePath: "/",
         accessTier: "marketing",
         canViewDashboard: true,
+        canViewDailyMonitor: false,
         canAccessDailyInventory: false,
         canRequestWo: false,
       });
@@ -194,6 +199,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         defaultHomePath: "/data-sheets",
         accessTier: "engineering",
         canViewDashboard: false,
+        canViewDailyMonitor: false,
         canAccessDailyInventory: true,
         canRequestWo: true,
       });
@@ -266,15 +272,17 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         dataSheetsOnly: false,
         canEditDataSheets: false,
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
-        defaultHomePath: "/data-sheets",
+        defaultHomePath: "/pantauan-harian",
         accessTier: "read_only",
         canViewDashboard: false,
+        canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: false,
       });
       expect(isReadOnlyUser(raw), raw).toBe(true);
       expect(isDashboardOnlyUser(raw), raw).toBe(false);
       expect(canViewDashboard(raw), raw).toBe(false);
+      expect(canViewDailyMonitor(raw), raw).toBe(true);
       expect(canMutateAppData(raw), raw).toBe(false);
       expect(canAccessSettings(raw), raw).toBe(false);
       expect(canAccessRestrictedMarketing(raw), raw).toBe(true);
@@ -282,29 +290,32 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(canViewForecast(raw), raw).toBe(false);
       expect(canEditDataSheets(raw), raw).toBe(false);
       expect(isDataSheetsOnlyUser(raw), raw).toBe(false);
-      expect(defaultHomePathForUser(raw), raw).toBe("/data-sheets");
+      expect(defaultHomePathForUser(raw), raw).toBe("/pantauan-harian");
       expect(allowedDataSheetTabsForUser(raw), raw).toEqual(ALL_DATA_SHEET_TABS);
       expect(canAccessDml(raw), raw).toBe(true);
 
-      // Rute tertutup bagi GM (termasuk Dashboard / & /api/dashboard/* yang disembunyikan sementara, 14 Des 2026)
+      // Rute tertutup bagi GM (termasuk Dashboard / & /api/dashboard/* serta buat WO/MR)
       for (const blockedPath of [
         "/",
         "/api/dashboard/export-vhp-pdf",
         "/api/dashboard/other",
         "/engineering/baru",
         "/engineering/baru/wo",
+        "/engineering/mr/baru",
       ]) {
         expect(isPathAllowedForUser(raw, blockedPath), `${raw} ${blockedPath}`).toBe(false);
       }
 
-      // Rute operasional, Marketing, Data Sheets, Pengaturan (ubah sandi), Riwayat WO (/engineering/saya), dan Engineering baca tetap terbuka bagi GM
+      // Rute operasional, Pantauan Harian, Marketing, Data Sheets, Pengaturan (ubah sandi), Riwayat WO & MR tetap terbuka bagi GM
       for (const allowedPath of [
+        "/pantauan-harian",
         "/pengaturan",
         "/laporan-resort",
         "/riwayat",
         "/data-sheets",
         "/engineering",
         "/engineering/saya",
+        "/engineering/mr",
         "/engineering/job-123",
         "/cetak/engineering/mr/abc",
         "/marketing",
@@ -347,6 +358,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         defaultHomePath: "/",
         accessTier: "read_only",
         canViewDashboard: true,
+        canViewDailyMonitor: false,
         canAccessDailyInventory: false,
         canRequestWo: false,
       });
@@ -731,6 +743,15 @@ describe("visibilitas WO sedivisi dan pemantauan penuh Pak Trian + GM (pemilik, 
       expect(canViewAllWorkOrders(nonViewer), String(nonViewer)).toBe(false);
     }
   });
+
+  it("canViewAllMaterialRequests terbuka untuk trian, awi, gm, hera, demon, dan farras, serta tertutup untuk departemen lain, fadil, dan Direksi", () => {
+    for (const viewer of ["trian", "awi", "gm", "GM", "hera", "Hera", "demon", "farras"]) {
+      expect(canViewAllMaterialRequests(viewer), viewer).toBe(true);
+    }
+    for (const nonViewer of ["gita", "dian", "vino", "farhan", "devita", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
+      expect(canViewAllMaterialRequests(nonViewer), String(nonViewer)).toBe(false);
+    }
+  });
 });
 
 describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
@@ -882,6 +903,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       defaultHomePath: "/",
       accessTier: null,
       canViewDashboard: true,
+      canViewDailyMonitor: false,
       canAccessDailyInventory: true,
       canRequestWo: true,
     });

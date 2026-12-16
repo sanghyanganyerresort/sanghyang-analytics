@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { formatDisplayUsername } from "@/lib/auth/capabilities";
 import { TOPBAR_ACTIONS_ID } from "@/components/topbar-actions";
 
-const ROLE_LABEL: Record<string, string> = { admin: "Admin", manager: "Manager", staff: "Staff" };
+const ROLE_LABEL: Record<string, string> = { admin: "Admin", manager: "Manajer", staff: "Staf" };
 
 /** Spinner shown on the clicked nav item until the next page renders. */
 function NavPending() {
@@ -32,7 +32,7 @@ export function TopBar({
   readOnly?: boolean;
 }) {
   const displayName = formatDisplayUsername(username);
-  const roleLabel = readOnly ? "Read-only" : (ROLE_LABEL[role] ?? role);
+  const roleLabel = readOnly ? "Hanya Lihat" : (ROLE_LABEL[role] ?? role);
   return (
     <header className="mb-5 flex items-center gap-3 print:hidden">
       <div aria-hidden className="skeuo-knob flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lg font-bold">
@@ -56,7 +56,7 @@ export function TopBar({
   );
 }
 
-/** Black rail of icons; the open page is lighter, with a lemon mark on its edge. */
+/** Black rail of icons; desktop uses vertical rail with hover tooltip, mobile uses scrollable strip with short labels. */
 export function IconRail({
   isAdmin,
   showKnowledgeGraph,
@@ -65,6 +65,7 @@ export function IconRail({
   canRequestWo = false,
   canOpenDailyInventory = true,
   canViewDashboard = true,
+  showDailyMonitorNav = false,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
@@ -73,6 +74,7 @@ export function IconRail({
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
   canViewDashboard?: boolean;
+  showDailyMonitorNav?: boolean;
 }) {
   const pathname = usePathname();
   const items = visibleNavItems({
@@ -83,14 +85,15 @@ export function IconRail({
     canRequestWo,
     canOpenDailyInventory,
     canViewDashboard,
+    showDailyMonitorNav,
   });
   return (
     <nav
       aria-label="Menu utama"
-      className="skeuo-pill-dark z-30 flex gap-2.5 rounded-[2.25rem] p-2.5 print:hidden max-md:justify-center md:sticky md:top-6 md:flex-col md:self-start md:p-3"
+      className="skeuo-pill-dark z-30 flex gap-1.5 rounded-[1.75rem] p-2 print:hidden max-md:w-full max-md:justify-start max-md:overflow-x-auto md:sticky md:top-6 md:flex-col md:gap-2.5 md:self-start md:rounded-[2.25rem] md:p-3"
     >
       {items.map((item) => {
-        const active = isNavItemActive(pathname, item.href);
+        const active = isNavItemActive(pathname, item.href, canRequestWo);
         const Icon = item.icon;
         return (
           <Link
@@ -100,12 +103,20 @@ export function IconRail({
             aria-label={item.label}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "group relative flex h-14 w-14 items-center justify-center rounded-3xl",
+              "group relative flex shrink-0 flex-col items-center justify-center gap-1 rounded-2xl px-2.5 py-2 md:h-14 md:w-14 md:flex-row md:gap-0 md:rounded-3xl md:p-0",
               active ? "bg-white/20 text-white" : "text-navy-300 hover:bg-white/10 hover:text-white",
             )}
           >
-            {active && <span aria-hidden className="absolute bg-lemon max-md:-bottom-2 max-md:h-1 max-md:w-6 max-md:rounded-full md:-left-3 md:h-6 md:w-1 md:rounded-r-full" />}
-            <Icon className="h-6 w-6" />
+            {active && (
+              <span
+                aria-hidden
+                className="absolute bg-lemon max-md:-bottom-1.5 max-md:h-1 max-md:w-6 max-md:rounded-full md:-left-3 md:h-6 md:w-1 md:rounded-r-full"
+              />
+            )}
+            <Icon className="h-5 w-5 md:h-6 md:w-6" />
+            <span className="whitespace-nowrap text-[11px] font-semibold leading-none md:hidden">
+              {item.shortLabel}
+            </span>
             <span className="pointer-events-none absolute left-[72px] z-50 hidden whitespace-nowrap rounded-full bg-navy-900 px-3 py-1.5 text-sm font-semibold text-white shadow-md md:group-hover:block md:group-focus-visible:block">
               {item.label}
             </span>

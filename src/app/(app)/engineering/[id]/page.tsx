@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Printer } from "lucide-react";
 import { SetupNeeded } from "@/components/setup-needed";
-import { canViewAllWorkOrders, canViewRequesterWorkOrder, isDashboardOnlyUser } from "@/lib/auth/capabilities";
+import { canViewAllWorkOrders, canViewRequesterWorkOrder, formatDisplayUsername, isDashboardOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { formatRp } from "@/lib/format-currency";
@@ -24,6 +24,7 @@ import {
   lineTotal,
   MR_STATUS_LABEL,
   MY_WORK_ORDERS_HREF,
+  requesterDueText,
   requesterStatusLabel,
   statusLabel,
   stepPosition,
@@ -117,7 +118,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
     : null;
   const blocker = job.status === "dikerjakan" ? bappBlocker({ kind: job.kind, status: job.status, executor: job.executor, hasOpenMr, ...workRecord }) : null;
 
-  const showHistoryBack = job.kind === "wo" && (access.isAdmin || canViewAllWorkOrders(me.username));
+  const showHistoryBack = job.kind === "wo" && (access.canCreateWo || access.isAdmin || canViewAllWorkOrders(me.username));
 
   return (
     <div className="w-full space-y-5">
@@ -219,7 +220,11 @@ function JobHeader({
         <div className="text-left sm:text-right">
           <p className="text-sm text-navy-500">{job.status === "selesai" ? "Selesai" : job.kind === "wo" ? "Batas selesai" : "Target selesai"}</p>
           <p className={cn("text-lg font-bold", late ? "text-ember-700" : "text-navy-900")}>
-            {job.status === "selesai" ? formatTanggal(completedDate ?? isoDateWib(job.completed_at)) : dueText(job, today)}
+            {job.status === "selesai"
+              ? formatTanggal(completedDate ?? isoDateWib(job.completed_at))
+              : requester
+                ? requesterDueText(job, today)
+                : dueText(job, today)}
           </p>
           {printable && (
             <Link href={`/cetak/engineering/${job.kind}/${job.id}`} target="_blank" className={cn(PRINT_LINK, "mt-2")}>
@@ -275,7 +280,7 @@ function Rincian({ job, rabLines, woLines }: { job: EngJob; rabLines: EngJobDeta
           </>
         )}
         <Field label="Pelaksana">{job.executor === "vendor" ? "Vendor" : job.executor === "sendiri" ? "Dikerjakan sendiri" : "Belum ditentukan"}</Field>
-        <Field label="Dibuat oleh">{job.created_by}</Field>
+        <Field label="Dibuat oleh">{formatDisplayUsername(job.created_by)}</Field>
       </dl>
       {job.details && (
         <div className="mt-4">
@@ -572,7 +577,7 @@ function Riwayat({ events }: { events: EngEvent[] }) {
             <div className="min-w-0">
               <p className="text-sm font-semibold text-navy-900">{ev.message}</p>
               <p className="text-xs text-navy-500">
-                {ev.username} · {formatDateTimeWIB(ev.created_at)}
+                {formatDisplayUsername(ev.username)} · {formatDateTimeWIB(ev.created_at)}
               </p>
             </div>
           </li>

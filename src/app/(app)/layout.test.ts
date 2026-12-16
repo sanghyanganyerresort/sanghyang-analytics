@@ -74,9 +74,15 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       canRequestWo: true,
       canOpenDailyInventory: true,
       canViewDashboard: false,
+      showDailyMonitorNav: false,
     });
-    // Akun terbatas tetap boleh meminta WO ke Engineering dan membuka Pengaturan (ubah sandi sendiri).
-    expect(visibleNavItems(props).map((i) => i.href)).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan"]);
+    // Akun terbatas tetap boleh meminta WO/MR dan membuka Pengaturan (ubah sandi sendiri).
+    expect(visibleNavItems(props).map((i) => i.href)).toEqual([
+      "/data-sheets",
+      "/engineering/baru",
+      "/engineering/mr/baru",
+      "/pengaturan",
+    ]);
   });
 
   it("menyembunyikan sementara Dashboard untuk GM sambil mempertahankan Daily Inventory, Laporan Resort, Marketing, dan Pengaturan (tanpa Buat WO); hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
@@ -104,9 +110,11 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       canRequestWo: false,
       canOpenDailyInventory: true,
       canViewDashboard: false,
+      showDailyMonitorNav: true,
     });
     expect(gmTopBar!.props.readOnly).toBe(true);
     expect(visibleNavItems(gmRail!.props).map((i) => i.label)).toEqual([
+      "Pantauan Harian",
       "Daily Inventory",
       "Laporan Resort",
       "Marketing",
@@ -136,6 +144,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         canRequestWo: false,
         canOpenDailyInventory: false,
         canViewDashboard: true,
+        showDailyMonitorNav: false,
       });
       expect(topBar!.props.readOnly, username).toBe(true);
       const items = visibleNavItems(rail!.props);
@@ -152,14 +161,15 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       return visibleNavItems(rail!.props).map((i) => i.href);
     };
     expect(await railFor("fadil", "staff")).toEqual(["/", "/laporan-resort", "/marketing", "/pengaturan"]);
-    expect(await railFor("gita", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan"]);
-    expect(await railFor("farhan", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/pengaturan"]);
+    expect(await railFor("gita", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
+    expect(await railFor("farhan", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
     // awi dan trian tidak membuka Pengaturan admin walau role-nya admin di database.
     for (const username of ["awi", "trian"]) {
       expect(await railFor(username, "admin"), username).toEqual([
         "/",
         "/data-sheets",
         "/engineering/baru",
+        "/engineering/mr/baru",
         "/laporan-resort",
         "/marketing",
         "/pengaturan",

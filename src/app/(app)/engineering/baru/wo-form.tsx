@@ -5,7 +5,7 @@ import { useState, useTransition } from "react";
 import { AlertCircle } from "lucide-react";
 import { DateInputID } from "@/components/ui/date-input-id";
 import { createEngJob } from "@/lib/actions/engineering";
-import { DEPARTMENTS, DEPT_OTHER_MAX_LEN, formatTanggal, MY_WORK_ORDERS_HREF, WO_NORMAL_DAYS_DEFAULT, WO_NORMAL_DAYS_MAX, woDueDate, type Classification } from "@/lib/engineering/model";
+import { DEPARTMENTS, DEPT_OTHER_MAX_LEN, formatTanggal, MY_WORK_ORDERS_HREF, WO_NORMAL_DAYS_DEFAULT, WO_NORMAL_DAYS_MAX, woDueDate, type Classification, type Department } from "@/lib/engineering/model";
 import { cn } from "@/lib/utils";
 import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
 
@@ -13,19 +13,31 @@ import { BTN_DARK, BTN_LIGHT, FIELD_LABEL, INPUT, TEXTAREA } from "../parts";
  * Permintaan WO dari akun mana pun (selain baca-saja). Barang yang dibutuhkan tidak diisi di sini: Engineering
  * mengisinya sendiri lewat MR setelah WO diterima (pemilik, 10 Des 2026).
  */
-export function WoForm({ today, canView, backHref }: { today: string; canView: boolean; backHref: string }) {
+export function WoForm({
+  today,
+  canView,
+  backHref,
+  defaultDepartment = "",
+  defaultRequestedBy = "",
+}: {
+  today: string;
+  canView: boolean;
+  backHref: string;
+  defaultDepartment?: Department | "";
+  defaultRequestedBy?: string;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [jobDate, setJobDate] = useState(today);
-  const [department, setDepartment] = useState("");
+  const [department, setDepartment] = useState<string>(defaultDepartment);
   const [departmentOther, setDepartmentOther] = useState("");
   const [location, setLocation] = useState("");
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
   const [classification, setClassification] = useState<Classification | "">("");
   const [normalDays, setNormalDays] = useState(WO_NORMAL_DAYS_DEFAULT);
-  const [requestedBy, setRequestedBy] = useState("");
+  const [requestedBy, setRequestedBy] = useState(defaultRequestedBy);
 
   const missing = [
     !department && "departemen",
@@ -77,7 +89,7 @@ export function WoForm({ today, canView, backHref }: { today: string; canView: b
             <label
               key={d.id}
               className={cn(
-                "flex min-h-11 cursor-pointer items-center justify-center rounded-xl border px-3 text-base font-semibold has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-navy-300",
+                "flex min-h-11 cursor-pointer items-center justify-center rounded-xl border px-3 text-center text-sm font-semibold sm:text-base has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-navy-300",
                 department === d.id ? "border-navy-900 bg-navy-900 text-white" : "border-cream-300 bg-white text-navy-700 hover:bg-cream-100",
               )}
             >

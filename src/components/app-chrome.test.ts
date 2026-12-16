@@ -28,6 +28,7 @@ function railLinks(props: {
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
   canViewDashboard?: boolean;
+  showDailyMonitorNav?: boolean;
 }) {
   const html = renderToStaticMarkup(createElement(IconRail, props));
   return [...html.matchAll(/<a\b[^>]*>/g)].map(([tag]) => ({
@@ -81,35 +82,36 @@ describe("IconRail Knowledge Graph item", () => {
     expect(links.map((l) => l.label)).toEqual(["Dashboard", "Pengaturan"]);
   });
 
-  it("hides Dashboard in IconRail when canViewDashboard=false (GM temporary hide) while keeping all other sections", () => {
+  it("shows Pantauan Harian and hides Dashboard in IconRail when GM daily monitor is active", () => {
     const links = railLinks({
       isAdmin: false,
       showKnowledgeGraph: false,
       canRequestWo: false,
       canOpenDailyInventory: true,
       canViewDashboard: false,
+      showDailyMonitorNav: true,
     });
-    expect(links.map((l) => l.href)).toEqual(["/data-sheets", "/laporan-resort", "/marketing", "/pengaturan"]);
-    expect(links.map((l) => l.label)).toEqual(["Daily Inventory", "Laporan Resort", "Marketing", "Pengaturan"]);
+    expect(links.map((l) => l.href)).toEqual(["/pantauan-harian", "/data-sheets", "/laporan-resort", "/marketing", "/pengaturan"]);
+    expect(links.map((l) => l.label)).toEqual(["Pantauan Harian", "Daily Inventory", "Laporan Resort", "Marketing", "Pengaturan"]);
   });
 });
 
 describe("TopBar role and username display", () => {
-  it("formats gm/owner cleanly with Read-only role label while keeping Keluar active", () => {
+  it("formats gm/owner cleanly with Indonesian role labels while keeping Keluar active", () => {
     const gmHtml = renderToStaticMarkup(createElement(TopBar, { username: "gm", role: "staff", propertyName: "Sanghyang", readOnly: true }));
-    expect(gmHtml).toContain("Selamat datang, GM · Read-only");
+    expect(gmHtml).toContain("Selamat datang, GM · Hanya Lihat");
     expect(gmHtml).toContain(">G</div>");
     expect(gmHtml).toContain("Keluar");
 
     const ownerHtml = renderToStaticMarkup(createElement(TopBar, { username: "owner", role: "staff", propertyName: "Sanghyang", readOnly: true }));
-    expect(ownerHtml).toContain("Selamat datang, Direksi · Read-only");
+    expect(ownerHtml).toContain("Selamat datang, Direksi · Hanya Lihat");
     expect(ownerHtml).toContain(">D</div>");
 
     const direksiHtml = renderToStaticMarkup(createElement(TopBar, { username: "direksi", role: "staff", propertyName: "Sanghyang", readOnly: true }));
-    expect(direksiHtml).toContain("Selamat datang, Direksi · Read-only");
+    expect(direksiHtml).toContain("Selamat datang, Direksi · Hanya Lihat");
     expect(direksiHtml).toContain(">D</div>");
 
     const staffHtml = renderToStaticMarkup(createElement(TopBar, { username: "awi", role: "staff", propertyName: "Sanghyang" }));
-    expect(staffHtml).toContain("Selamat datang, awi · Staff");
+    expect(staffHtml).toContain("Selamat datang, awi · Staf");
   });
 });

@@ -1,7 +1,25 @@
 import { notFound } from "next/navigation";
+import {
+  canRequestWorkOrder,
+  canViewAllMaterialRequests,
+  canViewRequesterWorkOrder,
+  formatDisplayUsername,
+  isDashboardOnlyUser,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { formatDateID } from "@/lib/format-date";
-import { bappPayment, departmentLabel, formatTanggal, isJobPrintable, isoDateWib, lineTotal, terbilang } from "@/lib/engineering/model";
+import {
+  bappPayment,
+  departmentLabel,
+  formatTanggal,
+  isJobPrintable,
+  isoDateWib,
+  lineTotal,
+  MY_MATERIAL_REQUESTS_HREF,
+  terbilang,
+  type Department,
+  type JobKind,
+} from "@/lib/engineering/model";
 import { getEngAccess, getJobDetail, type EngJobDetail, type EngSpk } from "@/lib/engineering/queries";
 import { PrintToolbar } from "./print-toolbar";
 
@@ -32,7 +50,7 @@ const PRINT_CSS = `@page { size: A4 portrait; margin: 10mm; }
   [data-print-sheet] { width: 100%; overflow: visible; }
   [data-print-sheet] table { width: 100% !important; max-width: 100%; }
   [data-print-sheet] th, [data-print-sheet] td { overflow-wrap: anywhere; word-break: normal; }
-  [data-print-sheet] tr, [data-print-sheet] figure { break-inside: avoid; }
+  [data-print-sheet] tr, [data-print-sheet] figure, [data-print-sheet] .print-avoid-break { break-inside: avoid; page-break-inside: avoid; }
   [data-print-sheet] img { max-width: 100%; height: auto; }
   [data-print-sheet] * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }`;
@@ -51,50 +69,90 @@ export default async function PrintEngineeringDoc({
   const { mr: mrId, spk: spkId } = await searchParams;
   if (!DOCS.includes(doc as Doc)) notFound();
   const me = await currentUser();
-  if (!me?.propertyId) notFound();
+  if (!me?.propertyId || isDashboardOnlyUser(me.username)) notFound();
   const access = await getEngAccess(me);
-  if (!access.schemaReady || !access.canView) notFound();
-  const detail = await getJobDetail(me.propertyId, id);
-  if (!detail) notFound();
+  if (!access.schemaReady) notFound();
 
   let body: React.ReactNode;
   let title: string;
-  switch (doc as Doc) {
-    case "wo":
-      if (detail.job.kind !== "wo" || !isJobPrintable(detail.job)) notFound();
-      title = `Work Order ${detail.job.number}`;
-      body = <WoSheet d={detail} />;
-      break;
-    case "rab":
-      if (detail.job.kind !== "rab") notFound();
-      title = `RAB ${detail.job.number}`;
-      body = <RabSheet d={detail} />;
-      break;
-    case "mr": {
+  let backHref: string;
+
+  if (doc === "mr") {
+    const canSeeAllMr = access.canView || canViewAllMaterialRequests(me.username);
+    if (!canSeeAllMr && !canRequestWorkOrder(me.username)) notFound();
+
+    const { getStandaloneMrForPrint } = await import("@/lib/engineering/queries");
+    const directMr = await getStandaloneMrForPrint(me.propertyId, id);
+    if (directMr) {
+      if (!canSeeAllMr && !canViewRequesterWorkOrder(me.username, directMr.created_by)) notFound();
+      title = `Material Request ${directMr.number}`;
+      backHref = directMr.job_id && access.canView ? `/engineering/${directMr.job_id}` : MY_MATERIAL_REQUESTS_HREF;
+      body = <MrSheet mr={directMr} />;
+    } else if (access.canView) {
+      const detail = await getJobDetail(me.propertyId, id);
+      if (!detail) notFound();
       const mr = mrId ? detail.mrs.find((m) => m.id === mrId) : detail.mrs.at(-1);
       if (!mr) notFound();
       title = `Material Request ${mr.number}`;
-      body = <MrSheet d={detail} mrId={mr.id} />;
-      break;
+      backHref = `/engineering/${detail.job.id}`;
+      body = (
+        <MrSheet
+          mr={{
+            number: mr.number,
+            mr_date: mr.mr_date,
+            created_at: mr.created_at,
+            requested_by: mr.requested_by,
+            checked_by: mr.checked_by,
+            department: detail.job.department,
+            department_other: detail.job.department_other,
+            location: detail.job.location,
+            purpose: null,
+            job_kind: detail.job.kind,
+            job_number: detail.job.number,
+            job_title: detail.job.title,
+            lines: mr.lines,
+          }}
+        />
+      );
+    } else {
+      notFound();
     }
-    case "spk": {
-      const spk = spkId ? detail.spks.find((s) => s.id === spkId) : detail.spks.at(-1);
-      if (!spk) notFound();
-      title = `SPK ${spk.number}`;
-      body = <SpkSheet spk={spk} />;
-      break;
+  } else {
+    if (!access.canView) notFound();
+    const detail = await getJobDetail(me.propertyId, id);
+    if (!detail) notFound();
+    backHref = `/engineering/${detail.job.id}`;
+
+    switch (doc as Exclude<Doc, "mr">) {
+      case "wo":
+        if (detail.job.kind !== "wo" || !isJobPrintable(detail.job)) notFound();
+        title = `Work Order ${detail.job.number}`;
+        body = <WoSheet d={detail} />;
+        break;
+      case "rab":
+        if (detail.job.kind !== "rab") notFound();
+        title = `RAB ${detail.job.number}`;
+        body = <RabSheet d={detail} />;
+        break;
+      case "spk": {
+        const spk = spkId ? detail.spks.find((s) => s.id === spkId) : detail.spks.at(-1);
+        if (!spk) notFound();
+        title = `SPK ${spk.number}`;
+        body = <SpkSheet spk={spk} />;
+        break;
+      }
+      case "bapp":
+        if (!detail.bapp) notFound();
+        title = `BAPP ${detail.bapp.number}`;
+        body = <BappSheet d={detail} />;
+        break;
     }
-    case "bapp":
-      if (!detail.bapp) notFound();
-      title = `BAPP ${detail.bapp.number}`;
-      body = <BappSheet d={detail} />;
-      break;
   }
 
   return (
     <div data-print-sheet className="min-h-screen bg-cream-200 px-3 py-6 print:bg-white print:p-0">
       <style>{PRINT_CSS}</style>
-      <PrintToolbar backHref={`/engineering/${detail.job.id}`} title={title} />
+      <PrintToolbar backHref={backHref} title={title} />
       {body}
     </div>
   );
@@ -113,16 +171,21 @@ function Row({ label, value, wide }: { label: string; value: React.ReactNode; wi
 function Signatures({ cols }: { cols: { label: string; name?: string | null }[] }) {
   const compact = cols.length >= 4;
   return (
-    <div className={compact ? "mt-10 grid gap-3" : "mt-10 grid gap-6"} style={{ gridTemplateColumns: `repeat(${cols.length}, minmax(0, 1fr))` }}>
-      {cols.map((c) => (
-        <div key={c.label} className="text-center">
-          <p className={compact ? "text-[11px] font-semibold uppercase" : "font-semibold uppercase"}>{c.label}</p>
-          <div className="h-16" />
-          <p>
-            ( <span className={`${LINE} inline-block ${compact ? "min-w-24" : "min-w-32"} px-2`}>{c.name ?? ""}</span> )
-          </p>
-        </div>
-      ))}
+    <div className="print-avoid-break mt-10 overflow-x-auto print:overflow-visible">
+      <div
+        className={compact ? "grid min-w-[460px] gap-3 sm:min-w-0 print:min-w-0" : "grid min-w-[360px] gap-6 sm:min-w-0 print:min-w-0"}
+        style={{ gridTemplateColumns: `repeat(${cols.length}, minmax(0, 1fr))` }}
+      >
+        {cols.map((c) => (
+          <div key={c.label} className="text-center">
+            <p className={compact ? "text-[11px] font-semibold uppercase" : "font-semibold uppercase"}>{c.label}</p>
+            <div className="h-16" />
+            <p>
+              ( <span className={`${LINE} inline-block ${compact ? "min-w-24" : "min-w-32"} px-2`}>{c.name ?? ""}</span> )
+            </p>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -139,7 +202,7 @@ function WoSheet({ d }: { d: EngJobDetail }) {
           NO : <span className={`${LINE} px-2 font-semibold`}>{job.number}</span>
         </p>
       </div>
-      <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-3">
+      <div className="mt-6 grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 print:grid-cols-2">
         <Row label="DATE" value={formatTanggal(job.job_date, "long")} />
         <Row label="TIME" value={timeOf(job.created_at)} />
         <Row label="DEPARTMENT" value={departmentLabel(job.department, job.department_other)} />
@@ -157,7 +220,8 @@ function WoSheet({ d }: { d: EngJobDetail }) {
         </div>
       </div>
       {woLines.length > 0 && (
-        <table className="mt-5 w-full border-collapse text-[11.5px]">
+        <div className="mt-5 overflow-x-auto print:overflow-visible">
+          <table className="w-full border-collapse text-[11.5px]">
           <thead>
             <tr className="font-bold">
               <th className="w-10 border border-black px-1.5 py-1 text-center">No</th>
@@ -189,10 +253,12 @@ function WoSheet({ d }: { d: EngJobDetail }) {
             </tr>
           </tbody>
         </table>
+        </div>
       )}
       {stockUsage.length > 0 && (
         <div className="mt-5">
           <p className="mb-1.5 text-[11.5px] font-bold uppercase">Material dari Inventory Gudang Engineering</p>
+          <div className="overflow-x-auto print:overflow-visible">
           <table className="w-full border-collapse text-[11.5px]">
             <thead>
               <tr className="font-bold">
@@ -219,6 +285,7 @@ function WoSheet({ d }: { d: EngJobDetail }) {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
       <div className="mt-5 space-y-3">
@@ -232,7 +299,7 @@ function WoSheet({ d }: { d: EngJobDetail }) {
         </div>
       </div>
       {/* Diisi Engineering, bukan peminta: tanggal WO diterima, sedangkan kebutuhan barang dicatat lewat MR. */}
-      <section className="mt-6 border-t-2 border-black pt-3" aria-label="Bagian Engineering">
+      <section className="print-avoid-break mt-6 border-t-2 border-black pt-3" aria-label="Bagian Engineering">
         <p className="font-bold uppercase">Bagian Engineering</p>
         <div className="mt-3 space-y-3">
           <Row
@@ -259,44 +326,76 @@ function WoSheet({ d }: { d: EngJobDetail }) {
   );
 }
 
-function MrSheet({ d, mrId }: { d: EngJobDetail; mrId: string }) {
-  const mr = d.mrs.find((m) => m.id === mrId)!;
+interface PrintableMr {
+  number: string;
+  mr_date: string;
+  created_at: string;
+  requested_by: string;
+  checked_by: string | null;
+  department: Department | null;
+  department_other: string | null;
+  location: string | null;
+  purpose: string | null;
+  job_kind?: JobKind | null;
+  job_number?: string | null;
+  job_title?: string | null;
+  lines: { line_no: number; description: string; art_no: string | null; quantity: number; unit: string }[];
+}
+
+function MrSheet({ mr }: { mr: PrintableMr }) {
   const rows = [...mr.lines, ...Array.from({ length: Math.max(0, 6 - mr.lines.length) }, () => null)];
   return (
     <article className={SHEET}>
-      <div className="flex items-end justify-center gap-6">
+      <div className="flex flex-wrap items-end justify-center gap-6">
         <h1 className="text-3xl font-bold tracking-wide underline underline-offset-4">MATERIAL REQUEST</h1>
         <p>
           NO : <span className={`${LINE} px-2 font-semibold`}>{mr.number}</span>
         </p>
       </div>
-      <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-3">
+      <div className="mt-6 grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 print:grid-cols-2">
         <Row label="DATE" value={formatTanggal(mr.mr_date, "long")} />
         <Row label="TIME" value={timeOf(mr.created_at)} />
+        <Row label="DEPARTMENT" value={departmentLabel(mr.department, mr.department_other)} />
+        <Row label="LOCATION" value={mr.location?.trim() || "-"} />
       </div>
-      <div className="mt-3">
-        <Row label={d.job.kind === "rab" ? "RAB NO" : "WORK ORDER NO"} wide value={`${d.job.number} · ${d.job.title}`} />
-      </div>
-      <table className="mt-5 w-full border-collapse border-2 border-black">
-        <thead>
-          <tr className="font-bold">
-            <th className="w-12 border-2 border-black py-2">NO</th>
-            <th className="border-2 border-black py-2">DESCRIPTION</th>
-            <th className="w-32 border-2 border-black py-2">No. Art</th>
-            <th className="w-32 border-2 border-black py-2">QUANTITY</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((l, i) => (
-            <tr key={i} className="h-9 align-top">
-              <td className="border-x-2 border-black px-2 py-1.5 text-center">{l ? `${i + 1}.` : ""}</td>
-              <td className="border-x-2 border-black px-2 py-1.5">{l?.description ?? ""}</td>
-              <td className="border-x-2 border-black px-2 py-1.5 text-center">{l?.art_no ?? ""}</td>
-              <td className="border-x-2 border-black px-2 py-1.5 text-center">{l ? `${l.quantity.toLocaleString("id-ID")} ${l.unit}` : ""}</td>
+      {mr.job_number && (
+        <div className="mt-3">
+          <Row
+            label={mr.job_kind === "rab" ? "RAB NO" : "WORK ORDER NO"}
+            wide
+            value={`${mr.job_number}${mr.job_title ? ` · ${mr.job_title}` : ""}`}
+          />
+        </div>
+      )}
+      {mr.purpose?.trim() && (
+        <div className="mt-3">
+          <Row label="PURPOSE / REMARKS" wide value={mr.purpose.trim()} />
+        </div>
+      )}
+      <div className="mt-5 overflow-x-auto print:overflow-visible">
+        <table className="mr-open-rows w-full border-collapse border-2 border-black">
+          <thead>
+            <tr className="font-bold">
+              <th className="w-12 border-2 border-black py-2">NO</th>
+              <th className="border-2 border-black py-2">DESCRIPTION</th>
+              <th className="w-32 border-2 border-black py-2">No. Art</th>
+              <th className="w-32 border-2 border-black py-2">QUANTITY</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((l, i) => (
+              <tr key={i} className="h-9 align-top">
+                <td className="border-x-2 border-black px-2 py-1.5 text-center">{l ? `${i + 1}.` : ""}</td>
+                <td className="border-x-2 border-black px-2 py-1.5">{l?.description ?? ""}</td>
+                <td className="border-x-2 border-black px-2 py-1.5 text-center">{l?.art_no ?? ""}</td>
+                <td className="border-x-2 border-black px-2 py-1.5 text-center">
+                  {l ? `${l.quantity.toLocaleString("id-ID")} ${l.unit}` : ""}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <Signatures
         cols={[
           { label: "Requested by,", name: mr.requested_by },
@@ -331,7 +430,8 @@ function RabSheet({ d }: { d: EngJobDetail }) {
           {job.department ? ` · Dept: ${departmentLabel(job.department, job.department_other)}` : ""} · Lokasi: {job.location}
         </p>
       </header>
-      <table className="mt-4 w-full table-fixed border-collapse text-[11.5px]">
+      <div className="mt-4 overflow-x-auto print:overflow-visible">
+        <table className="w-full table-fixed border-collapse text-[11.5px]">
         <colgroup>
           <col className="w-[7%]" />
           <col className="w-[25%]" />
@@ -375,7 +475,9 @@ function RabSheet({ d }: { d: EngJobDetail }) {
           ))}
         </tbody>
       </table>
-      <table className="mt-4 w-full border-collapse text-[11.5px]">
+      </div>
+      <div className="mt-4 overflow-x-auto print:overflow-visible">
+      <table className="w-full border-collapse text-[11.5px]">
         <thead>
           <tr className="bg-neutral-700 text-white">
             <th colSpan={2} className="border border-black py-1">
@@ -396,6 +498,7 @@ function RabSheet({ d }: { d: EngJobDetail }) {
           </tr>
         </tbody>
       </table>
+      </div>
       {job.details && (
         <div className="mt-4 text-[11.5px]">
           <p className="font-bold">Catatan:</p>
@@ -404,7 +507,7 @@ function RabSheet({ d }: { d: EngJobDetail }) {
       )}
       <Signatures
         cols={[
-          { label: "Disusun oleh,", name: job.created_by },
+          { label: "Disusun oleh,", name: formatDisplayUsername(job.created_by) },
           { label: "Diperiksa oleh," },
           { label: "Disetujui oleh (GM)," },
           { label: "Disetujui oleh (Direksi)," },
@@ -458,7 +561,8 @@ function SpkSheet({ spk }: { spk: EngSpk }) {
           ))}
         </dl>
       </section>
-      <table className="mt-4 w-full border-collapse">
+      <div className="mt-4 overflow-x-auto print:overflow-visible">
+        <table className="w-full border-collapse">
         <thead>
           <tr className="font-bold">
             <th className="w-10 border border-black px-1.5 py-1">No</th>
@@ -495,6 +599,7 @@ function SpkSheet({ spk }: { spk: EngSpk }) {
           </tr>
         </tbody>
       </table>
+      </div>
       <section className="mt-5">
         <p>Syarat-syarat :</p>
         <ol className="mt-1 list-decimal space-y-0.5 pl-6">
@@ -521,22 +626,24 @@ function SpkSheet({ spk }: { spk: EngSpk }) {
           <li>TOP : {spk.payment_days} hari setelah Faktur lengkap diterima oleh Finance Pusat</li>
         </ol>
       </section>
-      <p className="mt-6">Anyer, {formatTanggal(spk.spk_date, "long")}</p>
-      <div className="mt-2 grid grid-cols-3 gap-6 text-center">
-        <div>
-          <p>Penerima Order</p>
-          <div className="h-16" />
-          <p className="font-semibold">{spk.vendor_name}</p>
-        </div>
-        <div>
-          <p>Diketahui oleh</p>
-          <div className="h-16" />
-          <p className={`${LINE} mx-auto min-h-5 w-32`} />
-        </div>
-        <div>
-          <p>Pemberi Kerja</p>
-          <div className="h-16" />
-          <p className="font-semibold">{spk.giver_name ?? ""}</p>
+      <div className="print-avoid-break mt-6 overflow-x-auto print:overflow-visible">
+        <p>Anyer, {formatTanggal(spk.spk_date, "long")}</p>
+        <div className="mt-2 grid min-w-[360px] grid-cols-3 gap-6 text-center sm:min-w-0 print:min-w-0">
+          <div>
+            <p>Penerima Order</p>
+            <div className="h-16" />
+            <p className="font-semibold">{spk.vendor_name}</p>
+          </div>
+          <div>
+            <p>Diketahui oleh</p>
+            <div className="h-16" />
+            <p className={`${LINE} mx-auto min-h-5 w-32`} />
+          </div>
+          <div>
+            <p>Pemberi Kerja</p>
+            <div className="h-16" />
+            <p className="font-semibold">{spk.giver_name ?? ""}</p>
+          </div>
         </div>
       </div>
     </article>
@@ -612,7 +719,8 @@ function BappSheet({ d }: { d: EngJobDetail }) {
       </p>
 
       {b.lines.length > 0 && (
-        <table className="mt-3 w-full border-collapse">
+        <div className="mt-3 overflow-x-auto print:overflow-visible">
+          <table className="w-full border-collapse">
           <thead>
             <tr className="font-bold">
               <th className="w-10 border border-black px-1.5 py-0.5">No</th>
@@ -642,6 +750,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
             )}
           </tbody>
         </table>
+        </div>
       )}
 
       {(b.photoBeforeUrl || b.photoAfterUrl) && (
@@ -667,7 +776,7 @@ function BappSheet({ d }: { d: EngJobDetail }) {
       {b.lines.length > 0 && pay.total > 0 && (
         <section className="mt-4">
           <p>Berdasarkan perhitungan diatas yang harus dibayarkan{spks.length > 0 ? " ke vendor" : ""} adalah :</p>
-          <dl className="mt-2 grid w-[120mm] grid-cols-[1fr_auto] gap-x-6 pl-3">
+          <dl className="mt-2 grid w-full max-w-[120mm] grid-cols-[1fr_auto] gap-x-6 pl-3">
             <dt>{spks.length > 0 ? "Total Penyelesaian (jasa vendor)" : "Total Penyelesaian"}</dt>
             <dd className="text-right tabular-nums">{rupiah(pay.total)}</dd>
             {b.pph23 && (
@@ -682,21 +791,22 @@ function BappSheet({ d }: { d: EngJobDetail }) {
           <p className="mt-1 pl-3">
             <span className="font-semibold italic">Terbilang :</span> <span className="italic">( {terbilang(pay.net)} )</span>
           </p>
-          <p className="mt-3">yang akan dibayarkan</p>
         </section>
       )}
 
       <p className="mt-3">Demikian Berita acara ini dibuat untuk diketahui bersama dan digunakan sebenar benarnya.</p>
-      <p className="mt-4 font-semibold">Anyer, {formatTanggal(b.completed_date, "long").replace(/^0/, "")}</p>
-      <div className="mt-2 grid grid-cols-3 gap-6 text-center">
-        {signers.map((s, i) => (
-          <div key={i}>
-            <p className="min-h-5 font-semibold">{s.label}</p>
-            <div className="h-16" />
-            <p className="font-semibold">{s.name ?? ""}</p>
-            <p className="font-semibold">{s.title ?? ""}</p>
-          </div>
-        ))}
+      <div className="print-avoid-break mt-4 overflow-x-auto print:overflow-visible">
+        <p className="font-semibold">Anyer, {formatTanggal(b.completed_date, "long").replace(/^0/, "")}</p>
+        <div className="mt-2 grid min-w-[360px] grid-cols-3 gap-6 text-center sm:min-w-0 print:min-w-0">
+          {signers.map((s, i) => (
+            <div key={i}>
+              <p className="min-h-5 font-semibold">{s.label}</p>
+              <div className="h-16" />
+              <p className="font-semibold">{s.name ?? ""}</p>
+              <p className="font-semibold">{s.title ?? ""}</p>
+            </div>
+          ))}
+        </div>
       </div>
     </article>
   );

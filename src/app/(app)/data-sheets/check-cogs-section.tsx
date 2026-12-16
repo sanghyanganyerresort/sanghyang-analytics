@@ -1,12 +1,15 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Building2,
+  Check,
   CheckCircle2,
   ChefHat,
+  Copy,
   FileWarning,
   RefreshCw,
   Search,
@@ -28,7 +31,8 @@ import type {
   VhpPosDailyAuditRow,
   VhpPosDailyConsumptionRow,
 } from "@/lib/sheets/vhp-master-queries";
-import { isManualBreakfastOrBanquetMenu, type PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
+import { isManualBreakfastOrBanquetMenu } from "@/lib/sheets/manual-menu-filter";
+import type { PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
 import { formatMenuBreakdownSummary } from "./out-cogs-section";
 
 type RangePreset = "today" | "7d" | "month" | "custom";
@@ -262,6 +266,7 @@ export function CheckCogsSection({
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
   const [pending, startTransition] = useTransition();
   const [recalcPending, setRecalcPending] = useState<boolean>(false);
+  const [copiedWa, setCopiedWa] = useState<boolean>(false);
 
   const allowRecalculate = canEdit && !readOnly;
 
@@ -492,6 +497,50 @@ export function CheckCogsSection({
       }
     });
   }
+
+  function buildWaSummaryText(): string {
+    const periodLabel = `${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}`;
+    if (activeSubTab === "missing_cogs") {
+      const header = `*CHECK COGS - Menu Belum Ada Resep/COGS* (${periodLabel})\nTotal: ${filteredMissingMenus.length} menu`;
+      const lines = filteredMissingMenus.map(
+        (m, idx) =>
+          `${idx + 1}. [${m.outlet_name}] #${m.art_no} ${m.item_name} (${fmtQty(m.qty_sold)} porsi, ${m.reason === "missing_recipe" ? "Belum Ada Resep" : "Resep COGS Rp 0"})`,
+      );
+      return [header, ...lines].join("\n");
+    }
+    if (activeSubTab === "temp_codes") {
+      const header = `*CHECK COGS - Barang Kode Sementara* (${periodLabel})\nTotal: ${filteredTempCodes.length} barang`;
+      const lines = filteredTempCodes.map(
+        (a, idx) =>
+          `${idx + 1}. [${a.store ? storeDisplayName(a.store) : "-"}] ${a.item_code ?? "-"} - ${a.item_name ?? "-"} (Qty: ${a.sheet_qty !== null ? fmtQty(a.sheet_qty) : "-"})`,
+      );
+      return [header, ...lines].join("\n");
+    }
+    const header = `*CHECK COGS - Bahan Resep Belum Masuk Stok* (${periodLabel})\nTotal: ${filteredObsoleteAlerts.length} bahan`;
+    const lines = filteredObsoleteAlerts.map((a, idx) => {
+      const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]).join(", ") : "-";
+      const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+      const qtyTxt = a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-";
+      return `${idx + 1}. ${a.item_code ?? "-"} - ${a.item_name ?? "-"} (${outlets}, perkiraan ${qtyTxt})`;
+    });
+    return [header, ...lines].join("\n");
+  }
+
+  async function handleCopyWa() {
+    const text = buildWaSummaryText();
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedWa(true);
+      window.setTimeout(() => setCopiedWa(false), 2000);
+    } catch {
+      setFeedback({ error: "Gagal menyalin teks ke clipboard." });
+    }
+  }
+
+  const canCopyWa =
+    (activeSubTab === "missing_cogs" && filteredMissingMenus.length > 0) ||
+    (activeSubTab === "temp_codes" && !tempCodesError && filteredTempCodes.length > 0) ||
+    (activeSubTab === "obsolete_ingredients" && !obsoleteError && filteredObsoleteAlerts.length > 0);
 
   return (
     <div className="space-y-4">
@@ -782,7 +831,27 @@ export function CheckCogsSection({
             {`Bahan Resep Belum Masuk Stok (${obsoleteError ? "Gagal" : filteredObsoleteAlerts.length})`}
           </button>
         </div>
-        {pending && <span className="text-xs font-semibold text-slate-500">Memuat data...</span>}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!canCopyWa}
+            onClick={handleCopyWa}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {copiedWa ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                <span className="text-emerald-700">Tersalin!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                Salin untuk WA
+              </>
+            )}
+          </button>
+          {pending && <span className="text-xs font-semibold text-slate-500">Memuat data...</span>}
+        </div>
       </div>
 
       {error && (
@@ -907,7 +976,16 @@ export function CheckCogsSection({
                       className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
                     >
                       <td className="px-3 py-2.5 text-sm font-bold text-slate-900">
-                        {a.store ? storeDisplayName(a.store) : "-"}
+                        {a.store ? (
+                          <Link
+                            href={`/data-sheets?tab=${encodeURIComponent(a.store)}`}
+                            className="text-navy-800 underline decoration-navy-800/30 underline-offset-2 transition hover:text-navy-950 hover:decoration-navy-800"
+                          >
+                            {storeDisplayName(a.store)}
+                          </Link>
+                        ) : (
+                          "-"
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-sm font-bold tabular-nums text-amber-950">
                         {a.item_code ?? "-"}

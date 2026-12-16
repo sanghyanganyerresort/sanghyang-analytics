@@ -150,7 +150,7 @@ function useRefreshProgress(url: string, onEnded: (ended: RefreshEnded) => void)
           case "hilang": {
             setLink({
               kind: "terputus",
-              note: "Server lokal tidak lagi menyimpan status pembaruan ini (kemungkinan dimulai ulang). Hasil per sumber ada di Rincian pembaruan terakhir.",
+              note: "Status pembaruan ini tidak lagi tersimpan (kemungkinan server aplikasi dimulai ulang). Hasil per sumber ada di Rincian pembaruan terakhir.",
             });
             const ended = endedFrom(event.last, true);
             deliver(ended);
@@ -169,7 +169,7 @@ function useRefreshProgress(url: string, onEnded: (ended: RefreshEnded) => void)
               note:
                 event.reason === "server menjawab 401"
                   ? SESSION_EXPIRED_MESSAGE
-                  : `Progres tidak dapat diikuti (${event.reason}). Muat ulang halaman lalu periksa server lokal.`,
+                  : `Progres tidak dapat diikuti (${event.reason}). Muat ulang halaman lalu coba kembali.`,
             });
             return;
         }
@@ -312,7 +312,7 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
       })
       .catch((err: unknown) => {
         if (!live) return;
-        setError(formatMarketingClientError(err, (detail) => `Status pembaruan lokal tidak dapat dibaca (${detail}).`));
+        setError(formatMarketingClientError(err, (detail) => `Status pembaruan data tidak dapat dibaca (${detail}).`));
       });
     return () => {
       live = false;
@@ -378,7 +378,7 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
           <p className="font-semibold text-navy-900">Perbarui semua data (6 outlet) sekarang?</p>
           <p className="mt-1.5 text-xs leading-relaxed text-navy-600">
             {info?.manualRunAvailable
-              ? "Komputer lokal ini akan memperbarui seluruh 6 outlet (Kamar & Resort, Sunset Grill, Dragon Beach Club, D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring) ke PostgreSQL lokal: berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, Audit Promo Outlet, klasifikasi kompetitor holistik, rating outlet, serta ringkasan dan rekomendasi."
+              ? "Aplikasi akan memperbarui seluruh 6 outlet (Kamar & Resort, Sunset Grill, Dragon Beach Club, D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring) ke basis data: berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, Audit Promo Outlet, klasifikasi kompetitor holistik, rating outlet, serta ringkasan dan rekomendasi."
               : "Server akan menjalankan pembaruan menyeluruh lintas 6 outlet yang sama dengan jadwal malam."}
           </p>
 

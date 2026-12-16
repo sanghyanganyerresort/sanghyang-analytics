@@ -1,12 +1,15 @@
 import { emailToUsername } from "@/lib/auth/username";
 
 /**
- * Rute halaman yang tertutup bagi akun baca-saja (formulir buat WO/RAB).
- * `/engineering/saya` (Riwayat WO) dibuka untuk GM secara baca-saja agar bisa melihat seluruh WO lintas departemen
- * (keputusan pemilik 14 Des 2026); Direksi (`dashboardOnly`) tetap diblokir ketat di `DASHBOARD_ONLY_ALLOWED_*`.
+ * Rute halaman yang tertutup bagi akun baca-saja (formulir buat WO/RAB dan formulir buat MR baru).
+ * `/engineering/saya` (Riwayat WO) dan `/engineering/mr` (Riwayat MR) dibuka untuk GM secara baca-saja agar bisa
+ * melihat seluruh WO dan MR lintas departemen; Direksi (`dashboardOnly`) tetap diblokir ketat di `DASHBOARD_ONLY_ALLOWED_*`.
  * `/pengaturan` tetap terbuka: akun selain admin developer hanya melihat formulir ubah password sendiri di sana.
  */
-const READ_ONLY_BLOCKED_PREFIXES = ["/engineering/baru"] as const;
+const READ_ONLY_BLOCKED_PREFIXES = ["/engineering/baru", "/engineering/mr/baru"] as const;
+
+/** Rute Pantauan Harian GM (operasional non-rupiah lintas departemen). */
+export const PANTAUAN_HARIAN_PATH = "/pantauan-harian";
 
 /** Rute berawalan yang diizinkan bagi akun khusus Dashboard (Direksi): `/pengaturan`, `/login`, `/api/health`. */
 const DASHBOARD_ONLY_ALLOWED_PREFIXES = ["/pengaturan", "/login", "/api/health"] as const;
@@ -234,6 +237,26 @@ export function canViewAllWorkOrders(
   return caps.username === "trian";
 }
 
+/**
+ * Daftar akun manajemen/pemantau yang berhak melihat SELURUH Material Request (MR) lintas departemen
+ * (keputusan pemilik 16 Des 2026: trian, awi, gm, hera, serta developer admin demon & farras).
+ * Harus selaras dengan `public._can_read_all_mr()` di `supabase/migrations/0132_dept_standalone_material_requests.sql`.
+ */
+export const ALL_MR_VIEWER_USERNAMES: readonly string[] = ["trian", "awi", "gm", "hera", "demon", "farras"] as const;
+const ALL_MR_VIEWER_SET: ReadonlySet<string> = new Set(ALL_MR_VIEWER_USERNAMES);
+
+/** True bila akun boleh melihat seluruh MR lintas departemen di Riwayat MR (selain tim Engineering dengan can_view DB). */
+export function canViewAllMaterialRequests(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const caps = getUserCapabilities(identifier, env);
+  if (!caps.username || caps.dashboardOnly) return false;
+  if (caps.accessTier === "developer") return true;
+  if (caps.isReadOnly) return true;
+  return ALL_MR_VIEWER_SET.has(caps.username);
+}
+
 /** Mengubah username internal menjadi label tampilan (mis. `owner` -> `Direksi`, `meli` -> `Meli Indriani`). */
 export function formatDisplayUsername(username: string): string {
   const key = username.trim().toLowerCase();
@@ -257,8 +280,8 @@ const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
 
 /** Rute Daily Inventory, tertutup bagi akun tanpa gudang (akun Marketing). */
 const DAILY_INVENTORY_PREFIXES = ["/data-sheets", "/api/data-sheets"] as const;
-/** Formulir dan riwayat permintaan WO. */
-const WORK_ORDER_REQUEST_PREFIXES = ["/engineering/baru", "/engineering/saya"] as const;
+/** Formulir dan riwayat permintaan WO serta MR departemen. */
+const WORK_ORDER_REQUEST_PREFIXES = ["/engineering/baru", "/engineering/saya", "/engineering/mr"] as const;
 /** Semua halaman Engineering, tertutup bagi akun yang tidak punya Daily Inventory maupun hak Buat WO. */
 const ENGINEERING_PREFIXES = ["/engineering", "/cetak/engineering", "/api/engineering/photo"] as const;
 /** Endpoint API khusus Dashboard P&L (`/api/dashboard/export-vhp-pdf`, dll.), tertutup saat Dashboard disembunyikan. */
@@ -330,14 +353,16 @@ export interface UserCapabilities {
   /** Daftar tab `/data-sheets` yang diizinkan untuk akun ini. */
   allowedDataSheetTabs: readonly DataSheetTabId[];
   /** Rute beranda bawaan sesudah login. */
-  defaultHomePath: "/" | "/data-sheets";
+  defaultHomePath: "/" | "/data-sheets" | "/pantauan-harian";
   /** Tingkat akses dari `STAFF_ACCESS`; null untuk username yang tidak tercantum (perilaku bawaan). */
   accessTier: StaffAccessTier | null;
   /** Boleh membuka bagian Dashboard (`/`) termasuk 4 tab P&L eksekutif bila akun read-only. */
   canViewDashboard: boolean;
+  /** Boleh membuka halaman Pantauan Harian GM (`/pantauan-harian`) berisi tindak lanjut operasional non-rupiah. */
+  canViewDailyMonitor: boolean;
   /** Boleh membuka Daily Inventory (minimal satu gudang atau DML). */
   canAccessDailyInventory: boolean;
-  /** Boleh membuat permintaan WO dan membuka Riwayat WO (database tetap memeriksa `_eng_access('create_wo')`). */
+  /** Boleh membuat permintaan WO/MR dan membuka Riwayat WO/MR (database tetap memeriksa `_eng_access('create_wo')`). */
   canRequestWo: boolean;
 }
 
@@ -398,6 +423,7 @@ export function getUserCapabilities(
       defaultHomePath: "/",
       accessTier: null,
       canViewDashboard: false,
+      canViewDailyMonitor: false,
       canAccessDailyInventory: false,
       canRequestWo: false,
     };
@@ -438,6 +464,17 @@ export function getUserCapabilities(
   // Sembunyikan sementara Dashboard hanya bila akun masih punya halaman tujuan `/data-sheets` (anti redirect-loop).
   const hideDashboard = !dashboardOnly && access?.hideDashboard === true && allowedDataSheetTabs.length > 0;
   const canViewDashboard = !dataSheetsOnly && !hideDashboard;
+  // Pantauan Harian GM terbuka untuk akun baca-saja non-Direksi (GM) serta admin/all-in agar bisa ikut mengecek.
+  const canViewDailyMonitor =
+    !dashboardOnly &&
+    !dataSheetsOnly &&
+    allowedDataSheetTabs.length > 0 &&
+    (readOnly || accessTier === "developer" || accessTier === "all_in");
+  const defaultHomePath: "/" | "/data-sheets" | "/pantauan-harian" = canViewDashboard
+    ? "/"
+    : canViewDailyMonitor
+      ? "/pantauan-harian"
+      : "/data-sheets";
 
   return {
     username,
@@ -451,9 +488,10 @@ export function getUserCapabilities(
     dataSheetsOnly,
     canEditDataSheets: canEdit,
     allowedDataSheetTabs,
-    defaultHomePath: canViewDashboard ? "/" : "/data-sheets",
+    defaultHomePath,
     accessTier,
     canViewDashboard,
+    canViewDailyMonitor,
     canAccessDailyInventory: allowedDataSheetTabs.length > 0,
     canRequestWo: !readOnly && accessTier !== "marketing",
   };
@@ -591,8 +629,15 @@ export function canAccessDml(
 export function defaultHomePathForUser(
   identifier: string | null | undefined,
   env?: Record<string, string | undefined>,
-): "/" | "/data-sheets" {
+): "/" | "/data-sheets" | "/pantauan-harian" {
   return getUserCapabilities(identifier, env).defaultHomePath;
+}
+
+export function canViewDailyMonitor(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).canViewDailyMonitor;
 }
 
 export function canRequestWorkOrder(
@@ -621,11 +666,14 @@ export function isPathAllowedForUser(
     return DASHBOARD_ONLY_ALLOWED_EXACT_PATHS.has(pathname) || matchesPrefix(pathname, DASHBOARD_ONLY_ALLOWED_PREFIXES);
   }
   const isDashboardPath = pathname === "/" || matchesPrefix(pathname, DASHBOARD_API_PREFIXES);
+  const isDailyMonitorPath = matchesPrefix(pathname, [PANTAUAN_HARIAN_PATH]);
   if (caps.isReadOnly) {
     if (!caps.canViewDashboard && isDashboardPath) return false;
+    if (isDailyMonitorPath && !caps.canViewDailyMonitor) return false;
     return !matchesPrefix(pathname, READ_ONLY_BLOCKED_PREFIXES);
   }
   if (caps.dataSheetsOnly) return matchesPrefix(pathname, DATA_SHEETS_ONLY_ALLOWED_PREFIXES);
+  if (isDailyMonitorPath && !caps.canViewDailyMonitor) return false;
   if (caps.username && !caps.canViewDashboard && isDashboardPath) return false;
   if (!caps.canAccessDailyInventory && matchesPrefix(pathname, DAILY_INVENTORY_PREFIXES)) return false;
   if (!caps.canRequestWo && matchesPrefix(pathname, WORK_ORDER_REQUEST_PREFIXES)) return false;

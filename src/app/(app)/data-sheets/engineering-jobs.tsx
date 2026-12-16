@@ -16,7 +16,7 @@ export function EngineeringJobs({ data }: { data: EngineeringJobsData }) {
     return (
       <p role="alert" className="rounded-xl bg-amber-50 px-4 py-3 text-base text-amber-950">
         {data.state === "missing"
-          ? "Tabel Engineering belum terpasang di database. Pasang migrasi 0098_engineering_work_orders.sql terlebih dahulu."
+          ? "Daftar pekerjaan Engineering belum siap ditampilkan. Hubungi admin bila pesan ini masih muncul."
           : `Daftar pekerjaan belum bisa dibaca: ${data.message}`}
       </p>
     );
