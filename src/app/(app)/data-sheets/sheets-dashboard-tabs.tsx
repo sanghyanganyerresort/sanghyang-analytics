@@ -8,10 +8,9 @@ import { todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
-  DmlCatalogRow,
   DmlLineRow,
   DmlSheetSummary,
-  DmlWebMeta,
+  DmlVhpWindowData,
   HkItemRow,
   HkMovementRow,
   StoreTransferRow,
@@ -111,10 +110,8 @@ export function SheetsDashboardTabs({
   dmlSheets,
   selectedDmlSheet,
   dmlLines,
-  dmlWebMeta,
+  dmlVhpPurchases = null,
   dmlAuditLogs,
-  dmlCatalogRows = [],
-  autoOpeningDml = false,
   hkItems,
   hkMovements = [],
   hkTransfers = [],
@@ -153,9 +150,8 @@ export function SheetsDashboardTabs({
   dmlSheets: DmlSheetSummary[];
   selectedDmlSheet: DmlSheetSummary | undefined;
   dmlLines: DmlLineRow[];
-  dmlWebMeta?: DmlWebMeta;
+  dmlVhpPurchases?: DmlVhpWindowData | null;
   dmlAuditLogs?: SheetAuditLogsResult;
-  dmlCatalogRows?: DmlCatalogRow[];
   autoOpeningDml?: boolean;
   hkItems: HkItemRow[];
   hkMovements?: HkMovementRow[];
@@ -645,11 +641,9 @@ export function SheetsDashboardTabs({
           sheets={dmlSheets}
           selected={selectedDmlSheet}
           lines={dmlLines}
+          vhpPurchases={dmlVhpPurchases}
           syncedAt={synced("dml")}
-          webMeta={dmlWebMeta}
           auditLogs={dmlAuditLogs}
-          catalogRows={dmlCatalogRows}
-          autoOpening={autoOpeningDml}
           todayIso={todayIso}
           canEdit={canEdit}
           readOnly={readOnly}

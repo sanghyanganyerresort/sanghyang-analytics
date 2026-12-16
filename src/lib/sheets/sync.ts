@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { parseDmlSheet, parseDmlSheetDate, type DmlSheet, type SheetRow } from "./dml-parser";
+import { resolveDmlMinListDate } from "./dml-vhp-compare";
 import { parseHkWorkbook, type HkMonth, type HkParseResult } from "./hk-parser";
 import {
   findSheetToWebTransitions,
@@ -650,28 +651,21 @@ function dmlLinePayload(s: DmlSheet) {
 }
 
 /**
- * Earliest DML list date to keep (DML_MIN_LIST_DATE, YYYY-MM-DD). Older sheets are
- * skipped and removed from the database; unset keeps every dated sheet.
+ * Batas tanggal paling awal tab Google Sheet DML yang disimpan (minimal 2026-12-13 sesuai keputusan pemilik 16 Des 2026).
+ * Tab yang lebih lama dari batas ini dilewati dan dihapus dari basis data saat sinkronisasi.
  */
-function dmlMinListDate(): string | null {
-  const raw = process.env.DML_MIN_LIST_DATE?.trim();
-  if (!raw) return null;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw new Error(`DML_MIN_LIST_DATE harus YYYY-MM-DD, terisi "${raw}".`);
-  return raw;
+function dmlMinListDate(): string {
+  return resolveDmlMinListDate(process.env.DML_MIN_LIST_DATE);
 }
 
 export async function syncDmlFromSheet(admin: Admin, propertyId: string, fileId: string): Promise<SourceSyncResult> {
   const minDate = dmlMinListDate();
   const rows = await readWorkbookRows(await downloadSheetXlsx(fileId), (name) => {
     const date = parseDmlSheetDate(name);
-    return date !== null && (minDate === null || date >= minDate);
+    return date !== null && date >= minDate;
   });
   if (rows.size === 0) {
-    throw new Error(
-      minDate
-        ? `Tidak ada sheet DML bertanggal sejak ${minDate} (DML_MIN_LIST_DATE).`
-        : 'Tidak ada sheet bertanggal (contoh "15-11-26") di file DML.',
-    );
+    throw new Error(`Tidak ada sheet DML bertanggal sejak ${minDate}.`);
   }
   const sheets = [...rows].map(([name, r]) => parseDmlSheet(name, r));
   const hashes = new Map(sheets.map((s) => [s.sheetName, sha256({ l: s.lines, o: s.outlets, g: s.sheetGrandTotal, w: s.warnings })]));
@@ -725,16 +719,13 @@ export async function syncDmlFromSheet(admin: Admin, propertyId: string, fileId:
     storedRows.filter((s) => s.input_mode !== "web").map((s) => [s.sheet_name, s.content_hash]),
   );
 
-  // Lindungi lembar DML mode 'web' berdasarkan nama tab maupun tanggalnya agar selaras dengan apply_dml_sheets (0092).
+  // Lindungi lembar DML mode 'web' berdasarkan nama tab maupun tanggalnya agar selaras dengan apply_dml_sheets (0092),
+  // sambil tetap menghapus lembar mode 'sheet' yang lebih lama dari batas tanggal aktif (minDate).
   const sheetManagedDml = sheets.filter((s) => !webSheets.has(s.sheetName) && !webDates.has(s.listDate));
   const sheetManagedSet = new Set(sheetManagedDml.map((s) => s.sheetName));
-  const present =
-    webSheets.size > 0
-      ? [...new Set([...storedHash.keys(), ...sheetManagedDml.map((s) => s.sheetName)])]
-      : sheetManagedDml.map((s) => s.sheetName);
+  const present = sheetManagedDml.map((s) => s.sheetName);
   const changedSheets = sheetManagedDml.filter((s) => storedHash.get(s.sheetName) !== hashes.get(s.sheetName));
-  const removed =
-    webSheets.size > 0 ? [] : [...storedHash.keys()].filter((name) => !sheetManagedSet.has(name));
+  const removed = [...storedHash.keys()].filter((name) => !sheetManagedSet.has(name));
 
   const batches: DmlSheet[][] = [];
   for (let i = 0; i < changedSheets.length; i += DML_SHEETS_PER_CALL) batches.push(changedSheets.slice(i, i + DML_SHEETS_PER_CALL));

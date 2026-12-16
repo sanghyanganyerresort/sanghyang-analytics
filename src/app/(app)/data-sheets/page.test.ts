@@ -56,17 +56,29 @@ const mockHkItems = vi.hoisted(() => ({
   movementsByStore: {} as Record<string, Array<Record<string, unknown>>>,
   monthModesByStore: {} as Record<string, Record<string, "web" | "sheet">>,
   outgoingDiscrepancies: [] as Array<Record<string, unknown>>,
+  dmlSheets: [] as Array<Record<string, unknown>>,
+  dmlSheetModes: {} as Record<string, "web" | "sheet">,
+  dmlLinesBySheet: {} as Record<string, Array<Record<string, unknown>>>,
+  getDmlVhpPurchasesForWindow: vi.fn(async (_propId: string, dateFrom: string, dateTo: string) => ({
+    dateFrom,
+    dateTo,
+    rows: [],
+    vhpLastSyncedAt: null,
+    vhpBusinessDate: null,
+    vhpClosedMaxDate: null,
+  })),
 }));
 
 vi.mock("@/lib/sheets/queries", () => ({
   getSyncStates: async () => syncStatesFixture.states,
-  getDmlSheets: async () => [],
+  getDmlSheets: async () => mockHkItems.dmlSheets,
   getDmlCatalogLines: async () => [],
   getHkItems: async (_propId: string, store?: string) => mockHkItems.byStore[store ?? "hk"] ?? [],
   getHkMovements: async (_propId: string, store?: string) => mockHkItems.movementsByStore[store ?? "hk"] ?? [],
   getStoreTransfers: async () => ({ schemaReady: true, transfers: [] }),
   getOutgoingDay1To8DiscrepanciesForProperty: async () => mockHkItems.outgoingDiscrepancies,
-  getDmlLines: async () => [],
+  getDmlLines: async (_propId: string, sheetName: string) => mockHkItems.dmlLinesBySheet[sheetName] ?? [],
+  getDmlVhpPurchasesForWindow: mockHkItems.getDmlVhpPurchasesForWindow,
   getStoreWebMeta: async (_propId: string, store?: string) => ({
     schemaReady: true,
     monthModes: mockHkItems.monthModesByStore[store ?? "hk"] ?? {},
@@ -77,7 +89,7 @@ vi.mock("@/lib/sheets/queries", () => ({
   }),
   getDmlWebMeta: async () => ({
     schemaReady: true,
-    sheetModes: {},
+    sheetModes: mockHkItems.dmlSheetModes,
     sheetUpdatedAt: {},
     lineVersions: {},
   }),
@@ -162,6 +174,20 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     mockHkItems.movementsByStore = {};
     mockHkItems.monthModesByStore = {};
     mockHkItems.outgoingDiscrepancies = [];
+    mockHkItems.dmlSheets = [];
+    mockHkItems.dmlSheetModes = {};
+    mockHkItems.dmlLinesBySheet = {};
+    mockHkItems.getDmlVhpPurchasesForWindow.mockReset();
+    mockHkItems.getDmlVhpPurchasesForWindow.mockImplementation(
+      async (_propId: string, dateFrom: string, dateTo: string) => ({
+        dateFrom,
+        dateTo,
+        rows: [],
+        vhpLastSyncedAt: null,
+        vhpBusinessDate: null,
+        vhpClosedMaxDate: null,
+      }),
+    );
     authRuntime.redirects = [];
     mockPosAudit.getVhpPosDailyAuditSummary.mockReset();
     mockPosAudit.getVhpPosDailyAuditSummary.mockResolvedValue({
@@ -681,7 +707,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(dmlEl.props.readOnly).toBe(true);
   });
 
-  it("tetap memasang AutoOpenWebMonths ketika semua divisi stok sudah terbuka tetapi lembar DML web belum ada (anti-spinner macet)", async () => {
+  it("tidak membuka lembar DML Input Web otomatis karena DML berjalan dari Google Sheet mulai 13/12/2026", async () => {
     const todayMonth = `${new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7)}-01`;
     const allStores = [
       "hk",
@@ -709,13 +735,41 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     }
     authRuntime.user = { id: "u-trian", role: "staff", propertyId: "prop-1", username: "trian" };
     const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "dml" }) });
-    const [autoOpenEl] = findElements(tree, (el) => el.type === AutoOpenWebMonths);
-    expect(autoOpenEl).toBeDefined();
-    expect(autoOpenEl.props.targetMonth).toBeNull();
-    expect(autoOpenEl.props.stores).toEqual([]);
-    expect(typeof autoOpenEl.props.ensureDmlDate).toBe("string");
+    const autoOpenEls = findElements(tree, (el) => el.type === AutoOpenWebMonths);
+    expect(autoOpenEls).toHaveLength(0);
     const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
-    expect(tabs.props.autoOpeningDml).toBe(true);
+    expect(tabs.props.autoOpeningDml).toBe(false);
+  });
+
+  it("menyaring DML khusus Google Sheet mulai 13/12/2026 dan menarik pembelian VHP periode H+1 s.d. H+5", async () => {
+    mockHkItems.dmlSheets = [
+      { sheet_name: "20-12-26", list_date: "2026-12-20", total_request: 15000000, sheet_grand_total: 15000000, line_count: 20, outlets: [], warnings: [] },
+      { sheet_name: "13-12-26", list_date: "2026-12-13", total_request: 34876706, sheet_grand_total: 34876706, line_count: 158, outlets: [], warnings: [] },
+      { sheet_name: "06-12-26", list_date: "2026-12-06", total_request: 48521152, sheet_grand_total: 38597152, line_count: 185, outlets: [], warnings: [] },
+      { sheet_name: "03-12-26", list_date: "2026-12-03", total_request: 0, sheet_grand_total: 0, line_count: 0, outlets: [], warnings: [] },
+      { sheet_name: "16-12-26", list_date: "2026-12-16", total_request: 0, sheet_grand_total: 0, line_count: 0, outlets: [], warnings: [] },
+    ];
+    mockHkItems.dmlSheetModes = {
+      "20-12-26": "sheet",
+      "13-12-26": "sheet",
+      "06-12-26": "sheet",
+      "03-12-26": "web",
+      "16-12-26": "web",
+    };
+
+    const tree13 = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "dml", dml: "13-12-26" }) });
+    const [tabs13] = findElements(tree13, (el) => el.type === SheetsDashboardTabs);
+    const visibleSheets = tabs13.props.dmlSheets as Array<{ sheet_name: string }>;
+    expect(visibleSheets.map((s) => s.sheet_name)).toEqual(["20-12-26", "13-12-26"]);
+    expect((tabs13.props.selectedDmlSheet as { sheet_name: string }).sheet_name).toBe("13-12-26");
+    expect(mockHkItems.getDmlVhpPurchasesForWindow).toHaveBeenCalledWith("prop-1", "2026-12-14", "2026-12-18");
+
+    // Bila query ?dml= menunjuk tab lama (< 13 Des) atau lembar web, otomatis jatuh ke lembar Google Sheet terbaru (20-12-26 -> VHP 21-25 Des).
+    mockHkItems.getDmlVhpPurchasesForWindow.mockClear();
+    const treeFallback = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "dml", dml: "06-12-26" }) });
+    const [tabsFallback] = findElements(treeFallback, (el) => el.type === SheetsDashboardTabs);
+    expect((tabsFallback.props.selectedDmlSheet as { sheet_name: string }).sheet_name).toBe("20-12-26");
+    expect(mockHkItems.getDmlVhpPurchasesForWindow).toHaveBeenCalledWith("prop-1", "2026-12-21", "2026-12-25");
   });
 
   it("tidak menampilkan kartu peringatan Google Sheet untuk bagian stok yang tarikannya sudah dihentikan", async () => {

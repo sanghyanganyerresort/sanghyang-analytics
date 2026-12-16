@@ -185,12 +185,6 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
         sheets: [SAMPLE_SHEET],
         selected: SAMPLE_SHEET,
         lines: SAMPLE_LINES,
-        webMeta: {
-          schemaReady: true,
-          sheetModes: { "02-12-26": "web" },
-          sheetUpdatedAt: { "02-12-26": "2026-12-02T09:00:00Z" },
-          lineVersions: { "line-1": 1 },
-        },
         auditLogs: {
           schemaReady: true,
           logs: [
@@ -300,41 +294,20 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
     expect(codeInput3?.props.value).toBe("MANUAL-99");
   });
 
-  it("menampilkan status kosong (tanpa spinner abadi) di DmlSection saat tidak ada lembar dan autoOpening=false", () => {
+  it("menampilkan status kosong (tanpa spinner abadi) di DmlSection saat belum ada lembar Google Sheet mulai 13/12/2026", () => {
     stateRuntime.cursor = 0;
     const emptyTree = DmlSection({
       sheets: [],
       selected: undefined,
       lines: [],
-      webMeta: {
-        schemaReady: true,
-        sheetModes: {},
-        sheetUpdatedAt: {},
-        lineVersions: {},
-      },
-      autoOpening: false,
-      todayIso: "2026-12-02",
+      todayIso: "2026-12-16",
+      canEdit: true,
     });
     const emptyText = textOf(emptyTree);
-    expect(emptyText).toContain("Belum ada lembar DML aktif");
-    expect(emptyText).not.toContain("Menyiapkan lembar DML baru hari ini secara otomatis");
-
-    stateRuntime.slots = [];
-    stateRuntime.cursor = 0;
-    const loadingTree = DmlSection({
-      sheets: [],
-      selected: undefined,
-      lines: [],
-      webMeta: {
-        schemaReady: true,
-        sheetModes: {},
-        sheetUpdatedAt: {},
-        lineVersions: {},
-      },
-      autoOpening: true,
-      todayIso: "2026-12-02",
-    });
-    expect(textOf(loadingTree)).toContain("Menyiapkan lembar DML baru hari ini secara otomatis");
+    expect(emptyText).toContain("Belum ada lembar DML Google Sheet mulai 13/12/2026");
+    expect(emptyText).toContain("Tarik Data Sekarang");
+    expect(emptyText).not.toContain("Buka Tanggal");
+    expect(emptyText).not.toContain("Input Web");
   });
 
   it("menyembunyikan tombol Edit, Hapus, dan Hapus Lembar di DmlWebEditor saat canEdit=false sambil mempertahankan Tambah Barang", () => {
@@ -357,21 +330,15 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
     expect(findElement(tree, (el) => el.type === "button" && textOf(el).includes("Hapus Lembar"))).toBeNull();
   });
 
-  it("menyembunyikan Buka Tanggal dan tombol input/edit/hapus saat readOnly=true sambil mempertahankan tampilan DML identik baca-saja", () => {
+  it("menghilangkan Buka Tanggal/Input Web di DmlSection dan tetap menyembunyikan tombol mutasi di DmlWebEditor saat readOnly=true", () => {
     const renderReadOnly = () => {
       stateRuntime.cursor = 0;
       return DmlSection({
         sheets: [SAMPLE_SHEET],
         selected: SAMPLE_SHEET,
         lines: SAMPLE_LINES,
-        webMeta: {
-          schemaReady: true,
-          sheetModes: { "02-12-26": "web" },
-          sheetUpdatedAt: { "02-12-26": "2026-12-02T09:00:00Z" },
-          lineVersions: { "line-1": 1 },
-        },
         auditLogs: { schemaReady: true, logs: [], totalCount: 12 },
-        todayIso: "2026-12-02",
+        todayIso: "2026-12-16",
         canEdit: false,
         readOnly: true,
       });
@@ -379,12 +346,11 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
 
     const tree1 = renderReadOnly();
     expect(findElement(tree1, (el) => el.type === "form")).toBeNull();
-    const editorEl = findElement(tree1, (el) => el.type === DmlWebEditor);
-    expect(editorEl).not.toBeNull();
-    expect(editorEl?.props.readOnly).toBe(true);
-    expect(editorEl?.props.canEdit).toBe(false);
+    expect(findElement(tree1, (el) => el.type === DmlWebEditor)).toBeNull();
     const text1 = textOf(tree1);
     expect(text1).not.toContain("Buka Tanggal");
+    expect(text1).not.toContain("Input Web");
+    expect(text1).toContain("Cocokkan dengan VHP");
     expect(text1).toContain("Ringkasan per Outlet");
     expect(text1).toContain("Unduh CSV");
     expect(text1).toContain("Log Permanen (12)");

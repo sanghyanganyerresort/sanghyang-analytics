@@ -2,8 +2,23 @@ import { describe, expect, it, vi } from "vitest";
 import type { SheetRow } from "./dml-parser";
 import { nameUnnamedStockTab, parseBeverageStore } from "./store-sheets";
 
+const sheetIoMocks = vi.hoisted(() => ({
+  downloadSheetXlsx: vi.fn(async () => Buffer.from("PK\x03\x04")),
+  readWorkbookRows: vi.fn(),
+}));
+
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn() }));
+vi.mock("./source", async () => {
+  const actual = await vi.importActual<typeof import("./source")>("./source");
+  return {
+    ...actual,
+    downloadSheetXlsx: sheetIoMocks.downloadSheetXlsx,
+  };
+});
+vi.mock("./workbook-reader", () => ({
+  readWorkbookRows: sheetIoMocks.readWorkbookRows,
+}));
 
 import { monthContentHash, parseStoreForSync, resolveArchiveAnchorMonth } from "./sync";
 
@@ -176,5 +191,93 @@ describe("tarikan Google Sheet stok dihentikan (pemilik, 8 Des 2026)", () => {
       expect(res.message, store).toMatch(/dihentikan/);
     }
     expect(createAdminClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("syncDmlFromSheet batas 13 Des 2026 & pembersihan arsip lama (pemilik, 16 Des 2026)", () => {
+  it("menegakkan batas minimal 2026-12-13 meski DML_MIN_LIST_DATE=2026-11-01 dan menghapus tab sheet lama meski ada lembar web kosong", async () => {
+    const prevMin = process.env.DML_MIN_LIST_DATE;
+    process.env.DML_MIN_LIST_DATE = "2026-11-01";
+    try {
+      const sampleRows: SheetRow[] = [
+        row(1, ["MAIN KITCHEN"]),
+        row(2, ["No Art", "Description", "D-Unit", "Price", "SOH", "Qty Req", "Total", "Pembelanjaan"]),
+        row(3, ["1104003", "Bawang Putih", "Kg", 34500, 1, 3, 103500, "DARUS PUTRA"]),
+        row(4, [null, null, null, null, null, null, 103500]),
+        row(5, [null, null, null, null, null, null, 103500]),
+      ];
+
+      const keptNames: string[] = [];
+      sheetIoMocks.readWorkbookRows.mockImplementationOnce(async (_buf: Buffer, predicate: (name: string) => boolean) => {
+        const workbook = new Map<string, SheetRow[]>([
+          ["01-11-26", sampleRows],
+          ["06-12-26", sampleRows],
+          ["13-12-26", sampleRows],
+        ]);
+        const filtered = new Map<string, SheetRow[]>();
+        for (const [name, rows] of workbook) {
+          if (predicate(name)) {
+            keptNames.push(name);
+            filtered.set(name, rows);
+          }
+        }
+        return filtered;
+      });
+
+      const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
+      const adminMock = {
+        from: (table: string) => {
+          if (table === "sheet_dml_sheets") {
+            return {
+              select: () => ({
+                eq: () => ({
+                  order: () => ({
+                    range: async () => ({
+                      data: [
+                        { sheet_name: "06-12-26", list_date: "2026-12-06", content_hash: "old-hash", input_mode: "sheet" },
+                        { sheet_name: "03-12-26", list_date: "2026-12-03", content_hash: "web-hash", input_mode: "web" },
+                      ],
+                      count: 2,
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            };
+          }
+          if (table === "sheet_sync_state") {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    maybeSingle: async () => ({ data: null, error: null }),
+                  }),
+                }),
+              }),
+              upsert: async () => ({ error: null }),
+            };
+          }
+          throw new Error(`Unexpected table: ${table}`);
+        },
+        rpc: async (fn: string, args: Record<string, unknown>) => {
+          rpcCalls.push({ fn, args });
+          return { error: null };
+        },
+      };
+
+      const { syncDmlFromSheet } = await import("./sync");
+      const res = await syncDmlFromSheet(adminMock as never, "prop-1", "dummy-file-id");
+
+      expect(keptNames).toEqual(["13-12-26"]);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0].fn).toBe("apply_dml_sheets");
+      // p_present hanya berisi 13-12-26 sehingga 06-12-26 (input_mode='sheet') ikut terhapus walau 03-12-26 (web) ada.
+      expect(rpcCalls[0].args.p_present).toEqual(["13-12-26"]);
+      expect(res.status).toBe("changed");
+      expect(res.message).toContain("1 sheet diperbarui, 1 dihapus");
+    } finally {
+      if (prevMin === undefined) delete process.env.DML_MIN_LIST_DATE;
+      else process.env.DML_MIN_LIST_DATE = prevMin;
+    }
   });
 });

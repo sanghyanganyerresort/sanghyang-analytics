@@ -6,9 +6,9 @@ import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
 import { formatDateTimeID, todayISO } from "@/lib/format-date";
 import {
-  getDmlCatalogLines,
   getDmlLines,
   getDmlSheets,
+  getDmlVhpPurchasesForWindow,
   getDmlWebMeta,
   getHkItems,
   getHkMovements,
@@ -17,8 +17,8 @@ import {
   getStoreTransfers,
   getStoreWebMeta,
   getSyncStates,
-  type DmlCatalogRow,
   type DmlLineRow,
+  type DmlVhpWindowData,
   type DmlWebMeta,
   type HkItemRow,
   type HkMovementRow,
@@ -28,6 +28,7 @@ import {
   type StoreWebMeta,
   type SyncState,
 } from "@/lib/sheets/queries";
+import { computeDmlVhpWindow, filterActiveGoogleSheetDml } from "@/lib/sheets/dml-vhp-compare";
 import { isOutletStore, SHEET_SOURCES, type StockStore } from "@/lib/sheets/source";
 import { sheetPullSources } from "@/lib/sheets/sync";
 import { MAIN_STORE_PARTS, mainStorePart } from "@/lib/sheets/main-store-parts";
@@ -40,7 +41,6 @@ import { AutoOpenWebMonths } from "./auto-open-web-months";
 import { SheetsDashboardTabs, type LocationUsageGroup, type StoreTab } from "./sheets-dashboard-tabs";
 import { TopBarActions } from "@/components/topbar-actions";
 import { hkLocationShares } from "@/lib/dashboard/dashboard-calc";
-import { formatDmlSheetName } from "@/lib/sheets/dml-web-input";
 import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
 import { findStoresNeedingAutoOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import { jobNumberFromNote } from "@/lib/engineering/model";
@@ -327,9 +327,8 @@ export default async function DataSheetsPage({
   let data: {
     states: SyncState[];
     dmlSheets: Awaited<ReturnType<typeof getDmlSheets>>;
-    dmlWebMeta: DmlWebMeta;
     dmlAuditLogs: SheetAuditLogsResult;
-    dmlCatalogRows: DmlCatalogRow[];
+    dmlVhpPurchases: DmlVhpWindowData | null;
     hkItems: HkItemRow[];
     hkMovements: HkMovementRow[];
     hkTransfers: StoreTransfersResult;
@@ -349,7 +348,6 @@ export default async function DataSheetsPage({
     const [
       states,
       dmlSheetsAll,
-      dmlCatalogRows,
       dmlWebMetaAll,
       dmlAuditLogs,
       hkItems,
@@ -361,7 +359,6 @@ export default async function DataSheetsPage({
     ] = await Promise.all([
       getSyncStates(propertyId),
       allowDml ? getDmlSheets(propertyId) : Promise.resolve([]),
-      allowDml ? getDmlCatalogLines(propertyId) : Promise.resolve([]),
       allowDml ? getDmlWebMeta(propertyId) : Promise.resolve(EMPTY_DML_WEB_META),
       allowDml ? getSheetAuditLogs(propertyId, "dml") : Promise.resolve(EMPTY_AUDIT_LOGS),
       allowHk ? getHkItems(propertyId) : Promise.resolve([]),
@@ -382,24 +379,22 @@ export default async function DataSheetsPage({
         }),
       ),
     ]);
-    // Simpan seluruh lembar DML (web + tarikan Google Sheet) agar arsip November tetap bisa dicek,
-    // dengan lembar web terbaru sebagai tampilan bawaan saat membuka tab DML.
-    const dmlSheets = dmlSheetsAll;
-    const firstWebDml =
-      allowDml && dmlWebMetaAll.schemaReady
-        ? dmlSheets.find((s) => dmlWebMetaAll.sheetModes[s.sheet_name] === "web")
-        : undefined;
-    const selected = allowDml ? (dmlSheets.find((s) => s.sheet_name === params.dml) ?? firstWebDml ?? dmlSheets[0]) : undefined;
-    const [lines, dmlWebMeta] = await Promise.all([
+    // Keputusan pemilik (16 Des 2026): DML fokus Google Sheet mulai 13/12/2026 ke depan,
+    // tanpa lembar Input Web kosong dan tanpa arsip sebelum 13/12/2026.
+    const dmlSheets = filterActiveGoogleSheetDml(dmlSheetsAll, dmlWebMetaAll.sheetModes);
+    const selected = allowDml ? (dmlSheets.find((s) => s.sheet_name === params.dml) ?? dmlSheets[0]) : undefined;
+    const vhpWindow = selected ? computeDmlVhpWindow(selected.list_date) : null;
+    const [lines, dmlVhpPurchases] = await Promise.all([
       allowDml && selected ? getDmlLines(propertyId, selected.sheet_name) : Promise.resolve([]),
-      allowDml && selected ? getDmlWebMeta(propertyId, selected.sheet_name) : Promise.resolve(dmlWebMetaAll),
+      allowDml && vhpWindow
+        ? getDmlVhpPurchasesForWindow(propertyId, vhpWindow.dateFrom, vhpWindow.dateTo)
+        : Promise.resolve(null),
     ]);
     data = {
       states,
       dmlSheets,
-      dmlWebMeta,
       dmlAuditLogs,
-      dmlCatalogRows,
+      dmlVhpPurchases,
       hkItems,
       hkMovements,
       hkTransfers,
@@ -553,10 +548,7 @@ export default async function DataSheetsPage({
   const hkItems = data.hkItems.filter((i) => i.period_month === hkMonth);
   const hkMovements = data.hkMovements.filter((m) => m.period_month === hkMonth);
   const hkTransfers = data.hkTransfers.transfers.filter((t) => t.period_month === hkMonth);
-  const firstWebDml = data.dmlWebMeta.schemaReady
-    ? dmlSheets.find((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web")
-    : undefined;
-  const selectedDmlSheet = dmlSheets.find((s) => s.sheet_name === params.dml) ?? firstWebDml ?? dmlSheets[0];
+  const selectedDmlSheet = dmlSheets.find((s) => s.sheet_name === params.dml) ?? dmlSheets[0];
   const hkUsageGroups = usageByLocation(hkItems, hkMovements);
   // HK stays one unified list without sub-category tabs (owner, 8 Dec 2026).
   const configured = Object.fromEntries(SHEET_SOURCES.map((s) => [s.source, Boolean(process.env[s.env]?.trim())]));
@@ -581,21 +573,8 @@ export default async function DataSheetsPage({
     getOutgoingDay1To8DiscrepanciesForProperty(propertyId, todayIso, allowedWebStores).catch(() => []),
   ]);
 
-  const hasWebDmlSheet = allowDml && dmlSheets.some((s) => data.dmlWebMeta.sheetModes[s.sheet_name] === "web");
-  const todayDmlName = formatDmlSheetName(todayIso);
-  const todayDmlAlreadyExists =
-    allowDml && dmlSheets.some((s) => s.sheet_name === todayDmlName || s.list_date === todayIso);
-  const todayDmlDeletedByUser =
-    allowDml &&
-    data.dmlAuditLogs.logs.some(
-      (l) => l.action === "dml_sheet_delete" && l.period_key === todayDmlName,
-    );
-  // Hanya buka lembar DML web otomatis bila belum ada lembar web, tanggal hari ini tidak bentrok arsip sheet,
-  // dan lembar hari ini tidak baru saja sengaja dihapus pengguna.
-  const ensureDmlDate =
-    !readOnly && allowDml && data.dmlWebMeta.schemaReady && !hasWebDmlSheet && !todayDmlAlreadyExists && !todayDmlDeletedByUser
-      ? todayIso
-      : null;
+  // DML berjalan dari Google Sheet (keputusan pemilik 16 Des 2026), sehingga aplikasi tidak lagi membuka lembar DML web kosong otomatis.
+  const ensureDmlDate = null;
 
   const visibleStates = states.filter((s) => allowedTabs.has(s.source));
   const initialTab = resolvedInitialTab;
@@ -620,10 +599,10 @@ export default async function DataSheetsPage({
         </div>
       )}
 
-      {!readOnly && (autoOpen || ensureDmlDate) && (
+      {!readOnly && autoOpen && autoOpen.targetMonth && autoOpen.stores.length > 0 && (
         <AutoOpenWebMonths
-          targetMonth={autoOpen?.targetMonth ?? null}
-          stores={autoOpen?.stores ?? []}
+          targetMonth={autoOpen.targetMonth}
+          stores={autoOpen.stores}
           ensureDmlDate={ensureDmlDate}
         />
       )}
@@ -651,10 +630,9 @@ export default async function DataSheetsPage({
         dmlSheets={dmlSheets}
         selectedDmlSheet={selectedDmlSheet}
         dmlLines={lines}
-        dmlWebMeta={data.dmlWebMeta}
+        dmlVhpPurchases={data.dmlVhpPurchases}
         dmlAuditLogs={data.dmlAuditLogs}
-        dmlCatalogRows={data.dmlCatalogRows}
-        autoOpeningDml={!readOnly && Boolean(ensureDmlDate)}
+        autoOpeningDml={false}
         hkItems={hkItems}
         hkMovements={hkMovements}
         hkTransfers={hkTransfers}

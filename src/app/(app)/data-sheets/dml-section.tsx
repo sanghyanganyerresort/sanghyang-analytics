@@ -2,35 +2,83 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, CalendarPlus, CheckCircle2, Download, RefreshCw, ShieldCheck, X } from "lucide-react";
-import { DataTable } from "@/components/ui/data-table";
-import { DateInputID } from "@/components/ui/date-input-id";
-import { createDmlWebSheet } from "@/lib/actions/dml-web";
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Download,
+  FileSpreadsheet,
+  Search,
+  ShieldCheck,
+} from "lucide-react";
+import { DataTable, type Column } from "@/components/ui/data-table";
 import { formatRp } from "@/lib/format-currency";
-import { formatDateID, formatDateTimeID, todayISO } from "@/lib/format-date";
+import { formatDateID, formatDateTimeID, rangeText, todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
-import { buildDmlCsv, suggestNewDmlDate } from "@/lib/sheets/dml-web-input";
-import type { DmlCatalogRow, DmlLineRow, DmlSheetSummary, DmlWebMeta } from "@/lib/sheets/queries";
+import {
+  buildDmlReconciliationCsv,
+  computeDmlVhpWindow,
+  DML_GOOGLE_SHEET_MIN_DATE,
+  dmlMatchStatusLabel,
+  reconcileDmlWithVhpPurchases,
+  type DmlOutsidePurchaseItem,
+  type DmlReconciledItem,
+  type DmlVhpMatchStatus,
+  type DmlVhpWindowData,
+} from "@/lib/sheets/dml-vhp-compare";
+import type { DmlLineRow, DmlSheetSummary } from "@/lib/sheets/queries";
 import { AuditLogModal } from "./audit-log-modal";
-import { DmlWebEditor } from "./dml-web-editor";
 
-const PILL = "min-h-11 rounded-lg px-4 py-2 text-base font-bold transition";
-const pill = (on: boolean) => `${PILL} ${on ? "bg-navy-800 text-white shadow" : "text-slate-600 hover:text-slate-900"}`;
+type ActiveDmlView = "reconcile" | "outside" | "outlets";
+type StatusFilter = "all" | DmlVhpMatchStatus;
+
+const PILL = "min-h-10 rounded-lg px-3.5 py-2 text-sm font-bold transition";
+const pill = (on: boolean) =>
+  `${PILL} ${on ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:bg-white/70 hover:text-slate-900"}`;
+
+function fmtQty(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "-";
+  return n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
+}
+
+function statusOrderRank(status: DmlVhpMatchStatus): number {
+  switch (status) {
+    case "matched_less":
+      return 1;
+    case "matched_more":
+      return 2;
+    case "matched_exact":
+      return 3;
+    case "unpurchased":
+      return 4;
+  }
+}
+
+function statusBadgeClass(status: DmlVhpMatchStatus): string {
+  switch (status) {
+    case "matched_exact":
+      return "bg-emerald-100 text-emerald-900";
+    case "matched_less":
+      return "bg-amber-100 text-amber-900";
+    case "matched_more":
+      return "bg-sky-100 text-sky-900";
+    case "unpurchased":
+      return "bg-slate-100 text-slate-700";
+  }
+}
 
 /**
- * DML (Daily Market List):
- * - Lembar web baru: pilih tanggal langsung di atas lalu klik "Buka Tanggal" tanpa popup salin yang rumit.
- * - Lembar tarikan Google Sheet (misalnya November): tetap bisa dibuka per tanggal untuk mengecek kelengkapan data.
+ * DML (Daily Market List) berbasis Google Sheet (mulai 13/12/2026) yang dicocokkan langsung
+ * terhadap pembelian sistem VHP pada jendela H+1 s.d. H+5 hari (mis. DML 13/12 -> VHP 14–18/12).
  */
 export function DmlSection({
   sheets,
   selected,
   lines,
+  vhpPurchases = null,
   syncedAt,
-  webMeta,
   auditLogs,
-  catalogRows = [],
-  autoOpening = false,
   todayIso,
   canEdit = false,
   readOnly = false,
@@ -38,449 +86,844 @@ export function DmlSection({
   sheets: DmlSheetSummary[];
   selected: DmlSheetSummary | undefined;
   lines: DmlLineRow[];
+  vhpPurchases?: DmlVhpWindowData | null;
   syncedAt?: string | null;
-  webMeta?: DmlWebMeta;
   auditLogs?: SheetAuditLogsResult;
-  catalogRows?: DmlCatalogRow[];
-  autoOpening?: boolean;
   todayIso?: string;
   canEdit?: boolean;
   readOnly?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [compareName, setCompareName] = useState("");
-  const [sheetView, setSheetView] = useState<"input" | "ringkasan" | "daftar">("input");
-  const [archiveOutletSelection, setArchiveOutletSelection] = useState<{ sheet: string; outlet: string }>({
+  const [activeView, setActiveView] = useState<ActiveDmlView>("reconcile");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [outletFilterSelection, setOutletFilterSelection] = useState<{ sheet: string; outlet: string }>({
     sheet: "",
     outlet: "ALL",
   });
-  const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
+  const [search, setSearch] = useState("");
+  const [outsideSearch, setOutsideSearch] = useState("");
+  const [compareName, setCompareName] = useState("");
+  const [showAuditModal, setShowAuditModal] = useState(false);
 
-  const webSheets = useMemo(
-    () => sheets.filter((s) => webMeta?.sheetModes[s.sheet_name] === "web"),
-    [sheets, webMeta],
-  );
-  const archiveSheets = useMemo(
-    () => sheets.filter((s) => webMeta?.sheetModes[s.sheet_name] !== "web"),
-    [sheets, webMeta],
-  );
+  const effectiveToday = todayIso ?? todayISO();
+  const currentSheetKey = selected?.sheet_name ?? "";
 
-  // Periksa seluruh lembar (web + arsip sheet) agar tanggal saran tidak menabrak arsip Google Sheet yang terkunci.
-  const [newDate, setNewDate] = useState(() =>
-    suggestNewDmlDate(
-      sheets.map((s) => s.list_date),
-      todayIso ?? todayISO(),
-    ),
-  );
-  const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
-
-  const isWebSheet = Boolean(selected && webMeta?.schemaReady && webMeta.sheetModes[selected.sheet_name] === "web");
-  const compare = sheets.find((s) => s.sheet_name === compareName && s.sheet_name !== selected?.sheet_name) ?? null;
-
-  const pick = (name: string) =>
+  const pickSheet = (name: string) =>
     startTransition(() => router.push(`/data-sheets?dml=${encodeURIComponent(name)}&tab=dml`, { scroll: false }));
 
-  const outlets = useMemo(() => selected?.outlets.filter((o) => o.outlet !== "MR") ?? [], [selected]);
-  const hasMr = selected?.outlets.some((o) => o.outlet === "MR") ?? false;
-  const selectedUpdated = selected ? (webMeta?.sheetUpdatedAt[selected.sheet_name] ?? null) : null;
+  const vhpWindow = useMemo(() => {
+    if (!selected) return null;
+    if (vhpPurchases) return { dateFrom: vhpPurchases.dateFrom, dateTo: vhpPurchases.dateTo };
+    return computeDmlVhpWindow(selected.list_date);
+  }, [selected, vhpPurchases]);
 
-  const showWebEditor = isWebSheet;
-  const activeTab: "input" | "ringkasan" | "daftar" = showWebEditor
-    ? sheetView === "ringkasan"
-      ? "ringkasan"
-      : "input"
-    : sheetView === "daftar"
-      ? "daftar"
-      : "ringkasan";
+  const reconciliation = useMemo(() => {
+    if (!selected) return null;
+    return reconcileDmlWithVhpPurchases({
+      listDate: selected.list_date,
+      dmlLines: lines,
+      vhpPurchases: vhpPurchases?.rows ?? [],
+      windowOverride: vhpWindow ?? undefined,
+    });
+  }, [selected, lines, vhpPurchases, vhpWindow]);
 
-  const archiveOutlets = useMemo(() => {
-    const names = new Set<string>();
-    for (const l of lines) if (l.outlet) names.add(l.outlet);
-    return [...names];
-  }, [lines]);
+  const outletNames = useMemo(() => {
+    if (!reconciliation) return [];
+    return reconciliation.outlets.map((o) => o.outlet);
+  }, [reconciliation]);
 
-  const currentSheetKey = selected?.sheet_name ?? "";
-  const archiveOutlet =
-    archiveOutletSelection.sheet === currentSheetKey &&
-    (archiveOutletSelection.outlet === "ALL" || archiveOutlets.includes(archiveOutletSelection.outlet))
-      ? archiveOutletSelection.outlet
+  const activeOutletFilter =
+    outletFilterSelection.sheet === currentSheetKey &&
+    (outletFilterSelection.outlet === "ALL" || outletNames.includes(outletFilterSelection.outlet))
+      ? outletFilterSelection.outlet
       : "ALL";
-  const setArchiveOutlet = (outlet: string) => setArchiveOutletSelection({ sheet: currentSheetKey, outlet });
+  const setOutletFilter = (outlet: string) => setOutletFilterSelection({ sheet: currentSheetKey, outlet });
 
-  const archiveLines = useMemo(
-    () => (archiveOutlet === "ALL" ? lines : lines.filter((l) => l.outlet === archiveOutlet)),
-    [lines, archiveOutlet],
+  const compareSheet = useMemo(
+    () => sheets.find((s) => s.sheet_name === compareName && s.sheet_name !== selected?.sheet_name) ?? null,
+    [sheets, compareName, selected],
   );
 
+  const queryTerms = useMemo(
+    () =>
+      search
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean),
+    [search],
+  );
+
+  // Hitung jumlah per status mengikuti filter outlet + pencarian agar angka di tombol saringan selalu jujur.
+  const outletAndSearchItems = useMemo(() => {
+    if (!reconciliation) return [];
+    return reconciliation.items.filter((item) => {
+      if (activeOutletFilter !== "ALL" && !item.outletNames.includes(activeOutletFilter)) {
+        return false;
+      }
+      if (queryTerms.length === 0) return true;
+      const hay = [
+        item.itemCode ?? "",
+        item.itemName,
+        item.vhpDescription ?? "",
+        ...item.outletNames,
+        ...item.dmlChannels,
+        ...item.vhpSuppliers,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return queryTerms.every((t) => hay.includes(t));
+    });
+  }, [reconciliation, activeOutletFilter, queryTerms]);
+
+  const statusCounts = useMemo(() => {
+    const counts = {
+      all: outletAndSearchItems.length,
+      matched_exact: 0,
+      matched_less: 0,
+      matched_more: 0,
+      unpurchased: 0,
+    };
+    for (const item of outletAndSearchItems) {
+      counts[item.status] += 1;
+    }
+    return counts;
+  }, [outletAndSearchItems]);
+
+  const filteredReconcileItems = useMemo(() => {
+    const scoped =
+      statusFilter === "all"
+        ? outletAndSearchItems
+        : outletAndSearchItems.filter((item) => item.status === statusFilter);
+    return [...scoped].sort(
+      (a, b) =>
+        statusOrderRank(a.status) - statusOrderRank(b.status) ||
+        b.dmlTotal - a.dmlTotal ||
+        a.itemName.localeCompare(b.itemName, "id"),
+    );
+  }, [outletAndSearchItems, statusFilter]);
+
+  const outsideQueryTerms = useMemo(
+    () =>
+      outsideSearch
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean),
+    [outsideSearch],
+  );
+
+  const filteredOutsideItems = useMemo(() => {
+    if (!reconciliation) return [];
+    if (outsideQueryTerms.length === 0) return reconciliation.outsideDml;
+    return reconciliation.outsideDml.filter((item) => {
+      const hay = [item.artNo, item.description, ...item.suppliers, ...item.docs].join(" ").toLowerCase();
+      return outsideQueryTerms.every((t) => hay.includes(t));
+    });
+  }, [reconciliation, outsideQueryTerms]);
+
+  // Hari ke-5 (T+5, mis. tgl 18) belum tutup hari VHP, sehingga periode baru selesai setelah melewati T+5.
+  const isWindowInProgress = Boolean(vhpWindow && effectiveToday <= vhpWindow.dateTo);
+
   function handleDownloadCsv() {
-    if (!selected) return;
-    const csv = buildDmlCsv(lines);
+    if (!selected || !reconciliation) return;
+    const csv = buildDmlReconciliationCsv(reconciliation.items);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `dml-${selected.sheet_name.replace(/[^a-zA-Z0-9-]+/g, "-")}.csv`;
+    a.download = `dml-vs-vhp-${selected.sheet_name.replace(/[^a-zA-Z0-9-]+/g, "-")}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
 
-  function handleOpenDate(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (readOnly || !newDate) return;
-    setFeedback(null);
-    startTransition(async () => {
-      const res = await createDmlWebSheet({
-        listDate: newDate,
-        copyFromSheet: null,
-        copyQty: false,
-      });
-      if (res.ok) {
-        setFeedback({ ok: res.message });
-        setNewDate(
-          suggestNewDmlDate(
-            [...sheets.map((s) => s.list_date), newDate],
-            todayIso ?? todayISO(),
+  const reconcileColumns = useMemo<Column<DmlReconciledItem>[]>(
+    () => [
+      {
+        key: "item",
+        header: "Barang & Outlet",
+        sort: (r) => r.itemName,
+        render: (r) => {
+          const isShared = r.outlets.length > 1;
+          return (
+            <div className="min-w-[230px] space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-900">{r.itemName}</span>
+                {r.itemCode ? (
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700">
+                    {r.itemCode}
+                  </span>
+                ) : (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900">
+                    Tanpa kode VHP
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+                <span>
+                  {r.outlets.map((o) => `${o.outlet} (${fmtQty(o.qtyReq)})`).join(" · ")}
+                </span>
+                {r.dmlChannels.length > 0 && (
+                  <span className="text-slate-500">· {r.dmlChannels.join(", ")}</span>
+                )}
+              </div>
+              {r.dmlNotes.length > 0 && (
+                <p className="max-w-[340px] truncate text-xs text-slate-500" title={r.dmlNotes.join(" · ")}>
+                  {`Ket.: ${r.dmlNotes.join(" · ")}`}
+                </p>
+              )}
+              {activeOutletFilter !== "ALL" && isShared && (
+                <p className="text-xs font-medium text-sky-800">
+                  Pembelian VHP digabung lintas {r.outlets.length} outlet peminta.
+                </p>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        key: "dmlQty",
+        header: "Diminta DML",
+        align: "right",
+        sort: (r) => r.dmlTotal,
+        render: (r) => (
+          <div className="whitespace-nowrap">
+            <div className="font-bold tabular-nums text-slate-900">
+              {`${fmtQty(r.dmlQty)}${r.dmlUnit ? ` ${r.dmlUnit}` : ""}`}
+            </div>
+            <div className="text-xs tabular-nums text-slate-500">
+              {formatRp(Math.round(r.dmlTotal))}
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: "vhpQty",
+        header: "Dibeli VHP",
+        align: "right",
+        sort: (r) => r.vhpQty,
+        render: (r) =>
+          r.vhpQty > 0 ? (
+            <div className="whitespace-nowrap">
+              <div className="font-bold tabular-nums text-emerald-900">
+                {`${fmtQty(r.vhpQty)}${r.vhpUnit ? ` ${r.vhpUnit}` : r.dmlUnit ? ` ${r.dmlUnit}` : ""}`}
+              </div>
+              {r.unitMismatch && r.dmlUnit && (
+                <div className="text-xs font-medium text-amber-800">
+                  {`Satuan sheet: ${r.dmlUnit}`}
+                </div>
+              )}
+              <div className="text-xs tabular-nums text-slate-500">
+                {r.vhpClosedAmount !== null
+                  ? r.vhpLiveRowsWithoutAmount > 0
+                    ? `${formatRp(Math.round(r.vhpClosedAmount))} + berjalan`
+                    : formatRp(Math.round(r.vhpClosedAmount))
+                  : "Menunggu tutup hari"}
+              </div>
+            </div>
+          ) : (
+            <span className="text-slate-400">-</span>
           ),
-        );
-        if (res.sheetName) {
-          router.push(`/data-sheets?dml=${encodeURIComponent(res.sheetName)}&tab=dml`, { scroll: false });
-        }
-        router.refresh();
-      } else {
-        setFeedback({ error: res.error });
-      }
+      },
+      {
+        key: "diff",
+        header: "Selisih",
+        align: "right",
+        sort: (r) => r.qtyDiff ?? -999_999,
+        render: (r) => {
+          if (r.status === "unpurchased") {
+            return <span className="tabular-nums text-slate-400">-</span>;
+          }
+          if (r.status === "matched_exact") {
+            return <span className="font-bold tabular-nums text-emerald-700">0</span>;
+          }
+          if (r.qtyDiff === null) return <span className="text-slate-400">-</span>;
+          const sign = r.qtyDiff > 0 ? "+" : "-";
+          const tone = r.qtyDiff > 0 ? "text-sky-800" : "text-amber-800";
+          return (
+            <span className={`whitespace-nowrap font-bold tabular-nums ${tone}`}>
+              {`${sign}${fmtQty(Math.abs(r.qtyDiff))}`}
+            </span>
+          );
+        },
+      },
+      {
+        key: "vhpInfo",
+        header: "Tanggal & Supplier VHP",
+        sort: (r) => r.vhpDates[0] ?? "",
+        render: (r) =>
+          r.vhpDates.length > 0 ? (
+            <div className="min-w-[160px] space-y-0.5">
+              <div className="text-sm font-semibold tabular-nums text-slate-800">
+                {r.vhpDates.map((d) => formatDateID(d)).join(", ")}
+              </div>
+              <div className="text-xs text-slate-600">
+                {r.vhpSuppliers.length > 0 ? r.vhpSuppliers.join(", ") : "-"}
+              </div>
+            </div>
+          ) : (
+            <span className="text-sm text-slate-400">Belum ada transaksi</span>
+          ),
+      },
+      {
+        key: "status",
+        header: "Status",
+        sort: (r) => statusOrderRank(r.status),
+        render: (r) => (
+          <span
+            className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(r.status)}`}
+          >
+            {dmlMatchStatusLabel(r.status)}
+          </span>
+        ),
+      },
+    ],
+    [activeOutletFilter],
+  );
+
+  const outsideColumns = useMemo<Column<DmlOutsidePurchaseItem>[]>(
+    () => [
+      {
+        key: "code",
+        header: "Kode VHP",
+        sort: (r) => r.artNo,
+        render: (r) => <span className="font-mono text-sm font-bold text-slate-900">{r.artNo}</span>,
+      },
+      {
+        key: "desc",
+        header: "Nama Barang",
+        sort: (r) => r.description,
+        render: (r) => <span className="font-semibold text-slate-900">{r.description}</span>,
+      },
+      {
+        key: "dates",
+        header: "Tanggal Beli",
+        sort: (r) => r.dates[0] ?? "",
+        render: (r) => (
+          <span className="whitespace-nowrap text-sm tabular-nums text-slate-700">
+            {r.dates.map((d) => formatDateID(d)).join(", ")}
+          </span>
+        ),
+      },
+      {
+        key: "supplier",
+        header: "Supplier VHP",
+        sort: (r) => r.suppliers.join(", "),
+        render: (r) => <span className="text-sm text-slate-700">{r.suppliers.join(", ") || "-"}</span>,
+      },
+      {
+        key: "qty",
+        header: "Jumlah Dibeli",
+        align: "right",
+        sort: (r) => r.vhpQty,
+        render: (r) => (
+          <span className="whitespace-nowrap font-bold tabular-nums text-slate-900">
+            {`${fmtQty(r.vhpQty)}${r.unit ? ` ${r.unit}` : ""}`}
+          </span>
+        ),
+      },
+      {
+        key: "amount",
+        header: "Nilai VHP",
+        align: "right",
+        sort: (r) => r.vhpClosedAmount ?? -1,
+        render: (r) =>
+          r.vhpClosedAmount !== null ? (
+            <span className="whitespace-nowrap font-bold tabular-nums text-amber-800">
+              {formatRp(Math.round(r.vhpClosedAmount))}
+            </span>
+          ) : (
+            <span className="text-xs font-medium text-sky-700">Menunggu tutup hari</span>
+          ),
+      },
+    ],
+    [],
+  );
+
+  const outletRows = useMemo(() => {
+    if (!reconciliation || !selected) return [];
+    return reconciliation.outlets.map((o) => {
+      const other = compareSheet?.outlets.find((x) => x.outlet === o.outlet);
+      return {
+        ...o,
+        otherTotal: other?.total ?? 0,
+      };
     });
-  }
+  }, [reconciliation, selected, compareSheet]);
+
+  const summary = reconciliation?.summary ?? null;
+  const exactSharePct =
+    summary && summary.dmlUniqueItemCount > 0
+      ? Math.round((summary.exactCount / summary.dmlUniqueItemCount) * 1000) / 10
+      : 0;
+  const partialSharePct =
+    summary && summary.dmlUniqueItemCount > 0
+      ? Math.round(((summary.lessCount + summary.moreCount) / summary.dmlUniqueItemCount) * 1000) / 10
+      : 0;
 
   return (
-    <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5" aria-busy={pending}>
-      {!readOnly && webMeta && !webMeta.schemaReady && webMeta.schemaMessage && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden />
+    <div className="space-y-4" aria-busy={pending}>
+      {/* Kartu kepala: sumber Google Sheet, periode pencocokan VHP, dan pemilih tanggal aktif */}
+      <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-navy-800 text-white">
+              <FileSpreadsheet className="h-5 w-5" aria-hidden="true" />
+            </div>
             <div>
-              <p className="text-base font-bold">Fitur input web DML belum aktif di database</p>
-              <p className="mt-0.5 text-sm">{webMeta.schemaMessage}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl font-bold text-slate-900">
+                  {selected ? `DML · ${formatDateID(selected.list_date)}` : "DML Pembelian Outlet"}
+                </h2>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                  Google Sheet
+                </span>
+              </div>
+              <p className="mt-0.5 text-sm text-slate-600">
+                Pencocokan daftar pengajuan belanja (Daily Market List) dari Google Sheet dengan pembelian aktual di VHP.
+              </p>
             </div>
           </div>
-        </div>
-      )}
 
-      {feedback?.ok && (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-base font-bold text-emerald-800"
-        >
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden />
-            {feedback.ok}
-          </span>
-          <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup pesan">
-            <X className="h-5 w-5" aria-hidden />
-          </button>
-        </div>
-      )}
-      {feedback?.error && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-base font-bold text-rose-800"
-        >
-          <span className="flex items-center gap-2">
-            <AlertCircle className="h-5 w-5 shrink-0" aria-hidden />
-            {feedback.error}
-          </span>
-          <button type="button" onClick={() => setFeedback(null)} aria-label="Tutup pesan">
-            <X className="h-5 w-5" aria-hidden />
-          </button>
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-2xl font-bold text-slate-900">
-              {selected ? `DML ${formatDateID(selected.list_date)}` : "DML Pembelian Outlet"}
-            </h2>
-            {selected && (
-              <span
-                className={
-                  isWebSheet
-                    ? "rounded-full bg-emerald-100 px-3 py-0.5 text-sm font-bold text-emerald-800"
-                    : "rounded-full bg-slate-100 px-3 py-0.5 text-sm font-bold text-slate-700"
-                }
-              >
-                {isWebSheet ? "Input Web" : "Tarikan Google Sheet"}
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-base text-slate-600">
-            {isWebSheet
-              ? `Dikelola langsung di web · terakhir diubah: ${selectedUpdated ? formatDateTimeID(selectedUpdated) : "-"}`
-              : `Dari Google Sheets DML · terakhir diperbarui: ${syncedAt ? formatDateTimeID(syncedAt) : "-"}`}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!readOnly && webMeta?.schemaReady && (
-            <form onSubmit={handleOpenDate} className="inline-flex flex-wrap items-center gap-2">
-              <DateInputID
-                required
-                value={newDate}
-                onChange={(next) => setNewDate(next)}
-                aria-label="Pilih tanggal DML baru"
-                className="min-h-12 w-40 rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
+          <div className="flex flex-wrap items-center gap-2">
+            {selected && reconciliation && (
               <button
-                type="submit"
-                disabled={pending}
-                className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-800 px-4 py-2.5 text-base font-bold text-white hover:bg-navy-900 disabled:opacity-50"
+                type="button"
+                onClick={handleDownloadCsv}
+                disabled={reconciliation.items.length === 0}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
               >
-                <CalendarPlus className="h-5 w-5" aria-hidden />
-                {pending ? "Membuka..." : "Buka Tanggal"}
+                <Download className="h-4 w-4" aria-hidden="true" />
+                Unduh CSV
               </button>
-            </form>
-          )}
-          {selected && (
+            )}
             <button
               type="button"
-              onClick={handleDownloadCsv}
-              disabled={lines.length === 0}
-              className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              onClick={() => setShowAuditModal(true)}
+              title="Lihat log audit permanen DML (tidak dapat dihapus lewat aplikasi)"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
             >
-              <Download className="h-5 w-5" aria-hidden />
-              Unduh CSV
+              <ShieldCheck className="h-4 w-4 text-navy-700" aria-hidden="true" />
+              {`Log Permanen (${auditLogs?.totalCount ?? auditLogs?.logs.length ?? 0})`}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowAuditModal(true)}
-            title="Lihat log audit permanen DML (tidak dapat dihapus lewat aplikasi)"
-            className="inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-bold text-slate-800 hover:bg-slate-50"
-          >
-            <ShieldCheck className="h-5 w-5 text-navy-700" aria-hidden />
-            {`Log Permanen (${auditLogs?.totalCount ?? auditLogs?.logs.length ?? 0})`}
-          </button>
+          </div>
         </div>
+
+        {/* Pemilih lembar tanggal DML (khusus Google Sheet mulai 13/12/2026) */}
+        {sheets.length > 0 && selected && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3.5">
+            <span className="text-sm font-semibold text-slate-600">
+              {`Tanggal DML (mulai ${formatDateID(DML_GOOGLE_SHEET_MIN_DATE)}):`}
+            </span>
+            <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+              {sheets.map((s) => (
+                <button
+                  key={s.sheet_name}
+                  type="button"
+                  disabled={pending}
+                  onClick={() => pickSheet(s.sheet_name)}
+                  aria-pressed={s.sheet_name === selected.sheet_name}
+                  className={pill(s.sheet_name === selected.sheet_name)}
+                >
+                  {formatDateID(s.list_date)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Strip asal data: tanggal Google Sheet DML vs rentang pembelian VHP */}
+        {selected && vhpWindow && summary && (
+          <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 md:grid-cols-2">
+            <div className="flex items-start gap-2.5">
+              <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-navy-700" aria-hidden="true" />
+              <div className="text-sm">
+                <p className="font-bold text-slate-900">
+                  {`Sumber Google Sheet · Tanggal ${formatDateID(selected.list_date)}`}
+                </p>
+                <p className="mt-0.5 text-slate-600">
+                  {`Terakhir ditarik dari Google Sheet: ${syncedAt ? formatDateTimeID(syncedAt) : "Belum ada catatan tarik"}`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5 md:border-l md:border-slate-200 md:pl-4">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              <div className="text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-bold text-slate-900">
+                    {`Pembelian VHP · ${rangeText(vhpWindow.dateFrom, vhpWindow.dateTo)}`}
+                  </p>
+                  {isWindowInProgress ? (
+                    <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-900">
+                      Periode masih berjalan
+                    </span>
+                  ) : summary.vhpCoveredDates.length > 0 ? (
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-900">
+                      Periode selesai
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                      Belum ada transaksi VHP
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-slate-600">
+                  {summary.vhpLatestPurchaseDate
+                    ? `Data pembelian masuk s.d. ${formatDateID(summary.vhpLatestPurchaseDate)}`
+                    : "Belum ada pembelian VHP tercatat pada periode ini"}
+                  {vhpPurchases?.vhpLastSyncedAt
+                    ? ` · Sinkron VHP: ${formatDateTimeID(vhpPurchases.vhpLastSyncedAt)}`
+                    : ""}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
-      {!selected ? (
-        autoOpening ? (
-          <div
-            role="status"
-            className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-5 text-base font-bold text-navy-900"
-          >
-            <RefreshCw className="h-5 w-5 shrink-0 animate-spin text-blue-700" aria-hidden />
-            <span>Menyiapkan lembar DML baru hari ini secara otomatis...</span>
-          </div>
-        ) : (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-base text-slate-700">
-            <p className="font-bold text-slate-900">Belum ada lembar DML aktif.</p>
-            <p className="mt-1 text-sm text-slate-600">
-              {readOnly
-                ? "Belum ada data lembar DML yang tersedia untuk ditampilkan."
-                : webMeta?.schemaReady
-                  ? 'Pilih tanggal pada kotak di atas lalu klik "Buka Tanggal" untuk membuat lembar DML web baru.'
-                  : canEdit
-                    ? 'Tekan "Tarik Data Sekarang" untuk menarik arsip Google Sheet atau aktifkan migrasi DML web.'
-                    : "Hubungi admin untuk menarik arsip Google Sheet atau mengaktifkan migrasi DML web."}
-            </p>
-          </div>
-        )
+      {!selected || !reconciliation || !summary || !vhpWindow ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-base text-slate-700 shadow-sm">
+          <p className="font-bold text-slate-900">
+            {`Belum ada lembar DML Google Sheet mulai ${formatDateID(DML_GOOGLE_SHEET_MIN_DATE)}.`}
+          </p>
+          <p className="mt-1 text-sm text-slate-600">
+            {readOnly
+              ? "Belum ada data lembar DML yang tersedia untuk ditampilkan."
+              : canEdit
+                ? 'Tekan tombol "Tarik Data Sekarang" di kanan atas untuk menarik tab terbaru dari Google Sheet DML.'
+                : "Hubungi admin untuk menarik tab terbaru dari Google Sheet DML."}
+          </p>
+        </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              {webSheets.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-bold text-emerald-800">Input Web:</span>
-                  <div className="inline-flex flex-wrap gap-1 rounded-xl bg-emerald-50 p-1">
-                    {webSheets.map((s) => (
-                      <button
-                        key={s.sheet_name}
-                        type="button"
-                        disabled={pending}
-                        onClick={() => pick(s.sheet_name)}
-                        aria-pressed={s.sheet_name === selected.sheet_name}
-                        className={pill(s.sheet_name === selected.sheet_name)}
-                      >
-                        {formatDateID(s.list_date)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {archiveSheets.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-bold text-slate-500">Tarikan Sheet:</span>
-                  <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
-                    {archiveSheets.map((s) => (
-                      <button
-                        key={s.sheet_name}
-                        type="button"
-                        disabled={pending}
-                        onClick={() => pick(s.sheet_name)}
-                        aria-pressed={s.sheet_name === selected.sheet_name}
-                        className={pill(s.sheet_name === selected.sheet_name)}
-                      >
-                        {formatDateID(s.list_date)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+          {/* 4 kartu ringkasan utama */}
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-bold text-slate-500">
+                {`Permintaan DML (${formatDateID(selected.list_date)})`}
+              </p>
+              <p className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
+                {formatRp(Math.round(selected.total_request))}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                {`${summary.dmlUniqueItemCount} barang unik · ${summary.dmlLineCount} baris · ${reconciliation.outlets.length} outlet`}
+              </p>
             </div>
 
-            {sheets.length > 1 && (
-              <label className="flex items-center gap-2 text-base font-semibold text-slate-700">
-                Bandingkan dengan
-                <select
-                  value={compare?.sheet_name ?? ""}
-                  onChange={(e) => setCompareName(e.target.value)}
-                  className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-medium text-slate-700"
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-emerald-900">Sudah Dibeli di VHP</p>
+                {summary.fulfillmentRatePct !== null && (
+                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-extrabold tabular-nums text-emerald-900">
+                    {`${summary.fulfillmentRatePct.toLocaleString("id-ID")}%`}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-950">
+                {`${summary.purchasedItemCount} / ${summary.dmlUniqueItemCount} barang`}
+              </p>
+              <div
+                className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-emerald-100"
+                aria-hidden="true"
+              >
+                <div className="bg-emerald-600" style={{ width: `${Math.min(100, exactSharePct)}%` }} />
+                <div className="bg-amber-500" style={{ width: `${Math.min(100 - exactSharePct, partialSharePct)}%` }} />
+              </div>
+              <p className="mt-1.5 text-xs text-emerald-900">
+                {`${summary.exactCount} sesuai · ${summary.lessCount} sebagian · ${summary.moreCount} melebihi`}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-bold text-slate-500">Belum Dibeli di VHP</p>
+              <p className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
+                {`${summary.unpurchasedCount} barang`}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                {`Estimasi DML: ${formatRp(Math.round(summary.unpurchasedEstimateTotal))}`}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-bold text-slate-500">
+                {`Pembelian VHP (${formatDateID(vhpWindow.dateFrom).slice(0, 5)} – ${formatDateID(vhpWindow.dateTo).slice(0, 5)})`}
+              </p>
+              <p className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
+                {summary.vhpTotalClosedAmount > 0
+                  ? formatRp(Math.round(summary.vhpTotalClosedAmount))
+                  : summary.vhpLiveRowCount > 0
+                    ? "Menunggu tutup hari"
+                    : formatRp(0)}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                {summary.vhpLiveRowCount > 0
+                  ? `+ ${summary.vhpLiveRowCount} transaksi hari berjalan (${summary.vhpLiveDates.map((d) => formatDateID(d).slice(0, 5)).join(", ")}) nilai Rp menyusul`
+                  : summary.outsideDmlCount > 0
+                    ? `Termasuk ${summary.outsideDmlCount} barang di luar DML (${formatRp(Math.round(summary.outsideDmlClosedAmount))})`
+                    : "Seluruh pembelian sesuai daftar DML"}
+              </p>
+            </div>
+          </div>
+
+          {/* Pemilih 3 tampilan isi */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveView("reconcile")}
+                  aria-pressed={activeView === "reconcile"}
+                  className={pill(activeView === "reconcile")}
                 >
-                  <option value="">-</option>
-                  {sheets
-                    .filter((s) => s.sheet_name !== selected.sheet_name)
-                    .map((s) => (
-                      <option key={s.sheet_name} value={s.sheet_name}>
-                        {formatDateID(s.list_date)}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            )}
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Figure label={`Total permintaan ${formatDateID(selected.list_date)}`} value={formatRp(selected.total_request)} />
-            <Figure
-              label="Jumlah barang diminta"
-              value={`${selected.line_count} barang · ${outlets.length} outlet${hasMr ? " + MR" : ""}`}
-            />
-            {compare ? (
-              <Figure
-                label={`Dibanding ${formatDateID(compare.list_date)} (${formatRp(compare.total_request)})`}
-                value={`${selected.total_request >= compare.total_request ? "+" : "-"}${formatRp(Math.abs(selected.total_request - compare.total_request))}`}
-                tone={selected.total_request > compare.total_request ? "text-rose-800" : "text-emerald-800"}
-              />
-            ) : (
-              <Figure
-                label={isWebSheet ? "Total lembar aktif" : "Grand total di sheet"}
-                value={
-                  isWebSheet
-                    ? formatRp(Math.round(selected.total_request))
-                    : selected.sheet_grand_total !== null
-                      ? formatRp(Math.round(selected.sheet_grand_total))
-                      : "-"
-                }
-              />
-            )}
-          </div>
-
-          <div>
-            <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
-              {showWebEditor ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setSheetView("input")}
-                    aria-pressed={activeTab === "input"}
-                    className={pill(activeTab === "input")}
-                  >
-                    {readOnly ? `Daftar Barang (${lines.length})` : "Input & Kelola Barang"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSheetView("ringkasan")}
-                    aria-pressed={activeTab === "ringkasan"}
-                    className={pill(activeTab === "ringkasan")}
-                  >
-                    Ringkasan per Outlet
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setSheetView("ringkasan")}
-                    aria-pressed={activeTab === "ringkasan"}
-                    className={pill(activeTab === "ringkasan")}
-                  >
-                    Ringkasan per Outlet
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSheetView("daftar")}
-                    aria-pressed={activeTab === "daftar"}
-                    className={pill(activeTab === "daftar")}
-                  >
-                    Daftar Barang ({lines.length})
-                  </button>
-                </>
-              )}
+                  {`Cocokkan dengan VHP (${summary.dmlUniqueItemCount})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("outside")}
+                  aria-pressed={activeView === "outside"}
+                  className={pill(activeView === "outside")}
+                >
+                  {`Di Luar DML (${summary.outsideDmlCount})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("outlets")}
+                  aria-pressed={activeView === "outlets"}
+                  className={pill(activeView === "outlets")}
+                >
+                  {`Ringkasan per Outlet (${reconciliation.outlets.length})`}
+                </button>
+              </div>
             </div>
 
-            <div className="mt-4">
-              {activeTab === "input" && showWebEditor && webMeta ? (
-                <DmlWebEditor
-                  key={selected.sheet_name}
-                  sheet={selected}
-                  lines={lines}
-                  webMeta={webMeta}
-                  catalogRows={catalogRows}
-                  canEdit={canEdit}
-                  readOnly={readOnly}
-                />
-              ) : activeTab === "daftar" && !showWebEditor ? (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setArchiveOutlet("ALL")}
-                      className={`min-h-10 rounded-lg px-3 py-1.5 text-sm font-bold ${
-                        archiveOutlet === "ALL" ? "bg-navy-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                      }`}
-                    >
-                      Semua Outlet ({lines.length})
-                    </button>
-                    {archiveOutlets.map((o) => (
+            {activeView === "reconcile" && (
+              <div className="mt-4 space-y-3">
+                {summary.vhpLiveRowCount > 0 && (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-sm text-sky-950">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" aria-hidden="true" />
+                    <p>
+                      {`Pembelian VHP hari berjalan (${summary.vhpLiveDates.map((d) => formatDateID(d)).join(", ")}, ${summary.vhpLiveRowCount} transaksi) sudah ikut dicocokkan jumlahnya; nilai rupiah resmi akan otomatis terisi setelah tutup hari VHP.`}
+                    </p>
+                  </div>
+                )}
+
+                {/* Saringan status, outlet, dan pencarian */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+                    {(
+                      [
+                        { id: "all", label: `Semua (${statusCounts.all})` },
+                        { id: "matched_exact", label: `Sesuai (${statusCounts.matched_exact})` },
+                        { id: "matched_less", label: `Sebagian (${statusCounts.matched_less})` },
+                        { id: "matched_more", label: `Melebihi (${statusCounts.matched_more})` },
+                        { id: "unpurchased", label: `Belum Dibeli (${statusCounts.unpurchased})` },
+                      ] as const
+                    ).map((opt) => (
                       <button
-                        key={o}
+                        key={opt.id}
                         type="button"
-                        onClick={() => setArchiveOutlet(o)}
-                        className={`min-h-10 rounded-lg px-3 py-1.5 text-sm font-bold ${
-                          archiveOutlet === o ? "bg-navy-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        onClick={() => setStatusFilter(opt.id)}
+                        aria-pressed={statusFilter === opt.id}
+                        className={`min-h-9 rounded-lg px-3 py-1.5 text-xs font-bold transition sm:text-sm ${
+                          statusFilter === opt.id
+                            ? "bg-navy-800 text-white shadow-sm"
+                            : "text-slate-600 hover:bg-white/70 hover:text-slate-900"
                         }`}
                       >
-                        {o}
+                        {opt.label}
                       </button>
                     ))}
                   </div>
-                  <DataTable
-                    rows={archiveLines}
-                    rowKey={(r) => r.id ?? `${r.outlet}-${r.row_no}-${r.item_name}`}
-                    empty="Belum ada barang pada lembar ini."
-                    initialSort={{ key: "total", dir: "desc" }}
-                    columns={[
-                      { key: "outlet", header: "Outlet", sort: (r) => r.outlet, render: (r) => <span className="font-bold text-slate-900">{r.outlet}</span> },
-                      { key: "item", header: "Barang", sort: (r) => r.item_name, render: (r) => r.item_name },
-                      { key: "unit", header: "Satuan", sort: (r) => r.unit ?? "", render: (r) => r.unit ?? "-" },
-                      { key: "qty", header: "Diminta", align: "right", sort: (r) => r.qty_req ?? 0, render: (r) => r.qty_req ?? "-" },
-                      { key: "price", header: "Harga", align: "right", sort: (r) => r.price ?? 0, render: (r) => (r.price !== null ? formatRp(Math.round(r.price)) : "-") },
-                      { key: "total", header: "Total", align: "right", sort: (r) => r.total ?? 0, render: (r) => <span className="font-bold text-amber-700">{r.total !== null ? formatRp(Math.round(r.total)) : "-"}</span> },
-                      { key: "channel", header: "Pembelian / Ket.", sort: (r) => r.purchase_channel ?? r.note ?? "", render: (r) => r.purchase_channel || r.note || "-" },
-                    ]}
+
+                  <select
+                    value={activeOutletFilter}
+                    onChange={(e) => setOutletFilter(e.target.value)}
+                    aria-label="Saring outlet DML"
+                    className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 focus:border-navy-800 focus:outline-none"
+                  >
+                    <option value="ALL">Semua Outlet</option>
+                    {outletNames.map((o) => (
+                      <option key={o} value={o}>
+                        {o}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="relative min-w-[220px] flex-1">
+                    <Search
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Cari kode VHP, nama barang, outlet, atau supplier..."
+                      aria-label="Cari barang DML"
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <DataTable
+                  rows={filteredReconcileItems}
+                  rowKey={(r) => r.key}
+                  pageSize={10}
+                  empty="Tidak ada barang DML yang sesuai dengan saringan ini."
+                  columns={reconcileColumns}
+                />
+              </div>
+            )}
+
+            {activeView === "outside" && (
+              <div className="mt-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-sm text-amber-950">
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                    {`Barang yang dibeli di VHP pada ${rangeText(vhpWindow.dateFrom, vhpWindow.dateTo)} tetapi tidak tercantum di DML ${formatDateID(selected.list_date)}.`}
+                  </span>
+                  {summary.outsideDmlClosedAmount > 0 && (
+                    <span className="font-bold tabular-nums">
+                      {`Total tercatat: ${formatRp(Math.round(summary.outsideDmlClosedAmount))}`}
+                    </span>
+                  )}
+                </div>
+
+                <div className="relative max-w-md">
+                  <Search
+                    className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={outsideSearch}
+                    onChange={(e) => setOutsideSearch(e.target.value)}
+                    placeholder="Cari kode VHP, nama barang, atau supplier..."
+                    aria-label="Cari pembelian VHP di luar DML"
+                    className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
                   />
                 </div>
-              ) : (
-                <Summary selected={selected} compare={compare} />
-              )}
-            </div>
+
+                <DataTable
+                  rows={filteredOutsideItems}
+                  rowKey={(r) => r.artNo}
+                  pageSize={10}
+                  empty="Tidak ada pembelian VHP di luar daftar DML pada periode ini."
+                  columns={outsideColumns}
+                />
+              </div>
+            )}
+
+            {activeView === "outlets" && (
+              <div className="mt-4 space-y-3">
+                {sheets.length > 1 && (
+                  <div className="flex justify-end">
+                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+                      Bandingkan permintaan dengan
+                      <select
+                        value={compareSheet?.sheet_name ?? ""}
+                        onChange={(e) => setCompareName(e.target.value)}
+                        className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800"
+                      >
+                        <option value="">-</option>
+                        {sheets
+                          .filter((s) => s.sheet_name !== selected.sheet_name)
+                          .map((s) => (
+                            <option key={s.sheet_name} value={s.sheet_name}>
+                              {formatDateID(s.list_date)}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                <DataTable
+                  rows={outletRows}
+                  rowKey={(r) => r.outlet}
+                  pageSize={10}
+                  empty="Belum ada rincian outlet pada lembar DML ini."
+                  initialSort={{ key: "totalRequest", dir: "desc" }}
+                  columns={[
+                    {
+                      key: "outlet",
+                      header: "Outlet",
+                      sort: (r) => r.outlet,
+                      render: (r) => <span className="font-bold text-slate-900">{r.outlet}</span>,
+                    },
+                    {
+                      key: "lineCount",
+                      header: "Jumlah Barang",
+                      align: "right",
+                      sort: (r) => r.lineCount,
+                      render: (r) => <span className="tabular-nums">{r.lineCount}</span>,
+                    },
+                    {
+                      key: "totalRequest",
+                      header: compareSheet ? `DML ${formatDateID(selected.list_date)}` : "Permintaan DML",
+                      align: "right",
+                      sort: (r) => r.totalRequest,
+                      render: (r) => (
+                        <span className="font-bold tabular-nums text-amber-800">
+                          {formatRp(Math.round(r.totalRequest))}
+                        </span>
+                      ),
+                    },
+                    ...(compareSheet
+                      ? [
+                          {
+                            key: "otherTotal",
+                            header: `DML ${formatDateID(compareSheet.list_date)}`,
+                            align: "right" as const,
+                            sort: (r: (typeof outletRows)[number]) => r.otherTotal,
+                            render: (r: (typeof outletRows)[number]) => (
+                              <span className="tabular-nums text-slate-700">
+                                {formatRp(Math.round(r.otherTotal))}
+                              </span>
+                            ),
+                          },
+                        ]
+                      : []),
+                    {
+                      key: "purchasedLines",
+                      header: "Sudah Dibeli VHP",
+                      align: "right",
+                      sort: (r) => r.purchasedLines,
+                      render: (r) => (
+                        <span className="font-bold tabular-nums text-emerald-800">{r.purchasedLines}</span>
+                      ),
+                    },
+                    {
+                      key: "unpurchasedLines",
+                      header: "Belum Dibeli",
+                      align: "right",
+                      sort: (r) => r.unpurchasedLines,
+                      render: (r) => <span className="tabular-nums text-slate-600">{r.unpurchasedLines}</span>,
+                    },
+                    {
+                      key: "fulfillmentPct",
+                      header: "Realisasi",
+                      align: "right",
+                      sort: (r) => r.fulfillmentPct ?? -1,
+                      render: (r) =>
+                        r.fulfillmentPct !== null ? (
+                          <span className="inline-block rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold tabular-nums text-slate-800">
+                            {`${r.fulfillmentPct.toLocaleString("id-ID")}%`}
+                          </span>
+                        ) : (
+                          "-"
+                        ),
+                    },
+                  ]}
+                />
+              </div>
+            )}
           </div>
         </>
       )}
+
       <AuditLogModal
         open={showAuditModal}
         onClose={() => setShowAuditModal(false)}
@@ -490,57 +933,5 @@ export function DmlSection({
         periodKey={selected?.sheet_name ?? null}
       />
     </div>
-  );
-}
-
-function Figure({ label, value, tone = "text-slate-900" }: { label: string; value: string; tone?: string }) {
-  return (
-    <div className="rounded-xl bg-slate-50 px-4 py-3">
-      <p className="text-sm font-semibold text-slate-500">{label}</p>
-      <p className={`mt-0.5 text-xl font-bold tabular-nums ${tone}`}>{value}</p>
-    </div>
-  );
-}
-
-/** Ringkasan permintaan per outlet; bila dibanding tanggal lain, tampil berdampingan dengan selisihnya. */
-function Summary({ selected, compare }: { selected: DmlSheetSummary; compare: DmlSheetSummary | null }) {
-  const rows = useMemo(() => {
-    const names = [...new Set([...selected.outlets.map((o) => o.outlet), ...(compare?.outlets.map((o) => o.outlet) ?? [])])];
-    return names.map((outlet) => {
-      const a = selected.outlets.find((o) => o.outlet === outlet);
-      const b = compare?.outlets.find((o) => o.outlet === outlet);
-      return { outlet, lines: a?.lineCount ?? 0, total: a?.total ?? 0, other: b?.total ?? 0 };
-    });
-  }, [selected, compare]);
-  const a = formatDateID(selected.list_date);
-  const b = compare ? formatDateID(compare.list_date) : "";
-  return (
-    <DataTable
-      rows={rows}
-      rowKey={(r) => r.outlet}
-      empty="Belum ada barang pada lembar DML ini."
-      initialSort={{ key: "total", dir: "desc" }}
-      columns={[
-        { key: "outlet", header: "Outlet", sort: (r) => r.outlet, render: (r) => <span className="font-bold text-slate-900">{r.outlet}</span> },
-        { key: "lines", header: "Item", align: "right", sort: (r) => r.lines, render: (r) => r.lines },
-        { key: "total", header: compare ? a : "Total permintaan", align: "right", sort: (r) => r.total, render: (r) => <span className="font-bold text-amber-700">{formatRp(r.total)}</span> },
-        ...(compare
-          ? [
-              { key: "other", header: b, align: "right" as const, sort: (r: (typeof rows)[number]) => r.other, render: (r: (typeof rows)[number]) => formatRp(r.other) },
-              {
-                key: "diff",
-                header: "Selisih",
-                align: "right" as const,
-                sort: (r: (typeof rows)[number]) => r.total - r.other,
-                render: (r: (typeof rows)[number]) => (
-                  <span className={r.total > r.other ? "font-semibold text-rose-700" : r.total < r.other ? "font-semibold text-emerald-700" : "text-slate-500"}>
-                    {r.total === r.other ? "0" : `${r.total > r.other ? "+" : "-"}${formatRp(Math.abs(r.total - r.other))}`}
-                  </span>
-                ),
-              },
-            ]
-          : []),
-      ]}
-    />
   );
 }

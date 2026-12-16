@@ -1563,3 +1563,16 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   3. **Pengecualian `Breakfast FIT` & `Banquet` di `CHECK COGS` + indikator porsi basi (`check-cogs-section.tsx`, `data-sheets/page.tsx`, `vhp-inventory.ts`, `manual-menu-cogs-section.tsx`)**: menu Breakfast FIT & Banquet tidak lagi memicu alarm palsu "Menu Tanpa Resep" atau menaikkan lencana merah `CHECK COGS`, dan panel Manual COGS kini menampilkan peringatan kuning ketika penjualan kasir VHP bertambah melampaui `savedQtySoldSnapshot` terakhir yang disimpan.
   4. **Kunci per-tanggal perlindungan Outgoing tgl 1–8 & anti-dobel lonceng tgl 9+ (`ingest.ts`, `hk-web-input.ts`, `queries.ts`)**: `manualDay1To8Keys` menyertakan `transfer_date` agar input manual tgl 5 tidak memangkas `vhp_sync` historis tgl 2 untuk rute/barang sama, serta `selectEffectivePostedDay1To8Transfers` mencegah penjumlahan ganda `web_manual + vhp_sync` dan menormalisasi `item_code`.
   5. **Penyeragaman penuh format tanggal `DD/MM/YYYY`**: mengganti `formatDateTimeWIB` -> `formatDateTimeID` di `/data-sheets`, Dashboard (`hero-chart.tsx`), dan Marketing (`tiktok-ads-view.tsx`, `knowledgeAnalysisOriginText`), menyeragamkan `rangeText` dan `fmtDateShort` ke `DD/MM/YYYY` lintas Tab Ringkasan (`/`), `/data-sheets`, dan `/marketing`, serta memakai `to_char(..., 'DD/MM/YYYY')` di ringkasan audit log SQL (`0127`).
+
+---
+
+## Tambahan 16 Des 2026: Fokus Google Sheet DML Mulai 13/12/2026 & Pencocokan Pembelian VHP H+1 s.d. H+5 (`0131_dml_google_sheet_cleanup_dec13.sql`)
+
+> [!IMPORTANT]
+> **Status 16 Des 2026: TERPASANG di produksi (`fckrcmjcnfzqmyhdstwm`, ledger `20261216000100`, 15.15 WIB)**. Migrasi `0131_dml_google_sheet_cleanup_dec13.sql` telah membersihkan 9 lembar lama/kosong (`10 -> 1` lembar tersisa `13-12-26`, `1.326 -> 158` baris, 1 entri log permanen `dml_sheet_delete` tercatat, `NOTIFY pgrst, 'reload schema'`).
+
+- **Perubahan aplikasi**:
+  1. **Batas minimal Google Sheet DML `2026-12-13`** (`src/lib/sheets/dml-vhp-compare.ts`, `src/lib/sheets/sync.ts`, `src/app/(app)/data-sheets/page.tsx`): penarikan Google Sheet melewati tab `< 2026-12-13`, memperbaiki penghapusan tab `sheet` lama saat ada lembar `web` kosong, dan menghentikan pembukaan otomatis lembar DML Input Web (`ensureDmlDate = null`).
+  2. **Pencocokan DML vs Pembelian VHP (H+1 s.d. H+5)** (`src/lib/sheets/dml-vhp-compare.ts`, `src/lib/sheets/queries.ts`, `src/app/(app)/data-sheets/dml-section.tsx`): setiap lembar DML tanggal `T` (mis. `13/12/2026`) dicocokkan terhadap pembelian VHP (`weekly_purchase_lines` + receiving hari berjalan `sheet_hk_movements` jenis `in_vhp` tanpa hitung ganda) pada rentang `T+1` s.d. `T+5` (mis. `14/12/2026 – 18/12/2026`), menampilkan tanggal tarik Google Sheet, periode VHP, status per barang (`Sesuai`, `Sebagian`, `Melebihi`, `Belum Dibeli`), daftar pembelian VHP di luar DML dengan kotak pencarian sendiri, progres per outlet, dan ekspor CSV rekonsiliasi.
+- **Catatan konfigurasi opsional**:
+  1. (Opsional, dianjurkan agar rapi) Perbarui variabel lingkungan `DML_MIN_LIST_DATE=2026-12-13` di Vercel & `.env.local` (kode juga sudah menegakkan batas minimal `2026-12-13`).

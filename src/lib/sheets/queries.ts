@@ -3,6 +3,13 @@ import { cache } from "react";
 import { withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
+import {
+  mergeVhpPurchaseSources,
+  normalizeDmlArticleCode,
+  type ClosedVhpPurchaseInput,
+  type DmlVhpWindowData,
+  type LiveVhpReceivingInput,
+} from "./dml-vhp-compare";
 import type { DmlOutletTotal } from "./dml-parser";
 import {
   computeOutgoingDay1To8Discrepancies,
@@ -18,6 +25,7 @@ import {
 import { normalizeVhpArticleCode } from "@/lib/vhp-cloud/transform";
 import type { SheetSource, StockStore } from "./source";
 
+export type { DmlVhpWindowData } from "./dml-vhp-compare";
 export type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
 export type { StockMovementKind, StoreTransferRow } from "./hk-web-input";
 
@@ -1009,4 +1017,257 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
       },
     });
   },
+);
+
+function isMissingVhpOptionalTable(err: { code?: string | null; message?: string | null } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === "42P01" ||
+    err.code === "PGRST205" ||
+    err.code === "42703" ||
+    err.code === "PGRST204" ||
+    /does not exist|could not find|schema cache/i.test(err.message ?? "")
+  );
+}
+
+/**
+ * Membaca seluruh pembelian VHP pada rentang tanggal pencocokan DML (`[dateFrom, dateTo]`, bawaan H+1 s.d. H+5):
+ * 1. Pembelian tutup hari dari `weekly_purchase_lines` (bernilai Rp pasti).
+ * 2. Receiving hari berjalan dari `sheet_hk_movements` (`movement_kind = 'in_vhp'`) khusus tanggal/item yang belum
+ *    masuk `weekly_purchase_lines`, agar pembelian hari ini langsung terlihat tanpa penghitungan ganda.
+ * 3. Status sinkron terakhir stream `receiving` pada `vhp_cloud_sync_state`.
+ */
+export const getDmlVhpPurchasesForWindow = cache(
+  async (propertyId: string, dateFrom: string, dateTo: string): Promise<DmlVhpWindowData> =>
+    withPropertySupabaseCache({
+      propertyId,
+      keyParts: ["sheets-dml-vhp-purchases-v1", dateFrom, dateTo],
+      tags: [
+        CACHE_TAGS.sheets(propertyId),
+        CACHE_TAGS.vhpMeetings(propertyId),
+        CACHE_TAGS.vhpSyncState(propertyId),
+      ],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        type RawClosedRow = {
+          receive_date: string;
+          supplier_name: string | null;
+          art_no: string | null;
+          description: string;
+          unit: string | null;
+          qty: number;
+          amount: number;
+        };
+        type RawLiveRow = {
+          movement_date: string;
+          period_month: string;
+          store: string;
+          item_code: string;
+          qty_in: number | null;
+          vhp_supplier: string | null;
+          vhp_doc_no: string | null;
+          vhp_delivery_note: string | null;
+        };
+
+        const [closedRows, liveRowsRes, syncStateRes] = await Promise.all([
+          fetchPaged<RawClosedRow>("Pembelian VHP (weekly_purchase_lines)", (from, to) =>
+            supabase
+              .from("weekly_purchase_lines")
+              .select("receive_date, supplier_name, art_no, description, unit, qty, amount", { count: "exact" })
+              .eq("property_id", propertyId)
+              .gte("receive_date", dateFrom)
+              .lte("receive_date", dateTo)
+              .order("receive_date", { ascending: true })
+              .order("id", { ascending: true })
+              .range(from, to),
+          ),
+          (async (): Promise<RawLiveRow[]> => {
+            const first = await supabase
+              .from("sheet_hk_movements")
+              .select("movement_date, period_month, store, item_code, qty_in, vhp_supplier, vhp_doc_no, vhp_delivery_note", {
+                count: "exact",
+              })
+              .eq("property_id", propertyId)
+              .eq("movement_kind", "in_vhp")
+              .gt("qty_in", 0)
+              .is("reconciled_by_movement_id", null)
+              .gte("movement_date", dateFrom)
+              .lte("movement_date", dateTo)
+              .order("movement_date", { ascending: true })
+              .order("id", { ascending: true })
+              .range(0, PAGE - 1);
+            if (first.error) {
+              if (isMissing0112Schema(first.error)) return [];
+              fail("Receiving VHP harian", first.error.message);
+            }
+            const all = [...((first.data ?? []) as RawLiveRow[])];
+            const total = first.count ?? all.length;
+            if (all.length < PAGE || total <= PAGE) return all;
+            const rest = await Promise.all(
+              Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+                supabase
+                  .from("sheet_hk_movements")
+                  .select("movement_date, period_month, store, item_code, qty_in, vhp_supplier, vhp_doc_no, vhp_delivery_note")
+                  .eq("property_id", propertyId)
+                  .eq("movement_kind", "in_vhp")
+                  .gt("qty_in", 0)
+                  .is("reconciled_by_movement_id", null)
+                  .gte("movement_date", dateFrom)
+                  .lte("movement_date", dateTo)
+                  .order("movement_date", { ascending: true })
+                  .order("id", { ascending: true })
+                  .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+              ),
+            );
+            for (const r of rest) {
+              if (r.error) fail("Receiving VHP harian", r.error.message);
+              all.push(...((r.data ?? []) as RawLiveRow[]));
+            }
+            return all;
+          })(),
+          supabase
+            .from("vhp_cloud_sync_state")
+            .select("last_synced_at, business_date, period_end, summary")
+            .eq("property_id", propertyId)
+            .eq("stream", "receiving")
+            .maybeSingle(),
+        ]);
+
+        let vhpLastSyncedAt: string | null = null;
+        let vhpBusinessDate: string | null = null;
+        let vhpClosedMaxDate: string | null = null;
+        if (!syncStateRes.error && syncStateRes.data) {
+          const row = syncStateRes.data as {
+            last_synced_at?: string | null;
+            business_date?: string | null;
+            period_end?: string | null;
+            summary?: Record<string, unknown> | null;
+          };
+          vhpLastSyncedAt = row.last_synced_at ? String(row.last_synced_at) : null;
+          vhpBusinessDate = row.business_date ? String(row.business_date).slice(0, 10) : null;
+          const summaryMax =
+            row.summary && typeof row.summary.max_receive_date === "string"
+              ? row.summary.max_receive_date.slice(0, 10)
+              : null;
+          vhpClosedMaxDate = summaryMax ?? (row.period_end ? String(row.period_end).slice(0, 10) : null);
+        } else if (syncStateRes.error && !isMissingVhpOptionalTable(syncStateRes.error)) {
+          fail("Status sinkron VHP receiving", syncStateRes.error.message);
+        }
+
+        // Cari metadata nama & satuan hanya untuk kode artikel yang ada pada live in_vhp di luar closedRows.
+        const closedDateCodes = new Set<string>();
+        for (const r of closedRows) {
+          const d = String(r.receive_date ?? "").slice(0, 10);
+          const c = normalizeDmlArticleCode(r.art_no);
+          if (d && c && Number(r.qty) > 0) closedDateCodes.add(`${d}|${c}`);
+        }
+        const neededLiveRows = liveRowsRes.filter((r) => {
+          const d = String(r.movement_date ?? "").slice(0, 10);
+          const c = normalizeDmlArticleCode(r.item_code);
+          return Boolean(d && c && Number(r.qty_in ?? 0) > 0 && !closedDateCodes.has(`${d}|${c}`));
+        });
+
+        const itemMetaByCode = new Map<string, { item_name: string; unit: string | null }>();
+        if (neededLiveRows.length > 0) {
+          const uniqueCodes = [
+            ...new Set(
+              neededLiveRows
+                .map((r) => normalizeDmlArticleCode(r.item_code))
+                .filter((c): c is string => Boolean(c)),
+            ),
+          ];
+          const CODE_CHUNK = 400;
+          for (let i = 0; i < uniqueCodes.length; i += CODE_CHUNK) {
+            const slice = uniqueCodes.slice(i, i + CODE_CHUNK);
+            const masterRes = await supabase
+              .from("vhp_master_items")
+              .select("item_code, item_name, unit")
+              .eq("property_id", propertyId)
+              .in("item_code", slice);
+            if (masterRes.error) {
+              if (!isMissingVhpOptionalTable(masterRes.error)) {
+                fail("Master barang VHP untuk DML", masterRes.error.message);
+              }
+              break;
+            }
+            for (const m of (masterRes.data ?? []) as Array<{
+              item_code: string;
+              item_name: string;
+              unit: string | null;
+            }>) {
+              const norm = normalizeDmlArticleCode(m.item_code);
+              if (norm) {
+                itemMetaByCode.set(norm, {
+                  item_name: String(m.item_name ?? norm).trim() || norm,
+                  unit: m.unit ? String(m.unit).trim() || null : null,
+                });
+              }
+            }
+          }
+
+          // Fallback ke sheet_hk_items untuk kode yang belum ditemukan di vhp_master_items.
+          const stillMissing = uniqueCodes.filter((c) => !itemMetaByCode.has(c));
+          if (stillMissing.length > 0) {
+            const periodMonths = [...new Set(neededLiveRows.map((r) => String(r.period_month).slice(0, 10)))];
+            const hkRes = await supabase
+              .from("sheet_hk_items")
+              .select("item_code, item_name, unit")
+              .eq("property_id", propertyId)
+              .in("period_month", periodMonths)
+              .in("item_code", stillMissing.slice(0, CODE_CHUNK));
+            if (!hkRes.error) {
+              for (const it of (hkRes.data ?? []) as Array<{
+                item_code: string;
+                item_name: string;
+                unit: string | null;
+              }>) {
+                const norm = normalizeDmlArticleCode(it.item_code);
+                if (norm && !itemMetaByCode.has(norm)) {
+                  itemMetaByCode.set(norm, {
+                    item_name: String(it.item_name ?? norm).trim() || norm,
+                    unit: it.unit ? String(it.unit).trim() || null : null,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        const closedInputs: ClosedVhpPurchaseInput[] = closedRows.map((r) => ({
+          receive_date: String(r.receive_date).slice(0, 10),
+          supplier_name: r.supplier_name ? String(r.supplier_name) : null,
+          art_no: r.art_no ? String(r.art_no) : null,
+          description: String(r.description ?? ""),
+          unit: r.unit ? String(r.unit) : null,
+          qty: Number(r.qty ?? 0),
+          amount: Number(r.amount ?? 0),
+        }));
+
+        const liveInputs: LiveVhpReceivingInput[] = neededLiveRows.map((r) => {
+          const code = normalizeDmlArticleCode(r.item_code) ?? String(r.item_code);
+          const meta = itemMetaByCode.get(code);
+          return {
+            movement_date: String(r.movement_date).slice(0, 10),
+            item_code: code,
+            item_name: meta?.item_name ?? code,
+            unit: meta?.unit ?? null,
+            qty_in: Number(r.qty_in ?? 0),
+            vhp_supplier: r.vhp_supplier ? String(r.vhp_supplier) : null,
+            vhp_doc_no: r.vhp_doc_no ? String(r.vhp_doc_no) : null,
+            vhp_delivery_note: r.vhp_delivery_note ? String(r.vhp_delivery_note) : null,
+          };
+        });
+
+        const rows = mergeVhpPurchaseSources(closedInputs, liveInputs);
+
+        return {
+          dateFrom,
+          dateTo,
+          rows,
+          vhpLastSyncedAt,
+          vhpBusinessDate,
+          vhpClosedMaxDate,
+        };
+      },
+    }),
 );
