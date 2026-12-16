@@ -6,18 +6,17 @@ import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
-  Download,
   FileSpreadsheet,
   Search,
-  ShieldCheck,
 } from "lucide-react";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeID, rangeText, todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
-  buildDmlReconciliationCsv,
   computeDmlVhpWindow,
   DML_GOOGLE_SHEET_MIN_DATE,
   dmlMatchStatusLabel,
@@ -28,10 +27,31 @@ import {
   type DmlVhpWindowData,
 } from "@/lib/sheets/dml-vhp-compare";
 import type { DmlLineRow, DmlSheetSummary } from "@/lib/sheets/queries";
-import { AuditLogModal } from "./audit-log-modal";
 
 type ActiveDmlView = "reconcile" | "outside" | "outlets";
 type StatusFilter = "all" | DmlVhpMatchStatus;
+type OutletDetailStatusFilter = "all" | "purchased" | "unpurchased";
+
+interface OutletDetailItemRow {
+  rowKey: string;
+  itemCode: string | null;
+  itemName: string;
+  dmlUnit: string | null;
+  outletQtyReq: number | null;
+  outletTotal: number | null;
+  channel: string | null;
+  note: string | null;
+  totalDmlQty: number | null;
+  sharedOutletCount: number;
+  vhpQty: number;
+  vhpUnit: string | null;
+  vhpClosedAmount: number | null;
+  vhpLiveRowsWithoutAmount: number;
+  vhpDates: string[];
+  vhpSuppliers: string[];
+  status: DmlVhpMatchStatus;
+  unitMismatch: boolean;
+}
 
 const PILL = "min-h-10 rounded-lg px-3.5 py-2 text-sm font-bold transition";
 const pill = (on: boolean) =>
@@ -78,7 +98,6 @@ export function DmlSection({
   lines,
   vhpPurchases = null,
   syncedAt,
-  auditLogs,
   todayIso,
   canEdit = false,
   readOnly = false,
@@ -101,10 +120,14 @@ export function DmlSection({
     sheet: "",
     outlet: "ALL",
   });
+  const [expandedOutletSelection, setExpandedOutletSelection] = useState<{ sheet: string; outlet: string | null }>({
+    sheet: "",
+    outlet: null,
+  });
+  const [outletDetailFilter, setOutletDetailFilter] = useState<OutletDetailStatusFilter>("all");
   const [search, setSearch] = useState("");
   const [outsideSearch, setOutsideSearch] = useState("");
   const [compareName, setCompareName] = useState("");
-  const [showAuditModal, setShowAuditModal] = useState(false);
 
   const effectiveToday = todayIso ?? todayISO();
   const currentSheetKey = selected?.sheet_name ?? "";
@@ -226,17 +249,61 @@ export function DmlSection({
   // Hari ke-5 (T+5, mis. tgl 18) belum tutup hari VHP, sehingga periode baru selesai setelah melewati T+5.
   const isWindowInProgress = Boolean(vhpWindow && effectiveToday <= vhpWindow.dateTo);
 
-  function handleDownloadCsv() {
-    if (!selected || !reconciliation) return;
-    const csv = buildDmlReconciliationCsv(reconciliation.items);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `dml-vs-vhp-${selected.sheet_name.replace(/[^a-zA-Z0-9-]+/g, "-")}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
+  const expandedOutlet =
+    expandedOutletSelection.sheet === currentSheetKey &&
+    expandedOutletSelection.outlet &&
+    outletNames.includes(expandedOutletSelection.outlet)
+      ? expandedOutletSelection.outlet
+      : null;
+
+  const toggleOutletExpand = (outlet: string) => {
+    setOutletDetailFilter("all");
+    setExpandedOutletSelection((prev) => ({
+      sheet: currentSheetKey,
+      outlet: prev.sheet === currentSheetKey && prev.outlet === outlet ? null : outlet,
+    }));
+  };
+
+  const itemsByOutlet = useMemo(() => {
+    const map = new Map<string, OutletDetailItemRow[]>();
+    if (!reconciliation) return map;
+    for (const item of reconciliation.items) {
+      for (const share of item.outlets) {
+        const list = map.get(share.outlet) ?? [];
+        list.push({
+          rowKey: `${item.key}#${share.rowNo}`,
+          itemCode: item.itemCode,
+          itemName: item.itemName,
+          dmlUnit: item.dmlUnit,
+          outletQtyReq: share.qtyReq,
+          outletTotal: share.total,
+          channel: share.channel,
+          note: share.note,
+          totalDmlQty: item.dmlQty,
+          sharedOutletCount: item.outlets.length,
+          vhpQty: item.vhpQty,
+          vhpUnit: item.vhpUnit,
+          vhpClosedAmount: item.vhpClosedAmount,
+          vhpLiveRowsWithoutAmount: item.vhpLiveRowsWithoutAmount,
+          vhpDates: item.vhpDates,
+          vhpSuppliers: item.vhpSuppliers,
+          status: item.status,
+          unitMismatch: item.unitMismatch,
+        });
+        map.set(share.outlet, list);
+      }
+    }
+    for (const [outlet, list] of map.entries()) {
+      list.sort(
+        (a, b) =>
+          statusOrderRank(a.status) - statusOrderRank(b.status) ||
+          (b.outletTotal ?? 0) - (a.outletTotal ?? 0) ||
+          a.itemName.localeCompare(b.itemName, "id"),
+      );
+      map.set(outlet, list);
+    }
+    return map;
+  }, [reconciliation]);
 
   const reconcileColumns = useMemo<Column<DmlReconciledItem>[]>(
     () => [
@@ -466,47 +533,22 @@ export function DmlSection({
     <div className="space-y-4" aria-busy={pending}>
       {/* Kartu kepala: sumber Google Sheet, periode pencocokan VHP, dan pemilih tanggal aktif */}
       <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-navy-800 text-white">
-              <FileSpreadsheet className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-xl font-bold text-slate-900">
-                  {selected ? `DML · ${formatDateID(selected.list_date)}` : "DML Pembelian Outlet"}
-                </h2>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                  Google Sheet
-                </span>
-              </div>
-              <p className="mt-0.5 text-sm text-slate-600">
-                Pencocokan daftar pengajuan belanja (Daily Market List) dari Google Sheet dengan pembelian aktual di VHP.
-              </p>
-            </div>
+        <div className="flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-navy-800 text-white">
+            <FileSpreadsheet className="h-5 w-5" aria-hidden="true" />
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {selected && reconciliation && (
-              <button
-                type="button"
-                onClick={handleDownloadCsv}
-                disabled={reconciliation.items.length === 0}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-              >
-                <Download className="h-4 w-4" aria-hidden="true" />
-                Unduh CSV
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowAuditModal(true)}
-              title="Lihat log audit permanen DML (tidak dapat dihapus lewat aplikasi)"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
-            >
-              <ShieldCheck className="h-4 w-4 text-navy-700" aria-hidden="true" />
-              {`Log Permanen (${auditLogs?.totalCount ?? auditLogs?.logs.length ?? 0})`}
-            </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-bold text-slate-900">
+                {selected ? `DML · ${formatDateID(selected.list_date)}` : "DML Pembelian Outlet"}
+              </h2>
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                Google Sheet
+              </span>
+            </div>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Pencocokan daftar pengajuan belanja (Daily Market List) dari Google Sheet dengan pembelian aktual di VHP.
+            </p>
           </div>
         </div>
 
@@ -818,8 +860,11 @@ export function DmlSection({
 
             {activeView === "outlets" && (
               <div className="mt-4 space-y-3">
-                {sheets.length > 1 && (
-                  <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm text-slate-600">
+                    Klik salah satu outlet di bawah untuk membuka rincian barang yang diajukan dan status pembeliannya di VHP.
+                  </p>
+                  {sheets.length > 1 && (
                     <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
                       Bandingkan permintaan dengan
                       <select
@@ -837,101 +882,249 @@ export function DmlSection({
                           ))}
                       </select>
                     </label>
+                  )}
+                </div>
+
+                {outletRows.length === 0 ? (
+                  <p className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-600">
+                    Belum ada rincian outlet pada lembar DML ini.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {outletRows.map((o) => {
+                      const isOpen = expandedOutlet === o.outlet;
+                      const allDeptItems = itemsByOutlet.get(o.outlet) ?? [];
+                      const visibleDeptItems =
+                        outletDetailFilter === "purchased"
+                          ? allDeptItems.filter((it) => it.status !== "unpurchased")
+                          : outletDetailFilter === "unpurchased"
+                            ? allDeptItems.filter((it) => it.status === "unpurchased")
+                            : allDeptItems;
+                      const pct = o.fulfillmentPct ?? 0;
+
+                      return (
+                        <section
+                          key={o.outlet}
+                          className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleOutletExpand(o.outlet)}
+                            aria-expanded={isOpen}
+                            className={`flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-left transition ${
+                              isOpen ? "bg-slate-50" : "hover:bg-slate-50/70"
+                            }`}
+                          >
+                            <div className="flex min-w-[200px] items-center gap-2.5">
+                              {isOpen ? (
+                                <ChevronDown className="h-4 w-4 shrink-0 text-navy-800" aria-hidden="true" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+                              )}
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-base font-bold text-slate-900">{o.outlet}</span>
+                                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+                                    {`${o.lineCount} barang`}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 text-xs text-slate-600">
+                                  {`${o.purchasedLines} sudah dibeli · ${o.unpurchasedLines} belum dibeli`}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+                              <div className="text-right">
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  {compareSheet ? `DML ${formatDateID(selected.list_date)}` : "Permintaan DML"}
+                                </p>
+                                <p className="text-sm font-bold tabular-nums text-amber-800">
+                                  {formatRp(Math.round(o.totalRequest))}
+                                </p>
+                              </div>
+
+                              {compareSheet && (
+                                <div className="text-right">
+                                  <p className="text-[11px] font-semibold text-slate-500">
+                                    {`DML ${formatDateID(compareSheet.list_date)}`}
+                                  </p>
+                                  <p className="text-sm font-semibold tabular-nums text-slate-700">
+                                    {formatRp(Math.round(o.otherTotal))}
+                                  </p>
+                                </div>
+                              )}
+
+                              <div className="min-w-[110px]">
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <span className="font-semibold text-slate-600">Realisasi</span>
+                                  <span className="font-bold tabular-nums text-slate-900">
+                                    {o.fulfillmentPct !== null ? `${o.fulfillmentPct.toLocaleString("id-ID")}%` : "-"}
+                                  </span>
+                                </div>
+                                <div
+                                  className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-100"
+                                  aria-hidden="true"
+                                >
+                                  <div
+                                    className="h-full rounded-full bg-emerald-600"
+                                    style={{ width: `${Math.min(100, pct)}%` }}
+                                  />
+                                </div>
+                              </div>
+
+                              <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-navy-800">
+                                {isOpen ? "Tutup" : "Lihat barang"}
+                              </span>
+                            </div>
+                          </button>
+
+                          {isOpen && (
+                            <div className="space-y-3 border-t border-slate-200 bg-slate-50/40 p-4">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+                                  {(
+                                    [
+                                      { id: "all", label: `Semua (${allDeptItems.length})` },
+                                      { id: "purchased", label: `Sudah Dibeli (${o.purchasedLines})` },
+                                      { id: "unpurchased", label: `Belum Dibeli (${o.unpurchasedLines})` },
+                                    ] as const
+                                  ).map((opt) => (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => setOutletDetailFilter(opt.id)}
+                                      aria-pressed={outletDetailFilter === opt.id}
+                                      className={`min-h-8 rounded-lg px-3 py-1 text-xs font-bold transition ${
+                                        outletDetailFilter === opt.id
+                                          ? "bg-navy-800 text-white shadow-sm"
+                                          : "text-slate-600 hover:bg-white/70 hover:text-slate-900"
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                                <table className="w-full text-left text-sm">
+                                  <thead>
+                                    <tr>
+                                      <th>Barang</th>
+                                      <th className="text-right">Diminta Outlet</th>
+                                      <th className="text-right">Dibeli VHP</th>
+                                      <th>Tanggal &amp; Supplier VHP</th>
+                                      <th>Status</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {visibleDeptItems.length === 0 ? (
+                                      <tr>
+                                        <td colSpan={5} className="py-6 text-center text-sm text-slate-500">
+                                          Tidak ada barang pada saringan ini.
+                                        </td>
+                                      </tr>
+                                    ) : (
+                                      visibleDeptItems.map((it) => (
+                                        <tr key={it.rowKey}>
+                                          <td>
+                                            <div className="min-w-[200px] space-y-0.5">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="font-bold text-slate-900">{it.itemName}</span>
+                                                {it.itemCode ? (
+                                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700">
+                                                    {it.itemCode}
+                                                  </span>
+                                                ) : (
+                                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900">
+                                                    Tanpa kode VHP
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {it.channel && (
+                                                <p className="text-xs text-slate-500">{`Beli di: ${it.channel}`}</p>
+                                              )}
+                                              {it.note && (
+                                                <p
+                                                  className="max-w-[320px] truncate text-xs text-slate-500"
+                                                  title={it.note}
+                                                >
+                                                  {`Ket.: ${it.note}`}
+                                                </p>
+                                              )}
+                                            </div>
+                                          </td>
+                                          <td className="whitespace-nowrap text-right">
+                                            <div className="font-bold tabular-nums text-slate-900">
+                                              {`${fmtQty(it.outletQtyReq)}${it.dmlUnit ? ` ${it.dmlUnit}` : ""}`}
+                                            </div>
+                                            {it.outletTotal !== null && (
+                                              <div className="text-xs tabular-nums text-slate-500">
+                                                {formatRp(Math.round(it.outletTotal))}
+                                              </div>
+                                            )}
+                                          </td>
+                                          <td className="whitespace-nowrap text-right">
+                                            {it.vhpQty > 0 ? (
+                                              <div>
+                                                <div className="font-bold tabular-nums text-emerald-900">
+                                                  {`${fmtQty(it.vhpQty)}${it.vhpUnit ? ` ${it.vhpUnit}` : it.dmlUnit ? ` ${it.dmlUnit}` : ""}`}
+                                                </div>
+                                                {it.sharedOutletCount > 1 && it.totalDmlQty !== null && (
+                                                  <div className="text-xs text-sky-800">
+                                                    {`Gabungan ${it.sharedOutletCount} outlet (total ${fmtQty(it.totalDmlQty)})`}
+                                                  </div>
+                                                )}
+                                                {it.unitMismatch && it.dmlUnit && (
+                                                  <div className="text-xs font-medium text-amber-800">
+                                                    {`Satuan sheet: ${it.dmlUnit}`}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            ) : (
+                                              <span className="text-slate-400">-</span>
+                                            )}
+                                          </td>
+                                          <td>
+                                            {it.vhpDates.length > 0 ? (
+                                              <div className="min-w-[140px] space-y-0.5">
+                                                <div className="text-xs font-semibold tabular-nums text-slate-800">
+                                                  {it.vhpDates.map((d) => formatDateID(d)).join(", ")}
+                                                </div>
+                                                <div className="text-xs text-slate-600">
+                                                  {it.vhpSuppliers.length > 0 ? it.vhpSuppliers.join(", ") : "-"}
+                                                </div>
+                                              </div>
+                                            ) : (
+                                              <span className="text-xs text-slate-400">Belum ada transaksi</span>
+                                            )}
+                                          </td>
+                                          <td>
+                                            <span
+                                              className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(it.status)}`}
+                                            >
+                                              {dmlMatchStatusLabel(it.status)}
+                                            </span>
+                                          </td>
+                                        </tr>
+                                      ))
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </section>
+                      );
+                    })}
                   </div>
                 )}
-
-                <DataTable
-                  rows={outletRows}
-                  rowKey={(r) => r.outlet}
-                  pageSize={10}
-                  empty="Belum ada rincian outlet pada lembar DML ini."
-                  initialSort={{ key: "totalRequest", dir: "desc" }}
-                  columns={[
-                    {
-                      key: "outlet",
-                      header: "Outlet",
-                      sort: (r) => r.outlet,
-                      render: (r) => <span className="font-bold text-slate-900">{r.outlet}</span>,
-                    },
-                    {
-                      key: "lineCount",
-                      header: "Jumlah Barang",
-                      align: "right",
-                      sort: (r) => r.lineCount,
-                      render: (r) => <span className="tabular-nums">{r.lineCount}</span>,
-                    },
-                    {
-                      key: "totalRequest",
-                      header: compareSheet ? `DML ${formatDateID(selected.list_date)}` : "Permintaan DML",
-                      align: "right",
-                      sort: (r) => r.totalRequest,
-                      render: (r) => (
-                        <span className="font-bold tabular-nums text-amber-800">
-                          {formatRp(Math.round(r.totalRequest))}
-                        </span>
-                      ),
-                    },
-                    ...(compareSheet
-                      ? [
-                          {
-                            key: "otherTotal",
-                            header: `DML ${formatDateID(compareSheet.list_date)}`,
-                            align: "right" as const,
-                            sort: (r: (typeof outletRows)[number]) => r.otherTotal,
-                            render: (r: (typeof outletRows)[number]) => (
-                              <span className="tabular-nums text-slate-700">
-                                {formatRp(Math.round(r.otherTotal))}
-                              </span>
-                            ),
-                          },
-                        ]
-                      : []),
-                    {
-                      key: "purchasedLines",
-                      header: "Sudah Dibeli VHP",
-                      align: "right",
-                      sort: (r) => r.purchasedLines,
-                      render: (r) => (
-                        <span className="font-bold tabular-nums text-emerald-800">{r.purchasedLines}</span>
-                      ),
-                    },
-                    {
-                      key: "unpurchasedLines",
-                      header: "Belum Dibeli",
-                      align: "right",
-                      sort: (r) => r.unpurchasedLines,
-                      render: (r) => <span className="tabular-nums text-slate-600">{r.unpurchasedLines}</span>,
-                    },
-                    {
-                      key: "fulfillmentPct",
-                      header: "Realisasi",
-                      align: "right",
-                      sort: (r) => r.fulfillmentPct ?? -1,
-                      render: (r) =>
-                        r.fulfillmentPct !== null ? (
-                          <span className="inline-block rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold tabular-nums text-slate-800">
-                            {`${r.fulfillmentPct.toLocaleString("id-ID")}%`}
-                          </span>
-                        ) : (
-                          "-"
-                        ),
-                    },
-                  ]}
-                />
               </div>
             )}
           </div>
         </>
       )}
-
-      <AuditLogModal
-        open={showAuditModal}
-        onClose={() => setShowAuditModal(false)}
-        title="DML"
-        moduleKind="dml"
-        auditLogs={auditLogs}
-        periodKey={selected?.sheet_name ?? null}
-      />
     </div>
   );
 }

@@ -5,10 +5,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Building2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
+  FileDown,
   Loader2,
   MapPin,
   Newspaper,
+  RefreshCw,
+  ShieldCheck,
   ThumbsUp,
   X,
 } from "lucide-react";
@@ -44,9 +49,8 @@ import {
 } from "@/lib/marketing/marketing-nav";
 import { cn } from "@/lib/utils";
 import { SnEntityHeader, type SnEntityHeaderMetric, type SnEntityHeaderVerdict } from "./sn-entity-header";
-import { useSocialExtensionSync } from "./sn-extension-panel";
+import { SnExtensionPanel, useSocialExtensionSync } from "./sn-extension-panel";
 import { SnInsightOverview, type OverviewTargetTab } from "./sn-insight-overview";
-import { SnMarketRail } from "./sn-market-rail";
 import {
   SnComparisonCard,
   SnFnbMatrixSection,
@@ -55,6 +59,7 @@ import {
 import { SnMethodologyView } from "./sn-methodology-view";
 import { SnPromoFeedList } from "./sn-promo-table";
 import { SnUnderlineTabs } from "./sn-underline-tabs";
+import { SnLastUpdateDetails, SnUpdateAllButton } from "./sn-update-all";
 
 export type InsightSubTab = "ringkasan" | "kata-tamu" | "kompetitor" | "harga" | "promo" | "berita" | "langkah";
 
@@ -191,6 +196,8 @@ export function InsightPasarView({
   const [promoKindFilter, setPromoKindFilter] = useState<"all" | "promo" | "event">("all");
   const [promoCompetitorFilter, setPromoCompetitorFilter] = useState<string>("all");
   const [showAllNews, setShowAllNews] = useState(false);
+  const [syncPanelOpen, setSyncPanelOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
   const reloadData = useCallback(() => {
@@ -632,15 +639,64 @@ export function InsightPasarView({
       ? `${fmtDateShort(data.range.from)} – ${fmtDateShort(data.range.to)}`
       : `${fmtDateShort(startDate)} – ${fmtDateShort(endDate)}`;
 
+  const extActive =
+    !readOnly &&
+    (extSync.state?.status === "running" ||
+      extSync.savingBatch ||
+      extSync.state?.status === "needs_human_action");
+  const showSyncPanel = syncPanelOpen || extActive;
+  const cleanExecutiveSummary = data?.executiveSummary
+    ? sanitizePublicText(data.executiveSummary).replace(/\u2014/g, "-").trim()
+    : "";
+
+  const headerActions = (
+    <div className="flex flex-wrap items-center justify-end gap-1.5">
+      <button
+        type="button"
+        onClick={() => setSyncPanelOpen((open) => !open)}
+        aria-expanded={showSyncPanel}
+        className={cn(
+          "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors",
+          showSyncPanel
+            ? "border-navy-900 bg-navy-900 text-white"
+            : "border-cream-300 bg-white text-navy-800 hover:border-navy-600",
+        )}
+      >
+        <RefreshCw className={cn("h-3.5 w-3.5", extActive && "animate-spin")} aria-hidden />
+        <span>{readOnly ? "Status Data" : "Status & Sinkronisasi"}</span>
+        {showSyncPanel ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
+      </button>
+      <button
+        type="button"
+        onClick={() => setMainView("methodology")}
+        disabled={!data?.outletMarketShare}
+        className="skeuo-pill-light inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold disabled:opacity-50"
+      >
+        <ShieldCheck className="h-3.5 w-3.5 text-navy-700" aria-hidden />
+        <span>Metodologi</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => void handleDownloadPdf()}
+        disabled={exportingPdf || !data}
+        className="skeuo-pill-light inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold disabled:opacity-50"
+      >
+        {exportingPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <FileDown className="h-3.5 w-3.5" aria-hidden />}
+        <span>{exportingPdf ? "Membuat..." : "Unduh PDF"}</span>
+      </button>
+      {!readOnly && <SnUpdateAllButton onFinished={reloadData} />}
+    </div>
+  );
+
   return (
-    <div className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
-      {/* KOLOM KIRI: 1 permukaan .skeuo-card utama bergaya Pluang (tema Tampilan A) */}
+    <div className="min-w-0 w-full">
+      {/* Tata letak 1 kolom lebar penuh seragam dengan Media Sosial, Iklan, dan Strategy (pemilik, 16 Des 2026). */}
       <SkeuoCard className="min-w-0 space-y-5 p-4 sm:p-5">
         <SnEntityHeader
           selectedOutlet={selectedOutlet}
           sectionLabel="Insight Pasar"
           title={selectedOutletLabel}
-          periodLabel={periodDisplay}
+          periodLabel={null}
           rating={headerRating}
           ratingCaption={headerRatingCaption}
           verdict={headerVerdict}
@@ -648,6 +704,7 @@ export function InsightPasarView({
           outlets={outlets}
           summary={data}
           onSelectOutlet={handleSelectOutlet}
+          actionsSlot={headerActions}
           tabsSlot={
             <SnUnderlineTabs
               items={unifiedTabItems}
@@ -656,6 +713,49 @@ export function InsightPasarView({
             />
           }
         />
+
+        {actionMsg && (
+          <p role="status" className="rounded-xl border border-cream-300 bg-cream-100 px-3.5 py-2.5 text-xs font-medium text-navy-800">
+            {sanitizePublicText(actionMsg).replace(/\u2014/g, "-")}
+          </p>
+        )}
+
+        {showSyncPanel && (
+          <section
+            aria-label={readOnly ? "Status data pasar" : "Status data dan sinkronisasi ekstensi"}
+            className="min-w-0 space-y-3 rounded-2xl border border-cream-300 bg-cream-50/70 p-4 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cream-200 pb-2.5">
+              <div className="space-y-0.5 text-navy-700">
+                <p>
+                  Diperbarui: <strong className="font-semibold text-navy-900">{lastSyncText}</strong>
+                </p>
+                {totalReviewsText && <p className="text-[11px] text-navy-600">{totalReviewsText}</p>}
+              </div>
+              {!extActive && (
+                <button
+                  type="button"
+                  onClick={() => setSyncPanelOpen(false)}
+                  className="inline-flex items-center gap-1 rounded-full border border-cream-300 bg-white px-2.5 py-1 text-xs font-semibold text-navy-700 hover:border-navy-600 hover:text-navy-900"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                  <span>Tutup</span>
+                </button>
+              )}
+            </div>
+
+            <SnLastUpdateDetails />
+
+            {!readOnly && (
+              <SnExtensionPanel
+                sync={extSync}
+                compact
+                outletKey={selectedOutlet}
+                outletLabel={selectedOutletLabel}
+              />
+            )}
+          </section>
+        )}
 
         {error && (
           <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800">
@@ -674,19 +774,41 @@ export function InsightPasarView({
           <div className="min-w-0">
             {/* SUB-TAB 1: RINGKASAN TERKURASI */}
             {normalizedSubTab === "ringkasan" && (
-              <SnInsightOverview
-                summary={data}
-                selectedOutlet={selectedOutlet}
-                selectedOutletLabel={selectedOutletLabel}
-                startDate={startDate}
-                endDate={endDate}
-                onSelectTab={handleSelectSubTab}
-                tabHref={insightSubTabHref}
-                allowBeritaTab={allowRestrictedTabs}
-                socialCompareInitialData={socialCompareInitialData}
-                reloadTick={reloadTick}
-                className="pt-0"
-              />
+              <div className="min-w-0 space-y-5">
+                {cleanExecutiveSummary && (
+                  <section className="rounded-2xl border border-cream-200 bg-cream-50/70 px-4 py-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-semibold text-navy-900">Ringkasan Eksekutif</h3>
+                      <button
+                        type="button"
+                        onClick={() => setSummaryOpen((open) => !open)}
+                        aria-expanded={summaryOpen}
+                        className="inline-flex items-center gap-1 font-semibold text-navy-800 hover:underline"
+                      >
+                        <span>{summaryOpen ? "Tutup" : "Buka"}</span>
+                        {summaryOpen ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
+                      </button>
+                    </div>
+                    <p className={cn("mt-1.5 leading-relaxed text-navy-700", !summaryOpen && "line-clamp-2")}>
+                      {cleanExecutiveSummary}
+                    </p>
+                  </section>
+                )}
+
+                <SnInsightOverview
+                  summary={data}
+                  selectedOutlet={selectedOutlet}
+                  selectedOutletLabel={selectedOutletLabel}
+                  startDate={startDate}
+                  endDate={endDate}
+                  onSelectTab={handleSelectSubTab}
+                  tabHref={insightSubTabHref}
+                  allowBeritaTab={allowRestrictedTabs}
+                  socialCompareInitialData={socialCompareInitialData}
+                  reloadTick={reloadTick}
+                  className="pt-0"
+                />
+              </div>
             )}
 
             {/* SUB-TAB 2: KATA TAMU */}
@@ -1337,36 +1459,6 @@ export function InsightPasarView({
           </div>
         )}
       </SkeuoCard>
-
-      {/* KOLOM KANAN: Panel sticky Statistik Pasar (4 metrik nyata), Ringkasan Eksekutif, Status & 1 SnExtensionPanel terpusat */}
-      <SnMarketRail
-        selectedOutlet={selectedOutlet}
-        selectedOutletLabel={selectedOutletLabel}
-        rating={headerRating}
-        reviewCount={headerReviewCount}
-        competitorCount={data ? outletComparisons.length : null}
-        ownPromoCount={data ? ownPromoTotal : null}
-        rivalPromoCount={data ? rivalPromoTotal : null}
-        newsCount={data ? outletNews.length : null}
-        sentiment={{
-          positive: guestSummary.positive,
-          neutral: guestSummary.neutral,
-          negative: guestSummary.negative,
-          total: guestSummary.total,
-        }}
-        executiveSummary={data?.executiveSummary ?? null}
-        lastSyncText={lastSyncText}
-        totalReviewsText={totalReviewsText}
-        extSync={readOnly ? undefined : extSync}
-        onReloadData={reloadData}
-        onDownloadPdf={() => void handleDownloadPdf()}
-        exportingPdf={exportingPdf}
-        canDownloadPdf={Boolean(data)}
-        onOpenMethodology={() => setMainView("methodology")}
-        canOpenMethodology={Boolean(data?.outletMarketShare)}
-        actionMsg={actionMsg}
-        readOnly={readOnly}
-      />
     </div>
   );
 }

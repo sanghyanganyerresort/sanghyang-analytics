@@ -2072,7 +2072,12 @@ describe("Redesain Pluang Tampilan A & Perbandingan Sosmed Kompetitor", () => {
     const ringkasanTree = renderWithHooks(InsightPasarView, ringkasanProps);
     const entityHeaderEl = findElements(ringkasanTree, (el) => el.type === SnEntityHeader)[0];
     expect(entityHeaderEl).toBeDefined();
-    expect(findElements(ringkasanTree, (el) => el.type === SnMarketRail)).toHaveLength(1);
+    // Tata letak 1 kolom lebar penuh (tanpa panel kanan SnMarketRail yang menjepit kolom kiri)
+    expect(findElements(ringkasanTree, (el) => el.type === SnMarketRail)).toHaveLength(0);
+    const actionsText = collectText(entityHeaderEl.props.actionsSlot as ReactNode).replace(/\s+/g, " ");
+    expect(actionsText).toContain("Unduh PDF");
+    expect(actionsText).toContain("Metodologi");
+    expect(actionsText).toContain("Status & Sinkronisasi");
     const headerMetricLabels = (entityHeaderEl.props.metrics as Array<{ label: string }>).map((m) => m.label);
     expect(headerMetricLabels).toEqual(["Ulasan", "Kompetitor", "Promo", "Berita"]);
 

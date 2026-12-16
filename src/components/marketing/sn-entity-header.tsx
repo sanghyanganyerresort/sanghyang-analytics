@@ -43,6 +43,8 @@ export interface SnEntityHeaderProps {
   outletKeys?: OutletChoice[];
   /** Opsional untuk mengganti slot pemilih outlet bawaan. */
   outletSlot?: ReactNode;
+  /** Slot tombol aksi ringkas di pojok kanan atas baris jejak lokasi (mis. Perbarui Data, Unduh PDF, Status). */
+  actionsSlot?: ReactNode;
   /** Slot bilah tab bawah (SnUnderlineTabs). */
   tabsSlot?: ReactNode;
   className?: string;
@@ -80,6 +82,7 @@ export function SnEntityHeader({
   onSelectOutlet,
   outletKeys,
   outletSlot,
+  actionsSlot,
   tabsSlot,
   className,
 }: SnEntityHeaderProps) {
@@ -99,11 +102,14 @@ export function SnEntityHeader({
           <span aria-hidden>/</span>
           <span className="font-semibold text-navy-900">{entityTitle}</span>
         </nav>
-        {periodLabel && (
-          <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
-            Periode: <strong className="font-semibold text-navy-900">{cleanDisplay(periodLabel)}</strong>
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {periodLabel && (
+            <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
+              Periode: <strong className="font-semibold text-navy-900">{cleanDisplay(periodLabel)}</strong>
+            </span>
+          )}
+          {actionsSlot}
+        </div>
       </div>
 
       {outletSlot ? (

@@ -154,6 +154,10 @@ function findElements(
   predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
   out: Array<ReactElement<Record<string, unknown>>> = [],
 ): Array<ReactElement<Record<string, unknown>>> {
+  if (Array.isArray(node)) {
+    for (const item of node) findElements(item, predicate, out);
+    return out;
+  }
   if (!isValidElement(node)) return out;
   const el = node as ReactElement<Record<string, unknown>>;
   if (predicate(el)) out.push(el);
@@ -1566,7 +1570,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     }
   });
 
-  it("meringkas menu sekunder ke dalam dropdown Menu Lainnya pada mode multi-departemen (>4 gudang) agar baris atas tidak penuh", () => {
+  it("mengeluarkan Breakfast FIT & Banquet serta Master Barang langsung di baris atas tanpa dropdown Menu Lainnya dan tanpa dobel Barang Masuk / OUT Kasir (Semua)", () => {
     const sampleStores = ["main", "kitchen", "bar", "dbc", "eng"].map((id) => ({
       id,
       label: id.toUpperCase(),
@@ -1589,7 +1593,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
 
     hookState.slots = [];
     hookState.cursor = 0;
-    const closedTree = SheetsDashboardTabs({
+    const tree = SheetsDashboardTabs({
       initialTab: "main",
       allowHk: true,
       allowDml: true,
@@ -1609,42 +1613,20 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       hkUsageGroups: [],
       hkMonths: ["2026-12-01"],
       stores: sampleStores,
-      todayIso: "2026-12-15",
+      todayIso: "2026-12-16",
     });
 
-    const trigger = findElements(closedTree, (el) => el.type === "button" && Boolean(el.props["data-more-tools-trigger"]))[0];
-    expect(trigger).toBeDefined();
-    // Saat menu tertutup, 4 menu sekunder tidak memenuhi baris atas
-    expect(findElements(closedTree, (el) => el.type === "button" && el.props.role === "menuitem")).toHaveLength(0);
+    // Tidak ada lagi dropdown Menu Lainnya ataupun menu gabungan Barang Masuk (Semua) / OUT Kasir & COGS (Semua)
+    expect(findElements(tree, (el) => el.type === "button" && Boolean(el.props["data-more-tools-trigger"]))).toHaveLength(0);
+    const buttons = findElements(tree, (el) => el.type === "button");
+    const buttonTexts = buttons.map((b) => String(b.props.children ?? ""));
+    expect(buttonTexts).toContain("Breakfast FIT & Banquet");
+    expect(buttonTexts).toContain("Master Barang");
+    expect(buttonTexts).not.toContain("Menu Lainnya");
+    expect(buttonTexts).not.toContain("Barang Masuk (Semua)");
+    expect(buttonTexts).not.toContain("OUT Kasir & COGS (Semua)");
 
-    // Klik Menu Lainnya -> 4 menu sekunder tampil rapi di dropdown
-    (trigger.props.onClick as () => void)();
-    hookState.cursor = 0;
-    const openTree = SheetsDashboardTabs({
-      initialTab: "main",
-      allowHk: true,
-      allowDml: true,
-      allowReceivingSummary: true,
-      allowOutCogs: true,
-      allowManualMenuCogs: true,
-      allowMasterCatalog: true,
-      allowCheckCogs: true,
-      missingCogsCount: 12,
-      canRequestWo: true,
-      canViewWoHistory: true,
-      states: [],
-      dmlSheets: [],
-      selectedDmlSheet: undefined,
-      dmlLines: [],
-      hkItems: [],
-      hkUsageGroups: [],
-      hkMonths: ["2026-12-01"],
-      stores: sampleStores,
-      todayIso: "2026-12-15",
-    });
-    const menuItems = findElements(openTree, (el) => el.type === "button" && el.props.role === "menuitem");
-    expect(menuItems).toHaveLength(4);
-    const [hkSectionEl] = findElements(closedTree, (el) => el.type === HkSection);
+    const [hkSectionEl] = findElements(tree, (el) => el.type === HkSection);
     expect(hkSectionEl.props.allowReceivingSummary).toBe(true);
     expect(hkSectionEl.props.allowOutCogs).toBe(true);
   });

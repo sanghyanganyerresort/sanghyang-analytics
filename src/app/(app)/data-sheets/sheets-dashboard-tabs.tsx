@@ -189,7 +189,6 @@ export function SheetsDashboardTabs({
   const baseTab = tabs.some((t) => t.id === initialTabId) ? initialTabId : fallbackTab;
   const [override, setOverride] = useState<{ base: string; tab: string } | null>(null);
   const [deptPickerOpen, setDeptPickerOpen] = useState(false);
-  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   // Store picked inside a grouped tab, and the part picked inside a split store; "" means the default.
   const [groupPick, setGroupPick] = useState<Record<string, string>>(
     initialStore?.group ? { [initialStore.group.id]: initialStore.id } : {},
@@ -277,13 +276,12 @@ export function SheetsDashboardTabs({
     return groups;
   })();
 
+  // Barang Masuk dan OUT Kasir & COGS sudah pindah ke dalam tiap departemen,
+  // sehingga menu atas hanya mengeluarkan 2 alat lintas-hotel langsung tanpa dropdown Menu Lainnya (pemilik, 16 Des 2026).
   const secondaryTools = [
-    ...(allowReceivingSummary ? [{ id: "barang-masuk", label: "Barang Masuk (Semua)" }] : []),
-    ...(allowOutCogs ? [{ id: "out-cogs", label: "OUT Kasir & COGS (Semua)" }] : []),
     ...(allowManualMenuCogs ? [{ id: "breakfast-banquet", label: "Breakfast FIT & Banquet" }] : []),
     ...(allowMasterCatalog ? [{ id: "master", label: "Master Barang" }] : []),
   ];
-  const activeSecondaryTool = secondaryTools.find((t) => t.id === tab);
 
   // Spaced away from CHECK COGS so it is not mistaken for another tab (owner, 11 Dec 2026).
   // Riwayat WO sits right beside Buat WO so requesters can follow what they sent (owner, 11 Dec 2026),
@@ -320,18 +318,12 @@ export function SheetsDashboardTabs({
         <div
           className="relative flex flex-wrap items-center gap-2"
           onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              if (deptPickerOpen) setDeptPickerOpen(false);
-              if (moreToolsOpen) setMoreToolsOpen(false);
-            }
+            if (e.key === "Escape" && deptPickerOpen) setDeptPickerOpen(false);
           }}
         >
           <button
             type="button"
-            onClick={() => {
-              setMoreToolsOpen(false);
-              setDeptPickerOpen((open) => !open);
-            }}
+            onClick={() => setDeptPickerOpen((open) => !open)}
             aria-expanded={deptPickerOpen}
             aria-haspopup="dialog"
             className={`inline-flex min-h-11 items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
@@ -360,7 +352,6 @@ export function SheetsDashboardTabs({
               type="button"
               onClick={() => {
                 setDeptPickerOpen(false);
-                setMoreToolsOpen(false);
                 setOverride({ base: baseTab, tab: "dml" });
               }}
               aria-pressed={tab === "dml"}
@@ -378,7 +369,6 @@ export function SheetsDashboardTabs({
               type="button"
               onClick={() => {
                 setDeptPickerOpen(false);
-                setMoreToolsOpen(false);
                 setOverride({ base: baseTab, tab: "check-cogs" });
               }}
               aria-pressed={tab === "check-cogs"}
@@ -402,87 +392,24 @@ export function SheetsDashboardTabs({
               )}
             </button>
           )}
-          {secondaryTools.length === 1 && (
+          {secondaryTools.map((tool) => (
             <button
+              key={tool.id}
               type="button"
               onClick={() => {
                 setDeptPickerOpen(false);
-                setMoreToolsOpen(false);
-                setOverride({ base: baseTab, tab: secondaryTools[0].id });
+                setOverride({ base: baseTab, tab: tool.id });
               }}
-              aria-pressed={tab === secondaryTools[0].id}
+              aria-pressed={tab === tool.id}
               className={`min-h-11 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
-                tab === secondaryTools[0].id
+                tab === tool.id
                   ? "border-navy-800 bg-navy-800 text-white shadow-sm"
                   : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
               }`}
             >
-              {secondaryTools[0].label}
+              {tool.label}
             </button>
-          )}
-          {secondaryTools.length > 1 && (
-            <div className="relative">
-              <button
-                type="button"
-                data-more-tools-trigger
-                onClick={() => {
-                  setDeptPickerOpen(false);
-                  setMoreToolsOpen((open) => !open);
-                }}
-                aria-expanded={moreToolsOpen}
-                aria-haspopup="menu"
-                className={`inline-flex min-h-11 items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold transition ${
-                  activeSecondaryTool
-                    ? "border-navy-800 bg-navy-800 text-white shadow-sm hover:bg-navy-900"
-                    : "border-slate-200 bg-white text-slate-700 hover:border-navy-800/40 hover:text-slate-900"
-                }`}
-              >
-                <span>{activeSecondaryTool ? activeSecondaryTool.label : "Menu Lainnya"}</span>
-                <ChevronDown
-                  className={`h-4 w-4 transition-transform ${moreToolsOpen ? "rotate-180" : ""}`}
-                  aria-hidden="true"
-                />
-              </button>
-              {moreToolsOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-30"
-                    aria-hidden="true"
-                    onClick={() => setMoreToolsOpen(false)}
-                  />
-                  <div
-                    role="menu"
-                    aria-label="Menu Lainnya Daily Inventory"
-                    className="absolute left-0 top-full z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl"
-                  >
-                    {secondaryTools.map((tool) => {
-                      const isActive = tab === tool.id;
-                      return (
-                        <button
-                          key={tool.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setOverride({ base: baseTab, tab: tool.id });
-                            setMoreToolsOpen(false);
-                          }}
-                          aria-current={isActive ? "page" : undefined}
-                          className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-semibold transition ${
-                            isActive
-                              ? "bg-navy-800 font-bold text-white shadow-sm"
-                              : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
-                          }`}
-                        >
-                          <span>{tool.label}</span>
-                          {isActive && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          ))}
           {requestWoButton}
           {deptPickerOpen && (
             <>

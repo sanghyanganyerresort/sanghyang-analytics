@@ -272,6 +272,8 @@ describe("DmlSection (Google Sheet mulai 13/12/2026 + Pencocokan VHP H+1 s.d. H+
     expect(text).toContain("Pembelian VHP hari berjalan");
     expect(text).not.toContain("Input Web");
     expect(text).not.toContain("Buka Tanggal");
+    expect(text).not.toContain("Log Permanen");
+    expect(text).not.toContain("Unduh CSV");
 
     // Item gabungan 2 outlet tampil bersih dengan total DML 3,5 Kg cocok VHP 3,5 Kg
     expect(text).toContain("Bawang Putih");
@@ -313,7 +315,7 @@ describe("DmlSection (Google Sheet mulai 13/12/2026 + Pencocokan VHP H+1 s.d. H+
     );
     expect(outsideSearchInput).not.toBeNull();
 
-    // Pindah ke tab Ringkasan per Outlet
+    // Pindah ke tab Ringkasan per Outlet -> klik MAIN KITCHEN untuk membuka daftar barang khusus Main Kitchen
     const outletsBtn = findElement(
       treeOutside,
       (el) => el.type === "button" && textOf(el).includes("Ringkasan per Outlet (3)"),
@@ -328,6 +330,21 @@ describe("DmlSection (Google Sheet mulai 13/12/2026 + Pencocokan VHP H+1 s.d. H+
     expect(outletsText).toContain("MAIN STORE");
     expect(outletsText).toContain("100%");
     expect(outletsText).toContain("0%");
+    expect(outletsText).toContain("Lihat barang");
+
+    const kitchenRowBtn = findElement(
+      treeOutlets,
+      (el) => el.type === "button" && textOf(el).includes("MAIN KITCHEN") && textOf(el).includes("Lihat barang"),
+    );
+    expect(kitchenRowBtn).not.toBeNull();
+    (kitchenRowBtn?.props.onClick as () => void)();
+
+    const treeKitchenOpen = renderSection();
+    const kitchenText = textOf(treeKitchenOpen);
+    expect(kitchenText).toContain("Bawang Putih");
+    expect(kitchenText).toContain("Bawang Bombay");
+    expect(kitchenText).toContain("Gabungan 2 outlet (total 3,5)");
+    expect(kitchenText).not.toContain("Minyak Goreng 18L");
   });
 
   it("menandai Periode masih berjalan sampai hari ke-5 (H+5) dan Periode selesai setelah melewati H+5, serta menavigasi lembar tanggal", () => {

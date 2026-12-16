@@ -178,62 +178,22 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
     expect(textOf(tree5)).toContain("wajib diisi minimal 3 karakter");
   });
 
-  it("menampilkan tombol Log Permanen dengan totalCount dan modal read-only di DmlSection", () => {
-    const renderSection = () => {
-      stateRuntime.cursor = 0;
-      return DmlSection({
-        sheets: [SAMPLE_SHEET],
-        selected: SAMPLE_SHEET,
-        lines: SAMPLE_LINES,
-        auditLogs: {
-          schemaReady: true,
-          logs: [
-            {
-              id: "dml-log-1",
-              module: "dml",
-              store: "dml",
-              period_key: "02-12-26",
-              action: "dml_line_update",
-              entity_type: "dml_line",
-              entity_id: "line-1",
-              item_code: "1102001",
-              item_name: "Ayam Fillet Segar",
-              actor_user_id: "u-1",
-              actor_username: "farras",
-              actor_role: "admin",
-              summary: "Ubah baris DML (MAIN KITCHEN): Ayam Fillet Segar",
-              change_note: "Revisi harga supplier",
-              before_data: { price: 40000 },
-              after_data: { price: 42000 },
-              created_at: "2026-12-02T09:00:00Z",
-            },
-          ],
-          totalCount: 242,
-        },
-        todayIso: "2026-12-02",
-      });
-    };
-
-    const tree1 = renderSection();
+  it("menghilangkan tombol Log Permanen dan Unduh CSV di DmlSection karena DML murni tarikan Google Sheet", () => {
+    stateRuntime.cursor = 0;
+    const tree1 = DmlSection({
+      sheets: [SAMPLE_SHEET],
+      selected: SAMPLE_SHEET,
+      lines: SAMPLE_LINES,
+      auditLogs: {
+        schemaReady: true,
+        logs: [],
+        totalCount: 242,
+      },
+      todayIso: "2026-12-16",
+    });
     const text1 = textOf(tree1);
-    expect(text1).toContain("Log Permanen (242)");
-
-    const auditBtn = findElement(
-      tree1,
-      (el) =>
-        el.type === "button" &&
-        typeof el.props.title === "string" &&
-        el.props.title.includes("log audit permanen"),
-    );
-    expect(auditBtn).not.toBeNull();
-    (auditBtn?.props.onClick as () => void)();
-
-    const tree2 = renderSection();
-    const text2 = textOf(tree2);
-    expect(text2).toContain("Log Perubahan Permanen (DML)");
-    expect(text2).toContain("total 242 log permanen di PostgreSQL");
-    expect(text2).toContain("Revisi harga supplier");
-    expect(text2).not.toContain("Hapus Log");
+    expect(text1).not.toContain("Log Permanen");
+    expect(text1).not.toContain("Unduh CSV");
   });
 
   it("mengosongkan itemCode hasil autofill katalog saat Nama Barang diubah ke barang baru agar kode lama tidak terbawa", () => {
@@ -350,10 +310,10 @@ describe("DmlWebEditor & DmlSection wajib catatan edit/hapus + Log Permanen", ()
     const text1 = textOf(tree1);
     expect(text1).not.toContain("Buka Tanggal");
     expect(text1).not.toContain("Input Web");
+    expect(text1).not.toContain("Unduh CSV");
+    expect(text1).not.toContain("Log Permanen");
     expect(text1).toContain("Cocokkan dengan VHP");
     expect(text1).toContain("Ringkasan per Outlet");
-    expect(text1).toContain("Unduh CSV");
-    expect(text1).toContain("Log Permanen (12)");
 
     // Render langsung DmlWebEditor dengan readOnly=true (meski canEdit=true): seluruh tombol mutasi hilang bersih
     stateRuntime.slots = [];

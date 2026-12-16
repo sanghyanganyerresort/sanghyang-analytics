@@ -262,7 +262,7 @@ export function SnPromoFeedList({
             <div
               className={cn(
                 "grid min-w-0 grid-cols-1 gap-3",
-                !compact && "lg:grid-cols-[minmax(0,38%)_minmax(0,62%)] lg:items-center lg:gap-5",
+                !compact && "xl:grid-cols-[minmax(0,36%)_minmax(0,64%)] xl:items-center xl:gap-5",
               )}
             >
               {/* Zona kiri: lencana pihak + judul promo/event + harga/diskon (disembunyikan bila kosong) */}
@@ -298,11 +298,11 @@ export function SnPromoFeedList({
                 )}
               </div>
 
-              {/* Zona kanan: 4 kolom metadata label-di-atas (2x2 di ponsel 390px atau mode compact) */}
+              {/* Zona kanan: 4 kolom metadata label-di-atas (2x2 di layar sedang/ponsel atau mode compact) */}
               <dl
                 className={cn(
                   "grid min-w-0 grid-cols-2 gap-x-4 gap-y-2.5 border-t border-cream-200 pt-2.5 text-xs",
-                  !compact && "lg:grid-cols-4 lg:border-t-0 lg:pt-0",
+                  !compact && "xl:grid-cols-4 xl:border-t-0 xl:pt-0",
                 )}
               >
                 <div className="min-w-0">
