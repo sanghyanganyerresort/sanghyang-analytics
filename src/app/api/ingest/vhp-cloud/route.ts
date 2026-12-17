@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import { revalidatePath } from "next/cache";
 import { NextResponse, type NextRequest } from "next/server";
 import { isDashboardOnlyUser, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
@@ -12,6 +14,78 @@ import { isMissingSyncStateTableError, vhpCloudIngestPayloadSchema } from "@/lib
 export const maxDuration = 60;
 
 const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
+const gunzipAsync = promisify(gunzip);
+/** Batas dekompresi aman anti gzip-bomb (payload katalog normal < 5 MB). */
+const MAX_DECOMPRESSED_BODY_BYTES = 20 * 1024 * 1024;
+
+type ParsedBodyResult =
+  | { ok: true; data: unknown }
+  | { ok: false; status: 400 | 413 | 415; error: string };
+
+async function parseIngestRequestBody(request: NextRequest): Promise<ParsedBodyResult> {
+  const rawEncoding = request.headers.get("content-encoding") ?? "";
+  const encodings = rawEncoding
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (encodings.length === 0 || (encodings.length === 1 && encodings[0] === "identity")) {
+    try {
+      return { ok: true, data: await request.json() };
+    } catch {
+      return { ok: false, status: 400, error: "Payload JSON tidak valid." };
+    }
+  }
+
+  if (encodings.length === 1 && (encodings[0] === "gzip" || encodings[0] === "x-gzip")) {
+    let rawBuf: Buffer;
+    try {
+      rawBuf = Buffer.from(await request.arrayBuffer());
+    } catch {
+      return { ok: false, status: 400, error: "Body gzip tidak dapat dibaca." };
+    }
+    if (rawBuf.length === 0) {
+      return { ok: false, status: 400, error: "Payload gzip kosong." };
+    }
+    // Cek magic byte RFC 1952 (0x1f 0x8b): bila reverse proxy di hulu sudah mendekompresi body secara transparan
+    // tanpa mencabut header Content-Encoding: gzip, hanya terima objek JSON valid yang masih di bawah batas ukuran.
+    const hasGzipMagic = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b;
+    if (!hasGzipMagic) {
+      if (rawBuf.length > MAX_DECOMPRESSED_BODY_BYTES) {
+        return { ok: false, status: 413, error: "Ukuran payload hasil dekompresi melebihi batas aman server." };
+      }
+      const trimmedText = rawBuf.toString("utf-8").trimStart();
+      if (trimmedText.startsWith("{")) {
+        try {
+          const parsedObj: unknown = JSON.parse(trimmedText);
+          if (parsedObj !== null && typeof parsedObj === "object" && !Array.isArray(parsedObj)) {
+            return { ok: true, data: parsedObj };
+          }
+        } catch {
+          // Jatuh ke 400 di bawah bila bukan objek JSON sah.
+        }
+      }
+      return { ok: false, status: 400, error: "Payload gzip tidak valid." };
+    }
+    let decompressed: Buffer;
+    try {
+      decompressed = await gunzipAsync(rawBuf, { maxOutputLength: MAX_DECOMPRESSED_BODY_BYTES });
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === "ERR_BUFFER_TOO_LARGE") {
+        return { ok: false, status: 413, error: "Ukuran payload hasil dekompresi melebihi batas aman server." };
+      }
+      return { ok: false, status: 400, error: "Payload gzip tidak valid." };
+    }
+    try {
+      return { ok: true, data: JSON.parse(decompressed.toString("utf-8")) };
+    } catch {
+      return { ok: false, status: 400, error: "Payload JSON di dalam gzip tidak valid." };
+    }
+  }
+
+  return { ok: false, status: 415, error: "Content-Encoding tidak didukung (hanya gzip atau JSON biasa)." };
+}
 
 function resolveAllowedSecrets(): string[] {
   const secrets = [process.env.VHP_INGEST_SECRET?.trim(), process.env.CRON_SECRET?.trim()].filter(
@@ -102,15 +176,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401, headers: NO_STORE_HEADERS });
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
+  const bodyResult = await parseIngestRequestBody(request);
+  if (!bodyResult.ok) {
     return NextResponse.json(
-      { ok: false, error: "Payload JSON tidak valid." },
-      { status: 400, headers: NO_STORE_HEADERS },
+      { ok: false, error: bodyResult.error },
+      { status: bodyResult.status, headers: NO_STORE_HEADERS },
     );
   }
+  const rawBody = bodyResult.data;
 
   const parsed = vhpCloudIngestPayloadSchema.safeParse(rawBody);
   if (!parsed.success) {
@@ -145,19 +218,27 @@ export async function POST(request: NextRequest) {
   }
 
   // Hemat kuota ISR/Runtime Cache Vercel: lewati semua invalidasi saat dryRun atau idempotentHit (0 perubahan).
-  // Invalidasi penuh hanya bila data operasional weekly_* berubah (meetingId !== null);
-  // bila hanya Daily Inventory / Master Barang / Resep POS yang berubah (dailyInventoryPosted > 0 atau stream katalog),
-  // segarkan CACHE_TAGS.sheets + /data-sheets agar halaman stok tidak menampilkan cache basi.
+  // Invalidasi penuh hanya bila data operasional weekly_* atau P&L berubah;
+  // invalidasi Daily Inventory (/data-sheets) hanya dijalankan bila baris stok/katalog/audit benar-benar berubah (mutated = true).
   if (!result.dryRun && !result.idempotentHit) {
+    const hasCatalogStream =
+      result.streamsApplied.includes("inventory-master") || result.streamsApplied.includes("pos-recipes");
+    const catalogActuallyMutated =
+      result.catalogMutated !== undefined ? result.catalogMutated : hasCatalogStream;
+    const transfersActuallyMutated =
+      result.inventoryTransfersMutated !== undefined
+        ? result.inventoryTransfersMutated
+        : result.streamsApplied.includes("inventory-transfers");
+    const auditActuallyMutated =
+      result.inventoryAuditMutated !== undefined
+        ? result.inventoryAuditMutated
+        : result.streamsApplied.includes("inventory-audit");
     const touchedDailyInventory =
       (result.dailyInventoryPosted ?? 0) > 0 ||
       Boolean(result.posAuditMutated) ||
-      Boolean(result.inventoryTransfersMutated) ||
-      Boolean(result.inventoryAuditMutated) ||
-      result.streamsApplied.includes("inventory-master") ||
-      result.streamsApplied.includes("pos-recipes") ||
-      result.streamsApplied.includes("inventory-transfers") ||
-      result.streamsApplied.includes("inventory-audit");
+      catalogActuallyMutated ||
+      transfersActuallyMutated ||
+      auditActuallyMutated;
     if (result.meetingId !== null || result.pnlChanged) {
       invalidateTags(INVALIDATION_GROUPS.forVhpMutation(result.propertyId));
       clearKnowledgeGraphGroundingMemo();

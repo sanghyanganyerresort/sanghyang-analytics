@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import gzip
 import hashlib
 import json
 import os
@@ -73,6 +74,10 @@ VALID_STREAMS = (
     "inventory-audit",
 )
 MASTER_CATALOG_STREAMS = ("inventory-master", "pos-recipes")
+# Batas aman body request HTTP di Vercel Hobby/Pro adalah 4,5 MB; sisakan margin 0,5 MB untuk header & overhead.
+VERCEL_SAFE_WIRE_LIMIT_BYTES = 4_000_000
+# Batas ukuran JSON mentah (sebelum gzip) agar selaras dengan batas dekompresi 20 MB di endpoint server.
+MAX_RAW_PAYLOAD_BYTES = 18_000_000
 _STOP_REQUESTED = False
 _T = TypeVar("_T")
 
@@ -180,6 +185,20 @@ def _build_url_opener(url: str, no_proxy: bool) -> urllib.request.OpenerDirector
     return urllib.request.build_opener()
 
 
+def _encode_request_body(
+    payload: dict[str, Any],
+    *,
+    compress_gzip: bool = True,
+) -> tuple[bytes, bool, int]:
+    """Serialisasi JSON deterministik + kompresi gzip opsional bila ukuran wire benar-benar lebih kecil."""
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if compress_gzip:
+        compressed = gzip.compress(raw, compresslevel=6)
+        if len(compressed) < len(raw):
+            return compressed, True, len(raw)
+    return raw, False, len(raw)
+
+
 def _http_json_request(
     *,
     url: str,
@@ -189,15 +208,22 @@ def _http_json_request(
     timeout_s: int = 60,
     retries: int = 3,
     no_proxy: bool = False,
+    compress_gzip: bool = True,
+    preencoded_body: tuple[bytes, bool] | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Mengirim HTTP JSON dengan Authorization: Bearer + retry terukur untuk 5xx/429/jaringan."""
+    """Mengirim HTTP JSON (kompresi gzip opsional) dengan Authorization: Bearer + retry terukur untuk 5xx/429/jaringan."""
     if not url:
         raise ValueError("URL target ingest (VHP_VERCEL_INGEST_URL / --target-url) belum diisi.")
     if not bearer_secret:
         raise ValueError("Secret Bearer (VHP_INGEST_SECRET atau CRON_SECRET) belum diisi.")
 
     opener = _build_url_opener(url, no_proxy=no_proxy)
-    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8") if payload is not None else None
+    body: bytes | None = None
+    used_gzip = False
+    if preencoded_body is not None:
+        body, used_gzip = preencoded_body
+    elif payload is not None:
+        body, used_gzip, _raw_bytes = _encode_request_body(payload, compress_gzip=compress_gzip)
     headers = {
         "Authorization": f"Bearer {bearer_secret}",
         "Accept": "application/json",
@@ -205,6 +231,8 @@ def _http_json_request(
     }
     if body is not None:
         headers["Content-Type"] = "application/json"
+        if used_gzip:
+            headers["Content-Encoding"] = "gzip"
 
     attempts = max(1, retries)
     last_err: Exception | None = None
@@ -221,8 +249,8 @@ def _http_json_request(
                 err_data = json.loads(raw) if raw.strip() else {"error": raw}
             except json.JSONDecodeError:
                 err_data = {"error": raw[:300]}
-            # Jangan pernah retry 401/403/409/422 (kesalahan autentikasi, OCC, atau validasi).
-            if exc.code in (400, 401, 403, 404, 409, 422) or attempt == attempts:
+            # Jangan pernah retry 400/401/403/404/409/413/415/422 (autentikasi, OCC, batas ukuran, atau validasi).
+            if exc.code in (400, 401, 403, 404, 409, 413, 415, 422) or attempt == attempts:
                 return exc.code, err_data
             last_err = exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -1326,6 +1354,149 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _normalize_iso_date_str(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()[:10]
+    if len(s) != 10:
+        return None
+    try:
+        date.fromisoformat(s)
+    except ValueError:
+        return None
+    return s
+
+
+def _extract_accounting_close_date(status_body: dict[str, Any]) -> str | None:
+    """Membaca tanggal tutup buku akuntansi VHP (htparam 597 / closed_gl) dari status stream `pnl` atau `report-archive`."""
+    streams_map = status_body.get("streams") or {}
+    if not isinstance(streams_map, dict):
+        return None
+    candidates: list[str] = []
+    pnl_st = streams_map.get("pnl")
+    if isinstance(pnl_st, dict):
+        pnl_sum = pnl_st.get("summary")
+        if isinstance(pnl_sum, dict):
+            cd = pnl_sum.get("closing_dates")
+            if isinstance(cd, dict):
+                ac = _normalize_iso_date_str(cd.get("accounting_close"))
+                if ac:
+                    candidates.append(ac)
+    ra_st = streams_map.get("report-archive")
+    if isinstance(ra_st, dict):
+        ra_sum = ra_st.get("summary")
+        if isinstance(ra_sum, dict):
+            ac = _normalize_iso_date_str(ra_sum.get("accounting_close_date"))
+            if ac:
+                candidates.append(ac)
+    return max(candidates) if candidates else None
+
+
+def _extract_closed_months(status_body: dict[str, Any]) -> set[str]:
+    """Membaca daftar bulan tutup buku GL (`YYYY-MM`) dari status stream `pnl`."""
+    streams_map = status_body.get("streams") or {}
+    if not isinstance(streams_map, dict):
+        return set()
+    pnl_st = streams_map.get("pnl")
+    if not isinstance(pnl_st, dict):
+        return set()
+    pnl_sum = pnl_st.get("summary")
+    if not isinstance(pnl_sum, dict):
+        return set()
+    raw_closed = pnl_sum.get("closed_months")
+    if not isinstance(raw_closed, list):
+        return set()
+    out: set[str] = set()
+    for item in raw_closed:
+        if isinstance(item, str):
+            ym = item.strip()[:7]
+            if len(ym) == 7 and ym[4] == "-" and ym[:4].isdigit() and ym[5:7].isdigit():
+                out.add(ym)
+    return out
+
+
+def _is_pnl_synced_for_pulse(
+    status_body: dict[str, Any],
+    bdate: str,
+    resolved_to: str,
+) -> bool:
+    """True bila stream `pnl` sudah tersinkron bersih untuk `(bdate, resolved_to)` sehingga aman dilewati pada mode smart_pulse."""
+    if not status_body.get("ok"):
+        return False
+    streams_map = status_body.get("streams") or {}
+    if not isinstance(streams_map, dict):
+        return False
+    pnl_st = streams_map.get("pnl")
+    if not isinstance(pnl_st, dict) or pnl_st.get("status") != "ok":
+        return False
+    period_end = _normalize_iso_date_str(pnl_st.get("periodEnd"))
+    if not period_end or period_end < resolved_to:
+        return False
+    pnl_sum = pnl_st.get("summary")
+    if not isinstance(pnl_sum, dict):
+        return False
+    stored_bdate = _normalize_iso_date_str(pnl_st.get("businessDate")) or _normalize_iso_date_str(
+        pnl_sum.get("business_date")
+    )
+    if not stored_bdate or stored_bdate < bdate:
+        return False
+    pnl_hash = pnl_sum.get("pnl_hash")
+    return isinstance(pnl_hash, str) and bool(pnl_hash.strip())
+
+
+def _is_report_archive_synced_for_pulse(
+    status_body: dict[str, Any],
+    bdate: str,
+    resolved_to: str,
+) -> bool:
+    """True bila stream `report-archive` (harian + GL/master) sudah tersinkron bersih untuk `(bdate, resolved_to)`."""
+    if not status_body.get("ok"):
+        return False
+    streams_map = status_body.get("streams") or {}
+    if not isinstance(streams_map, dict):
+        return False
+    ra_st = streams_map.get("report-archive")
+    if not isinstance(ra_st, dict) or ra_st.get("status") != "ok":
+        return False
+    period_end = _normalize_iso_date_str(ra_st.get("periodEnd"))
+    if not period_end or period_end < resolved_to:
+        return False
+    ra_sum = ra_st.get("summary")
+    if not isinstance(ra_sum, dict):
+        return False
+    stored_bdate = _normalize_iso_date_str(ra_st.get("businessDate")) or _normalize_iso_date_str(
+        ra_sum.get("business_date")
+    )
+    if not stored_bdate or stored_bdate < bdate:
+        return False
+    daily_hash = ra_sum.get("daily_hash")
+    gl_master_hash = ra_sum.get("gl_master_hash")
+    combined_hash = ra_sum.get("report_archive_hash")
+    has_combined_hash = isinstance(combined_hash, str) and bool(combined_hash.strip())
+    if has_combined_hash:
+        return True
+    has_split_hashes = (
+        isinstance(daily_hash, str)
+        and bool(daily_hash.strip())
+        and isinstance(gl_master_hash, str)
+        and bool(gl_master_hash.strip())
+    )
+    if not has_split_hashes:
+        return False
+    # Bila metadata tanggal per-bagian tersedia (sejak perbaikan split-sync), wajib keduanya mutakhir
+    # agar kegagalan POST gl_master pasca-POST daily tidak pernah tertutupi oleh gl_master_hash hari sebelumnya.
+    daily_pe = _normalize_iso_date_str(ra_sum.get("daily_synced_period_end"))
+    daily_bd = _normalize_iso_date_str(ra_sum.get("daily_synced_business_date"))
+    gl_pe = _normalize_iso_date_str(ra_sum.get("gl_master_synced_period_end"))
+    gl_bd = _normalize_iso_date_str(ra_sum.get("gl_master_synced_business_date"))
+    if any(v is not None for v in (daily_pe, daily_bd, gl_pe, gl_bd)):
+        if not daily_pe or daily_pe < resolved_to or not daily_bd or daily_bd < bdate:
+            return False
+        if not gl_pe or gl_pe < resolved_to or not gl_bd or gl_bd < bdate:
+            return False
+    return True
+
+
 def _should_reconcile_prev_month(
     status_body: dict[str, Any],
     resolved_to: str,
@@ -1335,9 +1506,12 @@ def _should_reconcile_prev_month(
     interval_hours: int = 6,
     live_start_date: str = VHP_LIVE_START_DATE,
 ) -> bool:
-    """Memeriksa ulang bulan sebelumnya tiap `interval_hours` jam pada tanggal berapa pun tanpa kunci tutup buku.
+    """Memeriksa ulang bulan sebelumnya tiap `interval_hours` jam selama bulan belum tutup buku penuh di VHP.
 
-    Ekspor manual historis sebelum `live_start_date` (Jan-Okt 2026) dikecualikan agar tidak tertimpa.
+    - Ekspor manual historis sebelum `live_start_date` (Jan-Okt 2026) dikecualikan agar tidak tertimpa.
+    - Bila RCV To GL sudah terkonfirmasi penuh (`gl_posted=True`, bukan `hybrid`/`live_stock_in`) DAN
+      bulan lalu sudah melewati `accounting_close_date` (atau masuk `pnl.summary.closed_months`),
+      rekonsiliasi 6-jam otomatis dihentikan untuk menghemat kuota VHP/Vercel/Supabase.
     """
     if not status_body.get("ok"):
         return False
@@ -1351,7 +1525,9 @@ def _should_reconcile_prev_month(
     if isinstance(streams_map, dict):
         latest_synced: datetime | None = None
         has_receiving_backfill = False
+        has_fo_backfill = False
         prev_gl_unposted = False
+        prev_gl_posted_true = False
         for name in ("receiving", "fo-turnover", "all"):
             st = streams_map.get(name)
             summary = st.get("summary") if isinstance(st, dict) else None
@@ -1361,6 +1537,8 @@ def _should_reconcile_prev_month(
                 and str(last_bf.get("period_start") or "") == prev_start
                 and str(last_bf.get("period_end") or "") == prev_end
             ):
+                if name in ("fo-turnover", "all"):
+                    has_fo_backfill = True
                 if name in ("receiving", "all"):
                     has_receiving_backfill = True
                     if (
@@ -1368,6 +1546,8 @@ def _should_reconcile_prev_month(
                         or last_bf.get("receiving_source") in ("live_stock_in", "hybrid")
                     ):
                         prev_gl_unposted = True
+                    elif last_bf.get("gl_posted") is True:
+                        prev_gl_posted_true = True
                 raw_ts = str(last_bf.get("synced_at") or "").strip()
                 if raw_ts:
                     try:
@@ -1378,8 +1558,18 @@ def _should_reconcile_prev_month(
                         pass
         if "receiving" in requested_streams and not has_receiving_backfill:
             return True
+        if (
+            has_receiving_backfill
+            and prev_gl_posted_true
+            and not prev_gl_unposted
+            and ("fo-turnover" not in requested_streams or has_fo_backfill)
+        ):
+            acct_close = _extract_accounting_close_date(status_body)
+            closed_months = _extract_closed_months(status_body)
+            if (acct_close is not None and prev_end <= acct_close) or (prev_end[:7] in closed_months):
+                return False
         # Debounce 1 jam saat RCV To GL bulan lalu belum terkonfirmasi penuh agar jitter cron
-        # GitHub Actions antar slot 03:17, 06:17, dan 09:17 WIB tidak pernah melewatkan cek GL.
+        # GitHub Actions antar slot 01:17 dan 09:17 WIB tidak pernah melewatkan cek GL.
         effective_interval_hours = min(interval_hours, 1) if prev_gl_unposted else interval_hours
         if latest_synced is not None and (ref_now - latest_synced) < timedelta(hours=effective_interval_hours):
             return False
@@ -1476,10 +1666,11 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         reconcile_prev_month = True
 
         next_expected_version: int | None = args.expected_version if args.expected_version is not None else discovered_version
+        use_gzip = not bool(getattr(args, "no_gzip", False))
         results: list[dict[str, Any]] = []
 
         # 1. Kirim stream katalog besar (inventory-master & pos-recipes) lebih dulu dalam POST TERPISAH
-        #    agar ukuran body tetap < 2,5 MB (batas Vercel 4,5 MB) & hemat kuota via skip-on-unchanged SHA-256,
+        #    dengan kompresi gzip agar ukuran wire jauh di bawah batas 4,5 MB Vercel & hemat kuota via skip-on-unchanged SHA-256,
         #    serta memastikan harga/resep sudah terbaru sebelum pos-journal & receiving diproses.
         catalog_streams = [s for s in MASTER_CATALOG_STREAMS if s in requested_streams]
         operational_streams = [
@@ -1515,6 +1706,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     if isinstance(stored_sum, dict) and isinstance(stored_sum.get("stream_hash"), str):
                         stored_cat_hash = stored_sum["stream_hash"]
 
+            raw_cat_bytes = len(json.dumps(cat_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
             cat_summary: dict[str, Any] = {
                 "period_start": resolved_from,
                 "period_end": resolved_to,
@@ -1522,7 +1714,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 "mode": "catalog_separate_post",
                 "streams": [stream_key],
                 "stream_hash": stream_hash,
-                "payload_bytes": len(json.dumps(cat_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")),
+                "payload_bytes": raw_cat_bytes,
             }
             if cat_stream == "inventory-master":
                 cat_summary["master_items"] = len(sanitized_obj.get("items", []))
@@ -1537,6 +1729,14 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 results.append(cat_summary)
                 continue
 
+            cat_wire, cat_gzip, _cat_raw = _encode_request_body(cat_payload, compress_gzip=use_gzip)
+            cat_summary["wire_bytes"] = len(cat_wire)
+            cat_summary["gzip"] = cat_gzip
+            if len(cat_wire) > VERCEL_SAFE_WIRE_LIMIT_BYTES or raw_cat_bytes > MAX_RAW_PAYLOAD_BYTES:
+                raise RuntimeError(
+                    f"Ukuran payload katalog {cat_stream} (wire {len(cat_wire):,} byte, mentah {raw_cat_bytes:,} byte) melebihi batas aman Vercel."
+                )
+
             if args.dry_run:
                 cat_summary["push_status"] = "dry_run_local_only"
                 results.append(cat_summary)
@@ -1550,6 +1750,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 timeout_s=90,
                 retries=args.retries,
                 no_proxy=args.no_proxy,
+                compress_gzip=use_gzip,
+                preencoded_body=(cat_wire, cat_gzip),
             )
             cat_summary["http_status"] = c_code
             cat_summary["response"] = _sanitize_response_for_log(c_body)
@@ -1564,39 +1766,20 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl, inventory-transfers)
         prefetched_aud_raw: dict[str, Any] | None = None
         opening_hints: list[dict[str, Any]] = []
-        posted_operational_inventory = False
-        if wants_inventory_audit and any(
-            s in operational_streams for s in ("receiving", "inventory-transfers", "pos-journal")
-        ):
-            prefetched_aud_raw = _call_with_cloud_retry(
-                "inventory-audit",
-                lambda: fetch_cloud_inventory_audit(
-                    conn,
-                    settings,
-                    period_month=None,
-                ),
-                retries=args.retries,
-            )
-            san_aud_hints = _sanitize_inventory_audit(prefetched_aud_raw)
-            opening_hints = [
-                {
-                    "store_no": b["store_no"],
-                    "item_code": b["item_code"],
-                    "opening_qty": b["opening_qty"],
-                }
-                for b in san_aud_hints.get("balances") or []
-                if abs(float(b.get("opening_qty") or 0.0)) > 1e-6
-            ]
+        aud_fetched_at_chunk_idx: int | None = None
+        need_fresh_audit = False
+        skip_pnl_in_pulse = smart_pulse_only and _is_pnl_synced_for_pulse(status_body, bdate, resolved_to)
 
         if operational_streams:
             for idx, (c_start, c_end) in enumerate(chunks):
                 is_last_chunk = idx == len(chunks) - 1
                 if smart_pulse_only:
-                    chunk_streams = [
-                        s
-                        for s in operational_streams
-                        if s in ("occupancy", "receiving", "finance", "pnl", "inventory-transfers")
-                    ]
+                    pulse_allowed = (
+                        ("occupancy", "receiving", "finance", "inventory-transfers")
+                        if skip_pnl_in_pulse
+                        else ("occupancy", "receiving", "finance", "pnl", "inventory-transfers")
+                    )
+                    chunk_streams = [s for s in operational_streams if s in pulse_allowed]
                     if not chunk_streams:
                         chunk_streams = ["occupancy"]
                 else:
@@ -1626,9 +1809,47 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     cloud_retries=args.retries,
                     inventory_intraday_end=inv_intraday_end,
                 )
-                if opening_hints and any(s in chunk_streams for s in ("receiving", "inventory-transfers", "pos-journal")):
+                chunk_has_inv = any(s in chunk_streams for s in ("receiving", "inventory-transfers", "pos-journal"))
+                # Tarik `inventory-audit` 1x TEPAT SETELAH fetch operasional selesai (sebelum POST):
+                # karena snapshot diambil sesudah data receiving/transfer/POS ditarik dari VHP Cloud,
+                # tidak ada race mutasi intraday dan snapshot yang sama langsung dipakai ulang pada POST `inventory-audit`.
+                if wants_inventory_audit and chunk_has_inv and prefetched_aud_raw is None:
+                    prefetched_aud_raw = _call_with_cloud_retry(
+                        "inventory-audit",
+                        lambda: fetch_cloud_inventory_audit(
+                            conn,
+                            settings,
+                            period_month=None,
+                        ),
+                        retries=args.retries,
+                    )
+                    aud_fetched_at_chunk_idx = idx
+                    san_aud_hints = _sanitize_inventory_audit(prefetched_aud_raw)
+                    opening_hints = [
+                        {
+                            "store_no": b["store_no"],
+                            "item_code": b["item_code"],
+                            "opening_qty": b["opening_qty"],
+                        }
+                        for b in san_aud_hints.get("balances") or []
+                        if abs(float(b.get("opening_qty") or 0.0)) > 1e-6
+                    ]
+                elif (
+                    wants_inventory_audit
+                    and chunk_has_inv
+                    and aud_fetched_at_chunk_idx is not None
+                    and idx > aud_fetched_at_chunk_idx
+                ):
+                    need_fresh_audit = True
+
+                if opening_hints and chunk_has_inv:
                     payload["opening_hints"] = opening_hints
 
+                op_wire, op_gzip, op_raw = _encode_request_body(payload, compress_gzip=use_gzip)
+                if len(op_wire) > VERCEL_SAFE_WIRE_LIMIT_BYTES or op_raw > MAX_RAW_PAYLOAD_BYTES:
+                    raise RuntimeError(
+                        f"Ukuran payload operasional {c_start}..{c_end} (wire {len(op_wire):,} byte, mentah {op_raw:,} byte) melebihi batas aman Vercel."
+                    )
                 fo_stream = payload["streams"].get("fo_turnover") or {}
                 summary_row: dict[str, Any] = {
                     "period_start": payload["period_start"],
@@ -1636,6 +1857,9 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     "business_date": bdate,
                     "mode": "smart_pulse" if smart_pulse_only else "full_chunk",
                     "streams": list(payload["streams"].keys()),
+                    "payload_kb": round(op_raw / 1024, 1),
+                    "wire_kb": round(len(op_wire) / 1024, 1),
+                    "gzip": op_gzip,
                     # Bebas nominal omset rupiah: log stdout GitHub Actions pada repo publik dapat dibaca umum.
                     "fo_departments": len(fo_stream.get("departments_turnover") or []),
                     "pos_items": len((payload["streams"].get("pos_journal") or {}).get("items", [])),
@@ -1650,6 +1874,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
                     "pnl_entries": len((payload["streams"].get("pnl") or {}).get("entries", [])),
                 }
+                if skip_pnl_in_pulse and "pnl" in operational_streams:
+                    summary_row["pnl_skipped_smart_pulse"] = True
 
                 if args.dry_run:
                     summary_row["push_status"] = "dry_run_local_only"
@@ -1664,6 +1890,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     timeout_s=90,
                     retries=args.retries,
                     no_proxy=args.no_proxy,
+                    compress_gzip=use_gzip,
+                    preencoded_body=(op_wire, op_gzip),
                 )
                 summary_row["http_status"] = status_code
                 summary_row["response"] = _sanitize_response_for_log(resp_body)
@@ -1672,15 +1900,13 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     raise RuntimeError(
                         f"Ingest gagal untuk {c_start}..{c_end} (HTTP {status_code}): {resp_body.get('error', resp_body)}"
                     )
-                if any(s in chunk_streams for s in ("receiving", "inventory-transfers", "pos-journal")):
-                    posted_operational_inventory = True
                 if isinstance(resp_body.get("version"), int):
                     next_expected_version = resp_body["version"]
 
         # 2b. Stream terpisah `inventory-audit`: dijalankan SETELAH receiving, inventory-transfers, dan pos-journal tersimpan
         #     dalam POST terpisah agar aman di bawah batas body 4,5 MB Vercel hingga akhir bulan dan tidak menghambat stream inti.
-        #     Bila stream operasional stok baru saja diposting, tarik ulang audit SEGAR agar mutasi intraday yang baru masuk
-        #     tidak pernah dianggap "lebih banyak dari VHP" akibat memakai snapshot pre-fetch sebelum POST operasional.
+        #     Snapshot pasca-fetch operasional yang sudah diambil pada langkah 2 langsung dipakai ulang (1 panggilan AppServer);
+        #     tarik ulang hanya bila terjadi backfill multi-bulan sehingga potongan terakhir berjalan setelah snapshot awal.
         if wants_inventory_audit:
             aud_payload = fetch_chunk_payload(
                 conn,
@@ -1694,12 +1920,12 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 dry_run=bool(args.remote_dry_run),
                 expected_version=next_expected_version,
                 cloud_retries=args.retries,
-                prefetched_aud=None if posted_operational_inventory else prefetched_aud_raw,
+                prefetched_aud=None if need_fresh_audit else prefetched_aud_raw,
             )
-            aud_bytes = len(json.dumps(aud_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-            if aud_bytes > 4_000_000:
+            aud_wire, aud_gzip, aud_bytes = _encode_request_body(aud_payload, compress_gzip=use_gzip)
+            if len(aud_wire) > VERCEL_SAFE_WIRE_LIMIT_BYTES or aud_bytes > MAX_RAW_PAYLOAD_BYTES:
                 raise RuntimeError(
-                    f"Ukuran payload inventory-audit ({aud_bytes:,} byte) mendekati batas 4,5 MB Vercel."
+                    f"Ukuran payload inventory-audit (wire {len(aud_wire):,} byte, mentah {aud_bytes:,} byte) melebihi batas aman Vercel."
                 )
             aud_stream = aud_payload["streams"].get("inventory_audit") or {}
             aud_row: dict[str, Any] = {
@@ -1709,6 +1935,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 "mode": "inventory_audit_separate_post",
                 "streams": ["inventory_audit"],
                 "payload_kb": round(aud_bytes / 1024, 1),
+                "wire_kb": round(len(aud_wire) / 1024, 1),
+                "gzip": aud_gzip,
                 "audit_period_month": aud_stream.get("period_month"),
                 "audit_balances": len(aud_stream.get("balances") or []),
             }
@@ -1724,6 +1952,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     timeout_s=90,
                     retries=args.retries,
                     no_proxy=args.no_proxy,
+                    compress_gzip=use_gzip,
+                    preencoded_body=(aud_wire, aud_gzip),
                 )
                 aud_row["http_status"] = a_code
                 aud_row["response"] = _sanitize_response_for_log(a_body)
@@ -1739,97 +1969,113 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         # - Arsip harian NiteHist dipotong maks 10 hari per POST (tanpa GL BS/master) agar selalu < 2 MB.
         # - GL BS + Master dikirim pada POST final tersendiri (`include_daily=False`) agar aman di bawah 4,5 MB Vercel
         #   hingga akhir tahun (12 bulan jurnal aktif).
-        # - Pada jadwal harian --smart-incremental, jendela otomatis menutup celah pergantian bulan (bila hari akhir bulan
-        #   lalu belum masuk arsip) dan tetap ringan (rolling 3 hari) bila sudah mutakhir.
+        # - Pada mode `smart_pulse_only` (Night Audit belum maju), lewati seluruh penarikan `report-archive` bila
+        #   harian + GL/master sudah tersinkron bersih untuk `(bdate, resolved_to)` demi menghemat kuota VHP/Vercel/Supabase.
         if wants_report_archive:
-            ra_start_all = resolved_from
-            ra_end_all = resolved_to
-            if args.smart_incremental and not explicit_dates:
-                ra_state = (status_body.get("streams") or {}).get("report-archive") or {}
-                ra_prev_end = str(ra_state.get("periodEnd") or "") if isinstance(ra_state, dict) else ""
-                if ra_prev_end and ra_prev_end >= resolved_from:
-                    rolling_from = (date.fromisoformat(resolved_to) - timedelta(days=2)).isoformat()
-                    ra_start_all = max(resolved_from, min(ra_prev_end, rolling_from))
-                elif ra_prev_end and ra_prev_end < resolved_from and ra_prev_end >= VHP_LIVE_START_DATE:
-                    next_after_prev = (date.fromisoformat(ra_prev_end) + timedelta(days=1)).isoformat()
-                    ra_start_all = max(VHP_LIVE_START_DATE, next_after_prev)
-
-            ra_daily_chunks = split_date_chunks(ra_start_all, ra_end_all, max_days=10)
-            ra_steps: list[tuple[str, str, bool, bool, bool, str]] = [
-                (
-                    s,
-                    e,
-                    True,
-                    False,
-                    False,
-                    "report_archive_rolling" if (args.smart_incremental and not explicit_dates) else "report_archive_chunk",
+            if smart_pulse_only and not explicit_dates and _is_report_archive_synced_for_pulse(status_body, bdate, resolved_to):
+                results.append(
+                    {
+                        "period_start": resolved_from,
+                        "period_end": resolved_to,
+                        "business_date": bdate,
+                        "mode": "report_archive_skipped_smart_pulse",
+                        "streams": ["report_archive"],
+                        "push_status": "skipped_synced_smart_pulse",
+                    }
                 )
-                for (s, e) in ra_daily_chunks
-            ]
-            # Satu POST terpisah khusus GL BS + Master (tanpa daily_archives) agar ukuran payload tetap kecil sepanjang tahun.
-            ra_steps.append((ra_start_all, ra_end_all, False, True, True, "report_archive_gl_master"))
+            else:
+                ra_start_all = resolved_from
+                ra_end_all = resolved_to
+                if args.smart_incremental and not explicit_dates:
+                    ra_state = (status_body.get("streams") or {}).get("report-archive") or {}
+                    ra_prev_end = str(ra_state.get("periodEnd") or "") if isinstance(ra_state, dict) else ""
+                    if ra_prev_end and ra_prev_end >= resolved_from:
+                        rolling_from = (date.fromisoformat(resolved_to) - timedelta(days=2)).isoformat()
+                        ra_start_all = max(resolved_from, min(ra_prev_end, rolling_from))
+                    elif ra_prev_end and ra_prev_end < resolved_from and ra_prev_end >= VHP_LIVE_START_DATE:
+                        next_after_prev = (date.fromisoformat(ra_prev_end) + timedelta(days=1)).isoformat()
+                        ra_start_all = max(VHP_LIVE_START_DATE, next_after_prev)
 
-            for ra_start, ra_end, inc_daily, inc_gl_bs, inc_master, ra_mode in ra_steps:
-                ra_payload = fetch_chunk_payload(
-                    conn,
-                    settings,
-                    period_start=ra_start,
-                    period_end=ra_end,
-                    business_date=bdate,
-                    streams=["report-archive"],
-                    property_id=property_id,
-                    include_enrichment=False,
-                    dry_run=bool(args.remote_dry_run),
-                    expected_version=next_expected_version,
-                    cloud_retries=args.retries,
-                    ra_include_daily=inc_daily,
-                    ra_include_gl_bs=inc_gl_bs,
-                    ra_include_master=inc_master,
-                )
-                body_bytes = len(json.dumps(ra_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-                if body_bytes > 4_000_000:
-                    raise RuntimeError(
-                        f"Ukuran payload report-archive ({body_bytes:,} byte) mendekati batas 4,5 MB Vercel untuk {ra_start}..{ra_end}."
+                ra_daily_chunks = split_date_chunks(ra_start_all, ra_end_all, max_days=10)
+                ra_steps: list[tuple[str, str, bool, bool, bool, str]] = [
+                    (
+                        s,
+                        e,
+                        True,
+                        False,
+                        False,
+                        "report_archive_rolling" if (args.smart_incremental and not explicit_dates) else "report_archive_chunk",
                     )
-                ra_sum = (ra_payload["streams"].get("report_archive") or {}).get("summary") or {}
-                ra_row: dict[str, Any] = {
-                    "period_start": ra_start,
-                    "period_end": ra_end,
-                    "business_date": bdate,
-                    "mode": ra_mode,
-                    "streams": ["report_archive"],
-                    "payload_kb": round(body_bytes / 1024, 1),
-                    # Hanya angka hitungan aman — tanpa nama tamu dan tanpa nominal rupiah.
-                    "report_archive_days": int(ra_sum.get("daily_days") or 0),
-                    "report_archive_coa": int(ra_sum.get("coa_count") or 0),
-                    "report_archive_bs_movements": int(ra_sum.get("bs_movement_rows") or 0),
-                    "report_archive_vouchers": int(ra_sum.get("voucher_rows") or 0),
-                    "report_archive_has_master": bool(ra_sum.get("has_master")),
-                }
-                if args.dry_run:
-                    ra_row["push_status"] = "dry_run_local_only"
+                    for (s, e) in ra_daily_chunks
+                ]
+                # Satu POST terpisah khusus GL BS + Master (tanpa daily_archives) agar ukuran payload tetap kecil sepanjang tahun.
+                ra_steps.append((ra_start_all, ra_end_all, False, True, True, "report_archive_gl_master"))
+
+                for ra_start, ra_end, inc_daily, inc_gl_bs, inc_master, ra_mode in ra_steps:
+                    ra_payload = fetch_chunk_payload(
+                        conn,
+                        settings,
+                        period_start=ra_start,
+                        period_end=ra_end,
+                        business_date=bdate,
+                        streams=["report-archive"],
+                        property_id=property_id,
+                        include_enrichment=False,
+                        dry_run=bool(args.remote_dry_run),
+                        expected_version=next_expected_version,
+                        cloud_retries=args.retries,
+                        ra_include_daily=inc_daily,
+                        ra_include_gl_bs=inc_gl_bs,
+                        ra_include_master=inc_master,
+                    )
+                    ra_wire, ra_gzip, body_bytes = _encode_request_body(ra_payload, compress_gzip=use_gzip)
+                    if len(ra_wire) > VERCEL_SAFE_WIRE_LIMIT_BYTES or body_bytes > MAX_RAW_PAYLOAD_BYTES:
+                        raise RuntimeError(
+                            f"Ukuran payload report-archive (wire {len(ra_wire):,} byte, mentah {body_bytes:,} byte) melebihi batas aman Vercel untuk {ra_start}..{ra_end}."
+                        )
+                    ra_sum = (ra_payload["streams"].get("report_archive") or {}).get("summary") or {}
+                    ra_row: dict[str, Any] = {
+                        "period_start": ra_start,
+                        "period_end": ra_end,
+                        "business_date": bdate,
+                        "mode": ra_mode,
+                        "streams": ["report_archive"],
+                        "payload_kb": round(body_bytes / 1024, 1),
+                        "wire_kb": round(len(ra_wire) / 1024, 1),
+                        "gzip": ra_gzip,
+                        # Hanya angka hitungan aman — tanpa nama tamu dan tanpa nominal rupiah.
+                        "report_archive_days": int(ra_sum.get("daily_days") or 0),
+                        "report_archive_coa": int(ra_sum.get("coa_count") or 0),
+                        "report_archive_bs_movements": int(ra_sum.get("bs_movement_rows") or 0),
+                        "report_archive_vouchers": int(ra_sum.get("voucher_rows") or 0),
+                        "report_archive_has_master": bool(ra_sum.get("has_master")),
+                    }
+                    if args.dry_run:
+                        ra_row["push_status"] = "dry_run_local_only"
+                        results.append(ra_row)
+                        continue
+                    ra_code, ra_body = _http_json_request(
+                        url=target_url,
+                        method="POST",
+                        bearer_secret=bearer_secret,
+                        payload=ra_payload,
+                        timeout_s=90,
+                        retries=args.retries,
+                        no_proxy=args.no_proxy,
+                        compress_gzip=use_gzip,
+                        preencoded_body=(ra_wire, ra_gzip),
+                    )
+                    ra_row["http_status"] = ra_code
+                    ra_row["response"] = _sanitize_response_for_log(ra_body)
                     results.append(ra_row)
-                    continue
-                ra_code, ra_body = _http_json_request(
-                    url=target_url,
-                    method="POST",
-                    bearer_secret=bearer_secret,
-                    payload=ra_payload,
-                    timeout_s=90,
-                    retries=args.retries,
-                    no_proxy=args.no_proxy,
-                )
-                ra_row["http_status"] = ra_code
-                ra_row["response"] = _sanitize_response_for_log(ra_body)
-                results.append(ra_row)
-                if ra_code != 200 or not ra_body.get("ok"):
-                    raise RuntimeError(
-                        f"Ingest report-archive gagal untuk {ra_start}..{ra_end} (HTTP {ra_code}): {ra_body.get('error', ra_body)}"
-                    )
-                if isinstance(ra_body.get("version"), int):
-                    next_expected_version = ra_body["version"]
+                    if ra_code != 200 or not ra_body.get("ok"):
+                        raise RuntimeError(
+                            f"Ingest report-archive gagal untuk {ra_start}..{ra_end} (HTTP {ra_code}): {ra_body.get('error', ra_body)}"
+                        )
+                    if isinstance(ra_body.get("version"), int):
+                        next_expected_version = ra_body["version"]
 
-        # Rekonsiliasi berkala bulan sebelumnya (tanpa kunci tutup buku di aplikasi): tiap 6 jam pada tanggal berapa pun,
+        # Rekonsiliasi berkala bulan sebelumnya selama bulan belum tutup buku penuh di VHP:
         # cek ringan fo-turnover bulan lalu untuk mendeteksi penyesuaian VHP pasca pergantian bulan.
         # Bila fo-turnover berubah (atau sidik jari belum tercatat), tarik ulang seluruh stream operasional bulan lalu;
         # bila sama, cukup sinkronkan receiving (idempoten) agar transfer RCV To GL susulan langsung masuk.
@@ -1883,6 +2129,11 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     cloud_retries=args.retries,
                     prefetched_fo=prev_fo_raw if fo_changed else None,
                 )
+                prev_wire, prev_gzip, prev_raw = _encode_request_body(prev_payload, compress_gzip=use_gzip)
+                if len(prev_wire) > VERCEL_SAFE_WIRE_LIMIT_BYTES or prev_raw > MAX_RAW_PAYLOAD_BYTES:
+                    raise RuntimeError(
+                        f"Ukuran payload rekonsiliasi bulan lalu {prev_start}..{prev_end} (wire {len(prev_wire):,} byte, mentah {prev_raw:,} byte) melebihi batas aman Vercel."
+                    )
                 p_code, p_body = _http_json_request(
                     url=target_url,
                     method="POST",
@@ -1891,6 +2142,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     timeout_s=90,
                     retries=args.retries,
                     no_proxy=args.no_proxy,
+                    compress_gzip=use_gzip,
+                    preencoded_body=(prev_wire, prev_gzip),
                 )
                 results.append(
                     {
@@ -1899,6 +2152,9 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         "business_date": bdate,
                         "mode": prev_mode,
                         "streams": list(prev_payload["streams"].keys()),
+                        "payload_kb": round(prev_raw / 1024, 1),
+                        "wire_kb": round(len(prev_wire) / 1024, 1),
+                        "gzip": prev_gzip,
                         "receiving_items": len((prev_payload["streams"].get("receiving") or {}).get("items", [])),
                         "receiving_source": ((prev_payload["streams"].get("receiving") or {}).get("summary") or {}).get("receiving_source"),
                         "receiving_gl_posted": ((prev_payload["streams"].get("receiving") or {}).get("summary") or {}).get("gl_posted"),
@@ -1942,6 +2198,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--remote-dry-run", action="store_true", help="Kirim POST dengan dry_run=true (server memvalidasi tanpa tulis DB).")
     p.add_argument("--retries", type=int, default=3, help="Jumlah percobaan ulang HTTP untuk galat 5xx/jaringan (bawaan: 3).")
     p.add_argument("--no-proxy", action="store_true", help="Lewati variabel HTTP_PROXY untuk host target.")
+    p.add_argument("--no-gzip", action="store_true", help="Kirim payload JSON biasa tanpa kompresi gzip.")
     p.add_argument("--watch-seconds", type=int, default=0, help="Bila > 0, ulangi siklus otomatis setiap N detik (mode daemon systemd).")
     return p
 

@@ -2105,19 +2105,23 @@ def test_worker_intraday_inventory_window_and_sanitizers(tmp_path: Path) -> None
     seen_rcv_to: list[str] = []
     seen_tr_to: list[str] = []
     seen_aud_pm: list[str | None] = []
+    fetch_order: list[str] = []
     posted: list[dict[str, Any]] = []
     version_counter = {"v": 5}
 
     def fake_rcv(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
         seen_rcv_to.append(date_to)
+        fetch_order.append(f"rcv:{date_to}")
         return {"date_from": date_from, "date_to": date_to, "items": [], "summary": {"full_period_covered": True}}
 
     def fake_tr(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
         seen_tr_to.append(date_to)
+        fetch_order.append(f"tr:{date_to}")
         return {"date_from": date_from, "date_to": date_to, "full_period_covered": True, "items": []}
 
     def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
         seen_aud_pm.append(period_month)
+        fetch_order.append("aud")
         return {"business_date": "2026-12-09", "period_month": period_month or "2026-12-01", "full_vhp_snapshot": True, "balances": []}
 
     def fake_http(*, url: str, method: str, bearer_secret: str, payload: dict[str, Any] | None = None, **kwargs: Any):
@@ -2152,9 +2156,10 @@ def test_worker_intraday_inventory_window_and_sanitizers(tmp_path: Path) -> None
     assert len(results) == 3
     assert seen_rcv_to == ["2026-12-09", "2026-11-30"]
     assert seen_tr_to == ["2026-12-09", "2026-11-30"]
-    # Worker tidak memaksa period_month agar anf-best-dat VHP yang menentukan bulan terbuka sejati
-    # (1x pre-fetch opening_hints sebelum POST operasional + 1x audit segar sesudah POST operasional)
-    assert seen_aud_pm == [None, None]
+    # Worker tidak memaksa period_month agar anf-best-dat VHP yang menentukan bulan terbuka sejati;
+    # audit ditarik 1x TEPAT SETELAH fetch operasional selesai dan langsung dipakai ulang di POST inventory-audit.
+    assert seen_aud_pm == [None]
+    assert fetch_order[:3] == ["rcv:2026-12-09", "tr:2026-12-09", "aud"]
     # inventory-audit dikirim pada POST TERPISAH setelah receiving + inventory_transfers dengan OCC berantai
     assert set(posted[0]["streams"].keys()) == {"receiving", "inventory_transfers"}
     assert posted[0]["expected_version"] == 5
@@ -2214,7 +2219,7 @@ def test_fetch_cloud_inventory_audit_infers_unclosed_month_from_active_rows_igno
 
 
 def test_worker_forwards_opening_hints_and_refetches_fresh_audit_after_operational_post(tmp_path: Path) -> None:
-    """Jika stream operasional (transfer/receiving) dikirim, worker mengirim opening_hints lalu menarik audit SEGAR pasca-POST agar tidak ada alarm palsu intraday."""
+    """Jika stream operasional (transfer/receiving) dikirim, worker menarik inventory-audit 1x SESUDAH fetch operasional agar opening_hints & snapshot audit konsisten bebas race intraday."""
     from unittest.mock import patch
     from vhp_linux.config import load_settings
     from vhp_linux.db import connect_db
@@ -2225,15 +2230,18 @@ def test_worker_forwards_opening_hints_and_refetches_fresh_audit_after_operation
 
     posted: list[dict[str, Any]] = []
     aud_calls = {"n": 0}
+    call_order: list[str] = []
     ver = {"v": 10}
 
     def fake_tr(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
+        call_order.append("transfers")
         return {"date_from": date_from, "date_to": date_to, "full_period_covered": True, "items": []}
 
     def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
         aud_calls["n"] += 1
-        # Simulasikan transaksi transfer baru masuk tepat saat fetch operasional berjalan (panggilan ke-2 memiliki transfer_in terbaru)
-        tr_in = 0.0 if aud_calls["n"] == 1 else 2.0
+        call_order.append("audit")
+        # Karena audit ditarik SETELAH fetch transfers, transaksi transfer intraday (2.0) sudah masuk pada panggilan tunggal!
+        tr_in = 2.0 if "transfers" in call_order else 0.0
         return {
             "business_date": "2026-12-10",
             "period_month": period_month or "2026-12-01",
@@ -2274,10 +2282,11 @@ def test_worker_forwards_opening_hints_and_refetches_fresh_audit_after_operation
     ):
         worker.run_sync_cycle(args)
 
-    assert aud_calls["n"] == 2
+    assert aud_calls["n"] == 1
+    assert call_order == ["transfers", "audit"]
     assert posted[0]["opening_hints"] == [{"store_no": "28", "item_code": "3304113", "opening_qty": 14.0}]
     assert "opening_hints" not in posted[1]
-    # POST inventory-audit wajib membawa snapshot terbaru (panggilan ke-2 dengan transfer_in_qty=2.0), bukan pre-fetch basi!
+    # POST inventory-audit membawa snapshot pasca-operasional (transfer_in_qty=2.0) tanpa panggilan AppServer kedua!
     aud_balances = {b["item_code"]: b for b in posted[1]["streams"]["inventory_audit"]["balances"]}
     assert aud_balances["3304113"]["actual_qty"] == 16.0
     assert aud_balances["3304113"]["transfer_in_qty"] == 2.0
@@ -2366,5 +2375,424 @@ def test_fetch_cloud_pnl_snapshot_auto_detects_gl_close_month_and_guards_year_ro
     assert res_jan27["closing_dates"]["accounting_close"] == "2026-12-31"
     assert "2027-01" not in res_jan27["summary"]["closed_months"]
     conn.close()
+
+
+def test_worker_http_gzip_compression_and_no_gzip_opt_out() -> None:
+    """Worker mengompres payload besar memakai gzip dengan header Content-Encoding: gzip, mempertahankan JSON polos untuk payload kecil / --no-gzip, serta fail-fast pada 413/415."""
+    import gzip
+
+    worker = _load_worker_module()
+
+    large_payload = {
+        "source": "vhp_cloud_readonly",
+        "items": [{"item_code": f"110{i:04d}", "name": "Ayam Fillet Segar Standar Dapur", "vk_preis": 55000.0} for i in range(200)],
+    }
+    wire_gz, used_gz, raw_len = worker._encode_request_body(large_payload, compress_gzip=True)
+    assert used_gz is True
+    assert len(wire_gz) < raw_len * 0.25
+    assert json.loads(gzip.decompress(wire_gz).decode("utf-8")) == large_payload
+
+    wire_plain, used_plain, raw_len_plain = worker._encode_request_body(large_payload, compress_gzip=False)
+    assert used_plain is False
+    assert len(wire_plain) == raw_len_plain
+    assert json.loads(wire_plain.decode("utf-8")) == large_payload
+
+    # Payload sangat kecil tidak diperbesar oleh overhead header gzip.
+    tiny_wire, tiny_used_gz, _ = worker._encode_request_body({"ok": 1}, compress_gzip=True)
+    assert tiny_used_gz is False
+    assert tiny_wire == b'{"ok":1}'
+
+    captured_requests: list[urllib.request.Request] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            pass
+
+        def read(self) -> bytes:
+            return b'{"ok":true,"version":9}'
+
+    class _CapturingOpener:
+        def open(self, req: urllib.request.Request, timeout: int = 60) -> _FakeResp:
+            captured_requests.append(req)
+            return _FakeResp()
+
+    with patch.object(worker, "_build_url_opener", return_value=_CapturingOpener()):
+        code_gz, body_gz = worker._http_json_request(
+            url="http://127.0.0.1:3001/api/ingest/vhp-cloud",
+            method="POST",
+            bearer_secret="secret-test-value",
+            payload=large_payload,
+            compress_gzip=True,
+        )
+        code_raw, body_raw = worker._http_json_request(
+            url="http://127.0.0.1:3001/api/ingest/vhp-cloud",
+            method="POST",
+            bearer_secret="secret-test-value",
+            payload=large_payload,
+            compress_gzip=False,
+        )
+        # preencoded_body harus dipakai langsung tanpa memanggil _encode_request_body ulang.
+        with patch.object(worker, "_encode_request_body", side_effect=AssertionError("tidak boleh double-encode")):
+            code_pre, body_pre = worker._http_json_request(
+                url="http://127.0.0.1:3001/api/ingest/vhp-cloud",
+                method="POST",
+                bearer_secret="secret-test-value",
+                payload=large_payload,
+                preencoded_body=(wire_gz, True),
+            )
+
+    assert code_gz == 200 and body_gz["ok"] is True
+    assert code_raw == 200 and body_raw["ok"] is True
+    assert code_pre == 200 and body_pre["ok"] is True
+    assert captured_requests[0].get_header("Content-encoding") == "gzip"
+    assert captured_requests[0].get_header("Content-type") == "application/json"
+    assert isinstance(captured_requests[0].data, bytes)
+    assert json.loads(gzip.decompress(captured_requests[0].data).decode("utf-8")) == large_payload
+    assert captured_requests[1].get_header("Content-encoding") is None
+    assert isinstance(captured_requests[1].data, bytes)
+    assert json.loads(captured_requests[1].data.decode("utf-8")) == large_payload
+    assert captured_requests[2].get_header("Content-encoding") == "gzip"
+    assert captured_requests[2].data == wire_gz
+
+    # HTTP 413 dan 415 wajib gagal cepat tanpa retry.
+    for err_code in (413, 415):
+        attempts = {"n": 0}
+
+        class _ErrOpener:
+            def open(self, req: urllib.request.Request, timeout: int = 60) -> Any:
+                attempts["n"] += 1
+                raise urllib.error.HTTPError(req.full_url, err_code, "ClientErr", {}, io.BytesIO(b'{"ok":false}'))
+
+        with patch.object(worker, "_build_url_opener", return_value=_ErrOpener()):
+            rc, _rb = worker._http_json_request(
+                url="http://127.0.0.1:3001/api/ingest/vhp-cloud",
+                method="POST",
+                bearer_secret="secret-test-value",
+                payload={"x": 1},
+                retries=3,
+            )
+        assert rc == err_code
+        assert attempts["n"] == 1
+
+    # Flag CLI --no-gzip tersedia dan default-nya False (gzip aktif).
+    assert worker.build_arg_parser().parse_args([]).no_gzip is False
+    assert worker.build_arg_parser().parse_args(["--no-gzip"]).no_gzip is True
+
+
+def test_worker_smart_pulse_skips_synced_pnl_and_report_archive_but_self_heals_stale(tmp_path: Path) -> None:
+    """Pada mode smart_pulse_only (slot 01.17 WIB sebelum Night Audit maju), pnl & report-archive yang sudah tersinkron bersih dilewati, tetapi tetap otomatis ditarik ulang bila belum lengkap/basi."""
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+
+    synced_status: dict[str, Any] = {
+        "ok": True,
+        "version": 30,
+        "streams": {
+            "fo-turnover": {
+                "status": "ok",
+                "periodEnd": "2026-12-16",
+                "businessDate": "2026-12-17",
+                "summary": {
+                    "revenue_open_day": False,
+                    "last_backfill": {
+                        "period_start": "2026-11-01",
+                        "period_end": "2026-11-30",
+                        "synced_at": "2026-12-10T02:00:00.000Z",
+                        "fo_fingerprint": "nov-fo-fp",
+                    },
+                },
+            },
+            "pos-journal": {"status": "ok", "periodEnd": "2026-12-16", "businessDate": "2026-12-17", "summary": {}},
+            "fo-journal": {"status": "ok", "periodEnd": "2026-12-16", "businessDate": "2026-12-17", "summary": {}},
+            "receiving": {
+                "status": "ok",
+                "periodEnd": "2026-12-16",
+                "businessDate": "2026-12-17",
+                "summary": {
+                    "last_backfill": {
+                        "period_start": "2026-11-01",
+                        "period_end": "2026-11-30",
+                        "synced_at": "2026-12-10T02:00:00.000Z",
+                        "gl_posted": True,
+                        "receiving_source": "rcv_to_gl",
+                    }
+                },
+            },
+            "pnl": {
+                "status": "ok",
+                "periodEnd": "2026-12-16",
+                "businessDate": "2026-12-17",
+                "summary": {
+                    "business_date": "2026-12-17",
+                    "pnl_hash": "abc123pnlhash",
+                    "closing_dates": {"accounting_close": "2026-11-30"},
+                    "closed_months": ["2026-10", "2026-11"],
+                },
+            },
+            "report-archive": {
+                "status": "ok",
+                "periodEnd": "2026-12-16",
+                "businessDate": "2026-12-17",
+                "summary": {
+                    "business_date": "2026-12-17",
+                    "accounting_close_date": "2026-11-30",
+                    "daily_hash": "dhash1",
+                    "gl_master_hash": "ghash1",
+                    "daily_synced_period_end": "2026-12-16",
+                    "daily_synced_business_date": "2026-12-17",
+                    "gl_master_synced_period_end": "2026-12-16",
+                    "gl_master_synced_business_date": "2026-12-17",
+                },
+            },
+        },
+    }
+
+    assert worker._is_pnl_synced_for_pulse(synced_status, "2026-12-17", "2026-12-16") is True
+    assert worker._is_report_archive_synced_for_pulse(synced_status, "2026-12-17", "2026-12-16") is True
+
+    # Self-healing edge cases: bila businessDate tertinggal, hash hilang/parsial, status != ok,
+    # atau POST gl_master gagal setelah POST daily sukses (gl_master_hash warisan kemarin tetapi tanggalnya tertinggal) -> wajib False!
+    assert worker._is_pnl_synced_for_pulse(synced_status, "2026-12-18", "2026-12-16") is False
+    assert worker._is_pnl_synced_for_pulse(synced_status, "2026-12-17", "2026-12-17") is False
+    partial_ra = json.loads(json.dumps(synced_status))
+    del partial_ra["streams"]["report-archive"]["summary"]["gl_master_hash"]
+    assert worker._is_report_archive_synced_for_pulse(partial_ra, "2026-12-17", "2026-12-16") is False
+    stale_gl_half_ra = json.loads(json.dumps(synced_status))
+    stale_gl_half_ra["streams"]["report-archive"]["summary"]["gl_master_synced_period_end"] = "2026-12-15"
+    stale_gl_half_ra["streams"]["report-archive"]["summary"]["gl_master_synced_business_date"] = "2026-12-16"
+    assert worker._is_report_archive_synced_for_pulse(stale_gl_half_ra, "2026-12-17", "2026-12-16") is False
+    missing_gl_ts_ra = json.loads(json.dumps(synced_status))
+    del missing_gl_ts_ra["streams"]["report-archive"]["summary"]["gl_master_synced_period_end"]
+    del missing_gl_ts_ra["streams"]["report-archive"]["summary"]["gl_master_synced_business_date"]
+    assert worker._is_report_archive_synced_for_pulse(missing_gl_ts_ra, "2026-12-17", "2026-12-16") is False
+    # Kompatibilitas baris legacy sebelum metadata per-bagian ada (keduanya tidak punya field *_synced_*): tetap True.
+    legacy_ra = json.loads(json.dumps(synced_status))
+    for k in (
+        "daily_synced_period_end",
+        "daily_synced_business_date",
+        "gl_master_synced_period_end",
+        "gl_master_synced_business_date",
+    ):
+        del legacy_ra["streams"]["report-archive"]["summary"][k]
+    assert worker._is_report_archive_synced_for_pulse(legacy_ra, "2026-12-17", "2026-12-16") is True
+    err_pnl = json.loads(json.dumps(synced_status))
+    err_pnl["streams"]["pnl"]["status"] = "partial"
+    assert worker._is_pnl_synced_for_pulse(err_pnl, "2026-12-17", "2026-12-16") is False
+
+    # Jalankan run_sync_cycle penuh: pnl, report-archive, dan prev_month_receiving_reconcile (Nov sudah tutup buku) wajib dilewati 100%!
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    pnl_calls = {"n": 0}
+    ra_calls = {"n": 0}
+    posted: list[dict[str, Any]] = []
+
+    def fake_http(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, synced_status
+        assert payload is not None
+        posted.append(payload)
+        return 200, {"ok": True, "version": 30 + len(posted)}
+
+    args = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive,inventory-transfers",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+            "--smart-incremental",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-17", "2026-12-01", "2026-12-16")),
+        patch.object(worker, "_utc_now", return_value=worker.datetime(2026, 12, 17, 18, 17, tzinfo=worker.UTC)),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.object(
+            worker,
+            "fetch_cloud_receiving_gl",
+            return_value={"date_from": "2026-12-01", "date_to": "2026-12-17", "items": [], "summary": {"reconciled": True}},
+        ),
+        patch.object(
+            worker,
+            "fetch_cloud_inventory_transfers",
+            return_value={"date_from": "2026-12-01", "date_to": "2026-12-17", "full_period_covered": True, "items": []},
+        ),
+        patch.object(
+            worker,
+            "fetch_cloud_occupancy_snapshot",
+            return_value={
+                "pii_masked": True,
+                "business_date": "2026-12-17",
+                "summary": {"total_rooms_registered": 80, "sleeping_rooms": 61, "room_categories": 8, "active_reservations": 10, "in_house": 5, "reserved_future": 5},
+            },
+        ),
+        patch.object(
+            worker,
+            "fetch_cloud_pnl_snapshot",
+            side_effect=lambda *_a, **_k: pnl_calls.__setitem__("n", pnl_calls["n"] + 1),
+        ),
+        patch.object(
+            worker,
+            "fetch_cloud_report_archive",
+            side_effect=lambda *_a, **_k: ra_calls.__setitem__("n", ra_calls["n"] + 1),
+        ),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        results = worker.run_sync_cycle(args)
+
+    assert pnl_calls["n"] == 0
+    assert ra_calls["n"] == 0
+    assert len(posted) == 1
+    assert set(posted[0]["streams"].keys()) == {"receiving", "occupancy", "inventory_transfers"}
+    assert results[0]["mode"] == "smart_pulse"
+    assert results[0]["pnl_skipped_smart_pulse"] is True
+    assert results[1]["mode"] == "report_archive_skipped_smart_pulse"
+    assert results[1]["push_status"] == "skipped_synced_smart_pulse"
+    assert not any(r.get("mode", "").startswith("prev_month_") for r in results)
+
+
+def test_worker_prev_month_reconcile_stops_after_accounting_close_and_gl_posted() -> None:
+    """Rekonsiliasi 6-jam bulan lalu berhenti otomatis bila gl_posted=True (non-hybrid) DAN sudah melewati accounting_close_date/closed_months, tetapi tetap aktif bila salah satu belum terpenuhi."""
+    worker = _load_worker_module()
+    requested = ["fo-turnover", "receiving", "inventory-transfers"]
+    now = worker.datetime(2026, 12, 18, 2, 17, tzinfo=worker.UTC)
+
+    def _make_status(
+        *,
+        gl_posted: bool | None = True,
+        rcv_source: str | None = "rcv_to_gl",
+        acct_close_pnl: str | None = "2026-11-30",
+        acct_close_ra: str | None = None,
+        closed_months: list[str] | None = None,
+        include_rcv_bf: bool = True,
+        include_fo_bf: bool = True,
+    ) -> dict[str, Any]:
+        last_bf: dict[str, Any] = {
+            "period_start": "2026-11-01",
+            "period_end": "2026-11-30",
+            "synced_at": "2026-12-10T02:00:00.000Z",  # 8 hari lalu -> jauh melewati debounce 6 jam
+        }
+        if gl_posted is not None:
+            last_bf["gl_posted"] = gl_posted
+        if rcv_source is not None:
+            last_bf["receiving_source"] = rcv_source
+
+        streams: dict[str, Any] = {
+            "receiving": {"status": "ok", "periodEnd": "2026-12-16", "summary": {"last_backfill": last_bf} if include_rcv_bf else {}},
+            "fo-turnover": {
+                "status": "ok",
+                "periodEnd": "2026-12-16",
+                "summary": {
+                    "last_backfill": {
+                        "period_start": "2026-11-01",
+                        "period_end": "2026-11-30",
+                        "synced_at": "2026-12-10T02:00:00.000Z",
+                    }
+                }
+                if include_fo_bf
+                else {},
+            },
+        }
+        if acct_close_pnl is not None or closed_months is not None:
+            streams["pnl"] = {
+                "status": "ok",
+                "periodEnd": "2026-12-16",
+                "summary": {
+                    "closing_dates": {"accounting_close": acct_close_pnl} if acct_close_pnl else {},
+                    "closed_months": closed_months or [],
+                },
+            }
+        if acct_close_ra is not None:
+            streams["report-archive"] = {
+                "status": "ok",
+                "periodEnd": "2026-12-16",
+                "summary": {"accounting_close_date": acct_close_ra},
+            }
+        return {"ok": True, "version": 40, "streams": streams}
+
+    # 1. Tutup buku penuh lewat pnl.closing_dates.accounting_close -> STOP
+    assert worker._should_reconcile_prev_month(_make_status(acct_close_pnl="2026-11-30"), "2026-12-16", requested, now_utc=now) is False
+    # 2. Tutup buku penuh lewat report-archive.summary.accounting_close_date -> STOP
+    assert worker._should_reconcile_prev_month(_make_status(acct_close_pnl=None, acct_close_ra="2026-11-30"), "2026-12-16", requested, now_utc=now) is False
+    # 3. Tutup buku penuh lewat pnl.summary.closed_months -> STOP
+    assert worker._should_reconcile_prev_month(_make_status(acct_close_pnl=None, closed_months=["2026-10", "2026-11"]), "2026-12-16", requested, now_utc=now) is False
+
+    # 4. Batas gagal-aman (wajib TETAP rekonsiliasi = True):
+    # a) gl_posted masih False meski accounting_close sudah 2026-11-30
+    assert worker._should_reconcile_prev_month(_make_status(gl_posted=False, rcv_source="live_stock_in"), "2026-12-16", requested, now_utc=now) is True
+    # b) receiving_source masih hybrid meski gl_posted=True
+    assert worker._should_reconcile_prev_month(_make_status(gl_posted=True, rcv_source="hybrid"), "2026-12-16", requested, now_utc=now) is True
+    # c) accounting_close belum melewati bulan lalu (masih 2026-10-31 saat prev_end = 2026-11-30)
+    assert worker._should_reconcile_prev_month(_make_status(acct_close_pnl="2026-10-31", closed_months=["2026-10"]), "2026-12-16", requested, now_utc=now) is True
+    # d) receiving belum punya last_backfill sama sekali
+    assert worker._should_reconcile_prev_month(_make_status(include_rcv_bf=False), "2026-12-16", requested, now_utc=now) is True
+    # e) legacy last_backfill tanpa flag gl_posted
+    assert worker._should_reconcile_prev_month(_make_status(gl_posted=None, rcv_source=None), "2026-12-16", requested, now_utc=now) is True
+    # f) fo-turnover diminta tetapi belum pernah direkonsiliasi (mis. hanya tombol Tarik Data Sekarang yang pernah menarik receiving) -> wajib True!
+    assert worker._should_reconcile_prev_month(_make_status(include_fo_bf=False), "2026-12-16", requested, now_utc=now) is True
+    # g) tombol manual Tarik Data Sekarang (tanpa fo-turnover) pada bulan tutup buku penuh -> STOP (hemat waktu & kuota)
+    manual_streams = ["receiving", "inventory-transfers", "inventory-master", "pos-recipes", "pos-journal", "inventory-audit"]
+    assert worker._should_reconcile_prev_month(_make_status(include_fo_bf=False), "2026-12-16", manual_streams, now_utc=now) is False
+
+
+def test_worker_multi_month_backfill_refreshes_audit_after_last_chunk(tmp_path: Path) -> None:
+    """Pada backfill lintas bulan (2 chunk), audit awal ditarik setelah chunk 0 dan disegarkan ulang setelah chunk 1 agar tidak basi."""
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    call_log: list[str] = []
+    ver = {"v": 1}
+
+    def fake_tr(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
+        call_log.append(f"tr:{date_from}..{date_to}")
+        return {"date_from": date_from, "date_to": date_to, "full_period_covered": True, "items": []}
+
+    def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
+        call_log.append("aud")
+        return {"business_date": "2026-12-10", "period_month": period_month or "2026-12-01", "full_vhp_snapshot": True, "balances": []}
+
+    def fake_http(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        ver["v"] += 1
+        return 200, {"ok": True, "version": ver["v"]}
+
+    args = worker.build_arg_parser().parse_args(
+        [
+            "--date-from",
+            "2026-11-01",
+            "--date-to",
+            "2026-12-09",
+            "--chunk-by-month",
+            "--streams",
+            "inventory-transfers,inventory-audit",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-10", "2026-11-01", "2026-12-09")),
+        patch.object(worker, "fetch_cloud_inventory_transfers", side_effect=fake_tr),
+        patch.object(worker, "fetch_cloud_inventory_audit", side_effect=fake_aud),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        worker.run_sync_cycle(args)
+
+    assert call_log == ["tr:2026-11-01..2026-11-30", "aud", "tr:2026-12-01..2026-12-09", "aud"]
+
 
 

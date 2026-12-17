@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -433,5 +434,224 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it("menerima payload POST terkompresi Content-Encoding: gzip & x-gzip serta tetap kompatibel dengan JSON biasa (identity)", async () => {
+    mocks.ingestVhpCloudPayload.mockResolvedValue({
+      ok: true,
+      status: 200,
+      propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1",
+      source: "vhp_cloud_readonly",
+      version: 8,
+      idempotentHit: true,
+      dryRun: false,
+      meetingId: null,
+      replacedMeetings: 0,
+      streamsApplied: ["fo-turnover"],
+      counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+      warnings: [],
+    });
+
+    const gzBuf = gzipSync(Buffer.from(JSON.stringify(VALID_PAYLOAD), "utf-8"));
+    for (const encoding of ["gzip", "x-gzip"]) {
+      mocks.ingestVhpCloudPayload.mockClear();
+      const res = await POST(
+        new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer dummy-ingest-value",
+            "content-type": "application/json",
+            "content-encoding": encoding,
+          },
+          body: new Uint8Array(gzBuf),
+        }),
+      );
+      expect(res.status, encoding).toBe(200);
+      expect(mocks.ingestVhpCloudPayload, encoding).toHaveBeenCalledTimes(1);
+      const passedPayload = mocks.ingestVhpCloudPayload.mock.calls[0]?.[0] as { period_start: string; business_date: string };
+      expect(passedPayload.period_start).toBe("2026-11-01");
+      expect(passedPayload.business_date).toBe("2026-12-06");
+    }
+
+    mocks.ingestVhpCloudPayload.mockClear();
+    // Reverse proxy yang mendekompresi body secara transparan tanpa mencabut header Content-Encoding: gzip tetap diterima bila objek JSON valid.
+    const proxyDecompressedRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer dummy-ingest-value",
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+        },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(proxyDecompressedRes.status).toBe(200);
+    expect(mocks.ingestVhpCloudPayload).toHaveBeenCalledTimes(1);
+
+    mocks.ingestVhpCloudPayload.mockClear();
+    const idRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer dummy-ingest-value",
+          "content-type": "application/json",
+          "content-encoding": "identity",
+        },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(idRes.status).toBe(200);
+    expect(mocks.ingestVhpCloudPayload).toHaveBeenCalledTimes(1);
+  });
+
+  it("menolak body gzip rusak/kosong/JSON buruk (400), gzip bomb > 20 MB (413), dan Content-Encoding tak didukung (415)", async () => {
+    const authHeaders = {
+      authorization: "Bearer dummy-ingest-value",
+      "content-type": "application/json",
+    };
+
+    const corruptRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { ...authHeaders, "content-encoding": "gzip" },
+        body: new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef]),
+      }),
+    );
+    expect(corruptRes.status).toBe(400);
+
+    const nonGzipGarbageRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { ...authHeaders, "content-encoding": "gzip" },
+        body: "bukan-gzip-dan-bukan-json",
+      }),
+    );
+    expect(nonGzipGarbageRes.status).toBe(400);
+
+    const nonObjectJsonUnderGzipRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { ...authHeaders, "content-encoding": "gzip" },
+        body: "[1,2,3]",
+      }),
+    );
+    expect(nonObjectJsonUnderGzipRes.status).toBe(400);
+
+    const emptyRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { ...authHeaders, "content-encoding": "gzip" },
+        body: new Uint8Array(0),
+      }),
+    );
+    expect(emptyRes.status).toBe(400);
+
+    const badJsonInGzipRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { ...authHeaders, "content-encoding": "gzip" },
+        body: new Uint8Array(gzipSync(Buffer.from("{bukan-json", "utf-8"))),
+      }),
+    );
+    expect(badJsonInGzipRes.status).toBe(400);
+
+    // Payload 21 MB penuh spasi terkompresi menjadi ~21 KB -> wajib ditolak 413 anti gzip-bomb!
+    const bombBuf = gzipSync(Buffer.alloc(21 * 1024 * 1024, 0x20));
+    const bombRes = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { ...authHeaders, "content-encoding": "gzip" },
+        body: new Uint8Array(bombBuf),
+      }),
+    );
+    expect(bombRes.status).toBe(413);
+
+    for (const unsupported of ["br", "deflate", "gzip, deflate"]) {
+      const unsupRes = await POST(
+        new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+          method: "POST",
+          headers: { ...authHeaders, "content-encoding": unsupported },
+          body: JSON.stringify(VALID_PAYLOAD),
+        }),
+      );
+      expect(unsupRes.status, unsupported).toBe(415);
+    }
+
+    expect(mocks.ingestVhpCloudPayload).not.toHaveBeenCalled();
+  });
+
+  it("melewati invalidasi /data-sheets saat catalog/transfers/audit melaporkan mutated=false, tetapi tetap menyegarkan saat catalogMutated=true", async () => {
+    const propId = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
+
+    // 1. Seluruh flag mutasi stok & katalog false -> hanya forVhpSyncStateOnly (tanpa revalidatePath /data-sheets).
+    mocks.ingestVhpCloudPayload.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      propertyId: propId,
+      source: "vhp_cloud_readonly",
+      version: 9,
+      contentHash: "no-stock-mut",
+      dryRun: false,
+      idempotentHit: false,
+      meetingId: null,
+      pnlChanged: false,
+      catalogMutated: false,
+      dailyInventoryPosted: 0,
+      posAuditMutated: false,
+      inventoryTransfersMutated: false,
+      inventoryAuditMutated: false,
+      replacedMeetings: 0,
+      streamsApplied: ["inventory-master", "inventory-transfers", "inventory-audit"],
+      counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+      warnings: [],
+    });
+
+    const rNoMut = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(rNoMut.status).toBe(200);
+    expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpSyncStateOnly(propId));
+    expect(mocks.revalidatePath).not.toHaveBeenCalledWith("/data-sheets");
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/knowledge-graph");
+
+    // 2. Barang baru di Master Barang (catalogMutated=true meski posAuditMutated=false) -> wajib segarkan /data-sheets untuk Tambah Barang.
+    vi.clearAllMocks();
+    mocks.ingestVhpCloudPayload.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      propertyId: propId,
+      source: "vhp_cloud_readonly",
+      version: 10,
+      contentHash: "new-master-item",
+      dryRun: false,
+      idempotentHit: false,
+      meetingId: null,
+      pnlChanged: false,
+      catalogMutated: true,
+      dailyInventoryPosted: 0,
+      posAuditMutated: false,
+      inventoryTransfersMutated: false,
+      inventoryAuditMutated: false,
+      replacedMeetings: 0,
+      streamsApplied: ["inventory-master"],
+      counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+      warnings: [],
+    });
+
+    const rCatalogMut = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(rCatalogMut.status).toBe(200);
+    expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId));
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/data-sheets");
   });
 });

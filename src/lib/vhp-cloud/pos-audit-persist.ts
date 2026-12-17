@@ -145,8 +145,9 @@ async function bulkPostConsumptionGroupTx(
     rows: readonly BulkOutPostRow[];
     hasDeletedItemsTable: boolean;
     openingHintMap?: ReadonlyMap<string, number>;
+    alreadyLinkedHashes?: ReadonlySet<string>;
   },
-): Promise<number> {
+): Promise<{ postedCount: number; itemsInsertedCount: number }> {
   const dedupedByHash = new Map<string, BulkOutPostRow>();
   for (const row of params.rows) {
     if (row.qtyConsumed <= 0 || !row.sourceHash) continue;
@@ -155,7 +156,7 @@ async function bulkPostConsumptionGroupTx(
     }
   }
   const rows = [...dedupedByHash.values()];
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) return { postedCount: 0, itemsInsertedCount: 0 };
 
   // 1. Pastikan seluruh item_code yang belum ada di sheet_hk_items disisipkan massal tanpa menyentuh harga barang yang sudah ada.
   const firstByItemCode = new Map<string, BulkOutPostRow>();
@@ -178,6 +179,7 @@ async function bulkPostConsumptionGroupTx(
     .filter((code) => !existingCodeSet.has(code))
     .map((code) => firstByItemCode.get(code)!);
 
+  let itemsInsertedCount = 0;
   if (missingItems.length > 0) {
     const maxRowRes = await tx.$queryRaw<{ max_row_no: number }[]>`
       SELECT coalesce(max(row_no), 0)::int AS max_row_no
@@ -210,7 +212,7 @@ async function bulkPostConsumptionGroupTx(
           ${initOpening !== 0}, false, false
         )`;
       });
-      await tx.$executeRaw`
+      itemsInsertedCount += await tx.$executeRaw`
         INSERT INTO public.sheet_hk_items (
           property_id, store, period_month, row_no, item_code, item_name, unit, content,
           stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
@@ -266,14 +268,37 @@ async function bulkPostConsumptionGroupTx(
       VALUES ${Prisma.join(movVals)}
       ON CONFLICT (property_id, store, vhp_source_hash) WHERE vhp_source_hash IS NOT NULL
       DO UPDATE SET qty_out = EXCLUDED.qty_out, location = EXCLUDED.location, note = EXCLUDED.note, updated_at = now()
+      WHERE public.sheet_hk_movements.qty_out IS DISTINCT FROM EXCLUDED.qty_out
+         OR public.sheet_hk_movements.location IS DISTINCT FROM EXCLUDED.location
+         OR public.sheet_hk_movements.note IS DISTINCT FROM EXCLUDED.note
       RETURNING id::text AS id, vhp_source_hash
     `;
     const linkPairs: Array<{ sourceHash: string; movementId: string }> = [];
+    const returnedHashes = new Set<string>();
+    const canFallbackPositionalHash = inserted.length === batch.length;
     for (let idx = 0; idx < inserted.length; idx++) {
       const ret = inserted[idx];
-      const hash = ret.vhp_source_hash ?? batch[idx]?.sourceHash;
+      const hash = ret.vhp_source_hash ?? (canFallbackPositionalHash ? batch[idx]?.sourceHash : undefined);
       if (ret?.id && hash) {
+        returnedHashes.add(hash);
         linkPairs.push({ sourceHash: hash, movementId: ret.id });
+      }
+    }
+    const unlinkedHashes = batch
+      .map((row) => row.sourceHash)
+      .filter((hash) => !returnedHashes.has(hash) && !params.alreadyLinkedHashes?.has(hash));
+    if (unlinkedHashes.length > 0) {
+      const existingMovs = await tx.$queryRaw<{ id: string; vhp_source_hash: string | null }[]>`
+        SELECT id::text AS id, vhp_source_hash
+        FROM public.sheet_hk_movements
+        WHERE property_id = ${params.propertyId}::uuid
+          AND store = ${params.store}
+          AND vhp_source_hash = ANY(${unlinkedHashes}::text[])
+      `;
+      for (const m of existingMovs) {
+        if (m.id && m.vhp_source_hash) {
+          linkPairs.push({ sourceHash: m.vhp_source_hash, movementId: m.id });
+        }
       }
     }
     if (linkPairs.length > 0) {
@@ -291,6 +316,7 @@ async function bulkPostConsumptionGroupTx(
             AND c.sale_date >= ${params.dateFrom}::date
             AND c.sale_date <= ${params.dateTo}::date
             AND c.source_hash = v.source_hash
+            AND (c.posted_movement_id IS DISTINCT FROM v.mov_id OR c.posted_status IS DISTINCT FROM 'posted')
         `;
       } else {
         await tx.$executeRaw`
@@ -303,13 +329,14 @@ async function bulkPostConsumptionGroupTx(
             AND c.target_store = ${params.store}
             AND c.period_month = ${params.periodMonth}::date
             AND c.source_hash = v.source_hash
+            AND (c.posted_movement_id IS DISTINCT FROM v.mov_id OR c.posted_status IS DISTINCT FROM 'posted')
         `;
       }
       postedCount += linkPairs.length;
     }
   }
 
-  return postedCount;
+  return { postedCount, itemsInsertedCount };
 }
 
 /**
@@ -687,12 +714,23 @@ export async function persistPosAuditAndConsumptionTx(
     SELECT pg_advisory_xact_lock(hashtext(${`vhp_pos_audit:${propertyId}`}))
   `;
 
-  await tx.$executeRaw`
-    DELETE FROM public.vhp_pos_daily_sales_audit
-    WHERE property_id = ${propertyId}::uuid
-      AND sale_date >= ${dateFrom}::date
-      AND sale_date <= ${dateTo}::date
-  `;
+  const incomingAuditKeys = built.auditRows.map((a) => `${a.saleDate}|${a.deptNo}|${a.artNo}`);
+  if (incomingAuditKeys.length === 0) {
+    await tx.$executeRaw`
+      DELETE FROM public.vhp_pos_daily_sales_audit
+      WHERE property_id = ${propertyId}::uuid
+        AND sale_date >= ${dateFrom}::date
+        AND sale_date <= ${dateTo}::date
+    `;
+  } else {
+    await tx.$executeRaw`
+      DELETE FROM public.vhp_pos_daily_sales_audit
+      WHERE property_id = ${propertyId}::uuid
+        AND sale_date >= ${dateFrom}::date
+        AND sale_date <= ${dateTo}::date
+        AND NOT ((sale_date::text || '|' || dept_no::text || '|' || art_no::text) = ANY(${incomingAuditKeys}::text[]))
+    `;
+  }
   for (let i = 0; i < built.auditRows.length; i += INSERT_CHUNK) {
     const batch = built.auditRows.slice(i, i + INSERT_CHUNK);
     const vals = batch.map(
@@ -726,6 +764,38 @@ export async function persistPosAuditAndConsumptionTx(
         recipe_no_snapshot, unit_cost_snapshot, total_cogs, cost_status, target_store
       )
       VALUES ${Prisma.join(vals)}
+      ON CONFLICT (property_id, sale_date, dept_no, art_no) DO UPDATE
+      SET outlet_name = EXCLUDED.outlet_name,
+          item_name = EXCLUDED.item_name,
+          subgroup_no = EXCLUDED.subgroup_no,
+          subgroup_name = EXCLUDED.subgroup_name,
+          qty_sold = EXCLUDED.qty_sold,
+          qty_cancelled = EXCLUDED.qty_cancelled,
+          sales_amount = EXCLUDED.sales_amount,
+          is_complimentary_or_zero = EXCLUDED.is_complimentary_or_zero,
+          is_package_header = EXCLUDED.is_package_header,
+          is_open_item = EXCLUDED.is_open_item,
+          recipe_no_snapshot = EXCLUDED.recipe_no_snapshot,
+          unit_cost_snapshot = EXCLUDED.unit_cost_snapshot,
+          total_cogs = EXCLUDED.total_cogs,
+          cost_status = EXCLUDED.cost_status,
+          target_store = EXCLUDED.target_store,
+          updated_at = now()
+      WHERE public.vhp_pos_daily_sales_audit.outlet_name IS DISTINCT FROM EXCLUDED.outlet_name
+         OR public.vhp_pos_daily_sales_audit.item_name IS DISTINCT FROM EXCLUDED.item_name
+         OR public.vhp_pos_daily_sales_audit.subgroup_no IS DISTINCT FROM EXCLUDED.subgroup_no
+         OR public.vhp_pos_daily_sales_audit.subgroup_name IS DISTINCT FROM EXCLUDED.subgroup_name
+         OR public.vhp_pos_daily_sales_audit.qty_sold IS DISTINCT FROM EXCLUDED.qty_sold
+         OR public.vhp_pos_daily_sales_audit.qty_cancelled IS DISTINCT FROM EXCLUDED.qty_cancelled
+         OR public.vhp_pos_daily_sales_audit.sales_amount IS DISTINCT FROM EXCLUDED.sales_amount
+         OR public.vhp_pos_daily_sales_audit.is_complimentary_or_zero IS DISTINCT FROM EXCLUDED.is_complimentary_or_zero
+         OR public.vhp_pos_daily_sales_audit.is_package_header IS DISTINCT FROM EXCLUDED.is_package_header
+         OR public.vhp_pos_daily_sales_audit.is_open_item IS DISTINCT FROM EXCLUDED.is_open_item
+         OR public.vhp_pos_daily_sales_audit.recipe_no_snapshot IS DISTINCT FROM EXCLUDED.recipe_no_snapshot
+         OR public.vhp_pos_daily_sales_audit.unit_cost_snapshot IS DISTINCT FROM EXCLUDED.unit_cost_snapshot
+         OR public.vhp_pos_daily_sales_audit.total_cogs IS DISTINCT FROM EXCLUDED.total_cogs
+         OR public.vhp_pos_daily_sales_audit.cost_status IS DISTINCT FROM EXCLUDED.cost_status
+         OR public.vhp_pos_daily_sales_audit.target_store IS DISTINCT FROM EXCLUDED.target_store
     `;
   }
 
@@ -771,12 +841,23 @@ export async function persistPosAuditAndConsumptionTx(
       .map((r) => r.sourceHash),
   );
 
-  await tx.$executeRaw`
-    DELETE FROM public.vhp_pos_daily_consumption
-    WHERE property_id = ${propertyId}::uuid
-      AND sale_date >= ${dateFrom}::date
-      AND sale_date <= ${dateTo}::date
-  `;
+  const incomingConsHashes = built.consumptionRows.map((r) => r.sourceHash);
+  if (incomingConsHashes.length === 0) {
+    await tx.$executeRaw`
+      DELETE FROM public.vhp_pos_daily_consumption
+      WHERE property_id = ${propertyId}::uuid
+        AND sale_date >= ${dateFrom}::date
+        AND sale_date <= ${dateTo}::date
+    `;
+  } else {
+    await tx.$executeRaw`
+      DELETE FROM public.vhp_pos_daily_consumption
+      WHERE property_id = ${propertyId}::uuid
+        AND sale_date >= ${dateFrom}::date
+        AND sale_date <= ${dateTo}::date
+        AND NOT (source_hash = ANY(${incomingConsHashes}::text[]))
+    `;
+  }
 
   // Siapkan daftar stale & grup aktif untuk autoPostOut, lalu ambil advisory lock per gudang
   // secara alfabetis seragam di awal agar tidak pernah terjadi deadlock urutan kunci antar-transaksi.
@@ -903,6 +984,34 @@ export async function persistPosAuditAndConsumptionTx(
     }
   }
 
+  // Evaluasi status terbuka/baca-saja per (store, periodMonth) SEBELUM upsert konsumsi agar baris pada
+  // bulan baca-saja langsung memakai 'skipped_month_readonly' tanpa ping-pong tulis ('preview' -> 'skipped_month_readonly').
+  const orderedGroups =
+    autoPostOut && activeGrouped.size > 0
+      ? [...activeGrouped.values()].sort(
+          (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
+        )
+      : [];
+  const periodOpenByGroupKey = new Map<string, boolean>();
+  const readonlyGroupKeys = new Set<string>();
+  for (const group of orderedGroups) {
+    const groupKey = `${group.store}|${group.periodMonth}`;
+    const monthRows = await tx.$queryRaw<{ input_mode: string }[]>`
+      SELECT input_mode
+      FROM public.sheet_hk_months
+      WHERE property_id = ${propertyId}::uuid
+        AND store = ${group.store}
+        AND period_month = ${group.periodMonth}::date
+    `;
+    const mode = monthRows[0]?.input_mode ?? null;
+    const periodOpen = mode === "web" && isVhpAutoSyncPeriodOpen(group.periodMonth, today);
+    periodOpenByGroupKey.set(groupKey, periodOpen);
+    if (!periodOpen) {
+      readonlyGroupKeys.add(groupKey);
+    }
+  }
+
+  const alreadyLinkedHashes = new Set<string>();
   for (let i = 0; i < built.consumptionRows.length; i += INSERT_CHUNK) {
     const batch = built.consumptionRows.slice(i, i + INSERT_CHUNK);
     const vals = batch.map((row) => {
@@ -910,6 +1019,20 @@ export async function persistPosAuditAndConsumptionTx(
       // Pertahankan tautan posted_movement_id bila movement lama tidak dihapus (mis. bulan terkunci/sheet atau masih aktif)
       // agar relasi ke sheet_hk_movements tidak pernah terputus diam-diam.
       const canReusePrev = Boolean(prev && row.qtyConsumed > 0 && !deletedHashes.has(row.sourceHash));
+      if (canReusePrev && prev!.posted_status === "posted") {
+        alreadyLinkedHashes.add(row.sourceHash);
+      }
+      const isReadonlyActiveRow =
+        !canReusePrev &&
+        autoPostOut &&
+        row.qtyConsumed > 0 &&
+        !isObsoleteRow(row) &&
+        readonlyGroupKeys.has(`${row.targetStore}|${row.periodMonth}`);
+      const initialStatus = canReusePrev
+        ? prev!.posted_status
+        : isReadonlyActiveRow
+          ? "skipped_month_readonly"
+          : "preview";
       return Prisma.sql`(
         ${propertyId}::uuid,
         ${row.saleDate}::date,
@@ -926,7 +1049,7 @@ export async function persistPosAuditAndConsumptionTx(
         ${row.totalCogs}::numeric,
         ${JSON.stringify(row.menuBreakdown)}::jsonb,
         ${canReusePrev ? prev!.posted_movement_id : null}::uuid,
-        ${canReusePrev ? prev!.posted_status : "preview"},
+        ${initialStatus},
         ${row.sourceHash}
       )`;
     });
@@ -937,25 +1060,40 @@ export async function persistPosAuditAndConsumptionTx(
         menu_breakdown, posted_movement_id, posted_status, source_hash
       )
       VALUES ${Prisma.join(vals)}
+      ON CONFLICT (property_id, sale_date, dept_no, target_store, item_code) DO UPDATE
+      SET period_month = EXCLUDED.period_month,
+          outlet_name = EXCLUDED.outlet_name,
+          item_name = EXCLUDED.item_name,
+          unit = EXCLUDED.unit,
+          content_snapshot = EXCLUDED.content_snapshot,
+          qty_consumed = EXCLUDED.qty_consumed,
+          unit_cost_snapshot = EXCLUDED.unit_cost_snapshot,
+          total_cogs = EXCLUDED.total_cogs,
+          menu_breakdown = EXCLUDED.menu_breakdown,
+          posted_movement_id = EXCLUDED.posted_movement_id,
+          posted_status = EXCLUDED.posted_status,
+          source_hash = EXCLUDED.source_hash,
+          updated_at = now()
+      WHERE public.vhp_pos_daily_consumption.period_month IS DISTINCT FROM EXCLUDED.period_month
+         OR public.vhp_pos_daily_consumption.outlet_name IS DISTINCT FROM EXCLUDED.outlet_name
+         OR public.vhp_pos_daily_consumption.item_name IS DISTINCT FROM EXCLUDED.item_name
+         OR public.vhp_pos_daily_consumption.unit IS DISTINCT FROM EXCLUDED.unit
+         OR public.vhp_pos_daily_consumption.content_snapshot IS DISTINCT FROM EXCLUDED.content_snapshot
+         OR public.vhp_pos_daily_consumption.qty_consumed IS DISTINCT FROM EXCLUDED.qty_consumed
+         OR public.vhp_pos_daily_consumption.unit_cost_snapshot IS DISTINCT FROM EXCLUDED.unit_cost_snapshot
+         OR public.vhp_pos_daily_consumption.total_cogs IS DISTINCT FROM EXCLUDED.total_cogs
+         OR public.vhp_pos_daily_consumption.menu_breakdown IS DISTINCT FROM EXCLUDED.menu_breakdown
+         OR public.vhp_pos_daily_consumption.posted_movement_id IS DISTINCT FROM EXCLUDED.posted_movement_id
+         OR public.vhp_pos_daily_consumption.posted_status IS DISTINCT FROM EXCLUDED.posted_status
+         OR public.vhp_pos_daily_consumption.source_hash IS DISTINCT FROM EXCLUDED.source_hash
     `;
   }
 
   let outPostedCount = 0;
-  if (autoPostOut && activeGrouped.size > 0) {
-    const orderedGroups = [...activeGrouped.values()].sort(
-      (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
-    );
-
+  if (orderedGroups.length > 0) {
     for (const group of orderedGroups) {
-      const monthRows = await tx.$queryRaw<{ input_mode: string }[]>`
-        SELECT input_mode
-        FROM public.sheet_hk_months
-        WHERE property_id = ${propertyId}::uuid
-          AND store = ${group.store}
-          AND period_month = ${group.periodMonth}::date
-      `;
-      const mode = monthRows[0]?.input_mode ?? null;
-      const periodOpen = mode === "web" && isVhpAutoSyncPeriodOpen(group.periodMonth, today);
+      const groupKey = `${group.store}|${group.periodMonth}`;
+      const periodOpen = periodOpenByGroupKey.get(groupKey) === true;
       if (!periodOpen) {
         await tx.$executeRaw`
           UPDATE public.vhp_pos_daily_consumption
@@ -967,11 +1105,12 @@ export async function persistPosAuditAndConsumptionTx(
             AND sale_date <= ${dateTo}::date
             AND qty_consumed > 0
             AND posted_movement_id IS NULL
+            AND posted_status IS DISTINCT FROM 'skipped_month_readonly'
         `;
         continue;
       }
 
-      const groupInserted = await bulkPostConsumptionGroupTx(tx, {
+      const groupPostRes = await bulkPostConsumptionGroupTx(tx, {
         propertyId,
         store: group.store,
         periodMonth: group.periodMonth,
@@ -993,12 +1132,14 @@ export async function persistPosAuditAndConsumptionTx(
         })),
         hasDeletedItemsTable,
         openingHintMap: params.openingHintMap,
+        alreadyLinkedHashes,
       });
+      const groupInserted = groupPostRes.postedCount;
       outPostedCount += groupInserted;
 
-      const groupDeleted = deletedCountByStoreMonth.get(`${group.store}|${group.periodMonth}`) ?? 0;
-      if (groupInserted > 0 || groupDeleted > 0) {
-        if (groupInserted > 0) {
+      const groupDeleted = deletedCountByStoreMonth.get(groupKey) ?? 0;
+      if (groupInserted > 0 || groupPostRes.itemsInsertedCount > 0 || groupDeleted > 0) {
+        if (groupInserted > 0 || groupPostRes.itemsInsertedCount > 0) {
           await tx.$executeRaw`
             SELECT public.recalc_web_stock_month(
               ${propertyId}::uuid,
@@ -1007,24 +1148,26 @@ export async function persistPosAuditAndConsumptionTx(
             )
           `;
         }
-        await tx.$executeRaw`
-          SELECT public._append_sheet_audit_log(
-            ${propertyId}::uuid,
-            'stock',
-            ${group.store},
-            ${group.periodMonth},
-            'vhp_pos_out_sync',
-            'month',
-            ${group.periodMonth},
-            NULL,
-            ${`${auditTitlePrefix} ${dateFrom} s.d. ${dateTo}`},
-            ${`Sinkron otomatis ${groupInserted} baris pemakaian bahan resep POS ke Daily Inventory (${group.store})${groupDeleted > 0 ? ` (${groupDeleted} baris usang dibersihkan)` : ""}`},
-            ${`Sinkron otomatis ${auditTitlePrefix} ${dateFrom} s.d. ${dateTo}`},
-            NULL,
-            ${JSON.stringify({ posted_rows: groupInserted, deleted_rows: groupDeleted, period_start: dateFrom, period_end: dateTo })}::jsonb,
-            ${actorLabel}
-          )
-        `;
+        if (groupInserted > 0 || groupDeleted > 0) {
+          await tx.$executeRaw`
+            SELECT public._append_sheet_audit_log(
+              ${propertyId}::uuid,
+              'stock',
+              ${group.store},
+              ${group.periodMonth},
+              'vhp_pos_out_sync',
+              'month',
+              ${group.periodMonth},
+              NULL,
+              ${`${auditTitlePrefix} ${dateFrom} s.d. ${dateTo}`},
+              ${`Sinkron otomatis ${groupInserted} baris pemakaian bahan resep POS ke Daily Inventory (${group.store})${groupDeleted > 0 ? ` (${groupDeleted} baris usang dibersihkan)` : ""}`},
+              ${`Sinkron otomatis ${auditTitlePrefix} ${dateFrom} s.d. ${dateTo}`},
+              NULL,
+              ${JSON.stringify({ posted_rows: groupInserted, deleted_rows: groupDeleted, period_start: dateFrom, period_end: dateTo })}::jsonb,
+              ${actorLabel}
+            )
+          `;
+        }
       }
     }
   }
@@ -1236,9 +1379,10 @@ export async function reconcilePosOutWithObsoleteAlertsTx(
     }
 
     let storePosted = 0;
+    let storeItemsInserted = 0;
     const postRows = postByStore.get(store);
     if (postRows && postRows.length > 0) {
-      storePosted = await bulkPostConsumptionGroupTx(tx, {
+      const postRes = await bulkPostConsumptionGroupTx(tx, {
         propertyId,
         store,
         periodMonth,
@@ -1246,31 +1390,35 @@ export async function reconcilePosOutWithObsoleteAlertsTx(
         hasDeletedItemsTable,
         openingHintMap: params.openingHintMap,
       });
+      storePosted = postRes.postedCount;
+      storeItemsInserted = postRes.itemsInsertedCount;
       outPostedCount += storePosted;
     }
 
-    if (storePosted > 0 || storeDeleted > 0) {
+    if (storePosted > 0 || storeItemsInserted > 0 || storeDeleted > 0) {
       await tx.$executeRaw`
         SELECT public.recalc_web_stock_month(${propertyId}::uuid, ${store}, ${periodMonth}::date)
       `;
-      await tx.$executeRaw`
-        SELECT public._append_sheet_audit_log(
-          ${propertyId}::uuid,
-          'stock',
-          ${store},
-          ${periodMonth},
-          'vhp_pos_out_sync',
-          'month',
-          ${periodMonth},
-          NULL,
-          ${`Penyelarasan OUT POS vs Audit Malam ${rangeLabel}`},
-          ${`Selaraskan OUT resep POS pasca audit malam (${store}): +${storePosted} dipotong, -${storeDeleted} kode lama ditahan`},
-          ${`Penyelarasan otomatis OUT POS vs Audit Malam VHP (${rangeLabel})`},
-          NULL,
-          ${JSON.stringify({ posted_rows: storePosted, deleted_rows: storeDeleted, period_month: periodMonth })}::jsonb,
-          ${actorLabel}
-        )
-      `;
+      if (storePosted > 0 || storeDeleted > 0) {
+        await tx.$executeRaw`
+          SELECT public._append_sheet_audit_log(
+            ${propertyId}::uuid,
+            'stock',
+            ${store},
+            ${periodMonth},
+            'vhp_pos_out_sync',
+            'month',
+            ${periodMonth},
+            NULL,
+            ${`Penyelarasan OUT POS vs Audit Malam ${rangeLabel}`},
+            ${`Selaraskan OUT resep POS pasca audit malam (${store}): +${storePosted} dipotong, -${storeDeleted} kode lama ditahan`},
+            ${`Penyelarasan otomatis OUT POS vs Audit Malam VHP (${rangeLabel})`},
+            NULL,
+            ${JSON.stringify({ posted_rows: storePosted, deleted_rows: storeDeleted, period_month: periodMonth })}::jsonb,
+            ${actorLabel}
+          )
+        `;
+      }
     }
   }
 

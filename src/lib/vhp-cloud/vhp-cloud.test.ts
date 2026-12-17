@@ -19,6 +19,12 @@ import {
   type VhpCloudIngestPayloadInput,
 } from "./schema";
 import { ingestVhpCloudPayload } from "./ingest";
+import { persistPosAuditAndConsumptionTx } from "./pos-audit-persist";
+import {
+  computePosAuditAndConsumptionHash,
+  recomputePosAuditAndConsumptionFromStoredAudit,
+  type VhpRecipeCatalogs,
+} from "./recipe-cogs";
 import {
   computeVhpReceivingMovementHash,
   extractPhysicalVhpInventoryInputs,
@@ -3400,5 +3406,1027 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
     expect(res.posAuditMutated).toBe(true);
     // Pertama pos_journal memproses 2026-12-09..2026-12-09, lalu catalogMutated juga menghitung ulang 2026-12-01..2026-12-09!
     expect(deletedAuditSpans).toEqual(["2026-12-09..2026-12-09", "2026-12-01..2026-12-09"]);
+  });
+
+  it("inventory_master non-resep tetap memutasi katalog (Tambah Barang) tanpa memicu hitung ulang POS, sedangkan bahan terpakai resep tetap memicu recalc", async () => {
+    const prevAuto = process.env.VHP_POS_AUTO_POST_OUT;
+    process.env.VHP_POS_AUTO_POST_OUT = "0";
+    try {
+      const runCase = async (usedInRecipe: boolean) => {
+        const executedSql: string[] = [];
+        const queriedSql: string[] = [];
+        const syncRows = new Map<string, Record<string, unknown>>([
+          [
+            "inventory-master",
+            {
+              version: 1,
+              status: "ok",
+              summary: { stream_hash: "old-master-hash", cost_basis_param_1024: 0 },
+            },
+          ],
+        ]);
+
+        const queryRaw = async (...args: unknown[]) => {
+          const { sql, values } = extractSql(args);
+          queriedSql.push(sql);
+          if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("FOR UPDATE")) {
+            const s = String(values[1] ?? "");
+            const row = syncRows.get(s);
+            return row ? [row] : [];
+          }
+          if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'inventory-master'")) {
+            return [{ prev_hash: "old-master-hash", prev_param_1024: "0" }];
+          }
+          if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'all'")) {
+            return [];
+          }
+          if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+            return [{ version: 2 }];
+          }
+          if (sql.includes("to_regclass('public.vhp_stores')")) {
+            return [{ has_stores: "vhp_stores", has_items: "vhp_master_items" }];
+          }
+          if (sql.includes("INSERT INTO public.vhp_master_items")) {
+            return [{ item_code: usedInRecipe ? "1100013" : "9900001" }];
+          }
+          if (sql.includes("to_regclass('public.vhp_recipe_lines')") && !sql.includes("vhp_pos_daily_sales_audit")) {
+            return [{ has_lin: "vhp_recipe_lines", has_cons: "vhp_pos_daily_consumption" }];
+          }
+          if (sql.includes("FROM public.vhp_recipe_lines rl") && sql.includes("AS hit")) {
+            return [{ hit: usedInRecipe }];
+          }
+          if (sql.includes("to_regclass('public.vhp_pos_daily_sales_audit')")) {
+            return [
+              {
+                has_audit: "vhp_pos_daily_sales_audit",
+                has_cons: "vhp_pos_daily_consumption",
+                has_art: "vhp_pos_articles",
+                has_rez: "vhp_recipes",
+                has_lin: "vhp_recipe_lines",
+                has_master: "vhp_master_items",
+              },
+            ];
+          }
+          if (sql.includes("GROUP BY date_trunc('month', sale_date)")) {
+            return [{ period_month: "2026-12-01", min_date: "2026-12-09", max_date: "2026-12-09" }];
+          }
+          if (sql.includes("FROM public.vhp_pos_articles")) {
+            return [
+              {
+                dept_no: 4,
+                dept_name: "Sunset Grill",
+                art_no: 1430,
+                item_name: "BBQ Chicken Pizza",
+                subgroup_no: 35,
+                subgroup_name: "PIZZA",
+                main_group_no: 1,
+                unit_price: "80000",
+                art_type: 0,
+                recipe_no: 103072,
+                stock_art_no: 0,
+                vhp_store_no: null,
+                is_open_item: false,
+                is_active: true,
+              },
+            ];
+          }
+          if (sql.includes("FROM public.vhp_master_items")) {
+            return [
+              {
+                item_code: "1100013",
+                item_name: "Tepung Pizza",
+                main_group_no: 1,
+                subgroup_no: 11,
+                unit: "Kg",
+                content: "1000",
+                vk_preis: "35000",
+                ek_aktuell: "35000",
+              },
+            ];
+          }
+          if (sql.includes("FROM public.vhp_recipes")) {
+            return [
+              {
+                recipe_no: 103072,
+                recipe_name: "BBQ CHICKEN PIZZA",
+                category_no: 103,
+                portion: 1,
+                raw_portion: 1,
+                batch_cost_vhp: "7000",
+                unit_cost_vhp: "7000",
+              },
+            ];
+          }
+          if (sql.includes("FROM public.vhp_recipe_lines")) {
+            return [{ recipe_no: 103072, component_code: "1100013", qty: "100", is_subrecipe: false, lost_pct: "0" }];
+          }
+          if (sql.includes("FROM public.vhp_pos_daily_sales_audit") && sql.includes("ORDER BY sale_date ASC")) {
+            return [
+              {
+                sale_date: "2026-12-09",
+                dept_no: 4,
+                outlet_name: "Sunset Grill",
+                art_no: 1430,
+                item_name: "BBQ Chicken Pizza",
+                qty_sold: "1",
+                qty_cancelled: "0",
+                sales_amount: "80000",
+                is_complimentary_or_zero: false,
+              },
+            ];
+          }
+          return [];
+        };
+
+        const executeRaw = async (...args: unknown[]) => {
+          const { sql } = extractSql(args);
+          executedSql.push(sql);
+          return 0;
+        };
+
+        const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+        const client = {
+          ...tx,
+          $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+        } as unknown as PrismaClient;
+
+        const payload = vhpCloudIngestPayloadSchema.parse({
+          source: "vhp_cloud_readonly",
+          readonly_enforced: true,
+          period_start: "2026-12-01",
+          period_end: "2026-12-09",
+          business_date: "2026-12-10",
+          fetched_at: "2026-12-10T02:00:00Z",
+          streams: {
+            inventory_master: {
+              cost_basis_param_1024: 0,
+              stores: [{ store_no: "01", name: "Main Store" }],
+              main_groups: [{ group_no: 1, name: "General" }],
+              subgroups: [{ subgroup_no: 11, name: "Supplies" }],
+              items: [
+                {
+                  item_code: usedInRecipe ? "1100013" : "9900001",
+                  name: usedInRecipe ? "Tepung Pizza" : "Lampu LED 12W Baru",
+                  main_group_no: 1,
+                  subgroup_no: 11,
+                  unit: usedInRecipe ? "Kg" : "Pcs",
+                  delivery_unit: null,
+                  content: usedInRecipe ? 1000 : 1,
+                  vk_preis: usedInRecipe ? 35000 : 25000,
+                  ek_aktuell: usedInRecipe ? 35000 : 25000,
+                  ek_letzter: usedInRecipe ? 35000 : 25000,
+                },
+              ],
+            },
+          },
+        });
+
+        const res = await ingestVhpCloudPayload(payload, PROP_ID, client);
+        return { res, executedSql, queriedSql };
+      };
+
+      // 1. Barang baru non-resep (mis. Lampu Engineering untuk Tambah Barang): catalogMutated=true, tapi 0 POS recalc!
+      const nonRecipe = await runCase(false);
+      expect(nonRecipe.res.ok).toBe(true);
+      if (!nonRecipe.res.ok) return;
+      expect(nonRecipe.res.catalogMutated).toBe(true);
+      expect(nonRecipe.res.posAuditMutated).toBe(false);
+      expect(nonRecipe.queriedSql.some((s) => s.includes("INSERT INTO public.vhp_master_items") && s.includes("IS DISTINCT FROM"))).toBe(true);
+      expect(nonRecipe.executedSql.some((s) => s.includes("INSERT INTO public.vhp_pos_daily_sales_audit"))).toBe(false);
+      expect(nonRecipe.executedSql.some((s) => s.includes("vhp_pos_audit"))).toBe(false);
+
+      // 2. Barang bahan resep berubah harga: catalogMutated=true DAN POS recalc tetap jalan!
+      const recipeItem = await runCase(true);
+      expect(recipeItem.res.ok).toBe(true);
+      if (!recipeItem.res.ok) return;
+      expect(recipeItem.res.catalogMutated).toBe(true);
+      expect(recipeItem.res.posAuditMutated).toBe(true);
+      expect(recipeItem.executedSql.some((s) => s.includes("INSERT INTO public.vhp_pos_daily_sales_audit") && s.includes("IS DISTINCT FROM"))).toBe(true);
+    } finally {
+      if (prevAuto === undefined) delete process.env.VHP_POS_AUTO_POST_OUT;
+      else process.env.VHP_POS_AUTO_POST_OUT = prevAuto;
+    }
+  });
+
+  it("recalculateOpenMonthsAfterCatalogUpdateTx melewati penulisan ulang POS bila pos_audit_hash & jumlah baris identik, serta pos_recipes memakai diff-upsert IS DISTINCT FROM", async () => {
+    const prevAuto = process.env.VHP_POS_AUTO_POST_OUT;
+    process.env.VHP_POS_AUTO_POST_OUT = "0";
+    try {
+      const catalogs: VhpRecipeCatalogs = {
+        masterItemsByCode: new Map([
+          [
+            "1100013",
+            {
+              itemCode: "1100013",
+              itemName: "Tepung Pizza",
+              mainGroupNo: 1,
+              subgroupNo: 11,
+              unit: "Kg",
+              content: 1000,
+              vkPreis: 30000,
+              ekAktuell: 30000,
+            },
+          ],
+        ]),
+        posArticlesByKey: new Map([
+          [
+            "4:1430",
+            {
+              deptNo: 4,
+              deptName: "Sunset Grill",
+              artNo: 1430,
+              itemName: "BBQ Chicken Pizza",
+              subgroupNo: 35,
+              subgroupName: "PIZZA",
+              mainGroupNo: 1,
+              unitPrice: 80000,
+              artType: 0,
+              recipeNo: 103072,
+              stockArtNo: 0,
+              vhpStoreNo: null,
+              isOpenItem: false,
+              isActive: true,
+            },
+          ],
+        ]),
+        recipesByNo: new Map([
+          [
+            103072,
+            {
+              recipeNo: 103072,
+              recipeName: "BBQ CHICKEN PIZZA",
+              categoryNo: 103,
+              portion: 1,
+              rawPortion: 1,
+              batchCostVhp: 6000,
+              unitCostVhp: 6000,
+            },
+          ],
+        ]),
+        recipeLinesByNo: new Map([
+          [
+            103072,
+            [{ recipeNo: 103072, componentCode: "1100013", qty: 100, isSubrecipe: false, lostPct: 0 }],
+          ],
+        ]),
+        deptNameByNo: new Map([[4, "Sunset Grill"]]),
+        costBasis: "vk_preis",
+      };
+      const expectedRebuilt = recomputePosAuditAndConsumptionFromStoredAudit(
+        [
+          {
+            saleDate: "2026-12-09",
+            deptNo: 4,
+            outletName: "Sunset Grill",
+            artNo: 1430,
+            itemName: "BBQ Chicken Pizza",
+            qtySold: 1,
+            qtyCancelled: 0,
+            salesAmount: 80000,
+            isComplimentaryOrZero: false,
+          },
+        ],
+        catalogs,
+      );
+      const matchingHash = computePosAuditAndConsumptionHash(expectedRebuilt, false);
+
+      const executedSql: string[] = [];
+      const queryRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'pos-recipes'")) {
+          return [{ prev_hash: "older-recipes-hash", prev_param_1024: "0" }];
+        }
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'pos-journal'") && !sql.includes("FOR UPDATE")) {
+          return [
+            {
+              prev_hash: matchingHash,
+              prev_from: "2026-12-09",
+              prev_to: "2026-12-09",
+              prev_bf_hash: null,
+              prev_bf_from: null,
+              prev_bf_to: null,
+            },
+          ];
+        }
+        if (sql.includes("to_regclass('public.vhp_pos_articles')") && !sql.includes("vhp_pos_daily_sales_audit")) {
+          return [{ has_art: "vhp_pos_articles", has_rez: "vhp_recipes", has_lin: "vhp_recipe_lines", has_master: "vhp_master_items" }];
+        }
+        if (sql.includes("to_regclass('public.vhp_pos_daily_sales_audit')")) {
+          return [
+            {
+              has_audit: "vhp_pos_daily_sales_audit",
+              has_cons: "vhp_pos_daily_consumption",
+              has_art: "vhp_pos_articles",
+              has_rez: "vhp_recipes",
+              has_lin: "vhp_recipe_lines",
+              has_master: "vhp_master_items",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_master_items")) {
+          return [
+            {
+              item_code: "1100013",
+              item_name: "Tepung Pizza",
+              main_group_no: 1,
+              subgroup_no: 11,
+              unit: "Kg",
+              content: "1000",
+              vk_preis: "30000",
+              ek_aktuell: "30000",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_pos_articles")) {
+          return [
+            {
+              dept_no: 4,
+              dept_name: "Sunset Grill",
+              art_no: 1430,
+              item_name: "BBQ Chicken Pizza",
+              subgroup_no: 35,
+              subgroup_name: "PIZZA",
+              main_group_no: 1,
+              unit_price: "80000",
+              art_type: 0,
+              recipe_no: 103072,
+              stock_art_no: 0,
+              vhp_store_no: null,
+              is_open_item: false,
+              is_active: true,
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_recipes")) {
+          return [
+            {
+              recipe_no: 103072,
+              recipe_name: "BBQ CHICKEN PIZZA",
+              category_no: 103,
+              portion: 1,
+              raw_portion: 1,
+              batch_cost_vhp: "6000",
+              unit_cost_vhp: "6000",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_recipe_lines")) {
+          return [{ recipe_no: 103072, component_code: "1100013", qty: "100", is_subrecipe: false, lost_pct: "0" }];
+        }
+        if (sql.includes("GROUP BY date_trunc('month', sale_date)")) {
+          return [{ period_month: "2026-12-01", min_date: "2026-12-09", max_date: "2026-12-09" }];
+        }
+        if (sql.includes("FROM public.vhp_pos_daily_sales_audit") && sql.includes("ORDER BY sale_date ASC")) {
+          return [
+            {
+              sale_date: "2026-12-09",
+              dept_no: 4,
+              outlet_name: "Sunset Grill",
+              art_no: 1430,
+              item_name: "BBQ Chicken Pizza",
+              qty_sold: "1",
+              qty_cancelled: "0",
+              sales_amount: "80000",
+              is_complimentary_or_zero: false,
+            },
+          ];
+        }
+        if (sql.includes("SELECT count(*)::int AS cnt") && sql.includes("vhp_pos_daily_consumption")) {
+          return [{ cnt: expectedRebuilt.consumptionRows.length }];
+        }
+        return [];
+      };
+
+      const executeRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        executedSql.push(sql);
+        // Simulasikan 1 baris resep lain berubah (mutatedRowsCount > 0), tetapi tidak memengaruhi hasil POS bulan berjalan.
+        return sql.includes("INSERT INTO public.vhp_recipes") ? 1 : 0;
+      };
+
+      const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+      const client = {
+        ...tx,
+        $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+      } as unknown as PrismaClient;
+
+      const payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-12-01",
+        period_end: "2026-12-09",
+        business_date: "2026-12-10",
+        fetched_at: "2026-12-10T02:05:00Z",
+        streams: {
+          pos_recipes: {
+            cost_basis_param_1024: 0,
+            departments: [{ dept_no: 4, name: "Sunset Grill" }],
+            pos_subgroups: [{ dept_no: 4, subgroup_no: 35, name: "PIZZA" }],
+            pos_articles: [
+              {
+                dept_no: 4,
+                art_no: 1430,
+                name: "BBQ Chicken Pizza",
+                subgroup_no: 35,
+                main_group_no: 1,
+                unit_price: 80_000,
+                art_type: 0,
+                recipe_no: 103072,
+                stock_art_no: 0,
+                store_no: null,
+                is_open_item: false,
+                is_active: true,
+              },
+            ],
+            recipes: [
+              {
+                recipe_no: 103072,
+                name: "BBQ CHICKEN PIZZA",
+                category_no: 103,
+                portion: 1,
+                raw_portion: 1,
+                batch_cost_vhp: 6000,
+                unit_cost_vhp: 6000,
+                created_date: null,
+                modified_date: null,
+              },
+            ],
+            recipe_lines: [[103072, "1100013", 100, false, 0]],
+          },
+        },
+      });
+
+      const res = await ingestVhpCloudPayload(payload, PROP_ID, client);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.catalogMutated).toBe(true);
+      // Karena pos_audit_hash & jumlah baris audit+konsumsi sudah identik, penulisan ulang penuh dilewati!
+      expect(res.posAuditMutated).toBe(false);
+      expect(executedSql.some((s) => s.includes("INSERT INTO public.vhp_pos_daily_sales_audit"))).toBe(false);
+      expect(executedSql.some((s) => s.includes("INSERT INTO public.vhp_pos_daily_consumption"))).toBe(false);
+      // Pastikan vhp_recipe_lines memakai diff-upsert IS DISTINCT FROM + CTE delete terarah, bukan full-table delete!
+      expect(
+        executedSql.some(
+          (s) =>
+            s.includes("INSERT INTO public.vhp_recipe_lines") &&
+            s.includes("ON CONFLICT (property_id, recipe_no, line_no) DO UPDATE") &&
+            s.includes("IS DISTINCT FROM"),
+        ),
+      ).toBe(true);
+      expect(
+        executedSql.some(
+          (s) =>
+            s.includes("WITH incoming AS MATERIALIZED") &&
+            s.includes("DELETE FROM public.vhp_recipe_lines rl") &&
+            s.includes("rl.line_no <= i.max_line_no") &&
+            !s.includes("OR EXISTS"),
+        ),
+      ).toBe(true);
+    } finally {
+      if (prevAuto === undefined) delete process.env.VHP_POS_AUTO_POST_OUT;
+      else process.env.VHP_POS_AUTO_POST_OUT = prevAuto;
+    }
+  });
+
+  it("postVhpTransfersToDailyInventory melaporkan inventoryTransfersMutated=true saat vhp_transfer_staging tgl 1-8 berubah dan false saat identik", async () => {
+    const runStagingCase = async (stagingRowsAffected: number) => {
+      const queryRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("information_schema.columns")) {
+          return [
+            {
+              tr_col_count: 2,
+              has_hash_idx: "idx_sheet_stock_transfers_vhp_hash",
+              has_items: "sheet_hk_items",
+              has_months: "sheet_hk_months",
+              has_recalc_fn: "recalc_web_stock_month",
+              has_audit_fn: "_append_sheet_audit_log",
+              has_deleted_tbl: "sheet_hk_deleted_items",
+              has_master_tbl: "vhp_master_items",
+              has_staging_tbl: "vhp_transfer_staging",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_master_items")) {
+          return [{ item_code: "3304084", item_name: "Gas LPG 50 Kg", unit: "Tabung", content: "1" }];
+        }
+        if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+          return [{ version: 2 }];
+        }
+        return [];
+      };
+      const executeRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("INSERT INTO public.vhp_transfer_staging")) {
+          return stagingRowsAffected;
+        }
+        return 0;
+      };
+      const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+      const client = {
+        ...tx,
+        $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+      } as unknown as PrismaClient;
+
+      const payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-12-01",
+        period_end: "2026-12-05",
+        business_date: "2026-12-10",
+        fetched_at: "2026-12-10T02:00:00Z",
+        streams: {
+          inventory_transfers: {
+            date_from: "2026-12-01",
+            date_to: "2026-12-05",
+            full_period_covered: true,
+            items: [
+              {
+                transfer_date: "2026-12-03",
+                from_store_no: "01",
+                to_store_no: "03",
+                item_code: "3304084",
+                qty: 2,
+                unit_price: 850_000,
+                doc_no: "TR-003",
+              },
+            ],
+          },
+        },
+      });
+      return ingestVhpCloudPayload(payload, PROP_ID, client);
+    };
+
+    const changedRes = await runStagingCase(1);
+    expect(changedRes.ok).toBe(true);
+    if (!changedRes.ok) return;
+    // Hari 1-8 hanya masuk staging (tidak menimpa sheet_stock_transfers), tetapi cache /data-sheets lonceng tetap wajib segar!
+    expect(changedRes.dailyInventoryPosted).toBe(0);
+    expect(changedRes.inventoryTransfersMutated).toBe(true);
+
+    const unchangedRes = await runStagingCase(0);
+    expect(unchangedRes.ok).toBe(true);
+    if (!unchangedRes.ok) return;
+    expect(unchangedRes.dailyInventoryPosted).toBe(0);
+    expect(unchangedRes.inventoryTransfersMutated).toBe(false);
+  });
+
+  it("recalculateOpenMonthsAfterCatalogUpdateTx tidak melewatkan bulan terbuka saat masih ada baris out_vhp tertunda meski pos_audit_hash cocok", async () => {
+    const prevAuto = process.env.VHP_POS_AUTO_POST_OUT;
+    process.env.VHP_POS_AUTO_POST_OUT = "1";
+    try {
+      const catalogs: VhpRecipeCatalogs = {
+        masterItemsByCode: new Map([
+          [
+            "1100013",
+            {
+              itemCode: "1100013",
+              itemName: "Tepung Pizza",
+              mainGroupNo: 1,
+              subgroupNo: 11,
+              unit: "Kg",
+              content: 1000,
+              vkPreis: 30000,
+              ekAktuell: 30000,
+            },
+          ],
+        ]),
+        posArticlesByKey: new Map([
+          [
+            "4:1430",
+            {
+              deptNo: 4,
+              deptName: "Sunset Grill",
+              artNo: 1430,
+              itemName: "BBQ Chicken Pizza",
+              subgroupNo: 35,
+              subgroupName: "PIZZA",
+              mainGroupNo: 1,
+              unitPrice: 80000,
+              artType: 0,
+              recipeNo: 103072,
+              stockArtNo: 0,
+              vhpStoreNo: null,
+              isOpenItem: false,
+              isActive: true,
+            },
+          ],
+        ]),
+        recipesByNo: new Map([
+          [
+            103072,
+            {
+              recipeNo: 103072,
+              recipeName: "BBQ CHICKEN PIZZA",
+              categoryNo: 103,
+              portion: 1,
+              rawPortion: 1,
+              batchCostVhp: 6000,
+              unitCostVhp: 6000,
+            },
+          ],
+        ]),
+        recipeLinesByNo: new Map([
+          [
+            103072,
+            [{ recipeNo: 103072, componentCode: "1100013", qty: 100, isSubrecipe: false, lostPct: 0 }],
+          ],
+        ]),
+        deptNameByNo: new Map([[4, "Sunset Grill"]]),
+        costBasis: "vk_preis",
+      };
+      const expectedRebuilt = recomputePosAuditAndConsumptionFromStoredAudit(
+        [
+          {
+            saleDate: "2026-12-09",
+            deptNo: 4,
+            outletName: "Sunset Grill",
+            artNo: 1430,
+            itemName: "BBQ Chicken Pizza",
+            qtySold: 1,
+            qtyCancelled: 0,
+            salesAmount: 80000,
+            isComplimentaryOrZero: false,
+          },
+        ],
+        catalogs,
+      );
+      const matchingHash = computePosAuditAndConsumptionHash(expectedRebuilt, true);
+
+      const executedSql: string[] = [];
+      const queryRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'pos-recipes'")) {
+          return [{ prev_hash: "older-recipes-hash", prev_param_1024: "0" }];
+        }
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'pos-journal'") && !sql.includes("FOR UPDATE")) {
+          return [
+            {
+              prev_hash: matchingHash,
+              prev_from: "2026-12-09",
+              prev_to: "2026-12-09",
+              prev_bf_hash: null,
+              prev_bf_from: null,
+              prev_bf_to: null,
+            },
+          ];
+        }
+        if (sql.includes("to_regclass('public.vhp_inventory_audit_alerts')") && !sql.includes("has_sync")) {
+          return [{ has_alerts: "vhp_inventory_audit_alerts" }];
+        }
+        if (sql.includes("FROM public.vhp_pos_daily_consumption c") && sql.includes("INNER JOIN public.sheet_hk_months")) {
+          // Masih ada baris konsumsi bulan terbuka yang belum terposting!
+          return [{ period_month: "2026-12-01" }];
+        }
+        if (sql.includes("to_regclass('public.vhp_pos_articles')") && !sql.includes("vhp_pos_daily_sales_audit")) {
+          return [{ has_art: "vhp_pos_articles", has_rez: "vhp_recipes", has_lin: "vhp_recipe_lines", has_master: "vhp_master_items" }];
+        }
+        if (sql.includes("to_regclass('public.vhp_pos_daily_sales_audit')")) {
+          return [
+            {
+              has_audit: "vhp_pos_daily_sales_audit",
+              has_cons: "vhp_pos_daily_consumption",
+              has_art: "vhp_pos_articles",
+              has_rez: "vhp_recipes",
+              has_lin: "vhp_recipe_lines",
+              has_master: "vhp_master_items",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_master_items")) {
+          return [
+            {
+              item_code: "1100013",
+              item_name: "Tepung Pizza",
+              main_group_no: 1,
+              subgroup_no: 11,
+              unit: "Kg",
+              content: "1000",
+              vk_preis: "30000",
+              ek_aktuell: "30000",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_pos_articles")) {
+          return [
+            {
+              dept_no: 4,
+              dept_name: "Sunset Grill",
+              art_no: 1430,
+              item_name: "BBQ Chicken Pizza",
+              subgroup_no: 35,
+              subgroup_name: "PIZZA",
+              main_group_no: 1,
+              unit_price: "80000",
+              art_type: 0,
+              recipe_no: 103072,
+              stock_art_no: 0,
+              vhp_store_no: null,
+              is_open_item: false,
+              is_active: true,
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_recipes")) {
+          return [
+            {
+              recipe_no: 103072,
+              recipe_name: "BBQ CHICKEN PIZZA",
+              category_no: 103,
+              portion: 1,
+              raw_portion: 1,
+              batch_cost_vhp: "6000",
+              unit_cost_vhp: "6000",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_recipe_lines")) {
+          return [{ recipe_no: 103072, component_code: "1100013", qty: "100", is_subrecipe: false, lost_pct: "0" }];
+        }
+        if (sql.includes("GROUP BY date_trunc('month', sale_date)")) {
+          return [{ period_month: "2026-12-01", min_date: "2026-12-09", max_date: "2026-12-09" }];
+        }
+        if (sql.includes("FROM public.vhp_pos_daily_sales_audit") && sql.includes("ORDER BY sale_date ASC")) {
+          return [
+            {
+              sale_date: "2026-12-09",
+              dept_no: 4,
+              outlet_name: "Sunset Grill",
+              art_no: 1430,
+              item_name: "BBQ Chicken Pizza",
+              qty_sold: "1",
+              qty_cancelled: "0",
+              sales_amount: "80000",
+              is_complimentary_or_zero: false,
+            },
+          ];
+        }
+        if (sql.includes("SELECT count(*)::int AS cnt") && sql.includes("vhp_pos_daily_consumption")) {
+          return [{ cnt: expectedRebuilt.consumptionRows.length }];
+        }
+        if (sql.includes("FROM public.sheet_hk_months") && sql.includes("SELECT input_mode")) {
+          return [{ input_mode: "web" }];
+        }
+        if (sql.includes("FROM public.sheet_hk_items") && sql.includes("SELECT item_code")) {
+          return [{ item_code: "1100013" }];
+        }
+        if (sql.includes("INSERT INTO public.sheet_hk_movements")) {
+          return [{ id: "11111111-1111-4111-8111-111111111111", vhp_source_hash: expectedRebuilt.consumptionRows[0]!.sourceHash }];
+        }
+        return [];
+      };
+      const executeRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        executedSql.push(sql);
+        return sql.includes("INSERT INTO public.vhp_recipes") ? 1 : 0;
+      };
+      const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+      const client = {
+        ...tx,
+        $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+      } as unknown as PrismaClient;
+
+      const payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-12-01",
+        period_end: "2026-12-09",
+        business_date: "2026-12-10",
+        fetched_at: "2026-12-10T02:05:00Z",
+        streams: {
+          pos_recipes: {
+            cost_basis_param_1024: 0,
+            departments: [{ dept_no: 4, name: "Sunset Grill" }],
+            pos_subgroups: [{ dept_no: 4, subgroup_no: 35, name: "PIZZA" }],
+            pos_articles: [
+              {
+                dept_no: 4,
+                art_no: 1430,
+                name: "BBQ Chicken Pizza",
+                subgroup_no: 35,
+                main_group_no: 1,
+                unit_price: 80_000,
+                art_type: 0,
+                recipe_no: 103072,
+                stock_art_no: 0,
+                store_no: null,
+                is_open_item: false,
+                is_active: true,
+              },
+            ],
+            recipes: [
+              {
+                recipe_no: 103072,
+                name: "BBQ CHICKEN PIZZA",
+                category_no: 103,
+                portion: 1,
+                raw_portion: 1,
+                batch_cost_vhp: 6000,
+                unit_cost_vhp: 6000,
+                created_date: null,
+                modified_date: null,
+              },
+            ],
+            recipe_lines: [[103072, "1100013", 100, false, 0]],
+          },
+        },
+      });
+
+      const res = await ingestVhpCloudPayload(payload, PROP_ID, client);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.posAuditMutated).toBe(true);
+      expect(executedSql.some((s) => s.includes("SELECT public.recalc_web_stock_month"))).toBe(true);
+    } finally {
+      if (prevAuto === undefined) delete process.env.VHP_POS_AUTO_POST_OUT;
+      else process.env.VHP_POS_AUTO_POST_OUT = prevAuto;
+    }
+  });
+
+  it("persistPosAuditAndConsumptionTx tetap memanggil recalc_web_stock_month saat missing sheet_hk_items disisipkan walau movement sudah tertaut identik, serta menghindari ping-pong status bulan readonly", async () => {
+    const sampleRow = {
+      saleDate: "2026-12-09",
+      periodMonth: "2026-12-01",
+      deptNo: 4,
+      outletName: "Sunset Grill",
+      targetStore: "sg_food" as const,
+      itemCode: "1100013",
+      itemName: "Tepung Pizza",
+      unit: "Kg",
+      contentSnapshot: 1000,
+      qtyConsumed: 0.1,
+      unitCostSnapshot: 30_000,
+      totalCogs: 3_000,
+      menuBreakdown: [{ artNo: 1430, itemName: "BBQ Chicken Pizza", recipeNo: 103072, qtySold: 1, qtyConsumed: 0.1, cogs: 3_000 }],
+      sourceHash: "hash-linked-1100013",
+    };
+
+    // 1. Movement sudah ada & tertaut (posted_status='posted'), tetapi sheet_hk_items kehilangan item_code -> INSERT item baru wajib tetap memicu recalc!
+    const execSql1: string[] = [];
+    const tx1 = {
+      $queryRaw: async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("FROM public.vhp_pos_daily_consumption") && sql.includes("posted_movement_id IS NOT NULL")) {
+          return [
+            {
+              source_hash: sampleRow.sourceHash,
+              posted_movement_id: "22222222-2222-4222-8222-222222222222",
+              posted_status: "posted",
+              target_store: "sg_food",
+              period_month: "2026-12-01",
+              item_code: "1100013",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.sheet_hk_months") && sql.includes("SELECT input_mode")) {
+          return [{ input_mode: "web" }];
+        }
+        if (sql.includes("FROM public.sheet_hk_items") && sql.includes("SELECT item_code")) {
+          return []; // Item hilang di sheet_hk_items!
+        }
+        if (sql.includes("max(row_no)")) {
+          return [{ max_row_no: 5 }];
+        }
+        if (sql.includes("INSERT INTO public.sheet_hk_movements")) {
+          return []; // Movement identik 100% -> 0 baris RETURNING
+        }
+        return [];
+      },
+      $executeRaw: async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        execSql1.push(sql);
+        if (sql.includes("INSERT INTO public.sheet_hk_items")) {
+          return 1; // 1 item baru disisipkan
+        }
+        return 0;
+      },
+    } as unknown as PrismaClient;
+
+    const r1 = await persistPosAuditAndConsumptionTx(tx1, {
+      propertyId: PROP_ID,
+      dateFrom: "2026-12-09",
+      dateTo: "2026-12-09",
+      built: { auditRows: [], consumptionRows: [sampleRow] },
+      autoPostOut: true,
+      todayIso: "2026-12-10",
+      actorLabel: "system:test",
+    });
+    expect(r1.outPostedCount).toBe(0);
+    expect(execSql1.some((s) => s.includes("INSERT INTO public.sheet_hk_items"))).toBe(true);
+    expect(execSql1.some((s) => s.includes("SELECT public.recalc_web_stock_month"))).toBe(true);
+
+    // 2. Bulan baca-saja (input_mode='sheet'): INSERT vhp_pos_daily_consumption langsung menyertakan 'skipped_month_readonly' tanpa ping-pong ke 'preview'.
+    const capturedConsValues: unknown[] = [];
+    const tx2 = {
+      $queryRaw: async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("FROM public.sheet_hk_months") && sql.includes("SELECT input_mode")) {
+          return [{ input_mode: "sheet" }];
+        }
+        return [];
+      },
+      $executeRaw: async (...args: unknown[]) => {
+        const { sql, values } = extractSql(args);
+        if (sql.includes("INSERT INTO public.vhp_pos_daily_consumption")) {
+          capturedConsValues.push(values);
+        }
+        return 0;
+      },
+    } as unknown as PrismaClient;
+
+    await persistPosAuditAndConsumptionTx(tx2, {
+      propertyId: PROP_ID,
+      dateFrom: "2026-12-09",
+      dateTo: "2026-12-09",
+      built: { auditRows: [], consumptionRows: [sampleRow] },
+      autoPostOut: true,
+      todayIso: "2026-12-10",
+      actorLabel: "system:test",
+    });
+    const serializedVals = JSON.stringify(capturedConsValues);
+    expect(serializedVals).toContain("skipped_month_readonly");
+    expect(serializedVals).not.toContain('"preview"');
+  });
+
+  it("report-archive split POST menyimpan metadata tanggal per-bagian (daily vs gl_master) secara terpisah untuk self-healing smart_pulse", async () => {
+    const savedSummaries: Record<string, unknown>[] = [];
+    const syncState = {
+      version: 1,
+      status: "ok",
+      business_date: "2026-12-16",
+      period_start: "2026-12-01",
+      period_end: "2026-12-15",
+      content_hash: "old-ra-hash",
+      summary: {
+        private_archive_only: true,
+        business_date: "2026-12-16",
+        daily_hash: "old-daily",
+        gl_master_hash: "old-gl",
+        daily_synced_period_end: "2026-12-15",
+        daily_synced_business_date: "2026-12-16",
+        gl_master_synced_period_end: "2026-12-15",
+        gl_master_synced_business_date: "2026-12-16",
+      } as Record<string, unknown>,
+      error: null,
+    };
+
+    const queryRaw = async (...args: unknown[]) => {
+      const { sql, values } = extractSql(args);
+      if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'report-archive'")) {
+        return [syncState];
+      }
+      if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("FOR UPDATE")) {
+        return [syncState];
+      }
+      if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+        const summaryArg = values.find((v) => typeof v === "string" && v.includes("private_archive_only"));
+        if (typeof summaryArg === "string") {
+          savedSummaries.push(JSON.parse(summaryArg) as Record<string, unknown>);
+        }
+        return [{ version: 2 }];
+      }
+      return [];
+    };
+    const tx = { $queryRaw: queryRaw, $executeRaw: async () => 0, $executeRawUnsafe: async () => 0 };
+    const client = {
+      ...tx,
+      $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+    } as unknown as PrismaClient;
+
+    // Kirim POST daily saja (simulasi POST gl_master gagal sesudahnya).
+    const dailyOnlyPayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-14",
+      period_end: "2026-12-16",
+      business_date: "2026-12-17",
+      fetched_at: "2026-12-17T02:00:00Z",
+      streams: {
+        report_archive: {
+          private_archive_only: true,
+          business_date: "2026-12-17",
+          accounting_close_date: "2026-11-30",
+          date_from: "2026-12-14",
+          date_to: "2026-12-16",
+          daily_archives: [
+            { report_date: "2026-12-16", nitehist_reports: {}, out_of_order: [], resplan_rows: [] },
+          ],
+          gl_bs_accounts: [],
+          gl_bs_movements: [],
+          gl_vouchers: [],
+          master_snapshot: null,
+        },
+      },
+    });
+
+    const res = await ingestVhpCloudPayload(dailyOnlyPayload, PROP_ID, client);
+    expect(res.ok).toBe(true);
+    expect(savedSummaries.length).toBeGreaterThanOrEqual(1);
+    const raSummary = savedSummaries[0]!;
+    // daily maju ke 2026-12-16 / 2026-12-17, sedangkan gl_master tetap tertahan di 2026-12-15 / 2026-12-16 agar worker tahu gl_master belum selesai!
+    expect(raSummary.daily_synced_period_end).toBe("2026-12-16");
+    expect(raSummary.daily_synced_business_date).toBe("2026-12-17");
+    expect(raSummary.gl_master_synced_period_end).toBe("2026-12-15");
+    expect(raSummary.gl_master_synced_business_date).toBe("2026-12-16");
   });
 });
