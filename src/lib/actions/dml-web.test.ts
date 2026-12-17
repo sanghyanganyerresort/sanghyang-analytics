@@ -181,7 +181,7 @@ describe("dml-web server actions", () => {
       changeNote: "Ubah jumlah",
     });
     expect(awiEdit.ok).toBe(false);
-    if (!awiEdit.ok) expect(awiEdit.error).toMatch(/Trian, Demon, dan Farras/i);
+    if (!awiEdit.ok) expect(awiEdit.error).toMatch(/Trian, Hera, Demon, dan Farras/i);
     expect((await deleteDmlWebLine("line-1", "Stok cukup")).ok).toBe(false);
     expect((await deleteDmlWebSheet("03-12-26", "Batal")).ok).toBe(false);
   });

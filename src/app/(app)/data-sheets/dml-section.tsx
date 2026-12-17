@@ -22,7 +22,9 @@ import {
   computeDmlVhpWindow,
   DML_GOOGLE_SHEET_MIN_DATE,
   dmlMatchStatusLabel,
+  isDmlOnlinePurchaseChannel,
   reconcileDmlWithVhpPurchases,
+  type DmlLateTrackedPurchase,
   type DmlOutsidePurchaseItem,
   type DmlReconciledItem,
   type DmlVhpMatchStatus,
@@ -31,7 +33,7 @@ import {
 import type { DmlLineRow, DmlSheetSummary } from "@/lib/sheets/queries";
 
 type ActiveDmlView = "reconcile" | "outside" | "outlets";
-type StatusFilter = "all" | DmlVhpMatchStatus;
+type StatusFilter = "all" | DmlVhpMatchStatus | "late_tracked";
 type OutletDetailStatusFilter = "all" | "purchased" | "unpurchased";
 
 interface OutletDetailItemRow {
@@ -43,6 +45,7 @@ interface OutletDetailItemRow {
   outletTotal: number | null;
   channel: string | null;
   note: string | null;
+  isOnline: boolean;
   totalDmlQty: number | null;
   sharedOutletCount: number;
   vhpQty: number;
@@ -53,6 +56,7 @@ interface OutletDetailItemRow {
   vhpSuppliers: string[];
   status: DmlVhpMatchStatus;
   unitMismatch: boolean;
+  lateTracked: DmlLateTrackedPurchase | null;
 }
 
 const PILL = "min-h-10 rounded-lg px-3.5 py-2 text-sm font-bold transition";
@@ -64,7 +68,7 @@ function fmtQty(n: number | null | undefined): string {
   return n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
 }
 
-function statusOrderRank(status: DmlVhpMatchStatus): number {
+function itemStatusRank(status: DmlVhpMatchStatus, lateTracked: DmlLateTrackedPurchase | null): number {
   switch (status) {
     case "matched_less":
       return 1;
@@ -73,11 +77,14 @@ function statusOrderRank(status: DmlVhpMatchStatus): number {
     case "matched_exact":
       return 3;
     case "unpurchased":
-      return 4;
+      return lateTracked ? 4 : 5;
   }
 }
 
-function statusBadgeClass(status: DmlVhpMatchStatus): string {
+function statusBadgeClass(status: DmlVhpMatchStatus, lateTracked?: DmlLateTrackedPurchase | null): string {
+  if (status === "unpurchased" && lateTracked) {
+    return "bg-indigo-100 text-indigo-900";
+  }
   switch (status) {
     case "matched_exact":
       return "bg-emerald-100 text-emerald-900";
@@ -88,6 +95,13 @@ function statusBadgeClass(status: DmlVhpMatchStatus): string {
     case "unpurchased":
       return "bg-slate-100 text-slate-700";
   }
+}
+
+function statusBadgeText(status: DmlVhpMatchStatus, lateTracked?: DmlLateTrackedPurchase | null): string {
+  if (status === "unpurchased" && lateTracked) {
+    return `Masuk Susulan · ${formatDateID(lateTracked.firstDate).slice(0, 5)}`;
+  }
+  return dmlMatchStatusLabel(status);
 }
 
 /**
@@ -117,7 +131,14 @@ export function DmlSection({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [activeView, setActiveView] = useState<ActiveDmlView>("reconcile");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [statusFilterSelection, setStatusFilterSelection] = useState<{ sheet: string; status: StatusFilter }>({
+    sheet: "",
+    status: "all",
+  });
+  const [onlineOnlySelection, setOnlineOnlySelection] = useState<{ sheet: string; enabled: boolean }>({
+    sheet: "",
+    enabled: false,
+  });
   const [outletFilterSelection, setOutletFilterSelection] = useState<{ sheet: string; outlet: string }>({
     sheet: "",
     outlet: "ALL",
@@ -134,6 +155,17 @@ export function DmlSection({
 
   const effectiveToday = todayIso ?? todayISO();
   const currentSheetKey = selected?.sheet_name ?? "";
+  const statusFilter: StatusFilter =
+    statusFilterSelection.sheet === currentSheetKey ? statusFilterSelection.status : "all";
+  const setStatusFilter = (status: StatusFilter) =>
+    setStatusFilterSelection({ sheet: currentSheetKey, status });
+  const onlineOnly: boolean =
+    onlineOnlySelection.sheet === currentSheetKey ? onlineOnlySelection.enabled : false;
+  const toggleOnlineOnly = () =>
+    setOnlineOnlySelection((prev) => ({
+      sheet: currentSheetKey,
+      enabled: prev.sheet === currentSheetKey ? !prev.enabled : true,
+    }));
 
   const pickSheet = (name: string) =>
     startTransition(() => router.push(`/data-sheets?dml=${encodeURIComponent(name)}&tab=dml`, { scroll: false }));
@@ -151,6 +183,11 @@ export function DmlSection({
       dmlLines: lines,
       vhpPurchases: vhpPurchases?.rows ?? [],
       windowOverride: vhpWindow ?? undefined,
+      lateVhpPurchases: vhpPurchases?.lateRows ?? [],
+      lateWindowOverride:
+        vhpPurchases?.lateTrackingFrom && vhpPurchases?.lateTrackingTo
+          ? { dateFrom: vhpPurchases.lateTrackingFrom, dateTo: vhpPurchases.lateTrackingTo }
+          : undefined,
     });
   }, [selected, lines, vhpPurchases, vhpWindow]);
 
@@ -196,6 +233,7 @@ export function DmlSection({
         ...item.outletNames,
         ...item.dmlChannels,
         ...item.vhpSuppliers,
+        ...(item.lateTracked?.suppliers ?? []),
       ]
         .join(" ")
         .toLowerCase();
@@ -203,32 +241,48 @@ export function DmlSection({
     });
   }, [reconciliation, activeOutletFilter, queryTerms]);
 
+  const onlineItemCount = useMemo(
+    () => outletAndSearchItems.filter((item) => item.isOnline).length,
+    [outletAndSearchItems],
+  );
+
+  const channelScopedItems = useMemo(
+    () => (onlineOnly ? outletAndSearchItems.filter((item) => item.isOnline) : outletAndSearchItems),
+    [outletAndSearchItems, onlineOnly],
+  );
+
   const statusCounts = useMemo(() => {
     const counts = {
-      all: outletAndSearchItems.length,
+      all: channelScopedItems.length,
       matched_exact: 0,
       matched_less: 0,
       matched_more: 0,
       unpurchased: 0,
+      late_tracked: 0,
     };
-    for (const item of outletAndSearchItems) {
+    for (const item of channelScopedItems) {
       counts[item.status] += 1;
+      if (item.status === "unpurchased" && item.lateTracked) {
+        counts.late_tracked += 1;
+      }
     }
     return counts;
-  }, [outletAndSearchItems]);
+  }, [channelScopedItems]);
 
   const filteredReconcileItems = useMemo(() => {
     const scoped =
       statusFilter === "all"
-        ? outletAndSearchItems
-        : outletAndSearchItems.filter((item) => item.status === statusFilter);
+        ? channelScopedItems
+        : statusFilter === "late_tracked"
+          ? channelScopedItems.filter((item) => item.status === "unpurchased" && item.lateTracked !== null)
+          : channelScopedItems.filter((item) => item.status === statusFilter);
     return [...scoped].sort(
       (a, b) =>
-        statusOrderRank(a.status) - statusOrderRank(b.status) ||
+        itemStatusRank(a.status, a.lateTracked) - itemStatusRank(b.status, b.lateTracked) ||
         b.dmlTotal - a.dmlTotal ||
         a.itemName.localeCompare(b.itemName, "id"),
     );
-  }, [outletAndSearchItems, statusFilter]);
+  }, [channelScopedItems, statusFilter]);
 
   const outsideQueryTerms = useMemo(
     () =>
@@ -282,6 +336,7 @@ export function DmlSection({
           outletTotal: share.total,
           channel: share.channel,
           note: share.note,
+          isOnline: isDmlOnlinePurchaseChannel([share.channel]),
           totalDmlQty: item.dmlQty,
           sharedOutletCount: item.outlets.length,
           vhpQty: item.vhpQty,
@@ -292,6 +347,7 @@ export function DmlSection({
           vhpSuppliers: item.vhpSuppliers,
           status: item.status,
           unitMismatch: item.unitMismatch,
+          lateTracked: item.lateTracked,
         });
         map.set(share.outlet, list);
       }
@@ -299,7 +355,7 @@ export function DmlSection({
     for (const [outlet, list] of map.entries()) {
       list.sort(
         (a, b) =>
-          statusOrderRank(a.status) - statusOrderRank(b.status) ||
+          itemStatusRank(a.status, a.lateTracked) - itemStatusRank(b.status, b.lateTracked) ||
           (b.outletTotal ?? 0) - (a.outletTotal ?? 0) ||
           a.itemName.localeCompare(b.itemName, "id"),
       );
@@ -327,6 +383,11 @@ export function DmlSection({
                 ) : (
                   <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900">
                     Tanpa kode VHP
+                  </span>
+                )}
+                {r.isOnline && (
+                  <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-semibold text-sky-900">
+                    Online
                   </span>
                 )}
               </div>
@@ -421,7 +482,7 @@ export function DmlSection({
       {
         key: "vhpInfo",
         header: "Tanggal & Supplier VHP",
-        sort: (r) => r.vhpDates[0] ?? "",
+        sort: (r) => r.vhpDates[0] ?? r.lateTracked?.firstDate ?? "",
         render: (r) =>
           r.vhpDates.length > 0 ? (
             <div className="min-w-[160px] space-y-0.5">
@@ -432,6 +493,20 @@ export function DmlSection({
                 {r.vhpSuppliers.length > 0 ? r.vhpSuppliers.join(", ") : "-"}
               </div>
             </div>
+          ) : r.lateTracked ? (
+            <div className="min-w-[175px] space-y-0.5">
+              <div className="text-sm font-semibold tabular-nums text-indigo-900">
+                {`Masuk ${formatDateID(r.lateTracked.firstDate)}`}
+              </div>
+              <div className="text-xs text-slate-600">
+                {`${fmtQty(r.lateTracked.qty)}${r.lateTracked.unit ? ` ${r.lateTracked.unit}` : r.dmlUnit ? ` ${r.dmlUnit}` : ""}${r.lateTracked.suppliers.length > 0 ? ` · ${r.lateTracked.suppliers.join(", ")}` : ""}`}
+              </div>
+              {r.lateTracked.dates.length > 1 && (
+                <div className="text-[11px] text-slate-500">
+                  {`+${r.lateTracked.dates.length - 1} tgl susulan lain`}
+                </div>
+              )}
+            </div>
           ) : (
             <span className="text-sm text-slate-400">Belum ada transaksi</span>
           ),
@@ -439,12 +514,12 @@ export function DmlSection({
       {
         key: "status",
         header: "Status",
-        sort: (r) => statusOrderRank(r.status),
+        sort: (r) => itemStatusRank(r.status, r.lateTracked),
         render: (r) => (
           <span
-            className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(r.status)}`}
+            className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(r.status, r.lateTracked)}`}
           >
-            {dmlMatchStatusLabel(r.status)}
+            {statusBadgeText(r.status, r.lateTracked)}
           </span>
         ),
       },
@@ -534,11 +609,13 @@ export function DmlSection({
 
   async function handleCopyWa() {
     if (!selected || !reconciliation || !summary || !vhpWindow) return;
-    const outletScope = activeOutletFilter === "ALL" ? "Semua Outlet" : activeOutletFilter;
+    const isReconcileView = activeView === "reconcile";
+    const baseScope = isReconcileView && activeOutletFilter !== "ALL" ? activeOutletFilter : "Semua Outlet";
+    const outletScope = isReconcileView && onlineOnly ? `${baseScope} · Belanja Online` : baseScope;
     const linesOut: string[] = [
       `*Ringkasan DML ${formatDateID(selected.list_date)}* (${outletScope})`,
       `Periode VHP: ${rangeText(vhpWindow.dateFrom, vhpWindow.dateTo)}`,
-      `Sudah Dibeli: ${summary.purchasedItemCount}/${summary.dmlUniqueItemCount} barang | Belum Dibeli: ${summary.unpurchasedCount} barang | Di Luar DML: ${summary.outsideDmlCount} barang`,
+      `Sudah Dibeli: ${summary.purchasedItemCount}/${summary.dmlUniqueItemCount} barang | Belum Dibeli: ${summary.unpurchasedCount} barang${summary.lateTrackedCount > 0 ? ` (${summary.lateTrackedCount} masuk susulan)` : ""} | Di Luar DML: ${summary.outsideDmlCount} barang`,
     ];
     if (activeView === "outside") {
       linesOut.push(`\n*Di Luar DML (${filteredOutsideItems.length} barang)*`);
@@ -547,23 +624,44 @@ export function DmlSection({
           `${idx + 1}. ${it.artNo} - ${it.description}: ${fmtQty(it.vhpQty)}${it.unit ? ` ${it.unit}` : ""}${it.suppliers.length > 0 ? ` (${it.suppliers.join(", ")})` : ""}`,
         );
       });
+    } else if (activeView === "outlets") {
+      const targetItems = reconciliation.items.filter((it) => it.status === "unpurchased");
+      linesOut.push(`\n*Belum Dibeli di VHP (${targetItems.length} barang)*`);
+      if (targetItems.length === 0) {
+        linesOut.push("Semua barang pada lembar DML ini sudah tercatat.");
+      } else {
+        targetItems.forEach((it, idx) => {
+          const outletsTxt = it.outlets.map((o) => `${o.outlet} ${fmtQty(o.qtyReq)}`).join(", ");
+          const lateNote = it.lateTracked
+            ? ` [masuk susulan ${formatDateID(it.lateTracked.firstDate)}]`
+            : "";
+          linesOut.push(
+            `${idx + 1}. ${it.itemName} (${fmtQty(it.dmlQty)}${it.dmlUnit ? ` ${it.dmlUnit}` : ""}) - ${outletsTxt}${lateNote}`,
+          );
+        });
+      }
     } else {
       const targetItems =
         statusFilter === "all"
-          ? outletAndSearchItems.filter((it) => it.status === "unpurchased")
+          ? channelScopedItems.filter((it) => it.status === "unpurchased")
           : filteredReconcileItems;
       const listTitle =
         statusFilter === "all"
           ? `Belum Dibeli di VHP (${targetItems.length} barang)`
-          : `${dmlMatchStatusLabel(statusFilter)} (${targetItems.length} barang)`;
+          : statusFilter === "late_tracked"
+            ? `Masuk Susulan (${targetItems.length} barang)`
+            : `${dmlMatchStatusLabel(statusFilter)} (${targetItems.length} barang)`;
       linesOut.push(`\n*${listTitle}*`);
       if (targetItems.length === 0) {
         linesOut.push("Semua barang pada saringan ini sudah tercatat.");
       } else {
         targetItems.forEach((it, idx) => {
           const outletsTxt = it.outlets.map((o) => `${o.outlet} ${fmtQty(o.qtyReq)}`).join(", ");
+          const lateNote = it.lateTracked
+            ? ` [masuk susulan ${formatDateID(it.lateTracked.firstDate)}]`
+            : "";
           linesOut.push(
-            `${idx + 1}. ${it.itemName} (${fmtQty(it.dmlQty)}${it.dmlUnit ? ` ${it.dmlUnit}` : ""}) - ${outletsTxt}`,
+            `${idx + 1}. ${it.itemName} (${fmtQty(it.dmlQty)}${it.dmlUnit ? ` ${it.dmlUnit}` : ""}) - ${outletsTxt}${lateNote}`,
           );
         });
       }
@@ -734,6 +832,11 @@ export function DmlSection({
               <p className="mt-1 text-xs text-slate-600">
                 {`Estimasi DML: ${formatRp(Math.round(summary.unpurchasedEstimateTotal))}`}
               </p>
+              {summary.lateTrackedCount > 0 && (
+                <p className="mt-1 text-xs font-semibold text-indigo-800">
+                  {`Terlacak masuk susulan: ${summary.lateTrackedCount} barang`}
+                </p>
+              )}
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -816,17 +919,20 @@ export function DmlSection({
                   </div>
                 )}
 
-                {/* Saringan status, outlet, dan pencarian */}
+                {/* Saringan status, belanja online, outlet, dan pencarian */}
                 <div className="flex flex-wrap items-center gap-2.5">
                   <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
                     {(
                       [
-                        { id: "all", label: `Semua (${statusCounts.all})` },
-                        { id: "matched_exact", label: `Sesuai (${statusCounts.matched_exact})` },
-                        { id: "matched_less", label: `Sebagian (${statusCounts.matched_less})` },
-                        { id: "matched_more", label: `Melebihi (${statusCounts.matched_more})` },
-                        { id: "unpurchased", label: `Belum Dibeli (${statusCounts.unpurchased})` },
-                      ] as const
+                        { id: "all" as const, label: `Semua (${statusCounts.all})` },
+                        { id: "matched_exact" as const, label: `Sesuai (${statusCounts.matched_exact})` },
+                        { id: "matched_less" as const, label: `Sebagian (${statusCounts.matched_less})` },
+                        { id: "matched_more" as const, label: `Melebihi (${statusCounts.matched_more})` },
+                        { id: "unpurchased" as const, label: `Belum Dibeli (${statusCounts.unpurchased})` },
+                        ...(statusCounts.late_tracked > 0 || statusFilter === "late_tracked"
+                          ? [{ id: "late_tracked" as const, label: `Masuk Susulan (${statusCounts.late_tracked})` }]
+                          : []),
+                      ]
                     ).map((opt) => (
                       <button
                         key={opt.id}
@@ -843,6 +949,21 @@ export function DmlSection({
                       </button>
                     ))}
                   </div>
+
+                  {(onlineItemCount > 0 || onlineOnly) && (
+                    <button
+                      type="button"
+                      onClick={toggleOnlineOnly}
+                      aria-pressed={onlineOnly}
+                      className={`min-h-11 rounded-xl border px-3.5 text-xs font-bold transition sm:text-sm ${
+                        onlineOnly
+                          ? "border-sky-800 bg-sky-800 text-white shadow-sm"
+                          : "border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100"
+                      }`}
+                    >
+                      {`Belanja Online (${onlineItemCount})`}
+                    </button>
+                  )}
 
                   <select
                     value={activeOutletFilter}
@@ -1106,6 +1227,11 @@ export function DmlSection({
                                                     Tanpa kode VHP
                                                   </span>
                                                 )}
+                                                {it.isOnline && (
+                                                  <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-semibold text-sky-900">
+                                                    Online
+                                                  </span>
+                                                )}
                                               </div>
                                               {it.channel && (
                                                 <p className="text-xs text-slate-500">{`Beli di: ${it.channel}`}</p>
@@ -1161,15 +1287,24 @@ export function DmlSection({
                                                   {it.vhpSuppliers.length > 0 ? it.vhpSuppliers.join(", ") : "-"}
                                                 </div>
                                               </div>
+                                            ) : it.lateTracked ? (
+                                              <div className="min-w-[155px] space-y-0.5">
+                                                <div className="text-xs font-semibold tabular-nums text-indigo-900">
+                                                  {`Masuk ${formatDateID(it.lateTracked.firstDate)}`}
+                                                </div>
+                                                <div className="text-xs text-slate-600">
+                                                  {`${fmtQty(it.lateTracked.qty)}${it.lateTracked.unit ? ` ${it.lateTracked.unit}` : it.dmlUnit ? ` ${it.dmlUnit}` : ""}${it.lateTracked.suppliers.length > 0 ? ` · ${it.lateTracked.suppliers.join(", ")}` : ""}`}
+                                                </div>
+                                              </div>
                                             ) : (
                                               <span className="text-xs text-slate-400">Belum ada transaksi</span>
                                             )}
                                           </td>
                                           <td>
                                             <span
-                                              className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(it.status)}`}
+                                              className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(it.status, it.lateTracked)}`}
                                             >
-                                              {dmlMatchStatusLabel(it.status)}
+                                              {statusBadgeText(it.status, it.lateTracked)}
                                             </span>
                                           </td>
                                         </tr>

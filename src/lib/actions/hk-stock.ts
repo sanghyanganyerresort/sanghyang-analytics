@@ -42,7 +42,7 @@ export type HkStockActionResult =
 const CONFLICT_MESSAGE = "Data barang ini baru saja diubah di tempat lain. Muat ulang halaman, lalu simpan lagi.";
 const FORBIDDEN_STORE_MESSAGE = "Anda tidak memiliki izin untuk mengakses divisi stok ini.";
 const FORBIDDEN_EDIT_MESSAGE =
-  "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Awi, Trian, Demon, dan Farras.";
+  "Akses edit / hapus data tersimpan pada Data Sheets hanya diizinkan untuk akun Awi, Trian, Hera, Demon, dan Farras.";
 const READ_ONLY_FORBIDDEN_MESSAGE =
   "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.";
 

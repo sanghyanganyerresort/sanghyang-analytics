@@ -148,12 +148,14 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     }
   });
 
-  it("membuka akses edit Data Sheets (ikon pensil) khusus untuk awi, trian, demon, dan farras", () => {
+  it("membuka akses edit Data Sheets (ikon pensil) khusus untuk awi, trian, hera, demon, dan farras", () => {
     for (const editor of [
       "awi",
       "awi@sanghyang-analytics.local",
       "trian",
       "trian@sanghyang-analytics.local",
+      "hera",
+      "hera@sanghyang-analytics.local",
       "demon",
       "demon@gmail.com",
       "farras",
@@ -783,6 +785,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       demon: "developer",
       awi: "all_in",
       trian: "all_in",
+      hera: "all_in",
       fadil: "marketing",
       farhan: "engineering",
       devita: "engineering",
@@ -925,9 +928,44 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     expect(canAccessSettings("farras")).toBe(true);
     expect(canAccessSettings("demon")).toBe(true);
     expect(canAccessSettings("staf_baru")).toBe(true);
-    for (const id of ["awi", "trian", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
+    for (const id of ["awi", "trian", "hera", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
       expect(canAccessSettings(id), id).toBe(false);
     }
+  });
+
+  it("memberi akun Bu Hera (hera) hak akses all_in sama seperti Pak Trian dan Awi serta lihat semua MR", () => {
+    for (const id of ["hera", "  Hera ", "hera@sanghyang-analytics.local", "HERA@SANGHYANG-ANALYTICS.LOCAL"]) {
+      const caps = getUserCapabilities(id);
+      expect(caps, id).toEqual({
+        username: "hera",
+        isReadOnly: false,
+        isExecutivePnlDashboard: false,
+        dashboardOnly: false,
+        canMutate: true,
+        canAccessSettings: false,
+        canAccessRestrictedMarketing: true,
+        canViewForecast: false,
+        dataSheetsOnly: false,
+        canEditDataSheets: true,
+        allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
+        defaultHomePath: "/",
+        accessTier: "all_in",
+        canViewDashboard: true,
+        canViewDailyMonitor: true,
+        canAccessDailyInventory: true,
+        canRequestWo: true,
+      });
+      expect(canViewAllMaterialRequests(id), id).toBe(true);
+      expect(canViewAllWorkOrders(id), id).toBe(false);
+      expect(canExportMarkedVhpReport(id), id).toBe(false);
+      expect(canPullDataSheets(id, {}), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/engineering/mr"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/engineering/mr/baru"), id).toBe(true);
+      expect(isPathAllowedForUser(id, "/pengaturan"), id).toBe(true);
+    }
+    // Domain eksternal tidak boleh mewarisi hak all_in atau lihat semua MR milik hera
+    expect(canEditDataSheets("hera@gmail.com")).toBe(false);
+    expect(canViewAllMaterialRequests("hera@gmail.com")).toBe(false);
   });
 });
 

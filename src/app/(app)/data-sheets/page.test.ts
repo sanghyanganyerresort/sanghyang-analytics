@@ -787,14 +787,24 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     const visibleSheets = tabs13.props.dmlSheets as Array<{ sheet_name: string }>;
     expect(visibleSheets.map((s) => s.sheet_name)).toEqual(["20-12-26", "13-12-26"]);
     expect((tabs13.props.selectedDmlSheet as { sheet_name: string }).sheet_name).toBe("13-12-26");
-    expect(mockHkItems.getDmlVhpPurchasesForWindow).toHaveBeenCalledWith("prop-1", "2026-12-14", "2026-12-18");
+    expect(mockHkItems.getDmlVhpPurchasesForWindow).toHaveBeenCalledWith(
+      "prop-1",
+      "2026-12-14",
+      "2026-12-18",
+      "2027-01-12",
+    );
 
     // Bila query ?dml= menunjuk tab lama (< 13 Des) atau lembar web, otomatis jatuh ke lembar Google Sheet terbaru (20-12-26 -> VHP 21-25 Des).
     mockHkItems.getDmlVhpPurchasesForWindow.mockClear();
     const treeFallback = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "dml", dml: "06-12-26" }) });
     const [tabsFallback] = findElements(treeFallback, (el) => el.type === SheetsDashboardTabs);
     expect((tabsFallback.props.selectedDmlSheet as { sheet_name: string }).sheet_name).toBe("20-12-26");
-    expect(mockHkItems.getDmlVhpPurchasesForWindow).toHaveBeenCalledWith("prop-1", "2026-12-21", "2026-12-25");
+    expect(mockHkItems.getDmlVhpPurchasesForWindow).toHaveBeenCalledWith(
+      "prop-1",
+      "2026-12-21",
+      "2026-12-25",
+      "2027-01-19",
+    );
   });
 
   it("tidak menampilkan kartu peringatan Google Sheet untuk bagian stok yang tarikannya sudah dihentikan", async () => {

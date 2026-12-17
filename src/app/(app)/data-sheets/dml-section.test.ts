@@ -364,4 +364,145 @@ describe("DmlSection (Google Sheet mulai 13/12/2026 + Pencocokan VHP H+1 s.d. H+
     (dec20Btn?.props.onClick as () => void)();
     expect(stateRuntime.pushedUrls).toEqual(["/data-sheets?dml=20-12-26&tab=dml"]);
   });
+
+  it("menampilkan saringan Belanja Online dan pelacak Masuk Susulan lengkap dengan tanggal input VHP di tab Cocokkan dan Ringkasan per Outlet", () => {
+    const linesWithOnline: DmlLineRow[] = [
+      ...LINES_DEC13,
+      {
+        id: "l6",
+        row_no: 6,
+        outlet: "MAIN STORE",
+        item_code: "3302199",
+        item_name: "Sabun Cuci Piring Online 5L",
+        unit: "Jrg",
+        price: 75000,
+        soh: 0,
+        qty_req: 4,
+        total: 300000,
+        purchase_channel: "Online",
+        note: "Beli marketplace",
+      },
+    ];
+    const vhpWithLate: DmlVhpWindowData = {
+      ...VHP_DEC14_18,
+      lateTrackingFrom: "2026-12-19",
+      lateTrackingTo: "2027-01-12",
+      lateRows: [
+        {
+          receive_date: "2026-12-22",
+          art_no: "3302199",
+          description: "Sabun Cuci Piring Online 5L",
+          unit: "Jrg",
+          qty: 4,
+          amount: 300000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+      ],
+    };
+
+    const tree = renderSection({
+      lines: linesWithOnline,
+      vhpPurchases: vhpWithLate,
+      todayIso: "2026-12-23",
+    });
+    const text = textOf(tree);
+    expect(text).toContain("Terlacak masuk susulan: 1 barang");
+    expect(text).toContain("Masuk Susulan (1)");
+    expect(text).toContain("Belanja Online (1)");
+    expect(text).toContain("Masuk Susulan · 22/12");
+    expect(text).toContain("22/12/2026");
+    expect(text).toContain("CC CORPORATE");
+
+    // Klik tombol saring Belanja Online -> hanya menampilkan Sabun Cuci Piring Online 5L
+    const onlineBtn = findElement(
+      tree,
+      (el) => el.type === "button" && textOf(el).includes("Belanja Online (1)"),
+    );
+    expect(onlineBtn).not.toBeNull();
+    (onlineBtn?.props.onClick as () => void)();
+
+    const treeOnline = renderSection({
+      lines: linesWithOnline,
+      vhpPurchases: vhpWithLate,
+      todayIso: "2026-12-23",
+    });
+    const onlineText = textOf(treeOnline);
+    expect(onlineText).toContain("Sabun Cuci Piring Online 5L");
+    expect(onlineText).not.toContain("Bawang Putih");
+    expect(onlineText).not.toContain("Minyak Goreng 18L");
+
+    // Matikan Belanja Online lalu pilih saringan status Masuk Susulan -> tetap hanya tampil barang susulan
+    const onlineBtnOff = findElement(
+      treeOnline,
+      (el) => el.type === "button" && textOf(el).includes("Belanja Online (1)"),
+    );
+    (onlineBtnOff?.props.onClick as () => void)();
+    const treeReset = renderSection({
+      lines: linesWithOnline,
+      vhpPurchases: vhpWithLate,
+      todayIso: "2026-12-23",
+    });
+    const lateBtn = findElement(
+      treeReset,
+      (el) => el.type === "button" && textOf(el).includes("Masuk Susulan (1)"),
+    );
+    expect(lateBtn).not.toBeNull();
+    (lateBtn?.props.onClick as () => void)();
+
+    const treeLate = renderSection({
+      lines: linesWithOnline,
+      vhpPurchases: vhpWithLate,
+      todayIso: "2026-12-23",
+    });
+    const lateText = textOf(treeLate);
+    expect(lateText).toContain("Sabun Cuci Piring Online 5L");
+    expect(lateText).toContain("Masuk Susulan · 22/12");
+    expect(lateText).not.toContain("Minyak Goreng 18L");
+
+    // Pindah ke Ringkasan per Outlet -> klik MAIN STORE -> barang susulan tampil dengan tanggal 22/12/2026
+    const outletsBtn = findElement(
+      treeLate,
+      (el) => el.type === "button" && textOf(el).includes("Ringkasan per Outlet"),
+    );
+    (outletsBtn?.props.onClick as () => void)();
+    const treeOutlets = renderSection({
+      lines: linesWithOnline,
+      vhpPurchases: vhpWithLate,
+      todayIso: "2026-12-23",
+    });
+    const mainStoreBtn = findElement(
+      treeOutlets,
+      (el) => el.type === "button" && textOf(el).includes("MAIN STORE") && textOf(el).includes("Lihat barang"),
+    );
+    (mainStoreBtn?.props.onClick as () => void)();
+    const treeMainStore = renderSection({
+      lines: linesWithOnline,
+      vhpPurchases: vhpWithLate,
+      todayIso: "2026-12-23",
+    });
+    const mainStoreText = textOf(treeMainStore);
+    expect(mainStoreText).toContain("Sabun Cuci Piring Online 5L");
+    expect(mainStoreText).toContain("Masuk Susulan · 22/12");
+    expect(mainStoreText).toContain("22/12/2026");
+    expect(mainStoreText).toContain("CC CORPORATE");
+
+    // Berpindah ke lembar tanggal baru (20-12-26) otomatis mereset saringan statusFilter & onlineOnly
+    const treeNewSheet = renderSection({
+      selected: SHEET_DEC20,
+      lines: LINES_DEC13,
+      vhpPurchases: {
+        ...VHP_DEC14_18,
+        dateFrom: "2026-12-21",
+        dateTo: "2026-12-25",
+        rows: [],
+        lateRows: [],
+      },
+      todayIso: "2026-12-23",
+    });
+    const newSheetText = textOf(treeNewSheet);
+    expect(newSheetText).toContain("DML · 20/12/2026");
+    expect(newSheetText).not.toContain("Masuk Susulan (0)");
+  });
 });

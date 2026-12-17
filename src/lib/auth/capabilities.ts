@@ -112,6 +112,7 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["demon", { tier: "developer" }],
   ["awi", { tier: "all_in" }],
   ["trian", { tier: "all_in" }],
+  ["hera", { tier: "all_in" }],
   ["fadil", { tier: "marketing" }],
   ["farhan", { tier: "engineering", stores: ["eng"] }],
   ["devita", { tier: "engineering", stores: ["hk", "laundry", "eng"] }],

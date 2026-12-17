@@ -28,7 +28,12 @@ import {
   type StoreWebMeta,
   type SyncState,
 } from "@/lib/sheets/queries";
-import { computeDmlVhpWindow, filterActiveGoogleSheetDml } from "@/lib/sheets/dml-vhp-compare";
+import {
+  computeDmlLateTrackingWindow,
+  computeDmlVhpWindow,
+  filterActiveGoogleSheetDml,
+  filterLateVhpRowsForDmlLines,
+} from "@/lib/sheets/dml-vhp-compare";
 import { isOutletStore, SHEET_SOURCES, type StockStore } from "@/lib/sheets/source";
 import { sheetPullSources } from "@/lib/sheets/sync";
 import { MAIN_STORE_PARTS, mainStorePart } from "@/lib/sheets/main-store-parts";
@@ -381,12 +386,20 @@ export default async function DataSheetsPage({
     const dmlSheets = filterActiveGoogleSheetDml(dmlSheetsAll, dmlWebMetaAll.sheetModes);
     const selected = allowDml ? (dmlSheets.find((s) => s.sheet_name === params.dml) ?? dmlSheets[0]) : undefined;
     const vhpWindow = selected ? computeDmlVhpWindow(selected.list_date) : null;
-    const [lines, dmlVhpPurchases] = await Promise.all([
+    const lateWindow = selected ? computeDmlLateTrackingWindow(selected.list_date) : null;
+    const [lines, rawDmlVhpPurchases] = await Promise.all([
       allowDml && selected ? getDmlLines(propertyId, selected.sheet_name) : Promise.resolve([]),
       allowDml && vhpWindow
-        ? getDmlVhpPurchasesForWindow(propertyId, vhpWindow.dateFrom, vhpWindow.dateTo)
+        ? getDmlVhpPurchasesForWindow(propertyId, vhpWindow.dateFrom, vhpWindow.dateTo, lateWindow?.dateTo)
         : Promise.resolve(null),
     ]);
+    // Pangkas baris susulan di sisi server agar payload RSC hanya membawa barang yang muncul di lembar DML aktif.
+    const dmlVhpPurchases = rawDmlVhpPurchases
+      ? {
+          ...rawDmlVhpPurchases,
+          lateRows: filterLateVhpRowsForDmlLines(lines, rawDmlVhpPurchases.lateRows ?? []),
+        }
+      : null;
     data = {
       states,
       dmlSheets,

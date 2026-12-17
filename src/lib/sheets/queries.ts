@@ -4,8 +4,10 @@ import { withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
 import {
+  isValidIsoDateString,
   mergeVhpPurchaseSources,
   normalizeDmlArticleCode,
+  shiftIsoDate,
   type ClosedVhpPurchaseInput,
   type DmlVhpWindowData,
   type LiveVhpReceivingInput,
@@ -1038,10 +1040,21 @@ function isMissingVhpOptionalTable(err: { code?: string | null; message?: string
  * 3. Status sinkron terakhir stream `receiving` pada `vhp_cloud_sync_state`.
  */
 export const getDmlVhpPurchasesForWindow = cache(
-  async (propertyId: string, dateFrom: string, dateTo: string): Promise<DmlVhpWindowData> =>
-    withPropertySupabaseCache({
+  async (
+    propertyId: string,
+    dateFrom: string,
+    dateTo: string,
+    lateDateTo?: string | null,
+  ): Promise<DmlVhpWindowData> => {
+    if (!isValidIsoDateString(dateFrom) || !isValidIsoDateString(dateTo) || dateFrom > dateTo) {
+      fail("Rentang pembelian VHP DML", `Tanggal tidak valid: ${dateFrom} s.d. ${dateTo}`);
+    }
+    const effectiveLateDateTo =
+      isValidIsoDateString(lateDateTo) && lateDateTo > dateTo ? lateDateTo : null;
+    const fetchEnd = effectiveLateDateTo ?? dateTo;
+    return withPropertySupabaseCache({
       propertyId,
-      keyParts: ["sheets-dml-vhp-purchases-v1", dateFrom, dateTo],
+      keyParts: ["sheets-dml-vhp-purchases-v2", dateFrom, dateTo, effectiveLateDateTo ?? ""],
       tags: [
         CACHE_TAGS.sheets(propertyId),
         CACHE_TAGS.vhpMeetings(propertyId),
@@ -1076,7 +1089,7 @@ export const getDmlVhpPurchasesForWindow = cache(
               .select("receive_date, supplier_name, art_no, description, unit, qty, amount", { count: "exact" })
               .eq("property_id", propertyId)
               .gte("receive_date", dateFrom)
-              .lte("receive_date", dateTo)
+              .lte("receive_date", fetchEnd)
               .order("receive_date", { ascending: true })
               .order("id", { ascending: true })
               .range(from, to),
@@ -1092,7 +1105,7 @@ export const getDmlVhpPurchasesForWindow = cache(
               .gt("qty_in", 0)
               .is("reconciled_by_movement_id", null)
               .gte("movement_date", dateFrom)
-              .lte("movement_date", dateTo)
+              .lte("movement_date", fetchEnd)
               .order("movement_date", { ascending: true })
               .order("id", { ascending: true })
               .range(0, PAGE - 1);
@@ -1113,7 +1126,7 @@ export const getDmlVhpPurchasesForWindow = cache(
                   .gt("qty_in", 0)
                   .is("reconciled_by_movement_id", null)
                   .gte("movement_date", dateFrom)
-                  .lte("movement_date", dateTo)
+                  .lte("movement_date", fetchEnd)
                   .order("movement_date", { ascending: true })
                   .order("id", { ascending: true })
                   .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
@@ -1205,17 +1218,19 @@ export const getDmlVhpPurchasesForWindow = cache(
             }
           }
 
-          // Fallback ke sheet_hk_items untuk kode yang belum ditemukan di vhp_master_items.
+          // Fallback ke sheet_hk_items untuk kode yang belum ditemukan di vhp_master_items (penuh per chunk).
           const stillMissing = uniqueCodes.filter((c) => !itemMetaByCode.has(c));
           if (stillMissing.length > 0) {
             const periodMonths = [...new Set(neededLiveRows.map((r) => String(r.period_month).slice(0, 10)))];
-            const hkRes = await supabase
-              .from("sheet_hk_items")
-              .select("item_code, item_name, unit")
-              .eq("property_id", propertyId)
-              .in("period_month", periodMonths)
-              .in("item_code", stillMissing.slice(0, CODE_CHUNK));
-            if (!hkRes.error) {
+            for (let i = 0; i < stillMissing.length; i += CODE_CHUNK) {
+              const slice = stillMissing.slice(i, i + CODE_CHUNK);
+              const hkRes = await supabase
+                .from("sheet_hk_items")
+                .select("item_code, item_name, unit")
+                .eq("property_id", propertyId)
+                .in("period_month", periodMonths)
+                .in("item_code", slice);
+              if (hkRes.error) break;
               for (const it of (hkRes.data ?? []) as Array<{
                 item_code: string;
                 item_name: string;
@@ -1258,16 +1273,25 @@ export const getDmlVhpPurchasesForWindow = cache(
           };
         });
 
-        const rows = mergeVhpPurchaseSources(closedInputs, liveInputs);
+        const mergedRows = mergeVhpPurchaseSources(closedInputs, liveInputs);
+        const rows = mergedRows.filter((r) => r.receive_date >= dateFrom && r.receive_date <= dateTo);
+        const lateRows = effectiveLateDateTo
+          ? mergedRows.filter((r) => r.receive_date > dateTo && r.receive_date <= effectiveLateDateTo)
+          : [];
+        const lateTrackingFrom = effectiveLateDateTo ? shiftIsoDate(dateTo, 1) : null;
 
         return {
           dateFrom,
           dateTo,
           rows,
+          lateTrackingFrom,
+          lateTrackingTo: effectiveLateDateTo,
+          lateRows,
           vhpLastSyncedAt,
           vhpBusinessDate,
           vhpClosedMaxDate,
         };
       },
-    }),
+    });
+  },
 );

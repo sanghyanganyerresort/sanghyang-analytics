@@ -331,7 +331,7 @@ describe("hk-stock server actions", () => {
         changeNote: "Coba ubah",
       });
       expect(editItem.ok, `editItem ${nonEditor}`).toBe(false);
-      if (!editItem.ok) expect(editItem.error).toMatch(/Trian, Demon, dan Farras/i);
+      if (!editItem.ok) expect(editItem.error).toMatch(/Trian, Hera, Demon, dan Farras/i);
 
       const delItem = await deleteHkWebItem({
         store: "hk",
@@ -355,11 +355,11 @@ describe("hk-stock server actions", () => {
       expect(delMov.ok, `delMov ${nonEditor}`).toBe(false);
     }
 
-    // Editor berizin (awi, trian, demon, farras) lolos pengecekan RBAC edit
-    for (const editor of ["awi", "trian", "demon", "farras"]) {
+    // Editor berizin (awi, trian, hera, demon, farras) lolos pengecekan RBAC edit
+    for (const editor of ["awi", "trian", "hera", "demon", "farras"]) {
       mocks.currentUser.mockResolvedValue({
         id: `u-${editor}`,
-        role: editor === "trian" || editor === "awi" ? "staff" : "admin",
+        role: editor === "trian" || editor === "awi" || editor === "hera" ? "staff" : "admin",
         propertyId: "prop-1",
         username: editor,
       });
@@ -419,7 +419,7 @@ describe("hk-stock server actions", () => {
     if (!translated.ok) expect(translated.error).toMatch(/bulan masa depan/i);
   });
 
-  it("membatasi pullStoreSheetAndRefreshOpening khusus editor (awi, trian, demon, farras) dan menolak devita, staf_baru, fadil", async () => {
+  it("membatasi pullStoreSheetAndRefreshOpening khusus editor (awi, trian, hera, demon, farras) dan menolak devita, staf_baru, fadil", async () => {
     const prevTarget = process.env.SHEETS_PROPERTY_ID;
     process.env.SHEETS_PROPERTY_ID = "prop-1";
     try {
@@ -432,11 +432,11 @@ describe("hk-stock server actions", () => {
         });
         const res = await pullStoreSheetAndRefreshOpening("hk");
         expect(res.ok, blocked).toBe(false);
-        if (!res.ok) expect(res.error).toMatch(/Trian, Demon, dan Farras/i);
+        if (!res.ok) expect(res.error).toMatch(/Trian, Hera, Demon, dan Farras/i);
       }
       expect(mocks.syncSingleStoreSheet).not.toHaveBeenCalled();
 
-      for (const editor of ["awi", "trian"]) {
+      for (const editor of ["awi", "trian", "hera"]) {
         mocks.currentUser.mockResolvedValue({
           id: `u-${editor}`,
           role: "staff",
@@ -454,7 +454,7 @@ describe("hk-stock server actions", () => {
         expect(ok.ok, editor).toBe(true);
       }
       expect(mocks.syncSingleStoreSheet).toHaveBeenCalledWith("prop-1", "hk");
-      expect(mocks.syncSingleStoreSheet).toHaveBeenCalledTimes(2);
+      expect(mocks.syncSingleStoreSheet).toHaveBeenCalledTimes(3);
     } finally {
       if (prevTarget === undefined) delete process.env.SHEETS_PROPERTY_ID;
       else process.env.SHEETS_PROPERTY_ID = prevTarget;

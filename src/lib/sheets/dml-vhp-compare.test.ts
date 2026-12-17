@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDmlReconciliationCsv,
+  computeDmlLateTrackingWindow,
   computeDmlVhpWindow,
   DML_GOOGLE_SHEET_MIN_DATE,
   filterActiveGoogleSheetDml,
+  filterLateVhpRowsForDmlLines,
+  isDmlOnlinePurchaseChannel,
   mergeVhpPurchaseSources,
   normalizeDmlArticleCode,
   reconcileDmlWithVhpPurchases,
@@ -437,6 +440,269 @@ describe("dml-vhp-compare", () => {
       const csv = buildDmlReconciliationCsv(nonEmpty.items);
       expect(csv.startsWith("\uFEFFKode VHP,Nama Barang,")).toBe(true);
       expect(csv).toContain("1104003,Bawang Putih,MAIN KITCHEN (3) + SUNSET GRILL (0.5),3.5,Kg,120750,3.5,Kg,0,,Sesuai,2026-12-16,DARUS PUTRA,DARUS PUTRA");
+    });
+
+    it("menghitung jendela pelacakan susulan H+6 s.d. H+30 dan mendeteksi saluran belanja Online", () => {
+      expect(computeDmlLateTrackingWindow("2026-12-13")).toEqual({
+        dateFrom: "2026-12-19",
+        dateTo: "2027-01-12",
+      });
+      expect(computeDmlLateTrackingWindow("2026-12-20")).toEqual({
+        dateFrom: "2026-12-26",
+        dateTo: "2027-01-19",
+      });
+      expect(isDmlOnlinePurchaseChannel(["Online"])).toBe(true);
+      expect(isDmlOnlinePurchaseChannel(["ONLINE"])).toBe(true);
+      expect(isDmlOnlinePurchaseChannel(["Beli Online Tokopedia"])).toBe(true);
+      expect(isDmlOnlinePurchaseChannel(["DARUS PUTRA", "CASH ANYER"])).toBe(false);
+      expect(isDmlOnlinePurchaseChannel([null, undefined, ""])).toBe(false);
+    });
+
+    it("melacak otomatis tanggal input VHP susulan (H+6..H+30) hanya untuk barang yang belum dibeli di 5 hari tanpa mengubah angka 5 hari", () => {
+      const lateVhp: DmlVhpPurchaseRow[] = [
+        // Baris dalam 5 hari (18 Des) & baris sebelum DML (12 Des) di lateVhp HARUS diabaikan
+        {
+          receive_date: "2026-12-18",
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 99,
+          amount: 9_999_000,
+          supplier_name: "SALAH WINDOW",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        // Minyak Goreng (belum dibeli 14-18) masuk susulan di 22 Des (2 bon hari sama = 4 Jrg), lalu beli rutin lagi 29 Des
+        {
+          receive_date: "2026-12-22",
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 2,
+          amount: 620_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        {
+          receive_date: "2026-12-22",
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 2,
+          amount: 620_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        {
+          receive_date: "2026-12-29",
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 6,
+          amount: 1_860_000,
+          supplier_name: "SUKANDA JAYA",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        // Barang online tanpa kode (PCB Module) masuk susulan 24 Des (cocok nama persis)
+        {
+          receive_date: "2026-12-24",
+          art_no: "4499001",
+          description: "PCB Module ex Oven Microwave",
+          unit: "Pcs",
+          qty: 1,
+          amount: null,
+          supplier_name: "CC CORPORATE",
+          doc_no: "P261224001",
+          source: "vhp_live",
+        },
+        // Barang yang SUDAH dibeli di 14-18 (Bawang Putih) tidak boleh ditandai lateTracked
+        {
+          receive_date: "2026-12-21",
+          art_no: "1104003",
+          description: "Bawang Putih",
+          unit: "Kg",
+          qty: 5,
+          amount: 172_500,
+          supplier_name: "DARUS PUTRA",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+      ];
+
+      const res = reconcileDmlWithVhpPurchases({
+        listDate: "2026-12-13",
+        dmlLines: sampleDml,
+        vhpPurchases: sampleVhp,
+        lateVhpPurchases: lateVhp,
+      });
+
+      // Metrik 5 hari tetap murni (tidak tercampur pembelian susulan)
+      expect(res.summary.purchasedItemCount).toBe(4);
+      expect(res.summary.unpurchasedCount).toBe(2);
+      expect(res.summary.fulfillmentRatePct).toBe(66.7);
+      expect(res.summary.outsideDmlCount).toBe(1);
+
+      // Metrik Online & Masuk Susulan tercatat akurat
+      expect(res.summary.onlineItemCount).toBe(1);
+      expect(res.summary.onlinePurchasedCount).toBe(0);
+      expect(res.summary.onlineLateTrackedCount).toBe(1);
+      expect(res.summary.lateTrackedCount).toBe(2);
+      expect(res.summary.lateTrackedEstimateTotal).toBe(1_260_000);
+      expect(res.summary.lateWindowStart).toBe("2026-12-19");
+      expect(res.summary.lateWindowEnd).toBe("2027-01-12");
+
+      // Minyak Goreng: qty hanya mengambil tanggal pertama susulan (22 Des = 4 Jrg), bukan tercampur 29 Des (6 Jrg)
+      const minyak = res.items.find((i) => i.itemCode === "1107999")!;
+      expect(minyak.status).toBe("unpurchased");
+      expect(minyak.isOnline).toBe(false);
+      expect(minyak.lateTracked).toEqual({
+        firstDate: "2026-12-22",
+        dates: ["2026-12-22", "2026-12-29"],
+        qty: 4,
+        unit: "Jrg",
+        closedAmount: 1_240_000,
+        liveRowsWithoutAmount: 0,
+        suppliers: ["CC CORPORATE"],
+        docs: [],
+        receiptCount: 2,
+        daysAfterDml: 9,
+        matchedBy: "code",
+      });
+
+      // PCB Module (Online, tanpa kode): terlacak susulan di 24 Des (11 hari setelah DML 13 Des)
+      const pcb = res.items.find((i) => !i.hasCode)!;
+      expect(pcb.status).toBe("unpurchased");
+      expect(pcb.isOnline).toBe(true);
+      expect(pcb.lateTracked).toEqual({
+        firstDate: "2026-12-24",
+        dates: ["2026-12-24"],
+        qty: 1,
+        unit: "Pcs",
+        closedAmount: null,
+        liveRowsWithoutAmount: 1,
+        suppliers: ["CC CORPORATE"],
+        docs: ["P261224001"],
+        receiptCount: 1,
+        daysAfterDml: 11,
+        matchedBy: "name",
+      });
+
+      // Bawang Putih yang sudah dibeli dalam 5 hari tidak pernah mendapat lateTracked
+      const bawangPutih = res.items.find((i) => i.itemCode === "1104003")!;
+      expect(bawangPutih.lateTracked).toBeNull();
+
+      // Ekspor CSV menyertakan status, tanggal, dan supplier Masuk Susulan untuk barang yang terlacak
+      const csv = buildDmlReconciliationCsv([minyak]);
+      expect(csv).toContain("Masuk Susulan (2026-12-22),2026-12-22,CC CORPORATE,SUKANDA JAYA");
+    });
+
+    it("mengabaikan tanggal susulan null/tidak sah, menolak offset terbalik, mencegah cocok nama ganda, dan memangkas baris susulan di server", () => {
+      expect(() => computeDmlLateTrackingWindow("2026-12-13", 5, 5)).toThrow(/lebih panjang/i);
+      expect(() => computeDmlLateTrackingWindow("2026-12-13", 10, 5)).toThrow(/lebih panjang/i);
+
+      const dirtyLate: DmlVhpPurchaseRow[] = [
+        // Tanggal null, tidak sah, dan ada sufiks jam -> HARUS diabaikan tanpa melempar galat
+        {
+          receive_date: null as unknown as string,
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 4,
+          amount: 1_240_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        {
+          receive_date: "2026-12-32",
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 4,
+          amount: 1_240_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        {
+          receive_date: "2026-12-20T08:00:00Z",
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 4,
+          amount: 1_240_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        {
+          receive_date: "2026-12-22",
+          art_no: "001107999",
+          description: "Minyak Goreng 18L",
+          unit: "Jrg",
+          qty: 4,
+          amount: 1_240_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        // Dua kode berbeda memakai nama PCB Module -> ambigu untuk baris tanpa kode -> harus tetap null
+        {
+          receive_date: "2026-12-24",
+          art_no: "4499001",
+          description: "PCB Module ex Oven Microwave",
+          unit: "Pcs",
+          qty: 1,
+          amount: 20_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        {
+          receive_date: "2026-12-25",
+          art_no: "4499002",
+          description: "PCB Module ex Oven Microwave",
+          unit: "Pcs",
+          qty: 1,
+          amount: 20_000,
+          supplier_name: "CC CORPORATE",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+        // Barang tak tercantum di DML sama sekali
+        {
+          receive_date: "2026-12-23",
+          art_no: "9999999",
+          description: "Barang Lain Di Luar DML",
+          unit: "Pcs",
+          qty: 5,
+          amount: 50_000,
+          supplier_name: "CASH",
+          doc_no: null,
+          source: "vhp_closed",
+        },
+      ];
+
+      const pruned = filterLateVhpRowsForDmlLines(sampleDml, dirtyLate);
+      expect(pruned.some((r) => r.art_no === "9999999")).toBe(false);
+      expect(pruned.some((r) => r.art_no === "001107999")).toBe(true);
+      expect(pruned.some((r) => r.art_no === "4499001")).toBe(true);
+
+      const res = reconcileDmlWithVhpPurchases({
+        listDate: "2026-12-13",
+        dmlLines: sampleDml,
+        vhpPurchases: sampleVhp,
+        lateVhpPurchases: pruned,
+      });
+      const minyak = res.items.find((i) => i.itemCode === "1107999")!;
+      expect(minyak.lateTracked?.dates).toEqual(["2026-12-22"]);
+      expect(minyak.lateTracked?.qty).toBe(4);
+      // PCB Module tanpa kode punya 2 kandidat kode berbeda -> tidak boleh nebak
+      const pcb = res.items.find((i) => !i.hasCode)!;
+      expect(pcb.lateTracked).toBeNull();
     });
   });
 });

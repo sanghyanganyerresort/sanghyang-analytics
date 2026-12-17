@@ -11,31 +11,56 @@
 export const DML_GOOGLE_SHEET_MIN_DATE = "2026-12-13";
 export const DML_VHP_WINDOW_START_OFFSET_DAYS = 1;
 export const DML_VHP_WINDOW_END_OFFSET_DAYS = 5;
+export const DML_VHP_LATE_TRACK_END_OFFSET_DAYS = 30;
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ONLINE_CHANNEL_RE = /\bonline\b/i;
 const QTY_TOLERANCE = 0.001;
 
 const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
-function parseIsoDateUtc(iso: string): Date {
-  const m = ISO_DATE_RE.exec(iso.trim());
-  if (!m) throw new Error(`Tanggal harus berformat YYYY-MM-DD, diterima "${iso}".`);
+function tryParseIsoDateUtc(raw: unknown): { iso: string; dt: Date } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const m = ISO_DATE_RE.exec(trimmed);
+  if (!m) return null;
   const y = Number(m[1]);
   const mo = Number(m[2]);
   const d = Number(m[3]);
   const dt = new Date(Date.UTC(y, mo - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
-    throw new Error(`Tanggal tidak sah: "${iso}".`);
+    return null;
   }
-  return dt;
+  return { iso: trimmed, dt };
 }
 
-function shiftIsoDate(iso: string, deltaDays: number): string {
+/** True bila `raw` adalah string tanggal ISO kalender valid `YYYY-MM-DD`. */
+export function isValidIsoDateString(raw: unknown): raw is string {
+  return tryParseIsoDateUtc(raw) !== null;
+}
+
+function parseIsoDateUtc(iso: string): Date {
+  const m = ISO_DATE_RE.exec(iso.trim());
+  if (!m) throw new Error(`Tanggal harus berformat YYYY-MM-DD, diterima "${iso}".`);
+  const parsed = tryParseIsoDateUtc(iso);
+  if (!parsed) {
+    throw new Error(`Tanggal tidak sah: "${iso}".`);
+  }
+  return parsed.dt;
+}
+
+export function shiftIsoDate(iso: string, deltaDays: number): string {
   const dt = parseIsoDateUtc(iso);
   dt.setUTCDate(dt.getUTCDate() + deltaDays);
   return dt.toISOString().slice(0, 10);
+}
+
+function diffIsoDays(fromIso: string, toIso: string): number {
+  const fromMs = parseIsoDateUtc(fromIso).getTime();
+  const toMs = parseIsoDateUtc(toIso).getTime();
+  return Math.round((toMs - fromMs) / 86_400_000);
 }
 
 /**
@@ -86,6 +111,60 @@ export function computeDmlVhpWindow(
   return { dateFrom, dateTo };
 }
 
+/**
+ * Menghitung jendela pelacakan pembelian susulan di VHP setelah periode normal H+5 selesai:
+ * bawaan H+6 s.d. H+30 (mis. DML 2026-12-13 -> susulan 2026-12-19 s.d. 2027-01-12).
+ */
+export function computeDmlLateTrackingWindow(
+  listDate: string,
+  normalEndOffsetDays: number = DML_VHP_WINDOW_END_OFFSET_DAYS,
+  lateEndOffsetDays: number = DML_VHP_LATE_TRACK_END_OFFSET_DAYS,
+): { dateFrom: string; dateTo: string } {
+  if (!Number.isInteger(normalEndOffsetDays) || !Number.isInteger(lateEndOffsetDays) || lateEndOffsetDays <= normalEndOffsetDays) {
+    throw new Error("Rentang pelacakan susulan harus lebih panjang daripada periode normal DML.");
+  }
+  const dateFrom = shiftIsoDate(listDate, normalEndOffsetDays + 1);
+  const dateTo = shiftIsoDate(listDate, lateEndOffsetDays);
+  return { dateFrom, dateTo };
+}
+
+/** True bila saluran pembelian DML di Google Sheet bertanda belanja Online (mis. "Online" / "ONLINE"). */
+export function isDmlOnlinePurchaseChannel(channels: readonly (string | null | undefined)[]): boolean {
+  return channels.some((c) => typeof c === "string" && ONLINE_CHANNEL_RE.test(c));
+}
+
+/**
+ * Menyaring baris pembelian VHP susulan agar hanya mempertahankan barang yang kode artikel
+ * atau nama persisnya (untuk baris tanpa kode) muncul di lembar DML aktif, sehingga payload
+ * RSC ke browser tetap ringkas dan tidak memuat seluruh transaksi 25 hari gudang.
+ */
+export function filterLateVhpRowsForDmlLines(
+  dmlLines: readonly Pick<DmlReconcileLineInput, "item_code" | "item_name">[],
+  lateRows: readonly DmlVhpPurchaseRow[],
+): DmlVhpPurchaseRow[] {
+  if (dmlLines.length === 0 || lateRows.length === 0) return [];
+  const dmlCodes = new Set<string>();
+  const codelessNames = new Set<string>();
+  for (const line of dmlLines) {
+    const code = normalizeDmlArticleCode(line.item_code);
+    if (code) {
+      dmlCodes.add(code);
+    } else {
+      const nameKey = normalizeItemNameKey(line.item_name ?? "");
+      if (nameKey) codelessNames.add(nameKey);
+    }
+  }
+  return lateRows.filter((row) => {
+    const code = normalizeDmlArticleCode(row.art_no);
+    if (code && dmlCodes.has(code)) return true;
+    if (codelessNames.size > 0) {
+      const nameKey = normalizeItemNameKey(row.description ?? "");
+      if (nameKey && codelessNames.has(nameKey)) return true;
+    }
+    return false;
+  });
+}
+
 /** Menormalkan kode artikel VHP (buang nol di depan seperti "001104003" -> "1104003"). */
 export function normalizeDmlArticleCode(raw: string | null | undefined): string | null {
   const cleaned = String(raw ?? "").trim();
@@ -132,6 +211,11 @@ export interface DmlVhpWindowData {
   dateFrom: string;
   dateTo: string;
   rows: DmlVhpPurchaseRow[];
+  /** Rentang pelacakan pembelian susulan setelah `dateTo` (bawaan H+6 s.d. H+30). */
+  lateTrackingFrom?: string | null;
+  lateTrackingTo?: string | null;
+  /** Baris pembelian VHP strictly setelah `dateTo` hingga `lateTrackingTo` untuk melacak barang yang telat masuk. */
+  lateRows?: DmlVhpPurchaseRow[];
   vhpLastSyncedAt: string | null;
   vhpBusinessDate: string | null;
   vhpClosedMaxDate: string | null;
@@ -231,6 +315,25 @@ export interface DmlOutletShare {
   rowNo: number;
 }
 
+export interface DmlLateTrackedPurchase {
+  /** Tanggal pertama barang terlacak masuk di Pembelian VHP setelah periode normal 5 hari berakhir. */
+  firstDate: string;
+  /** Seluruh tanggal masuk susulan dalam jendela pelacakan (terurut naik). */
+  dates: string[];
+  /** Jumlah (qty) yang tercatat pada tanggal pertama susulan agar tidak tercampur belanja minggu berikutnya. */
+  qty: number;
+  unit: string | null;
+  /** Nilai rupiah tutup hari pada tanggal pertama susulan; null bila masih transaksi hari berjalan. */
+  closedAmount: number | null;
+  liveRowsWithoutAmount: number;
+  suppliers: string[];
+  docs: string[];
+  receiptCount: number;
+  /** Selisih hari kalender sejak tanggal DML sampai tanggal pertama masuk VHP. */
+  daysAfterDml: number;
+  matchedBy: "code" | "name";
+}
+
 export interface DmlReconciledItem {
   key: string;
   itemCode: string | null;
@@ -242,6 +345,7 @@ export interface DmlReconciledItem {
   dmlTotal: number;
   dmlChannels: string[];
   dmlNotes: string[];
+  isOnline: boolean;
   outlets: DmlOutletShare[];
   outletNames: string[];
   vhpQty: number;
@@ -258,6 +362,8 @@ export interface DmlReconciledItem {
   status: DmlVhpMatchStatus;
   matchedBy: "code" | "name" | null;
   unitMismatch: boolean;
+  /** Terisi otomatis bila status 5 hari masih `unpurchased` tetapi barang ditemukan masuk VHP di tanggal susulan (H+6..H+30). */
+  lateTracked: DmlLateTrackedPurchase | null;
 }
 
 export interface DmlOutsidePurchaseItem {
@@ -296,6 +402,13 @@ export interface DmlVhpReconciliationSummary {
   moreCount: number;
   unpurchasedCount: number;
   unpurchasedEstimateTotal: number;
+  onlineItemCount: number;
+  onlinePurchasedCount: number;
+  onlineLateTrackedCount: number;
+  lateTrackedCount: number;
+  lateTrackedEstimateTotal: number;
+  lateWindowStart: string | null;
+  lateWindowEnd: string | null;
   fulfillmentRatePct: number | null;
   outsideDmlCount: number;
   outsideDmlClosedAmount: number;
@@ -328,6 +441,52 @@ interface VhpAggBucket {
   receiptCount: number;
 }
 
+function buildLateTrackedMatch(
+  rows: readonly DmlVhpPurchaseRow[],
+  listDate: string,
+  matchedBy: "code" | "name",
+): DmlLateTrackedPurchase | null {
+  if (rows.length === 0) return null;
+  const dates = [...new Set(rows.map((r) => r.receive_date))].sort();
+  const firstDate = dates[0];
+  if (!firstDate) return null;
+  const firstDayRows = rows.filter((r) => r.receive_date === firstDate);
+  let qty = 0;
+  let closedAmount = 0;
+  let hasClosedAmount = false;
+  let liveRowsWithoutAmount = 0;
+  let unit: string | null = null;
+  const suppliers = new Set<string>();
+  const docs = new Set<string>();
+
+  for (const r of firstDayRows) {
+    qty = round4(qty + r.qty);
+    if (!unit && r.unit?.trim()) unit = r.unit.trim();
+    if (r.amount !== null && Number.isFinite(r.amount)) {
+      closedAmount = round2(closedAmount + r.amount);
+      hasClosedAmount = true;
+    } else {
+      liveRowsWithoutAmount += 1;
+    }
+    if (r.supplier_name?.trim()) suppliers.add(r.supplier_name.trim());
+    if (r.doc_no?.trim()) docs.add(r.doc_no.trim());
+  }
+
+  return {
+    firstDate,
+    dates,
+    qty,
+    unit,
+    closedAmount: hasClosedAmount ? closedAmount : null,
+    liveRowsWithoutAmount,
+    suppliers: [...suppliers].sort(),
+    docs: [...docs].sort(),
+    receiptCount: firstDayRows.length,
+    daysAfterDml: diffIsoDays(listDate, firstDate),
+    matchedBy,
+  };
+}
+
 /**
  * Mencocokkan seluruh item DML pada satu lembar tanggal `listDate` terhadap pembelian VHP
  * pada periode `listDate + 1` s.d. `listDate + 5` hari.
@@ -335,20 +494,80 @@ interface VhpAggBucket {
  * Barang yang diminta lebih dari satu outlet (mis. Main Kitchen + Sunset Grill) digabungkan
  * berdasarkan kode artikel VHP karena Purchasing melakukan pembelian gabungan per kode artikel,
  * sementara rincian permintaan per outlet tetap dipertahankan untuk transparansi.
+ *
+ * Bila `lateVhpPurchases` disertakan, barang yang masih berstatus `unpurchased` di periode 5 hari
+ * otomatis dilacak pada pembelian VHP susulan (`> dateTo` s.d. `lateWindow.dateTo`, bawaan H+30)
+ * tanpa mengubah angka realisasi 5 hari.
  */
 export function reconcileDmlWithVhpPurchases(params: {
   listDate: string;
   dmlLines: readonly DmlReconcileLineInput[];
   vhpPurchases: readonly DmlVhpPurchaseRow[];
   windowOverride?: { dateFrom: string; dateTo: string };
+  lateVhpPurchases?: readonly DmlVhpPurchaseRow[];
+  lateWindowOverride?: { dateFrom: string; dateTo: string };
 }): DmlVhpReconciliationResult {
   const window = params.windowOverride ?? computeDmlVhpWindow(params.listDate);
   const { dateFrom, dateTo } = window;
+  const hasLateInput = Boolean(params.lateWindowOverride || (params.lateVhpPurchases && params.lateVhpPurchases.length > 0));
+  const rawLateWindow = hasLateInput
+    ? (params.lateWindowOverride ?? {
+        dateFrom: shiftIsoDate(dateTo, 1),
+        dateTo: computeDmlLateTrackingWindow(params.listDate).dateTo,
+      })
+    : null;
+  const lateWindow =
+    rawLateWindow &&
+    isValidIsoDateString(rawLateWindow.dateFrom) &&
+    isValidIsoDateString(rawLateWindow.dateTo) &&
+    rawLateWindow.dateFrom <= rawLateWindow.dateTo &&
+    rawLateWindow.dateTo > dateTo
+      ? rawLateWindow
+      : null;
 
-  // Saring ketat ke rentang [dateFrom, dateTo] agar data di luar periode (mis. tgl 13 atau tgl 19) tidak ikut tercampur.
-  const scopedPurchases = params.vhpPurchases.filter(
-    (p) => p.receive_date >= dateFrom && p.receive_date <= dateTo && Number.isFinite(p.qty) && p.qty > 0,
-  );
+  // Saring ketat ke rentang [dateFrom, dateTo] dengan validasi ISO kalender agar tanggal kosong/tidak sah diabaikan.
+  const scopedPurchases: DmlVhpPurchaseRow[] = [];
+  for (const p of params.vhpPurchases) {
+    const validDate = tryParseIsoDateUtc(p.receive_date)?.iso ?? null;
+    if (validDate !== null && validDate >= dateFrom && validDate <= dateTo && Number.isFinite(p.qty) && p.qty > 0) {
+      scopedPurchases.push(validDate === p.receive_date ? p : { ...p, receive_date: validDate });
+    }
+  }
+
+  // Saring ketat pembelian susulan strictly setelah dateTo dengan kondisi positif & validasi ISO kalender.
+  const lateByCode = new Map<string, DmlVhpPurchaseRow[]>();
+  const lateByName = new Map<string, Map<string, DmlVhpPurchaseRow[]>>();
+  if (lateWindow && params.lateVhpPurchases && params.lateVhpPurchases.length > 0) {
+    for (const p of params.lateVhpPurchases) {
+      const validDate = tryParseIsoDateUtc(p.receive_date)?.iso ?? null;
+      if (
+        validDate === null ||
+        !(validDate > dateTo && validDate >= lateWindow.dateFrom && validDate <= lateWindow.dateTo) ||
+        !Number.isFinite(p.qty) ||
+        p.qty <= 0
+      ) {
+        continue;
+      }
+      const code = normalizeDmlArticleCode(p.art_no);
+      if (!code) continue;
+      const normalizedRow: DmlVhpPurchaseRow = { ...p, receive_date: validDate, art_no: code };
+      const codeList = lateByCode.get(code) ?? [];
+      codeList.push(normalizedRow);
+      lateByCode.set(code, codeList);
+
+      const nameKey = normalizeItemNameKey(p.description ?? "");
+      if (nameKey) {
+        let byCodeMap = lateByName.get(nameKey);
+        if (!byCodeMap) {
+          byCodeMap = new Map();
+          lateByName.set(nameKey, byCodeMap);
+        }
+        const nameRows = byCodeMap.get(code) ?? [];
+        nameRows.push(normalizedRow);
+        byCodeMap.set(code, nameRows);
+      }
+    }
+  }
 
   // 1. Agregasi pembelian VHP per kode artikel
   const vhpByCode = new Map<string, VhpAggBucket>();
@@ -485,6 +704,11 @@ export function reconcileDmlWithVhpPurchases(params: {
   let moreCount = 0;
   let unpurchasedCount = 0;
   let unpurchasedEstimateTotal = 0;
+  let onlineItemCount = 0;
+  let onlinePurchasedCount = 0;
+  let onlineLateTrackedCount = 0;
+  let lateTrackedCount = 0;
+  let lateTrackedEstimateTotal = 0;
   let vhpMatchedClosedAmount = 0;
   let dmlTotalAmount = 0;
 
@@ -542,6 +766,36 @@ export function reconcileDmlWithVhpPurchases(params: {
     );
 
     const outletNames = [...new Set(agg.outlets.map((o) => o.outlet))];
+    const dmlChannels = [...agg.channels];
+    const isOnline = isDmlOnlinePurchaseChannel(dmlChannels);
+    if (isOnline) {
+      onlineItemCount += 1;
+      if (status !== "unpurchased") onlinePurchasedCount += 1;
+    }
+
+    let lateTracked: DmlLateTrackedPurchase | null = null;
+    if (status === "unpurchased" && lateWindow) {
+      if (agg.itemCode) {
+        const lateRowsForCode = lateByCode.get(agg.itemCode);
+        if (lateRowsForCode && lateRowsForCode.length > 0) {
+          lateTracked = buildLateTrackedMatch(lateRowsForCode, params.listDate, "code");
+        }
+      } else {
+        const lateCandidates = lateByName.get(normalizeItemNameKey(agg.itemName));
+        if (lateCandidates && lateCandidates.size === 1) {
+          const [onlyRows] = [...lateCandidates.values()];
+          if (onlyRows && onlyRows.length > 0) {
+            lateTracked = buildLateTrackedMatch(onlyRows, params.listDate, "name");
+          }
+        }
+      }
+      if (lateTracked) {
+        lateTrackedCount += 1;
+        lateTrackedEstimateTotal = round2(lateTrackedEstimateTotal + agg.dmlTotal);
+        if (isOnline) onlineLateTrackedCount += 1;
+      }
+    }
+
     itemStatusByKey.set(agg.key, status);
 
     items.push({
@@ -553,8 +807,9 @@ export function reconcileDmlWithVhpPurchases(params: {
       dmlQty,
       dmlPrice: agg.dmlPrice,
       dmlTotal: agg.dmlTotal,
-      dmlChannels: [...agg.channels],
+      dmlChannels,
       dmlNotes: [...agg.notes],
+      isOnline,
       outlets: agg.outlets,
       outletNames,
       vhpQty,
@@ -570,6 +825,7 @@ export function reconcileDmlWithVhpPurchases(params: {
       status,
       matchedBy,
       unitMismatch,
+      lateTracked,
     });
   }
 
@@ -667,6 +923,13 @@ export function reconcileDmlWithVhpPurchases(params: {
       moreCount,
       unpurchasedCount,
       unpurchasedEstimateTotal,
+      onlineItemCount,
+      onlinePurchasedCount,
+      onlineLateTrackedCount,
+      lateTrackedCount,
+      lateTrackedEstimateTotal,
+      lateWindowStart: lateWindow?.dateFrom ?? null,
+      lateWindowEnd: lateWindow?.dateTo ?? null,
       fulfillmentRatePct: dmlUniqueItemCount > 0 ? round1((purchasedItemCount / dmlUniqueItemCount) * 100) : null,
       outsideDmlCount: outsideDml.length,
       outsideDmlClosedAmount,
@@ -718,9 +981,21 @@ export function buildDmlReconciliationCsv(items: readonly DmlReconciledItem[]): 
       csvCell(it.vhpUnit ?? ""),
       csvCell(it.qtyDiff ?? ""),
       csvCell(it.vhpClosedAmount !== null ? Math.round(it.vhpClosedAmount) : ""),
-      csvCell(dmlMatchStatusLabel(it.status)),
-      csvCell(it.vhpDates.join("; ")),
-      csvCell(it.vhpSuppliers.join("; ")),
+      csvCell(
+        it.status === "unpurchased" && it.lateTracked
+          ? `Masuk Susulan (${it.lateTracked.firstDate})`
+          : dmlMatchStatusLabel(it.status),
+      ),
+      csvCell(
+        it.status === "unpurchased" && it.lateTracked
+          ? it.lateTracked.firstDate
+          : it.vhpDates.join("; "),
+      ),
+      csvCell(
+        it.status === "unpurchased" && it.lateTracked
+          ? it.lateTracked.suppliers.join("; ")
+          : it.vhpSuppliers.join("; "),
+      ),
       csvCell(it.dmlChannels.join("; ")),
     ].join(","),
   );
