@@ -953,8 +953,14 @@ async function postVhpTransfersToDailyInventory(
     ? openExisting.filter((ex) => !(ex.vhp_source_hash && incomingHashes.has(ex.vhp_source_hash)))
     : [];
   const prunedIds = new Set(toPrune.map((ex) => ex.id));
+  const prunedIdList = [...prunedIds];
+  const manualReconcileFilter =
+    prunedIdList.length > 0
+      ? Prisma.sql`(reconciled_by_transfer_id IS NULL OR reconciled_by_transfer_id = ANY(${prunedIdList}::uuid[]))`
+      : Prisma.sql`reconciled_by_transfer_id IS NULL`;
 
-  // Muat transfer web_manual aktif yang bisa direkonsiliasi otomatis terhadap VHP pada periode terbuka non-guard.
+  // Muat transfer web_manual aktif (termasuk yang akan terlepas oleh ON DELETE SET NULL saat pasangan vhp_sync lamanya
+  // dipangkas karena diedit/diganti) agar langsung direkonsiliasi ulang pada transaksi yang sama tanpa hitung ganda.
   const activeManualRows = await tx.$queryRaw<
     {
       id: string;
@@ -981,7 +987,7 @@ async function postVhpTransfersToDailyInventory(
     WHERE property_id = ${propertyId}::uuid
       AND source = 'web_manual'
       AND status = 'posted'
-      AND reconciled_by_transfer_id IS NULL
+      AND ${manualReconcileFilter}
       AND transfer_date >= ${effectiveStart}::date
       AND transfer_date <= ${effectiveEnd}::date
     ORDER BY transfer_date ASC, id ASC

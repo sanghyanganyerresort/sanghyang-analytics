@@ -1185,6 +1185,71 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
     expect(matches["m-same-day"]?.matchKind).toBe("exact");
   });
 
+  it("findVhpTransferDuplicateCandidates tetap menangkap duplikat nyata (+-1 hari) meski ada transfer terdahulu yang sudah direkonsiliasi pada rute+barang sama", () => {
+    const manual = [
+      // Transfer tgl 2 sudah direkonsiliasi dengan v-day2 (m-day2 tidak aktif, v-day2 TETAP aktif di stok & staging)
+      {
+        id: "m-day2-reconciled",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-02",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1107782",
+        qty: 10,
+        source: "web_manual" as const,
+        status: "posted" as const,
+        reconciled_by_transfer_id: "v-day2",
+      },
+      // Duplikat nyata: staf menginput manual tgl 11 untuk transfer VHP tgl 10 (qty 5)
+      {
+        id: "m-day11-dup",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-11",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1107782",
+        qty: 5,
+        source: "web_manual" as const,
+        status: "posted" as const,
+      },
+    ];
+    const vhp = [
+      {
+        id: "v-day2",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-02",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1107782",
+        qty: 10,
+        doc_no: "T261202001",
+        source: "vhp_sync" as const,
+        status: "posted" as const,
+      },
+      {
+        id: "v-day10",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-10",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1107782",
+        qty: 5,
+        doc_no: "T261210002",
+        source: "vhp_sync" as const,
+        status: "posted" as const,
+      },
+    ];
+    // Total staging VHP = 10 + 5 = 15, sedangkan total aktif di aplikasi = 10 (v-day2) + 5 (v-day10) + 5 (m-day11-dup) = 20 > 15!
+    const staged = [
+      { period_month: "2026-12-01", transfer_date: "2026-12-02", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1107782", qty: 10 },
+      { period_month: "2026-12-01", transfer_date: "2026-12-10", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1107782", qty: 5 },
+    ];
+    const matches = findVhpTransferDuplicateCandidates(manual, vhp, staged);
+    expect(matches["m-day11-dup"]).toBeDefined();
+    expect(matches["m-day11-dup"]?.vhpTransferId).toBe("v-day10");
+    expect(matches["m-day11-dup"]?.matchKind).toBe("similar");
+  });
+
   it("selectEffectivePostedDay1To8Transfers mencegah jumlah ganda web_manual + vhp_sync pada kunci yang sama serta menormalisasi kode barang", () => {
     const posted = [
       // Kunci sama memiliki web_manual & vhp_sync historis -> hanya web_manual yang dihitung (5 vs 5 -> 0 selisih)

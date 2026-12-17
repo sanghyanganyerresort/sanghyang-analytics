@@ -415,7 +415,7 @@ export const getStoreTransfers = cache(
   async (propertyId: string, store: StockStore, periodMonth?: string | null): Promise<StoreTransfersResult> =>
     withPropertySupabaseCache({
       propertyId,
-      keyParts: ["sheets-store-transfers", store, periodMonth ?? "all"],
+      keyParts: ["sheets-store-transfers-v2", store, periodMonth ?? "all"],
       tags: [CACHE_TAGS.sheets(propertyId)],
       revalidate: CACHE_TTL.sheets,
       query: async (supabase) => {

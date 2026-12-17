@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from vhp_linux.config import load_settings
 from vhp_linux.db import connect_db
 from vhp_linux.recipe_writer import (
@@ -1066,9 +1065,40 @@ def test_anti_stock_minus_gate_blocks_hotel_deficit_and_store_minus_before_apply
         snapshot,
     )
     assert gate_block["passed"] is False
-    assert gate_block["blocked_count"] == 1
-    assert gate_block["blocked"][0]["status"] == "BLOCK_HOTEL_DEFICIT"
-    assert gate_block["blocked"][0]["hotel_after"] == pytest.approx(-5.0, abs=1e-4)
+    assert gate_block["blocked_count"] == 2
+    assert {r["store"] for r in gate_block["blocked"]} == {"bar", "dbc"}
+    assert all(r["status"] == "BLOCK_HOTEL_DEFICIT" for r in gate_block["blocked"])
+    assert all(r["hotel_after"] == pytest.approx(-5.0, abs=1e-4) for r in gate_block["blocked"])
+
+    # 2b. Defisit fisik hotel meskipun store sasaran sendiri masih positif (dbc -5, bar +3 -> bar -1 = +2, hotel -3) -> WAJIB BLOCK_HOTEL_DEFICIT!
+    hotel_def_snapshot = {
+        "store_balances": {
+            "bar": {"2201999": 3.0},
+            "dbc": {"2201999": -5.0},
+        },
+        "preview_consumption": [
+            {"old_artnr": 2201888, "store": "bar", "qty_consumed": 1.0},
+        ],
+    }
+    gate_hotel_def_only = evaluate_anti_stock_minus_gate(
+        [
+            {
+                "recipe_no": 809999,
+                "old_artnr": 2201888,
+                "new_artnr": 2201999,
+                "old_inhalt": 750.0,
+                "new_inhalt": 750.0,
+                "old_qty": 750.0,
+                "new_qty": 750.0,
+            }
+        ],
+        hotel_def_snapshot,
+    )
+    assert gate_hotel_def_only["passed"] is False
+    assert gate_hotel_def_only["blocked_count"] == 1
+    assert gate_hotel_def_only["blocked"][0]["status"] == "BLOCK_HOTEL_DEFICIT"
+    assert gate_hotel_def_only["blocked"][0]["store_after"] == pytest.approx(2.0, abs=1e-4)
+    assert gate_hotel_def_only["blocked"][0]["hotel_after"] == pytest.approx(-3.0, abs=1e-4)
 
     # 3. Chicken Nugget (salah gudang, hotel surplus) -> HOLD_STORE_MINUS
     gate_hold = evaluate_anti_stock_minus_gate(

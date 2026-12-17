@@ -691,15 +691,15 @@ test("workflow VHP Cloud: jadwal otomatis pasca-Night Audit di vhp-cloud-stream.
     "nightly-market-scrape.yml tidak boleh memuat job vhp-cloud-sync karena cron 22:23 WIB berjalan sebelum Night Audit selesai",
   );
 
-  // 2. vhp-cloud-stream.yml wajib memiliki jadwal otomatis pasca-Night Audit WIB (03:17, 06:17, 09:17 WIB) dan workflow_dispatch.
+  // 2. vhp-cloud-stream.yml wajib memiliki jadwal otomatis hemat kuota 2 slot (01:17 & 09:17 WIB, 52364bd) dan workflow_dispatch.
   assert.match(vhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml wajib memiliki schedule cron pasca-Night Audit");
   assert.match(vhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch");
   assert.doesNotMatch(vhpYaml, /\*\/15/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
   assert.doesNotMatch(vhpYaml, /"23 15 \* \* \*"/, "vhp-cloud-stream.yml tidak boleh berjalan pada 22:23 WIB sebelum Night Audit");
-  for (const cronExpr of ["17 20 * * *", "17 23 * * *", "17 2 * * *"]) {
+  for (const cronExpr of ["17 18 * * *", "17 2 * * *"]) {
     assert.ok(
       vhpYaml.includes(`"${cronExpr}"`),
-      `vhp-cloud-stream.yml wajib menjadwalkan cron pasca-Night Audit "${cronExpr}"`,
+      `vhp-cloud-stream.yml wajib menjadwalkan cron hemat kuota "${cronExpr}"`,
     );
   }
   assert.match(vhpYaml, /group:\s*vhp-cloud-stream/, "vhp-cloud-stream.yml wajib memakai grup concurrency vhp-cloud-stream");

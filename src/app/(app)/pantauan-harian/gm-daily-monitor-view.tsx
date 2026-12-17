@@ -656,7 +656,11 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
                                 <td className="text-right tabular-nums">
                                   {`${fmtNum(row.manualQty)}${row.unit ? ` ${row.unit}` : ""}`}
                                 </td>
-                                <td className="text-xs font-semibold text-amber-900">{row.kindLabel}</td>
+                                <td className="text-xs font-semibold text-amber-900">
+                                  {row.kind === "qty_mismatch"
+                                    ? `${row.kindLabel} (VHP ${fmtNum(row.vhpQty)}${row.unit ? ` ${row.unit}` : ""})`
+                                    : row.kindLabel}
+                                </td>
                               </tr>
                             ))}
                           </tbody>

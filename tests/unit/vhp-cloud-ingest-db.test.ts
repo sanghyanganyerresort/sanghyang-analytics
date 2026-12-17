@@ -2381,6 +2381,94 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
         autoReconcileAudits[0].c >= 2,
         "Auto-rekonsiliasi ADR-015 wajib tercatat pada sheet_audit_logs (action=transfer_reconcile, auto_reconcile=true)",
       );
+
+      // Kasus batas kritis: transfer VHP tgl 5 yang sudah merekonsiliasi web_manual diedit qty-nya (3 -> 4, hash berubah)
+      // sehingga baris vhp_sync lama dipangkas (ON DELETE SET NULL) sambil baris vhp_sync baru diposting pada transaksi sama.
+      // Baris web_manual tgl 5 WAJIB langsung direkonsiliasi ulang ke vhp_sync baru pada siklus yang sama (0 hitung ganda!).
+      const editedVhpDay5Payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        property_id: propertyId,
+        period_start: periodMonth,
+        period_end: day10Date,
+        business_date: day10Date,
+        fetched_at: new Date(Date.now() + 30000).toISOString(),
+        streams: {
+          inventory_transfers: {
+            date_from: periodMonth,
+            date_to: day10Date,
+            full_period_covered: true,
+            items: [
+              {
+                transfer_date: day2Date,
+                doc_no: "TF-DAY2-HIST",
+                from_store_no: "01",
+                to_store_no: "29",
+                item_code: "1100001",
+                qty: 4,
+                amount: 40_000,
+                unit_price: 10_000,
+              },
+              {
+                transfer_date: day5Date,
+                doc_no: "TF-DAY5-GUARD",
+                from_store_no: "01",
+                to_store_no: "29",
+                item_code: "1100001",
+                qty: 4,
+                amount: 40_000,
+                unit_price: 10_000,
+              },
+              {
+                transfer_date: day10Date,
+                doc_no: "TF-DAY10-OK",
+                from_store_no: "01",
+                to_store_no: "29",
+                item_code: "1100001",
+                qty: 1,
+                amount: 10_000,
+                unit_price: 10_000,
+              },
+            ],
+          },
+        },
+      });
+      const resEditedDay5 = await ingestVhpCloudPayload(editedVhpDay5Payload, propertyId, db);
+      assert.equal(resEditedDay5.ok, true);
+      const manualDay5AfterEdit = await db.$queryRaw<{ reconciled_by_transfer_id: string | null }[]>`
+        SELECT reconciled_by_transfer_id::text AS reconciled_by_transfer_id
+        FROM public.sheet_stock_transfers
+        WHERE id = ${insertedManualDay5[0].id}::uuid
+      `;
+      assert.ok(
+        manualDay5AfterEdit[0]?.reconciled_by_transfer_id,
+        "Setelah transfer VHP diedit (prune lama + insert baru), web_manual tgl 5 wajib tetap ter-reconcile ke VHP baru dalam transaksi yang sama",
+      );
+      const manualDay5MovsAfterEdit = await db.$queryRaw<{ c: number }[]>`
+        SELECT count(*)::int AS c FROM public.sheet_hk_movements
+        WHERE transfer_id = ${insertedManualDay5[0].id}::uuid
+          AND reconciled_by_movement_id IS NULL
+      `;
+      assert.equal(
+        manualDay5MovsAfterEdit[0].c,
+        0,
+        "Pasangan movement web_manual tgl 5 tidak boleh aktif kembali (hitung ganda) setelah transfer VHP pasangannya diedit",
+      );
+      const activeDay5Total = await db.$queryRaw<{ tot: string }[]>`
+        SELECT coalesce(sum(qty_out), 0)::text AS tot
+        FROM public.sheet_hk_movements
+        WHERE property_id = ${propertyId}::uuid
+          AND store = 'main'
+          AND movement_date = ${day5Date}::date
+          AND item_code = '1100001'
+          AND movement_kind = 'transfer_out'
+          AND reconciled_by_movement_id IS NULL
+      `;
+      assert.equal(
+        Number(activeDay5Total[0].tot),
+        4,
+        "Total aktif transfer_out tgl 5 wajib tepat 4 (bukan 4 + 3 = 7 hitung ganda)",
+      );
     }
   } finally {
     await db.$transaction(async (tx) => {

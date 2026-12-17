@@ -847,7 +847,7 @@ def evaluate_anti_stock_minus_gate(
         hotel_before = hotel_before_by_code.get(new_code, 0.0)
         hotel_after = hotel_before - total_deduction_by_target.get(new_a, 0.0)
 
-        if hotel_after < -eps and store_after < -eps:
+        if hotel_after < -eps:
             status = "BLOCK_HOTEL_DEFICIT"
         elif store_after < -eps:
             status = "HOLD_STORE_MINUS"

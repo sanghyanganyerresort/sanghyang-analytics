@@ -1221,15 +1221,19 @@ export function findVhpTransferDuplicateCandidates(
   const vhpByKey = new Map<string, TransferDuplicateCandidate[]>();
   const activeTotalByNormKey = new Map<string, number>();
   for (const v of vhpTransfers) {
-    if (!v.id || v.source !== "vhp_sync" || v.status !== "posted" || claimedVhpIds.has(v.id) || !(v.qty > 0)) {
+    if (!v.id || v.source !== "vhp_sync" || v.status !== "posted" || !(v.qty > 0)) {
       continue;
     }
     const normCode = normalizeCompareItemCode(v.item_code);
     const key = `${v.period_month.slice(0, 7)}|${v.from_store}|${v.to_store}|${normCode}`;
+    // Seluruh transfer vhp_sync yang posted tetap aktif di stok & staging meskipun sudah dipakai merekonsiliasi manual lama.
+    activeTotalByNormKey.set(key, (activeTotalByNormKey.get(key) ?? 0) + v.qty);
+    if (claimedVhpIds.has(v.id)) {
+      continue;
+    }
     const list = vhpByKey.get(key) ?? [];
     list.push(v);
     vhpByKey.set(key, list);
-    activeTotalByNormKey.set(key, (activeTotalByNormKey.get(key) ?? 0) + v.qty);
   }
 
   for (const m of manualTransfers) {

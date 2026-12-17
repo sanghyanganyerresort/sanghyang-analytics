@@ -899,7 +899,11 @@ describe("loadGmDailyMonitorData (end-to-end agregasi paralel, fallback 42703, &
     const auditSummary = summarizeInventoryAuditAlerts([
       makeAlert({ id: "a-stock", item_code: "2201010", item_name: "Chivas 12", details: { outlets: ["DBC"], is_fresh_dml: false } }),
       makeAlert({ id: "a-dml", item_code: "1104070", item_name: "Kelapa Muda", details: { outlets: ["Sunset Grill"], is_fresh_dml: true } }),
+      // Alert dengan metadata subgroup_no=104 (tanpa is_fresh_dml eksplisit) tetap dikecualikan agar selaras CHECK COGS
+      makeAlert({ id: "a-dml-sub", item_code: "1104059", item_name: "Bayam", details: { outlets: ["D'Bistro"], subgroup_no: 104 } }),
+      // Kode nonaktif xxx meskipun bertanda is_fresh_dml/subgroup_no 104 wajib tetap tampil sebagai tugas perbaikan VHP
+      makeAlert({ id: "a-xxx", item_code: "1104099", item_name: "xxx Sayur Lama", details: { outlets: ["D'Bistro"], subgroup_no: 104, is_fresh_dml: true } }),
     ]);
-    expect(auditSummary.obsoleteIngredients.map((i) => i.itemCode)).toEqual(["2201010"]);
+    expect(auditSummary.obsoleteIngredients.map((i) => i.itemCode)).toEqual(["2201010", "1104099"]);
   });
 });

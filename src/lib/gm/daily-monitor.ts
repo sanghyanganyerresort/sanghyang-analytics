@@ -38,6 +38,7 @@ import {
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
 import { listVhpStockDifferences, type VhpStockDifferenceRow } from "@/lib/sheets/inventory-audit-warnings";
+import { isFreshMarketDmlIngredient } from "@/lib/vhp-cloud/inventory-audit";
 import {
   getDmlLines,
   getDmlSheets,
@@ -514,7 +515,17 @@ export function summarizeInventoryAuditAlerts(alerts: readonly VhpInventoryAudit
   for (const row of latestRows) {
     if (row.category === "obsolete_recipe_ingredient") {
       // Bahan segar belanja pasar harian (DML non-stok) dipisahkan di UI CHECK COGS agar tidak membanjiri tugas perbaikan VHP.
-      if (row.details?.is_fresh_dml === true) continue;
+      const hasDmlMeta = row.details?.is_fresh_dml !== undefined || row.details?.subgroup_no !== undefined;
+      if (
+        hasDmlMeta &&
+        isFreshMarketDmlIngredient({
+          itemCode: row.item_code,
+          itemName: row.item_name,
+          details: row.details,
+        })
+      ) {
+        continue;
+      }
       const code = row.item_code?.trim() || "-";
       const name = row.item_name?.trim() || code;
       const isXxx = /xxx/i.test(name);
