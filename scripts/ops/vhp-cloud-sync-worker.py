@@ -33,6 +33,8 @@ os.environ["VHP_HEADLESS_MODE"] = "true"
 os.environ["VHP_DATA_MODE"] = "cloud_readonly_pure"
 os.environ["VHP_CLOUD_READONLY"] = "true"
 os.environ["VHP_CLOUD_SYNC_ENABLED"] = "true"
+# Jalur sinkronisasi harian terisolasi total dari mode tulis F&B Recipe Slot 53.
+os.environ["VHP_CLOUD_RECIPE_WRITE_ENABLED"] = "false"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VHP_LINUX_DIR = REPO_ROOT / "vhp-linux"

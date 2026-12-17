@@ -12,7 +12,7 @@ import {
 } from "@/lib/engineering/model";
 import { todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
-import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { isWebStockStore, type StagedVhpTransferRow, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type {
   DmlLineRow,
   DmlSheetSummary,
@@ -77,6 +77,7 @@ export interface StoreTab {
   items: HkItemRow[];
   movements?: HkMovementRow[];
   transfers?: StoreTransferRow[];
+  stagedTransfers?: StagedVhpTransferRow[];
   transferSchemaReady?: boolean;
   usage: LocationUsageGroup[];
   months: string[];
@@ -123,6 +124,7 @@ export function SheetsDashboardTabs({
   hkItems,
   hkMovements = [],
   hkTransfers = [],
+  hkStagedTransfers = [],
   hkTransferSchemaReady = true,
   hkUsageGroups,
   hkMonths = [],
@@ -167,6 +169,7 @@ export function SheetsDashboardTabs({
   hkItems: HkItemRow[];
   hkMovements?: HkMovementRow[];
   hkTransfers?: StoreTransferRow[];
+  hkStagedTransfers?: StagedVhpTransferRow[];
   hkTransferSchemaReady?: boolean;
   hkUsageGroups: LocationUsageGroup[];
   /** Month tabs of the HK sheet, newest first; a picker shows when there is more than one. */
@@ -653,6 +656,7 @@ export function SheetsDashboardTabs({
             items={(part ?? store).items}
             movements={(part ?? store).movements ?? []}
             transfers={(part ?? store).transfers ?? store.transfers ?? []}
+            stagedTransfers={store.stagedTransfers ?? []}
             transferSchemaReady={store.transferSchemaReady ?? true}
             usage={(part ?? store).usage}
             syncedAt={synced(store.id)}
@@ -693,6 +697,7 @@ export function SheetsDashboardTabs({
           items={hkPart?.items ?? hkItems}
           movements={hkPart?.movements ?? hkMovements}
           transfers={hkPart?.transfers ?? hkTransfers}
+          stagedTransfers={hkStagedTransfers}
           transferSchemaReady={hkTransferSchemaReady}
           usage={hkPart?.usage ?? hkUsageGroups}
           partId={hkPart?.id}

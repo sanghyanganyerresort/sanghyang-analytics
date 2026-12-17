@@ -3,7 +3,13 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Bell, Check, Copy, X } from "lucide-react";
 import { formatDateID } from "@/lib/format-date";
-import { storeDisplayName, type OutgoingDay1To8Discrepancy, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import {
+  formatOutgoingActorNames,
+  formatOutgoingMissingVhpSentence,
+  storeDisplayName,
+  type OutgoingDay1To8Discrepancy,
+  type WebStockStore,
+} from "@/lib/sheets/hk-web-input";
 
 function fmtQty(n: number): string {
   const r = Math.round(n * 1000) / 1000;
@@ -11,19 +17,17 @@ function fmtQty(n: number): string {
 }
 
 function kindLabel(kind: OutgoingDay1To8Discrepancy["kind"]): { text: string; cls: string } {
-  if (kind === "only_manual") {
-    return { text: "Hanya di Input Manual", cls: "bg-amber-100 text-amber-950" };
+  if (kind === "qty_mismatch") {
+    return { text: "Selisih Jumlah", cls: "bg-orange-100 text-orange-950" };
   }
-  if (kind === "only_vhp") {
-    return { text: "Hanya di VHP (Belum Input Manual)", cls: "bg-rose-100 text-rose-900" };
-  }
-  return { text: "Selisih Jumlah", cls: "bg-orange-100 text-orange-950" };
+  return { text: "Belum Diinput di VHP", cls: "bg-amber-100 text-amber-950" };
 }
 
 /**
- * Lonceng notifikasi kondisional di sebelah kiri tombol "Tarik Data Sekarang".
- * Hanya muncul mulai tanggal 9 ke atas DAN hanya ketika benar-benar ada selisih Outgoing tanggal 1-8
- * antara input manual web dan data transfer VHP Cloud. Bila tidak ada selisih, tidak merender apa pun (null).
+ * Lonceng notifikasi kondisional di sebelah kiri tombol "Tarik Data Sekarang" (ADR-015 §3.2).
+ * Hanya muncul mulai tanggal 9 ke atas DAN hanya ketika ada Outgoing manual bulan berjalan
+ * yang belum diinput di VHP Cloud (kategori terbalik "Hanya di VHP" dihapus total).
+ * Begitu staf menginput transfer di VHP dan sinkron berjalan, baris otomatis cocok dan hilang dari lonceng.
  */
 export function OutgoingDiscrepancyBell({
   discrepancies,
@@ -34,26 +38,32 @@ export function OutgoingDiscrepancyBell({
   const [deptFilter, setDeptFilter] = useState<string>("ALL");
   const [copiedWa, setCopiedWa] = useState(false);
 
+  // Guard defensif UI: jangan pernah menampilkan kategori terbalik "only_vhp".
+  const visibleDiscrepancies = useMemo(
+    () => discrepancies.filter((d) => d.kind !== "only_vhp"),
+    [discrepancies],
+  );
+
   const deptOptions = useMemo(() => {
     const set = new Set<WebStockStore>();
-    for (const d of discrepancies) {
+    for (const d of visibleDiscrepancies) {
       set.add(d.fromStore);
       set.add(d.toStore);
     }
     return [...set]
       .map((store) => ({ store, label: storeDisplayName(store) }))
       .sort((a, b) => a.label.localeCompare(b.label, "id"));
-  }, [discrepancies]);
+  }, [visibleDiscrepancies]);
 
   const effectiveDeptFilter =
     deptFilter === "ALL" || deptOptions.some((o) => o.store === deptFilter) ? deptFilter : "ALL";
 
   const filteredDiscrepancies = useMemo(() => {
-    if (effectiveDeptFilter === "ALL") return discrepancies;
-    return discrepancies.filter(
+    if (effectiveDeptFilter === "ALL") return visibleDiscrepancies;
+    return visibleDiscrepancies.filter(
       (d) => d.fromStore === effectiveDeptFilter || d.toStore === effectiveDeptFilter,
     );
-  }, [discrepancies, effectiveDeptFilter]);
+  }, [visibleDiscrepancies, effectiveDeptFilter]);
 
   const groupedByDate = useMemo(() => {
     const map = new Map<string, OutgoingDay1To8Discrepancy[]>();
@@ -71,17 +81,13 @@ export function OutgoingDiscrepancyBell({
         ? "Semua Departemen"
         : storeDisplayName(effectiveDeptFilter as WebStockStore);
     const lines: string[] = [
-      `*Selisih Outgoing Tgl 1-8 (${scopeLabel})*`,
-      `Total: ${filteredDiscrepancies.length} temuan`,
+      `*Outgoing Manual Belum Diinput di VHP (${scopeLabel})*`,
+      `Total: ${filteredDiscrepancies.length} transaksi`,
     ];
     for (const [dateIso, rows] of groupedByDate) {
       lines.push(`\n*Tanggal ${formatDateID(dateIso)}* (${rows.length})`);
       for (const r of rows) {
-        const unit = r.unit ? ` ${r.unit}` : "";
-        const diffTxt = r.diffQty > 0 ? `+${fmtQty(r.diffQty)}` : fmtQty(r.diffQty);
-        lines.push(
-          `- ${storeDisplayName(r.fromStore)} -> ${storeDisplayName(r.toStore)} | ${r.itemName} (${r.itemCode}): Manual ${fmtQty(r.manualQty)}${unit} vs VHP ${fmtQty(r.vhpQty)}${unit} (Selisih ${diffTxt}, ${kindLabel(r.kind).text})`,
-        );
+        lines.push(`- ${formatOutgoingMissingVhpSentence(r)}`);
       }
     }
     try {
@@ -93,20 +99,20 @@ export function OutgoingDiscrepancyBell({
     }
   }
 
-  if (discrepancies.length === 0) return null;
+  if (visibleDiscrepancies.length === 0) return null;
 
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
-        aria-label={`Peringatan selisih Outgoing tanggal 1–8 (${discrepancies.length} selisih)`}
-        title={`Ada ${discrepancies.length} selisih Outgoing tanggal 1–8 dibanding VHP Cloud. Klik untuk rincian.`}
+        aria-label={`Peringatan Outgoing manual belum masuk VHP (${visibleDiscrepancies.length} transaksi)`}
+        title={`Ada ${visibleDiscrepancies.length} Outgoing manual bulan ini yang belum diinput di VHP Cloud. Klik untuk rincian.`}
         className="relative inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-950 shadow-sm transition hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-600"
       >
         <Bell className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
         <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[11px] font-extrabold tabular-nums text-white">
-          {discrepancies.length}
+          {visibleDiscrepancies.length}
         </span>
       </button>
 
@@ -114,7 +120,7 @@ export function OutgoingDiscrepancyBell({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Rincian selisih Outgoing tanggal 1–8 dengan VHP"
+          aria-label="Rincian Outgoing manual belum diinput di VHP"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setOpen(false);
@@ -128,17 +134,17 @@ export function OutgoingDiscrepancyBell({
                 </div>
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">
-                    Peringatan Selisih Outgoing Tanggal 1–8 ({discrepancies.length} temuan)
+                    Outgoing Manual Belum Masuk VHP ({visibleDiscrepancies.length} transaksi)
                   </h2>
                   <p className="text-xs text-slate-700">
-                    Perbandingan input Outgoing manual di aplikasi pada tanggal 1–8 bulan berjalan terhadap data transfer VHP Cloud. Input manual tidak ditimpa otomatis.
+                    Daftar Outgoing yang dicatat manual oleh staf di aplikasi pada bulan berjalan tetapi belum diinput di VHP Cloud. Begitu staf menginput transfer di VHP dan sinkron berjalan, baris otomatis cocok dan hilang dari daftar ini.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                aria-label="Tutup peringatan selisih Outgoing"
+                aria-label="Tutup peringatan Outgoing manual"
                 className="rounded-lg p-1.5 text-slate-600 transition hover:bg-amber-200/60 hover:text-slate-900"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
@@ -154,10 +160,10 @@ export function OutgoingDiscrepancyBell({
                   id="outgoing-discrepancy-dept-filter"
                   value={effectiveDeptFilter}
                   onChange={(e) => setDeptFilter(e.target.value)}
-                  aria-label="Saring departemen selisih Outgoing"
+                  aria-label="Saring departemen Outgoing belum masuk VHP"
                   className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-800 focus:border-navy-800 focus:outline-none"
                 >
-                  <option value="ALL">{`Semua Departemen (${discrepancies.length})`}</option>
+                  <option value="ALL">{`Semua Departemen (${visibleDiscrepancies.length})`}</option>
                   {deptOptions.map((opt) => (
                     <option key={opt.store} value={opt.store}>
                       {opt.label}
@@ -188,69 +194,68 @@ export function OutgoingDiscrepancyBell({
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
               {groupedByDate.length === 0 ? (
                 <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-600">
-                  Tidak ada selisih Outgoing untuk departemen pilihan ini.
+                  Tidak ada Outgoing manual yang belum masuk VHP untuk departemen pilihan ini.
                 </p>
               ) : (
                 groupedByDate.map(([dateIso, rows]) => (
-                <div key={dateIso} className="overflow-hidden rounded-xl border border-slate-200">
-                  <div className="flex items-center justify-between bg-slate-100 px-4 py-2">
-                    <span className="text-sm font-bold text-slate-900">
-                      Tanggal {formatDateID(dateIso)}
-                    </span>
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-950">
-                      {rows.length} selisih
-                    </span>
+                  <div key={dateIso} className="overflow-hidden rounded-xl border border-slate-200">
+                    <div className="flex items-center justify-between bg-slate-100 px-4 py-2">
+                      <span className="text-sm font-bold text-slate-900">
+                        Tanggal {formatDateID(dateIso)}
+                      </span>
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-950">
+                        {rows.length} transaksi
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[700px] border-collapse text-left text-sm">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-600">
+                          <tr className="divide-x divide-slate-200">
+                            <th className="px-3 py-2 font-bold">Penginput</th>
+                            <th className="px-3 py-2 font-bold">Dari → Ke</th>
+                            <th className="px-3 py-2 font-bold">Barang &amp; Ringkasan</th>
+                            <th className="px-3 py-2 text-right font-bold">Qty Manual</th>
+                            <th className="px-3 py-2 font-bold">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {rows.map((r) => {
+                            const badge = kindLabel(r.kind);
+                            const actor = formatOutgoingActorNames(r.actorUsernames);
+                            const sentence = formatOutgoingMissingVhpSentence(r);
+                            return (
+                              <tr key={r.key} className="divide-x divide-slate-100">
+                                <td className="whitespace-nowrap px-3 py-2 font-bold text-navy-900">
+                                  {actor}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-800">
+                                  {storeDisplayName(r.fromStore)} → {storeDisplayName(r.toStore)}
+                                </td>
+                                <td className="px-3 py-2">
+                                  <span className="font-semibold text-slate-900">{r.itemName}</span>
+                                  <span className="block text-xs text-slate-600">{sentence}</span>
+                                  <span className="block text-[11px] tabular-nums text-slate-500">
+                                    {r.itemCode}
+                                    {r.unit ? ` · ${r.unit}` : ""}
+                                    {r.docNos.length > 0 ? ` · Bon: ${r.docNos.join(", ")}` : ""}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-slate-900">
+                                  {`${fmtQty(r.manualQty)}${r.unit ? ` ${r.unit}` : ""}`}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2">
+                                  <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${badge.cls}`}>
+                                    {badge.text}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[680px] border-collapse text-left text-sm">
-                      <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-600">
-                        <tr className="divide-x divide-slate-200">
-                          <th className="px-3 py-2 font-bold">Dari → Ke</th>
-                          <th className="px-3 py-2 font-bold">Barang</th>
-                          <th className="px-3 py-2 text-right font-bold">Manual Web</th>
-                          <th className="px-3 py-2 text-right font-bold">Data VHP</th>
-                          <th className="px-3 py-2 text-right font-bold">Selisih</th>
-                          <th className="px-3 py-2 font-bold">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {rows.map((r) => {
-                          const badge = kindLabel(r.kind);
-                          return (
-                            <tr key={r.key} className="divide-x divide-slate-100">
-                              <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-800">
-                                {storeDisplayName(r.fromStore)} → {storeDisplayName(r.toStore)}
-                              </td>
-                              <td className="px-3 py-2">
-                                <span className="font-semibold text-slate-900">{r.itemName}</span>
-                                <span className="block text-xs tabular-nums text-slate-500">
-                                  {r.itemCode}
-                                  {r.unit ? ` · ${r.unit}` : ""}
-                                  {r.docNos.length > 0 ? ` · Bon: ${r.docNos.join(", ")}` : ""}
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-slate-900">
-                                {fmtQty(r.manualQty)}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-slate-900">
-                                {fmtQty(r.vhpQty)}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums text-rose-700">
-                                {r.diffQty > 0 ? `+${fmtQty(r.diffQty)}` : fmtQty(r.diffQty)}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${badge.cls}`}>
-                                  {badge.text}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ))
+                ))
               )}
             </div>
 

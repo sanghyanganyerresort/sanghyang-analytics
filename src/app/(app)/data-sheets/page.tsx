@@ -546,6 +546,7 @@ export default async function DataSheetsPage({
       items: its,
       movements: mvs,
       transfers: trs,
+      stagedTransfers: (transfers.stagedTransfers ?? []).filter((t) => t.period_month === month),
       transferSchemaReady: transfers.schemaReady,
       usage: usageByLocation(its, mvs, shares, jobOf),
       months: storeMonths,
@@ -557,6 +558,7 @@ export default async function DataSheetsPage({
   const hkItems = data.hkItems.filter((i) => i.period_month === hkMonth);
   const hkMovements = data.hkMovements.filter((m) => m.period_month === hkMonth);
   const hkTransfers = data.hkTransfers.transfers.filter((t) => t.period_month === hkMonth);
+  const hkStagedTransfers = (data.hkTransfers.stagedTransfers ?? []).filter((t) => t.period_month === hkMonth);
   const selectedDmlSheet = dmlSheets.find((s) => s.sheet_name === params.dml) ?? dmlSheets[0];
   const hkUsageGroups = usageByLocation(hkItems, hkMovements);
   // HK stays one unified list without sub-category tabs (owner, 8 Dec 2026).
@@ -651,6 +653,7 @@ export default async function DataSheetsPage({
         hkItems={hkItems}
         hkMovements={hkMovements}
         hkTransfers={hkTransfers}
+        hkStagedTransfers={hkStagedTransfers}
         hkTransferSchemaReady={data.hkTransfers.schemaReady}
         hkUsageGroups={hkUsageGroups}
         hkParts={undefined}

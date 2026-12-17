@@ -54,9 +54,11 @@ class _EnvConfig(BaseSettings):
     vhp_source_dir: Path | None = Field(default=None)
     vhp_readonly_windows_source: bool = Field(default=True)
 
-    # Konfigurasi konektor VHP Cloud AppServer (WAJIB BACA-SAJA atas izin eksplisit pemilik)
+    # Konfigurasi konektor VHP Cloud AppServer (WAJIB BACA-SAJA untuk jalur sinkronisasi rutin)
     vhp_cloud_sync_enabled: bool = Field(default=True)
     vhp_cloud_readonly: bool = Field(default=True)
+    # Aktivasi opsional jalur tulis terisolasi khusus F&B Recipe (Slot 53 VHP; default nonaktif / fail-closed)
+    vhp_cloud_recipe_write_enabled: bool = Field(default=False)
     vhp_cloud_host: str = Field(default="54.151.254.231")
     vhp_cloud_port: int = Field(default=3101, ge=1, le=65535)
     vhp_cloud_protocol: Literal["AppServerDC", "AppServerDCS"] = Field(default="AppServerDC")
@@ -163,6 +165,7 @@ class Settings:
     readonly_windows_source: bool = True
     cloud_sync_enabled: bool = True
     cloud_readonly: bool = True
+    cloud_recipe_write_enabled: bool = False
     cloud_host: str = "54.151.254.231"
     cloud_port: int = 3101
     cloud_protocol: str = "AppServerDC"
@@ -219,6 +222,7 @@ class Settings:
             "readonly_windows_source": self.readonly_windows_source,
             "cloud_sync_enabled": self.cloud_sync_enabled,
             "cloud_readonly": self.cloud_readonly,
+            "cloud_recipe_write_enabled": self.cloud_recipe_write_enabled,
             "cloud_host": self.cloud_host,
             "cloud_port": self.cloud_port,
             "cloud_protocol": self.cloud_protocol,
@@ -290,6 +294,7 @@ def load_settings(
                 package_root / ".env",
                 workspace_root / ".env",
                 workspace_root / ".env.local",
+                workspace_root / ".env.development.local",
             ]
         )
         resolved_env_file = next((c.resolve() for c in candidates if c.is_file()), (workspace_root / ".env").resolve())
@@ -424,6 +429,7 @@ def load_settings(
         readonly_windows_source=cfg_env.vhp_readonly_windows_source,
         cloud_sync_enabled=cfg_env.vhp_cloud_sync_enabled,
         cloud_readonly=cfg_env.vhp_cloud_readonly,
+        cloud_recipe_write_enabled=cfg_env.vhp_cloud_recipe_write_enabled,
         cloud_host=cfg_env.vhp_cloud_host.strip(),
         cloud_port=int(cfg_env.vhp_cloud_port),
         cloud_protocol=cfg_env.vhp_cloud_protocol,

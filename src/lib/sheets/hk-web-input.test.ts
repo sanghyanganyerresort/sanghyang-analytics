@@ -1075,17 +1075,20 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
     ]);
   });
 
-  it("computeOutgoingDay1To8Discrepancies diam pada tgl 1-8, diam saat 0 selisih pada tgl >=9, dan melaporkan detail selisih per tanggal", () => {
+  it("computeOutgoingDay1To8Discrepancies diam pada tgl 1-8, memantau penuh tgl 1-31 mulai tgl >=9, menghapus kategori terbalik only_vhp, dan menyertakan penginput", () => {
     const manual = [
-      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 5 },
-      { transfer_date: "2026-12-05", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100002", item_name: "Gula", unit: "Kg", qty: 2 },
+      { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 5, created_by_username: "gita" },
+      { transfer_date: "2026-12-05", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100002", item_name: "Gula", unit: "Kg", qty: 2, created_by_username: "gita" },
+      { transfer_date: "2026-12-15", from_store: "dbc" as const, to_store: "bar" as const, item_code: "2201126", item_name: "Tequila", unit: "Btl", qty: 1, created_by_username: "fadli" },
     ];
     const vhpMatch = [
       { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 5 },
       { transfer_date: "2026-12-05", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100002", item_name: "Gula", unit: "Kg", qty: 2 },
+      { transfer_date: "2026-12-15", from_store: "dbc" as const, to_store: "bar" as const, item_code: "2201126", item_name: "Tequila", unit: "Btl", qty: 1 },
     ];
     const vhpDiff = [
       { transfer_date: "2026-12-03", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1100001", item_name: "Ayam", unit: "Kg", qty: 3, doc_no: "T001" },
+      // Baris hanya ada di VHP (0 manual) -> WAJIB diabaikan (tidak pernah memunculkan notifikasi terbalik only_vhp)
       { transfer_date: "2026-12-06", from_store: "main" as const, to_store: "bistro" as const, item_code: "2200001", item_name: "Air", unit: "Ctn", qty: 4, doc_no: "T002" },
     ];
 
@@ -1094,28 +1097,92 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
     ).toEqual([]);
 
     expect(
-      computeOutgoingDay1To8Discrepancies({ todayIso: "2026-12-09", manualTransfers: manual, vhpTransfers: vhpMatch }),
+      computeOutgoingDay1To8Discrepancies({ todayIso: "2026-12-18", manualTransfers: manual, vhpTransfers: vhpMatch }),
     ).toEqual([]);
 
     const diffs = computeOutgoingDay1To8Discrepancies({
-      todayIso: "2026-12-09",
+      todayIso: "2026-12-18",
       manualTransfers: manual,
       vhpTransfers: vhpDiff,
     });
-    expect(diffs.map((d) => ({ date: d.transferDate, code: d.itemCode, kind: d.kind, diff: d.diffQty }))).toEqual([
-      { date: "2026-12-03", code: "1100001", kind: "qty_mismatch", diff: 2 },
-      { date: "2026-12-05", code: "1100002", kind: "only_manual", diff: 2 },
-      { date: "2026-12-06", code: "2200001", kind: "only_vhp", diff: -4 },
+    expect(diffs.map((d) => ({ date: d.transferDate, code: d.itemCode, kind: d.kind, diff: d.diffQty, actors: d.actorUsernames }))).toEqual([
+      { date: "2026-12-03", code: "1100001", kind: "qty_mismatch", diff: 2, actors: ["gita"] },
+      { date: "2026-12-05", code: "1100002", kind: "only_manual", diff: 2, actors: ["gita"] },
+      { date: "2026-12-15", code: "2201126", kind: "only_manual", diff: 1, actors: ["fadli"] },
     ]);
+    expect(diffs.some((d) => d.kind === "only_vhp")).toBe(false);
 
     const filtered = computeOutgoingDay1To8Discrepancies({
-      todayIso: "2026-12-09",
+      todayIso: "2026-12-18",
       manualTransfers: manual,
       vhpTransfers: vhpDiff,
-      allowedStores: new Set(["bistro"]),
+      allowedStores: new Set(["bar"]),
     });
     expect(filtered).toHaveLength(1);
-    expect(filtered[0].itemCode).toBe("2200001");
+    expect(filtered[0].itemCode).toBe("2201126");
+    expect(filtered[0].actorUsernames).toEqual(["fadli"]);
+  });
+
+  it("findVhpTransferDuplicateCandidates meredam alarm palsu kotak kuning (+-1 hari) saat total manual+vhp_sync <= vhp_transfer_staging, tetapi tetap menangkap duplikat nyata", () => {
+    const manual = [
+      {
+        id: "m-day8",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-08",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1104015",
+        qty: 0.5,
+        source: "web_manual" as const,
+        status: "posted" as const,
+      },
+      {
+        id: "m-same-day",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-09",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1104019",
+        qty: 1,
+        source: "web_manual" as const,
+        status: "posted" as const,
+      },
+    ];
+    const vhp = [
+      {
+        id: "v-day9",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-09",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1104015",
+        qty: 0.5,
+        doc_no: "T261209004",
+        source: "vhp_sync" as const,
+        status: "posted" as const,
+      },
+      {
+        id: "v-same-day",
+        period_month: "2026-12-01",
+        transfer_date: "2026-12-09",
+        from_store: "main" as const,
+        to_store: "kitchen" as const,
+        item_code: "1104019",
+        qty: 1,
+        doc_no: "T261209004",
+        source: "vhp_sync" as const,
+        status: "posted" as const,
+      },
+    ];
+    // Staging memuat KEDUA transfer (08/12 0.5 + 09/12 0.5 = 1.0) -> manual 08/12 + vhp 09/12 = 1.0 <= 1.0 => BUKAN duplikat!
+    const staged = [
+      { period_month: "2026-12-01", transfer_date: "2026-12-08", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1104015", qty: 0.5 },
+      { period_month: "2026-12-01", transfer_date: "2026-12-09", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1104015", qty: 0.5 },
+      { period_month: "2026-12-01", transfer_date: "2026-12-09", from_store: "main" as const, to_store: "kitchen" as const, item_code: "1104019", qty: 1 },
+    ];
+    const matches = findVhpTransferDuplicateCandidates(manual, vhp, staged);
+    expect(matches["m-day8"]).toBeUndefined();
+    expect(matches["m-same-day"]?.matchKind).toBe("exact");
   });
 
   it("selectEffectivePostedDay1To8Transfers mencegah jumlah ganda web_manual + vhp_sync pada kunci yang sama serta menormalisasi kode barang", () => {

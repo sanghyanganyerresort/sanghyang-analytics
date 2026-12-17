@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeNightlyInventoryAuditAlerts,
+  isFreshMarketDmlIngredient,
   normalizeMasterNameForAudit,
   type NightlyInventoryAuditInput,
 } from "./inventory-audit";
@@ -465,5 +466,32 @@ describe("computeNightlyInventoryAuditAlerts", () => {
     const driftAlerts = alerts.filter((a) => a.category === "balance_drift");
     expect(driftAlerts).toHaveLength(1);
     expect(driftAlerts[0].deltaQty).toBe(3);
+  });
+
+  it("menandai bahan segar belanja pasar (DML zwkum 100/101/103/104) pada obsolete_recipe_ingredient tanpa salah mengelompokkan kode xxx atau minuman (ADR-015)", () => {
+    expect(isFreshMarketDmlIngredient({ itemCode: "1104070", itemName: "Kelapa Muda", subgroupNo: 104 })).toBe(true);
+    expect(isFreshMarketDmlIngredient({ itemCode: "1101063", itemName: "Ikan Raja Gantang", subgroupNo: 101 })).toBe(true);
+    expect(isFreshMarketDmlIngredient({ itemCode: "1103010", itemName: "Pisang Kepok" })).toBe(true);
+    expect(isFreshMarketDmlIngredient({ itemCode: "1104999", itemName: "xxx Sayur Nonaktif", subgroupNo: 104 })).toBe(false);
+    expect(isFreshMarketDmlIngredient({ itemCode: "2201010", itemName: "Chivas Regal 12 YO", subgroupNo: 201 })).toBe(false);
+    expect(isFreshMarketDmlIngredient({ itemCode: "1107839", itemName: "Tomato Paste", subgroupNo: 107 })).toBe(false);
+
+    const alerts = computeNightlyInventoryAuditAlerts(
+      baseInput({
+        masterItems: [
+          { item_code: "1104070", item_name: "Kelapa Muda", unit: "Btr", subgroup_no: 104 },
+          { item_code: "2201010", item_name: "Chivas Regal 12 YO", unit: "Btl", subgroup_no: 201 },
+        ],
+        posConsumption: [
+          { item_code: "1104070", item_name: "Kelapa Muda", unit: "Btr", qty_consumed: 10, total_cogs: 100_000, target_store: "sg_food", outlet_name: "Sunset Grill" },
+          { item_code: "2201010", item_name: "Chivas Regal 12 YO", unit: "Btl", qty_consumed: 2, total_cogs: 800_000, target_store: "dbc", outlet_name: "DBC" },
+        ],
+      }),
+    );
+    const obs = alerts.filter((a) => a.category === "obsolete_recipe_ingredient");
+    const kelapa = obs.find((a) => a.itemCode === "1104070");
+    const chivas = obs.find((a) => a.itemCode === "2201010");
+    expect(kelapa?.details).toMatchObject({ subgroup_no: 104, is_fresh_dml: true });
+    expect(chivas?.details).toMatchObject({ subgroup_no: 201, is_fresh_dml: false });
   });
 });

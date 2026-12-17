@@ -16,9 +16,10 @@ import type { DmlOutletTotal } from "./dml-parser";
 import {
   computeOutgoingDay1To8Discrepancies,
   isWebStockStore,
-  selectEffectivePostedDay1To8Transfers,
+  monthEndIso,
   type OutgoingCompareRow,
   type OutgoingDay1To8Discrepancy,
+  type StagedVhpTransferRow,
   type StockItemSection,
   type StockMovementKind,
   type StoreTransferRow,
@@ -29,7 +30,7 @@ import type { SheetSource, StockStore } from "./source";
 
 export type { DmlVhpWindowData } from "./dml-vhp-compare";
 export type { SheetAuditLogRow, SheetAuditLogsResult, SheetAuditStore } from "./audit-log";
-export type { StockMovementKind, StoreTransferRow } from "./hk-web-input";
+export type { StagedVhpTransferRow, StockMovementKind, StoreTransferRow } from "./hk-web-input";
 
 export interface SyncState {
   source: SheetSource;
@@ -124,6 +125,7 @@ export interface HkMovementRow {
 export interface StoreTransfersResult {
   schemaReady: boolean;
   transfers: StoreTransferRow[];
+  stagedTransfers?: StagedVhpTransferRow[];
 }
 
 export interface StoreWebMeta {
@@ -446,22 +448,62 @@ export const getStoreTransfers = cache(
           fail("Transfer antar-divisi", first.error.message);
         }
 
+        const loadStagedForStore = async (): Promise<StagedVhpTransferRow[]> => {
+          try {
+            const rawStaged = await fetchPaged<Record<string, unknown>>("Staging transfer VHP gudang", (from, to) => {
+              let q = supabase
+                .from("vhp_transfer_staging")
+                .select("period_month, transfer_date, from_store, to_store, item_code, qty", { count: "exact" })
+                .eq("property_id", propertyId)
+                .eq("from_store", store);
+              if (periodMonth) {
+                q = q.eq("period_month", periodMonth);
+              }
+              return q.order("id", { ascending: true }).range(from, to);
+            });
+            const out: StagedVhpTransferRow[] = [];
+            for (const r of rawStaged) {
+              const fromStore = String(r.from_store ?? "");
+              const toStore = String(r.to_store ?? "");
+              const qty = Number(r.qty ?? 0);
+              if (!isWebStockStore(fromStore) || !isWebStockStore(toStore) || !Number.isFinite(qty) || qty <= 0) {
+                continue;
+              }
+              out.push({
+                period_month: String(r.period_month ?? "").slice(0, 10),
+                transfer_date: String(r.transfer_date ?? "").slice(0, 10),
+                from_store: fromStore,
+                to_store: toStore,
+                item_code: normalizeVhpArticleCode(String(r.item_code ?? "")),
+                qty,
+              });
+            }
+            return out;
+          } catch {
+            return [];
+          }
+        };
+
         const all = [...((first.data ?? []) as unknown as StoreTransferRow[])];
         const total = first.count ?? all.length;
         if (all.length < PAGE || total <= PAGE) {
-          return { schemaReady: true, transfers: all };
+          const stagedTransfers = await loadStagedForStore();
+          return { schemaReady: true, transfers: all, stagedTransfers };
         }
 
-        const rest = await Promise.all(
-          Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
-            buildQuery(activeCols).range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+        const [rest, stagedTransfers] = await Promise.all([
+          Promise.all(
+            Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+              buildQuery(activeCols).range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+            ),
           ),
-        );
+          loadStagedForStore(),
+        ]);
         for (const r of rest) {
           if (r.error) fail("Transfer antar-divisi", r.error.message);
           all.push(...((r.data ?? []) as unknown as StoreTransferRow[]));
         }
-        return { schemaReady: true, transfers: all };
+        return { schemaReady: true, transfers: all, stagedTransfers };
       },
     }),
 );
@@ -905,10 +947,10 @@ export const getDmlCatalogLines = cache(async (propertyId: string): Promise<DmlC
 );
 
 /**
- * Mulai tanggal 9 tiap bulan, membandingkan Outgoing aktif tanggal 1-8 pada aplikasi terhadap data transfer VHP Cloud
- * (`vhp_transfer_staging`) dengan paginasi penuh (tanpa terpotong batas 1.000 baris PostgREST).
- * Pada tanggal 1-8 selalu `[]`. Bila semua transaksi tanggal 1-8 sudah cocok (termasuk data historis `vhp_sync`
- * sebelum migrasi 0126), hasilnya `[]` sehingga lonceng tidak memunculkan peringatan palsu.
+ * Mulai tanggal 9 tiap bulan (ADR-015 §3.2), memantau seluruh Outgoing manual (`web_manual`)
+ * bulan berjalan (`1–31`) yang belum tercatat di VHP Cloud (`vhp_transfer_staging` / `vhp_sync`),
+ * lengkap dengan nama penginput (`created_by_username`) dan tanpa kategori terbalik "Hanya di VHP".
+ * Pada tanggal 1–8 selalu `[]`.
  */
 export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
   async (
@@ -921,12 +963,12 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
 
     const ym = todayIso.slice(0, 7);
     const startIso = `${ym}-01`;
-    const endIso = `${ym}-08`;
+    const endIso = monthEndIso(startIso);
     const allowedKey = allowedStores ? [...allowedStores].sort().join(",") : "all";
 
     return withPropertySupabaseCache({
       propertyId,
-      keyParts: ["sheets-outgoing-day1-8-diff-v2", ym, allowedKey],
+      keyParts: ["sheets-outgoing-day1-31-diff-v3", ym, allowedKey],
       tags: [CACHE_TAGS.sheets(propertyId)],
       revalidate: CACHE_TTL.sheets,
       query: async (supabase) => {
@@ -949,6 +991,7 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
               qty,
               doc_no: r.doc_no ? String(r.doc_no) : null,
               source: r.source ? String(r.source) : null,
+              created_by_username: r.created_by_username ? String(r.created_by_username) : null,
             });
           }
           return out;
@@ -956,10 +999,10 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
 
         let postedRaw: Array<Record<string, unknown>> = [];
         try {
-          postedRaw = await fetchPaged<Record<string, unknown>>("Outgoing tgl 1-8", (from, to) =>
+          postedRaw = await fetchPaged<Record<string, unknown>>("Outgoing bulan berjalan", (from, to) =>
             supabase
               .from("sheet_stock_transfers")
-              .select("transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, source", {
+              .select("transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, source, created_by_username", {
                 count: "exact",
               })
               .eq("property_id", propertyId)
@@ -974,9 +1017,12 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
           return [];
         }
 
+        const manualOnly = toCompareRows(postedRaw.filter((r) => r.source === "web_manual"));
+        if (manualOnly.length === 0) return [];
+
         let stagedRaw: Array<Record<string, unknown>> = [];
         try {
-          stagedRaw = await fetchPaged<Record<string, unknown>>("Staging transfer VHP tgl 1-8", (from, to) =>
+          stagedRaw = await fetchPaged<Record<string, unknown>>("Staging transfer VHP bulan berjalan", (from, to) =>
             supabase
               .from("vhp_transfer_staging")
               .select("transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no", {
@@ -993,28 +1039,16 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
           stagedRaw = [];
         }
 
-        const activePosted = selectEffectivePostedDay1To8Transfers(toCompareRows(postedRaw));
         const stagedRows = toCompareRows(stagedRaw);
-        if (stagedRows.length > 0) {
-          return computeOutgoingDay1To8Discrepancies({
-            todayIso,
-            manualTransfers: activePosted,
-            vhpTransfers: stagedRows,
-            allowedStores: allowedStores ? new Set(allowedStores) : undefined,
-          });
-        }
-
-        // Sebelum vhp_transfer_staging terisi oleh sinkron VHP, bandingkan hanya bila ada input manual web_manual
-        // terhadap vhp_sync agar data historis vhp_sync murni tidak memicu alarm palsu.
-        const manualOnly = toCompareRows(postedRaw.filter((r) => r.source === "web_manual"));
-        const vhpPostedOnly = toCompareRows(postedRaw.filter((r) => r.source === "vhp_sync"));
-        if (manualOnly.length === 0) return [];
+        const vhpReference =
+          stagedRows.length > 0 ? stagedRows : toCompareRows(postedRaw.filter((r) => r.source === "vhp_sync"));
 
         return computeOutgoingDay1To8Discrepancies({
           todayIso,
           manualTransfers: manualOnly,
-          vhpTransfers: vhpPostedOnly,
+          vhpTransfers: vhpReference,
           allowedStores: allowedStores ? new Set(allowedStores) : undefined,
+          maxDay: 31,
         });
       },
     });

@@ -886,6 +886,7 @@ def get_cloud_connection_status(
     return {
         "cloud_sync_enabled": settings.cloud_sync_enabled,
         "cloud_readonly_enforced": settings.cloud_readonly,
+        "cloud_recipe_write_enabled": settings.cloud_recipe_write_enabled,
         "target": {
             "host": settings.cloud_host,
             "port": settings.cloud_port,

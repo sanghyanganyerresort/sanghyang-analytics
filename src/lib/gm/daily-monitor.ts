@@ -28,6 +28,8 @@ import {
 } from "@/lib/sheets/dml-vhp-compare";
 import {
   addDaysIso,
+  formatOutgoingActorNames,
+  formatOutgoingMissingVhpSentence,
   isWebStockStore,
   MANUAL_OUT_ALLOWED_STORES,
   storeDisplayName,
@@ -159,6 +161,9 @@ export interface GmOutgoingDiscrepancy {
   kind: "only_manual" | "only_vhp" | "qty_mismatch";
   kindLabel: string;
   docNos: string[];
+  actorUsernames: string[];
+  actorLabel: string;
+  summarySentence: string;
 }
 
 export interface GmPakTrianSection {
@@ -508,6 +513,8 @@ export function summarizeInventoryAuditAlerts(alerts: readonly VhpInventoryAudit
 
   for (const row of latestRows) {
     if (row.category === "obsolete_recipe_ingredient") {
+      // Bahan segar belanja pasar harian (DML non-stok) dipisahkan di UI CHECK COGS agar tidak membanjiri tugas perbaikan VHP.
+      if (row.details?.is_fresh_dml === true) continue;
       const code = row.item_code?.trim() || "-";
       const name = row.item_name?.trim() || code;
       const isXxx = /xxx/i.test(name);
@@ -567,30 +574,34 @@ export function summarizeInventoryAuditAlerts(alerts: readonly VhpInventoryAudit
   return { obsoleteIngredients, tempCodeItems, vhpStockDifferences };
 }
 
-/** Mengubah selisih Outgoing tgl 1-8 menjadi baris siap baca tanpa istilah kode internal. */
+/** Mengubah Outgoing manual yang belum masuk VHP menjadi baris siap baca tanpa kategori terbalik "Hanya di VHP" (ADR-015 §3.2). */
 export function mapOutgoingDiscrepancies(rows: readonly OutgoingDay1To8Discrepancy[]): GmOutgoingDiscrepancy[] {
-  return rows.map((d) => ({
-    key: d.key,
-    transferDate: d.transferDate,
-    fromStore: d.fromStore,
-    toStore: d.toStore,
-    fromStoreLabel: storeDisplayName(d.fromStore),
-    toStoreLabel: storeDisplayName(d.toStore),
-    itemCode: d.itemCode,
-    itemName: d.itemName,
-    unit: d.unit,
-    manualQty: d.manualQty,
-    vhpQty: d.vhpQty,
-    diffQty: d.diffQty,
-    kind: d.kind,
-    kindLabel:
-      d.kind === "only_manual"
-        ? "Hanya tercatat di aplikasi"
-        : d.kind === "only_vhp"
-          ? "Hanya tercatat di VHP"
-          : "Jumlah berbeda",
-    docNos: d.docNos,
-  }));
+  return rows
+    .filter((d) => d.kind !== "only_vhp")
+    .map((d) => {
+      const actorUsernames = [...(d.actorUsernames ?? [])];
+      const actorLabel = formatOutgoingActorNames(actorUsernames);
+      return {
+        key: d.key,
+        transferDate: d.transferDate,
+        fromStore: d.fromStore,
+        toStore: d.toStore,
+        fromStoreLabel: storeDisplayName(d.fromStore),
+        toStoreLabel: storeDisplayName(d.toStore),
+        itemCode: d.itemCode,
+        itemName: d.itemName,
+        unit: d.unit,
+        manualQty: d.manualQty,
+        vhpQty: d.vhpQty,
+        diffQty: d.diffQty,
+        kind: d.kind,
+        kindLabel: d.kind === "qty_mismatch" ? "Jumlah berbeda" : "Belum diinput di VHP",
+        docNos: d.docNos,
+        actorUsernames,
+        actorLabel,
+        summarySentence: formatOutgoingMissingVhpSentence(d),
+      };
+    });
 }
 
 /**
@@ -1005,10 +1016,7 @@ export function formatWaFollowUpPakTrian(section: GmPakTrianSection, todayIso: s
   if (totalDiff > 0) {
     lines.push("", `*${secNo}. Selisih Transfer & Stok VHP (${totalDiff} temuan)*`);
     for (const out of section.outgoingDiscrepancies.slice(0, 10)) {
-      const unitSuffix = out.unit ? ` ${out.unit}` : "";
-      lines.push(
-        `- ${formatDateID(out.transferDate)} ${out.fromStoreLabel} -> ${out.toStoreLabel}: ${out.itemName} (aplikasi ${fmtQty(out.manualQty)}${unitSuffix} vs VHP ${fmtQty(out.vhpQty)}${unitSuffix})`,
-      );
+      lines.push(`- ${out.summarySentence}`);
     }
     for (const diff of section.vhpStockDifferences.slice(0, 10)) {
       lines.push(

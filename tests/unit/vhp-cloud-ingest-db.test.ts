@@ -2095,9 +2095,13 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
     assert.equal(Number(newHintItem[0].total_transfer_in), 2);
     assert.equal(Number(newHintItem[0].stock_akhir), 9.25);
 
-    // 5. Regresi pelindung Outgoing tanggal 1-8 (migrasi 0126): transfer VHP tanggal 5 selalu dicerminkan ke
-    //    vhp_transfer_staging tetapi TIDAK pernah auto-post vhp_sync menimpa input manual (meski sinkron berjalan tgl >= 9).
+    // 5. Regresi ADR-015 Jalur A (tanggal 1-8 vs tanggal 9+):
+    //    - Pada tgl 1-8 (hari <= 8): transfer VHP tgl 5 hanya masuk vhp_transfer_staging (guard melindungi input manual).
+    //    - Pada tgl >= 9 (hari >= 9): VHP menjadi acuan tunggal; transfer VHP tgl 5 otomatis diposting sebagai vhp_sync,
+    //      sedangkan web_manual yang cocok pada kunci sama otomatis direkonsiliasi (reconciled_by_transfer_id) tanpa menghapus baris manual.
+    const isDay1To8Today = Number(todayWib.slice(8, 10)) <= 8;
     const day5Date = `${periodMonth.slice(0, 7)}-05`;
+    const day6Date = `${periodMonth.slice(0, 7)}-06`;
     const day10Date = `${periodMonth.slice(0, 7)}-10`;
     const day1To8GuardPayload = vhpCloudIngestPayloadSchema.parse({
       source: "vhp_cloud_readonly",
@@ -2145,7 +2149,7 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
         AND transfer_date = ${day5Date}::date
         AND item_code = '1100001'
     `;
-    assert.equal(stagingDay5.length, 1, "transfer VHP tgl 5 wajib dicerminkan ke vhp_transfer_staging untuk komparasi lonceng tgl 9+");
+    assert.equal(stagingDay5.length, 1, "transfer VHP tgl 5 wajib dicerminkan ke vhp_transfer_staging");
     assert.equal(Number(stagingDay5[0].qty), 3);
     const postedDay5Vhp = await db.$queryRaw<{ c: number }[]>`
       SELECT count(*)::int AS c FROM public.sheet_stock_transfers
@@ -2155,7 +2159,13 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
         AND source = 'vhp_sync'
         AND status = 'posted'
     `;
-    assert.equal(postedDay5Vhp[0].c, 0, "transfer VHP tgl 1-8 TIDAK boleh auto-post vhp_sync menimpa atau menggandakan Outgoing manual");
+    assert.equal(
+      postedDay5Vhp[0].c,
+      isDay1To8Today ? 0 : 1,
+      isDay1To8Today
+        ? "pada tgl 1-8 transfer VHP tgl 5 ditahan di staging"
+        : "pada tgl >= 9 (ADR-015) transfer VHP tgl 5 wajib otomatis diposting sebagai vhp_sync",
+    );
     const postedDay10Vhp = await db.$queryRaw<{ c: number }[]>`
       SELECT count(*)::int AS c FROM public.sheet_stock_transfers
       WHERE property_id = ${propertyId}::uuid
@@ -2166,29 +2176,63 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
     `;
     assert.equal(postedDay10Vhp[0].c, 1, "transfer VHP tgl >= 9 tetap auto-post seperti biasa");
 
-    // 6. Regresi kunci per-tanggal manualDay1To8Keys: mencatat Outgoing manual tgl 5 untuk (main -> sg_food, 1100001)
-    //    TIDAK boleh memangkas/menghapus baris vhp_sync historis pada tgl 2 untuk rute & item yang sama.
+    // 6. Regresi ADR-015 auto-rekonsiliasi & anti-prune lintas tanggal:
+    //    mencatat Outgoing manual tgl 5 (cocok kunci VHP) dan tgl 6 (hanya manual) + vhp_sync historis tgl 2.
     const day2Date = `${periodMonth.slice(0, 7)}-02`;
-    await db.$executeRaw`
+    if (isDay1To8Today) {
+      await db.$executeRaw`
+        INSERT INTO public.sheet_stock_transfers (
+          property_id, period_month, transfer_date, from_store, to_store,
+          item_code, item_name, unit, qty, doc_no, status, source, vhp_source_hash
+        )
+        VALUES (
+          ${propertyId}::uuid, ${periodMonth}::date, ${day2Date}::date, 'main', 'sg_food',
+          '1100001', 'Bawang Putih', 'Kg', 4, 'TF-DAY2-HIST', 'posted', 'vhp_sync',
+          (SELECT vhp_source_hash FROM public.vhp_transfer_staging WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day5Date}::date AND item_code = '1100001' LIMIT 1) || '-day2'
+        )
+      `;
+    }
+    const insertedManualDay5 = await db.$queryRaw<{ id: string }[]>`
       INSERT INTO public.sheet_stock_transfers (
         property_id, period_month, transfer_date, from_store, to_store,
-        item_code, item_name, unit, qty, doc_no, status, source, vhp_source_hash
-      )
-      VALUES (
-        ${propertyId}::uuid, ${periodMonth}::date, ${day2Date}::date, 'main', 'sg_food',
-        '1100001', 'Bawang Putih', 'Kg', 4, 'TF-DAY2-HIST', 'posted', 'vhp_sync',
-        (SELECT vhp_source_hash FROM public.vhp_transfer_staging WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day5Date}::date AND item_code = '1100001' LIMIT 1) || '-day2'
-      )
-    `;
-    await db.$executeRaw`
-      INSERT INTO public.sheet_stock_transfers (
-        property_id, period_month, transfer_date, from_store, to_store,
-        item_code, item_name, unit, qty, doc_no, status, source
+        item_code, item_name, unit, qty, doc_no, status, source, created_by_username
       )
       VALUES (
         ${propertyId}::uuid, ${periodMonth}::date, ${day5Date}::date, 'main', 'sg_food',
-        '1100001', 'Bawang Putih', 'Kg', 3, 'MAN-DAY5', 'posted', 'web_manual'
+        '1100001', 'Bawang Putih', 'Kg', 3, 'MAN-DAY5', 'posted', 'web_manual', 'gita'
       )
+      RETURNING id::text AS id
+    `;
+    await db.$executeRaw`
+      INSERT INTO public.sheet_hk_movements (
+        property_id, store, period_month, movement_date, item_code, day,
+        qty_out, location, movement_kind, transfer_id, counterparty_store
+      )
+      VALUES (
+        ${propertyId}::uuid, 'main', ${periodMonth}::date, ${day5Date}::date, '1100001', 5,
+        3, 'Outgoing ke sg_food', 'transfer_out', ${insertedManualDay5[0].id}::uuid, 'sg_food'
+      )
+    `;
+    await db.$executeRaw`
+      INSERT INTO public.sheet_hk_movements (
+        property_id, store, period_month, movement_date, item_code, day,
+        qty_in, movement_kind, transfer_id, counterparty_store
+      )
+      VALUES (
+        ${propertyId}::uuid, 'sg_food', ${periodMonth}::date, ${day5Date}::date, '1100001', 5,
+        3, 'transfer_in', ${insertedManualDay5[0].id}::uuid, 'main'
+      )
+    `;
+    const insertedManualDay6 = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO public.sheet_stock_transfers (
+        property_id, period_month, transfer_date, from_store, to_store,
+        item_code, item_name, unit, qty, doc_no, status, source, created_by_username
+      )
+      VALUES (
+        ${propertyId}::uuid, ${periodMonth}::date, ${day6Date}::date, 'main', 'sg_food',
+        '1100001', 'Bawang Putih', 'Kg', 2, 'MAN-DAY6-ONLY', 'posted', 'web_manual', 'fadli'
+      )
+      RETURNING id::text AS id
     `;
     // Ambil hash kanonis yang dihasilkan ingest untuk TF-DAY2-HIST dengan menyinkronkan dulu full_period_covered: false
     const day2SeedPayload = vhpCloudIngestPayloadSchema.parse({
@@ -2221,16 +2265,18 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
     });
     const resSeedDay2 = await ingestVhpCloudPayload(day2SeedPayload, propertyId, db);
     assert.equal(resSeedDay2.ok, true);
-    // Samakan vhp_source_hash baris historis tgl 2 dengan hash kanonis di staging lalu jalankan full_period_covered: true
-    await db.$executeRaw`
-      UPDATE public.sheet_stock_transfers
-      SET vhp_source_hash = (
-        SELECT vhp_source_hash FROM public.vhp_transfer_staging
-        WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day2Date}::date AND doc_no = 'TF-DAY2-HIST'
-        LIMIT 1
-      )
-      WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day2Date}::date AND doc_no = 'TF-DAY2-HIST' AND source = 'vhp_sync'
-    `;
+    if (isDay1To8Today) {
+      // Pada tgl 1-8, samakan vhp_source_hash baris historis tgl 2 dengan hash kanonis di staging lalu jalankan full_period_covered: true
+      await db.$executeRaw`
+        UPDATE public.sheet_stock_transfers
+        SET vhp_source_hash = (
+          SELECT vhp_source_hash FROM public.vhp_transfer_staging
+          WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day2Date}::date AND doc_no = 'TF-DAY2-HIST'
+          LIMIT 1
+        )
+        WHERE property_id = ${propertyId}::uuid AND transfer_date = ${day2Date}::date AND doc_no = 'TF-DAY2-HIST' AND source = 'vhp_sync'
+      `;
+    }
     const fullSyncWithDay5Manual = vhpCloudIngestPayloadSchema.parse({
       source: "vhp_cloud_readonly",
       readonly_enforced: true,
@@ -2294,6 +2340,48 @@ test("inventory-audit DB: tarik barang VHP belum di aplikasi dengan stok awal VH
       1,
       "Outgoing manual tgl 5 TIDAK boleh memicu prune terhadap transfer vhp_sync historis tgl 2 pada rute & barang yang sama",
     );
+    if (!isDay1To8Today) {
+      const manualDay5State = await db.$queryRaw<{ reconciled_by_transfer_id: string | null }[]>`
+        SELECT reconciled_by_transfer_id::text AS reconciled_by_transfer_id
+        FROM public.sheet_stock_transfers
+        WHERE id = ${insertedManualDay5[0].id}::uuid
+      `;
+      assert.ok(
+        manualDay5State[0]?.reconciled_by_transfer_id,
+        "Pada tgl >= 9, baris web_manual tgl 5 yang cocok kunci VHP wajib otomatis ditandai reconciled_by_transfer_id (tanpa dihapus)",
+      );
+      const manualDay5MovsUnreconciled = await db.$queryRaw<{ c: number }[]>`
+        SELECT count(*)::int AS c FROM public.sheet_hk_movements
+        WHERE transfer_id = ${insertedManualDay5[0].id}::uuid
+          AND reconciled_by_movement_id IS NULL
+      `;
+      assert.equal(
+        manualDay5MovsUnreconciled[0].c,
+        0,
+        "Pasangan movement web_manual tgl 5 wajib ditandai reconciled_by_movement_id agar 0 hitung ganda",
+      );
+      const manualDay6State = await db.$queryRaw<{ reconciled_by_transfer_id: string | null }[]>`
+        SELECT reconciled_by_transfer_id::text AS reconciled_by_transfer_id
+        FROM public.sheet_stock_transfers
+        WHERE id = ${insertedManualDay6[0].id}::uuid
+      `;
+      assert.equal(
+        manualDay6State[0]?.reconciled_by_transfer_id,
+        null,
+        "Baris web_manual tgl 6 yang tidak ada di VHP wajib tetap aktif (reconciled_by_transfer_id IS NULL)",
+      );
+      const autoReconcileAudits = await db.$queryRaw<{ c: number }[]>`
+        SELECT count(*)::int AS c FROM public.sheet_audit_logs
+        WHERE property_id = ${propertyId}::uuid
+          AND action = 'transfer_reconcile'
+          AND actor_username = 'system:vhp-transfer'
+          AND (after_data->>'auto_reconcile')::boolean = true
+      `;
+      assert.ok(
+        autoReconcileAudits[0].c >= 2,
+        "Auto-rekonsiliasi ADR-015 wajib tercatat pada sheet_audit_logs (action=transfer_reconcile, auto_reconcile=true)",
+      );
+    }
   } finally {
     await db.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(

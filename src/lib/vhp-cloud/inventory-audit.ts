@@ -31,6 +31,44 @@ export interface VhpMasterAuditRow {
   item_code: string;
   item_name: string;
   unit: string | null;
+  subgroup_no?: number | null;
+}
+
+const FRESH_MARKET_DML_SUBGROUPS = new Set<number>([100, 101, 103, 104]);
+const FRESH_MARKET_DML_CODE_PREFIXES = ["1100", "1101", "1103", "1104"] as const;
+
+/**
+ * Mengidentifikasi bahan segar belanja pasar harian (DML non-stok gudang) secara deterministik
+ * dari subgrup VHP (`zwkum` 100 Unggas, 101 Ikan/Seafood, 103 Buah Segar, 104 Sayur/Bumbu Segar)
+ * atau awalan nomor artikel VHP (`1100/1101/1103/1104`) bila `subgroupNo` belum tersedia pada alert lama.
+ * Kode nonaktif berawalan/memuat `xxx` selalu dikecualikan agar tetap tampil di daftar perbaikan resep VHP.
+ */
+export function isFreshMarketDmlIngredient(params: {
+  itemCode?: string | null;
+  itemName?: string | null;
+  subgroupNo?: number | null;
+  details?: Record<string, unknown> | null;
+}): boolean {
+  const name = (params.itemName ?? "").trim();
+  if (name && /\bxxx\b|^xxx\b/i.test(name)) return false;
+
+  const detailFlag = params.details?.is_fresh_dml;
+  if (typeof detailFlag === "boolean") return detailFlag;
+
+  const rawSub =
+    params.subgroupNo ??
+    (typeof params.details?.subgroup_no === "number"
+      ? params.details.subgroup_no
+      : typeof params.details?.subgroup_no === "string"
+        ? Number(params.details.subgroup_no)
+        : null);
+  if (rawSub !== null && Number.isInteger(rawSub) && rawSub > 0) {
+    return FRESH_MARKET_DML_SUBGROUPS.has(rawSub);
+  }
+
+  const normCode = normalizeVhpArticleCode(params.itemCode ?? "");
+  if (!normCode || !/^\d{7}$/.test(normCode)) return false;
+  return FRESH_MARKET_DML_CODE_PREFIXES.some((prefix) => normCode.startsWith(prefix));
 }
 
 export interface PosConsumptionAuditRow {
@@ -513,6 +551,16 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
       const targetStores = [...agg.stores].sort();
       const menus = aggregateObsoleteAlertMenus(agg.menuParts);
       const unitLabel = agg.unit ? ` ${agg.unit}` : "";
+      const masterMeta = masterByCode.get(agg.itemCode);
+      const subgroupNo =
+        masterMeta?.subgroup_no !== undefined && masterMeta?.subgroup_no !== null
+          ? Number(masterMeta.subgroup_no)
+          : null;
+      const isFreshDml = isFreshMarketDmlIngredient({
+        itemCode: agg.itemCode,
+        itemName: agg.itemName,
+        subgroupNo,
+      });
       alerts.push({
         auditDate: input.auditDate,
         periodMonth: input.periodMonth,
@@ -530,6 +578,8 @@ export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditI
           outlets,
           target_stores: targetStores,
           total_cogs_preview: Math.round(agg.totalCogs * 100) / 100,
+          ...(subgroupNo !== null && Number.isInteger(subgroupNo) ? { subgroup_no: subgroupNo } : {}),
+          is_fresh_dml: isFreshDml,
           ...(menus.length > 0 ? { menus } : {}),
         },
       });

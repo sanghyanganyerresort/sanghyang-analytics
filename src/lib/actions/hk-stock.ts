@@ -467,14 +467,14 @@ export async function saveHkWebItem(
     }
     const { data: masterRow, error: masterErr } = await supabase
       .from("vhp_master_items")
-      .select("item_code, item_name, unit, content")
+      .select("item_code, item_name, unit, content, is_active")
       .eq("property_id", me.propertyId)
       .eq("item_code", normalizedCode)
       .maybeSingle();
     if (masterErr) {
       return { ok: false, error: `Gagal memeriksa Master Barang VHP: ${masterErr.message}` };
     }
-    if (!masterRow) {
+    if (!masterRow || (masterRow as { is_active?: boolean | null }).is_active === false) {
       return {
         ok: false,
         error: `Barang berkode "${normalizedCode}" belum terdaftar di Master Barang VHP. Minta Pak Trian daftarkan dulu di VHP.`,

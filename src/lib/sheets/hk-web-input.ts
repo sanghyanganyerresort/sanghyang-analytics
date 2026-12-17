@@ -1189,14 +1189,28 @@ export interface VhpTransferDuplicateMatch {
   vhpDocNo: string | null;
 }
 
+export interface StagedVhpTransferRow {
+  period_month: string;
+  transfer_date: string;
+  from_store: WebStockStore;
+  to_store: WebStockStore;
+  item_code: string;
+  qty: number;
+}
+
 /**
  * Anti-dobel untuk transfer antar-departemen: mencocokkan transfer manual (`web_manual`, `posted`)
  * yang belum direkonsiliasi terhadap transfer otomatis VHP (`vhp_sync`, `posted`) dengan bulan,
  * departemen asal, departemen tujuan, dan kode barang sama dalam selisih tanggal <= 1 hari.
+ *
+ * Anti-alarm palsu (ADR-015 §3.2): bila `stagedVhpTransfers` (`vhp_transfer_staging`) tersedia,
+ * baris `web_manual` tidak ditandai sebagai duplikat dari `vhp_sync` pada tanggal tetangga (`±1 hari`)
+ * selama total `manual + vhp_sync` untuk rute+barang pada bulan tersebut tidak melebihi total staging VHP.
  */
 export function findVhpTransferDuplicateCandidates(
   manualTransfers: readonly TransferDuplicateCandidate[],
   vhpTransfers: readonly TransferDuplicateCandidate[],
+  stagedVhpTransfers?: readonly StagedVhpTransferRow[],
 ): Record<string, VhpTransferDuplicateMatch> {
   const result: Record<string, VhpTransferDuplicateMatch> = {};
   const claimedVhpIds = new Set<string>();
@@ -1205,14 +1219,17 @@ export function findVhpTransferDuplicateCandidates(
   }
 
   const vhpByKey = new Map<string, TransferDuplicateCandidate[]>();
+  const activeTotalByNormKey = new Map<string, number>();
   for (const v of vhpTransfers) {
     if (!v.id || v.source !== "vhp_sync" || v.status !== "posted" || claimedVhpIds.has(v.id) || !(v.qty > 0)) {
       continue;
     }
-    const key = `${v.period_month.slice(0, 7)}|${v.from_store}|${v.to_store}|${v.item_code}`;
+    const normCode = normalizeCompareItemCode(v.item_code);
+    const key = `${v.period_month.slice(0, 7)}|${v.from_store}|${v.to_store}|${normCode}`;
     const list = vhpByKey.get(key) ?? [];
     list.push(v);
     vhpByKey.set(key, list);
+    activeTotalByNormKey.set(key, (activeTotalByNormKey.get(key) ?? 0) + v.qty);
   }
 
   for (const m of manualTransfers) {
@@ -1225,9 +1242,39 @@ export function findVhpTransferDuplicateCandidates(
     ) {
       continue;
     }
-    const key = `${m.period_month.slice(0, 7)}|${m.from_store}|${m.to_store}|${m.item_code}`;
+    const normCode = normalizeCompareItemCode(m.item_code);
+    const key = `${m.period_month.slice(0, 7)}|${m.from_store}|${m.to_store}|${normCode}`;
+    activeTotalByNormKey.set(key, (activeTotalByNormKey.get(key) ?? 0) + m.qty);
+  }
+
+  const stagedTotalByNormKey = new Map<string, number>();
+  if (stagedVhpTransfers && stagedVhpTransfers.length > 0) {
+    for (const s of stagedVhpTransfers) {
+      if (!(s.qty > 0)) continue;
+      const normCode = normalizeCompareItemCode(s.item_code);
+      const key = `${s.period_month.slice(0, 7)}|${s.from_store}|${s.to_store}|${normCode}`;
+      stagedTotalByNormKey.set(key, (stagedTotalByNormKey.get(key) ?? 0) + s.qty);
+    }
+  }
+
+  for (const m of manualTransfers) {
+    if (
+      !m.id ||
+      m.source !== "web_manual" ||
+      m.status !== "posted" ||
+      m.reconciled_by_transfer_id ||
+      !(m.qty > 0)
+    ) {
+      continue;
+    }
+    const normCode = normalizeCompareItemCode(m.item_code);
+    const key = `${m.period_month.slice(0, 7)}|${m.from_store}|${m.to_store}|${normCode}`;
     const candidates = vhpByKey.get(key);
     if (!candidates || candidates.length === 0) continue;
+
+    const stagedTotal = stagedTotalByNormKey.get(key);
+    const activeTotal = activeTotalByNormKey.get(key) ?? 0;
+    const suppressNeighborDateAlarm = stagedTotal !== undefined && activeTotal <= stagedTotal + 1e-4;
 
     let bestExact: TransferDuplicateCandidate | null = null;
     let bestSimilar: { v: TransferDuplicateCandidate; dayDiff: number; qtyDiff: number } | null = null;
@@ -1235,6 +1282,7 @@ export function findVhpTransferDuplicateCandidates(
     for (const v of candidates) {
       const dayDiff = isoDayDiffAbs(m.transfer_date, v.transfer_date);
       if (dayDiff > 1) continue;
+      if (dayDiff > 0 && suppressNeighborDateAlarm) continue;
       const qtyDiff = Math.abs(v.qty - m.qty);
       if (dayDiff === 0 && qtyDiff <= 1e-6) {
         if (!bestExact) bestExact = v;
@@ -1789,6 +1837,7 @@ export interface OutgoingCompareRow {
   qty: number;
   doc_no?: string | null;
   source?: string | null;
+  created_by_username?: string | null;
 }
 
 function normalizeCompareItemCode(raw: string): string {
@@ -1797,7 +1846,7 @@ function normalizeCompareItemCode(raw: string): string {
 }
 
 /**
- * Memilih baris Outgoing aktif tgl 1-8 yang dipakai sebagai sisi web untuk pembandingan lonceng tgl 9+:
+ * Memilih baris Outgoing aktif yang dipakai sebagai sisi web untuk pembandingan lonceng tgl 9+:
  * pada kunci `(tanggal, asal, tujuan, kode_barang)` yang memiliki input manual (`web_manual`), hanya baris
  * `web_manual` yang dihitung sehingga tidak terjumlah ganda dengan `vhp_sync` historis yang belum dipangkas.
  */
@@ -1831,30 +1880,68 @@ export interface OutgoingDay1To8Discrepancy {
   diffQty: number;
   kind: "only_manual" | "only_vhp" | "qty_mismatch";
   docNos: string[];
+  /** Daftar username penginput manual (ADR-015 §3.2) yang mencatat Outgoing di aplikasi tetapi belum masuk VHP. */
+  actorUsernames?: string[];
+}
+
+/** Membentuk label penginput manusiawi dari daftar username (mis. `fadli` -> `Fadli`). */
+export function formatOutgoingActorNames(actorUsernames?: readonly string[] | null): string {
+  const labels = (actorUsernames ?? [])
+    .map((u) => formatStockActorLabel(u))
+    .filter((v): v is string => Boolean(v));
+  const unique = [...new Set(labels)];
+  return unique.length > 0 ? unique.join(", ") : "Staf";
 }
 
 /**
- * Mulai tanggal 9 setiap bulan, bandingkan input Outgoing manual tanggal 1-8 dengan data transfer VHP Cloud.
- * - Pada tanggal 1-8 (hari < 9): selalu mengembalikan [] agar lonceng peringatan tidak muncul saat masa input manual.
- * - Mulai tanggal 9 (hari >= 9): mengembalikan daftar selisih rinci per tanggal; bila tidak ada selisih tetap [] (lonceng tersembunyi).
+ * Membentuk kalimat peringatan baku sesuai ADR-015 §3.2(2):
+ * `<NamaUser> melakukan Outgoing manual <Asal> -> <Tujuan> · <NamaBarang> (<Qty> <Satuan>) pada DD/MM/YYYY, tetapi belum diinput di VHP.`
+ */
+export function formatOutgoingMissingVhpSentence(
+  d: Pick<
+    OutgoingDay1To8Discrepancy,
+    "actorUsernames" | "fromStore" | "toStore" | "itemName" | "manualQty" | "vhpQty" | "unit" | "transferDate" | "kind"
+  >,
+): string {
+  const actor = formatOutgoingActorNames(d.actorUsernames);
+  const unitSuffix = d.unit ? ` ${d.unit}` : "";
+  const qtyText = `${(Math.round(d.manualQty * 1000) / 1000).toLocaleString("id-ID", { maximumFractionDigits: 3 })}${unitSuffix}`;
+  const dateText = fmtIsoId(d.transferDate);
+  const routeText = `${storeDisplayName(d.fromStore)} -> ${storeDisplayName(d.toStore)}`;
+  if (d.kind === "qty_mismatch") {
+    const vhpText = `${(Math.round(d.vhpQty * 1000) / 1000).toLocaleString("id-ID", { maximumFractionDigits: 3 })}${unitSuffix}`;
+    return `${actor} melakukan Outgoing manual ${routeText} · ${d.itemName} (${qtyText}) pada ${dateText}, berbeda dengan VHP (${vhpText}).`;
+  }
+  return `${actor} melakukan Outgoing manual ${routeText} · ${d.itemName} (${qtyText}) pada ${dateText}, tetapi belum diinput di VHP.`;
+}
+
+/**
+ * Mulai tanggal 9 setiap bulan (ADR-015 §3.2), memantau seluruh Outgoing manual (`web_manual`)
+ * bulan berjalan (`1–31`) yang belum tercatat di VHP Cloud (atau berbeda qty sebelum sinkron berikutnya).
+ * - Pada tanggal 1–8 (`todayDay < 9`): selalu mengembalikan `[]` agar lonceng tidak muncul saat masa input manual.
+ * - Mulai tanggal 9 (`todayDay >= 9`): kategori terbalik `"only_vhp"` ("Hanya di VHP") dihapus total karena VHP
+ *   menjadi acuan tunggal yang otomatis diposting ke aplikasi; setiap baris menyertakan `actorUsernames`.
  */
 export function computeOutgoingDay1To8Discrepancies(params: {
   todayIso: string;
   manualTransfers: readonly OutgoingCompareRow[];
   vhpTransfers: readonly OutgoingCompareRow[];
   allowedStores?: ReadonlySet<WebStockStore>;
+  /** Batas tanggal kalender tertinggi dalam bulan aktif (bawaan `31` agar mencakup tgl 1–8 dan 9–31). */
+  maxDay?: number;
 }): OutgoingDay1To8Discrepancy[] {
   const { todayIso, manualTransfers, vhpTransfers, allowedStores } = params;
   if (!isValidIsoDate(todayIso)) return [];
   const todayDay = Number(todayIso.slice(8, 10));
   if (todayDay < 9) return [];
 
+  const maxDay = Math.max(1, Math.min(31, Math.trunc(params.maxDay ?? 31)));
   const activeYm = todayIso.slice(0, 7);
   const inWindow = (r: OutgoingCompareRow) => {
     if (!isValidIsoDate(r.transfer_date)) return false;
     if (r.transfer_date.slice(0, 7) !== activeYm) return false;
     const d = Number(r.transfer_date.slice(8, 10));
-    if (d < 1 || d > 8) return false;
+    if (d < 1 || d > maxDay) return false;
     if (allowedStores && !allowedStores.has(r.from_store) && !allowedStores.has(r.to_store)) return false;
     return r.qty > 0;
   };
@@ -1869,6 +1956,7 @@ export function computeOutgoingDay1To8Discrepancies(params: {
     manualQty: number;
     vhpQty: number;
     docNos: Set<string>;
+    actorUsernames: Set<string>;
   }
 
   const buckets = new Map<string, Bucket>();
@@ -1887,11 +1975,13 @@ export function computeOutgoingDay1To8Discrepancies(params: {
         manualQty: 0,
         vhpQty: 0,
         docNos: new Set<string>(),
+        actorUsernames: new Set<string>(),
       };
       buckets.set(key, b);
     }
     if (!b.unit && r.unit) b.unit = r.unit;
     if (r.doc_no?.trim()) b.docNos.add(r.doc_no.trim());
+    if (r.created_by_username?.trim()) b.actorUsernames.add(r.created_by_username.trim());
     return b;
   };
 
@@ -1908,10 +1998,11 @@ export function computeOutgoingDay1To8Discrepancies(params: {
   for (const [key, b] of buckets.entries()) {
     const manualQty = Math.round(b.manualQty * 10000) / 10000;
     const vhpQty = Math.round(b.vhpQty * 10000) / 10000;
+    // ADR-015 §3.2(2): Hapus total kategori terbalik "only_vhp" (data VHP langsung diposting sebagai acuan tunggal).
+    if (manualQty <= 1e-4) continue;
     const diffQty = Math.round((manualQty - vhpQty) * 10000) / 10000;
     if (Math.abs(diffQty) <= 1e-4) continue;
-    const kind: OutgoingDay1To8Discrepancy["kind"] =
-      manualQty > 0 && vhpQty === 0 ? "only_manual" : manualQty === 0 && vhpQty > 0 ? "only_vhp" : "qty_mismatch";
+    const kind: OutgoingDay1To8Discrepancy["kind"] = vhpQty <= 1e-4 ? "only_manual" : "qty_mismatch";
     discrepancies.push({
       key,
       transferDate: b.transferDate,
@@ -1925,6 +2016,7 @@ export function computeOutgoingDay1To8Discrepancies(params: {
       diffQty,
       kind,
       docNos: [...b.docNos].sort(),
+      actorUsernames: [...b.actorUsernames].sort((a, bName) => a.localeCompare(bName, "id")),
     });
   }
 

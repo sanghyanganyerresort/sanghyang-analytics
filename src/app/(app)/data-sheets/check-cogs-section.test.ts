@@ -416,4 +416,84 @@ describe("CheckCogsSection (CHECK COGS lintas seluruh departemen)", () => {
       expect(call[0]).toHaveProperty("category");
     }
   });
+
+  it("memisahkan bahan segar belanja pasar (DML non-stok) ke sub-tab tersendiri tanpa mencemari counter Bahan Resep Belum Masuk Stok (ADR-015 Jalur C)", async () => {
+    actionMocks.getVhpPosDailyAuditAction.mockResolvedValue({
+      ok: true,
+      data: { schemaReady: true, rows: [makeAuditRow({ cost_status: "costed", total_cogs: 25_000 })], totals: {} },
+    });
+    actionMocks.getVhpInventoryAuditAlertsAction.mockImplementation(async (args: { category?: string }) => {
+      if (args.category === "obsolete_recipe_ingredient") {
+        return {
+          ok: true,
+          data: {
+            schemaReady: true,
+            periodMonth: "2026-12-01",
+            alerts: [
+              {
+                id: "obs-stock-1",
+                audit_date: "2026-12-18",
+                period_month: "2026-12-01",
+                store: null,
+                category: "obsolete_recipe_ingredient",
+                severity: "warning",
+                item_code: "2201010",
+                item_name: "Chivas Regal 12 YO 750Ml",
+                sheet_qty: 5,
+                vhp_qty: 0,
+                delta_qty: -5,
+                summary_text: "Kode lama minuman",
+                details: { unit: "Btl", outlets: ["DBC"], subgroup_no: 201, is_fresh_dml: false },
+                vhp_synced_at: "2026-12-18T01:00:00Z",
+              },
+              {
+                id: "obs-dml-1",
+                audit_date: "2026-12-18",
+                period_month: "2026-12-01",
+                store: null,
+                category: "obsolete_recipe_ingredient",
+                severity: "warning",
+                item_code: "1104070",
+                item_name: "Kelapa Muda",
+                sheet_qty: 36.4,
+                vhp_qty: 0,
+                delta_qty: -36.4,
+                summary_text: "Bahan segar pasar",
+                details: { unit: "Btr", outlets: ["Sunset Grill"], subgroup_no: 104, is_fresh_dml: true },
+                vhp_synced_at: "2026-12-18T01:00:00Z",
+              },
+            ],
+          },
+        };
+      }
+      return { ok: true, data: { schemaReady: true, periodMonth: "2026-12-01", alerts: [] } };
+    });
+
+    stateRuntime.cursor = 0;
+    CheckCogsSection({ todayIso: "2026-12-18", canEdit: false, readOnly: true });
+    for (const eff of stateRuntime.effects.splice(0)) eff();
+    await flushMicrotasks();
+
+    stateRuntime.cursor = 0;
+    const loadedTree = CheckCogsSection({ todayIso: "2026-12-18", canEdit: false, readOnly: true });
+    const text = textOf(loadedTree);
+    expect(text).toContain("Bahan Resep Belum Masuk Stok (1)");
+    expect(text).toContain("Bahan Segar Pasar (DML) (1)");
+    expect(text).toContain("+1 DML segar non-stok");
+
+    // Klik sub-tab Bahan Segar Pasar (DML) -> menampilkan Kelapa Muda, bukan Chivas
+    const dmlTabBtn = findElement(
+      loadedTree,
+      (el) => el.type === "button" && textOf(el.props.children as ReactNode).includes("Bahan Segar Pasar (DML) (1)"),
+    );
+    expect(dmlTabBtn).not.toBeNull();
+    (dmlTabBtn!.props.onClick as () => void)();
+
+    stateRuntime.cursor = 0;
+    const dmlTree = CheckCogsSection({ todayIso: "2026-12-18", canEdit: false, readOnly: true });
+    const dmlText = textOf(dmlTree);
+    expect(dmlText).toContain("Kelapa Muda");
+    expect(dmlText).toContain("Belanja Pasar (DML)");
+    expect(dmlText).not.toContain("Chivas Regal 12 YO");
+  });
 });

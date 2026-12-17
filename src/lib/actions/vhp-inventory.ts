@@ -210,7 +210,7 @@ export async function addItemFromVhpMasterAction(input: {
   const supabase = await createClient();
   const { data: masterRow, error: masterErr } = await supabase
     .from("vhp_master_items")
-    .select("item_code, item_name, unit, content, vk_preis, ek_aktuell")
+    .select("item_code, item_name, unit, content, vk_preis, ek_aktuell, is_active")
     .eq("property_id", me.propertyId)
     .eq("item_code", code)
     .maybeSingle();
@@ -218,7 +218,7 @@ export async function addItemFromVhpMasterAction(input: {
   if (masterErr) {
     return { ok: false, error: `Gagal memeriksa Master Barang VHP: ${masterErr.message}` };
   }
-  if (!masterRow) {
+  if (!masterRow || (masterRow as { is_active?: boolean | null }).is_active === false) {
     return { ok: false, error: `Barang berkode "${code}" tidak ditemukan di Master Barang VHP.` };
   }
 

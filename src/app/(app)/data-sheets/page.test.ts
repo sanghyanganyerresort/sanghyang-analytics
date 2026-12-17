@@ -1500,7 +1500,30 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     }
     // Saat 0 selisih: OutgoingDiscrepancyBell merender kosong (tidak muncul terus)
     expect(renderToStaticMarkup(createElement(OutgoingDiscrepancyBell, { discrepancies: [] }))).toBe("");
-    // Saat ada selisih: merender lonceng + jumlah selisih
+    // Saat hanya ada kategori terbalik only_vhp: OutgoingDiscrepancyBell merender kosong (ADR-015 §3.2)
+    expect(
+      renderToStaticMarkup(
+        createElement(OutgoingDiscrepancyBell, {
+          discrepancies: [
+            {
+              key: "2026-12-06|main|bistro|2200001",
+              transferDate: "2026-12-06",
+              fromStore: "main",
+              toStore: "bistro",
+              itemCode: "2200001",
+              itemName: "Air",
+              unit: "Ctn",
+              manualQty: 0,
+              vhpQty: 4,
+              diffQty: -4,
+              kind: "only_vhp",
+              docNos: ["T002"],
+            },
+          ],
+        }),
+      ),
+    ).toBe("");
+    // Saat ada Outgoing manual belum masuk VHP: merender lonceng + jumlah transaksi
     const bellHtml = renderToStaticMarkup(
       createElement(OutgoingDiscrepancyBell, {
         discrepancies: [
@@ -1517,11 +1540,12 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
             diffQty: 2,
             kind: "qty_mismatch",
             docNos: ["T001"],
+            actorUsernames: ["gita"],
           },
         ],
       }),
     );
-    expect(bellHtml).toContain("Peringatan selisih Outgoing tanggal 1–8 (1 selisih)");
+    expect(bellHtml).toContain("Peringatan Outgoing manual belum masuk VHP (1 transaksi)");
     expect(mockPosAudit.getVhpInventoryAuditAlerts).not.toHaveBeenCalled();
   });
   it("menampilkan hanya gudang akun departemen, tanpa Master Barang, OUT Kasir, dan DML, tetapi tetap dengan Buat WO dan Tarik Data Sekarang", async () => {

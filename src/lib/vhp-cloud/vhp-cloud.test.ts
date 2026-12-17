@@ -4429,4 +4429,280 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
     expect(raSummary.gl_master_synced_period_end).toBe("2026-12-15");
     expect(raSummary.gl_master_synced_business_date).toBe("2026-12-16");
   });
+
+  it("ADR-015 Jalur A: pada tgl >= 9 VHP menjadi acuan tunggal tgl 1-31, auto-post tgl 1-8 & auto-rekonsiliasi web_manual cocok/beda qty tanpa hapus input admin", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-18T05:00:00Z"));
+    try {
+    const reconciledTransfers: Array<{ manualId: string; vhpId: string }> = [];
+    const reconciledMovs: Array<{ manualId: string; vhpMovId: string; kind: string }> = [];
+    const auditLogs: Array<{ action: string; actor: string; summary: string; afterJson: Record<string, unknown> }> = [];
+    const recalcStores: string[] = [];
+    let nextTrSeq = 1;
+
+    const queryRaw = async (...args: unknown[]) => {
+      const { sql } = extractSql(args);
+      if (sql.includes("information_schema.columns")) {
+        return [
+          {
+            tr_col_count: 2,
+            has_hash_idx: "idx_sheet_stock_transfers_vhp_hash",
+            has_items: "sheet_hk_items",
+            has_months: "sheet_hk_months",
+            has_recalc_fn: "recalc_web_stock_month",
+            has_audit_fn: "_append_sheet_audit_log",
+            has_deleted_tbl: "sheet_hk_deleted_items",
+            has_master_tbl: "vhp_master_items",
+            has_staging_tbl: "vhp_transfer_staging",
+          },
+        ];
+      }
+      if (sql.includes("FROM public.vhp_master_items")) {
+        return [{ item_code: "1100001", item_name: "Ayam", unit: "Kg", content: "1" }];
+      }
+      if (sql.includes("FROM public.sheet_stock_transfers") && sql.includes("source = 'vhp_sync'")) {
+        return [];
+      }
+      if (sql.includes("FROM public.sheet_stock_transfers") && sql.includes("source = 'web_manual'")) {
+        return [
+          // Cocok dengan transfer VHP tgl 4 (beda qty 2 vs 3 -> ikut VHP & catat audit)
+          {
+            id: "11111111-1111-4111-8111-111111111111",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-04",
+            from_store: "main",
+            to_store: "kitchen",
+            item_code: "1100001",
+            item_name: "Ayam",
+            qty: "2",
+            created_by_username: "gita",
+          },
+          // Hanya ada di manual (tgl 5 tidak ada di VHP) -> tetap aktif, tidak direkonsiliasi
+          {
+            id: "22222222-2222-4222-8222-222222222222",
+            period_month: "2026-12-01",
+            transfer_date: "2026-12-05",
+            from_store: "main",
+            to_store: "kitchen",
+            item_code: "1100001",
+            item_name: "Ayam",
+            qty: "4",
+            created_by_username: "gita",
+          },
+        ];
+      }
+      if (sql.includes("FROM public.sheet_hk_months") && sql.includes("SELECT input_mode")) {
+        return [{ input_mode: "web" }];
+      }
+      if (sql.includes("FROM public.sheet_hk_items") && sql.includes("SELECT id::text AS id")) {
+        return [{ id: "item-1" }];
+      }
+      if (sql.includes("INSERT INTO public.sheet_stock_transfers")) {
+        const id = `99999999-9999-4999-8999-00000000000${nextTrSeq++}`;
+        return [{ id }];
+      }
+      if (sql.includes("FROM public.sheet_hk_movements") && sql.includes("movement_kind IN ('transfer_out', 'transfer_in')")) {
+        return [
+          { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", movement_kind: "transfer_out" },
+          { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", movement_kind: "transfer_in" },
+        ];
+      }
+      if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+        return [{ version: 2 }];
+      }
+      return [];
+    };
+
+    const executeRaw = async (...args: unknown[]) => {
+      const { sql, values } = extractSql(args);
+      if (sql.includes("UPDATE public.sheet_stock_transfers") && sql.includes("reconciled_by_transfer_id")) {
+        reconciledTransfers.push({ vhpId: String(values[0]), manualId: String(values[1]) });
+        return 1;
+      }
+      if (sql.includes("UPDATE public.sheet_hk_movements") && sql.includes("reconciled_by_movement_id")) {
+        const kind = sql.includes("'transfer_out'") ? "transfer_out" : "transfer_in";
+        reconciledMovs.push({ vhpMovId: String(values[0]), manualId: String(values[2]), kind });
+        return 1;
+      }
+      if (sql.includes("recalc_web_stock_month")) {
+        recalcStores.push(String(values[1]));
+        return 1;
+      }
+      if (sql.includes("_append_sheet_audit_log") && sql.includes("'transfer_reconcile'")) {
+        auditLogs.push({
+          action: "transfer_reconcile",
+          actor: "system:vhp-transfer",
+          summary: String(values[6] ?? ""),
+          afterJson: JSON.parse(String(values[9] ?? "{}")),
+        });
+        return 1;
+      }
+      return 1;
+    };
+
+    const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+    const client = {
+      ...tx,
+      $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+    } as unknown as PrismaClient;
+
+    const payload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-10",
+      business_date: "2026-12-18",
+      fetched_at: "2026-12-18T01:30:00Z",
+      streams: {
+        inventory_transfers: {
+          date_from: "2026-12-01",
+          date_to: "2026-12-10",
+          full_period_covered: true,
+          items: [
+            // Hanya di VHP tgl 3 -> diposting langsung sebagai vhp_sync
+            {
+              transfer_date: "2026-12-03",
+              from_store_no: "01",
+              to_store_no: "03",
+              item_code: "1100001",
+              qty: 5,
+              unit_price: 40_000,
+              doc_no: "T261203001",
+            },
+            // Ada di VHP & manual tgl 4 (qty 3 vs manual 2) -> diposting vhp_sync & auto-reconcile manual
+            {
+              transfer_date: "2026-12-04",
+              from_store_no: "01",
+              to_store_no: "03",
+              item_code: "1100001",
+              qty: 3,
+              unit_price: 40_000,
+              doc_no: "T261204001",
+            },
+          ],
+        },
+      },
+    });
+
+    const res = await ingestVhpCloudPayload(payload, PROP_ID, client);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.inventoryTransfersMutated).toBe(true);
+    expect(res.counts.transfersPosted).toBe(2);
+    // Hanya manual tgl 4 (1111...) yang di-auto-reconcile; manual tgl 5 (2222...) tetap aktif!
+    expect(reconciledTransfers).toHaveLength(1);
+    expect(reconciledTransfers[0].manualId).toBe("11111111-1111-4111-8111-111111111111");
+    expect(reconciledMovs).toHaveLength(2);
+    expect(auditLogs).toHaveLength(2);
+    expect(auditLogs[0].afterJson).toMatchObject({
+      auto_reconcile: true,
+      manual_actor_username: "gita",
+      manual_qty: 2,
+      vhp_qty: 3,
+      qty_diff: -1,
+    });
+    expect(recalcStores.sort()).toEqual(["kitchen", "main"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ADR-015 Jalur A: pada tgl 1-8 bulan berjalan, guard tetap melindungi tgl 1-8 (tidak auto-post & tidak auto-rekonsiliasi web_manual)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-05T05:00:00Z"));
+    try {
+      let postedInserts = 0;
+      let reconciledUpdates = 0;
+      const queryRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("information_schema.columns")) {
+          return [
+            {
+              tr_col_count: 2,
+              has_hash_idx: "idx_sheet_stock_transfers_vhp_hash",
+              has_items: "sheet_hk_items",
+              has_months: "sheet_hk_months",
+              has_recalc_fn: "recalc_web_stock_month",
+              has_audit_fn: "_append_sheet_audit_log",
+              has_deleted_tbl: "sheet_hk_deleted_items",
+              has_master_tbl: "vhp_master_items",
+              has_staging_tbl: "vhp_transfer_staging",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.vhp_master_items")) {
+          return [{ item_code: "1100001", item_name: "Ayam", unit: "Kg", content: "1" }];
+        }
+        if (sql.includes("FROM public.sheet_stock_transfers") && sql.includes("source = 'web_manual'")) {
+          return [
+            {
+              id: "11111111-1111-4111-8111-111111111111",
+              period_month: "2026-12-01",
+              transfer_date: "2026-12-04",
+              from_store: "main",
+              to_store: "kitchen",
+              item_code: "1100001",
+              item_name: "Ayam",
+              qty: "2",
+              created_by_username: "gita",
+            },
+          ];
+        }
+        if (sql.includes("INSERT INTO public.sheet_stock_transfers")) {
+          postedInserts += 1;
+          return [{ id: "99999999-9999-4999-8999-000000000001" }];
+        }
+        if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+          return [{ version: 2 }];
+        }
+        return [];
+      };
+      const executeRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("reconciled_by_transfer_id")) reconciledUpdates += 1;
+        return 1;
+      };
+      const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+      const client = {
+        ...tx,
+        $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+      } as unknown as PrismaClient;
+
+      const payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-12-01",
+        period_end: "2026-12-05",
+        business_date: "2026-12-05",
+        fetched_at: "2026-12-05T05:00:00Z",
+        streams: {
+          inventory_transfers: {
+            date_from: "2026-12-01",
+            date_to: "2026-12-05",
+            full_period_covered: true,
+            items: [
+              {
+                transfer_date: "2026-12-04",
+                from_store_no: "01",
+                to_store_no: "03",
+                item_code: "1100001",
+                qty: 2,
+                unit_price: 40_000,
+                doc_no: "T261204001",
+              },
+            ],
+          },
+        },
+      });
+
+      const res = await ingestVhpCloudPayload(payload, PROP_ID, client);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.counts.transfersPosted).toBe(0);
+      expect(postedInserts).toBe(0);
+      expect(reconciledUpdates).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

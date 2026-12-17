@@ -616,7 +616,7 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
                   {`Selisih Transfer & Stok VHP (${data.pakTrian.vhpDiffCount})`}
                 </h2>
                 <p className="text-sm text-navy-600">
-                  Perbedaan catatan transfer atau stok antara aplikasi Daily Inventory dengan data VHP, termasuk pencocokan Outgoing tanggal 1 sampai 8.
+                  Perbedaan catatan transfer atau stok antara aplikasi Daily Inventory dengan data VHP, termasuk Outgoing manual bulan berjalan yang belum diinput di VHP.
                 </p>
               </div>
 
@@ -627,17 +627,17 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
                   {data.pakTrian.outgoingDiscrepancies.length > 0 && (
                     <div className="space-y-2">
                       <h3 className="text-sm font-bold text-navy-800">
-                        {`Selisih Outgoing Tanggal 1–8 (${data.pakTrian.outgoingDiscrepancies.length})`}
+                        {`Outgoing Manual Belum Masuk VHP (${data.pakTrian.outgoingDiscrepancies.length})`}
                       </h3>
                       <div className="overflow-x-auto rounded-xl border border-cream-200 bg-white">
                         <table className="table-compact w-full text-left text-sm">
                           <thead>
                             <tr>
                               <th>Tanggal</th>
+                              <th>Penginput</th>
                               <th>Dari → Ke</th>
                               <th>Barang</th>
-                              <th className="text-right">Aplikasi</th>
-                              <th className="text-right">VHP</th>
+                              <th className="text-right">Qty Manual</th>
                               <th>Keterangan</th>
                             </tr>
                           </thead>
@@ -645,6 +645,7 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
                             {data.pakTrian.outgoingDiscrepancies.slice(0, MAX_DISPLAY_STOCK_DIFF).map((row) => (
                               <tr key={row.key}>
                                 <td className="whitespace-nowrap tabular-nums">{formatDateID(row.transferDate)}</td>
+                                <td className="whitespace-nowrap font-bold text-navy-900">{row.actorLabel}</td>
                                 <td className="font-semibold text-navy-900">
                                   {`${row.fromStoreLabel} → ${row.toStoreLabel}`}
                                 </td>
@@ -654,9 +655,6 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
                                 </td>
                                 <td className="text-right tabular-nums">
                                   {`${fmtNum(row.manualQty)}${row.unit ? ` ${row.unit}` : ""}`}
-                                </td>
-                                <td className="text-right tabular-nums">
-                                  {`${fmtNum(row.vhpQty)}${row.unit ? ` ${row.unit}` : ""}`}
                                 </td>
                                 <td className="text-xs font-semibold text-amber-900">{row.kindLabel}</td>
                               </tr>

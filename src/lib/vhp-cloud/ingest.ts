@@ -721,7 +721,13 @@ async function postVhpTransfersToDailyInventory(
   periodStart: string,
   periodEnd: string,
   openingHintMap?: ReadonlyMap<string, number>,
-): Promise<{ posted: number; pruned: number; stagingMutated: boolean; skippedSchemaNotReady: boolean }> {
+): Promise<{
+  posted: number;
+  pruned: number;
+  autoReconciled: number;
+  stagingMutated: boolean;
+  skippedSchemaNotReady: boolean;
+}> {
   const schemaCheck = await tx.$queryRaw<
     {
       tr_col_count: number;
@@ -761,7 +767,7 @@ async function postVhpTransfersToDailyInventory(
     Boolean(sc?.has_recalc_fn) &&
     Boolean(sc?.has_audit_fn);
   if (!ready) {
-    return { posted: 0, pruned: 0, stagingMutated: false, skippedSchemaNotReady: true };
+    return { posted: 0, pruned: 0, autoReconciled: 0, stagingMutated: false, skippedSchemaNotReady: true };
   }
   const hasDeletedItemsTable = Boolean(sc?.has_deleted_tbl);
   const hasMasterItemsTable = Boolean(sc?.has_master_tbl);
@@ -771,7 +777,7 @@ async function postVhpTransfersToDailyInventory(
   const effectiveStart = stream.date_from ?? periodStart;
   const effectiveEnd = stream.date_to ?? periodEnd;
   if (effectiveStart > effectiveEnd) {
-    return { posted: 0, pruned: 0, stagingMutated: false, skippedSchemaNotReady: false };
+    return { posted: 0, pruned: 0, autoReconciled: 0, stagingMutated: false, skippedSchemaNotReady: false };
   }
   const today = todayISO();
   const canPruneVoided = stream.full_period_covered !== false;
@@ -867,10 +873,15 @@ async function postVhpTransfersToDailyInventory(
     }
   }
 
-  // 2. Perlindungan Outgoing manual tanggal 1-8: jangan pernah menimpa atau menggandakan input manual Outgoing tanggal 1-8.
+  // 2. Kebijakan tanggal 1-8 vs tanggal 9+ (ADR-015 §3.2):
+  // - Pada tanggal 1-8 bulan berjalan (todayDayNum <= 8): guard melindungi Outgoing manual tgl 1-8; data VHP hanya masuk staging.
+  // - Mulai tanggal 9 ke atas (todayDayNum >= 9) atau bulan terbuka lampau: VHP menjadi acuan tunggal untuk seluruh periode berjalan;
+  //   transfer VHP tgl 1-8 maupun 9+ diposting sebagai vhp_sync, dan baris web_manual yang cocok pada kunci (tanggal, asal, tujuan, kode)
+  //   otomatis ditandai reconciled_by_transfer_id agar 0 hitung ganda tanpa pernah menghapus catatan inputan admin.
   const todayYm = today.slice(0, 7);
   const todayDayNum = Number(today.slice(8, 10));
-  const hasDay1To8Candidate = openCandidates.some((c) => Number(c.transferDate.slice(8, 10)) <= 8);
+  const isProtectedDay1To8 = (periodMonth: string, transferDate: string): boolean =>
+    Number(transferDate.slice(8, 10)) <= 8 && periodMonth.slice(0, 7) === todayYm && todayDayNum <= 8;
 
   const existingTransfers = await tx.$queryRaw<
     {
@@ -879,13 +890,21 @@ async function postVhpTransfersToDailyInventory(
       to_store: string;
       period_month: string;
       vhp_source_hash: string | null;
+      transfer_date?: string | null;
+      item_code?: string | null;
+      qty?: string | null;
+      doc_no?: string | null;
     }[]
   >`
     SELECT id::text AS id,
            from_store,
            to_store,
            period_month::text AS period_month,
-           vhp_source_hash
+           vhp_source_hash,
+           transfer_date::text AS transfer_date,
+           item_code,
+           qty::text AS qty,
+           doc_no
     FROM public.sheet_stock_transfers
     WHERE property_id = ${propertyId}::uuid
       AND source = 'vhp_sync'
@@ -908,36 +927,9 @@ async function postVhpTransfersToDailyInventory(
     if (ex.vhp_source_hash) existingHashes.add(ex.vhp_source_hash);
   }
 
-  const manualDay1To8Keys = new Set<string>();
-  if (hasDay1To8Candidate) {
-    const manualRows = await tx.$queryRaw<
-      { transfer_date: string; from_store: string; to_store: string; item_code: string }[]
-    >`
-      SELECT transfer_date::text AS transfer_date, from_store, to_store, item_code
-      FROM public.sheet_stock_transfers
-      WHERE property_id = ${propertyId}::uuid
-        AND source = 'web_manual'
-        AND status = 'posted'
-        AND reconciled_by_transfer_id IS NULL
-        AND transfer_date >= ${effectiveStart}::date
-        AND transfer_date <= ${effectiveEnd}::date
-        AND extract(day from transfer_date) <= 8
-    `;
-    for (const m of manualRows) {
-      manualDay1To8Keys.add(`${m.transfer_date.slice(0, 10)}|${m.from_store}|${m.to_store}|${normalizeVhpArticleCode(m.item_code)}`);
-    }
-  }
   const postableCandidates = openCandidates.filter((c) => {
-    const dayNum = Number(c.transferDate.slice(8, 10));
-    if (dayNum <= 8) {
-      // Tanggal 1-8 menjadi otoritas Outgoing manual web per tanggal+rute+barang (data VHP masuk vhp_transfer_staging
-      // untuk lonceng cek tgl 9+). Jangan pernah menimpa/dobel-posting atau memangkas vhp_sync pada tanggal berbeda.
-      const k = `${c.transferDate}|${c.fromStore}|${c.toStore}|${c.itemCode}`;
-      if (manualDay1To8Keys.has(k)) return false;
-      if (hasStagingTable) {
-        return existingHashes.has(c.sourceHash);
-      }
-      if (c.periodMonth.slice(0, 7) === todayYm && todayDayNum <= 8) return false;
+    if (isProtectedDay1To8(c.periodMonth, c.transferDate)) {
+      return existingHashes.has(c.sourceHash);
     }
     return true;
   });
@@ -960,9 +952,74 @@ async function postVhpTransfersToDailyInventory(
   const toPrune = canPruneVoided
     ? openExisting.filter((ex) => !(ex.vhp_source_hash && incomingHashes.has(ex.vhp_source_hash)))
     : [];
+  const prunedIds = new Set(toPrune.map((ex) => ex.id));
 
-  if (newCandidates.length === 0 && toPrune.length === 0) {
-    return { posted: 0, pruned: 0, stagingMutated: stagingMutatedCount > 0, skippedSchemaNotReady: false };
+  // Muat transfer web_manual aktif yang bisa direkonsiliasi otomatis terhadap VHP pada periode terbuka non-guard.
+  const activeManualRows = await tx.$queryRaw<
+    {
+      id: string;
+      period_month: string;
+      transfer_date: string;
+      from_store: string;
+      to_store: string;
+      item_code: string;
+      item_name: string | null;
+      qty: string;
+      created_by_username: string | null;
+    }[]
+  >`
+    SELECT id::text AS id,
+           period_month::text AS period_month,
+           transfer_date::text AS transfer_date,
+           from_store,
+           to_store,
+           item_code,
+           item_name,
+           qty::text AS qty,
+           created_by_username
+    FROM public.sheet_stock_transfers
+    WHERE property_id = ${propertyId}::uuid
+      AND source = 'web_manual'
+      AND status = 'posted'
+      AND reconciled_by_transfer_id IS NULL
+      AND transfer_date >= ${effectiveStart}::date
+      AND transfer_date <= ${effectiveEnd}::date
+    ORDER BY transfer_date ASC, id ASC
+  `;
+
+  const vhpCandidateKeys = new Set<string>();
+  for (const c of postableCandidates) {
+    if (!isProtectedDay1To8(c.periodMonth, c.transferDate)) {
+      vhpCandidateKeys.add(`${c.transferDate}|${c.fromStore}|${c.toStore}|${c.itemCode}`);
+    }
+  }
+  for (const ex of openExisting) {
+    if (prunedIds.has(ex.id)) continue;
+    if (!ex.transfer_date || !ex.item_code) continue;
+    const pm = ex.period_month.slice(0, 10);
+    const td = ex.transfer_date.slice(0, 10);
+    if (!isProtectedDay1To8(pm, td)) {
+      vhpCandidateKeys.add(`${td}|${ex.from_store}|${ex.to_store}|${normalizeVhpArticleCode(ex.item_code)}`);
+    }
+  }
+
+  const reconcilableManualRows = activeManualRows.filter((m) => {
+    const pm = m.period_month.slice(0, 10);
+    const td = m.transfer_date.slice(0, 10);
+    if (!isWebStockStore(m.from_store) || !isWebStockStore(m.to_store)) return false;
+    if (!isVhpAutoSyncPeriodOpen(pm, today) || isProtectedDay1To8(pm, td)) return false;
+    const key = `${td}|${m.from_store}|${m.to_store}|${normalizeVhpArticleCode(m.item_code)}`;
+    return vhpCandidateKeys.has(key);
+  });
+
+  if (newCandidates.length === 0 && toPrune.length === 0 && reconcilableManualRows.length === 0) {
+    return {
+      posted: 0,
+      pruned: 0,
+      autoReconciled: 0,
+      stagingMutated: stagingMutatedCount > 0,
+      skippedSchemaNotReady: false,
+    };
   }
 
   // Kunci seluruh gudang yang benar-benar berubah dalam urutan alfabetis agar bebas deadlock lintas transaksi.
@@ -974,6 +1031,10 @@ async function postVhpTransfersToDailyInventory(
   for (const ex of toPrune) {
     if (isWebStockStore(ex.from_store)) involvedStores.add(ex.from_store);
     if (isWebStockStore(ex.to_store)) involvedStores.add(ex.to_store);
+  }
+  for (const m of reconcilableManualRows) {
+    if (isWebStockStore(m.from_store)) involvedStores.add(m.from_store);
+    if (isWebStockStore(m.to_store)) involvedStores.add(m.to_store);
   }
   for (const store of [...involvedStores].sort((a, b) => a.localeCompare(b))) {
     await tx.$executeRaw`
@@ -1129,16 +1190,62 @@ async function postVhpTransfersToDailyInventory(
     ensuredItems.add(cacheKey);
   };
 
-  const mutatedStats = new Map<string, { store: WebStockStore; periodMonth: string; posted: number; pruned: number }>();
-  const bumpStat = (store: WebStockStore, periodMonth: string, field: "posted" | "pruned") => {
+  const mutatedStats = new Map<
+    string,
+    { store: WebStockStore; periodMonth: string; posted: number; pruned: number; reconciled: number }
+  >();
+  const bumpStat = (store: WebStockStore, periodMonth: string, field: "posted" | "pruned" | "reconciled") => {
     const key = `${store}|${periodMonth}`;
     let st = mutatedStats.get(key);
     if (!st) {
-      st = { store, periodMonth, posted: 0, pruned: 0 };
+      st = { store, periodMonth, posted: 0, pruned: 0, reconciled: 0 };
       mutatedStats.set(key, st);
     }
     st[field] += 1;
   };
+
+  interface PostedVhpBucket {
+    primaryId: string;
+    totalQty: number;
+    docNos: string[];
+  }
+  const postedVhpByKey = new Map<string, PostedVhpBucket>();
+  const registerPostedVhp = (
+    transferDate: string,
+    fromStore: string,
+    toStore: string,
+    itemCode: string,
+    id: string,
+    qty: number,
+    docNo: string | null,
+  ) => {
+    const key = `${transferDate.slice(0, 10)}|${fromStore}|${toStore}|${normalizeVhpArticleCode(itemCode)}`;
+    const existing = postedVhpByKey.get(key);
+    if (!existing) {
+      postedVhpByKey.set(key, {
+        primaryId: id,
+        totalQty: qty,
+        docNos: docNo ? [docNo] : [],
+      });
+    } else {
+      existing.totalQty += qty;
+      if (docNo && !existing.docNos.includes(docNo)) existing.docNos.push(docNo);
+    }
+  };
+
+  for (const ex of openExisting) {
+    if (prunedIds.has(ex.id)) continue;
+    if (!ex.transfer_date || !ex.item_code) continue;
+    registerPostedVhp(
+      ex.transfer_date,
+      ex.from_store,
+      ex.to_store,
+      ex.item_code,
+      ex.id,
+      Number(ex.qty ?? 0) || 0,
+      ex.doc_no ?? null,
+    );
+  }
 
   let totalPosted = 0;
   for (const c of newCandidates) {
@@ -1244,6 +1351,7 @@ async function postVhpTransfersToDailyInventory(
         )
       `;
       totalPosted += 1;
+      registerPostedVhp(c.transferDate, c.fromStore, c.toStore, c.itemCode, transferId, c.qty, c.docNo);
       bumpStat(c.fromStore, c.periodMonth, "posted");
       bumpStat(c.toStore, c.periodMonth, "posted");
     }
@@ -1274,6 +1382,137 @@ async function postVhpTransfersToDailyInventory(
     }
   }
 
+  // 3. Auto-rekonsiliasi web_manual terhadap vhp_sync pada kunci (tanggal, asal, tujuan, kode) (ADR-015 §3.2):
+  //    menandai reconciled_by_transfer_id + reconciled_by_movement_id (0 hitung ganda, 0 hapus inputan admin)
+  //    dan mencatat penyesuaian qty + nama penginput pada sheet_audit_logs.
+  let totalAutoReconciled = 0;
+  if (reconcilableManualRows.length > 0) {
+    const vhpMovPairCache = new Map<string, { outMovId: string | null; inMovId: string | null }>();
+    const getVhpMovPair = async (vhpTransferId: string) => {
+      if (vhpMovPairCache.has(vhpTransferId)) return vhpMovPairCache.get(vhpTransferId)!;
+      const movs = await tx.$queryRaw<{ id: string; movement_kind: string }[]>`
+        SELECT id::text AS id, movement_kind
+        FROM public.sheet_hk_movements
+        WHERE property_id = ${propertyId}::uuid
+          AND transfer_id = ${vhpTransferId}::uuid
+          AND movement_kind IN ('transfer_out', 'transfer_in')
+      `;
+      const pair = {
+        outMovId: movs.find((mv) => mv.movement_kind === "transfer_out")?.id ?? null,
+        inMovId: movs.find((mv) => mv.movement_kind === "transfer_in")?.id ?? null,
+      };
+      vhpMovPairCache.set(vhpTransferId, pair);
+      return pair;
+    };
+
+    const manualQtyByKey = new Map<string, number>();
+    for (const m of reconcilableManualRows) {
+      const k = `${m.transfer_date.slice(0, 10)}|${m.from_store}|${m.to_store}|${normalizeVhpArticleCode(m.item_code)}`;
+      manualQtyByKey.set(k, (manualQtyByKey.get(k) ?? 0) + (Number(m.qty) || 0));
+    }
+
+    for (const m of reconcilableManualRows) {
+      if (!isWebStockStore(m.from_store) || !isWebStockStore(m.to_store)) continue;
+      const pm = m.period_month.slice(0, 10);
+      const td = m.transfer_date.slice(0, 10);
+      const normCode = normalizeVhpArticleCode(m.item_code);
+      const key = `${td}|${m.from_store}|${m.to_store}|${normCode}`;
+      const vhpBucket = postedVhpByKey.get(key);
+      if (!vhpBucket) continue;
+
+      const fromMode = await getMonthMode(m.from_store, pm);
+      const toMode = await getMonthMode(m.to_store, pm);
+      if (fromMode !== "web" || toMode !== "web") continue;
+
+      const movPair = await getVhpMovPair(vhpBucket.primaryId);
+      if (!movPair.outMovId || !movPair.inMovId) continue;
+
+      const updatedTr = await tx.$executeRaw`
+        UPDATE public.sheet_stock_transfers
+        SET reconciled_by_transfer_id = ${vhpBucket.primaryId}::uuid,
+            version = version + 1,
+            updated_at = now()
+        WHERE id = ${m.id}::uuid
+          AND property_id = ${propertyId}::uuid
+          AND reconciled_by_transfer_id IS NULL
+      `;
+      if (updatedTr <= 0) continue;
+
+      await tx.$executeRaw`
+        UPDATE public.sheet_hk_movements
+        SET reconciled_by_movement_id = ${movPair.outMovId}::uuid,
+            updated_at = now()
+        WHERE property_id = ${propertyId}::uuid
+          AND transfer_id = ${m.id}::uuid
+          AND movement_kind = 'transfer_out'
+          AND reconciled_by_movement_id IS NULL
+      `;
+      await tx.$executeRaw`
+        UPDATE public.sheet_hk_movements
+        SET reconciled_by_movement_id = ${movPair.inMovId}::uuid,
+            updated_at = now()
+        WHERE property_id = ${propertyId}::uuid
+          AND transfer_id = ${m.id}::uuid
+          AND movement_kind = 'transfer_in'
+          AND reconciled_by_movement_id IS NULL
+      `;
+
+      const rowManualQty = Math.round((Number(m.qty) || 0) * 10_000) / 10_000;
+      const totalManualQty = Math.round((manualQtyByKey.get(key) ?? rowManualQty) * 10_000) / 10_000;
+      const vhpQty = Math.round(vhpBucket.totalQty * 10_000) / 10_000;
+      const qtyDiff = Math.round((totalManualQty - vhpQty) * 10_000) / 10_000;
+      const docLabel = vhpBucket.docNos.length > 0 ? vhpBucket.docNos.join(", ") : vhpBucket.primaryId;
+      const actorTag = m.created_by_username?.trim() || "staf";
+      const reasonText =
+        Math.abs(qtyDiff) > 1e-4
+          ? `Auto-rekonsiliasi Outgoing VHP (acuan VHP, selisih qty manual ${totalManualQty} vs VHP ${vhpQty}, penginput: ${actorTag})`.slice(0, 300)
+          : `Auto-rekonsiliasi Outgoing manual (${actorTag}) cocok dengan transfer VHP ${docLabel}`.slice(0, 300);
+      const beforeObj = {
+        manual_transfer_id: m.id,
+        manual_qty: rowManualQty,
+        manual_actor_username: m.created_by_username,
+        reconciled_by_transfer_id: null,
+      };
+      const afterObj = {
+        auto_reconcile: true,
+        manual_transfer_id: m.id,
+        manual_qty: rowManualQty,
+        manual_key_total_qty: totalManualQty,
+        manual_actor_username: m.created_by_username,
+        vhp_transfer_id: vhpBucket.primaryId,
+        vhp_doc_nos: vhpBucket.docNos,
+        vhp_qty: vhpQty,
+        qty_diff: qtyDiff,
+      };
+      const itemLabel = m.item_name?.trim() || normCode;
+      for (const auditStore of [m.from_store, m.to_store] as const) {
+        const dirWord = auditStore === m.from_store ? "keluar" : "masuk";
+        await tx.$executeRaw`
+          SELECT public._append_sheet_audit_log(
+            ${propertyId}::uuid,
+            'stock',
+            ${auditStore},
+            ${pm},
+            'transfer_reconcile',
+            'transfer',
+            ${m.id},
+            ${normCode},
+            ${itemLabel},
+            ${`Auto-rekonsiliasi transfer ${dirWord} manual tgl ${td} (${rowManualQty}, oleh ${actorTag}) -> VHP ${docLabel} (${vhpQty})`.slice(0, 300)},
+            ${reasonText},
+            ${JSON.stringify(beforeObj)}::jsonb,
+            ${JSON.stringify(afterObj)}::jsonb,
+            'system:vhp-transfer'
+          )
+        `;
+      }
+
+      totalAutoReconciled += 1;
+      bumpStat(m.from_store, pm, "reconciled");
+      bumpStat(m.to_store, pm, "reconciled");
+    }
+  }
+
   const orderedMutated = [...mutatedStats.values()].sort(
     (a, b) => a.store.localeCompare(b.store) || a.periodMonth.localeCompare(b.periodMonth),
   );
@@ -1296,10 +1535,10 @@ async function postVhpTransfersToDailyInventory(
         ${st.periodMonth},
         NULL,
         ${`Transfer VHP ${effectiveStart} s.d. ${effectiveEnd}`},
-        ${`Sinkron otomatis Transfer VHP (${st.store}): +${st.posted} baru, -${st.pruned} dibatalkan/usang`},
+        ${`Sinkron otomatis Transfer VHP (${st.store}): +${st.posted} baru, -${st.pruned} dibatalkan/usang${st.reconciled > 0 ? `, ${st.reconciled} auto-rekonsiliasi` : ""}`},
         ${`Sinkron otomatis Transfer VHP ${effectiveStart} s.d. ${effectiveEnd}`},
         NULL,
-        ${JSON.stringify({ posted_rows: st.posted, pruned_rows: st.pruned, period_start: effectiveStart, period_end: effectiveEnd })}::jsonb,
+        ${JSON.stringify({ posted_rows: st.posted, pruned_rows: st.pruned, auto_reconciled_rows: st.reconciled, period_start: effectiveStart, period_end: effectiveEnd })}::jsonb,
         'system:vhp-transfer'
       )
     `;
@@ -1308,6 +1547,7 @@ async function postVhpTransfersToDailyInventory(
   return {
     posted: totalPosted,
     pruned: totalPruned,
+    autoReconciled: totalAutoReconciled,
     stagingMutated: stagingMutatedCount > 0,
     skippedSchemaNotReady: false,
   };
@@ -1834,6 +2074,7 @@ async function persistInventoryAuditAlertsTx(
           item_code: string;
           item_name: string;
           unit: string | null;
+          subgroup_no?: number | null;
           content?: string | null;
           vk_preis?: string | null;
           ek_aktuell?: string | null;
@@ -1843,6 +2084,7 @@ async function persistInventoryAuditAlertsTx(
         SELECT item_code,
                item_name,
                unit,
+               subgroup_no::int AS subgroup_no,
                content::text AS content,
                vk_preis::text AS vk_preis,
                ek_aktuell::text AS ek_aktuell,
@@ -2085,6 +2327,7 @@ async function persistInventoryAuditAlertsTx(
     item_code: m.item_code,
     item_name: m.item_name,
     unit: m.unit,
+    subgroup_no: m.subgroup_no ?? null,
   }));
 
   const rawPosCons = sc.has_cons
@@ -2165,6 +2408,7 @@ async function persistInventoryAuditAlertsTx(
           a.vhpQty,
           a.deltaQty,
           a.summaryText,
+          a.details?.is_fresh_dml === true,
         ]),
       ),
     )
@@ -4528,7 +4772,13 @@ export async function ingestVhpCloudPayload(
 
         // Posting otomatis transfer antar-gudang VHP ke Daily Inventory (tahan-gagal via SAVEPOINT).
         let inventoryTransfersMutated = false;
-        let transfersSyncResult: { posted: number; pruned: number; stagingMutated: boolean; skippedSchemaNotReady: boolean } | null = null;
+        let transfersSyncResult: {
+          posted: number;
+          pruned: number;
+          autoReconciled: number;
+          stagingMutated: boolean;
+          skippedSchemaNotReady: boolean;
+        } | null = null;
         if (streams.inventory_transfers) {
           await tx.$executeRawUnsafe("SAVEPOINT vhp_transfers_post");
           try {
@@ -4548,12 +4798,18 @@ export async function ingestVhpCloudPayload(
               if (
                 transfersSyncResult.posted > 0 ||
                 transfersSyncResult.pruned > 0 ||
+                transfersSyncResult.autoReconciled > 0 ||
                 transfersSyncResult.stagingMutated
               ) {
                 inventoryTransfersMutated = true;
               }
-              if (transfersSyncResult.posted > 0 || transfersSyncResult.pruned > 0) {
-                dailyInventoryPosted += transfersSyncResult.posted + transfersSyncResult.pruned;
+              if (
+                transfersSyncResult.posted > 0 ||
+                transfersSyncResult.pruned > 0 ||
+                transfersSyncResult.autoReconciled > 0
+              ) {
+                dailyInventoryPosted +=
+                  transfersSyncResult.posted + transfersSyncResult.pruned + transfersSyncResult.autoReconciled;
               }
             }
             await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_transfers_post");

@@ -858,4 +858,48 @@ describe("loadGmDailyMonitorData (end-to-end agregasi paralel, fallback 42703, &
     expect(data.guestComplaints.available).toBe(false);
     expect(data.guestComplaints.errorMessage).toContain("belum tersambung");
   });
+
+  it("mapOutgoingDiscrepancies menghapus only_vhp, menyertakan nama penginput, dan summarizeInventoryAuditAlerts mengecualikan DML segar non-stok (ADR-015)", () => {
+    const mapped = mapOutgoingDiscrepancies([
+      {
+        key: "k-vhp",
+        transferDate: "2026-12-04",
+        fromStore: "eng",
+        toStore: "main",
+        itemCode: "1100001",
+        itemName: "Sayap Ayam",
+        unit: "Kg",
+        manualQty: 0,
+        vhpQty: 5,
+        diffQty: -5,
+        kind: "only_vhp",
+        docNos: ["T001"],
+      },
+      {
+        key: "k-man",
+        transferDate: "2026-12-15",
+        fromStore: "dbc",
+        toStore: "bar",
+        itemCode: "2201126",
+        itemName: "Tequilla Jose Cuervo",
+        unit: "Btl",
+        manualQty: 1,
+        vhpQty: 0,
+        diffQty: 1,
+        kind: "only_manual",
+        docNos: [],
+        actorUsernames: ["fadli"],
+      },
+    ]);
+    expect(mapped).toHaveLength(1);
+    expect(mapped[0].actorLabel).toBe("Fadli");
+    expect(mapped[0].summarySentence).toContain("Fadli melakukan Outgoing manual DBC -> Bar");
+    expect(mapped[0].summarySentence).toContain("belum diinput di VHP");
+
+    const auditSummary = summarizeInventoryAuditAlerts([
+      makeAlert({ id: "a-stock", item_code: "2201010", item_name: "Chivas 12", details: { outlets: ["DBC"], is_fresh_dml: false } }),
+      makeAlert({ id: "a-dml", item_code: "1104070", item_name: "Kelapa Muda", details: { outlets: ["Sunset Grill"], is_fresh_dml: true } }),
+    ]);
+    expect(auditSummary.obsoleteIngredients.map((i) => i.itemCode)).toEqual(["2201010"]);
+  });
 });

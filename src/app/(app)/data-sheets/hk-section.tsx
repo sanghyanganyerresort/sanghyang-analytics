@@ -15,6 +15,7 @@ import {
   paginateItems,
   supportsManualInColumn,
   supportsPosOutCogsTab,
+  type StagedVhpTransferRow,
   type StoreMutationGroup,
   type StoreTransferRow,
   type WebStockStore,
@@ -58,6 +59,7 @@ export function HkSection({
   items,
   movements = [],
   transfers = [],
+  stagedTransfers = [],
   transferSchemaReady = true,
   usage,
   syncedAt,
@@ -85,6 +87,7 @@ export function HkSection({
   items: HkItemRow[];
   movements?: HkMovementRow[];
   transfers?: StoreTransferRow[];
+  stagedTransfers?: StagedVhpTransferRow[];
   transferSchemaReady?: boolean;
   usage: LocationUsageGroup[];
   syncedAt: string | null;
@@ -274,6 +277,7 @@ export function HkSection({
           items={items}
           movements={movements}
           transfers={transfers}
+          stagedTransfers={stagedTransfers}
           transferSchemaReady={transferSchemaReady}
           months={months}
           activeMonth={month}

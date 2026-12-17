@@ -11,6 +11,7 @@ import {
   ChefHat,
   Copy,
   FileWarning,
+  Leaf,
   RefreshCw,
   Search,
   Tag,
@@ -32,11 +33,12 @@ import type {
   VhpPosDailyConsumptionRow,
 } from "@/lib/sheets/vhp-master-queries";
 import { isManualBreakfastOrBanquetMenu } from "@/lib/sheets/manual-menu-filter";
+import { isFreshMarketDmlIngredient } from "@/lib/vhp-cloud/inventory-audit";
 import type { PosMenuConsumptionPart } from "@/lib/vhp-cloud/recipe-cogs";
 import { formatMenuBreakdownSummary } from "./out-cogs-section";
 
 type RangePreset = "today" | "7d" | "month" | "custom";
-type ActiveSubTab = "missing_cogs" | "temp_codes" | "obsolete_ingredients";
+type ActiveSubTab = "missing_cogs" | "temp_codes" | "obsolete_ingredients" | "fresh_dml";
 
 export interface MissingCogsMenuEntry {
   dept_no: number;
@@ -458,12 +460,31 @@ export function CheckCogsSection({
     return result;
   }, [consumptionRows]);
 
-  const filteredObsoleteAlerts = useMemo(() => {
+  const { stockObsoleteAlerts, freshDmlAlerts } = useMemo(() => {
+    const stockList: VhpInventoryAuditAlertRow[] = [];
+    const dmlList: VhpInventoryAuditAlertRow[] = [];
+    for (const a of obsoleteAlerts) {
+      if (
+        isFreshMarketDmlIngredient({
+          itemCode: a.item_code,
+          itemName: a.item_name,
+          details: a.details,
+        })
+      ) {
+        dmlList.push(a);
+      } else {
+        stockList.push(a);
+      }
+    }
+    return { stockObsoleteAlerts: stockList, freshDmlAlerts: dmlList };
+  }, [obsoleteAlerts]);
+
+  const filterObsoleteList = (source: readonly VhpInventoryAuditAlertRow[]) => {
     const selectedOutletName =
       effectiveSelectedDeptNo !== null
         ? missingSummary.departments.find((d) => d.dept_no === effectiveSelectedDeptNo)?.outlet_name ?? null
         : null;
-    return obsoleteAlerts.filter((a) => {
+    return source.filter((a) => {
       const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
       if (selectedOutletName && !outlets.some((o) => o.toLowerCase() === selectedOutletName.toLowerCase())) {
         return false;
@@ -474,7 +495,19 @@ export function CheckCogsSection({
       const hay = `${a.item_code ?? ""} ${a.item_name ?? ""} ${outlets.join(" ")} ${menusText}`.toLowerCase();
       return queryTerms.every((t) => hay.includes(t));
     });
-  }, [obsoleteAlerts, effectiveSelectedDeptNo, missingSummary.departments, queryTerms, menusByItemCode]);
+  };
+
+  const filteredObsoleteAlerts = useMemo(
+    () => filterObsoleteList(stockObsoleteAlerts),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stockObsoleteAlerts, effectiveSelectedDeptNo, missingSummary.departments, queryTerms, menusByItemCode],
+  );
+
+  const filteredFreshDmlAlerts = useMemo(
+    () => filterObsoleteList(freshDmlAlerts),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [freshDmlAlerts, effectiveSelectedDeptNo, missingSummary.departments, queryTerms, menusByItemCode],
+  );
 
   function handleRecalculate() {
     if (!allowRecalculate || recalcPending) return;
@@ -516,6 +549,16 @@ export function CheckCogsSection({
       );
       return [header, ...lines].join("\n");
     }
+    if (activeSubTab === "fresh_dml") {
+      const header = `*CHECK COGS - Bahan Segar Pasar (DML Non-Stok)* (${periodLabel})\nTotal: ${filteredFreshDmlAlerts.length} bahan`;
+      const lines = filteredFreshDmlAlerts.map((a, idx) => {
+        const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]).join(", ") : "-";
+        const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+        const qtyTxt = a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-";
+        return `${idx + 1}. ${a.item_code ?? "-"} - ${a.item_name ?? "-"} (${outlets}, perkiraan ${qtyTxt})`;
+      });
+      return [header, ...lines].join("\n");
+    }
     const header = `*CHECK COGS - Bahan Resep Belum Masuk Stok* (${periodLabel})\nTotal: ${filteredObsoleteAlerts.length} bahan`;
     const lines = filteredObsoleteAlerts.map((a, idx) => {
       const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]).join(", ") : "-";
@@ -540,7 +583,8 @@ export function CheckCogsSection({
   const canCopyWa =
     (activeSubTab === "missing_cogs" && filteredMissingMenus.length > 0) ||
     (activeSubTab === "temp_codes" && !tempCodesError && filteredTempCodes.length > 0) ||
-    (activeSubTab === "obsolete_ingredients" && !obsoleteError && filteredObsoleteAlerts.length > 0);
+    (activeSubTab === "obsolete_ingredients" && !obsoleteError && filteredObsoleteAlerts.length > 0) ||
+    (activeSubTab === "fresh_dml" && !obsoleteError && filteredFreshDmlAlerts.length > 0);
 
   return (
     <div className="space-y-4">
@@ -696,12 +740,12 @@ export function CheckCogsSection({
             <p className="mt-1 text-2xl font-extrabold tabular-nums text-blue-950">
               {!loadedOnce && pending
                 ? "Memuat..."
-                : `${tempCodesError ? "Gagal" : tempCodeAlerts.length.toLocaleString("id-ID")} / ${obsoleteError ? "Gagal" : obsoleteAlerts.length.toLocaleString("id-ID")}`}
+                : `${tempCodesError ? "Gagal" : tempCodeAlerts.length.toLocaleString("id-ID")} / ${obsoleteError ? "Gagal" : stockObsoleteAlerts.length.toLocaleString("id-ID")}`}
             </p>
             <p className="mt-0.5 text-xs font-medium text-blue-900">
               {!loadedOnce && pending
                 ? "Mengambil data audit kode barang..."
-                : `${tempCodesError ? "kode sementara gagal dimuat" : `${tempCodeAlerts.length} barang kode sementara`} · ${obsoleteError ? "bahan kode lama gagal dimuat" : `${obsoleteAlerts.length} bahan resep stok 0`}`}
+                : `${tempCodesError ? "kode sementara gagal dimuat" : `${tempCodeAlerts.length} barang kode sementara`} · ${obsoleteError ? "bahan kode lama gagal dimuat" : `${stockObsoleteAlerts.length} bahan resep stok 0${freshDmlAlerts.length > 0 ? ` (+${freshDmlAlerts.length} DML segar non-stok)` : ""}`}`}
             </p>
           </div>
         </div>
@@ -829,6 +873,19 @@ export function CheckCogsSection({
           >
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
             {`Bahan Resep Belum Masuk Stok (${obsoleteError ? "Gagal" : filteredObsoleteAlerts.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab("fresh_dml")}
+            aria-pressed={activeSubTab === "fresh_dml"}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
+              activeSubTab === "fresh_dml"
+                ? "bg-navy-800 text-white shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Leaf className="h-4 w-4" aria-hidden="true" />
+            {`Bahan Segar Pasar (DML) (${obsoleteError ? "Gagal" : filteredFreshDmlAlerts.length})`}
           </button>
         </div>
         <div className="flex items-center gap-2">
@@ -1001,6 +1058,73 @@ export function CheckCogsSection({
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )
+      ) : activeSubTab === "fresh_dml" ? (
+        obsoleteError ? (
+          <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center text-sm font-semibold text-amber-950">
+            {obsoleteError}
+          </div>
+        ) : filteredFreshDmlAlerts.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
+            Tidak ada bahan segar belanja pasar (DML non-stok) pada bulan dan saringan ini.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs leading-relaxed text-emerald-950">
+              Sub-tab informasi non-stok (ADR-015): bahan segar belanja pasar harian (sayur, buah, ikan/seafood, unggas) tidak disimpan di gudang VHP sehingga dipisahkan dari tugas perbaikan kode resep agar tidak memicu stok minus palsu. Tab ini terpisah dari tab utama <strong>DML</strong> Google Sheet.
+            </div>
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[920px] border-collapse text-left">
+                  <thead className="border-b-2 border-slate-200 bg-slate-100">
+                    <tr className="divide-x divide-slate-200">
+                      <th className="w-28 px-3 py-3 text-sm font-bold text-slate-800">Article No</th>
+                      <th className="px-3 py-3 text-sm font-bold text-slate-800">Nama Bahan Segar</th>
+                      <th className="w-40 px-3 py-3 text-sm font-bold text-slate-800">Kategori</th>
+                      <th className="w-40 px-3 py-3 text-sm font-bold text-slate-800">Outlet Terkait</th>
+                      <th className="w-56 px-3 py-3 text-sm font-bold text-slate-800">Dipakai di Menu Apa</th>
+                      <th className="w-32 px-3 py-3 text-right text-sm font-bold text-slate-800">Perkiraan Terpakai</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredFreshDmlAlerts.map((a, idx) => {
+                      const outlets = Array.isArray(a.details?.outlets) ? (a.details.outlets as string[]) : [];
+                      const unit = typeof a.details?.unit === "string" ? a.details.unit : "";
+                      const menus = a.item_code
+                        ? (menusByItemCode.get(a.item_code) ?? extractAlertMenus(a))
+                        : extractAlertMenus(a);
+                      const menuSummary = formatMenuBreakdownSummary(menus);
+                      return (
+                        <tr
+                          key={a.id}
+                          className={`divide-x divide-slate-100 ${idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"}`}
+                        >
+                          <td className="whitespace-nowrap px-3 py-2.5 text-sm font-bold tabular-nums text-slate-900">
+                            {a.item_code ?? "-"}
+                          </td>
+                          <td className="px-3 py-2.5 text-sm font-semibold text-slate-900">{a.item_name ?? "-"}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-xs">
+                            <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-900">
+                              Belanja Pasar (DML)
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-xs text-slate-700">
+                            {outlets.length > 0 ? outlets.join(", ") : "-"}
+                          </td>
+                          <td title={menuSummary.fullText} className="px-3 py-2.5 text-xs text-slate-700">
+                            {menuSummary.shortText}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold tabular-nums text-slate-800">
+                            {a.sheet_qty !== null ? `${fmtQty(a.sheet_qty)}${unit ? ` ${unit}` : ""}` : "-"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )
