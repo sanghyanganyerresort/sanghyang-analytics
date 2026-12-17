@@ -1471,7 +1471,7 @@ describe("HkDailyInput", () => {
     expect(findElement(tHist, (el) => el.type === "button" && textOf(el).trim() === "Hapus")).toBeNull();
   });
 
-  it("menampilkan tombol Pilih dari Master Barang VHP di dalam formulir Tambah Barang", () => {
+  it("membuka pencarian Master Barang VHP langsung di formulir Tambah Barang dan mengunci simpan sebelum barang VHP dipilih", () => {
     const renderView = () => {
       stateRuntime.cursor = 0;
       return HkDailyInput({
@@ -1498,8 +1498,14 @@ describe("HkDailyInput", () => {
 
     const tModal = renderView();
     const modalText = textOf(tModal);
-    expect(modalText).toContain("Pilih dari Master Barang VHP");
-    expect(modalText).toContain("Sambungkan ke Nomor Artikel VHP");
+    expect(modalText).toContain("Wajib Pilih dari Master Barang VHP");
+    expect(modalText).not.toContain("Anda tetap bisa mengetik manual");
+    const submitBtn = findElement(
+      tModal,
+      (el) => el.type === "button" && el.props.type === "submit" && textOf(el).includes("Simpan Barang Baru"),
+    );
+    expect(submitBtn).not.toBeNull();
+    expect(submitBtn!.props.disabled).toBe(true);
   });
 
   it("menjumlahkan OUT kasir + OUT manual tersimpan di tombol sel OUT, tanpa duplikasi badge Tercatat, dan tombol Cocokkan di modal Riwayat khusus editor", async () => {

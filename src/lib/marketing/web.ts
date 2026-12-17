@@ -26,8 +26,8 @@ import { monthPeriods } from "./monthly-analysis.ts";
 import { adsBalance, type AdsBalance, campaignReport, monthlyCampaigns, networkReport } from "./google-ads.ts";
 import { addDays } from "./metrics.ts";
 import { googleNumbers, googleWeeklyReport, loadGoogleWeek, type Period, renderReports, type WeeklyReport } from "./weekly-report.ts";
-import { addAdsExtras, bookingForm, type ReportQuery, reportPeriods, reportPicker, type WaImportInfo, type WaPeriod } from "./ads-report.ts";
-import { bookingsIn, hasWaBookingHeaders, parseWaBookings, unwrapExcelCellValue, type WaNight, waNightsIn } from "./wa-bookings.ts";
+import { addAdsExtras, type ReportQuery, reportPeriods, reportPicker } from "./ads-report.ts";
+import { hasWaBookingHeaders, parseWaBookings, unwrapExcelCellValue } from "./wa-bookings.ts";
 import { createClient } from "@/lib/supabase/server";
 
 const TZ = "Asia/Jakarta";
@@ -94,7 +94,6 @@ export async function weeklyReportPage(
   options?: { readOnly?: boolean },
 ): Promise<string> {
   const explicitReadOnly = options?.readOnly ?? q.readOnly;
-  const waError = q.waError?.trim().slice(0, 300) || null;
   let periods: ReturnType<typeof reportPeriods>;
   let problem = "";
   try {
@@ -109,14 +108,12 @@ export async function weeklyReportPage(
   const me = await currentUser();
   const readOnly = explicitReadOnly ?? isReadOnlyUser(me?.username);
   const propertyId = me?.propertyId ?? process.env.MARKETING_PROPERTY_ID?.trim() ?? "";
-  // The last import is part of the key: a file CS just imported shows at once, on every server.
-  const waInfo = propertyId ? await waImportInfo(propertyId).catch(() => undefined) : undefined;
-  if ((!readOnly && q.refresh === "1") || waError) {
-    return buildReportPage(q, periods, problem, propertyId, waInfo, readOnly, waError);
+  if (!readOnly && q.refresh === "1") {
+    return buildReportPage(q, periods, problem, readOnly);
   }
   const cacheProp = propertyId || "unknown";
   const keyParts = [
-    "marketing-weekly-report",
+    "marketing-weekly-report-v2",
     cacheProp,
     readOnly ? "ro" : "rw",
     periods.mode,
@@ -125,14 +122,11 @@ export async function weeklyReportPage(
     periods.previous.since,
     periods.previous.until,
     problem,
-    waInfo === undefined ? "unreadable" : JSON.stringify(waInfo),
   ];
-  return withCache(() => buildReportPage(q, periods, problem, propertyId, waInfo, readOnly, null), keyParts, {
+  return withCache(() => buildReportPage(q, periods, problem, readOnly), keyParts, {
     tags: [
       CACHE_TAGS.marketingAds(cacheProp),
       CACHE_TAGS.vhpSales(cacheProp),
-      CACHE_TAGS.whatsappChats(cacheProp),
-      CACHE_TAGS.waBookings(cacheProp),
     ],
     revalidate: CACHE_TTL.marketingAds,
   });
@@ -142,19 +136,15 @@ async function buildReportPage(
   q: ReportQuery & { refresh?: string },
   periods: ReturnType<typeof reportPeriods>,
   problem: string,
-  propertyId: string,
-  waInfo: WaImportInfo | null | undefined,
   readOnly: boolean,
-  waError: string | null = null,
 ): Promise<string> {
   const c = ads();
   const softly = <T,>(job: Promise<T>) => job.catch(() => null);
-  const [curr, prev, netCurr, netPrev, wa] = await Promise.all([
+  const [curr, prev, netCurr, netPrev] = await Promise.all([
     loadGoogleWeek(c, process.env, periods.current),
     loadGoogleWeek(c, process.env, periods.previous),
     softly(networkReport(c, periods.current.since, periods.current.until)),
     softly(networkReport(c, periods.previous.since, periods.previous.until)),
-    waInfo === undefined || !propertyId ? null : waPeriods(propertyId, periods.current, periods.previous, waInfo).catch(() => null),
   ]);
   const report = googleWeeklyReport(curr, prev);
   const roomVerdict = await addHotelResults(report, curr, prev);
@@ -165,7 +155,6 @@ async function buildReportPage(
     campaigns: curr.campaigns,
     conversions: curr.conversions,
     networks: { curr: netCurr, prev: netPrev },
-    wa,
     google: { chats: a.chats, webClicks: a.webTracked ? a.web : null, cost: a.cost, prevCost: b.cost, perContact: a.perContact, prevPerContact: b.perContact, comparable: a.webTracked === b.webTracked },
     readOnly,
   });
@@ -173,10 +162,7 @@ async function buildReportPage(
   if (roomVerdict) report.highlights.unshift(roomVerdict);
   if (periods.mode === "bulan") await addImpact(report, !readOnly && q.refresh === "1");
   const notice = problem ? `<p style="color:#C62F1D;font-weight:600;margin:0">Pilihan tadi tidak bisa dipakai: ${escapeHtml(problem)}. Ditampilkan pilihan bawaan.</p>` : "";
-  const pickerHtml =
-    notice +
-    reportPicker(q, periods, new Date(), { readOnly }) +
-    (readOnly || waInfo === undefined ? "" : bookingForm(periods, waInfo, waError));
+  const pickerHtml = notice + reportPicker(q, periods, new Date(), { readOnly });
   return underMarketing(renderReports([report], new Date(), { toolbar: true, picker: pickerHtml, title: `${report.title} · ${periods.current.since}` }));
 }
 
@@ -250,102 +236,31 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
 }
 
 /** The last import of CS's booking file, or null when it was never imported, cached per propertyId. */
-const waImportInfo = cache(async (propertyId: string): Promise<WaImportInfo | null> =>
+const waImportInfo = cache(async (propertyId: string): Promise<{ importedAt: string } | null> =>
   withPropertySupabaseCache({
     propertyId,
     keyParts: ["marketing-wa-import-info-v2"],
     tags: [CACHE_TAGS.waBookings(propertyId), CACHE_TAGS.whatsappChats(propertyId)],
     revalidate: CACHE_TTL.vhp,
     query: async (supabase) => {
-      const [countRes, firstRes, lastRes, importedRes] = await Promise.all([
-        supabase.from("wa_bookings").select("*", { count: "exact", head: true }).eq("property_id", propertyId),
-        supabase.from("wa_bookings").select("check_in").eq("property_id", propertyId).order("check_in", { ascending: true }).limit(1),
-        supabase.from("wa_bookings").select("check_in").eq("property_id", propertyId).order("check_in", { ascending: false }).limit(1),
-        supabase.from("wa_bookings").select("imported_at").eq("property_id", propertyId).order("imported_at", { ascending: false }).limit(1),
-      ]);
-      const err = countRes.error ?? firstRes.error ?? lastRes.error ?? importedRes.error;
-      if (err) throw new Error(err.message);
-      const count = countRes.count ?? 0;
-      const firstCheckIn = (firstRes.data?.[0] as { check_in?: string } | undefined)?.check_in ?? null;
-      const lastCheckIn = (lastRes.data?.[0] as { check_in?: string } | undefined)?.check_in ?? null;
-      const importedAt = (importedRes.data?.[0] as { imported_at?: string } | undefined)?.imported_at ?? null;
-      if (count === 0 || !importedAt) return null;
-      return {
-        importedAt,
-        count,
-        firstCheckIn,
-        lastCheckIn,
-      };
+      const { data, error } = await supabase
+        .from("wa_bookings")
+        .select("imported_at")
+        .eq("property_id", propertyId)
+        .order("imported_at", { ascending: false })
+        .limit(1);
+      if (error) throw new Error(error.message);
+      const importedAt = (data?.[0] as { imported_at?: string } | undefined)?.imported_at ?? null;
+      return importedAt ? { importedAt } : null;
     },
   }),
 );
 
-/** When CS's booking file was last imported (null: never), for the notification bell. */
+/** When CS's booking file was last imported (null: never). */
 export async function lastWaImport(): Promise<string | null> {
   const me = await currentUser();
   if (!me?.propertyId || !canAccessRestrictedMarketing(me.username)) return null;
   return (await waImportInfo(me.propertyId))?.importedAt ?? null;
-}
-
-/** Closings and WA room nights of both report periods, cached per propertyId without calling cookies() inside unstable_cache. */
-async function waPeriods(
-  propertyId: string,
-  curr: Period,
-  prev: Period,
-  info: WaImportInfo | null,
-): Promise<{ importedAt: string | null; curr: WaPeriod; prev: WaPeriod }> {
-  const none: WaPeriod = { closing: 0, nights: 0, revenue: 0, bySegment: {}, missing: [] };
-  if (!info) return { importedAt: null, curr: none, prev: none };
-  const from = prev.since < curr.since ? prev.since : curr.since;
-  const to = prev.until > curr.until ? prev.until : curr.until;
-  const [waData, last] = await Promise.all([
-    withPropertySupabaseCache({
-      propertyId,
-      keyParts: ["marketing-wa-raw-v2", from, to, info.importedAt],
-      tags: [CACHE_TAGS.waBookings(propertyId), CACHE_TAGS.whatsappChats(propertyId), CACHE_TAGS.vhpSales(propertyId)],
-      revalidate: CACHE_TTL.vhp,
-      query: async (supabase) => {
-        const PAGE = 1000;
-        const list: { checkIn: string }[] = [];
-        for (let offset = 0; ; offset += PAGE) {
-          const { data, error } = await supabase
-            .from("wa_bookings")
-            .select("check_in")
-            .eq("property_id", propertyId)
-            .gte("check_in", from)
-            .lte("check_in", to)
-            .order("ord", { ascending: true })
-            .range(offset, offset + PAGE - 1);
-          if (error) throw new Error(error.message);
-          const batch = (data ?? []) as { check_in: string }[];
-          for (const b of batch) list.push({ checkIn: b.check_in });
-          if (batch.length < PAGE) break;
-        }
-        const rows: WaNight[] = [];
-        for (let offset = 0; ; offset += PAGE) {
-          const { data, error } = await supabase
-            .rpc("wa_booking_nights", { p_property: propertyId, p_from: from, p_to: to })
-            .range(offset, offset + PAGE - 1);
-          if (error) throw new Error(error.message);
-          const batch = (data ?? []) as { row_no: number | null; night: string; room: string; lodging: unknown; segment: string | null }[];
-          for (const n of batch) {
-            rows.push({
-              row_no: n.row_no,
-              night: n.night,
-              room: n.room,
-              lodging: n.lodging === null ? null : Number(n.lodging),
-              segment: n.segment,
-            });
-          }
-          if (batch.length < PAGE) break;
-        }
-        return { list, rows };
-      },
-    }),
-    lastVhpDay(propertyId),
-  ]);
-  const of = (p: Period): WaPeriod => ({ closing: bookingsIn(waData.list, p), ...waNightsIn(waData.rows, p, last) });
-  return { importedAt: info.importedAt, curr: of(curr), prev: of(prev) };
 }
 
 /**

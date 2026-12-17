@@ -44,14 +44,14 @@ describe("needs: the 'Perlu Anda' box", () => {
     expect(r.note).toMatch(/masih sementara/);
   });
 
-  it("asks for CS's booking file when it was never imported or is more than a week old", () => {
-    expect(needs({ ...base, waImport: null }).items[0]).toMatchObject({ title: "Import file BOOKING BY WA", detail: "Belum pernah diimport.", action: "Import" });
-    expect(needs({ ...base, waImport: "2026-11-16T05:00:00Z" }).items[0].detail).toBe("Terakhir diimport 16 Nov.");
+  it("never prompts for manual BOOKING BY WA file import", () => {
+    expect(needs({ ...base, waImport: null }).items).toEqual([]);
+    expect(needs({ ...base, waImport: "2026-11-16T05:00:00Z" }).items).toEqual([]);
     expect(needs({ ...base, waImport: "2026-11-20T05:00:00Z" }).items).toEqual([]);
-    expect(needs(base).items, "not read (no Marketing access): nothing asked").toEqual([]);
+    expect(needs(base).items).toEqual([]);
   });
 
-  it("hides the BOOKING BY WA import prompt for read-only accounts while keeping informational items", () => {
+  it("keeps informational items for read-only accounts without any BOOKING BY WA prompt", () => {
     const r = needs({
       ...base,
       reminders: reminders("2026-11-24", "2026-11-22"),

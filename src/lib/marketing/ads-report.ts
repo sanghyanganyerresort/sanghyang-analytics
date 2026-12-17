@@ -265,8 +265,8 @@ export type AdsExtras = {
   campaigns: CampaignRow[];
   conversions: ConversionRow[];
   networks: { curr: NetworkRow[] | null; prev: NetworkRow[] | null };
-  /** CS's booking file; null = could not be read. importedAt null = never imported. */
-  wa: { importedAt: string | null; curr: WaPeriod; prev: WaPeriod } | null;
+  /** CS's booking file; omitted when manual WA import is disabled; null = could not be read. */
+  wa?: { importedAt: string | null; curr: WaPeriod; prev: WaPeriod } | null;
   /** Google's own counts for the CS comparison line. */
   google: { chats: number; webClicks: number | null; cost: number; prevCost: number; perContact: number | null; prevPerContact: number | null; /** false when website clicks were tracked in only one period */ comparable: boolean };
   /** True untuk akun baca-saja (gm/owner): catatan tidak mengarahkan ke form import. */
@@ -294,38 +294,40 @@ export function addAdsExtras(report: WeeklyReport, x: AdsExtras): WeeklyReport {
   if (contacts) {
     const at = contacts.rows.findIndex((r) => r.metric === "Total orang menghubungi");
     const wa = x.wa;
-    const known = wa !== null && wa.importedAt !== null;
-    const empty = wa === null ? "tidak terbaca" : "Belum diimport";
-    const rows: ReportRow[] = [
-      {
-        better: "up",
-        metric: "Booking WA (closing)",
-        sub: "file BOOKING BY WA dari CS",
-        prev: known ? wa.prev.closing : null,
-        curr: known ? wa.curr.closing : null,
-        fmt: "int",
-        empty,
-        note: known
-          ? `Dihitung menurut tanggal check-in. Diimport ${wib(wa.importedAt!)}`
-          : wa === null
-            ? "File booking WA tidak bisa dibaca dari database"
-            : x.readOnly
-              ? "Belum ada file booking WA yang diimport"
-              : "Import file di atas laporan",
-      },
-      {
-        better: "up",
-        metric: "Revenue kamar dari booking WA",
-        sub: "harga kamar di VHP",
-        prev: known ? wa.prev.revenue : null,
-        curr: known ? wa.curr.revenue : null,
-        fmt: "rp",
-        empty,
-        note: known ? `${wa.curr.nights} malam kamar${wa.curr.nights ? `: ${waGuests(wa.curr.bySegment)}` : ""}. Jenis tamu menurut catatan FO di VHP` : "",
-      },
-    ];
-    if (known && wa.curr.missing.length) report.limits.push(`Booking WA tanpa tagihan kamar di VHP, periksa nomor kamar di file CS: ${wa.curr.missing.join("; ")}.`);
-    contacts.rows.splice(at < 0 ? contacts.rows.length : at + 1, 0, ...rows);
+    if (wa !== undefined) {
+      const known = wa !== null && wa.importedAt !== null;
+      const empty = wa === null ? "tidak terbaca" : "Belum diimport";
+      const rows: ReportRow[] = [
+        {
+          better: "up",
+          metric: "Booking WA (closing)",
+          sub: "file BOOKING BY WA dari CS",
+          prev: known ? wa.prev.closing : null,
+          curr: known ? wa.curr.closing : null,
+          fmt: "int",
+          empty,
+          note: known
+            ? `Dihitung menurut tanggal check-in. Diimport ${wib(wa.importedAt!)}`
+            : wa === null
+              ? "File booking WA tidak bisa dibaca dari database"
+              : x.readOnly
+                ? "Belum ada file booking WA yang diimport"
+                : "Import file di atas laporan",
+        },
+        {
+          better: "up",
+          metric: "Revenue kamar dari booking WA",
+          sub: "harga kamar di VHP",
+          prev: known ? wa.prev.revenue : null,
+          curr: known ? wa.curr.revenue : null,
+          fmt: "rp",
+          empty,
+          note: known ? `${wa.curr.nights} malam kamar${wa.curr.nights ? `: ${waGuests(wa.curr.bySegment)}` : ""}. Jenis tamu menurut catatan FO di VHP` : "",
+        },
+      ];
+      if (known && wa.curr.missing.length) report.limits.push(`Booking WA tanpa tagihan kamar di VHP, periksa nomor kamar di file CS: ${wa.curr.missing.join("; ")}.`);
+      contacts.rows.splice(at < 0 ? contacts.rows.length : at + 1, 0, ...rows);
+    }
     // Website WA/phone clicks were tracked in only one period: totals would compare different things.
     if (!x.google.comparable) {
       for (const r of contacts.rows.filter((r) => r.metric === "Total orang menghubungi" || r.metric === "Biaya per orang menghubungi")) {

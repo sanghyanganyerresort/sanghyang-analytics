@@ -224,3 +224,18 @@ test("reportPicker & addAdsExtras mode readOnly menyembunyikan tombol Ambil ulan
   assert.ok(r.highlights.includes("File BOOKING BY WA belum diimport."));
   assert.ok(!r.highlights.some((h) => h.includes("tombol di atas laporan")));
 });
+
+test("addAdsExtras tanpa parameter wa tidak menyisipkan baris maupun ajakan import file BOOKING BY WA", () => {
+  const periods = reportPeriods({ mode: "bulan" }, sun);
+  const r = googleWeeklyReport(gweek("2026-11-01", 900000, 10), gweek("2026-10-01", 600000, 5));
+  addAdsExtras(r, {
+    periods,
+    campaigns: [],
+    conversions: [],
+    networks: { curr: null, prev: null },
+    google: { chats: 10, webClicks: 3, cost: 900000, prevCost: 600000, perContact: 90000, prevPerContact: 120000, comparable: true },
+  });
+  const rows = r.groups.flatMap((g) => g.rows);
+  assert.ok(!rows.some((x) => /Booking WA/i.test(x.metric)));
+  assert.ok(!r.highlights.some((h) => /BOOKING BY WA|Booking WA/i.test(h)));
+});

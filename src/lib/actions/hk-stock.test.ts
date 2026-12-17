@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   currentUser: vi.fn(),
   rpc: vi.fn(),
+  masterLookup: vi.fn(),
   syncSingleStoreSheet: vi.fn(),
   invalidateTags: vi.fn(),
   clearKnowledgeGraphGroundingMemo: vi.fn(),
@@ -30,7 +31,18 @@ vi.mock("@/lib/sheets/sync", () => ({
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: vi.fn(async () => ({ rpc: mocks.rpc })),
+  createClient: vi.fn(async () => ({
+    rpc: mocks.rpc,
+    from: (table: string) => ({
+      select: () => ({
+        eq: (_col1: string, propId: string) => ({
+          eq: (_col2: string, itemCode: string) => ({
+            maybeSingle: () => mocks.masterLookup(table, propId, itemCode),
+          }),
+        }),
+      }),
+    }),
+  })),
 }));
 
 import {
@@ -54,6 +66,8 @@ describe("hk-stock server actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.rpc.mockReset();
+    mocks.masterLookup.mockReset();
+    mocks.masterLookup.mockResolvedValue({ data: null, error: null });
     vi.useFakeTimers();
     // Tetapkan tanggal WIB 2026-12-03 10:00 WIB agar seluruh uji masa tenggang deterministik
     vi.setSystemTime(new Date("2026-12-03T03:00:00Z"));
@@ -113,12 +127,8 @@ describe("hk-stock server actions", () => {
     });
   });
 
-  it("saveHkWebItem mengirim kode kosong untuk auto-code pada mode create, menolak update tanpa alasan, dan menerjemahkan NO_CHANGES & ITEM_CODE_EXISTS", async () => {
-    mocks.rpc.mockResolvedValueOnce({
-      data: { created: true, item_code: "HKW-SABUN-BARU" },
-      error: null,
-    });
-    const created = await saveHkWebItem({
+  it("saveHkWebItem mewajibkan Master Barang VHP pada mode create, menolak kode kosong/non-VHP, menolak update tanpa alasan, dan menerjemahkan NO_CHANGES & ITEM_CODE_EXISTS", async () => {
+    const emptyCode = await saveHkWebItem({
       store: "hk",
       periodMonth: "2026-12-01",
       mode: "create",
@@ -129,11 +139,51 @@ describe("hk-stock server actions", () => {
       averagePrice: 5000,
       changeNote: null,
     });
+    expect(emptyCode.ok).toBe(false);
+    if (!emptyCode.ok) expect(emptyCode.error).toMatch(/Master Barang VHP/i);
+
+    const unknownCode = await saveHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      mode: "create",
+      itemCode: "HKW-SABUN-BARU",
+      itemName: "Sabun Baru",
+      unit: "Pcs",
+      stockAwal: 10,
+      averagePrice: 5000,
+      changeNote: null,
+    });
+    expect(unknownCode.ok).toBe(false);
+    if (!unknownCode.ok) expect(unknownCode.error).toMatch(/belum terdaftar di Master Barang VHP/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    mocks.masterLookup.mockResolvedValueOnce({
+      data: { item_code: "3301010", item_name: "Sabun Cair VHP 500ml", unit: "Btl", content: 500 },
+      error: null,
+    });
+    mocks.rpc.mockResolvedValueOnce({
+      data: { created: true, item_code: "3301010" },
+      error: null,
+    });
+    const created = await saveHkWebItem({
+      store: "hk",
+      periodMonth: "2026-12-01",
+      mode: "create",
+      itemCode: "003301010",
+      itemName: "Nama Ketikan Bebas",
+      unit: "Pcs",
+      stockAwal: 10,
+      averagePrice: 5000,
+      changeNote: null,
+    });
     expect(created.ok).toBe(true);
     expect(mocks.rpc).toHaveBeenCalledWith(
       "upsert_web_stock_item",
       expect.objectContaining({
-        p_item_code: "",
+        p_item_code: "3301010",
+        p_item_name: "Sabun Cair VHP 500ml",
+        p_unit: "Btl",
+        p_content: 500,
         p_mode: "create",
         p_change_note: null,
       }),
@@ -173,6 +223,10 @@ describe("hk-stock server actions", () => {
     expect(noChanges.ok).toBe(false);
     if (!noChanges.ok) expect(noChanges.error).toMatch(/Tidak ada perubahan/i);
 
+    mocks.masterLookup.mockResolvedValueOnce({
+      data: { item_code: "2200003", item_name: "Air Mineral", unit: "Carton", content: 1 },
+      error: null,
+    });
     mocks.rpc.mockResolvedValueOnce({
       data: null,
       error: { message: "ITEM_CODE_EXISTS:2200003" },
@@ -287,12 +341,16 @@ describe("hk-stock server actions", () => {
     });
     expect(devitaEngOut.ok).toBe(true);
 
-    mocks.rpc.mockResolvedValueOnce({ data: { created: true, item_code: "ENW-KABEL" }, error: null });
+    mocks.masterLookup.mockResolvedValueOnce({
+      data: { item_code: "4401001", item_name: "Kabel NYM 2x1.5", unit: "Roll", content: 1 },
+      error: null,
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: { created: true, item_code: "4401001" }, error: null });
     const devitaAdd = await saveHkWebItem({
       store: "eng",
       periodMonth: "2026-12-01",
       mode: "create",
-      itemCode: "",
+      itemCode: "4401001",
       itemName: "Kabel NYM 2x1.5",
       unit: "Roll",
       stockAwal: 2,

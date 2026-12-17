@@ -34,6 +34,7 @@ import {
 } from "@/lib/sheets/hk-web-input";
 import { syncSingleStoreSheet } from "@/lib/sheets/sync";
 import { createClient } from "@/lib/supabase/server";
+import { normalizeVhpArticleCode } from "@/lib/vhp-cloud/transform";
 
 export type HkStockActionResult =
   | { ok: true; message: string; periodMonth?: string }
@@ -449,27 +450,57 @@ export async function saveHkWebItem(
   const periodErr = validateStockPeriodNotLocked(validated.item.periodMonth, todayISO());
   if (periodErr) return { ok: false, error: periodErr };
 
-  // Pada mode create dengan kode kosong, kirim "" agar PostgreSQL membentuk kode unik anti-bentrok di dalam kunci transaksi.
-  const rpcCode =
-    validated.item.mode === "create" && !String(input.itemCode ?? "").trim()
-      ? ""
-      : validated.item.itemCode;
-
   const supabase = await createClient();
+  let rpcCode = validated.item.itemCode;
+  let rpcName = validated.item.itemName;
+  let rpcUnit = validated.item.unit;
+  let rpcContent = validated.item.content;
+
+  if (validated.item.mode === "create") {
+    const normalizedCode = normalizeVhpArticleCode(input.itemCode);
+    if (!normalizedCode) {
+      return {
+        ok: false,
+        error:
+          "Tambah barang baru wajib memilih dari Master Barang VHP. Jika barang belum ada di VHP, minta Pak Trian daftarkan dulu di VHP.",
+      };
+    }
+    const { data: masterRow, error: masterErr } = await supabase
+      .from("vhp_master_items")
+      .select("item_code, item_name, unit, content")
+      .eq("property_id", me.propertyId)
+      .eq("item_code", normalizedCode)
+      .maybeSingle();
+    if (masterErr) {
+      return { ok: false, error: `Gagal memeriksa Master Barang VHP: ${masterErr.message}` };
+    }
+    if (!masterRow) {
+      return {
+        ok: false,
+        error: `Barang berkode "${normalizedCode}" belum terdaftar di Master Barang VHP. Minta Pak Trian daftarkan dulu di VHP.`,
+      };
+    }
+    rpcCode = String(masterRow.item_code);
+    rpcName = String(masterRow.item_name);
+    rpcUnit = masterRow.unit ? String(masterRow.unit) : null;
+    const masterContent = Number(masterRow.content ?? 1);
+    rpcContent = Number.isFinite(masterContent) && masterContent > 0 ? masterContent : 1;
+  }
+
   const rpcArgs: Record<string, unknown> = {
     p_store: validStore,
     p_period_month: validated.item.periodMonth,
     p_item_code: rpcCode,
-    p_item_name: validated.item.itemName,
-    p_unit: validated.item.unit,
+    p_item_name: rpcName,
+    p_unit: rpcUnit,
     p_stock_awal: validated.item.stockAwal,
     p_average_price: validated.item.averagePrice,
     p_expected_version: validated.item.expectedVersion,
     p_mode: validated.item.mode,
     p_change_note: validated.item.changeNote,
   };
-  if (validated.item.content !== undefined) {
-    rpcArgs.p_content = validated.item.content;
+  if (rpcContent !== undefined) {
+    rpcArgs.p_content = rpcContent;
   }
   if (validated.item.lastPrice !== undefined) {
     rpcArgs.p_last_price = validated.item.lastPrice;
@@ -479,13 +510,13 @@ export async function saveHkWebItem(
 
   invalidateAfterHkStockChange(me.propertyId);
   const res = (data ?? {}) as { created?: boolean; item_code?: string };
-  const finalCode = res.item_code ?? validated.item.itemCode;
+  const finalCode = res.item_code ?? rpcCode;
   return {
     ok: true,
     periodMonth: validated.item.periodMonth,
     message: res.created
-      ? `Barang baru "${validated.item.itemName}" (${finalCode}) berhasil ditambahkan dan tercatat di Log Permanen.`
-      : `Perubahan data / opname "${validated.item.itemName}" berhasil disimpan dan tercatat di Log Permanen.`,
+      ? `Barang baru "${rpcName}" (${finalCode}) berhasil ditambahkan dari Master Barang VHP dan tercatat di Log Permanen.`
+      : `Perubahan data / opname "${rpcName}" berhasil disimpan dan tercatat di Log Permanen.`,
   };
 }
 

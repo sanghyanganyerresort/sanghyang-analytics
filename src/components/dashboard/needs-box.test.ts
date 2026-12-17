@@ -60,21 +60,33 @@ describe("NeedsBell RBAC untuk notifikasi Marketing / BOOKING BY WA", () => {
     }
   });
 
-  it("menampilkan notifikasi Import BOOKING BY WA untuk farras, demon, fadil, awi, dan trian", async () => {
-    for (const u of ["farras", "demon", "fadil", "awi", "trian"]) {
+  it("tidak pernah memanggil lastWaImport atau menampilkan Import BOOKING BY WA, tetapi tetap menampilkan saldo iklan untuk akun berhak", async () => {
+    for (const u of ["farras", "demon", "fadil", "awi", "trian", "hera"]) {
       state.username = u;
+      state.balanceCalls = 0;
+      state.waImportCalls = 0;
       const el = await NeedsBell({ reminders: null });
       const props = (el as { props: { items: { title: string }[] } }).props;
-      expect(props.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(true);
+      expect(state.waImportCalls).toBe(0);
+      expect(props.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(false);
+      expect(props.items.some((i) => /Saldo iklan/i.test(i.title))).toBe(true);
     }
   });
 
-  it("menyembunyikan ajakan Import BOOKING BY WA untuk akun read-only gm dan owner", async () => {
-    for (const u of ["gm", "owner"]) {
-      state.username = u;
-      const el = await NeedsBell({ reminders: null });
-      const props = (el as { props: { items: { title: string }[] } }).props;
-      expect(props.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(false);
-    }
+  it("menyembunyikan ajakan Import BOOKING BY WA untuk akun read-only gm (saldo tetap tampil) dan owner (dashboardOnly tanpa saldo iklan)", async () => {
+    state.username = "gm";
+    state.waImportCalls = 0;
+    const gmEl = await NeedsBell({ reminders: null });
+    const gmProps = (gmEl as { props: { items: { title: string }[] } }).props;
+    expect(state.waImportCalls).toBe(0);
+    expect(gmProps.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(false);
+    expect(gmProps.items.some((i) => /Saldo iklan/i.test(i.title))).toBe(true);
+
+    state.username = "owner";
+    state.waImportCalls = 0;
+    const ownerEl = await NeedsBell({ reminders: null });
+    const ownerProps = (ownerEl as { props: { items: { title: string }[] } }).props;
+    expect(state.waImportCalls).toBe(0);
+    expect(ownerProps.items.some((i) => /BOOKING BY WA|Saldo iklan/i.test(i.title))).toBe(false);
   });
 });
