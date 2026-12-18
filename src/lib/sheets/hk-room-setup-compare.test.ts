@@ -3,6 +3,7 @@ import type { RoomTypeCode } from "@/lib/dashboard/room-types";
 import type { HkItemRow, HkMovementRow } from "./queries";
 import {
   buildHkVhpRoomDayFromArchive,
+  buildHkVhpRoomDayFromLiveOccupancy,
   classifyHkMovementLocation,
   compareHkOutAgainstVhpRooms,
   ROOM_SETUP_TYPES,
@@ -472,5 +473,73 @@ describe("hk-room-setup-compare (Keluar HK vs Kamar Terjual VHP Non-OOO)", () =>
     expect(checkInMissingRf25.verdict).toBe("belum_ada_data");
     expect(checkInMissingRf25.overLimitCount).toBe(0);
     expect(checkInMissingRf25.rows[0].status).toBe("belum_ada_vhp");
+  });
+
+  it("menggabungkan hari arsip rf=24/25 dengan snapshot live real-time VHP untuk basis include_house_use tanpa mengecualikan OUT hari live", () => {
+    const archiveDay = buildHkVhpRoomDayFromArchive({
+      date: "2026-12-17",
+      rf24Lines: SAMPLE_RF24,
+      rf25Lines: SAMPLE_RF25,
+      roomTypeByRoomNo: ROOM_MAP,
+    });
+    const liveDay = buildHkVhpRoomDayFromLiveOccupancy(
+      {
+        date: "2026-12-18",
+        hotel_ci_date: "2026-12-18",
+        paid_by_type: { krakatau: 2, krakatau_suite: 0, sanghyang_deluxe: 4, sanghyang_suite: 0, baduy_condo: 1, baduy_suite: 2 },
+        arrivals_by_type: { krakatau: 2, krakatau_suite: 0, sanghyang_deluxe: 4, sanghyang_suite: 0, baduy_condo: 1, baduy_suite: 2 },
+        comp_by_type: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+        house_use_by_type: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 1, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+        saleable_by_type: { krakatau: 17, krakatau_suite: 3, sanghyang_deluxe: 22, sanghyang_suite: 2, baduy_condo: 12, baduy_suite: 5 },
+        ooo_by_type: { krakatau: 1, krakatau_suite: 1, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 2, baduy_suite: 0 },
+        available_by_type: { krakatau: 16, krakatau_suite: 2, sanghyang_deluxe: 22, sanghyang_suite: 2, baduy_condo: 10, baduy_suite: 5 },
+        saleable_total: 61,
+        ooo_total: 4,
+        available_total: 57,
+        unmapped_paid_rooms: 0,
+        unmapped_house_use_rooms: 4,
+        paid_total: 9,
+        day_use_total: 0,
+        arrivals_total: 9,
+        stay_over_total: 0,
+        comp_total: 0,
+        house_use_total: 5,
+        paid_pax: 24,
+        total_pax: 34,
+        room_revenue_local: 9_500_000,
+      },
+      "2026-12-18T18:30:00Z",
+    );
+
+    expect(archiveDay.source).toBe("archive");
+    expect(liveDay.source).toBe("live");
+    expect(liveDay.hasRf24Capacity).toBe(true);
+    expect(liveDay.availableTotal).toBe(57);
+    expect(liveDay.liveSyncedAt).toBe("2026-12-18T18:30:00Z");
+
+    const combined = compareHkOutAgainstVhpRooms({
+      days: [archiveDay, liveDay],
+      items: [makeHkItem("3304051", "Dental Kit", "Pcs", 100)],
+      movements: [
+        // Mutasi pada hari live 18/12 wajib ikut dibandingkan (bukan excludedUncoveredOutMovements!)
+        { id: "live-out", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-18", day: 18, qty_in: 0, qty_out: 18, location: "SRD", movement_kind: "out_usage" },
+      ],
+      dateFrom: "2026-12-17",
+      dateTo: "2026-12-19",
+      basis: "include_house_use",
+      roomType: "sanghyang_deluxe",
+    });
+
+    expect(combined.archiveDaysCount).toBe(2);
+    expect(combined.liveDaysCount).toBe(1);
+    expect(combined.latestLiveDate).toBe("2026-12-18");
+    expect(combined.latestLiveSyncedAt).toBe("2026-12-18T18:30:00Z");
+    expect(combined.coveredDateMax).toBe("2026-12-18");
+    expect(combined.excludedUncoveredOutMovements).toBe(0);
+    // SRD include_house_use: tgl 17 (3 paid + 1 HU = 4) + tgl 18 live (4 paid + 1 HU = 5) = 9 kamar -> maks Dental Kit 9*2 = 18 -> Wajar!
+    expect(combined.selectedBasisRooms).toBe(9);
+    expect(combined.rows[0].maxAllowedQty).toBe(18);
+    expect(combined.rows[0].actualComparableQty).toBe(18);
+    expect(combined.verdict).toBe("wajar");
   });
 });

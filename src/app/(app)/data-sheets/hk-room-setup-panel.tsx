@@ -17,23 +17,22 @@ import type { HkItemRow, HkMovementRow } from "@/lib/sheets/queries";
 const num = (n: number | null) =>
   n === null ? "-" : n.toLocaleString("id-ID", { maximumFractionDigits: 2 });
 
-const BASIS_OPTIONS: readonly { id: RoomSetupBasis; label: string; hint: string }[] = [
-  {
-    id: "paid_nights",
-    label: "Malam Terisi Tamu",
-    hint: "Paid + Day-Use + Compliment tamu (setiap malam kamar terisi)",
-  },
-  {
-    id: "check_in_only",
-    label: "Check-in Baru",
-    hint: "Hanya kamar kedatangan baru (Arrival) pada rentang tanggal",
-  },
-  {
-    id: "include_house_use",
-    label: "Termasuk House Use",
-    hint: "Paid + Day-Use + Compliment + kamar tamu House Use",
-  },
-];
+/** Basis perhitungan tunggal sesuai arahan pemilik: selalu mencakup kamar tamu House Use. */
+const FIXED_BASIS: RoomSetupBasis = "include_house_use";
+const FIXED_BASIS_LABEL = "Termasuk House Use";
+const FIXED_BASIS_HINT = "Paid + Day-Use + Compliment + kamar tamu House Use";
+
+function formatWibClock(isoTs: string | null): string | null {
+  if (!isoTs) return null;
+  const d = new Date(isoTs);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d)} WIB`;
+}
 
 function verdictStyle(verdict: HkRoomAuditVerdict) {
   switch (verdict) {
@@ -73,7 +72,6 @@ export function HkRoomSetupPanel({
   dateTo: string;
   initialRoomType?: RoomSetupTypeId | null;
 }) {
-  const [basis, setBasis] = useState<RoomSetupBasis>("paid_nights");
   const [selectedRoomType, setSelectedRoomType] = useState<RoomSetupTypeId | null>(initialRoomType);
 
   const result = useMemo(
@@ -84,22 +82,36 @@ export function HkRoomSetupPanel({
         movements,
         dateFrom,
         dateTo,
-        basis,
+        basis: FIXED_BASIS,
         roomType: selectedRoomType,
       }),
-    [days, items, movements, dateFrom, dateTo, basis, selectedRoomType],
+    [days, items, movements, dateFrom, dateTo, selectedRoomType],
   );
 
-  const activeBasisHint = BASIS_OPTIONS.find((b) => b.id === basis)?.hint ?? "";
   const vStyle = verdictStyle(result.verdict);
   const VerdictIcon = vStyle.Icon;
+  const latestMonthLiveDay = useMemo(() => {
+    const liveDays = days.filter((d) => d.source === "live").sort((a, b) => a.date.localeCompare(b.date));
+    return liveDays.length > 0 ? liveDays[liveDays.length - 1] : null;
+  }, [days]);
+  const liveClock = formatWibClock(result.latestLiveSyncedAt);
+  const coverageText = (() => {
+    const minStr = result.coveredDateMin ? formatDateID(result.coveredDateMin) : "-";
+    const maxStr = result.coveredDateMax ? formatDateID(result.coveredDateMax) : "-";
+    if (result.liveDaysCount > 0 && result.latestLiveDate) {
+      const liveDateStr = formatDateID(result.latestLiveDate);
+      const liveSuffix = liveClock ? `live ${liveDateStr} · ${liveClock}` : `live ${liveDateStr}`;
+      return `Data VHP: ${result.archiveDaysCount} hari (${minStr} s.d. ${maxStr} · ${liveSuffix})`;
+    }
+    return `Data VHP: ${result.archiveDaysCount} hari (${minStr} s.d. ${maxStr})`;
+  })();
 
   return (
     <section
       aria-label="Perbandingan HK vs Room Revenue Breakdown VHP"
       className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
     >
-      {/* Header + pilihan basis perhitungan */}
+      {/* Header + keterangan basis tunggal Termasuk House Use */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -114,24 +126,10 @@ export function HkRoomSetupPanel({
         </div>
 
         <div className="flex flex-col items-start gap-1 sm:items-end">
-          <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
-            {BASIS_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setBasis(opt.id)}
-                aria-pressed={basis === opt.id}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                  basis === opt.id
-                    ? "bg-navy-800 text-white shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-slate-500">{activeBasisHint}</p>
+          <span className="inline-flex items-center rounded-lg bg-navy-800 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
+            {FIXED_BASIS_LABEL}
+          </span>
+          <p className="text-xs text-slate-500">{FIXED_BASIS_HINT}</p>
         </div>
       </div>
 
@@ -142,32 +140,24 @@ export function HkRoomSetupPanel({
           <div>
             <p className="font-bold">Belum ada data arsip VHP Room Revenue Breakdown pada rentang tanggal ini.</p>
             <p className="mt-0.5 text-xs text-amber-900">
-              Data kamar terjual dan kamar siap jual (non-OOO) dibaca otomatis dari arsip harian VHP Cloud (rf=25 &amp; rf=24). Pilih rentang tanggal yang sudah tersinkron.
+              {latestMonthLiveDay && latestMonthLiveDay.date < dateFrom
+                ? `Tanggal bisnis aktif VHP saat ini masih ${formatDateID(latestMonthLiveDay.date)}; data ${formatDateID(dateFrom)} menunggu Night Audit VHP.`
+                : 'Data kamar terisi dan kamar siap jual (non-OOO) dibaca otomatis dari arsip harian & live VHP Cloud (rf=25 & rf=24). Tekan "Tarik Data Sekarang" atau pilih rentang tanggal yang sudah tersinkron.'}
             </p>
           </div>
         </div>
       ) : (
         <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <span className="font-semibold text-slate-800">
-              {`Arsip VHP: ${result.archiveDaysCount} hari (${result.coveredDateMin ? formatDateID(result.coveredDateMin) : "-"} s.d. ${result.coveredDateMax ? formatDateID(result.coveredDateMax) : "-"})`}
-            </span>
+            <span className="font-semibold text-slate-800">{coverageText}</span>
             <span className="tabular-nums">
-              {basis === "check_in_only"
-                ? "Check-in baru: "
-                : basis === "include_house_use"
-                  ? "Terisi: "
-                  : "Terjual: "}
-              <strong className="text-navy-900">
-                {`${num(result.summary.basisRoomsTotal)} ${
-                  basis === "check_in_only" ? "kamar" : "malam kamar"
-                }`}
-              </strong>
+              {"Terisi: "}
+              <strong className="text-navy-900">{`${num(result.summary.basisRoomsTotal)} malam kamar`}</strong>
               {result.summary.periodAvailableNights > 0 &&
                 result.summary.capacityDaysCount === result.archiveDaysCount && (
                   <>
                     {` dari ${num(result.summary.periodAvailableNights)} kamar-malam dapat terjual (non-OOO)`}
-                    {basis !== "check_in_only" && result.summary.occupancyNonOooPct !== null && (
+                    {result.summary.occupancyNonOooPct !== null && (
                       <strong className="text-navy-900">{` · Okupansi ${num(result.summary.occupancyNonOooPct)}%`}</strong>
                     )}
                   </>
@@ -175,7 +165,6 @@ export function HkRoomSetupPanel({
               {result.summary.periodAvailableNights > 0 &&
                 result.summary.capacityDaysCount > 0 &&
                 result.summary.capacityDaysCount < result.archiveDaysCount &&
-                basis !== "check_in_only" &&
                 result.summary.occupancyNonOooPct !== null && (
                   <strong className="text-navy-900">
                     {` · Okupansi non-OOO ${num(result.summary.occupancyNonOooPct)}% (${num(result.summary.capacityDaysCount)}/${num(result.archiveDaysCount)} hari rf=24)`}
@@ -193,6 +182,14 @@ export function HkRoomSetupPanel({
                 ? `, dikurangi ${num(result.summary.latestOooTotal)} Out-of-Order)`
                 : `, 0 Out-of-Order)`}
               {` · Paid ${num(result.summary.paidRooms)} (Day-Use ${num(result.summary.dayUseRooms)}) · Comp ${num(result.summary.compRooms)} · House Use ${num(result.summary.houseUseRooms)} · Check-in ${num(result.summary.arrivalsRooms)} / Stay-over ${num(result.summary.stayOverRooms)} · Pax ${num(result.summary.paidPax)}`}
+            </p>
+          )}
+
+          {result.coveredDateMax && result.coveredDateMax < dateTo && (
+            <p className="text-xs text-slate-500">
+              {result.liveDaysCount > 0
+                ? `Tanggal bisnis aktif VHP saat ini ${formatDateID(result.coveredDateMax)}; data ${formatDateID(dateTo)} menunggu Night Audit VHP.`
+                : `Data VHP baru tersedia hingga ${formatDateID(result.coveredDateMax)}; tekan "Tarik Data Sekarang" untuk memperbarui data live VHP.`}
             </p>
           )}
 
@@ -264,11 +261,7 @@ export function HkRoomSetupPanel({
                         isSelected ? "text-white/80" : "text-slate-500"
                       }`}
                     >
-                      {basis === "check_in_only"
-                        ? "check-in"
-                        : basis === "include_house_use"
-                          ? "malam terisi"
-                          : "malam terjual"}
+                      malam terisi
                     </span>
                   </p>
                   <p
@@ -285,7 +278,9 @@ export function HkRoomSetupPanel({
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
             <span>
-              {`Total Room Revenue VHP (rf=25) pada rentang ini: `}
+              {result.liveDaysCount > 0
+                ? "Total Room Revenue VHP (rf=25 + live) pada rentang ini: "
+                : "Total Room Revenue VHP (rf=25) pada rentang ini: "}
               <strong className="tabular-nums text-slate-700">
                 {formatRp(Math.round(result.summary.roomRevenueLocal))}
               </strong>
@@ -296,7 +291,7 @@ export function HkRoomSetupPanel({
                   {`${result.summary.unmappedPaidRooms} kamar berbayar belum memiliki tipe kamar di Pengaturan.`}
                 </span>
               )}
-              {basis === "include_house_use" && result.summary.unmappedHouseUseRooms > 0 && (
+              {result.summary.unmappedHouseUseRooms > 0 && (
                 <span className="font-semibold text-slate-600">
                   {`${num(result.summary.unmappedHouseUseRooms)} malam House Use (kamar mess/staf di luar kamar tamu) tidak masuk jatah tipe kamar.`}
                 </span>
@@ -417,9 +412,9 @@ export function HkRoomSetupPanel({
           )}
 
           <p className="text-xs text-slate-500">
-            Keluar lebih sedikit atau 0 dianggap wajar karena tidak semua tamu menghabiskan seluruh amenities. Hanya pemakaian yang melebihi batas kamar terjual VHP yang ditandai.
+            Keluar lebih sedikit atau 0 dianggap wajar karena tidak semua tamu menghabiskan seluruh amenities. Hanya pemakaian yang melebihi batas kamar terisi VHP yang ditandai.
             {result.excludedUncoveredOutMovements > 0
-              ? ` ${num(result.excludedUncoveredOutMovements)} mutasi keluar HK pada tanggal yang belum masuk arsip VHP dikecualikan agar perbandingan imbang.`
+              ? ` ${num(result.excludedUncoveredOutMovements)} mutasi keluar HK pada tanggal yang belum memiliki data VHP dikecualikan agar perbandingan imbang.`
               : ""}
             {result.excludedNonRoomOutMovements > 0
               ? ` ${num(result.excludedNonRoomOutMovements)} mutasi keluar ke lokasi non-kamar (seperti Public Area, Laundry, Lobby, atau Meeting Room) dikecualikan.`

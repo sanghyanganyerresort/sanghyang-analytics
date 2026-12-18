@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile);
 
 export const VHP_STREAM_WORKFLOW_FILE = "vhp-cloud-stream.yml";
 export const VHP_MANUAL_SYNC_STREAMS =
-  "receiving,inventory-transfers,inventory-master,pos-recipes,pos-journal,inventory-audit";
+  "receiving,inventory-transfers,inventory-master,pos-recipes,pos-journal,occupancy,report-archive-daily,inventory-audit";
 export const MIN_SECONDS_BETWEEN_VHP_DISPATCH = 120;
 /** Jendela tenggang eventual consistency GitHub Actions agar putaran rerun dalam proses yang sama tidak mengirim dispatch ganda. */
 export const RECENT_VHP_DISPATCH_GRACE_MS = 30_000;

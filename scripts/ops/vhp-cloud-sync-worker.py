@@ -72,6 +72,7 @@ VALID_STREAMS = (
     "inventory-master",
     "pos-recipes",
     "report-archive",
+    "report-archive-daily",
     "inventory-transfers",
     "inventory-audit",
 )
@@ -437,6 +438,58 @@ def _sanitize_receiving(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_LIVE_ROOM_TYPE_KEYS = (
+    "krakatau",
+    "krakatau_suite",
+    "sanghyang_deluxe",
+    "sanghyang_suite",
+    "baduy_condo",
+    "baduy_suite",
+)
+
+
+def _sanitize_room_type_counts(raw_map: Any) -> dict[str, int]:
+    src = raw_map if isinstance(raw_map, dict) else {}
+    return {k: max(0, int(src.get(k) or 0)) for k in _LIVE_ROOM_TYPE_KEYS}
+
+
+def _sanitize_live_room_day(raw: Any) -> dict[str, Any] | None:
+    """Menyaring snapshot kamar live open-day agar 100% hanya angka agregat per tipe kamar (bebas PII)."""
+    if not isinstance(raw, dict):
+        return None
+    dt = _normalize_iso_date_str(raw.get("date"))
+    if not dt:
+        return None
+    ci_dt = _normalize_iso_date_str(raw.get("hotel_ci_date"))
+    out: dict[str, Any] = {
+        "date": dt,
+        "paid_by_type": _sanitize_room_type_counts(raw.get("paid_by_type")),
+        "arrivals_by_type": _sanitize_room_type_counts(raw.get("arrivals_by_type")),
+        "comp_by_type": _sanitize_room_type_counts(raw.get("comp_by_type")),
+        "house_use_by_type": _sanitize_room_type_counts(raw.get("house_use_by_type")),
+        "saleable_by_type": _sanitize_room_type_counts(raw.get("saleable_by_type")),
+        "ooo_by_type": _sanitize_room_type_counts(raw.get("ooo_by_type")),
+        "available_by_type": _sanitize_room_type_counts(raw.get("available_by_type")),
+        "saleable_total": max(0, int(raw.get("saleable_total") or 0)),
+        "ooo_total": max(0, int(raw.get("ooo_total") or 0)),
+        "available_total": max(0, int(raw.get("available_total") or 0)),
+        "unmapped_paid_rooms": max(0, int(raw.get("unmapped_paid_rooms") or 0)),
+        "unmapped_house_use_rooms": max(0, int(raw.get("unmapped_house_use_rooms") or 0)),
+        "paid_total": max(0, int(raw.get("paid_total") or 0)),
+        "day_use_total": max(0, int(raw.get("day_use_total") or 0)),
+        "arrivals_total": max(0, int(raw.get("arrivals_total") or 0)),
+        "stay_over_total": max(0, int(raw.get("stay_over_total") or 0)),
+        "comp_total": max(0, int(raw.get("comp_total") or 0)),
+        "house_use_total": max(0, int(raw.get("house_use_total") or 0)),
+        "paid_pax": max(0, int(raw.get("paid_pax") or 0)),
+        "total_pax": max(0, int(raw.get("total_pax") or 0)),
+        "room_revenue_local": round(float(raw.get("room_revenue_local") or 0.0), 2),
+    }
+    if ci_dt:
+        out["hotel_ci_date"] = ci_dt
+    return out
+
+
 def _sanitize_occupancy(raw: dict[str, Any]) -> dict[str, Any]:
     """Menyusun ringkasan okupansi bebas PII (wajib pii_masked=True sesuai UU PDP)."""
     s = raw.get("summary") or {}
@@ -449,7 +502,7 @@ def _sanitize_occupancy(raw: dict[str, Any]) -> dict[str, Any]:
         }
         for c in raw.get("categories", [])
     ]
-    return {
+    out: dict[str, Any] = {
         "pii_masked": True,
         "business_date": str(raw.get("business_date") or ""),
         "summary": {
@@ -463,6 +516,10 @@ def _sanitize_occupancy(raw: dict[str, Any]) -> dict[str, Any]:
         },
         "categories": cats,
     }
+    live_day = _sanitize_live_room_day(raw.get("live_room_day"))
+    if live_day is not None:
+        out["live_room_day"] = live_day
+    return out
 
 
 def _sanitize_finance(raw: dict[str, Any]) -> dict[str, Any]:
@@ -1678,10 +1735,11 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         operational_streams = [
             s
             for s in requested_streams
-            if s not in MASTER_CATALOG_STREAMS and s not in ("report-archive", "inventory-audit")
+            if s not in MASTER_CATALOG_STREAMS and s not in ("report-archive", "report-archive-daily", "inventory-audit")
         ]
         wants_inventory_audit = "inventory-audit" in requested_streams
         wants_report_archive = "report-archive" in requested_streams
+        wants_report_archive_daily = "report-archive-daily" in requested_streams
 
         for cat_stream in catalog_streams:
             stream_key = "inventory_master" if cat_stream == "inventory-master" else "pos_recipes"
@@ -1882,6 +1940,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     "transfer_items": len((payload["streams"].get("inventory_transfers") or {}).get("items", [])),
                     "audit_balances": len((payload["streams"].get("inventory_audit") or {}).get("balances", [])),
                     "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
+                    "live_room_date": ((payload["streams"].get("occupancy") or {}).get("live_room_day") or {}).get("date"),
                     "pnl_entries": len((payload["streams"].get("pnl") or {}).get("entries", [])),
                 }
                 if skip_pnl_in_pulse and "pnl" in operational_streams:
@@ -1981,8 +2040,37 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         #   hingga akhir tahun (12 bulan jurnal aktif).
         # - Pada mode `smart_pulse_only` (Night Audit belum maju), lewati seluruh penarikan `report-archive` bila
         #   harian + GL/master sudah tersinkron bersih untuk `(bdate, resolved_to)` demi menghemat kuota VHP/Vercel/Supabase.
-        if wants_report_archive:
-            if smart_pulse_only and not explicit_dates and _is_report_archive_synced_for_pulse(status_body, bdate, resolved_to):
+        if wants_report_archive or wants_report_archive_daily:
+            daily_only_mode = wants_report_archive_daily and not wants_report_archive
+            ra_state_cur = (status_body.get("streams") or {}).get("report-archive") or {}
+            ra_sum_cur = ra_state_cur.get("summary") if isinstance(ra_state_cur, dict) else {}
+            ra_daily_synced_end = (
+                _normalize_iso_date_str(ra_sum_cur.get("daily_synced_period_end"))
+                if isinstance(ra_sum_cur, dict)
+                else None
+            ) or (
+                _normalize_iso_date_str(ra_state_cur.get("periodEnd"))
+                if isinstance(ra_state_cur, dict)
+                else None
+            )
+
+            if daily_only_mode and args.smart_incremental and not explicit_dates and ra_daily_synced_end and ra_daily_synced_end >= resolved_to:
+                results.append(
+                    {
+                        "period_start": resolved_from,
+                        "period_end": resolved_to,
+                        "business_date": bdate,
+                        "mode": "report_archive_daily_skipped_up_to_date",
+                        "streams": ["report_archive"],
+                        "push_status": "skipped_daily_up_to_date",
+                    }
+                )
+            elif (
+                not daily_only_mode
+                and smart_pulse_only
+                and not explicit_dates
+                and _is_report_archive_synced_for_pulse(status_body, bdate, resolved_to)
+            ):
                 results.append(
                     {
                         "period_start": resolved_from,
@@ -1997,8 +2085,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 ra_start_all = resolved_from
                 ra_end_all = resolved_to
                 if args.smart_incremental and not explicit_dates:
-                    ra_state = (status_body.get("streams") or {}).get("report-archive") or {}
-                    ra_prev_end = str(ra_state.get("periodEnd") or "") if isinstance(ra_state, dict) else ""
+                    ra_prev_end = ra_daily_synced_end or ""
                     if ra_prev_end and ra_prev_end >= resolved_from:
                         rolling_from = (date.fromisoformat(resolved_to) - timedelta(days=2)).isoformat()
                         ra_start_all = max(resolved_from, min(ra_prev_end, rolling_from))
@@ -2007,19 +2094,18 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         ra_start_all = max(VHP_LIVE_START_DATE, next_after_prev)
 
                 ra_daily_chunks = split_date_chunks(ra_start_all, ra_end_all, max_days=10)
+                daily_step_mode = (
+                    "report_archive_daily_catchup"
+                    if daily_only_mode
+                    else ("report_archive_rolling" if (args.smart_incremental and not explicit_dates) else "report_archive_chunk")
+                )
                 ra_steps: list[tuple[str, str, bool, bool, bool, str]] = [
-                    (
-                        s,
-                        e,
-                        True,
-                        False,
-                        False,
-                        "report_archive_rolling" if (args.smart_incremental and not explicit_dates) else "report_archive_chunk",
-                    )
+                    (s, e, True, False, False, daily_step_mode)
                     for (s, e) in ra_daily_chunks
                 ]
-                # Satu POST terpisah khusus GL BS + Master (tanpa daily_archives) agar ukuran payload tetap kecil sepanjang tahun.
-                ra_steps.append((ra_start_all, ra_end_all, False, True, True, "report_archive_gl_master"))
+                if not daily_only_mode:
+                    # Satu POST terpisah khusus GL BS + Master (tanpa daily_archives) agar ukuran payload tetap kecil sepanjang tahun.
+                    ra_steps.append((ra_start_all, ra_end_all, False, True, True, "report_archive_gl_master"))
 
                 for ra_start, ra_end, inc_daily, inc_gl_bs, inc_master, ra_mode in ra_steps:
                     ra_payload = fetch_chunk_payload(

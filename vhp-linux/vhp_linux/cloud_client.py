@@ -4951,13 +4951,272 @@ def fetch_cloud_receiving_gl(
     }
 
 
+_LIVE_ROOM_SETUP_KEYS: tuple[str, ...] = (
+    "krakatau",
+    "krakatau_suite",
+    "sanghyang_deluxe",
+    "sanghyang_suite",
+    "baduy_condo",
+    "baduy_suite",
+)
+
+_VHP_CAT_CODE_TO_SETUP_TYPE: dict[str, str] = {
+    "KV": "krakatau",
+    "KVB": "krakatau",
+    "KS": "krakatau_suite",
+    "SRD": "sanghyang_deluxe",
+    "SS": "sanghyang_suite",
+    "BC": "baduy_condo",
+    "BS": "baduy_suite",
+}
+
+
+def _empty_live_room_counts() -> dict[str, int]:
+    return {k: 0 for k in _LIVE_ROOM_SETUP_KEYS}
+
+
+def _build_live_room_day_from_cloud(
+    *,
+    ci_date: str,
+    categories: list[dict[str, Any]],
+    rooms: list[dict[str, Any]],
+    outorder_rows: list[dict[str, Any]],
+    active_reslines: list[dict[str, Any]],
+    day_use_reslines: list[dict[str, Any]],
+    segments: list[dict[str, Any]],
+    segment_by_resnr: dict[int, int],
+) -> dict[str, Any]:
+    """Menyusun ringkasan harian okupansi & kapasitas non-OOO live dari tabel VHP aktif (100% bebas PII).
+
+    Selaras 1:1 dengan format `rf=24` (kamar `sleeping=True`, OOO `betriebsnr <= 1` / `zistatus=6`)
+    dan `rf=25` (Paid, Day-Use, Compliment, House Use, sharer `resstatus=13`, pax termasuk `gratis`, & room rate).
+    """
+    cat_by_nr = {
+        int(c["zikatnr"]): str(c.get("kurzbez") or "").strip().upper()
+        for c in categories
+        if c.get("zikatnr") is not None
+    }
+    seg_info: dict[int, tuple[str, int]] = {}
+    for s in segments:
+        if s.get("segmentcode") is None:
+            continue
+        seg_info[int(s["segmentcode"])] = (
+            str(s.get("bezeich") or "").strip().upper(),
+            int(s.get("betriebsnr") or 0),
+        )
+
+    saleable_by_type = _empty_live_room_counts()
+    ooo_by_type = _empty_live_room_counts()
+    available_by_type = _empty_live_room_counts()
+    paid_by_type = _empty_live_room_counts()
+    arrivals_by_type = _empty_live_room_counts()
+    comp_by_type = _empty_live_room_counts()
+    house_use_by_type = _empty_live_room_counts()
+
+    sleeping_setup_by_room: dict[str, str] = {}
+    ooo_rooms: set[str] = set()
+    for z in rooms:
+        rm = str(z.get("zinr") or "").strip()
+        if not rm or not bool(z.get("sleeping", False)):
+            continue
+        code = cat_by_nr.get(int(z.get("zikatnr") or 0), "")
+        setup_type = _VHP_CAT_CODE_TO_SETUP_TYPE.get(code)
+        if not setup_type:
+            continue
+        sleeping_setup_by_room[rm] = setup_type
+        saleable_by_type[setup_type] += 1
+        if int(z.get("zistatus") or 0) == 6:
+            ooo_rooms.add(rm)
+
+    for oo in outorder_rows:
+        rm = str(oo.get("zinr") or "").strip()
+        if rm not in sleeping_setup_by_room:
+            continue
+        # betriebsnr 0/1 = Out-of-Order (O-O-O); betriebsnr >= 2 = Off-Market / Out-of-Service (bukan O-O-O di rf=24).
+        if int(oo.get("betriebsnr") or 0) > 1:
+            continue
+        gs = str(oo.get("gespstart") or "").strip()[:10]
+        ge = str(oo.get("gespende") or "").strip()[:10]
+        if (not gs or ci_date >= gs) and (not ge or ci_date <= ge):
+            ooo_rooms.add(rm)
+
+    for rm in ooo_rooms:
+        st = sleeping_setup_by_room.get(rm)
+        if st:
+            ooo_by_type[st] += 1
+
+    for k in _LIVE_ROOM_SETUP_KEYS:
+        available_by_type[k] = max(0, saleable_by_type[k] - ooo_by_type[k])
+
+    # Gabungkan tamu in-house (active-flag=1, resstatus 6/13) + Day-Use yg sudah checkout di ci_date (active-flag=2, resstatus=8).
+    stays: list[dict[str, Any]] = []
+    seen_keys: set[tuple[int, int]] = set()
+    for rl in active_reslines:
+        if int(rl.get("active-flag") or 0) != 1:
+            continue
+        rstat = int(rl.get("resstatus") or 0)
+        if rstat not in (6, 13):
+            continue
+        arr = str(rl.get("ankunft") or "").strip()[:10]
+        dep = str(rl.get("abreise") or "").strip()[:10]
+        # Tamu due-out / berangkat hari ini (arr < ci_date dan dep <= ci_date) sudah dihitung pada malam sebelumnya,
+        # bukan malam ci_date (hanya overnight dep > ci_date atau Day-Use arr == dep == ci_date yang masuk rf=25 ci_date).
+        if arr and dep and dep <= ci_date and arr < ci_date:
+            continue
+        key = (int(rl.get("resnr") or 0), int(rl.get("reslinnr") or 0))
+        if key != (0, 0) and key in seen_keys:
+            continue
+        seen_keys.add(key)
+        stays.append(rl)
+
+    for rl in day_use_reslines:
+        if int(rl.get("active-flag") or 0) != 2 or int(rl.get("resstatus") or 0) != 8:
+            continue
+        arr = str(rl.get("ankunft") or "").strip()[:10]
+        dep = str(rl.get("abreise") or "").strip()[:10]
+        if arr != ci_date or dep != ci_date:
+            continue
+        key = (int(rl.get("resnr") or 0), int(rl.get("reslinnr") or 0))
+        if key != (0, 0) and key in seen_keys:
+            continue
+        seen_keys.add(key)
+        stays.append(rl)
+
+    # Urutkan primary stay (resstatus != 13) lebih dulu agar sharer (resstatus=13) tidak menggandakan jumlah kamar.
+    stays.sort(key=lambda r: (1 if int(r.get("resstatus") or 0) == 13 else 0, int(r.get("resnr") or 0), int(r.get("reslinnr") or 0)))
+
+    unmapped_paid_rooms = 0
+    unmapped_house_use_rooms = 0
+    paid_total = 0
+    day_use_total = 0
+    arrivals_total = 0
+    stay_over_total = 0
+    comp_total = 0
+    house_use_total = 0
+    paid_pax = 0
+    total_pax = 0
+    room_revenue_local = 0.0
+    counted_primary_rooms: set[str] = set()
+    counted_res_rooms: set[tuple[int, str]] = set()
+
+    for rl in stays:
+        rstat = int(rl.get("resstatus") or 0)
+        is_sharer = rstat == 13
+        is_checked_out_du = int(rl.get("active-flag") or 0) == 2 and rstat == 8
+        rm = str(rl.get("zinr") or "").strip()
+        rnr = int(rl.get("resnr") or 0)
+        seg_code = segment_by_resnr.get(rnr, 0)
+        seg_label, seg_bnr = seg_info.get(seg_code, ("", 0))
+        is_house_use = seg_bnr == 2 or "HOUSE USE" in seg_label
+        is_comp = (not is_house_use) and (seg_bnr == 1 or "COMP" in seg_label)
+
+        pax = (
+            max(0, int(rl.get("erwachs") or 0))
+            + max(0, int(rl.get("kind1") or 0))
+            + max(0, int(rl.get("kind2") or 0))
+            + max(0, int(rl.get("gratis") or 0))
+        )
+        raw_anz = rl.get("zimmeranz")
+        parsed_anz = 1 if raw_anz is None or raw_anz == "" else max(0, int(raw_anz))
+        if is_sharer and rm and rm in counted_primary_rooms:
+            room_qty = 0
+        elif is_checked_out_du and rnr > 0 and rm and (rnr, rm) in counted_res_rooms:
+            room_qty = 0
+        else:
+            room_qty = parsed_anz
+        rate_val = float(rl.get("zipreis") or 0.0)
+        total_pax += pax
+        room_revenue_local += rate_val * (1 if (is_sharer or room_qty == 0) else room_qty)
+
+        if not is_house_use:
+            paid_pax += pax
+
+        if room_qty <= 0:
+            continue
+        if rm:
+            if not is_checked_out_du:
+                counted_primary_rooms.add(rm)
+            if rnr > 0:
+                counted_res_rooms.add((rnr, rm))
+
+        arr = str(rl.get("ankunft") or "").strip()[:10]
+        dep = str(rl.get("abreise") or "").strip()[:10]
+        is_day_use = bool(arr and dep and arr == dep)
+        is_arrival = arr == ci_date
+
+        # Hanya kamar aktif `sleeping=True` pada 6 tipe tamu yang masuk jatah standarisasi kamar;
+        # kamar mess staf (`sleeping=False`, mis. BV 518..521) dihitung ke unmapped agar 1:1 dengan rf=25/rf=24.
+        setup_type = sleeping_setup_by_room.get(rm) if rm else None
+
+        if is_house_use:
+            house_use_total += room_qty
+            if setup_type:
+                house_use_by_type[setup_type] += room_qty
+            else:
+                unmapped_house_use_rooms += room_qty
+            continue
+
+        if is_comp:
+            comp_total += room_qty
+            if setup_type:
+                comp_by_type[setup_type] += room_qty
+            if is_arrival:
+                arrivals_total += room_qty
+                if setup_type:
+                    arrivals_by_type[setup_type] += room_qty
+            else:
+                stay_over_total += room_qty
+            continue
+
+        paid_total += room_qty
+        if is_day_use:
+            day_use_total += room_qty
+        if setup_type:
+            paid_by_type[setup_type] += room_qty
+        else:
+            unmapped_paid_rooms += room_qty
+
+        if is_arrival:
+            arrivals_total += room_qty
+            if setup_type:
+                arrivals_by_type[setup_type] += room_qty
+        else:
+            stay_over_total += room_qty
+
+    return {
+        "date": ci_date,
+        "hotel_ci_date": ci_date,
+        "paid_by_type": paid_by_type,
+        "arrivals_by_type": arrivals_by_type,
+        "comp_by_type": comp_by_type,
+        "house_use_by_type": house_use_by_type,
+        "saleable_by_type": saleable_by_type,
+        "ooo_by_type": ooo_by_type,
+        "available_by_type": available_by_type,
+        "saleable_total": sum(saleable_by_type.values()),
+        "ooo_total": sum(ooo_by_type.values()),
+        "available_total": sum(available_by_type.values()),
+        "unmapped_paid_rooms": unmapped_paid_rooms,
+        "unmapped_house_use_rooms": unmapped_house_use_rooms,
+        "paid_total": paid_total,
+        "day_use_total": day_use_total,
+        "arrivals_total": arrivals_total,
+        "stay_over_total": stay_over_total,
+        "comp_total": comp_total,
+        "house_use_total": house_use_total,
+        "paid_pax": paid_pax,
+        "total_pax": total_pax,
+        "room_revenue_local": round(room_revenue_local, 2),
+    }
+
+
 def fetch_cloud_occupancy_snapshot(
     conn: sqlite3.Connection,
     settings: Settings,
     *,
     mask_pii: bool = True,
 ) -> dict[str, Any]:
-    """Menarik snapshot kamar, kategori, OOO, reservasi aktif (ct=77), dan folio in-house langsung dari Cloud."""
+    """Menarik snapshot kamar, kategori, OOO, reservasi aktif (ct=77), dan agregat live hari bisnis aktif (htparam 87)."""
     _require_cloud_live_prerequisites(settings)
     _ensure_cloud_operator_verified(conn, settings)
     w1 = _call_cloud_readonly_batch(
@@ -4965,29 +5224,41 @@ def fetch_cloud_occupancy_snapshot(
         settings,
         [
             ("today", "read-todaybl.p", {}),
+            ("htp_87", "read-htparambl.p", {"case-type": 1, "paramNo": 87}),
             ("zimkateg", "read-zimkategbl.p", {"case-type": 3, "zikatNo": 0, "shortBez": ""}),
             ("zimmer", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}),
             ("reslines", "read-res-linebl.p", {"case-type": 77, "resstat": 0, "actFlag": 0, "arrive": None, "depart": None}),
+            ("segments", "read-segmentbl.p", {"case-type": 2, "segmentNo": 0, "segmName": ""}),
         ],
     )
-    bdate = str(w1.get("today", {}).get("to-day") or "")
+    bdate = str(w1.get("today", {}).get("to-day") or "").strip()[:10]
+    htp87_rows = w1.get("htp_87", {}).get("t-htparam", [])
+    raw_ci_date = str(htp87_rows[0].get("fdate") or "").strip()[:10] if htp87_rows else ""
+    ci_date = raw_ci_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_ci_date) else bdate
+
     cats = w1.get("zimkateg", {}).get("t-zimkateg", [])
     cat_by_nr = {int(c["zikatnr"]): str(c.get("kurzbez") or "").strip().upper() for c in cats if c.get("zikatnr") is not None}
     rooms_raw = w1.get("zimmer", {}).get("t-zimmer", [])
     reslines_raw = w1.get("reslines", {}).get("t-res-line", [])
+    segments_raw = w1.get("segments", {}).get("t-segment", [])
 
     rooms_out: list[dict[str, Any]] = []
     hk_summary: dict[str, int] = {}
+    sleeping_room_nos: list[str] = []
     for z in rooms_raw:
         zistat = int(z.get("zistatus") or 0)
         hk_st, fo_st = ZISTATUS_MAP.get(zistat, ("VC", "VACANT"))
         hk_summary[hk_st] = hk_summary.get(hk_st, 0) + 1
+        rm_no = str(z.get("zinr") or "").strip()
+        is_sleeping = bool(z.get("sleeping", True))
+        if is_sleeping and rm_no:
+            sleeping_room_nos.append(rm_no)
         rooms_out.append(
             {
-                "room_no": str(z.get("zinr") or "").strip(),
+                "room_no": rm_no,
                 "category_code": cat_by_nr.get(int(z.get("zikatnr") or 0), ""),
                 "floor": str(z.get("etage") if z.get("etage") is not None else ""),
-                "sleeping": bool(z.get("sleeping", True)),
+                "sleeping": is_sleeping,
                 "cloud_zistatus": zistat,
                 "hk_status": hk_st,
                 "fo_status": fo_st,
@@ -4997,20 +5268,25 @@ def fetch_cloud_occupancy_snapshot(
     res_out: list[dict[str, Any]] = []
     in_house_cnt = 0
     reserved_cnt = 0
+    in_house_resnrs: set[int] = set()
     for rl in reslines_raw:
         active_flag = int(rl.get("active-flag") or 0)
         status = "CHECKED_IN" if active_flag == 1 else "RESERVED"
+        rm_no = str(rl.get("zinr") or "").strip()
+        rnr = int(rl.get("resnr") or 0)
         if status == "CHECKED_IN":
             in_house_cnt += 1
+            if rnr > 0:
+                in_house_resnrs.add(rnr)
         else:
             reserved_cnt += 1
         raw_name = str(rl.get("name") or "").strip()
         res_out.append(
             {
-                "cloud_resnr": int(rl.get("resnr") or 0),
+                "cloud_resnr": rnr,
                 "cloud_reslinnr": int(rl.get("reslinnr") or 0),
                 "guest_name": mask_guest_name(raw_name) if (mask_pii and raw_name) else raw_name,
-                "room_no": str(rl.get("zinr") or "").strip(),
+                "room_no": rm_no,
                 "category_code": cat_by_nr.get(int(rl.get("zikatnr") or 0), ""),
                 "arrival_date": str(rl.get("ankunft") or ""),
                 "departure_date": str(rl.get("abreise") or ""),
@@ -5023,13 +5299,104 @@ def fetch_cloud_occupancy_snapshot(
             }
         )
 
-    return {
+    # Wave 2: OOO aktif pada ci_date, Day-Use yg sudah check-out di ci_date (ct=57), & segmen reservasi in-house.
+    live_room_day: dict[str, Any] | None = None
+    if ci_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", ci_date):
+        w2_calls: list[tuple[str, str, dict[str, Any]]] = []
+        for rm in sorted(set(sleeping_room_nos)):
+            w2_calls.append(
+                (
+                    f"ooo_{rm}",
+                    "read-outorderbl.p",
+                    {"case-type": 2, "rmNo": rm, "resNo": 0, "ci-date": ci_date, "to-date": ci_date},
+                )
+            )
+            # Selalu periksa Day-Use yg sudah check-out pada semua kamar sleeping agar kamar yang dipakai
+            # Day-Use pagi lalu ditempati tamu overnight sore tetap tercatat utuh 1:1 dengan rf=25.
+            w2_calls.append(
+                (
+                    f"du_{rm}",
+                    "read-res-linebl.p",
+                    {
+                        "case-type": 57,
+                        "resstat": 8,
+                        "actFlag": 2,
+                        "rmNo": rm,
+                        "arrive": ci_date,
+                        "depart": ci_date,
+                    },
+                )
+            )
+        for rnr in sorted(in_house_resnrs):
+            w2_calls.append(
+                (f"rsv_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr, "gastNo": 0, "voucherNo": ""})
+            )
+
+        w2_res: dict[str, Any] = {}
+        for i in range(0, len(w2_calls), 65):
+            w2_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w2_calls[i : i + 65])))
+
+        outorder_rows: list[dict[str, Any]] = []
+        day_use_reslines: list[dict[str, Any]] = []
+        segment_by_resnr: dict[int, int] = {}
+        extra_resnrs: set[int] = set()
+
+        for rm in sorted(set(sleeping_room_nos)):
+            for oo in w2_res.get(f"ooo_{rm}", {}).get("t-outorder", []):
+                outorder_rows.append({**oo, "zinr": str(oo.get("zinr") or rm).strip()})
+            for du in w2_res.get(f"du_{rm}", {}).get("t-res-line", []):
+                arr = str(du.get("ankunft") or "").strip()[:10]
+                dep = str(du.get("abreise") or "").strip()[:10]
+                if arr == ci_date and dep == ci_date and int(du.get("active-flag") or 0) == 2 and int(du.get("resstatus") or 0) == 8:
+                    day_use_reslines.append(du)
+                    du_rnr = int(du.get("resnr") or 0)
+                    if du_rnr > 0 and du_rnr not in in_house_resnrs:
+                        extra_resnrs.add(du_rnr)
+
+        for rnr in in_house_resnrs:
+            r_rows = w2_res.get(f"rsv_{rnr}", {}).get("t-reservation", [])
+            if r_rows:
+                segment_by_resnr[rnr] = int(r_rows[0].get("segmentcode") or 0)
+
+        if extra_resnrs:
+            w3_calls = [
+                (f"rsv_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr, "gastNo": 0, "voucherNo": ""})
+                for rnr in sorted(extra_resnrs)
+            ]
+            w3_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w3_calls))
+            for rnr in extra_resnrs:
+                r_rows = w3_res.get(f"rsv_{rnr}", {}).get("t-reservation", [])
+                if r_rows:
+                    segment_by_resnr[rnr] = int(r_rows[0].get("segmentcode") or 0)
+
+        live_room_day = _build_live_room_day_from_cloud(
+            ci_date=ci_date,
+            categories=cats,
+            rooms=rooms_raw,
+            outorder_rows=outorder_rows,
+            active_reslines=reslines_raw,
+            day_use_reslines=day_use_reslines,
+            segments=segments_raw,
+            segment_by_resnr=segment_by_resnr,
+        )
+
+    out: dict[str, Any] = {
         "stream": "reservations_and_occupancy",
         "source": "VHP Cloud ReadOnly",
         "readonly_enforced": True,
         "pii_masked": mask_pii,
         "business_date": bdate,
-        "procedures_used": ["read-todaybl.p", "read-zimkategbl.p(ct=3)", "read-zimmerbl.p(ct=7)", "read-res-linebl.p(ct=77)"],
+        "hotel_ci_date": ci_date or bdate,
+        "procedures_used": [
+            "read-todaybl.p",
+            "read-htparambl.p(87)",
+            "read-zimkategbl.p(ct=3)",
+            "read-zimmerbl.p(ct=7)",
+            "read-res-linebl.p(ct=77,57)",
+            "read-segmentbl.p(ct=2)",
+            "read-outorderbl.p(ct=2)",
+            "read-reservationbl.p(ct=1)",
+        ],
         "summary": {
             "total_rooms_registered": len(rooms_out),
             "sleeping_rooms": sum(1 for r in rooms_out if r["sleeping"]),
@@ -5052,6 +5419,9 @@ def fetch_cloud_occupancy_snapshot(
         "reservations": res_out,
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+    if live_room_day is not None:
+        out["live_room_day"] = live_room_day
+    return out
 
 
 def fetch_cloud_finance_gl_ar(

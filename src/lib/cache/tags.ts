@@ -88,15 +88,17 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.knowledgeGraph,
   ],
 
-  /** Invalidasi saat Receiving/Master/Resep/OUT POS VHP memperbarui Daily Inventory / Audit POS tanpa mutasi weekly_meetings. */
+  /** Invalidasi saat Receiving/Master/Resep/OUT POS/okupansi VHP memperbarui Daily Inventory / Audit POS tanpa mutasi weekly_meetings. */
   forVhpDailyInventoryMutation: (propertyId: string): readonly string[] => [
     CACHE_TAGS.sheets(propertyId),
     CACHE_TAGS.vhpSales(propertyId),
     CACHE_TAGS.vhpSyncState(propertyId),
+    CACHE_TAGS.vhpOccupancy(propertyId),
+    CACHE_TAGS.vhpResortReport(propertyId),
     CACHE_TAGS.knowledgeGraph,
   ],
 
-  /** Invalidasi bedah saat hanya status/okupansi sinkronisasi VHP Cloud berubah tanpa mutasi tabel weekly_*. */
+  /** Invalidasi bedah saat hanya status sinkronisasi VHP Cloud berubah tanpa mutasi tabel weekly_*. */
   forVhpSyncStateOnly: (propertyId: string): readonly string[] => [
     CACHE_TAGS.vhpSyncState(propertyId),
     CACHE_TAGS.knowledgeGraph,
@@ -110,6 +112,9 @@ export const INVALIDATION_GROUPS = {
   forSheetsMutation: (propertyId: string): readonly string[] => [
     CACHE_TAGS.sheets(propertyId),
     CACHE_TAGS.vhpDashboard(propertyId),
+    CACHE_TAGS.vhpSyncState(propertyId),
+    CACHE_TAGS.vhpOccupancy(propertyId),
+    CACHE_TAGS.vhpResortReport(propertyId),
     CACHE_TAGS.internalSignals,
     CACHE_TAGS.marketSummary,
     CACHE_TAGS.knowledgeGraph,

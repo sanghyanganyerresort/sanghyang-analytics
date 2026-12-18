@@ -111,6 +111,7 @@ export type VhpCloudIngestResult =
       posAuditMutated?: boolean;
       inventoryTransfersMutated?: boolean;
       inventoryAuditMutated?: boolean;
+      occupancyChanged?: boolean;
       reportArchiveChanged?: boolean;
       replacedMeetings: number;
       streamsApplied: VhpStreamName[];
@@ -5309,6 +5310,7 @@ export async function ingestVhpCloudPayload(
               business_date: streams.occupancy.business_date,
               ...streams.occupancy.summary,
               categories: streams.occupancy.categories ?? [],
+              ...(streams.occupancy.live_room_day ? { live_room_day: streams.occupancy.live_room_day } : {}),
             },
           });
         }
@@ -5479,6 +5481,7 @@ export async function ingestVhpCloudPayload(
 
         const effectiveStatus: "ok" | "partial" = warnings.length > 0 ? "partial" : "ok";
         let anyStreamStateChanged = false;
+        let occupancyChanged = false;
         for (const item of streamSummaries) {
           const isCatalogStream = item.stream === "inventory-master" || item.stream === "pos-recipes";
           const itemHash =
@@ -5524,6 +5527,7 @@ export async function ingestVhpCloudPayload(
           });
           if (streamRes.ok && streamRes.stateChanged) {
             anyStreamStateChanged = true;
+            if (item.stream === "occupancy") occupancyChanged = true;
           }
         }
 
@@ -5710,6 +5714,7 @@ export async function ingestVhpCloudPayload(
           posAuditMutated,
           inventoryTransfersMutated,
           inventoryAuditMutated,
+          occupancyChanged,
           reportArchiveChanged,
           replacedMeetings,
           streamsApplied,
@@ -5776,6 +5781,19 @@ export async function getVhpCloudSyncOverview(
   const streams: VhpCloudSyncOverview["streams"] = {};
   for (const r of rows) {
     if (r.stream === "all") continue;
+    const rawSummary = (r.summary && typeof r.summary === "object" ? r.summary : {}) as Record<string, unknown>;
+    let safeSummary: Record<string, unknown> = rawSummary;
+    // Pastikan endpoint overview status bebas nominal rupiah (room_revenue_local hanya dibaca server-side /data-sheets).
+    if (
+      r.stream === "occupancy" &&
+      rawSummary.live_room_day &&
+      typeof rawSummary.live_room_day === "object" &&
+      !Array.isArray(rawSummary.live_room_day)
+    ) {
+      const liveCopy = { ...(rawSummary.live_room_day as Record<string, unknown>) };
+      delete liveCopy.room_revenue_local;
+      safeSummary = { ...rawSummary, live_room_day: liveCopy };
+    }
     streams[r.stream] = {
       status: r.status,
       businessDate: r.business_date ? r.business_date.slice(0, 10) : null,
@@ -5783,7 +5801,7 @@ export async function getVhpCloudSyncOverview(
       periodEnd: r.period_end ? r.period_end.slice(0, 10) : null,
       lastSyncedAt: toIsoTimestamp(r.last_synced_at) ?? "",
       version: r.version,
-      summary: (r.summary && typeof r.summary === "object" ? r.summary : {}) as Record<string, unknown>,
+      summary: safeSummary,
     };
   }
 

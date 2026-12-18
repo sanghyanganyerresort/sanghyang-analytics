@@ -654,4 +654,78 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
     expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId));
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/data-sheets");
   });
+
+  it("menginvalidasi cache okupansi, laporan resort, dan /data-sheets saat occupancyChanged atau reportArchiveChanged bernilai true", async () => {
+    const propId = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
+
+    // 1. occupancyChanged=true (kamar live berubah) -> wajib segarkan /data-sheets + tag vhpOccupancy
+    mocks.ingestVhpCloudPayload.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      propertyId: propId,
+      source: "vhp_cloud_readonly",
+      version: 11,
+      contentHash: "live-occ-changed",
+      dryRun: false,
+      idempotentHit: false,
+      meetingId: null,
+      pnlChanged: false,
+      occupancyChanged: true,
+      reportArchiveChanged: false,
+      dailyInventoryPosted: 0,
+      replacedMeetings: 0,
+      streamsApplied: ["occupancy"],
+      counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0 },
+      warnings: [],
+    });
+
+    const rOcc = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(rOcc.status).toBe(200);
+    expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId));
+    expect(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId)).toContain(`vhp:occupancy:${propId}`);
+    expect(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId)).toContain(`vhp:resort-report:${propId}`);
+    expect(INVALIDATION_GROUPS.forSheetsMutation(propId)).toContain(`vhp:occupancy:${propId}`);
+    expect(INVALIDATION_GROUPS.forSheetsMutation(propId)).toContain(`vhp:resort-report:${propId}`);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/data-sheets");
+
+    // 2. reportArchiveChanged=true (NiteHist rf=24/25 baru masuk) -> wajib segarkan /data-sheets & /laporan-resort
+    vi.clearAllMocks();
+    mocks.ingestVhpCloudPayload.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      propertyId: propId,
+      source: "vhp_cloud_readonly",
+      version: 12,
+      contentHash: "ra-changed",
+      dryRun: false,
+      idempotentHit: false,
+      meetingId: null,
+      pnlChanged: false,
+      occupancyChanged: false,
+      reportArchiveChanged: true,
+      dailyInventoryPosted: 0,
+      replacedMeetings: 0,
+      streamsApplied: ["report-archive"],
+      counts: { outlets: 0, posSalesLines: 0, foSalesLines: 0, purchaseLines: 0, excludedFixedAssets: 0, reportArchiveDays: 1 },
+      warnings: [],
+    });
+
+    const rRa = await POST(
+      new NextRequest("http://localhost:3001/api/ingest/vhp-cloud", {
+        method: "POST",
+        headers: { authorization: "Bearer dummy-ingest-value", "content-type": "application/json" },
+        body: JSON.stringify(VALID_PAYLOAD),
+      }),
+    );
+    expect(rRa.status).toBe(200);
+    expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId));
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/data-sheets");
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/laporan-resort");
+  });
 });

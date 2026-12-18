@@ -1,4 +1,5 @@
 import { mergeRoomTypes, type RoomTypeCode } from "@/lib/dashboard/room-types";
+import type { LiveRoomDayStream } from "@/lib/vhp-cloud/schema";
 import { parseAllRf24, parseAllRf25 } from "@/lib/vhp-report/parsers";
 import type { HkItemRow, HkMovementRow } from "./queries";
 
@@ -173,6 +174,10 @@ export function classifyHkMovementLocation(location: string | null | undefined):
  */
 export interface HkVhpRoomDay {
   date: string;
+  /** Sumber hari: "archive" (Night Audit rf=24/rf=25) atau "live" (snapshot real-time hari bisnis aktif VHP). */
+  source?: "archive" | "live";
+  /** Timestamp sinkronisasi terakhir dari VHP Cloud untuk hari live (RFC 3339). */
+  liveSyncedAt?: string | null;
   paidByType: RoomSetupCounts;
   arrivalsByType: RoomSetupCounts;
   compByType: RoomSetupCounts;
@@ -347,6 +352,7 @@ export function buildHkVhpRoomDayFromArchive(params: {
 
   return {
     date,
+    source: "archive",
     paidByType,
     arrivalsByType,
     compByType,
@@ -370,6 +376,63 @@ export function buildHkVhpRoomDayFromArchive(params: {
     paidPax,
     totalPax,
     roomRevenueLocal,
+  };
+}
+
+function copyRoomCounts(src: RoomSetupCounts): RoomSetupCounts {
+  return {
+    krakatau: Math.max(0, Math.trunc(src.krakatau)),
+    krakatau_suite: Math.max(0, Math.trunc(src.krakatau_suite)),
+    sanghyang_deluxe: Math.max(0, Math.trunc(src.sanghyang_deluxe)),
+    sanghyang_suite: Math.max(0, Math.trunc(src.sanghyang_suite)),
+    baduy_condo: Math.max(0, Math.trunc(src.baduy_condo)),
+    baduy_suite: Math.max(0, Math.trunc(src.baduy_suite)),
+  };
+}
+
+/**
+ * Mengonversi snapshot kamar live hari bisnis aktif VHP (`occupancy.live_room_day`) menjadi `HkVhpRoomDay`
+ * yang setara 1:1 dengan `buildHkVhpRoomDayFromArchive`, sehingga pemakaian OUT HK hari berjalan
+ * dapat dibandingkan secara real-time sebelum Night Audit VHP selesai.
+ */
+export function buildHkVhpRoomDayFromLiveOccupancy(
+  live: LiveRoomDayStream,
+  liveSyncedAt: string | null = null,
+): HkVhpRoomDay {
+  const saleableByType = copyRoomCounts(live.saleable_by_type);
+  const oooByType = copyRoomCounts(live.ooo_by_type);
+  const availableByType = copyRoomCounts(live.available_by_type);
+  const saleableTotal = Object.values(saleableByType).reduce((s, n) => s + n, 0);
+  const oooTotal = Object.values(oooByType).reduce((s, n) => s + n, 0);
+  const availableTotal = Object.values(availableByType).reduce((s, n) => s + n, 0);
+
+  return {
+    date: live.date,
+    source: "live",
+    liveSyncedAt,
+    paidByType: copyRoomCounts(live.paid_by_type),
+    arrivalsByType: copyRoomCounts(live.arrivals_by_type),
+    compByType: copyRoomCounts(live.comp_by_type),
+    houseUseByType: copyRoomCounts(live.house_use_by_type),
+    saleableByType,
+    oooByType,
+    availableByType,
+    hasRf24Capacity: saleableTotal > 0,
+    hasRf25Arrivals: true,
+    saleableTotal,
+    oooTotal,
+    availableTotal,
+    unmappedPaidRooms: Math.max(0, Math.trunc(live.unmapped_paid_rooms)),
+    unmappedHouseUseRooms: Math.max(0, Math.trunc(live.unmapped_house_use_rooms)),
+    paidTotal: Math.max(0, Math.trunc(live.paid_total)),
+    dayUseTotal: Math.max(0, Math.trunc(live.day_use_total)),
+    arrivalsTotal: Math.max(0, Math.trunc(live.arrivals_total)),
+    stayOverTotal: Math.max(0, Math.trunc(live.stay_over_total)),
+    compTotal: Math.max(0, Math.trunc(live.comp_total)),
+    houseUseTotal: Math.max(0, Math.trunc(live.house_use_total)),
+    paidPax: Math.max(0, Math.trunc(live.paid_pax)),
+    totalPax: Math.max(0, Math.trunc(live.total_pax)),
+    roomRevenueLocal: Number.isFinite(live.room_revenue_local) ? round2(live.room_revenue_local) : 0,
   };
 }
 
@@ -692,6 +755,9 @@ export interface HkRoomSetupComparisonResult {
   selectedRoomTypeLabel: string | null;
   selectedBasisRooms: number;
   archiveDaysCount: number;
+  liveDaysCount: number;
+  latestLiveDate: string | null;
+  latestLiveSyncedAt: string | null;
   coveredDateMin: string | null;
   coveredDateMax: string | null;
   excludedUncoveredOutMovements: number;
@@ -1054,6 +1120,9 @@ export function compareHkOutAgainstVhpRooms(params: {
         : `Tidak ada pemakaian keluar HK yang melebihi batas untuk ${scopeText}.`;
   }
 
+  const liveDaysInRange = daysInRange.filter((d) => d.source === "live");
+  const latestLiveDay = liveDaysInRange.length > 0 ? liveDaysInRange[liveDaysInRange.length - 1] : null;
+
   return {
     dateFrom,
     dateTo,
@@ -1062,6 +1131,9 @@ export function compareHkOutAgainstVhpRooms(params: {
     selectedRoomTypeLabel,
     selectedBasisRooms,
     archiveDaysCount: daysInRange.length,
+    liveDaysCount: liveDaysInRange.length,
+    latestLiveDate: latestLiveDay?.date ?? null,
+    latestLiveSyncedAt: latestLiveDay?.liveSyncedAt ?? null,
     coveredDateMin: daysInRange[0]?.date ?? null,
     coveredDateMax: daysInRange[daysInRange.length - 1]?.date ?? null,
     excludedUncoveredOutMovements,

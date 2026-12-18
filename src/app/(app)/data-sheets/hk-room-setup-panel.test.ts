@@ -101,15 +101,16 @@ const SAMPLE_ITEMS: HkItemRow[] = [
   },
 ];
 
-// Batas maks 4/4/2/2/4/4 = (2+1+2+1)*4 + (4+1)*2 = 24 + 10 = 34
+// Batas maks Termasuk House Use (SRD 4 paid + 1 HU = 5):
+// 4/4/2/2/4/4 = (2+1+2+1)*4 + (5+1)*2 = 24 + 12 = 36
 const SAMPLE_MOVEMENTS: HkMovementRow[] = [
-  { id: "m1", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 10, location: "SRD", movement_kind: "out_usage" }, // 10 <= 34 (Wajar di Semua, 10 > 8 di SRD!)
-  { id: "m2", period_month: "2026-12-01", item_code: "3304007", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 50, location: "Room", movement_kind: "out_usage" }, // 50 > 34 (Melebihi Batas di Semua!)
-  { id: "m3", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 12, location: "Room", movement_kind: "out_usage" }, // 12 <= 34 (Wajar)
+  { id: "m1", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 11, location: "SRD", movement_kind: "out_usage" }, // 11 <= 36 (Wajar di Semua, 11 > 10 di SRD Termasuk House Use!)
+  { id: "m2", period_month: "2026-12-01", item_code: "3304007", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 50, location: "Room", movement_kind: "out_usage" }, // 50 > 36 (Melebihi Batas di Semua!)
+  { id: "m3", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 12, location: "Room", movement_kind: "out_usage" }, // 12 <= 36 (Wajar)
 ];
 
 describe("HkSection Ringkasan periode & HkRoomSetupPanel (Tampilan Ringkas + Klik Tipe Kamar)", () => {
-  it("merender kartu tipe kamar dapat diklik dengan kapasitas non-OOO VHP, menghapus kolom/label yang memicu panik, dan hanya menandai Melebihi Batas", () => {
+  it("hanya menampilkan basis Termasuk House Use beserta catatannya, menyembunyikan tab basis lain, merender kapasitas non-OOO VHP, dan hanya menandai Melebihi Batas", () => {
     const hkHtml = renderToStaticMarkup(
       createElement(HkSection, {
         store: "hk",
@@ -128,8 +129,14 @@ describe("HkSection Ringkasan periode & HkRoomSetupPanel (Tampilan Ringkas + Kli
 
     expect(hkHtml).toContain("Periode Ringkasan: 01/12/2026 s.d. 17/12/2026");
     expect(hkHtml).toContain("Perbandingan Keluar HK vs Room Revenue Breakdown (VHP)");
-    // Data kamar mengikuti VHP non-OOO dan label malam terjual eksplisit tanpa (2021: 6)
-    expect(hkHtml).toContain("malam terjual");
+    // Wajib hanya menampilkan "Termasuk House Use" + catatannya, tanpa tombol basis lain
+    expect(hkHtml).toContain("Termasuk House Use");
+    expect(hkHtml).toContain("Paid + Day-Use + Compliment + kamar tamu House Use");
+    expect(hkHtml).not.toContain("Malam Terisi Tamu");
+    expect(hkHtml).not.toContain("Check-in Baru");
+    // Data kamar mengikuti VHP non-OOO dan label malam terisi (Termasuk House Use: 11 paid + 1 HU = 12)
+    expect(hkHtml).toContain("malam terisi");
+    expect(hkHtml).toContain("12 malam kamar");
     expect(hkHtml).toContain("48 kamar dapat terjual");
     expect(hkHtml).toContain("13 Out-of-Order");
     expect(hkHtml).toContain("7 siap jual (10 OOO)");
@@ -343,5 +350,51 @@ describe("HkSection Ringkasan periode & HkRoomSetupPanel (Tampilan Ringkas + Kli
     expect(html).toContain("1 Pack × 250");
     expect(html).toContain("60 Sachet");
     expect(html).toContain("1 Pack × 60");
+  });
+
+  it("menampilkan penanda live real-time VHP dan keterangan jujur bila tanggal bisnis aktif VHP belum Night Audit ke hari kalender berikutnya", () => {
+    const liveDay: HkVhpRoomDay = {
+      ...SAMPLE_DAY,
+      date: "2026-12-18",
+      source: "live",
+      liveSyncedAt: "2026-12-18T18:30:00Z",
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(HkRoomSetupPanel, {
+        days: [SAMPLE_DAY, liveDay],
+        items: SAMPLE_ITEMS,
+        movements: [],
+        dateFrom: "2026-12-17",
+        dateTo: "2026-12-19",
+      }),
+    );
+
+    expect(html).toContain("Data VHP: 2 hari (17/12/2026 s.d. 18/12/2026");
+    expect(html).toContain("live 18/12/2026");
+    expect(html).toContain("rf=25 + live");
+    expect(html).toContain("menunggu Night Audit");
+  });
+
+  it("menjelaskan tanggal bisnis aktif VHP secara jujur saat pengguna memilih Hari Ini sebelum Night Audit memajukan tanggal bisnis", () => {
+    const liveDay: HkVhpRoomDay = {
+      ...SAMPLE_DAY,
+      date: "2026-12-18",
+      source: "live",
+      liveSyncedAt: "2026-12-18T18:30:00Z",
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(HkRoomSetupPanel, {
+        days: [SAMPLE_DAY, liveDay],
+        items: SAMPLE_ITEMS,
+        movements: [],
+        dateFrom: "2026-12-19",
+        dateTo: "2026-12-19",
+      }),
+    );
+
+    expect(html).toContain("Tanggal bisnis aktif VHP saat ini masih 18/12/2026");
+    expect(html).toContain("menunggu Night Audit VHP");
   });
 });

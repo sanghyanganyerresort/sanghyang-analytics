@@ -141,6 +141,42 @@ export const receivingStreamSchema = z.object({
     .optional(),
 });
 
+export const liveRoomSetupCountsSchema = z.object({
+  krakatau: z.number().int().nonnegative(),
+  krakatau_suite: z.number().int().nonnegative(),
+  sanghyang_deluxe: z.number().int().nonnegative(),
+  sanghyang_suite: z.number().int().nonnegative(),
+  baduy_condo: z.number().int().nonnegative(),
+  baduy_suite: z.number().int().nonnegative(),
+});
+
+/** Ringkasan harian okupansi & kapasitas non-OOO live hari bisnis aktif VHP (bebas PII). */
+export const liveRoomDaySchema = z.object({
+  date: isoDateSchema,
+  hotel_ci_date: isoDateSchema.optional(),
+  paid_by_type: liveRoomSetupCountsSchema,
+  arrivals_by_type: liveRoomSetupCountsSchema,
+  comp_by_type: liveRoomSetupCountsSchema,
+  house_use_by_type: liveRoomSetupCountsSchema,
+  saleable_by_type: liveRoomSetupCountsSchema,
+  ooo_by_type: liveRoomSetupCountsSchema,
+  available_by_type: liveRoomSetupCountsSchema,
+  saleable_total: z.number().int().nonnegative(),
+  ooo_total: z.number().int().nonnegative(),
+  available_total: z.number().int().nonnegative(),
+  unmapped_paid_rooms: z.number().int().nonnegative(),
+  unmapped_house_use_rooms: z.number().int().nonnegative(),
+  paid_total: z.number().int().nonnegative(),
+  day_use_total: z.number().int().nonnegative(),
+  arrivals_total: z.number().int().nonnegative(),
+  stay_over_total: z.number().int().nonnegative(),
+  comp_total: z.number().int().nonnegative(),
+  house_use_total: z.number().int().nonnegative(),
+  paid_pax: z.number().int().nonnegative(),
+  total_pax: z.number().int().nonnegative(),
+  room_revenue_local: finiteNumber,
+});
+
 /** Stream ekspansi okupansi: mewajibkan pii_masked = true sesuai UU PDP. */
 export const occupancyStreamSchema = z.object({
   pii_masked: z.literal(true, {
@@ -166,6 +202,7 @@ export const occupancyStreamSchema = z.object({
       }),
     )
     .optional(),
+  live_room_day: liveRoomDaySchema.optional(),
 });
 
 /** Stream ekspansi keuangan GL/AR: mewajibkan pii_masked = true sesuai UU PDP. */
@@ -546,6 +583,7 @@ export type FoTurnoverStream = z.infer<typeof foTurnoverStreamSchema>;
 export type PosJournalStream = z.infer<typeof posJournalStreamSchema>;
 export type FoJournalStream = z.infer<typeof foJournalStreamSchema>;
 export type ReceivingStream = z.infer<typeof receivingStreamSchema>;
+export type LiveRoomDayStream = z.infer<typeof liveRoomDaySchema>;
 export type OccupancyStream = z.infer<typeof occupancyStreamSchema>;
 export type FinanceStream = z.infer<typeof financeStreamSchema>;
 export type PnlStream = z.infer<typeof pnlStreamSchema>;

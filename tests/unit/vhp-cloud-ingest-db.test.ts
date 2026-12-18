@@ -2817,3 +2817,124 @@ test("inventory-audit auto-sync Stok Awal: 6 barang sisa kode sementara -> 0, pe
     });
   }
 });
+
+test("ingestVhpCloudPayload: live_room_day tersimpan di occupancy, mendeteksi mutasi real-time, & bebas bocor nominal rupiah di getVhpCloudSyncOverview", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP tidak terpasang di DB uji.");
+    return;
+  }
+
+  const code = `TEST-VHP-LIVE-OCC-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_live_room_day__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  const baseLive = {
+    date: "2026-12-18",
+    hotel_ci_date: "2026-12-18",
+    paid_by_type: { krakatau: 2, krakatau_suite: 0, sanghyang_deluxe: 9, sanghyang_suite: 0, baduy_condo: 3, baduy_suite: 5 },
+    arrivals_by_type: { krakatau: 2, krakatau_suite: 0, sanghyang_deluxe: 9, sanghyang_suite: 0, baduy_condo: 3, baduy_suite: 5 },
+    comp_by_type: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+    house_use_by_type: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+    saleable_by_type: { krakatau: 17, krakatau_suite: 3, sanghyang_deluxe: 22, sanghyang_suite: 2, baduy_condo: 12, baduy_suite: 5 },
+    ooo_by_type: { krakatau: 1, krakatau_suite: 1, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 2, baduy_suite: 0 },
+    available_by_type: { krakatau: 16, krakatau_suite: 2, sanghyang_deluxe: 22, sanghyang_suite: 2, baduy_condo: 10, baduy_suite: 5 },
+    saleable_total: 61,
+    ooo_total: 4,
+    available_total: 57,
+    unmapped_paid_rooms: 0,
+    unmapped_house_use_rooms: 4,
+    paid_total: 19,
+    day_use_total: 0,
+    arrivals_total: 19,
+    stay_over_total: 0,
+    comp_total: 0,
+    house_use_total: 4,
+    paid_pax: 57,
+    total_pax: 66,
+    room_revenue_local: 19_029_040,
+  };
+
+  try {
+    const p1: VhpCloudIngestPayloadInput = {
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-17",
+      business_date: "2026-12-19",
+      fetched_at: "2026-12-18T18:50:00Z",
+      streams: {
+        occupancy: {
+          pii_masked: true,
+          business_date: "2026-12-19",
+          summary: {
+            total_rooms_registered: 80,
+            sleeping_rooms: 61,
+            room_categories: 8,
+            active_reservations: 121,
+            in_house: 23,
+            reserved_future: 98,
+          },
+          live_room_day: baseLive,
+        },
+      },
+    };
+
+    const r1 = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(p1), propertyId, db);
+    assert.equal(r1.ok, true);
+    if (!r1.ok) return;
+    assert.equal(r1.occupancyChanged, true);
+    assert.equal(r1.idempotentHit, false);
+
+    // 2. Payload identik -> idempoten & occupancyChanged=false
+    const r2 = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(p1), propertyId, db);
+    assert.equal(r2.ok, true);
+    if (!r2.ok) return;
+    assert.equal(r2.occupancyChanged, false);
+    assert.equal(r2.idempotentHit, true);
+
+    // 3. Check-in baru menambah 1 kamar SRD -> occupancyChanged=true & idempotentHit=false
+    const p3: VhpCloudIngestPayloadInput = {
+      ...p1,
+      fetched_at: "2026-12-18T19:00:00Z",
+      streams: {
+        occupancy: {
+          ...p1.streams.occupancy!,
+          live_room_day: {
+            ...baseLive,
+            paid_by_type: { ...baseLive.paid_by_type, sanghyang_deluxe: 10 },
+            paid_total: 20,
+            room_revenue_local: 19_529_040,
+          },
+        },
+      },
+    };
+    const r3 = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(p3), propertyId, db);
+    assert.equal(r3.ok, true);
+    if (!r3.ok) return;
+    assert.equal(r3.occupancyChanged, true);
+    assert.equal(r3.idempotentHit, false);
+
+    // 4. Overview bebas nominal rupiah (room_revenue_local disaring), sementara DB menyimpan lengkap untuk /data-sheets.
+    const overview = await getVhpCloudSyncOverview(propertyId, db);
+    const liveOverview = (overview.streams.occupancy?.summary as Record<string, unknown> | undefined)?.live_room_day as
+      | Record<string, unknown>
+      | undefined;
+    assert.ok(liveOverview, "overview streams.occupancy.summary.live_room_day wajib ada");
+    assert.equal(liveOverview.date, "2026-12-18");
+    assert.equal(liveOverview.paid_total, 20);
+    assert.equal("room_revenue_local" in liveOverview, false, "overview tidak boleh membocorkan room_revenue_local");
+
+    const dbRow = await db.$queryRaw<{ summary: { live_room_day?: { room_revenue_local?: number } } }[]>`
+      SELECT summary FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'occupancy'
+    `;
+    assert.equal(dbRow[0]?.summary?.live_room_day?.room_revenue_local, 19_529_040);
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});

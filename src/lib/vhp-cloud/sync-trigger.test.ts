@@ -349,4 +349,11 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     );
     expect(formatLocalWorkerSyncSummary("")).toBe("Data VHP Cloud berhasil ditarik ke aplikasi lokal.");
   });
+
+  it("menyertakan stream occupancy dan report-archive-daily pada VHP_MANUAL_SYNC_STREAMS agar tombol Tarik Data Sekarang memperbarui kamar HK secara real-time", () => {
+    const streams = VHP_MANUAL_SYNC_STREAMS.split(",");
+    expect(streams).toContain("occupancy");
+    expect(streams).toContain("report-archive-daily");
+    expect(streams).not.toContain("report-archive");
+  });
 });

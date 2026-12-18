@@ -3016,6 +3016,363 @@ def test_worker_skips_opening_hints_when_audit_is_partial_close(tmp_path: Path) 
     assert posted[1]["streams"]["inventory_audit"]["full_vhp_snapshot"] is False
 
 
+def test_build_live_room_day_from_cloud_counts_non_ooo_house_use_day_use_and_sharers_without_pii() -> None:
+    """Agregasi kamar live open-day wajib cocok 1:1 dengan VHP (sleeping, OOO, Paid/Comp/House Use, Day-Use, sharer) dan bebas PII."""
+    from vhp_linux.cloud_client import _build_live_room_day_from_cloud
+
+    categories = [
+        {"zikatnr": 1, "kurzbez": "BV", "bezeichnung": "BADUY VILLA", "maxzimanz": 12},
+        {"zikatnr": 2, "kurzbez": "BC", "bezeichnung": "BADUY CONDO", "maxzimanz": 12},
+        {"zikatnr": 3, "kurzbez": "KV", "bezeichnung": "KRAKATAU VILLA", "maxzimanz": 6},
+        {"zikatnr": 5, "kurzbez": "KVB", "bezeichnung": "KRAKATAU VILLA B", "maxzimanz": 11},
+        {"zikatnr": 6, "kurzbez": "SRD", "bezeichnung": "SANGHYANG DELUXE", "maxzimanz": 22},
+        {"zikatnr": 7, "kurzbez": "BS", "bezeichnung": "BADUY SUITE", "maxzimanz": 5},
+    ]
+    rooms = [
+        {"zinr": "101", "zikatnr": 6, "sleeping": True, "zistatus": 5},
+        {"zinr": "102", "zikatnr": 6, "sleeping": True, "zistatus": 5},
+        {"zinr": "103", "zikatnr": 6, "sleeping": True, "zistatus": 5},
+        {"zinr": "210", "zikatnr": 6, "sleeping": True, "zistatus": 2},
+        {"zinr": "305", "zikatnr": 3, "sleeping": True, "zistatus": 5},
+        {"zinr": "310", "zikatnr": 3, "sleeping": True, "zistatus": 6},  # OOO via zistatus=6
+        {"zinr": "311", "zikatnr": 5, "sleeping": True, "zistatus": 0},  # OOO via outorder betriebsnr=0
+        {"zinr": "312", "zikatnr": 5, "sleeping": True, "zistatus": 7},  # Off-market (betriebsnr=2) bukan OOO
+        {"zinr": "529", "zikatnr": 2, "sleeping": True, "zistatus": 5},
+        {"zinr": "502", "zikatnr": 7, "sleeping": True, "zistatus": 0},
+        {"zinr": "518", "zikatnr": 1, "sleeping": False, "zistatus": 5},  # Mess staf (non-sleeping)
+    ]
+    outorder_rows = [
+        {"zinr": "311", "gespstart": "2026-12-18", "gespende": "2026-12-19", "betriebsnr": 0},
+        {"zinr": "312", "gespstart": "2026-12-18", "gespende": "2026-12-19", "betriebsnr": 2},
+    ]
+    segments = [
+        {"segmentcode": 2, "bezeich": "WALK IN", "betriebsnr": 0},
+        {"segmentcode": 90, "bezeich": "COMPLIMENT", "betriebsnr": 1},
+        {"segmentcode": 91, "bezeich": "HOUSE USE", "betriebsnr": 2},
+    ]
+    active_reslines = [
+        # 101: Paid arrival + 1 sharer (resstatus=13) yang hanya menambah pax & rate tanpa menggandakan kamar
+        {"resnr": 1001, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-18", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 500000, "name": "RAHASIA TAMU"},
+        {"resnr": 1001, "reslinnr": 2, "zinr": "101", "zikatnr": 6, "active-flag": 1, "resstatus": 13, "ankunft": "2026-12-18", "abreise": "2026-12-19", "erwachs": 1, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 0, "name": "SHARER TAMU"},
+        # 102: Compliment stay-over
+        {"resnr": 1002, "reslinnr": 1, "zinr": "102", "zikatnr": 6, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-17", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 0, "name": "COMP TAMU"},
+        # 103: House Use pada kamar tamu sleeping SRD
+        {"resnr": 1003, "reslinnr": 1, "zinr": "103", "zikatnr": 6, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-16", "abreise": "2026-12-20", "erwachs": 0, "kind1": 0, "kind2": 0, "gratis": 1, "zimmeranz": 1, "zipreis": 0, "name": "STAF HOUSE USE"},
+        # 305: Paid KV arrival
+        {"resnr": 1004, "reslinnr": 1, "zinr": "305", "zikatnr": 3, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-18", "abreise": "2026-12-20", "erwachs": 4, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 1300000, "name": "TAMU KV"},
+        # 518: House Use kamar mess non-sleeping BV -> masuk unmapped_house_use_rooms, bukan house_use_by_type
+        {"resnr": 1005, "reslinnr": 1, "zinr": "518", "zikatnr": 1, "active-flag": 1, "resstatus": 6, "ankunft": "2026-06-02", "abreise": "2026-12-31", "erwachs": 0, "kind1": 0, "kind2": 0, "gratis": 3, "zimmeranz": 1, "zipreis": 0, "name": "MESS STAF"},
+        # Reservasi masa depan (active-flag=0) tidak boleh dihitung sebagai terisi
+        {"resnr": 1099, "reslinnr": 1, "zinr": "502", "zikatnr": 7, "active-flag": 0, "resstatus": 1, "ankunft": "2026-12-19", "abreise": "2026-12-20", "erwachs": 4, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 1700000, "name": "FUTURE"},
+    ]
+    day_use_reslines = [
+        # 210: Day-Use yang sudah check-out di hari yang sama (2026-12-18)
+        {"resnr": 1006, "reslinnr": 1, "zinr": "210", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-18", "abreise": "2026-12-18", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 300000, "name": "DAY USE TAMU"},
+    ]
+    seg_by_resnr = {1001: 2, 1002: 90, 1003: 91, 1004: 2, 1005: 91, 1006: 2}
+
+    day = _build_live_room_day_from_cloud(
+        ci_date="2026-12-18",
+        categories=categories,
+        rooms=rooms,
+        outorder_rows=outorder_rows,
+        active_reslines=active_reslines,
+        day_use_reslines=day_use_reslines,
+        segments=segments,
+        segment_by_resnr=seg_by_resnr,
+    )
+
+    assert day["date"] == "2026-12-18"
+    assert day["hotel_ci_date"] == "2026-12-18"
+    # Kapasitas sleeping non-OOO: SRD=4, KV+KVB=4 (2 OOO: 310 & 311 -> 2 avail), BC=1, BS=1 -> saleable=10, ooo=2, avail=8
+    assert day["saleable_total"] == 10
+    assert day["ooo_total"] == 2
+    assert day["available_total"] == 8
+    assert day["saleable_by_type"]["krakatau"] == 4
+    assert day["ooo_by_type"]["krakatau"] == 2
+    assert day["available_by_type"]["krakatau"] == 2
+    # Terisi: Paid=3 (101, 210 DU, 305), Comp=1 (102), House Use=2 (103 SRD + 518 unmapped)
+    assert day["paid_total"] == 3
+    assert day["day_use_total"] == 1
+    assert day["paid_by_type"]["sanghyang_deluxe"] == 2  # 101 + 210 (bukan 3 karena sharer 101 tidak menggandakan kamar)
+    assert day["paid_by_type"]["krakatau"] == 1
+    assert day["comp_total"] == 1
+    assert day["comp_by_type"]["sanghyang_deluxe"] == 1
+    assert day["house_use_total"] == 2
+    assert day["house_use_by_type"]["sanghyang_deluxe"] == 1
+    assert day["unmapped_house_use_rooms"] == 1
+    assert day["arrivals_total"] == 3  # 101, 210, 305
+    assert day["stay_over_total"] == 1  # 102
+    assert day["paid_pax"] == 11  # 101(2+1) + 102(2) + 305(4) + 210(2)
+    assert day["total_pax"] == 15  # 11 + 103(1) + 518(3)
+    assert day["room_revenue_local"] == 2_100_000.0
+    serialized = json.dumps(day)
+    assert "RAHASIA" not in serialized
+    assert "SHARER" not in serialized
+    assert "MESS STAF" not in serialized
+
+
+def test_worker_manual_sync_forwards_live_room_day_and_catches_up_report_archive_daily_without_gl_master(tmp_path: Path) -> None:
+    """Stream occupancy meneruskan live_room_day bersih tanpa PII, dan report-archive-daily hanya menarik NiteHist harian saat tertinggal (skip saat mutakhir, tanpa GL BS/master)."""
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    sample_live_day = {
+        "date": "2026-12-18",
+        "hotel_ci_date": "2026-12-18",
+        "paid_by_type": {"krakatau": 2, "krakatau_suite": 0, "sanghyang_deluxe": 9, "sanghyang_suite": 0, "baduy_condo": 3, "baduy_suite": 5},
+        "arrivals_by_type": {"krakatau": 2, "krakatau_suite": 0, "sanghyang_deluxe": 9, "sanghyang_suite": 0, "baduy_condo": 3, "baduy_suite": 5},
+        "comp_by_type": {"krakatau": 0, "krakatau_suite": 0, "sanghyang_deluxe": 0, "sanghyang_suite": 0, "baduy_condo": 0, "baduy_suite": 0},
+        "house_use_by_type": {"krakatau": 0, "krakatau_suite": 0, "sanghyang_deluxe": 0, "sanghyang_suite": 0, "baduy_condo": 0, "baduy_suite": 0},
+        "saleable_by_type": {"krakatau": 17, "krakatau_suite": 3, "sanghyang_deluxe": 22, "sanghyang_suite": 2, "baduy_condo": 12, "baduy_suite": 5},
+        "ooo_by_type": {"krakatau": 1, "krakatau_suite": 1, "sanghyang_deluxe": 0, "sanghyang_suite": 0, "baduy_condo": 2, "baduy_suite": 0},
+        "available_by_type": {"krakatau": 16, "krakatau_suite": 2, "sanghyang_deluxe": 22, "sanghyang_suite": 2, "baduy_condo": 10, "baduy_suite": 5},
+        "saleable_total": 61,
+        "ooo_total": 4,
+        "available_total": 57,
+        "unmapped_paid_rooms": 0,
+        "unmapped_house_use_rooms": 4,
+        "paid_total": 19,
+        "day_use_total": 0,
+        "arrivals_total": 19,
+        "stay_over_total": 0,
+        "comp_total": 0,
+        "house_use_total": 4,
+        "paid_pax": 52,
+        "total_pax": 61,
+        "room_revenue_local": 19_000_000.0,
+        "guest_name": "SHOULD_BE_STRIPPED",
+    }
+
+    # Skenario A: report-archive harian SUDAH di 2026-12-17 == resolved_to -> report-archive-daily dilewati 100%, occupancy tetap kirim live_room_day!
+    posted_a: list[dict[str, Any]] = []
+    ra_calls_a: list[dict[str, Any]] = []
+
+    def fake_http_a(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, {
+                "ok": True,
+                "version": 40,
+                "streams": {
+                    "pos-journal": {"status": "ok", "periodEnd": "2026-12-17", "businessDate": "2026-12-18", "summary": {}},
+                    "receiving": {
+                        "status": "ok",
+                        "periodEnd": "2026-12-17",
+                        "businessDate": "2026-12-18",
+                        "summary": {
+                            "last_backfill": {
+                                "period_start": "2026-11-01",
+                                "period_end": "2026-11-30",
+                                "synced_at": "2026-12-17T10:04:35.213Z",
+                                "gl_posted": True,
+                                "receiving_source": "rcv_to_gl",
+                            }
+                        },
+                    },
+                    "pnl": {
+                        "status": "ok",
+                        "periodEnd": "2026-12-17",
+                        "businessDate": "2026-12-18",
+                        "summary": {"closed_months": ["2026-11"]},
+                    },
+                    "report-archive": {
+                        "status": "ok",
+                        "periodEnd": "2026-12-17",
+                        "businessDate": "2026-12-18",
+                        "summary": {"daily_synced_period_end": "2026-12-17"},
+                    },
+                },
+            }
+        assert payload is not None
+        posted_a.append(payload)
+        return 200, {"ok": True, "version": 40 + len(posted_a)}
+
+    args = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "receiving,pos-journal,occupancy,report-archive-daily",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+            "--smart-incremental",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-19", "2026-12-01", "2026-12-17")),
+        patch.object(worker, "_http_json_request", side_effect=fake_http_a),
+        patch.object(
+            worker,
+            "fetch_cloud_receiving_gl",
+            return_value={"date_from": "2026-12-01", "date_to": "2026-12-19", "items": [], "summary": {"reconciled": True}},
+        ),
+        patch.object(
+            worker,
+            "fetch_cloud_occupancy_snapshot",
+            return_value={
+                "pii_masked": True,
+                "business_date": "2026-12-19",
+                "summary": {"total_rooms_registered": 80, "sleeping_rooms": 61, "room_categories": 8, "active_reservations": 121, "in_house": 23, "reserved_future": 98},
+                "live_room_day": sample_live_day,
+            },
+        ),
+        patch.object(
+            worker,
+            "fetch_cloud_report_archive",
+            side_effect=lambda *_a, **kw: ra_calls_a.append(kw) or {},
+        ),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        res_a = worker.run_sync_cycle(args)
+
+    assert len(ra_calls_a) == 0, "report-archive-daily wajib dilewati saat daily_synced_period_end >= resolved_to"
+    assert len(posted_a) == 1
+    occ_sent = posted_a[0]["streams"]["occupancy"]
+    assert occ_sent["live_room_day"]["date"] == "2026-12-18"
+    assert occ_sent["live_room_day"]["paid_total"] == 19
+    assert "SHOULD_BE_STRIPPED" not in json.dumps(occ_sent)
+    assert any(r.get("mode") == "report_archive_daily_skipped_up_to_date" for r in res_a)
+
+    # Skenario B: Night Audit baru selesai untuk 2026-12-18 (resolved_to=2026-12-18 > daily_synced_period_end=2026-12-17)
+    # -> report-archive-daily menarik ONLY daily (include_daily=True, include_gl_bs=False, include_master=False) tanpa GL BS/master!
+    posted_b: list[dict[str, Any]] = []
+    ra_calls_b: list[dict[str, Any]] = []
+
+    def fake_ra_b(_conn: Any, _settings: Any, **kw: Any) -> dict[str, Any]:
+        ra_calls_b.append(kw)
+        return {
+            "business_date": "2026-12-19",
+            "date_from": kw["date_from"],
+            "date_to": kw["date_to"],
+            "daily_archives": [{"report_date": "2026-12-18", "nitehist_reports": {"24": ["ok"], "25": ["ok"]}, "out_of_order": [], "resplan_rows": []}],
+            "gl_bs_accounts": [],
+            "gl_bs_movements": [],
+            "gl_vouchers": [],
+            "master_snapshot": None,
+        }
+
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-19", "2026-12-01", "2026-12-18")),
+        patch.object(worker, "_http_json_request", side_effect=lambda *, method, payload=None, **_kw: (200, {"ok": True, "version": 40, "streams": {"pos-journal": {"status": "ok", "periodEnd": "2026-12-17", "summary": {}}, "report-archive": {"status": "ok", "periodEnd": "2026-12-17", "summary": {"daily_synced_period_end": "2026-12-17"}}}}) if method == "GET" else (posted_b.append(payload) or (200, {"ok": True, "version": 40 + len(posted_b)}))),
+        patch.object(worker, "fetch_cloud_receiving_gl", return_value={"date_from": "2026-12-01", "date_to": "2026-12-19", "items": [], "summary": {"reconciled": True}}),
+        patch.object(worker, "fetch_cloud_pos_journal", return_value={"date_from": "2026-12-01", "date_to": "2026-12-18", "items": [], "cancellations": []}),
+        patch.object(worker, "fetch_cloud_occupancy_snapshot", return_value={"pii_masked": True, "business_date": "2026-12-19", "summary": {"total_rooms_registered": 80, "sleeping_rooms": 61, "room_categories": 8, "active_reservations": 100, "in_house": 15, "reserved_future": 85}, "live_room_day": {**sample_live_day, "date": "2026-12-19", "hotel_ci_date": "2026-12-19"}}),
+        patch.object(worker, "fetch_cloud_report_archive", side_effect=fake_ra_b),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        res_b = worker.run_sync_cycle(args)
+
+    assert len(ra_calls_b) == 1
+    assert ra_calls_b[0]["include_daily"] is True
+    assert ra_calls_b[0]["include_gl_bs"] is False
+    assert ra_calls_b[0]["include_master"] is False
+    assert ra_calls_b[0]["date_to"] == "2026-12-18"
+    assert any(r.get("mode") == "report_archive_daily_catchup" for r in res_b)
+
+
+def test_build_live_room_day_excludes_due_out_guests_and_handles_same_room_day_use_plus_overnight() -> None:
+    """Tamu due-out pagi (arr < ci_date, dep <= ci_date) tidak boleh dihitung untuk malam ci_date; Day-Use pagi + overnight di kamar sama dihitung 2x, sedangkan sharer Day-Use / zimmeranz=0 tidak menggandakan kamar."""
+    from vhp_linux.cloud_client import _build_live_room_day_from_cloud
+
+    categories = [
+        {"zikatnr": 6, "kurzbez": "SRD", "bezeichnung": "SANGHYANG DELUXE", "maxzimanz": 22},
+    ]
+    rooms = [
+        {"zinr": "101", "zikatnr": 6, "sleeping": True, "zistatus": 5},
+        {"zinr": "102", "zikatnr": 6, "sleeping": True, "zistatus": 5},
+        {"zinr": "103", "zikatnr": 6, "sleeping": True, "zistatus": 5},
+    ]
+    segments = [{"segmentcode": 2, "bezeich": "WALK IN", "betriebsnr": 0}]
+    active_reslines = [
+        # 102: tamu due-out pagi 19 Des (menginap malam 18 Des, belum check-out jam 09:17) -> WAJIB dikecualikan dari 19 Des!
+        {"resnr": 2001, "reslinnr": 1, "zinr": "102", "zikatnr": 6, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-18", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 450000, "name": "DUE OUT"},
+        # 101: tamu overnight baru check-in sore di kamar yang paginya dipakai Day-Use -> wajib ikut dihitung
+        {"resnr": 2002, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-19", "abreise": "2026-12-20", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 500000, "name": "OVERNIGHT"},
+        # 103: tamu Day-Use yang masih in-house (active-flag=1, arr == dep == ci_date) -> wajib ikut dihitung
+        {"resnr": 2003, "reslinnr": 1, "zinr": "103", "zikatnr": 6, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-19", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 300000, "name": "INHOUSE DU"},
+    ]
+    day_use_reslines = [
+        # 101: Day-Use pagi yang sudah check-out + baris sharer Day-Use (zimmeranz=0 atau resnr sama)
+        {"resnr": 2004, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-19", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 300000, "name": "MORNING DU"},
+        {"resnr": 2004, "reslinnr": 2, "zinr": "101", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-19", "abreise": "2026-12-19", "erwachs": 1, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 0, "zipreis": 0, "name": "MORNING DU SHARER"},
+    ]
+    day = _build_live_room_day_from_cloud(
+        ci_date="2026-12-19",
+        categories=categories,
+        rooms=rooms,
+        outorder_rows=[],
+        active_reslines=active_reslines,
+        day_use_reslines=day_use_reslines,
+        segments=segments,
+        segment_by_resnr={2001: 2, 2002: 2, 2003: 2, 2004: 2},
+    )
+
+    # 102 due-out dikecualikan; 101 overnight + 101 morning DU + 103 in-house DU = 3 paid (2 day-use), bukan 5!
+    assert day["paid_total"] == 3
+    assert day["day_use_total"] == 2
+    assert day["paid_by_type"]["sanghyang_deluxe"] == 3
+    assert day["arrivals_total"] == 3
+    assert day["stay_over_total"] == 0
+    assert day["paid_pax"] == 7  # 101 overnight (2) + 103 DU (2) + 101 DU (2+1)
+    assert day["room_revenue_local"] == 1_100_000.0
+
+
+def test_fetch_cloud_occupancy_snapshot_queries_day_use_even_for_occupied_rooms(tmp_path: Path) -> None:
+    """fetch_cloud_occupancy_snapshot wajib tetap memeriksa Day-Use (ct=57) untuk kamar yang sedang ditempati tamu overnight."""
+    from vhp_linux import cloud_client as cc
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    conn = connect_db(fake_settings.db_path)
+    seen_calls: list[tuple[str, str]] = []
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]]) -> dict[str, Any]:
+        for tag, proc, _params in calls:
+            seen_calls.append((tag, proc))
+        tags = {tag for tag, _, _ in calls}
+        if "today" in tags:
+            return {
+                "today": {"to-day": "2026-12-19"},
+                "htp_87": {"t-htparam": [{"fdate": "2026-12-19"}]},
+                "zimkateg": {"t-zimkateg": [{"zikatnr": 6, "kurzbez": "SRD", "bezeichnung": "SANGHYANG DELUXE", "maxzimanz": 22}]},
+                "zimmer": {"t-zimmer": [{"zinr": "101", "zikatnr": 6, "sleeping": True, "zistatus": 5}]},
+                "reslines": {"t-res-line": [{"resnr": 2002, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 1, "resstatus": 6, "ankunft": "2026-12-19", "abreise": "2026-12-20", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 500000, "name": "OVERNIGHT"}]},
+                "segments": {"t-segment": [{"segmentcode": 2, "bezeich": "WALK IN", "betriebsnr": 0}]},
+            }
+        out: dict[str, Any] = {}
+        for tag, _proc, _params in calls:
+            if tag == "du_101":
+                out[tag] = {"t-res-line": [{"resnr": 2004, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-19", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 300000, "name": "MORNING DU"}]}
+            elif tag.startswith("rsv_"):
+                out[tag] = {"t-reservation": [{"segmentcode": 2}]}
+            else:
+                out[tag] = {"t-outorder": []}
+        return out
+
+    try:
+        with (
+            patch.object(cc, "_require_cloud_live_prerequisites"),
+            patch.object(cc, "_ensure_cloud_operator_verified"),
+            patch.object(cc, "_call_cloud_readonly_batch", side_effect=fake_batch),
+        ):
+            snap = cc.fetch_cloud_occupancy_snapshot(conn, fake_settings, mask_pii=True)
+    finally:
+        conn.close()
+
+    assert any(tag == "du_101" for tag, _ in seen_calls), "du_101 wajib dipanggil walau kamar 101 sedang in-house"
+    assert snap["live_room_day"]["paid_total"] == 2
+    assert snap["live_room_day"]["day_use_total"] == 1
+
+
+
+
 
 
 
