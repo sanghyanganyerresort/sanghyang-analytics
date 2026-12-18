@@ -73,26 +73,39 @@ export interface HkLocationClassification {
   otherShare: number;
 }
 
+const NON_ROOM_LOCATION_RE =
+  /\b(room\s*service|ballroom|(?:meeting|staff|control|rest|linen|storage|store|locker|laundry|spa|treatment|karaoke|vip|prayer|dining|engine|pump|machine|boiler|server|utility|pantry|office|hk|housekeeping|changing|fitting|waiting|security|guard|generator|mess|back\s*office)\s*rooms?|kamar\s*(?:mandi|staf|staff|mess|karyawan|ganti|bilas|gudang|umum))\b/;
+
+const ROOM_TYPE_SEGMENT_PATTERNS: readonly { id: RoomSetupTypeId; re: RegExp }[] = [
+  // Cek nama Suite lebih dulu agar "Krakatau Suite" / "Baduy Suite" / "Sanghyang Suite" tidak jatuh ke Villa/Condo/Deluxe.
+  { id: "krakatau_suite", re: /\b(krakatau\s*suite|krak\.?\s*suite|ks)\b/g },
+  { id: "krakatau", re: /\b(krakatau(\s*(villa(\s*b)?|beach\s*view))?|krakata|kvb|kv)\b/g },
+  { id: "sanghyang_suite", re: /\b(sanghyang\s*suite|s\.?\s*suite|ss)\b/g },
+  { id: "sanghyang_deluxe", re: /\b(sanghyang\s*(room\s*)?deluxe|srd|deluxe)\b/g },
+  { id: "baduy_suite", re: /\b(baduy\s*suite|bs)\b/g },
+  { id: "baduy_condo", re: /\b(baduy\s*condo|condo|bc)\b/g },
+];
+
 function resolveSegmentKind(rawPart: string): RoomSetupTypeId[] | "generic_room" | "other" {
   const norm = rawPart.trim().toLowerCase().replace(/\s+/g, " ");
   if (!norm) return "generic_room";
 
-  // Cek nama Suite lebih dulu agar "Krakatau Suite" / "Baduy Suite" / "Sanghyang Suite" tidak jatuh ke Villa/Condo/Deluxe.
-  if (/\b(krakatau\s*suite|krak\.?\s*suite|ks)\b/.test(norm)) return ["krakatau_suite"];
-  if (/\b(krakatau(\s*villa(\s*b)?)?|krakata|kvb|kv)\b/.test(norm)) return ["krakatau"];
-  if (/\b(sanghyang\s*suite|s\.?\s*suite|ss)\b/.test(norm)) return ["sanghyang_suite"];
-  if (/\b(sanghyang\s*deluxe|srd|deluxe)\b/.test(norm)) return ["sanghyang_deluxe"];
-  if (/\b(baduy\s*suite|bs)\b/.test(norm)) return ["baduy_suite"];
-  if (/\b(baduy\s*condo|condo|bc)\b/.test(norm)) return ["baduy_condo"];
-
-  // Lokasi non-kamar tamu yang mengandung kata "room" (mis. "Meeting Room") tidak boleh masuk lokasi kamar umum.
-  if (
-    /\b(meeting\s*room|staff\s*room|control\s*room|rest\s*room|linen\s*room|storage\s*room|locker\s*room|ballroom)\b/.test(
-      norm,
-    )
-  ) {
+  // Lokasi non-kamar tamu yang mengandung kata "room"/"kamar" (mis. "Meeting Room", "Room Service", "Laundry Room", "Kamar Mandi").
+  if (NON_ROOM_LOCATION_RE.test(norm)) {
     return "other";
   }
+
+  let remaining = norm;
+  const matchedTypes: RoomSetupTypeId[] = [];
+  for (const { id, re } of ROOM_TYPE_SEGMENT_PATTERNS) {
+    re.lastIndex = 0;
+    if (re.test(remaining)) {
+      matchedTypes.push(id);
+      re.lastIndex = 0;
+      remaining = remaining.replace(re, " ");
+    }
+  }
+  if (matchedTypes.length > 0) return matchedTypes;
 
   // Cek nomor kamar resmi VHP (mis. "Room 505", "Kamar 105", "529") menggunakan sumber tunggal room-types.ts.
   const roomNos = norm.match(/\b\d{3}\b/g);
@@ -103,13 +116,13 @@ function resolveSegmentKind(rawPart: string): RoomSetupTypeId[] | "generic_room"
     if (resolved.length > 0) return resolved;
   }
 
-  if (/\b(room|rooms|kamar|guest\s*room)\b/.test(norm)) return "generic_room";
+  if (/\b(room|rooms|kamar|guest\s*rooms?)\b/.test(norm)) return "generic_room";
   return "other";
 }
 
 /**
  * Mengklasifikasikan kolom lokasi mutasi keluar HK menjadi porsi per tipe kamar, lokasi umum (`Room`/kosong),
- * atau lokasi non-kamar (`Laundry`, `Public Area`, `Lobby`, dll.).
+ * atau lokasi non-kamar (`Laundry`, `Public Area`, `PA`, `Lobby`, `Meeting Room`, `Room Service`, dll.).
  * Entri gabungan seperti `"SRD & BC"` dibagi merata; entri `"Room & SRD"` diperlakukan 100% ke `SRD`.
  */
 export function classifyHkMovementLocation(location: string | null | undefined): HkLocationClassification {
@@ -117,7 +130,7 @@ export function classifyHkMovementLocation(location: string | null | undefined):
   if (!trimmed) return { roomShares: {}, genericShare: 1, otherShare: 0 };
 
   const rawParts = trimmed
-    .split(/\s*(?:&|,|\+|\/|\bdan\b)\s*/i)
+    .split(/\s*(?:&|,|\+|\/|;|\bdan\b)\s*/i)
     .map((p) => p.trim())
     .filter(Boolean);
   if (rawParts.length === 0) return { roomShares: {}, genericShare: 1, otherShare: 0 };
@@ -171,6 +184,8 @@ export interface HkVhpRoomDay {
   /** Jumlah kamar dapat terjual / bukan O-O-O (`max(0, SALEABLE - O-O-0)`) dari VHP `rf=24`. */
   availableByType: RoomSetupCounts;
   hasRf24Capacity: boolean;
+  /** False bila tanggal ini hanya memakai fallback rf=24 (rf=25 kosong padahal ada kamar terisi) sehingga rincian Arrival per tipe belum tersedia. */
+  hasRf25Arrivals?: boolean;
   saleableTotal: number;
   oooTotal: number;
   availableTotal: number;
@@ -328,6 +343,7 @@ export function buildHkVhpRoomDayFromArchive(params: {
   const saleableTotal = Object.values(saleableByType).reduce((s, n) => s + n, 0);
   const oooTotal = Object.values(oooByType).reduce((s, n) => s + n, 0);
   const availableTotal = Object.values(availableByType).reduce((s, n) => s + n, 0);
+  const hasRf25Arrivals = !(rf25Rows.length === 0 && (paidTotal > 0 || compTotal > 0));
 
   return {
     date,
@@ -339,6 +355,7 @@ export function buildHkVhpRoomDayFromArchive(params: {
     oooByType,
     availableByType,
     hasRf24Capacity,
+    hasRf25Arrivals,
     saleableTotal,
     oooTotal,
     availableTotal,
@@ -678,6 +695,7 @@ export interface HkRoomSetupComparisonResult {
   coveredDateMin: string | null;
   coveredDateMax: string | null;
   excludedUncoveredOutMovements: number;
+  excludedNonRoomOutMovements: number;
   hasGenericRoomMovements: boolean;
   roomTotalsByType: RoomSetupCounts;
   capacityByType: Record<RoomSetupTypeId, RoomTypeVhpCapacity>;
@@ -689,6 +707,8 @@ export interface HkRoomSetupComparisonResult {
     arrivalsRooms: number;
     stayOverRooms: number;
     basisRoomsTotal: number;
+    latestCapacityDate: string | null;
+    capacityDaysCount: number;
     latestSaleableTotal: number | null;
     latestOooTotal: number | null;
     latestAvailableNonOooTotal: number | null;
@@ -742,7 +762,11 @@ export function compareHkOutAgainstVhpRooms(params: {
   const daysInRange = days
     .filter((d) => d.date >= dateFrom && d.date <= dateTo)
     .sort((a, b) => a.date.localeCompare(b.date));
-  const coveredDateSet = new Set(daysInRange.map((d) => d.date));
+  const basisCoveredDays =
+    basis === "check_in_only"
+      ? daysInRange.filter((d) => d.hasRf25Arrivals !== false)
+      : daysInRange;
+  const coveredDateSet = new Set(basisCoveredDays.map((d) => d.date));
   const roomTotalsByType = emptyRoomSetupCounts();
 
   const periodSaleableByType = emptyRoomSetupCounts();
@@ -761,6 +785,8 @@ export function compareHkOutAgainstVhpRooms(params: {
   let unmappedPaidRooms = 0;
   let unmappedHouseUseRooms = 0;
   let latestCapDay: HkVhpRoomDay | null = null;
+  let capacityDaysCount = 0;
+  let basisRoomsOnCapDays = 0;
 
   for (const d of daysInRange) {
     paidRooms += d.paidTotal;
@@ -776,23 +802,33 @@ export function compareHkOutAgainstVhpRooms(params: {
     unmappedHouseUseRooms += d.unmappedHouseUseRooms;
 
     const hasCap = Boolean(d.hasRf24Capacity && d.availableByType && d.saleableByType && d.oooByType);
-    if (hasCap) latestCapDay = d;
+    if (hasCap) {
+      latestCapDay = d;
+      capacityDaysCount += 1;
+    }
 
+    let dayBasisTotal = 0;
     for (const rt of ROOM_SETUP_TYPES) {
       const id = rt.id;
+      let dayRtRooms = 0;
       if (basis === "check_in_only") {
-        roomTotalsByType[id] += d.arrivalsByType[id];
+        dayRtRooms = d.hasRf25Arrivals === false ? 0 : d.arrivalsByType[id];
       } else if (basis === "include_house_use") {
-        roomTotalsByType[id] += d.paidByType[id] + d.compByType[id] + d.houseUseByType[id];
+        dayRtRooms = d.paidByType[id] + d.compByType[id] + d.houseUseByType[id];
       } else {
-        roomTotalsByType[id] += d.paidByType[id] + d.compByType[id];
+        dayRtRooms = d.paidByType[id] + d.compByType[id];
       }
+      roomTotalsByType[id] += dayRtRooms;
+      dayBasisTotal += dayRtRooms;
 
       if (hasCap) {
         periodSaleableByType[id] += d.saleableByType[id] ?? 0;
         periodOooByType[id] += d.oooByType[id] ?? 0;
         periodAvailableByType[id] += d.availableByType[id] ?? 0;
       }
+    }
+    if (hasCap) {
+      basisRoomsOnCapDays += dayBasisTotal;
     }
   }
 
@@ -801,7 +837,7 @@ export function compareHkOutAgainstVhpRooms(params: {
   const periodOooNights = Object.values(periodOooByType).reduce((s, n) => s + n, 0);
   const periodAvailableNights = Object.values(periodAvailableByType).reduce((s, n) => s + n, 0);
   const occupancyNonOooPct =
-    periodAvailableNights > 0 ? round2((basisRoomsTotal / periodAvailableNights) * 100) : null;
+    periodAvailableNights > 0 ? round2((basisRoomsOnCapDays / periodAvailableNights) * 100) : null;
 
   const capacityByType = Object.fromEntries(
     ROOM_SETUP_TYPES.map((rt) => [
@@ -818,6 +854,7 @@ export function compareHkOutAgainstVhpRooms(params: {
   ) as Record<RoomSetupTypeId, RoomTypeVhpCapacity>;
 
   const hasVhpArchive = daysInRange.length > 0;
+  const hasBasisArchive = basisCoveredDays.length > 0;
   const itemByCode = new Map(items.map((i) => [i.item_code, i]));
   const measurableCodeSet = new Set<string>();
   for (const rule of STANDARD_GUEST_AMENITIES_2021) {
@@ -834,22 +871,32 @@ export function compareHkOutAgainstVhpRooms(params: {
   }
 
   let excludedUncoveredOutMovements = 0;
+  let excludedNonRoomOutMovements = 0;
   let hasGenericRoomMovements = false;
 
   for (const m of movements) {
     if (m.movement_date < dateFrom || m.movement_date > dateTo) continue;
     if (m.reconciled_by_movement_id || m.movement_kind === "transfer_out") continue;
     const q = m.qty_out ?? 0;
-    if (q <= 0) continue;
+    if (!Number.isFinite(q) || q <= 0) continue;
+
+    const isMeasurable = measurableCodeSet.has(m.item_code);
     if (hasVhpArchive && !coveredDateSet.has(m.movement_date)) {
-      excludedUncoveredOutMovements += 1;
+      if (isMeasurable) excludedUncoveredOutMovements += 1;
       continue;
     }
 
-    outTotalByCode.set(m.item_code, (outTotalByCode.get(m.item_code) ?? 0) + q);
-
     const locClass = classifyHkMovementLocation(m.location);
-    if (locClass.genericShare > 0 && measurableCodeSet.has(m.item_code)) {
+    if (locClass.otherShare > 0 && isMeasurable) {
+      excludedNonRoomOutMovements += 1;
+    }
+
+    const roomPortion = Math.max(0, 1 - locClass.otherShare);
+    if (roomPortion > 0) {
+      outTotalByCode.set(m.item_code, (outTotalByCode.get(m.item_code) ?? 0) + q * roomPortion);
+    }
+
+    if (locClass.genericShare > 0 && isMeasurable) {
       hasGenericRoomMovements = true;
     }
     for (const [rtId, share] of Object.entries(locClass.roomShares) as Array<[RoomSetupTypeId, number]>) {
@@ -896,7 +943,7 @@ export function compareHkOutAgainstVhpRooms(params: {
     }
 
     let maxAllowedQty: number | null = null;
-    if (hasVhpArchive) {
+    if (hasBasisArchive) {
       if (roomType) {
         maxAllowedQty = round2(roomTotalsByType[roomType] * rule.perRoom[roomType]);
       } else {
@@ -958,14 +1005,31 @@ export function compareHkOutAgainstVhpRooms(params: {
   let verdictLabel: string;
   let verdictDescription: string;
 
+  const scopeUnit =
+    basis === "check_in_only"
+      ? roomType
+        ? "check-in"
+        : "kamar check-in"
+      : basis === "include_house_use"
+        ? roomType
+          ? "malam terisi"
+          : "malam kamar terisi"
+        : roomType
+          ? "malam terjual"
+          : "malam kamar terjual";
   const scopeText = selectedRoomTypeLabel
-    ? `${selectedRoomTypeLabel} (${fmtId(selectedBasisRooms)} ${basis === "check_in_only" ? "check-in" : "malam terjual"})`
-    : `${fmtId(basisRoomsTotal)} ${basis === "check_in_only" ? "kamar check-in" : "malam kamar terjual"}`;
+    ? `${selectedRoomTypeLabel} (${fmtId(selectedBasisRooms)} ${scopeUnit})`
+    : `${fmtId(basisRoomsTotal)} ${scopeUnit}`;
 
   if (!hasVhpArchive) {
     verdict = "belum_ada_data";
     verdictLabel = "Belum Ada Data";
     verdictDescription = "Belum ada arsip VHP Room Revenue Breakdown pada rentang tanggal ini.";
+  } else if (!hasBasisArchive) {
+    verdict = "belum_ada_data";
+    verdictLabel = "Belum Ada Data";
+    verdictDescription =
+      "Data rincian check-in per tipe kamar (VHP rf=25) belum tersedia pada rentang tanggal ini. Gunakan basis Malam Terisi Tamu.";
   } else if (rows.length === 0) {
     verdict = "belum_ada_data";
     verdictLabel = "Belum Ada Data";
@@ -1001,6 +1065,7 @@ export function compareHkOutAgainstVhpRooms(params: {
     coveredDateMin: daysInRange[0]?.date ?? null,
     coveredDateMax: daysInRange[daysInRange.length - 1]?.date ?? null,
     excludedUncoveredOutMovements,
+    excludedNonRoomOutMovements,
     hasGenericRoomMovements,
     roomTotalsByType,
     capacityByType,
@@ -1012,6 +1077,8 @@ export function compareHkOutAgainstVhpRooms(params: {
       arrivalsRooms,
       stayOverRooms,
       basisRoomsTotal,
+      latestCapacityDate: latestCapDay?.date ?? null,
+      capacityDaysCount,
       latestSaleableTotal: latestCapDay ? latestCapDay.saleableTotal : null,
       latestOooTotal: latestCapDay ? latestCapDay.oooTotal : null,
       latestAvailableNonOooTotal: latestCapDay ? latestCapDay.availableTotal : null,

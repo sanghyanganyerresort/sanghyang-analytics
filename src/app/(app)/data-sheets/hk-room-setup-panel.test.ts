@@ -255,4 +255,93 @@ describe("HkSection Ringkasan periode & HkRoomSetupPanel (Tampilan Ringkas + Kli
     expect(emptyHtml).toContain("Belum Ada Data");
     expect(emptyHtml).not.toContain("Cek 2 Par Linen");
   });
+
+  it("menampilkan catatan pengecualian lokasi non-kamar dan tanggal kapasitas rf=24 yang akurat ketika hari terakhir belum punya rf=24", () => {
+    const day16: HkVhpRoomDay = { ...SAMPLE_DAY, date: "2026-12-16" };
+    const day17NoRf24: HkVhpRoomDay = {
+      ...SAMPLE_DAY,
+      date: "2026-12-17",
+      hasRf24Capacity: false,
+      saleableByType: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+      oooByType: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+      availableByType: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 0, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+      saleableTotal: 0,
+      oooTotal: 0,
+      availableTotal: 0,
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(HkRoomSetupPanel, {
+        days: [day16, day17NoRf24],
+        items: SAMPLE_ITEMS,
+        movements: [
+          { id: "pa", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 99, location: "Public Area", movement_kind: "out_usage" },
+        ],
+        dateFrom: "2026-12-16",
+        dateTo: "2026-12-17",
+      }),
+    );
+
+    // Tanggal kapasitas harus menyebut 16/12/2026 (hari terakhir yg benar-benar punya rf=24), bukan 17/12/2026
+    expect(html).toContain("Kapasitas VHP (16/12/2026):");
+    expect(html).not.toContain("Kapasitas VHP (17/12/2026):");
+    // Mutasi Public Area 99 Btl dikecualikan sehingga tidak memicu Melebihi Batas palsu
+    expect(html).toContain("Wajar");
+    expect(html).not.toContain("Melebihi Batas");
+    expect(html).toContain("non-kamar");
+  });
+
+  it("menampilkan konversi pack ke sachet (1 Pack × 250 / 1 Pack × 60) secara jelas ketika keluar pack melebihi batas sachet kamar terjual", () => {
+    const packItems: HkItemRow[] = [
+      ...SAMPLE_ITEMS,
+      {
+        period_month: "2026-12-01",
+        item_code: "1107724",
+        item_name: "Nescafe Classic Sac 1,5Gr @60sac /pack",
+        unit: "Pack",
+        stock_awal: 2,
+        total_in: 0,
+        total_out: 1,
+        total_transfer_in: 0,
+        total_transfer_out: 0,
+        stock_akhir: 1,
+        average_price: 50_000,
+        stock_value: 50_000,
+      },
+      {
+        period_month: "2026-12-01",
+        item_code: "1107005",
+        item_name: "Gula Sachet @250sac /pack",
+        unit: "Pack",
+        stock_awal: 2,
+        total_in: 0,
+        total_out: 1,
+        total_transfer_in: 0,
+        total_transfer_out: 0,
+        stock_akhir: 1,
+        average_price: 40_000,
+        stock_value: 40_000,
+      },
+    ];
+    const packMovements: HkMovementRow[] = [
+      { id: "c1", period_month: "2026-12-01", item_code: "1107724", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 1, location: "Room", movement_kind: "out_usage" }, // 60 > maks 17
+      { id: "g1", period_month: "2026-12-01", item_code: "1107005", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 1, location: "Room", movement_kind: "out_usage" }, // 250 > maks 34
+    ];
+
+    const html = renderToStaticMarkup(
+      createElement(HkRoomSetupPanel, {
+        days: [SAMPLE_DAY],
+        items: packItems,
+        movements: packMovements,
+        dateFrom: "2026-12-17",
+        dateTo: "2026-12-17",
+      }),
+    );
+
+    expect(html).toContain("Melebihi Batas");
+    expect(html).toContain("250 Sachet");
+    expect(html).toContain("1 Pack × 250");
+    expect(html).toContain("60 Sachet");
+    expect(html).toContain("1 Pack × 60");
+  });
 });

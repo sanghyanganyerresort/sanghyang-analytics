@@ -142,7 +142,29 @@ describe("hk-room-setup-compare (Keluar HK vs Kamar Terjual VHP Non-OOO)", () =>
     expect(classifyHkMovementLocation(null)).toEqual({ roomShares: {}, genericShare: 1, otherShare: 0 });
     expect(classifyHkMovementLocation("Laundry")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
     expect(classifyHkMovementLocation("Public Area")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("PA")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
     expect(classifyHkMovementLocation("Meeting Room")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Room Service")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Laundry Room")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Spa Room")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Kamar Mandi")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Kamar Staf")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Kamar Mess")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("SRD; BC")).toEqual({
+      roomShares: { sanghyang_deluxe: 0.5, baduy_condo: 0.5 },
+      genericShare: 0,
+      otherShare: 0,
+    });
+    expect(classifyHkMovementLocation("SRD BC")).toEqual({
+      roomShares: { sanghyang_deluxe: 0.5, baduy_condo: 0.5 },
+      genericShare: 0,
+      otherShare: 0,
+    });
+    expect(classifyHkMovementLocation("SRD & Public Area")).toEqual({
+      roomShares: { sanghyang_deluxe: 0.5 },
+      genericShare: 0,
+      otherShare: 0.5,
+    });
   });
 
   it("menganggap pemakaian keluar lebih sedikit atau 0 sebagai Wajar (tidak memicu alarm), dan hanya menandai Melebihi Batas bila OUT > batas maksimal VHP", () => {
@@ -341,5 +363,114 @@ describe("hk-room-setup-compare (Keluar HK vs Kamar Terjual VHP Non-OOO)", () =>
     });
     expect(zeroLeak.verdict).toBe("melebihi_batas");
     expect(zeroLeak.overLimitCount).toBe(1);
+  });
+
+  it("mengecualikan mutasi keluar lokasi non-kamar (PA, Public Area, Lobby, Meeting Room, Laundry, Room Service) dari Semua Tipe agar tidak memicu alarm palsu", () => {
+    const day = buildHkVhpRoomDayFromArchive({
+      date: "2026-12-17",
+      rf24Lines: SAMPLE_RF24,
+      rf25Lines: SAMPLE_RF25,
+      roomTypeByRoomNo: ROOM_MAP,
+    });
+    const items: HkItemRow[] = [
+      makeHkItem("3304113", "Tissue Bathroom LIVI", "Roll", 160), // maks 3*1 + 1*1 + 1*2 = 6 Roll
+      makeHkItem("2200003", "Air Mineral 600 Ml", "Btl", 200), // maks 3*2 + 1*2 + 1*4 = 12 Btl
+    ];
+    const movements: HkMovementRow[] = [
+      // Pemakaian kamar tamu yang wajar (3 Roll tepat pada batas maks 3 SRD & di bawah batas 6 Semua Tipe)
+      { id: "rm1", period_month: "2026-12-01", item_code: "3304113", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 3, location: "SRD", movement_kind: "out_usage" },
+      // Pemakaian non-kamar dalam jumlah besar -> tidak boleh dihitung terhadap kamar tamu!
+      { id: "pa1", period_month: "2026-12-01", item_code: "3304113", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 25, location: "Public Area", movement_kind: "out_usage" },
+      { id: "pa2", period_month: "2026-12-01", item_code: "3304113", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 10, location: "PA", movement_kind: "out_usage" },
+      { id: "mr1", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 40, location: "Meeting Room", movement_kind: "out_usage" },
+      { id: "rs1", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 20, location: "Room Service", movement_kind: "out_usage" },
+      // Lokasi campuran SRD & Public Area: 50% (2 Btl) ke kamar tamu SRD, 50% non-kamar
+      { id: "mix1", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 4, location: "SRD & Public Area", movement_kind: "out_usage" },
+      // Nilai NaN tidak boleh meracuni kalkulasi
+      { id: "nan1", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: Number.NaN, location: "Room", movement_kind: "out_usage" },
+    ];
+
+    const resAll = compareHkOutAgainstVhpRooms({
+      days: [day],
+      items,
+      movements,
+      dateFrom: "2026-12-17",
+      dateTo: "2026-12-17",
+      basis: "paid_nights",
+    });
+
+    expect(resAll.verdict).toBe("wajar");
+    expect(resAll.overLimitCount).toBe(0);
+    expect(resAll.excludedNonRoomOutMovements).toBe(5);
+    expect(resAll.rows.find((r) => r.rule.id === "tissue_roll")?.actualComparableQty).toBe(3);
+    expect(resAll.rows.find((r) => r.rule.id === "air_mineral_600ml")?.actualComparableQty).toBe(2);
+
+    const resSrd = compareHkOutAgainstVhpRooms({
+      days: [day],
+      items,
+      movements,
+      dateFrom: "2026-12-17",
+      dateTo: "2026-12-17",
+      basis: "paid_nights",
+      roomType: "sanghyang_deluxe",
+    });
+    expect(resSrd.rows.find((r) => r.rule.id === "air_mineral_600ml")?.actualComparableQty).toBe(2);
+    expect(resSrd.verdict).toBe("wajar");
+  });
+
+  it("menjaga konsistensi okupansi non-OOO & latestCapacityDate saat sebagian hari tidak memiliki rf=24, serta mencegah alarm palsu Check-in Baru pada hari tanpa rf=25", () => {
+    const day16WithRf24 = buildHkVhpRoomDayFromArchive({
+      date: "2026-12-16",
+      rf24Lines: SAMPLE_RF24,
+      rf25Lines: SAMPLE_RF25,
+      roomTypeByRoomNo: ROOM_MAP,
+    });
+    const day17Rf25Only = buildHkVhpRoomDayFromArchive({
+      date: "2026-12-17",
+      rf24Lines: null,
+      rf25Lines: SAMPLE_RF25,
+      roomTypeByRoomNo: ROOM_MAP,
+    });
+
+    const partialCap = compareHkOutAgainstVhpRooms({
+      days: [day16WithRf24, day17Rf25Only],
+      items: [makeHkItem("3304051", "Dental Kit", "pcs", 100)],
+      movements: [],
+      dateFrom: "2026-12-16",
+      dateTo: "2026-12-17",
+      basis: "paid_nights",
+    });
+
+    expect(partialCap.coveredDateMax).toBe("2026-12-17");
+    expect(partialCap.summary.latestCapacityDate).toBe("2026-12-16");
+    expect(partialCap.summary.capacityDaysCount).toBe(1);
+    expect(partialCap.summary.basisRoomsTotal).toBe(10); // 5 + 5
+    expect(partialCap.summary.periodAvailableNights).toBe(48); // hanya dari tgl 16
+    // Okupansi non-OOO harus dihitung hanya dari hari yg punya rf=24 (5 / 48 = 10.42%), bukan 10 / 48 = 20.83%!
+    expect(partialCap.summary.occupancyNonOooPct).toBe(10.42);
+
+    // Hari yang hanya punya rf=24 (rf=25 kosong padahal ada kamar terisi) tidak punya rincian arrival per tipe:
+    // saat basis check_in_only, tidak boleh memicu Melebihi Batas palsu terhadap 0 check-in!
+    const rf24OnlyDay = buildHkVhpRoomDayFromArchive({
+      date: "2026-12-17",
+      rf24Lines: SAMPLE_RF24,
+      rf25Lines: null,
+      roomTypeByRoomNo: ROOM_MAP,
+    });
+    expect(rf24OnlyDay.hasRf25Arrivals).toBe(false);
+
+    const checkInMissingRf25 = compareHkOutAgainstVhpRooms({
+      days: [rf24OnlyDay],
+      items: [makeHkItem("3304051", "Dental Kit", "pcs", 100)],
+      movements: [
+        { id: "m1", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 4, location: "SRD", movement_kind: "out_usage" },
+      ],
+      dateFrom: "2026-12-17",
+      dateTo: "2026-12-17",
+      basis: "check_in_only",
+    });
+    expect(checkInMissingRf25.verdict).toBe("belum_ada_data");
+    expect(checkInMissingRf25.overLimitCount).toBe(0);
+    expect(checkInMissingRf25.rows[0].status).toBe("belum_ada_vhp");
   });
 });

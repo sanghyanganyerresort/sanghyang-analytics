@@ -153,24 +153,40 @@ export function HkRoomSetupPanel({
               {`Arsip VHP: ${result.archiveDaysCount} hari (${result.coveredDateMin ? formatDateID(result.coveredDateMin) : "-"} s.d. ${result.coveredDateMax ? formatDateID(result.coveredDateMax) : "-"})`}
             </span>
             <span className="tabular-nums">
-              {basis === "check_in_only" ? "Check-in baru: " : "Terjual: "}
+              {basis === "check_in_only"
+                ? "Check-in baru: "
+                : basis === "include_house_use"
+                  ? "Terisi: "
+                  : "Terjual: "}
               <strong className="text-navy-900">
-                {`${num(result.summary.basisRoomsTotal)} ${basis === "check_in_only" ? "kamar" : "malam kamar"}`}
+                {`${num(result.summary.basisRoomsTotal)} ${
+                  basis === "check_in_only" ? "kamar" : "malam kamar"
+                }`}
               </strong>
-              {result.summary.periodAvailableNights > 0 && (
-                <>
-                  {` dari ${num(result.summary.periodAvailableNights)} kamar-malam dapat terjual (non-OOO)`}
-                  {basis !== "check_in_only" && result.summary.occupancyNonOooPct !== null && (
-                    <strong className="text-navy-900">{` · Okupansi ${num(result.summary.occupancyNonOooPct)}%`}</strong>
-                  )}
-                </>
-              )}
+              {result.summary.periodAvailableNights > 0 &&
+                result.summary.capacityDaysCount === result.archiveDaysCount && (
+                  <>
+                    {` dari ${num(result.summary.periodAvailableNights)} kamar-malam dapat terjual (non-OOO)`}
+                    {basis !== "check_in_only" && result.summary.occupancyNonOooPct !== null && (
+                      <strong className="text-navy-900">{` · Okupansi ${num(result.summary.occupancyNonOooPct)}%`}</strong>
+                    )}
+                  </>
+                )}
+              {result.summary.periodAvailableNights > 0 &&
+                result.summary.capacityDaysCount > 0 &&
+                result.summary.capacityDaysCount < result.archiveDaysCount &&
+                basis !== "check_in_only" &&
+                result.summary.occupancyNonOooPct !== null && (
+                  <strong className="text-navy-900">
+                    {` · Okupansi non-OOO ${num(result.summary.occupancyNonOooPct)}% (${num(result.summary.capacityDaysCount)}/${num(result.archiveDaysCount)} hari rf=24)`}
+                  </strong>
+                )}
             </span>
           </div>
 
           {result.summary.latestAvailableNonOooTotal !== null && (
             <p className="text-xs text-slate-600 tabular-nums">
-              {`Kapasitas VHP (${result.coveredDateMax ? formatDateID(result.coveredDateMax) : "-"}): `}
+              {`Kapasitas VHP (${result.summary.latestCapacityDate ? formatDateID(result.summary.latestCapacityDate) : "-"}): `}
               <strong className="text-slate-900">{`${num(result.summary.latestAvailableNonOooTotal)} kamar dapat terjual`}</strong>
               {` (dari ${num(result.summary.latestSaleableTotal)} kamar aktif VHP`}
               {(result.summary.latestOooTotal ?? 0) > 0
@@ -216,7 +232,7 @@ export function HkRoomSetupPanel({
                     : `${num(availNow)} siap jual`;
               const capTitle =
                 availNow !== null
-                  ? `${rt.label} · Data VHP per ${result.coveredDateMax ? formatDateID(result.coveredDateMax) : "-"}: ${num(availNow)} kamar dapat terjual dari ${num(cap.latestSaleable)} aktif VHP (${num(oooNow)} OOO). Akumulasi ${result.archiveDaysCount} hari: ${num(cap.periodAvailableNights)} kamar-malam siap jual.`
+                  ? `${rt.label} · Data VHP per ${result.summary.latestCapacityDate ? formatDateID(result.summary.latestCapacityDate) : "-"}: ${num(availNow)} kamar dapat terjual dari ${num(cap.latestSaleable)} aktif VHP (${num(oooNow)} OOO). Akumulasi ${result.summary.capacityDaysCount} hari rf=24: ${num(cap.periodAvailableNights)} kamar-malam siap jual.`
                   : rt.label;
               return (
                 <button
@@ -248,7 +264,11 @@ export function HkRoomSetupPanel({
                         isSelected ? "text-white/80" : "text-slate-500"
                       }`}
                     >
-                      {basis === "check_in_only" ? "check-in" : "malam terjual"}
+                      {basis === "check_in_only"
+                        ? "check-in"
+                        : basis === "include_house_use"
+                          ? "malam terisi"
+                          : "malam terjual"}
                     </span>
                   </p>
                   <p
@@ -312,12 +332,12 @@ export function HkRoomSetupPanel({
             </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full min-w-[460px] border-collapse text-left text-sm">
+              <table className="w-full border-collapse text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-100 text-xs font-bold uppercase text-slate-600">
                   <tr className="divide-x divide-slate-200">
-                    <th className="px-3.5 py-2.5">Barang</th>
-                    <th className="px-3.5 py-2.5 text-right">Keluar HK</th>
-                    <th className="px-3.5 py-2.5">Status</th>
+                    <th className="px-2.5 py-2.5 sm:px-3.5">Barang</th>
+                    <th className="whitespace-nowrap px-2.5 py-2.5 text-right sm:px-3.5">Keluar HK</th>
+                    <th className="px-2.5 py-2.5 sm:px-3.5">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -344,13 +364,13 @@ export function HkRoomSetupPanel({
                               : "bg-white"
                         }`}
                       >
-                        <td className="px-3.5 py-2.5 align-top">
+                        <td className="px-2.5 py-2.5 align-top sm:px-3.5">
                           <p className="font-semibold text-slate-900">{row.rule.name}</p>
                           {subParts.length > 0 && (
-                            <p className="text-xs text-slate-500">{subParts.join(" · ")}</p>
+                            <p className="break-words text-xs text-slate-500">{subParts.join(" · ")}</p>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-3.5 py-2.5 text-right align-top tabular-nums">
+                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-top tabular-nums sm:px-3.5">
                           <span className={`font-bold ${isOver ? "text-rose-700" : "text-slate-900"}`}>
                             {`${num(row.actualComparableQty)} ${row.rule.sheetUnit}`}
                           </span>
@@ -360,20 +380,26 @@ export function HkRoomSetupPanel({
                             </span>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-3.5 py-2.5 align-top">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <td className="px-2.5 py-2.5 align-top sm:whitespace-nowrap sm:px-3.5">
+                          <div className="flex flex-col items-start gap-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
                             <span
-                              className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ${
                                 isOver
                                   ? "bg-rose-100 text-rose-900"
-                                  : "bg-emerald-100 text-emerald-900"
+                                  : row.status === "belum_ada_vhp"
+                                    ? "bg-slate-100 text-slate-700"
+                                    : "bg-emerald-100 text-emerald-900"
                               }`}
                             >
-                              {isOver ? "Melebihi Batas" : "Wajar"}
+                              {isOver
+                                ? "Melebihi Batas"
+                                : row.status === "belum_ada_vhp"
+                                  ? "Belum Ada Data"
+                                  : "Wajar"}
                             </span>
                             {row.maxAllowedQty !== null && (
                               <span
-                                className={`text-xs tabular-nums ${
+                                className={`whitespace-nowrap text-xs tabular-nums ${
                                   isOver ? "font-semibold text-rose-700" : "text-slate-500"
                                 }`}
                               >
@@ -394,6 +420,9 @@ export function HkRoomSetupPanel({
             Keluar lebih sedikit atau 0 dianggap wajar karena tidak semua tamu menghabiskan seluruh amenities. Hanya pemakaian yang melebihi batas kamar terjual VHP yang ditandai.
             {result.excludedUncoveredOutMovements > 0
               ? ` ${num(result.excludedUncoveredOutMovements)} mutasi keluar HK pada tanggal yang belum masuk arsip VHP dikecualikan agar perbandingan imbang.`
+              : ""}
+            {result.excludedNonRoomOutMovements > 0
+              ? ` ${num(result.excludedNonRoomOutMovements)} mutasi keluar ke lokasi non-kamar (seperti Public Area, Laundry, Lobby, atau Meeting Room) dikecualikan.`
               : ""}
             {result.bulkOrDispenserNames.length > 0
               ? ` Kemasan curah/dispenser (${result.bulkOrDispenserNames.join(", ")}) tidak dibandingkan per pcs.`
