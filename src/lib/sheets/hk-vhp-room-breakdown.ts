@@ -124,7 +124,7 @@ export const getHkVhpRoomBreakdownForMonth = cache(
 
         return { days, schemaReady: true };
       },
-      ["hk-vhp-room-breakdown", cleanProp, monthStart],
+      ["hk-vhp-room-breakdown-v2", cleanProp, monthStart],
       {
         tags: [
           CACHE_TAGS.vhpOccupancy(cleanProp),

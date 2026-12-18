@@ -3,7 +3,9 @@ import type { RoomTypeCode } from "@/lib/dashboard/room-types";
 import type { HkItemRow, HkMovementRow } from "./queries";
 import {
   buildHkVhpRoomDayFromArchive,
+  classifyHkMovementLocation,
   compareHkOutAgainstVhpRooms,
+  ROOM_SETUP_TYPES,
   STANDARD_GUEST_AMENITIES_2021,
 } from "./hk-room-setup-compare";
 
@@ -21,14 +23,20 @@ const SAMPLE_RF25 = [
   "##end-of-file",
 ];
 
+// Meniru format aktual NiteHist VHP rf=24 lengkap dengan kolom SALEABLE dan O-O-0 per kategori kamar.
 const SAMPLE_RF24 = [
   "83,59",
   "##header",
   "ROOM RECAPITULATION - 17/12/26",
   "##end-header",
   "R O O M           SALEABLE  OCCUPIED   DAYUSE    COMPL     C.B    VACANT  O-O-0",
+  "BADUY VILLA              0                                                     ",
   "BADUY CONDO             12         1                                   9      2",
+  "KRAKATAU VILLA           6                                             5      1",
+  "KRAKATAU SUITE           3                                             2      1",
+  "KRAKATAU VILLA B        11                                             2      9",
   "SANGHYANG DELUXE        22         2        1        1                18       ",
+  "BADUY SUITE              5                                             5       ",
   "SANGHYANG SUITE          2         1                                   1       ",
   "-----------------------------------------------------------------------------------",
   "T O T A L               61         4        1        1                42     13",
@@ -41,6 +49,7 @@ const ROOM_MAP = new Map<string, RoomTypeCode | null>([
   ["132", "SS"],
   ["210", "SRD"],
   ["529", "BC"],
+  ["505", "BS"],
 ]);
 
 function makeHkItem(code: string, name: string, unit: string, stockAkhir = 100): HkItemRow {
@@ -60,8 +69,16 @@ function makeHkItem(code: string, name: string, unit: string, stockAkhir = 100):
   };
 }
 
-describe("hk-room-setup-compare (HK vs VHP Room Revenue Breakdown sesuai Standard Room Set Up 2021)", () => {
-  it("mengurai arsip rf=25 & rf=24 menjadi hitungan harian per tipe kamar tanpa membocorkan nama tamu", () => {
+describe("hk-room-setup-compare (Keluar HK vs Kamar Terjual VHP Non-OOO)", () => {
+  it("tidak menanam hardcode jumlah kamar 2021 maupun VHP pada definisi ROOM_SETUP_TYPES", () => {
+    expect(ROOM_SETUP_TYPES).toHaveLength(6);
+    for (const rt of ROOM_SETUP_TYPES) {
+      expect("units2021" in rt).toBe(false);
+      expect("unitsVhp" in rt).toBe(false);
+    }
+  });
+
+  it("mengurai kapasitas kamar dapat terjual (SALEABLE - O-O-O) dari rf=24 dan mencegah hitung ganda House Use maupun COMPL saat rf=25 kosong", () => {
     const day = buildHkVhpRoomDayFromArchive({
       date: "2026-12-17",
       rf24Lines: SAMPLE_RF24,
@@ -69,26 +86,66 @@ describe("hk-room-setup-compare (HK vs VHP Room Revenue Breakdown sesuai Standar
       roomTypeByRoomNo: ROOM_MAP,
     });
 
-    // 105 (SRD arrival), 117 (SRD stayover), 210 (SRD dayuse arrival), 132 (SS arrival), 529 (BC arrival) = 5 paid; 103 = 1 house use; rf=24 SRD comp = 1
+    // Kapasitas non-OOO murni dari VHP rf=24:
+    // Krakatau (KV 6-1=5, KVB 11-9=2) = 7, KS 3-1=2, SRD 22-0=22, SS 2-0=2, BC 12-2=10, BS 5-0=5 -> total 48 dari 61 (13 OOO)
+    expect(day.hasRf24Capacity).toBe(true);
+    expect(day.saleableTotal).toBe(61);
+    expect(day.oooTotal).toBe(13);
+    expect(day.availableTotal).toBe(48);
+    expect(day.saleableByType.krakatau).toBe(17);
+    expect(day.oooByType.krakatau).toBe(10);
+    expect(day.availableByType.krakatau).toBe(7);
+    expect(day.availableByType.krakatau_suite).toBe(2);
+    expect(day.availableByType.sanghyang_deluxe).toBe(22);
+    expect(day.availableByType.sanghyang_suite).toBe(2);
+    expect(day.availableByType.baduy_condo).toBe(10);
+    expect(day.saleableByType.baduy_suite).toBe(5);
+    expect(day.oooByType.baduy_suite).toBe(0);
+    expect(day.availableByType.baduy_suite).toBe(5);
+
+    // 105, 117, 210 (SRD), 132 (SS), 529 (BC) = 5 paid; 103 (SRD) HOUSE USE -> tidak dihitung ganda ke compByType
     expect(day.paidTotal).toBe(5);
     expect(day.dayUseTotal).toBe(1);
     expect(day.arrivalsTotal).toBe(4);
     expect(day.stayOverTotal).toBe(1);
     expect(day.houseUseTotal).toBe(1);
-    expect(day.compTotal).toBe(1);
-    expect(day.paidByType.sanghyang_deluxe).toBe(3);
-    expect(day.paidByType.sanghyang_suite).toBe(1);
-    expect(day.paidByType.baduy_condo).toBe(1);
-    expect(day.compByType.sanghyang_deluxe).toBe(1);
-    expect(day.houseUseByType.sanghyang_deluxe).toBe(1);
-    expect(day.paidPax).toBe(12);
-    expect(day.totalPax).toBe(13);
-    // Pastikan tidak ada nama tamu di struktur output
+    expect(day.compTotal).toBe(0);
     expect(JSON.stringify(day)).not.toContain("BAGJA");
     expect(JSON.stringify(day)).not.toContain("PURNOMO");
+
+    // Fallback saat rf=25 kosong tetapi rf=24 punya COMPL=1: tidak boleh menggandakan compTotal menjadi 2!
+    const rf24Only = buildHkVhpRoomDayFromArchive({
+      date: "2026-12-17",
+      rf24Lines: SAMPLE_RF24,
+      rf25Lines: null,
+      roomTypeByRoomNo: ROOM_MAP,
+    });
+    expect(rf24Only.paidTotal).toBe(5); // 4 occ + 1 du
+    expect(rf24Only.compTotal).toBe(1);
+    expect(rf24Only.compByType.sanghyang_deluxe).toBe(1);
   });
 
-  it("menghitung standar 23 Guest Amenities (21 lembar 2021 + Air Mineral & Gula Sachet 2026), konversi pack Nescafe x60 & Gula x250, dispenser 20L, barang luar standar, dan 2 Par Linen", () => {
+  it("mengklasifikasikan lokasi mutasi keluar HK ke tipe kamar, lokasi umum Room, atau non-kamar secara deterministik", () => {
+    expect(classifyHkMovementLocation("SRD")).toEqual({ roomShares: { sanghyang_deluxe: 1 }, genericShare: 0, otherShare: 0 });
+    expect(classifyHkMovementLocation("Room SRD")).toEqual({ roomShares: { sanghyang_deluxe: 1 }, genericShare: 0, otherShare: 0 });
+    expect(classifyHkMovementLocation("Room & SRD")).toEqual({ roomShares: { sanghyang_deluxe: 1 }, genericShare: 0, otherShare: 0 });
+    expect(classifyHkMovementLocation("SRD & BC")).toEqual({
+      roomShares: { sanghyang_deluxe: 0.5, baduy_condo: 0.5 },
+      genericShare: 0,
+      otherShare: 0,
+    });
+    expect(classifyHkMovementLocation("Krakatau Suite")).toEqual({ roomShares: { krakatau_suite: 1 }, genericShare: 0, otherShare: 0 });
+    expect(classifyHkMovementLocation("Krakata")).toEqual({ roomShares: { krakatau: 1 }, genericShare: 0, otherShare: 0 });
+    expect(classifyHkMovementLocation("Baduy Suite")).toEqual({ roomShares: { baduy_suite: 1 }, genericShare: 0, otherShare: 0 });
+    expect(classifyHkMovementLocation("Room 505")).toEqual({ roomShares: { baduy_suite: 1 }, genericShare: 0, otherShare: 0 });
+    expect(classifyHkMovementLocation("Room")).toEqual({ roomShares: {}, genericShare: 1, otherShare: 0 });
+    expect(classifyHkMovementLocation(null)).toEqual({ roomShares: {}, genericShare: 1, otherShare: 0 });
+    expect(classifyHkMovementLocation("Laundry")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Public Area")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+    expect(classifyHkMovementLocation("Meeting Room")).toEqual({ roomShares: {}, genericShare: 0, otherShare: 1 });
+  });
+
+  it("menganggap pemakaian keluar lebih sedikit atau 0 sebagai Wajar (tidak memicu alarm), dan hanya menandai Melebihi Batas bila OUT > batas maksimal VHP", () => {
     expect(STANDARD_GUEST_AMENITIES_2021).toHaveLength(23);
 
     const day = buildHkVhpRoomDayFromArchive({
@@ -102,104 +159,133 @@ describe("hk-room-setup-compare (HK vs VHP Room Revenue Breakdown sesuai Standar
       makeHkItem("3304051", "Dental Kit", "pcs", 446),
       makeHkItem("3304007", "Guest Sleeper/Sandal Tamu", "Pair", 228),
       makeHkItem("1107724", "Nescafe Classic Sac 1,5Gr @60sac /pack", "Pack", 2),
-      makeHkItem("1107005", "Gula Sachet @250sac /pack", "Pack", 2.5),
-      makeHkItem("3304138", "Bath Gel 20 Liter", "Jrg", 1),
       makeHkItem("2200003", "Air Mineral 600 Ml", "Btl", 86),
-      makeHkItem("3302011", "Bayfresh Can 600Ml", "Can", 10),
-      makeHkItem("3316001", "Bath Towel", "Pcs", 324),
-      makeHkItem("3316012", "Bath Mat", "Pcs", 210),
+      makeHkItem("3304004", "Shower Cap", "Pcs", 400),
+      makeHkItem("3304138", "Bath Gel 20 Liter", "Jrg", 1),
     ];
 
-    // Pada basis paid_nights (+ comp):
-    // SRD = 3 + 1 = 4 kamar, SS = 1 kamar, BC = 1 kamar
-    // Dental Kit standar = 4*2 + 1*2 + 1*4 = 14 pcs
-    // Air Mineral 600 Ml standar = 4*2 + 1*2 + 1*4 = 14 btl
-    // Gula Sachet standar = 4*2 + 1*2 + 1*4 = 14 sachet
-    // Slippers standar = 14 pair
-    // Coffee instant standar = 4*1 + 1*1 + 1*2 = 7 sachet
-    const movements: HkMovementRow[] = [
-      { id: "1", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 14, location: "SRD", movement_kind: "out_usage" },
-      { id: "2", period_month: "2026-12-01", item_code: "3304007", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 20, location: "SRD", movement_kind: "out_usage" },
-      { id: "3", period_month: "2026-12-01", item_code: "1107724", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 1, location: "Room", movement_kind: "out_usage" },
-      { id: "4", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 14, location: "SRD", movement_kind: "out_usage" },
-      { id: "6", period_month: "2026-12-01", item_code: "1107005", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 0.06, location: "Room", movement_kind: "out_usage" },
-      { id: "7", period_month: "2026-12-01", item_code: "3302011", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 2, location: "SRD", movement_kind: "out_usage" },
+    // Basis paid_nights: SRD=3, SS=1, BC=1 -> 5 malam terjual dari 48 siap jual (10,42%)
+    // Batas maks 4/4/2/2/4/4 = 3*2 + 1*2 + 1*4 = 12; Batas maks 2/2/1/1/2/2 = 6
+    const lowUsageMovements: HkMovementRow[] = [
+      { id: "1", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 4, location: "SRD", movement_kind: "out_usage" }, // 4 <= 12 -> Wajar!
+      { id: "2", period_month: "2026-12-01", item_code: "3304007", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 12, location: "Room", movement_kind: "out_usage" }, // 12 <= 12 -> Wajar!
+      { id: "3", period_month: "2026-12-01", item_code: "1107724", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 0.05, location: "Room", movement_kind: "out_usage" }, // 3 <= 6 -> Wajar!
+      // Shower Cap & Air Mineral OUT = 0 -> tetap Wajar (tamu tidak wajib pakai semua amenities)
+      // Mutasi tanggal 18/12 (belum ada arsip VHP) wajib dikecualikan agar tidak memicu alarm palsu
+      { id: "uncovered", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-18", day: 18, qty_in: 0, qty_out: 100, location: "SRD", movement_kind: "out_usage" },
       // Transfer out tidak boleh dihitung sebagai pemakaian kamar
-      { id: "5", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 50, location: null, movement_kind: "transfer_out" },
+      { id: "tr", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 50, location: null, movement_kind: "transfer_out" },
     ];
 
-    const res = compareHkOutAgainstVhpRooms({
+    const calm = compareHkOutAgainstVhpRooms({
+      days: [day],
+      items,
+      movements: lowUsageMovements,
+      dateFrom: "2026-12-17",
+      dateTo: "2026-12-18",
+      basis: "paid_nights",
+    });
+
+    expect(calm.summary.latestAvailableNonOooTotal).toBe(48);
+    expect(calm.summary.latestOooTotal).toBe(13);
+    expect(calm.summary.occupancyNonOooPct).toBe(10.42);
+    expect(calm.excludedUncoveredOutMovements).toBe(1);
+    expect(calm.verdict).toBe("wajar");
+    expect(calm.overLimitCount).toBe(0);
+    expect(calm.rows).toHaveLength(5); // 5 item terukur di stok HK (Bath Gel 20L masuk bulkOrDispenserNames)
+    expect(calm.rows.every((r) => r.status === "wajar")).toBe(true);
+    expect(calm.bulkOrDispenserNames).toEqual(["Bath Gel"]);
+
+    // Tambahkan pemakaian berlebih: Air Mineral keluar 15 Btl > batas maks 12 Btl -> wajib Melebihi Batas & muncul paling atas!
+    const overRes = compareHkOutAgainstVhpRooms({
+      days: [day],
+      items,
+      movements: [
+        ...lowUsageMovements,
+        { id: "over", period_month: "2026-12-01", item_code: "2200003", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 15, location: "SRD", movement_kind: "out_usage" },
+      ],
+      dateFrom: "2026-12-17",
+      dateTo: "2026-12-18",
+      basis: "paid_nights",
+    });
+
+    expect(overRes.verdict).toBe("melebihi_batas");
+    expect(overRes.overLimitCount).toBe(1);
+    expect(overRes.rows[0].rule.id).toBe("air_mineral_600ml");
+    expect(overRes.rows[0].status).toBe("melebihi_batas");
+    expect(overRes.rows[0].actualComparableQty).toBe(15);
+    expect(overRes.rows[0].maxAllowedQty).toBe(12);
+  });
+
+  it("menyaring item & menerapkan jatah per kamar otomatis ketika tipe kamar tertentu dipilih (klik kartu tipe kamar)", () => {
+    const day = buildHkVhpRoomDayFromArchive({
+      date: "2026-12-17",
+      rf24Lines: SAMPLE_RF24,
+      rf25Lines: SAMPLE_RF25,
+      roomTypeByRoomNo: ROOM_MAP,
+    });
+
+    const items: HkItemRow[] = [
+      makeHkItem("3304051", "Dental Kit", "pcs", 446),
+      makeHkItem("3304113", "Tissue Bathroom LIVI", "Roll", 160),
+      makeHkItem("3999026", "Sewing Kits", "Pack", 80), // khusus Suite (0 di SRD & BC)
+      makeHkItem("3302156", "Sunlight 100ml", "Pcs", 50), // khusus unit berpantry (0 di SRD & SS, 1 di BC)
+    ];
+
+    // SRD = 3 malam terjual -> jatah Dental Kit = 2/kamar (maks 6), Tissue Roll = 1/kamar (maks 3), Sewing/Sunlight = 0 (tidak tampil)
+    // BC = 1 malam terjual -> jatah Dental Kit = 4/kamar (maks 4), Sunlight = 1/kamar (maks 1), Sewing = 0 (tidak tampil)
+    const movements: HkMovementRow[] = [
+      { id: "m1", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 8, location: "SRD", movement_kind: "out_usage" }, // 8 > 6 (Melebihi Batas di SRD!)
+      { id: "m2", period_month: "2026-12-01", item_code: "3304113", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 2, location: "SRD & BC", movement_kind: "out_usage" }, // 1 ke SRD, 1 ke BC
+      { id: "m3", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 10, location: "Room", movement_kind: "out_usage" }, // lokasi umum Room -> tidak boleh memicu false alarm di BC!
+    ];
+
+    const srd = compareHkOutAgainstVhpRooms({
       days: [day],
       items,
       movements,
       dateFrom: "2026-12-17",
       dateTo: "2026-12-17",
       basis: "paid_nights",
+      roomType: "sanghyang_deluxe",
     });
 
-    const byId = new Map(res.amenities.map((a) => [a.rule.id, a]));
-    expect(byId.get("dental_kit")?.expectedQty).toBe(14);
-    expect(byId.get("dental_kit")?.actualComparableQty).toBe(14);
-    expect(byId.get("dental_kit")?.status).toBe("sesuai");
+    expect(srd.selectedRoomType).toBe("sanghyang_deluxe");
+    expect(srd.selectedBasisRooms).toBe(3);
+    expect(srd.hasGenericRoomMovements).toBe(true);
+    // Sewing kit & Sunlight tidak masuk setup SRD (perRoom = 0 dan OUT SRD = 0)
+    expect(srd.rows.map((r) => r.rule.id)).toEqual(["dental_kit", "tissue_roll"]);
+    expect(srd.rows[0].perRoomQty).toBe(2);
+    expect(srd.rows[0].maxAllowedQty).toBe(6);
+    expect(srd.rows[0].actualComparableQty).toBe(8);
+    expect(srd.rows[0].status).toBe("melebihi_batas");
+    expect(srd.rows[1].perRoomQty).toBe(1);
+    expect(srd.rows[1].maxAllowedQty).toBe(3);
+    expect(srd.rows[1].actualComparableQty).toBe(1);
+    expect(srd.rows[1].status).toBe("wajar");
+    expect(srd.verdict).toBe("melebihi_batas");
 
-    // Air Mineral 600 Ml masuk tabel utama Guest Amenities dengan patokan empiris 2026 (4/4/2/2/4/4) & tanpa Min-Max 2021 buatan
-    expect(byId.get("air_mineral_600ml")?.expectedQty).toBe(14);
-    expect(byId.get("air_mineral_600ml")?.actualComparableQty).toBe(14);
-    expect(byId.get("air_mineral_600ml")?.status).toBe("sesuai");
-    expect(byId.get("air_mineral_600ml")?.stockParStatus).toBe("tanpa_patokan");
-
-    // Gula Sachet 0,06 Pack x 250 = 15 sachet vs standar 14 sachet (107,14% -> sesuai)
-    expect(byId.get("gula_sachet")?.expectedQty).toBe(14);
-    expect(byId.get("gula_sachet")?.actualComparableQty).toBe(15);
-    expect(byId.get("gula_sachet")?.status).toBe("sesuai");
-    expect(byId.get("gula_sachet")?.stockAkhirComparable).toBe(625);
-    expect(byId.get("gula_sachet")?.stockParStatus).toBe("tanpa_patokan");
-
-    expect(byId.get("slippers")?.expectedQty).toBe(14);
-    expect(byId.get("slippers")?.actualComparableQty).toBe(20);
-    expect(byId.get("slippers")?.status).toBe("di_atas_standar");
-
-    // Nescafe 1 Pack x 60 = 60 sachet vs standar 7 sachet
-    expect(byId.get("coffee_instant")?.expectedQty).toBe(7);
-    expect(byId.get("coffee_instant")?.actualRawQty).toBe(1);
-    expect(byId.get("coffee_instant")?.actualComparableQty).toBe(60);
-    expect(byId.get("coffee_instant")?.status).toBe("di_atas_standar");
-
-    // Bath Gel dispenser 20L -> beda_satuan (bukan angka konversi karangan)
-    expect(byId.get("bath_gel")?.status).toBe("beda_satuan");
-    expect(byId.get("bath_gel")?.actualComparableQty).toBeNull();
-
-    // Bar Soap tidak ada di stok HK -> belum_di_stok_hk
-    expect(byId.get("bar_soap")?.status).toBe("belum_di_stok_hk");
-
-    // Bayfresh (di luar 23 Guest Amenities) muncul di extraRoomItems, sedangkan Air Mineral & Gula tidak dobel di sini
-    expect(res.extraRoomItems).toEqual([
-      { itemCode: "3302011", itemName: "Bayfresh Can 600Ml", unit: "Can", qtyOut: 2, locations: ["SRD"] },
-    ]);
-
-    // 2 Par Stock Linen: Bath Towel 324 vs 400 (kurang -76), Bath Mat 210 vs 200 (ok)
-    const towel = res.linenParChecks.find((l) => l.rule.id === "bath_towel");
-    const mat = res.linenParChecks.find((l) => l.rule.id === "bath_mat");
-    expect(towel?.actualStockAkhir).toBe(324);
-    expect(towel?.deltaFrom2Par).toBe(-76);
-    expect(towel?.ok).toBe(false);
-    expect(mat?.actualStockAkhir).toBe(210);
-    expect(mat?.ok).toBe(true);
-
-    // Basis check_in_only mengecualikan stay-over (117 SRD) dan comp -> SRD=2, SS=1, BC=1 -> Dental Kit standar = 2*2 + 1*2 + 1*4 = 10
-    const checkInOnly = compareHkOutAgainstVhpRooms({
+    // Klik Baduy Condo: 1 malam terjual, Sunlight tampil (1/kamar), Dental Kit 4/kamar, lokasi umum Room (10) tidak memicu alarm palsu di BC
+    const bc = compareHkOutAgainstVhpRooms({
       days: [day],
       items,
       movements,
       dateFrom: "2026-12-17",
       dateTo: "2026-12-17",
-      basis: "check_in_only",
+      basis: "paid_nights",
+      roomType: "baduy_condo",
     });
-    expect(checkInOnly.amenities.find((a) => a.rule.id === "dental_kit")?.expectedQty).toBe(10);
+    expect(bc.selectedBasisRooms).toBe(1);
+    expect(bc.rows.map((r) => r.rule.id)).toContain("sunlight_sachet");
+    expect(bc.rows.map((r) => r.rule.id)).not.toContain("sewing_kit");
+    expect(bc.rows.find((r) => r.rule.id === "dental_kit")?.perRoomQty).toBe(4);
+    expect(bc.rows.find((r) => r.rule.id === "dental_kit")?.actualComparableQty).toBe(0);
+    expect(bc.rows.find((r) => r.rule.id === "tissue_roll")?.actualComparableQty).toBe(1);
+    expect(bc.verdict).toBe("wajar");
   });
 
-  it("menangani periode tanpa arsip VHP tanpa angka 0 palsu atau false positive Di Atas Standar (Zero Mock Data)", () => {
-    const res = compareHkOutAgainstVhpRooms({
+  it("menangani periode tanpa arsip VHP (belum_ada_data) dan 0 kamar terjual tanpa false positive (Zero Mock Data)", () => {
+    const emptyRes = compareHkOutAgainstVhpRooms({
       days: [],
       items: [makeHkItem("3304051", "Dental Kit", "pcs", 100)],
       movements: [
@@ -209,65 +295,51 @@ describe("hk-room-setup-compare (HK vs VHP Room Revenue Breakdown sesuai Standar
       dateTo: "2026-10-15",
       basis: "paid_nights",
     });
-    expect(res.archiveDaysCount).toBe(0);
-    expect(res.summary.paidRooms).toBe(0);
-    const dental = res.amenities.find((a) => a.rule.id === "dental_kit");
-    expect(dental?.expectedQty).toBeNull();
-    expect(dental?.actualComparableQty).toBe(20);
-    expect(dental?.deltaQty).toBeNull();
-    expect(dental?.status).toBe("belum_ada_vhp");
-    expect(res.counts.diAtasStandar).toBe(0);
-    expect(res.counts.belumAdaVhp).toBe(1);
-  });
+    expect(emptyRes.archiveDaysCount).toBe(0);
+    expect(emptyRes.verdict).toBe("belum_ada_data");
+    expect(emptyRes.summary.latestAvailableNonOooTotal).toBeNull();
+    expect(emptyRes.summary.occupancyNonOooPct).toBeNull();
 
-  it("memisahkan OUT non-kamar (PA/Spa) dari extraRoomItems, menjaga satuan campuran Bath Gel, melaporkan unmappedHouseUseRooms, dan memeriksa Min-Max stok", () => {
-    const dayWithUnmappedHu = buildHkVhpRoomDayFromArchive({
+    const zeroRoomDay = buildHkVhpRoomDayFromArchive({
       date: "2026-12-17",
-      rf24Lines: SAMPLE_RF24,
-      rf25Lines: [
-        ...SAMPLE_RF25.slice(0, -1),
-        "ARY GUNA,  MR.           SANGHYANG INDAH SPA RESO 520   2 30/11/26 31/12/26 INA HOUSE USE           0.00          0 Rp          0        0",
-        "##end-of-file",
+      rf24Lines: [
+        "83,59",
+        "##header",
+        "ROOM RECAPITULATION - 17/12/26",
+        "##end-header",
+        "R O O M           SALEABLE  OCCUPIED   DAYUSE    COMPL     C.B    VACANT  O-O-0",
+        "BADUY SUITE              5                                             3      8",
+        "SANGHYANG DELUXE        22                                            22       ",
+        "-----------------------------------------------------------------------------------",
+        "T O T A L               27         0        0        0                25      8",
       ],
+      rf25Lines: ["135,56", "##header", "##end-header", "##end-of-file"],
       roomTypeByRoomNo: ROOM_MAP,
     });
-    const items: HkItemRow[] = [
-      makeHkItem("3304051", "Dental Kit", "pcs", 446), // < min 1000
-      makeHkItem("3304004", "Shower Cap", "Pcs", 600), // 500..1500 -> cukup
-      makeHkItem("3304138", "Bath Gel 20 Liter", "Jrg", 2),
-      makeHkItem("3302092", "Body Wash (Bath Gel)", "Gln", 3),
-      makeHkItem("3302011", "Bayfresh Can 600Ml", "Can", 10),
-    ];
-    const movements: HkMovementRow[] = [
-      { id: "bg1", period_month: "2026-12-01", item_code: "3304138", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 1, location: "Room", movement_kind: "out_usage" },
-      { id: "bg2", period_month: "2026-12-01", item_code: "3302092", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 2, location: "Room", movement_kind: "out_usage" },
-      { id: "bf1", period_month: "2026-12-01", item_code: "3302011", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 3, location: "SRD", movement_kind: "out_usage" },
-      { id: "bf2", period_month: "2026-12-01", item_code: "3302011", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 2, location: "PA", movement_kind: "out_usage" },
-    ];
-    const res = compareHkOutAgainstVhpRooms({
-      days: [dayWithUnmappedHu],
-      items,
-      movements,
+    expect(zeroRoomDay.availableByType.baduy_suite).toBe(0);
+    expect(zeroRoomDay.availableByType.sanghyang_deluxe).toBe(22);
+
+    const zeroOk = compareHkOutAgainstVhpRooms({
+      days: [zeroRoomDay],
+      items: [makeHkItem("3304051", "Dental Kit", "pcs", 100)],
+      movements: [],
       dateFrom: "2026-12-17",
       dateTo: "2026-12-17",
-      basis: "include_house_use",
+      basis: "paid_nights",
     });
+    expect(zeroOk.verdict).toBe("wajar");
 
-    // PA tidak boleh masuk qtyOut maupun locations di extraRoomItems
-    expect(res.extraRoomItems).toEqual([
-      { itemCode: "3302011", itemName: "Bayfresh Can 600Ml", unit: "Can", qtyOut: 3, locations: ["SRD"] },
-    ]);
-    // Kamar mess House Use 520 tercatat jelas di summary.unmappedHouseUseRooms
-    expect(res.summary.houseUseRooms).toBe(2);
-    expect(res.summary.unmappedHouseUseRooms).toBe(1);
-    // Multi-satuan Bath Gel mempertahankan rincian Jrg & Gln secara terpisah
-    const bathGel = res.amenities.find((a) => a.rule.id === "bath_gel");
-    expect(bathGel?.actualRawParts).toEqual([
-      { itemCode: "3304138", unit: "Jrg", qty: 1 },
-      { itemCode: "3302092", unit: "Gln", qty: 2 },
-    ]);
-    // Patokan Min-Max stok dari kolom hijau Gambar 4
-    expect(res.amenities.find((a) => a.rule.id === "dental_kit")?.stockParStatus).toBe("di_bawah_min");
-    expect(res.amenities.find((a) => a.rule.id === "shower_cap")?.stockParStatus).toBe("cukup");
+    const zeroLeak = compareHkOutAgainstVhpRooms({
+      days: [zeroRoomDay],
+      items: [makeHkItem("3304051", "Dental Kit", "pcs", 100)],
+      movements: [
+        { id: "leak", period_month: "2026-12-01", item_code: "3304051", movement_date: "2026-12-17", day: 17, qty_in: 0, qty_out: 10, location: "SRD", movement_kind: "out_usage" },
+      ],
+      dateFrom: "2026-12-17",
+      dateTo: "2026-12-17",
+      basis: "paid_nights",
+    });
+    expect(zeroLeak.verdict).toBe("melebihi_batas");
+    expect(zeroLeak.overLimitCount).toBe(1);
   });
 });

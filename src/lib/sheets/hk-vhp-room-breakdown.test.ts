@@ -51,9 +51,10 @@ describe("getHkVhpRoomBreakdownForMonth", () => {
             "ROOM RECAPITULATION - 17/12/26",
             "##end-header",
             "R O O M           SALEABLE  OCCUPIED   DAYUSE    COMPL     C.B    VACANT  O-O-0",
-            "SANGHYANG DELUXE        22         1        0        1                20       ",
+            "SANGHYANG DELUXE        22         1        0        1                18      2",
+            "BADUY SUITE              5         0        0        0                 5       ",
             "-----------------------------------------------------------------------------------",
-            "T O T A L               61         1        0        1                59       ",
+            "T O T A L               27         1        0        1                23      2",
           ],
           rf25: [
             "135,56",
@@ -73,6 +74,11 @@ describe("getHkVhpRoomBreakdownForMonth", () => {
     expect(res.days[0].date).toBe("2026-12-17");
     expect(res.days[0].paidByType.sanghyang_deluxe).toBe(1);
     expect(res.days[0].compByType.sanghyang_deluxe).toBe(1);
+    expect(res.days[0].availableByType.sanghyang_deluxe).toBe(20);
+    expect(res.days[0].oooByType.sanghyang_deluxe).toBe(2);
+    expect(res.days[0].availableByType.baduy_suite).toBe(5);
+    expect(res.days[0].availableTotal).toBe(25);
+    expect(res.days[0].oooTotal).toBe(2);
     expect(res.days[0].roomRevenueLocal).toBe(450_000);
     expect(JSON.stringify(res)).not.toContain("RAHMAT");
     expect(JSON.stringify(res)).not.toContain("79900");
