@@ -163,10 +163,11 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     expect(await railFor("fadil", "staff")).toEqual(["/", "/laporan-resort", "/marketing", "/pengaturan"]);
     expect(await railFor("gita", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
     expect(await railFor("farhan", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
-    // awi dan trian tidak membuka Pengaturan admin walau role-nya admin di database.
-    for (const username of ["awi", "trian"]) {
+    // awi, trian, dan hera melihat ikon Pantauan Harian di menu kiri tepat di bawah Dashboard, tanpa Pengaturan admin.
+    for (const username of ["awi", "trian", "hera"]) {
       expect(await railFor(username, "admin"), username).toEqual([
         "/",
+        "/pantauan-harian",
         "/data-sheets",
         "/engineering/baru",
         "/engineering/mr/baru",
@@ -176,7 +177,16 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       ]);
     }
     for (const username of ["farras", "demon"]) {
-      expect(await railFor(username, "admin"), username).toContain("/pengaturan");
+      expect(await railFor(username, "admin"), username).toEqual([
+        "/",
+        "/pantauan-harian",
+        "/data-sheets",
+        "/engineering/baru",
+        "/engineering/mr/baru",
+        "/laporan-resort",
+        "/marketing",
+        "/pengaturan",
+      ]);
     }
     expect(await railFor("staf_baru", "staff")).toContain("/pengaturan");
   });

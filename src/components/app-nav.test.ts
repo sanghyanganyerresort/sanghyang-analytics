@@ -172,6 +172,28 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
     ]);
   });
 
+  it("shows Pantauan Harian right under Dashboard when both canViewDashboard and showDailyMonitorNav are true (demon, farras, trian, awi, hera)", () => {
+    expect(
+      nav({
+        isAdmin: true,
+        showKnowledgeGraph: false,
+        canRequestWo: true,
+        canOpenDailyInventory: true,
+        canViewDashboard: true,
+        showDailyMonitorNav: true,
+      }),
+    ).toEqual([
+      "Dashboard:/",
+      "Pantauan Harian:/pantauan-harian",
+      "Daily Inventory:/data-sheets",
+      "Buat WO:/engineering/baru",
+      "Buat MR:/engineering/mr/baru",
+      "Laporan Resort:/laporan-resort",
+      "Marketing:/marketing",
+      "Pengaturan:/pengaturan",
+    ]);
+  });
+
   it("shows Pantauan Harian at top when showDailyMonitorNav is true and hides Dashboard when canViewDashboard is false (GM)", () => {
     expect(
       nav({

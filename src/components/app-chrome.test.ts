@@ -82,6 +82,29 @@ describe("IconRail Knowledge Graph item", () => {
     expect(links.map((l) => l.label)).toEqual(["Dashboard", "Pengaturan"]);
   });
 
+  it("shows Pantauan Harian right below Dashboard when both Dashboard and daily monitor nav are active (demon, farras, trian, awi, hera)", () => {
+    route.pathname = "/pantauan-harian";
+    const links = railLinks({
+      isAdmin: true,
+      showKnowledgeGraph: false,
+      canRequestWo: true,
+      canOpenDailyInventory: true,
+      canViewDashboard: true,
+      showDailyMonitorNav: true,
+    });
+    expect(links.map((l) => l.href)).toEqual([
+      "/",
+      "/pantauan-harian",
+      "/data-sheets",
+      "/engineering/baru",
+      "/engineering/mr/baru",
+      "/laporan-resort",
+      "/marketing",
+      "/pengaturan",
+    ]);
+    expect(links.filter((l) => l.current).map((l) => l.label)).toEqual(["Pantauan Harian"]);
+  });
+
   it("shows Pantauan Harian and hides Dashboard in IconRail when GM daily monitor is active", () => {
     const links = railLinks({
       isAdmin: false,

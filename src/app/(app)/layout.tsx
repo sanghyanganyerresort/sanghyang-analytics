@@ -14,7 +14,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // Sakelar cookie Knowledge Graph hanya berlaku untuk akun admin agar tidak terbawa ke akun lain di perangkat bersama.
   const showKnowledgeGraph =
     isAdmin && !dataSheetsOnly && !dashboardOnly && knowledgeGraphNavShown(jar.get(KNOWLEDGE_GRAPH_NAV_COOKIE)?.value);
-  const showDailyMonitorNav = caps.canViewDailyMonitor && caps.isReadOnly && !dashboardOnly;
+  // Ikon Pantauan Harian tampil di menu kiri bagi GM, demon, farras, trian, awi, dan hera (seluruh pemegang canViewDailyMonitor non-Direksi).
+  const showDailyMonitorNav = caps.canViewDailyMonitor && !dashboardOnly;
   return (
     <div className="skeuo-backdrop min-h-screen w-full p-2 sm:p-3 md:p-5">
       <div className="skeuo-canvas flex min-h-[calc(100vh-2.5rem)] flex-col gap-4 p-3 md:flex-row md:gap-6 md:p-5">

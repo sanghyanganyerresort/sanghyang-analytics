@@ -33,9 +33,9 @@ export type NavItem = {
 export const KNOWLEDGE_GRAPH_HREF = "/knowledge-graph";
 
 const NAV_ITEMS: readonly NavItem[] = [
-  // Pantauan Harian GM: halaman kerja pagi khusus GM untuk cek & tindak lanjut lintas departemen (pemilik, 16 Des 2026).
-  { href: PANTAUAN_HARIAN_PATH, label: "Pantauan Harian", shortLabel: "Pantauan", icon: ClipboardCheck, dailyMonitor: true },
   { href: "/", label: "Dashboard", shortLabel: "Dasbor", icon: LayoutDashboard },
+  // Pantauan Harian: tampil di posisi teratas untuk GM (Dashboard tersembunyi) dan tepat di bawah Dashboard untuk demon, farras, trian, awi, hera (pemilik, 18 Des 2026).
+  { href: PANTAUAN_HARIAN_PATH, label: "Pantauan Harian", shortLabel: "Pantauan", icon: ClipboardCheck, dailyMonitor: true },
   // WO and RAB sit in this page's Engineering tab rather than a rail item of their own (owner, 7 Dec 2026).
   { href: "/data-sheets", label: "Daily Inventory", shortLabel: "Stok", icon: FileSpreadsheet },
   // Every account except read-only ones may request a WO from the left menu (owner, 10 Dec 2026).
@@ -57,7 +57,7 @@ export const knowledgeGraphNavShown = (value: string | undefined): boolean => va
 
 /**
  * "Buat WO" dan "Buat MR" disembunyikan kecuali akun boleh mengajukan permintaan (fail-closed untuk akun baca-saja).
- * "Pantauan Harian" muncul di posisi teratas untuk GM (`showDailyMonitorNav`).
+ * "Pantauan Harian" muncul bagi GM (posisi teratas) serta demon, farras, trian, awi, dan hera (`showDailyMonitorNav`).
  * Pengaturan tampil di semua akun: admin membuka penuh, akun lain hanya ubah sandi sendiri.
  */
 export function visibleNavItems({
