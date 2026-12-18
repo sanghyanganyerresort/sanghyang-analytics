@@ -13,6 +13,7 @@ import {
 import { todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import { isWebStockStore, type StagedVhpTransferRow, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import type { HkVhpRoomDay } from "@/lib/sheets/hk-room-setup-compare";
 import type {
   DmlLineRow,
   DmlSheetSummary,
@@ -131,6 +132,7 @@ export function SheetsDashboardTabs({
   hkActiveMonth = null,
   hkWebMeta,
   hkAuditLogs,
+  hkVhpRoomDays = [],
   hkParts,
   todayIso,
   stores = [],
@@ -177,6 +179,8 @@ export function SheetsDashboardTabs({
   hkActiveMonth?: string | null;
   hkWebMeta?: StoreWebMeta;
   hkAuditLogs?: SheetAuditLogsResult;
+  /** Arsip harian VHP Room Revenue Breakdown (rf=25 & rf=24) khusus Ringkasan Housekeeping (HK). */
+  hkVhpRoomDays?: HkVhpRoomDay[];
   /** HK split by kind of item like the owner's PDF (Material, Engineering, Food, Beverage); absent when HK holds one kind. */
   hkParts?: StorePart[];
   todayIso?: string;
@@ -709,6 +713,7 @@ export function SheetsDashboardTabs({
           enableWebInput
           webMeta={hkWebMeta}
           auditLogs={hkAuditLogs}
+          vhpRoomDays={hkVhpRoomDays}
           todayIso={todayIso}
           canEdit={canEdit}
           readOnly={readOnly}

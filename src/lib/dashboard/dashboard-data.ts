@@ -180,7 +180,7 @@ export async function getUnifiedDashboardData(params: {
   const noFilter = !params.mode && !params.meetingId && !params.startDate && !params.endDate;
   const thisMonth = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7);
 
-  // Dashboard eksekutif GM/Direksi hanya memakai data P&L VHP dan status sinkron VHP Cloud:
+  // Dashboard P&L eksekutif Direksi/Owner hanya memakai data P&L VHP dan status sinkron VHP Cloud:
   // jangan membaca Google Sheets (HK/DML/Store) maupun memicu kueri SkeuoDashboard yang tidak dipakai.
   if (me?.propertyId && isExecutivePnlUser(me.username)) {
     const [raw, vhpCloudSync] = await Promise.all([

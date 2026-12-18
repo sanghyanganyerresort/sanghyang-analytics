@@ -595,28 +595,89 @@ interface PieSliceItem {
   divisionId?: ExecutiveDivisionId;
 }
 
-/** Pie chart skeuomorfik P&L interaktif dengan switch Porsi Revenue / Cost dan klik navigasi ke tab rincian. */
+/** Pie chart skeuomorfik P&L interaktif dengan switch Porsi Laba / Rugi, Revenue, dan Cost serta klik navigasi ke tab rincian. */
 export function PnlDivisionPieChart({
   divisions,
   otherIncome = 0,
   undistributedCost = 0,
   unallocatedCogs = 0,
+  nonOperatingCost = 0,
+  netProfit,
   onJump,
-  defaultMode = "revenue",
+  defaultMode = "profit",
 }: {
   divisions: ExecutiveDivisionSummary[];
   otherIncome?: number;
   undistributedCost?: number;
   unallocatedCogs?: number;
+  nonOperatingCost?: number;
+  netProfit?: number;
   onJump?: (tab: ExecTabId, target?: PnlJumpTarget) => void;
-  defaultMode?: "revenue" | "cost";
+  defaultMode?: "profit" | "revenue" | "cost";
 }) {
-  const [mode, setMode] = useState<"revenue" | "cost">(defaultMode);
+  const [mode, setMode] = useState<"profit" | "revenue" | "cost">(defaultMode);
   const [activeKey, setActiveKey] = useState<string>("fnb");
 
-  const slices: PieSliceItem[] = useMemo(() => {
+  const { slices, isAllLoss } = useMemo(() => {
     const colorOf = (id: ExecutiveDivisionId) =>
       id === "room" ? ROOM_COLOR : id === "fnb" ? FNB_COLOR : OTHERS_COLOR;
+
+    if (mode === "profit") {
+      const hasOtherIncome = Math.abs(otherIncome) >= 1;
+      const posSum =
+        divisions.reduce((s, d) => s + Math.max(0, d.profit), 0) +
+        (otherIncome >= 1 ? otherIncome : 0);
+      const allNegativeFallback =
+        posSum <= 0 &&
+        (divisions.some((d) => d.profit < 0) || otherIncome < -0.5);
+      const denom = allNegativeFallback
+        ? divisions.reduce((s, d) => s + (d.profit < 0 ? Math.abs(d.profit) : 0), 0) +
+          (otherIncome < -0.5 ? Math.abs(otherIncome) : 0)
+        : posSum;
+
+      const base: PieSliceItem[] = divisions.map((d) => {
+        const val = allNegativeFallback
+          ? d.profit < 0
+            ? Math.abs(d.profit)
+            : 0
+          : Math.max(0, d.profit);
+        return {
+          key: d.id,
+          name: d.name,
+          color: colorOf(d.id),
+          value: val,
+          sharePct: denom > 0 ? (val / denom) * 100 : 0,
+          revenue: d.revenue,
+          cost: d.totalCost,
+          profit: d.profit,
+          marginPct: d.marginPct,
+          jumpTab: "profit" as const,
+          jumpTarget: d.id,
+          divisionId: d.id,
+        };
+      });
+      if (hasOtherIncome) {
+        const oiVal = allNegativeFallback
+          ? otherIncome < -0.5
+            ? Math.abs(otherIncome)
+            : 0
+          : Math.max(0, otherIncome);
+        base.push({
+          key: "other_income",
+          name: "Other Income",
+          color: OTHER_INCOME_COLOR,
+          value: oiVal,
+          sharePct: denom > 0 ? (oiVal / denom) * 100 : 0,
+          revenue: otherIncome,
+          cost: 0,
+          profit: otherIncome,
+          marginPct: null,
+          jumpTab: "revenue",
+          jumpTarget: "other_income",
+        });
+      }
+      return { slices: base, isAllLoss: allNegativeFallback };
+    }
 
     if (mode === "revenue") {
       const hasOtherIncome = Math.abs(otherIncome) >= 1;
@@ -654,7 +715,7 @@ export function PnlDivisionPieChart({
           jumpTarget: "other_income",
         });
       }
-      return base;
+      return { slices: base, isAllLoss: false };
     }
 
     const oh = Math.max(0, undistributedCost);
@@ -707,8 +768,35 @@ export function PnlDivisionPieChart({
         jumpTarget: "unallocated_cogs",
       });
     }
-    return base;
+    return { slices: base, isAllLoss: false };
   }, [divisions, mode, otherIncome, undistributedCost, unallocatedCogs]);
+
+  const computedNetProfit =
+    netProfit ??
+    round2(
+      divisions.reduce((s, d) => s + d.profit, 0) -
+        Math.max(0, unallocatedCogs) +
+        otherIncome -
+        undistributedCost -
+        nonOperatingCost,
+    );
+  const bridgeParts: string[] = [];
+  if (Math.abs(undistributedCost) >= 1) {
+    bridgeParts.push(`${undistributedCost >= 0 ? "−" : "+"}Overhead ${formatRpShort(Math.abs(undistributedCost))}`);
+  }
+  if (unallocatedCogs >= 1) {
+    bridgeParts.push(`−HPP Umum ${formatRpShort(unallocatedCogs)}`);
+  }
+  if (Math.abs(nonOperatingCost) >= 1) {
+    bridgeParts.push(`${nonOperatingCost >= 0 ? "−" : "+"}Non-Op ${formatRpShort(Math.abs(nonOperatingCost))}`);
+  }
+  const bridgeJumpTarget: PnlJumpTarget =
+    Math.abs(undistributedCost) >= 1
+      ? "undistributed"
+      : unallocatedCogs >= 1
+        ? "unallocated_cogs"
+        : "non_operating";
+  const modeLabel = mode === "profit" ? "Laba / Rugi" : mode === "revenue" ? "Revenue" : "Cost";
 
   const active = slices.find((s) => s.key === activeKey) ?? slices[0];
   const totalValue = slices.reduce((s, it) => s + it.value, 0);
@@ -762,7 +850,21 @@ export function PnlDivisionPieChart({
   return (
     <figure aria-label="Proporsi P&L per divisi dalam grafik pie interaktif">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="skeuo-inset inline-flex gap-1 p-1" role="group" aria-label="Mode pie chart P&L">
+        <div className="skeuo-inset inline-flex flex-wrap gap-1 p-1" role="group" aria-label="Mode pie chart P&L">
+          <button
+            type="button"
+            onClick={() => {
+              setMode("profit");
+              if (activeKey === "undistributed" || activeKey === "unallocated_cogs") setActiveKey("fnb");
+            }}
+            aria-pressed={mode === "profit"}
+            className={cn(
+              "rounded-full px-3 py-1 text-xs font-semibold transition-colors",
+              mode === "profit" ? "skeuo-pill-dark" : "text-navy-700 hover:text-navy-900",
+            )}
+          >
+            Porsi Laba / Rugi
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -849,17 +951,35 @@ export function PnlDivisionPieChart({
       {/* Ringkasan aktif di atas chart */}
       <p className="mt-2.5 text-sm font-semibold text-navy-900 sm:text-base" aria-live="polite">
         {active.divisionId ? (
-          <>
-            {active.name} ({formatPct(active.sharePct)}): Revenue {formatRpShort(active.revenue)} · Cost{" "}
-            <span className="text-turun">{formatRpShort(active.cost)}</span> · Profit{" "}
-            <span className={active.profit >= 0 ? "text-naik" : "text-turun"}>{formatRpShort(active.profit)}</span>
-            {active.marginPct !== null && (
-              <span className="ml-1 text-xs font-medium text-navy-600">(Margin {formatPct(active.marginPct)})</span>
-            )}
-          </>
+          mode === "profit" ? (
+            <>
+              {active.name} (
+              {active.profit < 0
+                ? isAllLoss
+                  ? `${formatPct(active.sharePct)} porsi rugi`
+                  : "Rugi"
+                : `${formatPct(active.sharePct)} porsi profit`}
+              ): Profit{" "}
+              <span className={active.profit >= 0 ? "text-naik" : "text-turun"}>{formatRpShort(active.profit)}</span> ·
+              Revenue {formatRpShort(active.revenue)} · Cost{" "}
+              <span className="text-turun">{formatRpShort(active.cost)}</span>
+              {active.marginPct !== null && (
+                <span className="ml-1 text-xs font-medium text-navy-600">(Margin {formatPct(active.marginPct)})</span>
+              )}
+            </>
+          ) : (
+            <>
+              {active.name} ({formatPct(active.sharePct)}): Revenue {formatRpShort(active.revenue)} · Cost{" "}
+              <span className="text-turun">{formatRpShort(active.cost)}</span> · Profit{" "}
+              <span className={active.profit >= 0 ? "text-naik" : "text-turun"}>{formatRpShort(active.profit)}</span>
+              {active.marginPct !== null && (
+                <span className="ml-1 text-xs font-medium text-navy-600">(Margin {formatPct(active.marginPct)})</span>
+              )}
+            </>
+          )
         ) : active.key === "other_income" ? (
           <>
-            {active.name} ({formatPct(active.sharePct)} dari Operating Revenue):{" "}
+            {active.name} ({formatPct(active.sharePct)} dari {mode === "profit" ? "Kontribusi Profit" : "Operating Revenue"}):{" "}
             <span className={active.revenue >= 0 ? "text-naik" : "text-turun"}>{formatRp(active.revenue)}</span>
           </>
         ) : (
@@ -877,7 +997,7 @@ export function PnlDivisionPieChart({
             viewBox="0 0 240 240"
             className="h-full w-full overflow-visible drop-shadow-[0_6px_12px_rgba(24,38,63,0.14)]"
             role="group"
-            aria-label={`Pie chart ${mode === "revenue" ? "Revenue" : "Cost"} per divisi`}
+            aria-label={`Pie chart ${modeLabel} per divisi`}
           >
             <defs>
               <radialGradient id="pnl-pie-sheen" cx="35%" cy="30%" r="70%">
@@ -896,7 +1016,11 @@ export function PnlDivisionPieChart({
             ) : (
               renderedGeometry.map(({ slice, pathD, lx, ly, popX, popY }) => {
                 const isActive = active.key === slice.key;
-                const actionLabel = `${slice.name}: ${formatPct(slice.sharePct)} (${formatRp(slice.value)}). Klik untuk buka rincian ${slice.jumpTab === "revenue" ? "Revenue" : "Cost"}.`;
+                const jumpLabel = slice.jumpTab === "profit" ? "Profit" : slice.jumpTab === "revenue" ? "Revenue" : "Cost";
+                const sliceDisplayValue = mode === "profit" ? slice.profit : slice.value;
+                const slicePctLabel =
+                  mode === "profit" && isAllLoss ? `${formatPct(slice.sharePct)} rugi` : formatPct(slice.sharePct);
+                const actionLabel = `${slice.name}: ${slicePctLabel} (${formatRp(sliceDisplayValue)}). Klik untuk buka rincian ${jumpLabel}.`;
                 const onKey = (e: React.KeyboardEvent<SVGElement>) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
@@ -966,6 +1090,8 @@ export function PnlDivisionPieChart({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {divisionCards.map((slice) => {
               const isSelected = active.key === slice.key;
+              const isLossInProfitMode = mode === "profit" && slice.profit < 0;
+              const jumpTabLabel = slice.jumpTab === "profit" ? "Profit" : slice.jumpTab === "revenue" ? "Revenue" : "Cost";
               return (
                 <button
                   key={slice.key}
@@ -973,7 +1099,7 @@ export function PnlDivisionPieChart({
                   onMouseEnter={() => setActiveKey(slice.key)}
                   onFocus={() => setActiveKey(slice.key)}
                   onClick={() => handleJump(slice)}
-                  aria-label={`Buka tab ${slice.jumpTab === "revenue" ? "Revenue" : "Cost"} divisi ${slice.name}`}
+                  aria-label={`Buka tab ${jumpTabLabel} divisi ${slice.name}`}
                   className={cn(
                     "cursor-pointer rounded-2xl border p-3 text-left transition-all focus:outline-none focus:ring-2 focus:ring-navy-700",
                     isSelected
@@ -986,23 +1112,50 @@ export function PnlDivisionPieChart({
                       <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: slice.color }} />
                       {slice.name}
                     </span>
-                    <span className="rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold tabular-nums text-navy-800">
-                      {formatPct(slice.sharePct)}
+                    <span
+                      className={cn(
+                        "rounded-full px-2 py-0.5 text-xs font-bold tabular-nums",
+                        isLossInProfitMode ? "bg-red-50 text-turun" : "bg-white/90 text-navy-800",
+                      )}
+                    >
+                      {isLossInProfitMode
+                        ? isAllLoss
+                          ? `${formatPct(slice.sharePct)} rugi`
+                          : "Rugi"
+                        : formatPct(slice.sharePct)}
                     </span>
                   </div>
-                  <p className="mt-2 text-lg font-bold tabular-nums text-navy-900">
-                    {formatRpShort(mode === "revenue" ? slice.revenue : slice.cost)}
+                  <p
+                    className={cn(
+                      "mt-2 text-lg font-bold tabular-nums",
+                      mode === "profit"
+                        ? slice.profit >= 0
+                          ? "text-naik"
+                          : "text-turun"
+                        : "text-navy-900",
+                    )}
+                  >
+                    {formatRpShort(mode === "profit" ? slice.profit : mode === "revenue" ? slice.revenue : slice.cost)}
                   </p>
                   <div className="mt-1 space-y-0.5 text-[11px] tabular-nums text-navy-600">
                     <p>
-                      {mode === "revenue" ? `Cost ${formatRpShort(slice.cost)}` : `Rev ${formatRpShort(slice.revenue)}`}
-                      {" · "}
-                      <span className={slice.profit >= 0 ? "font-semibold text-naik" : "font-semibold text-turun"}>
-                        Profit {formatRpShort(slice.profit)}
-                      </span>
+                      {mode === "profit" ? (
+                        <>
+                          Rev {formatRpShort(slice.revenue)} · Cost{" "}
+                          <span className="font-semibold text-turun">{formatRpShort(slice.cost)}</span>
+                        </>
+                      ) : (
+                        <>
+                          {mode === "revenue" ? `Cost ${formatRpShort(slice.cost)}` : `Rev ${formatRpShort(slice.revenue)}`}
+                          {" · "}
+                          <span className={slice.profit >= 0 ? "font-semibold text-naik" : "font-semibold text-turun"}>
+                            Profit {formatRpShort(slice.profit)}
+                          </span>
+                        </>
+                      )}
                     </p>
                     <p className="inline-flex items-center gap-0.5 font-semibold text-navy-700">
-                      Buka {mode === "revenue" ? "Revenue" : "Cost"} <ChevronRight className="h-3 w-3" />
+                      Buka {jumpTabLabel} <ChevronRight className="h-3 w-3" />
                     </p>
                   </div>
                 </button>
@@ -1050,38 +1203,72 @@ export function PnlDivisionPieChart({
               </button>
             );
           })}
+
+          {mode === "profit" && bridgeParts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onJump?.("cost", bridgeJumpTarget)}
+              aria-label="Lihat pengurang Overhead dan Non-Op menuju Laba / Rugi Bersih"
+              className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 rounded-2xl border border-cream-300/80 bg-cream-100/70 px-3.5 py-2 text-left text-xs transition-colors hover:bg-cream-200/70"
+            >
+              <span className="text-navy-700">
+                Pengurang Resor:{" "}
+                <strong className="tabular-nums text-turun">{bridgeParts.join(" · ")}</strong>
+              </span>
+              <span className={cn("font-bold tabular-nums", computedNetProfit >= 0 ? "text-naik" : "text-turun")}>
+                = Laba/Rugi Bersih {formatRpShort(computedNetProfit)}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Pita proporsi interaktif yang dapat diklik per segmen */}
       <div className="mt-3">
         <div className="flex h-3.5 w-full overflow-hidden rounded-full bg-cream-200">
-          {slices.map((s) => (
-            <button
-              key={s.key}
-              type="button"
-              onMouseEnter={() => setActiveKey(s.key)}
-              onClick={() => handleJump(s)}
-              style={{ width: `${Math.max(0, s.sharePct)}%`, background: s.color }}
-              title={`${s.name}: ${formatPct(s.sharePct)} (${formatRp(s.value)}) · Klik untuk rincian`}
-              aria-label={`Segmen ${s.name}: ${formatPct(s.sharePct)}. Klik untuk rincian.`}
-              className="h-full cursor-pointer transition-opacity hover:opacity-90 focus:outline-none"
-            />
-          ))}
+          {slices.map((s) => {
+            const segShareLabel =
+              mode === "profit" && s.profit < 0
+                ? isAllLoss
+                  ? `${formatPct(s.sharePct)} rugi`
+                  : "Rugi"
+                : formatPct(s.sharePct);
+            const segValue = mode === "profit" ? s.profit : s.value;
+            return (
+              <button
+                key={s.key}
+                type="button"
+                onMouseEnter={() => setActiveKey(s.key)}
+                onClick={() => handleJump(s)}
+                style={{ width: `${Math.max(0, s.sharePct)}%`, background: s.color }}
+                title={`${s.name}: ${segShareLabel} (${formatRp(segValue)}) · Klik untuk rincian`}
+                aria-label={`Segmen ${s.name}: ${segShareLabel}. Klik untuk rincian.`}
+                className="h-full cursor-pointer transition-opacity hover:opacity-90 focus:outline-none"
+              />
+            );
+          })}
         </div>
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-navy-700">
-          {slices.map((s) => (
-            <button
-              key={s.key}
-              type="button"
-              onMouseEnter={() => setActiveKey(s.key)}
-              onClick={() => handleJump(s)}
-              className="inline-flex cursor-pointer items-center gap-1.5 tabular-nums hover:text-navy-950"
-            >
-              <span className="h-2.5 w-2.5 rounded-full" style={{ background: s.color }} />
-              {s.name}: {formatPct(s.sharePct)}
-            </button>
-          ))}
+          {slices.map((s) => {
+            const legendValue =
+              mode === "profit" && s.profit < 0
+                ? isAllLoss
+                  ? `${formatPct(s.sharePct)} rugi`
+                  : "Rugi"
+                : formatPct(s.sharePct);
+            return (
+              <button
+                key={s.key}
+                type="button"
+                onMouseEnter={() => setActiveKey(s.key)}
+                onClick={() => handleJump(s)}
+                className="inline-flex cursor-pointer items-center gap-1.5 tabular-nums hover:text-navy-950"
+              >
+                <span className="h-2.5 w-2.5 rounded-full" style={{ background: s.color }} />
+                {s.name}: {legendValue}
+              </button>
+            );
+          })}
         </div>
       </div>
     </figure>
@@ -1206,26 +1393,32 @@ function PnlOverviewTab({
 
             <button
               type="button"
-              onClick={() => onJump("revenue")}
+              onClick={() => onJump("profit", "net_profit")}
               className="mt-3 block w-full cursor-pointer rounded-xl p-1.5 -mx-1.5 text-left transition-colors hover:bg-cream-200/60 focus:outline-none focus:ring-2 focus:ring-navy-700"
             >
               <p className="text-xs font-semibold uppercase tracking-wide text-navy-600">
-                Total Operating Revenue (GL fs=7)
+                Laba / Rugi Bersih (P&amp;L)
               </p>
-              <p className="mt-0.5 whitespace-nowrap text-4xl font-light tabular-nums tracking-tight text-navy-900">
-                {formatRpShort(totals.operatingRevenue)}
+              <p
+                className={cn(
+                  "mt-0.5 whitespace-nowrap text-4xl font-light tabular-nums tracking-tight",
+                  totals.netProfit >= 0 ? "text-naik" : "text-turun",
+                )}
+              >
+                {formatRpShort(totals.netProfit)}
               </p>
-              <p className="text-xs font-semibold tabular-nums text-navy-700">{formatRp(totals.operatingRevenue)}</p>
-              {Math.abs(totals.otherIncome) >= 1 && (
-                <p className="mt-0.5 text-[11px] tabular-nums text-navy-600">
-                  Dept {formatRp(totals.departmentalRevenue)} + Other Inc {formatRp(totals.otherIncome)}
-                </p>
-              )}
+              <p className="text-xs font-semibold tabular-nums text-navy-700">
+                {formatRp(totals.netProfit)}
+                {totals.netMarginPct !== null ? ` · Margin ${formatPct(totals.netMarginPct)}` : ""}
+              </p>
+              <p className="mt-0.5 text-[11px] tabular-nums text-navy-600">
+                Revenue {formatRpShort(totals.operatingRevenue)} − Total Biaya {formatRpShort(totalAllCost)}
+              </p>
               <div className="mt-2">
-                <DeltaBadge pct={revPct} solid />
+                <DeltaBadge pct={netPct} solid />
                 {versus && previous && (
                   <p className="mt-1 text-xs text-navy-600">
-                    dari {formatRpShort(previous.operatingRevenue)} ({versus})
+                    dari {formatRpShort(previous.netProfit)} ({versus})
                   </p>
                 )}
               </div>
@@ -1288,6 +1481,18 @@ function PnlOverviewTab({
                   </button>
                 </li>
               )}
+              {unallocatedCogs >= 1 && (
+                <li className="border-t border-cream-300">
+                  <button
+                    type="button"
+                    onClick={() => onJump("cost", "unallocated_cogs")}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-2 text-left transition-colors hover:bg-cream-200/60"
+                  >
+                    <span className="text-navy-600">(-) HPP Umum / Lainnya</span>
+                    <span className="font-semibold tabular-nums text-turun">{formatRpShort(unallocatedCogs)}</span>
+                  </button>
+                </li>
+              )}
               <li className="border-t border-cream-300">
                 <button
                   type="button"
@@ -1337,6 +1542,9 @@ function PnlOverviewTab({
             otherIncome={totals.otherIncome}
             undistributedCost={totals.undistributedCost}
             unallocatedCogs={unallocatedCogs}
+            nonOperatingCost={totals.nonOperatingCost}
+            netProfit={totals.netProfit}
+            defaultMode="profit"
             onJump={onJump}
           />
         </div>

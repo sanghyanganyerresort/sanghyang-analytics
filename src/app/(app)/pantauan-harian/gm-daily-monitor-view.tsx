@@ -280,11 +280,11 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
         />
 
         <FocusSummaryCard
-          title="Stok Minus & Selisih VHP"
+          title="Stok Minus & Outgoing VHP"
           icon={Package}
           value={data.departments.totalNegativeItems.toLocaleString("id-ID")}
           valueSuffix="barang minus"
-          detail={`di ${data.departments.affectedDepartmentCount} departemen · ${data.pakTrian.vhpDiffCount} selisih transfer VHP`}
+          detail={`di ${data.departments.affectedDepartmentCount} departemen · ${data.pakTrian.vhpDiffCount} Outgoing belum masuk VHP`}
           tone={
             data.departments.totalNegativeItems > 0 || data.pakTrian.vhpDiffCount > 0 ? "danger" : "ok"
           }
@@ -609,132 +609,62 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
               )}
             </div>
 
-            {/* 1C: Selisih Transfer/Stok VHP + Outgoing tgl 1-8 */}
+            {/* 1C: Outgoing Manual Belum Masuk VHP */}
             <div className="space-y-3 border-t border-cream-200 pt-5">
               <div>
                 <h2 className="text-lg font-bold text-navy-900">
-                  {`Selisih Transfer & Stok VHP (${data.pakTrian.vhpDiffCount})`}
+                  {`Outgoing Manual Belum Masuk VHP (${data.pakTrian.outgoingDiscrepancies.length})`}
                 </h2>
                 <p className="text-sm text-navy-600">
-                  Perbedaan catatan transfer atau stok antara aplikasi Daily Inventory dengan data VHP, termasuk Outgoing manual bulan berjalan yang belum diinput di VHP.
+                  Outgoing manual bulan berjalan di Daily Inventory yang belum diinput atau jumlahnya berbeda di VHP.
                 </p>
               </div>
 
-              {data.pakTrian.vhpDiffCount === 0 ? (
-                <CalmEmpty text="Tidak ada selisih transfer atau stok VHP yang perlu ditindaklanjuti." />
+              {data.pakTrian.outgoingDiscrepancies.length === 0 ? (
+                <CalmEmpty text="Semua Outgoing manual bulan berjalan sudah masuk di VHP." />
               ) : (
-                <div className="space-y-4">
-                  {data.pakTrian.outgoingDiscrepancies.length > 0 && (
-                    <div className="space-y-2">
-                      <h3 className="text-sm font-bold text-navy-800">
-                        {`Outgoing Manual Belum Masuk VHP (${data.pakTrian.outgoingDiscrepancies.length})`}
-                      </h3>
-                      <div className="overflow-x-auto rounded-xl border border-cream-200 bg-white">
-                        <table className="table-compact w-full text-left text-sm">
-                          <thead>
-                            <tr>
-                              <th>Tanggal</th>
-                              <th>Penginput</th>
-                              <th>Dari → Ke</th>
-                              <th>Barang</th>
-                              <th className="text-right">Qty Manual</th>
-                              <th>Keterangan</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {data.pakTrian.outgoingDiscrepancies.slice(0, MAX_DISPLAY_STOCK_DIFF).map((row) => (
-                              <tr key={row.key}>
-                                <td className="whitespace-nowrap tabular-nums">{formatDateID(row.transferDate)}</td>
-                                <td className="whitespace-nowrap font-bold text-navy-900">{row.actorLabel}</td>
-                                <td className="font-semibold text-navy-900">
-                                  {`${row.fromStoreLabel} → ${row.toStoreLabel}`}
-                                </td>
-                                <td>
-                                  <span className="font-semibold text-navy-900">{row.itemName}</span>
-                                  <span className="ml-1.5 text-xs tabular-nums text-navy-500">{row.itemCode}</span>
-                                </td>
-                                <td className="text-right tabular-nums">
-                                  {`${fmtNum(row.manualQty)}${row.unit ? ` ${row.unit}` : ""}`}
-                                </td>
-                                <td className="text-xs font-semibold text-amber-900">
-                                  {row.kind === "qty_mismatch"
-                                    ? `${row.kindLabel} (VHP ${fmtNum(row.vhpQty)}${row.unit ? ` ${row.unit}` : ""})`
-                                    : row.kindLabel}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-
-                  {data.pakTrian.vhpStockDifferences.length > 0 && (
-                    <div className="space-y-2">
-                      <h3 className="text-sm font-bold text-navy-800">
-                        {`Selisih Audit Stok & Transfer (${data.pakTrian.vhpStockDifferences.length})`}
-                      </h3>
-                      <div className="overflow-x-auto rounded-xl border border-cream-200 bg-white">
-                        <table className="table-compact w-full text-left text-sm">
-                          <thead>
-                            <tr>
-                              <th>Departemen</th>
-                              <th>Barang</th>
-                              <th>Jenis Selisih</th>
-                              <th className="text-right">Aplikasi</th>
-                              <th className="text-right">VHP</th>
-                              <th className="text-right">Selisih</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {data.pakTrian.vhpStockDifferences.slice(0, MAX_DISPLAY_STOCK_DIFF).map((row) => (
-                              <tr key={row.id}>
-                                <td className="font-semibold text-navy-900">
-                                  <Link
-                                    href={`/data-sheets?tab=${row.store}`}
-                                    className="underline decoration-cream-400 underline-offset-4 hover:text-navy-700"
-                                  >
-                                    {row.storeLabel}
-                                  </Link>
-                                </td>
-                                <td>
-                                  <span className="font-semibold text-navy-900">
-                                    {row.itemName ?? row.itemCode ?? "-"}
-                                  </span>
-                                  {row.itemCode && row.itemName && (
-                                    <span className="ml-1.5 text-xs tabular-nums text-navy-500">{row.itemCode}</span>
-                                  )}
-                                </td>
-                                <td>
-                                  <span
-                                    className={cn(
-                                      "inline-block rounded-full px-2.5 py-0.5 text-xs font-bold",
-                                      row.severity === "error"
-                                        ? "bg-ember-100 text-ember-700"
-                                        : "bg-amber-100 text-amber-950",
-                                    )}
-                                  >
-                                    {row.categoryLabel}
-                                  </span>
-                                </td>
-                                <td className="text-right tabular-nums">{fmtNum(row.appQty)}</td>
-                                <td className="text-right tabular-nums">{fmtNum(row.vhpQty)}</td>
-                                <td className="text-right font-bold tabular-nums text-ember-700">
-                                  {row.deltaQty !== null && row.deltaQty > 0
-                                    ? `+${fmtNum(row.deltaQty)}`
-                                    : fmtNum(row.deltaQty)}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      {data.pakTrian.vhpStockDifferences.length > MAX_DISPLAY_STOCK_DIFF && (
-                        <p className="text-sm text-navy-600">
-                          {`Menampilkan ${MAX_DISPLAY_STOCK_DIFF} teratas dari ${data.pakTrian.vhpStockDifferences.length} selisih stok.`}
-                        </p>
-                      )}
-                    </div>
+                <div className="space-y-2">
+                  <div className="overflow-x-auto rounded-xl border border-cream-200 bg-white">
+                    <table className="table-compact w-full text-left text-sm">
+                      <thead>
+                        <tr>
+                          <th>Tanggal</th>
+                          <th>Penginput</th>
+                          <th>Dari → Ke</th>
+                          <th>Barang</th>
+                          <th className="text-right">Qty Manual</th>
+                          <th>Keterangan</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.pakTrian.outgoingDiscrepancies.slice(0, MAX_DISPLAY_STOCK_DIFF).map((row) => (
+                          <tr key={row.key}>
+                            <td className="whitespace-nowrap tabular-nums">{formatDateID(row.transferDate)}</td>
+                            <td className="whitespace-nowrap font-bold text-navy-900">{row.actorLabel}</td>
+                            <td className="font-semibold text-navy-900">
+                              {`${row.fromStoreLabel} → ${row.toStoreLabel}`}
+                            </td>
+                            <td>
+                              <span className="font-semibold text-navy-900">{row.itemName}</span>
+                              <span className="ml-1.5 text-xs tabular-nums text-navy-500">{row.itemCode}</span>
+                            </td>
+                            <td className="text-right tabular-nums">
+                              {`${fmtNum(row.manualQty)}${row.unit ? ` ${row.unit}` : ""}`}
+                            </td>
+                            <td className="text-xs font-semibold text-amber-900">
+                              {row.kind === "qty_mismatch"
+                                ? `${row.kindLabel} (VHP ${fmtNum(row.vhpQty)}${row.unit ? ` ${row.unit}` : ""})`
+                                : row.kindLabel}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {data.pakTrian.outgoingDiscrepancies.length > MAX_DISPLAY_STOCK_DIFF && (
+                    <p className="text-sm text-navy-600">
+                      {`Menampilkan ${MAX_DISPLAY_STOCK_DIFF} teratas dari ${data.pakTrian.outgoingDiscrepancies.length} Outgoing manual.`}
+                    </p>
                   )}
                 </div>
               )}

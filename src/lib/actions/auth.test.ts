@@ -39,10 +39,10 @@ describe("signIn Server Action mengarahkan setiap akun ke defaultHomePath yang b
     authMock.error = null;
   });
 
-  it("mengarahkan login akun GM (berbagai variasi huruf/spasi) langsung ke /pantauan-harian selama Dashboard disembunyikan", async () => {
+  it("mengarahkan login akun GM (berbagai variasi huruf/spasi) langsung ke / setelah Dashboard GM dipulihkan", async () => {
     for (const input of ["gm", "GM", "  Gm "]) {
       const res = await signIn(undefined, formWith(input, "rahasia-uji"));
-      expect(res, input).toEqual({ ok: true, redirectTo: "/pantauan-harian" });
+      expect(res, input).toEqual({ ok: true, redirectTo: "/" });
     }
     expect(authMock.signInCalls.map((c) => c.email)).toEqual([
       "gm@sanghyang-analytics.local",

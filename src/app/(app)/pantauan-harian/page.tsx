@@ -14,7 +14,7 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 /**
- * Beranda kerja pagi Akun GM (dan pemantau berizin: demon, farras, trian, awi).
+ * Beranda kerja pagi Akun GM (dan pemantau berizin: demon, farras, trian, awi, hera).
  * Hanya menampilkan ringkasan operasional dan daftar tindak lanjut lintas departemen tanpa nominal rupiah.
  */
 export default async function PantauanHarianPage() {

@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   computeNightlyInventoryAuditAlerts,
   isFreshMarketDmlIngredient,
+  isManualWebItemCode,
   normalizeMasterNameForAudit,
+  planVhpOpeningBalanceSync,
   type NightlyInventoryAuditInput,
 } from "./inventory-audit";
+import { isVhpMappedDailyInventoryStore } from "./transform";
 
 function baseInput(overrides: Partial<NightlyInventoryAuditInput> = {}): NightlyInventoryAuditInput {
   return {
@@ -493,5 +496,107 @@ describe("computeNightlyInventoryAuditAlerts", () => {
     const chivas = obs.find((a) => a.itemCode === "2201010");
     expect(kelapa?.details).toMatchObject({ subgroup_no: 104, is_fresh_dml: true });
     expect(chivas?.details).toMatchObject({ subgroup_no: 201, is_fresh_dml: false });
+  });
+});
+
+describe("planVhpOpeningBalanceSync (sinkron otomatis Stok Awal / akhir bulan lalu dari VHP)", () => {
+  it("memetakan seluruh 19 gudang aktif Daily Inventory ke VHP dan mengecualikan gudang tak terpetakan (bev)", () => {
+    expect(isVhpMappedDailyInventoryStore("main")).toBe(true);
+    expect(isVhpMappedDailyInventoryStore("bar")).toBe(true);
+    expect(isVhpMappedDailyInventoryStore("sg_food")).toBe(true);
+    expect(isVhpMappedDailyInventoryStore("sg_bev")).toBe(true);
+    expect(isVhpMappedDailyInventoryStore("banquet")).toBe(true);
+    expect(isVhpMappedDailyInventoryStore("dbc")).toBe(true);
+    expect(isVhpMappedDailyInventoryStore("bev")).toBe(false);
+    expect(isVhpMappedDailyInventoryStore("bev", { "99": "bev" })).toBe(true);
+    // Custom mapping pada gudang 29 (termasuk yang berspasi) menonaktifkan pemecahan bawaan sg_food/sg_bev
+    expect(isVhpMappedDailyInventoryStore("sg_food", { " 29 ": "sg_food" })).toBe(true);
+    expect(isVhpMappedDailyInventoryStore("sg_bev", { " 29 ": "sg_food" })).toBe(false);
+  });
+
+  it("mengenali kode manual sementara (*W-* / non-numerik luar VHP) tanpa salah menandai kode resmi VHP", () => {
+    const known = new Set(["2200008", "2201058", "1108010", "3324036", "2201202", "1104002"]);
+    expect(isManualWebItemCode("BRW-SPRITE-SLIM", known)).toBe(true);
+    expect(isManualWebItemCode("BQW-ICE-TONG", known)).toBe(true);
+    expect(isManualWebItemCode("WIP-SAUS-01", known)).toBe(true);
+    expect(isManualWebItemCode("2200008", known)).toBe(false);
+    expect(isManualWebItemCode("001104002", known)).toBe(false);
+  });
+
+  it("menyelaraskan dinamis 6 barang eks kode sementara yang stok VHP-nya 0 dan penyesuaian Pak Trian tgl 1-8, sambil melindungi WIP, *W-*, dan gudang non-VHP", () => {
+    const editableStores = new Set(["bar", "sg_food", "banquet", "dbc", "main", "hk", "kitchen", "bev"] as const);
+    const updates = planVhpOpeningBalanceSync({
+      fullVhpSnapshot: true,
+      editableWebStores: editableStores,
+      masterItems: [
+        { item_code: "2200008" },
+        { item_code: "2201058" },
+        { item_code: "1108010" },
+        { item_code: "3324036" },
+        { item_code: "2201202" },
+        { item_code: "1104002" },
+        { item_code: "1100001" },
+      ],
+      vhpBalances: [
+        // Pak Trian menyesuaikan stok akhir bulan lalu Ayam Fillet di Main Store menjadi 14.5
+        { store_no: "01", item_code: "1100001", opening_qty: 14.5 },
+        // Di gudang lain (kitchen) Bawang Merah ada stok, tetapi di DBC (28) stok VHP-nya 0 (tidak ada di balances)
+        { store_no: "03", item_code: "1104002", opening_qty: 0.68 },
+      ],
+      sheetItems: [
+        // 6 barang sisa kode sementara yang sudah memakai kode resmi VHP (semuanya 0 di gudang VHP terkait)
+        { store: "bar", item_code: "2200008", item_name: "Sprite Slim 250Ml", stock_awal: 15, item_section: "standard" },
+        { store: "bar", item_code: "2201058", item_name: "Gilbey's Dry Gin 700ml", stock_awal: 1, item_section: "standard" },
+        { store: "sg_food", item_code: "1108010", item_name: "Tuna Can @185gr", stock_awal: 1, item_section: "standard" },
+        { store: "banquet", item_code: "3324036", item_name: "Ice Tong Kecil", stock_awal: 1, item_section: "standard" },
+        { store: "dbc", item_code: "2201202", item_name: "Syrup Monin Grenadine 700Ml", stock_awal: 0.9, item_section: "standard" },
+        { store: "dbc", item_code: "1104002", item_name: "Bawang Merah", stock_awal: 0.03, item_section: "standard" },
+        // Penyesuaian naik oleh Pak Trian di Main Store (10 -> 14.5)
+        { store: "main", item_code: "1100001", item_name: "Ayam Fillet", stock_awal: 10, item_section: "standard" },
+        // Sudah cocok di kitchen (0.68 === 0.68) -> tidak boleh masuk rencana update
+        { store: "kitchen", item_code: "1104002", item_name: "Bawang Merah", stock_awal: 0.68, item_section: "standard" },
+        // Item manual *W-* -> WAJIB dilindungi
+        { store: "hk", item_code: "HKW-MANUAL-01", item_name: "Sapu Manual", stock_awal: 5, item_section: "standard" },
+        // Item setengah jadi (WIP / semi_finished) -> WAJIB dilindungi meski kodenya numerik
+        { store: "kitchen", item_code: "9900001", item_name: "Sambal Base WIP", stock_awal: 3, item_section: "semi_finished" },
+        // Gudang tak terpetakan ke VHP (bev) -> WAJIB dilindungi
+        { store: "bev", item_code: "2200008", item_name: "Sprite Slim 250Ml", stock_awal: 7, item_section: "standard" },
+      ],
+    });
+
+    expect(updates).toEqual([
+      { store: "banquet", rawItemCode: "3324036", itemCode: "3324036", itemName: "Ice Tong Kecil", currentStockAwal: 1, vhpOpeningQty: 0, deltaQty: -1 },
+      { store: "bar", rawItemCode: "2200008", itemCode: "2200008", itemName: "Sprite Slim 250Ml", currentStockAwal: 15, vhpOpeningQty: 0, deltaQty: -15 },
+      { store: "bar", rawItemCode: "2201058", itemCode: "2201058", itemName: "Gilbey's Dry Gin 700ml", currentStockAwal: 1, vhpOpeningQty: 0, deltaQty: -1 },
+      { store: "dbc", rawItemCode: "1104002", itemCode: "1104002", itemName: "Bawang Merah", currentStockAwal: 0.03, vhpOpeningQty: 0, deltaQty: -0.03 },
+      { store: "dbc", rawItemCode: "2201202", itemCode: "2201202", itemName: "Syrup Monin Grenadine 700Ml", currentStockAwal: 0.9, vhpOpeningQty: 0, deltaQty: -0.9 },
+      { store: "main", rawItemCode: "1100001", itemCode: "1100001", itemName: "Ayam Fillet", currentStockAwal: 10, vhpOpeningQty: 14.5, deltaQty: 4.5 },
+      { store: "sg_food", rawItemCode: "1108010", itemCode: "1108010", itemName: "Tuna Can @185gr", currentStockAwal: 1, vhpOpeningQty: 0, deltaQty: -1 },
+    ]);
+  });
+
+  it("menolak menyelaraskan stok awal saat snapshot VHP parsial (fullVhpSnapshot=false) atau balances kosong", () => {
+    const editableStores = new Set(["bar"] as const);
+    const items = [{ store: "bar" as const, item_code: "2200008", item_name: "Sprite Slim 250Ml", stock_awal: 15, item_section: "standard" as const }];
+
+    expect(
+      planVhpOpeningBalanceSync({
+        fullVhpSnapshot: false,
+        editableWebStores: editableStores,
+        masterItems: [],
+        vhpBalances: [{ store_no: "01", item_code: "1100001", opening_qty: 5 }],
+        sheetItems: items,
+      }),
+    ).toEqual([]);
+
+    expect(
+      planVhpOpeningBalanceSync({
+        fullVhpSnapshot: true,
+        editableWebStores: editableStores,
+        masterItems: [],
+        vhpBalances: [],
+        sheetItems: items,
+      }),
+    ).toEqual([]);
   });
 });

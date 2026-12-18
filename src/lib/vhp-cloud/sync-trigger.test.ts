@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
-import { triggerVhpCloudSyncForDataSheets, VHP_MANUAL_SYNC_STREAMS, VHP_STREAM_WORKFLOW_FILE } from "./sync-trigger";
+import {
+  formatLocalWorkerSyncSummary,
+  triggerVhpCloudSyncForDataSheets,
+  VHP_MANUAL_SYNC_STREAMS,
+  VHP_STREAM_WORKFLOW_FILE,
+} from "./sync-trigger";
 
 describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => {
   it("mengirim workflow_dispatch vhp-cloud-stream.yml pada target produksi dan mengembalikan status queued", async () => {
@@ -315,5 +320,33 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
 
     expect(out.result.status).toBe("error");
     expect(out.vhpSync.state).toBe("error");
+  });
+
+  it("formatLocalWorkerSyncSummary merangkum auditOpeningUpdated, auditNewItemsPulled, dan transfersPosted dengan bersih", () => {
+    expect(
+      formatLocalWorkerSyncSummary(
+        JSON.stringify({
+          ok: true,
+          chunks: [
+            { response: { counts: { transfersPosted: 4 } } },
+            { response: { counts: { auditNewItemsPulled: 2, auditOpeningUpdated: 6 } } },
+          ],
+        }),
+      ),
+    ).toBe("Sinkron VHP lokal selesai (+2 barang baru, 6 stok awal disesuaikan, +4 transfer).");
+
+    expect(
+      formatLocalWorkerSyncSummary(
+        JSON.stringify({
+          ok: true,
+          chunks: [{ response: { counts: { auditOpeningUpdated: 6 } } }],
+        }),
+      ),
+    ).toBe("Sinkron VHP lokal selesai (6 stok awal disesuaikan).");
+
+    expect(formatLocalWorkerSyncSummary(JSON.stringify({ ok: true, chunks: [] }))).toBe(
+      "Data VHP Cloud berhasil disinkronkan ke aplikasi lokal.",
+    );
+    expect(formatLocalWorkerSyncSummary("")).toBe("Data VHP Cloud berhasil ditarik ke aplikasi lokal.");
   });
 });

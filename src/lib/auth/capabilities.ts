@@ -134,7 +134,7 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["liani", { tier: "department", stores: ["hrd"] }],
   ["friska", { tier: "department", stores: ["admin"] }],
   ["fela", { tier: "department", stores: ["sales", "sport", "souvenir"] }],
-  ["gm", { tier: "read_only", displayName: "GM", hideDashboard: true }],
+  ["gm", { tier: "read_only", displayName: "GM" }],
   ["owner", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
   ["direksi", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
 ]);
@@ -335,7 +335,7 @@ export interface UserCapabilities {
   username: string;
   /** True bila akun bersifat baca-saja penuh (GM / Direksi): tidak boleh mengubah data maupun membuka Pengaturan admin. */
   isReadOnly: boolean;
-  /** True bila akun menampilkan Dashboard P&L eksekutif khusus GM & Direksi (tab Ringkasan, Revenue, Profit, Cost). */
+  /** True bila akun menampilkan Dashboard P&L eksekutif khusus Direksi (tab Ringkasan, Revenue, Profit, Cost). */
   isExecutivePnlDashboard: boolean;
   /** True bila akun dibatasi khusus ke Dashboard (`/`) dan Pengaturan ubah password sendiri (Direksi). */
   dashboardOnly: boolean;
@@ -480,7 +480,7 @@ export function getUserCapabilities(
   return {
     username,
     isReadOnly: readOnly,
-    isExecutivePnlDashboard: readOnly,
+    isExecutivePnlDashboard: dashboardOnly,
     dashboardOnly,
     canMutate: !readOnly,
     canAccessSettings: settingsTier && !dataSheetsOnly && !readOnly,
@@ -528,8 +528,8 @@ export function canViewDashboard(
 
 /**
  * Hak akses mengunduh paket PDF Marked VHP Report (mencakup data arsip privat Night Audit + nama tamu).
- * Terbatas ketat untuk akun yang boleh membuka Dashboard eksekutif (Direksi/Owner, atau GM bila Dashboard tidak disembunyikan)
- * serta akun akses penuh (farras); akun lain ditolak (fail-closed).
+ * Terbatas ketat untuk akun Dashboard P&L eksekutif (Direksi/Owner) serta akun akses penuh (farras);
+ * akun GM memakai Dashboard standar (SkeuoDashboard + Unduh laporan cetak) identik dengan awi.
  */
 export function canExportMarkedVhpReport(
   identifier: string | null | undefined,
@@ -651,7 +651,7 @@ export function canRequestWorkOrder(
 /**
  * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
  * - Akun khusus Dashboard (`owner`/`direksi`): hanya `/`, `/pengaturan` (+ sub-path), `/login`, `/api/health` (+ sub-path), dan `/api/dashboard/export-vhp-pdf`.
- * - Akun baca-saja non-dashboardOnly (`gm`): seluruh rute operasional, Marketing, `/engineering/saya` (Riwayat WO baca-saja), dan `/pengaturan` (ubah sandi) KECUALI `/engineering/baru`, serta `/` & `/api/dashboard/*` selama `hideDashboard` aktif.
+ * - Akun baca-saja non-dashboardOnly (`gm`): seluruh rute operasional (termasuk Dashboard standar `/` seperti `awi`), Marketing, `/engineering/saya` (Riwayat WO baca-saja), dan `/pengaturan` (ubah sandi) KECUALI `/engineering/baru`, `/engineering/mr/baru`, serta `/api/dashboard/export-vhp-pdf` (yang dijaga ketat untuk Direksi & farras).
  * - Akun tampilan sederhana (Engineering dan departemen): hanya `/data-sheets`, `/engineering`, `/cetak/engineering`, `/pengaturan`, `/login`, dan `/api/health`.
  * - Akun tanpa gudang (Marketing): tanpa Daily Inventory; tanpa hak WO berarti tanpa halaman Engineering sama sekali.
  * `/pengaturan` terbuka bagi setiap akun yang masuk; halamannya sendiri hanya menampilkan ubah password sendiri bagi
@@ -663,6 +663,12 @@ export function isPathAllowedForUser(
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
+  if (
+    matchesPrefix(pathname, ["/api/dashboard/export-vhp-pdf"]) &&
+    !(caps.canViewDashboard && (caps.isExecutivePnlDashboard || caps.canViewForecast))
+  ) {
+    return false;
+  }
   if (caps.dashboardOnly) {
     return DASHBOARD_ONLY_ALLOWED_EXACT_PATHS.has(pathname) || matchesPrefix(pathname, DASHBOARD_ONLY_ALLOWED_PREFIXES);
   }

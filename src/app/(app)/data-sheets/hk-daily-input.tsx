@@ -50,6 +50,19 @@ import {
 } from "@/lib/actions/vhp-inventory";
 import type { VhpMasterItemRow } from "@/lib/sheets/vhp-master-queries";
 import { DateInputID } from "@/components/ui/date-input-id";
+import {
+  applyDailyInputFiltersAndSort,
+  collectColumnValueOptions,
+  countActiveColumnFilters,
+  describeColumnFilter,
+  isColumnFilterActive,
+  type ColumnFilterRule,
+  type DailyInputColumnFilters,
+  type DailyInputFilterCol,
+  type DailyInputRowMetrics,
+  type DailyInputSort,
+} from "@/lib/sheets/daily-input-filters";
+import { ExcelColumnFilterButton } from "./excel-column-filter";
 import { formatDateID } from "@/lib/format-date";
 import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
@@ -423,6 +436,10 @@ export function HkDailyInput({
 
   // Modal log audit permanen
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
+
+  // Filter kolom & pengurutan ala Excel pada header tabel (Stok Awal, IN, In Transfer, OUT, Outgoing, Stok Akhir)
+  const [columnFilters, setColumnFilters] = useState<DailyInputColumnFilters>({});
+  const [columnSort, setColumnSort] = useState<DailyInputSort | null>(null);
 
   const itemByCode = useMemo(() => new Map(items.map((i) => [i.item_code, i])), [items]);
   const activeMultiLocCode = multiLocCode && itemByCode.has(multiLocCode) ? multiLocCode : null;
@@ -836,16 +853,119 @@ export function HkDailyInput({
   );
   const activeTodayCount = activeTodayCodes.size;
 
+  const rowMetricsByCode = useMemo(() => {
+    const map = new Map<string, DailyInputRowMetrics>();
+    for (const item of orderedItems) {
+      const code = item.item_code;
+      const saved = savedDayTotalsByCode.get(code);
+      const draft = drafts[code];
+      const draftOut = Number(draft?.qtyOut || 0);
+      const inVal = showInColumn
+        ? (dayInByCode.get(code) ?? 0)
+        : isSemiFinishedPart
+          ? (dayWipInByCode.get(code) ?? 0)
+          : 0;
+      map.set(code, {
+        stock_awal: item.stock_awal ?? 0,
+        in: inVal,
+        in_transfer: dayInTransferByCode.get(code) ?? 0,
+        out: (saved?.qtyOut ?? 0) + (dayVhpOutByCode.get(code) ?? 0) + (Number.isFinite(draftOut) && draftOut > 0 ? draftOut : 0),
+        outgoing: dayOutgoingByCode.get(code) ?? 0,
+        stock_akhir: item.stock_akhir ?? 0,
+      });
+    }
+    return map;
+  }, [
+    orderedItems,
+    savedDayTotalsByCode,
+    drafts,
+    showInColumn,
+    isSemiFinishedPart,
+    dayInByCode,
+    dayWipInByCode,
+    dayInTransferByCode,
+    dayVhpOutByCode,
+    dayOutgoingByCode,
+  ]);
+
+  const colValueOptions = useMemo(() => {
+    const allMetrics = orderedItems.map(
+      (item) =>
+        rowMetricsByCode.get(item.item_code) ?? {
+          stock_awal: 0,
+          in: 0,
+          in_transfer: 0,
+          out: 0,
+          outgoing: 0,
+          stock_akhir: 0,
+        },
+    );
+    return {
+      stock_awal: collectColumnValueOptions(allMetrics, "stock_awal"),
+      in: collectColumnValueOptions(allMetrics, "in"),
+      in_transfer: collectColumnValueOptions(allMetrics, "in_transfer"),
+      out: collectColumnValueOptions(allMetrics, "out"),
+      outgoing: collectColumnValueOptions(allMetrics, "outgoing"),
+      stock_akhir: collectColumnValueOptions(allMetrics, "stock_akhir"),
+    };
+  }, [orderedItems, rowMetricsByCode]);
+
+  const activeColumnFilterCount = countActiveColumnFilters(columnFilters);
+
+  const colLabels: Record<DailyInputFilterCol, string> = {
+    stock_awal: `Stok ${prevEnd.short}`,
+    in: showInColumn ? "IN" : "Produksi",
+    in_transfer: "In Transfer",
+    out: "OUT",
+    outgoing: "Outgoing",
+    stock_akhir: "Stok Akhir",
+  };
+
+  function handleColumnFilterChange(col: DailyInputFilterCol, next: ColumnFilterRule | undefined) {
+    setColumnFilters((prev) => {
+      const copy = { ...prev };
+      if (!next || next.mode === "all") delete copy[col];
+      else copy[col] = next;
+      return copy;
+    });
+    setPage(1);
+  }
+
+  function handleColumnSortChange(next: DailyInputSort | null) {
+    setColumnSort(next);
+    setPage(1);
+  }
+
+  function resetAllColumnFilters() {
+    setColumnFilters({});
+    setColumnSort(null);
+    setPage(1);
+  }
+
   const filteredItems = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return orderedItems.filter((item) => {
+    const base = orderedItems.filter((item) => {
       if (quickFilter === "negative" && (item.stock_akhir ?? 0) >= 0) return false;
       if (quickFilter === "active_today" && !activeTodayCodes.has(item.item_code)) return false;
       if (tokens.length === 0) return true;
       const hay = `${item.item_name} ${item.item_code}`.toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
-  }, [orderedItems, quickFilter, activeTodayCodes, search]);
+    return applyDailyInputFiltersAndSort(
+      base,
+      (item) =>
+        rowMetricsByCode.get(item.item_code) ?? {
+          stock_awal: 0,
+          in: 0,
+          in_transfer: 0,
+          out: 0,
+          outgoing: 0,
+          stock_akhir: 0,
+        },
+      columnFilters,
+      columnSort,
+    );
+  }, [orderedItems, quickFilter, activeTodayCodes, search, rowMetricsByCode, columnFilters, columnSort]);
 
   const paged = useMemo(
     () => paginateItems(filteredItems, page, PAGE_SIZE),
@@ -2208,6 +2328,136 @@ export function HkDailyInput({
                   </button>
                 </div>
               </div>
+
+              {/* Chip filter kolom ala Excel (termasuk shortcut cepat untuk mobile & desktop) */}
+              {(activeColumnFilterCount > 0 || columnSort !== null) && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs">
+                  <span className="font-bold text-blue-900">Filter Kolom Aktif:</span>
+                  {(Object.entries(columnFilters) as [DailyInputFilterCol, ColumnFilterRule | undefined][])
+                    .filter(([, rule]) => isColumnFilterActive(rule))
+                    .map(([col, rule]) => (
+                      <span
+                        key={col}
+                        className="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-white px-2.5 py-0.5 font-semibold text-blue-900"
+                      >
+                        {describeColumnFilter(colLabels[col], rule!)}
+                        <button
+                          type="button"
+                          onClick={() => handleColumnFilterChange(col, undefined)}
+                          aria-label={`Hapus filter ${colLabels[col]}`}
+                          className="rounded-full p-0.5 text-blue-500 hover:bg-blue-100 hover:text-blue-900"
+                        >
+                          <X className="h-3 w-3" aria-hidden />
+                        </button>
+                      </span>
+                    ))}
+                  {columnSort && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-semibold text-slate-800">
+                      {`Urut ${colLabels[columnSort.col]} (${columnSort.dir === "desc" ? "Terbesar" : "Terkecil"})`}
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSortChange(null)}
+                        aria-label="Hapus pengurutan kolom"
+                        className="rounded-full p-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      >
+                        <X className="h-3 w-3" aria-hidden />
+                      </button>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={resetAllColumnFilters}
+                    className="ml-auto rounded-lg border border-blue-300 bg-white px-2.5 py-1 font-bold text-blue-800 hover:bg-blue-100"
+                  >
+                    Reset Filter Kolom
+                  </button>
+                </div>
+              )}
+
+              {/* Kontrol filter kolom cepat untuk layar ponsel (saat header tabel desktop tersembunyi) */}
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 md:hidden" aria-label="Filter kolom cepat ponsel">
+                {(showInColumn || isSemiFinishedPart) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleColumnFilterChange("in", columnFilters.in?.mode === "gt_zero" ? undefined : { mode: "gt_zero" })
+                    }
+                    aria-pressed={columnFilters.in?.mode === "gt_zero"}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                      columnFilters.in?.mode === "gt_zero"
+                        ? "border-emerald-700 bg-emerald-700 text-white"
+                        : "border-slate-300 bg-white text-slate-700"
+                    }`}
+                  >
+                    {showInColumn ? "IN > 0" : "Produksi > 0"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleColumnFilterChange(
+                      "in_transfer",
+                      columnFilters.in_transfer?.mode === "gt_zero" ? undefined : { mode: "gt_zero" },
+                    )
+                  }
+                  aria-pressed={columnFilters.in_transfer?.mode === "gt_zero"}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                    columnFilters.in_transfer?.mode === "gt_zero"
+                      ? "border-blue-700 bg-blue-700 text-white"
+                      : "border-slate-300 bg-white text-slate-700"
+                  }`}
+                >
+                  In Transfer &gt; 0
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleColumnFilterChange("out", columnFilters.out?.mode === "gt_zero" ? undefined : { mode: "gt_zero" })
+                  }
+                  aria-pressed={columnFilters.out?.mode === "gt_zero"}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                    columnFilters.out?.mode === "gt_zero"
+                      ? "border-rose-700 bg-rose-700 text-white"
+                      : "border-slate-300 bg-white text-slate-700"
+                  }`}
+                >
+                  OUT &gt; 0
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleColumnFilterChange(
+                      "outgoing",
+                      columnFilters.outgoing?.mode === "gt_zero" ? undefined : { mode: "gt_zero" },
+                    )
+                  }
+                  aria-pressed={columnFilters.outgoing?.mode === "gt_zero"}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                    columnFilters.outgoing?.mode === "gt_zero"
+                      ? "border-blue-700 bg-blue-700 text-white"
+                      : "border-slate-300 bg-white text-slate-700"
+                  }`}
+                >
+                  Outgoing &gt; 0
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleColumnFilterChange(
+                      "stock_akhir",
+                      columnFilters.stock_akhir?.mode === "non_zero" ? undefined : { mode: "non_zero" },
+                    )
+                  }
+                  aria-pressed={columnFilters.stock_akhir?.mode === "non_zero"}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                    columnFilters.stock_akhir?.mode === "non_zero"
+                      ? "border-navy-800 bg-navy-800 text-white"
+                      : "border-slate-300 bg-white text-slate-700"
+                  }`}
+                >
+                  Stok ≠ 0
+                </button>
+              </div>
             </div>
           </div>
 
@@ -2241,17 +2491,110 @@ export function HkDailyInput({
                         <th className="w-28 max-w-[120px] !text-xs !font-bold">Article No</th>
                         <th className="min-w-[180px] !text-xs !font-bold">Nama Barang</th>
                         <th className="w-20 whitespace-nowrap !text-xs !font-bold">Satuan</th>
-                        <th className="w-24 text-right !text-xs !font-bold">{`Stok ${prevEnd.short}`}</th>
+                        <th className="w-24 text-right !text-xs !font-bold">
+                          <span className="inline-flex items-center justify-end">
+                            {`Stok ${prevEnd.short}`}
+                            <ExcelColumnFilterButton
+                              col="stock_awal"
+                              label={`Stok ${prevEnd.short}`}
+                              allowNegative
+                              rule={columnFilters.stock_awal}
+                              sort={columnSort}
+                              options={colValueOptions.stock_awal}
+                              onChangeRule={handleColumnFilterChange}
+                              onChangeSort={handleColumnSortChange}
+                            />
+                          </span>
+                        </th>
                         {showInColumn && (
-                          <th className="w-20 text-center !text-xs !font-bold !text-emerald-800">IN</th>
+                          <th className="w-24 text-center !text-xs !font-bold !text-emerald-800">
+                            <span className="inline-flex items-center justify-center">
+                              IN
+                              <ExcelColumnFilterButton
+                                col="in"
+                                label="IN"
+                                rule={columnFilters.in}
+                                sort={columnSort}
+                                options={colValueOptions.in}
+                                onChangeRule={handleColumnFilterChange}
+                                onChangeSort={handleColumnSortChange}
+                              />
+                            </span>
+                          </th>
                         )}
                         {!showInColumn && isSemiFinishedPart && (
-                          <th className="w-24 text-center !text-xs !font-bold !text-emerald-800">Produksi</th>
+                          <th className="w-28 text-center !text-xs !font-bold !text-emerald-800">
+                            <span className="inline-flex items-center justify-center">
+                              Produksi
+                              <ExcelColumnFilterButton
+                                col="in"
+                                label="Produksi"
+                                rule={columnFilters.in}
+                                sort={columnSort}
+                                options={colValueOptions.in}
+                                onChangeRule={handleColumnFilterChange}
+                                onChangeSort={handleColumnSortChange}
+                              />
+                            </span>
+                          </th>
                         )}
-                        <th className="w-24 text-center !text-xs !font-bold !text-blue-800">In Transfer</th>
-                        <th className="w-20 text-center !text-xs !font-bold !text-rose-800">OUT</th>
-                        <th className="w-24 text-center !text-xs !font-bold !text-blue-800">Outgoing</th>
-                        <th className="w-24 text-right !text-xs !font-bold">Stok Akhir</th>
+                        <th className="w-28 text-center !text-xs !font-bold !text-blue-800">
+                          <span className="inline-flex items-center justify-center">
+                            In Transfer
+                            <ExcelColumnFilterButton
+                              col="in_transfer"
+                              label="In Transfer"
+                              rule={columnFilters.in_transfer}
+                              sort={columnSort}
+                              options={colValueOptions.in_transfer}
+                              onChangeRule={handleColumnFilterChange}
+                              onChangeSort={handleColumnSortChange}
+                            />
+                          </span>
+                        </th>
+                        <th className="w-24 text-center !text-xs !font-bold !text-rose-800">
+                          <span className="inline-flex items-center justify-center">
+                            OUT
+                            <ExcelColumnFilterButton
+                              col="out"
+                              label="OUT"
+                              rule={columnFilters.out}
+                              sort={columnSort}
+                              options={colValueOptions.out}
+                              onChangeRule={handleColumnFilterChange}
+                              onChangeSort={handleColumnSortChange}
+                            />
+                          </span>
+                        </th>
+                        <th className="w-28 text-center !text-xs !font-bold !text-blue-800">
+                          <span className="inline-flex items-center justify-center">
+                            Outgoing
+                            <ExcelColumnFilterButton
+                              col="outgoing"
+                              label="Outgoing"
+                              rule={columnFilters.outgoing}
+                              sort={columnSort}
+                              options={colValueOptions.outgoing}
+                              onChangeRule={handleColumnFilterChange}
+                              onChangeSort={handleColumnSortChange}
+                            />
+                          </span>
+                        </th>
+                        <th className="w-28 text-right !text-xs !font-bold">
+                          <span className="inline-flex items-center justify-end">
+                            Stok Akhir
+                            <ExcelColumnFilterButton
+                              col="stock_akhir"
+                              label="Stok Akhir"
+                              allowNegative
+                              rule={columnFilters.stock_akhir}
+                              sort={columnSort}
+                              options={colValueOptions.stock_akhir}
+                              onChangeRule={handleColumnFilterChange}
+                              onChangeSort={handleColumnSortChange}
+                            />
+                          </span>
+                        </th>
                         <th className="min-w-[150px] !text-xs !font-bold">Catatan</th>
                       </tr>
                     </thead>

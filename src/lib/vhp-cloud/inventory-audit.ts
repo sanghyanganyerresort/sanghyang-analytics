@@ -1,7 +1,11 @@
-import { storeDisplayName, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import { storeDisplayName, type StockItemSection, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import type { PosMenuConsumptionPart } from "./recipe-cogs";
 import type { InventoryAuditBalanceRow } from "./schema";
-import { mapVhpStoreToDailyInventoryStore, normalizeVhpArticleCode } from "./transform";
+import {
+  isVhpMappedDailyInventoryStore,
+  mapVhpStoreToDailyInventoryStore,
+  normalizeVhpArticleCode,
+} from "./transform";
 
 export type InventoryAuditCategory =
   | "opening_mismatch"
@@ -184,9 +188,117 @@ export interface InventoryAuditAlertDraft {
 }
 
 const QTY_EPS = 0.005;
+export const OPENING_SYNC_EPS = 0.0005;
+const MANUAL_WEB_CODE_RE = /^[A-Z]{2,4}W-/i;
 
 function round4(n: number): number {
   return Math.round(n * 10_000) / 10_000;
+}
+
+/**
+ * Mengenali kode barang manual/sementara web (`*W-*`, `WIP-*`, atau kode non-numerik di luar VHP)
+ * agar sinkronisasi stok awal VHP tidak pernah menolkan item manual maupun barang setengah jadi.
+ */
+export function isManualWebItemCode(itemCode: string, vhpKnownCodes?: ReadonlySet<string>): boolean {
+  const code = normalizeVhpArticleCode(itemCode);
+  if (!code) return false;
+  if (MANUAL_WEB_CODE_RE.test(code)) return true;
+  if (!/^\d+$/.test(code) && !(vhpKnownCodes && vhpKnownCodes.has(code))) {
+    return true;
+  }
+  return false;
+}
+
+export interface SheetOpeningSyncRow {
+  store: WebStockStore;
+  item_code: string;
+  item_name: string;
+  stock_awal: number;
+  item_section?: StockItemSection | string | null;
+}
+
+export interface PlanVhpOpeningBalanceSyncInput {
+  fullVhpSnapshot: boolean;
+  editableWebStores: ReadonlySet<WebStockStore>;
+  vhpBalances: ReadonlyArray<Pick<InventoryAuditBalanceRow, "store_no" | "item_code" | "opening_qty">>;
+  sheetItems: ReadonlyArray<SheetOpeningSyncRow>;
+  masterItems: ReadonlyArray<Pick<VhpMasterAuditRow, "item_code">>;
+  customMapping?: Readonly<Record<string, WebStockStore>>;
+}
+
+export interface VhpOpeningBalanceUpdatePlan {
+  store: WebStockStore;
+  rawItemCode: string;
+  itemCode: string;
+  itemName: string;
+  currentStockAwal: number;
+  vhpOpeningQty: number;
+  deltaQty: number;
+}
+
+/**
+ * Menyusun rencana penyesuaian otomatis `stock_awal` ("Stok akhir bulan lalu") di `/data-sheets`
+ * terhadap `opening_qty` (`l-bestand.anz-anf-best`) VHP Cloud secara deterministik tanpa hardcode:
+ * - Hanya berjalan bila `fullVhpSnapshot === true` dan `vhpBalances.length > 0` agar snapshot parsial/kosong
+ *   tidak pernah menolkan stok awal barang.
+ * - Melindungi penuh barang berkode manual/sementara (`*W-*`), barang setengah jadi (`semi_finished` / WIP),
+ *   gudang non-`web`, dan gudang yang tidak terpetakan ke VHP (mis. `bev`).
+ * - Ketika Pak Trian menyesuaikan stok akhir bulan lalu di VHP pada periode tgl 1-8 (atau sesudahnya pada
+ *   bulan terbuka), perubahan langsung tersinkron saat "Tarik Data Sekarang" maupun jadwal GitHub Actions.
+ */
+export function planVhpOpeningBalanceSync(input: PlanVhpOpeningBalanceSyncInput): VhpOpeningBalanceUpdatePlan[] {
+  if (!input.fullVhpSnapshot || input.vhpBalances.length === 0 || input.editableWebStores.size === 0) {
+    return [];
+  }
+
+  const vhpKnownCodes = new Set<string>();
+  for (const m of input.masterItems) {
+    const code = normalizeVhpArticleCode(m.item_code);
+    if (code) vhpKnownCodes.add(code);
+  }
+
+  const vhpOpeningByStoreItem = new Map<string, number>();
+  for (const b of input.vhpBalances) {
+    const code = normalizeVhpArticleCode(b.item_code);
+    if (!code) continue;
+    vhpKnownCodes.add(code);
+    const store = mapVhpStoreToDailyInventoryStore(b.store_no, code, input.customMapping);
+    if (!store || !input.editableWebStores.has(store)) continue;
+    const key = `${store}|${code}`;
+    vhpOpeningByStoreItem.set(key, (vhpOpeningByStoreItem.get(key) ?? 0) + (Number(b.opening_qty) || 0));
+  }
+
+  const updates: VhpOpeningBalanceUpdatePlan[] = [];
+  for (const row of input.sheetItems) {
+    if (!input.editableWebStores.has(row.store)) continue;
+    if (!isVhpMappedDailyInventoryStore(row.store, input.customMapping)) continue;
+    if (row.item_section === "semi_finished") continue;
+
+    const code = normalizeVhpArticleCode(row.item_code);
+    if (!code) continue;
+    if (isManualWebItemCode(code, vhpKnownCodes)) continue;
+
+    const vhpOpening = round4(vhpOpeningByStoreItem.get(`${row.store}|${code}`) ?? 0);
+    const curOpening = round4(Number(row.stock_awal) || 0);
+    const deltaQty = round4(vhpOpening - curOpening);
+    if (Math.abs(deltaQty) <= OPENING_SYNC_EPS) continue;
+
+    updates.push({
+      store: row.store,
+      rawItemCode: row.item_code,
+      itemCode: code,
+      itemName: row.item_name,
+      currentStockAwal: curOpening,
+      vhpOpeningQty: vhpOpening,
+      deltaQty,
+    });
+  }
+
+  return updates.sort(
+    (a, b) =>
+      (a.store < b.store ? -1 : a.store > b.store ? 1 : 0) ||
+      (a.itemCode < b.itemCode ? -1 : a.itemCode > b.itemCode ? 1 : 0),
+  );
 }
 
 function fmtQty(n: number): string {

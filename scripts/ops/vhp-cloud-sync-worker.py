@@ -1768,6 +1768,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl, inventory-transfers)
         prefetched_aud_raw: dict[str, Any] | None = None
         opening_hints: list[dict[str, Any]] = []
+        opening_hints_ym = ""
         aud_fetched_at_chunk_idx: int | None = None
         need_fresh_audit = False
         skip_pnl_in_pulse = smart_pulse_only and _is_pnl_synced_for_pulse(status_body, bdate, resolved_to)
@@ -1827,15 +1828,20 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     )
                     aud_fetched_at_chunk_idx = idx
                     san_aud_hints = _sanitize_inventory_audit(prefetched_aud_raw)
-                    opening_hints = [
-                        {
-                            "store_no": b["store_no"],
-                            "item_code": b["item_code"],
-                            "opening_qty": b["opening_qty"],
-                        }
-                        for b in san_aud_hints.get("balances") or []
-                        if abs(float(b.get("opening_qty") or 0.0)) > 1e-6
-                    ]
+                    opening_hints_ym = str(san_aud_hints.get("period_month") or "")[:7]
+                    opening_hints = (
+                        [
+                            {
+                                "store_no": b["store_no"],
+                                "item_code": b["item_code"],
+                                "opening_qty": b["opening_qty"],
+                            }
+                            for b in san_aud_hints.get("balances") or []
+                            if abs(float(b.get("opening_qty") or 0.0)) > 1e-6
+                        ]
+                        if san_aud_hints.get("full_vhp_snapshot") is True
+                        else []
+                    )
                 elif (
                     wants_inventory_audit
                     and chunk_has_inv
@@ -1844,7 +1850,9 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 ):
                     need_fresh_audit = True
 
-                if opening_hints and chunk_has_inv:
+                # Hanya tempelkan opening_hints jika snapshot VHP utuh (bukan Close Inventory parsial) DAN bulan audit VHP
+                # (l-bestand.anf-best-dat) sama dengan bulan potongan, agar saldo awal bulan lama tidak bocor ke bulan baru.
+                if opening_hints and chunk_has_inv and opening_hints_ym == c_start[:7]:
                     payload["opening_hints"] = opening_hints
 
                 op_wire, op_gzip, op_raw = _encode_request_body(payload, compress_gzip=use_gzip)

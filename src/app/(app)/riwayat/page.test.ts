@@ -86,7 +86,7 @@ describe("RiwayatPage & MeetingsTable tautan Dashboard sesuai canViewDashboard",
     state.redirects = [];
   });
 
-  it("menyembunyikan tautan Lihat Dashboard (/?meeting=...) untuk akun GM sambil mempertahankan tabel dan Export Excel", async () => {
+  it("membuka tautan Lihat Dashboard (/?meeting=...) untuk akun GM (baca-saja) sambil tetap menyembunyikan tombol Hapus dan menyembunyikan tautan bila canViewDashboard=false", async () => {
     state.user = {
       id: "u-gm",
       role: "staff",
@@ -99,19 +99,30 @@ describe("RiwayatPage & MeetingsTable tautan Dashboard sesuai canViewDashboard",
     const table = findTable(tree);
     expect(table).not.toBeNull();
     expect(table!.props.readOnly).toBe(true);
-    expect(table!.props.canViewDashboard).toBe(false);
+    expect(table!.props.canViewDashboard).toBe(true);
 
-    const html = renderToStaticMarkup(
+    const htmlHidden = renderToStaticMarkup(
       createElement(MeetingsTable, {
         meetings: [SAMPLE_MEETING],
         readOnly: true,
         canViewDashboard: false,
       }),
     );
-    expect(html).not.toContain(`/?meeting=${SAMPLE_MEETING.id}`);
-    expect(html).not.toContain('title="Lihat Dashboard"');
-    expect(html).toContain(`/api/export-meeting?meetingId=${SAMPLE_MEETING.id}`);
-    expect(html).not.toContain("Hapus");
+    expect(htmlHidden).not.toContain(`/?meeting=${SAMPLE_MEETING.id}`);
+    expect(htmlHidden).not.toContain('title="Lihat Dashboard"');
+    expect(htmlHidden).toContain(`/api/export-meeting?meetingId=${SAMPLE_MEETING.id}`);
+    expect(htmlHidden).not.toContain("Hapus");
+
+    const htmlGm = renderToStaticMarkup(
+      createElement(MeetingsTable, {
+        meetings: [SAMPLE_MEETING],
+        readOnly: true,
+        canViewDashboard: true,
+      }),
+    );
+    expect(htmlGm).toContain(`href="/?meeting=${SAMPLE_MEETING.id}"`);
+    expect(htmlGm).toContain('title="Lihat Dashboard"');
+    expect(htmlGm).not.toContain("Hapus");
   });
 
   it("mempertahankan tautan Lihat Dashboard (/?meeting=...) untuk akun yang tetap melihat Dashboard (farras, awi)", async () => {

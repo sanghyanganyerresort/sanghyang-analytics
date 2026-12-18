@@ -2795,4 +2795,227 @@ def test_worker_multi_month_backfill_refreshes_audit_after_last_chunk(tmp_path: 
     assert call_log == ["tr:2026-11-01..2026-11-30", "aud", "tr:2026-12-01..2026-12-09", "aud"]
 
 
+def test_worker_skips_opening_hints_when_vhp_audit_month_differs_from_chunk_month(tmp_path: Path) -> None:
+    """Pada tgl 1-8 sebelum VHP tutup bulan lalu (anf-best-dat masih bulan lama), opening_hints bulan lama tidak boleh ditempelkan ke chunk bulan baru."""
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    posted: list[dict[str, Any]] = []
+    ver = {"v": 1}
+
+    def fake_tr(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
+        return {"date_from": date_from, "date_to": date_to, "full_period_covered": True, "items": []}
+
+    def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
+        return {
+            "business_date": "2027-01-03",
+            "period_month": "2026-12-01",
+            "full_vhp_snapshot": True,
+            "balances": [
+                {"store_no": "01", "item_code": "1100001", "opening_qty": 99.0, "in_qty": 0.0, "out_qty": 0.0, "actual_qty": 99.0}
+            ],
+        }
+
+    def fake_http(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, {"ok": True, "version": ver["v"], "streams": {}}
+        assert payload is not None
+        posted.append(payload)
+        ver["v"] += 1
+        return 200, {"ok": True, "version": ver["v"]}
+
+    args = worker.build_arg_parser().parse_args(
+        ["--streams", "inventory-transfers,inventory-audit", "--target-url", "http://127.0.0.1:3001/api/ingest/vhp-cloud", "--smart-incremental"]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2027-01-03", "2027-01-01", "2027-01-02")),
+        patch.object(worker, "fetch_cloud_inventory_transfers", side_effect=fake_tr),
+        patch.object(worker, "fetch_cloud_inventory_audit", side_effect=fake_aud),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        worker.run_sync_cycle(args)
+
+    assert len(posted) == 2
+    assert "opening_hints" not in posted[0], "opening_hints Des 2026 tidak boleh ditempelkan ke chunk Jan 2027"
+    assert posted[1]["streams"]["inventory_audit"]["period_month"] == "2026-12-01"
+
+
+def test_fetch_cloud_inventory_audit_marks_partial_close_when_food_and_bev_disagree_on_anf_best_dat() -> None:
+    """Pada tgl 1-8 saat Close Inventory parsial (Food sudah 2027-01-01, Bev/Material masih 2026-12-01), full_vhp_snapshot WAJIB False agar stok awal tidak rusak."""
+    from types import SimpleNamespace
+    from vhp_linux.cloud_client import fetch_cloud_inventory_audit
+
+    safe_settings = SimpleNamespace(cloud_readonly=True)
+
+    def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, _params in calls:
+            if proc == "read-todaybl.p":
+                out[key] = {"to-day": "2027-01-06"}
+            elif proc == "dump-l-bestandbl.p":
+                out[key] = {
+                    "t-l-bestand": [
+                        # Food (11xxxxx) sudah tutup bulan ke 2027-01-01
+                        {"lager-nr": 1, "artnr": 1100001, "anf-best-dat": "2027-01-01", "anz-anf-best": 12.0, "anz-eingang": 2.0, "anz-ausgang": 0.0},
+                        {"lager-nr": 3, "artnr": 1104002, "anf-best-dat": "2027-01-01", "anz-anf-best": 4.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                        {"lager-nr": 29, "artnr": 1108010, "anf-best-dat": "2027-01-01", "anz-anf-best": 5.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                        # Beverage (22xxxxx) & Material (33xxxxx) BELUM tutup bulan (masih 2026-12-01 -> anz-anf-best adalah stok 30 Nov!)
+                        {"lager-nr": 23, "artnr": 2201058, "anf-best-dat": "2026-12-01", "anz-anf-best": 9.0, "anz-eingang": 1.0, "anz-ausgang": 3.0},
+                        {"lager-nr": 31, "artnr": 3324036, "anf-best-dat": "2026-12-01", "anz-anf-best": 6.0, "anz-eingang": 0.0, "anz-ausgang": 1.0},
+                    ]
+                }
+            elif proc == "dump-l-opbl.p":
+                out[key] = {"t-l-op": []}
+        return out
+
+    with (
+        patch("vhp_linux.cloud_client._require_cloud_live_prerequisites", return_value=None),
+        patch("vhp_linux.cloud_client._ensure_cloud_operator_verified", return_value={"ok": True}),
+        patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch),
+    ):
+        aud = fetch_cloud_inventory_audit(None, safe_settings, period_month=None)  # type: ignore[arg-type]
+
+    assert aud["period_month"] == "2027-01-01"
+    assert aud["full_vhp_snapshot"] is False
+    assert aud["summary"]["partial_close_in_progress"] is True
+
+
+def test_fetch_cloud_inventory_audit_marks_partial_close_in_reverse_and_carries_forward_dormant_rows() -> None:
+    """Reverse partial close (Bev sudah Jan, Food masih Des) -> full_vhp_snapshot=False; baris dormant 2024 bersaldo bersih 0 tidak boleh bocor sebagai opening_qty."""
+    from types import SimpleNamespace
+    from vhp_linux.cloud_client import fetch_cloud_inventory_audit
+
+    safe_settings = SimpleNamespace(cloud_readonly=True)
+
+    # 1. Reverse partial close (Food masih Des mayoritas, Bev sudah Jan) -> full_vhp_snapshot=False
+    def fake_batch_reverse(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, _params in calls:
+            if proc == "read-todaybl.p":
+                out[key] = {"to-day": "2027-01-02"}
+            elif proc == "dump-l-bestandbl.p":
+                out[key] = {
+                    "t-l-bestand": [
+                        {"lager-nr": 1, "artnr": 1100001, "anf-best-dat": "2026-12-01", "anz-anf-best": 10.0, "anz-eingang": 5.0, "anz-ausgang": 2.0},
+                        {"lager-nr": 3, "artnr": 1104002, "anf-best-dat": "2026-12-01", "anz-anf-best": 3.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                        {"lager-nr": 23, "artnr": 2201058, "anf-best-dat": "2027-01-01", "anz-anf-best": 7.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                    ]
+                }
+            elif proc == "dump-l-opbl.p":
+                out[key] = {"t-l-op": []}
+        return out
+
+    with (
+        patch("vhp_linux.cloud_client._require_cloud_live_prerequisites", return_value=None),
+        patch("vhp_linux.cloud_client._ensure_cloud_operator_verified", return_value={"ok": True}),
+        patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch_reverse),
+    ):
+        aud_rev = fetch_cloud_inventory_audit(None, safe_settings, period_month=None)  # type: ignore[arg-type]
+
+    assert aud_rev["period_month"] == "2026-12-01"
+    assert aud_rev["full_vhp_snapshot"] is False
+
+    # 2. Normal full close + baris dormant 2024 (net 0 vs net 3) + 1 baris nyasar 2026-11-01 di antara >=12 baris 2026-12-01 -> full_vhp_snapshot=True
+    def fake_batch_dormant(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, proc, _params in calls:
+            if proc == "read-todaybl.p":
+                out[key] = {"to-day": "2026-12-18"}
+            elif proc == "dump-l-bestandbl.p":
+                rows = [
+                    {"lager-nr": 1, "artnr": 1100001 + i, "anf-best-dat": "2026-12-01", "anz-anf-best": 5.0, "anz-eingang": 0.0, "anz-ausgang": 0.0}
+                    for i in range(12)
+                ]
+                rows.extend([
+                    # 1 baris nyasar bulan lalu di antara 12 baris aktif grup 1 -> tidak boleh melumpuhkan full_vhp_snapshot
+                    {"lager-nr": 99, "artnr": 1199991, "anf-best-dat": "2026-11-01", "anz-anf-best": 2.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                    # Baris dormant 2024 bersaldo bersih 0 (5 - 5 = 0) -> TIDAK boleh bocor sebagai opening_qty=5!
+                    {"lager-nr": 23, "artnr": 2200008, "anf-best-dat": "2024-05-01", "anz-anf-best": 5.0, "anz-eingang": 0.0, "anz-ausgang": 5.0},
+                    # Baris dormant 2024 yang masih punya stok riil 3 -> carried-forward opening_qty=3
+                    {"lager-nr": 23, "artnr": 2201058, "anf-best-dat": "2024-05-01", "anz-anf-best": 3.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                    # Grup 2 & 3 dominan 2026-12-01
+                    {"lager-nr": 23, "artnr": 2201202, "anf-best-dat": "2026-12-01", "anz-anf-best": 1.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                    {"lager-nr": 23, "artnr": 2201203, "anf-best-dat": "2026-12-01", "anz-anf-best": 2.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                    {"lager-nr": 31, "artnr": 3324036, "anf-best-dat": "2026-12-01", "anz-anf-best": 4.0, "anz-eingang": 0.0, "anz-ausgang": 0.0},
+                ])
+                out[key] = {"t-l-bestand": rows}
+            elif proc == "dump-l-opbl.p":
+                out[key] = {"t-l-op": []}
+        return out
+
+    with (
+        patch("vhp_linux.cloud_client._require_cloud_live_prerequisites", return_value=None),
+        patch("vhp_linux.cloud_client._ensure_cloud_operator_verified", return_value={"ok": True}),
+        patch("vhp_linux.cloud_client._call_cloud_readonly_batch", side_effect=fake_batch_dormant),
+    ):
+        aud_clean = fetch_cloud_inventory_audit(None, safe_settings, period_month=None)  # type: ignore[arg-type]
+
+    assert aud_clean["period_month"] == "2026-12-01"
+    assert aud_clean["full_vhp_snapshot"] is True
+    by_key = {(b["store_no"], b["item_code"]): b for b in aud_clean["balances"]}
+    assert ("23", "2200008") not in by_key, "Baris dormant 2024 net 0 (5 - 5) tidak boleh bocor sebagai opening_qty=5"
+    assert by_key[("23", "2201058")]["opening_qty"] == 3.0
+
+
+def test_worker_skips_opening_hints_when_audit_is_partial_close(tmp_path: Path) -> None:
+    """Saat full_vhp_snapshot=False (Close Inventory parsial), worker TIDAK boleh menempelkan opening_hints meski bulan cocok."""
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    posted: list[dict[str, Any]] = []
+    ver = {"v": 1}
+
+    def fake_tr(_conn: Any, _settings: Any, *, date_from: str, date_to: str) -> dict[str, Any]:
+        return {"date_from": date_from, "date_to": date_to, "full_period_covered": True, "items": []}
+
+    def fake_aud(_conn: Any, _settings: Any, *, period_month: str | None = None) -> dict[str, Any]:
+        return {
+            "business_date": "2027-01-06",
+            "period_month": "2027-01-01",
+            "full_vhp_snapshot": False,
+            "balances": [
+                {"store_no": "23", "item_code": "2201058", "opening_qty": 9.0, "in_qty": 0.0, "out_qty": 0.0, "actual_qty": 9.0}
+            ],
+        }
+
+    def fake_http(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, {"ok": True, "version": ver["v"], "streams": {}}
+        assert payload is not None
+        posted.append(payload)
+        ver["v"] += 1
+        return 200, {"ok": True, "version": ver["v"]}
+
+    args = worker.build_arg_parser().parse_args(
+        ["--streams", "inventory-transfers,inventory-audit", "--target-url", "http://127.0.0.1:3001/api/ingest/vhp-cloud", "--smart-incremental"]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2027-01-06", "2027-01-01", "2027-01-05")),
+        patch.object(worker, "fetch_cloud_inventory_transfers", side_effect=fake_tr),
+        patch.object(worker, "fetch_cloud_inventory_audit", side_effect=fake_aud),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        worker.run_sync_cycle(args)
+
+    assert len(posted) == 2
+    assert "opening_hints" not in posted[0], "opening_hints tidak boleh ditempelkan saat Close Inventory parsial (full_vhp_snapshot=False)"
+    assert posted[1]["streams"]["inventory_audit"]["full_vhp_snapshot"] is False
+
+
+
+
 

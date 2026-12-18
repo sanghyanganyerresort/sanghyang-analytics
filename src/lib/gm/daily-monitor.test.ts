@@ -353,12 +353,13 @@ describe("summarizeMissingRecipeMenus & summarizeInventoryAuditAlerts (Zero Rupi
     expect(result.obsoleteIngredients[1].priorityKind).toBe("nonaktif_xxx");
     expect(result.obsoleteIngredients[2].qtyUsed).toBe(5);
     expect(result.tempCodeItems).toHaveLength(1);
-    expect(result.vhpStockDifferences).toHaveLength(1);
+    expect("vhpStockDifferences" in result).toBe(false);
 
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain("total_cogs_preview");
     expect(serialized).not.toContain("987654");
     expect(serialized).not.toContain("210000");
+    expect(serialized).not.toContain("Sabun Mandi");
     expect(serialized).not.toContain("Rp");
   });
 });
@@ -550,11 +551,11 @@ describe("Formatter teks WhatsApp (Pak Trian, Pembelian, Departemen)", () => {
       missingMenus: [],
       obsoleteIngredients: [],
       tempCodeItems: [],
-      vhpStockDifferences: [],
       outgoingDiscrepancies: [],
     };
     const emptyMsg = formatWaFollowUpPakTrian(emptySection, TODAY);
     expect(emptyMsg).toContain("aman");
+    expect(emptyMsg).not.toContain("Selisih Audit Stok");
     expect(emptyMsg).not.toMatch(/\bRp\b/i);
 
     const populated: GmPakTrianSection = {
@@ -569,7 +570,6 @@ describe("Formatter teks WhatsApp (Pak Trian, Pembelian, Departemen)", () => {
       tempCodeItems: [
         { id: "t1", store: "kitchen", storeLabel: "Kitchen", itemCode: "KTW-01", itemName: "Saus Baru", sheetQty: 2 },
       ],
-      vhpStockDifferences: [],
       outgoingDiscrepancies: mapOutgoingDiscrepancies([
         {
           key: "k1",
@@ -593,7 +593,9 @@ describe("Formatter teks WhatsApp (Pak Trian, Pembelian, Departemen)", () => {
     expect(msg).toContain("Ikan Bakar Kecap");
     expect(msg).toContain("Bir Bintang");
     expect(msg).toContain("KTW-01");
+    expect(msg).toContain("Outgoing Manual Belum Masuk VHP (1 temuan)");
     expect(msg).toContain("Main Store -> Kitchen");
+    expect(msg).not.toContain("Selisih Audit Stok");
     expect(msg).not.toMatch(/Rp\.?\s?\d/i);
     expect(msg).not.toContain("Rp");
   });
@@ -791,7 +793,31 @@ describe("loadGmDailyMonitorData (end-to-end agregasi paralel, fallback 42703, &
       },
     };
     mockState.posAuditRows = [makeAuditRow({ sales_amount: 4_567_890, total_cogs: 1_234_567 })];
-    mockState.inventoryAlerts = [makeAlert({})];
+    mockState.inventoryAlerts = [
+      makeAlert({}),
+      makeAlert({
+        id: "hk-drift",
+        store: "hk",
+        category: "balance_drift",
+        severity: "error",
+        item_code: "3304001",
+        item_name: "Sabun HK Pemakaian Harian",
+        sheet_qty: 2,
+        vhp_qty: 20,
+        delta_qty: -18,
+      }),
+      makeAlert({
+        id: "spa-transfer",
+        store: "spa",
+        category: "transfer_mismatch",
+        severity: "warning",
+        item_code: "3305001",
+        item_name: "Minyak Pijat Spa",
+        sheet_qty: 5,
+        vhp_qty: 3,
+        delta_qty: 2,
+      }),
+    ];
     mockState.outgoingDiscrepancies = [];
     mockState.dmlSheets = [
       { sheet_name: "14-12-26", list_date: "2026-12-14", total_request: 9_876_543, sheet_grand_total: 9_876_543, line_count: 1, outlets: [], warnings: [] },
@@ -829,6 +855,11 @@ describe("loadGmDailyMonitorData (end-to-end agregasi paralel, fallback 42703, &
 
     expect(data.vhpSync.occupancy?.inHouse).toBe(36);
     expect(data.pakTrian.missingRecipeCount).toBe(1);
+    expect(data.pakTrian.vhpDiffCount).toBe(0); // Selisih Audit Stok & Transfer (HK/Spa/Eng) tidak ikut dihitung
+    expect("vhpStockDifferences" in data.pakTrian).toBe(false);
+    expect(data.waTexts.pakTrian).not.toContain("Sabun HK Pemakaian Harian");
+    expect(data.waTexts.pakTrian).not.toContain("Minyak Pijat Spa");
+    expect(data.waTexts.pakTrian).not.toContain("Selisih Audit Stok");
     expect(data.purchasing.unpurchasedCount).toBe(1);
     expect(data.departments.totalNegativeItems).toBe(1);
     expect(data.departments.recentMaterialRequests[0]).toMatchObject({
@@ -857,6 +888,96 @@ describe("loadGmDailyMonitorData (end-to-end agregasi paralel, fallback 42703, &
     const data = await loadGmDailyMonitorData("prop-1", TODAY);
     expect(data.guestComplaints.available).toBe(false);
     expect(data.guestComplaints.errorMessage).toContain("belum tersambung");
+  });
+
+  it("membuang seluruh 148 alarm Selisih Audit Stok & Transfer (HK/Spa/Eng) dari angka peringatan dan teks WA sambil mempertahankan 4 komponen wajib", async () => {
+    const categories = ["opening_mismatch", "balance_drift", "receiving_mismatch", "transfer_mismatch"] as const;
+    const stores = ["hk", "spa", "eng"] as const;
+    const noisy148 = Array.from({ length: 148 }, (_, i) => ({
+      id: `noise-${i + 1}`,
+      audit_date: TODAY,
+      period_month: "2026-12-01",
+      store: stores[i % stores.length],
+      category: categories[i % categories.length],
+      severity: i % 5 === 0 ? "error" : "warning",
+      item_code: `330${String(1000 + i)}`,
+      item_name: `Pemakaian Harian Palsu ${i + 1}`,
+      sheet_qty: 2,
+      vhp_qty: 10,
+      delta_qty: -8,
+      summary_text: "Alarm palsu harian",
+      details: {},
+      vhp_synced_at: `${TODAY}T01:00:00Z`,
+    }));
+
+    mockState.inventoryAlerts = [
+      ...noisy148,
+      {
+        id: "obs-keep",
+        audit_date: TODAY,
+        period_month: "2026-12-01",
+        store: null,
+        category: "obsolete_recipe_ingredient",
+        severity: "warning",
+        item_code: "2201010",
+        item_name: "Chivas Regal 12 YO",
+        sheet_qty: 2,
+        vhp_qty: 0,
+        delta_qty: -2,
+        summary_text: "Bahan kode lama",
+        details: { outlets: ["DBC"], unit: "Btl", subgroup_no: 201, is_fresh_dml: false },
+        vhp_synced_at: `${TODAY}T01:00:00Z`,
+      },
+      {
+        id: "tmp-keep",
+        audit_date: TODAY,
+        period_month: "2026-12-01",
+        store: "kitchen",
+        category: "unmatched_code",
+        severity: "warning",
+        item_code: "KTW-SAUS-1",
+        item_name: "Saus Sementara",
+        sheet_qty: 1,
+        vhp_qty: null,
+        delta_qty: null,
+        summary_text: "Kode sementara",
+        details: {},
+        vhp_synced_at: `${TODAY}T01:00:00Z`,
+      },
+    ];
+    mockState.outgoingDiscrepancies = [
+      {
+        key: "out-1",
+        transferDate: "2026-12-15",
+        fromStore: "dbc",
+        toStore: "bar",
+        itemCode: "2201126",
+        itemName: "Tequilla Jose Cuervo",
+        unit: "Btl",
+        manualQty: 1,
+        vhpQty: 0,
+        diffQty: 1,
+        kind: "only_manual",
+        docNos: [],
+        actorUsernames: ["fadli"],
+      },
+    ];
+
+    const data = await loadGmDailyMonitorData("prop-1", TODAY);
+
+    // Hanya 1 Outgoing manual yang dihitung, BUKAN 1 + 148 = 149
+    expect(data.pakTrian.vhpDiffCount).toBe(1);
+    expect(data.pakTrian.missingRecipeCount).toBe(1);
+    expect(data.pakTrian.obsoleteIngredientCount).toBe(1);
+    expect(data.pakTrian.tempCodeCount).toBe(1);
+    expect(data.pakTrian.totalCogsIssues).toBe(3);
+
+    expect(data.waTexts.pakTrian).toContain("Menu Terjual Belum Ada Resep (1 menu)");
+    expect(data.waTexts.pakTrian).toContain("Bahan Resep Kode Lama / Belum Ada Stok (1 bahan)");
+    expect(data.waTexts.pakTrian).toContain("Barang Berkode Sementara (1 barang)");
+    expect(data.waTexts.pakTrian).toContain("Outgoing Manual Belum Masuk VHP (1 temuan)");
+    expect(data.waTexts.pakTrian).not.toContain("Selisih Audit Stok");
+    expect(data.waTexts.pakTrian).not.toContain("Pemakaian Harian Palsu");
   });
 
   it("mapOutgoingDiscrepancies menghapus only_vhp, menyertakan nama penginput, dan summarizeInventoryAuditAlerts mengecualikan DML segar non-stok (ADR-015)", () => {

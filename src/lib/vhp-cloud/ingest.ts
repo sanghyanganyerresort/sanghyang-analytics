@@ -62,7 +62,13 @@ import {
   reconcilePosOutWithObsoleteAlertsTx,
   syncObsoleteRecipeAlertsFromConsumptionTx,
 } from "./pos-audit-persist";
-import { computeNightlyInventoryAuditAlerts, flattenAggregatedMenuBreakdowns } from "./inventory-audit";
+import {
+  computeNightlyInventoryAuditAlerts,
+  flattenAggregatedMenuBreakdowns,
+  OPENING_SYNC_EPS,
+  planVhpOpeningBalanceSync,
+  type VhpOpeningBalanceUpdatePlan,
+} from "./inventory-audit";
 import { todayISO } from "@/lib/format-date";
 import {
   isVhpAutoSyncPeriodOpen,
@@ -126,6 +132,7 @@ export type VhpCloudIngestResult =
         transfersPruned?: number;
         auditAlertsCount?: number;
         auditNewItemsPulled?: number;
+        auditOpeningUpdated?: number;
         reportArchiveDays?: number;
       };
       warnings: string[];
@@ -212,11 +219,16 @@ function canonicalJson(value: unknown): string {
 }
 
 /** Menghilangkan metadata heartbeat `last_backfill` sebelum membandingkan perubahan ringkasan aktif stream. */
+const TRANSIENT_SUMMARY_KEYS: ReadonlySet<string> = new Set([
+  "last_backfill",
+  "new_items_pulled",
+  "opening_balances_updated",
+]);
+
 function stripBackfillMetadata(summary: Record<string, unknown>): Record<string, unknown> {
-  if (!("last_backfill" in summary)) return summary;
   const copy: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(summary)) {
-    if (k !== "last_backfill") copy[k] = v;
+    if (!TRANSIENT_SUMMARY_KEYS.has(k)) copy[k] = v;
   }
   return copy;
 }
@@ -1989,6 +2001,7 @@ interface PersistInventoryAuditResult {
   mutated: boolean;
   alertsCount: number;
   newItemsInserted: number;
+  openingBalancesUpdated: number;
   byCategory: Record<string, number>;
   alertsHash: string | null;
 }
@@ -2008,6 +2021,7 @@ async function persistInventoryAuditAlertsTx(
       has_deleted?: string | null;
       has_recalc_fn?: string | null;
       has_audit_fn?: string | null;
+      has_item_section?: boolean | null;
     }[]
   >`
     SELECT to_regclass('public.vhp_inventory_audit_alerts')::text AS has_alerts,
@@ -2017,11 +2031,26 @@ async function persistInventoryAuditAlertsTx(
            to_regclass('public.vhp_pos_daily_consumption')::text AS has_cons,
            to_regclass('public.sheet_hk_deleted_items')::text AS has_deleted,
            to_regprocedure('public.recalc_web_stock_month(uuid,text,date)')::text AS has_recalc_fn,
-           to_regprocedure('public._append_sheet_audit_log(uuid,text,text,text,text,text,text,text,text,text,text,jsonb,jsonb,text)')::text AS has_audit_fn
+           to_regprocedure('public._append_sheet_audit_log(uuid,text,text,text,text,text,text,text,text,text,text,jsonb,jsonb,text)')::text AS has_audit_fn,
+           EXISTS (
+             SELECT 1
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'sheet_hk_items'
+               AND column_name = 'item_section'
+           ) AS has_item_section
   `;
   const sc = tblCheck[0];
   if (!sc?.has_alerts || !sc?.has_items || !sc?.has_months) {
-    return { ready: false, mutated: false, alertsCount: 0, newItemsInserted: 0, byCategory: {}, alertsHash: null };
+    return {
+      ready: false,
+      mutated: false,
+      alertsCount: 0,
+      newItemsInserted: 0,
+      openingBalancesUpdated: 0,
+      byCategory: {},
+      alertsHash: null,
+    };
   }
 
   const customMapping = await loadVhpStoreCustomMappingTx(tx, propertyId);
@@ -2047,6 +2076,7 @@ async function persistInventoryAuditAlertsTx(
     item_code: string;
     item_name: string;
     unit: string | null;
+    item_section?: string | null;
     stock_awal: string;
     total_in: string;
     total_transfer_in: string;
@@ -2056,21 +2086,38 @@ async function persistInventoryAuditAlertsTx(
   };
 
   const loadRawSheetItems = () =>
-    tx.$queryRaw<RawSheetItemRow[]>`
-      SELECT store,
-             item_code,
-             item_name,
-             unit,
-             coalesce(stock_awal, 0)::text AS stock_awal,
-             coalesce(total_in, 0)::text AS total_in,
-             coalesce(total_transfer_in, 0)::text AS total_transfer_in,
-             coalesce(total_out, 0)::text AS total_out,
-             coalesce(total_transfer_out, 0)::text AS total_transfer_out,
-             coalesce(stock_akhir, 0)::text AS stock_akhir
-      FROM public.sheet_hk_items
-      WHERE property_id = ${propertyId}::uuid
-        AND period_month = ${stream.period_month}::date
-    `;
+    sc.has_item_section
+      ? tx.$queryRaw<RawSheetItemRow[]>`
+          SELECT store,
+                 item_code,
+                 item_name,
+                 unit,
+                 item_section,
+                 coalesce(stock_awal, 0)::text AS stock_awal,
+                 coalesce(total_in, 0)::text AS total_in,
+                 coalesce(total_transfer_in, 0)::text AS total_transfer_in,
+                 coalesce(total_out, 0)::text AS total_out,
+                 coalesce(total_transfer_out, 0)::text AS total_transfer_out,
+                 coalesce(stock_akhir, 0)::text AS stock_akhir
+          FROM public.sheet_hk_items
+          WHERE property_id = ${propertyId}::uuid
+            AND period_month = ${stream.period_month}::date
+        `
+      : tx.$queryRaw<RawSheetItemRow[]>`
+          SELECT store,
+                 item_code,
+                 item_name,
+                 unit,
+                 coalesce(stock_awal, 0)::text AS stock_awal,
+                 coalesce(total_in, 0)::text AS total_in,
+                 coalesce(total_transfer_in, 0)::text AS total_transfer_in,
+                 coalesce(total_out, 0)::text AS total_out,
+                 coalesce(total_transfer_out, 0)::text AS total_transfer_out,
+                 coalesce(stock_akhir, 0)::text AS stock_akhir
+          FROM public.sheet_hk_items
+          WHERE property_id = ${propertyId}::uuid
+            AND period_month = ${stream.period_month}::date
+        `;
 
   let rawSheetItems = await loadRawSheetItems();
 
@@ -2101,6 +2148,7 @@ async function persistInventoryAuditAlertsTx(
     : [];
 
   let newItemsInserted = 0;
+  let openingBalancesUpdated = 0;
   if (
     editableWebStores.size > 0 &&
     stream.balances.length > 0 &&
@@ -2191,73 +2239,160 @@ async function persistInventoryAuditAlertsTx(
       byStore.set(entry.store, list);
     }
 
-    const orderedStores = [...byStore.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    for (const store of orderedStores) {
-      const candidates = byStore
-        .get(store)!
-        .sort((a, b) => (a.itemCode < b.itemCode ? -1 : a.itemCode > b.itemCode ? 1 : 0));
-      if (candidates.length === 0) continue;
+    const plannedOpeningUpdates = planVhpOpeningBalanceSync({
+      fullVhpSnapshot: stream.full_vhp_snapshot,
+      editableWebStores,
+      vhpBalances: stream.balances,
+      sheetItems: rawSheetItems
+        .filter((r) => isWebStockStore(r.store))
+        .map((r) => ({
+          store: r.store as WebStockStore,
+          item_code: r.item_code,
+          item_name: r.item_name,
+          stock_awal: Number(r.stock_awal) || 0,
+          item_section: r.item_section ?? null,
+        })),
+      masterItems: rawMasterItems,
+      customMapping,
+    });
+    const openingUpdatesByStore = new Map<WebStockStore, VhpOpeningBalanceUpdatePlan[]>();
+    for (const upd of plannedOpeningUpdates) {
+      const list = openingUpdatesByStore.get(upd.store) ?? [];
+      list.push(upd);
+      openingUpdatesByStore.set(upd.store, list);
+    }
 
+    // Kunci seluruh gudang yang akan menerima barang baru atau penyesuaian stok awal secara alfabetis ketat agar bebas deadlock.
+    const orderedStores = [...new Set<WebStockStore>([...byStore.keys(), ...openingUpdatesByStore.keys()])].sort(
+      (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+    );
+    for (const store of orderedStores) {
       await tx.$executeRaw`
         SELECT pg_advisory_xact_lock(hashtext(${`sheet_sync:${store}:${propertyId}`}))
       `;
+    }
 
-      const maxRowRes = await tx.$queryRaw<{ max_row_no: number }[]>`
-        SELECT coalesce(max(row_no), 0)::int AS max_row_no
-        FROM public.sheet_hk_items
-        WHERE property_id = ${propertyId}::uuid
-          AND store = ${store}
-          AND period_month = ${stream.period_month}::date
-      `;
-      let nextRowNo = Number(maxRowRes[0]?.max_row_no ?? 0);
+    for (const store of orderedStores) {
+      const candidates = (byStore.get(store) ?? []).sort((a, b) =>
+        a.itemCode < b.itemCode ? -1 : a.itemCode > b.itemCode ? 1 : 0,
+      );
+      const openingUpdates = openingUpdatesByStore.get(store) ?? [];
       let storeInserted = 0;
+      let storeOpeningUpdated = 0;
+      const actuallyUpdatedOpeningCodes = new Set<string>();
 
-      for (let i = 0; i < candidates.length; i += INSERT_CHUNK) {
-        const batch = candidates.slice(i, i + INSERT_CHUNK);
-        const vals = batch.map((c) => {
-          nextRowNo += 1;
-          const meta = masterMetaByCode.get(c.itemCode);
-          const itemName = meta?.itemName ?? c.itemCode;
-          const unit = meta?.unit ?? null;
-          const content = meta?.content ?? 1;
-          const avgPrice = meta?.avgPrice ?? null;
-          const lastPrice = meta?.lastPrice ?? null;
-          const stockVal = avgPrice !== null && avgPrice >= 0 && c.openingQty >= 0 ? roundAuditQty(c.openingQty * avgPrice) : null;
-          return Prisma.sql`(
-            ${propertyId}::uuid,
-            ${store},
-            ${stream.period_month}::date,
-            ${nextRowNo}::int,
-            ${c.itemCode},
-            ${itemName},
-            ${unit},
-            ${content}::numeric,
-            ${c.openingQty}::numeric,
-            0, 0, 0, 0,
-            ${c.openingQty}::numeric,
-            ${avgPrice}::numeric,
-            ${lastPrice}::numeric,
-            ${stockVal}::numeric,
-            1,
-            ${c.openingQty !== 0}, false, false
-          )`;
-        });
-        const insertedRows = await tx.$queryRaw<{ item_code: string }[]>`
-          INSERT INTO public.sheet_hk_items (
-            property_id, store, period_month, row_no, item_code, item_name, unit, content,
-            stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
-            average_price, last_price, stock_value, version,
-            opening_locked, price_locked, metadata_locked
-          )
-          VALUES ${Prisma.join(vals)}
-          ON CONFLICT (property_id, store, period_month, item_code) DO NOTHING
-          RETURNING item_code
+      if (candidates.length > 0) {
+        const maxRowRes = await tx.$queryRaw<{ max_row_no: number }[]>`
+          SELECT coalesce(max(row_no), 0)::int AS max_row_no
+          FROM public.sheet_hk_items
+          WHERE property_id = ${propertyId}::uuid
+            AND store = ${store}
+            AND period_month = ${stream.period_month}::date
         `;
-        storeInserted += insertedRows.length;
-        newItemsInserted += insertedRows.length;
+        let nextRowNo = Number(maxRowRes[0]?.max_row_no ?? 0);
+
+        for (let i = 0; i < candidates.length; i += INSERT_CHUNK) {
+          const batch = candidates.slice(i, i + INSERT_CHUNK);
+          const vals = batch.map((c) => {
+            nextRowNo += 1;
+            const meta = masterMetaByCode.get(c.itemCode);
+            const itemName = meta?.itemName ?? c.itemCode;
+            const unit = meta?.unit ?? null;
+            const content = meta?.content ?? 1;
+            const avgPrice = meta?.avgPrice ?? null;
+            const lastPrice = meta?.lastPrice ?? null;
+            const stockVal =
+              avgPrice !== null && avgPrice >= 0 && c.openingQty >= 0 ? roundAuditQty(c.openingQty * avgPrice) : null;
+            return Prisma.sql`(
+              ${propertyId}::uuid,
+              ${store},
+              ${stream.period_month}::date,
+              ${nextRowNo}::int,
+              ${c.itemCode},
+              ${itemName},
+              ${unit},
+              ${content}::numeric,
+              ${c.openingQty}::numeric,
+              0, 0, 0, 0,
+              ${c.openingQty}::numeric,
+              ${avgPrice}::numeric,
+              ${lastPrice}::numeric,
+              ${stockVal}::numeric,
+              1,
+              ${c.openingQty !== 0 || stream.full_vhp_snapshot}, false, false
+            )`;
+          });
+          const insertedRows = await tx.$queryRaw<{ item_code: string }[]>`
+            INSERT INTO public.sheet_hk_items (
+              property_id, store, period_month, row_no, item_code, item_name, unit, content,
+              stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir,
+              average_price, last_price, stock_value, version,
+              opening_locked, price_locked, metadata_locked
+            )
+            VALUES ${Prisma.join(vals)}
+            ON CONFLICT (property_id, store, period_month, item_code) DO NOTHING
+            RETURNING item_code
+          `;
+          storeInserted += insertedRows.length;
+          newItemsInserted += insertedRows.length;
+        }
       }
 
-      if (storeInserted > 0) {
+      if (openingUpdates.length > 0) {
+        const nonWipGuard = sc.has_item_section
+          ? Prisma.sql`AND coalesce(i.item_section, 'standard') <> 'semi_finished'`
+          : Prisma.empty;
+        for (let i = 0; i < openingUpdates.length; i += INSERT_CHUNK) {
+          const batch = openingUpdates.slice(i, i + INSERT_CHUNK);
+          const vals = batch.map((u) => Prisma.sql`(${u.rawItemCode}::text, ${u.vhpOpeningQty}::numeric)`);
+          const updatedRows = await tx.$queryRaw<{ item_code: string }[]>`
+            UPDATE public.sheet_hk_items AS i
+            SET stock_awal = v.vhp_opening,
+                stock_akhir = coalesce(v.vhp_opening, 0)
+                  + coalesce(i.total_in, 0)
+                  + coalesce(i.total_transfer_in, 0)
+                  - coalesce(i.total_out, 0)
+                  - coalesce(i.total_transfer_out, 0),
+                stock_value = CASE
+                  WHEN i.average_price IS NOT NULL
+                    AND i.average_price >= 0
+                    AND (
+                      coalesce(v.vhp_opening, 0)
+                      + coalesce(i.total_in, 0)
+                      + coalesce(i.total_transfer_in, 0)
+                      - coalesce(i.total_out, 0)
+                      - coalesce(i.total_transfer_out, 0)
+                    ) >= 0
+                  THEN (
+                    coalesce(v.vhp_opening, 0)
+                    + coalesce(i.total_in, 0)
+                    + coalesce(i.total_transfer_in, 0)
+                    - coalesce(i.total_out, 0)
+                    - coalesce(i.total_transfer_out, 0)
+                  ) * i.average_price
+                  ELSE NULL
+                END,
+                opening_locked = true,
+                version = i.version + 1,
+                updated_at = now()
+            FROM (VALUES ${Prisma.join(vals)}) AS v(item_code, vhp_opening)
+            WHERE abs(coalesce(i.stock_awal, 0) - v.vhp_opening) > ${OPENING_SYNC_EPS}::numeric
+              ${nonWipGuard}
+              AND i.property_id = ${propertyId}::uuid
+              AND i.store = ${store}
+              AND i.period_month = ${stream.period_month}::date
+              AND i.item_code = v.item_code
+            RETURNING i.item_code
+          `;
+          for (const r of updatedRows) {
+            actuallyUpdatedOpeningCodes.add(r.item_code);
+          }
+          storeOpeningUpdated += updatedRows.length;
+          openingBalancesUpdated += updatedRows.length;
+        }
+      }
+
+      if (storeInserted > 0 || storeOpeningUpdated > 0) {
         if (sc.has_recalc_fn) {
           await tx.$executeRaw`
             SELECT public.recalc_web_stock_month(
@@ -2268,29 +2403,59 @@ async function persistInventoryAuditAlertsTx(
           `;
         }
         if (sc.has_audit_fn) {
-          await tx.$executeRaw`
-            SELECT public._append_sheet_audit_log(
-              ${propertyId}::uuid,
-              'stock',
-              ${store},
-              ${stream.period_month},
-              'item_create',
-              'month',
-              ${stream.period_month},
-              NULL,
-              ${`Tarik barang baru VHP (${store})`},
-              ${`Menarik otomatis ${storeInserted} barang aktif VHP dengan stok awal VHP tanpa mengubah Stok 30 Nov yang ada`},
-              ${`Sinkron otomatis barang aktif VHP (${stream.business_date})`},
-              NULL,
-              ${JSON.stringify({ inserted_count: storeInserted, item_codes: candidates.slice(0, 50).map((c) => c.itemCode) })}::jsonb,
-              'system:vhp-audit-sync'
-            )
-          `;
+          if (storeInserted > 0) {
+            await tx.$executeRaw`
+              SELECT public._append_sheet_audit_log(
+                ${propertyId}::uuid,
+                'stock',
+                ${store},
+                ${stream.period_month},
+                'item_create',
+                'month',
+                ${stream.period_month},
+                NULL,
+                ${`Tarik barang baru VHP (${store})`},
+                ${`Menarik otomatis ${storeInserted} barang aktif VHP dengan stok awal VHP`},
+                ${`Sinkron otomatis barang aktif VHP (${stream.business_date})`},
+                NULL,
+                ${JSON.stringify({ inserted_count: storeInserted, item_codes: candidates.slice(0, 50).map((c) => c.itemCode) })}::jsonb,
+                'system:vhp-audit-sync'
+              )
+            `;
+          }
+          if (storeOpeningUpdated > 0) {
+            const appliedOpeningUpdates = openingUpdates.filter((u) => actuallyUpdatedOpeningCodes.has(u.rawItemCode));
+            await tx.$executeRaw`
+              SELECT public._append_sheet_audit_log(
+                ${propertyId}::uuid,
+                'stock',
+                ${store},
+                ${stream.period_month},
+                'item_update',
+                'month',
+                ${stream.period_month},
+                NULL,
+                ${`Selaraskan stok awal ke VHP (${store})`},
+                ${`Menyesuaikan otomatis stok awal ${storeOpeningUpdated} barang sesuai saldo awal VHP (akhir bulan sebelumnya)`},
+                ${`Sinkron otomatis stok awal VHP (${stream.business_date})`},
+                NULL,
+                ${JSON.stringify({
+                  updated_opening_count: storeOpeningUpdated,
+                  changes: appliedOpeningUpdates.slice(0, 50).map((u) => ({
+                    item_code: u.itemCode,
+                    from: u.currentStockAwal,
+                    to: u.vhpOpeningQty,
+                  })),
+                })}::jsonb,
+                'system:vhp-audit-sync'
+              )
+            `;
+          }
         }
       }
     }
 
-    if (newItemsInserted > 0) {
+    if (newItemsInserted > 0 || openingBalancesUpdated > 0) {
       rawSheetItems = await loadRawSheetItems();
     }
   }
@@ -2436,9 +2601,18 @@ async function persistInventoryAuditAlertsTx(
     prevSummary.business_date === stream.business_date &&
     prevSummary.period_month === stream.period_month &&
     Number(prevSummary.alerts_count) === alerts.length &&
-    newItemsInserted === 0
+    newItemsInserted === 0 &&
+    openingBalancesUpdated === 0
   ) {
-    return { ready: true, mutated: false, alertsCount: alerts.length, newItemsInserted, byCategory, alertsHash };
+    return {
+      ready: true,
+      mutated: false,
+      alertsCount: alerts.length,
+      newItemsInserted,
+      openingBalancesUpdated,
+      byCategory,
+      alertsHash,
+    };
   }
 
   await tx.$executeRaw`
@@ -2477,7 +2651,15 @@ async function persistInventoryAuditAlertsTx(
     `;
   }
 
-  return { ready: true, mutated: true, alertsCount: alerts.length, newItemsInserted, byCategory, alertsHash };
+  return {
+    ready: true,
+    mutated: true,
+    alertsCount: alerts.length,
+    newItemsInserted,
+    openingBalancesUpdated,
+    byCategory,
+    alertsHash,
+  };
 }
 
 async function persistPnlStream(
@@ -3989,6 +4171,7 @@ export async function ingestVhpCloudPayload(
     transfersPruned?: number;
     auditAlertsCount?: number;
     auditNewItemsPulled?: number;
+    auditOpeningUpdated?: number;
     reportArchiveDays?: number;
   } = {
     outlets: report?.outlets.length ?? 0,
@@ -4724,8 +4907,22 @@ export async function ingestVhpCloudPayload(
         );
         const willWriteTransfers = Boolean(streams.inventory_transfers);
         const willWritePosOut =
-          autoPostOutActive && Boolean(streams.pos_journal || posCatalogAffected || streams.inventory_audit);
-        if (Number(willWriteReceiving) + Number(willWriteTransfers) + Number(willWritePosOut) >= 2) {
+          autoPostOutActive &&
+          Boolean(
+            streams.pos_journal ||
+              posCatalogAffected ||
+              (streams.inventory_audit && streams.inventory_audit.full_vhp_snapshot),
+          );
+        const willWriteInventoryAudit = Boolean(streams.inventory_audit);
+        // Hitung setiap penulis stok sebagai entitas terpisah (termasuk persistInventoryAuditAlertsTx + reconcilePosOutWithObsoleteAlertsTx
+        // pada POST mandiri inventory_audit) agar kunci sheet_sync:* selalu diambil alfabetis penuh dan bebas deadlock AB-BA.
+        if (
+          Number(willWriteReceiving) +
+            Number(willWriteTransfers) +
+            Number(willWritePosOut) +
+            Number(willWriteInventoryAudit) >=
+          2
+        ) {
           const allStoresSorted = [...WEB_STOCK_STORES].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
           await tx.$executeRaw`
             WITH ordered AS MATERIALIZED (
@@ -4954,6 +5151,10 @@ export async function ingestVhpCloudPayload(
               if (inventoryAuditResult.newItemsInserted > 0) {
                 counts.auditNewItemsPulled = inventoryAuditResult.newItemsInserted;
                 dailyInventoryPosted += inventoryAuditResult.newItemsInserted;
+              }
+              if (inventoryAuditResult.openingBalancesUpdated > 0) {
+                counts.auditOpeningUpdated = inventoryAuditResult.openingBalancesUpdated;
+                dailyInventoryPosted += inventoryAuditResult.openingBalancesUpdated;
               }
               inventoryAuditMutated = inventoryAuditResult.mutated;
             }
@@ -5266,6 +5467,7 @@ export async function ingestVhpCloudPayload(
               balances_count: streams.inventory_audit.balances.length,
               alerts_count: inventoryAuditResult?.alertsCount ?? 0,
               new_items_pulled: inventoryAuditResult?.newItemsInserted ?? 0,
+              opening_balances_updated: inventoryAuditResult?.openingBalancesUpdated ?? 0,
               by_category: inventoryAuditResult?.byCategory ?? {},
               ...(inventoryAuditResult?.ready && inventoryAuditResult.alertsHash
                 ? { alerts_hash: inventoryAuditResult.alertsHash }
@@ -5375,10 +5577,19 @@ export async function ingestVhpCloudPayload(
           prevState[0]?.summary?.counts && typeof prevState[0].summary.counts === "object"
             ? (prevState[0].summary.counts as Record<string, unknown>)
             : null;
-        const effectiveAllCounts =
+        const basePrevAllCounts =
           isAuxiliaryOnly && prevAllCounts
+            ? Object.fromEntries(
+                Object.entries(prevAllCounts).filter(
+                  ([k]) =>
+                    !(streams.inventory_audit && (k === "auditNewItemsPulled" || k === "auditOpeningUpdated")),
+                ),
+              )
+            : null;
+        const effectiveAllCounts =
+          basePrevAllCounts
             ? {
-                ...prevAllCounts,
+                ...basePrevAllCounts,
                 ...(streams.pnl ? { pnlEntries: counts.pnlEntries } : {}),
                 ...(streams.report_archive ? { reportArchiveDays: counts.reportArchiveDays } : {}),
                 ...(counts.masterItems !== undefined ? { masterItems: counts.masterItems } : {}),
@@ -5388,6 +5599,7 @@ export async function ingestVhpCloudPayload(
                 ...(counts.transfersPruned !== undefined ? { transfersPruned: counts.transfersPruned } : {}),
                 ...(counts.auditAlertsCount !== undefined ? { auditAlertsCount: counts.auditAlertsCount } : {}),
                 ...(counts.auditNewItemsPulled !== undefined ? { auditNewItemsPulled: counts.auditNewItemsPulled } : {}),
+                ...(counts.auditOpeningUpdated !== undefined ? { auditOpeningUpdated: counts.auditOpeningUpdated } : {}),
               }
             : counts;
         const allHeaderChanged =

@@ -119,8 +119,8 @@ describe("getUnifiedDashboardData isolasi akun eksekutif (Direksi & GM)", () => 
     mocks.getDmlMrLines.mockRejectedValue(new Error("Sheets tidak boleh dipanggil untuk eksekutif"));
   });
 
-  it("Direksi (owner/direksi) dan GM tidak membaca Google Sheets (HK/DML/Store) dan tidak membawa pengingat Google Sheets", async () => {
-    for (const username of ["owner", "direksi", "gm"]) {
+  it("Direksi (owner/direksi) tidak membaca Google Sheets (HK/DML/Store) dan tidak membawa pengingat Google Sheets", async () => {
+    for (const username of ["owner", "direksi"]) {
       vi.clearAllMocks();
       mocks.currentUser.mockResolvedValue({
         id: `u-${username}`,

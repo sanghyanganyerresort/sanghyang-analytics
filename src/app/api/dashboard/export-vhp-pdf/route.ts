@@ -19,8 +19,8 @@ function daysInclusive(start: string, end: string): number {
  * sesuai rentang tanggal custom (`startDate..endDate`).
  *
  * Keamanan ketat:
- * - Hanya akun yang boleh membuka Dashboard eksekutif (Direksi/Owner; GM sementara dikecualikan selama hideDashboard aktif)
- *   serta akun akses penuh (farras) yang diizinkan (401/403 fail-closed).
+ * - Hanya akun Dashboard P&L eksekutif (Direksi/Owner) serta akun akses penuh (farras) yang diizinkan (401/403 fail-closed);
+ *   GM memakai Dashboard operasional identik dengan awi sehingga tidak mengakses ekspor PDF Marked VHP.
  * - Membaca arsip privat `vhp_report_*` secara server-side (`service_role`), tanpa menyentuh VHP Cloud.
  */
 export async function GET(req: Request) {

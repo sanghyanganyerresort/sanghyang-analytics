@@ -85,7 +85,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     ]);
   });
 
-  it("menyembunyikan sementara Dashboard untuk GM sambil mempertahankan Daily Inventory, Laporan Resort, Marketing, dan Pengaturan (tanpa Buat WO); hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
+  it("menampilkan kembali Dashboard untuk GM (sama seperti awi) sambil mempertahankan Pantauan Harian, Daily Inventory, Laporan Resort, Marketing, dan Pengaturan (tanpa Buat WO); hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
     // 1. GM
     jar.values.set("sa-nav-knowledge-graph", "0");
     auth.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
@@ -109,11 +109,12 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       dashboardOnly: false,
       canRequestWo: false,
       canOpenDailyInventory: true,
-      canViewDashboard: false,
+      canViewDashboard: true,
       showDailyMonitorNav: true,
     });
     expect(gmTopBar!.props.readOnly).toBe(true);
     expect(visibleNavItems(gmRail!.props).map((i) => i.label)).toEqual([
+      "Dashboard",
       "Pantauan Harian",
       "Daily Inventory",
       "Laporan Resort",

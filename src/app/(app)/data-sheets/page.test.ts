@@ -117,6 +117,16 @@ const mockPosAudit = vi.hoisted(() => ({
   })),
 }));
 
+const mockHkVhpRooms = vi.hoisted(() => ({
+  getHkVhpRoomBreakdownForMonth: vi.fn(async () => ({
+    days: [] as Array<Record<string, unknown>>,
+    schemaReady: true,
+  })),
+}));
+
+vi.mock("@/lib/sheets/hk-vhp-room-breakdown", () => ({
+  getHkVhpRoomBreakdownForMonth: mockHkVhpRooms.getHkVhpRoomBreakdownForMonth,
+}));
 vi.mock("@/lib/sheets/vhp-master-queries", () => ({
   getVhpPosDailyAuditSummary: mockPosAudit.getVhpPosDailyAuditSummary,
   getVhpInventoryAuditAlerts: mockPosAudit.getVhpInventoryAuditAlerts,
@@ -210,6 +220,11 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     mockPosAudit.getVhpInventoryAuditAlerts.mockResolvedValue({
       schemaReady: true,
       alerts: [],
+    });
+    mockHkVhpRooms.getHkVhpRoomBreakdownForMonth.mockReset();
+    mockHkVhpRooms.getHkVhpRoomBreakdownForMonth.mockResolvedValue({
+      days: [],
+      schemaReady: true,
     });
     authRuntime.user = { id: "u1", role: "staff", propertyId: "prop-1", username: "trian" };
   });
@@ -1689,5 +1704,56 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     const [hkSectionEl] = findElements(tree, (el) => el.type === HkSection);
     expect(hkSectionEl.props.allowReceivingSummary).toBe(true);
     expect(hkSectionEl.props.allowOutCogs).toBe(true);
+  });
+
+  it("memuat arsip VHP Room Revenue Breakdown untuk bulan HK aktif dan meneruskannya ke SheetsDashboardTabs & HkSection", async () => {
+    const sampleDay = {
+      date: "2026-12-17",
+      paidByType: { krakatau: 2, krakatau_suite: 0, sanghyang_deluxe: 3, sanghyang_suite: 1, baduy_condo: 1, baduy_suite: 0 },
+      arrivalsByType: { krakatau: 2, krakatau_suite: 0, sanghyang_deluxe: 2, sanghyang_suite: 1, baduy_condo: 1, baduy_suite: 0 },
+      compByType: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 1, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+      houseUseByType: { krakatau: 0, krakatau_suite: 0, sanghyang_deluxe: 1, sanghyang_suite: 0, baduy_condo: 0, baduy_suite: 0 },
+      unmappedPaidRooms: 0,
+      unmappedHouseUseRooms: 0,
+      paidTotal: 7,
+      dayUseTotal: 1,
+      arrivalsTotal: 6,
+      stayOverTotal: 1,
+      compTotal: 1,
+      houseUseTotal: 1,
+      paidPax: 18,
+      totalPax: 19,
+      roomRevenueLocal: 5_000_000,
+    };
+    mockHkItems.monthModesByStore.hk = { "2026-12-01": "web" };
+    mockHkVhpRooms.getHkVhpRoomBreakdownForMonth.mockResolvedValueOnce({
+      days: [sampleDay],
+      schemaReady: true,
+    });
+
+    const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+    expect(mockHkVhpRooms.getHkVhpRoomBreakdownForMonth).toHaveBeenCalledWith("prop-1", "2026-12-01");
+    const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+    expect(tabs.props.hkVhpRoomDays).toEqual([sampleDay]);
+
+    hookState.slots = [];
+    hookState.cursor = 0;
+    const tabsTree = SheetsDashboardTabs({
+      initialTab: "hk",
+      allowHk: true,
+      allowDml: false,
+      states: [],
+      dmlSheets: [],
+      selectedDmlSheet: undefined,
+      dmlLines: [],
+      hkItems: [],
+      hkUsageGroups: [],
+      hkMonths: ["2026-12-01"],
+      hkActiveMonth: "2026-12-01",
+      hkVhpRoomDays: [sampleDay],
+      todayIso: "2026-12-17",
+    });
+    const [hkSectionEl] = findElements(tabsTree, (el) => el.type === HkSection);
+    expect(hkSectionEl.props.vhpRoomDays).toEqual([sampleDay]);
   });
 });

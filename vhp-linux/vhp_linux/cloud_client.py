@@ -6785,35 +6785,87 @@ def fetch_cloud_inventory_audit(
     bestand_rows = res.get("l_bestand", {}).get("t-l-bestand", [])
     op_rows = res.get("l_op", {}).get("t-l-op", [])
 
+    def _parse_anf_period_month(raw_val: Any) -> str | None:
+        anf = str(raw_val or "").strip()[:10]
+        if len(anf) != 10 or anf > bdate:
+            return None
+        try:
+            anf_obj = date.fromisoformat(anf)
+        except ValueError:
+            return None
+        return date(anf_obj.year, anf_obj.month, 1).isoformat()
+
+    def _shift_month(pm_iso: str, delta_months: int) -> str:
+        base = date.fromisoformat(pm_iso)
+        total = (base.year * 12 + (base.month - 1)) + delta_months
+        year, month0 = divmod(total, 12)
+        return date(year, month0 + 1, 1).isoformat()
+
+    active_month_counts: dict[str, int] = {}
+    all_month_counts: dict[str, int] = {}
+    active_group_month_counts: dict[str, dict[str, int]] = {}
+    for row in bestand_rows:
+        lager_no = int(row.get("lager-nr") or 0)
+        art_no = int(row.get("artnr") or 0)
+        if lager_no <= 0:
+            continue
+        pm_key = _parse_anf_period_month(row.get("anf-best-dat"))
+        if pm_key is None:
+            continue
+        all_month_counts[pm_key] = all_month_counts.get(pm_key, 0) + 1
+        is_active_row = (
+            abs(float(row.get("anz-anf-best") or 0.0)) > 1e-6
+            or abs(float(row.get("anz-eingang") or 0.0)) > 1e-6
+            or abs(float(row.get("anz-ausgang") or 0.0)) > 1e-6
+        )
+        if is_active_row:
+            active_month_counts[pm_key] = active_month_counts.get(pm_key, 0) + 1
+            if art_no > 0:
+                grp = str(art_no)[0]
+                if grp in ("1", "2", "3"):
+                    grp_counts = active_group_month_counts.setdefault(grp, {})
+                    grp_counts[pm_key] = grp_counts.get(pm_key, 0) + 1
+
     if period_month and period_month.strip():
         pm_obj = date.fromisoformat(period_month.strip()[:10])
         resolved_period_month = date(pm_obj.year, pm_obj.month, 1).isoformat()
     else:
-        active_month_counts: dict[str, int] = {}
-        all_month_counts: dict[str, int] = {}
-        for row in bestand_rows:
-            if int(row.get("lager-nr") or 0) <= 0:
-                continue
-            anf = str(row.get("anf-best-dat") or "").strip()[:10]
-            if len(anf) != 10 or anf > bdate:
-                continue
-            try:
-                anf_obj = date.fromisoformat(anf)
-            except ValueError:
-                continue
-            pm_key = date(anf_obj.year, anf_obj.month, 1).isoformat()
-            all_month_counts[pm_key] = all_month_counts.get(pm_key, 0) + 1
-            if (
-                abs(float(row.get("anz-anf-best") or 0.0)) > 1e-6
-                or abs(float(row.get("anz-eingang") or 0.0)) > 1e-6
-                or abs(float(row.get("anz-ausgang") or 0.0)) > 1e-6
-            ):
-                active_month_counts[pm_key] = active_month_counts.get(pm_key, 0) + 1
         chosen_counts = active_month_counts or all_month_counts
         if chosen_counts:
             resolved_period_month = max(chosen_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
         else:
             resolved_period_month = f"{bdate[:7]}-01"
+
+    # Deteksi Close Inventory parsial lintas grup (Food/Beverage/Material) atau lintas gudang pada tgl 1-8:
+    # bila grup aktif memiliki bulan dominan berbeda atau bulan tetangga (±1 bulan) masih memegang >=10%
+    # baris aktif terhadap bulan utama, tandai `full_vhp_snapshot = False` agar auto-sync stok awal tidak
+    # menimpa grup yang belum tutup bulan memakai saldo bulan sebelumnya ataupun menolkan stoknya.
+    prev_period_month = _shift_month(resolved_period_month, -1)
+    next_period_month = _shift_month(resolved_period_month, 1)
+    resolved_active_cnt = active_month_counts.get(resolved_period_month, 0)
+    prev_active_cnt = active_month_counts.get(prev_period_month, 0)
+    next_active_cnt = active_month_counts.get(next_period_month, 0)
+    newer_active_cnt = sum(cnt for pm, cnt in active_month_counts.items() if pm > resolved_period_month)
+    group_dominant_months: dict[str, str] = {
+        grp: max(cnts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        for grp, cnts in active_group_month_counts.items()
+        if cnts
+    }
+    adjacent_group_mismatch = any(
+        dom in (prev_period_month, next_period_month) or dom > resolved_period_month
+        for dom in group_dominant_months.values()
+        if dom != resolved_period_month
+    )
+    significant_adjacent_mix = bool(
+        resolved_active_cnt > 0
+        and (
+            (prev_active_cnt * 10 >= resolved_active_cnt)
+            or (next_active_cnt * 10 >= resolved_active_cnt)
+            or (newer_active_cnt * 10 >= resolved_active_cnt)
+        )
+    )
+    partial_close_in_progress = bool(adjacent_group_mismatch or significant_adjacent_mix)
+    full_vhp_snapshot = not partial_close_in_progress
 
     period_ym = resolved_period_month[:7]
 
@@ -6854,10 +6906,21 @@ def fetch_cloud_inventory_audit(
         art_no = int(row.get("artnr") or 0)
         if lager_no <= 0 or art_no <= 0:
             continue
-        opening = float(row.get("anz-anf-best") or 0.0)
-        in_qty = float(row.get("anz-eingang") or 0.0)
-        out_qty = float(row.get("anz-ausgang") or 0.0)
-        actual = opening + in_qty - out_qty
+        row_pm = _parse_anf_period_month(row.get("anf-best-dat"))
+        raw_opening = float(row.get("anz-anf-best") or 0.0)
+        raw_in_qty = float(row.get("anz-eingang") or 0.0)
+        raw_out_qty = float(row.get("anz-ausgang") or 0.0)
+        actual = raw_opening + raw_in_qty - raw_out_qty
+        # Baris lama yang belum digulirkan sejak bulan sebelum `resolved_period_month` (mis. arsip dormant 2024):
+        # saldo bawaannya ke bulan ini adalah `actual`, bukan `anz-anf-best` historis (mencegah kebocoran saldo 5 - 5 = 0).
+        if row_pm is not None and row_pm < resolved_period_month:
+            opening = actual
+            in_qty = 0.0
+            out_qty = 0.0
+        else:
+            opening = raw_opening
+            in_qty = raw_in_qty
+            out_qty = raw_out_qty
         key = (str(lager_no).zfill(2), str(art_no))
         cur = balance_map.get(key)
         if cur is None:
@@ -6931,11 +6994,12 @@ def fetch_cloud_inventory_audit(
         "readonly_enforced": True,
         "business_date": bdate,
         "period_month": resolved_period_month,
-        "full_vhp_snapshot": True,
+        "full_vhp_snapshot": full_vhp_snapshot,
         "balances": balances,
         "summary": {
             "balance_rows": len(balances),
             "stores_count": len(stores_seen),
+            "partial_close_in_progress": partial_close_in_progress,
         },
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }

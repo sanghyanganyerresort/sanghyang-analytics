@@ -138,7 +138,7 @@ export function RabForm({ today }: { today: string }) {
             <span className={FIELD_LABEL}>
               Target selesai <span className="font-normal text-navy-400">(boleh kosong)</span>
             </span>
-            <DateInputID value={dueDate} min={jobDate} onChange={(next) => setDueDate(next)} wrapperClassName="mt-1.5 w-full" className={INPUT} aria-label="Target selesai RAB" />
+            <DateInputID value={dueDate} min={jobDate} clearable onChange={(next) => setDueDate(next)} wrapperClassName="mt-1.5 w-full" className={INPUT} aria-label="Target selesai RAB" />
           </label>
           <label className="block">
             <span className={FIELD_LABEL}>

@@ -4705,4 +4705,257 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
       vi.useRealTimers();
     }
   });
+
+  it("inventory-audit (full_vhp_snapshot=true) otomatis menyelaraskan stock_awal bulan terbuka ke opening_qty VHP, mengunci gudang secara alfabetis, merekalkulasi, dan idempoten pada tarikan kedua", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-18T03:00:00Z"));
+      const syncRows = new Map<string, Record<string, unknown>>();
+      const lockOrder: string[] = [];
+      let preLockAllStoresCalled = false;
+      const recalcStores: string[] = [];
+      const auditActions: string[] = [];
+      const auditLogPayloads: Array<{ store: string; afterData: Record<string, unknown> }> = [];
+      let openingUpdateCalls = 0;
+      let openingUpdateSql = "";
+      let openingUpdateNonWipSql = "";
+
+      const sheetState: Array<{
+        store: string;
+        item_code: string;
+        item_name: string;
+        unit: string | null;
+        item_section: string;
+        stock_awal: string;
+        total_in: string;
+        total_transfer_in: string;
+        total_out: string;
+        total_transfer_out: string;
+        stock_akhir: string;
+      }> = [
+        { store: "bar", item_code: "2200008", item_name: "Sprite Slim 250Ml", unit: "Can", item_section: "standard", stock_awal: "15", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "15" },
+        { store: "bar", item_code: "2201058", item_name: "Gilbey's Dry Gin 700ml", unit: "Btl", item_section: "standard", stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
+        { store: "sg_food", item_code: "1108010", item_name: "Tuna Can @185gr", unit: "Can", item_section: "standard", stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
+        { store: "banquet", item_code: "3324036", item_name: "Ice Tong Kecil", unit: "Pcs", item_section: "standard", stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
+        { store: "dbc", item_code: "2201202", item_name: "Syrup Monin Grenadine 700Ml", unit: "Btl", item_section: "standard", stock_awal: "0.9", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "0.9" },
+        { store: "dbc", item_code: "1104002", item_name: "Bawang Merah", unit: "Kg", item_section: "standard", stock_awal: "0.03", total_in: "0", total_transfer_in: "0", total_out: "0.025", total_transfer_out: "0", stock_akhir: "0.005" },
+        { store: "main", item_code: "1100001", item_name: "Ayam Fillet", unit: "Kg", item_section: "standard", stock_awal: "10", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "10" },
+        { store: "kitchen", item_code: "WIP-SAUS-01", item_name: "Saus Dasar WIP", unit: "Kg", item_section: "semi_finished", stock_awal: "4", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "4" },
+      ];
+
+      let insertedAlertsPayload = "";
+
+      const queryRaw = async (...args: unknown[]) => {
+        const { sql, values } = extractSql(args);
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'inventory-audit'")) {
+          const row = syncRows.get("inventory-audit");
+          return row ? [row] : [];
+        }
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'all'")) {
+          const row = syncRows.get("all");
+          return row ? [row] : [];
+        }
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("FOR UPDATE")) {
+          const s = String(values[1] ?? "");
+          const row = syncRows.get(s);
+          return row ? [row] : [];
+        }
+        if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+          const s = String(values[values.length - 2] ?? "");
+          const nextVer = Number((syncRows.get(s)?.version as number | undefined) ?? 0) + 1;
+          syncRows.set(s, {
+            version: nextVer,
+            status: String(values[0] ?? "ok"),
+            business_date: String(values[1] ?? ""),
+            period_start: String(values[2] ?? ""),
+            period_end: String(values[3] ?? ""),
+            content_hash: String(values[4] ?? ""),
+            summary: JSON.parse(String(values[6] ?? "{}")),
+            error: null,
+          });
+          return [{ version: nextVer }];
+        }
+        if (sql.includes("INSERT INTO public.vhp_cloud_sync_state")) return [];
+        if (sql.includes("to_regclass('public.vhp_inventory_audit_alerts')")) {
+          return [
+            {
+              has_alerts: "vhp_inventory_audit_alerts",
+              has_items: "sheet_hk_items",
+              has_months: "sheet_hk_months",
+              has_master: "vhp_master_items",
+              has_cons: "vhp_pos_daily_consumption",
+              has_deleted: "sheet_hk_deleted_items",
+              has_recalc_fn: "public.recalc_web_stock_month(uuid,text,date)",
+              has_audit_fn: "public._append_sheet_audit_log(...)",
+              has_item_section: true,
+            },
+          ];
+        }
+        if (sql.includes("SELECT store, input_mode") && sql.includes("FROM public.sheet_hk_months")) {
+          return [
+            { store: "banquet", input_mode: "web" },
+            { store: "bar", input_mode: "web" },
+            { store: "dbc", input_mode: "web" },
+            { store: "kitchen", input_mode: "web" },
+            { store: "main", input_mode: "web" },
+            { store: "sg_food", input_mode: "web" },
+          ];
+        }
+        if (sql.includes("FROM public.sheet_hk_items")) {
+          return sheetState.map((r) => ({ ...r }));
+        }
+        if (sql.includes("UPDATE public.sheet_hk_items AS i") && sql.includes("SET stock_awal = v.vhp_opening")) {
+          openingUpdateCalls += 1;
+          openingUpdateSql = sql;
+          const guardFrag = values[2] as { strings?: string[] } | undefined;
+          openingUpdateNonWipSql = Array.isArray(guardFrag?.strings) ? guardFrag.strings.join("") : "";
+          const store = String(values[values.length - 2] ?? "");
+          const joined = values[0] as { values?: unknown[] } | undefined;
+          const pairs = Array.isArray(joined?.values) ? joined.values : [];
+          const returned: Array<{ item_code: string }> = [];
+          for (let i = 0; i < pairs.length; i += 2) {
+            const code = String(pairs[i] ?? "");
+            const nextOpening = Number(pairs[i + 1] ?? 0);
+            const target = sheetState.find((r) => r.store === store && r.item_code === code);
+            if (target && Math.abs(Number(target.stock_awal) - nextOpening) > 0.0005 && target.item_section !== "semi_finished") {
+              target.stock_awal = String(nextOpening);
+              const nextAkhir =
+                nextOpening +
+                Number(target.total_in) +
+                Number(target.total_transfer_in) -
+                Number(target.total_out) -
+                Number(target.total_transfer_out);
+              target.stock_akhir = String(Math.round(nextAkhir * 10_000) / 10_000);
+              returned.push({ item_code: code });
+            }
+          }
+          return returned;
+        }
+        if (sql.includes("FROM public.sheet_hk_movements") && sql.includes("movement_kind = 'out_vhp'")) {
+          return [{ store: "dbc", item_code: "1104002", qty_out: "0.025" }];
+        }
+        if (sql.includes("FROM public.vhp_master_items")) {
+          return [
+            { item_code: "2200008", item_name: "Sprite Slim 250Ml", unit: "Can" },
+            { item_code: "2201058", item_name: "Gilbey's Dry Gin 700ml", unit: "Btl" },
+            { item_code: "1108010", item_name: "Tuna Can @185gr", unit: "Can" },
+            { item_code: "3324036", item_name: "Ice Tong Kecil", unit: "Pcs" },
+            { item_code: "2201202", item_name: "Syrup Monin Grenadine 700Ml", unit: "Btl" },
+            { item_code: "1104002", item_name: "Bawang Merah", unit: "Kg" },
+            { item_code: "1100001", item_name: "Ayam Fillet", unit: "Kg" },
+          ];
+        }
+        return [];
+      };
+
+      const executeRaw = async (...args: unknown[]) => {
+        const { sql, values } = extractSql(args);
+        if (sql.includes("pg_advisory_xact_lock")) {
+          if (sql.includes("WITH ordered AS MATERIALIZED")) {
+            preLockAllStoresCalled = true;
+          } else {
+            const key = String(values[0] ?? "");
+            if (key.startsWith("sheet_sync:")) lockOrder.push(key.split(":")[1] ?? key);
+          }
+        } else if (sql.includes("recalc_web_stock_month")) {
+          recalcStores.push(String(values[1] ?? ""));
+        } else if (sql.includes("_append_sheet_audit_log")) {
+          auditActions.push(`${values[1]}:${values[4]}`);
+          if (typeof values[11] === "string") {
+            auditLogPayloads.push({
+              store: String(values[2] ?? ""),
+              afterData: JSON.parse(values[11]) as Record<string, unknown>,
+            });
+          }
+        } else if (sql.includes("INSERT INTO public.vhp_cloud_sync_state")) {
+          const s = sql.includes("'all'") ? "all" : String(values[1] ?? "");
+          const summaryArg = sql.includes("'all'") ? values[7] : values[9];
+          const hashArg = sql.includes("'all'") ? values[5] : values[7];
+          const statusArg = sql.includes("'all'") ? values[1] : values[3];
+          const bdateArg = sql.includes("'all'") ? values[2] : values[4];
+          const pStartArg = sql.includes("'all'") ? values[3] : values[5];
+          const pEndArg = sql.includes("'all'") ? values[4] : values[6];
+          syncRows.set(s, {
+            version: 1,
+            status: String(statusArg ?? "ok"),
+            business_date: String(bdateArg ?? ""),
+            period_start: String(pStartArg ?? ""),
+            period_end: String(pEndArg ?? ""),
+            content_hash: String(hashArg ?? ""),
+            summary: typeof summaryArg === "string" ? JSON.parse(summaryArg) : {},
+            error: null,
+          });
+        } else if (sql.includes("INSERT INTO public.vhp_inventory_audit_alerts")) {
+          insertedAlertsPayload = JSON.stringify(values);
+        }
+        return 1;
+      };
+
+      const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+      const client = {
+        ...tx,
+        $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+      } as unknown as PrismaClient;
+
+      const payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-12-01",
+        period_end: "2026-12-17",
+        business_date: "2026-12-18",
+        fetched_at: "2026-12-18T03:00:00Z",
+        streams: {
+          inventory_audit: {
+            business_date: "2026-12-18",
+            period_month: "2026-12-01",
+            full_vhp_snapshot: true,
+            balances: [
+              // Pak Trian menyesuaikan Ayam Fillet Main Store ke 14.5; 6 barang lain 0 di VHP sehingga absen dari balances
+              { store_no: "01", item_code: "1100001", opening_qty: 14.5, in_qty: 0, out_qty: 0, actual_qty: 14.5 },
+            ],
+          },
+        },
+      });
+
+      const run1 = await ingestVhpCloudPayload(payload, PROP_ID, client);
+      expect(run1.ok).toBe(true);
+      if (!run1.ok) return;
+      expect(run1.inventoryAuditMutated).toBe(true);
+      expect(run1.counts.auditOpeningUpdated).toBe(7);
+      expect(preLockAllStoresCalled).toBe(true);
+      expect(openingUpdateSql).toContain("abs(coalesce(i.stock_awal, 0) - v.vhp_opening)");
+      expect(openingUpdateNonWipSql).toContain("coalesce(i.item_section, 'standard') <> 'semi_finished'");
+      expect(lockOrder).toEqual(["banquet", "bar", "dbc", "main", "sg_food"]);
+      expect(recalcStores).toEqual(["banquet", "bar", "dbc", "main", "sg_food"]);
+      expect(auditActions.length).toBe(5);
+      expect(auditLogPayloads.every((p) => Array.isArray(p.afterData.changes))).toBe(true);
+      const allRowAfterRun1 = syncRows.get("all")?.summary as { counts?: Record<string, unknown> } | undefined;
+      expect(allRowAfterRun1?.counts?.auditOpeningUpdated).toBe(7);
+      expect(sheetState.find((r) => r.store === "bar" && r.item_code === "2200008")?.stock_awal).toBe("0");
+      expect(sheetState.find((r) => r.store === "bar" && r.item_code === "2201058")?.stock_awal).toBe("0");
+      expect(sheetState.find((r) => r.store === "sg_food" && r.item_code === "1108010")?.stock_awal).toBe("0");
+      expect(sheetState.find((r) => r.store === "banquet" && r.item_code === "3324036")?.stock_awal).toBe("0");
+      expect(sheetState.find((r) => r.store === "dbc" && r.item_code === "2201202")?.stock_awal).toBe("0");
+      expect(sheetState.find((r) => r.store === "dbc" && r.item_code === "1104002")?.stock_awal).toBe("0");
+      expect(sheetState.find((r) => r.store === "dbc" && r.item_code === "1104002")?.stock_akhir).toBe("-0.025");
+      expect(sheetState.find((r) => r.store === "main" && r.item_code === "1100001")?.stock_awal).toBe("14.5");
+      expect(sheetState.find((r) => r.store === "kitchen" && r.item_code === "WIP-SAUS-01")?.stock_awal).toBe("4");
+      expect(insertedAlertsPayload).not.toContain("2200008");
+      expect(insertedAlertsPayload).not.toContain("1100001");
+
+      // Run 2 identik -> 0 update tambahan, idempotentHit=true
+      const updatesBeforeRun2 = openingUpdateCalls;
+      const run2 = await ingestVhpCloudPayload(payload, PROP_ID, client);
+      expect(run2.ok).toBe(true);
+      if (!run2.ok) return;
+      expect(openingUpdateCalls).toBe(updatesBeforeRun2);
+      expect(run2.idempotentHit).toBe(true);
+      expect(run2.inventoryAuditMutated).toBe(false);
+      expect(run2.counts.auditOpeningUpdated).toBeUndefined();
+      const allRowAfterRun2 = syncRows.get("all")?.summary as { counts?: Record<string, unknown> } | undefined;
+      expect(allRowAfterRun2?.counts?.auditOpeningUpdated).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

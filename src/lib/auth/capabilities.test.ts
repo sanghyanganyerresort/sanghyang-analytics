@@ -257,7 +257,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     expect(defaultHomePathForUser("trian")).toBe("/");
   });
 
-  it("menetapkan gm sebagai akun baca-saja penuh dengan Dashboard sementara disembunyikan (membuka /pengaturan ubah sandi & /engineering/saya baca-saja, blokir /, /api/dashboard/*, /engineering/baru) dan owner/direksi khusus Dashboard + Pengaturan", () => {
+  it("menetapkan gm sebagai akun baca-saja penuh dengan Dashboard standar identik awi (Ringkasan/Revenue/Purchase/Inventory + Unduh laporan, tanpa Forecast/Marked PDF) dan owner/direksi khusus Dashboard P&L + Pengaturan", () => {
     const gmInputs = ["gm", "GM", "  Gm ", "gm@sanghyang-analytics.local", "GM@SANGHYANG-ANALYTICS.LOCAL"];
 
     for (const raw of gmInputs) {
@@ -265,7 +265,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(caps, raw).toEqual({
         username: "gm",
         isReadOnly: true,
-        isExecutivePnlDashboard: true,
+        isExecutivePnlDashboard: false,
         dashboardOnly: false,
         canMutate: false,
         canAccessSettings: false,
@@ -274,16 +274,17 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         dataSheetsOnly: false,
         canEditDataSheets: false,
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
-        defaultHomePath: "/pantauan-harian",
+        defaultHomePath: "/",
         accessTier: "read_only",
-        canViewDashboard: false,
+        canViewDashboard: true,
         canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: false,
       });
       expect(isReadOnlyUser(raw), raw).toBe(true);
       expect(isDashboardOnlyUser(raw), raw).toBe(false);
-      expect(canViewDashboard(raw), raw).toBe(false);
+      expect(isExecutivePnlUser(raw), raw).toBe(false);
+      expect(canViewDashboard(raw), raw).toBe(true);
       expect(canViewDailyMonitor(raw), raw).toBe(true);
       expect(canMutateAppData(raw), raw).toBe(false);
       expect(canAccessSettings(raw), raw).toBe(false);
@@ -292,15 +293,13 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(canViewForecast(raw), raw).toBe(false);
       expect(canEditDataSheets(raw), raw).toBe(false);
       expect(isDataSheetsOnlyUser(raw), raw).toBe(false);
-      expect(defaultHomePathForUser(raw), raw).toBe("/pantauan-harian");
+      expect(defaultHomePathForUser(raw), raw).toBe("/");
       expect(allowedDataSheetTabsForUser(raw), raw).toEqual(ALL_DATA_SHEET_TABS);
       expect(canAccessDml(raw), raw).toBe(true);
 
-      // Rute tertutup bagi GM (termasuk Dashboard / & /api/dashboard/* serta buat WO/MR)
+      // Rute tertutup bagi GM (ekspor PDF Marked VHP khusus Direksi/farras serta formulir buat WO/MR baru tetap diblokir baca-saja)
       for (const blockedPath of [
-        "/",
         "/api/dashboard/export-vhp-pdf",
-        "/api/dashboard/other",
         "/engineering/baru",
         "/engineering/baru/wo",
         "/engineering/mr/baru",
@@ -308,8 +307,9 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         expect(isPathAllowedForUser(raw, blockedPath), `${raw} ${blockedPath}`).toBe(false);
       }
 
-      // Rute operasional, Pantauan Harian, Marketing, Data Sheets, Pengaturan (ubah sandi), Riwayat WO & MR tetap terbuka bagi GM
+      // Dashboard (/), Pantauan Harian, Marketing, Data Sheets, Pengaturan (ubah sandi), Riwayat WO & MR terbuka bagi GM
       for (const allowedPath of [
+        "/",
         "/pantauan-harian",
         "/pengaturan",
         "/laporan-resort",
@@ -464,10 +464,13 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(isExecutivePnlUser(regular), regular).toBe(false);
       expect(canMutateAppData(regular), regular).toBe(true);
     }
-    for (const execUser of ["gm", "owner", "direksi", "gm@sanghyang-analytics.local", "owner@sanghyang-analytics.local"]) {
-      expect(isReadOnlyUser(execUser), execUser).toBe(true);
+    for (const roUser of ["gm", "owner", "direksi", "gm@sanghyang-analytics.local", "owner@sanghyang-analytics.local"]) {
+      expect(isReadOnlyUser(roUser), roUser).toBe(true);
+    }
+    for (const execUser of ["owner", "direksi", "owner@sanghyang-analytics.local", "direksi@sanghyang-analytics.local"]) {
       expect(isExecutivePnlUser(execUser), execUser).toBe(true);
     }
+    expect(isExecutivePnlUser("gm")).toBe(false);
     expect(formatDisplayUsername("gm")).toBe("GM");
     expect(formatDisplayUsername("owner")).toBe("Direksi");
     expect(formatDisplayUsername("direksi")).toBe("Direksi");

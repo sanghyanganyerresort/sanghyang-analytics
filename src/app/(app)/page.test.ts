@@ -424,38 +424,11 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    // Akun GM: seluruh 4 bagian Dashboard (Ringkasan, Revenue, Profit, Cost) disembunyikan sementara (14 Des 2026) -> redirect ke /pantauan-harian tanpa memanggil kueri P&L
-    authState.user = {
-      id: "u-gm",
-      role: "staff",
-      propertyId: "prop-1",
-      propertyName: "Sanghyang Indah Spa Resort",
-      username: "gm",
-    };
-    await expect(
-      DashboardPage({
-        searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
-      }),
-    ).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
-    expect(hookState.redirects).toEqual(["/pantauan-harian"]);
-    expect(dashboardQueryState.unifiedCalls).toBe(0);
-    expect(executivePnlMock.calls).toBe(0);
-
-    // Termasuk cabang bulan tutup buku (!query.data): GM tetap dialihkan sebelum kueri apa pun
-    dashboardQueryState.data = null;
-    hookState.redirects = [];
-    await expect(
-      DashboardPage({
-        searchParams: Promise.resolve({ mode: "range", startDate: "2026-10-01", endDate: "2026-10-31" }),
-      }),
-    ).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
-    expect(hookState.redirects).toEqual(["/pantauan-harian"]);
-    expect(dashboardQueryState.unifiedCalls).toBe(0);
-    expect(executivePnlMock.calls).toBe(0);
-
-    // Variasi penulisan huruf/email akun GM juga dialihkan sebelum kueri apa pun
-    for (const rawGm of ["GM", "gm@sanghyang-analytics.local"]) {
+    // Akun GM: Dashboard standar muncul kembali dan isinya sama persis dengan user awi (SkeuoDashboard + ReportButton Unduh laporan, tanpa Forecast & tanpa ExecutivePnlDashboard)
+    for (const rawGm of ["gm", "GM", "gm@sanghyang-analytics.local"]) {
       hookState.redirects = [];
+      dashboardQueryState.unifiedCalls = 0;
+      executivePnlMock.calls = 0;
       authState.user = {
         id: "u-gm",
         role: "staff",
@@ -463,16 +436,40 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
         propertyName: "Sanghyang Indah Spa Resort",
         username: rawGm,
       };
-      await expect(
-        DashboardPage({
-          searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
-        }),
-        rawGm,
-      ).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
-      expect(hookState.redirects, rawGm).toEqual(["/pantauan-harian"]);
+      const gmTree = await DashboardPage({
+        searchParams: Promise.resolve({ mode: "range", startDate: "2026-11-01", endDate: "2026-11-30" }),
+      });
+      expect(hookState.redirects, rawGm).toEqual([]);
+      expect(dashboardQueryState.unifiedCalls, rawGm).toBe(1);
+      expect(executivePnlMock.calls, rawGm).toBe(0);
+      const gmDash = findElements(gmTree, (el) => el.type === SkeuoDashboard)[0];
+      expect(gmDash, rawGm).toBeDefined();
+      expect(gmDash?.props.allowForecast, rawGm).toBe(false);
+      expect(gmDash?.props.revenueForecast, rawGm).toBeNull();
+      expect(findElements(gmTree, (el) => el.type === ExecutivePnlDashboard), rawGm).toHaveLength(0);
+      const gmActions = gmDash?.props.headerActions as ReactNode;
+      expect(findElements(gmActions, (el) => el.type === ReportButton), rawGm).toHaveLength(1);
+      expect(findElements(gmActions, (el) => el.type === ExecutiveVhpPdfButton), rawGm).toHaveLength(0);
     }
-    expect(dashboardQueryState.unifiedCalls).toBe(0);
+
+    // Cabang !query.data: GM menampilkan pesan rentang kosong standar (bukan ExecutivePnlDashboard)
+    dashboardQueryState.data = null;
+    dashboardQueryState.unifiedCalls = 0;
+    executivePnlMock.calls = 0;
+    hookState.redirects = [];
+    authState.user = {
+      id: "u-gm",
+      role: "staff",
+      propertyId: "prop-1",
+      propertyName: "Sanghyang Indah Spa Resort",
+      username: "gm",
+    };
+    const gmEmptyTree = await DashboardPage({
+      searchParams: Promise.resolve({ mode: "range", startDate: "2026-10-01", endDate: "2026-10-31" }),
+    });
+    expect(hookState.redirects).toEqual([]);
     expect(executivePnlMock.calls).toBe(0);
+    expect(findElements(gmEmptyTree, (el) => el.type === ExecutivePnlDashboard)).toHaveLength(0);
 
     // Sesi login dengan username kosong tidak boleh memicu redirect loop ke "/"
     hookState.redirects = [];

@@ -154,7 +154,7 @@ describe("proxy auth guard", () => {
     expect(trianDash.status).toBe(200);
   });
 
-  it("enforces read-only guard for gm (allows /pengaturan & /engineering/saya, blocks /, /engineering/baru and mutations) and dashboard-only guard for owner/direksi", async () => {
+  it("enforces read-only guard for gm (allows /, /pengaturan & /engineering/saya, blocks /engineering/baru and mutations) and dashboard-only guard for owner/direksi", async () => {
     const readOnlyError = {
       ok: false,
       error: "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.",
@@ -164,13 +164,11 @@ describe("proxy auth guard", () => {
       error: "Anda tidak memiliki izin untuk mengakses fitur ini.",
     };
 
-    // 1. GM: baca-saja menyeluruh + boleh buka /pantauan-harian, /pengaturan, /engineering/saya, & /engineering/mr,
-    // blokir / (Dashboard sementara disembunyikan), /api/dashboard/export-vhp-pdf, /engineering/baru, & /engineering/mr/baru; redirect ke /pantauan-harian
+    // 1. GM: baca-saja menyeluruh + Dashboard (/) dipulihkan identik dengan awi + /pantauan-harian, /pengaturan, /engineering/saya, & /engineering/mr,
+    // blokir /api/dashboard/export-vhp-pdf, /engineering/baru, & /engineering/mr/baru; redirect ke /
     claimsState.claims = { sub: "user-gm", email: "gm@sanghyang-analytics.local" };
 
     for (const blockedPage of [
-      "http://localhost:3001/",
-      "http://localhost:3001/?mode=range&startDate=2026-11-01&endDate=2026-11-30",
       "http://localhost:3001/engineering/baru",
       "http://localhost:3001/engineering/baru?kind=wo",
       "http://localhost:3001/engineering/mr/baru",
@@ -178,7 +176,7 @@ describe("proxy auth guard", () => {
       const res = await proxy(new NextRequest(blockedPage));
       expect(res.status, `gm ${blockedPage}`).toBe(307);
       const target = new URL(res.headers.get("location")!);
-      expect(target.pathname, `gm ${blockedPage}`).toBe("/pantauan-harian");
+      expect(target.pathname, `gm ${blockedPage}`).toBe("/");
       expect(target.search, `gm ${blockedPage}`).toBe("");
     }
 
@@ -214,8 +212,10 @@ describe("proxy auth guard", () => {
     expect(exportPdfRes.status, "gm export-pdf").toBe(200);
     expect(exportPdfRes.headers.get("location"), "gm export-pdf").toBeNull();
 
-    // Seluruh rute baca non-Dashboard + /pantauan-harian + /pengaturan tetap terbuka bagi GM
+    // Seluruh rute baca termasuk Dashboard (/) + /pantauan-harian + /pengaturan terbuka bagi GM
     for (const allowedRead of [
+      "http://localhost:3001/",
+      "http://localhost:3001/?mode=range&startDate=2026-11-01&endDate=2026-11-30",
       "http://localhost:3001/pantauan-harian",
       "http://localhost:3001/pengaturan",
       "http://localhost:3001/marketing",

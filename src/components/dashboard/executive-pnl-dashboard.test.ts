@@ -249,12 +249,18 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
         filter: null,
       }),
     );
-    // PnlDivisionPieChart wajib responsif mobile (grid-cols-1 sm:grid-cols-3) dan menampilkan grafik pie SVG interaktif
-    expect(html).toContain("grid-cols-1");
-    expect(html).toContain("sm:grid-cols-3");
-    expect(html).toContain("Pie chart Revenue per divisi");
-    expect(html).toContain("Porsi Revenue");
-    expect(html).toContain("Porsi Cost");
+    // PnlDivisionPieChart wajib responsif mobile (grid-cols-1 sm:grid-cols-3) dan menampilkan grafik pie SVG interaktif berbasis P&L Laba/Rugi Bersih
+    const heroStart = html.indexOf("Ringkasan P&amp;L");
+    const heroEnd = html.indexOf("</section>", heroStart);
+    const heroCardHtml = html.slice(heroStart, heroEnd);
+    expect(heroCardHtml).toContain("grid-cols-1");
+    expect(heroCardHtml).toContain("sm:grid-cols-3");
+    expect(heroCardHtml).toContain("Laba / Rugi Bersih (P&amp;L)");
+    expect(heroCardHtml).not.toContain("Total Operating Revenue (GL fs=7)");
+    expect(heroCardHtml).toContain("Pie chart Laba / Rugi per divisi");
+    expect(heroCardHtml).toContain("Porsi Laba / Rugi");
+    expect(heroCardHtml).toContain("Porsi Revenue");
+    expect(heroCardHtml).toContain("Porsi Cost");
 
     // ExecutiveVhpPdfButton tidak boleh memakai token hilang border-ember-300, validasi PDF, dan nama unduhan tanpa 'Marked'
     const btnSrc = readFileSync(resolve(process.cwd(), "src/components/dashboard/executive-vhp-pdf-button.tsx"), "utf8");
@@ -642,5 +648,90 @@ describe("ExecutivePnlDashboard (khusus GM & Direksi)", () => {
       }),
     );
     expect(unallocProfitHtml).toContain("− HPP Umum");
+
+    // Pie chart mode Porsi Laba / Rugi pada kasus rugi sebagian maupun rugi penuh tidak menghasilkan NaN dan tetap menampilkan tombol navigasi Profit
+    const lossDivPnl = buildExecutivePnl({
+      start: "2026-11-01",
+      end: "2026-11-30",
+      prevStart: "2026-10-01",
+      prevEnd: "2026-10-31",
+      pnlEntries: [
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 100_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 21, dept_name: "REST", fs_type: 7, fibukonto: "41021001", account_name: "F&B", outlet_hint: null, amount: 20_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 0, dept_no: 21, dept_name: "REST", fs_type: 8, fibukonto: "51021001", account_name: "F&B COGS", outlet_hint: null, amount: 45_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 5, dept_no: 65, dept_name: "A&G", fs_type: 9, fibukonto: "70165001", account_name: "Overhead", outlet_hint: null, amount: 30_000_000 },
+      ],
+      monthStatuses: [],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+    const profitPieHtml = renderToStaticMarkup(
+      createElement(PnlDivisionPieChart, {
+        divisions: lossDivPnl.divisions,
+        otherIncome: lossDivPnl.totals.otherIncome,
+        undistributedCost: lossDivPnl.totals.undistributedCost,
+        nonOperatingCost: lossDivPnl.totals.nonOperatingCost,
+        netProfit: lossDivPnl.totals.netProfit,
+        defaultMode: "profit",
+      }),
+    );
+    expect(profitPieHtml).toContain("Pie chart Laba / Rugi per divisi");
+    expect(profitPieHtml).toContain("Buka tab Profit divisi Room");
+    expect(profitPieHtml).toContain("Rugi");
+    expect(profitPieHtml).toContain("F&amp;B: Rugi");
+    expect(profitPieHtml).not.toContain("F&amp;B: 0,0%");
+    expect(profitPieHtml).toContain("Pengurang Resor:");
+    expect(profitPieHtml).toContain("= Laba/Rugi Bersih");
+    expect(profitPieHtml).not.toContain("NaN");
+    expect(profitPieHtml).not.toContain("Rp -0");
+
+    // Kasus seluruh divisi rugi + non-op income negatif + overhead nol: tidak boleh ada double-negatif atau "−Overhead Rp 0"
+    const allLossPnl = buildExecutivePnl({
+      start: "2026-11-01",
+      end: "2026-11-30",
+      prevStart: "2026-10-01",
+      prevEnd: "2026-10-31",
+      pnlEntries: [
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 11, dept_name: "FO", fs_type: 7, fibukonto: "40011001", account_name: "Room", outlet_hint: null, amount: 10_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 0, dept_no: 11, dept_name: "FO", fs_type: 9, fibukonto: "60011001", account_name: "Room Opex", outlet_hint: null, amount: 30_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 1, dept_no: 21, dept_name: "REST", fs_type: 7, fibukonto: "41021001", account_name: "F&B", outlet_hint: null, amount: 20_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 0, dept_no: 21, dept_name: "REST", fs_type: 8, fibukonto: "51021001", account_name: "F&B COGS", outlet_hint: null, amount: 100_000_000 },
+        { period_month: "2026-11", entry_date: "2026-11-30", source_kind: "gl_journal", jtype: 5, dept_no: 80, dept_name: "NONOP", fs_type: 10, fibukonto: "90080001", account_name: "Bunga Bank", outlet_hint: null, amount: -5_000_000 },
+      ],
+      monthStatuses: [],
+      dailyRevenue: [],
+      monthlyOutletRevenue: [],
+      dailyFnbPurchases: [],
+      hasPnlTableData: true,
+    });
+    const allLossPieHtml = renderToStaticMarkup(
+      createElement(PnlDivisionPieChart, {
+        divisions: allLossPnl.divisions,
+        otherIncome: allLossPnl.totals.otherIncome,
+        undistributedCost: allLossPnl.totals.undistributedCost,
+        nonOperatingCost: allLossPnl.totals.nonOperatingCost,
+        netProfit: allLossPnl.totals.netProfit,
+        defaultMode: "profit",
+      }),
+    );
+    expect(allLossPieHtml).toContain("80,0% porsi rugi");
+    expect(allLossPieHtml).toContain("Room: 20,0% rugi");
+    expect(allLossPieHtml).toContain("+Non-Op 5 jt");
+    expect(allLossPieHtml).not.toContain("−Non-Op -");
+    expect(allLossPieHtml).not.toContain("−Overhead Rp 0");
+
+    // Ringkasan P&L kiri menyertakan baris (-) HPP Umum / Lainnya saat unallocatedCogs >= 1 agar cocok tepat Rp 0
+    const unallocOverviewHtml = renderToStaticMarkup(
+      createElement(ExecutivePnlDashboard, {
+        pnl: unallocCogsPnl,
+        subtitle: "Periode 01/11/2026 - 30/11/2026",
+        headerActions: null,
+        filter: null,
+        initialTab: "overview",
+      }),
+    );
+    expect(unallocOverviewHtml).toContain("(-) HPP Umum / Lainnya");
   });
 });

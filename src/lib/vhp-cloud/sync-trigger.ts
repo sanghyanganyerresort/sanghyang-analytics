@@ -117,6 +117,33 @@ function resolveLoopbackIngestUrl(env: Env): string | null {
   return `http://127.0.0.1:${port}/api/ingest/vhp-cloud`;
 }
 
+/** Merangkum stdout JSON worker sinkron VHP lokal menjadi kalimat status ringkas untuk tombol "Tarik Data Sekarang". */
+export function formatLocalWorkerSyncSummary(stdout: string): string {
+  const trimmed = stdout.trim();
+  if (!trimmed) return "Data VHP Cloud berhasil ditarik ke aplikasi lokal.";
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      ok?: boolean;
+      chunks?: Array<{ response?: { counts?: { auditNewItemsPulled?: number; auditOpeningUpdated?: number; transfersPosted?: number } } }>;
+      results?: Array<{ response?: { counts?: { auditNewItemsPulled?: number; auditOpeningUpdated?: number; transfersPosted?: number } } }>;
+    };
+    const chunkList = parsed.chunks ?? parsed.results ?? [];
+    const newItems = chunkList.reduce((s, r) => s + Number(r.response?.counts?.auditNewItemsPulled ?? 0), 0);
+    const openingUpdated = chunkList.reduce((s, r) => s + Number(r.response?.counts?.auditOpeningUpdated ?? 0), 0);
+    const transfers = chunkList.reduce((s, r) => s + Number(r.response?.counts?.transfersPosted ?? 0), 0);
+    if (newItems > 0 || openingUpdated > 0 || transfers > 0) {
+      const parts: string[] = [];
+      if (newItems > 0) parts.push(`+${newItems} barang baru`);
+      if (openingUpdated > 0) parts.push(`${openingUpdated} stok awal disesuaikan`);
+      if (transfers > 0) parts.push(`+${transfers} transfer`);
+      return `Sinkron VHP lokal selesai (${parts.join(", ")}).`;
+    }
+  } catch {
+    // Abaikan format stdout non-JSON bila worker sudah selesai dengan kode keluar 0.
+  }
+  return "Data VHP Cloud berhasil disinkronkan ke aplikasi lokal.";
+}
+
 async function defaultRunLocalWorker(args: string[], env: Env): Promise<{ ok: boolean; summary: string }> {
   const pyBin = resolveLocalPythonBin() ?? "python3";
   const script = path.join(process.cwd(), "scripts", "ops", "vhp-cloud-sync-worker.py");
@@ -129,27 +156,7 @@ async function defaultRunLocalWorker(args: string[], env: Env): Promise<{ ok: bo
     timeout: 90_000,
     maxBuffer: 4 * 1024 * 1024,
   });
-  const trimmed = stdout.trim();
-  if (!trimmed) return { ok: true, summary: "Data VHP Cloud berhasil ditarik ke aplikasi lokal." };
-  try {
-    const parsed = JSON.parse(trimmed) as {
-      ok?: boolean;
-      chunks?: Array<{ response?: { counts?: { auditNewItemsPulled?: number; transfersPosted?: number } } }>;
-      results?: Array<{ response?: { counts?: { auditNewItemsPulled?: number; transfersPosted?: number } } }>;
-    };
-    const chunkList = parsed.chunks ?? parsed.results ?? [];
-    const newItems = chunkList.reduce((s, r) => s + Number(r.response?.counts?.auditNewItemsPulled ?? 0), 0);
-    const transfers = chunkList.reduce((s, r) => s + Number(r.response?.counts?.transfersPosted ?? 0), 0);
-    if (newItems > 0 || transfers > 0) {
-      return {
-        ok: true,
-        summary: `Sinkron VHP lokal selesai (+${newItems} barang baru, +${transfers} transfer).`,
-      };
-    }
-  } catch {
-    // Abaikan format stdout non-JSON bila worker sudah selesai dengan kode keluar 0.
-  }
-  return { ok: true, summary: "Data VHP Cloud berhasil disinkronkan ke aplikasi lokal." };
+  return { ok: true, summary: formatLocalWorkerSyncSummary(stdout) };
 }
 
 export async function getLatestVhpWorkflowRun({

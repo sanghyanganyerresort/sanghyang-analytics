@@ -50,6 +50,7 @@ import { chooseHkMonth, hkMonths } from "@/lib/sheets/hk-months";
 import { findStoresNeedingAutoOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import { jobNumberFromNote } from "@/lib/engineering/model";
 import { getEngAccess, listJobs } from "@/lib/engineering/queries";
+import { getHkVhpRoomBreakdownForMonth } from "@/lib/sheets/hk-vhp-room-breakdown";
 import { getVhpPosDailyAuditSummary } from "@/lib/sheets/vhp-master-queries";
 import { isManualBreakfastOrBanquetMenu, isVhpPosAutoPostOutEnabled } from "@/lib/vhp-cloud/recipe-cogs";
 import type { EngineeringJobsData } from "./engineering-jobs";
@@ -578,10 +579,20 @@ export default async function DataSheetsPage({
         todayIso,
       );
 
-  const [engineering, activeMonthMissingCogsCount, outgoingDiscrepancies] = await Promise.all([
+  const [engineering, activeMonthMissingCogsCount, outgoingDiscrepancies, hkVhpRoomBreakdown] = await Promise.all([
     allowedTabs.has("eng") ? loadEngineeringJobs(me, propertyId, todayIso) : Promise.resolve(undefined),
     !dataSheetsOnly ? loadActiveMonthMissingCogsCount(propertyId, todayIso) : Promise.resolve(0),
     getOutgoingDay1To8DiscrepanciesForProperty(propertyId, todayIso, allowedWebStores).catch(() => []),
+    allowHk && hkMonth
+      ? getHkVhpRoomBreakdownForMonth(propertyId, hkMonth).catch((err) => {
+          // Fail-open agar halaman /data-sheets tetap terbuka walau arsip VHP kamar gagal dibaca sementara.
+          console.error(
+            "[data-sheets] Gagal memuat arsip VHP Room Revenue Breakdown:",
+            err instanceof Error ? err.message : String(err),
+          );
+          return { days: [], schemaReady: true };
+        })
+      : Promise.resolve({ days: [], schemaReady: true }),
   ]);
 
   // DML berjalan dari Google Sheet (keputusan pemilik 16 Des 2026), sehingga aplikasi tidak lagi membuka lembar DML web kosong otomatis.
@@ -661,6 +672,7 @@ export default async function DataSheetsPage({
         hkActiveMonth={hkMonth}
         hkWebMeta={data.hkWebMeta}
         hkAuditLogs={data.hkAuditLogs}
+        hkVhpRoomDays={hkVhpRoomBreakdown.days}
         todayIso={todayIso}
         stores={storeTabs}
         engineering={engineering}

@@ -37,7 +37,6 @@ import {
   type OutgoingDay1To8Discrepancy,
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
-import { listVhpStockDifferences, type VhpStockDifferenceRow } from "@/lib/sheets/inventory-audit-warnings";
 import { isFreshMarketDmlIngredient } from "@/lib/vhp-cloud/inventory-audit";
 import {
   getDmlLines,
@@ -176,7 +175,6 @@ export interface GmPakTrianSection {
   missingMenus: GmMissingRecipeMenu[];
   obsoleteIngredients: GmObsoleteIngredient[];
   tempCodeItems: GmTempCodeItem[];
-  vhpStockDifferences: VhpStockDifferenceRow[];
   outgoingDiscrepancies: GmOutgoingDiscrepancy[];
 }
 
@@ -491,13 +489,14 @@ function extractSafeMenuNames(alert: VhpInventoryAuditAlertRow): string[] {
 }
 
 /**
- * Memisahkan temuan audit malam VHP menjadi bahan resep kode lama, barang kode sementara,
- * dan selisih stok/transfer VHP. Seluruh angka rupiah dari `details` dibuang total.
+ * Memisahkan temuan audit malam VHP menjadi bahan resep kode lama dan barang kode sementara.
+ * Selisih audit stok/transfer (`opening_mismatch`, `balance_drift`, `receiving_mismatch`, `transfer_mismatch`)
+ * tidak ditampilkan di Pantauan Harian untuk menghindari alarm palsu pemakaian harian HK/Spa/Engineering.
+ * Seluruh angka rupiah dari `details` dibuang total.
  */
 export function summarizeInventoryAuditAlerts(alerts: readonly VhpInventoryAuditAlertRow[]): {
   obsoleteIngredients: GmObsoleteIngredient[];
   tempCodeItems: GmTempCodeItem[];
-  vhpStockDifferences: VhpStockDifferenceRow[];
 } {
   const dedup = new Map<string, VhpInventoryAuditAlertRow>();
   for (const row of alerts) {
@@ -580,9 +579,7 @@ export function summarizeInventoryAuditAlerts(alerts: readonly VhpInventoryAudit
     (a, b) => a.storeLabel.localeCompare(b.storeLabel, "id") || a.itemName.localeCompare(b.itemName, "id"),
   );
 
-  const vhpStockDifferences = listVhpStockDifferences(latestRows);
-
-  return { obsoleteIngredients, tempCodeItems, vhpStockDifferences };
+  return { obsoleteIngredients, tempCodeItems };
 }
 
 /** Mengubah Outgoing manual yang belum masuk VHP menjadi baris siap baca tanpa kategori terbalik "Hanya di VHP" (ADR-015 §3.2). */
@@ -976,12 +973,11 @@ export function formatWaFollowUpPakTrian(section: GmPakTrianSection, todayIso: s
     section.missingMenus.length > 0 ||
     section.obsoleteIngredients.length > 0 ||
     section.tempCodeItems.length > 0 ||
-    section.vhpStockDifferences.length > 0 ||
     section.outgoingDiscrepancies.length > 0;
 
   if (!hasIssues) {
     lines.push(
-      "Halo Pak Trian, pantauan VHP hari ini aman: semua menu terjual sudah punya resep dan tidak ada selisih stok/transfer.",
+      "Halo Pak Trian, pantauan VHP hari ini aman: semua menu terjual sudah punya resep dan tidak ada Outgoing manual yang belum masuk VHP.",
     );
     return lines.join("\n");
   }
@@ -1023,20 +1019,14 @@ export function formatWaFollowUpPakTrian(section: GmPakTrianSection, todayIso: s
     }
   }
 
-  const totalDiff = section.vhpStockDifferences.length + section.outgoingDiscrepancies.length;
-  if (totalDiff > 0) {
-    lines.push("", `*${secNo}. Selisih Transfer & Stok VHP (${totalDiff} temuan)*`);
+  const totalOutgoing = section.outgoingDiscrepancies.length;
+  if (totalOutgoing > 0) {
+    lines.push("", `*${secNo}. Outgoing Manual Belum Masuk VHP (${totalOutgoing} temuan)*`);
     for (const out of section.outgoingDiscrepancies.slice(0, 10)) {
       lines.push(`- ${out.summarySentence}`);
     }
-    for (const diff of section.vhpStockDifferences.slice(0, 10)) {
-      lines.push(
-        `- ${diff.storeLabel}: ${diff.itemName ?? diff.itemCode ?? "-"} (${diff.categoryLabel}, aplikasi ${fmtQty(diff.appQty)} vs VHP ${fmtQty(diff.vhpQty)})`,
-      );
-    }
-    const shown = Math.min(section.outgoingDiscrepancies.length, 10) + Math.min(section.vhpStockDifferences.length, 10);
-    if (totalDiff > shown) {
-      lines.push(`...dan ${totalDiff - shown} selisih lainnya di Daily Inventory.`);
+    if (totalOutgoing > 10) {
+      lines.push(`...dan ${totalOutgoing - 10} Outgoing manual lainnya di Daily Inventory.`);
     }
   }
 
@@ -1449,7 +1439,7 @@ export async function loadGmDailyMonitorData(
       { schemaReady: false, periodMonth, alerts: [] },
     ),
     capture(
-      "Selisih transfer Outgoing tgl 1-8",
+      "Outgoing manual belum masuk VHP",
       getOutgoingDay1To8DiscrepanciesForProperty(propertyId, todayIso, TRANSFER_DESTINATION_STORES),
       [],
     ),
@@ -1495,7 +1485,7 @@ export async function loadGmDailyMonitorData(
   const vhpSync = classifyVhpSyncHealth(vhpIndicator, todayIso);
 
   const missingMenus = summarizeMissingRecipeMenus(posAuditResult.rows);
-  const { obsoleteIngredients, tempCodeItems, vhpStockDifferences } = summarizeInventoryAuditAlerts(
+  const { obsoleteIngredients, tempCodeItems } = summarizeInventoryAuditAlerts(
     inventoryAlertsResult.alerts,
   );
   const outgoingDiscrepancies = mapOutgoingDiscrepancies(outgoingDiscrepanciesRaw);
@@ -1505,11 +1495,10 @@ export async function loadGmDailyMonitorData(
     obsoleteIngredientCount: obsoleteIngredients.length,
     tempCodeCount: tempCodeItems.length,
     totalCogsIssues: missingMenus.length + obsoleteIngredients.length + tempCodeItems.length,
-    vhpDiffCount: vhpStockDifferences.length + outgoingDiscrepancies.length,
+    vhpDiffCount: outgoingDiscrepancies.length,
     missingMenus,
     obsoleteIngredients,
     tempCodeItems,
-    vhpStockDifferences,
     outgoingDiscrepancies,
   };
 

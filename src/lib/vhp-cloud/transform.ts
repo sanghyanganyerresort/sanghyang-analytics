@@ -483,6 +483,32 @@ export function mapVhpStoreToDailyInventoryStore(
   return DEFAULT_VHP_STORE_TO_DAILY_STORE[normStore] ?? null;
 }
 
+/**
+ * Menentukan apakah divisi Daily Inventory memiliki pemetaan gudang resmi di VHP Cloud
+ * (19 divisi aktif termasuk pecahan Sunset Grill 29 -> sg_food/sg_bev, atau pemetaan khusus properti).
+ * Gudang yang tidak terpetakan ke VHP (mis. `bev` lama) selalu mengembalikan false agar tidak pernah dinolkan.
+ */
+export function isVhpMappedDailyInventoryStore(
+  store: WebStockStore,
+  customMapping?: Readonly<Record<string, WebStockStore>>,
+): boolean {
+  const effectiveMap: Record<string, WebStockStore> = { ...DEFAULT_VHP_STORE_TO_DAILY_STORE };
+  let hasCustom29 = false;
+  if (customMapping) {
+    for (const [k, v] of Object.entries(customMapping)) {
+      const norm = normalizeVhpStoreNo(k);
+      if (norm && isWebStockStore(v)) {
+        effectiveMap[norm] = v;
+        if (norm === "29") hasCustom29 = true;
+      }
+    }
+  }
+  if (!hasCustom29 && (store === "sg_food" || store === "sg_bev")) {
+    return true;
+  }
+  return Object.values(effectiveMap).includes(store);
+}
+
 export interface VhpInventoryMovementCandidate {
   store: WebStockStore;
   periodMonth: string;

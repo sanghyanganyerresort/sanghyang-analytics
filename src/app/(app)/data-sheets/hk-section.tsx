@@ -25,10 +25,13 @@ import type {
   HkMovementRow,
   StoreWebMeta,
 } from "@/lib/sheets/queries";
+import type { HkVhpRoomDay } from "@/lib/sheets/hk-room-setup-compare";
+import { computeStorePeriodSummary } from "@/lib/sheets/summary-period";
 import type { LocationUsageGroup } from "./sheets-dashboard-tabs";
 import { AuditLogModal } from "./audit-log-modal";
 import { EngineeringJobs, type EngineeringJobsData } from "./engineering-jobs";
 import { HkDailyInput } from "./hk-daily-input";
+import { HkRoomSetupPanel } from "./hk-room-setup-panel";
 import { OutCogsSection } from "./out-cogs-section";
 import { ReceivingSummarySection } from "./receiving-summary-section";
 import { DataTable } from "@/components/ui/data-table";
@@ -80,6 +83,7 @@ export function HkSection({
   allowOutCogs = false,
   autoPostOutEnabled,
   engineering,
+  vhpRoomDays,
   initialView,
   onViewChange,
 }: {
@@ -110,6 +114,8 @@ export function HkSection({
   autoPostOutEnabled?: boolean;
   /** Engineering tab only, for accounts with Engineering access: WO/RAB list right after Input Harian (owner, 8 Dec 2026). */
   engineering?: EngineeringJobsData;
+  /** Arsip harian VHP Room Revenue Breakdown (rf=25 & rf=24) khusus Ringkasan Housekeeping (HK). */
+  vhpRoomDays?: HkVhpRoomDay[];
   initialView?: "input" | "jobs" | "hk" | "stock";
   onViewChange?: (view: View) => void;
 }) {
@@ -288,7 +294,21 @@ export function HkSection({
           readOnly={readOnly}
         />
       )}
-      {activeView === "hk" && <Summary store={store} partId={partId} totals={totals} items={items} usage={usage} />}
+      {activeView === "hk" && (
+        <Summary
+          key={`${store}|${month ?? "none"}|${partId ?? "all"}`}
+          store={store}
+          partId={partId}
+          items={items}
+          movements={movements}
+          transfers={transfers}
+          fullMonthTotals={totals}
+          fullMonthUsage={usage}
+          activeMonth={month}
+          todayIso={todayIso}
+          vhpRoomDays={vhpRoomDays}
+        />
+      )}
       {activeView === "pemakaian" && (
         <Usage
           key={`${store}|${month ?? "none"}|${partId ?? "all"}`}
@@ -320,28 +340,70 @@ export function HkSection({
 function Summary({
   store,
   partId,
-  totals,
   items,
-  usage,
+  movements,
+  transfers,
+  fullMonthTotals,
+  fullMonthUsage,
+  activeMonth,
+  todayIso,
+  vhpRoomDays,
 }: {
   store: WebStockStore;
   partId?: string;
-  totals: Record<"awal" | "masuk" | "ingoing" | "keluar" | "outgoing" | "akhir", number>;
   items: HkItemRow[];
-  usage: LocationUsageGroup[];
+  movements: HkMovementRow[];
+  transfers: StoreTransferRow[];
+  fullMonthTotals: Record<"awal" | "masuk" | "ingoing" | "keluar" | "outgoing" | "akhir", number>;
+  fullMonthUsage: LocationUsageGroup[];
+  activeMonth: string | null;
+  todayIso?: string;
+  vhpRoomDays?: HkVhpRoomDay[];
 }) {
+  const monthStart = activeMonth ?? `${(todayIso ?? "2026-12-01").slice(0, 7)}-01`;
+  const monthEnd = monthEndIso(monthStart);
+  const effectiveToday =
+    todayIso && todayIso >= monthStart && todayIso <= monthEnd ? todayIso : monthEnd;
+
+  const [preset, setPreset] = useState<"month" | "7d" | "today" | "custom">("month");
+  const [dateFrom, setDateFrom] = useState<string>(monthStart);
+  const [dateTo, setDateTo] = useState<string>(effectiveToday);
+
+  function applyPreset(next: "month" | "7d" | "today") {
+    setPreset(next);
+    if (next === "month") {
+      setDateFrom(monthStart);
+      setDateTo(effectiveToday);
+    } else if (next === "today") {
+      setDateFrom(effectiveToday);
+      setDateTo(effectiveToday);
+    } else {
+      const start7 = addDaysIso(effectiveToday, -6);
+      setDateFrom(start7 < monthStart ? monthStart : start7);
+      setDateTo(effectiveToday);
+    }
+  }
+
+  const periodSummary = useMemo(
+    () =>
+      computeStorePeriodSummary({
+        store,
+        items,
+        movements,
+        transfers,
+        dateFrom,
+        dateTo,
+        monthStart,
+        monthEnd,
+      }),
+    [store, items, movements, transfers, dateFrom, dateTo, monthStart, monthEnd],
+  );
+
+  const totals = periodSummary.isFullMonth ? fullMonthTotals : periodSummary.totals;
+  const usageRows = periodSummary.isFullMonth ? fullMonthUsage : periodSummary.usage;
+  const topItems = periodSummary.topItems;
+
   const showInCard = supportsManualInColumn(store) || partId === "semi_finished";
-  const topItems = [...items]
-    .filter((i) => (i.total_out ?? 0) > 0)
-    .map((i) => ({
-      ...i,
-      cost:
-        i.average_price !== null && i.average_price >= 0
-          ? (i.total_out ?? 0) * i.average_price
-          : null,
-    }))
-    .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || (b.total_out ?? 0) - (a.total_out ?? 0))
-    .slice(0, 5);
   const cards = [
     { label: "Stok Awal", value: totals.awal, tone: "text-slate-900" },
     ...(showInCard
@@ -354,6 +416,73 @@ function Summary({
   ];
   return (
     <div className="space-y-4">
+      {/* Pemilih periode tanggal untuk seluruh Ringkasan & perbandingan HK vs VHP */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div>
+          <p className="text-sm font-bold text-slate-900">
+            {`Periode Ringkasan: ${formatDateID(dateFrom)} s.d. ${formatDateID(dateTo)}`}
+          </p>
+          <p className="text-xs text-slate-500">
+            {periodSummary.isFullMonth
+              ? "Menampilkan akumulasi bulan aktif"
+              : "Dihitung khusus untuk mutasi pada rentang tanggal terpilih"}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
+            {(
+              [
+                { id: "today", label: "Hari Ini" },
+                { id: "7d", label: "7 Hari" },
+                { id: "month", label: "Bulan Ini" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => applyPreset(opt.id)}
+                aria-pressed={preset === opt.id}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  preset === opt.id ? "bg-navy-800 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-1.5">
+            <span className="text-xs font-bold text-slate-600">Dari</span>
+            <DateInputID
+              value={dateFrom}
+              min={monthStart}
+              max={monthEnd}
+              aria-label="Dari tanggal ringkasan"
+              onChange={(nextIso) => {
+                if (!nextIso) return;
+                setPreset("custom");
+                setDateFrom(nextIso);
+                if (dateTo && nextIso > dateTo) setDateTo(nextIso);
+              }}
+              className="min-h-9 w-[148px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
+            />
+            <span className="text-xs font-bold text-slate-600">s.d.</span>
+            <DateInputID
+              value={dateTo}
+              min={monthStart}
+              max={monthEnd}
+              aria-label="Sampai tanggal ringkasan"
+              onChange={(nextIso) => {
+                if (!nextIso) return;
+                setPreset("custom");
+                setDateTo(nextIso);
+                if (dateFrom && nextIso < dateFrom) setDateFrom(nextIso);
+              }}
+              className="min-h-9 w-[148px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
       <div className={`grid gap-3 sm:grid-cols-2 lg:grid-cols-3 ${showInCard ? "xl:grid-cols-6" : "xl:grid-cols-5"}`}>
         {cards.map((t) => (
           <div
@@ -371,42 +500,60 @@ function Summary({
           <h3 className="text-lg font-bold text-slate-900">
             Pemakaian terbesar per lokasi
           </h3>
-          <ul className="mt-3 divide-y divide-slate-100">
-            {usage.slice(0, 5).map((g) => (
-              <li
-                key={g.label}
-                className="flex items-center justify-between py-2 text-base">
-                <span className="font-medium text-slate-800">{g.label}</span>
-                <span className="font-semibold tabular-nums text-slate-900">
-                  {rp(g.value)}
-                </span>
-              </li>
-            ))}
-          </ul>
+          {usageRows.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-500">Belum ada pemakaian keluar pada periode ini.</p>
+          ) : (
+            <ul className="mt-3 divide-y divide-slate-100">
+              {usageRows.slice(0, 5).map((g) => (
+                <li
+                  key={g.label}
+                  className="flex items-center justify-between py-2 text-base">
+                  <span className="font-medium text-slate-800">{g.label}</span>
+                  <span className="font-semibold tabular-nums text-slate-900">
+                    {rp(g.value)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <h3 className="text-lg font-bold text-slate-900">
             Barang paling banyak keluar
           </h3>
-          <ul className="mt-3 divide-y divide-slate-100">
-            {topItems.map((i) => (
-              <li
-                key={i.item_code}
-                className="flex items-center justify-between gap-3 py-2 text-base">
-                <span className="min-w-0 font-medium text-slate-800">
-                  {i.item_name}{" "}
-                  <span className="text-sm text-slate-500">
-                    · {qty(i.total_out)} {i.unit ?? ""}
+          {topItems.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-500">Belum ada barang keluar pada periode ini.</p>
+          ) : (
+            <ul className="mt-3 divide-y divide-slate-100">
+              {topItems.map((i) => (
+                <li
+                  key={i.item_code}
+                  className="flex items-center justify-between gap-3 py-2 text-base">
+                  <span className="min-w-0 font-medium text-slate-800">
+                    {i.item_name}{" "}
+                    <span className="text-sm text-slate-500">
+                      · {qty(i.qty_out)} {i.unit ?? ""}
+                    </span>
                   </span>
-                </span>
-                <span className="shrink-0 font-semibold tabular-nums text-slate-900">
-                  {rp(i.cost)}
-                </span>
-              </li>
-            ))}
-          </ul>
+                  <span className="shrink-0 font-semibold tabular-nums text-slate-900">
+                    {rp(i.cost)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
+
+      {store === "hk" && (
+        <HkRoomSetupPanel
+          days={vhpRoomDays ?? []}
+          items={items}
+          movements={movements}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+        />
+      )}
     </div>
   );
 }
@@ -546,29 +693,31 @@ function Usage({
             <DateInputID
               value={dateFrom}
               min={monthStart}
-              max={dateTo || monthEnd}
+              max={monthEnd}
               aria-label="Dari tanggal mutasi"
               onChange={(nextIso) => {
+                if (!nextIso) return;
                 setPreset("custom");
                 setDateFrom(nextIso);
                 if (dateTo && nextIso > dateTo) setDateTo(nextIso);
                 setPage(1);
               }}
-              className="w-[156px]"
+              className="min-h-9 w-[148px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
             />
             <span className="text-xs font-bold text-slate-600">s.d.</span>
             <DateInputID
               value={dateTo}
-              min={dateFrom || monthStart}
+              min={monthStart}
               max={monthEnd}
               aria-label="Sampai tanggal mutasi"
               onChange={(nextIso) => {
+                if (!nextIso) return;
                 setPreset("custom");
                 setDateTo(nextIso);
                 if (dateFrom && nextIso < dateFrom) setDateFrom(nextIso);
                 setPage(1);
               }}
-              className="w-[156px]"
+              className="min-h-9 w-[148px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-navy-800 focus:outline-none"
             />
           </div>
 

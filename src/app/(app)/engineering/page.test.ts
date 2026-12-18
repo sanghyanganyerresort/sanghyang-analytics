@@ -1276,7 +1276,7 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
   it("Buat MR semua departemen menolak akun read-only/marketing/direksi dan mengisi departemen bawaan untuk staf", async () => {
     runtime.redirects = [];
     runtime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
-    await expect(NewMaterialRequestPage()).rejects.toThrow("NEXT_REDIRECT:/pantauan-harian");
+    await expect(NewMaterialRequestPage()).rejects.toThrow("NEXT_REDIRECT:/");
 
     runtime.redirects = [];
     runtime.user = { id: "u-fadil", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "fadil" };

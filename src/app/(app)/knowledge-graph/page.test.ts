@@ -82,7 +82,7 @@ describe("KnowledgeGraphPage akses lintas seluruh username", () => {
       { username: "fadil", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
       { username: "awi", role: "admin", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
       { username: "staf_baru", role: "admin", expectedRestricted: false, expectedSettings: true, expectedDashboard: true },
-      { username: "gm", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: false },
+      { username: "gm", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
       // owner dan direksi (khusus Dashboard) dialihkan ke / di atas; awi dan trian (all-in) membuka tab Marketing terbatas.
       { username: "awi", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
       { username: "trian", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
