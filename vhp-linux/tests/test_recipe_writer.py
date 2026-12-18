@@ -1806,3 +1806,214 @@ def test_plan_and_apply_quantity_restoration_wire_contract_lock_safety_and_audit
         assert json.loads(capsys.readouterr().out)["planned_count"] == 1
     finally:
         conn.close()
+
+
+def test_apply_ingredient_replacements_blocks_menge_drift_under_lock_and_after_add(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    conn = _make_db(tmp_path)
+    s_on = _make_settings(tmp_path, recipe_write_enabled=True)
+    try:
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.verify_recipe_write_access",
+            lambda _c, _s, **_kw: {
+                "recipe_write_active": True,
+                "slot_53_level": "2",
+                "operator": {"userinit": "569", "username": "DEMONTE"},
+            },
+        )
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.backup_recipes_snapshot",
+            lambda _c, _s, out_dir: {"backup_path": str(out_dir / "bak.json"), "recipes_count": 1, "lines_count": 1},
+        )
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.plan_ingredient_replacement",
+            lambda _c, _s, _reps: [
+                {
+                    "recipe_no": 804001,
+                    "recipe_name": "CHIVAS REGAL",
+                    "old_artnr": 2201010,
+                    "old_h_recid": 0,
+                    "old_name": "Chivas Old",
+                    "old_qty": 750.0,
+                    "old_inhalt": 750.0,
+                    "new_artnr": 2201116,
+                    "new_name": "Chivas CK6",
+                    "new_qty": 750.0,
+                    "new_inhalt": 750.0,
+                    "new_lostfact": 0.0,
+                    "price_type": 0,
+                }
+            ],
+        )
+
+        # 1. Jika menge lama berubah di bawah lock (750 -> 700), WAJIB batal sebelum ins-rezept & tetap lepas lock!
+        calls_drift: list[str] = []
+
+        def fake_drift(_s, proc, _params, **_kw):
+            calls_drift.append(proc)
+            if proc == "prepare-chg-rezeipt_1bl.p":
+                return {
+                    "record-use": False,
+                    "init-time": 44100,
+                    "init-date": "2026-12-18",
+                    "s-rezlin": [
+                        {"h-recid": 3911674, "artnr": 2201010, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False}
+                    ],
+                }
+            if proc == "check-timebl.p":
+                return {"flag-ok": True}
+            return {}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer._call_recipe_write_proc", fake_drift)
+        with pytest.raises(RuntimeError, match="berubah di bawah lock"):
+            apply_ingredient_replacements(
+                conn,
+                s_on,
+                [{"recipe_no": 804001, "old_artnr": 2201010, "new_artnr": 2201116}],
+                dry_run=False,
+                backup_dir=tmp_path / "bak_drift",
+            )
+        assert calls_drift == ["prepare-chg-rezeipt_1bl.p", "check-timebl.p"]
+
+        # 2. Jika VHP menyimpan baris baru dengan menge berbeda dari old_qty (750 -> 700),
+        #    WAJIB fail-closed sebelum menghapus baris lama & tetap lepas lock!
+        calls_bad_add: list[str] = []
+
+        def fake_bad_add(_s, proc, _params, **_kw):
+            calls_bad_add.append(proc)
+            if proc == "prepare-chg-rezeipt_1bl.p":
+                return {
+                    "record-use": False,
+                    "init-time": 44200,
+                    "init-date": "2026-12-18",
+                    "s-rezlin": [
+                        {"h-recid": 3911674, "artnr": 2201010, "menge": 750.0, "lostfact": 0.0, "recipe-flag": False}
+                    ],
+                }
+            if proc == "ins-rezept-create-rezlinbl.p":
+                return {"warn-flag": 0}
+            if proc == "check-timebl.p":
+                return {"flag-ok": True}
+            return {}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer._call_recipe_write_proc", fake_bad_add)
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.inspect_recipe_live",
+            lambda _c, _s, rno: {
+                "recipe_no": rno,
+                "recipe_name": "CHIVAS REGAL",
+                "lines": [
+                    {"h-recid": 0, "artnr": 2201010, "menge": 750.0, "lostfact": 0.0, "recipe-flag": False},
+                    {"h-recid": 0, "artnr": 2201116, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False},
+                ],
+            },
+        )
+        with pytest.raises(RuntimeError, match="takaran"):
+            apply_ingredient_replacements(
+                conn,
+                s_on,
+                [{"recipe_no": 804001, "old_artnr": 2201010, "new_artnr": 2201116}],
+                dry_run=False,
+                backup_dir=tmp_path / "bak_bad_add",
+            )
+        assert calls_bad_add == ["prepare-chg-rezeipt_1bl.p", "ins-rezept-create-rezlinbl.p", "check-timebl.p"]
+
+        # 3. Defense-in-depth: apply_ingredient_replacements menolak plan buatan dengan new_qty != old_qty
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.plan_ingredient_replacement",
+            lambda _c, _s, _reps: [
+                {
+                    "recipe_no": 804001,
+                    "recipe_name": "CHIVAS REGAL",
+                    "old_artnr": 2201010,
+                    "old_h_recid": 3911674,
+                    "old_name": "Chivas Old",
+                    "old_qty": 750.0,
+                    "old_inhalt": 750.0,
+                    "new_artnr": 2201116,
+                    "new_name": "Chivas CK6",
+                    "new_qty": 700.0,
+                    "new_inhalt": 700.0,
+                    "new_lostfact": 0.0,
+                    "price_type": 0,
+                }
+            ],
+        )
+        with pytest.raises(ValidationError, match="dilarang mengubah takaran/isi"):
+            apply_ingredient_replacements(
+                conn,
+                s_on,
+                [{"recipe_no": 804001, "old_artnr": 2201010, "new_artnr": 2201116}],
+                dry_run=False,
+                backup_dir=tmp_path / "bak_bad_plan",
+            )
+    finally:
+        conn.close()
+
+
+def test_apply_quantity_restorations_fails_closed_on_wrong_h_rezept_header_and_nonzero_backup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from vhp_linux.recipe_writer import apply_quantity_restorations
+
+    conn = _make_db(tmp_path)
+    s_on = _make_settings(tmp_path, recipe_write_enabled=True)
+    try:
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.verify_recipe_write_access",
+            lambda _c, _s, **_kw: {
+                "recipe_write_active": True,
+                "slot_53_level": "2",
+                "operator": {"userinit": "569", "username": "DEMONTE"},
+            },
+        )
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer._fetch_l_artikel_map",
+            lambda _c, _s: {
+                2201124: {"artnr": 2201124, "bezeich": "Jack Daniel CK6 700ml", "masseinheit": "Btl", "inhalt": 700.0},
+            },
+        )
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.inspect_recipe_live",
+            lambda _c, _s, rno: {
+                "recipe_no": rno,
+                "recipe_name": "JACK DANIELS",
+                "lines": [{"h-recid": 0, "artnr": 2201124, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False}],
+            },
+        )
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.backup_recipes_snapshot",
+            lambda _c, _s, out_dir: {"backup_path": str(out_dir / "bak.json"), "recipes_count": 1, "lines_count": 1},
+        )
+
+        # Jika t-h-rezept tidak memuat artnrrezept == 804002 (malah memuat resep lain #999999),
+        # WAJIB fail-closed tanpa fallback ke hdr_rows[0] & tetap melepas lock!
+        calls: list[str] = []
+
+        def fake_wrong_hdr(_s, proc, _params, **_kw):
+            calls.append(proc)
+            if proc == "prepare-chg-rezeipt_1bl.p":
+                return {
+                    "record-use": False,
+                    "init-time": 44300,
+                    "init-date": "2026-12-18",
+                    "t-h-rezept": [{"artnrrezept": 999999, "rec-id": 551100}],
+                    "s-rezlin": [{"h-recid": 998877, "artnr": 2201124, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False}],
+                }
+            if proc == "check-timebl.p":
+                return {"flag-ok": True}
+            return {}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer._call_recipe_write_proc", fake_wrong_hdr)
+        with pytest.raises(RuntimeError, match="h-rezept rec-id"):
+            apply_quantity_restorations(
+                conn,
+                s_on,
+                [{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0}],
+                dry_run=False,
+                backup_dir=tmp_path / "bak_wrong_hdr",
+            )
+        assert calls == ["prepare-chg-rezeipt_1bl.p", "check-timebl.p"]
+    finally:
+        conn.close()

@@ -1006,6 +1006,15 @@ def apply_ingredient_replacements(
         )
     access = verify_recipe_write_access(conn, settings)
     plan = plan_ingredient_replacement(conn, settings, replacements)
+    # Pertahanan berlapis (ADR-015): pastikan seluruh rencana mematuhi larangan ubah takaran (menge) sebelum lanjut.
+    for idx, item in enumerate(plan):
+        old_q_chk = _parse_finite_float(item.get("old_qty"), "old_qty", idx)
+        new_q_chk = _parse_finite_float(item.get("new_qty"), "new_qty", idx)
+        if abs(new_q_chk - old_q_chk) > 1e-6:
+            raise ValidationError(
+                f"Item ke-{idx + 1} (resep #{item.get('recipe_no')}): dilarang mengubah takaran/isi (menge) di VHP "
+                f"({old_q_chk} -> {new_q_chk}); pertahankan menge sama persis dengan nilai semula ({old_q_chk})."
+            )
     gate_report = (
         evaluate_anti_stock_minus_gate(plan, stock_gate_snapshot, allow_store_minus=allow_store_minus)
         if stock_gate_snapshot is not None
@@ -1084,6 +1093,15 @@ def apply_ingredient_replacements(
                         raise RuntimeError(
                             f"Tidak menemukan h-recid valid untuk bahan lama {old_artnr} pada resep #{rno}."
                         )
+                    raw_locked_qty = matched_chg[0].get("menge")
+                    if raw_locked_qty is not None:
+                        locked_old_qty = float(raw_locked_qty)
+                        planned_old_qty = float(item["old_qty"])
+                        if abs(locked_old_qty - planned_old_qty) > 1e-6:
+                            raise RuntimeError(
+                                f"Takaran resep #{rno} bahan lama {old_artnr} berubah di bawah lock "
+                                f"({planned_old_qty} -> {locked_old_qty}); mutasi dibatalkan agar tidak mengubah menge."
+                            )
                     old_h_recid = int(matched_chg[0]["h-recid"])
 
                 # 1. Tambah baris bahan baru terlebih dahulu (add-before-delete)
@@ -1099,7 +1117,7 @@ def apply_ingredient_replacements(
                 )
                 add_out = _call_recipe_write_proc(settings, "ins-rezept-create-rezlinbl.p", add_params)
 
-                # 2. Verifikasi live bahwa baris bahan baru benar-benar tersimpan sebelum menghapus baris lama
+                # 2. Verifikasi live bahwa baris bahan baru tersimpan dengan takaran (menge) identik sebelum menghapus baris lama
                 after_add = inspect_recipe_live(conn, settings, rno)
                 new_lines = [
                     ln
@@ -1110,6 +1128,17 @@ def apply_ingredient_replacements(
                     raise RuntimeError(
                         f"Gagal verifikasi pasca-tambah: bahan baru {new_artnr} tidak muncul di resep #{rno}; "
                         f"penghapusan baris lama {old_artnr} (h-recid={old_h_recid}) dibatalkan agar resep aman."
+                    )
+                expected_qty = float(item["old_qty"])
+                lines_with_menge = [ln for ln in new_lines if ln.get("menge") is not None]
+                if lines_with_menge and not any(
+                    abs(float(ln["menge"]) - expected_qty) <= 1e-6 for ln in lines_with_menge
+                ):
+                    observed_qtys = [ln.get("menge") for ln in lines_with_menge]
+                    raise RuntimeError(
+                        f"Gagal verifikasi pasca-tambah resep #{rno}: takaran (menge) bahan baru {new_artnr} "
+                        f"tidak sama dengan nilai semula {expected_qty} (terbaca {observed_qtys}); "
+                        f"penghapusan baris lama {old_artnr} (h-recid={old_h_recid}) dibatalkan."
                     )
 
                 # 3. Hapus tepat 1 baris bahan lama berdasarkan h-recid eksak
@@ -1346,12 +1375,11 @@ def apply_quantity_restorations(
                 hdr_rows = [
                     r for r in (chg_prep.get("t-h-rezept") or []) if int(r.get("artnrrezept") or 0) == rno
                 ]
-                if not hdr_rows:
-                    hdr_rows = list(chg_prep.get("t-h-rezept") or [])
-                h_rezept_recid = int(hdr_rows[0].get("rec-id") or 0) if hdr_rows else 0
+                h_rezept_recid = int(hdr_rows[0].get("rec-id") or 0) if len(hdr_rows) == 1 else 0
                 if h_rezept_recid <= 0:
                     raise RuntimeError(
-                        f"Tidak menemukan h-rezept rec-id valid untuk resep #{rno} dari prepare-chg-rezeipt_1bl.p."
+                        f"Tidak menemukan h-rezept rec-id eksak untuk resep #{rno} dari prepare-chg-rezeipt_1bl.p "
+                        f"(baris header cocok={len(hdr_rows)})."
                     )
 
                 matched_chg = [
