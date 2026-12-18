@@ -1503,6 +1503,45 @@ def _is_pnl_synced_for_pulse(
     return isinstance(pnl_hash, str) and bool(pnl_hash.strip())
 
 
+def _extract_verified_daily_archive_period_end(
+    status_body: dict[str, Any],
+    *,
+    require_daily_proof: bool = False,
+) -> str | None:
+    """Membaca tanggal akhir arsip harian NiteHist yang benar-benar terverifikasi sukses (`status='ok'`).
+
+    - Mengembalikan `None` bila `status != 'ok'` atau bila baru `gl_master` yang tersinkron tanpa bukti arsip harian.
+    - Saat `require_daily_proof=True` (untuk keputusan skip `report-archive-daily`), mewajibkan adanya
+      `daily_synced_period_end`, `daily_hash`, atau `report_archive_hash`.
+    """
+    if not status_body.get("ok"):
+        return None
+    streams_map = status_body.get("streams") or {}
+    if not isinstance(streams_map, dict):
+        return None
+    ra_st = streams_map.get("report-archive")
+    if not isinstance(ra_st, dict) or ra_st.get("status") != "ok":
+        return None
+    ra_sum = ra_st.get("summary")
+    if not isinstance(ra_sum, dict):
+        ra_sum = {}
+    daily_pe = _normalize_iso_date_str(ra_sum.get("daily_synced_period_end"))
+    if daily_pe:
+        return daily_pe
+    has_daily_proof = (
+        isinstance(ra_sum.get("daily_hash"), str) and bool(ra_sum["daily_hash"].strip())
+    ) or (
+        isinstance(ra_sum.get("report_archive_hash"), str) and bool(ra_sum["report_archive_hash"].strip())
+    )
+    has_gl_only = (
+        (isinstance(ra_sum.get("gl_master_hash"), str) and bool(ra_sum["gl_master_hash"].strip()))
+        or bool(_normalize_iso_date_str(ra_sum.get("gl_master_synced_period_end")))
+    ) and not has_daily_proof
+    if has_gl_only or (require_daily_proof and not has_daily_proof):
+        return None
+    return _normalize_iso_date_str(ra_st.get("periodEnd"))
+
+
 def _is_report_archive_synced_for_pulse(
     status_body: dict[str, Any],
     bdate: str,
@@ -2042,19 +2081,10 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         #   harian + GL/master sudah tersinkron bersih untuk `(bdate, resolved_to)` demi menghemat kuota VHP/Vercel/Supabase.
         if wants_report_archive or wants_report_archive_daily:
             daily_only_mode = wants_report_archive_daily and not wants_report_archive
-            ra_state_cur = (status_body.get("streams") or {}).get("report-archive") or {}
-            ra_sum_cur = ra_state_cur.get("summary") if isinstance(ra_state_cur, dict) else {}
-            ra_daily_synced_end = (
-                _normalize_iso_date_str(ra_sum_cur.get("daily_synced_period_end"))
-                if isinstance(ra_sum_cur, dict)
-                else None
-            ) or (
-                _normalize_iso_date_str(ra_state_cur.get("periodEnd"))
-                if isinstance(ra_state_cur, dict)
-                else None
-            )
+            ra_daily_verified_end = _extract_verified_daily_archive_period_end(status_body, require_daily_proof=True)
+            ra_daily_synced_end = _extract_verified_daily_archive_period_end(status_body, require_daily_proof=False)
 
-            if daily_only_mode and args.smart_incremental and not explicit_dates and ra_daily_synced_end and ra_daily_synced_end >= resolved_to:
+            if daily_only_mode and args.smart_incremental and not explicit_dates and ra_daily_verified_end and ra_daily_verified_end >= resolved_to:
                 results.append(
                     {
                         "period_start": resolved_from,
@@ -2278,7 +2308,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--streams",
         default="fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive",
-        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,inventory-master,pos-recipes,report-archive,inventory-transfers,inventory-audit).",
+        help="Daftar stream dipisah koma (fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,inventory-master,pos-recipes,report-archive,report-archive-daily,inventory-transfers,inventory-audit).",
     )
     p.add_argument("--chunk-by-month", action="store_true", help="Pecah rentang lintas bulan menjadi per bulan kalender.")
     p.add_argument("--skip-enrichment", action="store_true", help="Lewati pengayaan kategori POS & segmen F/O.")

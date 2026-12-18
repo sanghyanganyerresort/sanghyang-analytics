@@ -229,7 +229,7 @@ export function HkRoomSetupPanel({
                     : `${num(availNow)} siap jual`;
               const capTitle =
                 availNow !== null
-                  ? `${rt.label} · Data VHP per ${result.summary.latestCapacityDate ? formatDateID(result.summary.latestCapacityDate) : "-"}: ${num(availNow)} kamar dapat terjual dari ${num(cap.latestSaleable)} aktif VHP (${num(oooNow)} OOO). Akumulasi ${result.summary.capacityDaysCount} hari rf=24: ${num(cap.periodAvailableNights)} kamar-malam siap jual.`
+                  ? `${rt.label} · Data VHP per ${result.summary.latestCapacityDate ? formatDateID(result.summary.latestCapacityDate) : "-"}: ${num(availNow)} kamar dapat terjual dari ${num(cap.latestSaleable)} aktif VHP (${num(oooNow)} OOO). Akumulasi ${result.summary.capacityDaysCount} hari ${result.liveDaysCount > 0 ? "VHP (rf=24 + live)" : "rf=24"}: ${num(cap.periodAvailableNights)} kamar-malam siap jual.`
                   : rt.label;
               return (
                 <button

@@ -169,7 +169,9 @@ export const getHkVhpRoomBreakdownForMonth = cache(
 
         const liveDay = extractLiveRoomDay(occRows[0], monthStart, monthEnd);
         const days = [...archiveDays];
-        if (liveDay && !days.some((d) => d.date === liveDay.date)) {
+        const latestArchiveDate = days.length > 0 ? days[days.length - 1].date : null;
+        // Hari live VHP (htparam 87) selalu berada setelah Night Audit terakhir; tolak snapshot live usang <= arsip terbaru.
+        if (liveDay && (!latestArchiveDate || liveDay.date > latestArchiveDate)) {
           days.push(liveDay);
           days.sort((a, b) => a.date.localeCompare(b.date));
         }

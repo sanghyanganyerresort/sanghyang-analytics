@@ -13,6 +13,8 @@ export const VHP_STREAM_WORKFLOW_FILE = "vhp-cloud-stream.yml";
 export const VHP_MANUAL_SYNC_STREAMS =
   "receiving,inventory-transfers,inventory-master,pos-recipes,pos-journal,occupancy,report-archive-daily,inventory-audit";
 export const MIN_SECONDS_BETWEEN_VHP_DISPATCH = 120;
+/** Batas waktu worker lokal (di bawah lease data_pull_begin 240 dtk) agar tarikan + catchup arsip harian tidak putus dini. */
+export const LOCAL_WORKER_TIMEOUT_MS = 180_000;
 /** Jendela tenggang eventual consistency GitHub Actions agar putaran rerun dalam proses yang sama tidak mengirim dispatch ganda. */
 export const RECENT_VHP_DISPATCH_GRACE_MS = 30_000;
 
@@ -153,7 +155,7 @@ async function defaultRunLocalWorker(args: string[], env: Env): Promise<{ ok: bo
   const { stdout } = await execFileAsync(pyBin, [script, ...args], {
     cwd: process.cwd(),
     env: { ...process.env, ...env, PYTHONPATH: combinedPyPath },
-    timeout: 90_000,
+    timeout: LOCAL_WORKER_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
   });
   return { ok: true, summary: formatLocalWorkerSyncSummary(stdout) };

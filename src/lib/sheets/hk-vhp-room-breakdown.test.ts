@@ -198,5 +198,33 @@ describe("getHkVhpRoomBreakdownForMonth", () => {
 
     const otherMonth = await getHkVhpRoomBreakdownForMonth("00000000-0000-0000-0000-000000000001", "2026-11-01");
     expect(otherMonth.days).toHaveLength(0);
+
+    // 5. Snapshot live usang (tanggal lebih lama dari arsip Night Audit terbaru) tidak boleh disisipkan kembali.
+    dbMock.$queryRaw
+      .mockResolvedValueOnce([
+        {
+          report_date: "2026-12-18",
+          rf24: [
+            "83,59",
+            "##header",
+            "##end-header",
+            "SANGHYANG DELUXE        22         5        0        0                17       ",
+            "T O T A L               22         5        0        0                17       ",
+          ],
+          rf25: null,
+        },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          summary: { live_room_day: { ...livePayload, date: "2026-12-17", hotel_ci_date: "2026-12-17" } },
+          last_synced_at: "2026-12-17T18:30:00Z",
+        },
+      ]);
+
+    const staleLive = await getHkVhpRoomBreakdownForMonth("00000000-0000-0000-0000-000000000001", "2026-12-01");
+    expect(staleLive.days).toHaveLength(1);
+    expect(staleLive.days[0].date).toBe("2026-12-18");
+    expect(staleLive.days[0].source).toBe("archive");
   });
 });

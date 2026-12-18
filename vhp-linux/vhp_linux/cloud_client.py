@@ -5299,7 +5299,7 @@ def fetch_cloud_occupancy_snapshot(
             }
         )
 
-    # Wave 2: OOO aktif pada ci_date, Day-Use yg sudah check-out di ci_date (ct=57), & segmen reservasi in-house.
+    # Wave 2: OOO aktif pada ci_date, Day-Use yg sudah check-out di ci_date (ct=58 FOR EACH), & segmen reservasi in-house.
     live_room_day: dict[str, Any] | None = None
     if ci_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", ci_date):
         w2_calls: list[tuple[str, str, dict[str, Any]]] = []
@@ -5311,14 +5311,15 @@ def fetch_cloud_occupancy_snapshot(
                     {"case-type": 2, "rmNo": rm, "resNo": 0, "ci-date": ci_date, "to-date": ci_date},
                 )
             )
-            # Selalu periksa Day-Use yg sudah check-out pada semua kamar sleeping agar kamar yang dipakai
-            # Day-Use pagi lalu ditempati tamu overnight sore tetap tercatat utuh 1:1 dengan rf=25.
+            # Gunakan ct=58 (FOR EACH, bukan ct=57 FIND FIRST) untuk semua kamar sleeping agar Day-Use yg
+            # check-out di ci_date tetap tertangkap penuh meski paginya ada morning check-out (d-1 -> d),
+            # ada sharer Day-Use, atau sorenya ditempati tamu overnight — cocok 1:1 dengan rf=25.
             w2_calls.append(
                 (
                     f"du_{rm}",
                     "read-res-linebl.p",
                     {
-                        "case-type": 57,
+                        "case-type": 58,
                         "resstat": 8,
                         "actFlag": 2,
                         "rmNo": rm,
@@ -5363,7 +5364,9 @@ def fetch_cloud_occupancy_snapshot(
                 (f"rsv_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr, "gastNo": 0, "voucherNo": ""})
                 for rnr in sorted(extra_resnrs)
             ]
-            w3_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w3_calls))
+            w3_res: dict[str, Any] = {}
+            for i in range(0, len(w3_calls), 65):
+                w3_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w3_calls[i : i + 65])))
             for rnr in extra_resnrs:
                 r_rows = w3_res.get(f"rsv_{rnr}", {}).get("t-reservation", [])
                 if r_rows:
@@ -5392,7 +5395,7 @@ def fetch_cloud_occupancy_snapshot(
             "read-htparambl.p(87)",
             "read-zimkategbl.p(ct=3)",
             "read-zimmerbl.p(ct=7)",
-            "read-res-linebl.p(ct=77,57)",
+            "read-res-linebl.p(ct=77,58)",
             "read-segmentbl.p(ct=2)",
             "read-outorderbl.p(ct=2)",
             "read-reservationbl.p(ct=1)",

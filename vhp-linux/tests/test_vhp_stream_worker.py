@@ -3323,19 +3323,20 @@ def test_build_live_room_day_excludes_due_out_guests_and_handles_same_room_day_u
     assert day["room_revenue_local"] == 1_100_000.0
 
 
-def test_fetch_cloud_occupancy_snapshot_queries_day_use_even_for_occupied_rooms(tmp_path: Path) -> None:
-    """fetch_cloud_occupancy_snapshot wajib tetap memeriksa Day-Use (ct=57) untuk kamar yang sedang ditempati tamu overnight."""
+def test_fetch_cloud_occupancy_snapshot_queries_day_use_with_ct58_even_for_occupied_and_turnover_rooms(tmp_path: Path) -> None:
+    """fetch_cloud_occupancy_snapshot wajib memakai read-res-linebl.p ct=58 (FOR EACH, bukan ct=57 FIND FIRST)
+    agar Day-Use pada kamar yang paginya ada morning check-out (d-1 -> d) dan/atau malamnya ditempati overnight tidak terbuang."""
     from vhp_linux import cloud_client as cc
     from vhp_linux.config import load_settings
     from vhp_linux.db import connect_db
 
     fake_settings = load_settings(data_dir=tmp_path / "data")
     conn = connect_db(fake_settings.db_path)
-    seen_calls: list[tuple[str, str]] = []
+    seen_calls: list[tuple[str, str, dict[str, Any]]] = []
 
     def fake_batch(_conn: Any, _settings: Any, calls: list[tuple[str, str, dict[str, Any]]]) -> dict[str, Any]:
-        for tag, proc, _params in calls:
-            seen_calls.append((tag, proc))
+        for tag, proc, params in calls:
+            seen_calls.append((tag, proc, dict(params)))
         tags = {tag for tag, _, _ in calls}
         if "today" in tags:
             return {
@@ -3347,9 +3348,17 @@ def test_fetch_cloud_occupancy_snapshot_queries_day_use_even_for_occupied_rooms(
                 "segments": {"t-segment": [{"segmentcode": 2, "bezeich": "WALK IN", "betriebsnr": 0}]},
             }
         out: dict[str, Any] = {}
-        for tag, _proc, _params in calls:
+        for tag, _proc, params in calls:
             if tag == "du_101":
-                out[tag] = {"t-res-line": [{"resnr": 2004, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-19", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 300000, "name": "MORNING DU"}]}
+                # Simulasikan perilaku VHP Cloud nyata: ct=57 (FIND FIRST) hanya mengembalikan morning check-out lama (18->19),
+                # sedangkan ct=58 (FOR EACH) mengembalikan SEMUA checkout tgl 19 (morning checkout + Day-Use + sharer Day-Use).
+                morning_co = {"resnr": 1999, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-18", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 450000, "name": "MORNING CO"}
+                day_use_primary = {"resnr": 2004, "reslinnr": 1, "zinr": "101", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-19", "abreise": "2026-12-19", "erwachs": 2, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 300000, "name": "MORNING DU"}
+                day_use_sharer = {"resnr": 2004, "reslinnr": 2, "zinr": "101", "zikatnr": 6, "active-flag": 2, "resstatus": 8, "ankunft": "2026-12-19", "abreise": "2026-12-19", "erwachs": 1, "kind1": 0, "kind2": 0, "gratis": 0, "zimmeranz": 1, "zipreis": 0, "name": "MORNING DU SHARER"}
+                if params.get("case-type") == 58:
+                    out[tag] = {"t-res-line": [morning_co, day_use_primary, day_use_sharer]}
+                else:
+                    out[tag] = {"t-res-line": [morning_co]}
             elif tag.startswith("rsv_"):
                 out[tag] = {"t-reservation": [{"segmentcode": 2}]}
             else:
@@ -3366,9 +3375,92 @@ def test_fetch_cloud_occupancy_snapshot_queries_day_use_even_for_occupied_rooms(
     finally:
         conn.close()
 
-    assert any(tag == "du_101" for tag, _ in seen_calls), "du_101 wajib dipanggil walau kamar 101 sedang in-house"
+    du_calls = [(tag, proc, params) for tag, proc, params in seen_calls if tag == "du_101"]
+    assert len(du_calls) == 1, "du_101 wajib dipanggil walau kamar 101 sedang in-house"
+    assert du_calls[0][2]["case-type"] == 58, "Wajib memakai case-type=58 (FOR EACH), bukan 57 (FIND FIRST) yang membuang Day-Use pasca morning check-out"
+    assert "read-res-linebl.p(ct=77,58)" in snap["procedures_used"]
     assert snap["live_room_day"]["paid_total"] == 2
     assert snap["live_room_day"]["day_use_total"] == 1
+    assert snap["live_room_day"]["paid_pax"] == 5  # overnight(2) + DU primary(2) + DU sharer(1)
+    assert snap["live_room_day"]["room_revenue_local"] == 800_000.0
+
+
+def test_report_archive_daily_does_not_skip_when_status_not_ok_or_only_gl_master_synced(tmp_path: Path) -> None:
+    """report-archive-daily tidak boleh melewati penarikan bila status report-archive != ok atau baru gl_master yang sinkron tanpa arsip harian."""
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    for label, bad_ra_state in (
+        (
+            "status_error",
+            {
+                "status": "error",
+                "periodEnd": "2026-12-18",
+                "businessDate": "2026-12-19",
+                "summary": {"daily_synced_period_end": "2026-12-18", "daily_hash": "abc"},
+            },
+        ),
+        (
+            "gl_master_only_without_daily",
+            {
+                "status": "ok",
+                "periodEnd": "2026-12-18",
+                "businessDate": "2026-12-19",
+                "summary": {"gl_master_hash": "gl123", "gl_master_synced_period_end": "2026-12-18"},
+            },
+        ),
+    ):
+        ra_calls: list[dict[str, Any]] = []
+        posted: list[dict[str, Any]] = []
+
+        def fake_http(*, method: str, payload: dict[str, Any] | None = None, _st: dict[str, Any] = bad_ra_state, _p: list[dict[str, Any]] = posted, **_kw: Any):
+            if method == "GET":
+                return 200, {"ok": True, "version": 50, "streams": {"report-archive": _st}}
+            assert payload is not None
+            _p.append(payload)
+            return 200, {"ok": True, "version": 50 + len(_p)}
+
+        def fake_ra(_conn: Any, _settings: Any, _c: list[dict[str, Any]] = ra_calls, **kw: Any) -> dict[str, Any]:
+            _c.append(kw)
+            return {
+                "business_date": "2026-12-19",
+                "date_from": kw["date_from"],
+                "date_to": kw["date_to"],
+                "daily_archives": [{"report_date": kw["date_to"], "nitehist_reports": {"24": ["ok"], "25": ["ok"]}, "out_of_order": [], "resplan_rows": []}],
+                "gl_bs_accounts": [],
+                "gl_bs_movements": [],
+                "gl_vouchers": [],
+                "master_snapshot": None,
+            }
+
+        args = worker.build_arg_parser().parse_args(
+            [
+                "--streams",
+                "report-archive-daily",
+                "--target-url",
+                "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+                "--smart-incremental",
+            ]
+        )
+        with (
+            patch.object(worker, "load_settings", return_value=fake_settings),
+            patch.object(worker, "_ensure_metadata_catalog"),
+            patch.object(worker, "_resolve_default_window", return_value=("2026-12-19", "2026-12-01", "2026-12-18")),
+            patch.object(worker, "_http_json_request", side_effect=fake_http),
+            patch.object(worker, "fetch_cloud_report_archive", side_effect=fake_ra),
+            patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+        ):
+            res = worker.run_sync_cycle(args)
+
+        assert len(ra_calls) >= 1, f"Kasus {label}: report-archive-daily wajib menarik arsip harian, bukan skip!"
+        assert ra_calls[0]["date_from"] == "2026-12-01", f"Kasus {label}: tanpa daily_synced_period_end valid, harus tarik dari awal bulan"
+        assert all(c["include_daily"] is True and c["include_gl_bs"] is False and c["include_master"] is False for c in ra_calls)
+        assert any(r.get("mode") == "report_archive_daily_catchup" for r in res)
+
 
 
 

@@ -1,8 +1,9 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../../src/lib/db";
-import { getVhpCloudSyncOverview, ingestVhpCloudPayload } from "../../src/lib/vhp-cloud/ingest";
-import { vhpCloudIngestPayloadSchema, type VhpCloudIngestPayloadInput } from "../../src/lib/vhp-cloud/schema";
+import { buildHkVhpRoomDayFromLiveOccupancy } from "../../src/lib/sheets/hk-room-setup-compare";
+import { getVhpCloudSyncOverview, ingestVhpCloudPayload, toIsoTimestamp } from "../../src/lib/vhp-cloud/ingest";
+import { liveRoomDaySchema, vhpCloudIngestPayloadSchema, type VhpCloudIngestPayloadInput } from "../../src/lib/vhp-cloud/schema";
 
 after(() => db.$disconnect());
 
@@ -2929,11 +2930,18 @@ test("ingestVhpCloudPayload: live_room_day tersimpan di occupancy, mendeteksi mu
     assert.equal(liveOverview.paid_total, 20);
     assert.equal("room_revenue_local" in liveOverview, false, "overview tidak boleh membocorkan room_revenue_local");
 
-    const dbRow = await db.$queryRaw<{ summary: { live_room_day?: { room_revenue_local?: number } } }[]>`
-      SELECT summary FROM public.vhp_cloud_sync_state
+    const dbRow = await db.$queryRaw<{ summary: { live_room_day?: unknown }; last_synced_at: Date | string | null }[]>`
+      SELECT summary, last_synced_at FROM public.vhp_cloud_sync_state
       WHERE property_id = ${propertyId}::uuid AND stream = 'occupancy'
     `;
-    assert.equal(dbRow[0]?.summary?.live_room_day?.room_revenue_local, 19_529_040);
+    const parsedLive = liveRoomDaySchema.parse(dbRow[0]?.summary?.live_room_day);
+    assert.equal(parsedLive.room_revenue_local, 19_529_040);
+    const hkLiveDay = buildHkVhpRoomDayFromLiveOccupancy(parsedLive, toIsoTimestamp(dbRow[0]?.last_synced_at));
+    assert.equal(hkLiveDay.source, "live");
+    assert.equal(hkLiveDay.date, "2026-12-18");
+    assert.equal(hkLiveDay.paidTotal, 20);
+    assert.equal(hkLiveDay.availableTotal, 57);
+    assert.ok(hkLiveDay.liveSyncedAt && hkLiveDay.liveSyncedAt.includes("T"), "liveSyncedAt wajib RFC 3339 dari last_synced_at PG");
   } finally {
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }

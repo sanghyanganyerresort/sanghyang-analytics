@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 import {
   formatLocalWorkerSyncSummary,
+  LOCAL_WORKER_TIMEOUT_MS,
   triggerVhpCloudSyncForDataSheets,
   VHP_MANUAL_SYNC_STREAMS,
   VHP_STREAM_WORKFLOW_FILE,
@@ -350,10 +351,12 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     expect(formatLocalWorkerSyncSummary("")).toBe("Data VHP Cloud berhasil ditarik ke aplikasi lokal.");
   });
 
-  it("menyertakan stream occupancy dan report-archive-daily pada VHP_MANUAL_SYNC_STREAMS agar tombol Tarik Data Sekarang memperbarui kamar HK secara real-time", () => {
+  it("menyertakan stream occupancy dan report-archive-daily pada VHP_MANUAL_SYNC_STREAMS serta memberi batas waktu worker lokal yang cukup (>= 180 detik, di bawah lease 240 detik)", () => {
     const streams = VHP_MANUAL_SYNC_STREAMS.split(",");
     expect(streams).toContain("occupancy");
     expect(streams).toContain("report-archive-daily");
     expect(streams).not.toContain("report-archive");
+    expect(LOCAL_WORKER_TIMEOUT_MS).toBeGreaterThanOrEqual(180_000);
+    expect(LOCAL_WORKER_TIMEOUT_MS).toBeLessThan(240_000);
   });
 });
