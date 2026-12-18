@@ -1201,3 +1201,608 @@ def test_anti_stock_minus_gate_blocks_hotel_deficit_and_store_minus_before_apply
         assert backup_called is False
     finally:
         conn.close()
+
+
+def test_anti_stock_minus_gate_allow_store_minus_checks_vhp_hotel_balance_and_blocks_deficits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    from vhp_linux.recipe_writer import _main, evaluate_anti_stock_minus_gate
+
+    snapshot = {
+        "store_balances": {
+            "dbc": {"1109068": 0.0, "2201116": -4.0, "2201900": 2.0},
+            "kitchen": {"1109068": 7.78},
+            "bar": {"2201116": 7.0},
+        },
+        # Saldo bersih VHP se-hotel (l-bestand - out_vhp terposting):
+        # - 1109068: surplus +7.78 (boleh minus sementara di dbc selama VHP se-hotel >= 0)
+        # - 2201116: +3.0 (defisit -5.0 setelah OUT 8.0 -> WAJIB BLOKIR)
+        # - 2201900: 0.0 di VHP walau /data-sheets punya opening_mismatch +2.0 -> WAJIB BLOKIR!
+        "vhp_hotel_balances": {
+            "1109068": 7.78,
+            "2201116": 3.0,
+            "2201900": 0.0,
+        },
+        "preview_consumption": [
+            {"old_artnr": 1109010, "store": "kitchen", "qty_consumed": 1.9},
+            {"old_artnr": 1109010, "store": "dbc", "qty_consumed": 2.3},
+            {"old_artnr": 2201010, "store": "bar", "qty_consumed": 3.0},
+            {"old_artnr": 2201010, "store": "dbc", "qty_consumed": 5.0},
+            {"old_artnr": 2201800, "store": "dbc", "qty_consumed": 0.5},
+        ],
+    }
+
+    # 1. allow_store_minus=True meluluskan salah gudang (dbc -2.3) selama VHP & sheet se-hotel surplus (+3.58 >= 0)
+    gate_warn = evaluate_anti_stock_minus_gate(
+        [
+            {
+                "recipe_no": 100173,
+                "old_artnr": 1109010,
+                "new_artnr": 1109068,
+                "old_inhalt": 1000.0,
+                "new_inhalt": 1000.0,
+                "old_qty": 100.0,
+                "new_qty": 100.0,
+            }
+        ],
+        snapshot,
+        allow_store_minus=True,
+    )
+    assert gate_warn["passed"] is True
+    assert gate_warn["allow_store_minus"] is True
+    assert gate_warn["blocked_count"] == 0
+    assert gate_warn["held_count"] == 0
+    assert gate_warn["store_minus_warning_count"] == 1
+    warn_row = gate_warn["store_minus_warnings"][0]
+    assert warn_row["status"] == "WARN_STORE_MINUS"
+    assert warn_row["store"] == "dbc"
+    assert warn_row["store_after"] == pytest.approx(-2.3, abs=1e-4)
+    assert warn_row["hotel_after"] == pytest.approx(3.58, abs=1e-4)
+    assert warn_row["vhp_hotel_after"] == pytest.approx(3.58, abs=1e-4)
+
+    # 2. allow_store_minus=True TETAP MEMBLOKIR defisit hotel (Chivas 12: -5.0)
+    gate_block_chivas = evaluate_anti_stock_minus_gate(
+        [
+            {
+                "recipe_no": 804001,
+                "old_artnr": 2201010,
+                "new_artnr": 2201116,
+                "old_inhalt": 750.0,
+                "new_inhalt": 750.0,
+                "old_qty": 750.0,
+                "new_qty": 750.0,
+            }
+        ],
+        snapshot,
+        allow_store_minus=True,
+    )
+    assert gate_block_chivas["passed"] is False
+    assert gate_block_chivas["blocked_count"] == 2
+    assert all(r["status"] == "BLOCK_HOTEL_DEFICIT" for r in gate_block_chivas["blocked"])
+
+    # 3. allow_store_minus=True WAJIB MEMBLOKIR bila VHP se-hotel minus walau /data-sheets tampak positif (opening_mismatch)
+    gate_block_vhp = evaluate_anti_stock_minus_gate(
+        [
+            {
+                "recipe_no": 809001,
+                "old_artnr": 2201800,
+                "new_artnr": 2201900,
+                "old_inhalt": 700.0,
+                "new_inhalt": 700.0,
+                "old_qty": 30.0,
+                "new_qty": 30.0,
+            }
+        ],
+        snapshot,
+        allow_store_minus=True,
+    )
+    assert gate_block_vhp["passed"] is False
+    assert gate_block_vhp["blocked_count"] == 1
+    assert gate_block_vhp["blocked"][0]["status"] == "BLOCK_HOTEL_DEFICIT"
+    assert gate_block_vhp["blocked"][0]["hotel_after"] == pytest.approx(1.5, abs=1e-4)
+    assert gate_block_vhp["blocked"][0]["vhp_hotel_after"] == pytest.approx(-0.5, abs=1e-4)
+
+    # 4. allow_store_minus=True tanpa stock_gate_snapshot wajib gagal cepat (fail-closed)
+    conn = _make_db(tmp_path)
+    s_on = _make_settings(tmp_path, recipe_write_enabled=True)
+    try:
+        with pytest.raises(ValidationError, match="stock-gate"):
+            apply_ingredient_replacements(
+                conn,
+                s_on,
+                [{"recipe_no": 100173, "old_artnr": 1109010, "new_artnr": 1109068}],
+                dry_run=True,
+                stock_gate_snapshot=None,
+                allow_store_minus=True,
+            )
+
+        # 5. CLI --allow-store-minus meneruskan flag ke apply_ingredient_replacements
+        spec_file = tmp_path / "spec.json"
+        snap_file = tmp_path / "snap.json"
+        spec_file.write_text(
+            json.dumps([{"recipe_no": 100173, "old_artnr": 1109010, "new_artnr": 1109068}]),
+            encoding="utf-8",
+        )
+        snap_file.write_text(json.dumps(snapshot), encoding="utf-8")
+
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr("vhp_linux.recipe_writer.load_settings", lambda **_kw: s_on)
+        monkeypatch.setattr("vhp_linux.recipe_writer.bootstrap_from_windows_vhp", lambda *_a, **_kw: None)
+
+        def fake_apply(_c, _s, _spec, **kw):
+            captured.update(kw)
+            return {"dry_run": True, "allow_store_minus": kw.get("allow_store_minus")}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer.apply_ingredient_replacements", fake_apply)
+        rc = _main(
+            [
+                "replace",
+                "--spec",
+                str(spec_file),
+                "--stock-gate",
+                str(snap_file),
+                "--allow-store-minus",
+            ]
+        )
+        assert rc == 0
+        assert captured["allow_store_minus"] is True
+        out_json = json.loads(capsys.readouterr().out)
+        assert out_json["allow_store_minus"] is True
+    finally:
+        conn.close()
+
+
+def test_anti_stock_minus_gate_rejects_missing_vhp_nonfinite_and_routes_split_recipes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from vhp_linux.recipe_writer import evaluate_anti_stock_minus_gate
+
+    base_plan = [
+        {
+            "recipe_no": 809001,
+            "old_artnr": 2201800,
+            "new_artnr": 2201900,
+            "old_inhalt": 700.0,
+            "new_inhalt": 700.0,
+            "old_qty": 30.0,
+            "new_qty": 30.0,
+        }
+    ]
+
+    # 1. allow_store_minus=True WAJIB gagal cepat bila vhp_hotel_balances tidak ada (Zero Fallback anti opening_mismatch)
+    snap_missing_vhp = {
+        "store_balances": {"dbc": {"2201900": 2.0}},
+        "preview_consumption": [{"old_artnr": 2201800, "store": "dbc", "qty_consumed": 0.5}],
+    }
+    with pytest.raises(ValidationError, match="vhp_hotel_balances"):
+        evaluate_anti_stock_minus_gate(base_plan, snap_missing_vhp, allow_store_minus=True)
+
+    # 2. Nilai non-finite (NaN / inf), bool, atau qty negatif pada snapshot WAJIB ditolak (bukan diam-diam PASS!)
+    bad_snapshots = [
+        {
+            "store_balances": {"dbc": {"2201900": float("nan")}},
+            "vhp_hotel_balances": {"2201900": 2.0},
+            "preview_consumption": [{"old_artnr": 2201800, "store": "dbc", "qty_consumed": 0.5}],
+        },
+        {
+            "store_balances": {"dbc": {"2201900": 2.0}},
+            "vhp_hotel_balances": {"2201900": float("nan")},
+            "preview_consumption": [{"old_artnr": 2201800, "store": "dbc", "qty_consumed": 0.5}],
+        },
+        {
+            "store_balances": {"dbc": {"2201900": True}},
+            "vhp_hotel_balances": {"2201900": 2.0},
+            "preview_consumption": [{"old_artnr": 2201800, "store": "dbc", "qty_consumed": 0.5}],
+        },
+        {
+            "store_balances": {"dbc": {"2201900": 2.0}},
+            "vhp_hotel_balances": {"2201900": 2.0},
+            "preview_consumption": [{"old_artnr": 2201800, "store": "dbc", "qty_consumed": float("nan")}],
+        },
+        {
+            "store_balances": {"dbc": {"2201900": 2.0}},
+            "vhp_hotel_balances": {"2201900": 2.0},
+            "preview_consumption": [{"old_artnr": 2201800, "store": "dbc", "qty_consumed": -1.0}],
+        },
+    ]
+    for bad_snap in bad_snapshots:
+        with pytest.raises(ValidationError):
+            evaluate_anti_stock_minus_gate(base_plan, bad_snap, allow_store_minus=True)
+
+    # 3. Split 1 old_artnr -> 2 new_artnr per recipe_no (#103001 -> 1107070, #103025 -> 1107610):
+    #    jika preview_consumption menyertakan recipe_no, tidak boleh memunculkan peringatan hantu 1107070@dbc!
+    split_plan = [
+        {
+            "recipe_no": 103001,
+            "old_artnr": 1107839,
+            "new_artnr": 1107070,
+            "old_inhalt": 170.0,
+            "new_inhalt": 1000.0,
+            "old_qty": 10.0,
+            "new_qty": 10.0,
+        },
+        {
+            "recipe_no": 103025,
+            "old_artnr": 1107839,
+            "new_artnr": 1107610,
+            "old_inhalt": 170.0,
+            "new_inhalt": 5700.0,
+            "old_qty": 40.0,
+            "new_qty": 40.0,
+        },
+    ]
+    split_snap = {
+        "store_balances": {
+            "kitchen": {"1107070": 5.5, "1107610": 3.91},
+            "dbc": {"1107070": 0.0, "1107610": 0.17},
+        },
+        "vhp_hotel_balances": {"1107070": 9.32, "1107610": 5.68},
+        "preview_consumption": [
+            {"recipe_no": 103001, "old_artnr": 1107839, "store": "kitchen", "qty_consumed": 10.0 / 170.0},
+            {"recipe_no": 103025, "old_artnr": 1107839, "store": "dbc", "qty_consumed": 40.0 / 170.0},
+        ],
+    }
+    split_gate = evaluate_anti_stock_minus_gate(split_plan, split_snap, allow_store_minus=True)
+    assert split_gate["passed"] is True
+    assert split_gate["evaluated_pairs"] == 2
+    assert split_gate["store_minus_warning_count"] == 0
+    assert {(e["new_artnr"], e["store"]) for e in split_gate["evaluations"]} == {
+        (1107070, "kitchen"),
+        (1107610, "dbc"),
+    }
+
+    # 4. Pesan penolakan apply_ingredient_replacements WAJIB menyertakan vhp_hotel saat diblokir oleh defisit VHP
+    conn = _make_db(tmp_path)
+    s_on = _make_settings(tmp_path, recipe_write_enabled=True)
+    try:
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.verify_recipe_write_access",
+            lambda _c, _s, **_kw: {"recipe_write_active": True, "slot_53_level": "2", "operator": {"userinit": "569"}},
+        )
+        monkeypatch.setattr("vhp_linux.recipe_writer.plan_ingredient_replacement", lambda _c, _s, _r: base_plan)
+        snap_vhp_def = {
+            "store_balances": {"dbc": {"2201900": 2.0}},
+            "vhp_hotel_balances": {"2201900": 0.0},
+            "preview_consumption": [{"old_artnr": 2201800, "store": "dbc", "qty_consumed": 0.5}],
+        }
+        with pytest.raises(ValidationError, match=r"vhp_hotel=-0\.5"):
+            apply_ingredient_replacements(
+                conn,
+                s_on,
+                [{"recipe_no": 809001, "old_artnr": 2201800, "new_artnr": 2201900}],
+                dry_run=False,
+                stock_gate_snapshot=snap_vhp_def,
+                allow_store_minus=True,
+            )
+    finally:
+        conn.close()
+
+
+def test_plan_ingredient_replacement_blocks_any_menge_modification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    conn = _make_db(tmp_path)
+    s_on = _make_settings(tmp_path, recipe_write_enabled=True)
+    try:
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.inspect_recipe_live",
+            lambda _c, _s, rno: {
+                "recipe_no": rno,
+                "recipe_name": "JACK DANIELS",
+                "katnr": 804,
+                "katbezeich": "BY BOTTLE",
+                "portion": 1,
+                "price_type": 0,
+                "lines": [
+                    {
+                        "h-recid": 0,
+                        "artnr": 2201011,
+                        "bezeich": "Jack Daniel 700Ml",
+                        "masseinheit": "Btl",
+                        "inhalt": 700.0,
+                        "menge": 750.0,
+                        "lostfact": 0.0,
+                        "recipe-flag": False,
+                    }
+                ],
+            },
+        )
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer._fetch_l_artikel_map",
+            lambda _c, _s: {
+                2201011: {"artnr": 2201011, "bezeich": "Jack Daniel 700Ml", "masseinheit": "Btl", "inhalt": 700.0},
+                2201124: {"artnr": 2201124, "bezeich": "Jack Daniel CK6 700ml", "masseinheit": "Btl", "inhalt": 700.0},
+                2201203: {"artnr": 2201203, "bezeich": "Syrup Monin 700Ml", "masseinheit": "Btl", "inhalt": 1000.0},
+            },
+        )
+
+        # Mengubah menge (750 -> 700) pada satuan/isi sama WAJIB ditolak keras (aturan pemilik)
+        with pytest.raises(ValidationError, match="dilarang mengubah takaran/isi"):
+            plan_ingredient_replacement(
+                conn,
+                s_on,
+                [{"recipe_no": 804002, "old_artnr": 2201011, "new_artnr": 2201124, "new_qty": 700.0}],
+            )
+
+        # Mengubah menge saat inhalt berbeda juga WAJIB ditolak keras
+        with pytest.raises(ValidationError, match="dilarang mengubah takaran/isi"):
+            plan_ingredient_replacement(
+                conn,
+                s_on,
+                [{"recipe_no": 804002, "old_artnr": 2201011, "new_artnr": 2201203, "new_qty": 700.0}],
+            )
+
+        # Mempertahankan menge identik (750 -> 750) diterima meski inhalt master barang berbeda
+        ok_plan = plan_ingredient_replacement(
+            conn,
+            s_on,
+            [{"recipe_no": 804002, "old_artnr": 2201011, "new_artnr": 2201203, "new_qty": 750.0}],
+        )
+        assert len(ok_plan) == 1
+        assert ok_plan[0]["old_qty"] == 750.0
+        assert ok_plan[0]["new_qty"] == 750.0
+    finally:
+        conn.close()
+
+
+def test_plan_and_apply_quantity_restoration_wire_contract_lock_safety_and_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    from vhp_linux.recipe_writer import (
+        _build_chg_rezlin_qty_params,
+        _main,
+        apply_quantity_restorations,
+        plan_quantity_restoration,
+    )
+
+    # 1. Kontrak biner chg-rezeipt-chg-rezlinbl.r: tepat 5 parameter sesuai r-code OpenEdge
+    params = _build_chg_rezlin_qty_params(
+        s_rezlin_h_recid=3911675,
+        h_rezept_recid=120045,
+        qty=750.0,
+        lostfact=0.0,
+    )
+    assert [(p["name"], p["mode"], p["type"]) for p in params] == [
+        ("s-rezlin-h-recid", "INPUT", "INTEGER"),
+        ("h-rezept-recid", "INPUT", "INTEGER"),
+        ("qty", "INPUT", "DECIMAL"),
+        ("lostfact", "INPUT", "DECIMAL"),
+        ("artnrlager", "OUTPUT", "INTEGER"),
+    ]
+    assert params[0]["value"] == 3911675
+    assert params[1]["value"] == 120045
+    assert params[2]["value"] == "750.0"
+    assert params[3]["value"] == "0.0"
+
+    conn = _make_db(tmp_path)
+    s_on = _make_settings(tmp_path, recipe_write_enabled=True)
+    try:
+        # 2. Validasi edge cases plan_quantity_restoration
+        with pytest.raises(ValidationError, match="array JSON"):
+            plan_quantity_restoration(conn, s_on, [])
+        with pytest.raises(ValidationError, match="objek JSON"):
+            plan_quantity_restoration(conn, s_on, ["bad"])  # type: ignore[list-item]
+
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer._fetch_l_artikel_map",
+            lambda _c, _s: {
+                2201124: {"artnr": 2201124, "bezeich": "Jack Daniel CK6 700ml", "masseinheit": "Btl", "inhalt": 700.0},
+            },
+        )
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.inspect_recipe_live",
+            lambda _c, _s, rno: {
+                "recipe_no": rno,
+                "recipe_name": "JACK DANIELS",
+                "katnr": 804,
+                "price_type": 0,
+                "lines": [
+                    {
+                        "h-recid": 0,
+                        "artnr": 2201124,
+                        "bezeich": "Jack Daniel CK6 700ml",
+                        "masseinheit": "Btl",
+                        "inhalt": 700.0,
+                        "menge": 700.0,
+                        "lostfact": 0.0,
+                        "recipe-flag": False,
+                    }
+                ],
+            },
+        )
+
+        # Duplikat pasangan (recipe_no, artnr) ditolak
+        with pytest.raises(ValidationError, match="duplikat"):
+            plan_quantity_restoration(
+                conn,
+                s_on,
+                [
+                    {"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0},
+                    {"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0},
+                ],
+            )
+        # Ketidakcocokan expected_current_qty vs live VHP ditolak (OCC guard)
+        with pytest.raises(ValidationError, match="expected_current_qty"):
+            plan_quantity_restoration(
+                conn,
+                s_on,
+                [{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 710.0, "target_qty": 750.0}],
+            )
+        # No-op (target_qty == current_qty) ditolak
+        with pytest.raises(ValidationError, match="sudah sama"):
+            plan_quantity_restoration(
+                conn,
+                s_on,
+                [{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 700.0}],
+            )
+        # target_qty non-finite / <= 0 ditolak
+        for bad_q in (0.0, -5.0, float("nan"), True):
+            with pytest.raises(ValidationError, match="target_qty"):
+                plan_quantity_restoration(
+                    conn,
+                    s_on,
+                    [{"recipe_no": 804002, "artnr": 2201124, "target_qty": bad_q}],
+                )
+
+        # 3. apply_quantity_restorations default dry_run=True tidak memanggil backup atau tulis
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.verify_recipe_write_access",
+            lambda _c, _s, **_kw: {
+                "recipe_write_active": True,
+                "slot_53_level": "2",
+                "operator": {"userinit": "569", "username": "DEMONTE"},
+            },
+        )
+        dry_res = apply_quantity_restorations(
+            conn,
+            s_on,
+            [{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0}],
+            backup_dir=tmp_path / "bak_dry",
+        )
+        assert dry_res["dry_run"] is True
+        assert dry_res["planned_count"] == 1
+        assert dry_res["applied_count"] == 0
+        assert dry_res["plan"][0]["current_qty"] == 700.0
+        assert dry_res["plan"][0]["target_qty"] == 750.0
+
+        # 4. dry_run=False saat record-use=True -> batal tanpa lepas lock operator lain
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.backup_recipes_snapshot",
+            lambda _c, _s, out_dir: {"backup_path": str(out_dir / "bak.json"), "recipes_count": 1, "lines_count": 1},
+        )
+        locked_calls: list[str] = []
+
+        def fake_locked(_s, proc, _params, **_kw):
+            locked_calls.append(proc)
+            return {"record-use": True, "init-time": 40000, "init-date": "2026-12-18", "s-rezlin": [], "t-h-rezept": []}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer._call_recipe_write_proc", fake_locked)
+        with pytest.raises(RuntimeError, match="record-use=true"):
+            apply_quantity_restorations(
+                conn,
+                s_on,
+                [{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0}],
+                dry_run=False,
+                backup_dir=tmp_path / "bak_locked",
+            )
+        assert locked_calls == ["prepare-chg-rezeipt_1bl.p"]
+
+        # 5. dry_run=False happy path: backup -> prepare-chg -> chg-rezeipt-chg-rezlinbl -> live verify -> check-timebl -> audit JSON
+        ok_calls: list[tuple[str, list[dict[str, Any]]]] = []
+        inspect_seq = iter(
+            [
+                # Plan inspect
+                {
+                    "recipe_no": 804002,
+                    "recipe_name": "JACK DANIELS",
+                    "lines": [{"h-recid": 0, "artnr": 2201124, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False}],
+                },
+                # Post-update live verify
+                {
+                    "recipe_no": 804002,
+                    "recipe_name": "JACK DANIELS",
+                    "lines": [{"h-recid": 0, "artnr": 2201124, "menge": 750.0, "lostfact": 0.0, "recipe-flag": False}],
+                },
+            ]
+        )
+        monkeypatch.setattr("vhp_linux.recipe_writer.inspect_recipe_live", lambda _c, _s, _rno: next(inspect_seq))
+
+        def fake_ok(_s, proc, call_params, **_kw):
+            ok_calls.append((proc, call_params))
+            if proc == "prepare-chg-rezeipt_1bl.p":
+                return {
+                    "record-use": False,
+                    "init-time": 43210,
+                    "init-date": "2026-12-18",
+                    "t-h-rezept": [{"artnrrezept": 804002, "rec-id": 551100}],
+                    "s-rezlin": [{"h-recid": 998877, "artnr": 2201124, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False}],
+                }
+            if proc == "chg-rezeipt-chg-rezlinbl.p":
+                return {"artnrlager": 2201124}
+            if proc == "check-timebl.p":
+                return {"flag-ok": True, "init-time1": 43210, "init-date1": "2026-12-18"}
+            return {}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer._call_recipe_write_proc", fake_ok)
+        res = apply_quantity_restorations(
+            conn,
+            s_on,
+            [{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0, "reason": "Kembalikan 750 ml"}],
+            dry_run=False,
+            backup_dir=tmp_path / "bak_ok",
+        )
+        assert res["dry_run"] is False
+        assert res["applied_count"] == 1
+        assert [c[0] for c in ok_calls] == [
+            "prepare-chg-rezeipt_1bl.p",
+            "chg-rezeipt-chg-rezlinbl.p",
+            "check-timebl.p",
+        ]
+        assert ok_calls[1][1][0]["value"] == 998877
+        assert ok_calls[1][1][1]["value"] == 551100
+        assert ok_calls[1][1][2]["value"] == "750.0"
+        assert res["applied"][0]["verified_qty_restored"] is True
+        assert res["applied"][0]["lock_released"] is True
+        audit_file = Path(res["audit_log_path"])
+        assert audit_file.is_file()
+        assert audit_file.name.startswith("audit_vhp_recipe_qty_restore_")
+
+        # 5b. Fail-closed bila artnrlager tidak cocok atau verifikasi pasca-pulih gagal, dan lock tetap dilepas!
+        fail_calls: list[str] = []
+        monkeypatch.setattr(
+            "vhp_linux.recipe_writer.inspect_recipe_live",
+            lambda _c, _s, _rno: {
+                "recipe_no": 804002,
+                "recipe_name": "JACK DANIELS",
+                "lines": [{"h-recid": 0, "artnr": 2201124, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False}],
+            },
+        )
+
+        def fake_bad_art(_s, proc, _call_params, **_kw):
+            fail_calls.append(proc)
+            if proc == "prepare-chg-rezeipt_1bl.p":
+                return {
+                    "record-use": False,
+                    "init-time": 43300,
+                    "init-date": "2026-12-18",
+                    "t-h-rezept": [{"artnrrezept": 804002, "rec-id": 551100}],
+                    "s-rezlin": [{"h-recid": 998877, "artnr": 2201124, "menge": 700.0, "lostfact": 0.0, "recipe-flag": False}],
+                }
+            if proc == "chg-rezeipt-chg-rezlinbl.p":
+                return {"artnrlager": 9999999}
+            if proc == "check-timebl.p":
+                return {"flag-ok": True}
+            return {}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer._call_recipe_write_proc", fake_bad_art)
+        with pytest.raises(RuntimeError, match="artnrlager=9999999"):
+            apply_quantity_restorations(
+                conn,
+                s_on,
+                [{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0}],
+                dry_run=False,
+                backup_dir=tmp_path / "bak_bad_art",
+            )
+        assert fail_calls == ["prepare-chg-rezeipt_1bl.p", "chg-rezeipt-chg-rezlinbl.p", "check-timebl.p"]
+
+        # 6. CLI restore-qty --spec meneruskan dry_run=True ke apply_quantity_restorations
+        spec_path = tmp_path / "restore_spec.json"
+        spec_path.write_text(
+            json.dumps([{"recipe_no": 804002, "artnr": 2201124, "expected_current_qty": 700.0, "target_qty": 750.0}]),
+            encoding="utf-8",
+        )
+        cli_captured: dict[str, Any] = {}
+        monkeypatch.setattr("vhp_linux.recipe_writer.load_settings", lambda **_kw: s_on)
+        monkeypatch.setattr("vhp_linux.recipe_writer.bootstrap_from_windows_vhp", lambda *_a, **_kw: None)
+
+        def fake_cli_restore(_c, _s, _spec, **kw):
+            cli_captured.update(kw)
+            return {"dry_run": kw.get("dry_run"), "planned_count": 1}
+
+        monkeypatch.setattr("vhp_linux.recipe_writer.apply_quantity_restorations", fake_cli_restore)
+        rc = _main(["restore-qty", "--spec", str(spec_path)])
+        assert rc == 0
+        assert cli_captured["dry_run"] is True
+        assert json.loads(capsys.readouterr().out)["planned_count"] == 1
+    finally:
+        conn.close()

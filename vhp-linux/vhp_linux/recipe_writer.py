@@ -341,6 +341,24 @@ def _build_ins_rezept_create_params(
     return params
 
 
+def _build_chg_rezlin_qty_params(
+    *,
+    s_rezlin_h_recid: int,
+    h_rezept_recid: int,
+    qty: float,
+    lostfact: float,
+) -> list[dict[str, Any]]:
+    # Kontrak biner chg-rezeipt-chg-rezlinbl.r (terverifikasi dari vhpbl.pl & chg-rezeptui.r):
+    # memperbarui menge & lostfact in-place pada 1 baris h-rezlin tanpa mengubah artnrlager maupun nama artikel.
+    return [
+        {"name": "s-rezlin-h-recid", "mode": "INPUT", "type": "INTEGER", "value": int(s_rezlin_h_recid)},
+        {"name": "h-rezept-recid", "mode": "INPUT", "type": "INTEGER", "value": int(h_rezept_recid)},
+        {"name": "qty", "mode": "INPUT", "type": "DECIMAL", "value": str(qty)},
+        {"name": "lostfact", "mode": "INPUT", "type": "DECIMAL", "value": str(lostfact)},
+        {"name": "artnrlager", "mode": "OUTPUT", "type": "INTEGER"},
+    ]
+
+
 def _call_recipe_bridge_batch(
     settings: Settings,
     calls: list[dict[str, Any]],
@@ -727,6 +745,12 @@ def plan_ingredient_replacement(
         eff_qty = _parse_finite_float(explicit_qty, "new_qty", idx) if explicit_qty is not None else old_qty
         if not math.isfinite(eff_qty) or eff_qty <= 0:
             raise ValidationError(f"Item ke-{idx + 1}: new_qty harus > 0.")
+        # Larangan tetap pemilik (ADR-015): penggantian kode bahan dilarang mengubah takaran/isi (menge) di VHP.
+        if abs(eff_qty - old_qty) > 1e-6:
+            raise ValidationError(
+                f"Item ke-{idx + 1} (resep #{recipe_no}): dilarang mengubah takaran/isi (menge) di VHP "
+                f"({old_qty} -> {eff_qty}); pertahankan menge sama persis dengan nilai semula ({old_qty})."
+            )
         eff_lostfact = (
             _parse_finite_float(req["new_lostfact"], "new_lostfact", idx)
             if req.get("new_lostfact") is not None
@@ -760,49 +784,91 @@ def plan_ingredient_replacement(
     return planned
 
 
+def _parse_gate_float(raw: Any, label: str) -> float:
+    if isinstance(raw, bool) or raw is None:
+        raise ValidationError(f"Gerbang Anti-Stok-Minus: {label} wajib angka valid (diterima {raw!r}).")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(f"Gerbang Anti-Stok-Minus: {label} tidak valid ({raw!r}).") from exc
+    if not math.isfinite(val):
+        raise ValidationError(f"Gerbang Anti-Stok-Minus: {label} wajib angka berhingga ({raw!r}).")
+    return val
+
+
 def evaluate_anti_stock_minus_gate(
     plan: list[dict[str, Any]],
     stock_snapshot: dict[str, Any],
     *,
     eps: float = 1e-4,
+    allow_store_minus: bool = False,
 ) -> dict[str, Any]:
-    """Gerbang Pra-Eksekusi Anti-Stok-Minus (ADR-015 §3.1.6 & §3.4.1).
+    """Gerbang Pra-Eksekusi Anti-Defisit-Hotel / Anti-Stok-Minus (ADR-015 §3.1.6 & §3.4.1).
 
     Mensimulasikan dampak kumulatif penggantian kode bahan terhadap saldo stok berjalan per gudang
-    maupun total se-hotel memakai faktor konversi `(old_inhalt / new_inhalt) * (new_qty / old_qty)`.
-    - `BLOCK_HOTEL_DEFICIT`: `hotel_after < -eps` (defisit fisik hotel; wajib Receiving Slot 24).
-    - `HOLD_STORE_MINUS`: `store_after < -eps` dengan `hotel_after >= -eps` (salah gudang / belum transfer).
-    - `PASS`: seluruh gudang sasaran tetap `>= 0`.
+    maupun total se-hotel (`/data-sheets` dan saldo bersih VHP `l-bestand`) memakai
+    faktor konversi `(old_inhalt / new_inhalt) * (new_qty / old_qty)`.
+    - `BLOCK_HOTEL_DEFICIT`: `hotel_after < -eps` atau `vhp_hotel_after < -eps` (defisit fisik se-hotel;
+      WAJIB diblokir keras pada mode ketat maupun `allow_store_minus=True`).
+    - `HOLD_STORE_MINUS` (`allow_store_minus=False`) / `WARN_STORE_MINUS` (`allow_store_minus=True`):
+      `store_after < -eps` sementara per gudang di `/data-sheets`, tetapi stok se-hotel (dan VHP) tetap `>= 0`.
+    - `PASS`: seluruh gudang sasaran dan stok se-hotel tetap `>= 0`.
     """
+    eff_eps = _parse_gate_float(eps, "eps")
+    if eff_eps < 0:
+        raise ValidationError(f"Gerbang Anti-Stok-Minus: eps wajib >= 0 (diterima {eff_eps}).")
+    if not isinstance(stock_snapshot, dict):
+        raise ValidationError("Snapshot Gerbang Anti-Stok-Minus wajib berupa objek JSON.")
+
     raw_balances = stock_snapshot.get("store_balances")
     raw_preview = stock_snapshot.get("preview_consumption")
+    raw_vhp_hotel = stock_snapshot.get("vhp_hotel_balances")
     if not isinstance(raw_balances, dict) or not isinstance(raw_preview, list):
         raise ValidationError(
             "Snapshot Gerbang Anti-Stok-Minus wajib memuat 'store_balances' (objek) dan 'preview_consumption' (daftar)."
+        )
+    if allow_store_minus and raw_vhp_hotel is None:
+        raise ValidationError(
+            "Opsi --allow-store-minus wajib menyertakan 'vhp_hotel_balances' pada snapshot agar saldo bersih VHP "
+            "se-hotel (l-bestand) terverifikasi dan tidak tertipu opening_mismatch."
+        )
+    if raw_vhp_hotel is not None and not isinstance(raw_vhp_hotel, dict):
+        raise ValidationError(
+            "Snapshot Gerbang Anti-Stok-Minus: 'vhp_hotel_balances' wajib berupa objek {kode_barang: saldo_bersih_vhp}."
         )
 
     store_balances: dict[str, dict[str, float]] = {}
     hotel_before_by_code: dict[str, float] = {}
     for store_name, items in raw_balances.items():
         if not isinstance(items, dict):
-            continue
+            raise ValidationError(
+                f"Snapshot Gerbang Anti-Stok-Minus: store_balances[{store_name!r}] wajib berupa objek."
+            )
         st_map: dict[str, float] = {}
         for code_raw, bal_raw in items.items():
             code = str(code_raw).strip()
-            bal = float(bal_raw or 0.0)
+            bal = _parse_gate_float(bal_raw, f"store_balances[{store_name!r}][{code!r}]")
             st_map[code] = bal
             hotel_before_by_code[code] = hotel_before_by_code.get(code, 0.0) + bal
         store_balances[str(store_name)] = st_map
 
-    # Kumpulkan pasangan unik (old_artnr, new_artnr) beserta rasio konversi konservatif (max menge_ratio).
+    vhp_hotel_before_by_code: dict[str, float] | None = None
+    if raw_vhp_hotel is not None:
+        vhp_hotel_before_by_code = {
+            str(code_raw).strip(): _parse_gate_float(bal_raw, f"vhp_hotel_balances[{str(code_raw).strip()!r}]")
+            for code_raw, bal_raw in raw_vhp_hotel.items()
+        }
+
+    # Kumpulkan pemetaan eksak per (recipe_no, old_artnr) dan rasio konservatif per (old_artnr, new_artnr).
     pair_factors: dict[tuple[int, int], float] = {}
-    for row in plan:
-        old_a = int(row["old_artnr"])
-        new_a = int(row["new_artnr"])
-        old_inh = float(row.get("old_inhalt") or 0.0)
-        new_inh = float(row.get("new_inhalt") or 0.0)
-        old_q = float(row.get("old_qty") or 0.0)
-        new_q = float(row.get("new_qty") or 0.0)
+    target_by_recipe_old: dict[tuple[int, int], tuple[int, float]] = {}
+    for idx, row in enumerate(plan):
+        old_a = _parse_positive_int(row.get("old_artnr"), "old_artnr", idx)
+        new_a = _parse_positive_int(row.get("new_artnr"), "new_artnr", idx)
+        old_inh = _parse_gate_float(row.get("old_inhalt"), f"plan[{idx}].old_inhalt")
+        new_inh = _parse_gate_float(row.get("new_inhalt"), f"plan[{idx}].new_inhalt")
+        old_q = _parse_gate_float(row.get("old_qty"), f"plan[{idx}].old_qty")
+        new_q = _parse_gate_float(row.get("new_qty"), f"plan[{idx}].new_qty")
         if new_inh <= 0 or old_inh <= 0 or old_q <= 0 or new_q <= 0:
             raise ValidationError(
                 f"Gerbang Anti-Stok-Minus: parameter konversi tidak valid untuk {old_a}->{new_a} "
@@ -812,6 +878,10 @@ def evaluate_anti_stock_minus_gate(
         key = (old_a, new_a)
         if key not in pair_factors or factor > pair_factors[key]:
             pair_factors[key] = factor
+        raw_rno = row.get("recipe_no")
+        if raw_rno is not None:
+            rno = _parse_positive_int(raw_rno, "recipe_no", idx)
+            target_by_recipe_old[(rno, old_a)] = (new_a, factor)
 
     targets_by_old: dict[int, list[tuple[int, float]]] = {}
     for (old_a, new_a), factor in pair_factors.items():
@@ -821,15 +891,36 @@ def evaluate_anti_stock_minus_gate(
     sources_by_target_store: dict[tuple[int, str], set[int]] = {}
     total_deduction_by_target: dict[int, float] = {}
 
-    for cons in raw_preview:
+    for idx, cons in enumerate(raw_preview):
         if not isinstance(cons, dict):
-            continue
-        old_a = int(cons.get("old_artnr") or 0)
+            raise ValidationError(f"Gerbang Anti-Stok-Minus: preview_consumption[{idx}] wajib berupa objek.")
+        raw_old_a = cons.get("old_artnr")
+        if isinstance(raw_old_a, bool) or raw_old_a is None:
+            raise ValidationError(f"Gerbang Anti-Stok-Minus: preview_consumption[{idx}].old_artnr wajib bilangan bulat.")
+        try:
+            old_a = int(raw_old_a)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(
+                f"Gerbang Anti-Stok-Minus: preview_consumption[{idx}].old_artnr tidak valid ({raw_old_a!r})."
+            ) from exc
         store = str(cons.get("store") or "").strip()
-        qty = float(cons.get("qty_consumed") or 0.0)
-        if old_a <= 0 or not store or qty <= 0:
+        qty = _parse_gate_float(cons.get("qty_consumed"), f"preview_consumption[{idx}].qty_consumed")
+        if qty < 0:
+            raise ValidationError(
+                f"Gerbang Anti-Stok-Minus: preview_consumption[{idx}].qty_consumed tidak boleh negatif ({qty})."
+            )
+        if old_a <= 0 or not store or qty == 0.0:
             continue
-        for new_a, factor in targets_by_old.get(old_a, []):
+
+        raw_cons_rno = cons.get("recipe_no")
+        if raw_cons_rno is not None:
+            cons_rno = _parse_positive_int(raw_cons_rno, f"preview_consumption[{idx}].recipe_no", idx)
+            exact_target = target_by_recipe_old.get((cons_rno, old_a))
+            matched_targets = [exact_target] if exact_target is not None else []
+        else:
+            matched_targets = targets_by_old.get(old_a, [])
+
+        for new_a, factor in matched_targets:
             add_qty = qty * factor
             ts_key = (new_a, store)
             deduction_by_target_store[ts_key] = deduction_by_target_store.get(ts_key, 0.0) + add_qty
@@ -839,22 +930,29 @@ def evaluate_anti_stock_minus_gate(
     evaluations: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
+    store_minus_warnings: list[dict[str, Any]] = []
 
     for (new_a, store), add_qty in sorted(deduction_by_target_store.items()):
         new_code = str(new_a)
+        total_ded = total_deduction_by_target.get(new_a, 0.0)
         store_before = store_balances.get(store, {}).get(new_code, 0.0)
         store_after = store_before - add_qty
         hotel_before = hotel_before_by_code.get(new_code, 0.0)
-        hotel_after = hotel_before - total_deduction_by_target.get(new_a, 0.0)
+        hotel_after = hotel_before - total_ded
+        vhp_hotel_before = (
+            vhp_hotel_before_by_code.get(new_code, 0.0) if vhp_hotel_before_by_code is not None else None
+        )
+        vhp_hotel_after = (vhp_hotel_before - total_ded) if vhp_hotel_before is not None else None
 
-        if hotel_after < -eps:
+        is_hotel_deficit = hotel_after < -eff_eps or (vhp_hotel_after is not None and vhp_hotel_after < -eff_eps)
+        if is_hotel_deficit:
             status = "BLOCK_HOTEL_DEFICIT"
-        elif store_after < -eps:
-            status = "HOLD_STORE_MINUS"
+        elif store_after < -eff_eps:
+            status = "WARN_STORE_MINUS" if allow_store_minus else "HOLD_STORE_MINUS"
         else:
             status = "PASS"
 
-        entry = {
+        entry: dict[str, Any] = {
             "new_artnr": new_a,
             "source_artnrs": sorted(sources_by_target_store[(new_a, store)]),
             "store": store,
@@ -865,19 +963,27 @@ def evaluate_anti_stock_minus_gate(
             "hotel_after": round(hotel_after, 6),
             "status": status,
         }
+        if vhp_hotel_before is not None and vhp_hotel_after is not None:
+            entry["vhp_hotel_before"] = round(vhp_hotel_before, 6)
+            entry["vhp_hotel_after"] = round(vhp_hotel_after, 6)
         evaluations.append(entry)
         if status == "BLOCK_HOTEL_DEFICIT":
             blocked.append(entry)
         elif status == "HOLD_STORE_MINUS":
             held.append(entry)
+        elif status == "WARN_STORE_MINUS":
+            store_minus_warnings.append(entry)
 
     return {
         "passed": len(blocked) == 0 and len(held) == 0,
+        "allow_store_minus": allow_store_minus,
         "evaluated_pairs": len(evaluations),
         "blocked_count": len(blocked),
         "held_count": len(held),
+        "store_minus_warning_count": len(store_minus_warnings),
         "blocked": blocked,
         "held": held,
+        "store_minus_warnings": store_minus_warnings,
         "evaluations": evaluations,
     }
 
@@ -891,12 +997,19 @@ def apply_ingredient_replacements(
     backup_dir: Path | None = None,
     include_lostfact: bool = True,
     stock_gate_snapshot: dict[str, Any] | None = None,
+    allow_store_minus: bool = False,
 ) -> dict[str, Any]:
     """Menjalankan penggantian bahan resep secara terproteksi (default dry_run=True)."""
+    if allow_store_minus and stock_gate_snapshot is None:
+        raise ValidationError(
+            "Opsi --allow-store-minus wajib disertai --stock-gate agar gerbang defisit hotel VHP tetap ditegakkan."
+        )
     access = verify_recipe_write_access(conn, settings)
     plan = plan_ingredient_replacement(conn, settings, replacements)
     gate_report = (
-        evaluate_anti_stock_minus_gate(plan, stock_gate_snapshot) if stock_gate_snapshot is not None else None
+        evaluate_anti_stock_minus_gate(plan, stock_gate_snapshot, allow_store_minus=allow_store_minus)
+        if stock_gate_snapshot is not None
+        else None
     )
 
     if dry_run:
@@ -912,7 +1025,9 @@ def apply_ingredient_replacements(
 
     if gate_report is not None and not gate_report["passed"]:
         failed_items = [
-            f"{e['new_artnr']}@{e['store']} ({e['status']}, akhir={e['store_after']}, hotel={e['hotel_after']})"
+            f"{e['new_artnr']}@{e['store']} ({e['status']}, akhir={e['store_after']}, hotel={e['hotel_after']}"
+            + (f", vhp_hotel={e['vhp_hotel_after']}" if "vhp_hotel_after" in e else "")
+            + ")"
             for e in [*gate_report["blocked"], *gate_report["held"]]
         ]
         raise ValidationError(
@@ -1088,6 +1203,275 @@ def apply_ingredient_replacements(
     }
 
 
+def plan_quantity_restoration(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    restorations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Menyusun rencana dry-run pemulihan takaran (menge) baris h-rezlin ke nilai semula tanpa mengubah kode barang."""
+    if not isinstance(restorations, list) or not restorations:
+        raise ValidationError("Daftar pemulihan takaran resep harus berupa array JSON yang tidak kosong.")
+
+    parsed_reqs: list[tuple[int, int, float, float | None, str]] = []
+    seen_pairs: set[tuple[int, int]] = set()
+    for idx, req in enumerate(restorations):
+        if not isinstance(req, dict):
+            raise ValidationError(f"Item ke-{idx + 1}: spesifikasi pemulihan wajib berupa objek JSON.")
+        recipe_no = _parse_positive_int(req.get("recipe_no"), "recipe_no", idx)
+        artnr = _parse_positive_int(req.get("artnr"), "artnr", idx)
+        target_qty = _parse_finite_float(req.get("target_qty"), "target_qty", idx)
+        if target_qty <= 0:
+            raise ValidationError(f"Item ke-{idx + 1}: target_qty harus > 0.")
+        expected_raw = req.get("expected_current_qty")
+        expected_qty = _parse_finite_float(expected_raw, "expected_current_qty", idx) if expected_raw is not None else None
+        if expected_qty is not None and expected_qty <= 0:
+            raise ValidationError(f"Item ke-{idx + 1}: expected_current_qty harus > 0.")
+        if (recipe_no, artnr) in seen_pairs:
+            raise ValidationError(
+                f"Item ke-{idx + 1}: permintaan duplikat untuk resep #{recipe_no} bahan {artnr}."
+            )
+        seen_pairs.add((recipe_no, artnr))
+        parsed_reqs.append((recipe_no, artnr, target_qty, expected_qty, str(req.get("reason") or "").strip()))
+
+    art_map = _fetch_l_artikel_map(conn, settings)
+    recipe_cache: dict[int, dict[str, Any]] = {}
+    planned: list[dict[str, Any]] = []
+
+    for idx, (recipe_no, artnr, target_qty, expected_qty, reason) in enumerate(parsed_reqs):
+        if recipe_no not in recipe_cache:
+            recipe_cache[recipe_no] = inspect_recipe_live(conn, settings, recipe_no)
+        rec = recipe_cache[recipe_no]
+        matched_lines = [
+            ln for ln in rec.get("lines", []) if int(ln.get("artnr") or 0) == artnr and not bool(ln.get("recipe-flag"))
+        ]
+        if not matched_lines:
+            raise ValidationError(
+                f"Item ke-{idx + 1}: bahan {artnr} tidak ditemukan pada resep #{recipe_no} ({rec.get('recipe_name')})."
+            )
+        if len(matched_lines) > 1:
+            raise ValidationError(
+                f"Item ke-{idx + 1}: bahan {artnr} muncul lebih dari 1 baris ({len(matched_lines)}) pada resep #{recipe_no}."
+            )
+
+        cur_line = matched_lines[0]
+        art_meta = art_map.get(artnr) or {}
+        current_qty = float(cur_line.get("menge") or 0.0)
+        lostfact = float(cur_line.get("lostfact") or 0.0)
+        if expected_qty is not None and abs(current_qty - expected_qty) > 1e-6:
+            raise ValidationError(
+                f"Item ke-{idx + 1} (resep #{recipe_no}, bahan {artnr}): expected_current_qty={expected_qty} "
+                f"tidak cocok dengan nilai live VHP ({current_qty})."
+            )
+        if abs(current_qty - target_qty) <= 1e-6:
+            raise ValidationError(
+                f"Item ke-{idx + 1} (resep #{recipe_no}, bahan {artnr}): takaran live ({current_qty}) "
+                f"sudah sama dengan target_qty ({target_qty})."
+            )
+
+        planned.append(
+            {
+                "recipe_no": recipe_no,
+                "recipe_name": rec.get("recipe_name"),
+                "artnr": artnr,
+                "art_name": str(art_meta.get("bezeich") or cur_line.get("bezeich") or "").strip(),
+                "unit": str(art_meta.get("masseinheit") or cur_line.get("masseinheit") or "").strip(),
+                "inhalt": float(art_meta.get("inhalt") or cur_line.get("inhalt") or 0.0),
+                "current_qty": current_qty,
+                "target_qty": target_qty,
+                "lostfact": lostfact,
+                "original_line_count": len(rec.get("lines", [])),
+                "reason": reason,
+            }
+        )
+    return planned
+
+
+def apply_quantity_restorations(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    restorations: list[dict[str, Any]],
+    *,
+    dry_run: bool = True,
+    backup_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Memulihkan takaran (menge) baris h-rezlin in-place lewat chg-rezeipt-chg-rezlinbl.p dengan backup & lock-safety."""
+    access = verify_recipe_write_access(conn, settings)
+    plan = plan_quantity_restoration(conn, settings, restorations)
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "scope": "fb_recipe_slot53",
+            "operation": "restore_qty",
+            "operator": access["operator"],
+            "planned_count": len(plan),
+            "applied_count": 0,
+            "plan": plan,
+        }
+
+    eff_backup_dir = backup_dir or (Path(__file__).resolve().parents[2] / "backups" / "vhp-recipes")
+    backup_info = backup_recipes_snapshot(conn, settings, eff_backup_dir)
+
+    applied: list[dict[str, Any]] = []
+    batch_error: str | None = None
+    audit_path: Path | None = None
+    try:
+        for item in plan:
+            rno = int(item["recipe_no"])
+            artnr = int(item["artnr"])
+            target_qty = float(item["target_qty"])
+            current_qty = float(item["current_qty"])
+            lostfact = float(item["lostfact"])
+            orig_line_count = int(item["original_line_count"])
+
+            lock_time: int | None = None
+            lock_date: str | None = None
+            primary_exc: BaseException | None = None
+            item_entry: dict[str, Any] | None = None
+            try:
+                chg_prep = _call_recipe_write_proc(
+                    settings, "prepare-chg-rezeipt_1bl.p", _build_prepare_chg_rezept_params(rno)
+                )
+                if bool(chg_prep.get("record-use")):
+                    raise RuntimeError(
+                        f"Resep #{rno} sedang dibuka/dikunci oleh operator VHP lain (record-use=true); "
+                        "pemulihan takaran dibatalkan agar tidak bentrok."
+                    )
+                raw_lock_time = chg_prep.get("init-time")
+                cand_date = str(chg_prep.get("init-date") or "")[:10] or None
+                if raw_lock_time is not None and cand_date:
+                    lock_time = int(raw_lock_time)
+                    lock_date = cand_date
+
+                hdr_rows = [
+                    r for r in (chg_prep.get("t-h-rezept") or []) if int(r.get("artnrrezept") or 0) == rno
+                ]
+                if not hdr_rows:
+                    hdr_rows = list(chg_prep.get("t-h-rezept") or [])
+                h_rezept_recid = int(hdr_rows[0].get("rec-id") or 0) if hdr_rows else 0
+                if h_rezept_recid <= 0:
+                    raise RuntimeError(
+                        f"Tidak menemukan h-rezept rec-id valid untuk resep #{rno} dari prepare-chg-rezeipt_1bl.p."
+                    )
+
+                matched_chg = [
+                    ln
+                    for ln in (chg_prep.get("s-rezlin") or [])
+                    if int(ln.get("artnr") or 0) == artnr and not bool(ln.get("recipe-flag"))
+                ]
+                if len(matched_chg) != 1 or int(matched_chg[0].get("h-recid") or 0) <= 0:
+                    raise RuntimeError(
+                        f"Ditemukan {len(matched_chg)} baris h-recid untuk bahan {artnr} pada resep #{rno}; "
+                        "pemulihan dibatalkan."
+                    )
+                s_rezlin_h_recid = int(matched_chg[0]["h-recid"])
+                locked_menge = float(matched_chg[0].get("menge") or 0.0)
+                if abs(locked_menge - current_qty) > 1e-6:
+                    raise RuntimeError(
+                        f"Takaran resep #{rno} bahan {artnr} berubah di bawah lock ({current_qty} -> {locked_menge}); "
+                        "pemulihan dibatalkan."
+                    )
+
+                chg_out = _call_recipe_write_proc(
+                    settings,
+                    "chg-rezeipt-chg-rezlinbl.p",
+                    _build_chg_rezlin_qty_params(
+                        s_rezlin_h_recid=s_rezlin_h_recid,
+                        h_rezept_recid=h_rezept_recid,
+                        qty=target_qty,
+                        lostfact=lostfact,
+                    ),
+                )
+                ret_artnr = int(chg_out.get("artnrlager") or 0)
+                if ret_artnr != artnr:
+                    raise RuntimeError(
+                        f"Verifikasi keluaran chg-rezeipt-chg-rezlinbl.p gagal pada resep #{rno}: "
+                        f"artnrlager={ret_artnr} != {artnr}."
+                    )
+
+                after_live = inspect_recipe_live(conn, settings, rno)
+                after_lines = list(after_live.get("lines") or [])
+                after_matched = [
+                    ln for ln in after_lines if int(ln.get("artnr") or 0) == artnr and not bool(ln.get("recipe-flag"))
+                ]
+                if (
+                    len(after_matched) != 1
+                    or abs(float(after_matched[0].get("menge") or 0.0) - target_qty) > 1e-6
+                    or len(after_lines) != orig_line_count
+                ):
+                    raise RuntimeError(
+                        f"Gagal verifikasi pasca-pulih resep #{rno} bahan {artnr}: "
+                        f"baris cocok={len(after_matched)}, menge={after_matched[0].get('menge') if after_matched else None}, "
+                        f"total baris={len(after_lines)} (semula {orig_line_count})."
+                    )
+
+                item_entry = {
+                    **item,
+                    "resolved_s_rezlin_h_recid": s_rezlin_h_recid,
+                    "resolved_h_rezept_recid": h_rezept_recid,
+                    "returned_artnrlager": ret_artnr,
+                    "verified_qty_restored": True,
+                    "verified_live_qty": float(after_matched[0].get("menge") or 0.0),
+                    "final_line_count": len(after_lines),
+                    "lock_released": None,
+                }
+                applied.append(item_entry)
+            except BaseException as exc:
+                primary_exc = exc
+                raise
+            finally:
+                if lock_time is not None and lock_date:
+                    try:
+                        rel_out = _call_recipe_write_proc(
+                            settings,
+                            "check-timebl.p",
+                            _build_check_time_release_params(rno, lock_time, lock_date),
+                        )
+                        if item_entry is not None:
+                            item_entry["lock_released"] = bool(rel_out.get("flag-ok"))
+                    except BaseException as rel_exc:
+                        if item_entry is not None:
+                            item_entry["lock_released"] = False
+                        if primary_exc is not None:
+                            raise RuntimeError(
+                                f"{primary_exc} | Gagal melepas lock queasy resep #{rno}: {rel_exc}"
+                            ) from primary_exc
+                        raise
+    except BaseException as exc:
+        batch_error = str(exc)
+        raise
+    finally:
+        if applied or batch_error is None:
+            eff_backup_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            audit_path = eff_backup_dir / f"audit_vhp_recipe_qty_restore_{ts}.json"
+            audit_tmp = eff_backup_dir / f".audit_vhp_recipe_qty_restore_{ts}.json.tmp"
+            audit_payload = {
+                "executed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "status": "completed" if batch_error is None else "failed",
+                "error": batch_error,
+                "scope": "fb_recipe_slot53",
+                "operation": "restore_qty",
+                "operator": access["operator"],
+                "backup": backup_info,
+                "applied_count": len(applied),
+                "applied": applied,
+            }
+            audit_tmp.write_text(json.dumps(audit_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            audit_tmp.replace(audit_path)
+
+    return {
+        "dry_run": False,
+        "scope": "fb_recipe_slot53",
+        "operation": "restore_qty",
+        "operator": access["operator"],
+        "backup": backup_info,
+        "audit_log_path": str(audit_path),
+        "applied_count": len(applied),
+        "applied": applied,
+    }
+
+
 def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CLI F&B Recipe Read-Write terproteksi (Slot 53 VHP Cloud)")
     parser.add_argument("--env-file", type=Path, default=None, help="Berkas env eksplisit (opsional)")
@@ -1110,7 +1494,21 @@ def _main(argv: list[str] | None = None) -> int:
         default=None,
         help="Berkas snapshot JSON saldo gudang & preview konsumsi untuk menegakkan Gerbang Anti-Stok-Minus",
     )
+    p_rep.add_argument(
+        "--allow-store-minus",
+        action="store_true",
+        help="Izinkan minus sementara per gudang di /data-sheets selama stok se-hotel (termasuk VHP l-bestand) tetap >= 0 (wajib --stock-gate)",
+    )
     p_rep.add_argument("--apply", action="store_true", help="Eksekusi tulis nyata (default: dry-run saja)")
+
+    p_rst = sub.add_parser("restore-qty", help="Dry-run / pulihkan takaran (menge) h-rezlin ke nilai semula")
+    p_rst.add_argument(
+        "--spec",
+        type=Path,
+        required=True,
+        help="Berkas JSON berisi array {recipe_no, artnr, expected_current_qty, target_qty, reason}",
+    )
+    p_rst.add_argument("--apply", action="store_true", help="Eksekusi tulis nyata (default: dry-run saja)")
 
     args = parser.parse_args(argv)
     settings = load_settings(env_file=args.env_file)
@@ -1133,6 +1531,15 @@ def _main(argv: list[str] | None = None) -> int:
                 spec,
                 dry_run=not args.apply,
                 stock_gate_snapshot=gate_snap,
+                allow_store_minus=bool(args.allow_store_minus),
+            )
+        elif args.cmd == "restore-qty":
+            spec = json.loads(args.spec.read_text(encoding="utf-8"))
+            out = apply_quantity_restorations(
+                conn,
+                settings,
+                spec,
+                dry_run=not args.apply,
             )
         else:
             raise ValidationError(f"Perintah tidak dikenal: {args.cmd}")
