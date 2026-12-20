@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-19T16:04:11.590Z",
+  "observedAt": "2026-12-20T11:26:20.491Z",
   "checkInWeekday": "2026-12-22",
   "checkInWeekend": "2026-12-26",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-19 23:02 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-20 18:24 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -68,34 +68,6 @@
           }
         },
         {
-          "roomName": "Town House 2 Bed Room - King Bed",
-          "engineRoomName": "Town House 2 Bed Room - King Bed",
-          "weekday": {
-            "checkIn": "2026-12-22",
-            "checkOut": "2026-12-23",
-            "price": 1200000,
-            "breakfastIncluded": true,
-            "ratePlan": "ROOM BREAKFAST",
-            "ratePlanId": "17847",
-            "mealPlanCode": null,
-            "roomsLeft": 4,
-            "unavailableReason": null,
-            "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
-          },
-          "weekend": {
-            "checkIn": "2026-12-26",
-            "checkOut": "2026-12-27",
-            "price": 2000000,
-            "breakfastIncluded": true,
-            "ratePlan": "ROOM BREAKFAST",
-            "ratePlanId": "17847",
-            "mealPlanCode": null,
-            "roomsLeft": 4,
-            "unavailableReason": null,
-            "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
-          }
-        },
-        {
           "roomName": "Wooden Cabin 2 Bed Room - King Bed",
           "engineRoomName": "Wooden Cabin 2 Bed Room - King Bed",
           "weekday": {
@@ -122,6 +94,34 @@
             "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
+        },
+        {
+          "roomName": "Town House 2 Bed Room - King Bed",
+          "engineRoomName": "Town House 2 Bed Room - King Bed",
+          "weekday": {
+            "checkIn": "2026-12-22",
+            "checkOut": "2026-12-23",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar tidak tampil di engine untuk check-in 2026-12-22",
+            "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
+          },
+          "weekend": {
+            "checkIn": "2026-12-26",
+            "checkOut": "2026-12-27",
+            "price": 2000000,
+            "breakfastIncluded": true,
+            "ratePlan": "ROOM BREAKFAST",
+            "ratePlanId": "17847",
+            "mealPlanCode": null,
+            "roomsLeft": 4,
+            "unavailableReason": null,
+            "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
+          }
         }
       ],
       "unmappedEngineRooms": [],
@@ -139,12 +139,12 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 544500,
-            "breakfastIncluded": false,
-            "ratePlan": "Room Only",
-            "ratePlanId": "ROO",
+            "price": 643500,
+            "breakfastIncluded": true,
+            "ratePlan": "Bed & Breakfast",
+            "ratePlanId": "BAR",
             "mealPlanCode": null,
-            "roomsLeft": 3,
+            "roomsLeft": 5,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-22&checkout=2026-12-23&adults=2"
           },
@@ -167,12 +167,12 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 792000,
+            "price": 745000,
             "breakfastIncluded": true,
             "ratePlan": "Bed & Breakfast",
             "ratePlanId": "BAR",
             "mealPlanCode": null,
-            "roomsLeft": 2,
+            "roomsLeft": 5,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=MPCA&checkin=2026-12-22&checkout=2026-12-23&adults=2"
           },
@@ -195,7 +195,7 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 1485000,
+            "price": 1300000,
             "breakfastIncluded": true,
             "ratePlan": "Bed & Breakfast",
             "ratePlanId": "BAR",
@@ -296,7 +296,7 @@
             "ratePlan": "YEAR END SPECIAL CHRISTMAS",
             "ratePlanId": "CNU973",
             "mealPlanCode": null,
-            "roomsLeft": 4,
+            "roomsLeft": 1,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-22&checkout=2026-12-23&adults=2"
           },
@@ -308,7 +308,7 @@
             "ratePlan": "YEAR END SPECIAL 2026",
             "ratePlanId": "UXC503",
             "mealPlanCode": null,
-            "roomsLeft": 2,
+            "roomsLeft": 4,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-26&checkout=2026-12-27&adults=2"
           }
