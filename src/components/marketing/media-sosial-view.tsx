@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ExternalLink, HelpCircle, ImageOff, Lightbulb, Loader2, RefreshCw } from "lucide-react";
+import { AlertCircle, ExternalLink, HelpCircle, ImageOff, Lightbulb, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import { SkeuoCard, StatusPill } from "@/components/skeuo/ui";
 import { rangeText } from "@/lib/format-date";
 import {
@@ -35,14 +35,32 @@ import {
 import { buildUnifiedMarketingTabs } from "@/lib/marketing/marketing-nav";
 import type { OutletPromoAuditData } from "@/lib/marketing/outlet-promo-audit";
 import { REFRESH_CHANNEL, isRefreshEnded } from "@/lib/marketing/refresh-follow";
+import {
+  analyzeAccountPreferences,
+  type PostInsightEnrichment,
+  type SocialInsightsApiResponse,
+  type SocialPlatformFilter,
+} from "@/lib/marketing/social-insights";
 import type { PromoAuditItem } from "@/lib/marketing/social-promo";
 import { cn } from "@/lib/utils";
 import { SnCompetitorSocialPanel } from "./sn-competitor-social-panel";
 import { SnExtensionPanel, useSocialExtensionSync, type UseSocialExtensionSyncResult } from "./sn-extension-panel";
 import { SnOutletSelector } from "./sn-outlet-selector";
 import { SnUnderlineTabs } from "./sn-underline-tabs";
+import { SocialAudienceFunnel } from "./social-audience-funnel";
+import { SocialDemographicsPreferences } from "./social-demographics-preferences";
+import { SocialPostDetailModal } from "./social-post-detail-modal";
 
 export type MediaSosialSubTab = "akun" | "kompetitor";
+export type PostSortMode = "newest" | "most_comments" | "most_saved_shared" | "unreplied_comments";
+const POSTS_PAGE_SIZE = 24;
+
+const POST_SORT_OPTIONS: readonly { key: PostSortMode; label: string }[] = [
+  { key: "newest", label: "Terbaru" },
+  { key: "most_comments", label: "Paling Ramai Komentar" },
+  { key: "most_saved_shared", label: "Paling Banyak Disimpan/Dibagikan" },
+  { key: "unreplied_comments", label: "Ada Komentar Belum Dibalas" },
+] as const;
 
 const NOOP_ASYNC = async () => {};
 const NOOP_EXT_SYNC: UseSocialExtensionSyncResult = {
@@ -304,15 +322,19 @@ export function PostThumbnail({ src, alt }: { src: string | null | undefined; al
   );
 }
 
-/** Kartu grid Evaluasi efektivitas konten: foto, caption 3 baris, angka yang terbaca, sumber, dan skor caption. */
+/** Kartu depan ringkas Bagian 3: foto, tanggal, caption 3 baris, tayangan/suka/komentar/simpan-bagikan, penanda belum dibalas, dan tombol rincian & komentar. */
 export function SocialPostGridCard({
   post,
   followers,
   archiveDate,
+  enrichment = null,
+  onSelect,
 }: {
   post: SnSocialPost;
   followers: number | null;
   archiveDate: string | null;
+  enrichment?: PostInsightEnrichment | null;
+  onSelect?: (post: SnSocialPost) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const score = postOverallScore(post.audit);
@@ -324,7 +346,16 @@ export function SocialPostGridCard({
     : null;
   const caption = post.caption.trim();
   const isLong = caption.length > 90 || caption.includes("\n");
-  const likeRate = likeRatePercent(post.metrics?.likes, post.followers ?? post.metrics?.followers ?? followers);
+  const effectiveViews = enrichment?.views ?? post.metrics?.views ?? null;
+  const effectiveLikes = post.metrics?.likes ?? null;
+  const effectiveComments = post.metrics?.comments ?? null;
+  const savedVal = enrichment?.saved ?? null;
+  const sharesVal = enrichment?.shares ?? post.metrics?.shares ?? null;
+  const savedSharedTotal =
+    savedVal !== null || sharesVal !== null ? (savedVal ?? 0) + (sharesVal ?? 0) : null;
+  const unrepliedCount = enrichment?.unrepliedQuestionCount ?? 0;
+
+  const likeRate = likeRatePercent(effectiveLikes, post.followers ?? post.metrics?.followers ?? followers);
   const collab = Array.isArray(post.collabAccounts) && post.collabAccounts.length > 0 ? post.collabAccounts : null;
   const subScores = [
     { key: "hook", label: "Hook", value: post.audit.hookScore },
@@ -333,12 +364,32 @@ export function SocialPostGridCard({
   ];
 
   return (
-    <article aria-label={`${typeLabel} ${handle}, tayang ${dateText}`} className="flex h-full flex-col gap-3 rounded-2xl border border-cream-300 bg-white p-4">
+    <article
+      aria-label={`${typeLabel} ${handle}, tayang ${dateText}`}
+      className="flex h-full flex-col gap-3 rounded-2xl border border-cream-300 bg-white p-4 transition-colors hover:border-navy-400"
+    >
       <div className="relative">
-        <PostThumbnail src={post.imageUrl} alt={`Pratinjau ${typeLabel} ${handle}, tayang ${dateText}`} />
-        <span className="absolute left-2.5 top-2.5 rounded-full bg-navy-900/85 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white">
+        {onSelect ? (
+          <button
+            type="button"
+            onClick={() => onSelect(post)}
+            aria-label={`Buka rincian dan komentar ${typeLabel} ${handle}, tayang ${dateText}`}
+            className="block w-full cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-navy-700 rounded-xl"
+          >
+            <PostThumbnail src={post.imageUrl} alt={`Pratinjau ${typeLabel} ${handle}, tayang ${dateText}`} />
+          </button>
+        ) : (
+          <PostThumbnail src={post.imageUrl} alt={`Pratinjau ${typeLabel} ${handle}, tayang ${dateText}`} />
+        )}
+        <span className="pointer-events-none absolute left-2.5 top-2.5 rounded-full bg-navy-900/85 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white">
           {typeLabel}
         </span>
+        {unrepliedCount > 0 && (
+          <span className="pointer-events-none absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-white shadow">
+            <AlertCircle className="h-3 w-3" aria-hidden />
+            {fmtInt(unrepliedCount)} belum dibalas
+          </span>
+        )}
       </div>
 
       <div className="space-y-1.5 text-xs">
@@ -375,28 +426,34 @@ export function SocialPostGridCard({
         )}
       </div>
 
-      <dl className="grid grid-cols-3 gap-2 rounded-xl border border-cream-200 bg-cream-50 p-2.5 text-center">
+      <dl className="grid grid-cols-2 gap-2 rounded-xl border border-cream-200 bg-cream-50 p-2.5 text-center sm:grid-cols-4">
         <div>
-          <dt className="text-[11px] font-semibold text-navy-600">Suka</dt>
-          <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(post.metrics?.likes)}</dd>
-          {likeRate !== null && <dd className="text-[11px] tabular-nums text-navy-600">{likeRate.toLocaleString("id-ID")}% pengikut</dd>}
+          <dt className="text-[10px] font-semibold text-navy-600">Tayangan</dt>
+          <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(effectiveViews)}</dd>
         </div>
         <div>
-          <dt className="text-[11px] font-semibold text-navy-600">Komentar</dt>
-          <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(post.metrics?.comments)}</dd>
+          <dt className="text-[10px] font-semibold text-navy-600">Suka</dt>
+          <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(effectiveLikes)}</dd>
+          {likeRate !== null && <dd className="text-[10px] tabular-nums text-navy-600">{likeRate.toLocaleString("id-ID")}%</dd>}
         </div>
         <div>
-          <dt className="text-[11px] font-semibold text-navy-600">Tayangan</dt>
-          <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(post.metrics?.views)}</dd>
+          <dt className="text-[10px] font-semibold text-navy-600">Komentar</dt>
+          <dd className="text-sm font-bold tabular-nums text-navy-900">{metricText(effectiveComments)}</dd>
+        </div>
+        <div>
+          <dt className="text-[10px] font-semibold text-navy-600">Simpan/Bagi</dt>
+          <dd className="text-sm font-bold tabular-nums text-navy-900">
+            {savedSharedTotal !== null ? fmtInt(savedSharedTotal) : "-"}
+          </dd>
         </div>
       </dl>
 
       <div className="space-y-2 border-t border-cream-200 pt-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <StatusPill tone={VERDICT_TONE[post.audit.statusVerdict] ?? "muted"}>
-            <span className="text-sm">{post.audit.verdictLabel ?? VERDICT_LABEL[post.audit.statusVerdict] ?? post.audit.statusVerdict}</span>
+            <span className="text-xs">{post.audit.verdictLabel ?? VERDICT_LABEL[post.audit.statusVerdict] ?? post.audit.statusVerdict}</span>
           </StatusPill>
-          <span className="text-sm font-bold tabular-nums text-navy-900">Skor {score}/100</span>
+          <span className="text-xs font-bold tabular-nums text-navy-900">Skor {score}/100</span>
         </div>
         <dl className="grid grid-cols-3 gap-2 text-center text-xs">
           {subScores.map((sub) => (
@@ -423,15 +480,27 @@ export function SocialPostGridCard({
         )}
       </div>
 
-      <a
-        href={post.postUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mt-auto inline-flex items-center gap-1 self-start text-xs font-semibold text-navy-800 underline underline-offset-2 hover:text-navy-950"
-      >
-        Buka di {PLATFORM_NAME[post.platform]}
-        <ExternalLink className="h-3 w-3" aria-hidden />
-      </a>
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1">
+        {onSelect && (
+          <button
+            type="button"
+            onClick={() => onSelect(post)}
+            className="skeuo-pill-dark inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
+          >
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+            Rincian &amp; komentar
+          </button>
+        )}
+        <a
+          href={post.postUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-navy-800 underline underline-offset-2 hover:text-navy-950"
+        >
+          Buka di {PLATFORM_NAME[post.platform]}
+          <ExternalLink className="h-3 w-3" aria-hidden />
+        </a>
+      </div>
     </article>
   );
 }
@@ -460,7 +529,7 @@ export function MediaSosialView({
   socialCompareInitialData?: CompetitorSocialComparison | null;
   /** False bagi pengguna non-farras: menghapus tab Kompetitor, Berita, Iklan, dan Strategy dari DOM. */
   allowRestrictedTabs?: boolean;
-  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel ekstensi dan tombol sinkronisasi. */
+  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel ekstensi dan tombol sinkronisasi/unggah. */
   readOnly?: boolean;
 }) {
   const normalizedInitial = normalizeMediaTab(initialTab);
@@ -478,9 +547,22 @@ export function MediaSosialView({
   const [archiveDate, setArchiveDate] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const [insightsState, setInsightsState] = useState<{
+    key: string;
+    data: SocialInsightsApiResponse | null;
+    error: string | null;
+  }>({ key: "", data: null, error: null });
+  const [platformFilter, setPlatformFilter] = useState<SocialPlatformFilter>("all");
+  const [sortMode, setSortMode] = useState<PostSortMode>("newest");
   const [verdictFilter, setVerdictFilter] = useState<string>("all");
   const [showFormula, setShowFormula] = useState(false);
+  const [selectedPost, setSelectedPost] = useState<SnSocialPost | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [visibleLimitState, setVisibleLimitState] = useState<{ key: string; limit: number }>({
+    key: "",
+    limit: POSTS_PAGE_SIZE,
+  });
 
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -501,6 +583,7 @@ export function MediaSosialView({
     return () => channel.close();
   }, [reloadPosts]);
 
+  // 1. Muat daftar seluruh postingan (Instagram paginasi penuh Meta + DB ekstensi IG & TikTok, tanpa Facebook).
   useEffect(() => {
     let live = true;
     fetch("/api/marketing-sosmed", { cache: "no-store" })
@@ -513,8 +596,8 @@ export function MediaSosialView({
       })
       .then((json) => {
         if (!live) return;
-        setPosts(json.posts);
-        setAccounts(json.officialAccounts ?? []);
+        setPosts(json.posts.filter((p) => p.platform !== "facebook"));
+        setAccounts((json.officialAccounts ?? []).filter((a) => a.platform !== "facebook"));
         setIgAccounts(json.accounts ?? []);
         setMeta(json.meta ?? null);
         setArchiveDate(json.crawledSource?.crawledAt ?? null);
@@ -536,6 +619,47 @@ export function MediaSosialView({
       live = false;
     };
   }, [reloadTick]);
+
+  const insightsQueryKey = `${activeOutlet}|${startDate}|${endDate}|${reloadTick}`;
+  const insights = insightsState.key === insightsQueryKey ? insightsState.data : null;
+  const insightsError = insightsState.key === insightsQueryKey ? insightsState.error : null;
+  const insightsLoading = insightsState.key !== insightsQueryKey;
+
+  // 2. Muat analitik Alur Penonton, Demografi, Website GA4, TikTok Studio, & enrichment postingan periode aktif.
+  useEffect(() => {
+    let live = true;
+    const params = new URLSearchParams({
+      outlet: activeOutlet,
+      startDate,
+      endDate,
+    });
+    fetch(`/api/marketing-sosmed/insights?${params.toString()}`, { cache: "no-store" })
+      .then(async (res) => {
+        const json = (await res.json().catch(() => null)) as (Partial<SocialInsightsApiResponse> & { error?: string }) | null;
+        if (!res.ok || !json?.success || !json.instagram || !json.preferences) {
+          throw marketingApiErrorFromResponse(res.status, json?.error);
+        }
+        return json as SocialInsightsApiResponse;
+      })
+      .then((data) => {
+        if (!live) return;
+        setInsightsState({ key: insightsQueryKey, data, error: null });
+      })
+      .catch((err: unknown) => {
+        if (!live) return;
+        setInsightsState({
+          key: insightsQueryKey,
+          data: null,
+          error: formatMarketingClientError(
+            err,
+            (detail) => `Analitik alur penonton dan demografi belum dapat dimuat (${detail}).`,
+          ),
+        });
+      });
+    return () => {
+      live = false;
+    };
+  }, [activeOutlet, startDate, endDate, insightsQueryKey]);
 
   const buildSubUrl = (nextOutlet: OutletChoice, nextTab: MediaSosialSubTab) => {
     const params = new URLSearchParams();
@@ -573,7 +697,7 @@ export function MediaSosialView({
     [posts],
   );
 
-  // Semua postingan outlet aktif lintas tanggal, untuk menjelaskan bila periode aktif kosong.
+  // Semua postingan outlet aktif lintas tanggal (Instagram & TikTok saja, tanpa Facebook).
   const outletAllPosts = useMemo(
     () => (activeOutlet === "all" ? posts : posts.filter((p) => p.outletKey === activeOutlet)),
     [posts, activeOutlet],
@@ -593,14 +717,70 @@ export function MediaSosialView({
     return map;
   }, [posts, startDate, endDate]);
 
-  const shownPosts = useMemo(
-    () => (verdictFilter === "all" ? periodPosts : periodPosts.filter((p) => p.audit.statusVerdict === verdictFilter)),
-    [periodPosts, verdictFilter],
+  const enrichments = useMemo(() => insights?.postEnrichments ?? {}, [insights]);
+
+  const unrepliedPostsCount = useMemo(
+    () =>
+      periodPosts.filter((p) => {
+        if (platformFilter !== "all" && p.platform !== platformFilter) return false;
+        return (enrichments[p.postUrl]?.unrepliedQuestionCount ?? 0) > 0;
+      }).length,
+    [periodPosts, platformFilter, enrichments],
   );
 
+  const shownPosts = useMemo(() => {
+    let list = periodPosts.filter((p) => (platformFilter === "all" ? true : p.platform === platformFilter));
+    if (verdictFilter !== "all") {
+      list = list.filter((p) => p.audit.statusVerdict === verdictFilter);
+    }
+    if (sortMode === "unreplied_comments") {
+      list = list.filter((p) => (enrichments[p.postUrl]?.unrepliedQuestionCount ?? 0) > 0);
+      return [...list].sort(
+        (a, b) =>
+          (enrichments[b.postUrl]?.unrepliedQuestionCount ?? 0) -
+            (enrichments[a.postUrl]?.unrepliedQuestionCount ?? 0) ||
+          (b.metrics?.comments ?? 0) - (a.metrics?.comments ?? 0),
+      );
+    }
+    if (sortMode === "most_comments") {
+      return [...list].sort(
+        (a, b) => (b.metrics?.comments ?? -1) - (a.metrics?.comments ?? -1) || b.postedAt.localeCompare(a.postedAt),
+      );
+    }
+    if (sortMode === "most_saved_shared") {
+      const scoreSavedShared = (p: SnSocialPost) => {
+        const e = enrichments[p.postUrl];
+        const saved = e?.saved ?? 0;
+        const shares = e?.shares ?? p.metrics?.shares ?? 0;
+        const hasAny = e?.saved !== null && e?.saved !== undefined
+          ? true
+          : (e?.shares !== null && e?.shares !== undefined) || (p.metrics?.shares !== null && p.metrics?.shares !== undefined);
+        return hasAny ? saved + shares : -1;
+      };
+      return [...list].sort(
+        (a, b) => scoreSavedShared(b) - scoreSavedShared(a) || (b.metrics?.likes ?? -1) - (a.metrics?.likes ?? -1),
+      );
+    }
+    return list;
+  }, [periodPosts, platformFilter, verdictFilter, sortMode, enrichments]);
+
+  const listScopeKey = `${activeOutlet}|${startDate}|${endDate}|${platformFilter}|${sortMode}|${verdictFilter}`;
+  const visibleLimit = visibleLimitState.key === listScopeKey ? visibleLimitState.limit : POSTS_PAGE_SIZE;
+  const visiblePosts = useMemo(() => shownPosts.slice(0, visibleLimit), [shownPosts, visibleLimit]);
+  const remainingPosts = Math.max(0, shownPosts.length - visiblePosts.length);
+
+  const accountAvgComments = useMemo(() => {
+    const counts = outletAllPosts
+      .map((p) => p.metrics?.comments)
+      .filter((c): c is number => typeof c === "number" && Number.isFinite(c));
+    if (counts.length === 0) return null;
+    return counts.reduce((s, n) => s + n, 0) / counts.length;
+  }, [outletAllPosts]);
+
   const visibleAccounts = useMemo(() => {
-    if (activeOutlet === "all") return accounts;
-    return accounts.filter((a) => a.outlets.includes(activeOutlet));
+    const filtered = accounts.filter((a) => a.platform !== "facebook");
+    if (activeOutlet === "all") return filtered;
+    return filtered.filter((a) => a.outlets.includes(activeOutlet));
   }, [accounts, activeOutlet]);
 
   const parentInstagram = useMemo(
@@ -623,12 +803,25 @@ export function MediaSosialView({
     [activeOutlet, igAccounts, meta, posts],
   );
 
+  const outletLabel = OUTLET_LABELS[activeOutlet] ?? "Semua Outlet";
+
+  const fallbackPreferences = useMemo(() => {
+    const pool = (periodPosts.length >= 5 ? periodPosts : outletAllPosts).filter((p) =>
+      platformFilter === "all" ? true : p.platform === platformFilter,
+    );
+    return analyzeAccountPreferences({
+      posts: pool,
+      scopeLabel:
+        periodPosts.length >= 5
+          ? `${outletLabel} · periode terpilih`
+          : `${outletLabel} · seluruh riwayat postingan`,
+    });
+  }, [periodPosts, outletAllPosts, platformFilter, outletLabel]);
+
   const followersForPost = (post: SnSocialPost): number | null => {
     if (!post.account) return null;
     return accountCoverage[socialAccountKey(post.platform, post.account)]?.followers ?? null;
   };
-
-  const outletLabel = OUTLET_LABELS[activeOutlet] ?? "Semua Outlet";
 
   const unifiedTabs = useMemo(
     () =>
@@ -675,7 +868,7 @@ export function MediaSosialView({
             <p className="mt-0.5 text-xs text-navy-600">
               {loading
                 ? `Memuat postingan ${range}...`
-                : `${fmtInt(periodPosts.length)} postingan pada ${range} (dari ${fmtInt(outletAllPosts.length)} postingan ${outletLabel} yang terbaca). ${
+                : `${fmtInt(periodPosts.length)} postingan pada ${range} (dari ${fmtInt(outletAllPosts.length)} postingan Instagram & TikTok ${outletLabel} yang terbaca). ${
                     latestDay ? `Terbaru ${fmtDateShort(latestDay)}.` : ""
                   }`}
             </p>
@@ -723,14 +916,37 @@ export function MediaSosialView({
 
         {/* SUB-TAB 1: AKUN SANGHYANG */}
         {activeTab === "akun" && (
-          <div className="min-w-0 space-y-5">
+          <div className="min-w-0 space-y-6">
             <div className="space-y-2.5 border-b border-cream-200 pb-4">
               <p role="note" className="text-xs leading-relaxed text-navy-600">
                 {latestDay ? `Postingan akun Instagram & TikTok resmi terakhir tercatat ${fmtDateShort(latestDay)}` : "Postingan akun resmi belum terbaca"}
-                {" "}(postingan akun induk masuk ke unit bisnis yang disebut di keterangannya). Suka dan komentar Instagram dibaca dari Meta untuk akun yang tersambung; tayangan, bagikan, dan TikTok dibaca dari Ekstensi Chrome.
+                {" "}(postingan akun induk masuk ke unit bisnis yang disebut di keterangannya). Data Instagram resmi diambil langsung dari akun Meta yang tersambung beserta seluruh riwayat postingannya; tayangan TikTok dan akun IG lain dilengkapi lewat Ekstensi Chrome.
               </p>
               {!readOnly && <SnExtensionPanel sync={extSync} compact outletKey={activeOutlet} outletLabel={outletLabel} />}
             </div>
+
+            {/* BAGIAN 1: ALUR PENONTON */}
+            <SocialAudienceFunnel
+              insights={insights}
+              loading={insightsLoading}
+              insightsError={insightsError}
+              activeOutlet={activeOutlet}
+              platformFilter={platformFilter}
+              onPlatformFilterChange={setPlatformFilter}
+              tiktokSyncedViews={stats.tiktok.views?.total ?? null}
+              instagramSyncedViews={stats.instagram.views?.total ?? null}
+              rangeLabel={range}
+            />
+
+            {/* BAGIAN 2: PENONTON & YANG MEREKA SUKA (2 kotak berdampingan) */}
+            <SocialDemographicsPreferences
+              insights={insights}
+              fallbackPreferences={fallbackPreferences}
+              platformFilter={platformFilter}
+              activeOutlet={activeOutlet}
+              readOnly={readOnly}
+              onStudioUpdated={reloadPosts}
+            />
 
             {/* Ringkasan Instagram & TikTok datar tanpa nested card */}
             <div className="grid grid-cols-1 divide-y divide-cream-200 border-b border-cream-200 pb-5 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
@@ -760,7 +976,7 @@ export function MediaSosialView({
               />
             </div>
 
-            {/* Strip ringkas 1 baris tautan akun resmi */}
+            {/* Strip ringkas 1 baris tautan akun resmi (tanpa Facebook) */}
             <div className="flex flex-wrap items-center gap-2 border-b border-cream-200 pb-4 text-xs">
               <span className="font-semibold text-navy-700">
                 {activeOutlet === "all" ? "Akun resmi:" : `Akun resmi ${outletLabel}:`}
@@ -796,15 +1012,15 @@ export function MediaSosialView({
               </a>
             </div>
 
-            {/* Evaluasi efektivitas konten */}
-            <section className="space-y-4">
+            {/* BAGIAN 3: SEMUA POSTINGAN & KOMENTAR ASLI */}
+            <section aria-label="Semua Postingan dan Komentar Asli" className="space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 space-y-1">
                   <h3 className="text-base font-semibold text-navy-900">
-                    Evaluasi efektivitas konten · {outletLabel}
+                    3. Semua Postingan &amp; Komentar Asli · {outletLabel}
                   </h3>
                   <p className="text-xs text-navy-600">
-                    {fmtInt(shownPosts.length)} postingan pada {range}, terbaru dulu. Skor menilai baris pembuka (hook), kejelasan penawaran (copy), dan ajakan bertindak (CTA).
+                    {fmtInt(shownPosts.length)} postingan pada {range}. Klik kartu atau tombol <strong>Rincian &amp; komentar</strong> untuk membaca perjalanan postingan, alasan ramai komentar, dan komentar asli orang beserta status balasan admin.
                   </p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs text-navy-700">
                     <span className="tabular-nums">
@@ -845,6 +1061,34 @@ export function MediaSosialView({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {/* Pilihan urut / saring Bagian 3 */}
+              <div role="group" aria-label="Urutkan dan saring postingan" className="flex flex-wrap items-center gap-1.5">
+                {POST_SORT_OPTIONS.map((opt) => {
+                  const active = sortMode === opt.key;
+                  const countSuffix =
+                    opt.key === "unreplied_comments" && unrepliedPostsCount > 0 ? ` (${fmtInt(unrepliedPostsCount)})` : "";
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSortMode(opt.key)}
+                      className={cn(
+                        "rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors",
+                        active
+                          ? "border-navy-900 bg-navy-900 text-white"
+                          : opt.key === "unreplied_comments" && unrepliedPostsCount > 0
+                            ? "border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100"
+                            : "border-cream-300 bg-white text-navy-700 hover:border-navy-600 hover:text-navy-900",
+                      )}
+                    >
+                      {opt.label}
+                      {countSuffix}
+                    </button>
+                  );
+                })}
               </div>
 
               {showFormula && (
@@ -896,20 +1140,63 @@ export function MediaSosialView({
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
                   Memuat data postingan...
                 </div>
+              ) : sortMode === "unreplied_comments" && insightsLoading ? (
+                <div className="flex items-center justify-center gap-2 py-8 text-sm text-navy-600">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                  Memeriksa komentar postingan yang belum dibalas admin...
+                </div>
               ) : shownPosts.length === 0 ? (
                 <p className="rounded-xl bg-cream-100 p-8 text-center text-sm text-navy-600">
                   {periodPosts.length === 0
                     ? `Belum ada data postingan ${outletLabel} pada ${range}.`
-                    : `Tidak ada postingan ${outletLabel} pada ${range} yang cocok dengan saringan efektivitas.`}
+                    : sortMode === "unreplied_comments"
+                      ? `Tidak ada postingan ${outletLabel} pada ${range} yang terdeteksi memiliki pertanyaan belum dibalas admin.`
+                      : `Tidak ada postingan ${outletLabel} pada ${range} yang cocok dengan saringan terpilih.`}
                 </p>
               ) : (
-                <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {shownPosts.map((post) => (
-                    <li key={post.id} className="min-w-0">
-                      <SocialPostGridCard post={post} followers={followersForPost(post)} archiveDate={archiveDate} />
-                    </li>
-                  ))}
-                </ul>
+                <div className="space-y-4">
+                  <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {visiblePosts.map((post) => (
+                      <li key={post.id} className="min-w-0">
+                        <SocialPostGridCard
+                          post={post}
+                          followers={followersForPost(post)}
+                          archiveDate={archiveDate}
+                          enrichment={enrichments[post.postUrl] ?? null}
+                          onSelect={setSelectedPost}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                  {remainingPosts > 0 && (
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleLimitState({
+                            key: listScopeKey,
+                            limit: visibleLimit + POSTS_PAGE_SIZE,
+                          })
+                        }
+                        className="skeuo-pill-dark rounded-full px-4 py-2 text-xs font-semibold"
+                      >
+                        {`Tampilkan ${fmtInt(Math.min(POSTS_PAGE_SIZE, remainingPosts))} postingan berikutnya (tersisa ${fmtInt(remainingPosts)})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleLimitState({
+                            key: listScopeKey,
+                            limit: shownPosts.length,
+                          })
+                        }
+                        className="skeuo-pill-light rounded-full px-4 py-2 text-xs font-semibold"
+                      >
+                        {`Tampilkan semua (${fmtInt(shownPosts.length)})`}
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </section>
           </div>
@@ -928,6 +1215,16 @@ export function MediaSosialView({
           </div>
         )}
       </SkeuoCard>
+
+      {selectedPost && (
+        <SocialPostDetailModal
+          key={selectedPost.id}
+          post={selectedPost}
+          enrichment={enrichments[selectedPost.postUrl] ?? null}
+          accountAvgComments={accountAvgComments}
+          onClose={() => setSelectedPost(null)}
+        />
+      )}
     </div>
   );
 }

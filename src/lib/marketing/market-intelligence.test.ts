@@ -2135,8 +2135,8 @@ describe("SocialPostGridCard: kartu grid Evaluasi efektivitas konten", () => {
     expect(html).toContain("Meta + Ekstensi");
     expect(html).toContain(">Suka<");
     expect(html).toContain(">Komentar<");
-    expect(html).toContain(">Views<");
-    // Views tidak dibaca Meta dan belum disinkron ekstensi: ditulis apa adanya, bukan nol.
+    expect(html).toContain(">Tayangan<");
+    // Tayangan tidak dibaca Meta dan belum disinkron ekstensi: ditulis apa adanya, bukan nol.
     expect(html).toContain("Belum ada data");
     expect(html).toContain(`Skor ${postOverallScore(post.audit)}/100`);
     for (const label of [">Hook<", ">Copy<", ">CTA<"]) expect(html).toContain(label);

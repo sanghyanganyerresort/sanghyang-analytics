@@ -230,3 +230,172 @@ export async function ga4SourceQuality(
   ]);
   return summarizeSourceQuality(traffic, events);
 }
+
+/** Perjalanan pengunjung dari media sosial (Instagram, Linktree bio, TikTok) di website sanghyang.com sebelum closing. */
+export interface Ga4SocialBucket {
+  sessions: number;
+  engagedSessions: number;
+  avgSessionSeconds: number | null;
+  whatsappClicks: number;
+  phoneClicks: number;
+  checkRoomClicks: number;
+  sources: string[];
+}
+
+export interface Ga4SocialJourney {
+  instagram: Ga4SocialBucket;
+  linktree: Ga4SocialBucket;
+  tiktok: Ga4SocialBucket;
+  combinedOrganic: Ga4SocialBucket;
+  paidSocial: Ga4SocialBucket;
+}
+
+type SocialChannelKey = "instagram" | "linktree" | "tiktok" | "paidSocial";
+
+export function classifyGa4SocialSource(sourceMedium: string): SocialChannelKey | null {
+  const s = sourceMedium.trim().toLowerCase();
+  if (!s) return null;
+  if (/^(?:ig|instagram(?:\.com)?)\s*\/\s*(?:paid(?:[-_]?social)?|cpc|cpm|ads|paidsocial)$/.test(s)) return "paidSocial";
+  if (/^tiktok(?:\.com)?\s*\/\s*(?:paid(?:[-_]?social)?|cpc|cpm|ads|paidsocial)$/.test(s)) return "paidSocial";
+  if (/^linktr\.ee\s*\//.test(s) || /^linktree\s*\//.test(s)) return "linktree";
+  if (/^(?:ig|instagram|(?:l\.|m\.|lm\.|www\.)?instagram\.com)\s*\/\s*(?:social|organic|referral|bio|\(not set\)|\(none\))$/.test(s)) {
+    return "instagram";
+  }
+  if (/^(?:(?:m\.|www\.|vm\.|vt\.)?tiktok\.com|tiktok)\s*\/\s*(?:social|organic|referral|bio|\(not set\)|\(none\))$/.test(s)) {
+    return "tiktok";
+  }
+  return null;
+}
+
+interface BucketAcc {
+  sessions: number;
+  engagedSessions: number;
+  weightedDuration: number;
+  whatsappClicks: number;
+  phoneClicks: number;
+  checkRoomClicks: number;
+  sources: Set<string>;
+}
+
+function emptyBucketAcc(): BucketAcc {
+  return {
+    sessions: 0,
+    engagedSessions: 0,
+    weightedDuration: 0,
+    whatsappClicks: 0,
+    phoneClicks: 0,
+    checkRoomClicks: 0,
+    sources: new Set<string>(),
+  };
+}
+
+function finalizeBucket(acc: BucketAcc): Ga4SocialBucket {
+  return {
+    sessions: acc.sessions,
+    engagedSessions: acc.engagedSessions,
+    avgSessionSeconds: acc.sessions > 0 ? Math.round(acc.weightedDuration / acc.sessions) : null,
+    whatsappClicks: acc.whatsappClicks,
+    phoneClicks: acc.phoneClicks,
+    checkRoomClicks: acc.checkRoomClicks,
+    sources: [...acc.sources].sort(),
+  };
+}
+
+function mergeBucketAccs(accs: readonly BucketAcc[]): Ga4SocialBucket {
+  const merged = emptyBucketAcc();
+  for (const a of accs) {
+    merged.sessions += a.sessions;
+    merged.engagedSessions += a.engagedSessions;
+    merged.weightedDuration += a.weightedDuration;
+    merged.whatsappClicks += a.whatsappClicks;
+    merged.phoneClicks += a.phoneClicks;
+    merged.checkRoomClicks += a.checkRoomClicks;
+    for (const src of a.sources) merged.sources.add(src);
+  }
+  return finalizeBucket(merged);
+}
+
+/** Mengagregasi baris GA4 per sessionSourceMedium menjadi alur website untuk Instagram, Linktree, dan TikTok. */
+export function summarizeSocialJourney(trafficRows: readonly Row[], eventRows: readonly Row[]): Ga4SocialJourney {
+  const buckets: Record<SocialChannelKey, BucketAcc> = {
+    instagram: emptyBucketAcc(),
+    linktree: emptyBucketAcc(),
+    tiktok: emptyBucketAcc(),
+    paidSocial: emptyBucketAcc(),
+  };
+
+  for (const row of trafficRows) {
+    const sourceMedium = (row.dimensionValues?.[0]?.value ?? "").trim();
+    const channel = classifyGa4SocialSource(sourceMedium);
+    if (!channel) continue;
+    const [sessions = 0, engagedSessions = 0, avgSec = 0] = (row.metricValues ?? []).map((m) => Number(m.value ?? 0));
+    const acc = buckets[channel];
+    acc.sessions += sessions;
+    acc.engagedSessions += engagedSessions;
+    acc.weightedDuration += sessions * avgSec;
+    acc.sources.add(sourceMedium);
+  }
+
+  for (const row of eventRows) {
+    const sourceMedium = (row.dimensionValues?.[0]?.value ?? "").trim();
+    const eventName = (row.dimensionValues?.[1]?.value ?? "").trim();
+    const channel = classifyGa4SocialSource(sourceMedium);
+    if (!channel) continue;
+    const count = Number(row.metricValues?.[0]?.value ?? 0);
+    const acc = buckets[channel];
+    if (eventName === "whatsapp_click") acc.whatsappClicks += count;
+    else if (eventName === "phone_click") acc.phoneClicks += count;
+    else if (eventName === "begin_checkout") acc.checkRoomClicks += count;
+    if (count > 0) acc.sources.add(sourceMedium);
+  }
+
+  return {
+    instagram: finalizeBucket(buckets.instagram),
+    linktree: finalizeBucket(buckets.linktree),
+    tiktok: finalizeBucket(buckets.tiktok),
+    combinedOrganic: mergeBucketAccs([buckets.instagram, buckets.linktree, buckets.tiktok]),
+    paidSocial: finalizeBucket(buckets.paidSocial),
+  };
+}
+
+/** Membaca perjalanan pengunjung sosmed di sanghyang.com (kunjungan, lama di web, klik WA, telepon, cek kamar). */
+export async function ga4SocialJourney(
+  env: Record<string, string | undefined>,
+  since: string,
+  until: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Ga4SocialJourney> {
+  const credentialsFile = env.GOOGLE_OAUTH_CLIENT_JSON?.trim() || env.GA4_CREDENTIALS_FILE?.trim();
+  const propertyId = env.GA4_PROPERTY_ID?.trim();
+  if (!credentialsFile || !propertyId) throw new Error("GOOGLE_OAUTH_CLIENT_JSON or GA4_CREDENTIALS_FILE / GA4_PROPERTY_ID missing");
+  const token = await accessToken(googleCredentials(env), fetchImpl);
+
+  const report = async (body: Record<string, unknown>): Promise<Row[]> => {
+    const res = await fetchImpl(`${DATA_API}/properties/${encodeURIComponent(propertyId)}:runReport`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ dateRanges: [{ startDate: since, endDate: until }], ...body }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { rows?: Row[]; error?: { message?: string } };
+    if (!res.ok) throw new Error(`GA4 runReport failed: ${res.status} ${json.error?.message ?? ""}`.trim());
+    return json.rows ?? [];
+  };
+
+  const [traffic, events] = await Promise.all([
+    report({
+      dimensions: [{ name: "sessionSourceMedium" }],
+      metrics: [{ name: "sessions" }, { name: "engagedSessions" }, { name: "averageSessionDuration" }],
+      limit: 500,
+    }),
+    report({
+      dimensions: [{ name: "sessionSourceMedium" }, { name: "eventName" }],
+      metrics: [{ name: "eventCount" }],
+      dimensionFilter: {
+        filter: { fieldName: "eventName", inListFilter: { values: ["whatsapp_click", "phone_click", "begin_checkout"] } },
+      },
+      limit: 500,
+    }),
+  ]);
+
+  return summarizeSocialJourney(traffic, events);
+}

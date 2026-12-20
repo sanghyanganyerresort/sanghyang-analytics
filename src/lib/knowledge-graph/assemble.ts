@@ -1770,20 +1770,26 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
     for (const [compId, compFacts] of factsByComp) {
       const holder = holderByCompetitorId.get(compId);
       if (!holder || !nodes.has(holder)) continue;
-      const validFacts = compFacts.filter((f) => f.sourceUrl && URL.canParse(f.sourceUrl));
+      const validFacts = compFacts.filter(
+        (f) => !f.key.startsWith("tiktok_studio_export:") && f.sourceUrl && URL.canParse(f.sourceUrl),
+      );
       if (!validFacts.length) continue;
       const detailLines: string[] = [];
+      const contributingFacts: FactInput[] = [];
       for (const f of validFacts) {
         let val = typeof f.value === "object" && f.value !== null && "text" in f.value ? String((f.value as { text: unknown }).text) : "";
         if (!val || DISPROVEN_FACILITY.test(val)) continue;
         val = sanitizeVisibleText(val);
-        if (val) detailLines.push(val.slice(0, 160));
+        if (val) {
+          detailLines.push(val.slice(0, 160));
+          contributingFacts.push(f);
+        }
         if (detailLines.length >= 8) break;
       }
       if (!detailLines.length) continue;
-      const maxObserved = new Date(Math.max(...validFacts.map((f) => f.observedAt.getTime()))).toISOString();
+      const maxObserved = new Date(Math.max(...contributingFacts.map((f) => f.observedAt.getTime()))).toISOString();
       const sourcesMap = new Map<string, GraphSource>();
-      for (const f of validFacts) {
+      for (const f of contributingFacts) {
         if (!sourcesMap.has(f.sourceUrl)) {
           sourcesMap.set(f.sourceUrl, { label: "Situs resmi", url: f.sourceUrl });
         }

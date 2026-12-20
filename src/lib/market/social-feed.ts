@@ -26,6 +26,10 @@ export interface SocialFeedPost extends SocialPromoPostRecord {
   imageUrl: string | null;
   /** Waktu tayang lengkap dari Meta (ISO); null bila hanya tanggal tayangnya yang diketahui. */
   publishedAt: string | null;
+  /** ID media numerik Graph API Meta bila postingan berasal dari/terhubung ke Meta (untuk insights & komentar). */
+  metaMediaId?: string | null;
+  /** Tipe produk media Meta (REELS, FEED, dll.) agar kueri Media Insights memakai metrik yang tepat. */
+  mediaProductType?: string | null;
 }
 
 /** Status sambungan Meta yang dikirim ke halaman, tanpa kunci aksesnya. */
@@ -37,8 +41,12 @@ export interface MetaFeedStatus {
   unreadable: string[];
   /** Alasan dari pemuat Meta dalam kalimat biasa; null bila semuanya terbaca. */
   problem: string | null;
-  /** Banyaknya postingan terbaru yang dibaca dari tiap akun. */
+  /** Banyaknya postingan terbaru yang dibaca dari tiap akun (0 bila paginasi penuh aktif). */
   perAccountLimit: number;
+  /** True bila penarikan Meta sudah membuka batas 25 postingan via paginasi penuh. */
+  paginatedAll?: boolean;
+  /** True bila penarikan mencapai batas pengaman halaman atau sebagian terhenti. */
+  truncated?: boolean;
 }
 
 const META_POST_TYPE: Record<InstagramMediaItem["media_type"], SocialPromoPostInput["postType"]> = {
@@ -93,6 +101,8 @@ export function metaToFeedPost(item: InstagramMediaItem): SocialFeedPost | null 
     // media_url sebuah Reels adalah berkas videonya; gambar pratinjaunya ada di thumbnail_url.
     imageUrl: httpsUrlOrNull(item.media_type === "VIDEO" ? item.thumbnail_url : (item.media_url ?? item.thumbnail_url)),
     publishedAt: at.toISOString(),
+    metaMediaId: item.id,
+    ...(item.media_product_type ? { mediaProductType: item.media_product_type } : {}),
   };
 }
 
@@ -213,6 +223,8 @@ function combine(meta: SocialFeedPost, stored: SocialFeedPost): SocialFeedPost {
     // URL CDN Meta baru ditandatangani; tautan simpanan ekstensi bisa sudah kedaluwarsa.
     imageUrl: meta.imageUrl ?? stored.imageUrl,
     publishedAt: meta.publishedAt,
+    metaMediaId: meta.metaMediaId ?? stored.metaMediaId ?? null,
+    ...(meta.mediaProductType ? { mediaProductType: meta.mediaProductType } : {}),
   };
 }
 

@@ -728,6 +728,10 @@ export interface SnSocialPost {
   imageUrl?: string | null;
   /** Waktu tayang lengkap dari Meta (ISO); null bila hanya tanggal tayangnya yang diketahui. */
   publishedAt?: string | null;
+  /** ID media numerik Graph API Meta bila terhubung ke Meta (untuk rincian & komentar asli). */
+  metaMediaId?: string | null;
+  /** Tipe produk media Meta (REELS, FEED, dll.). */
+  mediaProductType?: string | null;
 }
 
 /** Graph API Meta, sinkron Ekstensi Chrome, atau arsip baca akun resmi. */
@@ -742,6 +746,8 @@ export interface SnMetaStatus {
   unreadable: string[];
   problem: string | null;
   perAccountLimit: number;
+  paginatedAll?: boolean;
+  truncated?: boolean;
 }
 
 /** Akun Instagram resmi; outlet null = akun induk yang outlet postingannya dibaca dari caption. */
@@ -1268,10 +1274,19 @@ export function metaAccountNotes({
     if (!connected.has(handle)) {
       return { handle, state: "not_connected", text: `Akun @${handle} belum tersambung ke Meta, data dari ekstensi.` };
     }
-    const oldest = posts
-      .filter((p) => p.sources?.includes("meta") && p.account?.replace(/^@/, "").toLowerCase() === handle)
-      .map((p) => postDayWib(p.postedAt))
-      .sort()[0];
+    const handleMetaPosts = posts.filter(
+      (p) => p.sources?.includes("meta") && p.account?.replace(/^@/, "").toLowerCase() === handle,
+    );
+    const oldest = handleMetaPosts.map((p) => postDayWib(p.postedAt)).sort()[0];
+    if (meta.paginatedAll || meta.perAccountLimit <= 0) {
+      return {
+        handle,
+        state: "meta",
+        text: oldest
+          ? `@${handle} tersambung ke Meta: seluruh riwayat postingan dibaca penuh (${handleMetaPosts.length.toLocaleString("id-ID")} postingan, paling lama ${fmtDateShort(oldest)}).`
+          : `@${handle} tersambung ke Meta, belum ada postingan yang terbaca.`,
+      };
+    }
     return {
       handle,
       state: "meta",
