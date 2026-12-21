@@ -5,7 +5,7 @@
   "sourceLabel": "Situs resmi sanghyang.com/book",
   "sourceMethod": "Booking engine resmi hotel (Exely) lewat Exely Connect Search API kanal metasearch hotel: harga per malam termasuk pajak, rate plan termurah per tipe kamar, tanpa diskon member",
   "bookUrl": "https://sanghyang.com/book",
-  "observedAt": "2026-12-20T14:27:53.750Z",
+  "observedAt": "2026-12-21T07:01:06.095Z",
   "request": {
     "api": "Exely Connect Search API",
     "contentPath": "/api/content/v1/properties/{EXELY_PROPERTY_ID}?languageCode=en",
@@ -15,7 +15,7 @@
     "nights": 1,
     "checkInWeekday": "2026-12-22",
     "checkInWeekend": "2026-12-26",
-    "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-20 21:26 WIB)"
+    "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-21 13:59 WIB)"
   },
   "hotels": [
     {

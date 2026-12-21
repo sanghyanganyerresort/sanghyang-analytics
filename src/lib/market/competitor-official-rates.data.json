@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-20T14:27:54.280Z",
+  "observedAt": "2026-12-21T07:01:06.636Z",
   "checkInWeekday": "2026-12-22",
   "checkInWeekend": "2026-12-26",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-20 21:26 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-21 13:59 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -291,10 +291,10 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 1099000,
+            "price": 2000000,
             "breakfastIncluded": true,
-            "ratePlan": "YEAR END SPECIAL CHRISTMAS",
-            "ratePlanId": "CNU973",
+            "ratePlan": "Bed & Breakfast",
+            "ratePlanId": "BAR",
             "mealPlanCode": null,
             "roomsLeft": 1,
             "unavailableReason": null,
@@ -303,14 +303,14 @@
           "weekend": {
             "checkIn": "2026-12-26",
             "checkOut": "2026-12-27",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
+            "price": 1000000,
+            "breakfastIncluded": true,
+            "ratePlan": "YEAR END SPECIAL 2026",
+            "ratePlanId": "UXC503",
             "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Kamar habis atau tidak tersedia di booking engine untuk check-in 2026-12-26",
-            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA"
+            "roomsLeft": 1,
+            "unavailableReason": null,
+            "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-26&checkout=2026-12-27&adults=2"
           }
         },
         {
@@ -385,9 +385,9 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 707850,
+            "price": 786500,
             "breakfastIncluded": false,
-            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlan": "Room Only (Discount 0% + pajak & layanan)",
             "ratePlanId": "S",
             "mealPlanCode": null,
             "roomsLeft": null,
@@ -413,38 +413,10 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 816750,
+            "price": 907500,
             "breakfastIncluded": false,
-            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlan": "Room Only (Discount 0% + pajak & layanan)",
             "ratePlanId": "C",
-            "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": null,
-            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
-          },
-          "weekend": {
-            "checkIn": "2026-12-26",
-            "checkOut": "2026-12-27",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
-            "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-26",
-            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
-          }
-        },
-        {
-          "roomName": "One Bedroom Standard",
-          "engineRoomName": "One Bedroom Standard",
-          "weekday": {
-            "checkIn": "2026-12-22",
-            "checkOut": "2026-12-23",
-            "price": 1034550,
-            "breakfastIncluded": false,
-            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
-            "ratePlanId": "1",
             "mealPlanCode": null,
             "roomsLeft": null,
             "unavailableReason": null,
@@ -469,9 +441,9 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 1143450,
+            "price": 1270500,
             "breakfastIncluded": false,
-            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlan": "Room Only (Discount 0% + pajak & layanan)",
             "ratePlanId": "A",
             "mealPlanCode": null,
             "roomsLeft": null,
@@ -497,13 +469,41 @@
           "weekday": {
             "checkIn": "2026-12-22",
             "checkOut": "2026-12-23",
-            "price": 1633500,
+            "price": 1815000,
             "breakfastIncluded": false,
-            "ratePlan": "Room Only (Discount 10% + pajak & layanan)",
+            "ratePlan": "Room Only (Discount 0% + pajak & layanan)",
             "ratePlanId": "B",
             "mealPlanCode": null,
             "roomsLeft": null,
             "unavailableReason": null,
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          },
+          "weekend": {
+            "checkIn": "2026-12-26",
+            "checkOut": "2026-12-27",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-26",
+            "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
+          }
+        },
+        {
+          "roomName": "One Bedroom Standard",
+          "engineRoomName": "One Bedroom Standard",
+          "weekday": {
+            "checkIn": "2026-12-22",
+            "checkOut": "2026-12-23",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
+            "mealPlanCode": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar habis (Fully Book) di booking engine untuk check-in 2026-12-22",
             "sourceUrl": "https://clubbali.co.id/bookengine/index.asp?HWA"
           },
           "weekend": {
