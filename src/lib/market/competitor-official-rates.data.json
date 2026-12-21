@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-21T07:01:06.636Z",
+  "observedAt": "2026-12-21T16:21:18.952Z",
   "checkInWeekday": "2026-12-22",
   "checkInWeekend": "2026-12-26",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-21 13:59 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-21 23:19 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
