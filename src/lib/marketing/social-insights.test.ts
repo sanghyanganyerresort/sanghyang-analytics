@@ -33,7 +33,9 @@ import {
   buildPostEnrichments,
   isValidIsoDay,
   loadSocialPostDetail,
+  loadStoredCommentsForPost,
   saveTikTokStudioExport,
+  SocialPostMediaNotAllowedError,
   TikTokStudioVersionConflictError,
 } from "@/lib/marketing/social-insights-server";
 import { createSocialInsightsHandlers } from "@/app/api/marketing-sosmed/insights/route";
@@ -969,5 +971,242 @@ describe("API Route Handlers Media Sosial baru (insights, post-detail, tiktok-st
     expect(facNode).toBeDefined();
     expect(facNode?.sources.some((s) => (s.url ?? "").includes("tiktok.com"))).toBe(false);
     expect(facNode?.observedAt).toBe("2026-11-15T00:00:00.000Z");
+  });
+
+  it("perbaikan regresi audit f971824: anti-korupsi skala 100x, multi-tabel bertumpuk, tanggal terurut, Net followers, komentar campuran & top-level admin, serta keamanan post-detail", async () => {
+    // 1. Anti-korupsi 100x pada persentase kecil (<1) berdampingan dengan persentase >1 tanpa tanda "%"
+    const mixedScale = parseTikTokStudioSheets([
+      {
+        name: "Territories",
+        rows: [
+          ["Top territories", "Percentage"],
+          ["Indonesia", "92.5"],
+          ["Malaysia", "0.8"],
+          ["Singapore", "0.5"],
+        ],
+      },
+    ]);
+    expect(mixedScale.demographics.cities[0].label).toBe("Indonesia");
+    expect(mixedScale.demographics.cities[0].pct).toBeGreaterThan(95);
+    expect(mixedScale.demographics.cities[1].label).toBe("Malaysia");
+    expect(mixedScale.demographics.cities[1].pct).toBeLessThan(2);
+
+    // 2. Satu sheet bertumpuk multi-tabel (Gender + Usia + Wilayah) semuanya terbaca tanpa membuang tabel bawah
+    const stackedSheet = parseTikTokStudioSheets([
+      {
+        name: "Audience",
+        rows: [
+          ["Gender", "Distribution"],
+          ["Female", "0.60"],
+          ["Male", "0.40"],
+          ["", ""],
+          ["Usia", "Persentase"],
+          ["18-24", "35%"],
+          ["25-34", "65%"],
+          ["", ""],
+          ["Top cities", "Percentage"],
+          ["Jakarta", "55%"],
+          ["Cilegon", "45%"],
+        ],
+      },
+    ]);
+    expect(stackedSheet.demographics.genders.femalePct).toBe(60);
+    expect(stackedSheet.demographics.ages.map((a) => a.label)).toEqual(["18-24", "25-34"]);
+    expect(stackedSheet.demographics.cities.map((c) => c.label)).toEqual(["Jakarta", "Cilegon"]);
+
+    // 3. Tanggal menurun tetap menghasilkan periodLabel terurut kronologis & Net followers tetap terbaca bersama New followers
+    const descCsv = parseTikTokStudioCsv(
+      [
+        "Date,Video views,New followers,Net followers",
+        "2026-12-20,900,15,10",
+        "2026-12-05,600,12,8",
+        "2026-12-01,500,8,5",
+      ].join("\n"),
+    );
+    expect(descCsv.periodLabel).toBe("2026-12-01 s.d. 2026-12-20");
+    expect(descCsv.overview.newFollowers).toBe(35);
+    expect(descCsv.overview.netFollowers).toBe(23);
+
+    // 4. mergeTikTokStudioExport tidak menimpa netFollowers baru dengan newFollowers-unfollows lama
+    const prevExp: TikTokStudioExportData = {
+      kind: "tiktok_studio_export",
+      version: 1,
+      handle: "sanghyangsparesort",
+      outletKey: "resort",
+      uploadedAt: "2026-12-10T00:00:00.000Z",
+      fileName: "old.csv",
+      periodLabel: "2026-12-01 s.d. 2026-12-10",
+      overview: {
+        videoViews: 1000,
+        profileViews: 20,
+        likes: null,
+        comments: null,
+        shares: null,
+        linkClicks: null,
+        newFollowers: 30,
+        unfollows: 8,
+        netFollowers: 22,
+        avgWatchTimeSeconds: null,
+      },
+      demographics: stackedSheet.demographics,
+    };
+    const nextExp: TikTokStudioExportData = {
+      ...prevExp,
+      uploadedAt: "2026-12-20T00:00:00.000Z",
+      fileName: "net-only.csv",
+      overview: { ...prevExp.overview, newFollowers: null, unfollows: null, netFollowers: 45 },
+    };
+    expect(mergeTikTokStudioExport(prevExp, nextExp).overview.netFollowers).toBe(45);
+
+    // 5. Komentar pujian deklaratif tidak false-positive sebagai pertanyaan; pertanyaan non-fasilitas tidak jatuh ke tanya_fasilitas
+    expect(isQuestionComment("Harga terjangkau dan lokasinya strategis banget, suka!")).toBe(false);
+    expect(classifyCommentReason("Harga terjangkau dan lokasinya strategis banget, suka!")).toBe("pujian_minat");
+    expect(isQuestionComment("Tiket masuknya murah, viewnya keren!")).toBe(false);
+    expect(classifyCommentReason("Keren kan?")).not.toBe("tanya_fasilitas");
+
+    // 6. Komentar campuran (Meta + Extension) tidak boleh mengklaim semua pertanyaan sudah dibalas; komentar top-level admin tidak dilabeli repliedByAdmin=true
+    const mixedComments = analyzePostComments([
+      {
+        id: "meta:admin1",
+        source: "meta",
+        text: "Reservasi bisa klik tautan di bio ya kak!",
+        timestamp: "2026-12-18T01:00:00+0000",
+        username: "sunsetgrillsanghyang",
+        replies: [],
+      },
+      {
+        id: "meta:q1",
+        source: "meta",
+        text: "Harga paket berapa kak?",
+        timestamp: "2026-12-18T02:00:00+0000",
+        username: "tamu_a",
+        replies: [
+          {
+            id: "meta:r1",
+            text: "Mulai 200rb ya kak",
+            timestamp: "2026-12-18T03:00:00+0000",
+            username: "sunsetgrillsanghyang",
+          },
+        ],
+      },
+      {
+        id: "db:q2",
+        source: "extension",
+        text: "Lokasi tepatnya dimana min?",
+        timestamp: "2026-12-18T04:00:00+0000",
+        username: null,
+        replies: [],
+      },
+    ]);
+    expect(mixedComments.replyStatusVerified).toBe(false);
+    expect(mixedComments.whyManyComments.join(" ")).not.toContain("Semua 2 pertanyaan audiens sudah ditanggapi");
+    expect(mixedComments.whyManyComments.join(" ")).toContain("ekstensi");
+    const adminRow = mixedComments.comments.find((c) => c.id === "meta:admin1");
+    expect(adminRow?.isAdmin).toBe(true);
+    expect(adminRow?.repliedByAdmin).toBeNull();
+
+    // 7. Demografi parsial tetap mempertahankan `problem` (Zero Fallback)
+    const partialDemo = aggregateInstagramDemographics([
+      {
+        accountId: "1",
+        username: "sunsetgrillsanghyang",
+        timeframe: "last_30_days",
+        followers: {
+          audience: "followers",
+          cities: [{ label: "Cilegon, Banten", count: 500 }],
+          ageGender: [],
+          problem: "Usia & gender tidak bisa dibaca (kode 500)",
+        },
+        reached: { audience: "reached", cities: [], ageGender: [], problem: null },
+        engaged: { audience: "engaged", cities: [], ageGender: [], problem: null },
+      },
+    ]);
+    expect(partialDemo.followers.hasData).toBe(true);
+    expect(partialDemo.followers.problem).toContain("kode 500");
+
+    // 8. Keamanan post-detail: menolak mediaId asing (HTTP 403), mencegah spoofing account sebagai admin, dan tidak membocorkan detail 500
+    await expect(
+      loadSocialPostDetail({
+        postUrl: "https://www.instagram.com/p/Abc12345678/",
+        platform: "instagram",
+        mediaId: "99999999999999",
+        verifyMediaId: async () => false,
+      }),
+    ).rejects.toBeInstanceOf(SocialPostMediaNotAllowedError);
+
+    const deniedHandlers = createPostDetailHandlers(
+      async () => null,
+      async () => {
+        throw new SocialPostMediaNotAllowedError();
+      },
+    );
+    const res403 = await deniedHandlers.GET(
+      new NextRequest(
+        "http://localhost:3001/api/marketing-sosmed/post-detail?platform=instagram&postUrl=https://www.instagram.com/p/Abc12345678/&mediaId=99999999999999",
+      ),
+    );
+    expect(res403.status).toBe(403);
+
+    const crashHandlers = createPostDetailHandlers(
+      async () => null,
+      async () => {
+        throw new Error("postgresql://secret-host-leak");
+      },
+    );
+    const res500 = await crashHandlers.GET(
+      new NextRequest(
+        "http://localhost:3001/api/marketing-sosmed/post-detail?platform=instagram&postUrl=https://www.instagram.com/p/Abc12345678/",
+      ),
+    );
+    expect(res500.status).toBe(500);
+    const body500 = (await res500.json()) as Record<string, unknown>;
+    expect(body500.detail).toBeUndefined();
+    expect(JSON.stringify(body500)).not.toContain("secret-host-leak");
+
+    // 9. loadStoredCommentsForPost menyaring OWN_PLACE_IDS dan menolak shortcode 1 karakter
+    const globalSlot = globalThis as unknown as { db?: unknown };
+    const prevDb = globalSlot.db;
+    const findManySpy = vi.fn(async () => []);
+    globalSlot.db = { competitorReview: { findMany: findManySpy } };
+    try {
+      await loadStoredCommentsForPost("https://www.instagram.com/p/a/", "instagram");
+      const queryArg = (findManySpy.mock.calls[0] as unknown as [{ where: Record<string, unknown> }])[0];
+      expect(queryArg.where.competitor).toBeDefined();
+      expect(queryArg.where.OR).toBeUndefined();
+      expect(queryArg.where.sourceUrl).toBe("https://www.instagram.com/p/a/");
+    } finally {
+      if (prevDb === undefined) delete globalSlot.db;
+      else globalSlot.db = prevDb;
+    }
+
+    // 10. ExcelJS sel berformat persentase (`numFmt: "0%"` nilai 1 -> 100%, `0.008` -> 0.8%) tidak terkorupsi 100x
+    const wbPct = new ExcelJS.Workbook();
+    const shPct = wbPct.addWorksheet("Territories");
+    shPct.addRow(["Top territories", "Percentage"]);
+    const r1 = shPct.addRow(["Indonesia", 0.992]);
+    r1.getCell(2).numFmt = "0.0%";
+    const r2 = shPct.addRow(["Malaysia", 0.008]);
+    r2.getCell(2).numFmt = "0.0%";
+    const pctBuf = await wbPct.xlsx.writeBuffer();
+    const pctFd = new FormData();
+    pctFd.set("handle", "sanghyangsparesort");
+    pctFd.set(
+      "file",
+      new File([pctBuf], "pct.xlsx", {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+    );
+    const pctHandlers = createTikTokStudioHandlers({
+      checkMutationAccess: async () => null,
+      saveExport: async (d) => d,
+      invalidateCaches: () => {},
+    });
+    const pctRes = await pctHandlers.POST(
+      new NextRequest("http://localhost:3001/api/marketing-sosmed/tiktok-studio", { method: "POST", body: pctFd }),
+    );
+    expect(pctRes.status).toBe(200);
+    const pctJson = (await pctRes.json()) as { data: TikTokStudioExportData };
+    expect(pctJson.data.demographics.cities[0]).toMatchObject({ label: "Indonesia", pct: 99.2 });
+    expect(pctJson.data.demographics.cities[1]).toMatchObject({ label: "Malaysia", pct: 0.8 });
   });
 });

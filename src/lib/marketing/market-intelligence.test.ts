@@ -2008,6 +2008,11 @@ describe("Media Sosial: periode, label sumber, dan catatan sambungan Meta", () =
     expect(metaAccountNotes({ outlet: "all", accounts: igAccounts, meta: status, posts: feed }).map((n) => n.handle)).toEqual(
       igAccounts.map((a) => a.username),
     );
+    // D'Bar berbagi akun Instagram @dragonbeachclub bersama Dragon Beach Club (tanpa split-brain).
+    expect(metaAccountNotes({ outlet: "dbar", accounts: igAccounts, meta: status, posts: feed }).map((n) => n.handle)).toEqual([
+      "dragonbeachclub",
+      "sanghyangresort",
+    ]);
   });
 
   it("metaAccountNotes dan metaPullProblem jujur saat kunci Meta belum dipasang atau Meta tidak bisa dibaca", () => {

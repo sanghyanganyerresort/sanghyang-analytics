@@ -142,11 +142,14 @@ interface GraphPageResponse<T> {
 
 type GraphPageResult<T> = { data: T[]; nextCursor: string | null } | { problem: string; status?: number; code?: number };
 
+const META_FETCH_TIMEOUT_MS = 15_000;
+
 /** One Graph API read (implicit GET). A failure becomes a plain Indonesian reason; the key is never in it. */
 async function graphPage<T>(path: string, token: string, revalidate: number): Promise<GraphPageResult<T>> {
   try {
     const res = await fetch(`${META_BASE_URL}/${path}`, {
       headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(META_FETCH_TIMEOUT_MS),
       ...(revalidate > 0 ? { next: { revalidate } } : { cache: "no-store" as const }),
     });
     if (!res.ok) {
@@ -484,14 +487,18 @@ export async function loadInstagramAccountInsights(
       totalInteractions = addNullable(totalInteractions, extractTotalValue(byName.get("total_interactions")));
     }
 
-    if (!("problem" in linksRes)) {
+    if ("problem" in linksRes) {
+      problems.push(`Rincian tombol kontak @${account.username} ${linksRes.problem}`);
+    } else {
       const bd = extractBreakdownMap(linksRes.data[0]);
       for (const [k, v] of Object.entries(bd)) {
         contactButtonBreakdown[k] = (contactButtonBreakdown[k] ?? 0) + v;
       }
     }
 
-    if (!("problem" in followsRes)) {
+    if ("problem" in followsRes) {
+      problems.push(`Metrik ikuti/batal ikuti @${account.username} ${followsRes.problem}`);
+    } else {
       const bd = extractBreakdownMap(followsRes.data[0]);
       const hasAnyFollowBucket = "FOLLOWER" in bd || "NON_FOLLOWER" in bd;
       if (hasAnyFollowBucket) {
@@ -718,9 +725,12 @@ export async function loadInstagramMediaInsights(
     out.totalInteractions = extractLifetimeMetricValue(byName.get("total_interactions"));
   }
 
+  const subProblems: string[] = [];
   if (isReel) {
     const watchRes = extraRes as GraphPageResult<MetaInsightMetricRow>;
-    if (!("problem" in watchRes)) {
+    if ("problem" in watchRes) {
+      subProblems.push(`Lama tonton Reels ${watchRes.problem}`);
+    } else {
       const byName = new Map(watchRes.data.map((m) => [m.name, m]));
       const avgMs = extractLifetimeMetricValue(byName.get("ig_reels_avg_watch_time"));
       const totalMs = extractLifetimeMetricValue(byName.get("ig_reels_video_view_total_time"));
@@ -729,12 +739,16 @@ export async function loadInstagramMediaInsights(
     }
   } else {
     const [visitsRes, actRes] = extraRes as [GraphPageResult<MetaInsightMetricRow>, GraphPageResult<MetaInsightMetricRow>];
-    if (!("problem" in visitsRes)) {
+    if ("problem" in visitsRes) {
+      subProblems.push(`Kunjungan profil/ikuti ${visitsRes.problem}`);
+    } else {
       const byName = new Map(visitsRes.data.map((m) => [m.name, m]));
       out.profileVisits = extractLifetimeMetricValue(byName.get("profile_visits"));
       out.follows = extractLifetimeMetricValue(byName.get("follows"));
     }
-    if (!("problem" in actRes)) {
+    if ("problem" in actRes) {
+      subProblems.push(`Aktivitas profil ${actRes.problem}`);
+    } else {
       const row = actRes.data[0];
       const breakdown = extractBreakdownMap(row);
       out.profileActivityBreakdown = breakdown;
@@ -749,6 +763,11 @@ export async function loadInstagramMediaInsights(
         if (totalAct === 0) out.bioLinkClicks = 0;
       }
     }
+  }
+
+  if (subProblems.length > 0) {
+    const combined = [...new Set([out.problem, ...subProblems].filter((p): p is string => Boolean(p)))];
+    out.problem = combined.join("; ");
   }
 
   return out;

@@ -16,12 +16,20 @@ from src.scraper import (
 
 
 def test_is_safe_url_ssrf_protection():
-    # Dangerous URLs must be rejected
+    # Dangerous URLs must be rejected (including IPv6, IPv4-mapped IPv6, and embedded credentials)
     assert not is_safe_url("http://localhost:3000/secret")
     assert not is_safe_url("http://127.0.0.1:8080")
+    assert not is_safe_url("http://0.0.0.0:8000")
+    assert not is_safe_url("http://[::1]:8000")
+    assert not is_safe_url("http://[::ffff:127.0.0.1]/admin")
+    assert not is_safe_url("http://[::ffff:169.254.169.254]/latest/meta-data")
+    assert not is_safe_url("http://[::ffff:10.0.0.1]/internal")
+    assert not is_safe_url("http://[fc00::1]/private")
+    assert not is_safe_url("http://[fe80::1]/link-local")
     assert not is_safe_url("http://169.254.169.254/latest/meta-data")
     assert not is_safe_url("http://10.0.0.1/internal")
     assert not is_safe_url("http://192.168.1.1/router")
+    assert not is_safe_url("https://user:pass@banten.antaranews.com/berita/1")
     assert not is_safe_url("file:///etc/passwd")
     assert not is_safe_url("ftp://example.com/file")
     assert not is_safe_url("")
@@ -29,6 +37,56 @@ def test_is_safe_url_ssrf_protection():
     # Public valid URLs must be allowed
     assert is_safe_url("https://banten.antaranews.com/berita/12345")
     assert is_safe_url("https://radarbanten.co.id/wisata-anyer")
+
+
+def test_is_safe_url_rejects_mixed_public_and_private_dns(monkeypatch):
+    import socket
+
+    # If a domain resolves to both a public IP and an IPv4-mapped loopback, it must be rejected.
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:127.0.0.1", 0, 0, 0)),
+        ],
+    )
+    assert not is_safe_url("https://rebind.example.com/article")
+
+
+def test_fallback_http_blocks_ssrf_redirect(monkeypatch):
+    import asyncio
+
+    import httpx
+    import pytest
+
+    from src.scraper import _crawl_fallback_http
+
+    class FakeResponse:
+        status_code = 302
+        headers = {"location": "http://169.254.169.254/latest/meta-data/"}
+        content = b""
+        text = ""
+
+        def raise_for_status(self):
+            return None
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, _url):
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    with pytest.raises(ValueError, match="SSRF blocked"):
+        asyncio.run(_crawl_fallback_http("https://banten.antaranews.com/redirect"))
 
 
 def test_clean_html():

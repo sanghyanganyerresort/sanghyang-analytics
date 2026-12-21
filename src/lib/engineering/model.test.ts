@@ -324,7 +324,7 @@ describe("perbaikan logical fallacy Engineering (5 Des 2026)", () => {
 
 describe("Engineering di dalam Daily Inventory (pemilik, 7 Des 2026)", () => {
   it("daftar WO/RAB dibuka dari tab Engineering Daily Inventory", () => {
-    expect(ENGINEERING_JOBS_HREF).toBe("/data-sheets?tab=eng");
+    expect(ENGINEERING_JOBS_HREF).toBe("/data-sheets?tab=eng&view=jobs");
   });
 
   it("mengenali nomor WO/RAB pada catatan pemakaian stok", () => {
@@ -337,15 +337,17 @@ describe("Engineering di dalam Daily Inventory (pemilik, 7 Des 2026)", () => {
 
 describe("format Work Order baru dan keterangan Other (pemilik, 7 Des 2026)", () => {
   it("departmentLabel menampilkan keterangan saat Other dan mengabaikan keterangan pada departemen lain", () => {
-    expect(departmentLabel("OTHER", "Accounting")).toBe("Other — Accounting");
-    expect(departmentLabel("OTHER", "   ")).toBe("Other");
-    expect(departmentLabel("OTHER", null)).toBe("Other");
+    expect(departmentLabel("OTHER", "Accounting")).toBe("Lainnya — Accounting");
+    expect(departmentLabel("OTHER", "   ")).toBe("Lainnya");
+    expect(departmentLabel("OTHER", null)).toBe("Lainnya");
     expect(departmentLabel("ROOM", "Accounting")).toBe("Room");
   });
 
-  it("defaultBappManagerTitle membuang awalan Other — agar jabatan BAPP tidak menjadi Other — Accounting Manager", () => {
+  it("defaultBappManagerTitle membuang awalan Lainnya/Other — agar jabatan BAPP rapi", () => {
     expect(defaultBappManagerTitle(departmentLabel("OTHER", "Accounting"))).toBe("Accounting Manager");
+    expect(defaultBappManagerTitle("Other — Accounting")).toBe("Accounting Manager");
     expect(defaultBappManagerTitle(departmentLabel("OTHER", null))).toBe("Manager");
+    expect(defaultBappManagerTitle("Other")).toBe("Manager");
     expect(defaultBappManagerTitle(departmentLabel("SPA"))).toBe("SPA Manager");
     expect(defaultBappManagerTitle("-")).toBe("Manager");
     expect(defaultBappManagerTitle(null)).toBe("Manager");

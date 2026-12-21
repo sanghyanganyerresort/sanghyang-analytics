@@ -72,6 +72,7 @@ export async function GET(req: Request) {
         "Content-Disposition": pdfContentDisposition(fileName),
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
       },
     });
   } catch (error) {

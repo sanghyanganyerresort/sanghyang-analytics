@@ -3,7 +3,7 @@ services:
     build:
       context: ./crawler
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     shm_size: "1gb"
     restart: unless-stopped
     environment:

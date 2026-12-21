@@ -822,7 +822,8 @@ test("aplikasi tunggal Sanghyang Analytics bebas fitur PPTX dan menampung unduha
   assert.doesNotMatch(insightViewSrc, /pptx/i, "insight-pasar-view.tsx bebas PPTX");
   assert.doesNotMatch(marketRailSrc, /pptx/i, "sn-market-rail.tsx bebas PPTX");
   assert.match(insightViewSrc, /\/api\/market-intelligence\/export-pdf/, "InsightPasarView memanggil endpoint unduh PDF");
-  assert.match(insightViewSrc, /onDownloadPdf=/, "InsightPasarView meneruskan handler unduh PDF ke SnMarketRail");
+  assert.match(insightViewSrc, /handleDownloadPdf/, "InsightPasarView menyediakan handler unduh PDF langsung di bilah aksi 1 kolom");
+  assert.match(insightViewSrc, /Unduh PDF/, "tombol Unduh PDF tersedia di InsightPasarView");
   assert.match(marketRailSrc, /Unduh PDF/, "tombol Unduh PDF tersedia di SnMarketRail");
 });
 

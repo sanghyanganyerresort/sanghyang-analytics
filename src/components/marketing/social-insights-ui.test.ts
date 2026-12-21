@@ -727,7 +727,7 @@ describe("UI Panel Rincian Postingan & Komentar Asli (SocialPostDetailModal) & I
       "Data Instagram resmi diambil langsung dari akun Meta yang tersambung beserta seluruh riwayat postingannya; tayangan TikTok dan akun IG lain dilengkapi lewat Ekstensi Chrome.",
     );
     expect(fullText).not.toMatch(/Meta Graph API|paginasinya|API publik/i);
-    expect(fullText).toContain("seluruh riwayat postingan dibaca via paginasi");
+    expect(fullText).toContain("seluruh riwayat postingan dibaca penuh");
 
     // Paginasi sisi klien Bagian 3: ketika ada 30 postingan, hanya 24 kartu awal dirender dengan tombol tampilkan berikutnya
     resetHooks();
@@ -763,5 +763,148 @@ describe("UI Panel Rincian Postingan & Komentar Asli (SocialPostDetailModal) & I
     const pagedText = collectText(expandTree(pagedTree)).replace(/\s+/g, " ");
     expect(pagedText).toContain("Tampilkan 6 postingan berikutnya (tersisa 6)");
     expect(pagedText).toContain("Tampilkan semua (30)");
+  });
+
+  it("SocialAudienceFunnel menampilkan netFollowers TikTok Studio, mencegah campur periode berbeda, dan modal menampilkan metrik profil video FEED serta badge Komentar Admin", async () => {
+    // 1. TikTok Studio yang hanya menyediakan netFollowers (tanpa newFollowers/unfollows) tetap menampilkan Bersih +35
+    resetHooks();
+    const netOnlyInsights: SocialInsightsApiResponse = {
+      ...SAMPLE_INSIGHTS,
+      tiktok: {
+        studioExports: [
+          {
+            ...SAMPLE_INSIGHTS.tiktok.studioExports[0],
+            periodLabel: "2026-12-01 s.d. 2026-12-20",
+            overview: {
+              ...SAMPLE_INSIGHTS.tiktok.studioExports[0].overview,
+              newFollowers: null,
+              unfollows: null,
+              netFollowers: 35,
+            },
+          },
+        ],
+      },
+    };
+    const netTree = renderWithHooks(SocialAudienceFunnel, {
+      insights: netOnlyInsights,
+      loading: false,
+      activeOutlet: "sunset-grill" as const,
+      platformFilter: "tiktok" as const,
+      onPlatformFilterChange: vi.fn(),
+      tiktokSyncedViews: 15000,
+      instagramSyncedViews: 73069,
+      rangeLabel: "1–20 Des 2026",
+    });
+    expect(collectText(netTree).replace(/\s+/g, " ")).toContain("Bersih +35");
+
+    // 2. Ekspor TikTok Studio periode November TIDAK dicampur ke total gabungan IG periode Desember
+    resetHooks();
+    const novInsights: SocialInsightsApiResponse = {
+      ...SAMPLE_INSIGHTS,
+      tiktok: {
+        studioExports: [
+          {
+            ...SAMPLE_INSIGHTS.tiktok.studioExports[0],
+            periodLabel: "2026-11-01 s.d. 2026-11-30",
+            overview: {
+              ...SAMPLE_INSIGHTS.tiktok.studioExports[0].overview,
+              videoViews: 99999,
+              profileViews: 888,
+            },
+          },
+        ],
+      },
+    };
+    const mismatchTree = renderWithHooks(SocialAudienceFunnel, {
+      insights: novInsights,
+      loading: false,
+      activeOutlet: "sunset-grill" as const,
+      platformFilter: "all" as const,
+      onPlatformFilterChange: vi.fn(),
+      tiktokSyncedViews: 1000,
+      instagramSyncedViews: 73069,
+      rangeLabel: "1–20 Des 2026",
+    });
+    const mismatchText = collectText(mismatchTree).replace(/\s+/g, " ");
+    expect(mismatchText).toContain("74.069"); // 73.069 IG + 1.000 synced TikTok, BUKAN +99.999 November
+    expect(mismatchText).toContain("di luar periode");
+
+    // 3. Video FEED (postType="reels", mediaProductType="FEED") menampilkan metrik profil + komentar top-level admin berlabel Komentar Admin
+    resetHooks();
+    const origFetch = globalThis.fetch;
+    try {
+      const feedVideoDetail: PostDetailApiResponse = {
+        success: true,
+        postUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/FeedVid001/",
+        platform: "instagram",
+        mediaId: "18117995798153799",
+        metrics: {
+          views: 5000,
+          reach: 4000,
+          likes: 70,
+          comments: 1,
+          saved: 20,
+          shares: 10,
+          profileVisits: 123,
+          bioLinkClicks: 7,
+          follows: 9,
+          avgWatchTimeSeconds: null,
+          profileActivityBreakdown: {},
+        },
+        insightsProblem: null,
+        commentsProblem: null,
+        commentAnalysis: analyzePostComments([
+          {
+            id: "meta:admin-top",
+            source: "meta",
+            text: "Booking via WA 0811-9011-600 ya kak!",
+            timestamp: "2026-12-18T05:00:00+0000",
+            username: "sunsetgrillsanghyang",
+            replies: [],
+          },
+        ]),
+      };
+      globalThis.fetch = vi.fn(async () =>
+        new Response(JSON.stringify(feedVideoDetail), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ) as unknown as typeof fetch;
+
+      const feedVideoPost: SnSocialPost = {
+        id: "meta:18117995798153799",
+        outletKey: "sunset-grill",
+        platform: "instagram",
+        postType: "reels",
+        mediaProductType: "FEED",
+        postedAt: "2026-12-18",
+        postUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/FeedVid001/",
+        account: "sunsetgrillsanghyang",
+        metaMediaId: "18117995798153799",
+        caption: "Video feed promo Sunset Grill",
+        metrics: { views: 5000, likes: 70, comments: 1, shares: 10, inquiriesWa: null },
+        sources: ["meta"],
+        audit: evaluateSocialPromoPost({
+          outletKey: "sunset-grill",
+          platform: "instagram",
+          postType: "reels",
+          postedAt: "2026-12-18",
+          postUrl: "https://www.instagram.com/sunsetgrillsanghyang/p/FeedVid001/",
+          caption: "Video feed promo Sunset Grill",
+          metrics: { views: 5000, likes: 70, comments: 1, shares: 10, inquiriesWa: null },
+        }),
+      };
+
+      renderWithHooks(SocialPostDetailModal, { post: feedVideoPost, onClose: vi.fn() });
+      await flushEffects();
+      const modalTree = renderWithHooks(SocialPostDetailModal, { post: feedVideoPost, onClose: vi.fn() });
+      const modalText = collectText(modalTree).replace(/\s+/g, " ");
+      expect(modalText).toContain("Kunjungi Profil");
+      expect(modalText).toContain("123");
+      expect(modalText).toContain("Komentar Admin");
+      expect(modalText).not.toContain("Sudah dibalas admin");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

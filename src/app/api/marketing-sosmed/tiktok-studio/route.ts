@@ -39,17 +39,21 @@ export interface TikTokStudioHandlerDeps {
   invalidateCaches?: () => void;
 }
 
-function unwrapTikTokExcelCell(v: unknown): unknown {
+function unwrapTikTokExcelCell(v: unknown, numFmt?: string): unknown {
   if (v === null || v === undefined) return v;
   if (v instanceof Date) return v;
   if (typeof v === "object") {
-    if ("result" in (v as object)) return unwrapTikTokExcelCell((v as { result: unknown }).result);
+    if ("result" in (v as object)) return unwrapTikTokExcelCell((v as { result: unknown }).result, numFmt);
     if ("richText" in (v as object) && Array.isArray((v as { richText: unknown }).richText)) {
       return ((v as { richText: Array<{ text?: string }> }).richText).map((part) => part.text ?? "").join("");
     }
     if ("text" in (v as object) && typeof (v as { text: unknown }).text === "string") {
       return (v as { text: string }).text;
     }
+  }
+  // Pertahankan format persentase Excel (mis. 0.008 dengan numFmt "0.0%" -> "0.8%", 1 dengan "0%" -> "100%")
+  if (typeof v === "number" && Number.isFinite(v) && typeof numFmt === "string" && numFmt.includes("%")) {
+    return `${Math.round(v * 10000) / 100}%`;
   }
   return v;
 }
@@ -128,7 +132,7 @@ export function createTikTokStudioHandlers(deps: TikTokStudioHandlerDeps = {}) {
           sheet.eachRow({ includeEmpty: true }, (row) => {
             const values: unknown[] = [];
             row.eachCell({ includeEmpty: true }, (cell, col) => {
-              values[col - 1] = unwrapTikTokExcelCell(cell.value as unknown);
+              values[col - 1] = unwrapTikTokExcelCell(cell.value as unknown, cell.numFmt);
             });
             rows.push(values);
           });

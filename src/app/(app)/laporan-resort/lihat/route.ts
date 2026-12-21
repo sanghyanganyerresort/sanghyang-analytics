@@ -10,6 +10,8 @@ const HEADERS = {
   // Shown in an iframe of the Sanghyang Analytics Laporan Resort page: only this app itself may frame it.
   "content-security-policy": "frame-ancestors 'self'; form-action 'self'",
   "x-frame-options": "SAMEORIGIN",
+  "x-content-type-options": "nosniff",
+  "x-robots-tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
 };
 
 /** Laporan Resort, print-ready: ?mode=bulan|minggu|hari|bebas and the same dates as the Google Ads report. */

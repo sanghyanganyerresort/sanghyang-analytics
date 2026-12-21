@@ -25,6 +25,7 @@ export async function GET() {
   try {
     const response = await fetch(SOURCE_URL, {
       headers: { "User-Agent": "Sanghyang Analytics/1.0" },
+      signal: AbortSignal.timeout(10_000),
       next: { revalidate: 900 },
     });
     if (!response.ok) throw new Error(`Google Trends RSS returned ${response.status}`);

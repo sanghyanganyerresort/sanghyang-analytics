@@ -11,13 +11,15 @@ const READINESS_TIMEOUT_MS = 2000;
  * Readiness probe — memeriksa konektivitas Supabase, PostgreSQL/Prisma (`SELECT 1`),
  * dan status konfigurasi AI (tanpa menyebut nama model) dalam batas waktu ketat 2,0 detik.
  */
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+
 export async function GET() {
   const gemini = { configured: Boolean(process.env.GEMINI_API_KEY?.trim()) };
 
   if (!isSupabaseConfigured()) {
     return NextResponse.json(
       { status: "unconfigured", supabase: "unconfigured", database: "unchecked", gemini },
-      { status: 503 },
+      { status: 503, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -55,7 +57,7 @@ export async function GET() {
           database: prismaOk ? "connected" : "disconnected",
           gemini,
         },
-        { status: 503 },
+        { status: 503, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -66,7 +68,7 @@ export async function GET() {
         database: "connected",
         gemini,
       },
-      { status: 200 },
+      { status: 200, headers: NO_STORE_HEADERS },
     );
   } catch (err) {
     const timedOut = err instanceof Error && err.message === "Readiness timeout";
@@ -76,7 +78,7 @@ export async function GET() {
         ...(timedOut ? { error: "timeout" } : {}),
         gemini,
       },
-      { status: 503 },
+      { status: 503, headers: NO_STORE_HEADERS },
     );
   } finally {
     if (timer) clearTimeout(timer);

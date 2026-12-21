@@ -15,6 +15,9 @@
     "src/app/api/market-intelligence/export-pdf/route.ts": { "maxDuration": 60, "memory": 1769 },
     "src/app/api/market-intelligence/summary/route.ts": { "maxDuration": 60 },
     "src/app/api/market-intelligence/generate-content/route.ts": { "maxDuration": 60 },
+    "src/app/api/marketing-sosmed/route.ts": { "maxDuration": 60 },
+    "src/app/api/marketing-sosmed/insights/route.ts": { "maxDuration": 60 },
+    "src/app/api/marketing-sosmed/post-detail/route.ts": { "maxDuration": 60 },
     "src/app/api/ingest/vhp-cloud/route.ts": { "maxDuration": 60 }
   }
 }

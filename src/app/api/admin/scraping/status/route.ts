@@ -44,9 +44,8 @@ export function createScrapingStatusGet(checkAccess?: MarketingApiAccessGuard) {
       return NextResponse.json(
         {
           error: "Gagal mengambil status perayapan aktual.",
-          detail: (error as Error).message,
         },
-        { status: 500 },
+        { status: 500, headers: { "Cache-Control": "no-store, max-age=0" } },
       );
     }
   };

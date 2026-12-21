@@ -59,3 +59,29 @@ def test_crawl_batch_validation_rejected():
     res2 = client.post("/crawl/batch", json={"urls": ["https://good.com", "http://localhost:8000"]})
     assert res2.status_code == 400
     assert "unsafe/invalid" in res2.json()["detail"]
+
+
+def test_cors_blocks_untrusted_origin_and_disables_credentials():
+    res = client.options(
+        "/crawl",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert res.headers.get("access-control-allow-origin") is None
+    assert res.headers.get("access-control-allow-credentials") is None
+
+
+def test_require_api_token_enforced_when_configured(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "api_token", "secret-crawler-token")
+    res_missing = client.post("/crawl", json={"url": "https://banten.antaranews.com/berita/123"})
+    assert res_missing.status_code == 401
+    res_wrong = client.post(
+        "/crawl",
+        json={"url": "https://banten.antaranews.com/berita/123"},
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert res_wrong.status_code == 401

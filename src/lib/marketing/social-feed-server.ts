@@ -233,46 +233,65 @@ export async function loadCachedSosmedPosts(): Promise<SocialFeedPost[]> {
   return chunks.flat();
 }
 
+class UncacheableMetaFeedError extends Error {
+  readonly feed: MetaFeed;
+  constructor(feed: MetaFeed) {
+    super("Transient Meta feed failure; skip Data Cache");
+    this.feed = feed;
+  }
+}
+
 /**
  * Seluruh postingan & akun Meta hasil paginasi penuh, di-chunk per 400 postingan agar selalu aman di bawah batas
  * 2 MB Next.js Data Cache dan dibagikan bersama antara `/api/marketing-sosmed` dan `/api/marketing-sosmed/insights`.
+ * Galat transien Meta (ketika kunci terpasang tetapi respons gagal/terpotong) tidak di-cache 5 menit.
  */
 export async function loadCachedMetaFeed(): Promise<MetaFeed> {
   let localPromise: Promise<MetaFeed> | null = null;
   const getFresh = () => (localPromise ??= singleflightMetaFeed());
 
-  const header = await withCache(
-    async () => {
-      const full = await getFresh();
-      return {
-        accounts: full.accounts ?? [],
-        status: full.status,
-        chunkCount: Math.ceil(full.posts.length / SOSMED_CHUNK_SIZE),
-      };
-    },
-    ["mi-marketing-sosmed-meta-feed-header", SOSMED_CACHE_VERSION],
-    { tags: [CACHE_TAGS.marketingSosmed], revalidate: CACHE_TTL.marketingSosmed },
-  );
+  try {
+    const header = await withCache(
+      async () => {
+        const full = await getFresh();
+        if (full.status.keyInstalled && full.status.problem && (full.posts.length === 0 || full.status.truncated)) {
+          throw new UncacheableMetaFeedError(full);
+        }
+        return {
+          accounts: full.accounts ?? [],
+          status: full.status,
+          chunkCount: Math.ceil(full.posts.length / SOSMED_CHUNK_SIZE),
+        };
+      },
+      ["mi-marketing-sosmed-meta-feed-header", SOSMED_CACHE_VERSION],
+      { tags: [CACHE_TAGS.marketingSosmed], revalidate: CACHE_TTL.marketingSosmed },
+    );
 
-  if (header.chunkCount === 0) {
-    return { accounts: header.accounts, posts: [], status: header.status };
-  }
+    if (header.chunkCount === 0) {
+      return { accounts: header.accounts, posts: [], status: header.status };
+    }
 
-  const chunks = await Promise.all(
-    Array.from({ length: header.chunkCount }, (_, idx) =>
-      withCache(
-        async () => (await getFresh()).posts.slice(idx * SOSMED_CHUNK_SIZE, (idx + 1) * SOSMED_CHUNK_SIZE),
-        ["mi-marketing-sosmed-meta-feed-chunk", SOSMED_CACHE_VERSION, String(idx)],
-        { tags: [CACHE_TAGS.marketingSosmed], revalidate: CACHE_TTL.marketingSosmed },
+    const chunks = await Promise.all(
+      Array.from({ length: header.chunkCount }, (_, idx) =>
+        withCache(
+          async () => (await getFresh()).posts.slice(idx * SOSMED_CHUNK_SIZE, (idx + 1) * SOSMED_CHUNK_SIZE),
+          ["mi-marketing-sosmed-meta-feed-chunk", SOSMED_CACHE_VERSION, String(idx)],
+          { tags: [CACHE_TAGS.marketingSosmed], revalidate: CACHE_TTL.marketingSosmed },
+        ),
       ),
-    ),
-  );
+    );
 
-  return {
-    accounts: header.accounts,
-    posts: chunks.flat(),
-    status: header.status,
-  };
+    return {
+      accounts: header.accounts,
+      posts: chunks.flat(),
+      status: header.status,
+    };
+  } catch (err) {
+    if (err instanceof UncacheableMetaFeedError) {
+      return err.feed;
+    }
+    throw err;
+  }
 }
 
 /** Gabungan postingan tersimpan + paginasi Meta yang identik persis untuk endpoint daftar maupun analitik. */

@@ -67,6 +67,8 @@ export const HTML_HEADERS = {
   // Shown in an iframe of the Sanghyang Analytics Marketing page: only this app itself may frame it.
   "content-security-policy": "frame-ancestors 'self'; form-action 'self'",
   "x-frame-options": "SAMEORIGIN",
+  "x-content-type-options": "nosniff",
+  "x-robots-tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
 };
 
 export async function sanghyangPage(refresh: boolean): Promise<string> {

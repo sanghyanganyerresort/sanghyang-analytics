@@ -1,16 +1,21 @@
 import type { NextConfig } from "next";
 
 // Hanya aplikasi ini yang boleh membingkai halamannya (Marketing dan Laporan Resort memakai iframe), peramban tidak
-// menebak jenis konten, dan situs lain tidak tahu dari halaman mana tautan dibuka. Diporting dari VRP (commit 4063646)
-// saat audit 26 Nov 2026.
+// menebak jenis konten, situs lain tidak tahu dari halaman mana tautan dibuka, dan seluruh mesin pencari dilarang
+// mengindeks domain internal analytics.sanghyang.com.
 const SECURITY_HEADERS = [
   { key: "X-Frame-Options", value: "SAMEORIGIN" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive, nosnippet, noimageindex" },
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+  { key: "X-DNS-Prefetch-Control", value: "off" },
+  { key: "X-Permitted-Cross-Domain-Policies", value: "none" },
 ];
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   headers: async () => [{ source: "/:path*", headers: SECURITY_HEADERS }],
   experimental: {
     serverActions: {

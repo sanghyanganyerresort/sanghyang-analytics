@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
-import { loadSocialPostDetail } from "@/lib/marketing/social-insights-server";
+import { loadSocialPostDetail, SocialPostMediaNotAllowedError } from "@/lib/marketing/social-insights-server";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function isAllowedSocialPermalink(raw: string, platform: "instagram" | "tiktok"): boolean {
   try {
@@ -75,14 +76,19 @@ export function createPostDetailHandlers(
           headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard },
         });
       } catch (error) {
+        if (error instanceof SocialPostMediaNotAllowedError) {
+          return NextResponse.json(
+            { success: false, error: error.message },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          );
+        }
         console.error("[api/marketing-sosmed/post-detail] Galat GET:", error);
         return NextResponse.json(
           {
             success: false,
             error: "Gagal memuat rincian postingan dan komentar.",
-            detail: error instanceof Error ? error.message : String(error),
           },
-          { status: 500 },
+          { status: 500, headers: { "Cache-Control": "no-store" } },
         );
       }
     },

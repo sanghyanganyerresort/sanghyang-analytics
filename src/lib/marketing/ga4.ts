@@ -255,8 +255,8 @@ type SocialChannelKey = "instagram" | "linktree" | "tiktok" | "paidSocial";
 export function classifyGa4SocialSource(sourceMedium: string): SocialChannelKey | null {
   const s = sourceMedium.trim().toLowerCase();
   if (!s) return null;
-  if (/^(?:ig|instagram(?:\.com)?)\s*\/\s*(?:paid(?:[-_]?social)?|cpc|cpm|ads|paidsocial)$/.test(s)) return "paidSocial";
-  if (/^tiktok(?:\.com)?\s*\/\s*(?:paid(?:[-_]?social)?|cpc|cpm|ads|paidsocial)$/.test(s)) return "paidSocial";
+  if (/^(?:ig|instagram(?:\.com)?)\s*\/\s*(?:paid(?:[\s_-]?social)?|cpc|cpm|ads|paidsocial)$/.test(s)) return "paidSocial";
+  if (/^tiktok(?:\.com)?\s*\/\s*(?:paid(?:[\s_-]?social)?|cpc|cpm|ads|paidsocial)$/.test(s)) return "paidSocial";
   if (/^linktr\.ee\s*\//.test(s) || /^linktree\s*\//.test(s)) return "linktree";
   if (/^(?:ig|instagram|(?:l\.|m\.|lm\.|www\.)?instagram\.com)\s*\/\s*(?:social|organic|referral|bio|\(not set\)|\(none\))$/.test(s)) {
     return "instagram";
@@ -385,6 +385,7 @@ export async function ga4SocialJourney(
     report({
       dimensions: [{ name: "sessionSourceMedium" }],
       metrics: [{ name: "sessions" }, { name: "engagedSessions" }, { name: "averageSessionDuration" }],
+      orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
       limit: 500,
     }),
     report({
@@ -393,6 +394,7 @@ export async function ga4SocialJourney(
       dimensionFilter: {
         filter: { fieldName: "eventName", inListFilter: { values: ["whatsapp_click", "phone_click", "begin_checkout"] } },
       },
+      orderBys: [{ metric: { metricName: "eventCount" }, desc: true }],
       limit: 500,
     }),
   ]);

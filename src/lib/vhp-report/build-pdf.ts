@@ -252,6 +252,7 @@ export async function renderMarkedVhpPdf(input: MarkedVhpReportInput): Promise<R
 
     // Pass 1: Render Body A4 Landscape + /Outlines untuk pemetaan halaman eksak
     const bodyPage = await browser.newPage();
+    await bodyPage.setJavaScriptEnabled(false);
     await bodyPage.setRequestInterception(true);
     bodyPage.on("request", (req) => {
       const u = req.url();
@@ -292,6 +293,7 @@ export async function renderMarkedVhpPdf(input: MarkedVhpReportInput): Promise<R
     });
 
     const indexPage = await browser.newPage();
+    await indexPage.setJavaScriptEnabled(false);
     await indexPage.setRequestInterception(true);
     indexPage.on("request", (req) => {
       const u = req.url();

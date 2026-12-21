@@ -9,11 +9,45 @@ import {
 
 // /api/cron dan /api/ingest/vhp-cloud memvalidasi Authorization: Bearer sendiri (timingSafeEqual); tanpa sesi browser.
 const PUBLIC_PATHS = ["/login", "/api/health", "/api/cron", "/api/ingest/vhp-cloud"] as const;
+// /robots.txt wajib terbaca perayap tanpa redirect login agar instruksi Disallow: / selalu dihormati.
+const PUBLIC_EXACT_PATHS = new Set(["/robots.txt"]);
 const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const READ_ONLY_ROUTE_MUTATION_PATHS = new Set(["/marketing/laporan"]);
 
 function matchesPublicPath(pathname: string): boolean {
+  if (PUBLIC_EXACT_PATHS.has(pathname)) return true;
   return PUBLIC_PATHS.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+/**
+ * Verifikasi Same-Origin (anti-CSRF) untuk permintaan mutasi browser pada API/rute privat.
+ * Menolak permintaan cross-site dari browser (`Sec-Fetch-Site` maupun `Origin` yang tidak cocok host server).
+ */
+function isSameOriginBrowserMutation(request: NextRequest): boolean {
+  const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+  const originHeader = request.headers.get("origin")?.trim();
+  if (!originHeader) return true;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim().toLowerCase();
+  const hostHeader = request.headers.get("host")?.split(",")[0]?.trim().toLowerCase();
+  const expectedHost = forwardedHost || hostHeader || request.nextUrl.host.toLowerCase();
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const expectedProto = forwardedProto ? `${forwardedProto}:` : request.nextUrl.protocol.toLowerCase();
+  let expectedOrigin: string;
+  try {
+    expectedOrigin = new URL(`${expectedProto}//${expectedHost}`).origin.toLowerCase();
+  } catch {
+    return false;
+  }
+  return parsedOrigin.origin.toLowerCase() === expectedOrigin;
 }
 
 export async function proxy(request: NextRequest) {
@@ -96,14 +130,25 @@ export async function proxy(request: NextRequest) {
     // Sabuk pengaman lapisan edge untuk akun baca-saja (gm/owner/direksi): tolak semua HTTP mutasi ke /api/** dan
     // /marketing/laporan selain endpoint POST ekspor PDF baca-saja. Server Actions (Next-Action pada halaman)
     // dijaga eksplisit di tiap fungsi "use server" agar signOut dan changeOwnPassword tetap berfungsi.
+    const methodUpper = request.method.toUpperCase();
+    const isProtectedMutation =
+      MUTATION_METHODS.has(methodUpper) && (isApiRoute || READ_ONLY_ROUTE_MUTATION_PATHS.has(pathname));
+
     if (
       isReadOnlyUser(email) &&
-      MUTATION_METHODS.has(request.method.toUpperCase()) &&
-      ((isApiRoute && !(request.method.toUpperCase() === "POST" && isReadOnlyAllowedPostPath(pathname))) ||
-        READ_ONLY_ROUTE_MUTATION_PATHS.has(pathname))
+      isProtectedMutation &&
+      !(isApiRoute && methodUpper === "POST" && isReadOnlyAllowedPostPath(pathname))
     ) {
       return NextResponse.json(
         { ok: false, error: "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan." },
+        { status: 403 },
+      );
+    }
+
+    // Proteksi CSRF Same-Origin menyeluruh di lapisan edge untuk seluruh mutasi browser ke /api/** & /marketing/laporan.
+    if (isProtectedMutation && !isSameOriginBrowserMutation(request)) {
+      return NextResponse.json(
+        { ok: false, error: "Origin permintaan ditolak." },
         { status: 403 },
       );
     }

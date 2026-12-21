@@ -32,6 +32,16 @@ class CrawlerSettings(BaseModel):
     api_token: str = Field(
         default_factory=lambda: os.getenv("CRAWL4AI_API_TOKEN", "").strip()
     )
+    allowed_origins: list[str] = Field(
+        default_factory=lambda: [
+            origin.strip()
+            for origin in os.getenv(
+                "CRAWLER_ALLOWED_ORIGINS",
+                "http://localhost:3001,http://127.0.0.1:3001,https://analytics.sanghyang.com",
+            ).split(",")
+            if origin.strip()
+        ]
+    )
 
 
 settings = CrawlerSettings()

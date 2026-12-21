@@ -164,7 +164,12 @@ export function SocialPostDetailModal({
   }, [analysis, commentFilter]);
 
   const isVideoPost = post.postType === "reels" || post.postType === "tiktok_video";
-  const isIgReel = post.platform === "instagram" && post.postType === "reels";
+  // Video FEED Instagram (mediaProductType="FEED") mendukung metrik kunjungan profil, klik bio, dan ikuti; hanya REELS yang tidak.
+  const isIgReel =
+    post.platform === "instagram" &&
+    (post.mediaProductType ? post.mediaProductType.toUpperCase() === "REELS" : post.postType === "reels");
+  const hasProfileMetrics =
+    metrics.profileVisits !== null || metrics.bioLinkClicks !== null || metrics.follows !== null;
   const activityEntries = formatProfileActivityEntries(detail?.metrics.profileActivityBreakdown);
 
   const metricBoxes = [
@@ -174,7 +179,7 @@ export function SocialPostDetailModal({
     { label: "Komentar", value: metricOrEmpty(metrics.comments) },
     { label: "Disimpan", value: metricOrEmpty(metrics.saved) },
     { label: "Dibagikan", value: metricOrEmpty(metrics.shares) },
-    ...(!isIgReel
+    ...(!isIgReel || hasProfileMetrics
       ? [
           { label: "Kunjungi Profil", value: metricOrEmpty(metrics.profileVisits) },
           { label: "Klik Tautan Bio", value: metricOrEmpty(metrics.bioLinkClicks) },
@@ -418,7 +423,11 @@ export function SocialPostDetailModal({
                       </div>
 
                       <div>
-                        {c.needsAdminReply ? (
+                        {c.isAdmin ? (
+                          <span className="inline-flex items-center rounded-full bg-navy-900 px-2 py-0.5 text-[10px] font-bold text-white">
+                            Komentar Admin
+                          </span>
+                        ) : c.needsAdminReply ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950">
                             <AlertCircle className="h-3 w-3" aria-hidden />
                             Pertanyaan · Belum dibalas admin

@@ -66,8 +66,10 @@ test("summarizeSocialJourney memisahkan organik IG, Linktree bio, TikTok, dan ik
   assert.equal(classifyGa4SocialSource("tiktok.com / referral"), "tiktok");
   assert.equal(classifyGa4SocialSource("vm.tiktok.com / referral"), "tiktok");
   assert.equal(classifyGa4SocialSource("tiktok / paid"), "paidSocial");
+  assert.equal(classifyGa4SocialSource("tiktok / paid social"), "paidSocial");
   assert.equal(classifyGa4SocialSource("ig / paid"), "paidSocial");
   assert.equal(classifyGa4SocialSource("instagram / paid_social"), "paidSocial");
+  assert.equal(classifyGa4SocialSource("instagram / paid social"), "paidSocial");
   assert.equal(classifyGa4SocialSource("metasearch / (not set)"), null);
   assert.equal(classifyGa4SocialSource("facebook.com / referral"), null);
   assert.equal(classifyGa4SocialSource("google / cpc"), null);
@@ -110,8 +112,10 @@ test("summarizeSocialJourney memisahkan organik IG, Linktree bio, TikTok, dan ik
   writeFileSync(file, JSON.stringify({ type: "authorized_user", client_id: "c", client_secret: "s", refresh_token: "r" }));
   const env = { GA4_CREDENTIALS_FILE: file, GA4_PROPERTY_ID: "216046044" };
   let callNum = 0;
-  const mockFetch: typeof fetch = async (url) => {
+  const requestBodies: Array<Record<string, unknown>> = [];
+  const mockFetch: typeof fetch = async (url, init) => {
     if (String(url).includes("oauth2")) return new Response(JSON.stringify({ access_token: "tok" }));
+    if (typeof init?.body === "string") requestBodies.push(JSON.parse(init.body) as Record<string, unknown>);
     callNum += 1;
     if (callNum === 1) {
       return new Response(
@@ -129,4 +133,7 @@ test("summarizeSocialJourney memisahkan organik IG, Linktree bio, TikTok, dan ik
   const live = await ga4SocialJourney(env, "2026-12-01", "2026-12-20", mockFetch);
   assert.equal(live.instagram.sessions, 40);
   assert.equal(live.instagram.whatsappClicks, 6);
+  assert.equal(requestBodies.length, 2);
+  assert.ok(Array.isArray(requestBodies[0].orderBys), "query traffic GA4 wajib menyertakan orderBys");
+  assert.ok(Array.isArray(requestBodies[1].orderBys), "query event GA4 wajib menyertakan orderBys");
 });

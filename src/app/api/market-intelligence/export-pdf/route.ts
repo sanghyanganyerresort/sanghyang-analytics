@@ -23,6 +23,18 @@ async function bukaBrowser() {
   return puppeteer.default.launch(localLaunchOptions());
 }
 
+const ALLOWED_PDF_FONT_HOSTS = new Set(["fonts.googleapis.com", "fonts.gstatic.com"]);
+
+function isAllowedPdfBrowserRequest(rawUrl: string): boolean {
+  if (rawUrl.startsWith("about:") || rawUrl.startsWith("data:")) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:" && ALLOWED_PDF_FONT_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 async function handlePdfExport(req: Request) {
   const refused = await requireMarketingApiAccess();
   if (refused) return refused;
@@ -68,6 +80,16 @@ async function handlePdfExport(req: Request) {
   try {
     browser = await bukaBrowser();
     const page = await browser.newPage();
+    // Templat laporan murni HTML+CSS: matikan JS dan blokir semua permintaan non-font Google agar bebas SSRF/XSS di Chromium.
+    await page.setJavaScriptEnabled(false);
+    await page.setRequestInterception(true);
+    page.on("request", (interceptedReq) => {
+      if (isAllowedPdfBrowserRequest(interceptedReq.url())) {
+        void interceptedReq.continue();
+      } else {
+        void interceptedReq.abort();
+      }
+    });
     await page.setContent(html, { waitUntil: "load" });
     // Font web dimuat lewat CSS; tunggu sampai siap supaya PDF tidak tercetak dengan font cadangan.
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -84,6 +106,8 @@ async function handlePdfExport(req: Request) {
         "Content-Type": "application/pdf",
         "Content-Disposition": pdfContentDisposition(fileName),
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
       },
     });
   } finally {
@@ -96,7 +120,10 @@ export async function GET(req: Request) {
     return await handlePdfExport(req);
   } catch (error) {
     console.error("[Export PDF] Gagal membuat PDF:", error);
-    return Response.json({ error: `Gagal membuat PDF: ${(error as Error).message}` }, { status: 500 });
+    return Response.json(
+      { error: "Gagal membuat PDF laporan Insight Pasar. Coba ulangi beberapa saat lagi." },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
+    );
   }
 }
 
@@ -105,6 +132,9 @@ export async function POST(req: Request) {
     return await handlePdfExport(req);
   } catch (error) {
     console.error("[Export PDF] Gagal membuat PDF:", error);
-    return Response.json({ error: `Gagal membuat PDF: ${(error as Error).message}` }, { status: 500 });
+    return Response.json(
+      { error: "Gagal membuat PDF laporan Insight Pasar. Coba ulangi beberapa saat lagi." },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
+    );
   }
 }

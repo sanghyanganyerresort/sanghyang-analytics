@@ -15,6 +15,22 @@ const TAGLINE = "Ruang kerja analitik untuk operasional resort, pemasaran, dan r
 export const metadata: Metadata = {
   title: "Sanghyang Analytics",
   description: TAGLINE,
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    noarchive: true,
+    nosnippet: true,
+    noimageindex: true,
+    googleBot: {
+      index: false,
+      follow: false,
+      noimageindex: true,
+      "max-video-preview": -1,
+      "max-image-preview": "none",
+      "max-snippet": -1,
+    },
+  },
 };
 
 const srcSet = (...images: StaticImageData[]) => images.map((image) => `${image.src} ${image.width}w`).join(", ");

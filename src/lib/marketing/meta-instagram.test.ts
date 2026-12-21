@@ -469,4 +469,31 @@ describe("meta-instagram pagination, funnel insights, demographics, media insigh
     expect(res.comments[0].replies[0].username).toBe("sunsetgrillsanghyang");
     expect(res.comments[1].text).toBe("Spill lokasi min");
   });
+
+  it("surfaces sub-metric failures (follows_and_unfollows & Reels watch time) honestly instead of swallowing them", async () => {
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes("follows_and_unfollows") || url.includes("ig_reels_avg_watch_time")) {
+        return fail(500, "temporary sub-metric error");
+      }
+      return ok({ data: [{ name: "views", total_value: { value: 1200 }, values: [{ value: 1200 }] }] });
+    }) as unknown as typeof fetch;
+
+    const accIns = await loadInstagramAccountInsights(
+      { id: "17841408455675968", username: "sunsetgrillsanghyang" },
+      "2026-12-01",
+      "2026-12-20",
+      ENV,
+      new Date("2026-12-20T12:00:00Z"),
+    );
+    expect(accIns.views).toBe(1200);
+    expect(accIns.problem).toContain("ikuti/batal ikuti");
+
+    const reelIns = await loadInstagramMediaInsights(
+      "18027906515945494",
+      { mediaType: "VIDEO", mediaProductType: "REELS" },
+      ENV,
+    );
+    expect(reelIns.views).toBe(1200);
+    expect(reelIns.problem).toContain("Lama tonton Reels");
+  });
 });

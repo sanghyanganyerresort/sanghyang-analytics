@@ -769,13 +769,34 @@ export function MediaSosialView({
   const visiblePosts = useMemo(() => shownPosts.slice(0, visibleLimit), [shownPosts, visibleLimit]);
   const remainingPosts = Math.max(0, shownPosts.length - visiblePosts.length);
 
-  const accountAvgComments = useMemo(() => {
-    const counts = outletAllPosts
+  const selectedPostAvgComments = useMemo(() => {
+    if (!selectedPost) return null;
+    const samePlatform = outletAllPosts.filter((p) => p.platform === selectedPost.platform);
+    const selectedHandle = selectedPost.account?.trim().replace(/^@/, "").toLowerCase() ?? null;
+    const sameAccount = selectedHandle
+      ? samePlatform.filter((p) => p.account?.trim().replace(/^@/, "").toLowerCase() === selectedHandle)
+      : [];
+    const pool = sameAccount.length > 0 ? sameAccount : samePlatform;
+    const counts = pool
       .map((p) => p.metrics?.comments)
       .filter((c): c is number => typeof c === "number" && Number.isFinite(c));
     if (counts.length === 0) return null;
     return counts.reduce((s, n) => s + n, 0) / counts.length;
-  }, [outletAllPosts]);
+  }, [outletAllPosts, selectedPost]);
+
+  // Total tayangan terpantau diselaraskan dengan angka efektif per kartu (enrichment Meta -> metrics tersimpan) sesuai filter aktif.
+  const monitoredViewsTotal = useMemo(() => {
+    let sum = 0;
+    let counted = 0;
+    for (const p of shownPosts) {
+      const v = enrichments[p.postUrl]?.views ?? p.metrics?.views ?? null;
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        sum += v;
+        counted += 1;
+      }
+    }
+    return counted > 0 ? sum : null;
+  }, [shownPosts, enrichments]);
 
   const visibleAccounts = useMemo(() => {
     const filtered = accounts.filter((a) => a.platform !== "facebook");
@@ -806,15 +827,16 @@ export function MediaSosialView({
   const outletLabel = OUTLET_LABELS[activeOutlet] ?? "Semua Outlet";
 
   const fallbackPreferences = useMemo(() => {
-    const pool = (periodPosts.length >= 5 ? periodPosts : outletAllPosts).filter((p) =>
-      platformFilter === "all" ? true : p.platform === platformFilter,
-    );
+    const periodFiltered = periodPosts.filter((p) => (platformFilter === "all" ? true : p.platform === platformFilter));
+    const allFiltered = outletAllPosts.filter((p) => (platformFilter === "all" ? true : p.platform === platformFilter));
+    const usePeriod = periodFiltered.length >= 5;
+    const pool = usePeriod ? periodFiltered : allFiltered;
+    const platTag = platformFilter === "instagram" ? "Instagram" : platformFilter === "tiktok" ? "TikTok" : "IG & TikTok";
     return analyzeAccountPreferences({
       posts: pool,
-      scopeLabel:
-        periodPosts.length >= 5
-          ? `${outletLabel} · periode terpilih`
-          : `${outletLabel} · seluruh riwayat postingan`,
+      scopeLabel: usePeriod
+        ? `${outletLabel} (${platTag}) · periode terpilih`
+        : `${outletLabel} (${platTag}) · seluruh riwayat postingan`,
     });
   }, [periodPosts, outletAllPosts, platformFilter, outletLabel]);
 
@@ -1034,7 +1056,7 @@ export function MediaSosialView({
                     </span>
                     <span className="tabular-nums">
                       <span className="font-semibold text-navy-900">Tayangan terpantau:</span>{" "}
-                      {stats.views ? `${fmtInt(stats.views.total)} tayangan` : "Belum ada data"}
+                      {monitoredViewsTotal !== null ? `${fmtInt(monitoredViewsTotal)} tayangan` : "Belum ada data"}
                     </span>
                   </div>
                 </div>
@@ -1221,7 +1243,7 @@ export function MediaSosialView({
           key={selectedPost.id}
           post={selectedPost}
           enrichment={enrichments[selectedPost.postUrl] ?? null}
-          accountAvgComments={accountAvgComments}
+          accountAvgComments={selectedPostAvgComments}
           onClose={() => setSelectedPost(null)}
         />
       )}

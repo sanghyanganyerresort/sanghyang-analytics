@@ -1262,7 +1262,13 @@ export function metaAccountNotes({
     const reason = meta.problem ?? NO_META_ACCOUNT;
     return [{ handle: null, state: "unavailable", text: `${reason} Postingan di bawah berasal dari ekstensi.` }];
   }
-  const own = accounts.filter((a) => outlet === "all" || a.outlet === outlet);
+  // D'Bar berbagi akun Instagram @dragonbeachclub bersama Dragon Beach Club (selaras dengan OFFICIAL_SOCIAL_ACCOUNTS).
+  const own = accounts.filter(
+    (a) =>
+      outlet === "all" ||
+      a.outlet === outlet ||
+      (outlet === "dbar" && a.username.replace(/^@/, "").toLowerCase() === "dragonbeachclub"),
+  );
   const parents = outlet === "all" ? [] : accounts.filter((a) => a.outlet === null);
   const handles = [...new Set([...own, ...parents].map((a) => a.username.replace(/^@/, "").toLowerCase()))];
   const connected = new Set(meta.connected);

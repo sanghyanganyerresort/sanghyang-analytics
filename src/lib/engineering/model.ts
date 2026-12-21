@@ -96,10 +96,10 @@ export const departmentLabel = (id: string | null | undefined, other?: string | 
   return base;
 };
 
-/** Jabatan bawaan penanda tangan Manajer di BAPP; membuang awalan "Other — " agar rapi. */
+/** Jabatan bawaan penanda tangan Manajer di BAPP; membuang awalan "Lainnya — " atau "Other — " agar rapi. */
 export function defaultBappManagerTitle(deptLabel: string | null | undefined): string {
-  const trimmed = deptLabel?.replace(/^Other\s*—\s*/i, "").trim() ?? "";
-  if (!trimmed || trimmed === "-" || trimmed.toLowerCase() === "other") return "Manager";
+  const trimmed = deptLabel?.replace(/^(?:Lainnya|Other)\s*—\s*/i, "").trim() ?? "";
+  if (!trimmed || trimmed === "-" || /^(?:lainnya|other)$/i.test(trimmed)) return "Manager";
   return `${trimmed} Manager`;
 }
 

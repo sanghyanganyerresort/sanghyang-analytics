@@ -95,7 +95,9 @@ export async function GET(request: NextRequest) {
     },
   ]);
 
-  const filename = `meeting-${meeting.period_start}-sd-${meeting.period_end}.xlsx`;
+  const safeStart = String(meeting.period_start ?? "").replace(/[^0-9A-Za-z._-]/g, "_");
+  const safeEnd = String(meeting.period_end ?? "").replace(/[^0-9A-Za-z._-]/g, "_");
+  const filename = `meeting-${safeStart}-sd-${safeEnd}.xlsx`;
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
@@ -103,6 +105,7 @@ export async function GET(request: NextRequest) {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": `attachment; filename="${filename}"`,
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

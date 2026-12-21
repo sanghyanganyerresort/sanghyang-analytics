@@ -51,9 +51,8 @@ export function createMarketingSosmedHandlers(checkAccess?: MarketingApiAccessGu
           {
             success: false,
             error: "Gagal mengambil data postingan media sosial.",
-            detail: (error as Error).message,
           },
-          { status: 500 },
+          { status: 500, headers: { "Cache-Control": "no-store" } },
         );
       }
     },

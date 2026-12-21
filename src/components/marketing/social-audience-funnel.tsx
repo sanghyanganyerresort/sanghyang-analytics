@@ -3,7 +3,11 @@
 import { useState } from "react";
 import { ArrowRight, ChevronDown, ChevronUp, Clock, UserMinus, UserPlus } from "lucide-react";
 import type { OutletChoice } from "@/lib/marketing/market-intelligence-types";
-import type { SocialInsightsApiResponse, SocialPlatformFilter } from "@/lib/marketing/social-insights";
+import {
+  studioPeriodOverlapsRange,
+  type SocialInsightsApiResponse,
+  type SocialPlatformFilter,
+} from "@/lib/marketing/social-insights";
 import { cn } from "@/lib/utils";
 
 const CONTACT_BUTTON_LABELS: Record<string, string> = {
@@ -75,16 +79,35 @@ export function SocialAudienceFunnel({
   const [showWebsiteDetail, setShowWebsiteDetail] = useState(false);
 
   const igFunnel = insights?.instagram.funnel ?? null;
-  const studioExports = insights?.tiktok.studioExports ?? [];
+  const allStudioExports = insights?.tiktok.studioExports ?? [];
   const ga4 = insights?.websiteJourney.available ? insights.websiteJourney.data : null;
 
-  // Agregasi metrik TikTok dari ekspor TikTok Studio yang diunggah (jika ada) + tayangan sinkron ekstensi.
-  const ttStudioViews = studioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.videoViews), null);
-  const ttProfileViews = studioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.profileViews), null);
-  const ttLinkClicks = studioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.linkClicks), null);
-  const ttNewFollows = studioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.newFollowers), null);
-  const ttUnfollows = studioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.unfollows), null);
-  const ttWatchSamples = studioExports
+  // Pisahkan ekspor TikTok Studio yang rentangnya di luar periode filter aktif agar tidak mencampur angka beda periode dengan IG.
+  const mismatchedStudioExports = insights
+    ? allStudioExports.filter((e) => studioPeriodOverlapsRange(e.periodLabel, insights.startDate, insights.endDate) === false)
+    : [];
+  const overlappingStudioExports = insights
+    ? allStudioExports.filter((e) => studioPeriodOverlapsRange(e.periodLabel, insights.startDate, insights.endDate) !== false)
+    : allStudioExports;
+  const funnelStudioExports = platformFilter === "all" ? overlappingStudioExports : allStudioExports;
+
+  // Agregasi metrik TikTok dari ekspor TikTok Studio yang relevan + tayangan sinkron ekstensi.
+  const ttStudioViews = funnelStudioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.videoViews), null);
+  const ttProfileViews = funnelStudioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.profileViews), null);
+  const ttLinkClicks = funnelStudioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.linkClicks), null);
+  const ttNewFollows = funnelStudioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.newFollowers), null);
+  const ttUnfollows = funnelStudioExports.reduce<number | null>((acc, e) => addOpt(acc, e.overview.unfollows), null);
+  const ttNetFollows = funnelStudioExports.reduce<number | null>((acc, e) => {
+    const ov = e.overview;
+    const net =
+      ov.netFollowers !== null
+        ? ov.netFollowers
+        : ov.newFollowers !== null && ov.unfollows !== null
+          ? ov.newFollowers - ov.unfollows
+          : null;
+    return addOpt(acc, net);
+  }, null);
+  const ttWatchSamples = funnelStudioExports
     .map((e) => e.overview.avgWatchTimeSeconds)
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
   const ttAvgWatch =
@@ -95,6 +118,15 @@ export function SocialAudienceFunnel({
   const igViews = igFunnel?.views ?? instagramSyncedViews;
   const ttViews = ttStudioViews ?? tiktokSyncedViews;
   const igLinksAndContact = addOpt(igFunnel?.websiteClicks, igFunnel?.contactButtonTaps);
+  const igNetFollows =
+    igFunnel?.netFollows !== null && igFunnel?.netFollows !== undefined
+      ? igFunnel.netFollows
+      : igFunnel?.newFollows !== null &&
+          igFunnel?.newFollows !== undefined &&
+          igFunnel?.unfollows !== null &&
+          igFunnel?.unfollows !== undefined
+        ? igFunnel.newFollows - igFunnel.unfollows
+        : null;
 
   // Pilih bucket website GA4 sesuai filter platform (organik & bio).
   const webBucket =
@@ -159,7 +191,11 @@ export function SocialAudienceFunnel({
         : addOpt(igFunnel?.unfollows, ttUnfollows);
 
   const shownNetFollows =
-    shownNewFollows !== null && shownUnfollows !== null ? shownNewFollows - shownUnfollows : null;
+    platformFilter === "instagram"
+      ? igNetFollows
+      : platformFilter === "tiktok"
+        ? ttNetFollows
+        : addOpt(igNetFollows, ttNetFollows);
 
   const shownAvgWatch =
     platformFilter === "instagram"
@@ -367,6 +403,13 @@ export function SocialAudienceFunnel({
           )}
           {insights?.instagram.problem && platformFilter !== "tiktok" && (
             <p className="text-amber-900">{insights.instagram.problem}</p>
+          )}
+          {mismatchedStudioExports.length > 0 && platformFilter !== "instagram" && (
+            <p className="text-amber-900">
+              {platformFilter === "all"
+                ? `Ekspor TikTok Studio (${mismatchedStudioExports.map((e) => `@${e.handle}: ${e.periodLabel}`).join("; ")}) berada di luar periode ${rangeLabel}, sehingga tidak digabungkan ke total gabungan IG & TikTok.`
+                : `Catatan periode: file TikTok Studio yang tersimpan mencakup ${mismatchedStudioExports.map((e) => `@${e.handle} (${e.periodLabel})`).join("; ")}, berbeda dari filter ${rangeLabel}.`}
+            </p>
           )}
         </div>
 

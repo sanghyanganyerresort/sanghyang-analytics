@@ -3,7 +3,23 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Sanghyang Analytics",
-  description: "A comprehensive analytics workspace for resort operations, marketing and market intelligence.",
+  description: "Ruang kerja analitik internal untuk operasional resort, pemasaran, dan riset pasar Sanghyang.",
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    noarchive: true,
+    nosnippet: true,
+    noimageindex: true,
+    googleBot: {
+      index: false,
+      follow: false,
+      noimageindex: true,
+      "max-video-preview": -1,
+      "max-image-preview": "none",
+      "max-snippet": -1,
+    },
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

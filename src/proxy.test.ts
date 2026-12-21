@@ -53,8 +53,9 @@ describe("proxy auth guard", () => {
     }
   });
 
-  it("allows public API routes without a user session", async () => {
+  it("allows public API routes and exact /robots.txt without a user session, while still protecting /robots.txt/* paths", async () => {
     const publicApis = [
+      "http://localhost:3001/robots.txt",
       "http://localhost:3001/api/health",
       "http://localhost:3001/api/health/ready",
       "http://localhost:3001/api/cron/sync-sheets",
@@ -66,6 +67,64 @@ describe("proxy auth guard", () => {
       expect(res.status, url).toBe(200);
       expect(res.headers.get("location"), url).toBeNull();
     }
+
+    const sneakyRobots = await proxy(new NextRequest("http://localhost:3001/robots.txt/admin"));
+    expect(sneakyRobots.status).toBe(307);
+    expect(new URL(sneakyRobots.headers.get("location")!).pathname).toBe("/login");
+  });
+
+  it("enforces same-origin CSRF protection on authenticated API mutations", async () => {
+    claimsState.claims = { sub: "user-farras", email: "farras@sanghyang-analytics.local" };
+
+    const crossOrigin = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: { origin: "https://evil.example" },
+      }),
+    );
+    expect(crossOrigin.status).toBe(403);
+    expect(await crossOrigin.json()).toEqual({ ok: false, error: "Origin permintaan ditolak." });
+
+    const crossSiteFetch = await proxy(
+      new NextRequest("http://localhost:3001/api/market-intelligence/goals", {
+        method: "PUT",
+        headers: { "sec-fetch-site": "cross-site" },
+      }),
+    );
+    expect(crossSiteFetch.status).toBe(403);
+
+    const sameOriginOk = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: {
+          host: "localhost:3001",
+          origin: "http://localhost:3001",
+          "sec-fetch-site": "same-origin",
+        },
+      }),
+    );
+    expect(sameOriginOk.status).toBe(200);
+
+    const nullOriginBlocked = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: { origin: "null" },
+      }),
+    );
+    expect(nullOriginBlocked.status).toBe(403);
+
+    const proxyDefaultPortOk = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: {
+          "x-forwarded-host": "analytics.sanghyang.com:443",
+          "x-forwarded-proto": "https",
+          origin: "https://analytics.sanghyang.com",
+          "sec-fetch-site": "same-origin",
+        },
+      }),
+    );
+    expect(proxyDefaultPortOk.status).toBe(200);
   });
 
   it("redirects unauthenticated non-API pages (including removed /auth path) to /login without leaking query parameters", async () => {

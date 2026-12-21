@@ -7,6 +7,7 @@ import { wibDay } from "@/lib/market/date-range";
 import { instagramShortcodeFromUrl } from "@/lib/market/instagram-url";
 import {
   INSTAGRAM_ACCOUNTS,
+  LEGACY_OFFICIAL_SOCIAL_OUTLETS,
   OFFICIAL_SOCIAL_ACCOUNTS,
   TIKTOK_ACCOUNTS,
 } from "@/lib/market/marketing-sosmed";
@@ -20,6 +21,7 @@ import {
   type SnSocialPost,
 } from "@/lib/marketing/market-intelligence-types";
 import {
+  getMetaConfig,
   loadInstagramAccountInsights,
   loadInstagramDemographics,
   loadInstagramMediaComments,
@@ -137,7 +139,7 @@ export async function saveTikTokStudioExport(data: TikTokStudioExportData): Prom
   const sourceUrl = `https://www.tiktok.com/@${data.handle.toLowerCase()}`;
   const now = new Date();
 
-  const existing = await db.competitorFact.findUnique({
+  let existing = await db.competitorFact.findUnique({
     where: {
       competitorId_section_key: {
         competitorId: comp.id,
@@ -147,6 +149,18 @@ export async function saveTikTokStudioExport(data: TikTokStudioExportData): Prom
     },
     select: { id: true, version: true, value: true },
   });
+
+  // Cegah duplikasi baris lintas competitorId bila unggahan sebelumnya tersimpan pada fallback resort.
+  if (!existing && typeof db.competitorFact.findFirst === "function") {
+    existing = await db.competitorFact.findFirst({
+      where: {
+        section: TIKTOK_STUDIO_SECTION,
+        key,
+      },
+      select: { id: true, version: true, value: true },
+      orderBy: { observedAt: "desc" },
+    });
+  }
 
   if (existing) {
     const prevValue = existing.value as TikTokStudioExportData | null;
@@ -205,23 +219,27 @@ export async function deleteTikTokStudioExport(handle: string): Promise<number> 
   return res.count;
 }
 
-/** Memuat komentar media sosial tersimpan dari Ekstensi Chrome di `CompetitorReview` untuk postingan tertentu. */
+/** Memuat komentar media sosial tersimpan dari Ekstensi Chrome di `CompetitorReview` untuk postingan tertentu milik Sanghyang. */
 export async function loadStoredCommentsForPost(
   postUrl: string,
   platform: "instagram" | "tiktok",
 ): Promise<RawSocialCommentInput[]> {
   try {
     const sourceLabel = platform === "tiktok" ? "TikTok" : "Instagram";
-    const shortcode = platform === "instagram" ? instagramShortcodeFromUrl(postUrl) : null;
+    const rawShortcode = platform === "instagram" ? instagramShortcodeFromUrl(postUrl) : null;
+    // Shortcode Instagram sah 8-16 karakter; tolak substring pendek agar tidak salah mencocokkan URL lain.
+    const safeShortcode = rawShortcode && rawShortcode.length >= 8 && rawShortcode.length <= 16 ? rawShortcode : null;
     const rows = await db.competitorReview.findMany({
       where: {
         source: sourceLabel,
         archivedAt: null,
-        ...(shortcode
+        competitor: { placeId: { in: OWN_PLACE_IDS } },
+        ...(safeShortcode
           ? {
               OR: [
                 { sourceUrl: postUrl },
-                { sourceUrl: { contains: `/${shortcode}` } },
+                { sourceUrl: { contains: `/${safeShortcode}/` } },
+                { sourceUrl: { endsWith: `/${safeShortcode}` } },
               ],
             }
           : { sourceUrl: postUrl }),
@@ -466,12 +484,22 @@ async function computeSocialInsightsUncached(
   const metaPeriodCandidates = periodPosts
     .filter((p) => p.platform === "instagram" && p.metaMediaId)
     .slice(0, MAX_PERIOD_INSIGHTS_ENRICH);
-  // Bila periode belum ada Reels, ambil hingga 5 Reels terbaru dari akun target sebagai acuan berlabel jujur.
+  // Bila periode belum ada Reels, ambil hingga 5 Reels terbaru (terurut terbaru dulu) dari akun target sebagai acuan berlabel jujur.
+  const reelSourcePool =
+    outlet === "dbar"
+      ? activePlatformPosts.filter(
+          (p) =>
+            p.platform === "instagram" &&
+            p.postType === "reels" &&
+            p.metaMediaId &&
+            (p.outletKey === "dbar" || expectedSet.has(normalizeSocialHandleLower(p.account) ?? "")),
+        )
+      : outletAllPosts.filter((p) => p.platform === "instagram" && p.postType === "reels" && p.metaMediaId);
   const reelFallbackCandidates =
     metaPeriodCandidates.some((p) => p.postType === "reels")
       ? []
-      : outletAllPosts
-          .filter((p) => p.platform === "instagram" && p.postType === "reels" && p.metaMediaId)
+      : [...reelSourcePool]
+          .sort((a, b) => (b.publishedAt ?? b.postedAt).localeCompare(a.publishedAt ?? a.postedAt))
           .slice(0, 5);
 
   const uniqueEnrichItems = new Map<string, SocialFeedPost>();
@@ -486,7 +514,7 @@ async function computeSocialInsightsUncached(
       mediaProductType: p.mediaProductType ?? undefined,
     })),
     process.env,
-    5,
+    4,
   );
 
   // Periksa komentar asli & pertanyaan belum dibalas untuk hingga 12 postingan Meta ber-komentar terbanyak di periode aktif
@@ -497,9 +525,15 @@ async function computeSocialInsightsUncached(
 
   const liveCommentsByPostUrl = new Map<string, RawSocialCommentInput[]>();
   const allLiveIgCommentsSample: RawSocialCommentInput[] = [];
+  const commentProblems: string[] = [];
 
   await mapWithConcurrency(commentedCandidates, COMMENT_CHECK_CONCURRENCY, async (p) => {
     const res = await loadInstagramMediaComments(p.metaMediaId!, { maxComments: 50 }, process.env);
+    if (res.problem) {
+      commentProblems.push(res.problem);
+      // Zero Fallback: bila gagal membaca komentar tanpa satu pun komentar terbaca, jangan tandai 0 belum dibalas.
+      if (res.comments.length === 0) return;
+    }
     const rawList: RawSocialCommentInput[] = res.comments.map((c) => ({
       id: `meta:${c.id}`,
       source: "meta",
@@ -542,9 +576,11 @@ async function computeSocialInsightsUncached(
 
   const igFunnel = aggregateAccountFunnels(accountInsights, watchSecondsForFunnel, reelsWatchFromPeriod);
   const igDemos = aggregateInstagramDemographics(accountDemos);
-  const igProblems = [mergedBundle.metaFeed.status.problem, ...accountInsights.map((i) => i.problem)].filter(
-    (p): p is string => Boolean(p),
-  );
+  const igProblems = [
+    mergedBundle.metaFeed.status.problem,
+    ...accountInsights.map((i) => i.problem),
+    ...commentProblems,
+  ].filter((p): p is string => Boolean(p));
 
   // Analisa "Yang Disukai di Akun Ini" per filter platform (Semua, Instagram, TikTok)
   const outletLabel = OUTLET_LABELS[outlet] ?? "Semua Outlet";
@@ -606,20 +642,73 @@ async function computeSocialInsightsUncached(
   };
 }
 
-/** Versi ter-cache (5 menit, diinvalidasi otomatis oleh `CACHE_TAGS.marketingSosmed`). */
+class UncacheableSocialInsightsError extends Error {
+  readonly payload: SocialInsightsApiResponse;
+  constructor(payload: SocialInsightsApiResponse) {
+    super("Transient upstream social insights error; skip Data Cache");
+    this.payload = payload;
+  }
+}
+
+/** Dilempar saat parameter `mediaId` tidak cocok dengan postingan akun Instagram resmi Sanghyang (anti-probing). */
+export class SocialPostMediaNotAllowedError extends Error {
+  constructor(message = "ID media Instagram tidak cocok dengan postingan akun resmi Sanghyang.") {
+    super(message);
+    this.name = "SocialPostMediaNotAllowedError";
+  }
+}
+
+function hasTransientInsightsError(payload: SocialInsightsApiResponse): boolean {
+  const metaKeyInstalled = Boolean(getMetaConfig().token);
+  const ga4Configured =
+    Boolean(process.env.GA4_PROPERTY_ID?.trim()) &&
+    Boolean(process.env.GOOGLE_OAUTH_CLIENT_JSON?.trim() || process.env.GA4_CREDENTIALS_FILE?.trim());
+  if (metaKeyInstalled && payload.instagram.problem) {
+    // Catatan pembatasan rentang 168 hari bersifat deterministik (bukan galat transien).
+    if (!/melebihi 168 hari/i.test(payload.instagram.problem)) return true;
+  }
+  if (ga4Configured && !payload.websiteJourney.available) return true;
+  return false;
+}
+
+/** Versi ter-cache (5 menit, diinvalidasi otomatis oleh `CACHE_TAGS.marketingSosmed`). Galat transien tidak di-cache. */
 export async function loadCachedSocialInsights(
   outlet: OutletChoice,
   startDate: string,
   endDate: string,
 ): Promise<SocialInsightsApiResponse> {
-  return withCache(
-    () => computeSocialInsightsUncached(outlet, startDate, endDate),
-    ["mi-marketing-sosmed-insights", INSIGHTS_CACHE_VERSION, outlet, startDate, endDate],
-    { tags: [CACHE_TAGS.marketingSosmed], revalidate: CACHE_TTL.marketingSosmed },
-  );
+  try {
+    return await withCache(
+      async () => {
+        const result = await computeSocialInsightsUncached(outlet, startDate, endDate);
+        if (hasTransientInsightsError(result)) {
+          throw new UncacheableSocialInsightsError(result);
+        }
+        return result;
+      },
+      ["mi-marketing-sosmed-insights", INSIGHTS_CACHE_VERSION, outlet, startDate, endDate],
+      { tags: [CACHE_TAGS.marketingSosmed], revalidate: CACHE_TTL.marketingSosmed },
+    );
+  } catch (err) {
+    if (err instanceof UncacheableSocialInsightsError) {
+      return err.payload;
+    }
+    throw err;
+  }
 }
 
 const normalizeCommentTextKey = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+
+async function verifyOwnedInstagramMediaId(mediaId: string, postUrl: string): Promise<boolean> {
+  const { posts } = await loadCachedMergedSocialFeed();
+  const requestedCode = instagramShortcodeFromUrl(postUrl);
+  return posts.some((p) => {
+    if (p.platform !== "instagram" || p.metaMediaId !== mediaId) return false;
+    if (!requestedCode) return p.postUrl === postUrl;
+    const knownCode = instagramShortcodeFromUrl(p.postUrl);
+    return knownCode ? knownCode === requestedCode : p.postUrl === postUrl;
+  });
+}
 
 /** Memuat rincian lengkap 1 postingan (perjalanan postingan + komentar asli + balasan + kenapa ramai komentar). */
 export async function loadSocialPostDetail(params: {
@@ -637,9 +726,17 @@ export async function loadSocialPostDetail(params: {
     comments?: number | null;
     shares?: number | null;
   };
+  verifyMediaId?: (mediaId: string, postUrl: string) => Promise<boolean>;
 }): Promise<PostDetailApiResponse> {
-  const { postUrl, platform, account } = params;
+  const { postUrl, platform } = params;
   const validMediaId = params.mediaId && /^\d+$/.test(params.mediaId) ? params.mediaId : null;
+
+  if (platform === "instagram" && validMediaId) {
+    const allowed = await (params.verifyMediaId ?? verifyOwnedInstagramMediaId)(validMediaId, postUrl);
+    if (!allowed) {
+      throw new SocialPostMediaNotAllowedError();
+    }
+  }
 
   const [metaInsights, metaCommentsRes, dbComments] = await Promise.all([
     platform === "instagram" && validMediaId
@@ -690,10 +787,12 @@ export async function loadSocialPostDetail(params: {
     rawComments.push(dbc);
   }
 
-  const officialHandles = OFFICIAL_SOCIAL_ACCOUNTS.filter(
-    (a) => a.platform === "instagram" || a.platform === "tiktok",
-  ).map((a) => a.label);
-  if (account) officialHandles.push(account);
+  // Jangan pernah memasukkan parameter `account` dari query string klien ke daftar admin resmi (anti spoofing admin).
+  const officialHandles = [
+    ...OFFICIAL_SOCIAL_ACCOUNTS.filter((a) => a.platform === "instagram" || a.platform === "tiktok").map((a) => a.label),
+    ...INSTAGRAM_ACCOUNTS.map((a) => a.username),
+    ...Object.keys(LEGACY_OFFICIAL_SOCIAL_OUTLETS),
+  ];
 
   const commentAnalysis = analyzePostComments(rawComments, {
     officialHandles,

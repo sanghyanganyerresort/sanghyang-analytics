@@ -30,16 +30,36 @@ class CrawlArticleResult(BaseModel):
     error: str | None = None
 
 
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Returns True only for globally routable unicast public IP addresses."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_reserved
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_unspecified
+        or not ip.is_global
+    ):
+        return False
+    return not str(ip).startswith("169.254.")
+
+
 def is_safe_url(url: str) -> bool:
     """
     Validates URL to prevent Server-Side Request Forgery (SSRF).
-    Only allows public http and https URLs, blocking localhost, cloud metadata, and private networks.
+    Only allows public http and https URLs, blocking localhost, cloud metadata,
+    IPv4-mapped IPv6, and private/non-global networks.
     """
     if not url or not isinstance(url, str):
         return False
     try:
         parsed = urlparse(url.strip())
         if parsed.scheme not in ("http", "https"):
+            return False
+        if parsed.username or parsed.password:
             return False
         hostname = parsed.hostname
         if not hostname:
@@ -54,36 +74,21 @@ def is_safe_url(url: str) -> bool:
         # Check for IP address literals
         try:
             ip = ipaddress.ip_address(hostname)
-            if (
-                ip.is_private
-                or ip.is_loopback
-                or ip.is_reserved
-                or ip.is_link_local
-                or str(ip).startswith("169.254.")
-            ):
-                return False
-            return True
+            return _is_public_ip(ip)
         except ValueError:
             pass
 
-        # DNS resolution check for domain names
+        # DNS resolution check for domain names: every resolved IP must be globally routable
         try:
             addr_info = socket.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
-            has_public_ip = False
+            if not addr_info:
+                return False
             for item in addr_info:
                 ip_str = item[4][0]
                 ip = ipaddress.ip_address(ip_str)
-                # Strictly block loopback, link-local, and cloud metadata
-                if ip.is_loopback or ip.is_link_local or str(ip).startswith("169.254."):
+                if not _is_public_ip(ip):
                     return False
-                # If explicit loopback 127.0.0.0/8 or 10.0.0.0/8 or 192.168.0.0/16
-                if ip.version == 4 and (ip.is_private or ip.is_reserved):
-                    return False
-                if not ip.is_private and not ip.is_loopback:
-                    has_public_ip = True
-
-            # If it has at least one valid public IP (e.g. public IPv4), it's safe
-            return has_public_ip or len(addr_info) > 0
+            return True
         except (OSError, socket.gaierror):
             return False
     except Exception:
@@ -270,6 +275,10 @@ async def _crawl_with_crawl4ai(url: str) -> CrawlArticleResult:
         )
 
 
+MAX_FALLBACK_REDIRECTS = 5
+MAX_FALLBACK_HTTP_BYTES = 10 * 1024 * 1024
+
+
 async def _crawl_fallback_http(url: str) -> CrawlArticleResult:
     """Fallback crawl using standard HTTP client if Crawl4AI browser is unavailable."""
     import httpx
@@ -280,10 +289,24 @@ async def _crawl_fallback_http(url: str) -> CrawlArticleResult:
         "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
     }
 
-    async with httpx.AsyncClient(headers=headers, timeout=15.0, follow_redirects=True) as client:
-        res = await client.get(url)
-        res.raise_for_status()
-        html = res.text
+    current_url = url
+    html = ""
+    async with httpx.AsyncClient(headers=headers, timeout=15.0, follow_redirects=False) as client:
+        for _ in range(MAX_FALLBACK_REDIRECTS + 1):
+            if not is_safe_url(current_url):
+                raise ValueError("Redirect mengarah ke host terlarang (SSRF blocked)")
+            res = await client.get(current_url)
+            if 300 <= res.status_code < 400 and res.headers.get("location"):
+                current_url = urljoin(current_url, res.headers["location"])
+                continue
+            res.raise_for_status()
+            if len(res.content) > MAX_FALLBACK_HTTP_BYTES:
+                raise ValueError("Ukuran respons HTML melebihi batas aman crawler")
+            html = res.text
+            break
+        else:
+            raise ValueError("Terlalu banyak pengalihan HTTP")
+    url = current_url
 
     soup = BeautifulSoup(html, "html.parser")
     title: str | None = None

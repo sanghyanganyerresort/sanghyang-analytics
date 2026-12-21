@@ -41,9 +41,8 @@ export function createSocialInsightsHandlers(
           {
             success: false,
             error: "Gagal memuat analitik alur penonton dan demografi media sosial.",
-            detail: error instanceof Error ? error.message : String(error),
           },
-          { status: 500 },
+          { status: 500, headers: { "Cache-Control": "no-store" } },
         );
       }
     },
