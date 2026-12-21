@@ -1208,5 +1208,81 @@ describe("API Route Handlers Media Sosial baru (insights, post-detail, tiktok-st
     const pctJson = (await pctRes.json()) as { data: TikTokStudioExportData };
     expect(pctJson.data.demographics.cities[0]).toMatchObject({ label: "Indonesia", pct: 99.2 });
     expect(pctJson.data.demographics.cities[1]).toMatchObject({ label: "Malaysia", pct: 0.8 });
+
+    // 11. Regresi desimal 3 digit (0.854 / 0.008 / 0,854 / 0.008%) tidak terkorupsi 1000x oleh regex ribuan
+    const threeDecCsv = [
+      "Top territories,Distribution",
+      "Indonesia,0.92",
+      "Singapore,0.008",
+      "",
+      "Gender,Distribution",
+      "Female,0.854",
+      "Male,0.146",
+    ].join("\n");
+    const threeDecRes = parseTikTokStudioCsv(threeDecCsv);
+    expect(threeDecRes.demographics.cities[0]).toMatchObject({ label: "Indonesia", pct: 99.1 });
+    expect(threeDecRes.demographics.cities[1]).toMatchObject({ label: "Singapore", pct: 0.9 });
+    expect(threeDecRes.demographics.genders.femalePct).toBe(85.4);
+    expect(threeDecRes.demographics.genders.malePct).toBe(14.6);
+
+    const smallPctRes = parseTikTokStudioCsv("Top territories,Distribution\nIndonesia,92.5%\nSingapore,0.008%\n");
+    expect(smallPctRes.demographics.cities[0]?.label).toBe("Indonesia");
+    expect(smallPctRes.demographics.cities[0]?.pct).toBeGreaterThan(99);
+    expect(smallPctRes.demographics.cities[1]?.label).toBe("Singapore");
+    expect(smallPctRes.demographics.cities[1]?.pct).toBeLessThan(0.1);
+
+    // 12. Komentar keluhan harga/tiket tidak salah dianggap pertanyaan belum dibalas
+    expect(isQuestionComment("Tiket masuknya mahal banget")).toBe(false);
+    expect(isQuestionComment("Harganya terlalu mahal")).toBe(false);
+    const complaintCheck = analyzePostComments([
+      { id: "c-mahal", source: "meta", text: "Tiket masuknya mahal banget", timestamp: null, username: "tamu", replies: [] },
+    ]);
+    expect(complaintCheck.questionCount).toBe(0);
+    expect(complaintCheck.unrepliedQuestionCount).toBe(0);
+    expect(complaintCheck.comments[0]?.reasonKey).toBe("keluhan_masukan");
+
+    // 13. POST tiktok-studio di balik reverse proxy (X-Forwarded-Host/Proto) diterima, dan galat 500 tidak membocorkan detail mentah
+    const proxyFd = new FormData();
+    proxyFd.set("handle", "sanghyangsparesort");
+    proxyFd.set("file", new File(["Date,Video views\n2026-12-01,120\n"], "overview.csv", { type: "text/csv" }));
+    const proxyOkRes = await pctHandlers.POST(
+      new NextRequest("http://127.0.0.1:3001/api/marketing-sosmed/tiktok-studio", {
+        method: "POST",
+        headers: {
+          "x-forwarded-host": "analytics.sanghyang.com",
+          "x-forwarded-proto": "https",
+          origin: "https://analytics.sanghyang.com",
+          "sec-fetch-site": "same-origin",
+        },
+        body: proxyFd,
+      }),
+    );
+    expect(proxyOkRes.status).toBe(200);
+
+    const leakHandlers = createTikTokStudioHandlers({
+      checkMutationAccess: async () => null,
+      saveExport: async () => {
+        throw new Error("prisma://internal-secret-dsn");
+      },
+    });
+    const leakFd = new FormData();
+    leakFd.set("handle", "sanghyangsparesort");
+    leakFd.set("file", new File(["Date,Video views\n2026-12-01,120\n"], "overview.csv", { type: "text/csv" }));
+    const leakRes = await leakHandlers.POST(
+      new NextRequest("http://localhost:3001/api/marketing-sosmed/tiktok-studio", { method: "POST", body: leakFd }),
+    );
+    expect(leakRes.status).toBe(500);
+    const leakBody = (await leakRes.json()) as { error: string };
+    expect(leakBody.error).not.toContain("internal-secret-dsn");
+
+    // 14. GET /api/admin/scraping/status?job=toString menolak properti prototype dengan HTTP 400
+    const { createScrapingStatusGet } = await import("@/app/api/admin/scraping/status/route");
+    const statusHandler = createScrapingStatusGet(async () => null);
+    for (const badJob of ["toString", "constructor", "__proto__"]) {
+      const badRes = await statusHandler(
+        new NextRequest(`http://localhost:3001/api/admin/scraping/status?job=${badJob}`),
+      );
+      expect(badRes.status, badJob).toBe(400);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
+import { isSameOriginBrowserMutation } from "@/lib/auth/same-origin";
 import { invalidateMarketingSosmedCaches } from "@/lib/cache/invalidation";
 import { ProductionWriteBlockedError } from "@/lib/db";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
@@ -19,18 +20,9 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-
-function isSameOriginAllowed(request: NextRequest): boolean {
-  const secFetchSite = request.headers.get("sec-fetch-site");
-  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
-    return false;
-  }
-  const origin = request.headers.get("origin");
-  if (origin) {
-    return origin === request.nextUrl.origin;
-  }
-  return true;
-}
+const MAX_EXCEL_SHEETS = 30;
+const MAX_EXCEL_ROWS_PER_SHEET = 20_000;
+const MAX_EXCEL_COLS_PER_ROW = 100;
 
 export interface TikTokStudioHandlerDeps {
   checkMutationAccess?: MarketingApiAccessGuard;
@@ -69,7 +61,7 @@ export function createTikTokStudioHandlers(deps: TikTokStudioHandlerDeps = {}) {
       const refused = await guardMutation();
       if (refused) return refused;
 
-      if (!isSameOriginAllowed(request)) {
+      if (!isSameOriginBrowserMutation(request)) {
         return NextResponse.json({ success: false, error: "Origin permintaan ditolak." }, { status: 403 });
       }
 
@@ -127,11 +119,13 @@ export function createTikTokStudioHandlers(deps: TikTokStudioHandlerDeps = {}) {
           );
         }
         const sheets: Array<{ name: string; rows: unknown[][] }> = [];
-        for (const sheet of book.worksheets) {
+        for (const sheet of book.worksheets.slice(0, MAX_EXCEL_SHEETS)) {
           const rows: unknown[][] = [];
           sheet.eachRow({ includeEmpty: true }, (row) => {
+            if (rows.length >= MAX_EXCEL_ROWS_PER_SHEET) return;
             const values: unknown[] = [];
             row.eachCell({ includeEmpty: true }, (cell, col) => {
+              if (col > MAX_EXCEL_COLS_PER_ROW) return;
               values[col - 1] = unwrapTikTokExcelCell(cell.value as unknown, cell.numFmt);
             });
             rows.push(values);
@@ -178,8 +172,8 @@ export function createTikTokStudioHandlers(deps: TikTokStudioHandlerDeps = {}) {
         }
         console.error("[api/marketing-sosmed/tiktok-studio] Galat POST:", err);
         return NextResponse.json(
-          { success: false, error: err instanceof Error ? err.message : "Gagal menyimpan data TikTok Studio." },
-          { status: 500 },
+          { success: false, error: "Gagal menyimpan data TikTok Studio." },
+          { status: 500, headers: { "Cache-Control": "no-store" } },
         );
       }
     },
@@ -188,7 +182,7 @@ export function createTikTokStudioHandlers(deps: TikTokStudioHandlerDeps = {}) {
       const refused = await guardMutation();
       if (refused) return refused;
 
-      if (!isSameOriginAllowed(request)) {
+      if (!isSameOriginBrowserMutation(request)) {
         return NextResponse.json({ success: false, error: "Origin permintaan ditolak." }, { status: 403 });
       }
 

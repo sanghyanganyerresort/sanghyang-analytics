@@ -14,6 +14,7 @@ import {
 import { loadExtensionManifestInfo } from "@/lib/market/extension-zip";
 import { getJobStatusSummary } from "@/lib/market/scrape-log";
 import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
+import { isSameOriginBrowserMutation } from "@/lib/auth/same-origin";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 export const dynamic = "force-dynamic";
@@ -77,22 +78,6 @@ async function loadCachedSocialSyncTargets() {
   };
 }
 
-/**
- * Verifikasi origin dinamis (Zero Hardcode): hanya menerima permintaan same-origin
- * terhadap host aplikasi yang sedang melayani permintaan.
- */
-function isSameOriginAllowed(request: NextRequest): boolean {
-  const secFetchSite = request.headers.get("sec-fetch-site");
-  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
-    return false;
-  }
-  const origin = request.headers.get("origin");
-  if (origin) {
-    return origin === request.nextUrl.origin;
-  }
-  return true;
-}
-
 export interface BrowserSyncHandlerDeps {
   invalidateCaches?: () => void;
   checkMutationAccess?: MarketingApiAccessGuard;
@@ -144,7 +129,7 @@ export function createBrowserSyncHandlers(
           : await requireMarketingMutationApiAccess();
       if (refused) return refused;
 
-      if (!isSameOriginAllowed(request)) {
+      if (!isSameOriginBrowserMutation(request)) {
         return NextResponse.json({ error: "Origin permintaan ditolak." }, { status: 403 });
       }
 

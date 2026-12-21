@@ -122,7 +122,7 @@ const INQUIRY_CUE_RE =
   /\b(?:min|admin|kak|kakak|bang|mas|mbak|mba|bro|sis|gan|dong|tolong|minta|mohon|tanya|nanya|cek|kasih\s*tau|boleh\s*tahu)\b/i;
 
 const DECLARATIVE_OPINION_RE =
-  /\b(?:terjangkau|murah|strategis|bagus|keren|mantap|mantul|enak|lezat|nyaman|recommended|rekomen|suka|love|membantu|bermanfaat|indah|cantik|cakep|asik|asyik|seru|worth\s*it|kecewa|kotor|jelek|parah|zonk)\b/i;
+  /\b(?:terjangkau|murah|mahal|strategis|bagus|keren|mantap|mantul|enak|lezat|nyaman|recommended|rekomen|suka|love|membantu|bermanfaat|indah|cantik|cakep|asik|asyik|seru|worth\s*it|kecewa|mengecewakan|kotor|jelek|parah|zonk|lambat|bau|rusak)\b/i;
 
 const PRICE_RE =
   /\b(?:harga(?:nya)?|hrg|berapa|brp|brapa|tarif(?:nya)?|biaya(?:nya)?|htm(?:nya)?|tiket(?:nya)?|paket(?:nya)?|promo(?:nya)?|diskon(?:nya)?|bayar|budget|kisaran|rate(?:nya)?|idr|rp\s*\d|\d+\s*(?:k|rb|ribu|jt|juta)|per\s*orang|buat\s+\d+\s+orang|min(?:imal)?\s*order|deposit(?:nya)?|deposti(?:nya)?|dp)\b/i;
@@ -797,12 +797,26 @@ function parseFlexibleNumber(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   const s = String(raw ?? "").trim();
   if (!s || s === "-" || s === "—" || /^n\/?a$/i.test(s)) return null;
+  const hasPct = s.endsWith("%");
   const cleaned = s.replace(/%$/, "").replace(/\s/g, "");
-  // Format ribuan/desimal campuran: "1,234" vs "42,5" vs "42.5"
-  if (/^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(cleaned)) {
+  // Persentase (mis. "0.008%", "1.234%", "42,5%") selalu memakai pemisah desimal tunggal, bukan ribuan 3 digit.
+  if (hasPct) {
+    const normalizedPct =
+      cleaned.includes(",") && !cleaned.includes(".")
+        ? cleaned.replace(",", ".")
+        : cleaned.includes(",") && cleaned.includes(".")
+          ? cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")
+            ? cleaned.replace(/\./g, "").replace(",", ".")
+            : cleaned.replace(/,/g, "")
+          : cleaned;
+    const nPct = Number(normalizedPct);
+    return Number.isFinite(nPct) ? nPct : null;
+  }
+  // Format ribuan wajib berawal digit 1-9 agar desimal 3 angka seperti "0.854" atau "0,008" tidak dianggap ribuan (korupsi 1000x).
+  if (/^-?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(cleaned)) {
     return Number(cleaned.replace(/,/g, ""));
   }
-  if (/^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(cleaned)) {
+  if (/^-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/.test(cleaned)) {
     return Number(cleaned.replace(/\./g, "").replace(",", "."));
   }
   const normalized = cleaned.includes(",") && !cleaned.includes(".") ? cleaned.replace(",", ".") : cleaned;

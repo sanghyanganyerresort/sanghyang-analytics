@@ -168,6 +168,12 @@ export function createCompetitorsHandlers(
           checkOut == null ||
           observedAt == null ||
           sourceUrl === undefined ||
+          (body.originalPrice !== undefined &&
+            body.originalPrice !== null &&
+            (typeof body.originalPrice !== "number" || !Number.isFinite(body.originalPrice) || body.originalPrice < 0)) ||
+          (body.discount !== undefined &&
+            body.discount !== null &&
+            (typeof body.discount !== "number" || !Number.isFinite(body.discount) || body.discount < 0 || body.discount > 100)) ||
           (body.guests !== undefined &&
             (typeof body.guests !== "number" || !Number.isInteger(body.guests) || body.guests < 1 || body.guests > 20))
         ) {

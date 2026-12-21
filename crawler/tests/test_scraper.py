@@ -24,8 +24,11 @@ def test_is_safe_url_ssrf_protection():
     assert not is_safe_url("http://[::ffff:127.0.0.1]/admin")
     assert not is_safe_url("http://[::ffff:169.254.169.254]/latest/meta-data")
     assert not is_safe_url("http://[::ffff:10.0.0.1]/internal")
+    assert not is_safe_url("http://[64:ff9b::127.0.0.1]/admin")
+    assert not is_safe_url("http://[64:ff9b::169.254.169.254]/latest/meta-data")
     assert not is_safe_url("http://[fc00::1]/private")
     assert not is_safe_url("http://[fe80::1]/link-local")
+    assert not is_safe_url("http://224.0.0.1/multicast")
     assert not is_safe_url("http://169.254.169.254/latest/meta-data")
     assert not is_safe_url("http://10.0.0.1/internal")
     assert not is_safe_url("http://192.168.1.1/router")
@@ -60,16 +63,25 @@ def test_fallback_http_blocks_ssrf_redirect(monkeypatch):
     import httpx
     import pytest
 
-    from src.scraper import _crawl_fallback_http
+    from src.scraper import SsrfBlockedError, _crawl_fallback_http
 
     class FakeResponse:
         status_code = 302
         headers = {"location": "http://169.254.169.254/latest/meta-data/"}
-        content = b""
-        text = ""
+        encoding = "utf-8"
 
         def raise_for_status(self):
             return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def aiter_bytes(self):
+            if False:
+                yield b""
 
     class FakeClient:
         def __init__(self, **_kwargs):
@@ -81,12 +93,80 @@ def test_fallback_http_blocks_ssrf_redirect(monkeypatch):
         async def __aexit__(self, *_args):
             return False
 
-        async def get(self, _url):
+        def stream(self, _method, _url):
             return FakeResponse()
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-    with pytest.raises(ValueError, match="SSRF blocked"):
+    with pytest.raises(SsrfBlockedError, match="SSRF blocked"):
         asyncio.run(_crawl_fallback_http("https://banten.antaranews.com/redirect"))
+
+
+def test_fallback_http_enforces_streaming_size_limit(monkeypatch):
+    import asyncio
+
+    import httpx
+    import pytest
+
+    from src.scraper import MAX_FALLBACK_HTTP_BYTES, _crawl_fallback_http
+
+    class OversizedResponse:
+        status_code = 200
+        headers = {}
+        encoding = "utf-8"
+
+        def raise_for_status(self):
+            return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def aiter_bytes(self):
+            chunk = b"a" * (1024 * 1024)
+            for _ in range((MAX_FALLBACK_HTTP_BYTES // len(chunk)) + 2):
+                yield chunk
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def stream(self, _method, _url):
+            return OversizedResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    with pytest.raises(ValueError, match="melebihi batas aman"):
+        asyncio.run(_crawl_fallback_http("https://banten.antaranews.com/huge"))
+
+
+def test_crawl_url_does_not_fallback_on_ssrf_block(monkeypatch):
+    import asyncio
+
+    import src.scraper as scraper_mod
+
+    fallback_called = False
+
+    async def fake_crawl4ai(_url):
+        raise scraper_mod.SsrfBlockedError("Redirect browser mengarah ke host terlarang (SSRF blocked)")
+
+    async def fake_fallback(_url):
+        nonlocal fallback_called
+        fallback_called = True
+        raise AssertionError("fallback must not run on SSRF block")
+
+    monkeypatch.setattr(scraper_mod, "_crawl_with_crawl4ai", fake_crawl4ai)
+    monkeypatch.setattr(scraper_mod, "_crawl_fallback_http", fake_fallback)
+    res = asyncio.run(scraper_mod.crawl_url("https://banten.antaranews.com/redir"))
+    assert res.attempt == "gagal"
+    assert "SSRF blocked" in (res.error or "")
+    assert not fallback_called
 
 
 def test_clean_html():

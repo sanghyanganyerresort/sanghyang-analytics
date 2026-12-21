@@ -63,3 +63,30 @@ def test_store_initialization_and_run(tmp_path: Path):
 
     retrieved = store.get_run(run["id"])
     assert retrieved["id"] == run["id"]
+
+
+def test_public_target_blocks_nat64_multicast_and_zone_id_ssrf():
+    from app.collector import public_target
+
+    blocked_urls = [
+        "http://[64:ff9b::169.254.169.254]/latest/meta-data",
+        "http://[64:ff9b::127.0.0.1]/admin",
+        "http://224.0.0.1/test",
+        "http://[ff02::1]/test",
+        "http://[::ffff:127.0.0.1]/admin",
+        "http://[fe80::1%25eth0]/",
+    ]
+    for url in blocked_urls:
+        with pytest.raises(ValueError):
+            public_target(url)
+
+
+def test_safe_filename_segment_strips_header_injection_chars():
+    from app.main import _safe_filename_segment
+
+    cleaned = _safe_filename_segment('evil"; filename="x.exe\r\nX-Injected: 1')
+    assert '"' not in cleaned
+    assert ";" not in cleaned
+    assert "\r" not in cleaned
+    assert "\n" not in cleaned
+    assert "/" not in cleaned

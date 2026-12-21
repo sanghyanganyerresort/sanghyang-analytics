@@ -55,8 +55,9 @@ export async function GET(request?: NextRequest) {
       { status: 200, headers: NO_STORE_HEADERS },
     );
   } catch (err) {
+    console.error("[api/data-sheets/vhp-sync] Gagal memeriksa status VHP Cloud:", err);
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Gagal memeriksa status VHP Cloud." },
+      { ok: false, error: "Gagal memeriksa status VHP Cloud." },
       { status: 500, headers: NO_STORE_HEADERS },
     );
   }

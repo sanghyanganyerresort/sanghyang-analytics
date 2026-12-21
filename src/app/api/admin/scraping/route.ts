@@ -252,7 +252,7 @@ export function createAdminScrapingHandlers({
           console.error("[admin/scraping] sumber berita tidak dapat disiapkan:", error);
           return error instanceof ProductionWriteBlockedError
             ? Response.json({ error: "Basis data ini menolak penulisan (basis data produksi tanpa izin tulis), jadi pembaruan tidak dijalankan." }, { status: 403 })
-            : Response.json({ error: `Sumber berita Google News tidak dapat disiapkan (${(error as Error).message}).` }, { status: 500 });
+            : Response.json({ error: "Sumber berita Google News tidak dapat disiapkan." }, { status: 500 });
         }
         const state: LocalRefresh = { startedAt: new Date().toISOString(), finishedAt: null, failed: null, issues: [], steps: [] };
         localRefresh = state;
@@ -287,7 +287,7 @@ export function createAdminScrapingHandlers({
           return Response.json({ job: "rates", status: "success", rates }, { status: 200 });
         } catch (error) {
           console.error("Rates scraping error:", error);
-          return Response.json({ job: "rates", status: "failed", error: String(error) }, { status: 500 });
+          return Response.json({ job: "rates", status: "failed", error: "Gagal mengambil tarif hotel." }, { status: 500 });
         }
       }
 
@@ -299,7 +299,7 @@ export function createAdminScrapingHandlers({
           return Response.json({ job: "reviews", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Reviews scraping error:", error);
-          return Response.json({ job: "reviews", status: "failed", error: String(error) }, { status: 500 });
+          return Response.json({ job: "reviews", status: "failed", error: "Gagal mengambil ulasan Google." }, { status: 500 });
         }
       }
 
@@ -311,7 +311,7 @@ export function createAdminScrapingHandlers({
           return Response.json({ job: "social", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Social scraping error:", error);
-          return Response.json({ job: "social", status: "failed", error: String(error) }, { status: 500 });
+          return Response.json({ job: "social", status: "failed", error: "Gagal mengambil data media sosial." }, { status: 500 });
         }
       }
 
@@ -325,7 +325,7 @@ export function createAdminScrapingHandlers({
           return Response.json({ job: "promos", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Social promos sync error:", error);
-          return Response.json({ job: "promos", status: "failed", error: String(error) }, { status: 500 });
+          return Response.json({ job: "promos", status: "failed", error: "Gagal menyinkronkan promo media sosial." }, { status: 500 });
         }
       }
 
@@ -339,7 +339,7 @@ export function createAdminScrapingHandlers({
           return Response.json({ job: "website", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Website promos scraping error:", error);
-          return Response.json({ job: "website", status: "failed", error: String(error) }, { status: 500 });
+          return Response.json({ job: "website", status: "failed", error: "Gagal mengambil promo situs web." }, { status: 500 });
         }
       }
 
@@ -351,7 +351,7 @@ export function createAdminScrapingHandlers({
           return Response.json({ job: "ratings", status: "success", stats }, { status: 200 });
         } catch (error) {
           console.error("Ratings scraping error:", error);
-          return Response.json({ job: "ratings", status: "failed", error: String(error) }, { status: 500 });
+          return Response.json({ job: "ratings", status: "failed", error: "Gagal memperbarui rating outlet." }, { status: 500 });
         }
       }
 

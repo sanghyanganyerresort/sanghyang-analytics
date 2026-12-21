@@ -29,7 +29,10 @@ function isAllowedPdfBrowserRequest(rawUrl: string): boolean {
   if (rawUrl.startsWith("about:") || rawUrl.startsWith("data:")) return true;
   try {
     const parsed = new URL(rawUrl);
-    return parsed.protocol === "https:" && ALLOWED_PDF_FONT_HOSTS.has(parsed.hostname.toLowerCase());
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== "443") return false;
+    return ALLOWED_PDF_FONT_HOSTS.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
   }

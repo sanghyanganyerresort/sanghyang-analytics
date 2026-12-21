@@ -30,10 +30,17 @@ class CrawlArticleResult(BaseModel):
     error: str | None = None
 
 
+class SsrfBlockedError(ValueError):
+    """Raised when a crawl URL or redirect targets a restricted network address."""
+
+
 def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Returns True only for globally routable unicast public IP addresses."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in ipaddress.ip_network("64:ff9b::/96"):
+            return _is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     if (
         ip.is_private
         or ip.is_loopback
@@ -211,6 +218,10 @@ async def _crawl_with_crawl4ai(url: str) -> CrawlArticleResult:
                 error=result.error_message or "Crawl4AI extraction failed",
             )
 
+        final_url = getattr(result, "redirected_url", None) or getattr(result, "url", None) or url
+        if final_url != url and not is_safe_url(final_url):
+            raise SsrfBlockedError("Redirect browser mengarah ke host terlarang (SSRF blocked)")
+
         html = result.cleaned_html or result.html or ""
         markdown_text = result.markdown or ""
         full_text = clean_html(html)
@@ -294,16 +305,25 @@ async def _crawl_fallback_http(url: str) -> CrawlArticleResult:
     async with httpx.AsyncClient(headers=headers, timeout=15.0, follow_redirects=False) as client:
         for _ in range(MAX_FALLBACK_REDIRECTS + 1):
             if not is_safe_url(current_url):
-                raise ValueError("Redirect mengarah ke host terlarang (SSRF blocked)")
-            res = await client.get(current_url)
-            if 300 <= res.status_code < 400 and res.headers.get("location"):
-                current_url = urljoin(current_url, res.headers["location"])
-                continue
-            res.raise_for_status()
-            if len(res.content) > MAX_FALLBACK_HTTP_BYTES:
-                raise ValueError("Ukuran respons HTML melebihi batas aman crawler")
-            html = res.text
-            break
+                raise SsrfBlockedError("Redirect mengarah ke host terlarang (SSRF blocked)")
+            async with client.stream("GET", current_url) as res:
+                if 300 <= res.status_code < 400 and res.headers.get("location"):
+                    current_url = urljoin(current_url, res.headers["location"])
+                    continue
+                res.raise_for_status()
+                declared_len = res.headers.get("content-length")
+                if declared_len and declared_len.isdigit() and int(declared_len) > MAX_FALLBACK_HTTP_BYTES:
+                    raise ValueError("Ukuran respons HTML melebihi batas aman crawler")
+                chunks: list[bytes] = []
+                total_bytes = 0
+                async for chunk in res.aiter_bytes():
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_FALLBACK_HTTP_BYTES:
+                        raise ValueError("Ukuran respons HTML melebihi batas aman crawler")
+                    chunks.append(chunk)
+                encoding = res.encoding or "utf-8"
+                html = b"".join(chunks).decode(encoding, errors="replace")
+                break
         else:
             raise ValueError("Terlalu banyak pengalihan HTTP")
     url = current_url
@@ -364,6 +384,12 @@ async def crawl_url(url: str, bypass_cache: bool = True) -> CrawlArticleResult:
 
     try:
         return await _crawl_with_crawl4ai(url)
+    except SsrfBlockedError as ssrf_exc:
+        return CrawlArticleResult(
+            url=url,
+            attempt="gagal",
+            error=str(ssrf_exc),
+        )
     except Exception as exc:
         # Graceful fallback to HTTP scraping
         try:

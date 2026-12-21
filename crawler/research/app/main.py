@@ -2,6 +2,7 @@ import csv
 import html
 import io
 import json
+import re
 import shutil
 import sqlite3
 from contextlib import asynccontextmanager
@@ -23,6 +24,11 @@ from app.pipeline import init_pipeline, start_research, start_supplement, stop_p
 from app.storage import Store
 
 STATIC = Path(__file__).resolve().parent / "static"
+
+
+def _safe_filename_segment(raw: str | None) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (raw or "").strip()).strip("._-")
+    return cleaned[:80] or "export"
 
 
 def csv_cell(value: object) -> str:
@@ -550,7 +556,7 @@ def create_app() -> FastAPI:
         path = path.resolve()
         if not path.is_relative_to(run_path) or not path.is_file():
             raise HTTPException(404, "Snapshot tidak tersedia")
-        return FileResponse(path, media_type="text/plain", filename=f"{source_id}.txt")
+        return FileResponse(path, media_type="text/plain", filename=f"{_safe_filename_segment(source_id)}.txt")
 
     @application.get("/api/research/{run_id}/export")
     def export(run_id: str, format: Literal["json", "csv", "html"] = "html", entity_id: str | None = None):
@@ -583,14 +589,15 @@ def create_app() -> FastAPI:
                         ],
                     }
 
-        filename_suffix = f"-{entity_id}" if entity_id else ""
+        safe_run_id = _safe_filename_segment(run_id)
+        filename_suffix = f"-{_safe_filename_segment(entity_id)}" if entity_id else ""
         if format == "json":
-            headers = {"Content-Disposition": f'attachment; filename="riset-{run_id}{filename_suffix}.json"'}
+            headers = {"Content-Disposition": f'attachment; filename="riset-{safe_run_id}{filename_suffix}.json"'}
             return Response(
                 json.dumps(data, ensure_ascii=False, indent=2), media_type="application/json", headers=headers
             )
         if format == "html":
-            headers = {"Content-Disposition": f'inline; filename="laporan-{run_id}{filename_suffix}.html"'}
+            headers = {"Content-Disposition": f'inline; filename="laporan-{safe_run_id}{filename_suffix}.html"'}
             return HTMLResponse(export_html(data, entity_id=entity_id), headers=headers)
         stream = io.StringIO(newline="")
         columns = [
@@ -622,7 +629,7 @@ def create_app() -> FastAPI:
                     csv_cell(data["run"].get("updated_at") or data["run"].get("created_at")),
                 ]
             )
-        headers = {"Content-Disposition": f'attachment; filename="riset-{run_id}{filename_suffix}.csv"'}
+        headers = {"Content-Disposition": f'attachment; filename="riset-{safe_run_id}{filename_suffix}.csv"'}
         return Response(
             stream.getvalue().encode("utf-8-sig"), media_type="text/csv; charset=utf-8", headers=headers
         )

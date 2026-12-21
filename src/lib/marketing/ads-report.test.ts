@@ -186,6 +186,8 @@ test("sameOrigin only accepts a form sent from the app itself", () => {
   assert.equal(sameOrigin(req({ origin: "null", host: "analytics.example" })), false);
   assert.equal(sameOrigin(req({ host: "analytics.example" })), false, "no origin header: refused");
   assert.equal(sameOrigin(req({ origin: "https://analytics.example", "x-forwarded-host": "ANALYTICS.EXAMPLE, proxy.internal" })), true, "comma-separated / uppercase x-forwarded-host");
+  assert.equal(sameOrigin(req({ origin: "https://analytics.example", "x-forwarded-host": "analytics.example:443", "x-forwarded-proto": "https" })), true, "normalisasi port bawaan :443");
+  assert.equal(sameOrigin(req({ origin: "http://analytics.example", "x-forwarded-host": "analytics.example", "x-forwarded-proto": "https" })), false, "tolak penurunan protokol http ke https");
 });
 
 test("bookingForm menampilkan pesan galat ter-escape dengan aman bila impor sebelumnya gagal", () => {

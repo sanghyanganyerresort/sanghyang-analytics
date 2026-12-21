@@ -11,6 +11,15 @@ export async function GET(request: Request) {
   try {
     return new Response(await sanghyangPage(refresh), { headers: HTML_HEADERS });
   } catch (error) {
-    return new Response(`Halaman Google Ads gagal: ${(error as Error).message}`, { status: 500 });
+    console.error("[marketing/sanghyang] Galat memuat halaman Google Ads:", error);
+    return new Response("Halaman Google Ads gagal dimuat.", {
+      status: 500,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-robots-tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
+      },
+    });
   }
 }

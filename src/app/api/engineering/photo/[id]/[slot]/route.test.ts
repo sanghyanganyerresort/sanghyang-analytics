@@ -103,6 +103,9 @@ describe("GET /api/engineering/photo/[id]/[slot]", () => {
       expect(res.headers.get("content-type"), viewer).toBe("image/jpeg");
       expect(res.headers.get("cache-control"), viewer).toBe("private, max-age=3600");
       expect(res.headers.get("x-content-type-options"), viewer).toBe("nosniff");
+      expect(res.headers.get("x-robots-tag"), viewer).toBe("noindex, nofollow, noarchive, nosnippet, noimageindex");
+      expect(res.headers.get("cross-origin-resource-policy"), viewer).toBe("same-origin");
+      expect(res.headers.get("content-security-policy"), viewer).toBe("default-src 'none'; sandbox");
       expect(res.headers.get("content-disposition"), viewer).toBe('inline; filename="bapp-before.jpg"');
       expect(state.downloadCalls, viewer).toEqual([["1DriveBeforeFile12345", PROP, JOB_ID]]);
     }
@@ -126,10 +129,12 @@ describe("GET /api/engineering/photo/[id]/[slot]", () => {
     expect(wrongJob.status).toBe(404);
 
     state.bappRow = { photo_after_path: `gdrive:${PROP}/${JOB_ID}/1DriveAfterFile67890` };
-    state.driveError = new Error("Google Drive timeout");
+    state.driveError = new Error("Google Drive internal secret token expired");
     const errRes = await GET(new Request("http://localhost:3001"), {
       params: Promise.resolve({ id: JOB_ID, slot: "after" }),
     });
     expect(errRes.status).toBe(502);
+    const errBody = (await errRes.json()) as { error: string };
+    expect(errBody.error).not.toContain("secret token");
   });
 });

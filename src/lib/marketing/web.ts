@@ -186,7 +186,8 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
   if (isReadOnlyUser(me.username)) return READ_ONLY_FORBIDDEN_MESSAGE;
   if (!canAccessRestrictedMarketing(me.username)) return "Anda tidak memiliki izin untuk mengimport data BOOKING BY WA.";
   const allowedProp = process.env.MARKETING_PROPERTY_ID?.trim();
-  if (allowedProp && me.propertyId !== allowedProp) return "Data Marketing hanya tersedia untuk properti utama.";
+  if (!allowedProp) return "Marketing belum diatur (MARKETING_PROPERTY_ID).";
+  if (me.propertyId !== allowedProp) return "Data Marketing hanya tersedia untuk properti utama.";
   const file = form.get("booking");
   if (!(file instanceof File) || file.size === 0) return "Pilih file BOOKING BY WA dulu.";
   if (file.size > MAX_BOOKING_FILE) return "File terlalu besar untuk daftar booking (maksimal 2 MB).";
@@ -200,11 +201,16 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
   }
   if (book.worksheets.length === 0) return "File tidak punya sheet.";
 
+  const MAX_WA_SHEETS = 20;
+  const MAX_WA_ROWS = 20_000;
+  const MAX_WA_COLS = 60;
   const extractRows = (ws: (typeof book.worksheets)[number]): unknown[][] => {
     const out: unknown[][] = [];
     ws.eachRow({ includeEmpty: true }, (row) => {
+      if (out.length >= MAX_WA_ROWS) return;
       const values: unknown[] = [];
       row.eachCell({ includeEmpty: true }, (cell, col) => {
+        if (col > MAX_WA_COLS) return;
         values[col - 1] = unwrapExcelCellValue(cell.value as unknown);
       });
       out.push(values);
@@ -213,9 +219,10 @@ export async function importWaBookings(form: FormData): Promise<string | null> {
   };
 
   // Utamakan sheet terlihat yang memiliki 3 kolom wajib (NO KAMAR, CHECK-IN, CHECK-OUT).
+  const cappedSheets = book.worksheets.slice(0, MAX_WA_SHEETS);
   const orderedSheets = [
-    ...book.worksheets.filter((ws) => ws.state !== "hidden" && ws.state !== "veryHidden"),
-    ...book.worksheets.filter((ws) => ws.state === "hidden" || ws.state === "veryHidden"),
+    ...cappedSheets.filter((ws) => ws.state !== "hidden" && ws.state !== "veryHidden"),
+    ...cappedSheets.filter((ws) => ws.state === "hidden" || ws.state === "veryHidden"),
   ];
   let rows: unknown[][] = [];
   for (const ws of orderedSheets) {

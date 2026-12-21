@@ -71,9 +71,10 @@ describe("proxy auth guard", () => {
     const sneakyRobots = await proxy(new NextRequest("http://localhost:3001/robots.txt/admin"));
     expect(sneakyRobots.status).toBe(307);
     expect(new URL(sneakyRobots.headers.get("location")!).pathname).toBe("/login");
+    expect(sneakyRobots.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive, nosnippet, noimageindex");
   });
 
-  it("enforces same-origin CSRF protection on authenticated API mutations", async () => {
+  it("enforces same-origin CSRF protection and attaches X-Robots-Tag on authenticated API mutations", async () => {
     claimsState.claims = { sub: "user-farras", email: "farras@sanghyang-analytics.local" };
 
     const crossOrigin = await proxy(
@@ -83,6 +84,7 @@ describe("proxy auth guard", () => {
       }),
     );
     expect(crossOrigin.status).toBe(403);
+    expect(crossOrigin.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive, nosnippet, noimageindex");
     expect(await crossOrigin.json()).toEqual({ ok: false, error: "Origin permintaan ditolak." });
 
     const crossSiteFetch = await proxy(
@@ -92,6 +94,46 @@ describe("proxy auth guard", () => {
       }),
     );
     expect(crossSiteFetch.status).toBe(403);
+
+    const sameSiteSubdomainBlocked = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: { "sec-fetch-site": "same-site" },
+      }),
+    );
+    expect(sameSiteSubdomainBlocked.status).toBe(403);
+
+    const secFetchNoneWithoutOriginBlocked = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: { "sec-fetch-site": "none" },
+      }),
+    );
+    expect(secFetchNoneWithoutOriginBlocked.status).toBe(403);
+
+    const crossSiteRefererBlocked = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: {
+          host: "analytics.sanghyang.com",
+          "x-forwarded-proto": "https",
+          referer: "https://evil.example/csrf.html",
+        },
+      }),
+    );
+    expect(crossSiteRefererBlocked.status).toBe(403);
+
+    const sameOriginRefererOk = await proxy(
+      new NextRequest("http://localhost:3001/api/competitors", {
+        method: "POST",
+        headers: {
+          "x-forwarded-host": "analytics.sanghyang.com",
+          "x-forwarded-proto": "https",
+          referer: "https://analytics.sanghyang.com/marketing",
+        },
+      }),
+    );
+    expect(sameOriginRefererOk.status).toBe(200);
 
     const sameOriginOk = await proxy(
       new NextRequest("http://localhost:3001/api/competitors", {
@@ -104,6 +146,7 @@ describe("proxy auth guard", () => {
       }),
     );
     expect(sameOriginOk.status).toBe(200);
+    expect(sameOriginOk.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive, nosnippet, noimageindex");
 
     const nullOriginBlocked = await proxy(
       new NextRequest("http://localhost:3001/api/competitors", {

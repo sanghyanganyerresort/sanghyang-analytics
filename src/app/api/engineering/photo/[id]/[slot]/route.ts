@@ -75,13 +75,17 @@ export async function GET(
         "Content-Type": photo.contentType,
         "Cache-Control": "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
         "Content-Disposition": `inline; filename="bapp-${slot}.${ext}"`,
       },
     });
   } catch (err) {
+    console.error("[api/engineering/photo] Gagal memuat foto BAPP dari Google Drive:", err);
     return NextResponse.json(
-      { ok: false, error: (err as Error).message || "Foto Google Drive gagal dimuat." },
-      { status: 502 },
+      { ok: false, error: "Foto Google Drive gagal dimuat." },
+      { status: 502, headers: { "Cache-Control": "no-store" } },
     );
   }
 }

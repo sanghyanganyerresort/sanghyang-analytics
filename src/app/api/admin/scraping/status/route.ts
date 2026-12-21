@@ -19,10 +19,10 @@ export function createScrapingStatusGet(checkAccess?: MarketingApiAccessGuard) {
       const jobParam = searchParams.get("job") as ScrapeJob | null;
 
       if (jobParam) {
-        if (!(jobParam in DEFAULT_JOB_SOURCES)) {
+        if (!Object.prototype.hasOwnProperty.call(DEFAULT_JOB_SOURCES, jobParam)) {
           return NextResponse.json(
             {
-              error: `Job '${jobParam}' tidak valid. Job yang didukung: ${Object.keys(
+              error: `Job tidak valid. Job yang didukung: ${Object.keys(
                 DEFAULT_JOB_SOURCES,
               ).join(", ")}`,
             },

@@ -23,12 +23,35 @@ from app.config import Settings
 from app.models import Source
 
 MAX_RESPONSE_BYTES = 6_000_000
+NAT64_WELL_KNOWN_NET = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in NAT64_WELL_KNOWN_NET:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            return _is_public_ip(embedded)
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_reserved
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_unspecified
+        or not ip.is_global
+    ):
+        return False
+    return not str(ip).startswith("169.254.")
 
 
 def public_target(url: str) -> tuple[str, str, str]:
     parsed = urlsplit(url.strip())
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("URL harus HTTP(S) publik tanpa kredensial")
+    if "%" in parsed.hostname:
+        raise ValueError("Alamat lokal atau zone ID IPv6 tidak diizinkan")
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError as exc:
@@ -57,7 +80,7 @@ def public_target(url: str) -> tuple[str, str, str]:
             addresses = set()
         if not addresses:
             raise ValueError("DNS sumber tidak dapat diresolusikan") from exc
-    if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+    if not addresses or any(not _is_public_ip(ipaddress.ip_address(address)) for address in addresses):
         raise ValueError("Alamat privat, loopback, metadata cloud atau nonpublik tidak diizinkan")
     address = sorted(addresses, key=lambda item: (":" in item, item))[0]
     host_part = f"[{hostname}]" if ":" in hostname else hostname

@@ -48,9 +48,15 @@ describe("Proteksi Anti-Indexing & Header Keamanan (analytics.sanghyang.com)", (
     const gb = r.googleBot as Record<string, unknown>;
     expect(gb.index).toBe(false);
     expect(gb.follow).toBe(false);
+    expect(gb.noarchive).toBe(true);
+    expect(gb.nosnippet).toBe(true);
+    expect(gb["max-snippet"]).toBe(0);
+    expect(gb["max-video-preview"]).toBe(0);
+    expect(gb["max-image-preview"]).toBe("none");
 
-    // Halaman publik /login juga mendeklarasikan robots noindex/nofollow secara eksplisit.
+    // Halaman publik /login juga mendeklarasikan robots noindex/nofollow ketat tanpa -1 (unlimited).
     const loginSrc = readFileSync(join(process.cwd(), "src/app/login/page.tsx"), "utf8");
-    expect(loginSrc).toMatch(/robots\s*:\s*\{[\s\S]*index\s*:\s*false[\s\S]*follow\s*:\s*false[\s\S]*googleBot\s*:\s*\{[\s\S]*index\s*:\s*false/);
+    expect(loginSrc).toMatch(/robots\s*:\s*\{[\s\S]*index\s*:\s*false[\s\S]*follow\s*:\s*false[\s\S]*googleBot\s*:\s*\{[\s\S]*index\s*:\s*false[\s\S]*"max-snippet"\s*:\s*0/);
+    expect(loginSrc).not.toMatch(/"max-(?:snippet|video-preview)"\s*:\s*-1/);
   });
 });

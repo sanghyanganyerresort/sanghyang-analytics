@@ -49,9 +49,10 @@ export async function GET() {
       { headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.trends } },
     );
   } catch (error) {
+    console.error("[api/market-intelligence/trends] Galat memuat Google Trends:", error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Google Trends tidak dapat dimuat." },
-      { status: 502 },
+      { error: "Google Trends tidak dapat dimuat." },
+      { status: 502, headers: { "Cache-Control": "no-store" } },
     );
   }
 }

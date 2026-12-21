@@ -463,12 +463,32 @@ export function chatReturnUrl(form: FormData, extra?: { waError?: string | null 
 
 /** True only for a form sent from the app's own pages (the session cookie alone is not proof of that). */
 export function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
+  const origin = request.headers.get("origin")?.trim();
   const rawHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
   const host = rawHost?.split(",")[0]?.trim().toLowerCase();
   if (!origin || !host) return false;
+  let parsedOrigin: URL;
   try {
-    return new URL(origin).host.toLowerCase() === host;
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") return false;
+  const rawProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  let expectedProto = parsedOrigin.protocol;
+  if (rawProto) {
+    expectedProto = rawProto.endsWith(":") ? rawProto : `${rawProto}:`;
+  } else {
+    try {
+      expectedProto = new URL(request.url).protocol.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  if (expectedProto !== "http:" && expectedProto !== "https:") return false;
+  try {
+    const expectedOrigin = new URL(`${expectedProto}//${host}`).origin.toLowerCase();
+    return parsedOrigin.origin.toLowerCase() === expectedOrigin;
   } catch {
     return false;
   }

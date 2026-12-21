@@ -576,11 +576,21 @@ async function computeSocialInsightsUncached(
 
   const igFunnel = aggregateAccountFunnels(accountInsights, watchSecondsForFunnel, reelsWatchFromPeriod);
   const igDemos = aggregateInstagramDemographics(accountDemos);
-  const igProblems = [
+  const mediaInsightProblems = [...insightsMap.values()]
+    .map((ins) => ins.problem)
+    .filter((p): p is string => Boolean(p));
+  const rawIgProblems = [
     mergedBundle.metaFeed.status.problem,
     ...accountInsights.map((i) => i.problem),
+    ...mediaInsightProblems,
     ...commentProblems,
   ].filter((p): p is string => Boolean(p));
+  const uniqueIgProblems = [...new Set(rawIgProblems)];
+  // Utamakan galat nyata di depan catatan pembatasan rentang deterministik agar tidak tertutup & tidak ter-cache 5 menit.
+  const isDeterministicRangeNote = (msg: string) =>
+    /melebihi 168 hari|belum memiliki data atau tidak valid/i.test(msg);
+  uniqueIgProblems.sort((a, b) => Number(isDeterministicRangeNote(a)) - Number(isDeterministicRangeNote(b)));
+  const combinedIgProblem = uniqueIgProblems.length > 0 ? uniqueIgProblems.slice(0, 3).join("; ") : null;
 
   // Analisa "Yang Disukai di Akun Ini" per filter platform (Semua, Instagram, TikTok)
   const outletLabel = OUTLET_LABELS[outlet] ?? "Semua Outlet";
@@ -630,7 +640,7 @@ async function computeSocialInsightsUncached(
       missingOutletAccounts,
       funnel: igFunnel,
       demographics: igDemos,
-      problem: igProblems[0] ?? null,
+      problem: combinedIgProblem,
     },
     tiktok: {
       studioExports,
@@ -658,14 +668,34 @@ export class SocialPostMediaNotAllowedError extends Error {
   }
 }
 
+function isNonTransientMetaNotice(problem: string): boolean {
+  const parts = problem
+    .split(";")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return (
+    parts.length > 0 &&
+    parts.every((p) => /melebihi 168 hari|belum memiliki data atau tidak valid/i.test(p))
+  );
+}
+
 function hasTransientInsightsError(payload: SocialInsightsApiResponse): boolean {
   const metaKeyInstalled = Boolean(getMetaConfig().token);
   const ga4Configured =
     Boolean(process.env.GA4_PROPERTY_ID?.trim()) &&
     Boolean(process.env.GOOGLE_OAUTH_CLIENT_JSON?.trim() || process.env.GA4_CREDENTIALS_FILE?.trim());
-  if (metaKeyInstalled && payload.instagram.problem) {
-    // Catatan pembatasan rentang 168 hari bersifat deterministik (bukan galat transien).
-    if (!/melebihi 168 hari/i.test(payload.instagram.problem)) return true;
+  if (metaKeyInstalled) {
+    if (payload.instagram.problem && !isNonTransientMetaNotice(payload.instagram.problem)) {
+      return true;
+    }
+    const demoProblems = [
+      payload.instagram.demographics.followers.problem,
+      payload.instagram.demographics.reached.problem,
+      payload.instagram.demographics.engaged.problem,
+    ].filter((p): p is string => Boolean(p));
+    if (demoProblems.some((p) => !isNonTransientMetaNotice(p))) {
+      return true;
+    }
   }
   if (ga4Configured && !payload.websiteJourney.available) return true;
   return false;

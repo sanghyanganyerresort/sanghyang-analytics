@@ -14,10 +14,12 @@ export const metadata: Metadata = {
     googleBot: {
       index: false,
       follow: false,
+      noarchive: true,
+      nosnippet: true,
       noimageindex: true,
-      "max-video-preview": -1,
+      "max-video-preview": 0,
       "max-image-preview": "none",
-      "max-snippet": -1,
+      "max-snippet": 0,
     },
   },
 };
