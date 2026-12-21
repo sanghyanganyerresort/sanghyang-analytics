@@ -41,6 +41,8 @@ mutasi bank.rar
 /mutasi bank.rar
 data/
 data/raw/
+docs/research/grounding/data/
+pipelines/grounding/data/
 # Fixture uji crawler Python (crawler/tests/test_scraper.py), bukan data bisnis.
 !/crawler/data/
 /crawler/data/*
@@ -107,6 +109,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.venv/
 crawler/.venv/
 crawler/**/__pycache__/
 crawler/**/.pytest_cache/
