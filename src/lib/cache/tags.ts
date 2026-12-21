@@ -43,6 +43,7 @@ export const CACHE_TAGS = {
   outletPromoMetaIg: "mi-outlet-promo-meta-ig",
   fnbCompare: "mi:fnb-compare",
   marketingGoals: "mi:goals",
+  vhpResortDemographics: "vhp:resort-demographics",
 } as const;
 
 /** Durasi revalidate Next.js Data Cache (detik). Mutasi selalu memanggil invalidateTags({ expire: 0 }). */
@@ -86,6 +87,7 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.marketSize,
     CACHE_TAGS.marketSummary,
     CACHE_TAGS.knowledgeGraph,
+    CACHE_TAGS.vhpResortDemographics,
   ],
 
   /** Invalidasi saat Receiving/Master/Resep/OUT POS/okupansi VHP memperbarui Daily Inventory / Audit POS / Dasbor tanpa mutasi weekly_meetings. */
@@ -96,6 +98,7 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.vhpSyncState(propertyId),
     CACHE_TAGS.vhpOccupancy(propertyId),
     CACHE_TAGS.vhpResortReport(propertyId),
+    CACHE_TAGS.vhpResortDemographics,
     CACHE_TAGS.knowledgeGraph,
   ],
 
@@ -217,6 +220,7 @@ export const INVALIDATION_GROUPS = {
       CACHE_TAGS.outletPromoMetaIg,
       CACHE_TAGS.marketingGoals,
       CACHE_TAGS.fnbCompare,
+      CACHE_TAGS.vhpResortDemographics,
       ...(pid
         ? [
             CACHE_TAGS.vhpMeetings(pid),

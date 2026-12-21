@@ -16,6 +16,7 @@ import {
   type SnSummary,
 } from "@/lib/marketing/market-intelligence-types";
 import { REVENUE_OUTLET, type OutletPromoAuditData } from "@/lib/marketing/outlet-promo-audit";
+import type { VhpResortDemographicsSummary } from "@/lib/marketing/resort-demographics";
 import { cn } from "@/lib/utils";
 import { SnKnowledgeRecommendations } from "./sn-knowledge-recommendations";
 import { SnOutletSelector } from "./sn-outlet-selector";
@@ -25,6 +26,7 @@ import {
   type VhpContentSeed,
 } from "./sn-vhp-strategy-charts";
 import { SocialPromoAuditView } from "./social-promo-audit";
+import { VhpResortDemographicsPanel } from "./vhp-resort-demographics-panel";
 
 export type StrategySubTab = "semua" | "rekomendasi" | "radar";
 export type ContentDraftFormat = "reels" | "tiktok";
@@ -37,6 +39,8 @@ export interface StrategyViewProps {
   activeSubTab?: StrategySubTab;
   initialOutlet?: string;
   outletPromo?: OutletPromoAuditData;
+  /** Agregat demografi tamu menginap Kamar & Resort dari VHP (baca-saja, sesuai rentang tanggal filter). */
+  resortDemographics?: VhpResortDemographicsSummary;
   /** True untuk akun baca-saja (gm/owner): menyembunyikan panel Buat Draf Konten dan tombol Buat promo. */
   readOnly?: boolean;
   /** Slot bilah tab Marketing (SnUnderlineTabs) agar posisinya seragam di bawah pemilih outlet & judul. */
@@ -92,12 +96,14 @@ function sanitizeOutletAnalysisForStrategy(
 export interface StrategyViewContentProps {
   startDate: string;
   endDate: string;
+  isCustomRange?: boolean;
   selectedOutlet: OutletChoice;
   outletLabel: string;
   summary: SnSummary | null;
   loading: boolean;
   error: string | null;
   outletPromo?: OutletPromoAuditData;
+  resortDemographics?: VhpResortDemographicsSummary;
   onSelectOutlet: (key: OutletChoice) => void;
   selectedSeedId: string | null;
   promoTitle: string;
@@ -133,12 +139,14 @@ export interface StrategyViewContentProps {
 export function StrategyViewContent({
   startDate,
   endDate,
+  isCustomRange = false,
   selectedOutlet,
   outletLabel,
   summary,
   loading,
   error,
   outletPromo,
+  resortDemographics,
   onSelectOutlet,
   selectedSeedId,
   promoTitle,
@@ -240,6 +248,17 @@ export function StrategyViewContent({
             onSelectOutlet={onSelectOutlet}
           />
 
+          {selectedOutlet === "resort" && resortDemographics !== undefined && (
+            <VhpResortDemographicsPanel
+              startDate={startDate}
+              endDate={endDate}
+              isCustomRange={isCustomRange}
+              vhpDemographics={resortDemographics}
+              readOnly={readOnly}
+              onPickVhpTopic={readOnly ? undefined : onPickSeed}
+            />
+          )}
+
           {hasPromoAuditSection && (
             <SocialPromoAuditView
               dataUntil={scopedOutletPromo.dataUntil}
@@ -250,6 +269,17 @@ export function StrategyViewContent({
             />
           )}
         </section>
+      )}
+
+      {!summary && !loading && selectedOutlet === "resort" && resortDemographics !== undefined && (
+        <VhpResortDemographicsPanel
+          startDate={startDate}
+          endDate={endDate}
+          isCustomRange={isCustomRange}
+          vhpDemographics={resortDemographics}
+          readOnly={readOnly}
+          onPickVhpTopic={readOnly ? undefined : onPickSeed}
+        />
       )}
 
       {/* FOKUS 2: REKOMENDASI PRIORITAS + PANEL BUAT KONTEN PROMO SANGHYANG */}
@@ -579,6 +609,7 @@ export function StrategyView({
   isCustomRange,
   initialOutlet,
   outletPromo,
+  resortDemographics,
   readOnly = false,
   tabsSlot,
 }: StrategyViewProps) {
@@ -776,12 +807,14 @@ export function StrategyView({
     <StrategyViewContent
       startDate={startDate}
       endDate={endDate}
+      isCustomRange={isCustomRange}
       selectedOutlet={selectedOutlet}
       outletLabel={outletLabel}
       summary={summary}
       loading={loading}
       error={error}
       outletPromo={outletPromo}
+      resortDemographics={resortDemographics}
       onSelectOutlet={handleSelectOutlet}
       selectedSeedId={selectedSeed?.id ?? null}
       promoTitle={promoTitle}

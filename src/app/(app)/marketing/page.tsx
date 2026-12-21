@@ -26,6 +26,7 @@ import { loadTikTokAdsDashboardData } from "@/lib/marketing/tiktok-ads-data";
 import { ga4SourceQuality, type Ga4SourceQuality } from "@/lib/marketing/ga4";
 import { adsBalanceData, marketingAccess } from "@/lib/marketing/web";
 import { loadOutletPromoAudit } from "@/lib/marketing/outlet-promo-audit-data";
+import { loadVhpResortDemographics } from "@/lib/marketing/resort-demographics-server";
 import { dayLabel } from "@/lib/marketing/ads-report";
 import { addDays } from "@/lib/marketing/metrics";
 import { cn } from "@/lib/utils";
@@ -187,10 +188,13 @@ export default async function MarketingPage({
           : undefined;
 
   const strategyOutlet: OutletChoice = validOutlet ?? "resort";
-  const outletPromo =
+  const [outletPromo, resortDemographics] =
     allowRestrictedTabs && section === "strategy" && me?.propertyId
-      ? await loadOutletPromoAudit(me.propertyId, startDate, endDate, strategyOutlet)
-      : { panels: [], dataUntil: null, problem: null };
+      ? await Promise.all([
+          loadOutletPromoAudit(me.propertyId, startDate, endDate, strategyOutlet),
+          loadVhpResortDemographics(startDate, endDate),
+        ])
+      : [{ panels: [], dataUntil: null, problem: null }, undefined];
   const tiktokPropertyId = allowRestrictedTabs && section === "iklan" && adsView === "tiktok" ? me?.propertyId : undefined;
   const [tiktokAdsData, tiktokWebsite] = tiktokPropertyId
     ? await Promise.all([
@@ -326,6 +330,7 @@ export default async function MarketingPage({
             isCustomRange={hasValidRange}
             initialOutlet={validOutlet}
             outletPromo={outletPromo}
+            resortDemographics={resortDemographics}
             readOnly={readOnly}
             tabsSlot={
               <SnUnderlineTabs items={unifiedTabs} activeKey="strategy" ariaLabel="Navigasi Marketing" />

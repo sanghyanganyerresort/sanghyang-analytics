@@ -234,13 +234,15 @@ export async function POST(request: NextRequest) {
         ? result.inventoryAuditMutated
         : result.streamsApplied.includes("inventory-audit");
     const touchedRoomBreakdown = Boolean(result.occupancyChanged || result.reportArchiveChanged);
+    const touchedMarketingDemographics = Boolean(result.demographicsChanged);
     const touchedDailyInventory =
       (result.dailyInventoryPosted ?? 0) > 0 ||
       Boolean(result.posAuditMutated) ||
       catalogActuallyMutated ||
       transfersActuallyMutated ||
       auditActuallyMutated ||
-      touchedRoomBreakdown;
+      touchedRoomBreakdown ||
+      touchedMarketingDemographics;
     if (result.meetingId !== null || result.pnlChanged) {
       invalidateTags(INVALIDATION_GROUPS.forVhpMutation(result.propertyId));
       clearKnowledgeGraphGroundingMemo();
@@ -263,6 +265,9 @@ export async function POST(request: NextRequest) {
       }
       if (result.reportArchiveChanged) {
         revalidatePath("/laporan-resort");
+      }
+      if (touchedMarketingDemographics) {
+        revalidatePath("/marketing");
       }
       revalidatePath("/data-sheets");
       revalidatePath("/knowledge-graph");

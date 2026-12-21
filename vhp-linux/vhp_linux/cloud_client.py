@@ -5215,6 +5215,8 @@ def fetch_cloud_occupancy_snapshot(
     settings: Settings,
     *,
     mask_pii: bool = True,
+    demographics_from: str | None = None,
+    demographics_to: str | None = None,
 ) -> dict[str, Any]:
     """Menarik snapshot kamar, kategori, OOO, reservasi aktif (ct=77), dan agregat live hari bisnis aktif (htparam 87)."""
     _require_cloud_live_prerequisites(settings)
@@ -5424,6 +5426,24 @@ def fetch_cloud_occupancy_snapshot(
     }
     if live_room_day is not None:
         out["live_room_day"] = live_room_day
+    if demographics_from and demographics_to:
+        out["guest_demographics"] = fetch_cloud_guest_demographics(
+            conn,
+            settings,
+            date_from=demographics_from,
+            date_to=demographics_to,
+            prefetched_reslines_active=reslines_raw,
+            prefetched_sleeping_rooms=set(sleeping_room_nos),
+            prefetched_business_date=bdate,
+        )
+        out["procedures_used"].extend(
+            [
+                "read-res-linebl.p(ct=82)",
+                "read-guestbl.p(ct=1)",
+                "read-nation1bl.p(ct=2)",
+                "read-nationbl.p",
+            ]
+        )
     return out
 
 
@@ -7376,3 +7396,547 @@ def fetch_cloud_inventory_audit(
         },
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Agregasi Demografi Tamu Menginap Kamar & Resort (100% Baca-Saja, Nol PII, Nol Rupiah)
+# ---------------------------------------------------------------------------
+
+GUEST_AGE_BUCKETS: tuple[str, ...] = (
+    "13-17",
+    "18-24",
+    "25-34",
+    "35-44",
+    "45-54",
+    "55-64",
+    "65+",
+)
+
+_FEMALE_GENDER_TOKENS: frozenset[str] = frozenset({"F", "FEMALE", "P", "PEREMPUAN", "W", "WANITA"})
+_MALE_GENDER_TOKENS: frozenset[str] = frozenset({"M", "MALE", "L", "LAKI", "LAKI-LAKI", "PRIA"})
+_FEMALE_TITLE_TOKENS: frozenset[str] = frozenset(
+    {"MRS", "MS", "MISS", "NY", "NYONYA", "IBU", "MADAM", "MADAME", "MME", "MLLE", "NONA", "NN", "LADY", "DRA"}
+)
+_MALE_TITLE_TOKENS: frozenset[str] = frozenset({"MR", "TN", "TUAN", "BPK", "BAPAK", "SIR", "DRS", "H"})
+
+# Pemetaan kata kunci kota/kabupaten Indonesia kanonis agar selaras dengan demografi Instagram & TikTok
+# sekaligus mencegah kebocoran alamat jalan mentah (PII). Urutan penting: frasa lebih spesifik lebih dulu.
+_CANONICAL_CITY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:TANGG?ERANG\s+SELATAN|TANGSEL|SERPONG|BSD|CIPUTAT|PAMULANG|BINTARO|PONDOK\s+AREN)\b"), "Tangerang Selatan"),
+    (re.compile(r"\b(?:TANGG?ERANG|CIKUPA|BALARAJA|CURUG|TIGARAKSA|PASAR\s+KEMIS|KELAPA\s+DUA|KARAWACI|CILEDUG|CIPONDOH)\b"), "Tangerang"),
+    (re.compile(r"\b(?:JAKARTA(?:\s+(?:BARAT|TIMUR|SELATAN|UTARA|PUSAT))?|DKI\s*JAKARTA|JKT|JAKBAR|JAKSEL|JAKTIM|JAKUT|JAKPUS|KEMANG|KEBAYORAN|MENTENG|PLUIT|KELAPA\s+GADING|CENGKARENG|TEBET)\b"), "Jakarta"),
+    (re.compile(r"\b(?:CILEGON|MERAK|CIWANDAN|GEROGOL|CITANGKIL|JOMBANG\s+CILEGON)\b"), "Cilegon"),
+    (re.compile(r"\b(?:SERANG|ANYER|ANYAR|CINANGKA|KRAMATWATU|CIKANDE|CIRUAS|BAROS|WALANTAKA|KASU?MEN|CIPOCOK)\b"), "Serang"),
+    (re.compile(r"\b(?:PANDEGLANG|LABUAN|CARITA|MENES|SAKUR|CADASARI|KARANG\s+TANJUNG)\b"), "Pandeglang"),
+    (re.compile(r"\b(?:LEBAK|RANGKAS\s*BITUNG|MAJA|BAYAH|MALINGPING)\b"), "Lebak"),
+    (re.compile(r"\b(?:BEKASI|CIKARANG|TAMBUN|CIBITUNG|JATIASIH|PONDOK\s+GEDE|BABELAN)\b"), "Bekasi"),
+    (re.compile(r"\b(?:BOGOR|CIBINONG|SENTUL|CIBUBUR|GUNUNG\s+PUTRI|PARUNG|CIAWI|CILEUNGSI|BOJONG\s*GEDE)\b"), "Bogor"),
+    (re.compile(r"\b(?:DEPOK|CINERE|SAWANGAN|MARGONDA|CIMANGGIS|SUKMAJAYA|BEJI)\b"), "Depok"),
+    (re.compile(r"\b(?:BANDUNG(?:\s+BARAT)?|CIMAHI|LEMBANG|SOREANG|PADALARANG|SUMEDANG)\b"), "Bandung"),
+    (re.compile(r"\b(?:KARAWANG|CIKAMPEK|KLARI|TELUKJAMBE)\b"), "Karawang"),
+    (re.compile(r"\b(?:PURWAKARTA)\b"), "Purwakarta"),
+    (re.compile(r"\b(?:SUBANG)\b"), "Subang"),
+    (re.compile(r"\b(?:CIREBON|INDRAMAYU|MAJALENGKA|KUNINGAN)\b"), "Cirebon"),
+    (re.compile(r"\b(?:SUKABUMI|CIANJUR)\b"), "Sukabumi"),
+    (re.compile(r"\b(?:GARUT)\b"), "Garut"),
+    (re.compile(r"\b(?:TASIKMALAYA|CIAMIS)\b"), "Tasikmalaya"),
+    (re.compile(r"\b(?:BANDAR\s+LAMPUNG|LAMPUNG(?:\s+(?:TIMUR|SELATAN|TENGAH|UTARA|BARAT))?|METRO\s+LAMPUNG)\b"), "Lampung"),
+    (re.compile(r"\b(?:SEMARANG|UNGARAN|SALATIGA)\b"), "Semarang"),
+    (re.compile(r"\b(?:YOGYAKARTA|JOGJA(?:KARTA)?|SLEMAN|BANTUL)\b"), "Yogyakarta"),
+    (re.compile(r"\b(?:SURAKARTA|SOLO)\b"), "Surakarta"),
+    (re.compile(r"\b(?:PURWOKERTO|BANYUMAS)\b"), "Purwokerto"),
+    (re.compile(r"\b(?:PURBALINGGA)\b"), "Purbalingga"),
+    (re.compile(r"\b(?:TEGAL|BREBES|PEMALANG|PEKALONGAN)\b"), "Tegal"),
+    (re.compile(r"\b(?:CILACAP|KEBUMEN|MAGELANG|KUDUS|JEPARA|PATI)\b"), "Jawa Tengah"),
+    (re.compile(r"\b(?:SURABAYA|SIDOARJO|GRESIK)\b"), "Surabaya"),
+    (re.compile(r"\b(?:MALANG|BATU\s+MALANG)\b"), "Malang"),
+    (re.compile(r"\b(?:KEDIRI|MOJOKERTO|JEMBER|MADIUN|PASURUAN|PROBOLINGGO|BANYUWANGI)\b"), "Jawa Timur"),
+    (re.compile(r"\b(?:MEDAN|DELI\s+SERDANG|BINJAI)\b"), "Medan"),
+    (re.compile(r"\b(?:PALEMBANG)\b"), "Palembang"),
+    (re.compile(r"\b(?:PEKANBARU)\b"), "Pekanbaru"),
+    (re.compile(r"\b(?:PADANG|BUKITTINGGI)\b"), "Padang"),
+    (re.compile(r"\b(?:BATAM|TANJUNG\s+PINANG)\b"), "Batam"),
+    (re.compile(r"\b(?:BENGKULU)\b"), "Bengkulu"),
+    (re.compile(r"\b(?:JAMBI)\b"), "Jambi"),
+    (re.compile(r"\b(?:BANDA\s+ACEH|ACEH)\b"), "Aceh"),
+    (re.compile(r"\b(?:DENPASAR|BADUNG|GIANYAR|UBUD|KUTA|BALI)\b"), "Bali"),
+    (re.compile(r"\b(?:MAKASSAR|GOWA)\b"), "Makassar"),
+    (re.compile(r"\b(?:MANADO)\b"), "Manado"),
+    (re.compile(r"\b(?:BALIKPAPAN|SAMARINDA)\b"), "Balikpapan"),
+    (re.compile(r"\b(?:BANJARMASIN|BANJARBARU)\b"), "Banjarmasin"),
+    (re.compile(r"\b(?:PONTIANAK)\b"), "Pontianak"),
+    (re.compile(r"\b(?:MATARAM|LOMBOK)\b"), "Mataram"),
+)
+
+_STREET_ADDRESS_RE = re.compile(
+    r"(?:\d|\b(?:JL|JLN|JALAN|GG|GANG|RT|RW|NO|NOMOR|BLOK|BLK|KP|KAMPUNG|PERUM|PERUMAHAN|KOMP|KOMPLEK|KOMPLEKS|DESA|KEL|KELURAHAN|KEC|KECAMATAN|LINK|LINGK|LINGKUNGAN|RUKO|APT|APARTEMEN|TOWER|LT|LANTAI|KAV|KAVLING|BUKIT|VILLA|CLUSTER|RESIDENCE|GRAHA|GRIYA|PURI|TAMAN|PONDOK)\b)",
+    re.IGNORECASE,
+)
+
+_PROVINCE_ID_MAP: dict[str, str] = {
+    "BNT": "Banten",
+    "BANTEN": "Banten",
+    "DKI": "DKI Jakarta",
+    "DKI JAKARTA": "DKI Jakarta",
+    "JAKARTA": "DKI Jakarta",
+    "WJV": "Jawa Barat",
+    "WEST JAVA": "Jawa Barat",
+    "JAWA BARAT": "Jawa Barat",
+    "CJV": "Jawa Tengah",
+    "CENTRAL JAVA": "Jawa Tengah",
+    "JAWA TENGAH": "Jawa Tengah",
+    "EJV": "Jawa Timur",
+    "EAST JAVA": "Jawa Timur",
+    "JAWA TIMUR": "Jawa Timur",
+    "DIY": "DI Yogyakarta",
+    "DI YOGYAKARTA": "DI Yogyakarta",
+    "YOGYAKARTA": "DI Yogyakarta",
+    "LMG": "Lampung",
+    "LAMPUNG": "Lampung",
+    "NSM": "Sumatera Utara",
+    "NORTH SUMATERA": "Sumatera Utara",
+    "NORTH SUMATRA": "Sumatera Utara",
+    "SUS": "Sumatera Selatan",
+    "SOUTH SUMATERA": "Sumatera Selatan",
+    "SOUTH SUMATRA": "Sumatera Selatan",
+    "SMW": "Sumatera Barat",
+    "WEST SUMATERA": "Sumatera Barat",
+    "WEST SUMATRA": "Sumatera Barat",
+    "BNG": "Bengkulu",
+    "BENGKULU": "Bengkulu",
+    "RIA": "Riau",
+    "RIAU": "Riau",
+    "KPR": "Kepulauan Riau",
+    "JMB": "Jambi",
+    "JAMBI": "Jambi",
+    "ACH": "Aceh",
+    "ACEH": "Aceh",
+    "BLI": "Bali",
+    "BALI": "Bali",
+    "SSL": "Sulawesi Selatan",
+    "SOUTH SULAWESI": "Sulawesi Selatan",
+    "NSL": "Sulawesi Utara",
+    "NORTH SULAWESI": "Sulawesi Utara",
+    "EKL": "Kalimantan Timur",
+    "EAST KALIMANTAN": "Kalimantan Timur",
+    "SKL": "Kalimantan Selatan",
+    "SOUTH KALIMANTAN": "Kalimantan Selatan",
+    "WKL": "Kalimantan Barat",
+    "WEST KALIMANTAN": "Kalimantan Barat",
+    "CKL": "Kalimantan Tengah",
+    "CENTRAL KALIMANTAN": "Kalimantan Tengah",
+}
+
+_NATIONALITY_ID_MAP: dict[str, str] = {
+    "INA": "Indonesia",
+    "IDN": "Indonesia",
+    "INDONESIA": "Indonesia",
+    "CHN": "China",
+    "CHINA": "China",
+    "KRS": "Korea Selatan",
+    "KOR": "Korea Selatan",
+    "SOUTH KOREA": "Korea Selatan",
+    "KOREA": "Korea Selatan",
+    "IND": "India",
+    "INDIA": "India",
+    "MYS": "Malaysia",
+    "MAL": "Malaysia",
+    "MALAYSIA": "Malaysia",
+    "SGP": "Singapura",
+    "SIN": "Singapura",
+    "SINGAPORE": "Singapura",
+    "JPN": "Jepang",
+    "JAP": "Jepang",
+    "JAPAN": "Jepang",
+    "USA": "Amerika Serikat",
+    "UNITED STATES": "Amerika Serikat",
+    "AUS": "Australia",
+    "AUSTRALIA": "Australia",
+    "GBR": "Inggris",
+    "UK": "Inggris",
+    "UNITED KINGDOM": "Inggris",
+    "SAU": "Arab Saudi",
+    "SAUDI ARABIA": "Arab Saudi",
+    "TWN": "Taiwan",
+    "TAIWAN": "Taiwan",
+    "THA": "Thailand",
+    "THAILAND": "Thailand",
+    "PHL": "Filipina",
+    "PHILIPPINES": "Filipina",
+    "VNM": "Vietnam",
+    "VIETNAM": "Vietnam",
+    "DEU": "Jerman",
+    "GER": "Jerman",
+    "GERMANY": "Jerman",
+    "FRA": "Prancis",
+    "FRANCE": "Prancis",
+    "NLD": "Belanda",
+    "NETHERLANDS": "Belanda",
+}
+
+
+def resolve_guest_gender(geschlecht: Any, anrede1: Any) -> tuple[str, bool]:
+    """Menentukan jenis kelamin tamu dari `geschlecht` + `anrede1`.
+
+    Di VHP, baik `geschlecht` (`M`/`MALE`) maupun `anrede1` (`MR.`) merupakan nilai bawaan
+    layar reservasi. Oleh karena itu, penanda perempuan eksplisit pada salah satu kolom
+    (`F`/`FEMALE` atau `MRS.`/`MS.`/`NY.`/`IBU`) selalu dihitung sebagai `female`, dan bila
+    `geschlecht` masih tertinggal `M`/`MALE` sementara sapaannya perempuan, dicatat sebagai
+    `corrected_from_title=True` untuk transparansi mutu data.
+    """
+    sex_clean = re.sub(r"[^A-Z-]+", "", str(geschlecht or "").strip().upper())
+    title_clean = re.sub(r"[^A-Z]+", "", str(anrede1 or "").strip().upper())
+
+    sex_is_female = sex_clean in _FEMALE_GENDER_TOKENS
+    sex_is_male = sex_clean in _MALE_GENDER_TOKENS
+    title_is_female = title_clean in _FEMALE_TITLE_TOKENS
+    title_is_male = title_clean in _MALE_TITLE_TOKENS
+
+    if sex_is_female:
+        return ("female", False)
+    if title_is_female:
+        return ("female", sex_is_male)
+    if sex_is_male or title_is_male:
+        return ("male", False)
+    return ("unknown", False)
+
+
+def classify_guest_age_bucket(birth_date_raw: Any, ref_date_iso: str) -> str | None:
+    """Menghitung rentang usia (selaras Instagram/TikTok) pada tanggal kedatangan; menolak tanggal lahir mustahil."""
+    bd_str = str(birth_date_raw or "").strip()[:10]
+    ref_str = str(ref_date_iso or "").strip()[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", bd_str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ref_str):
+        return None
+    try:
+        dob = date.fromisoformat(bd_str)
+        ref = date.fromisoformat(ref_str)
+    except ValueError:
+        return None
+    if dob >= ref or dob.year < 1920:
+        return None
+    age = ref.year - dob.year - ((ref.month, ref.day) < (dob.month, dob.day))
+    if age < 13 or age > 105:
+        return None
+    if age <= 17:
+        return "13-17"
+    if age <= 24:
+        return "18-24"
+    if age <= 34:
+        return "25-34"
+    if age <= 44:
+        return "35-44"
+    if age <= 54:
+        return "45-54"
+    if age <= 64:
+        return "55-64"
+    return "65+"
+
+
+def normalize_guest_city(wohnort: Any, fallback_addresses: list[Any] | None = None) -> str | None:
+    """Menormalkan kota asal tamu dari `wohnort` (dan fallback kata kunci kota dari alamat) tanpa pernah meloloskan PII jalan."""
+    primary = re.sub(r"\s+", " ", str(wohnort or "").strip().upper())
+    primary = re.sub(r"^(?:KOTA|KAB\.?|KABUPATEN|ADM\.?)\s+", "", primary).strip(" ,.-/")
+
+    if primary:
+        for pattern, canonical in _CANONICAL_CITY_PATTERNS:
+            if pattern.search(primary):
+                return canonical
+        # Terima teks kota bersih bebas angka & kata alamat jalan; tolak teks yang menyerupai alamat pribadi.
+        if (
+            3 <= len(primary) <= 32
+            and not _STREET_ADDRESS_RE.search(primary)
+            and re.fullmatch(r"[A-Z][A-Z\s'-]{1,30}[A-Z]", primary)
+            and len(primary.split()) <= 3
+        ):
+            return primary.title()
+
+    # Fallback alamat hanya boleh mencocokkan daftar nama kota kanonis (tidak pernah mengembalikan teks alamat mentah).
+    for raw_addr in fallback_addresses or []:
+        addr_upper = re.sub(r"\s+", " ", str(raw_addr or "").strip().upper())
+        if not addr_upper:
+            continue
+        for pattern, canonical in _CANONICAL_CITY_PATTERNS:
+            if pattern.search(addr_upper):
+                return canonical
+
+    return None
+
+
+def normalize_province_name(code_raw: Any, province_by_code: dict[str, str] | None = None) -> str | None:
+    """Mengubah kode provinsi `nation2` VHP menjadi nama provinsi Bahasa Indonesia baku."""
+    code = str(code_raw or "").strip().upper()
+    if not code:
+        return None
+    if code in _PROVINCE_ID_MAP:
+        return _PROVINCE_ID_MAP[code]
+    if province_by_code and code in province_by_code:
+        decoded = str(province_by_code[code] or "").strip()
+        if decoded:
+            mapped = _PROVINCE_ID_MAP.get(decoded.upper())
+            return mapped or decoded
+    return None
+
+
+def normalize_nationality_name(
+    nation1_raw: Any,
+    land_raw: Any = "",
+    country_by_code: dict[str, str] | None = None,
+) -> str | None:
+    """Mengubah kode kewarganegaraan `nation1`/`land` VHP menjadi nama negara Bahasa Indonesia baku."""
+    for raw in (nation1_raw, land_raw):
+        code = str(raw or "").strip().upper()
+        if not code:
+            continue
+        if code in _NATIONALITY_ID_MAP:
+            return _NATIONALITY_ID_MAP[code]
+        if country_by_code and code in country_by_code:
+            decoded = str(country_by_code[code] or "").strip()
+            if decoded:
+                mapped = _NATIONALITY_ID_MAP.get(decoded.upper())
+                return mapped or decoded.title()
+    return None
+
+
+def aggregate_guest_demographics_by_day(
+    *,
+    reslines: list[dict[str, Any]],
+    guests_by_id: dict[int, dict[str, Any]],
+    date_from: str,
+    date_to: str,
+    business_date: str,
+    sleeping_rooms: set[str] | None = None,
+    province_by_code: dict[str, str] | None = None,
+    country_by_code: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Mengagregasikan demografi tamu menginap aktual per tanggal check-in (`ankunft`), 100% bebas PII dan rupiah.
+
+    Hanya menghitung reservasi yang benar-benar sudah check-in (`active-flag=1, resstatus=6`) atau
+    check-out (`active-flag=2, resstatus=8`), berbayar (`gratis=0`), kamar tidur (`sleeping_rooms`),
+    dan profil tamu individu (`karteityp=0`). Tamu yang memesan multi-kamar pada tanggal kedatangan
+    sama dihitung sekali pada `guests` dan tetap dicatat penuh pada `room_stays`.
+    """
+    buckets: dict[str, dict[str, Any]] = {}
+    seen_guest_day: set[tuple[str, int]] = set()
+    seen_resline_keys: set[tuple[int, int]] = set()
+
+    for rl in reslines:
+        af = int(rl.get("active-flag") or 0)
+        rs = int(rl.get("resstatus") or 0)
+        if not ((af == 2 and rs == 8) or (af == 1 and rs == 6)):
+            continue
+        rnr = int(rl.get("resnr") or 0)
+        rlnr = int(rl.get("reslinnr") or 0)
+        if rnr > 0 and rlnr > 0:
+            rl_key = (rnr, rlnr)
+            if rl_key in seen_resline_keys:
+                continue
+            seen_resline_keys.add(rl_key)
+        if int(rl.get("gratis") or 0) > 0:
+            continue
+        arr = str(rl.get("ankunft") or "").strip()[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", arr):
+            continue
+        if arr < date_from or arr > date_to:
+            continue
+        zinr = str(rl.get("zinr") or "").strip()
+        if sleeping_rooms and zinr and zinr not in sleeping_rooms:
+            continue
+        gnr = int(rl.get("gastnrmember") or 0)
+        if gnr <= 0:
+            continue
+        guest = guests_by_id.get(gnr)
+        if guest is None:
+            continue
+        if int(guest.get("karteityp") or 0) != 0:
+            continue
+
+        day_bucket = buckets.get(arr)
+        if day_bucket is None:
+            day_bucket = {
+                "date": arr,
+                "guests": 0,
+                "room_stays": 0,
+                "gender": {"female": 0, "male": 0, "unknown": 0, "corrected_from_title": 0},
+                "ages": {k: 0 for k in GUEST_AGE_BUCKETS},
+                "age_known": 0,
+                "age_unknown": 0,
+                "cities": {},
+                "city_known": 0,
+                "city_unknown": 0,
+                "provinces": {},
+                "province_known": 0,
+                "province_unknown": 0,
+                "nationalities": {},
+                "nationality_known": 0,
+                "nationality_unknown": 0,
+            }
+            buckets[arr] = day_bucket
+
+        room_qty = max(1, int(rl.get("zimmeranz") or 1))
+        day_bucket["room_stays"] += room_qty
+
+        guest_day_key = (arr, gnr)
+        if guest_day_key in seen_guest_day:
+            continue
+        seen_guest_day.add(guest_day_key)
+        day_bucket["guests"] += 1
+
+        gender_key, corrected = resolve_guest_gender(guest.get("geschlecht"), guest.get("anrede1"))
+        day_bucket["gender"][gender_key] += 1
+        if corrected:
+            day_bucket["gender"]["corrected_from_title"] += 1
+
+        age_bucket = classify_guest_age_bucket(guest.get("geburtdatum1"), arr)
+        if age_bucket is not None:
+            day_bucket["ages"][age_bucket] += 1
+            day_bucket["age_known"] += 1
+        else:
+            day_bucket["age_unknown"] += 1
+
+        city = normalize_guest_city(
+            guest.get("wohnort"),
+            [guest.get("adresse1"), guest.get("adresse2"), guest.get("adresse3")],
+        )
+        if city:
+            day_bucket["cities"][city] = int(day_bucket["cities"].get(city, 0)) + 1
+            day_bucket["city_known"] += 1
+        else:
+            day_bucket["city_unknown"] += 1
+
+        prov = normalize_province_name(guest.get("nation2"), province_by_code)
+        if prov:
+            day_bucket["provinces"][prov] = int(day_bucket["provinces"].get(prov, 0)) + 1
+            day_bucket["province_known"] += 1
+        else:
+            day_bucket["province_unknown"] += 1
+
+        nat = normalize_nationality_name(guest.get("nation1"), guest.get("land"), country_by_code)
+        if nat:
+            day_bucket["nationalities"][nat] = int(day_bucket["nationalities"].get(nat, 0)) + 1
+            day_bucket["nationality_known"] += 1
+        else:
+            day_bucket["nationality_unknown"] += 1
+
+    daily_out: list[dict[str, Any]] = []
+    for day_iso in sorted(buckets.keys()):
+        b = buckets[day_iso]
+        b["cities"] = dict(sorted(b["cities"].items(), key=lambda kv: (-kv[1], kv[0])))
+        b["provinces"] = dict(sorted(b["provinces"].items(), key=lambda kv: (-kv[1], kv[0])))
+        b["nationalities"] = dict(sorted(b["nationalities"].items(), key=lambda kv: (-kv[1], kv[0])))
+        daily_out.append(b)
+
+    return {
+        "pii_masked": True,
+        "business_date": business_date,
+        "date_from": date_from,
+        "date_to": date_to,
+        "daily": daily_out,
+    }
+
+
+def fetch_cloud_guest_demographics(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    date_from: str,
+    date_to: str,
+    prefetched_reslines_active: list[dict[str, Any]] | None = None,
+    prefetched_sleeping_rooms: set[str] | None = None,
+    prefetched_business_date: str | None = None,
+) -> dict[str, Any]:
+    """Menarik agregat demografi tamu check-in Kamar & Resort secara 100% baca-saja dari VHP Cloud (nol PII, nol rupiah)."""
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    w1_calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("rl82", "read-res-linebl.p", {"case-type": 82, "resstat": 8, "actFlag": 2}),
+        ("nat_countries", "read-nation1bl.p", {"case-type": 2, "int1": 0, "int2": 0, "int3": 0, "char1": "", "char2": "", "logic1": False}),
+    ]
+    if prefetched_business_date is None:
+        w1_calls.append(("today", "read-todaybl.p", {}))
+    if prefetched_reslines_active is None:
+        w1_calls.append(("rl77", "read-res-linebl.p", {"case-type": 77, "resstat": 0, "actFlag": 0, "arrive": None, "depart": None}))
+    if prefetched_sleeping_rooms is None:
+        w1_calls.append(("zimmer", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}))
+
+    w1 = _call_cloud_readonly_batch(conn, settings, w1_calls)
+    bdate = prefetched_business_date or str(w1.get("today", {}).get("to-day") or "").strip()[:10] or date_to
+    rl82 = w1.get("rl82", {}).get("t-res-line", [])
+    rl77 = prefetched_reslines_active if prefetched_reslines_active is not None else w1.get("rl77", {}).get("t-res-line", [])
+    if prefetched_sleeping_rooms is not None:
+        sleeping_rooms = prefetched_sleeping_rooms
+    else:
+        sleeping_rooms = {
+            str(z.get("zinr") or "").strip()
+            for z in w1.get("zimmer", {}).get("t-zimmer", [])
+            if bool(z.get("sleeping", True)) and str(z.get("zinr") or "").strip()
+        }
+
+    country_by_code: dict[str, str] = {}
+    for row in w1.get("nat_countries", {}).get("t-nation", []):
+        k = str(row.get("kurzbez") or "").strip().upper()
+        v = str(row.get("bezeich") or "").strip()
+        if k and v:
+            country_by_code[k] = v
+
+    combined_reslines = [*rl82, *rl77]
+    target_gastnrs: set[int] = set()
+    for rl in combined_reslines:
+        af = int(rl.get("active-flag") or 0)
+        rs = int(rl.get("resstatus") or 0)
+        if not ((af == 2 and rs == 8) or (af == 1 and rs == 6)):
+            continue
+        if int(rl.get("gratis") or 0) > 0:
+            continue
+        arr = str(rl.get("ankunft") or "").strip()[:10]
+        if arr < date_from or arr > date_to:
+            continue
+        zinr = str(rl.get("zinr") or "").strip()
+        if sleeping_rooms and zinr and zinr not in sleeping_rooms:
+            continue
+        gnr = int(rl.get("gastnrmember") or 0)
+        if gnr > 0:
+            target_gastnrs.add(gnr)
+
+    guests_by_id: dict[int, dict[str, Any]] = {}
+    sorted_gnrs = sorted(target_gastnrs)
+    for i in range(0, len(sorted_gnrs), 80):
+        batch = [(f"g_{gnr}", "read-guestbl.p", {"case-type": 1, "gastNo": gnr}) for gnr in sorted_gnrs[i : i + 80]]
+        g_res = _call_cloud_readonly_batch(conn, settings, batch)
+        for gnr in sorted_gnrs[i : i + 80]:
+            rows = g_res.get(f"g_{gnr}", {}).get("t-guest", [])
+            if rows:
+                guests_by_id[gnr] = rows[0]
+
+    # Pecahkan kode provinsi (nation2) yang belum tercakup peta kanonis lewat read-nationbl.p
+    unknown_prov_codes = sorted(
+        {
+            str(g.get("nation2") or "").strip().upper()
+            for g in guests_by_id.values()
+            if str(g.get("nation2") or "").strip().upper()
+            and str(g.get("nation2") or "").strip().upper() not in _PROVINCE_ID_MAP
+        }
+    )
+    province_by_code: dict[str, str] = {}
+    if unknown_prov_codes:
+        for i in range(0, len(unknown_prov_codes), 60):
+            p_batch = [
+                (f"p_{code}", "read-nationbl.p", {"natBez": code, "natName": "", "natNo": 0})
+                for code in unknown_prov_codes[i : i + 60]
+            ]
+            p_res = _call_cloud_readonly_batch(conn, settings, p_batch)
+            for code in unknown_prov_codes[i : i + 60]:
+                rows = p_res.get(f"p_{code}", {}).get("t-nation", [])
+                if rows and str(rows[0].get("bezeich") or "").strip():
+                    province_by_code[code] = str(rows[0]["bezeich"]).strip()
+
+    return aggregate_guest_demographics_by_day(
+        reslines=combined_reslines,
+        guests_by_id=guests_by_id,
+        date_from=date_from,
+        date_to=date_to,
+        business_date=bdate,
+        sleeping_rooms=sleeping_rooms,
+        province_by_code=province_by_code,
+        country_by_code=country_by_code,
+    )

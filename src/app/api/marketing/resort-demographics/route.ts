@@ -1,0 +1,56 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireFullMarketingApiAccess } from "@/lib/auth/rbac";
+import { PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
+import { todayISO } from "@/lib/format-date";
+import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
+import { loadVhpResortDemographics } from "@/lib/marketing/resort-demographics-server";
+import { isValidIsoDay } from "@/lib/marketing/social-insights-server";
+
+export const dynamic = "force-dynamic";
+
+export function createResortDemographicsHandlers(
+  checkAccess?: MarketingApiAccessGuard,
+  loader: typeof loadVhpResortDemographics = loadVhpResortDemographics,
+) {
+  return {
+    async GET(request: NextRequest) {
+      const refused = checkAccess
+        ? await requireMarketingApiAccess(checkAccess)
+        : await requireFullMarketingApiAccess();
+      if (refused) return refused;
+
+      const sp = request.nextUrl.searchParams;
+      const today = todayISO();
+      const defaultStart = `${today.slice(0, 7)}-01`;
+      const rawStart = sp.get("startDate")?.trim() ?? "";
+      const rawEnd = sp.get("endDate")?.trim() ?? "";
+
+      if ((rawStart || rawEnd) && (!isValidIsoDay(rawStart) || !isValidIsoDay(rawEnd) || rawStart > rawEnd)) {
+        return NextResponse.json(
+          { success: false, error: "Rentang tanggal tidak valid (gunakan YYYY-MM-DD dan startDate <= endDate)." },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const startDate = rawStart && rawEnd ? rawStart : defaultStart;
+      const endDate = rawStart && rawEnd ? rawEnd : today;
+
+      try {
+        const data = await loader(startDate, endDate);
+        return NextResponse.json(
+          { success: true, data },
+          { headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard } },
+        );
+      } catch (error) {
+        console.error("[api/marketing/resort-demographics] Galat GET:", error);
+        return NextResponse.json(
+          { success: false, error: "Gagal memuat demografi tamu Kamar & Resort VHP." },
+          { status: 500, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    },
+  };
+}
+
+const handlers = createResortDemographicsHandlers();
+export const GET = handlers.GET;

@@ -19,7 +19,8 @@ export type VhpContentFocusKind =
   | "menu-terlaris"
   | "menu-mati"
   | "kamar-sepi"
-  | "promo-berhasil";
+  | "promo-berhasil"
+  | "demografi-tamu";
 
 export interface VhpContentSeed {
   id: string;

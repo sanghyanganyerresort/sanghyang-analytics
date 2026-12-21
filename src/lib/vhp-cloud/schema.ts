@@ -177,6 +177,68 @@ export const liveRoomDaySchema = z.object({
   room_revenue_local: finiteNumber,
 });
 
+/** Agregat demografi tamu check-in harian bebas PII & rupiah (UU PDP; menolak kolom PII lewat .strict()). */
+export const guestDemographicsAgeBucketsSchema = z
+  .object({
+    "13-17": z.number().int().nonnegative(),
+    "18-24": z.number().int().nonnegative(),
+    "25-34": z.number().int().nonnegative(),
+    "35-44": z.number().int().nonnegative(),
+    "45-54": z.number().int().nonnegative(),
+    "55-64": z.number().int().nonnegative(),
+    "65+": z.number().int().nonnegative(),
+  })
+  .strict();
+
+export const guestDemographicsDaySchema = z
+  .object({
+    date: isoDateSchema,
+    guests: z.number().int().nonnegative(),
+    room_stays: z.number().int().nonnegative(),
+    gender: z
+      .object({
+        female: z.number().int().nonnegative(),
+        male: z.number().int().nonnegative(),
+        unknown: z.number().int().nonnegative(),
+        corrected_from_title: z.number().int().nonnegative().optional().default(0),
+      })
+      .strict(),
+    ages: guestDemographicsAgeBucketsSchema,
+    age_known: z.number().int().nonnegative(),
+    age_unknown: z.number().int().nonnegative(),
+    cities: z.record(z.string().min(1).max(60), z.number().int().nonnegative()),
+    city_known: z.number().int().nonnegative(),
+    city_unknown: z.number().int().nonnegative(),
+    provinces: z.record(z.string().min(1).max(60), z.number().int().nonnegative()),
+    province_known: z.number().int().nonnegative(),
+    province_unknown: z.number().int().nonnegative(),
+    nationalities: z.record(z.string().min(1).max(60), z.number().int().nonnegative()),
+    nationality_known: z.number().int().nonnegative(),
+    nationality_unknown: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export const guestDemographicsStreamSchema = z
+  .object({
+    pii_masked: z.literal(true, {
+      error: "Demografi tamu wajib bebas PII (pii_masked=true) sesuai UU PDP.",
+    }),
+    business_date: isoDateSchema,
+    date_from: isoDateSchema,
+    date_to: isoDateSchema,
+    daily: z.array(guestDemographicsDaySchema).max(400),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.date_to < val.date_from) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["date_to"],
+        message: "date_to demografi tidak boleh lebih awal dari date_from.",
+      });
+    }
+  });
+
 /** Stream ekspansi okupansi: mewajibkan pii_masked = true sesuai UU PDP. */
 export const occupancyStreamSchema = z.object({
   pii_masked: z.literal(true, {
@@ -203,6 +265,7 @@ export const occupancyStreamSchema = z.object({
     )
     .optional(),
   live_room_day: liveRoomDaySchema.optional(),
+  guest_demographics: guestDemographicsStreamSchema.optional(),
 });
 
 /** Stream ekspansi keuangan GL/AR: mewajibkan pii_masked = true sesuai UU PDP. */
@@ -584,6 +647,8 @@ export type PosJournalStream = z.infer<typeof posJournalStreamSchema>;
 export type FoJournalStream = z.infer<typeof foJournalStreamSchema>;
 export type ReceivingStream = z.infer<typeof receivingStreamSchema>;
 export type LiveRoomDayStream = z.infer<typeof liveRoomDaySchema>;
+export type GuestDemographicsDay = z.infer<typeof guestDemographicsDaySchema>;
+export type GuestDemographicsStream = z.infer<typeof guestDemographicsStreamSchema>;
 export type OccupancyStream = z.infer<typeof occupancyStreamSchema>;
 export type FinanceStream = z.infer<typeof financeStreamSchema>;
 export type PnlStream = z.infer<typeof pnlStreamSchema>;
@@ -906,6 +971,33 @@ export function computeInventoryAuditContentHash(stream: InventoryAuditStream): 
     )
     .join("\n");
   const canonical = `ia_v1|${stream.business_date}|${stream.period_month}|${stream.full_vhp_snapshot ? 1 : 0}\n${rows}`;
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+/** Hash SHA-256 deterministik atas agregat demografi tamu harian (bebas PII & rupiah). */
+export function computeGuestDemographicsHash(stream: GuestDemographicsStream): string {
+  const sortedRecord = (rec: Record<string, number>) =>
+    Object.entries(rec)
+      .filter(([, v]) => v > 0)
+      .sort(([a], [b]) => compareCodepoint(a, b))
+      .map(([k, v]) => `${k}:${v}`)
+      .join(",");
+  const rows = [...stream.daily]
+    .sort((a, b) => compareCodepoint(a.date, b.date))
+    .map((d) =>
+      [
+        d.date,
+        d.guests,
+        d.room_stays,
+        `${d.gender.female}/${d.gender.male}/${d.gender.unknown}/${d.gender.corrected_from_title ?? 0}`,
+        `${d.age_known}/${d.age_unknown}:${d.ages["13-17"]},${d.ages["18-24"]},${d.ages["25-34"]},${d.ages["35-44"]},${d.ages["45-54"]},${d.ages["55-64"]},${d.ages["65+"]}`,
+        `${d.city_known}/${d.city_unknown}:${sortedRecord(d.cities)}`,
+        `${d.province_known}/${d.province_unknown}:${sortedRecord(d.provinces)}`,
+        `${d.nationality_known}/${d.nationality_unknown}:${sortedRecord(d.nationalities)}`,
+      ].join("|"),
+    )
+    .join("\n");
+  const canonical = `gd_v1|${stream.date_from}|${stream.date_to}\n${rows}`;
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 

@@ -8,6 +8,7 @@ import { printedDay, supersededProvisional } from "@/lib/dashboard/data-status";
 import { NO_FILE } from "@/lib/dashboard/range-report";
 import {
   computeFoTurnoverFingerprint,
+  computeGuestDemographicsHash,
   computeInventoryAuditContentHash,
   computeInventoryMasterHash,
   computeInventoryTransfersContentHash,
@@ -18,6 +19,8 @@ import {
   computeReceivingContentHash,
   computeReportArchiveContentHash,
   isMissingSyncStateTableError,
+  type GuestDemographicsDay,
+  type GuestDemographicsStream,
   type InventoryAuditStream,
   type InventoryMasterStream,
   type InventoryTransfersStream,
@@ -29,6 +32,13 @@ import {
   type ReportArchiveStream,
   type VhpCloudIngestPayload,
 } from "./schema";
+import { OUTLET_PLACE_IDS } from "@/lib/market/outlet-filters";
+import {
+  VHP_DEMOGRAPHICS_KEY_PREFIX,
+  VHP_DEMOGRAPHICS_KIND,
+  VHP_DEMOGRAPHICS_SECTION,
+  type VhpResortDemographicsMonthDoc,
+} from "@/lib/marketing/resort-demographics";
 import {
   extractPhysicalVhpInventoryInputs,
   extractVhpTransferInputs,
@@ -112,6 +122,7 @@ export type VhpCloudIngestResult =
       inventoryTransfersMutated?: boolean;
       inventoryAuditMutated?: boolean;
       occupancyChanged?: boolean;
+      demographicsChanged?: boolean;
       reportArchiveChanged?: boolean;
       replacedMeetings: number;
       streamsApplied: VhpStreamName[];
@@ -135,6 +146,8 @@ export type VhpCloudIngestResult =
         auditNewItemsPulled?: number;
         auditOpeningUpdated?: number;
         reportArchiveDays?: number;
+        demographicsDays?: number;
+        demographicsGuests?: number;
       };
       warnings: string[];
     }
@@ -4031,6 +4044,189 @@ async function upsertSyncStateRow(
   return { ok: true, version: updated[0].version, stateChanged: rowStateChanged };
 }
 
+function enumerateMonthsInRange(dateFrom: string, dateTo: string): string[] {
+  const startY = Number(dateFrom.slice(0, 4));
+  const startM = Number(dateFrom.slice(5, 7));
+  const endY = Number(dateTo.slice(0, 4));
+  const endM = Number(dateTo.slice(5, 7));
+  if (!Number.isFinite(startY) || !Number.isFinite(startM) || !Number.isFinite(endY) || !Number.isFinite(endM)) {
+    return [];
+  }
+  const months: string[] = [];
+  let y = startY;
+  let m = startM;
+  while (y < endY || (y === endY && m <= endM)) {
+    months.push(`${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    if (months.length > 36) break;
+  }
+  return months;
+}
+
+/**
+ * Menyimpan agregat demografi tamu harian (bebas PII & rupiah) per bulan ke `public."CompetitorFact"`
+ * (`section = 'segmen'`, `key = 'vhp_resort_demographics_month:YYYY-MM'`) dengan OCC dan range-merge idempoten.
+ * Memakai tabel produksi yang sudah ada agar langsung bekerja tanpa migrasi tambahan.
+ */
+async function persistGuestDemographicsTx(
+  tx: Prisma.TransactionClient,
+  stream: GuestDemographicsStream,
+  fetchedAtIso: string,
+): Promise<{ ready: boolean; mutated: boolean; daysSaved: number; guestsTotal: number; warning?: string }> {
+  if (!tx.competitor || typeof tx.competitor.findFirst !== "function" || !tx.competitorFact) {
+    return {
+      ready: false,
+      mutated: false,
+      daysSaved: 0,
+      guestsTotal: 0,
+      warning: "Model CompetitorFact tidak tersedia pada klien transaksi; demografi tamu VHP dilewati.",
+    };
+  }
+  const resortComp =
+    (await tx.competitor.findFirst({
+      where: { placeId: OUTLET_PLACE_IDS.resort, active: true },
+      select: { id: true },
+    })) ??
+    (await tx.competitor.findFirst({
+      where: { name: "Sanghyang Indah Spa Resort", active: true },
+      select: { id: true },
+    }));
+
+  if (!resortComp) {
+    return {
+      ready: false,
+      mutated: false,
+      daysSaved: 0,
+      guestsTotal: 0,
+      warning: "Entitas Sanghyang Indah Spa Resort di tabel Competitor belum tersedia; demografi tamu VHP dilewati.",
+    };
+  }
+
+  const incomingByMonth = new Map<string, Map<string, GuestDemographicsDay>>();
+  for (const ym of enumerateMonthsInRange(stream.date_from, stream.date_to)) {
+    incomingByMonth.set(ym, new Map());
+  }
+  let guestsTotal = 0;
+  for (const day of stream.daily) {
+    if (day.date < stream.date_from || day.date > stream.date_to) continue;
+    const ym = day.date.slice(0, 7);
+    const bucket = incomingByMonth.get(ym) ?? new Map<string, GuestDemographicsDay>();
+    bucket.set(day.date, day);
+    incomingByMonth.set(ym, bucket);
+    guestsTotal += day.guests;
+  }
+
+  const now = new Date(fetchedAtIso);
+  const safeNow = Number.isNaN(now.getTime()) ? new Date() : now;
+  const sourceUrl = "vhp://cloud-readonly/guest-demographics";
+  let mutated = false;
+
+  for (const [ym, dayMap] of incomingByMonth.entries()) {
+    const key = `${VHP_DEMOGRAPHICS_KEY_PREFIX}${ym}`;
+    const existing = await tx.competitorFact.findUnique({
+      where: {
+        competitorId_section_key: {
+          competitorId: resortComp.id,
+          section: VHP_DEMOGRAPHICS_SECTION,
+          key,
+        },
+      },
+      select: { id: true, version: true, value: true },
+    });
+
+    const prevDoc =
+      existing?.value && typeof existing.value === "object"
+        ? (existing.value as Partial<VhpResortDemographicsMonthDoc>)
+        : null;
+    const prevDays =
+      prevDoc?.kind === VHP_DEMOGRAPHICS_KIND && prevDoc.days && typeof prevDoc.days === "object"
+        ? prevDoc.days
+        : {};
+
+    const mergedDays: Record<string, GuestDemographicsDay> = {};
+    for (const [dayIso, dayVal] of Object.entries(prevDays)) {
+      if (dayIso < stream.date_from || dayIso > stream.date_to) {
+        mergedDays[dayIso] = dayVal as GuestDemographicsDay;
+      }
+    }
+    for (const [dayIso, dayVal] of dayMap.entries()) {
+      mergedDays[dayIso] = dayVal;
+    }
+
+    const sortedDays = Object.fromEntries(
+      Object.entries(mergedDays).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    );
+
+    if (existing) {
+      const daysChanged = canonicalJson(prevDays) !== canonicalJson(sortedDays);
+      if (!daysChanged) continue;
+      const nextDoc: VhpResortDemographicsMonthDoc = {
+        kind: VHP_DEMOGRAPHICS_KIND,
+        version: 1,
+        month: ym,
+        piiMasked: true,
+        source: VHP_CLOUD_PROVENANCE,
+        businessDate: stream.business_date,
+        updatedAt: safeNow.toISOString(),
+        days: sortedDays,
+      };
+      const res = await tx.competitorFact.updateMany({
+        where: { id: existing.id, version: existing.version },
+        data: {
+          value: nextDoc as unknown as Prisma.InputJsonValue,
+          sourceUrl,
+          observedAt: safeNow,
+          verifiedAt: safeNow,
+          version: { increment: 1 },
+        },
+      });
+      if (res.count !== 1) {
+        throw new OccConflictError(
+          `OCC Conflict (409): konflik versi saat menyimpan demografi tamu bulan ${ym}.`,
+          existing.version,
+        );
+      }
+      mutated = true;
+    } else if (Object.keys(sortedDays).length > 0) {
+      const nextDoc: VhpResortDemographicsMonthDoc = {
+        kind: VHP_DEMOGRAPHICS_KIND,
+        version: 1,
+        month: ym,
+        piiMasked: true,
+        source: VHP_CLOUD_PROVENANCE,
+        businessDate: stream.business_date,
+        updatedAt: safeNow.toISOString(),
+        days: sortedDays,
+      };
+      await tx.competitorFact.create({
+        data: {
+          competitorId: resortComp.id,
+          section: VHP_DEMOGRAPHICS_SECTION,
+          key,
+          value: nextDoc as unknown as Prisma.InputJsonValue,
+          sourceUrl,
+          observedAt: safeNow,
+          verifiedAt: safeNow,
+          version: 1,
+        },
+        select: { id: true },
+      });
+      mutated = true;
+    }
+  }
+
+  return {
+    ready: true,
+    mutated,
+    daysSaved: stream.daily.filter((d) => d.date >= stream.date_from && d.date <= stream.date_to).length,
+    guestsTotal,
+  };
+}
+
 /**
  * Menyimpan stream baca-saja VHP Cloud secara atomik, idempoten, dan dilindungi OCC
  * ke tabel operasional `weekly_*` + `vhp_cloud_sync_state` tanpa merusak riwayat manual.
@@ -4228,6 +4424,8 @@ export async function ingestVhpCloudPayload(
     auditNewItemsPulled?: number;
     auditOpeningUpdated?: number;
     reportArchiveDays?: number;
+    demographicsDays?: number;
+    demographicsGuests?: number;
   } = {
     outlets: report?.outlets.length ?? 0,
     posSalesLines: posTransformed?.salesLines.length ?? 0,
@@ -5377,7 +5575,44 @@ export async function ingestVhpCloudPayload(
             },
           });
         }
+        let demographicsChanged = false;
         if (streams.occupancy) {
+          const prevOccState = await tx.$queryRaw<{ summary: Record<string, unknown> | null }[]>`
+            SELECT summary
+            FROM public.vhp_cloud_sync_state
+            WHERE property_id = ${propertyId}::uuid AND stream = 'occupancy'
+          `;
+          const prevOccSummary =
+            prevOccState[0]?.summary && typeof prevOccState[0].summary === "object" ? prevOccState[0].summary : {};
+          const prevDemoFrom =
+            typeof prevOccSummary.demographics_date_from === "string" ? prevOccSummary.demographics_date_from : null;
+          const prevDemoTo =
+            typeof prevOccSummary.demographics_date_to === "string" ? prevOccSummary.demographics_date_to : null;
+          const prevDemoHash =
+            typeof prevOccSummary.demographics_hash === "string" ? prevOccSummary.demographics_hash : null;
+
+          let nextDemoFrom = prevDemoFrom;
+          let nextDemoTo = prevDemoTo;
+          let nextDemoHash = prevDemoHash;
+          let demoDaysCount: number | undefined;
+          let demoGuestsTotal: number | undefined;
+
+          if (streams.occupancy.guest_demographics) {
+            const gd = streams.occupancy.guest_demographics;
+            const demoRes = await persistGuestDemographicsTx(tx, gd, fetchedAt);
+            if (demoRes.warning) warnings.push(demoRes.warning);
+            if (demoRes.mutated) demographicsChanged = true;
+            if (demoRes.ready) {
+              nextDemoFrom = prevDemoFrom && prevDemoFrom < gd.date_from ? prevDemoFrom : gd.date_from;
+              nextDemoTo = prevDemoTo && prevDemoTo > gd.date_to ? prevDemoTo : gd.date_to;
+              nextDemoHash = computeGuestDemographicsHash(gd);
+              demoDaysCount = demoRes.daysSaved;
+              demoGuestsTotal = demoRes.guestsTotal;
+              counts.demographicsDays = demoRes.daysSaved;
+              counts.demographicsGuests = demoRes.guestsTotal;
+            }
+          }
+
           streamSummaries.push({
             stream: "occupancy",
             status: "ok",
@@ -5387,6 +5622,11 @@ export async function ingestVhpCloudPayload(
               ...streams.occupancy.summary,
               categories: streams.occupancy.categories ?? [],
               ...(streams.occupancy.live_room_day ? { live_room_day: streams.occupancy.live_room_day } : {}),
+              ...(nextDemoFrom ? { demographics_date_from: nextDemoFrom } : {}),
+              ...(nextDemoTo ? { demographics_date_to: nextDemoTo } : {}),
+              ...(nextDemoHash ? { demographics_hash: nextDemoHash } : {}),
+              ...(demoDaysCount !== undefined ? { demographics_days: demoDaysCount } : {}),
+              ...(demoGuestsTotal !== undefined ? { demographics_guests: demoGuestsTotal } : {}),
             },
           });
         }
@@ -5619,6 +5859,7 @@ export async function ingestVhpCloudPayload(
               item.stream === "pnl" ||
               item.stream === "report-archive" ||
               item.stream === "inventory-audit" ||
+              (item.stream === "occupancy" && Boolean(streams.occupancy?.guest_demographics)) ||
               isCatalogStream
                 ? false
                 : isHistoricalPeriod
@@ -5729,6 +5970,7 @@ export async function ingestVhpCloudPayload(
           !posAuditMutated &&
           !inventoryTransfersMutated &&
           !inventoryAuditMutated &&
+          !demographicsChanged &&
           !reportArchiveChanged &&
           !anyStreamStateChanged &&
           !allHeaderChanged;
@@ -5835,6 +6077,7 @@ export async function ingestVhpCloudPayload(
           inventoryTransfersMutated,
           inventoryAuditMutated,
           occupancyChanged,
+          demographicsChanged,
           reportArchiveChanged,
           replacedMeetings,
           streamsApplied,

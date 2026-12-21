@@ -37,6 +37,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
     "src/lib/marketing/tiktok-ads-data.ts",
     "src/lib/marketing/social-feed-server.ts",
     "src/lib/marketing/social-insights-server.ts",
+    "src/lib/marketing/resort-demographics-server.ts",
     "src/lib/forecast/pipeline.ts",
     "src/lib/vhp-cloud/status.ts",
   ];
@@ -201,6 +202,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       "src/app/api/marketing-sosmed/insights/route.ts",
       "src/app/api/marketing-sosmed/post-detail/route.ts",
       "src/app/api/marketing-sosmed/tiktok-studio/route.ts",
+      "src/app/api/marketing/resort-demographics/route.ts",
       "src/app/api/market-intelligence/fnb-compare/route.ts",
       "src/app/api/market-intelligence/social-compare/route.ts",
       "src/app/api/market-intelligence/goals/route.ts",

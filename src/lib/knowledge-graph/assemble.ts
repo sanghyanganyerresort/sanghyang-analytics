@@ -1771,7 +1771,11 @@ export function assembleGraph(rows: GraphInput): KnowledgeGraph {
       const holder = holderByCompetitorId.get(compId);
       if (!holder || !nodes.has(holder)) continue;
       const validFacts = compFacts.filter(
-        (f) => !f.key.startsWith("tiktok_studio_export:") && f.sourceUrl && URL.canParse(f.sourceUrl),
+        (f) =>
+          !f.key.startsWith("tiktok_studio_export:") &&
+          !f.key.startsWith("vhp_resort_demographics_month:") &&
+          f.sourceUrl &&
+          URL.canParse(f.sourceUrl),
       );
       if (!validFacts.length) continue;
       const detailLines: string[] = [];

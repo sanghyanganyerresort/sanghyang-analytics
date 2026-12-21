@@ -1393,7 +1393,12 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     client.outletMonthlySnapshot.findMany({ orderBy: [{ outletKey: "asc" }, { month: "desc" }], distinct: ["outletKey"] }),
     loadLatestRates(client),
     client.competitorFact.findMany({
-      where: { NOT: { key: { startsWith: "tiktok_studio_export:" } } },
+      where: {
+        AND: [
+          { NOT: { key: { startsWith: "tiktok_studio_export:" } } },
+          { NOT: { key: { startsWith: "vhp_resort_demographics_month:" } } },
+        ],
+      },
       select: {
         id: true,
         competitorId: true,

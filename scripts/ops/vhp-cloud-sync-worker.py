@@ -490,6 +490,98 @@ def _sanitize_live_room_day(raw: Any) -> dict[str, Any] | None:
     return out
 
 
+_DEMOGRAPHICS_AGE_KEYS = ("13-17", "18-24", "25-34", "35-44", "45-54", "55-64", "65+")
+
+
+def _sanitize_guest_demographics(raw: Any) -> dict[str, Any] | None:
+    """Menyusun agregat demografi tamu harian bebas PII dan bebas nominal rupiah (wajib pii_masked=True)."""
+    if not isinstance(raw, dict):
+        return None
+    bdate = str(raw.get("business_date") or "").strip()[:10]
+    date_from = str(raw.get("date_from") or "").strip()[:10]
+    date_to = str(raw.get("date_to") or "").strip()[:10]
+    if not (bdate and date_from and date_to):
+        return None
+    daily_clean: list[dict[str, Any]] = []
+    for row in raw.get("daily") or []:
+        if not isinstance(row, dict):
+            continue
+        day_iso = str(row.get("date") or "").strip()[:10]
+        if not day_iso:
+            continue
+        g = row.get("gender") if isinstance(row.get("gender"), dict) else {}
+        a = row.get("ages") if isinstance(row.get("ages"), dict) else {}
+        cities = {
+            str(k).strip()[:60]: max(0, int(v or 0))
+            for k, v in (row.get("cities") or {}).items()
+            if str(k).strip() and int(v or 0) > 0
+        }
+        provinces = {
+            str(k).strip()[:60]: max(0, int(v or 0))
+            for k, v in (row.get("provinces") or {}).items()
+            if str(k).strip() and int(v or 0) > 0
+        }
+        nationalities = {
+            str(k).strip()[:60]: max(0, int(v or 0))
+            for k, v in (row.get("nationalities") or {}).items()
+            if str(k).strip() and int(v or 0) > 0
+        }
+        daily_clean.append(
+            {
+                "date": day_iso,
+                "guests": max(0, int(row.get("guests") or 0)),
+                "room_stays": max(0, int(row.get("room_stays") or 0)),
+                "gender": {
+                    "female": max(0, int(g.get("female") or 0)),
+                    "male": max(0, int(g.get("male") or 0)),
+                    "unknown": max(0, int(g.get("unknown") or 0)),
+                    "corrected_from_title": max(0, int(g.get("corrected_from_title") or 0)),
+                },
+                "ages": {k: max(0, int(a.get(k) or 0)) for k in _DEMOGRAPHICS_AGE_KEYS},
+                "age_known": max(0, int(row.get("age_known") or 0)),
+                "age_unknown": max(0, int(row.get("age_unknown") or 0)),
+                "cities": cities,
+                "city_known": max(0, int(row.get("city_known") or 0)),
+                "city_unknown": max(0, int(row.get("city_unknown") or 0)),
+                "provinces": provinces,
+                "province_known": max(0, int(row.get("province_known") or 0)),
+                "province_unknown": max(0, int(row.get("province_unknown") or 0)),
+                "nationalities": nationalities,
+                "nationality_known": max(0, int(row.get("nationality_known") or 0)),
+                "nationality_unknown": max(0, int(row.get("nationality_unknown") or 0)),
+            }
+        )
+    daily_clean.sort(key=lambda item: item["date"])
+    return {
+        "pii_masked": True,
+        "business_date": bdate,
+        "date_from": date_from,
+        "date_to": date_to,
+        "daily": daily_clean,
+    }
+
+
+def _resolve_demographics_window(
+    status_body: dict[str, Any] | None,
+    business_date: str,
+    chunks: list[tuple[str, str]],
+) -> tuple[str, str]:
+    """Menentukan rentang tarik demografi tamu pada siklus terjadwal (otomatis 90 hari pertama kali, lalu bulan lalu + bulan berjalan)."""
+    default_from = chunks[0][0] if chunks else f"{business_date[:7]}-01"
+    default_to = business_date
+    try:
+        bdate_obj = date.fromisoformat(business_date)
+    except ValueError:
+        return (default_from, default_to)
+    backfill_90_from = (bdate_obj - timedelta(days=90)).replace(day=1).isoformat()
+    occ_stream = ((status_body or {}).get("streams") or {}).get("occupancy") or {}
+    occ_summary = occ_stream.get("summary") if isinstance(occ_stream.get("summary"), dict) else {}
+    synced_from = str(occ_summary.get("demographics_date_from") or "").strip()[:10]
+    if not synced_from or synced_from > backfill_90_from:
+        return (min(default_from, backfill_90_from), default_to)
+    return (default_from, default_to)
+
+
 def _sanitize_occupancy(raw: dict[str, Any]) -> dict[str, Any]:
     """Menyusun ringkasan okupansi bebas PII (wajib pii_masked=True sesuai UU PDP)."""
     s = raw.get("summary") or {}
@@ -519,6 +611,9 @@ def _sanitize_occupancy(raw: dict[str, Any]) -> dict[str, Any]:
     live_day = _sanitize_live_room_day(raw.get("live_room_day"))
     if live_day is not None:
         out["live_room_day"] = live_day
+    guest_demo = _sanitize_guest_demographics(raw.get("guest_demographics"))
+    if guest_demo is not None:
+        out["guest_demographics"] = guest_demo
     return out
 
 
@@ -1114,6 +1209,8 @@ def fetch_chunk_payload(
     ra_include_gl_bs: bool = True,
     ra_include_master: bool = True,
     inventory_intraday_end: str | None = None,
+    demographics_from: str | None = None,
+    demographics_to: str | None = None,
 ) -> dict[str, Any]:
     """Menarik potongan periode secara 100% baca-saja dari VHP Cloud menjadi payload ingest ketat."""
     effective_end = period_end
@@ -1227,9 +1324,13 @@ def fetch_chunk_payload(
         payload_streams["inventory_audit"] = _sanitize_inventory_audit(aud_raw)
 
     if "occupancy" in streams:
+        occ_kwargs: dict[str, Any] = {"mask_pii": True}
+        if demographics_from and demographics_to:
+            occ_kwargs["demographics_from"] = demographics_from
+            occ_kwargs["demographics_to"] = demographics_to
         occ_raw = _call_with_cloud_retry(
             "occupancy",
-            lambda: fetch_cloud_occupancy_snapshot(conn, settings, mask_pii=True),
+            lambda: fetch_cloud_occupancy_snapshot(conn, settings, **occ_kwargs),
             retries=cloud_retries,
         )
         payload_streams["occupancy"] = _sanitize_occupancy(occ_raw)
@@ -1919,11 +2020,14 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     if not chunk_streams:
                         chunk_streams = ["occupancy"]
                 else:
-                    # Stream occupancy, finance & pnl hanya ditarik pada potongan terakhir agar hemat panggilan AppServer.
+                    # Stream finance & pnl hanya ditarik pada potongan terakhir; occupancy juga pada potongan terakhir
+                    # kecuali saat backfill eksplisit lintas bulan agar demografi tamu per bulan ikut tertarik bersih.
                     chunk_streams = [
                         s
                         for s in operational_streams
-                        if is_last_chunk or s not in ("occupancy", "finance", "pnl")
+                        if is_last_chunk
+                        or s not in ("occupancy", "finance", "pnl")
+                        or (explicit_dates and s == "occupancy")
                     ]
 
                 inv_intraday_end = (
@@ -1931,6 +2035,14 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     if (not explicit_dates and is_last_chunk and bdate > c_end and bdate[:7] == c_end[:7])
                     else None
                 )
+                demo_from: str | None = None
+                demo_to: str | None = None
+                if "occupancy" in chunk_streams:
+                    if explicit_dates:
+                        demo_from, demo_to = c_start, c_end
+                    elif is_last_chunk:
+                        demo_from, demo_to = _resolve_demographics_window(status_body, bdate, chunks)
+
                 payload = fetch_chunk_payload(
                     conn,
                     settings,
@@ -1944,6 +2056,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     expected_version=next_expected_version,
                     cloud_retries=args.retries,
                     inventory_intraday_end=inv_intraday_end,
+                    demographics_from=demo_from,
+                    demographics_to=demo_to,
                 )
                 chunk_has_inv = any(s in chunk_streams for s in ("receiving", "inventory-transfers", "pos-journal"))
                 # Tarik `inventory-audit` 1x TEPAT SETELAH fetch operasional selesai (sebelum POST):
@@ -2016,6 +2130,11 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     "audit_balances": len((payload["streams"].get("inventory_audit") or {}).get("balances", [])),
                     "occupancy_in_house": ((payload["streams"].get("occupancy") or {}).get("summary") or {}).get("in_house"),
                     "live_room_date": ((payload["streams"].get("occupancy") or {}).get("live_room_day") or {}).get("date"),
+                    "demographics_days": len(((payload["streams"].get("occupancy") or {}).get("guest_demographics") or {}).get("daily") or []),
+                    "demographics_guests": sum(
+                        int(d.get("guests") or 0)
+                        for d in (((payload["streams"].get("occupancy") or {}).get("guest_demographics") or {}).get("daily") or [])
+                    ),
                     "pnl_entries": len((payload["streams"].get("pnl") or {}).get("entries", [])),
                 }
                 if skip_pnl_in_pulse and "pnl" in operational_streams:
