@@ -105,6 +105,50 @@ vi.mock("@/lib/marketing/outlet-promo-audit-data", () => ({
     return { panels: [], dataUntil: null, problem: null };
   },
 }));
+vi.mock("@/lib/marketing/resort-demographics-server", () => ({
+  loadVhpResortDemographics: async (startDate: string, endDate: string) => ({
+    hasData: false,
+    startDate,
+    endDate,
+    coveredDateFrom: null,
+    coveredDateTo: null,
+    daysWithData: 0,
+    availableDataRange: null,
+    syncedBusinessDate: null,
+    lastSyncedAt: null,
+    totalGuests: 0,
+    totalRoomStays: 0,
+    genders: {
+      femaleCount: 0,
+      maleCount: 0,
+      unknownCount: 0,
+      knownCount: 0,
+      femalePct: null,
+      malePct: null,
+      coveragePct: null,
+      correctedFromTitleCount: 0,
+    },
+    ages: [],
+    ageKnownCount: 0,
+    ageUnknownCount: 0,
+    ageCoveragePct: null,
+    cities: [],
+    cityKnownCount: 0,
+    cityUnknownCount: 0,
+    cityCoveragePct: null,
+    provinces: [],
+    provinceKnownCount: 0,
+    provinceUnknownCount: 0,
+    provinceCoveragePct: null,
+    nationalities: [],
+    nationalityKnownCount: 0,
+    nationalityUnknownCount: 0,
+    domesticPct: null,
+    internationalPct: null,
+    dailyTrend: [],
+    problem: null,
+  }),
+}));
 vi.mock("@/lib/marketing/tiktok-ads-data", () => ({
   loadTikTokAdsDashboardData: async () => {
     runtime.tiktokLoaded += 1;

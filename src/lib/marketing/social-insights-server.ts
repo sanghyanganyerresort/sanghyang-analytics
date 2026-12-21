@@ -23,6 +23,7 @@ import {
 import {
   getMetaConfig,
   loadInstagramAccountInsights,
+  loadInstagramAccountsWithProblem,
   loadInstagramDemographics,
   loadInstagramMediaComments,
   loadInstagramMediaInsights,
@@ -699,6 +700,99 @@ function hasTransientInsightsError(payload: SocialInsightsApiResponse): boolean 
   }
   if (ga4Configured && !payload.websiteJourney.available) return true;
   return false;
+}
+
+export type SocialDemographicsOnlyResponse = {
+  success: true;
+  outlet: OutletChoice;
+  scope: "demographics";
+  instagram: Pick<
+    SocialInsightsApiResponse["instagram"],
+    "connectedAccounts" | "missingOutletAccounts" | "demographics" | "problem"
+  >;
+  tiktok: SocialInsightsApiResponse["tiktok"];
+};
+
+class UncacheableSocialDemographicsError extends Error {
+  readonly payload: SocialDemographicsOnlyResponse;
+  constructor(payload: SocialDemographicsOnlyResponse) {
+    super("Transient upstream social demographics error; skip Data Cache");
+    this.payload = payload;
+  }
+}
+
+function hasTransientDemographicsError(payload: SocialDemographicsOnlyResponse): boolean {
+  const metaKeyInstalled = Boolean(getMetaConfig().token);
+  if (!metaKeyInstalled) return false;
+  if (payload.instagram.problem && !isNonTransientMetaNotice(payload.instagram.problem)) {
+    return true;
+  }
+  const demoProblems = [
+    payload.instagram.demographics.followers.problem,
+    payload.instagram.demographics.reached.problem,
+    payload.instagram.demographics.engaged.problem,
+  ].filter((p): p is string => Boolean(p));
+  return demoProblems.some((p) => !isNonTransientMetaNotice(p));
+}
+
+async function computeSocialDemographicsUncached(outlet: OutletChoice): Promise<SocialDemographicsOnlyResponse> {
+  const expectedHandles = expectedIgHandlesForOutlet(outlet);
+  const expectedSet = new Set(expectedHandles);
+
+  const [igAccountsRes, studioExports] = await Promise.all([
+    loadInstagramAccountsWithProblem(process.env),
+    loadSavedTikTokStudioExports(outlet),
+  ]);
+
+  const igAccounts = igAccountsRes.accounts;
+  const connectedLower = new Set(igAccounts.map((a) => a.username.toLowerCase()));
+  const targetIgAccounts = igAccounts.filter((a) => expectedSet.has(a.username.toLowerCase()));
+  const missingOutletAccounts = expectedHandles.filter((h) => !connectedLower.has(h));
+
+  const accountDemos = await Promise.all(
+    targetIgAccounts.map((acc) => loadInstagramDemographics(acc, process.env, "last_30_days")),
+  );
+  const igDemos = aggregateInstagramDemographics(accountDemos);
+
+  return {
+    success: true,
+    outlet,
+    scope: "demographics",
+    instagram: {
+      connectedAccounts: targetIgAccounts.map((a) => a.username.toLowerCase()),
+      missingOutletAccounts,
+      demographics: igDemos,
+      problem: igAccountsRes.problem,
+    },
+    tiktok: {
+      studioExports,
+    },
+  };
+}
+
+/**
+ * Pemuat ringan khusus demografi Media Sosial (IG 30 hari berjalan + ekspor TikTok Studio) tanpa GA4,
+ * tanpa paginasi postingan, dan tanpa tarik komentar — dipakai panel Strategy agar ganti tanggal custom instan.
+ */
+export async function loadCachedSocialDemographics(outlet: OutletChoice): Promise<SocialDemographicsOnlyResponse> {
+  try {
+    return await withCache(
+      async () => {
+        const result = await computeSocialDemographicsUncached(outlet);
+        if (hasTransientDemographicsError(result)) {
+          throw new UncacheableSocialDemographicsError(result);
+        }
+        return result;
+      },
+      ["mi-marketing-sosmed-demographics", INSIGHTS_CACHE_VERSION, outlet],
+      { tags: [CACHE_TAGS.marketingSosmed], revalidate: CACHE_TTL.marketingSosmed },
+    );
+  } catch (err) {
+    if (err instanceof UncacheableSocialDemographicsError) {
+      return err.payload;
+    }
+    throw err;
+  }
 }
 
 /** Versi ter-cache (5 menit, diinvalidasi otomatis oleh `CACHE_TAGS.marketingSosmed`). Galat transien tidak di-cache. */

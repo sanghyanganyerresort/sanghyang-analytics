@@ -4,6 +4,7 @@ import { todayISO } from "@/lib/format-date";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 import {
   isValidIsoDay,
+  loadCachedSocialDemographics,
   loadCachedSocialInsights,
   resolveOutletChoiceParam,
 } from "@/lib/marketing/social-insights-server";
@@ -14,6 +15,7 @@ export const maxDuration = 60; // Batas eksekusi Vercel Hobby untuk paginasi din
 export function createSocialInsightsHandlers(
   checkAccess?: MarketingApiAccessGuard,
   loader: typeof loadCachedSocialInsights = loadCachedSocialInsights,
+  demographicsLoader: typeof loadCachedSocialDemographics = loadCachedSocialDemographics,
 ) {
   return {
     async GET(request: NextRequest) {
@@ -22,6 +24,26 @@ export function createSocialInsightsHandlers(
 
       const sp = request.nextUrl.searchParams;
       const outlet = resolveOutletChoiceParam(sp.get("outlet"));
+      const scope = sp.get("scope")?.trim().toLowerCase() ?? "";
+
+      if (scope === "demographics") {
+        try {
+          const data = await demographicsLoader(outlet);
+          return NextResponse.json(data, {
+            headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard },
+          });
+        } catch (error) {
+          console.error("[api/marketing-sosmed/insights] Galat GET scope=demographics:", error);
+          return NextResponse.json(
+            {
+              success: false,
+              error: "Gagal memuat demografi audiens media sosial.",
+            },
+            { status: 500, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+      }
+
       const today = todayISO();
       const defaultStart = `${today.slice(0, 7)}-01`;
       const rawStart = sp.get("startDate") ?? "";

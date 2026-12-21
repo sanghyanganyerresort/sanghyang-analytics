@@ -247,6 +247,13 @@ export async function loadInstagramAccounts(env: Record<string, string | undefin
   return (await accountsWithProblem(env)).accounts;
 }
 
+/** Connected Instagram business accounts along with any configuration/API problem without paginating media feeds. */
+export async function loadInstagramAccountsWithProblem(
+  env: Record<string, string | undefined> = process.env,
+): Promise<{ accounts: InstagramAccount[]; problem: string | null }> {
+  return accountsWithProblem(env);
+}
+
 /** Media posts/reels of one Instagram account ([] when nothing can be read). Paginates when limit > 100 or paginateAll is true. */
 export async function loadInstagramMedia(
   igUserId: string,

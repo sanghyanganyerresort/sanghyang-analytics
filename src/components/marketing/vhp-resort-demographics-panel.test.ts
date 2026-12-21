@@ -249,4 +249,108 @@ describe("VhpResortDemographicsPanelContent & integrasi Strategy > Kamar & Resor
     );
     expect(grillHtml).not.toContain("Demografi Tamu Menginap (VHP)");
   });
+
+  it("menangani TikTok Studio (55+, otherPct > 0, wilayah negara, periode DD/MM/YYYY beda rentang) dan label jujur kota di luar Top 10", () => {
+    const vhp = aggregateVhpResortDemographics(SAMPLE_DOCS, "2026-12-01", "2026-12-21");
+    const tiktokSocial: SocialInsightsApiResponse = {
+      ...SAMPLE_SOCIAL,
+      instagram: {
+        ...SAMPLE_SOCIAL.instagram,
+        problem: "Token Meta sedang diperbarui",
+      },
+      tiktok: {
+        studioExports: [
+          {
+            kind: "tiktok_studio_export",
+            version: 1,
+            handle: "sanghyangsparesort",
+            outletKey: "resort",
+            uploadedAt: "2026-12-10T00:00:00Z",
+            fileName: "Followers.csv",
+            periodLabel: "2026-10-01 s.d. 2026-10-31",
+            overview: {
+              videoViews: null,
+              profileViews: null,
+              likes: null,
+              comments: null,
+              shares: null,
+              linkClicks: null,
+              newFollowers: null,
+              unfollows: null,
+              netFollowers: null,
+              avgWatchTimeSeconds: null,
+            },
+            demographics: {
+              hasData: true,
+              totalSample: 100,
+              cities: [
+                { label: "Indonesia", count: 96, pct: 96 },
+                { label: "Malaysia", count: 4, pct: 4 },
+              ],
+              ages: [
+                { label: "18-24", count: 15, pct: 15 },
+                { label: "25-34", count: 40, pct: 40 },
+                { label: "35-44", count: 30, pct: 30 },
+                { label: "45-54", count: 10, pct: 10 },
+                { label: "55+", count: 5, pct: 5 },
+              ],
+              genders: { femalePct: 40, malePct: 40, otherPct: 20, femaleCount: 40, maleCount: 40, otherCount: 20 },
+              problem: null,
+            },
+          },
+        ],
+      },
+    };
+
+    const htmlTt = renderToStaticMarkup(
+      createElement(VhpResortDemographicsPanelContent, {
+        startDate: "2026-12-01",
+        endDate: "2026-12-21",
+        isCustomRange: true,
+        vhpDemographics: vhp,
+        socialInsights: tiktokSocial,
+        selectedCohort: "tiktok_studio",
+        onSelectCohort: () => {},
+      }),
+    );
+
+    // Periode TikTok diformat DD/MM/YYYY + peringatan beda periode filter VHP aktif
+    expect(htmlTt).toContain("01/10/2026");
+    expect(htmlTt).toContain("31/10/2026");
+    expect(htmlTt).not.toContain("2026-10-01");
+    expect(htmlTt).toContain("berbeda dari filter tanggal VHP aktif");
+    // Bucket 55+ tampil & catatan normalisasi Lainnya 20% tampil
+    expect(htmlTt).toContain("55+ thn");
+    expect(htmlTt).toContain("20%");
+    // Wilayah tingkat negara tidak masuk daftar baris kota maupun dinilai 0/5 kota palsu
+    expect(htmlTt).toContain("sebaran tingkat negara");
+    const citySectionTt = htmlTt.slice(
+      htmlTt.indexOf("Kota Asal:"),
+      htmlTt.indexOf("Provinsi &amp; Kewarganegaraan"),
+    );
+    const cityListTt = citySectionTt.slice(citySectionTt.indexOf("<ul"));
+    expect(cityListTt).not.toContain("Indonesia");
+    expect(cityListTt).not.toContain(">0%</strong>");
+
+    // Saat memilih IG dengan problem aktif -> catatan masalah sumber ditampilkan jujur
+    const htmlIgProblem = renderToStaticMarkup(
+      createElement(VhpResortDemographicsPanelContent, {
+        startDate: "2026-12-01",
+        endDate: "2026-12-21",
+        vhpDemographics: vhp,
+        socialInsights: tiktokSocial,
+        selectedCohort: "ig_followers",
+        onSelectCohort: () => {},
+      }),
+    );
+    expect(htmlIgProblem).toContain("Token Meta sedang diperbarui");
+    // Kota dari sosmed (Bandung) yang tidak ada di VHP Top tidak ditulis palsu "0%"
+    const citySectionIg = htmlIgProblem.slice(
+      htmlIgProblem.indexOf("Kota Asal:"),
+      htmlIgProblem.indexOf("Provinsi &amp; Kewarganegaraan"),
+    );
+    expect(citySectionIg).toContain("Bandung");
+    expect(citySectionIg).toContain("Tidak tercatat");
+    expect(citySectionIg).not.toContain(">0%</strong>");
+  });
 });

@@ -66,22 +66,46 @@ def test_normalize_guest_city_unifies_variants_and_blocks_street_pii():
     from vhp_linux.cloud_client import normalize_guest_city
 
     assert normalize_guest_city("TANGGERANG") == "Tangerang"
+    assert normalize_guest_city("TANGGGERANG") == "Tangerang"
     assert normalize_guest_city("KAB. TANGERANG") == "Tangerang"
     assert normalize_guest_city("TANGGERANG SELATAN") == "Tangerang Selatan"
     assert normalize_guest_city("TANGSEL") == "Tangerang Selatan"
     assert normalize_guest_city("JAKARTA BARAT") == "Jakarta"
     assert normalize_guest_city("JAKARTA SELATAN") == "Jakarta"
     assert normalize_guest_city("JKT") == "Jakarta"
+    assert normalize_guest_city("JKS") == "Jakarta"
+    assert normalize_guest_city("JKB") == "Jakarta"
     assert normalize_guest_city("KOTA SERANG") == "Serang"
+    assert normalize_guest_city("SEANG") == "Serang"
+    assert normalize_guest_city("BOJONEGARA") == "Serang"
     assert normalize_guest_city("CILEGON") == "Cilegon"
+    assert normalize_guest_city("CIEGON") == "Cilegon"
+    assert normalize_guest_city("CILEGOON") == "Cilegon"
+    assert normalize_guest_city("KARWANG") == "Karawang"
+    assert normalize_guest_city("TASILMALAYA") == "Tasikmalaya"
+    assert normalize_guest_city("SERMARANG") == "Semarang"
     assert normalize_guest_city("BEKASI") == "Bekasi"
     assert normalize_guest_city("BOGOR") == "Bogor"
     assert normalize_guest_city("BANDUNG") == "Bandung"
+    # Nama negara, provinsi, kode wilayah, atau placeholder tidak boleh bocor sebagai kota
+    for non_city in ("JEPANG", "AUSTRALIA", "KOREA", "INDONESIA", "BANTEN", "JAWA BARAT", "UNKNOWN", "NULL"):
+        assert normalize_guest_city(non_city) is None
     # Fallback alamat hanya boleh mengekstrak nama kota dikenal, TIDAK boleh mengembalikan alamat jalan mentah
     assert normalize_guest_city("", ["JL. SUDIRMAN NO. 12 RT 01/02", "KEL. KEMANG", "JAKARTA SELATAN"]) == "Jakarta"
     assert normalize_guest_city("JL. RAYA ANYER KM 128 RT 03/04") == "Serang"
     assert normalize_guest_city("JL. MERPATI NO 45 RT 02 RW 05 BLOK C") is None
     assert normalize_guest_city("", ["KP. SUKAMAJU RT 01/03 NO. 99"]) is None
+
+
+def test_normalize_province_and_nationality_translate_vhp_english_and_typos():
+    from vhp_linux.cloud_client import normalize_nationality_name, normalize_province_name
+
+    assert normalize_province_name("NAD", {"NAD": "Nanggroe Aceh Darrusalam"}) == "Aceh"
+    assert normalize_province_name("KPR", {"KPR": "Riau Island"}) == "Kepulauan Riau"
+    assert normalize_province_name("X1", {"X1": "South East Sulawesi"}) == "Sulawesi Tenggara"
+    assert normalize_province_name("X2", {"X2": "West Sulawesi"}) == "Sulawesi Barat"
+    assert normalize_nationality_name("RUS", "", {"RUS": "Russian Federation"}) == "Rusia"
+    assert normalize_nationality_name("ITA", "", {"ITA": "Italy"}) == "Italia"
 
 
 def test_aggregate_guest_demographics_by_day_filters_deduplicates_and_has_zero_pii():
@@ -232,12 +256,22 @@ def test_worker_resolve_demographics_window_auto_backfills_90_days_then_shrinks(
     assert d_from == "2026-09-01"
     assert d_to == "2026-12-21"
 
-    # Sudah pernah sinkron sampai >= 90 hari mundur -> cukup bulan lalu + bulan berjalan (hemat panggilan VHP)
+    # Sudah pernah sinkron sampai >= 90 hari mundur -> tetap mencakup bulan lalu + bulan berjalan
+    # WALAU chunks terjadwal hanya memuat bulan berjalan (rekonsiliasi bulan lalu berjalan terpisah).
     d_from2, d_to2 = worker._resolve_demographics_window(
         status_body={"streams": {"occupancy": {"summary": {"demographics_date_from": "2026-09-01"}}}},
         business_date="2026-12-21",
-        chunks=[("2026-11-01", "2026-11-30"), ("2026-12-01", "2026-12-20")],
+        chunks=[("2026-12-01", "2026-12-20")],
     )
     assert d_from2 == "2026-11-01"
     assert d_to2 == "2026-12-21"
+
+    # Pergantian tahun (2 Jan 2027, chunks hanya Jan 2027) -> tetap menyertakan Desember 2026
+    d_from3, d_to3 = worker._resolve_demographics_window(
+        status_body={"streams": {"occupancy": {"summary": {"demographics_date_from": "2026-09-01"}}}},
+        business_date="2027-01-02",
+        chunks=[("2027-01-01", "2027-01-01")],
+    )
+    assert d_from3 == "2026-12-01"
+    assert d_to3 == "2027-01-02"
 

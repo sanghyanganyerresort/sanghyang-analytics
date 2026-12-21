@@ -11,11 +11,25 @@ import {
   type AlignmentOverallVerdict,
   type VhpResortDemographicsSummary,
 } from "@/lib/marketing/resort-demographics";
-import type { AudienceDemographicView, SocialInsightsApiResponse } from "@/lib/marketing/social-insights";
+import {
+  parseStudioPeriodBounds,
+  studioPeriodOverlapsRange,
+  type AudienceDemographicView,
+  type SocialInsightsApiResponse,
+} from "@/lib/marketing/social-insights";
 import { cn } from "@/lib/utils";
 import type { VhpContentSeed } from "./sn-vhp-strategy-charts";
 
 export type SocialComparisonCohort = "ig_followers" | "ig_reached" | "ig_engaged" | "tiktok_studio";
+
+/** Kontrak minimal demografi Media Sosial (mendukung respons penuh `/api/marketing-sosmed/insights` maupun `scope=demographics`). */
+export type SocialDemographicsSource = {
+  instagram: Pick<
+    SocialInsightsApiResponse["instagram"],
+    "connectedAccounts" | "missingOutletAccounts" | "demographics" | "problem"
+  >;
+  tiktok: SocialInsightsApiResponse["tiktok"];
+};
 
 const SOCIAL_COHORT_OPTIONS: readonly { key: SocialComparisonCohort; label: string; shortLabel: string }[] = [
   { key: "ig_followers", label: "Instagram Pengikut", shortLabel: "IG · Pengikut" },
@@ -70,15 +84,25 @@ function dimensionBadge(status: AlignmentDimensionStatus): { label: string; cls:
   }
 }
 
+function formatTikTokPeriodID(periodLabel: string | null | undefined): string | null {
+  if (!periodLabel) return null;
+  const bounds = parseStudioPeriodBounds(periodLabel);
+  if (bounds) return rangeText(bounds.start, bounds.end);
+  return periodLabel;
+}
+
 function resolveSelectedSocialCohort(
-  insights: SocialInsightsApiResponse | null,
+  insights: SocialDemographicsSource | null,
   cohort: SocialComparisonCohort,
-): { demo: AudienceDemographicView | null; label: string; note: string } {
+  startDate: string,
+  endDate: string,
+): { demo: AudienceDemographicView | null; label: string; note: string; problem: string | null } {
   if (!insights) {
     return {
       demo: null,
       label: SOCIAL_COHORT_OPTIONS.find((o) => o.key === cohort)?.label ?? "Media Sosial",
       note: "Data demografi Media Sosial belum dimuat.",
+      problem: null,
     };
   }
   if (cohort === "tiktok_studio") {
@@ -86,23 +110,32 @@ function resolveSelectedSocialCohort(
       insights.tiktok.studioExports.find((e) => e.handle === "sanghyangsparesort") ??
       insights.tiktok.studioExports[0] ??
       null;
+    const formattedPeriod = formatTikTokPeriodID(exp?.periodLabel);
+    const overlaps = exp ? studioPeriodOverlapsRange(exp.periodLabel, startDate, endDate) : null;
+    const mismatchNote =
+      overlaps === false
+        ? " · catatan: periode berkas TikTok Studio ini berbeda dari filter tanggal VHP aktif."
+        : "";
     return {
       demo: exp?.demographics ?? null,
       label: exp ? `TikTok Studio (@${exp.handle})` : "TikTok Studio",
       note: exp
-        ? `Sumber ekspor TikTok Studio @${exp.handle}${exp.periodLabel ? ` (${exp.periodLabel})` : ""}.`
+        ? `Sumber ekspor TikTok Studio @${exp.handle}${formattedPeriod ? ` (${formattedPeriod})` : ""}${mismatchNote}`
         : "Belum ada berkas ekspor TikTok Studio untuk Kamar & Resort di tab Media Sosial.",
+      problem: exp?.demographics.problem ?? null,
     };
   }
   const mapKey = cohort === "ig_followers" ? "followers" : cohort === "ig_reached" ? "reached" : "engaged";
   const label = SOCIAL_COHORT_OPTIONS.find((o) => o.key === cohort)?.label ?? "Instagram";
   const handles = insights.instagram.connectedAccounts.map((h) => `@${h}`).join(", ");
+  const demo = insights.instagram.demographics[mapKey] ?? null;
   return {
-    demo: insights.instagram.demographics[mapKey] ?? null,
+    demo,
     label,
     note: handles
       ? `${label} (${handles}) · jendela 30 hari berjalan dari Meta.`
       : "Akun Instagram Kamar & Resort belum tersambung ke Meta Business Portfolio.",
+    problem: demo?.problem ?? insights.instagram.problem ?? null,
   };
 }
 
@@ -139,7 +172,7 @@ export interface VhpResortDemographicsPanelContentProps {
   endDate: string;
   isCustomRange?: boolean;
   vhpDemographics: VhpResortDemographicsSummary | null | undefined;
-  socialInsights: SocialInsightsApiResponse | null;
+  socialInsights: SocialDemographicsSource | null;
   socialLoading?: boolean;
   socialError?: string | null;
   selectedCohort: SocialComparisonCohort;
@@ -171,7 +204,7 @@ export function VhpResortDemographicsPanelContent({
     { isCustomRange, startDate, endDate },
   );
 
-  const selectedSocial = resolveSelectedSocialCohort(socialInsights, selectedCohort);
+  const selectedSocial = resolveSelectedSocialCohort(socialInsights, selectedCohort, startDate, endDate);
   const comparison = compareSocialVsVhpDemographics(
     vhpDemographics ?? null,
     selectedSocial.demo,
@@ -319,6 +352,12 @@ export function VhpResortDemographicsPanelContent({
               {socialError && (
                 <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
                   Pembanding Media Sosial sementara tidak terbaca ({socialError}). Data aktual VHP tetap ditampilkan lengkap di bawah.
+                </p>
+              )}
+
+              {!socialError && selectedSocial.problem && (
+                <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                  Catatan sumber {selectedSocial.label}: {selectedSocial.problem}
                 </p>
               )}
 
@@ -505,6 +544,11 @@ export function VhpResortDemographicsPanelContent({
                       <span className="h-2.5 w-2.5 rounded-full bg-navy-800" aria-hidden /> Pria (Sosmed)
                     </span>
                   </div>
+                  {comparison.gender.comparable && comparison.gender.socialOtherPct !== null && (
+                    <p className="text-[11px] leading-relaxed text-navy-500">
+                      Catatan gender sosmed: porsi &quot;Lainnya&quot; sebesar {fmtPct(comparison.gender.socialOtherPct)} dikecualikan agar perbandingan rasio Wanita/Pria sebanding 100% dengan VHP.
+                    </p>
+                  )}
                 </div>
 
                 {/* Kelengkapan kolom profil VHP */}
@@ -615,6 +659,12 @@ export function VhpResortDemographicsPanelContent({
                   </div>
                 </div>
 
+                {comparison.city.countryLevelOnly && comparison.city.countryTerritories.length > 0 && (
+                  <p role="status" className="rounded-xl border border-cream-300 bg-cream-50 px-3 py-2 text-[11px] leading-relaxed text-navy-700">
+                    {selectedSocial.label} melaporkan sebaran tingkat negara ({comparison.city.countryTerritories.join(", ")}) tanpa rincian kota, sehingga daftar di bawah menampilkan kota aktual VHP saja. Bandingkan dengan kartu Kewarganegaraan Tamu di samping.
+                  </p>
+                )}
+
                 {comparison.city.rows.length === 0 ? (
                   <p className="rounded-xl bg-cream-50 p-3 text-xs text-navy-600">Belum ada data kota pada periode ini.</p>
                 ) : (
@@ -622,6 +672,7 @@ export function VhpResortDemographicsPanelContent({
                     {comparison.city.rows.map((row) => {
                       const vhpW = row.vhpPct !== null && row.vhpPct > 0 ? Math.max(4, (row.vhpPct / maxCityPct) * 100) : 0;
                       const socW = row.socialPct !== null && row.socialPct > 0 ? Math.max(4, (row.socialPct / maxCityPct) * 100) : 0;
+                      const missingVhpLabel = vhpDemographics.cities.length >= 10 ? "Di luar Top 10" : "Tidak tercatat";
                       return (
                         <li key={row.label} className="space-y-1 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -634,7 +685,7 @@ export function VhpResortDemographicsPanelContent({
                               )}
                             </span>
                             <span className="shrink-0 tabular-nums text-[11px] text-navy-700">
-                              VHP <strong className="text-emerald-900">{row.vhpPct !== null ? fmtPct(row.vhpPct) : "0%"}</strong>
+                              VHP <strong className="text-emerald-900">{row.vhpPct !== null ? fmtPct(row.vhpPct) : missingVhpLabel}</strong>
                               {row.vhpCount > 0 ? ` (${fmtInt(row.vhpCount)})` : ""}
                               {comparison.city.comparable ? (
                                 <>
@@ -761,23 +812,17 @@ export function VhpResortDemographicsPanel({
   onPickVhpTopic,
 }: VhpResortDemographicsPanelProps) {
   const [selectedCohort, setSelectedCohort] = useState<SocialComparisonCohort>("ig_followers");
-  const [socialInsights, setSocialInsights] = useState<SocialInsightsApiResponse | null>(null);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [socialInsights, setSocialInsights] = useState<SocialDemographicsSource | null>(null);
+  const [socialLoading, setSocialLoading] = useState(true);
   const [socialError, setSocialError] = useState<string | null>(null);
 
-  const reqKey = `${startDate}|${endDate}`;
-  const socialLoading = loadedKey !== reqKey;
-
+  // Demografi IG (jendela 30 hari berjalan Meta) & ekspor TikTok Studio tidak bergantung pada filter tanggal VHP;
+  // muat 1x lewat scope=demographics agar ganti rentang tanggal custom instan tanpa panggilan GA4/komentar berulang.
   useEffect(() => {
     let live = true;
-    const params = new URLSearchParams({
-      outlet: "resort",
-      startDate,
-      endDate,
-    });
-    fetch(`/api/marketing-sosmed/insights?${params.toString()}`, { cache: "no-store" })
+    fetch("/api/marketing-sosmed/insights?outlet=resort&scope=demographics", { cache: "no-store" })
       .then(async (res) => {
-        const json = (await res.json().catch(() => null)) as (SocialInsightsApiResponse & { error?: string }) | null;
+        const json = (await res.json().catch(() => null)) as (SocialDemographicsSource & { error?: string }) | null;
         if (!res.ok || !json || !json.instagram) {
           throw new Error(json?.error || `HTTP ${res.status}`);
         }
@@ -793,12 +838,12 @@ export function VhpResortDemographicsPanel({
         setSocialError(err instanceof Error ? err.message : "gagal memuat data");
       })
       .finally(() => {
-        if (live) setLoadedKey(reqKey);
+        if (live) setSocialLoading(false);
       });
     return () => {
       live = false;
     };
-  }, [reqKey, startDate, endDate]);
+  }, []);
 
   return (
     <VhpResortDemographicsPanelContent

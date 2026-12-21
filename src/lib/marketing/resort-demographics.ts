@@ -105,9 +105,10 @@ export interface VhpResortDemographicsSummary {
 
 export type AlignmentDimensionStatus = "sesuai" | "cukup_sesuai" | "berbeda" | "belum_dapat_dibandingkan";
 export type AlignmentOverallVerdict = "sesuai" | "sebagian_sesuai" | "belum_sesuai" | "belum_dapat_dibandingkan";
+export type ComparisonAgeBucket = ResortAgeBucket | "55+";
 
 export interface AgeComparisonRow {
-  label: ResortAgeBucket;
+  label: ComparisonAgeBucket;
   vhpPct: number | null;
   vhpCount: number;
   socialPct: number | null;
@@ -134,6 +135,7 @@ export interface SocialVsVhpComparison {
     vhpMalePct: number | null;
     socialFemalePct: number | null;
     socialMalePct: number | null;
+    socialOtherPct: number | null;
     femaleDiffPts: number | null;
     overlapPct: number | null;
     status: AlignmentDimensionStatus;
@@ -151,6 +153,8 @@ export interface SocialVsVhpComparison {
   };
   city: {
     comparable: boolean;
+    countryLevelOnly: boolean;
+    countryTerritories: string[];
     rows: CityComparisonRow[];
     vhpTop5: string[];
     socialTop5: string[];
@@ -163,6 +167,78 @@ export interface SocialVsVhpComparison {
   };
   insights: string[];
   recommendedActions: string[];
+}
+
+const COUNTRY_LEVEL_TERRITORIES: ReadonlySet<string> = new Set([
+  "indonesia",
+  "malaysia",
+  "singapore",
+  "singapura",
+  "united states",
+  "united states of america",
+  "usa",
+  "amerika serikat",
+  "australia",
+  "japan",
+  "jepang",
+  "south korea",
+  "korea",
+  "korea selatan",
+  "china",
+  "tiongkok",
+  "india",
+  "thailand",
+  "philippines",
+  "filipina",
+  "vietnam",
+  "united kingdom",
+  "uk",
+  "inggris",
+  "germany",
+  "jerman",
+  "netherlands",
+  "belanda",
+  "france",
+  "prancis",
+  "italy",
+  "italia",
+  "russia",
+  "russian federation",
+  "rusia",
+  "saudi arabia",
+  "arab saudi",
+  "united arab emirates",
+  "uni emirat arab",
+  "taiwan",
+  "hong kong",
+  "brunei",
+  "brunei darussalam",
+  "canada",
+  "kanada",
+  "new zealand",
+  "selandia baru",
+  "switzerland",
+  "swiss",
+  "spain",
+  "spanyol",
+  "sweden",
+  "swedia",
+  "belgium",
+  "belgia",
+  "turkey",
+  "turki",
+  "egypt",
+  "mesir",
+  "pakistan",
+  "sudan",
+  "other",
+  "others",
+  "lainnya",
+]);
+
+function isCountryLevelTerritory(rawLabel: string): boolean {
+  const clean = rawLabel.trim().toLowerCase().replace(/\s+/g, " ");
+  return COUNTRY_LEVEL_TERRITORIES.has(clean);
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -182,37 +258,37 @@ export function normalizeComparisonCity(rawLabel: string): string {
   if (!upper) return rawLabel.trim();
 
   if (
-    /^(?:SOUTH|SELATAN)\s+TANGG?ERANG$/.test(upper) ||
-    /^TANGG?ERANG\s+(?:SELATAN|SOUTH)$/.test(upper) ||
-    upper === "TANGSEL"
+    /^(?:SOUTH|SELATAN)\s+TANG+ERANG$/.test(upper) ||
+    /^TANG+ERANG\s+(?:SELATAN|SOUTH)$/.test(upper) ||
+    /^(?:TANGSEL|SERPONG|BSD|CIPUTAT|PAMULANG|BINTARO|PONDOK\s+AREN)$/.test(upper)
   ) {
     return "Tangerang Selatan";
   }
-  if (/^TANGG?ERANG$/.test(upper)) return "Tangerang";
+  if (/^(?:TANG+ERANG|CIKUPA|BALARAJA|CURUG|TIGARAKSA|KARAWACI|CILEDUG|CIPONDOH)$/.test(upper)) return "Tangerang";
   if (
     /^(?:(?:WEST|EAST|SOUTH|NORTH|CENTRAL)\s+)?JAKARTA(?:\s+(?:BARAT|TIMUR|SELATAN|UTARA|PUSAT))?$/.test(upper) ||
-    upper === "DKI JAKARTA" ||
-    upper === "JKT"
+    /^(?:DKI\s*JAKARTA|JKT|JKB|JKS|JKU|JKP|JAKBAR|JAKSEL|JAKTIM|JAKUT|JAKPUS)$/.test(upper)
   ) {
     return "Jakarta";
   }
-  if (/^SERANG$/.test(upper)) return "Serang";
-  if (/^CILEGON$/.test(upper)) return "Cilegon";
-  if (/^BEKASI$/.test(upper)) return "Bekasi";
-  if (/^BOGOR$/.test(upper)) return "Bogor";
-  if (/^DEPOK$/.test(upper)) return "Depok";
+  if (/^(?:SERANG|SEANG|SERNG|ANYER|ANYAR|CINANGKA|KRAMATWATU|BOJONEGARA)$/.test(upper)) return "Serang";
+  if (/^(?:CILEGON|CIEGON|CIELGON|CLEGON|CILEGOON|MERAK)$/.test(upper)) return "Cilegon";
+  if (/^(?:BEKASI|CIKARANG|TAMBUN|CIBITUNG)$/.test(upper)) return "Bekasi";
+  if (/^(?:BOGOR|CIBINONG|SENTUL|CIBUBUR)$/.test(upper)) return "Bogor";
+  if (/^(?:DEPOK|CINERE|SAWANGAN)$/.test(upper)) return "Depok";
   if (/^BANDUNG(?:\s+BARAT)?$/.test(upper) || upper === "CIMAHI") return "Bandung";
-  if (/^PANDEGLANG$/.test(upper)) return "Pandeglang";
-  if (/^LEBAK$/.test(upper)) return "Lebak";
-  if (/^KARAWANG$/.test(upper)) return "Karawang";
+  if (/^(?:PANDEGLANG|PANDEDGLANG|LABUAN|CARITA)$/.test(upper)) return "Pandeglang";
+  if (/^(?:LEBAK|LEBAL|RANGKAS\s*BITUNG)$/.test(upper)) return "Lebak";
+  if (/^(?:KARAWANG|KARWANG)$/.test(upper)) return "Karawang";
+  if (/^(?:TASIK\s*MALAYA|TASILMALAYA)$/.test(upper)) return "Tasikmalaya";
   if (/^(?:BANDAR\s+)?LAMPUNG$/.test(upper)) return "Lampung";
   if (/^(?:YOGYAKARTA|JOGJA(?:KARTA)?)$/.test(upper)) return "Yogyakarta";
   if (/^(?:SURAKARTA|SOLO)$/.test(upper)) return "Surakarta";
-  if (/^SEMARANG$/.test(upper)) return "Semarang";
+  if (/^(?:SEMARANG|SERMARANG)$/.test(upper)) return "Semarang";
   if (/^SURABAYA$/.test(upper)) return "Surabaya";
   if (/^MEDAN$/.test(upper)) return "Medan";
   if (/^PALEMBANG$/.test(upper)) return "Palembang";
-  if (/^DENPASAR$|^BALI$/.test(upper)) return "Bali";
+  if (/^(?:DENPASAR|BALI|BADUNG|GIANYAR|BULELENG)$/.test(upper)) return "Bali";
   if (/^MAKASSAR$/.test(upper)) return "Makassar";
 
   return base
@@ -395,21 +471,7 @@ export function compareSocialVsVhpDemographics(
   social: AudienceDemographicView | null,
   socialLabel: string,
 ): SocialVsVhpComparison {
-  const emptyAgeRows: AgeComparisonRow[] = RESORT_AGE_BUCKETS.map((label) => {
-    const vhpSlice = vhp?.ages.find((a) => a.label === label);
-    const socSlice = social?.ages.find((a) => a.label === label);
-    const vhpPct = vhp && vhp.ageKnownCount > 0 ? (vhpSlice?.pct ?? 0) : null;
-    const socialPct = social && social.ages.length > 0 ? (socSlice?.pct ?? 0) : null;
-    return {
-      label,
-      vhpPct,
-      vhpCount: vhpSlice?.count ?? 0,
-      socialPct,
-      diffPts: vhpPct !== null && socialPct !== null ? round1(socialPct - vhpPct) : null,
-    };
-  });
-
-  // 1. Jenis kelamin (normalisasi F/M pada media sosial bila ada "Lainnya" kecil agar tetap sebanding 100%)
+  // 1. Jenis kelamin (normalisasi rasio F/M pada media sosial bila ada porsi "Lainnya" agar sebanding 100% dengan VHP)
   const vhpGenderReady = Boolean(
     vhp?.hasData &&
       vhp.genders.knownCount > 0 &&
@@ -426,8 +488,15 @@ export function compareSocialVsVhpDemographics(
 
   const vhpFemalePct = vhpGenderReady ? vhp!.genders.femalePct! : null;
   const vhpMalePct = vhpGenderReady ? vhp!.genders.malePct! : null;
-  const socialFemalePct = socialGenderReady ? social!.genders.femalePct! : null;
-  const socialMalePct = socialGenderReady ? social!.genders.malePct! : null;
+  const socialFMTotal = socialGenderReady ? social!.genders.femalePct! + social!.genders.malePct! : 0;
+  const socialOtherPct =
+    socialGenderReady && typeof social!.genders.otherPct === "number" && social!.genders.otherPct > 0
+      ? round1(social!.genders.otherPct)
+      : null;
+  const socialFemalePct =
+    socialGenderReady && socialFMTotal > 0 ? round1((social!.genders.femalePct! / socialFMTotal) * 100) : null;
+  const socialMalePct =
+    socialGenderReady && socialFemalePct !== null ? round1(Math.max(0, 100 - socialFemalePct)) : null;
   const femaleDiffPts =
     genderComparable && vhpFemalePct !== null && socialFemalePct !== null
       ? round1(socialFemalePct - vhpFemalePct)
@@ -438,7 +507,7 @@ export function compareSocialVsVhpDemographics(
     vhpMalePct !== null &&
     socialFemalePct !== null &&
     socialMalePct !== null
-      ? round1(Math.min(vhpFemalePct, socialFemalePct) + Math.min(vhpMalePct, socialMalePct))
+      ? round1(Math.min(100, Math.min(vhpFemalePct, socialFemalePct) + Math.min(vhpMalePct, socialMalePct)))
       : null;
   const genderStatus: AlignmentDimensionStatus = !genderComparable
     ? "belum_dapat_dibandingkan"
@@ -448,22 +517,57 @@ export function compareSocialVsVhpDemographics(
         ? "cukup_sesuai"
         : "berbeda";
 
-  // 2. Rentang usia (7 kelompok standar 13-17 s.d. 65+)
+  // 2. Rentang usia (7 kelompok standar 13-17..65+, atau 6 kelompok dengan 55+ saat sumber TikTok Studio menggabungkan 55+)
   const vhpAgeReady = Boolean(vhp?.hasData && vhp.ageKnownCount > 0);
   const socialAgeReady = Boolean(social?.hasData && social.ages.some((a) => a.pct > 0));
   const ageComparable = vhpAgeReady && socialAgeReady;
 
+  const socialUses55Plus = Boolean(
+    socialAgeReady &&
+      social?.ages.some((a) => a.label === "55+" && a.pct > 0) &&
+      !social?.ages.some((a) => (a.label === "55-64" || a.label === "65+") && a.pct > 0),
+  );
+  const ageLabels: readonly ComparisonAgeBucket[] = socialUses55Plus
+    ? (["13-17", "18-24", "25-34", "35-44", "45-54", "55+"] as const)
+    : RESORT_AGE_BUCKETS;
+
+  const ageRows: AgeComparisonRow[] = ageLabels.map((label) => {
+    let vhpCount = 0;
+    let vhpPct: number | null = null;
+    if (vhpAgeReady && vhp) {
+      if (label === "55+") {
+        const c55 = vhp.ages.find((a) => a.label === "55-64")?.count ?? 0;
+        const c65 = vhp.ages.find((a) => a.label === "65+")?.count ?? 0;
+        vhpCount = c55 + c65;
+        vhpPct = vhp.ageKnownCount > 0 ? round1((vhpCount / vhp.ageKnownCount) * 100) : 0;
+      } else {
+        const vhpSlice = vhp.ages.find((a) => a.label === label);
+        vhpCount = vhpSlice?.count ?? 0;
+        vhpPct = vhpSlice?.pct ?? 0;
+      }
+    }
+    const socSlice = socialAgeReady ? social?.ages.find((a) => a.label === label) : undefined;
+    const socialPct = socialAgeReady ? (socSlice?.pct ?? 0) : null;
+    return {
+      label,
+      vhpPct,
+      vhpCount,
+      socialPct,
+      diffPts: vhpPct !== null && socialPct !== null ? round1(socialPct - vhpPct) : null,
+    };
+  });
+
   const vhpTopAge = vhpAgeReady
-    ? [...emptyAgeRows].sort((a, b) => (b.vhpPct ?? 0) - (a.vhpPct ?? 0))[0] ?? null
+    ? [...ageRows].sort((a, b) => (b.vhpPct ?? 0) - (a.vhpPct ?? 0))[0] ?? null
     : null;
   const socialTopAge = socialAgeReady
-    ? [...emptyAgeRows].sort((a, b) => (b.socialPct ?? 0) - (a.socialPct ?? 0))[0] ?? null
+    ? [...ageRows].sort((a, b) => (b.socialPct ?? 0) - (a.socialPct ?? 0))[0] ?? null
     : null;
   const ageOverlapPct = ageComparable
     ? round1(
         Math.min(
           100,
-          emptyAgeRows.reduce(
+          ageRows.reduce(
             (sum, row) => sum + Math.min(row.vhpPct ?? 0, row.socialPct ?? 0),
             0,
           ),
@@ -481,7 +585,7 @@ export function compareSocialVsVhpDemographics(
   let biggestSocialOverIndex: SocialVsVhpComparison["age"]["biggestSocialOverIndex"] = null;
   let biggestVhpUnderServed: SocialVsVhpComparison["age"]["biggestVhpUnderServed"] = null;
   if (ageComparable) {
-    for (const row of emptyAgeRows) {
+    for (const row of ageRows) {
       if (row.diffPts === null || row.vhpPct === null || row.socialPct === null) continue;
       if (row.diffPts > 5 && (!biggestSocialOverIndex || row.diffPts > biggestSocialOverIndex.diffPts)) {
         biggestSocialOverIndex = {
@@ -503,7 +607,7 @@ export function compareSocialVsVhpDemographics(
     }
   }
 
-  // 3. Kota teratas (kanonisasi nama kota IG/TikTok vs VHP)
+  // 3. Kota teratas (kanonisasi nama kota IG/TikTok vs VHP; tolak perbandingan palsu jika ekspor TikTok hanya memuat nama negara)
   const vhpCityMap = new Map<string, { pct: number; count: number }>();
   for (const c of vhp?.cities ?? []) {
     const key = normalizeComparisonCity(c.label);
@@ -513,10 +617,22 @@ export function compareSocialVsVhpDemographics(
       count: (cur?.count ?? 0) + c.count,
     });
   }
+
+  const nonEmptySocialCities = (social?.cities ?? []).filter((c) => c.pct > 0);
+  const countryTerritoryCount = nonEmptySocialCities.filter((c) => isCountryLevelTerritory(c.label)).length;
+  const socialCitiesAreCountryLevel =
+    nonEmptySocialCities.length > 0 &&
+    (countryTerritoryCount * 2 >= nonEmptySocialCities.length || isCountryLevelTerritory(nonEmptySocialCities[0].label));
+  const countryTerritories = socialCitiesAreCountryLevel
+    ? nonEmptySocialCities.slice(0, 5).map((c) => `${c.label} (${c.pct.toLocaleString("id-ID")}%)`)
+    : [];
+
   const socialCityMap = new Map<string, number>();
-  for (const c of social?.cities ?? []) {
-    const key = normalizeComparisonCity(c.label);
-    socialCityMap.set(key, round1((socialCityMap.get(key) ?? 0) + c.pct));
+  if (!socialCitiesAreCountryLevel) {
+    for (const c of nonEmptySocialCities) {
+      const key = normalizeComparisonCity(c.label);
+      socialCityMap.set(key, round1((socialCityMap.get(key) ?? 0) + c.pct));
+    }
   }
 
   const vhpTop5 = [...vhpCityMap.entries()]
@@ -528,18 +644,18 @@ export function compareSocialVsVhpDemographics(
     .slice(0, 5)
     .map(([k]) => k);
 
-  const cityComparable = vhpTop5.length > 0 && socialTop5.length > 0;
+  const cityComparable = !socialCitiesAreCountryLevel && vhpTop5.length > 0 && socialTop5.length > 0;
   const socialTop5Set = new Set(socialTop5);
   const vhpTop5Set = new Set(vhpTop5);
-  const matchedTop5 = vhpTop5.filter((c) => socialTop5Set.has(c));
-  const vhpOnlyTop5 = vhpTop5.filter((c) => !socialTop5Set.has(c));
-  const socialOnlyTop5 = socialTop5.filter((c) => !vhpTop5Set.has(c));
+  const matchedTop5 = cityComparable ? vhpTop5.filter((c) => socialTop5Set.has(c)) : [];
+  const vhpOnlyTop5 = cityComparable ? vhpTop5.filter((c) => !socialTop5Set.has(c)) : [];
+  const socialOnlyTop5 = cityComparable ? socialTop5.filter((c) => !vhpTop5Set.has(c)) : [];
 
-  const allCityKeys = new Set<string>([...vhpCityMap.keys(), ...socialCityMap.keys()]);
+  const allCityKeys = new Set<string>([...vhpCityMap.keys(), ...(cityComparable ? socialCityMap.keys() : [])]);
   const cityRows: CityComparisonRow[] = [...allCityKeys]
     .map((label) => {
       const v = vhpCityMap.get(label);
-      const sPct = socialCityMap.has(label) ? socialCityMap.get(label)! : null;
+      const sPct = cityComparable && socialCityMap.has(label) ? socialCityMap.get(label)! : null;
       const vPct = v ? v.pct : null;
       return {
         label,
@@ -547,7 +663,7 @@ export function compareSocialVsVhpDemographics(
         vhpCount: v?.count ?? 0,
         socialPct: sPct,
         diffPts: vPct !== null && sPct !== null ? round1(sPct - vPct) : null,
-        inBothTop5: vhpTop5Set.has(label) && socialTop5Set.has(label),
+        inBothTop5: cityComparable && vhpTop5Set.has(label) && socialTop5Set.has(label),
       };
     })
     .sort(
@@ -645,6 +761,10 @@ export function compareSocialVsVhpDemographics(
         `Kota dengan konversi kamar tinggi di VHP (${vhpOnlyTop5.slice(0, 3).join(", ")}) belum masuk 5 besar ${socialLabel}: tambahkan penargetan geografis kota ini pada konten & iklan Kamar & Resort.`,
       );
     }
+  } else if (socialCitiesAreCountryLevel && countryTerritories.length > 0) {
+    insights.push(
+      `Sumber ${socialLabel} hanya memuat sebaran tingkat negara (${countryTerritories.slice(0, 3).join(", ")}) tanpa rincian kota, sehingga kecocokan kota Top 5 dikecualikan agar tidak bias; bandingkan langsung dengan Kewarganegaraan Tamu VHP.`,
+    );
   }
 
   if (recommendedActions.length === 0 && overallVerdict === "sesuai") {
@@ -664,13 +784,14 @@ export function compareSocialVsVhpDemographics(
       vhpMalePct,
       socialFemalePct,
       socialMalePct,
+      socialOtherPct,
       femaleDiffPts,
       overlapPct: genderOverlapPct,
       status: genderStatus,
     },
     age: {
       comparable: ageComparable,
-      rows: emptyAgeRows,
+      rows: ageRows,
       vhpTopBucket: vhpTopAge?.label ?? null,
       socialTopBucket: socialTopAge?.label ?? null,
       sameTopBucket: Boolean(ageComparable && vhpTopAge && socialTopAge && vhpTopAge.label === socialTopAge.label),
@@ -681,6 +802,8 @@ export function compareSocialVsVhpDemographics(
     },
     city: {
       comparable: cityComparable,
+      countryLevelOnly: socialCitiesAreCountryLevel,
+      countryTerritories,
       rows: cityRows,
       vhpTop5,
       socialTop5,

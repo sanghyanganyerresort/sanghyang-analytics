@@ -573,13 +573,17 @@ def _resolve_demographics_window(
         bdate_obj = date.fromisoformat(business_date)
     except ValueError:
         return (default_from, default_to)
+    # Selalu mencakup tanggal 1 bulan sebelumnya agar check-in malam akhir bulan dan revisi profil setelah check-out
+    # tetap tersinkron walau `chunks` hanya memuat bulan berjalan (rekonsiliasi bulan lalu berjalan di blok terpisah).
+    prev_month_first = (bdate_obj.replace(day=1) - timedelta(days=1)).replace(day=1).isoformat()
+    steady_from = min(default_from, prev_month_first)
     backfill_90_from = (bdate_obj - timedelta(days=90)).replace(day=1).isoformat()
     occ_stream = ((status_body or {}).get("streams") or {}).get("occupancy") or {}
     occ_summary = occ_stream.get("summary") if isinstance(occ_stream.get("summary"), dict) else {}
     synced_from = str(occ_summary.get("demographics_date_from") or "").strip()[:10]
     if not synced_from or synced_from > backfill_90_from:
-        return (min(default_from, backfill_90_from), default_to)
-    return (default_from, default_to)
+        return (min(steady_from, backfill_90_from), default_to)
+    return (steady_from, default_to)
 
 
 def _sanitize_occupancy(raw: dict[str, Any]) -> dict[str, Any]:

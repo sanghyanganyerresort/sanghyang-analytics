@@ -17,6 +17,7 @@ import {
 } from "@/lib/auth/capabilities";
 import { fullMarketingAccess, marketingMutationAccess } from "@/lib/auth/rbac";
 import { createResortDemographicsHandlers } from "@/app/api/marketing/resort-demographics/route";
+import { createSocialInsightsHandlers } from "@/app/api/marketing-sosmed/insights/route";
 import {
   aggregateVhpResortDemographics,
   compareSocialVsVhpDemographics,
@@ -121,6 +122,10 @@ describe("resort-demographics: normalisasi kota & agregasi rentang custom", () =
     expect(normalizeComparisonCity("Tangerang, Banten")).toBe("Tangerang");
     expect(normalizeComparisonCity("Serang City, Banten")).toBe("Serang");
     expect(normalizeComparisonCity("Cilegon, Banten")).toBe("Cilegon");
+    expect(normalizeComparisonCity("Ciegon")).toBe("Cilegon");
+    expect(normalizeComparisonCity("Ciputat, Banten")).toBe("Tangerang Selatan");
+    expect(normalizeComparisonCity("Anyer, Banten")).toBe("Serang");
+    expect(normalizeComparisonCity("Cikarang, West Java")).toBe("Bekasi");
     expect(normalizeComparisonCity("Bekasi, West Java")).toBe("Bekasi");
     expect(normalizeComparisonCity("Bandung, West Java")).toBe("Bandung");
   });
@@ -239,8 +244,89 @@ describe("resort-demographics: normalisasi kota & agregasi rentang custom", () =
     const cityOnly = compareSocialVsVhpDemographics(vhp, cityOnlyTikTok, "TikTok Studio");
     expect(cityOnly.gender.comparable).toBe(false);
     expect(cityOnly.age.comparable).toBe(false);
+    expect(cityOnly.age.rows.every((r) => r.socialPct === null)).toBe(true);
     expect(cityOnly.city.comparable).toBe(true);
     expect(cityOnly.overallScorePct).toBe(40);
+  });
+
+  it("menangani kasus batas TikTok Studio: bucket 55+, normalisasi gender saat otherPct > 0, dan wilayah tingkat negara", () => {
+    const vhpWithSenior = aggregateVhpResortDemographics(
+      [
+        {
+          kind: VHP_DEMOGRAPHICS_KIND,
+          version: 1,
+          month: "2026-12",
+          piiMasked: true,
+          source: "vhp_cloud_readonly",
+          businessDate: "2026-12-21",
+          updatedAt: "2026-12-21T03:00:00Z",
+          days: {
+            "2026-12-10": {
+              date: "2026-12-10",
+              guests: 100,
+              room_stays: 110,
+              gender: { female: 50, male: 50, unknown: 0, corrected_from_title: 0 },
+              ages: { "13-17": 0, "18-24": 12, "25-34": 35, "35-44": 25, "45-54": 10, "55-64": 12, "65+": 6 },
+              age_known: 100,
+              age_unknown: 0,
+              cities: { Serang: 30, Tangerang: 25, Jakarta: 20, Cilegon: 15, Bekasi: 10 },
+              city_known: 100,
+              city_unknown: 0,
+              provinces: { Banten: 70, "DKI Jakarta": 20, "Jawa Barat": 10 },
+              province_known: 100,
+              province_unknown: 0,
+              nationalities: { Indonesia: 95, Malaysia: 5 },
+              nationality_known: 100,
+              nationality_unknown: 0,
+            },
+          },
+        },
+      ],
+      "2026-12-01",
+      "2026-12-21",
+    );
+
+    const tiktokStudioDemo: AudienceDemographicView = {
+      hasData: true,
+      totalSample: 100,
+      // Top territories tingkat negara (bukan kota!)
+      cities: [
+        { label: "Indonesia", count: 94, pct: 94 },
+        { label: "Malaysia", count: 4, pct: 4 },
+        { label: "Singapore", count: 2, pct: 2 },
+      ],
+      // TikTok menggabungkan 55-64 + 65+ menjadi "55+"
+      ages: [
+        { label: "18-24", count: 12, pct: 12 },
+        { label: "25-34", count: 35, pct: 35 },
+        { label: "35-44", count: 25, pct: 25 },
+        { label: "45-54", count: 10, pct: 10 },
+        { label: "55+", count: 18, pct: 18 },
+      ],
+      // Porsi "Lainnya" 20% -> rasio F/M dinormalkan ke 50%/50%
+      genders: { femalePct: 40, malePct: 40, otherPct: 20, femaleCount: 40, maleCount: 40, otherCount: 20 },
+      problem: null,
+    };
+
+    const res = compareSocialVsVhpDemographics(vhpWithSenior, tiktokStudioDemo, "TikTok Studio (@sanghyangsparesort)");
+    // 1. Bucket 55+ harus digabung dari VHP 55-64 (12%) + 65+ (6%) = 18% -> cocok 100%
+    const row55Plus = res.age.rows.find((r) => r.label === "55+");
+    expect(row55Plus).toEqual({ label: "55+", vhpPct: 18, vhpCount: 18, socialPct: 18, diffPts: 0 });
+    expect(res.age.overlapPct).toBe(100);
+    // 2. Gender F/M dinormalkan (40/80 = 50% vs VHP 50%) -> 100% overlap & simpan socialOtherPct=20
+    expect(res.gender.socialFemalePct).toBe(50);
+    expect(res.gender.socialMalePct).toBe(50);
+    expect(res.gender.socialOtherPct).toBe(20);
+    expect(res.gender.overlapPct).toBe(100);
+    expect(res.gender.femaleDiffPts).toBe(0);
+    // 3. Top territories negara TIDAK boleh merusak skor dengan 0/5 kota palsu
+    expect(res.city.comparable).toBe(false);
+    expect(res.city.countryLevelOnly).toBe(true);
+    expect(res.city.status).toBe("belum_dapat_dibandingkan");
+    expect(res.city.rows.every((r) => r.socialPct === null)).toBe(true);
+    expect(res.overallScorePct).toBe(100);
+    expect(res.overallVerdict).toBe("sesuai");
+    expect(res.insights.some((i) => i.includes("tingkat negara"))).toBe(true);
   });
 });
 
@@ -527,5 +613,45 @@ describe("RBAC parity lintas seluruh akun Marketing (Strategy Demografi VHP + Me
     expect(body.success).toBe(true);
     expect(body.data.totalGuests).toBe(30);
     expect(body.data.cities[0]?.label).toBe("Serang");
+
+    // Saat DB gagal (summary.problem non-null) -> 503 + Cache-Control: no-store (tidak boleh di-cache 200!)
+    const dbDownHandlers = createResortDemographicsHandlers(
+      async () => null,
+      async (startDate, endDate) =>
+        aggregateVhpResortDemographics([], startDate, endDate, {
+          problem: "Data demografi tamu VHP sementara tidak dapat dibaca dari basis data.",
+        }),
+    );
+    const r503 = await dbDownHandlers.GET(
+      new NextRequest("http://localhost:3001/api/marketing/resort-demographics?startDate=2026-12-01&endDate=2026-12-21"),
+    );
+    expect(r503.status).toBe(503);
+    expect(r503.headers.get("cache-control")).toBe("no-store");
+
+    // GET /api/marketing-sosmed/insights?outlet=resort&scope=demographics memakai loader ringan tanpa memicu full insights
+    const fullSpy = vi.fn();
+    const demoSpy = vi.fn(async (outlet) => ({
+      success: true as const,
+      outlet,
+      scope: "demographics" as const,
+      instagram: {
+        connectedAccounts: ["sanghyangresort"],
+        missingOutletAccounts: [],
+        demographics: {
+          followers: { hasData: false, totalSample: 0, cities: [], ages: [], genders: { femalePct: null, malePct: null, otherPct: null, femaleCount: 0, maleCount: 0, otherCount: 0 }, problem: null },
+          reached: { hasData: false, totalSample: 0, cities: [], ages: [], genders: { femalePct: null, malePct: null, otherPct: null, femaleCount: 0, maleCount: 0, otherCount: 0 }, problem: null },
+          engaged: { hasData: false, totalSample: 0, cities: [], ages: [], genders: { femalePct: null, malePct: null, otherPct: null, femaleCount: 0, maleCount: 0, otherCount: 0 }, problem: null },
+        },
+        problem: null,
+      },
+      tiktok: { studioExports: [] },
+    }));
+    const insightsHandlers = createSocialInsightsHandlers(async () => null, fullSpy, demoSpy);
+    const rScope = await insightsHandlers.GET(
+      new NextRequest("http://localhost:3001/api/marketing-sosmed/insights?outlet=resort&scope=demographics"),
+    );
+    expect(rScope.status).toBe(200);
+    expect(demoSpy).toHaveBeenCalledWith("resort");
+    expect(fullSpy).not.toHaveBeenCalled();
   });
 });

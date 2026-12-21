@@ -37,6 +37,12 @@ export function createResortDemographicsHandlers(
 
       try {
         const data = await loader(startDate, endDate);
+        if (data.problem) {
+          return NextResponse.json(
+            { success: false, error: data.problem, data },
+            { status: 503, headers: { "Cache-Control": "no-store" } },
+          );
+        }
         return NextResponse.json(
           { success: true, data },
           { headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard } },

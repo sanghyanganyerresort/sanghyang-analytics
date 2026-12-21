@@ -4202,19 +4202,29 @@ async function persistGuestDemographicsTx(
         updatedAt: safeNow.toISOString(),
         days: sortedDays,
       };
-      await tx.competitorFact.create({
-        data: {
-          competitorId: resortComp.id,
-          section: VHP_DEMOGRAPHICS_SECTION,
-          key,
-          value: nextDoc as unknown as Prisma.InputJsonValue,
-          sourceUrl,
-          observedAt: safeNow,
-          verifiedAt: safeNow,
-          version: 1,
-        },
-        select: { id: true },
-      });
+      try {
+        await tx.competitorFact.create({
+          data: {
+            competitorId: resortComp.id,
+            section: VHP_DEMOGRAPHICS_SECTION,
+            key,
+            value: nextDoc as unknown as Prisma.InputJsonValue,
+            sourceUrl,
+            observedAt: safeNow,
+            verifiedAt: safeNow,
+            version: 1,
+          },
+          select: { id: true },
+        });
+      } catch (err) {
+        if (typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === "P2002") {
+          throw new OccConflictError(
+            `OCC Conflict (409): konflik penulisan serentak saat membuat demografi tamu bulan ${ym}.`,
+            0,
+          );
+        }
+        throw err;
+      }
       mutated = true;
     }
   }
@@ -4438,6 +4448,22 @@ export async function ingestVhpCloudPayload(
       ? { posArticles: streams.pos_recipes.pos_articles.length, recipes: streams.pos_recipes.recipes.length }
       : {}),
     ...(streams.report_archive ? { reportArchiveDays: streams.report_archive.daily_archives.length } : {}),
+    ...(streams.occupancy?.guest_demographics
+      ? {
+          demographicsDays: streams.occupancy.guest_demographics.daily.filter(
+            (d) =>
+              d.date >= streams.occupancy!.guest_demographics!.date_from &&
+              d.date <= streams.occupancy!.guest_demographics!.date_to,
+          ).length,
+          demographicsGuests: streams.occupancy.guest_demographics.daily
+            .filter(
+              (d) =>
+                d.date >= streams.occupancy!.guest_demographics!.date_from &&
+                d.date <= streams.occupancy!.guest_demographics!.date_to,
+            )
+            .reduce((sum, d) => sum + d.guests, 0),
+        }
+      : {}),
   };
 
   if (payload.dry_run) {
@@ -5590,12 +5616,16 @@ export async function ingestVhpCloudPayload(
             typeof prevOccSummary.demographics_date_to === "string" ? prevOccSummary.demographics_date_to : null;
           const prevDemoHash =
             typeof prevOccSummary.demographics_hash === "string" ? prevOccSummary.demographics_hash : null;
+          const prevDemoDays =
+            typeof prevOccSummary.demographics_days === "number" ? prevOccSummary.demographics_days : undefined;
+          const prevDemoGuests =
+            typeof prevOccSummary.demographics_guests === "number" ? prevOccSummary.demographics_guests : undefined;
 
           let nextDemoFrom = prevDemoFrom;
           let nextDemoTo = prevDemoTo;
           let nextDemoHash = prevDemoHash;
-          let demoDaysCount: number | undefined;
-          let demoGuestsTotal: number | undefined;
+          let demoDaysCount: number | undefined = prevDemoDays;
+          let demoGuestsTotal: number | undefined = prevDemoGuests;
 
           if (streams.occupancy.guest_demographics) {
             const gd = streams.occupancy.guest_demographics;

@@ -221,6 +221,106 @@ describe("Integrasi DB lokal: ingest & baca demografi tamu VHP (Kamar & Resort)"
       assert.equal(decMerged.daysWithData, 2);
       assert.ok(decMerged.cities.some((c) => c.label === "Tangerang" && c.count === 4));
       assert.ok(decMerged.cities.some((c) => c.label === "Bandung" && c.count === 2));
+
+      // Kirim occupancy tanpa guest_demographics -> metadata demographics_* di sync_state tetap terpelihara
+      const occOnlyPayload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2099-12-01",
+        period_end: "2099-12-20",
+        business_date: "2099-12-21",
+        streams: {
+          occupancy: {
+            pii_masked: true,
+            business_date: "2099-12-21",
+            summary: {
+              total_rooms_registered: 80,
+              sleeping_rooms: 61,
+              room_categories: 8,
+              active_reservations: 21,
+              in_house: 9,
+              reserved_future: 12,
+            },
+          },
+        },
+      });
+      const resOccOnly = await ingestVhpCloudPayload(occOnlyPayload, propertyId, db);
+      assert.equal(resOccOnly.ok, true);
+      const occStateAfter = await db.$queryRaw<{ summary: Record<string, unknown> }[]>`
+        SELECT summary FROM public.vhp_cloud_sync_state
+        WHERE property_id = ${propertyId}::uuid AND stream = 'occupancy'
+      `;
+      assert.equal(occStateAfter[0]?.summary?.demographics_date_from, "2099-11-28");
+      assert.equal(occStateAfter[0]?.summary?.demographics_date_to, "2099-12-15");
+      assert.equal(occStateAfter[0]?.summary?.demographics_days, 1);
+      assert.equal(occStateAfter[0]?.summary?.demographics_guests, 2);
+
+      // Dry-run harus tetap melaporkan counts.demographicsDays & demographicsGuests tanpa menulis ke DB
+      const dryPayload = vhpCloudIngestPayloadSchema.parse({
+        ...payload1,
+        dry_run: true,
+      });
+      const resDry = await ingestVhpCloudPayload(dryPayload, propertyId, db);
+      assert.equal(resDry.ok, true);
+      if (resDry.ok) {
+        assert.equal(resDry.dryRun, true);
+        assert.equal(resDry.counts.demographicsDays, 2);
+        assert.equal(resDry.counts.demographicsGuests, 10);
+      }
+
+      // Simulasikan balapan P2002 saat dua worker membuat bulan baru secara bersamaan -> wajib HTTP 409 OCC, bukan 500
+      const baseOcc = payload1.streams.occupancy;
+      assert.ok(baseOcc?.guest_demographics?.daily[0]);
+      const racePayload = vhpCloudIngestPayloadSchema.parse({
+        ...payload1,
+        streams: {
+          occupancy: {
+            ...baseOcc,
+            guest_demographics: {
+              ...baseOcc.guest_demographics,
+              date_from: "2099-10-01",
+              date_to: "2099-10-10",
+              daily: [
+                {
+                  ...baseOcc.guest_demographics.daily[0],
+                  date: "2099-10-05",
+                },
+              ],
+            },
+          },
+        },
+      });
+      const fakeP2002Client = new Proxy(db, {
+        get(target, prop, receiver) {
+          if (prop === "$transaction") {
+            return async <T>(fn: (tx: unknown) => Promise<T>, opts?: unknown): Promise<T> =>
+              target.$transaction(async (realTx) => {
+                const wrappedTx = new Proxy(realTx, {
+                  get(txTarget, txProp, txReceiver) {
+                    if (txProp === "competitorFact") {
+                      return {
+                        ...txTarget.competitorFact,
+                        findUnique: async () => null,
+                        create: async () => {
+                          throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+                        },
+                      };
+                    }
+                    return Reflect.get(txTarget, txProp, txReceiver);
+                  },
+                });
+                return fn(wrappedTx);
+              }, opts as Parameters<typeof target.$transaction>[1]);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const resRace = await ingestVhpCloudPayload(racePayload, propertyId, fakeP2002Client);
+      assert.equal(resRace.ok, false);
+      if (!resRace.ok) {
+        assert.equal(resRace.status, 409);
+        assert.match(resRace.error, /OCC Conflict/i);
+      }
     } finally {
       // Pulihkan vhp_cloud_sync_state agar tidak meninggalkan tanggal 2099 di DB lokal
       await db.$executeRaw`
