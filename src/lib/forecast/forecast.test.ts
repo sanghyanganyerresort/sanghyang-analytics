@@ -25,7 +25,7 @@ import {
   selectGuardedModelVariant,
   TUNABLE_MODEL_IDS,
 } from "./models";
-import { isProductionStorageWriteAllowed, trainRevenueForecast } from "./pipeline";
+import { isProductionStorageWriteAllowed, shouldSkipStaleForecastRetrain, trainRevenueForecast } from "./pipeline";
 import {
   FORECAST_ARTIFACT_VERSION,
   FORECAST_HORIZON_MAX_DAYS,
@@ -923,6 +923,55 @@ describe("pipeline (horizon 30 hari, rekonsiliasi bottom-up Rp 0, audit tuning, 
         ALLOW_PRODUCTION_WRITE: "1",
       }),
     ).toBe(true);
+  });
+
+  it("shouldSkipStaleForecastRetrain tetap melatih ulang saat ada data VHP lebih baru meski artefak < 12 jam (celah 01:00 vs 01:17 WIB)", () => {
+    const nowMs = Date.parse("2026-12-21T01:30:00+07:00");
+    const existing = {
+      trainedAt: "2026-12-21T01:00:00+07:00",
+      dataUntil: "2026-12-19",
+    };
+
+    // 1. Belum ada artefak -> wajib latih.
+    expect(shouldSkipStaleForecastRetrain({ existing: null, latestRevenueDate: "2026-12-20", nowMs }).skip).toBe(false);
+
+    // 2. Artefak baru dilatih 30 menit lalu (Vercel Cron 01:00), tapi VHP 01:17 baru memasukkan 2026-12-20 -> wajib latih ulang!
+    const newerDate = shouldSkipStaleForecastRetrain({
+      existing,
+      latestRevenueDate: "2026-12-20",
+      latestVhpChangedAt: "2026-12-21T01:18:00+07:00",
+      nowMs,
+    });
+    expect(newerDate.skip).toBe(false);
+    expect(newerDate.reason).toContain("2026-12-20");
+
+    // 3. Tanggal dataUntil sama, tapi VHP 01:17 merevisi angka (last_changed_at > trainedAt) -> wajib latih ulang!
+    const revisedVhp = shouldSkipStaleForecastRetrain({
+      existing,
+      latestRevenueDate: "2026-12-19",
+      latestVhpChangedAt: "2026-12-21T01:18:00+07:00",
+      nowMs,
+    });
+    expect(revisedVhp.skip).toBe(false);
+    expect(revisedVhp.reason).toMatch(/pasca-pelatihan/i);
+
+    // 4. Tidak ada tanggal lebih baru dan VHP tidak berubah sejak 01:00 WIB -> aman dilewati.
+    const trulyFresh = shouldSkipStaleForecastRetrain({
+      existing,
+      latestRevenueDate: "2026-12-19",
+      latestVhpChangedAt: "2026-12-20T09:18:00+07:00",
+      nowMs,
+    });
+    expect(trulyFresh.skip).toBe(true);
+
+    // 5. Artefak lebih tua dari 12 jam -> wajib latih ulang.
+    const stale = shouldSkipStaleForecastRetrain({
+      existing: { trainedAt: "2026-12-20T12:00:00+07:00", dataUntil: "2026-12-19" },
+      latestRevenueDate: "2026-12-19",
+      latestVhpChangedAt: "2026-12-20T09:18:00+07:00",
+      nowMs,
+    });
+    expect(stale.skip).toBe(false);
   });
 });
 

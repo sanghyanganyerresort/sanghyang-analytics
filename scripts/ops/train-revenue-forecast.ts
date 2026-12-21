@@ -14,7 +14,9 @@
 import { appendFileSync } from "node:fs";
 import { createAdminClient } from "../../src/lib/supabase/admin";
 import {
+  readLatestVhpFreshnessForForecast,
   readPersistedForecastArtifact,
+  shouldSkipStaleForecastRetrain,
   trainAndPersistRevenueForecast,
 } from "../../src/lib/forecast/pipeline";
 
@@ -43,9 +45,15 @@ async function main() {
 
   if (ifStale) {
     const existing = await readPersistedForecastArtifact(propertyId);
-    const trainedMs = existing ? Date.parse(existing.trainedAt) : Number.NaN;
-    if (existing && Number.isFinite(trainedMs) && Date.now() - trainedMs < STALE_THRESHOLD_MS) {
-      const msg = `Model prediksi sudah segar (dilatih ${existing.trainedAt}, pemenang ${existing.payload.winnerModel}, WAPE ${existing.payload.overallWapePct.toFixed(2)}%); pelatihan cadangan dilewati agar sinyal penuh tetap terjaga.`;
+    const freshness = await readLatestVhpFreshnessForForecast(propertyId);
+    const decision = shouldSkipStaleForecastRetrain({
+      existing,
+      latestRevenueDate: freshness.latestRevenueDate,
+      latestVhpChangedAt: freshness.latestVhpChangedAt,
+      staleThresholdMs: STALE_THRESHOLD_MS,
+    });
+    if (decision.skip && existing) {
+      const msg = `Model prediksi sudah segar (dilatih ${existing.trainedAt}, data s.d. ${existing.dataUntil}, pemenang ${existing.payload.winnerModel}, WAPE ${existing.payload.overallWapePct.toFixed(2)}%); pelatihan cadangan dilewati.`;
       console.log(msg);
       const summaryPath = process.env.GITHUB_STEP_SUMMARY?.trim();
       if (summaryPath) {
@@ -53,6 +61,7 @@ async function main() {
       }
       return;
     }
+    console.log(`[train-revenue-forecast] Melatih ulang pada mode --if-stale: ${decision.reason}.`);
   }
 
   const { artifact, persisted } = await trainAndPersistRevenueForecast(propertyId);

@@ -15,7 +15,8 @@ const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
 };
 
 const POLL_INTERVAL_MS = 4000;
-const MAX_POLL_TICKS = 60;
+/** 150 * 4 dtk = 10 menit: cukup menampung tarikan penuh 11 stream + rekonsiliasi bulan lalu di GitHub Actions hingga akhir bulan. */
+export const MAX_POLL_TICKS = 150;
 /** Kunci tarikan dianggap macet sesudah 240 detik (0122), jadi menunggu sedikit lebih lama dari itu sudah cukup. */
 const MAX_QUEUE_TICKS = 75;
 const MAX_QUEUE_RETRIES = 3;

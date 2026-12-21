@@ -689,10 +689,12 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
     expect(rOcc.status).toBe(200);
     expect(mocks.invalidateTags).toHaveBeenCalledWith(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId));
     expect(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId)).toContain(`vhp:occupancy:${propId}`);
+    expect(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId)).toContain(`vhp:dashboard:${propId}`);
     expect(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(propId)).toContain(`vhp:resort-report:${propId}`);
     expect(INVALIDATION_GROUPS.forSheetsMutation(propId)).toContain(`vhp:occupancy:${propId}`);
     expect(INVALIDATION_GROUPS.forSheetsMutation(propId)).toContain(`vhp:resort-report:${propId}`);
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/data-sheets");
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
 
     // 2. reportArchiveChanged=true (NiteHist rf=24/25 baru masuk) -> wajib segarkan /data-sheets & /laporan-resort
     vi.clearAllMocks();

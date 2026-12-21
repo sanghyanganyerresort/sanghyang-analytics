@@ -68,3 +68,27 @@ jobs:
           else
             npx tsx scripts/ops/train-revenue-forecast.ts
           fi
+
+      # Bilas cache 1 jam prediksi revenue di Vercel tepat sesudah artefak model baru tersimpan di Supabase Storage.
+      - name: Revalidate Vercel forecast cache
+        if: success()
+        continue-on-error: true
+        shell: bash
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::notice title=Invalidasi cache forecast Vercel dilewati::Secret CRON_SECRET belum diisi."
+            exit 0
+          fi
+          BASE_URL="${APP_URL:-https://analytics.sanghyang.com}"
+          curl --fail --silent --show-error \
+            --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 2 \
+            -X POST \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d '{"scope":"forecast"}' \
+            "${BASE_URL%/}/api/cron/revalidate-cache" >/dev/null
+          echo "Cache prediksi revenue di Vercel berhasil dibilas."

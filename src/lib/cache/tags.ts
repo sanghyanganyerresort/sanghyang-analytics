@@ -88,10 +88,11 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.knowledgeGraph,
   ],
 
-  /** Invalidasi saat Receiving/Master/Resep/OUT POS/okupansi VHP memperbarui Daily Inventory / Audit POS tanpa mutasi weekly_meetings. */
+  /** Invalidasi saat Receiving/Master/Resep/OUT POS/okupansi VHP memperbarui Daily Inventory / Audit POS / Dasbor tanpa mutasi weekly_meetings. */
   forVhpDailyInventoryMutation: (propertyId: string): readonly string[] => [
     CACHE_TAGS.sheets(propertyId),
     CACHE_TAGS.vhpSales(propertyId),
+    CACHE_TAGS.vhpDashboard(propertyId),
     CACHE_TAGS.vhpSyncState(propertyId),
     CACHE_TAGS.vhpOccupancy(propertyId),
     CACHE_TAGS.vhpResortReport(propertyId),
@@ -222,8 +223,12 @@ export const INVALIDATION_GROUPS = {
             CACHE_TAGS.vhpSales(pid),
             CACHE_TAGS.vhpDashboard(pid),
             CACHE_TAGS.vhpSyncState(pid),
+            CACHE_TAGS.vhpOccupancy(pid),
             CACHE_TAGS.revenueForecast(pid),
             CACHE_TAGS.socialPromos(pid),
+            CACHE_TAGS.marketingAds(pid),
+            CACHE_TAGS.whatsappChats(pid),
+            CACHE_TAGS.waBookings(pid),
             CACHE_TAGS.tiktokAds(pid),
           ]
         : []),

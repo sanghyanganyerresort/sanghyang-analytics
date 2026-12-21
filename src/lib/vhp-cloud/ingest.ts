@@ -2580,7 +2580,7 @@ async function persistInventoryAuditAlertsTx(
           a.vhpQty,
           a.deltaQty,
           a.summaryText,
-          a.details?.is_fresh_dml === true,
+          canonicalJson(a.details),
         ]),
       ),
     )
@@ -2941,9 +2941,10 @@ async function upsertVhpInventoryMaster(
 }
 
 /**
- * Memeriksa lewat indeks `idx_vhp_recipe_lines_prop_comp` apakah kode barang Master VHP yang berubah
- * benar-benar dipakai oleh resep POS atau baris konsumsi POS, sehingga barang non-resep (mis. Engineering/HK)
- * tidak memicu hitung ulang massal COGS & OUT POS.
+ * Memeriksa apakah kode barang Master VHP yang berubah dipakai oleh resep POS (`vhp_recipe_lines`),
+ * artikel POS stok langsung tanpa resep (`vhp_pos_articles.stock_art_no`, mis. minuman botol/retail),
+ * atau baris konsumsi POS (`vhp_pos_daily_consumption`), sehingga barang non-POS (mis. Engineering/HK)
+ * tetap hemat tanpa pernah melewatkan perubahan harga/satuan item jualan kasir.
  */
 async function hasRecipeOrConsumptionImpactTx(
   tx: Prisma.TransactionClient,
@@ -2951,17 +2952,49 @@ async function hasRecipeOrConsumptionImpactTx(
   itemCodes: readonly string[],
 ): Promise<boolean> {
   if (itemCodes.length === 0) return false;
-  const check = await tx.$queryRaw<{ has_lin: string | null; has_cons: string | null }[]>`
+  const check = await tx.$queryRaw<{ has_lin: string | null; has_cons: string | null; has_art?: string | null }[]>`
     SELECT to_regclass('public.vhp_recipe_lines')::text AS has_lin,
-           to_regclass('public.vhp_pos_daily_consumption')::text AS has_cons
+           to_regclass('public.vhp_pos_daily_consumption')::text AS has_cons,
+           to_regclass('public.vhp_pos_articles')::text AS has_art
   `;
   const hasLin = Boolean(check[0]?.has_lin);
   const hasCons = Boolean(check[0]?.has_cons);
-  if (!hasLin && !hasCons) return false;
+  const hasArt = Boolean(check[0]?.has_art);
+  if (!hasLin && !hasCons && !hasArt) return false;
 
   const codes = [...new Set(itemCodes.filter(Boolean))];
   if (codes.length === 0) return false;
 
+  if (hasLin && hasCons && hasArt) {
+    const hit = await tx.$queryRaw<{ hit: boolean }[]>`
+      SELECT (
+        EXISTS (
+          SELECT 1
+          FROM public.vhp_recipe_lines rl
+          WHERE rl.property_id = ${propertyId}::uuid
+            AND rl.is_subrecipe = false
+            AND rl.component_code = ANY(${codes}::text[])
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM public.vhp_pos_daily_consumption c
+          WHERE c.property_id = ${propertyId}::uuid
+            AND c.item_code = ANY(${codes}::text[])
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM public.vhp_pos_articles pa
+          WHERE pa.property_id = ${propertyId}::uuid
+            AND pa.stock_art_no > 0
+            AND (
+              pa.stock_art_no::text = ANY(${codes}::text[])
+              OR lpad(pa.stock_art_no::text, 7, '0') = ANY(${codes}::text[])
+            )
+        )
+      ) AS hit
+    `;
+    return Boolean(hit[0]?.hit);
+  }
   if (hasLin && hasCons) {
     const hit = await tx.$queryRaw<{ hit: boolean }[]>`
       SELECT (
@@ -2992,17 +3025,35 @@ async function hasRecipeOrConsumptionImpactTx(
           AND rl.component_code = ANY(${codes}::text[])
       ) AS hit
     `;
-    return Boolean(hit[0]?.hit);
+    if (hit[0]?.hit) return true;
   }
-  const hit = await tx.$queryRaw<{ hit: boolean }[]>`
-    SELECT EXISTS (
-      SELECT 1
-      FROM public.vhp_pos_daily_consumption c
-      WHERE c.property_id = ${propertyId}::uuid
-        AND c.item_code = ANY(${codes}::text[])
-    ) AS hit
-  `;
-  return Boolean(hit[0]?.hit);
+  if (hasCons) {
+    const hit = await tx.$queryRaw<{ hit: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM public.vhp_pos_daily_consumption c
+        WHERE c.property_id = ${propertyId}::uuid
+          AND c.item_code = ANY(${codes}::text[])
+      ) AS hit
+    `;
+    if (hit[0]?.hit) return true;
+  }
+  if (hasArt) {
+    const hit = await tx.$queryRaw<{ hit: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM public.vhp_pos_articles pa
+        WHERE pa.property_id = ${propertyId}::uuid
+          AND pa.stock_art_no > 0
+          AND (
+            pa.stock_art_no::text = ANY(${codes}::text[])
+            OR lpad(pa.stock_art_no::text, 7, '0') = ANY(${codes}::text[])
+          )
+      ) AS hit
+    `;
+    if (hit[0]?.hit) return true;
+  }
+  return false;
 }
 
 /**
@@ -3910,6 +3961,9 @@ async function upsertSyncStateRow(
     period_end: input.periodEnd,
     synced_at: new Date().toISOString(),
   };
+  if (typeof input.summary.operational_hash === "string") {
+    nextBackfill.operational_hash = input.summary.operational_hash;
+  }
   if (typeof input.summary.receiving_hash === "string") {
     nextBackfill.receiving_hash = input.summary.receiving_hash;
   }
@@ -4264,6 +4318,13 @@ export async function ingestVhpCloudPayload(
           prevState[0]?.summary?.last_backfill && typeof prevState[0].summary.last_backfill === "object"
             ? (prevState[0].summary.last_backfill as Record<string, unknown>)
             : null;
+        const prevBackfillOperationalHash =
+          prevLastBackfill &&
+          prevLastBackfill.period_start === periodStart &&
+          prevLastBackfill.period_end === periodEnd &&
+          typeof prevLastBackfill.operational_hash === "string"
+            ? prevLastBackfill.operational_hash
+            : null;
         const prevBackfillReceivingHash =
           prevLastBackfill &&
           prevLastBackfill.period_start === periodStart &&
@@ -4272,17 +4333,25 @@ export async function ingestVhpCloudPayload(
             ? prevLastBackfill.receiving_hash
             : null;
         const isReceivingOnlyOp = Boolean(!foParsed && !posTransformed && !foJournalTransformed && receivingHash);
+        // Intraday tanggal 1 bulan baru sebelum Night Audit tanggal 2 berjalan (mis. 1 Jan ketika head masih 31 Des):
+        // receiving & transfer tetap diposting ke Daily Inventory, tetapi tidak boleh membuat baris weekly_meetings
+        // ber-total_revenue=0 atau memajukan head `all.period_end` melampaui Night Audit terakhir.
+        const isNewMonthIntradayReceivingOnly = Boolean(
+          isReceivingOnlyOp && curVersion > 0 && prevHeadPeriodEnd && periodStart > prevHeadPeriodEnd,
+        );
         const isSameOperational = isReceivingOnlyOp
           ? isHistoricalPeriod
             ? Boolean(prevBackfillReceivingHash && prevBackfillReceivingHash === receivingHash)
             : Boolean(prevReceivingHash && prevReceivingHash === receivingHash)
-          : !isHistoricalPeriod &&
-            Boolean(operationalHash && prevOperationalHash === operationalHash) &&
-            (!receivingHash || prevReceivingHash === receivingHash);
+          : isHistoricalPeriod
+            ? Boolean(operationalHash && prevBackfillOperationalHash === operationalHash) &&
+              (!receivingHash || prevBackfillReceivingHash === receivingHash)
+            : Boolean(operationalHash && prevOperationalHash === operationalHash) &&
+              (!receivingHash || prevReceivingHash === receivingHash);
         let meetingId: string | null = null;
         let replacedMeetings = 0;
 
-        if (hasOperationalData && report && !isSameContent && !isSameOperational) {
+        if (hasOperationalData && report && !isSameContent && !isSameOperational && !isNewMonthIntradayReceivingOnly) {
           const exportedAtIso = resolveExportedAtIso(fetchedAt, periodEnd, payload.business_date);
           const hasPurchases = Boolean(receivingTransformed && receivingTransformed.purchaseRows.length > 0);
           const fullPeriodCovered = Boolean(receivingTransformed?.fullPeriodCovered);
@@ -4767,9 +4836,11 @@ export async function ingestVhpCloudPayload(
           }
         }
 
-        // Sinkronisasi katalog Master Barang & Artikel/Resep POS (0114, tahan-gagal via SAVEPOINT & idempoten via stream_hash).
-        // Pisahkan `catalogMutated` (mutasi katalog untuk invalidasi cache Master Barang) dari `posCatalogAffected`
-        // (hanya true bila resep POS atau bahan terpakai resep/konsumsi berubah, agar barang baru non-resep tidak memicu recalc POS massal).
+        // Sinkronisasi katalog Master Barang & Artikel/Resep POS (0114, tahan-gagal via SAVEPOINT).
+        // Selalu jalankan diff-upsert PostgreSQL (`WHERE ... IS DISTINCT FROM ...`) tanpa skip hash di depan:
+        // - Baris yang tidak berubah tidak ditulis ulang (0 mutasi -> tetap idempoten).
+        // - Perubahan harga bahan di `inventory_master` otomatis langsung menyelaraskan `vhp_recipes.computed_unit_cost`
+        //   & `cost_delta_vhp` pada POST `pos_recipes` meskipun baris resep mentah di VHP tidak berubah.
         let catalogMutated = false;
         let posCatalogAffected = false;
         let masterSyncResult: {
@@ -4789,52 +4860,41 @@ export async function ingestVhpCloudPayload(
               AND status = 'ok'
             LIMIT 1
           `;
-          const isSameMasterHash = Boolean(inventoryMasterHash && prevMasterState[0]?.prev_hash === inventoryMasterHash);
-          if (isSameMasterHash) {
-            masterSyncResult = {
-              ready: true,
-              storesCount: streams.inventory_master.stores.length,
-              itemsCount: streams.inventory_master.items.length,
-              mutatedStoresCount: 0,
-              mutatedItemCodes: [],
-            };
-          } else {
-            await tx.$executeRawUnsafe("SAVEPOINT vhp_inventory_master_sync");
-            try {
-              masterSyncResult = await upsertVhpInventoryMaster(tx, propertyId, streams.inventory_master);
-              if (masterSyncResult.ready) {
-                const prevParam1024 = prevMasterState[0]?.prev_param_1024;
-                const param1024Changed =
-                  prevMasterState.length === 0
-                    ? true
-                    : prevParam1024 !== null && prevParam1024 !== undefined
-                      ? Number(prevParam1024) !== streams.inventory_master.cost_basis_param_1024
-                      : false;
-                const masterRowsChanged =
-                  masterSyncResult.mutatedItemCodes.length > 0 ||
-                  masterSyncResult.mutatedStoresCount > 0 ||
-                  param1024Changed;
-                if (masterRowsChanged) {
-                  catalogMutated = true;
-                  if (param1024Changed) {
-                    posCatalogAffected = true;
-                  } else if (
-                    masterSyncResult.mutatedItemCodes.length > 0 &&
-                    (await hasRecipeOrConsumptionImpactTx(tx, propertyId, masterSyncResult.mutatedItemCodes))
-                  ) {
-                    posCatalogAffected = true;
-                  }
+          await tx.$executeRawUnsafe("SAVEPOINT vhp_inventory_master_sync");
+          try {
+            masterSyncResult = await upsertVhpInventoryMaster(tx, propertyId, streams.inventory_master);
+            if (masterSyncResult.ready) {
+              const prevParam1024 = prevMasterState[0]?.prev_param_1024;
+              const param1024Changed =
+                prevMasterState.length === 0
+                  ? true
+                  : prevParam1024 !== null && prevParam1024 !== undefined
+                    ? Number(prevParam1024) !== streams.inventory_master.cost_basis_param_1024
+                    : false;
+              const masterRowsChanged =
+                masterSyncResult.mutatedItemCodes.length > 0 ||
+                masterSyncResult.mutatedStoresCount > 0 ||
+                param1024Changed;
+              if (masterRowsChanged) {
+                catalogMutated = true;
+                if (param1024Changed) {
+                  posCatalogAffected = true;
+                } else if (
+                  masterSyncResult.mutatedItemCodes.length > 0 &&
+                  (await hasRecipeOrConsumptionImpactTx(tx, propertyId, masterSyncResult.mutatedItemCodes))
+                ) {
+                  posCatalogAffected = true;
                 }
-              } else {
-                warnings.push("Tabel vhp_master_items / vhp_stores belum tersedia (migrasi 0114 belum diterapkan).");
               }
-              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_master_sync");
-            } catch (mErr) {
-              await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_inventory_master_sync");
-              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_master_sync");
-              const msg = mErr instanceof Error ? mErr.message : String(mErr);
-              warnings.push(`Sinkron Master Barang VHP dilewati: ${msg.slice(0, 200)}`);
+            } else {
+              warnings.push("Tabel vhp_master_items / vhp_stores belum tersedia (migrasi 0114 belum diterapkan).");
             }
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_master_sync");
+          } catch (mErr) {
+            await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_inventory_master_sync");
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_inventory_master_sync");
+            const msg = mErr instanceof Error ? mErr.message : String(mErr);
+            warnings.push(`Sinkron Master Barang VHP dilewati: ${msg.slice(0, 200)}`);
           }
         }
 
@@ -4855,41 +4915,30 @@ export async function ingestVhpCloudPayload(
               AND status = 'ok'
             LIMIT 1
           `;
-          const isSameRecipesHash = Boolean(posRecipesHash && prevRecipesState[0]?.prev_hash === posRecipesHash);
-          if (isSameRecipesHash) {
-            recipesSyncResult = {
-              ready: true,
-              articlesCount: streams.pos_recipes.pos_articles.length,
-              recipesCount: streams.pos_recipes.recipes.length,
-              linesCount: streams.pos_recipes.recipe_lines.length,
-              mutatedRowsCount: 0,
-            };
-          } else {
-            await tx.$executeRawUnsafe("SAVEPOINT vhp_pos_recipes_sync");
-            try {
-              recipesSyncResult = await upsertVhpPosRecipes(tx, propertyId, streams.pos_recipes);
-              if (recipesSyncResult.ready) {
-                const prevParam1024 = prevRecipesState[0]?.prev_param_1024;
-                const param1024Changed =
-                  prevRecipesState.length === 0
-                    ? true
-                    : prevParam1024 !== null && prevParam1024 !== undefined
-                      ? Number(prevParam1024) !== streams.pos_recipes.cost_basis_param_1024
-                      : false;
-                if (recipesSyncResult.mutatedRowsCount > 0 || param1024Changed) {
-                  catalogMutated = true;
-                  posCatalogAffected = true;
-                }
-              } else {
-                warnings.push("Tabel vhp_pos_articles / vhp_recipes belum tersedia (migrasi 0114 belum diterapkan).");
+          await tx.$executeRawUnsafe("SAVEPOINT vhp_pos_recipes_sync");
+          try {
+            recipesSyncResult = await upsertVhpPosRecipes(tx, propertyId, streams.pos_recipes);
+            if (recipesSyncResult.ready) {
+              const prevParam1024 = prevRecipesState[0]?.prev_param_1024;
+              const param1024Changed =
+                prevRecipesState.length === 0
+                  ? true
+                  : prevParam1024 !== null && prevParam1024 !== undefined
+                    ? Number(prevParam1024) !== streams.pos_recipes.cost_basis_param_1024
+                    : false;
+              if (recipesSyncResult.mutatedRowsCount > 0 || param1024Changed) {
+                catalogMutated = true;
+                posCatalogAffected = true;
               }
-              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_recipes_sync");
-            } catch (rErr) {
-              await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_pos_recipes_sync");
-              await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_recipes_sync");
-              const msg = rErr instanceof Error ? rErr.message : String(rErr);
-              warnings.push(`Sinkron Artikel & Resep POS VHP dilewati: ${msg.slice(0, 200)}`);
+            } else {
+              warnings.push("Tabel vhp_pos_articles / vhp_recipes belum tersedia (migrasi 0114 belum diterapkan).");
             }
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_recipes_sync");
+          } catch (rErr) {
+            await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT vhp_pos_recipes_sync");
+            await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_pos_recipes_sync");
+            const msg = rErr instanceof Error ? rErr.message : String(rErr);
+            warnings.push(`Sinkron Artikel & Resep POS VHP dilewati: ${msg.slice(0, 200)}`);
           }
         }
 
@@ -5200,24 +5249,51 @@ export async function ingestVhpCloudPayload(
         // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy, finance, pnl & katalog bebas PII)
         let reportArchiveChanged = false;
         let prevRaSummary: Record<string, unknown> = {};
+        let prevRaContentHash: string | null = null;
+        const prevRaDailyChunkHashes: Record<string, string> = {};
         if (streams.report_archive && reportArchiveHash) {
-          const prevRaState = await tx.$queryRaw<{ content_hash: string | null; summary: Record<string, unknown> | null }[]>`
-            SELECT content_hash, summary
+          const prevRaState = await tx.$queryRaw<
+            {
+              content_hash: string | null;
+              period_start: string | null;
+              period_end: string | null;
+              summary: Record<string, unknown> | null;
+            }[]
+          >`
+            SELECT content_hash, period_start::text, period_end::text, summary
             FROM public.vhp_cloud_sync_state
             WHERE property_id = ${propertyId}::uuid AND stream = 'report-archive'
           `;
+          prevRaContentHash = prevRaState[0]?.content_hash ?? null;
           prevRaSummary =
             prevRaState[0]?.summary && typeof prevRaState[0].summary === "object" ? prevRaState[0].summary : {};
+          const rawChunkMap =
+            prevRaSummary.daily_chunk_hashes && typeof prevRaSummary.daily_chunk_hashes === "object" && !Array.isArray(prevRaSummary.daily_chunk_hashes)
+              ? (prevRaSummary.daily_chunk_hashes as Record<string, unknown>)
+              : null;
+          if (rawChunkMap) {
+            for (const [k, v] of Object.entries(rawChunkMap)) {
+              if (typeof v === "string" && v.length > 0) prevRaDailyChunkHashes[k] = v;
+            }
+          }
           const hasDaily = streams.report_archive.daily_archives.length > 0;
           const hasGlMaster =
             streams.report_archive.gl_bs_accounts.length > 0 ||
             streams.report_archive.gl_bs_movements.length > 0 ||
             streams.report_archive.master_snapshot !== null;
+          const dailyChunkKey = `${streams.report_archive.date_from ?? periodStart}..${streams.report_archive.date_to ?? periodEnd}`;
+          const prevRaStart = prevRaState[0]?.period_start ? prevRaState[0].period_start.slice(0, 10) : null;
+          const prevRaEnd = prevRaState[0]?.period_end ? prevRaState[0].period_end.slice(0, 10) : null;
+          const legacyDailyHash =
+            Object.keys(prevRaDailyChunkHashes).length === 0 &&
+            typeof prevRaSummary.daily_hash === "string" &&
+            (!prevRaStart || prevRaStart === (streams.report_archive.date_from ?? periodStart)) &&
+            (!prevRaEnd || prevRaEnd === (streams.report_archive.date_to ?? periodEnd))
+              ? prevRaSummary.daily_hash
+              : null;
           const prevMatchingHash =
             hasDaily && !hasGlMaster
-              ? typeof prevRaSummary.daily_hash === "string"
-                ? prevRaSummary.daily_hash
-                : null
+              ? (prevRaDailyChunkHashes[dailyChunkKey] ?? legacyDailyHash)
               : !hasDaily && hasGlMaster
                 ? typeof prevRaSummary.gl_master_hash === "string"
                   ? prevRaSummary.gl_master_hash
@@ -5380,10 +5456,6 @@ export async function ingestVhpCloudPayload(
             streams.report_archive.gl_bs_accounts.length > 0 ||
             streams.report_archive.gl_bs_movements.length > 0 ||
             streams.report_archive.master_snapshot !== null;
-          const prevDailyHash = typeof prevRaSummary.daily_hash === "string" ? prevRaSummary.daily_hash : null;
-          const prevGlMasterHash = typeof prevRaSummary.gl_master_hash === "string" ? prevRaSummary.gl_master_hash : null;
-          const nextDailyHash = hasDaily && !hasGlMaster ? reportArchiveHash : prevDailyHash;
-          const nextGlMasterHash = !hasDaily && hasGlMaster ? reportArchiveHash : prevGlMasterHash;
           const prevDailyPeriodEnd =
             typeof prevRaSummary.daily_synced_period_end === "string" ? prevRaSummary.daily_synced_period_end : null;
           const prevDailyBizDate =
@@ -5396,6 +5468,21 @@ export async function ingestVhpCloudPayload(
             typeof prevRaSummary.gl_master_synced_business_date === "string"
               ? prevRaSummary.gl_master_synced_business_date
               : null;
+          const isDailyHeadOrNewer = !prevDailyPeriodEnd || periodEnd >= prevDailyPeriodEnd;
+          const prevDailyHash = typeof prevRaSummary.daily_hash === "string" ? prevRaSummary.daily_hash : null;
+          const prevGlMasterHash = typeof prevRaSummary.gl_master_hash === "string" ? prevRaSummary.gl_master_hash : null;
+          const nextDailyHash = hasDaily && !hasGlMaster && isDailyHeadOrNewer ? reportArchiveHash : prevDailyHash;
+          const nextGlMasterHash = !hasDaily && hasGlMaster ? reportArchiveHash : prevGlMasterHash;
+          const dailyChunkKey = `${streams.report_archive.date_from ?? periodStart}..${streams.report_archive.date_to ?? periodEnd}`;
+          const mergedChunkHashes: Record<string, string> = { ...prevRaDailyChunkHashes };
+          if (hasDaily && !hasGlMaster && reportArchiveHash) {
+            mergedChunkHashes[dailyChunkKey] = reportArchiveHash;
+          }
+          const prunedChunkEntries = Object.entries(mergedChunkHashes)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .slice(-12);
+          const nextDailyChunkHashes =
+            prunedChunkEntries.length > 0 ? Object.fromEntries(prunedChunkEntries) : null;
           const nextDailyPeriodEnd = hasDaily
             ? prevDailyPeriodEnd && prevDailyPeriodEnd > periodEnd
               ? prevDailyPeriodEnd
@@ -5425,7 +5512,10 @@ export async function ingestVhpCloudPayload(
               accounting_close_date:
                 streams.report_archive.accounting_close_date ??
                 (typeof prevRaSummary.accounting_close_date === "string" ? prevRaSummary.accounting_close_date : null),
-              daily_days: hasDaily ? streams.report_archive.daily_archives.length : Number(prevRaSummary.daily_days ?? 0),
+              daily_days:
+                hasDaily && isDailyHeadOrNewer
+                  ? streams.report_archive.daily_archives.length
+                  : Number(prevRaSummary.daily_days ?? 0),
               coa_count: hasGlMaster ? streams.report_archive.gl_bs_accounts.length : Number(prevRaSummary.coa_count ?? 0),
               bs_movement_rows: hasGlMaster
                 ? streams.report_archive.gl_bs_movements.length
@@ -5433,6 +5523,7 @@ export async function ingestVhpCloudPayload(
               voucher_rows: hasGlMaster ? streams.report_archive.gl_vouchers.length : Number(prevRaSummary.voucher_rows ?? 0),
               has_master: hasGlMaster ? streams.report_archive.master_snapshot !== null : Boolean(prevRaSummary.has_master),
               ...(nextDailyHash ? { daily_hash: nextDailyHash } : {}),
+              ...(nextDailyChunkHashes ? { daily_chunk_hashes: nextDailyChunkHashes } : {}),
               ...(nextGlMasterHash ? { gl_master_hash: nextGlMasterHash } : {}),
               ...(nextDailyPeriodEnd ? { daily_synced_period_end: nextDailyPeriodEnd } : {}),
               ...(nextDailyBizDate ? { daily_synced_business_date: nextDailyBizDate } : {}),
@@ -5515,15 +5606,24 @@ export async function ingestVhpCloudPayload(
             businessDate: payload.business_date ?? null,
             periodStart: isCatalogStream ? null : periodStart,
             periodEnd: isCatalogStream ? null : periodEnd,
-            contentHash: itemHash,
+            contentHash:
+              item.stream === "report-archive" && isHistoricalPeriod && prevRaContentHash
+                ? prevRaContentHash
+                : itemHash,
             changed: itemChanged,
             summary: item.summary,
             error: null,
-            // Stream pnl, katalog & inventory-audit selalu membawa snapshot penuh, bukan backfill satu bulan lama.
+            // Stream pnl, report-archive, katalog & inventory-audit selalu memelihara summary aktif/per-chunk
+            // (preserveHeadPeriod di upsertSyncStateRow tetap menjaga period_start/period_end agar tidak mundur).
             forceHistoricalBackfill:
-              item.stream === "pnl" || item.stream === "inventory-audit" || isCatalogStream
+              item.stream === "pnl" ||
+              item.stream === "report-archive" ||
+              item.stream === "inventory-audit" ||
+              isCatalogStream
                 ? false
-                : isHistoricalPeriod,
+                : isHistoricalPeriod
+                  ? true
+                  : undefined,
           });
           if (streamRes.ok && streamRes.stateChanged) {
             anyStreamStateChanged = true;
@@ -5571,18 +5671,19 @@ export async function ingestVhpCloudPayload(
               streams.inventory_transfers ||
               streams.inventory_audit),
         );
-        // POST khusus stream bantu/katalog (report-archive, pnl, occupancy, finance, inventory-master, pos-recipes, inventory-transfers, inventory-audit) tanpa stream operasional
+        const preserveAllHead = isAuxiliaryOnly || isNewMonthIntradayReceivingOnly;
+        // POST khusus stream bantu/katalog ATAU intraday receiving tanggal 1 bulan baru tanpa fo-turnover
         // tidak boleh memaju-mundurkan `all.period_start`/`all.period_end` maupun menimpa `all.summary.counts` operasional.
         const effectiveAllPeriodStart =
-          isAuxiliaryOnly && curVersion > 0 && prevAllPeriodStart ? prevAllPeriodStart : periodStart;
+          preserveAllHead && curVersion > 0 && prevAllPeriodStart ? prevAllPeriodStart : periodStart;
         const effectiveAllPeriodEnd =
-          isAuxiliaryOnly && curVersion > 0 && prevHeadPeriodEnd ? prevHeadPeriodEnd : periodEnd;
+          preserveAllHead && curVersion > 0 && prevHeadPeriodEnd ? prevHeadPeriodEnd : periodEnd;
         const prevAllCounts =
           prevState[0]?.summary?.counts && typeof prevState[0].summary.counts === "object"
             ? (prevState[0].summary.counts as Record<string, unknown>)
             : null;
         const basePrevAllCounts =
-          isAuxiliaryOnly && prevAllCounts
+          preserveAllHead && prevAllCounts
             ? Object.fromEntries(
                 Object.entries(prevAllCounts).filter(
                   ([k]) =>
@@ -5610,7 +5711,7 @@ export async function ingestVhpCloudPayload(
           curVersion === 0 ||
           prevAllBusinessDate !== nextAllBusinessDate ||
           (!isHistoricalPeriod &&
-            !isAuxiliaryOnly &&
+            !preserveAllHead &&
             (prevState[0]?.status !== effectiveStatus ||
               prevAllPeriodStart !== effectiveAllPeriodStart ||
               prevHeadPeriodEnd !== effectiveAllPeriodEnd ||
@@ -5633,7 +5734,8 @@ export async function ingestVhpCloudPayload(
           !allHeaderChanged;
         const effectiveOperationalHash =
           !isReceivingOnlyOp && operationalHash ? operationalHash : prevOperationalHash;
-        const effectiveReceivingHash = streams.receiving !== undefined ? receivingHash : prevReceivingHash;
+        const effectiveReceivingHash =
+          streams.receiving !== undefined && !isNewMonthIntradayReceivingOnly ? receivingHash : prevReceivingHash;
         const prevFoFingerprint =
           typeof prevState[0]?.summary?.fo_fingerprint === "string"
             ? prevState[0].summary.fo_fingerprint
@@ -5641,6 +5743,11 @@ export async function ingestVhpCloudPayload(
         const effectiveFoFingerprint = foFingerprint ?? prevFoFingerprint;
         // Untuk backfill historis, hanya teruskan hash/fingerprint yang benar-benar berasal dari payload historis ini
         // agar last_backfill bulan lalu tidak pernah tercemari hash milik head bulan berjalan.
+        const allSummaryOperationalHash = isHistoricalPeriod
+          ? !isReceivingOnlyOp
+            ? operationalHash
+            : null
+          : effectiveOperationalHash;
         const allSummaryReceivingHash = isHistoricalPeriod ? receivingHash : effectiveReceivingHash;
         const allSummaryFoFingerprint = isHistoricalPeriod ? foFingerprint : effectiveFoFingerprint;
         const prevReceivingSource =
@@ -5651,45 +5758,58 @@ export async function ingestVhpCloudPayload(
           typeof prevState[0]?.summary?.gl_posted === "boolean"
             ? prevState[0].summary.gl_posted
             : null;
-        const allSummaryReceivingSource = receivingTransformed
-          ? receivingTransformed.receivingSource
-          : isHistoricalPeriod
-            ? null
-            : prevReceivingSource;
-        const allSummaryGlPosted = receivingTransformed
-          ? receivingTransformed.glPosted
-          : isHistoricalPeriod
-            ? null
-            : prevGlPosted;
+        const allSummaryReceivingSource =
+          receivingTransformed && !isNewMonthIntradayReceivingOnly
+            ? receivingTransformed.receivingSource
+            : isHistoricalPeriod
+              ? null
+              : prevReceivingSource;
+        const allSummaryGlPosted =
+          receivingTransformed && !isNewMonthIntradayReceivingOnly
+            ? receivingTransformed.glPosted
+            : isHistoricalPeriod
+              ? null
+              : prevGlPosted;
         const prevAllStreams = Array.isArray(prevState[0]?.summary?.streams_applied)
           ? (prevState[0].summary.streams_applied as string[])
           : [];
-        const allStreamsApplied = isCatalogOnlyPayload
-          ? [...new Set([...prevAllStreams, ...streamsApplied])]
-          : streamsApplied;
+        const allStreamsApplied =
+          isCatalogOnlyPayload || isNewMonthIntradayReceivingOnly
+            ? [...new Set([...prevAllStreams, ...streamsApplied])]
+            : streamsApplied;
+        const preserveAllStatusAndWarnings =
+          curVersion > 0 && (isNewMonthIntradayReceivingOnly || (preserveAllHead && warnings.length === 0));
+        const allUpsertStatus: "ok" | "partial" =
+          preserveAllStatusAndWarnings && (prevState[0]?.status === "ok" || prevState[0]?.status === "partial")
+            ? prevState[0].status
+            : effectiveStatus;
+        const allUpsertWarnings = preserveAllStatusAndWarnings ? prevAllWarnings : warnings;
         const allUpsert = await upsertSyncStateRow(tx, {
           propertyId,
           stream: "all",
-          status: isCatalogOnlyPayload && prevState[0]?.status === "ok" && warnings.length === 0 ? "ok" : effectiveStatus,
+          status: allUpsertStatus,
           businessDate: payload.business_date ?? null,
           periodStart: effectiveAllPeriodStart,
           periodEnd: effectiveAllPeriodEnd,
-          contentHash: isCatalogOnlyPayload && prevState[0]?.content_hash ? prevState[0].content_hash : contentHash,
+          contentHash:
+            (isCatalogOnlyPayload || isNewMonthIntradayReceivingOnly) && prevState[0]?.content_hash
+              ? prevState[0].content_hash
+              : contentHash,
           changed: !isNoOp,
           summary: {
             streams_applied: allStreamsApplied,
             counts: effectiveAllCounts,
             latest_audit_date: nextLatestAudit,
-            operational_hash: effectiveOperationalHash,
+            ...(allSummaryOperationalHash ? { operational_hash: allSummaryOperationalHash } : {}),
             receiving_hash: allSummaryReceivingHash,
             ...(allSummaryReceivingSource ? { receiving_source: allSummaryReceivingSource } : {}),
             ...(typeof allSummaryGlPosted === "boolean" ? { gl_posted: allSummaryGlPosted } : {}),
             ...(allSummaryFoFingerprint ? { fo_fingerprint: allSummaryFoFingerprint } : {}),
-            warnings,
+            warnings: allUpsertWarnings,
           },
           error: null,
           expectedVersion: payload.expected_version,
-          forceHistoricalBackfill: isCatalogOnlyPayload ? false : undefined,
+          forceHistoricalBackfill: isCatalogOnlyPayload || isNewMonthIntradayReceivingOnly ? false : undefined,
         });
         if (!allUpsert.ok) {
           throw new OccConflictError(

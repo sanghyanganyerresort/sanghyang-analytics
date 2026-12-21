@@ -10,11 +10,16 @@ import { getVhpCloudSyncOverview, type VhpCloudSyncOverview } from "./ingest";
 const execFileAsync = promisify(execFile);
 
 export const VHP_STREAM_WORKFLOW_FILE = "vhp-cloud-stream.yml";
+/** Daftar penuh 11 stream VHP Cloud untuk tarikan tombol "Tarik Data Sekarang" di produksi (GitHub Actions, 20 mnt). */
+export const VHP_FULL_SYNC_STREAMS =
+  "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit";
+/** Daftar stream tarikan tombol "Tarik Data Sekarang" pada worker lokal (memakai report-archive-daily agar selesai < 180 dtk). */
 export const VHP_MANUAL_SYNC_STREAMS =
-  "receiving,inventory-transfers,inventory-master,pos-recipes,pos-journal,occupancy,report-archive-daily,inventory-audit";
-export const MIN_SECONDS_BETWEEN_VHP_DISPATCH = 120;
-/** Batas waktu worker lokal (di bawah lease data_pull_begin 240 dtk) agar tarikan + catchup arsip harian tidak putus dini. */
-export const LOCAL_WORKER_TIMEOUT_MS = 180_000;
+  "fo-turnover,pos-journal,fo-journal,receiving,inventory-transfers,inventory-master,pos-recipes,occupancy,pnl,report-archive-daily,inventory-audit";
+/** Jeda singkat anti klik ganda khusus antar tarikan manual (`workflow_dispatch`); tidak pernah menahan tarikan pasca-cron terjadwal. */
+export const MIN_SECONDS_BETWEEN_VHP_DISPATCH = 30;
+/** Batas waktu worker lokal (di bawah lease data_pull_begin 240 dtk) agar tarikan penuh akhir bulan tidak putus dini. */
+export const LOCAL_WORKER_TIMEOUT_MS = 220_000;
 /** Jendela tenggang eventual consistency GitHub Actions agar putaran rerun dalam proses yang sama tidak mengirim dispatch ganda. */
 export const RECENT_VHP_DISPATCH_GRACE_MS = 30_000;
 
@@ -263,7 +268,6 @@ export async function triggerVhpCloudSyncForDataSheets(
           "--property-id",
           propertyId,
           "--chunk-by-month",
-          "--smart-incremental",
           "--no-proxy",
           "--retries",
           "2",
@@ -379,7 +383,11 @@ export async function triggerVhpCloudSyncForDataSheets(
     }
 
     const secondsSince = latestRun ? (now().getTime() - Date.parse(latestRun.updatedAt)) / 1000 : Infinity;
-    if (latestRun?.conclusion === "success" && secondsSince < MIN_SECONDS_BETWEEN_VHP_DISPATCH) {
+    if (
+      latestRun?.event === "workflow_dispatch" &&
+      latestRun.conclusion === "success" &&
+      secondsSince < MIN_SECONDS_BETWEEN_VHP_DISPATCH
+    ) {
       return {
         result: {
           source: "vhp_cloud",
@@ -411,9 +419,9 @@ export async function triggerVhpCloudSyncForDataSheets(
         body: JSON.stringify({
           ref,
           inputs: {
-            streams: VHP_MANUAL_SYNC_STREAMS,
+            streams: VHP_FULL_SYNC_STREAMS,
             chunk_by_month: "true",
-            force_full: "false",
+            force_full: "true",
             dry_run: "false",
           },
         }),
@@ -450,7 +458,7 @@ export async function triggerVhpCloudSyncForDataSheets(
         status: "changed",
         message: runningRun
           ? "Penarikan VHP Cloud lain sedang berjalan; permintaan ini masuk antrean dan otomatis jalan sesudahnya."
-          : "Penarikan VHP Cloud dimulai di latar (±30–60 detik); stok akan diperbarui otomatis.",
+          : "Penarikan penuh VHP Cloud dimulai di latar (±2–5 menit); halaman akan diperbarui otomatis setelah selesai.",
       },
       vhpSync: {
         state: "queued",

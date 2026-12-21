@@ -254,7 +254,11 @@ export async function POST(request: NextRequest) {
     } else if (touchedDailyInventory) {
       invalidateTags(INVALIDATION_GROUPS.forVhpDailyInventoryMutation(result.propertyId));
       clearKnowledgeGraphGroundingMemo();
-      if ((result.dailyInventoryPosted ?? 0) > 0 || (result.counts.posOutDeleted ?? 0) > 0) {
+      if (
+        (result.dailyInventoryPosted ?? 0) > 0 ||
+        (result.counts.posOutDeleted ?? 0) > 0 ||
+        result.occupancyChanged
+      ) {
         revalidatePath("/");
       }
       if (result.reportArchiveChanged) {

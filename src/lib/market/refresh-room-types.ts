@@ -729,7 +729,16 @@ export async function refreshDynamicRoomTypes(
         result.freshSkipped++;
         continue;
       }
-      if (aiCalls >= maxGeminiCalls) break;
+      if (aiCalls >= maxGeminiCalls) {
+        result.attempted++;
+        const msg = `${prop.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sebelum halaman sempat dibaca`;
+        console.warn(`[tipe_kamar] gagal: ${msg}`);
+        result.failures.push(msg);
+        if (log && runId && sourceId) {
+          await log.recordScrapeError({ runId, sourceId, stage: "extract", url: prop.websiteUrl, message: msg });
+        }
+        continue;
+      }
 
       result.attempted++;
       try {
@@ -752,9 +761,17 @@ export async function refreshDynamicRoomTypes(
         const seenRoomNames = new Set<string>();
         let primarySourceUrl = home.url;
         const hostLabel = `Situs resmi ${new URL(home.url).hostname.replace(/^www\./, "")}`;
+        let hitAiCallLimit = false;
 
         for (const pageUrl of candidateUrls) {
-          if (aiCalls >= maxGeminiCalls) break;
+          // Bila seluruh sub-halaman kamar khusus sudah memberi >= 4 tipe, beranda umum tidak perlu dipanggil ulang.
+          if (pageUrl === home.url && roomUrls.length > 0 && officialSpecs.length >= 4) {
+            continue;
+          }
+          if (aiCalls >= maxGeminiCalls) {
+            hitAiCallLimit = true;
+            break;
+          }
           let page: { url: string; html: string };
           if (pageUrl === home.url) {
             page = home;
@@ -785,7 +802,6 @@ export async function refreshDynamicRoomTypes(
               officialSpecs.push(rt);
             }
           }
-          if (officialSpecs.length >= 4 && pageUrl !== home.url) break;
         }
 
         const snapshots = await dbClient.competitorPriceSnapshot.findMany({
@@ -798,13 +814,23 @@ export async function refreshDynamicRoomTypes(
         const freshRooms = mergeOfficialAndOtaRoomTypes(officialSpecs, otaSpecs);
 
         if (freshRooms.length === 0) {
-          const msg = `${prop.name}: tidak ada spesifikasi tipe kamar terverifikasi dari situs resmi`;
+          const msg = hitAiCallLimit
+            ? `${prop.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sebelum halaman kamar selesai dibaca`
+            : `${prop.name}: tidak ada spesifikasi tipe kamar terverifikasi dari situs resmi`;
           console.warn(`[tipe_kamar] gagal: ${msg}`);
           result.failures.push(msg);
           if (log && runId && sourceId) {
             await log.recordScrapeError({ runId, sourceId, stage: "extract", url: primarySourceUrl, message: msg });
           }
           continue;
+        }
+        if (hitAiCallLimit) {
+          const msg = `${prop.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sehingga halaman resmi belum selesai dibaca`;
+          console.warn(`[tipe_kamar] sebagian: ${msg}`);
+          result.failures.push(msg);
+          if (log && runId && sourceId) {
+            await log.recordScrapeError({ runId, sourceId, stage: "extract", url: primarySourceUrl, message: msg });
+          }
         }
 
         // Bacaan baru digabung dengan fakta sebelumnya, bukan menimpanya: situs resmi yang gagal terbaca (mis. kamar

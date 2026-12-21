@@ -680,6 +680,7 @@ export function computeReportArchiveContentHash(payload: VhpCloudIngestPayload):
         daily_archives: ra.daily_archives,
         gl_bs_accounts: ra.gl_bs_accounts,
         gl_bs_movements: ra.gl_bs_movements,
+        covered_movement_months: ra.covered_movement_months ?? [],
         gl_vouchers: ra.gl_vouchers,
         master_snapshot: ra.master_snapshot ?? null,
       }),
@@ -784,13 +785,15 @@ export function computeInventoryMasterHash(stream: InventoryMasterStream): strin
         it.unit ?? "",
         it.delivery_unit ?? "",
         formatFixed(it.content, 4),
+        it.delivery_factor !== undefined && it.delivery_factor !== null ? formatFixed(it.delivery_factor, 4) : "",
+        it.min_stock !== undefined && it.min_stock !== null ? formatFixed(it.min_stock, 4) : "",
         formatFixed(it.vk_preis, 6),
         formatFixed(it.ek_aktuell, 6),
         formatFixed(it.ek_letzter, 6),
       ].join("|"),
     )
     .join("\n");
-  const canonical = `im_v1|${stream.cost_basis_param_1024}|${stores}|${groups}|${subs}\n${items}`;
+  const canonical = `im_v2|${stream.cost_basis_param_1024}|${stores}|${groups}|${subs}\n${items}`;
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 
@@ -837,6 +840,8 @@ export function computePosRecipesHash(stream: PosRecipesStream): string {
         r.raw_portion,
         formatFixed(r.batch_cost_vhp, 6),
         formatFixed(r.unit_cost_vhp, 6),
+        r.created_date ?? "",
+        r.modified_date ?? "",
       ].join("|"),
     )
     .join("\n");
@@ -858,7 +863,7 @@ export function computePosRecipesHash(stream: PosRecipesStream): string {
     )
     .map((ln) => `${ln.rno}|${ln.comp}|${ln.qty}|${ln.isSub}|${ln.lost}`)
     .join("\n");
-  const canonical = `pr_v1|${stream.cost_basis_param_1024}|${depts}|${subs}\n${arts}\n--\n${recs}\n--\n${lines}`;
+  const canonical = `pr_v2|${stream.cost_basis_param_1024}|${depts}|${subs}\n${arts}\n--\n${recs}\n--\n${lines}`;
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 

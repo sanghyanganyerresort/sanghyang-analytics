@@ -804,6 +804,8 @@ def _compute_inventory_master_hash(stream: dict[str, Any]) -> str:
                 str(it.get("unit") or ""),
                 str(it.get("delivery_unit") or ""),
                 _format_fixed_n(it.get("content", 1), 4),
+                _format_fixed_n(it.get("delivery_factor"), 4) if it.get("delivery_factor") is not None else "",
+                _format_fixed_n(it.get("min_stock"), 4) if it.get("min_stock") is not None else "",
                 _format_fixed_n(it.get("vk_preis", 0), 6),
                 _format_fixed_n(it.get("ek_aktuell", 0), 6),
                 _format_fixed_n(it.get("ek_letzter", 0), 6),
@@ -811,7 +813,7 @@ def _compute_inventory_master_hash(stream: dict[str, Any]) -> str:
         )
         for it in sorted(stream.get("items", []), key=lambda x: str(x["item_code"]))
     )
-    canonical = f"im_v1|{int(stream.get('cost_basis_param_1024') or 0)}|{stores}|{groups}|{subs}\n{items}"
+    canonical = f"im_v2|{int(stream.get('cost_basis_param_1024') or 0)}|{stores}|{groups}|{subs}\n{items}"
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -854,6 +856,8 @@ def _compute_pos_recipes_hash(stream: dict[str, Any]) -> str:
                 str(int(r.get("raw_portion") if r.get("raw_portion") is not None else (r.get("portion") or 1))),
                 _format_fixed_n(r.get("batch_cost_vhp", 0), 6),
                 _format_fixed_n(r.get("unit_cost_vhp", 0), 6),
+                str(r.get("created_date") or ""),
+                str(r.get("modified_date") or ""),
             ]
         )
         for r in sorted(stream.get("recipes", []), key=lambda x: int(x["recipe_no"]))
@@ -872,7 +876,7 @@ def _compute_pos_recipes_hash(stream: dict[str, Any]) -> str:
         f"{rno}|{comp}|{qty_s}|{is_sub}|{lost_s}"
         for rno, comp, is_sub, qty_s, lost_s in sorted_lines
     )
-    canonical = f"pr_v1|{int(stream.get('cost_basis_param_1024') or 0)}|{depts}|{subs}\n{arts}\n--\n{recs}\n--\n{lines}"
+    canonical = f"pr_v2|{int(stream.get('cost_basis_param_1024') or 0)}|{depts}|{subs}\n{arts}\n--\n{recs}\n--\n{lines}"
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -1725,15 +1729,18 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         )
         chunks = split_month_chunks(resolved_from, resolved_to) if args.chunk_by_month else [(resolved_from, resolved_to)]
 
-        # Mode cerdas untuk jadwal harian pasca-Night Audit (GitHub Actions vhp-cloud-stream.yml): bila seluruh stream Night Audit
-        # terbaru sudah final tersimpan di server, kirim pulse ringan occupancy + receiving agar latensi < 10 detik,
-        # sekaligus membawa expected_version dari GET untuk menegakkan OCC.
+        # Selalu baca status server (`GET /api/ingest/vhp-cloud`) saat non-dry-run untuk:
+        # 1. Mengambil `expected_version` (OCC ketat).
+        # 2. Mendeteksi pergantian bulan yang terlewat di stream mana pun (bukan hanya fo-turnover).
+        # 3. Menjalankan rekonsiliasi bulan lalu (`--reconcile-prev-month` penuh atau `--smart-incremental`).
         smart_pulse_only = False
         discovered_version: int | None = None
         status_body: dict[str, Any] = {}
         reconcile_prev_month = False
+        force_full_prev_reconcile = False
         explicit_dates = bool((args.date_from and args.date_from.strip()) or (args.date_to and args.date_to.strip()))
-        if args.smart_incremental and not args.dry_run and target_url and bearer_secret and len(chunks) == 1:
+        wants_prev_reconcile = bool(getattr(args, "reconcile_prev_month", False))
+        if not args.dry_run and target_url and bearer_secret and len(chunks) == 1:
             st_code, st_body = _http_json_request(
                 url=target_url,
                 method="GET",
@@ -1747,21 +1754,44 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 raw_ver = st_body.get("version")
                 if isinstance(raw_ver, int) and raw_ver >= 1:
                     discovered_version = raw_ver
-                smart_pulse_only = _should_use_smart_pulse(st_body, resolved_to, requested_streams)
-                if not explicit_dates:
-                    prev_start, prev_end = _previous_month_window(resolved_to)
-                    fo_period_end = str(((st_body.get("streams") or {}).get("fo-turnover") or {}).get("periodEnd") or "")
-                    # Bila perpindahan bulan melewatkan hari akhir bulan lalu (mis. 31 Des belum tersinkron),
-                    # tarik bulan lalu secara penuh lebih dulu sebelum bulan berjalan tanpa membatasi tanggal.
-                    if prev_start >= VHP_LIVE_START_DATE and fo_period_end and fo_period_end < prev_end:
-                        chunks = [(prev_start, prev_end), *chunks]
-                        smart_pulse_only = False
-                    elif _should_reconcile_prev_month(
-                        st_body,
-                        resolved_to,
-                        requested_streams,
-                    ):
-                        reconcile_prev_month = True
+                if args.smart_incremental:
+                    smart_pulse_only = _should_use_smart_pulse(st_body, resolved_to, requested_streams)
+
+        if not explicit_dates and not args.dry_run and len(chunks) == 1:
+            prev_start, prev_end = _previous_month_window(resolved_to)
+            missing_prev_rollover = False
+            if status_body.get("ok") and prev_start >= VHP_LIVE_START_DATE:
+                streams_map = status_body.get("streams") or {}
+                rollover_candidates = [
+                    s
+                    for s in ("fo-turnover", "pos-journal", "fo-journal", "receiving", "inventory-transfers")
+                    if s in requested_streams
+                ]
+                if isinstance(streams_map, dict):
+                    for s_name in rollover_candidates:
+                        s_end = str((streams_map.get(s_name) or {}).get("periodEnd") or "")
+                        if s_end and s_end < prev_end:
+                            missing_prev_rollover = True
+                            break
+            # Bila perpindahan bulan melewatkan hari akhir bulan lalu di stream operasional mana pun,
+            # tarik bulan lalu secara penuh lebih dulu sebelum bulan berjalan.
+            if missing_prev_rollover:
+                chunks = [(prev_start, prev_end), *chunks]
+                smart_pulse_only = False
+            elif wants_prev_reconcile and prev_start >= VHP_LIVE_START_DATE:
+                # Tetap aktif walau GET status awal sempat gagal (mis. HTTP 502 sementara).
+                reconcile_prev_month = True
+                force_full_prev_reconcile = True
+            elif (
+                args.smart_incremental
+                and status_body.get("ok")
+                and _should_reconcile_prev_month(
+                    status_body,
+                    resolved_to,
+                    requested_streams,
+                )
+            ):
+                reconcile_prev_month = True
 
         next_expected_version: int | None = args.expected_version if args.expected_version is not None else discovered_version
         use_gzip = not bool(getattr(args, "no_gzip", False))
@@ -1780,6 +1810,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         wants_report_archive = "report-archive" in requested_streams
         wants_report_archive_daily = "report-archive-daily" in requested_streams
 
+        inventory_master_mutated = False
         for cat_stream in catalog_streams:
             stream_key = "inventory_master" if cat_stream == "inventory-master" else "pos_recipes"
             cat_payload = fetch_chunk_payload(
@@ -1823,7 +1854,10 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 cat_summary["recipes"] = len(sanitized_obj.get("recipes", []))
                 cat_summary["recipe_lines"] = len(sanitized_obj.get("recipe_lines", []))
 
-            if args.smart_incremental and stored_cat_hash and stored_cat_hash == stream_hash and not args.dry_run:
+            # Bila inventory-master baru saja berubah, pos-recipes tidak boleh dilewati via SHA-256
+            # (walau --smart-incremental) agar computed_unit_cost & cost_delta_vhp resep tetap selaras.
+            can_skip_cat = not (cat_stream == "pos-recipes" and inventory_master_mutated)
+            if args.smart_incremental and can_skip_cat and stored_cat_hash and stored_cat_hash == stream_hash and not args.dry_run:
                 cat_summary["push_status"] = "skipped_unchanged_sha256"
                 results.append(cat_summary)
                 continue
@@ -1859,6 +1893,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 raise RuntimeError(
                     f"Ingest katalog {cat_stream} gagal (HTTP {c_code}): {c_body.get('error', c_body)}"
                 )
+            if cat_stream == "inventory-master" and c_body.get("catalogMutated") is not False:
+                inventory_master_mutated = True
             if isinstance(c_body.get("version"), int):
                 next_expected_version = c_body["version"]
 
@@ -2011,6 +2047,72 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 if isinstance(resp_body.get("version"), int):
                     next_expected_version = resp_body["version"]
 
+            # 2a. Tangkap transaksi intraday Receiving & Transfer pada tanggal 1 bulan baru (ketika business_date sudah
+            #     masuk bulan baru tetapi Night Audit terakhir masih di akhir bulan lalu, sehingga bdate[:7] > resolved_to[:7]).
+            intraday_new_month_streams = [
+                s for s in ("receiving", "inventory-transfers") if s in operational_streams
+            ]
+            if not explicit_dates and intraday_new_month_streams and bdate[:7] > resolved_to[:7]:
+                intraday_start = f"{bdate[:7]}-01"
+                intraday_payload = fetch_chunk_payload(
+                    conn,
+                    settings,
+                    period_start=intraday_start,
+                    period_end=bdate,
+                    business_date=bdate,
+                    streams=intraday_new_month_streams,
+                    property_id=property_id,
+                    include_enrichment=False,
+                    dry_run=bool(args.remote_dry_run),
+                    expected_version=next_expected_version,
+                    cloud_retries=args.retries,
+                )
+                if opening_hints and opening_hints_ym == bdate[:7]:
+                    intraday_payload["opening_hints"] = opening_hints
+                if wants_inventory_audit and prefetched_aud_raw is not None:
+                    need_fresh_audit = True
+                intra_wire, intra_gzip, intra_raw = _encode_request_body(intraday_payload, compress_gzip=use_gzip)
+                if len(intra_wire) > VERCEL_SAFE_WIRE_LIMIT_BYTES or intra_raw > MAX_RAW_PAYLOAD_BYTES:
+                    raise RuntimeError(
+                        f"Ukuran payload intraday bulan baru {intraday_start}..{bdate} (wire {len(intra_wire):,} byte, mentah {intra_raw:,} byte) melebihi batas aman Vercel."
+                    )
+                intra_row: dict[str, Any] = {
+                    "period_start": intraday_start,
+                    "period_end": bdate,
+                    "business_date": bdate,
+                    "mode": "new_month_intraday_inventory",
+                    "streams": list(intraday_payload["streams"].keys()),
+                    "payload_kb": round(intra_raw / 1024, 1),
+                    "wire_kb": round(len(intra_wire) / 1024, 1),
+                    "gzip": intra_gzip,
+                    "receiving_items": len((intraday_payload["streams"].get("receiving") or {}).get("items", [])),
+                    "transfer_items": len((intraday_payload["streams"].get("inventory_transfers") or {}).get("items", [])),
+                }
+                if args.dry_run:
+                    intra_row["push_status"] = "dry_run_local_only"
+                    results.append(intra_row)
+                else:
+                    i_code, i_body = _http_json_request(
+                        url=target_url,
+                        method="POST",
+                        bearer_secret=bearer_secret,
+                        payload=intraday_payload,
+                        timeout_s=90,
+                        retries=args.retries,
+                        no_proxy=args.no_proxy,
+                        compress_gzip=use_gzip,
+                        preencoded_body=(intra_wire, intra_gzip),
+                    )
+                    intra_row["http_status"] = i_code
+                    intra_row["response"] = _sanitize_response_for_log(i_body)
+                    results.append(intra_row)
+                    if i_code != 200 or not i_body.get("ok"):
+                        raise RuntimeError(
+                            f"Ingest intraday bulan baru gagal untuk {intraday_start}..{bdate} (HTTP {i_code}): {i_body.get('error', i_body)}"
+                        )
+                    if isinstance(i_body.get("version"), int):
+                        next_expected_version = i_body["version"]
+
         # 2b. Stream terpisah `inventory-audit`: dijalankan SETELAH receiving, inventory-transfers, dan pos-journal tersimpan
         #     dalam POST terpisah agar aman di bawah batas body 4,5 MB Vercel hingga akhir bulan dan tidak menghambat stream inti.
         #     Snapshot pasca-fetch operasional yang sudah diambil pada langkah 2 langsung dipakai ulang (1 panggilan AppServer);
@@ -2114,14 +2216,20 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
             else:
                 ra_start_all = resolved_from
                 ra_end_all = resolved_to
-                if args.smart_incremental and not explicit_dates:
+                if not explicit_dates:
                     ra_prev_end = ra_daily_synced_end or ""
-                    if ra_prev_end and ra_prev_end >= resolved_from:
-                        rolling_from = (date.fromisoformat(resolved_to) - timedelta(days=2)).isoformat()
-                        ra_start_all = max(resolved_from, min(ra_prev_end, rolling_from))
+                    if args.smart_incremental:
+                        if ra_prev_end and ra_prev_end >= resolved_from:
+                            rolling_from = (date.fromisoformat(resolved_to) - timedelta(days=2)).isoformat()
+                            ra_start_all = max(resolved_from, min(ra_prev_end, rolling_from))
+                        elif ra_prev_end and ra_prev_end < resolved_from and ra_prev_end >= VHP_LIVE_START_DATE:
+                            next_after_prev = (date.fromisoformat(ra_prev_end) + timedelta(days=1)).isoformat()
+                            ra_start_all = max(VHP_LIVE_START_DATE, next_after_prev)
                     elif ra_prev_end and ra_prev_end < resolved_from and ra_prev_end >= VHP_LIVE_START_DATE:
+                        # Mode penuh tetap menangkap hari akhir bulan sebelumnya yang terlewat saat pergantian bulan.
+                        prev_month_start, _ = _previous_month_window(resolved_to)
                         next_after_prev = (date.fromisoformat(ra_prev_end) + timedelta(days=1)).isoformat()
-                        ra_start_all = max(VHP_LIVE_START_DATE, next_after_prev)
+                        ra_start_all = max(VHP_LIVE_START_DATE, prev_month_start, next_after_prev)
 
                 ra_daily_chunks = split_date_chunks(ra_start_all, ra_end_all, max_days=10)
                 daily_step_mode = (
@@ -2201,44 +2309,54 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     if isinstance(ra_body.get("version"), int):
                         next_expected_version = ra_body["version"]
 
-        # Rekonsiliasi berkala bulan sebelumnya selama bulan belum tutup buku penuh di VHP:
-        # cek ringan fo-turnover bulan lalu untuk mendeteksi penyesuaian VHP pasca pergantian bulan.
-        # Bila fo-turnover berubah (atau sidik jari belum tercatat), tarik ulang seluruh stream operasional bulan lalu;
-        # bila sama, cukup sinkronkan receiving (idempoten) agar transfer RCV To GL susulan langsung masuk.
-        if reconcile_prev_month and not args.dry_run and status_body.get("ok"):
+        # Rekonsiliasi bulan sebelumnya (>= VHP_LIVE_START_DATE):
+        # - Pada mode penuh (`--reconcile-prev-month`), tarik ulang seluruh stream operasional bulan lalu yang diminta
+        #   tanpa bergantung pada sidik jari fo-turnover maupun status tutup buku agar koreksi VHP sekecil apa pun
+        #   (jurnal, POS, RCV To GL, transfer) selalu tertangkap sementara arsip manual Jan-Okt & bulan stok tertutup tetap aman.
+        # - Pada mode legacy `--smart-incremental`, gunakan cek sidik jari fo-turnover hemat kuota.
+        if reconcile_prev_month and not args.dry_run and (force_full_prev_reconcile or status_body.get("ok")):
             prev_start, prev_end = _previous_month_window(resolved_to)
-            stored_bf = _extract_last_backfill(status_body, prev_start, prev_end, ("fo-turnover", "all"))
-            stored_fo_fp = (
-                str(stored_bf.get("fo_fingerprint"))
-                if isinstance(stored_bf, dict) and isinstance(stored_bf.get("fo_fingerprint"), str)
-                else None
-            )
             prev_fo_raw: dict[str, Any] | None = None
-            fo_changed = False
-            if "fo-turnover" in requested_streams:
-                prev_fo_raw = _call_with_cloud_retry(
-                    f"prev-fo-turnover({prev_end})",
-                    lambda: fetch_cloud_fo_turnover(conn, settings, report_date=prev_end),
-                    retries=args.retries,
-                )
-                if prev_fo_raw.get("departments_turnover"):
-                    prev_fo_sanitized = _sanitize_fo_turnover(prev_fo_raw)
-                    prev_fo_fp = _compute_fo_turnover_fingerprint(prev_fo_sanitized)
-                    fo_changed = stored_fo_fp is None or prev_fo_fp != stored_fo_fp
-
-            if fo_changed:
+            if force_full_prev_reconcile:
                 prev_streams = [
                     s
                     for s in ("fo-turnover", "pos-journal", "fo-journal", "receiving", "inventory-transfers")
                     if s in requested_streams
                 ]
                 prev_mode = "prev_month_full_reconcile"
-            elif "receiving" in requested_streams:
-                prev_streams = [s for s in ("receiving", "inventory-transfers") if s in requested_streams]
-                prev_mode = "prev_month_receiving_reconcile"
+                fo_changed = True
             else:
-                prev_streams = []
-                prev_mode = ""
+                stored_bf = _extract_last_backfill(status_body, prev_start, prev_end, ("fo-turnover", "all"))
+                stored_fo_fp = (
+                    str(stored_bf.get("fo_fingerprint"))
+                    if isinstance(stored_bf, dict) and isinstance(stored_bf.get("fo_fingerprint"), str)
+                    else None
+                )
+                fo_changed = False
+                if "fo-turnover" in requested_streams:
+                    prev_fo_raw = _call_with_cloud_retry(
+                        f"prev-fo-turnover({prev_end})",
+                        lambda: fetch_cloud_fo_turnover(conn, settings, report_date=prev_end),
+                        retries=args.retries,
+                    )
+                    if prev_fo_raw.get("departments_turnover"):
+                        prev_fo_sanitized = _sanitize_fo_turnover(prev_fo_raw)
+                        prev_fo_fp = _compute_fo_turnover_fingerprint(prev_fo_sanitized)
+                        fo_changed = stored_fo_fp is None or prev_fo_fp != stored_fo_fp
+
+                if fo_changed:
+                    prev_streams = [
+                        s
+                        for s in ("fo-turnover", "pos-journal", "fo-journal", "receiving", "inventory-transfers")
+                        if s in requested_streams
+                    ]
+                    prev_mode = "prev_month_full_reconcile"
+                elif "receiving" in requested_streams:
+                    prev_streams = [s for s in ("receiving", "inventory-transfers") if s in requested_streams]
+                    prev_mode = "prev_month_receiving_reconcile"
+                else:
+                    prev_streams = []
+                    prev_mode = ""
 
             if prev_streams:
                 prev_payload = fetch_chunk_payload(
@@ -2315,7 +2433,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--smart-incremental",
         action="store_true",
-        help="Bila Night Audit terbaru sudah tersinkron di server, cukup kirim pulse occupancy + receiving.",
+        help="Mode hemat kuota opsional: bila Night Audit terbaru sudah tersinkron di server, cukup kirim pulse occupancy + receiving.",
+    )
+    p.add_argument(
+        "--reconcile-prev-month",
+        action="store_true",
+        help="Selalu periksa ulang seluruh stream operasional bulan sebelumnya (>= VHP_LIVE_START_DATE) agar koreksi susulan di VHP tidak terlewat.",
     )
     p.add_argument("--target-url", default=None, help="URL endpoint POST /api/ingest/vhp-cloud (bawaan: env VHP_VERCEL_INGEST_URL).")
     p.add_argument("--property-id", default=None, help="UUID properti (bawaan: env SHEETS_PROPERTY_ID).")

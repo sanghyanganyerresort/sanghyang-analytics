@@ -40,7 +40,7 @@ vi.mock("@/lib/actions/sheets", () => ({
   dataPullQueueStatus: vi.fn(),
 }));
 
-import { evaluateVhpSyncPollStatus, nextQueueStep, resolveServedVhpFollowUp, SyncButton } from "./sync-button";
+import { evaluateVhpSyncPollStatus, MAX_POLL_TICKS, nextQueueStep, resolveServedVhpFollowUp, SyncButton } from "./sync-button";
 
 function textOf(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -389,5 +389,7 @@ describe("nextQueueStep (antrean Tarik Data Sekarang)", () => {
     ).toEqual({ action: "refresh_now" });
 
     expect(resolveServedVhpFollowUp(null)).toEqual({ action: "refresh_now" });
+    // Polling 4 dtk * MAX_POLL_TICKS wajib cukup (>= 8 menit / 120 tick) untuk tarikan penuh 11 stream + rekonsiliasi bulan lalu.
+    expect(MAX_POLL_TICKS).toBeGreaterThanOrEqual(120);
   });
 });

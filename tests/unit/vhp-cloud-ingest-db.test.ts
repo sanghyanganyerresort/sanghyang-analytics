@@ -2946,3 +2946,288 @@ test("ingestVhpCloudPayload: live_room_day tersimpan di occupancy, mendeteksi mu
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }
 });
+
+test("ingestVhpCloudPayload: tanggal 1 bulan baru intraday (receiving+transfer) mengisi Daily Inventory tanpa merusak all.period_end atau melahirkan weekly_meetings revenue 0", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP tidak terpasang di DB uji.");
+    return;
+  }
+
+  const code = `TEST-VHP-DAY1-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_day1_intraday__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+  // Pakai bulan berjalan kalender WIB nyata (agar bulan 'web' tidak ditolak sebagai bulan masa depan oleh guard Daily Inventory).
+  const todayWib = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+  const curMonthStart = `${todayWib.slice(0, 7)}-01`;
+  const curDay2 = `${todayWib.slice(0, 7)}-02`;
+  const prevEndDate = new Date(`${curMonthStart}T00:00:00Z`);
+  prevEndDate.setUTCDate(prevEndDate.getUTCDate() - 1);
+  const prevMonthEnd = prevEndDate.toISOString().slice(0, 10);
+  const prevMonthStart = `${prevMonthEnd.slice(0, 7)}-01`;
+
+  try {
+    // Siapkan gudang Main Store terbuka ('web') pada bulan berjalan agar receiving intraday tanggal 1 langsung terposting.
+    await db.$executeRaw`
+      INSERT INTO public.sheet_hk_months (property_id, store, period_month, sheet_name, content_hash, item_count, total_value, warnings, input_mode, version)
+      VALUES (${propertyId}::uuid, 'main', ${curMonthStart}::date, 'Bulan Berjalan Uji', 'web:test:curmonth', 0, 0, '[]'::jsonb, 'web', 1)
+    `;
+
+    // 1. Ingest penuh bulan lalu (Night Audit akhir bulan lalu, bdate = tanggal 1 bulan baru).
+    const prevFull: VhpCloudIngestPayloadInput = {
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: prevMonthStart,
+      period_end: prevMonthEnd,
+      business_date: curMonthStart,
+      fetched_at: `${curMonthStart}T01:17:00Z`,
+      streams: {
+        fo_turnover: {
+          report_date: prevMonthEnd,
+          grand_total_turnover: { day_net: 10_000_000, day_gross: 12_100_000, mtd_net: 900_000_000, mtd_gross: 1_089_000_000 },
+          departments_turnover: [
+            {
+              dept_no: 0,
+              name: "Front Office",
+              day_net: 10_000_000,
+              day_gross: 12_100_000,
+              mtd_net: 900_000_000,
+              mtd_gross: 1_089_000_000,
+              articles: [{ art_no: 100, description: "Lodging", day_net: 10_000_000, day_gross: 12_100_000, mtd_net: 900_000_000, mtd_gross: 1_089_000_000 }],
+            },
+          ],
+        },
+        receiving: {
+          date_from: prevMonthStart,
+          date_to: prevMonthEnd,
+          summary: { reconciled: true, total_debit: 50_000_000, total_credit: 50_000_000, line_count: 1, journal_count: 1, full_period_covered: true, qty_is_physical: true },
+          items: [
+            { receive_date: prevMonthEnd, art_no: "1100001", description: "Ayam Fillet", unit: "Kg", qty: 50, value: 2_500_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY", store_no: "01", qty_is_physical: true },
+          ],
+        },
+      },
+    };
+    const rPrev1 = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(prevFull), propertyId, db);
+    assert.equal(rPrev1.ok, true);
+    if (!rPrev1.ok) return;
+    assert.equal(rPrev1.idempotentHit, false);
+
+    // 2. Step 2a tanggal 1 bulan baru: POST intraday receiving + transfers saja sebelum Night Audit tanggal 2 berjalan.
+    const day1Intraday: VhpCloudIngestPayloadInput = {
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: curMonthStart,
+      period_end: curMonthStart,
+      business_date: curMonthStart,
+      fetched_at: `${curMonthStart}T01:18:00Z`,
+      streams: {
+        receiving: {
+          date_from: curMonthStart,
+          date_to: curMonthStart,
+          summary: { reconciled: false, total_debit: 500_000, total_credit: 500_000, line_count: 1, journal_count: 1, full_period_covered: true, receiving_source: "live_stock_in", gl_posted: false, qty_is_physical: true },
+          items: [
+            { receive_date: curMonthStart, art_no: "1100001", description: "Ayam Fillet", unit: "Kg", qty: 10, value: 500_000, supplier_name: "CASH ANYER", rcv_kind: "INVENTORY", store_no: "01", doc_no: "RCV-DAY1-001", qty_is_physical: true },
+          ],
+        },
+        inventory_transfers: {
+          date_from: curMonthStart,
+          date_to: curMonthStart,
+          full_period_covered: true,
+          items: [],
+        },
+      },
+    };
+    const rDay1 = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(day1Intraday), propertyId, db);
+    assert.equal(rDay1.ok, true);
+    if (!rDay1.ok) return;
+    assert.equal(rDay1.meetingId, null, "Intraday tanggal 1 tanpa fo-turnover TIDAK boleh melahirkan baris weekly_meetings revenue 0");
+    assert.ok((rDay1.dailyInventoryPosted ?? 0) >= 1, "Receiving intraday tanggal 1 wajib tetap terposting ke Daily Inventory");
+
+    const day1Movements = await db.$queryRaw<{ qty_in: string }[]>`
+      SELECT qty_in::text FROM public.sheet_hk_movements
+      WHERE property_id = ${propertyId}::uuid AND store = 'main' AND period_month = ${curMonthStart}::date AND movement_kind = 'in_vhp'
+    `;
+    assert.equal(day1Movements.length, 1, "Baris in_vhp tanggal 1 wajib benar-benar tersimpan di sheet_hk_movements");
+    assert.equal(Number(day1Movements[0].qty_in), 10);
+
+    // Pastikan tidak ada baris weekly_meetings bulan baru ber-total_revenue=0!
+    const curMeetingsBeforeAudit = await db.$queryRaw<{ id: string; total_revenue: string }[]>`
+      SELECT id::text, total_revenue::text FROM public.weekly_meetings
+      WHERE property_id = ${propertyId}::uuid AND period_start >= ${curMonthStart}::date
+    `;
+    assert.equal(curMeetingsBeforeAudit.length, 0, "Tidak boleh ada weekly_meetings bulan baru dengan total_revenue=0 sebelum Night Audit");
+
+    // Pastikan head `all` tetap di akhir bulan lalu dengan jumlah outlet utuh (tidak terkorupsi jadi tanggal 1 / outlets=0)!
+    const allAfterDay1 = await db.$queryRaw<{ period_end: string; summary: { counts?: { outlets?: number } } }[]>`
+      SELECT period_end::text, summary FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    assert.equal(allAfterDay1[0]?.period_end?.slice(0, 10), prevMonthEnd, "all.period_end wajib tetap akhir bulan lalu sampai Night Audit masuk");
+    assert.equal(allAfterDay1[0]?.summary?.counts?.outlets, 1, "all.summary.counts.outlets wajib tetap utuh");
+
+    // 3. Pengulangan siklus 09:17 WIB di tanggal 1 dengan data identik: bulan lalu & intraday tgl 1 keduanya idempoten (0 ping-pong)!
+    const rPrev2 = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({ ...prevFull, fetched_at: `${curMonthStart}T09:17:00Z` }),
+      propertyId,
+      db,
+    );
+    assert.equal(rPrev2.ok, true);
+    if (!rPrev2.ok) return;
+    assert.equal(rPrev2.idempotentHit, true, "Siklus bulan lalu 09:17 WIB identik di tanggal 1 wajib idempotentHit=true");
+    assert.equal(rPrev2.meetingId, null);
+
+    const rDay1Repeat = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({ ...day1Intraday, fetched_at: `${curMonthStart}T09:18:00Z` }),
+      propertyId,
+      db,
+    );
+    assert.equal(rDay1Repeat.ok, true);
+    if (!rDay1Repeat.ok) return;
+    assert.equal(rDay1Repeat.idempotentHit, true, "Intraday tanggal 1 identik pada siklus 09:17 WIB wajib idempotentHit=true");
+
+    // 4. Night Audit tanggal 2 masuk (tanggal 1 penuh dengan fo_turnover) -> memajukan head ke curMonthStart dengan bersih.
+    const day1Audit: VhpCloudIngestPayloadInput = {
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: curMonthStart,
+      period_end: curMonthStart,
+      business_date: curDay2,
+      fetched_at: `${curDay2}T01:17:00Z`,
+      streams: {
+        fo_turnover: {
+          report_date: curMonthStart,
+          grand_total_turnover: { day_net: 25_000_000, day_gross: 30_250_000, mtd_net: 25_000_000, mtd_gross: 30_250_000 },
+          departments_turnover: [
+            {
+              dept_no: 0,
+              name: "Front Office",
+              day_net: 25_000_000,
+              day_gross: 30_250_000,
+              mtd_net: 25_000_000,
+              mtd_gross: 30_250_000,
+              articles: [{ art_no: 100, description: "Lodging", day_net: 25_000_000, day_gross: 30_250_000, mtd_net: 25_000_000, mtd_gross: 30_250_000 }],
+            },
+          ],
+        },
+        receiving: day1Intraday.streams.receiving,
+      },
+    };
+    const rDay2 = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(day1Audit), propertyId, db);
+    assert.equal(rDay2.ok, true);
+    if (!rDay2.ok) return;
+    assert.ok(rDay2.meetingId, "Night Audit tanggal 2 wajib membuat weekly_meetings resmi untuk tanggal 1");
+    const allAfterDay2 = await db.$queryRaw<{ period_end: string }[]>`
+      SELECT period_end::text FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    assert.equal(allAfterDay2[0]?.period_end?.slice(0, 10), curMonthStart);
+  } finally {
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
+  }
+});
+
+test("ingestVhpCloudPayload: report-archive multi-chunk (tgl 1-10 & 11-20) idempoten per chunk tanpa ping-pong daily_hash, namun peka saat 1 hari di chunk 1 berubah", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP tidak terpasang di DB uji.");
+    return;
+  }
+
+  const code = `TEST-VHP-RA-CHUNK-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_ra_multichunk__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  try {
+    const makeDailyChunk = (from: string, to: string, date: string, revText: string): VhpCloudIngestPayloadInput => ({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: from,
+      period_end: to,
+      business_date: "2026-12-21",
+      fetched_at: "2026-12-21T01:17:00Z",
+      streams: {
+        report_archive: {
+          private_archive_only: true,
+          business_date: "2026-12-21",
+          date_from: from,
+          date_to: to,
+          daily_archives: [
+            {
+              report_date: date,
+              nitehist_reports: { "85": [revText] },
+              out_of_order: [],
+              resplan_rows: [],
+            },
+          ],
+          gl_bs_accounts: [],
+          gl_bs_movements: [],
+          gl_vouchers: [],
+          master_snapshot: null,
+        },
+      },
+    });
+
+    const chunk1 = makeDailyChunk("2026-12-01", "2026-12-10", "2026-12-05", "REV-DEC05-V1");
+    const chunk2 = makeDailyChunk("2026-12-11", "2026-12-20", "2026-12-18", "REV-DEC18-V1");
+
+    // Putaran 1: kedua chunk baru -> reportArchiveChanged=true
+    const r1a = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(chunk1), propertyId, db);
+    const r1b = await ingestVhpCloudPayload(vhpCloudIngestPayloadSchema.parse(chunk2), propertyId, db);
+    assert.equal(r1a.ok && r1a.reportArchiveChanged, true);
+    assert.equal(r1b.ok && r1b.reportArchiveChanged, true);
+
+    // Putaran 2 (09:17 WIB, data identik): kedua chunk wajib idempoten (0 tulis ulang, 0 reportArchiveChanged!)
+    const r2a = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({ ...chunk1, fetched_at: "2026-12-21T09:17:00Z" }),
+      propertyId,
+      db,
+    );
+    const r2b = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({ ...chunk2, fetched_at: "2026-12-21T09:17:00Z" }),
+      propertyId,
+      db,
+    );
+    assert.equal(r2a.ok, true);
+    assert.equal(r2b.ok, true);
+    if (!r2a.ok || !r2b.ok) return;
+    assert.equal(r2a.reportArchiveChanged, false, "Chunk 1 (1-10) identik tidak boleh ping-pong reportArchiveChanged=true");
+    assert.equal(r2a.idempotentHit, true, "Chunk 1 (1-10) identik wajib idempotentHit=true");
+    assert.equal(r2b.reportArchiveChanged, false, "Chunk 2 (11-20) identik wajib reportArchiveChanged=false");
+    assert.equal(r2b.idempotentHit, true, "Chunk 2 (11-20) identik wajib idempotentHit=true");
+
+    // Putaran 3: 1 hari di chunk 1 (2026-12-05) berubah -> wajib terdeteksi & tersimpan!
+    const chunk1Updated = makeDailyChunk("2026-12-01", "2026-12-10", "2026-12-05", "REV-DEC05-V2");
+    const r3a = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse({ ...chunk1Updated, fetched_at: "2026-12-21T15:17:00Z" }),
+      propertyId,
+      db,
+    );
+    assert.equal(r3a.ok, true);
+    if (!r3a.ok) return;
+    assert.equal(r3a.reportArchiveChanged, true, "Perubahan di chunk 1 wajib langsung terdeteksi");
+    assert.equal(r3a.idempotentHit, false);
+
+    const savedDay = await db.$queryRaw<{ nitehist_reports: Record<string, string[]> }[]>`
+      SELECT nitehist_reports FROM public.vhp_report_daily_archive
+      WHERE property_id = ${propertyId}::uuid AND report_date = '2026-12-05'::date
+    `;
+    assert.deepEqual(savedDay[0]?.nitehist_reports?.["85"], ["REV-DEC05-V2"]);
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+  }
+});

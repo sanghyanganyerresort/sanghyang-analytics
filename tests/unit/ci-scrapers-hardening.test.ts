@@ -691,23 +691,43 @@ test("workflow VHP Cloud: jadwal otomatis pasca-Night Audit di vhp-cloud-stream.
     "nightly-market-scrape.yml tidak boleh memuat job vhp-cloud-sync karena cron 22:23 WIB berjalan sebelum Night Audit selesai",
   );
 
-  // 2. vhp-cloud-stream.yml wajib memiliki jadwal otomatis hemat kuota 2 slot (01:17 & 09:17 WIB, 52364bd) dan workflow_dispatch.
+  // 2. vhp-cloud-stream.yml wajib memiliki jadwal penuh 4 slot pasca-Night Audit (01:17, 09:17, 15:17, 20:17 WIB) & workflow_dispatch penuh.
   assert.match(vhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml wajib memiliki schedule cron pasca-Night Audit");
   assert.match(vhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch");
   assert.doesNotMatch(vhpYaml, /\*\/15/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
   assert.doesNotMatch(vhpYaml, /"23 15 \* \* \*"/, "vhp-cloud-stream.yml tidak boleh berjalan pada 22:23 WIB sebelum Night Audit");
-  for (const cronExpr of ["17 18 * * *", "17 2 * * *"]) {
+  for (const cronExpr of ["17 18 * * *", "17 2 * * *", "17 8 * * *", "17 13 * * *"]) {
     assert.ok(
       vhpYaml.includes(`"${cronExpr}"`),
-      `vhp-cloud-stream.yml wajib menjadwalkan cron hemat kuota "${cronExpr}"`,
+      `vhp-cloud-stream.yml wajib menjadwalkan cron penuh "${cronExpr}"`,
     );
   }
   assert.match(vhpYaml, /group:\s*vhp-cloud-stream/, "vhp-cloud-stream.yml wajib memakai grup concurrency vhp-cloud-stream");
   assert.match(vhpYaml, /contents:\s*read/, "vhp-cloud-stream.yml wajib memakai izin minimal contents: read");
   assert.match(vhpYaml, /scripts\/ops\/vhp-cloud-sync-worker\.py/, "vhp-cloud-stream.yml wajib memanggil worker resmi");
   assert.match(vhpYaml, /EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/, "vhp-cloud-stream.yml wajib meneruskan EVENT_NAME untuk membedakan schedule vs manual");
-  assert.match(vhpYaml, /--smart-incremental/, "vhp-cloud-stream.yml wajib memakai --smart-incremental untuk run terjadwal");
+  assert.match(vhpYaml, /--reconcile-prev-month/, "vhp-cloud-stream.yml wajib memakai --reconcile-prev-month agar koreksi bulan lalu tertangkap");
+  assert.match(vhpYaml, /force_full:[\s\S]*?default:\s*true/, "vhp-cloud-stream.yml wajib menyetel default force_full: true");
   assert.match(vhpYaml, /--chunk-by-month/, "vhp-cloud-stream.yml wajib memakai --chunk-by-month");
+
+  // 2b. nightly-market-scrape.yml & weekly-forecast-train.yml wajib menyegarkan tipe kamar & menu setiap malam
+  //     serta membilas cache Vercel lewat /api/cron/revalidate-cache sesudah menulis data baru ke Supabase.
+  const forecastYaml = readFileSync(
+    path.resolve(process.cwd(), ".github/workflows/weekly-forecast-train.yml"),
+    "utf8",
+  );
+  assert.match(nightlyYaml, /DYNAMIC_REFRESH_FORCE:\s*"1"/, "nightly-market-scrape.yml wajib menyetel DYNAMIC_REFRESH_FORCE=1");
+  assert.match(nightlyYaml, /DYNAMIC_REFRESH_MAX_CALLS:\s*"40"/, "nightly-market-scrape.yml wajib menyetel DYNAMIC_REFRESH_MAX_CALLS=40");
+  assert.match(
+    nightlyYaml,
+    /\/api\/cron\/revalidate-cache/,
+    "nightly-market-scrape.yml wajib memanggil /api/cron/revalidate-cache agar cache Vercel langsung segar",
+  );
+  assert.match(
+    forecastYaml,
+    /\/api\/cron\/revalidate-cache/,
+    "weekly-forecast-train.yml wajib memanggil /api/cron/revalidate-cache agar cache 1 jam forecast di Vercel langsung segar",
+  );
 
   // 3. vhp-cloud-stream.yml wajib meng-cache OpenEdge runtime JARs dengan SHA-pinned actions/cache & verifikasi integritas.
   assert.match(
@@ -735,4 +755,59 @@ test("workflow VHP Cloud: jadwal otomatis pasca-Night Audit di vhp-cloud-stream.
     /--connect-timeout\s+\d+[\s\S]*--max-time\s+\d+/,
     "vhp-cloud-stream.yml wajib memasang batas waktu curl (--connect-timeout & --max-time) saat mengunduh JAR dari Supabase Storage",
   );
+});
+
+test("createGithubActions: jeda 5 menit hanya membatasi klik ganda workflow_dispatch, tidak memblokir tombol setelah schedule malam", async () => {
+  const { MIN_MINUTES_BETWEEN_RUNS, WorkflowDispatchRefused } = await import("../../src/lib/market/github-actions");
+  assert.equal(MIN_MINUTES_BETWEEN_RUNS, 5);
+
+  const nowMs = Date.parse("2026-12-21T08:00:00Z");
+  const makeClient = (event: string, minutesAgo: number) => {
+    let dispatched = 0;
+    const updatedAt = new Date(nowMs - minutesAgo * 60_000).toISOString();
+    const gh = createGithubActions({
+      env: { GITHUB_DISPATCH_TOKEN: "ghp_test", GITHUB_REPO: "org/repo" },
+      now: () => new Date(nowMs),
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          dispatched++;
+          return new Response(null, { status: 204 });
+        }
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                status: "completed",
+                conclusion: "success",
+                event,
+                created_at: updatedAt,
+                updated_at: updatedAt,
+                html_url: "https://github.com/org/repo/actions/runs/1",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+    return { gh, getDispatched: () => dispatched };
+  };
+
+  // 1. Run schedule selesai 1 menit lalu -> tombol manual TETAP boleh jalan!
+  const afterSchedule = makeClient("schedule", 1);
+  await afterSchedule.gh.dispatch();
+  assert.equal(afterSchedule.getDispatched(), 1);
+
+  // 2. Run workflow_dispatch selesai 2 menit lalu (< 5 menit) -> tolak 429 anti klik ganda.
+  const recentManual = makeClient("workflow_dispatch", 2);
+  await assert.rejects(
+    () => recentManual.gh.dispatch(),
+    (err: unknown) => err instanceof WorkflowDispatchRefused && err.httpStatus === 429,
+  );
+  assert.equal(recentManual.getDispatched(), 0);
+
+  // 3. Run workflow_dispatch selesai 6 menit lalu (> 5 menit) -> boleh jalan lagi!
+  const readyManual = makeClient("workflow_dispatch", 6);
+  await readyManual.gh.dispatch();
+  assert.equal(readyManual.getDispatched(), 1);
 });

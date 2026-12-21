@@ -537,3 +537,164 @@ test("hasPriceSignal mencegah panggilan model AI pada halaman tanpa harga dan co
   assert.match(outcome.detail, /10 tidak mempublikasikan harga daring/);
   assert.doesNotMatch(`${outcome.detail} ${outcome.issue ?? ""}`, AI_MODEL_PATTERN);
 });
+
+test("refreshDynamicCompetitorMenus mencatat kegagalan eksplisit (bukan no_online_price palsu) ketika batas maxGeminiCalls tercapai", async () => {
+  const { client } = makeFakeMenuClient([
+    {
+      id: "v-1",
+      name: "Resto Pertama",
+      placeId: "resto_1",
+      category: "resto",
+      websiteUrl: "https://resto1.test/menu",
+      parent: null,
+    },
+    {
+      id: "v-2",
+      name: "Resto Kedua",
+      placeId: "resto_2",
+      category: "resto",
+      websiteUrl: "https://resto2.test/menu",
+      parent: null,
+    },
+  ]);
+
+  const run = await refreshDynamicCompetitorMenus({
+    force: true,
+    maxGeminiCalls: 1,
+    recordRun: false,
+    client,
+    checkRobots: async () => true,
+    fetchPage: async (url) => ({
+      url,
+      html: `<html><body><h1>Menu</h1><p>Nasi Goreng Seafood Spesial Rp 85.000 per porsi disajikan hangat.</p></body></html>`,
+    }),
+    generate: async () =>
+      JSON.stringify({
+        items: [
+          {
+            name: "Nasi Goreng Seafood Spesial",
+            price: 85000,
+            priceMax: null,
+            category: "Main Course",
+            unit: null,
+            quote: "Nasi Goreng Seafood Spesial Rp 85.000",
+          },
+        ],
+      }),
+  });
+
+  assert.equal(run.updated, 1);
+  assert.equal(run.noOnlinePrice ?? 0, 0, "Venue yang terpotong batas panggilan TIDAK boleh dicap tidak mempublikasikan harga daring");
+  assert.equal(run.failures.length, 1);
+  assert.match(run.failures[0], /Resto Kedua.*batas panggilan ekstraksi \(1\)/);
+  const v2Summary = run.venueSummaries?.find((v) => v.competitorId === "v-2");
+  assert.equal(v2Summary?.status, "failed");
+});
+
+test("refreshDynamicCompetitorMenus: bila maxGeminiCalls tercapai di tengah halaman satu outlet, kegagalan wajib dicatat DAN item menu lama dari halaman lain tidak boleh terhapus", async () => {
+  const existingFacts = [
+    {
+      id: "fact-v1",
+      competitorId: "v-1",
+      section: MENU_FACT_SECTION,
+      key: MENU_FACT_KEY,
+      observedAt: new Date("2026-12-10T00:00:00Z"),
+      version: 2,
+      sourceUrl: "https://resto1.test/menu",
+      value: {
+        items: [
+          {
+            name: "Ayam Bakar Madu",
+            category: "Main Course",
+            price: 75000,
+            priceMax: null,
+            unit: null,
+            quote: "Ayam Bakar Madu Rp 75.000",
+          },
+          {
+            name: "Gurame Saus Padang",
+            category: "Seafood",
+            price: 145000,
+            priceMax: null,
+            unit: null,
+            quote: "Gurame Saus Padang Rp 145.000",
+          },
+        ],
+        sourceLabel: "Situs resmi resto1.test",
+        observedDate: "2026-12-10",
+        text: "Resto Multi Halaman: 2 item menu",
+      },
+    },
+  ];
+  const { client, stored } = makeFakeMenuClient(
+    [
+      {
+        id: "v-1",
+        name: "Resto Multi Halaman",
+        placeId: "resto_multi",
+        category: "resto",
+        websiteUrl: "https://resto1.test/menu",
+        parent: null,
+      },
+    ],
+    existingFacts,
+  );
+
+  const run = await refreshDynamicCompetitorMenus({
+    force: true,
+    maxGeminiCalls: 1,
+    recordRun: false,
+    client,
+    checkRobots: async () => true,
+    fetchPage: async (url) => {
+      if (url.endsWith("/menu/seafood")) {
+        return {
+          url,
+          html: `<html><body><h1>Seafood</h1><p>Gurame Saus Padang Rp 150.000 per porsi disajikan segar.</p></body></html>`,
+        };
+      }
+      return {
+        url,
+        html: `<html><body><h1>Menu Utama</h1><a href="/menu/seafood">Daftar Harga Seafood</a><p>Ayam Bakar Madu Rp 80.000 per porsi disajikan hangat.</p></body></html>`,
+      };
+    },
+    generate: async (prompt) => {
+      if (prompt.includes("/menu/seafood")) {
+        return JSON.stringify({
+          items: [
+            {
+              name: "Gurame Saus Padang",
+              price: 150000,
+              priceMax: null,
+              category: "Seafood",
+              unit: null,
+              quote: "Gurame Saus Padang Rp 150.000",
+            },
+          ],
+        });
+      }
+      return JSON.stringify({
+        items: [
+          {
+            name: "Ayam Bakar Madu",
+            price: 80000,
+            priceMax: null,
+            category: "Main Course",
+            unit: null,
+            quote: "Ayam Bakar Madu Rp 80.000",
+          },
+        ],
+      });
+    },
+  });
+
+  assert.equal(run.failures.length, 1, "Batas panggilan di tengah outlet wajib dilaporkan di failures");
+  assert.match(run.failures[0], /Resto Multi Halaman.*batas panggilan ekstraksi \(1\)/);
+  const saved = stored.find((f) => f.competitorId === "v-1")?.value as
+    | { items?: Array<{ name: string; price: number }> }
+    | undefined;
+  assert.ok(saved?.items, "Fakta menu outlet wajib tersimpan");
+  const byName = new Map(saved.items.map((i) => [i.name, i.price]));
+  assert.equal(byName.get("Gurame Saus Padang"), 150000, "Harga terbaru dari halaman yang sempat terbaca wajib diperbarui");
+  assert.equal(byName.get("Ayam Bakar Madu"), 75000, "Item dari halaman yang belum sempat terbaca tidak boleh terhapus");
+});

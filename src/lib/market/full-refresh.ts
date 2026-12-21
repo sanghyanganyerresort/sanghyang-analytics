@@ -81,11 +81,11 @@ export type FullRefreshResult = { failed: boolean; issues: string[]; steps: Step
 export const ALL_REFRESH_OUTLETS = OUTLET_KEYS;
 
 export interface FullRefreshOptions {
-  /** Jendela kesegaran data tipe kamar & menu kompetitor (hari). Default 7 hari untuk cron malam; tombol lokal memaksa pembaruan segar. */
+  /** Jendela kesegaran data tipe kamar & menu kompetitor (hari) bila `forceDynamicRefresh` dimatikan secara eksplisit. */
   staleAfterDays?: number;
-  /** Paksa pembaruan tipe kamar & menu kompetitor walau masih dalam jendela `staleAfterDays`. Default true untuk tombol lokal. */
+  /** Paksa pembaruan tipe kamar & menu kompetitor setiap siklus (default true untuk cron malam maupun tombol lokal). */
   forceDynamicRefresh?: boolean;
-  /** Batas panggilan ekstraksi otomatis per langkah dinamis agar kuota harian terjaga. */
+  /** Batas panggilan ekstraksi otomatis per langkah dinamis agar kuota harian terjaga (default 40). */
   maxDynamicAiCalls?: number;
   /** Lewati langkah tipe_kamar dan menu_pesaing (opsional). */
   skipDynamicSteps?: boolean;
@@ -825,9 +825,10 @@ export async function runFullRefresh(
   }
 
   const dynamicStaleDays = options.staleAfterDays ?? 7;
-  // Tombol lokal "Perbarui Semua Data" memaksa pembaruan segar seluruh outlet agar tanggal periksa benar-benar bergerak.
-  const dynamicForce = options.forceDynamicRefresh ?? origin === "lokal";
-  const dynamicMaxCalls = options.maxDynamicAiCalls ?? (origin === "lokal" ? 24 : 12);
+  // Baik cron malam maupun tombol "Perbarui Semua Data" selalu menyegarkan tipe kamar & menu kompetitor
+  // agar perubahan harga/menu harian langsung tertangkap tanpa tertahan jendela 7 hari.
+  const dynamicForce = options.forceDynamicRefresh ?? true;
+  const dynamicMaxCalls = options.maxDynamicAiCalls ?? 40;
 
   // 9. Spesifikasi tipe kamar & luas (m²) multi-sumber ke CompetitorFact DB
   begin("tipe_kamar");

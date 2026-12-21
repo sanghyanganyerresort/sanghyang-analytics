@@ -10,10 +10,13 @@ import { articleGroup } from "@/lib/dashboard/purchase-groups";
 import {
   computeFoTurnoverFingerprint,
   computeInventoryAuditContentHash,
+  computeInventoryMasterHash,
   computeInventoryTransfersContentHash,
   computeOperationalContentHash,
   computePayloadContentHash,
+  computePosRecipesHash,
   computeReceivingContentHash,
+  computeReportArchiveContentHash,
   posJournalStreamSchema,
   vhpCloudIngestPayloadSchema,
   type VhpCloudIngestPayloadInput,
@@ -4957,5 +4960,382 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("hash katalog & arsip mendeteksi perubahan delivery_factor, min_stock, created_date, modified_date, dan covered_movement_months", () => {
+    const baseMaster = {
+      cost_basis_param_1024: 0,
+      stores: [{ store_no: "01", name: "Main Store" }],
+      main_groups: [{ group_no: 1, name: "Food" }],
+      subgroups: [{ subgroup_no: 11, name: "Meat" }],
+      items: [
+        {
+          item_code: "1100001",
+          name: "Ayam Fillet",
+          main_group_no: 1,
+          subgroup_no: 11,
+          unit: "Kg",
+          delivery_unit: "Box",
+          content: 1000,
+          delivery_factor: 10,
+          min_stock: 5,
+          vk_preis: 55000,
+          ek_aktuell: 54000,
+          ek_letzter: 53000,
+        },
+      ],
+    };
+    const hMasterBase = computeInventoryMasterHash(baseMaster);
+    expect(
+      computeInventoryMasterHash({
+        ...baseMaster,
+        items: [{ ...baseMaster.items[0], delivery_factor: 12 }],
+      }),
+    ).not.toBe(hMasterBase);
+    expect(
+      computeInventoryMasterHash({
+        ...baseMaster,
+        items: [{ ...baseMaster.items[0], min_stock: 8 }],
+      }),
+    ).not.toBe(hMasterBase);
+
+    const baseRecipes = {
+      cost_basis_param_1024: 0,
+      departments: [{ dept_no: 4, name: "Sunset Grill" }],
+      pos_subgroups: [{ dept_no: 4, subgroup_no: 1, name: "Food" }],
+      pos_articles: [
+        {
+          dept_no: 4,
+          art_no: 101,
+          name: "Ayam Bakar",
+          subgroup_no: 1,
+          main_group_no: 1,
+          unit_price: 65000,
+          art_type: 0,
+          recipe_no: 500,
+          stock_art_no: 0,
+          store_no: null,
+          is_open_item: false,
+          is_active: true,
+        },
+      ],
+      recipes: [
+        {
+          recipe_no: 500,
+          name: "AYAM BAKAR",
+          category_no: 1,
+          portion: 1,
+          raw_portion: 1,
+          batch_cost_vhp: 15000,
+          unit_cost_vhp: 15000,
+          created_date: "2026-11-01",
+          modified_date: "2026-12-01",
+        },
+      ],
+      recipe_lines: [[500, "1100001", 200, false, 0] as [number, string, number, boolean, number]],
+    };
+    const hRecBase = computePosRecipesHash(baseRecipes);
+    expect(
+      computePosRecipesHash({
+        ...baseRecipes,
+        recipes: [{ ...baseRecipes.recipes[0], created_date: "2026-11-02" }],
+      }),
+    ).not.toBe(hRecBase);
+    expect(
+      computePosRecipesHash({
+        ...baseRecipes,
+        recipes: [{ ...baseRecipes.recipes[0], modified_date: "2026-12-15" }],
+      }),
+    ).not.toBe(hRecBase);
+
+    const raBase = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-10",
+      business_date: "2026-12-11",
+      fetched_at: "2026-12-11T02:00:00Z",
+      streams: {
+        report_archive: {
+          private_archive_only: true,
+          business_date: "2026-12-11",
+          date_from: "2026-12-01",
+          date_to: "2026-12-10",
+          covered_movement_months: ["2026-12"],
+          daily_archives: [],
+          gl_bs_accounts: [],
+          gl_bs_movements: [],
+          gl_vouchers: [],
+          master_snapshot: null,
+        },
+      },
+    });
+    const raChanged = vhpCloudIngestPayloadSchema.parse({
+      ...raBase,
+      streams: {
+        report_archive: {
+          ...raBase.streams.report_archive!,
+          covered_movement_months: ["2026-11", "2026-12"],
+        },
+      },
+    });
+    expect(computeReportArchiveContentHash(raChanged)).not.toBe(computeReportArchiveContentHash(raBase));
+  });
+
+  it("inventory_master untuk item POS stok langsung (vhp_pos_articles.stock_art_no tanpa resep) tetap memicu hitung ulang POS, dan pos_recipes tetap memutakhirkan computed_unit_cost meski stream_hash mentah sama", async () => {
+    const prevAuto = process.env.VHP_POS_AUTO_POST_OUT;
+    process.env.VHP_POS_AUTO_POST_OUT = "0";
+    try {
+      const queriedSql: string[] = [];
+      let upsertRecipesCalled = false;
+
+      const queryRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        queriedSql.push(sql);
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("FOR UPDATE")) {
+          return [{ version: 1, status: "ok", summary: { stream_hash: "same-hash", cost_basis_param_1024: 0 } }];
+        }
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'inventory-master'")) {
+          return [{ prev_hash: "same-hash", prev_param_1024: "0" }];
+        }
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'pos-recipes'")) {
+          // Simulasikan stream_hash pos-recipes SAMA persis dengan run sebelumnya, namun harga bahan baru saja berubah!
+          return [{ prev_hash: posRecipesHashMatch, prev_param_1024: "0" }];
+        }
+        if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("stream = 'all'")) {
+          return [];
+        }
+        if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+          return [{ version: 2 }];
+        }
+        if (sql.includes("to_regclass('public.vhp_stores')")) {
+          return [{ has_stores: "vhp_stores", has_items: "vhp_master_items" }];
+        }
+        if (sql.includes("INSERT INTO public.vhp_master_items")) {
+          return [{ item_code: "2200010" }];
+        }
+        if (sql.includes("to_regclass('public.vhp_recipe_lines')") && !sql.includes("vhp_pos_daily_sales_audit") && !sql.includes("vhp_recipes")) {
+          return [{ has_lin: "vhp_recipe_lines", has_cons: "vhp_pos_daily_consumption", has_art: "vhp_pos_articles" }];
+        }
+        if (sql.includes("FROM public.vhp_pos_articles pa") && sql.includes("stock_art_no")) {
+          return [{ hit: true }];
+        }
+        if (sql.includes("to_regclass('public.vhp_pos_articles')") && sql.includes("to_regclass('public.vhp_recipes')")) {
+          return [{ has_art: "vhp_pos_articles", has_rez: "vhp_recipes", has_lin: "vhp_recipe_lines", has_master: "vhp_master_items" }];
+        }
+        if (sql.includes("INSERT INTO public.vhp_recipes")) {
+          upsertRecipesCalled = true;
+          return [{ recipe_no: 500 }];
+        }
+        if (sql.includes("to_regclass('public.vhp_pos_daily_sales_audit')")) {
+          return [
+            {
+              has_audit: "vhp_pos_daily_sales_audit",
+              has_cons: "vhp_pos_daily_consumption",
+              has_art: "vhp_pos_articles",
+              has_rez: "vhp_recipes",
+              has_lin: "vhp_recipe_lines",
+              has_master: "vhp_master_items",
+            },
+          ];
+        }
+        if (sql.includes("GROUP BY date_trunc('month', sale_date)")) {
+          return [];
+        }
+        return [];
+      };
+      const executeRaw = async (...args: unknown[]) => {
+        const { sql } = extractSql(args);
+        if (sql.includes("INSERT INTO public.vhp_recipes")) upsertRecipesCalled = true;
+        return 1;
+      };
+      const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+      const client = {
+        ...tx,
+        $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+      } as unknown as PrismaClient;
+
+      const posRecipesStream = {
+        cost_basis_param_1024: 0,
+        departments: [{ dept_no: 4, name: "Sunset Grill" }],
+        pos_subgroups: [{ dept_no: 4, subgroup_no: 1, name: "Beverage" }],
+        pos_articles: [
+          {
+            dept_no: 4,
+            art_no: 201,
+            name: "Bir Botol",
+            subgroup_no: 1,
+            main_group_no: 2,
+            unit_price: 45000,
+            art_type: 0,
+            recipe_no: 0,
+            stock_art_no: 2200010,
+            store_no: "29",
+            is_open_item: false,
+            is_active: true,
+          },
+        ],
+        recipes: [
+          {
+            recipe_no: 500,
+            name: "AYAM BAKAR",
+            category_no: 1,
+            portion: 1,
+            raw_portion: 1,
+            batch_cost_vhp: 15000,
+            unit_cost_vhp: 15000,
+            created_date: null,
+            modified_date: null,
+          },
+        ],
+        recipe_lines: [[500, "1100001", 200, false, 0] as [number, string, number, boolean, number]],
+      };
+      const posRecipesHashMatch = computePosRecipesHash(posRecipesStream);
+
+      const payload = vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-12-01",
+        period_end: "2026-12-10",
+        business_date: "2026-12-11",
+        fetched_at: "2026-12-11T02:00:00Z",
+        streams: {
+          inventory_master: {
+            cost_basis_param_1024: 0,
+            stores: [{ store_no: "29", name: "Sunset Grill" }],
+            main_groups: [{ group_no: 2, name: "Beverage" }],
+            subgroups: [{ subgroup_no: 22, name: "Beer" }],
+            items: [
+              {
+                item_code: "2200010",
+                name: "Bir Botol 330ml",
+                main_group_no: 2,
+                subgroup_no: 22,
+                unit: "Btl",
+                delivery_unit: null,
+                content: 1,
+                vk_preis: 22000,
+                ek_aktuell: 22000,
+                ek_letzter: 22000,
+              },
+            ],
+          },
+          pos_recipes: posRecipesStream,
+        },
+      });
+
+      const res = await ingestVhpCloudPayload(payload, PROP_ID, client);
+      expect(res.ok).toBe(true);
+      expect(queriedSql.some((s) => s.includes("FROM public.vhp_pos_articles pa") && s.includes("stock_art_no"))).toBe(true);
+      expect(upsertRecipesCalled).toBe(true);
+    } finally {
+      if (prevAuto === undefined) delete process.env.VHP_POS_AUTO_POST_OUT;
+      else process.env.VHP_POS_AUTO_POST_OUT = prevAuto;
+    }
+  });
+
+  it("historical backfill menyimpan operational_hash di last_backfill agar tarikan bulan lalu identik menjadi no-op dan perubahan Rp 1 langsung memutakhirkan", async () => {
+    const syncRows = new Map<string, Record<string, unknown>>([
+      [
+        "all",
+        {
+          version: 10,
+          status: "ok",
+          business_date: "2026-12-15",
+          period_start: "2026-12-01",
+          period_end: "2026-12-14",
+          content_hash: "dec-head-hash",
+          summary: { operational_hash: "dec-op-hash", receiving_hash: "dec-rcv-hash" },
+          error: null,
+        },
+      ],
+      [
+        "fo-turnover",
+        {
+          version: 10,
+          status: "ok",
+          business_date: "2026-12-15",
+          period_start: "2026-12-01",
+          period_end: "2026-12-14",
+          content_hash: "dec-fo-hash",
+          summary: { report_date: "2026-12-14" },
+          error: null,
+        },
+      ],
+    ]);
+    let meetingInserts = 0;
+
+    const makePayload = (dayNet: number) =>
+      vhpCloudIngestPayloadSchema.parse({
+        source: "vhp_cloud_readonly",
+        readonly_enforced: true,
+        period_start: "2026-11-01",
+        period_end: "2026-11-30",
+        business_date: "2026-12-15",
+        fetched_at: "2026-12-15T02:00:00Z",
+        streams: {
+          fo_turnover: {
+            report_date: "2026-11-30",
+            grand_total_turnover: { day_net: dayNet, day_gross: dayNet, mtd_net: dayNet, mtd_gross: dayNet },
+            departments_turnover: [
+              { dept_no: 0, name: "Front Office", day_net: dayNet, day_gross: dayNet, mtd_net: dayNet, mtd_gross: dayNet, articles: [] },
+            ],
+          },
+        },
+      });
+
+    const queryRaw = async (...args: unknown[]) => {
+      const { sql, values } = extractSql(args);
+      if (sql.includes("FROM public.vhp_cloud_sync_state") && sql.includes("FOR UPDATE")) {
+        const stream = sql.includes("stream = 'all'") ? "all" : String(values[1] ?? "all");
+        const row = syncRows.get(stream);
+        return row ? [row] : [];
+      }
+      if (sql.includes("UPDATE public.vhp_cloud_sync_state")) {
+        const stream = String(values[values.length - 2] ?? "all");
+        const existing = syncRows.get(stream) ?? { version: 0 };
+        const nextVer = Number(existing.version ?? 0) + 1;
+        // Ambil JSON summary dari parameter (string JSON dimulai dengan "{")
+        const sumVal = values.find((v) => typeof v === "string" && v.startsWith("{"));
+        const parsedSummary = typeof sumVal === "string" ? (JSON.parse(sumVal) as Record<string, unknown>) : existing.summary;
+        syncRows.set(stream, { ...existing, version: nextVer, summary: parsedSummary });
+        return [{ version: nextVer }];
+      }
+      if (sql.includes("INSERT INTO public.weekly_meetings")) {
+        meetingInserts++;
+        return [{ id: `00000000-0000-4000-8000-00000000000${meetingInserts}` }];
+      }
+      return [];
+    };
+    const executeRaw = async () => 0;
+    const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw, $executeRawUnsafe: async () => 0 };
+    const client = {
+      ...tx,
+      $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+    } as unknown as PrismaClient;
+
+    // 1. Reconcile Nov pertama -> menulis meeting Nov & menyimpan last_backfill.operational_hash
+    const r1 = await ingestVhpCloudPayload(makePayload(5_000_000), PROP_ID, client);
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+    expect(r1.meetingId).not.toBeNull();
+    expect(meetingInserts).toBe(1);
+    const allBackfill = (syncRows.get("all")?.summary as { last_backfill?: Record<string, unknown> } | undefined)?.last_backfill;
+    expect(typeof allBackfill?.operational_hash).toBe("string");
+
+    // 2. Reconcile Nov kedua identik -> 0 penulisan ulang meeting (no-op / idempotentHit=true)
+    const r2 = await ingestVhpCloudPayload(makePayload(5_000_000), PROP_ID, client);
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+    expect(r2.meetingId).toBeNull();
+    expect(r2.idempotentHit).toBe(true);
+    expect(meetingInserts).toBe(1);
+
+    // 3. Reconcile Nov ketiga berubah Rp 1 -> langsung menulis ulang meeting Nov!
+    const r3 = await ingestVhpCloudPayload(makePayload(5_000_001), PROP_ID, client);
+    expect(r3.ok).toBe(true);
+    if (!r3.ok) return;
+    expect(r3.meetingId).not.toBeNull();
+    expect(meetingInserts).toBe(2);
   });
 });

@@ -92,9 +92,12 @@ jobs:
 
       # Ringkasan per langkah (berhasil/sebagian/gagal/dilewati) ditulis skrip ini ke $GITHUB_STEP_SUMMARY.
       - name: Scrape news and market rates
+        id: scrape_run
         env:
           PUPPETEER_NO_SANDBOX: "1"
           REFRESH_14NIGHT_RATES: "1"
+          DYNAMIC_REFRESH_FORCE: "1"
+          DYNAMIC_REFRESH_MAX_CALLS: "40"
           CRAWL4AI_URL: ${{ steps.crawler.outputs.url }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DIRECT_URL: ${{ secrets.DIRECT_URL }}
@@ -108,6 +111,31 @@ jobs:
           # react-server; run pertama 26 Nov 2026 gagal karena ini. Sama dengan skrip test:market di package.json.
           NODE_OPTIONS: --conditions=react-server
         run: npx tsx scripts/ops/run-nightly-scrape.ts
+
+      # Bilas Next.js Data Cache di Vercel tepat sesudah data baru masuk Supabase (baik sukses penuh maupun sebagian)
+      # agar halaman Marketing, Knowledge Graph, dan cache 6 jam dampak iklan langsung menampilkan hasil terbaru.
+      - name: Revalidate Vercel market cache
+        if: steps.scrape_run.outcome == 'success' || steps.scrape_run.outcome == 'failure'
+        continue-on-error: true
+        shell: bash
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::notice title=Invalidasi cache Vercel dilewati::Secret CRON_SECRET belum diisi; cache Vercel akan segar otomatis saat TTL berakhir."
+            exit 0
+          fi
+          BASE_URL="${APP_URL:-https://analytics.sanghyang.com}"
+          curl --fail --silent --show-error \
+            --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 2 \
+            -X POST \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d '{"scope":"market"}' \
+            "${BASE_URL%/}/api/cron/revalidate-cache" >/dev/null
+          echo "Cache Marketing & Knowledge Graph di Vercel berhasil dibilas."
 
       # Runner dibuang setelah job; pembersihan yang gagal (misalnya Docker tidak pernah jalan) tidak membuat job data merah.
       - name: Stop Crawl4AI

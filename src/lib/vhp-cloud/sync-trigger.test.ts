@@ -3,7 +3,9 @@ vi.mock("server-only", () => ({}));
 import {
   formatLocalWorkerSyncSummary,
   LOCAL_WORKER_TIMEOUT_MS,
+  MIN_SECONDS_BETWEEN_VHP_DISPATCH,
   triggerVhpCloudSyncForDataSheets,
+  VHP_FULL_SYNC_STREAMS,
   VHP_MANUAL_SYNC_STREAMS,
   VHP_STREAM_WORKFLOW_FILE,
 } from "./sync-trigger";
@@ -70,9 +72,9 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     expect(JSON.parse(dispatchCall.body!)).toEqual({
       ref: "main",
       inputs: {
-        streams: VHP_MANUAL_SYNC_STREAMS,
+        streams: VHP_FULL_SYNC_STREAMS,
         chunk_by_month: "true",
-        force_full: "false",
+        force_full: "true",
         dry_run: "false",
       },
     });
@@ -240,6 +242,7 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     expect(out.vhpSync.state).toBe("completed");
     expect(spawnCalls[0]).toContain("http://127.0.0.1:3001/api/ingest/vhp-cloud");
     expect(spawnCalls[0]).toContain(VHP_MANUAL_SYNC_STREAMS);
+    expect(spawnCalls[0]).not.toContain("--smart-incremental");
   });
 
   it("mengembalikan status error secara jujur jika GitHub menolak token dispatch (HTTP 403)", async () => {
@@ -351,12 +354,70 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     expect(formatLocalWorkerSyncSummary("")).toBe("Data VHP Cloud berhasil ditarik ke aplikasi lokal.");
   });
 
-  it("menyertakan stream occupancy dan report-archive-daily pada VHP_MANUAL_SYNC_STREAMS serta memberi batas waktu worker lokal yang cukup (>= 180 detik, di bawah lease 240 detik)", () => {
+  it("menyertakan stream penuh operasional, occupancy, pnl, dan report-archive-daily pada VHP_MANUAL_SYNC_STREAMS serta memberi batas waktu worker lokal yang cukup (>= 180 detik, di bawah lease 240 detik)", () => {
     const streams = VHP_MANUAL_SYNC_STREAMS.split(",");
+    expect(streams).toContain("fo-turnover");
+    expect(streams).toContain("fo-journal");
+    expect(streams).toContain("pnl");
     expect(streams).toContain("occupancy");
     expect(streams).toContain("report-archive-daily");
     expect(streams).not.toContain("report-archive");
-    expect(LOCAL_WORKER_TIMEOUT_MS).toBeGreaterThanOrEqual(180_000);
+    const fullStreams = VHP_FULL_SYNC_STREAMS.split(",");
+    expect(fullStreams).toContain("fo-turnover");
+    expect(fullStreams).toContain("fo-journal");
+    expect(fullStreams).toContain("pnl");
+    expect(fullStreams).toContain("report-archive");
+    expect(LOCAL_WORKER_TIMEOUT_MS).toBeGreaterThanOrEqual(210_000);
     expect(LOCAL_WORKER_TIMEOUT_MS).toBeLessThan(240_000);
+  });
+
+  it("jeda 30 detik hanya membatasi klik ganda workflow_dispatch, tidak pernah memblokir tarikan manual setelah run schedule", async () => {
+    expect(MIN_SECONDS_BETWEEN_VHP_DISPATCH).toBe(30);
+
+    const makeFetch = (event: string, secondsAgo: number) => {
+      const nowMs = Date.parse("2026-12-10T06:00:00Z");
+      const updatedAt = new Date(nowMs - secondsAgo * 1000).toISOString();
+      return vi.fn(async (_url: string, init?: RequestInit) =>
+        init?.method === "POST"
+          ? new Response(null, { status: 204 })
+          : new Response(
+              JSON.stringify({
+                workflow_runs: [
+                  {
+                    id: 300,
+                    status: "completed",
+                    conclusion: "success",
+                    event,
+                    created_at: updatedAt,
+                    updated_at: updatedAt,
+                    html_url: "https://github.com/org/repo/actions/runs/300",
+                  },
+                ],
+              }),
+              { status: 200 },
+            ),
+      );
+    };
+
+    // 1. Run schedule baru selesai 5 detik lalu -> tombol manual TETAP langsung mengirim dispatch penuh!
+    const schedFetch = makeFetch("schedule", 5);
+    const afterSched = await triggerVhpCloudSyncForDataSheets("prop-1", productionDeps(schedFetch));
+    expect(afterSched.result.status).toBe("changed");
+    expect(afterSched.vhpSync.state).toBe("queued");
+    expect(schedFetch).toHaveBeenCalledTimes(2);
+
+    // 2. Run workflow_dispatch baru selesai 10 detik lalu (< 30 detik) -> debounce klik ganda.
+    const manualRecentFetch = makeFetch("workflow_dispatch", 10);
+    const debounced = await triggerVhpCloudSyncForDataSheets("prop-1", productionDeps(manualRecentFetch));
+    expect(debounced.result.status).toBe("unchanged");
+    expect(debounced.vhpSync.state).toBe("completed");
+    expect(manualRecentFetch).toHaveBeenCalledTimes(1);
+
+    // 3. Run workflow_dispatch selesai 35 detik lalu (> 30 detik) -> diizinkan mengirim dispatch baru.
+    const manualReadyFetch = makeFetch("workflow_dispatch", 35);
+    const allowed = await triggerVhpCloudSyncForDataSheets("prop-1", productionDeps(manualReadyFetch));
+    expect(allowed.result.status).toBe("changed");
+    expect(allowed.vhpSync.state).toBe("queued");
+    expect(manualReadyFetch).toHaveBeenCalledTimes(2);
   });
 });

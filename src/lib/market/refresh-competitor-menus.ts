@@ -1235,7 +1235,7 @@ export async function refreshDynamicCompetitorMenus(
             section: MENU_FACT_SECTION,
             key: MENU_FACT_KEY,
           },
-          select: { id: true, competitorId: true, observedAt: true, version: true },
+          select: { id: true, competitorId: true, observedAt: true, version: true, value: true },
         })
       : [];
     const existingByComp = new Map(existingFacts.map((f) => [f.competitorId, f]));
@@ -1287,6 +1287,7 @@ export async function refreshDynamicCompetitorMenus(
         let primarySourceUrl = uniqueBases[0];
         let sourceKind = "situs resmi";
         let anyBaseAccessible = false;
+        let hitAiCallLimit = false;
 
         const appendItems = (incoming: VerifiedDynamicMenuItem[], sourceUrl: string, kind: string) => {
           if (incoming.length > 0 && verifiedItems.length === 0) {
@@ -1380,7 +1381,10 @@ export async function refreshDynamicCompetitorMenus(
             const pageText = extractReadablePageText(page.html);
             if (!hasPriceSignal(pageText)) continue;
             if (pageText.length < MIN_PRICED_TEXT_CHARS) continue;
-            if (aiCalls >= maxGeminiCalls) break;
+            if (aiCalls >= maxGeminiCalls) {
+              hitAiCallLimit = true;
+              break;
+            }
 
             aiCalls++;
             const rawAi = await generate(
@@ -1410,42 +1414,94 @@ export async function refreshDynamicCompetitorMenus(
         }
 
         // 3. Bila teks HTML tidak memuat harga, periksa brosur gambar resmi yang tersemat di situs outlet (1 panggilan multimodal).
-        if (verifiedItems.length === 0 && brochureCandidates.length > 0 && aiCalls < maxGeminiCalls) {
-          const orderedPages = [...brochureCandidates].sort((a, b) => b.images.length - a.images.length);
-          const mergedImages: string[] = [];
-          const seenImg = new Set<string>();
-          for (const entry of orderedPages) {
-            for (const imgUrl of entry.images) {
-              const dedupe = imgUrl.replace(/\/(?:s\d+|w\d+-h\d+[^/]*)\//i, "/<size>/");
-              if (seenImg.has(dedupe)) continue;
-              seenImg.add(dedupe);
-              mergedImages.push(imgUrl);
+        if (verifiedItems.length === 0 && brochureCandidates.length > 0) {
+          if (aiCalls >= maxGeminiCalls) {
+            hitAiCallLimit = true;
+          } else {
+            const orderedPages = [...brochureCandidates].sort((a, b) => b.images.length - a.images.length);
+            const mergedImages: string[] = [];
+            const seenImg = new Set<string>();
+            for (const entry of orderedPages) {
+              for (const imgUrl of entry.images) {
+                const dedupe = imgUrl.replace(/\/(?:s\d+|w\d+-h\d+[^/]*)\//i, "/<size>/");
+                if (seenImg.has(dedupe)) continue;
+                seenImg.add(dedupe);
+                mergedImages.push(imgUrl);
+                if (mergedImages.length >= MAX_BROCHURE_IMAGES) break;
+              }
               if (mergedImages.length >= MAX_BROCHURE_IMAGES) break;
             }
-            if (mergedImages.length >= MAX_BROCHURE_IMAGES) break;
-          }
-          const downloaded: InlineImageData[] = [];
-          for (const imgUrl of mergedImages) {
-            if (!(await checkRobots(imgUrl))) continue;
-            try {
-              downloaded.push(await fetchImage(imgUrl));
-            } catch {
-              // Satu gambar brosur gagal diunduh tidak menggugurkan gambar brosur lain di halaman yang sama.
+            const downloaded: InlineImageData[] = [];
+            for (const imgUrl of mergedImages) {
+              if (!(await checkRobots(imgUrl))) continue;
+              try {
+                downloaded.push(await fetchImage(imgUrl));
+              } catch {
+                // Satu gambar brosur gagal diunduh tidak menggugurkan gambar brosur lain di halaman yang sama.
+              }
             }
-          }
-          if (downloaded.length > 0) {
-            aiCalls++;
-            const rawImgAi = await generateFromImages(
-              buildBrochureImagePrompt(venue.name, venue.category, downloaded.length),
-              downloaded,
-            );
-            const parsedImg = parseVerifiedImageMenuItems(rawImgAi);
-            appendItems(parsedImg.items, orderedPages[0].pageUrl, "brosur situs resmi");
+            if (downloaded.length > 0) {
+              aiCalls++;
+              const rawImgAi = await generateFromImages(
+                buildBrochureImagePrompt(venue.name, venue.category, downloaded.length),
+                downloaded,
+              );
+              const parsedImg = parseVerifiedImageMenuItems(rawImgAi);
+              appendItems(parsedImg.items, orderedPages[0].pageUrl, "brosur situs resmi");
+            }
           }
         }
 
         // Hanya simpan jika ada minimal 1 item menu berharga yang lolos verifikasi kutipan (Zero Mock).
         if (verifiedItems.length > 0) {
+          let finalItems = verifiedItems;
+          if (hitAiCallLimit) {
+            // Bila batas panggilan menghentikan pembacaan di tengah halaman satu outlet,
+            // gabungkan item baru dengan item lama tersimpan agar halaman yang belum terbaca tidak terhapus.
+            const prevPayload = existing?.value as Partial<StoredCompetitorMenuPayload> | null | undefined;
+            const prevItems = Array.isArray(prevPayload?.items) ? prevPayload.items : [];
+            if (prevItems.length > 0) {
+              const seenFinal = new Set(
+                verifiedItems.map((it) => `${normalizeForQuote(it.name)}|${it.unit ?? ""}`),
+              );
+              const merged = [...verifiedItems];
+              for (const rawPrev of prevItems) {
+                if (!rawPrev || typeof rawPrev !== "object") continue;
+                const prevName = typeof rawPrev.name === "string" ? sanitizeAiModelText(rawPrev.name) : "";
+                const prevPrice =
+                  typeof rawPrev.price === "number" && Number.isFinite(rawPrev.price) ? Math.round(rawPrev.price) : 0;
+                if (!prevName || prevPrice < MIN_PRICE || prevPrice > MAX_PRICE) continue;
+                const prevUnitParsed = normalizeMenuUnit(rawPrev.unit);
+                const prevUnit = "unknown" in prevUnitParsed ? null : prevUnitParsed.unit;
+                const key = `${normalizeForQuote(prevName)}|${prevUnit ?? ""}`;
+                if (seenFinal.has(key)) continue;
+                seenFinal.add(key);
+                merged.push({
+                  name: prevName,
+                  category:
+                    typeof rawPrev.category === "string" && sanitizeAiModelText(rawPrev.category)
+                      ? sanitizeAiModelText(rawPrev.category)
+                      : null,
+                  price: prevPrice,
+                  priceMax:
+                    typeof rawPrev.priceMax === "number" &&
+                    Number.isFinite(rawPrev.priceMax) &&
+                    rawPrev.priceMax > prevPrice
+                      ? Math.round(rawPrev.priceMax)
+                      : null,
+                  unit: prevUnit,
+                  quote: typeof rawPrev.quote === "string" ? sanitizeAiModelText(rawPrev.quote) : "",
+                });
+              }
+              finalItems = merged;
+            }
+            const limitMsg = `${venue.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sebelum seluruh halaman selesai dibaca`;
+            console.warn(`[menu_pesaing] sebagian: ${limitMsg}`);
+            result.failures.push(limitMsg);
+            if (log && runId && sourceId) {
+              await log.recordScrapeError({ runId, sourceId, stage: "extract", url: primarySourceUrl, message: limitMsg });
+            }
+          }
           const host = new URL(primarySourceUrl).hostname.replace(/^www\./, "");
           const labelPrefix =
             sourceKind === "toko daring resmi"
@@ -1455,24 +1511,42 @@ export async function refreshDynamicCompetitorMenus(
                 : "Situs resmi";
           const sourceLabel = sanitizeAiModelText(`${labelPrefix} ${host}`);
           const payload: StoredCompetitorMenuPayload = {
-            items: verifiedItems,
+            items: finalItems,
             sourceLabel,
             observedDate,
-            text: buildMenuSummaryText(venue.name, verifiedItems, sourceKind),
+            text: buildMenuSummaryText(venue.name, finalItems, sourceKind),
             updatedFrom: "dynamic-refresh",
           };
           await upsertStructuredMenuFact(dbClient, venue.id, primarySourceUrl, payload, now);
           result.updated++;
-          result.itemsSaved += verifiedItems.length;
+          result.itemsSaved += finalItems.length;
           result.venueSummaries?.push({
             competitorId: venue.id,
             name: venue.name,
             category: venue.category,
-            status: "updated",
-            itemsSaved: verifiedItems.length,
+            status: hitAiCallLimit ? "failed" : "updated",
+            itemsSaved: finalItems.length,
             sourceUrl: primarySourceUrl,
-            note: `${verifiedItems.length} item terverifikasi (${sourceLabel})`,
+            note: hitAiCallLimit
+              ? `${finalItems.length} item tersimpan parsial; batas panggilan ekstraksi (${maxGeminiCalls}) tercapai`
+              : `${finalItems.length} item terverifikasi (${sourceLabel})`,
           });
+        } else if (hitAiCallLimit) {
+          const msg = `${venue.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sebelum daftar harga selesai dibaca`;
+          console.warn(`[menu_pesaing] gagal: ${msg}`);
+          result.failures.push(msg);
+          result.venueSummaries?.push({
+            competitorId: venue.id,
+            name: venue.name,
+            category: venue.category,
+            status: "failed",
+            itemsSaved: 0,
+            sourceUrl: uniqueBases[0],
+            note: `batas panggilan ekstraksi (${maxGeminiCalls}) tercapai`,
+          });
+          if (log && runId && sourceId) {
+            await log.recordScrapeError({ runId, sourceId, stage: "extract", url: uniqueBases[0], message: msg });
+          }
         } else {
           result.noOnlinePrice = (result.noOnlinePrice ?? 0) + 1;
           result.venueSummaries?.push({

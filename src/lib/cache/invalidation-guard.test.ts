@@ -70,6 +70,8 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       { file: "src/app/api/market-intelligence/route.ts", expectedGroup: "forMarketItemOrInsightMutation" },
       { file: "src/app/api/cron/sync-sheets/route.ts", expectedGroup: "forSheetsMutation" },
       { file: "src/app/api/cron/train-forecast/route.ts", expectedGroup: "forForecastMutation" },
+      { file: "src/app/api/cron/revalidate-cache/route.ts", expectedGroup: "forMarketRefreshMutation" },
+      { file: "src/app/api/cron/revalidate-cache/route.ts", expectedGroup: "forForecastMutation" },
       { file: "src/app/api/cron/scrape/route.ts", expectedGroup: "forMarketRefreshMutation" },
       { file: "src/app/api/admin/scraping/route.ts", expectedGroup: "forMarketRefreshMutation" },
       { file: "src/app/api/competitors/route.ts", expectedGroup: "forMarketRefreshMutation" },
@@ -208,6 +210,7 @@ describe("penjaga arsitektur cache native Next.js 16.4.6", () => {
       "src/app/api/market-intelligence/route.ts",
       "src/app/api/competitors/route.ts",
       "src/app/api/cron/train-forecast/route.ts",
+      "src/app/api/cron/revalidate-cache/route.ts",
       "src/app/api/cron/sync-sheets/route.ts",
       "src/app/api/ingest/vhp-cloud/route.ts",
     ];

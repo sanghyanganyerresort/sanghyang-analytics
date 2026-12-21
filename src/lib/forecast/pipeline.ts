@@ -991,6 +991,93 @@ export async function readPersistedForecastArtifact(
   }
 }
 
+const FORECAST_RELEVANT_VHP_STREAMS = ["fo-turnover", "pos-journal", "fo-journal", "occupancy"] as const;
+
+/**
+ * Menentukan apakah pelatihan cadangan `--if-stale` aman dilewati atau tetap harus berjalan.
+ * Walau artefak dilatih kurang dari `staleThresholdMs` (mis. Vercel Cron 01:00 WIB), pelatihan tetap
+ * wajib berjalan jika data revenue VHP lebih baru sudah masuk (`latestRevenueDate > existing.dataUntil`)
+ * atau ada perubahan VHP pasca-pelatihan terakhir (`latestVhpChangedAt > existing.trainedAt`).
+ */
+export function shouldSkipStaleForecastRetrain(params: {
+  existing: Pick<TrainedForecastArtifact, "trainedAt" | "dataUntil"> | null;
+  latestRevenueDate: string | null;
+  latestVhpChangedAt?: string | null;
+  nowMs?: number;
+  staleThresholdMs?: number;
+}): { skip: boolean; reason: string } {
+  const {
+    existing,
+    latestRevenueDate,
+    latestVhpChangedAt = null,
+    nowMs = Date.now(),
+    staleThresholdMs = 12 * 60 * 60 * 1000,
+  } = params;
+  if (!existing) {
+    return { skip: false, reason: "belum ada artefak model prediksi" };
+  }
+  const trainedMs = Date.parse(existing.trainedAt);
+  if (!Number.isFinite(trainedMs) || nowMs - trainedMs >= staleThresholdMs) {
+    return { skip: false, reason: "artefak model sudah melewati ambang kesegaran" };
+  }
+  if (latestRevenueDate && latestRevenueDate > existing.dataUntil) {
+    return {
+      skip: false,
+      reason: `data revenue VHP lebih baru tersedia (${latestRevenueDate} > ${existing.dataUntil})`,
+    };
+  }
+  if (latestVhpChangedAt) {
+    const changedMs = Date.parse(latestVhpChangedAt);
+    if (Number.isFinite(changedMs) && changedMs > trainedMs) {
+      return {
+        skip: false,
+        reason: `ada pembaruan data VHP pasca-pelatihan terakhir (${latestVhpChangedAt} > ${existing.trainedAt})`,
+      };
+    }
+  }
+  return { skip: true, reason: `artefak masih segar s.d. ${existing.dataUntil}` };
+}
+
+/**
+ * Membaca tanggal revenue VHP terbaru (`weekly_sales_lines.sale_date`) dan waktu perubahan VHP terbaru
+ * (`vhp_cloud_sync_state.last_changed_at`) untuk mengecek apakah model prediksi perlu dilatih ulang.
+ */
+export async function readLatestVhpFreshnessForForecast(
+  propertyId: string,
+  supabase: AdminSupabaseClient = createAdminClient(),
+): Promise<{ latestRevenueDate: string | null; latestVhpChangedAt: string | null }> {
+  const [salesRes, syncRes] = await Promise.all([
+    supabase
+      .from("weekly_sales_lines")
+      .select("sale_date")
+      .eq("property_id", propertyId)
+      .order("sale_date", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from("vhp_cloud_sync_state")
+      .select("last_changed_at")
+      .eq("property_id", propertyId)
+      .in("stream", [...FORECAST_RELEVANT_VHP_STREAMS])
+      .not("last_changed_at", "is", null)
+      .order("last_changed_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  if (salesRes.error) {
+    throw new Error(`weekly_sales_lines gagal dibaca saat cek kesegaran forecast: ${salesRes.error.message}`);
+  }
+  if (syncRes.error) {
+    throw new Error(`vhp_cloud_sync_state gagal dibaca saat cek kesegaran forecast: ${syncRes.error.message}`);
+  }
+  const rawSaleDate = (salesRes.data as { sale_date?: unknown } | null)?.sale_date;
+  const rawChangedAt = (syncRes.data as { last_changed_at?: unknown } | null)?.last_changed_at;
+  return {
+    latestRevenueDate: typeof rawSaleDate === "string" && rawSaleDate.length >= 10 ? rawSaleDate.slice(0, 10) : null,
+    latestVhpChangedAt: typeof rawChangedAt === "string" && rawChangedAt.length > 0 ? rawChangedAt : null,
+  };
+}
+
 /**
  * Menjalankan pelatihan penuh end-to-end dari data nyata properti dan menyimpannya ke lokasi aman.
  * Dipakai oleh endpoint cron Senin dini hari (`/api/cron/train-forecast`, `/api/cron/sync-sheets`)

@@ -64,6 +64,10 @@ describe("invalidation.ts: invalidasi cache Perbarui Semua Data dan Media Sosial
     expect(tags).toContain(CACHE_TAGS.vhpMeetings(propertyId));
     expect(tags).toContain(CACHE_TAGS.vhpSales(propertyId));
     expect(tags).toContain(CACHE_TAGS.vhpDashboard(propertyId));
+    expect(tags).toContain(CACHE_TAGS.vhpOccupancy(propertyId));
+    expect(tags).toContain(CACHE_TAGS.marketingAds(propertyId));
+    expect(tags).toContain(CACHE_TAGS.whatsappChats(propertyId));
+    expect(tags).toContain(CACHE_TAGS.waBookings(propertyId));
     expect(tags).toContain(CACHE_TAGS.socialPromos(propertyId));
     for (const call of mocks.revalidateTagCalls) {
       expect(call.profile).toEqual({ expire: 0 });

@@ -14,13 +14,25 @@ function readArgValue(prefix: string): string | undefined {
   return hit ? hit.slice(prefix.length) : undefined;
 }
 
-// Cron malam memakai jendela kesegaran bawaan 7 hari dan batas panggilan ekstraksi agar kuota harian terjaga,
-// namun tetap mencakup seluruh 6 outlet Sanghyang termasuk klasifikasi kompetitor holistik.
+function resolveForceDynamicRefresh(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (argv.includes("--no-force-dynamic")) return false;
+  if (argv.includes("--force-dynamic")) return true;
+  const raw = env.DYNAMIC_REFRESH_FORCE?.trim().toLowerCase();
+  if (raw === "0" || raw === "false") return false;
+  if (raw === "1" || raw === "true") return true;
+  return true;
+}
+
+// Cron malam menyegarkan spesifikasi tipe kamar & daftar menu pesaing setiap malam (tanpa skip 7 hari)
+// dengan batas 40 panggilan ekstraksi per langkah agar seluruh kompetitor terbaca tanpa melampaui kuota harian.
 const refreshOptions: FullRefreshOptions = {
   staleAfterDays: parsePositiveInt(readArgValue("--stale-days=") ?? process.env.DYNAMIC_REFRESH_STALE_DAYS, 7),
-  forceDynamicRefresh: process.argv.includes("--force-dynamic") || process.env.DYNAMIC_REFRESH_FORCE === "1",
+  forceDynamicRefresh: resolveForceDynamicRefresh(process.argv, process.env),
   skipDynamicSteps: process.argv.includes("--skip-dynamic") || process.env.DYNAMIC_REFRESH_SKIP === "1",
-  maxDynamicAiCalls: parsePositiveInt(readArgValue("--max-dynamic-calls=") ?? process.env.DYNAMIC_REFRESH_MAX_CALLS, 12),
+  maxDynamicAiCalls: parsePositiveInt(readArgValue("--max-dynamic-calls=") ?? process.env.DYNAMIC_REFRESH_MAX_CALLS, 40),
   include14NightRoomRates: process.argv.includes("--include-14night-rates") || process.env.REFRESH_14NIGHT_RATES === "1",
   skipHolisticClassification: process.argv.includes("--skip-holistic") || process.env.REFRESH_SKIP_HOLISTIC === "1",
 };

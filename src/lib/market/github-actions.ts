@@ -5,8 +5,8 @@
  */
 
 export const NIGHTLY_WORKFLOW_FILE = "nightly-market-scrape.yml";
-/** Jeda minimum setelah run sukses, supaya kuota menit GitHub Actions tidak terbuang untuk data yang sama. */
-export const MIN_MINUTES_BETWEEN_RUNS = 60;
+/** Jeda singkat antarklik manual "Perbarui Semua Data" agar klik ganda tidak menumpuk run berurutan. */
+export const MIN_MINUTES_BETWEEN_RUNS = 5;
 
 export interface WorkflowRunInfo {
   status: string;
@@ -74,9 +74,15 @@ export function createGithubActions({
       throw new WorkflowDispatchRefused("Pembaruan data masih berjalan. Tunggu sampai selesai.", 409);
     }
     const minutesSince = last ? (now().getTime() - Date.parse(last.updatedAt)) / 60_000 : Infinity;
-    if (last?.conclusion === "success" && minutesSince < MIN_MINUTES_BETWEEN_RUNS) {
+    if (
+      last?.event === "workflow_dispatch" &&
+      last.conclusion === "success" &&
+      minutesSince < MIN_MINUTES_BETWEEN_RUNS
+    ) {
+      const elapsed = Math.max(0, Math.floor(minutesSince));
+      const waitMinutes = Math.max(1, Math.ceil(MIN_MINUTES_BETWEEN_RUNS - minutesSince));
       throw new WorkflowDispatchRefused(
-        `Data baru saja diperbarui ${Math.floor(minutesSince)} menit lalu. Coba lagi setelah ${Math.ceil(MIN_MINUTES_BETWEEN_RUNS - minutesSince)} menit.`,
+        `Pembaruan manual baru saja selesai ${elapsed} menit lalu. Coba lagi setelah ${waitMinutes} menit.`,
         429,
       );
     }

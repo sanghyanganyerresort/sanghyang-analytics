@@ -1143,3 +1143,155 @@ test("snapshot tarif jendela 14 malam: sumber tidak diketahui disimpan null, dan
   assert.equal(res.snapshotsSaved, 1, "snapshot yang kalah OCC tidak dihitung tersimpan");
   assert.ok(res.failures.some((f) => /OCC/.test(f) && /Superior Room/.test(f)), res.failures.join("; "));
 });
+
+test("refreshDynamicRoomTypes mencatat kegagalan eksplisit saat batas maxGeminiCalls menghentikan properti tersisa", async () => {
+  const fakeDb = {
+    source: { upsert: async () => ({ id: "src-1" }) },
+    scrapeRun: { create: async () => ({ id: "run-1" }), update: async () => ({}) },
+    scrapeError: { create: async () => ({}) },
+    competitor: {
+      findMany: async () => [
+        { id: "h-1", name: "Hotel Pertama", placeId: "h1", category: "hotel", websiteUrl: "https://hotel1.test/" },
+        { id: "h-2", name: "Hotel Kedua", placeId: "h2", category: "hotel", websiteUrl: "https://hotel2.test/" },
+      ],
+    },
+    competitorFact: {
+      findMany: async () => [],
+      findUnique: async () => null,
+      updateMany: async () => ({ count: 1 }),
+      create: async () => ({}),
+    },
+    competitorPriceSnapshot: {
+      findMany: async () => [],
+    },
+  };
+
+  const res = await refreshDynamicRoomTypes({
+    force: true,
+    maxGeminiCalls: 1,
+    recordRun: false,
+    client: fakeDb as unknown as NonNullable<Parameters<typeof refreshDynamicRoomTypes>[0]>["client"],
+    checkRobots: async () => true,
+    fetchPage: async (url) => ({
+      url,
+      html: `<html><body><h1>Accommodation</h1><p>Deluxe Ocean View Room 42 m² with balcony and Smart TV for beachfront stay in Anyer resort, complete with private seating area, rain shower, coffee maker, high-speed internet access, and sunrise sea panorama.</p></body></html>`,
+    }),
+    generate: async () =>
+      JSON.stringify({
+        roomTypes: [
+          {
+            name: "Deluxe Ocean View Room",
+            category: "standard",
+            bedrooms: 1,
+            areaSqm: 42,
+            areaLabel: "42 m²",
+            smartTv: true,
+            bathtub: null,
+            highlights: ["Balkon"],
+            weekdayPrice: null,
+            weekendPrice: null,
+            quote: "Deluxe Ocean View Room 42 m² with balcony and Smart TV",
+          },
+        ],
+      }),
+  });
+
+  assert.equal(res.attempted, 2);
+  assert.equal(res.updated, 1);
+  assert.equal(res.failures.length, 1);
+  assert.match(res.failures[0], /Hotel Kedua.*batas panggilan ekstraksi \(1\)/);
+  const outcome = roomTypesRefreshOutcome(res);
+  assert.equal(outcome.status, "sebagian");
+});
+
+test("refreshDynamicRoomTypes membaca seluruh sub-halaman kamar & vila meski halaman pertama sudah >= 4 tipe, serta melapor saat maxGeminiCalls memotong sub-halaman", async () => {
+  let savedRoomNames: string[] = [];
+  const fakeDb = {
+    source: { upsert: async () => ({ id: "src-1" }) },
+    scrapeRun: { create: async () => ({ id: "run-1" }), update: async () => ({}) },
+    scrapeError: { create: async () => ({}) },
+    competitor: {
+      findMany: async () => [
+        { id: "h-1", name: "Resort Lengkap", placeId: "resort_lengkap", category: "resort", websiteUrl: "https://resort.test/" },
+      ],
+    },
+    competitorFact: {
+      findMany: async () => [],
+      findUnique: async () => null,
+      updateMany: async () => ({ count: 1 }),
+      create: async (args: { data: { value: { roomTypes: Array<{ name: string }> } } }) => {
+        savedRoomNames = args.data.value.roomTypes.map((r) => r.name);
+        return {};
+      },
+    },
+    competitorPriceSnapshot: {
+      findMany: async () => [],
+    },
+  };
+
+  const fetchPage = async (url: string) => {
+    if (url.endsWith("/rooms")) {
+      return {
+        url,
+        html: `<html><body><h1>Rooms</h1><p>Standard Room 28 m², Superior Room 32 m², Deluxe Garden Room 38 m², Deluxe Ocean Room 42 m² with balcony and Smart TV for relaxing beachfront stay in Anyer.</p></body></html>`,
+      };
+    }
+    if (url.endsWith("/villas")) {
+      return {
+        url,
+        html: `<html><body><h1>Villas</h1><p>Two Bedroom Pool Villa 120 m² with private pool and bathtub, plus Three Bedroom Beachfront Villa 180 m² with private terrace, living room, and direct beach access for family gathering in Anyer.</p></body></html>`,
+      };
+    }
+    return {
+      url,
+      html: `<html><body><nav><a href="/rooms">Rooms</a><a href="/villas">Villas</a></nav><p>Welcome to Resort Lengkap Anyer beachfront accommodation with complete family facilities and ocean panorama.</p></body></html>`,
+    };
+  };
+
+  const generate = async (prompt: string) => {
+    if (prompt.includes("/rooms")) {
+      return JSON.stringify({
+        roomTypes: [
+          { name: "Standard Room", category: "standard", bedrooms: 1, areaSqm: 28, areaLabel: "28 m²", smartTv: null, bathtub: null, highlights: [], weekdayPrice: null, weekendPrice: null, quote: "Standard Room 28 m²" },
+          { name: "Superior Room", category: "standard", bedrooms: 1, areaSqm: 32, areaLabel: "32 m²", smartTv: null, bathtub: null, highlights: [], weekdayPrice: null, weekendPrice: null, quote: "Superior Room 32 m²" },
+          { name: "Deluxe Garden Room", category: "standard", bedrooms: 1, areaSqm: 38, areaLabel: "38 m²", smartTv: null, bathtub: null, highlights: [], weekdayPrice: null, weekendPrice: null, quote: "Deluxe Garden Room 38 m²" },
+          { name: "Deluxe Ocean Room", category: "standard", bedrooms: 1, areaSqm: 42, areaLabel: "42 m²", smartTv: true, bathtub: null, highlights: [], weekdayPrice: null, weekendPrice: null, quote: "Deluxe Ocean Room 42 m² with balcony and Smart TV" },
+        ],
+      });
+    }
+    if (prompt.includes("/villas")) {
+      return JSON.stringify({
+        roomTypes: [
+          { name: "Two Bedroom Pool Villa", category: "villa", bedrooms: 2, areaSqm: 120, areaLabel: "120 m²", smartTv: null, bathtub: true, highlights: ["Private pool"], weekdayPrice: null, weekendPrice: null, quote: "Two Bedroom Pool Villa 120 m² with private pool and bathtub" },
+        ],
+      });
+    }
+    return JSON.stringify({ roomTypes: [] });
+  };
+
+  // 1. Kuota cukup -> WAJIB membaca /rooms DAN /villas (tidak berhenti prematur saat >= 4 tipe kamar di /rooms!)
+  const fullRes = await refreshDynamicRoomTypes({
+    force: true,
+    maxGeminiCalls: 10,
+    recordRun: false,
+    client: fakeDb as unknown as NonNullable<Parameters<typeof refreshDynamicRoomTypes>[0]>["client"],
+    checkRobots: async () => true,
+    fetchPage,
+    generate,
+  });
+  assert.equal(fullRes.failures.length, 0);
+  assert.ok(savedRoomNames.includes("Two Bedroom Pool Villa"), `Sub-halaman /villas wajib ikut dibaca, dapat: ${savedRoomNames.join(", ")}`);
+
+  // 2. Kuota = 1 (terpotong sesudah /rooms sebelum /villas sempat dibaca) -> wajib lapor di failures!
+  const cappedRes = await refreshDynamicRoomTypes({
+    force: true,
+    maxGeminiCalls: 1,
+    recordRun: false,
+    client: fakeDb as unknown as NonNullable<Parameters<typeof refreshDynamicRoomTypes>[0]>["client"],
+    checkRobots: async () => true,
+    fetchPage,
+    generate,
+  });
+  assert.equal(cappedRes.failures.length, 1, "Pemotongan sub-halaman kamar oleh batas maxGeminiCalls wajib tercatat di failures");
+  assert.match(cappedRes.failures[0], /Resort Lengkap.*batas panggilan ekstraksi \(1\)/);
+});

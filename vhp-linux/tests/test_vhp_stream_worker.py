@@ -3462,6 +3462,453 @@ def test_report_archive_daily_does_not_skip_when_status_not_ok_or_only_gl_master
         assert any(r.get("mode") == "report_archive_daily_catchup" for r in res)
 
 
+def test_worker_full_sync_mode_pulls_all_streams_reconciles_prev_month_and_handles_first_of_month_intraday(tmp_path: Path) -> None:
+    """Mode penuh (tanpa --smart-incremental, dengan --reconcile-prev-month):
+    1. Tidak pernah melewatkan katalog, fo-turnover, pnl, maupun report-archive walau server sudah di resolved_to.
+    2. --reconcile-prev-month menarik ulang seluruh stream operasional bulan lalu meski sudah accounting_close.
+    3. Pada tanggal 1 bulan baru (bdate[:7] > resolved_to[:7]), tetap mengirim POST intraday bulan baru (new_month_intraday_inventory).
+    4. Hash Python inventory_master & pos_recipes peka terhadap delivery_factor, min_stock, created_date, dan modified_date.
+    """
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+
+    # 1. Uji sensitivitas hash Python (selaras im_v2 & pr_v2 di TypeScript)
+    base_master = {
+        "cost_basis_param_1024": 0,
+        "stores": [{"store_no": "01", "name": "Main Store"}],
+        "main_groups": [{"group_no": 1, "name": "Food"}],
+        "subgroups": [{"subgroup_no": 11, "name": "Meat"}],
+        "items": [
+            {
+                "item_code": "1100001",
+                "name": "Ayam Fillet",
+                "main_group_no": 1,
+                "subgroup_no": 11,
+                "unit": "Kg",
+                "delivery_unit": "Box",
+                "content": 1000,
+                "delivery_factor": 10,
+                "min_stock": 5,
+                "vk_preis": 55000,
+                "ek_aktuell": 54000,
+                "ek_letzter": 53000,
+            }
+        ],
+    }
+    h_master_0 = worker._compute_inventory_master_hash(base_master)
+    m_df = json.loads(json.dumps(base_master))
+    m_df["items"][0]["delivery_factor"] = 12
+    assert worker._compute_inventory_master_hash(m_df) != h_master_0
+    m_min = json.loads(json.dumps(base_master))
+    m_min["items"][0]["min_stock"] = 9
+    assert worker._compute_inventory_master_hash(m_min) != h_master_0
+
+    base_recipes = {
+        "cost_basis_param_1024": 0,
+        "departments": [{"dept_no": 4, "name": "Sunset Grill"}],
+        "pos_subgroups": [{"dept_no": 4, "subgroup_no": 1, "name": "Food"}],
+        "pos_articles": [],
+        "recipes": [
+            {
+                "recipe_no": 500,
+                "name": "AYAM BAKAR",
+                "category_no": 1,
+                "portion": 1,
+                "raw_portion": 1,
+                "batch_cost_vhp": 15000,
+                "unit_cost_vhp": 15000,
+                "created_date": "2026-11-01",
+                "modified_date": "2026-12-01",
+            }
+        ],
+        "recipe_lines": [],
+    }
+    h_rec_0 = worker._compute_pos_recipes_hash(base_recipes)
+    r_cd = json.loads(json.dumps(base_recipes))
+    r_cd["recipes"][0]["created_date"] = "2026-11-02"
+    assert worker._compute_pos_recipes_hash(r_cd) != h_rec_0
+    r_md = json.loads(json.dumps(base_recipes))
+    r_md["recipes"][0]["modified_date"] = "2026-12-10"
+    assert worker._compute_pos_recipes_hash(r_md) != h_rec_0
+
+    # 2. Jalankan mode penuh pada tanggal 1 Januari 2027 (bdate = 2027-01-01, Night Audit = 2026-12-31)
+    #    Server sudah berstatus synced di 2026-12-31 & accounting_close = 2026-11-30, namun mode penuh tetap wajib:
+    #    - Menarik katalog inventory-master (tanpa skip SHA-256)
+    #    - Menarik seluruh stream operasional Des 2026 (fo-turnover, receiving, inventory-transfers, pnl)
+    #    - Mengirim POST intraday Jan 1 2027 (new_month_intraday_inventory)
+    #    - Menarik report-archive (harian + gl_master)
+    #    - Menjalankan prev_month_full_reconcile untuk Nov 2026 walau sudah tutup buku!
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    posted: list[dict[str, Any]] = []
+    server_status = {
+        "ok": True,
+        "version": 100,
+        "streams": {
+            "fo-turnover": {"status": "ok", "periodEnd": "2026-12-31", "businessDate": "2027-01-01", "summary": {}},
+            "receiving": {"status": "ok", "periodEnd": "2026-12-31", "businessDate": "2027-01-01", "summary": {}},
+            "inventory-transfers": {"status": "ok", "periodEnd": "2026-12-31", "businessDate": "2027-01-01", "summary": {}},
+            "inventory-master": {"status": "ok", "summary": {"stream_hash": h_master_0}},
+            "pnl": {
+                "status": "ok",
+                "periodEnd": "2026-12-31",
+                "businessDate": "2027-01-01",
+                "summary": {"business_date": "2027-01-01", "pnl_hash": "same-pnl", "closing_dates": {"accounting_close": "2026-11-30"}},
+            },
+            "report-archive": {
+                "status": "ok",
+                "periodEnd": "2026-12-31",
+                "businessDate": "2027-01-01",
+                "summary": {
+                    "business_date": "2027-01-01",
+                    "daily_hash": "d1",
+                    "gl_master_hash": "g1",
+                    "daily_synced_period_end": "2026-12-31",
+                    "daily_synced_business_date": "2027-01-01",
+                    "gl_master_synced_period_end": "2026-12-31",
+                    "gl_master_synced_business_date": "2027-01-01",
+                },
+            },
+        },
+    }
+
+    def fake_http(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, server_status
+        assert payload is not None
+        posted.append(payload)
+        return 200, {"ok": True, "version": 100 + len(posted)}
+
+    def fake_fetch_chunk(
+        _conn: Any,
+        _settings: Any,
+        *,
+        period_start: str,
+        period_end: str,
+        business_date: str,
+        streams: list[str],
+        property_id: str | None,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        st_out: dict[str, Any] = {}
+        if "inventory-master" in streams:
+            st_out["inventory_master"] = base_master
+        if "fo-turnover" in streams:
+            st_out["fo_turnover"] = {"report_date": period_end, "departments_turnover": [{"dept_no": 0, "name": "FO", "day_net": 1, "day_gross": 1, "mtd_net": 1, "mtd_gross": 1, "articles": []}]}
+        if "receiving" in streams:
+            st_out["receiving"] = {"date_from": period_start, "date_to": period_end, "full_period_covered": True, "items": [], "summary": {"receiving_source": "live_stock_in", "gl_posted": False}}
+        if "inventory-transfers" in streams:
+            st_out["inventory_transfers"] = {"date_from": period_start, "date_to": period_end, "full_period_covered": True, "items": []}
+        if "pnl" in streams:
+            st_out["pnl"] = {"business_date": business_date, "entries": [], "month_statuses": []}
+        if "report-archive" in streams:
+            st_out["report_archive"] = {"business_date": business_date, "daily_archives": [], "gl_bs_accounts": [], "gl_bs_movements": [], "gl_vouchers": [], "master_snapshot": None, "summary": {"daily_days": 1}}
+        return {
+            "source": "vhp_cloud_readonly",
+            "readonly_enforced": True,
+            "property_id": property_id,
+            "period_start": period_start,
+            "period_end": period_end,
+            "business_date": business_date,
+            "fetched_at": "2027-01-01T02:17:00Z",
+            "streams": st_out,
+        }
+
+    args = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "fo-turnover,receiving,inventory-transfers,inventory-master,pnl,report-archive",
+            "--chunk-by-month",
+            "--reconcile-prev-month",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2027-01-01", "2026-12-01", "2026-12-31")),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.object(worker, "fetch_chunk_payload", side_effect=fake_fetch_chunk),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        res = worker.run_sync_cycle(args)
+
+    modes = [r.get("mode") for r in res]
+    assert "catalog_separate_post" in modes
+    assert all(r.get("push_status") != "skipped_unchanged_sha256" for r in res), "Mode penuh tidak boleh melewati katalog via SHA-256 skip"
+    assert "full_chunk" in modes
+    assert "new_month_intraday_inventory" in modes, "Tanggal 1 bulan baru wajib mengirim POST intraday receiving+transfer"
+    intra_post = next(p for p in posted if p["period_start"] == "2027-01-01" and p["period_end"] == "2027-01-01")
+    assert set(intra_post["streams"].keys()) == {"receiving", "inventory_transfers"}
+    assert "report_archive_chunk" in modes and "report_archive_gl_master" in modes
+    assert "prev_month_full_reconcile" in modes, "--reconcile-prev-month wajib merekonsiliasi Nov 2026 meski sudah accounting_close"
+    prev_post = next(p for p in posted if p["period_start"] == "2026-11-01" and p["period_end"] == "2026-11-30")
+    assert {"fo_turnover", "receiving", "inventory_transfers"} <= set(prev_post["streams"].keys())
+
+
+def test_worker_full_mode_detects_non_fo_stream_month_rollover_and_report_archive_catchup(tmp_path: Path) -> None:
+    """Pada mode penuh, pergantian bulan yang tertinggal di pos-journal/receiving (meski fo-turnover sudah maju) dan report-archive tetap ditambal otomatis."""
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    posted: list[dict[str, Any]] = []
+    ra_ranges: list[tuple[str, str]] = []
+
+    def fake_http(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, {
+                "ok": True,
+                "version": 200,
+                "streams": {
+                    # fo-turnover sudah lengkap sampai 2026-12-31, tapi receiving tertinggal di 2026-12-30!
+                    "fo-turnover": {"status": "ok", "periodEnd": "2026-12-31", "businessDate": "2027-01-02", "summary": {}},
+                    "receiving": {"status": "ok", "periodEnd": "2026-12-30", "businessDate": "2027-01-01", "summary": {}},
+                    "report-archive": {
+                        "status": "ok",
+                        "periodEnd": "2026-12-30",
+                        "businessDate": "2027-01-01",
+                        "summary": {"daily_synced_period_end": "2026-12-30", "daily_synced_business_date": "2027-01-01"},
+                    },
+                },
+            }
+        assert payload is not None
+        posted.append(payload)
+        return 200, {"ok": True, "version": 200 + len(posted)}
+
+    def fake_fetch_chunk(
+        _conn: Any,
+        _settings: Any,
+        *,
+        period_start: str,
+        period_end: str,
+        business_date: str,
+        streams: list[str],
+        property_id: str | None,
+        ra_include_daily: bool = True,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        st_out: dict[str, Any] = {}
+        if "fo-turnover" in streams:
+            st_out["fo_turnover"] = {"report_date": period_end, "departments_turnover": []}
+        if "receiving" in streams:
+            st_out["receiving"] = {"date_from": period_start, "date_to": period_end, "full_period_covered": True, "items": [], "summary": {}}
+        if "report-archive" in streams:
+            if ra_include_daily:
+                ra_ranges.append((period_start, period_end))
+            st_out["report_archive"] = {"business_date": business_date, "daily_archives": [], "gl_bs_accounts": [], "gl_bs_movements": [], "gl_vouchers": [], "master_snapshot": None, "summary": {}}
+        return {
+            "source": "vhp_cloud_readonly",
+            "readonly_enforced": True,
+            "property_id": property_id,
+            "period_start": period_start,
+            "period_end": period_end,
+            "business_date": business_date,
+            "fetched_at": "2027-01-02T02:17:00Z",
+            "streams": st_out,
+        }
+
+    args = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "fo-turnover,receiving,report-archive",
+            "--chunk-by-month",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2027-01-02", "2027-01-01", "2027-01-01")),
+        patch.object(worker, "_http_json_request", side_effect=fake_http),
+        patch.object(worker, "fetch_chunk_payload", side_effect=fake_fetch_chunk),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        worker.run_sync_cycle(args)
+
+    # Harus menarik potongan bulan lalu (2026-12-01..2026-12-31) lebih dulu karena receiving tertinggal di 2026-12-30!
+    op_periods = [(p["period_start"], p["period_end"]) for p in posted if "fo_turnover" in p["streams"]]
+    assert op_periods == [("2026-12-01", "2026-12-31"), ("2027-01-01", "2027-01-01")]
+    # report-archive harian wajib ikut menambal 2026-12-31 yang terlewat!
+    assert ra_ranges == [("2026-12-31", "2027-01-01")]
+
+
+def test_worker_reconcile_prev_month_survives_initial_get_502_and_smart_incremental_recomputes_recipes_when_master_changes(
+    tmp_path: Path,
+) -> None:
+    """Regresi dua celah worker:
+    1. Bila GET /api/ingest/vhp-cloud awal gagal (HTTP 502) tetapi POST berhasil, `--reconcile-prev-month`
+       WAJIB tetap berjalan (tidak boleh mati diam-diam akibat cabang elif salah).
+    2. Pada mode legacy `--smart-incremental`, bila `inventory-master` berubah (sehingga di-POST),
+       `pos-recipes` TIDAK boleh dilewati via SHA-256 agar `computed_unit_cost` resep ikut diselaraskan.
+    """
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db
+
+    worker = _load_worker_module()
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    connect_db(fake_settings.db_path).close()
+
+    # Kasus 1: GET 502 -> --reconcile-prev-month wajib tetap menarik bulan lalu (2026-11-01..2026-11-30).
+    posted_1: list[dict[str, Any]] = []
+
+    def fake_http_get_502(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 502, {"ok": False, "error": "Bad Gateway"}
+        assert payload is not None
+        posted_1.append(payload)
+        return 200, {"ok": True, "version": len(posted_1)}
+
+    def fake_fetch_1(
+        _conn: Any,
+        _settings: Any,
+        *,
+        period_start: str,
+        period_end: str,
+        business_date: str,
+        streams: list[str],
+        property_id: str | None,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        st_out: dict[str, Any] = {}
+        if "fo-turnover" in streams:
+            st_out["fo_turnover"] = {"report_date": period_end, "departments_turnover": []}
+        if "receiving" in streams:
+            st_out["receiving"] = {"date_from": period_start, "date_to": period_end, "full_period_covered": True, "items": [], "summary": {}}
+        return {
+            "source": "vhp_cloud_readonly",
+            "readonly_enforced": True,
+            "property_id": property_id,
+            "period_start": period_start,
+            "period_end": period_end,
+            "business_date": business_date,
+            "fetched_at": "2026-12-21T02:17:00Z",
+            "streams": st_out,
+        }
+
+    args_1 = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "fo-turnover,receiving",
+            "--chunk-by-month",
+            "--reconcile-prev-month",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-21", "2026-12-01", "2026-12-20")),
+        patch.object(worker, "_http_json_request", side_effect=fake_http_get_502),
+        patch.object(worker, "fetch_chunk_payload", side_effect=fake_fetch_1),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        res_1 = worker.run_sync_cycle(args_1)
+
+    assert any(r.get("mode") == "prev_month_full_reconcile" for r in res_1), (
+        "--reconcile-prev-month tidak boleh mati diam-diam saat GET status awal gagal 502"
+    )
+    assert any(p["period_start"] == "2026-11-01" and p["period_end"] == "2026-11-30" for p in posted_1)
+
+    # Kasus 2: --smart-incremental, inventory-master berubah (hash beda), pos-recipes mentah sama (hash sama)
+    # -> pos-recipes WAJIB tetap di-POST agar computed_unit_cost resep ikut diperbarui!
+    master_obj = {
+        "cost_basis_param_1024": 0,
+        "stores": [{"store_no": "01", "name": "Main Store"}],
+        "main_groups": [],
+        "subgroups": [],
+        "items": [
+            {
+                "item_code": "1100001",
+                "name": "Ayam",
+                "main_group_no": 1,
+                "subgroup_no": 1,
+                "unit": "Kg",
+                "delivery_unit": "Kg",
+                "content": 1,
+                "vk_preis": 60000,
+                "ek_aktuell": 58000,
+                "ek_letzter": 55000,
+            }
+        ],
+    }
+    recipes_obj = {
+        "cost_basis_param_1024": 0,
+        "departments": [],
+        "pos_subgroups": [],
+        "pos_articles": [],
+        "recipes": [],
+        "recipe_lines": [],
+    }
+    recipes_hash = worker._compute_pos_recipes_hash(recipes_obj)
+    posted_2: list[dict[str, Any]] = []
+
+    def fake_http_2(*, method: str, payload: dict[str, Any] | None = None, **_kw: Any):
+        if method == "GET":
+            return 200, {
+                "ok": True,
+                "version": 10,
+                "streams": {
+                    "inventory-master": {"status": "ok", "summary": {"stream_hash": "old-different-hash"}},
+                    "pos-recipes": {"status": "ok", "summary": {"stream_hash": recipes_hash}},
+                },
+            }
+        assert payload is not None
+        posted_2.append(payload)
+        return 200, {"ok": True, "version": 10 + len(posted_2), "catalogMutated": True}
+
+    def fake_fetch_2(_conn: Any, _settings: Any, *, streams: list[str], **_kw: Any) -> dict[str, Any]:
+        st_out: dict[str, Any] = {}
+        if "inventory-master" in streams:
+            st_out["inventory_master"] = master_obj
+        if "pos-recipes" in streams:
+            st_out["pos_recipes"] = recipes_obj
+        return {
+            "source": "vhp_cloud_readonly",
+            "readonly_enforced": True,
+            "period_start": "2026-12-01",
+            "period_end": "2026-12-20",
+            "business_date": "2026-12-21",
+            "fetched_at": "2026-12-21T02:17:00Z",
+            "streams": st_out,
+        }
+
+    args_2 = worker.build_arg_parser().parse_args(
+        [
+            "--streams",
+            "inventory-master,pos-recipes",
+            "--smart-incremental",
+            "--target-url",
+            "http://127.0.0.1:3001/api/ingest/vhp-cloud",
+        ]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=fake_settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-21", "2026-12-01", "2026-12-20")),
+        patch.object(worker, "_http_json_request", side_effect=fake_http_2),
+        patch.object(worker, "fetch_chunk_payload", side_effect=fake_fetch_2),
+        patch.dict("os.environ", {"VHP_INGEST_SECRET": "test-secret"}),
+    ):
+        worker.run_sync_cycle(args_2)
+
+    posted_stream_keys = [next(iter(p["streams"].keys())) for p in posted_2]
+    assert posted_stream_keys == ["inventory_master", "pos_recipes"], (
+        "Saat inventory-master berubah pada --smart-incremental, pos-recipes wajib ikut di-POST agar HPP resep tidak basi"
+    )
+
+
+
+
 
 
 
