@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ALL_DATA_SHEET_TABS,
+  ALL_MR_APPROVER_USERNAMES,
   ALL_MR_VIEWER_USERNAMES,
   STAFF_ACCESS,
   WO_DIVISION_GROUPS,
@@ -184,5 +185,19 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
       expect(arr, fn).not.toBeNull();
       expect(sorted(quotedList(arr![1])), fn).toEqual(appDepts);
     }
+  });
+
+  it("menyamakan daftar akun pengelola tombol lanjutan MR mandiri antara ALL_MR_APPROVER_USERNAMES dan _can_manage_dept_mr (0135)", () => {
+    const body = functionBody("_can_manage_dept_mr");
+    const list = body.match(/v_me in \(([^)]*)\)/);
+    expect(list).not.toBeNull();
+    expect(sorted(quotedList(list![1]))).toEqual(sorted(ALL_MR_APPROVER_USERNAMES));
+    expect(body).toContain("public._is_dashboard_only_user(v_me)");
+    expect(body).toContain("public._is_readonly_user(v_me)");
+    expect(body).toContain("v_me = 'fadil'");
+    expect(functionBody("eng_dept_mr_approved")).toContain("public._can_manage_dept_mr()");
+    expect(functionBody("eng_dept_mr_approved")).toContain("v_mr.job_id is not null or v_mr.status <> 'menunggu_acc'");
+    expect(functionBody("eng_dept_mr_arrived")).toContain("public._can_manage_dept_mr()");
+    expect(functionBody("eng_dept_mr_arrived")).toContain("v_mr.job_id is not null or v_mr.status <> 'acc'");
   });
 });

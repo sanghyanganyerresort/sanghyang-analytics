@@ -1296,7 +1296,7 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
     });
   });
 
-  it("Riwayat MR menampilkan MR mandiri tanpa tombol ACC/Barang datang, membuka baca-saja untuk GM, dan menolak fadil/direksi", async () => {
+  it("Riwayat MR menampilkan status MR mandiri yang benar, tombol lanjutan hanya bagi trian/awi/hera/demon/farras, baca-saja untuk GM, dan menolak fadil/direksi", async () => {
     runtime.user = { id: "u-fadil", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "fadil" };
     runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
     await expect(MaterialRequestsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("NEXT_NOT_FOUND");
@@ -1305,8 +1305,6 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
     runtime.user = { id: "u-owner", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "owner" };
     await expect(MaterialRequestsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("NEXT_REDIRECT:/");
 
-    runtime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
-    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
     runtime.mrResult = {
       schemaPending: false,
       items: [
@@ -1322,24 +1320,69 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
           location: "Main Kitchen",
           purpose: "Keperluan stok harian dapur",
           status: "menunggu_acc",
+          approved_at: null,
+          arrived_at: null,
           created_by: "gita",
           created_at: "2026-12-16T02:00:00Z",
           lines: [{ id: "l-1", line_no: 1, description: "Minyak goreng", art_no: "1001", quantity: 5, unit: "Jerigen" }],
         },
+        {
+          id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+          job_id: null,
+          number: "MR/2026/12/0102",
+          mr_date: "2026-12-17",
+          requested_by: "Meli Indriani",
+          checked_by: null,
+          department: "SPA",
+          department_other: null,
+          location: "Spa",
+          purpose: "Handuk spa",
+          status: "acc",
+          approved_at: "2026-12-18T03:00:00Z",
+          arrived_at: null,
+          created_by: "meli",
+          created_at: "2026-12-17T02:00:00Z",
+          lines: [{ id: "l-2", line_no: 1, description: "Handuk", art_no: "2001", quantity: 10, unit: "Pcs" }],
+        },
+        {
+          id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+          job_id: null,
+          number: "MR/2026/12/0103",
+          mr_date: "2026-12-18",
+          requested_by: "Meli Indriani",
+          checked_by: null,
+          department: "SPA",
+          department_other: null,
+          location: "Spa",
+          purpose: "Minyak pijat",
+          status: "barang_datang",
+          approved_at: "2026-12-18T03:00:00Z",
+          arrived_at: "2026-12-19T04:00:00Z",
+          created_by: "meli",
+          created_at: "2026-12-18T02:00:00Z",
+          lines: [{ id: "l-3", line_no: 1, description: "Minyak pijat", art_no: "2002", quantity: 2, unit: "Btl" }],
+        },
       ],
     };
+
+    // GM (baca-saja) melihat semua status tetapi tidak pernah mendapat tombol ACC / Barang datang atau Buat MR
+    runtime.mrArgs = [];
+    runtime.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: true };
     const gmTree = await MaterialRequestsPage({ searchParams: Promise.resolve({}) });
     expect(runtime.mrArgs).toEqual([["prop-1", "gm", true]]);
     const gmHtml = renderHtml(gmTree);
     expect(gmHtml).toContain("Riwayat Semua MR");
     expect(gmHtml).toContain("MR/2026/12/0101");
-    expect(gmHtml).toContain("Tercatat · Menunggu tindak lanjut");
+    expect(gmHtml).toContain("Menunggu ACC");
+    expect(gmHtml).toContain("Sudah di-ACC");
+    expect(gmHtml).toContain("Barang datang");
     expect(gmHtml).toContain('href="/cetak/engineering/mr/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"');
     expect(gmHtml).not.toContain("Buat MR");
-    expect(gmHtml).not.toContain("Sudah di-ACC GM dan direksi");
-    expect(gmHtml).not.toContain("Barang sudah datang");
+    expect(gmHtml).not.toContain("Tandai Sudah di-ACC");
+    expect(gmHtml).not.toContain("Tandai Barang Datang");
 
-    // Akun Auditor (kukuh): default departemen AUDITOR pada Buat WO & Buat MR, serta melihat Riwayat Semua WO & MR lengkap dengan tombol buat baru
+    // Akun Auditor (kukuh): default departemen AUDITOR pada Buat WO & Buat MR, melihat Riwayat Semua MR tanpa tombol ACC/Barang datang
     runtime.redirects = [];
     runtime.mrArgs = [];
     runtime.user = { id: "u-kukuh", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "kukuh" };
@@ -1368,5 +1411,38 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
     const kukuhMrListHtml = renderHtml(kukuhMrListTree);
     expect(kukuhMrListHtml).toContain("Riwayat Semua MR");
     expect(kukuhMrListHtml).toContain("Buat MR");
+    expect(kukuhMrListHtml).not.toContain("Tandai Sudah di-ACC");
+    expect(kukuhMrListHtml).not.toContain("Tandai Barang Datang");
+
+    // Staf departemen (meli) melihat status MR sendiri tetapi tidak mendapat tombol ACC / Barang datang
+    runtime.user = { id: "u-meli", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "meli" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: false };
+    const meliHtml = renderHtml(await MaterialRequestsPage({ searchParams: Promise.resolve({}) }));
+    expect(meliHtml).toContain("Buat MR");
+    expect(meliHtml).not.toContain("Tandai Sudah di-ACC");
+    expect(meliHtml).not.toContain("Tandai Barang Datang");
+
+    // Pengelola pembelian (trian, awi, hera, demon, farras) melihat tombol sesuai tahap MR mandiri
+    for (const approver of ["trian", "awi", "hera", "demon", "farras"]) {
+      runtime.user = {
+        id: `u-${approver}`,
+        role: approver === "demon" || approver === "farras" ? "admin" : "staff",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang",
+        username: approver,
+      };
+      runtime.access = {
+        schemaReady: true,
+        isAdmin: approver === "demon" || approver === "farras",
+        canCreateWo: true,
+        canEngineer: false,
+        canView: approver === "trian" || approver === "demon" || approver === "farras",
+      };
+      const html = renderHtml(await MaterialRequestsPage({ searchParams: Promise.resolve({}) }));
+      expect(html, approver).toContain("Tandai Sudah di-ACC");
+      expect(html, approver).toContain("Tandai Barang Datang");
+      expect(html.match(/Tandai Sudah di-ACC/g), approver).toHaveLength(1);
+      expect(html.match(/Tandai Barang Datang/g), approver).toHaveLength(1);
+    }
   });
 });

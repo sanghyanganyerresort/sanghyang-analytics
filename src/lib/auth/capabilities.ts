@@ -264,6 +264,24 @@ export function canViewAllMaterialRequests(
   return ALL_MR_VIEWER_SET.has(caps.username);
 }
 
+/**
+ * Daftar akun pengelola pembelian & manajemen yang berhak melanjutkan status MR mandiri departemen
+ * (`Menunggu ACC -> Sudah di-ACC -> Barang datang`, keputusan pemilik 22 Des 2026: trian, awi, hera, demon, farras).
+ * Harus selaras dengan `public._can_manage_dept_mr()` di `supabase/migrations/0135_dept_mr_followup_actions.sql`.
+ */
+export const ALL_MR_APPROVER_USERNAMES: readonly string[] = ["trian", "awi", "hera", "demon", "farras"] as const;
+const ALL_MR_APPROVER_SET: ReadonlySet<string> = new Set(ALL_MR_APPROVER_USERNAMES);
+
+/** True bila akun boleh menekan tombol Sudah di-ACC dan Barang datang untuk MR mandiri departemen. */
+export function canManageDeptMaterialRequest(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const caps = getUserCapabilities(identifier, env);
+  if (!caps.username || caps.dashboardOnly || caps.isReadOnly || caps.dataSheetsOnly) return false;
+  return ALL_MR_APPROVER_SET.has(caps.username);
+}
+
 /** Mengubah username internal menjadi label tampilan (mis. `owner` -> `Direksi`, `meli` -> `Meli Indriani`). */
 export function formatDisplayUsername(username: string): string {
   const key = username.trim().toLowerCase();

@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { canAccessSettings, canRequestWorkOrder, isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessSettings, canManageDeptMaterialRequest, canRequestWorkOrder, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
 import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -518,6 +518,54 @@ export async function markEngMrArrived(mrId: string, jobId: string): Promise<Eng
   if (error) return fail(error.message);
   refresh(jobId);
   return { ok: true, message: "Barang sudah datang. Pekerjaan dilanjutkan." };
+}
+
+/** Menandai MR mandiri departemen sudah di-ACC (khusus trian, awi, hera, demon, farras, dan admin non-baca-saja). */
+export async function approveDeptMr(mrId: string): Promise<EngActionResult> {
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
+  if (!canManageDeptMaterialRequest(me.username) && me.role !== "admin") return fail("FORBIDDEN_ENG");
+  if (!UUID_RE.test(mrId)) return fail("MR_NOT_FOUND");
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("eng_dept_mr_approved", { p_mr: mrId });
+  if (isMissingDbFunction(error, "eng_dept_mr_approved")) {
+    return { ok: false, error: "Fitur lanjutan MR departemen sedang menunggu pembaruan database. Hubungi admin." };
+  }
+  if (error) return fail(error.message);
+  const res = data as { id?: string; number?: string } | null;
+  revalidatePath(MY_MATERIAL_REQUESTS_HREF);
+  revalidatePath("/pantauan-harian");
+  revalidatePath("/data-sheets");
+  return {
+    ok: true,
+    id: res?.id ?? mrId,
+    number: res?.number,
+    message: res?.number ? `MR ${res.number} ditandai sudah di-ACC.` : "MR ditandai sudah di-ACC.",
+  };
+}
+
+/** Menandai barang MR mandiri departemen sudah datang (khusus trian, awi, hera, demon, farras, dan admin non-baca-saja). */
+export async function markDeptMrArrived(mrId: string): Promise<EngActionResult> {
+  const { me, denied } = await requireMutableUser();
+  if (denied) return denied;
+  if (!canManageDeptMaterialRequest(me.username) && me.role !== "admin") return fail("FORBIDDEN_ENG");
+  if (!UUID_RE.test(mrId)) return fail("MR_NOT_FOUND");
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("eng_dept_mr_arrived", { p_mr: mrId });
+  if (isMissingDbFunction(error, "eng_dept_mr_arrived")) {
+    return { ok: false, error: "Fitur lanjutan MR departemen sedang menunggu pembaruan database. Hubungi admin." };
+  }
+  if (error) return fail(error.message);
+  const res = data as { id?: string; number?: string } | null;
+  revalidatePath(MY_MATERIAL_REQUESTS_HREF);
+  revalidatePath("/pantauan-harian");
+  revalidatePath("/data-sheets");
+  return {
+    ok: true,
+    id: res?.id ?? mrId,
+    number: res?.number,
+    message: res?.number ? `Barang MR ${res.number} ditandai sudah datang.` : "Barang MR ditandai sudah datang.",
+  };
 }
 
 export async function createEngSpk(jobId: string, version: number, payload: Record<string, unknown>): Promise<EngActionResult> {

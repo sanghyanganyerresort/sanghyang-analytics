@@ -4,6 +4,7 @@ import { CheckCircle2, Plus, Printer } from "lucide-react";
 import { SetupNeeded } from "@/components/setup-needed";
 import { PillLink } from "@/components/skeuo/ui";
 import {
+  canManageDeptMaterialRequest,
   canViewAllMaterialRequests,
   getUserCapabilities,
   isDashboardOnlyUser,
@@ -48,6 +49,7 @@ export default async function MaterialRequestsPage({
   if (!caps.canRequestWo && !canViewAll) notFound();
 
   const showCreateButton = !caps.isReadOnly && caps.canRequestWo;
+  const canManageDeptMr = !caps.isReadOnly && !caps.dashboardOnly && (access.isAdmin || canManageDeptMaterialRequest(me.username));
   const peers = woPeerUsernames(me.username);
   const isSharedDivision = !canViewAll && peers.length > 1;
   const showCreator = canViewAll || isSharedDivision;
@@ -123,6 +125,7 @@ export default async function MaterialRequestsPage({
         items={result.items}
         showCreator={showCreator}
         canViewJobDetail={access.canView}
+        canManageDeptMr={canManageDeptMr}
         highlightNumber={tersimpan ?? null}
         emptyText={emptyText}
       />

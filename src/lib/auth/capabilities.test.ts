@@ -10,6 +10,7 @@ import {
   canAccessSettings,
   canEditDataSheets,
   canExportMarkedVhpReport,
+  canManageDeptMaterialRequest,
   canRequestWorkOrder,
   canPullDataSheets,
   canMutateAppData,
@@ -1054,5 +1055,19 @@ describe("canPullDataSheets (tombol Tarik Data Sekarang untuk semua akun Daily I
     expect(isPathAllowedForUser("fadil", "/api/data-sheets/vhp-sync")).toBe(false);
     expect(isPathAllowedForUser("owner", "/api/data-sheets/vhp-sync")).toBe(false);
     expect(isPathAllowedForUser("direksi", "/api/data-sheets/vhp-sync")).toBe(false);
+  });
+});
+
+describe("canManageDeptMaterialRequest (tombol lanjutan Sudah di-ACC & Barang datang untuk MR mandiri)", () => {
+  it("hanya terbuka bagi Pak Trian, Bu Awi, Bu Hera, demon, dan farras", () => {
+    for (const username of ["trian", "awi", "hera", "demon", "farras", "trian@sanghyang-analytics.local"]) {
+      expect(canManageDeptMaterialRequest(username), username).toBe(true);
+    }
+  });
+
+  it("tertutup bagi akun baca-saja, Direksi, Auditor, Marketing, Engineering, staf departemen, dan sesi kosong", () => {
+    for (const username of ["gm", "owner", "direksi", "kukuh", "fadil", "farhan", "devita", "meli", "gita", "yudi", "fo", "staf_baru", "", null]) {
+      expect(canManageDeptMaterialRequest(username), String(username)).toBe(false);
+    }
   });
 });

@@ -113,6 +113,8 @@ export interface DeptMaterialRequest {
   location: string | null;
   purpose: string | null;
   status: MrStatus;
+  approved_at?: string | null;
+  arrived_at?: string | null;
   created_by: string;
   created_at: string;
   lines: EngMrLine[];
@@ -464,6 +466,8 @@ type RawDeptMrRow = {
   location?: string | null;
   purpose?: string | null;
   status: MrStatus;
+  approved_at?: string | null;
+  arrived_at?: string | null;
   created_by: string;
   created_at: string;
   eng_jobs?: LinkedMrJob | LinkedMrJob[] | null;
@@ -471,10 +475,10 @@ type RawDeptMrRow = {
 };
 
 const MR_LIST_COLUMNS_0132 =
-  "id, job_id, number, mr_date, requested_by, checked_by, department, department_other, location, purpose, status, created_by, created_at, eng_jobs(kind, number, title, department, department_other, location), eng_mr_lines(id, line_no, description, art_no, quantity, unit)";
+  "id, job_id, number, mr_date, requested_by, checked_by, department, department_other, location, purpose, status, approved_at, arrived_at, created_by, created_at, eng_jobs(kind, number, title, department, department_other, location), eng_mr_lines(id, line_no, description, art_no, quantity, unit)";
 
 const MR_LIST_COLUMNS_LEGACY =
-  "id, job_id, number, mr_date, requested_by, checked_by, status, created_by, created_at, eng_jobs(kind, number, title, department, location), eng_mr_lines(id, line_no, description, art_no, quantity, unit)";
+  "id, job_id, number, mr_date, requested_by, checked_by, status, approved_at, arrived_at, created_by, created_at, eng_jobs(kind, number, title, department, location), eng_mr_lines(id, line_no, description, art_no, quantity, unit)";
 
 function mapDeptMaterialRequestRow(row: RawDeptMrRow): DeptMaterialRequest {
   const linkedJob = Array.isArray(row.eng_jobs) ? (row.eng_jobs[0] ?? null) : (row.eng_jobs ?? null);
@@ -496,6 +500,8 @@ function mapDeptMaterialRequestRow(row: RawDeptMrRow): DeptMaterialRequest {
     location,
     purpose: row.purpose ?? null,
     status: row.status,
+    approved_at: row.approved_at ?? null,
+    arrived_at: row.arrived_at ?? null,
     created_by: row.created_by,
     created_at: row.created_at,
     lines: [...(row.eng_mr_lines ?? [])]

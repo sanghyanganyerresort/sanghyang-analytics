@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, ExternalLink, Printer, RotateCcw, Search } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, ExternalLink, Loader2, PackageCheck, Printer, RotateCcw, Search } from "lucide-react";
+import { approveDeptMr, markDeptMrArrived } from "@/lib/actions/engineering";
 import { formatDisplayUsername } from "@/lib/auth/capabilities";
 import { DEPARTMENTS, departmentLabel, formatTanggal, MR_STATUS_LABEL } from "@/lib/engineering/model";
 import type { DeptMaterialRequest } from "@/lib/engineering/queries";
@@ -14,22 +16,30 @@ type MrKindFilter = "semua" | "departemen" | "wo_rab";
 const PRINT_LINK =
   "inline-flex min-h-11 items-center gap-1.5 rounded-full border border-cream-300 bg-white px-3.5 text-sm font-semibold text-navy-700 hover:bg-cream-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-300";
 
+const ACTION_BUTTON =
+  "skeuo-pill-dark inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 text-sm font-semibold hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-navy-300";
+
 export function MrList({
   items,
   showCreator,
   canViewJobDetail,
+  canManageDeptMr = false,
   highlightNumber,
   emptyText,
 }: {
   items: DeptMaterialRequest[];
   showCreator: boolean;
   canViewJobDetail: boolean;
+  canManageDeptMr?: boolean;
   highlightNumber: string | null;
   emptyText: string;
 }) {
+  const router = useRouter();
   const [kind, setKind] = useState<MrKindFilter>("semua");
   const [dept, setDept] = useState("");
   const [query, setQuery] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
     if (highlightNumber) {
@@ -91,8 +101,45 @@ export function MrList({
     { id: "wo_rab", label: "MR WO/RAB", count: counts.wo_rab },
   ];
 
+  const handleDeptMrStep = async (mrId: string, step: "approve" | "arrived") => {
+    if (!canManageDeptMr || busyId !== null) return;
+    setBusyId(mrId);
+    setFeedback(null);
+    try {
+      const res = step === "approve" ? await approveDeptMr(mrId) : await markDeptMrArrived(mrId);
+      if (res.ok) {
+        setFeedback({ ok: true, text: res.message });
+        router.refresh();
+      } else {
+        setFeedback({ ok: false, text: res.error });
+      }
+    } catch {
+      setFeedback({ ok: false, text: "Status MR gagal diperbarui. Muat ulang halaman lalu coba lagi." });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <section className="skeuo-card p-4 md:p-5" aria-label="Daftar Material Request">
+      {feedback && (
+        <div
+          role={feedback.ok ? "status" : "alert"}
+          className={cn(
+            "mb-4 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium",
+            feedback.ok
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : "border-red-200 bg-red-50 text-red-900",
+          )}
+        >
+          {feedback.ok ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
       {items.length === 0 ? (
         <p className="text-base text-navy-600">{emptyText}</p>
       ) : (
@@ -207,24 +254,18 @@ export function MrList({
                             {isStandalone ? "MR Departemen" : "MR WO/RAB"}
                           </span>
                           <span className="text-base font-bold tabular-nums text-navy-900">{mr.number}</span>
-                          {isStandalone ? (
-                            <span className="rounded-full bg-cream-200 px-2.5 py-0.5 text-xs font-semibold text-navy-700">
-                              Tercatat · Menunggu tindak lanjut
-                            </span>
-                          ) : (
-                            <span
-                              className={cn(
-                                "rounded-full px-2.5 py-0.5 text-xs font-semibold",
-                                mr.status === "menunggu_acc"
-                                  ? "bg-amber-50 text-amber-800"
-                                  : mr.status === "acc"
-                                    ? "bg-cream-200 text-navy-700"
-                                    : "bg-emerald-50 text-emerald-700",
-                              )}
-                            >
-                              {MR_STATUS_LABEL[mr.status]}
-                            </span>
-                          )}
+                          <span
+                            className={cn(
+                              "rounded-full px-2.5 py-0.5 text-xs font-semibold",
+                              mr.status === "menunggu_acc"
+                                ? "bg-amber-50 text-amber-800"
+                                : mr.status === "acc"
+                                  ? "bg-cream-200 text-navy-700"
+                                  : "bg-emerald-50 text-emerald-700",
+                            )}
+                          >
+                            {MR_STATUS_LABEL[mr.status]}
+                          </span>
                         </div>
                         <p className="text-sm text-navy-700">
                           <span className="font-semibold text-navy-900">
@@ -241,6 +282,13 @@ export function MrList({
                           {" · "}
                           {formatDateTimeWIB(mr.created_at)}
                         </p>
+                        {isStandalone && (mr.approved_at || mr.arrived_at) && (
+                          <p className="text-xs text-navy-600">
+                            {mr.approved_at ? `Di-ACC ${formatDateTimeWIB(mr.approved_at)}` : ""}
+                            {mr.approved_at && mr.arrived_at ? " · " : ""}
+                            {mr.arrived_at ? `Barang datang ${formatDateTimeWIB(mr.arrived_at)}` : ""}
+                          </p>
+                        )}
                         {mr.purpose && <p className="text-sm text-navy-700">Keperluan: {mr.purpose}</p>}
                         {!isStandalone && mr.job_number && (
                           <p className="text-sm text-navy-600">
@@ -265,6 +313,36 @@ export function MrList({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {isStandalone && canManageDeptMr && mr.status === "menunggu_acc" && (
+                          <button
+                            type="button"
+                            disabled={busyId !== null}
+                            onClick={() => handleDeptMrStep(mr.id, "approve")}
+                            className={ACTION_BUTTON}
+                          >
+                            {busyId === mr.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                            ) : (
+                              <CheckCircle2 className="h-4 w-4" aria-hidden />
+                            )}
+                            Tandai Sudah di-ACC
+                          </button>
+                        )}
+                        {isStandalone && canManageDeptMr && mr.status === "acc" && (
+                          <button
+                            type="button"
+                            disabled={busyId !== null}
+                            onClick={() => handleDeptMrStep(mr.id, "arrived")}
+                            className={ACTION_BUTTON}
+                          >
+                            {busyId === mr.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                            ) : (
+                              <PackageCheck className="h-4 w-4" aria-hidden />
+                            )}
+                            Tandai Barang Datang
+                          </button>
+                        )}
                         {!isStandalone && canViewJobDetail && mr.job_id && (
                           <Link href={`/engineering/${mr.job_id}`} className={PRINT_LINK}>
                             Lihat WO/RAB
