@@ -28,6 +28,9 @@ function createWebMetaSupabaseMock(opts: {
   movements?: Array<{
     id: string;
     period_month?: string;
+    movement_date?: string;
+    item_code?: string;
+    location?: string | null;
     note?: string | null;
     created_at?: string | null;
     created_by?: string | null;
@@ -37,6 +40,9 @@ function createWebMetaSupabaseMock(opts: {
   posConsumptions?: Array<{
     posted_movement_id?: string | null;
     source_hash?: string | null;
+    period_month?: string;
+    sale_date?: string;
+    item_code?: string;
     outlet_name: string;
     menu_breakdown: unknown;
   }>;
@@ -51,12 +57,27 @@ function createWebMetaSupabaseMock(opts: {
       queriedTables.push(table);
       let selectedCols = "";
       let limitVal: number | null = null;
+      const eqFilters = new Map<string, unknown>();
+      const inFilters = new Map<string, readonly unknown[]>();
+
+      const applyFilters = <T extends Record<string, unknown>>(rows: readonly T[]): T[] =>
+        rows.filter((row) => {
+          for (const [col, val] of eqFilters) {
+            if (col === "property_id" || col === "store" || col === "target_store") continue;
+            if (row[col] !== undefined && row[col] !== val) return false;
+          }
+          for (const [col, vals] of inFilters) {
+            if (row[col] !== undefined && !vals.includes(row[col])) return false;
+          }
+          return true;
+        });
+
       const execute = async (from?: number, to?: number) => {
         if (table === "sheet_hk_months") {
           return { data: opts.months ?? [], count: (opts.months ?? []).length, error: null };
         }
         if (table === "sheet_hk_items") {
-          const rows = opts.items ?? [];
+          const rows = applyFilters((opts.items ?? []) as Record<string, unknown>[]);
           const slice = from !== undefined && to !== undefined ? rows.slice(from, to + 1) : rows;
           return { data: slice, count: rows.length, error: null };
         }
@@ -68,7 +89,7 @@ function createWebMetaSupabaseMock(opts: {
               error: { code: "42703", message: 'column sheet_hk_movements.movement_kind does not exist' },
             };
           }
-          const rows = opts.movements ?? [];
+          const rows = applyFilters((opts.movements ?? []) as Record<string, unknown>[]);
           const slice = from !== undefined && to !== undefined ? rows.slice(from, to + 1) : rows;
           return { data: slice, count: rows.length, error: null };
         }
@@ -79,7 +100,7 @@ function createWebMetaSupabaseMock(opts: {
           if (opts.posConsumptionError) {
             return { data: null, count: null, error: opts.posConsumptionError };
           }
-          const rows = opts.posConsumptions ?? [];
+          const rows = applyFilters((opts.posConsumptions ?? []) as Record<string, unknown>[]);
           const slice = from !== undefined && to !== undefined ? rows.slice(from, to + 1) : rows;
           return { data: slice, count: rows.length, error: null };
         }
@@ -94,8 +115,14 @@ function createWebMetaSupabaseMock(opts: {
           selectedCols = cols;
           return builder;
         },
-        eq: () => builder,
-        in: () => builder,
+        eq: (col: string, val: unknown) => {
+          eqFilters.set(col, val);
+          return builder;
+        },
+        in: (col: string, vals: readonly unknown[]) => {
+          inFilters.set(col, vals);
+          return builder;
+        },
         not: () => builder,
         order: () => builder,
         limit: (n: number) => {
@@ -216,7 +243,7 @@ describe("getStoreWebMeta (pengayaan catatan OUT Kasir VHP dengan nama menu terj
     cacheCapture.client = mock.client;
     const meta = await getStoreWebMeta("11111111-1111-4111-8111-111111111111", "bar");
 
-    expect(cacheCapture.lastKeyParts).toEqual(["sheets-store-web-meta-v2", "bar"]);
+    expect(cacheCapture.lastKeyParts).toEqual(["sheets-store-web-meta-v3", "bar"]);
     expect(meta.movementNotes["mov-vhp-1"]?.note).toBe(
       "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)",
     );
@@ -325,5 +352,111 @@ describe("getStoreWebMeta (pengayaan catatan OUT Kasir VHP dengan nama menu terj
     await expect(
       getStoreWebMeta("11111111-1111-4111-8111-111111111111", "bistro"),
     ).rejects.toThrow(/permission denied/i);
+  });
+
+  it("tetap memperkaya out_vhp pada bulan arsip/baca-saja (input_mode='sheet') dan mendukung pencocokan cadangan unik (tanggal+kode+outlet) saat posted_movement_id & hash tidak cocok tanpa mencocokkan baris ambigu", async () => {
+    const mock = createWebMetaSupabaseMock({
+      months: [
+        { period_month: "2026-11-01", input_mode: "sheet", updated_at: "2026-11-30T16:00:00Z" },
+        { period_month: "2026-12-01", input_mode: "web", updated_at: "2026-12-22T03:00:00Z" },
+      ],
+      movements: [
+        {
+          id: "mov-sheet-archive-vhp",
+          period_month: "2026-11-01",
+          movement_date: "2026-11-28",
+          item_code: "2200001",
+          location: "POS d'Bar Karaoke & DBC",
+          note: "OUT otomatis resep POS (d'Bar Karaoke & DBC, 1 menu)",
+          movement_kind: "out_vhp",
+          vhp_source_hash: "hash-nov-water",
+        },
+        {
+          id: "mov-sheet-archive-legacy",
+          period_month: "2026-11-01",
+          movement_date: "2026-11-28",
+          item_code: "2200001",
+          location: "Bar",
+          note: "Catatan arsip sheet",
+          movement_kind: "legacy",
+        },
+        {
+          id: "mov-unlinked-unique",
+          period_month: "2026-12-01",
+          movement_date: "2026-12-19",
+          item_code: "2201112",
+          location: "POS d'Bar Karaoke & DBC",
+          note: "OUT otomatis resep POS (d'Bar Karaoke & DBC, 1 menu)",
+          movement_kind: "out_vhp",
+          vhp_source_hash: null,
+        },
+        {
+          id: "mov-unlinked-ambiguous",
+          period_month: "2026-12-01",
+          movement_date: "2026-12-19",
+          item_code: "1107003",
+          location: "POS Outlet Kembar",
+          note: "OUT otomatis resep POS (Outlet Kembar, 1 menu)",
+          movement_kind: "out_vhp",
+          vhp_source_hash: null,
+        },
+      ],
+      posConsumptions: [
+        {
+          posted_movement_id: "mov-sheet-archive-vhp",
+          source_hash: "hash-nov-water",
+          period_month: "2026-11-01",
+          sale_date: "2026-11-28",
+          item_code: "2200001",
+          outlet_name: "d'Bar Karaoke & DBC",
+          menu_breakdown: [{ itemName: "Mineral Water 330ml", qtySold: 4, qtyConsumed: 4, cogs: 5290 }],
+        },
+        {
+          posted_movement_id: null,
+          source_hash: "hash-legacy-different",
+          period_month: "2026-12-01",
+          sale_date: "2026-12-19",
+          item_code: "2201112",
+          outlet_name: "d'Bar Karaoke & DBC",
+          menu_breakdown: [{ itemName: "Bacardi Cola", qtySold: 1, qtyConsumed: 0.02, cogs: 7500 }],
+        },
+        {
+          posted_movement_id: null,
+          source_hash: "hash-ambig-1",
+          period_month: "2026-12-01",
+          sale_date: "2026-12-19",
+          item_code: "1107003",
+          outlet_name: "Outlet Kembar",
+          menu_breakdown: [{ itemName: "Menu A", qtySold: 1, qtyConsumed: 1, cogs: 100 }],
+        },
+        {
+          posted_movement_id: null,
+          source_hash: "hash-ambig-2",
+          period_month: "2026-12-01",
+          sale_date: "2026-12-19",
+          item_code: "1107003",
+          outlet_name: "Outlet Kembar",
+          menu_breakdown: [{ itemName: "Menu B", qtySold: 1, qtyConsumed: 1, cogs: 100 }],
+        },
+      ],
+    });
+    cacheCapture.client = mock.client;
+
+    const meta = await getStoreWebMeta("11111111-1111-4111-8111-111111111111", "bar");
+    // Bulan arsip 'sheet': out_vhp tetap diperkaya, sedangkan baris legacy non-out_vhp tidak dipindai berlebih
+    expect(meta.movementNotes["mov-sheet-archive-vhp"]?.note).toBe(
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)",
+    );
+    expect(meta.movementNotes["mov-sheet-archive-legacy"]).toBeUndefined();
+
+    // Baris tanpa posted_movement_id & tanpa vhp_source_hash tetap cocok bila (tanggal, item_code, outlet) unik
+    expect(meta.movementNotes["mov-unlinked-unique"]?.note).toBe(
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Bacardi Cola)",
+    );
+
+    // Baris ambigu (2 konsumsi berbagi tanggal+kode+nama outlet identik) tidak boleh salah tempel -> pertahankan note lama
+    expect(meta.movementNotes["mov-unlinked-ambiguous"]?.note).toBe(
+      "OUT otomatis resep POS (Outlet Kembar, 1 menu)",
+    );
   });
 });

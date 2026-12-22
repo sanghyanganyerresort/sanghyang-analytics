@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addDaysIso,
   buildHkMonthlyCsv,
+  buildItemAutoNoteEntriesForDate,
   buildItemAutoNotesForDate,
   buildStoreMutationTimeline,
   cleanTransferNote,
@@ -1512,5 +1513,47 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
     });
     expect(timeline.rows).toHaveLength(1);
     expect(timeline.rows[0].note).toBe(posNote);
+  });
+
+  it("buildItemAutoNoteEntriesForDate mengikat tooltip full_note per baris outlet tanpa membocorkannya ke outlet lain pada barang yang sama", () => {
+    const bistroShort = "OUT otomatis resep POS (d'Bistro, dari menu Menu A, +10 menu lain)";
+    const bistroFull = "OUT otomatis resep POS (d'Bistro, dari menu Menu A, Menu B, Menu C)";
+    const rsShort = "OUT otomatis resep POS (Room Service, dari menu Teh Manis)";
+
+    const entries = buildItemAutoNoteEntriesForDate(
+      [
+        {
+          item_code: "1107003",
+          movement_date: "2026-12-06",
+          movement_kind: "out_vhp",
+          qty_out: 0.3,
+          location: "POS d'Bistro",
+          note: bistroShort,
+          full_note: bistroFull,
+          created_at: "2026-12-06T14:00:00.000Z",
+        },
+        {
+          item_code: "1107003",
+          movement_date: "2026-12-06",
+          movement_kind: "out_vhp",
+          qty_out: 0.05,
+          location: "POS Room Service",
+          note: rsShort,
+          full_note: null,
+          created_at: "2026-12-06T14:05:00.000Z",
+        },
+      ],
+      "2026-12-06",
+    );
+
+    expect(entries["1107003"]).toEqual([
+      {
+        text: `OUT Kasir -0,3 ke POS d'Bistro · ${bistroShort}`,
+        title: bistroFull,
+      },
+      {
+        text: `OUT Kasir -0,05 ke POS Room Service · ${rsShort}`,
+      },
+    ]);
   });
 });

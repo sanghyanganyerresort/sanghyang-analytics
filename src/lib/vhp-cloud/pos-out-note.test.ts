@@ -136,4 +136,31 @@ describe("pos-out-note (format catatan OUT otomatis resep POS dengan nama menu t
     expect(note2.endsWith(")")).toBe(true);
     expect(note2).toContain("dari menu");
   });
+
+  it("selalu mematuhi batas <= maxLength bahkan pada batas ketat (48..60) dengan banyak menu dan outlet panjang", () => {
+    const menus = [
+      { itemName: "Mineral Water 330ml", qtySold: 5, qtyConsumed: 5, cogs: 10000 },
+      { itemName: "Bacardi Cola", qtySold: 3, qtyConsumed: 3, cogs: 8000 },
+      { itemName: "Ice Tea", qtySold: 1, qtyConsumed: 1, cogs: 2000 },
+    ];
+    for (const limit of [48, 50, 55, 60]) {
+      const note = formatVhpPosOutNote({
+        outletName: "d'Bar Karaoke & DBC",
+        menuBreakdown: menus,
+        maxLength: limit,
+      });
+      expect(note.length).toBeLessThanOrEqual(limit);
+      expect(note.includes("dari menu")).toBe(true);
+      expect(note.endsWith(")")).toBe(true);
+    }
+  });
+
+  it("mengeluarkan menu yang seluruh pemakaiannya dibatalkan (net qtyConsumed <= 0 lintas entri bernama sama)", () => {
+    const names = extractPosOutMenuNames([
+      { itemName: "Mineral Water 330ml", qtySold: 10, qtyConsumed: 10, cogs: 13226 },
+      { itemName: "mineral water 330ml", qtySold: -10, qtyConsumed: -10, cogs: -13226 },
+      { itemName: "Bacardi Cola", qtySold: 1, qtyConsumed: 0.02, cogs: 5000 },
+    ]);
+    expect(names).toEqual(["Bacardi Cola"]);
+  });
 });

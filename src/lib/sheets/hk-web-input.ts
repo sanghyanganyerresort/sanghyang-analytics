@@ -1456,10 +1456,17 @@ export interface AutoNoteMovementInput {
   qty_out?: number | null;
   location?: string | null;
   note?: string | null;
+  /** Catatan penuh (mis. daftar menu VHP tak terpotong) untuk tooltip per baris agar tidak bocor antar outlet. */
+  full_note?: string | null;
   counterparty_store?: WebStockStore | null;
   created_at?: string | null;
   actor_name?: string | null;
   reconciled_by_movement_id?: string | null;
+}
+
+export interface AutoNoteEntry {
+  text: string;
+  title?: string;
 }
 
 /** Merapikan username penginput stok menjadi label singkat terbaca manusia; mengembalikan null untuk akun sistem/VHP. */
@@ -1508,14 +1515,14 @@ function fmtNoteQty(n: number): string {
 }
 
 /**
- * Mengisi kolom Catatan otomatis dari log pergerakan berjalan pada tanggal terpilih (OUT, Outgoing, Ingoing, IN, WIP).
- * Menampilkan nama penginput manusia (bila bukan transaksi otomatis VHP) dan jam kejadian (HH.mm WIB) saat keterangan kosong.
+ * Mengisi entri Catatan otomatis beserta tooltip per baris (bila daftar menu penuh > 300 karakter terpotong)
+ * dari log pergerakan berjalan pada tanggal terpilih (OUT, Outgoing, Ingoing, IN, WIP).
  */
-export function buildItemAutoNotesForDate(
+export function buildItemAutoNoteEntriesForDate(
   movements: readonly AutoNoteMovementInput[],
   movementDate: string,
-): Record<string, string[]> {
-  const byCode: Record<string, Array<{ sortKey: string; text: string }>> = {};
+): Record<string, AutoNoteEntry[]> {
+  const byCode: Record<string, Array<{ sortKey: string; entry: AutoNoteEntry }>> = {};
   for (const m of movements) {
     if (m.movement_date !== movementDate) continue;
     if (m.reconciled_by_movement_id) continue;
@@ -1523,6 +1530,7 @@ export function buildItemAutoNotesForDate(
     const qtyIn = Number(m.qty_in ?? 0);
     const qtyOut = Number(m.qty_out ?? 0);
     const cleanNote = m.note?.trim() ?? "";
+    const cleanFullNote = m.full_note?.trim() ?? "";
     const cleanLoc = m.location?.trim() ?? "";
     const timeSuffix = m.created_at ? formatTimeWIB(m.created_at) : "";
     const actor = kind === "in_vhp" || kind === "out_vhp" ? null : formatStockActorLabel(m.actor_name);
@@ -1560,14 +1568,32 @@ export function buildItemAutoNotesForDate(
       if (timeSuffix) parts.push(timeSuffix);
     }
     const text = parts.join(" · ");
+    const entry: AutoNoteEntry =
+      cleanFullNote && cleanFullNote !== cleanNote ? { text, title: cleanFullNote } : { text };
     const list = byCode[m.item_code] ?? [];
-    list.push({ sortKey: m.created_at ?? "", text });
+    list.push({ sortKey: m.created_at ?? "", entry });
     byCode[m.item_code] = list;
   }
 
-  const out: Record<string, string[]> = {};
+  const out: Record<string, AutoNoteEntry[]> = {};
   for (const [code, entries] of Object.entries(byCode)) {
     entries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+    out[code] = entries.map((e) => e.entry);
+  }
+  return out;
+}
+
+/**
+ * Mengisi kolom Catatan otomatis dari log pergerakan berjalan pada tanggal terpilih (OUT, Outgoing, Ingoing, IN, WIP).
+ * Menampilkan nama penginput manusia (bila bukan transaksi otomatis VHP) dan jam kejadian (HH.mm WIB) saat keterangan kosong.
+ */
+export function buildItemAutoNotesForDate(
+  movements: readonly AutoNoteMovementInput[],
+  movementDate: string,
+): Record<string, string[]> {
+  const entriesByCode = buildItemAutoNoteEntriesForDate(movements, movementDate);
+  const out: Record<string, string[]> = {};
+  for (const [code, entries] of Object.entries(entriesByCode)) {
     out[code] = entries.map((e) => e.text);
   }
   return out;

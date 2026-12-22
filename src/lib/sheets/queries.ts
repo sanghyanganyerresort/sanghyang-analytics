@@ -269,7 +269,7 @@ function isMissing0112Schema(err: { code?: string | null; message?: string | nul
     err.code === "PGRST204" ||
     err.code === "42P01" ||
     err.code === "PGRST205" ||
-    (/item_section|wip_recipe_no|vhp_transfer_staging|total_transfer_in|total_transfer_out|movement_kind|transfer_id|counterparty_store|vhp_doc_no|vhp_delivery_note|vhp_supplier|reconciled_by_movement_id|sheet_stock_transfers/i.test(
+    (/item_section|wip_recipe_no|vhp_transfer_staging|total_transfer_in|total_transfer_out|movement_kind|transfer_id|counterparty_store|vhp_doc_no|vhp_delivery_note|vhp_supplier|vhp_source_hash|reconciled_by_movement_id|sheet_stock_transfers/i.test(
       err.message ?? "",
     ) &&
       /does not exist|could not find|schema cache/i.test(err.message ?? ""))
@@ -549,7 +549,7 @@ function isMissingPosConsumptionTable(err: { code?: string | null; message?: str
 export const getStoreWebMeta = cache(async (propertyId: string, store: StockStore = "hk"): Promise<StoreWebMeta> =>
   withPropertySupabaseCache({
     propertyId,
-    keyParts: ["sheets-store-web-meta-v2", store],
+    keyParts: ["sheets-store-web-meta-v3", store],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
     query: async (supabase) => {
@@ -579,11 +579,13 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
       const monthModes: Record<string, "sheet" | "web"> = {};
       const monthUpdatedAt: Record<string, string | null> = {};
       const webMonthList: string[] = [];
+      const sheetMonthList: string[] = [];
       for (const m of (monthsRes.data ?? []) as Array<{ period_month: string; input_mode?: string; updated_at?: string | null }>) {
         const mode = m.input_mode === "web" ? "web" : "sheet";
         monthModes[m.period_month] = mode;
         monthUpdatedAt[m.period_month] = m.updated_at ?? null;
         if (mode === "web") webMonthList.push(m.period_month);
+        else sheetMonthList.push(m.period_month);
       }
 
       // Ambil versi OCC & kunci opname/harga dengan paginasi penuh (tanpa terpotong batas 1000 baris PostgREST).
@@ -672,20 +674,27 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         }
       }
 
-      // Ambil catatan transaksi + penginput hanya untuk bulan web (berpaginasi penuh) agar tidak terpotong 1000 baris.
+      // Ambil catatan transaksi + penginput untuk bulan web (berpaginasi penuh) dan khusus baris `out_vhp`
+      // pada bulan arsip/baca-saja (`sheet`) via indeks `(property_id, store, period_month, movement_kind)`
+      // agar catatan `dari menu ...` tidak pernah hilang bila bulan diarsipkan.
       type WebMoveNoteRow = {
         id: string;
         period_month?: string | null;
+        movement_date?: string | null;
+        item_code?: string | null;
+        location?: string | null;
         note?: string | null;
         created_at?: string | null;
         created_by?: string | null;
         movement_kind?: string | null;
         vhp_source_hash?: string | null;
       };
+      const moveFullCols =
+        "id, period_month, movement_date, item_code, location, note, created_at, created_by, movement_kind, vhp_source_hash";
+      const moveLegacyCols = "id, note, created_at, created_by";
       let moveRows: WebMoveNoteRow[] = [];
+      let missing0112Moves = false;
       if (webMonthList.length > 0) {
-        const moveFullCols = "id, period_month, note, created_at, created_by, movement_kind, vhp_source_hash";
-        const moveLegacyCols = "id, note, created_at, created_by";
         const firstMoves = await supabase
           .from("sheet_hk_movements")
           .select(moveFullCols, { count: "exact" })
@@ -697,6 +706,7 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
 
         if (firstMoves.error) {
           if (isMissing0112Schema(firstMoves.error)) {
+            missing0112Moves = true;
             moveRows = await fetchPaged<WebMoveNoteRow>("Catatan pergerakan web stok", (from, to) =>
               supabase
                 .from("sheet_hk_movements")
@@ -734,16 +744,79 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         }
       }
 
+      if (sheetMonthList.length > 0 && !missing0112Moves) {
+        const firstArchiveVhp = await supabase
+          .from("sheet_hk_movements")
+          .select(moveFullCols, { count: "exact" })
+          .eq("property_id", propertyId)
+          .eq("store", store)
+          .eq("movement_kind", "out_vhp")
+          .in("period_month", sheetMonthList)
+          .order("id", { ascending: true })
+          .range(0, PAGE - 1);
+
+        if (firstArchiveVhp.error) {
+          if (!isMissing0112Schema(firstArchiveVhp.error)) {
+            fail("Catatan OUT Kasir arsip stok", firstArchiveVhp.error.message);
+          }
+        } else {
+          const archiveRows = [...((firstArchiveVhp.data ?? []) as unknown as WebMoveNoteRow[])];
+          const totalArchive = firstArchiveVhp.count ?? archiveRows.length;
+          if (archiveRows.length >= PAGE && totalArchive > PAGE) {
+            const restArchive = await Promise.all(
+              Array.from({ length: Math.ceil(totalArchive / PAGE) - 1 }, (_, i) =>
+                supabase
+                  .from("sheet_hk_movements")
+                  .select(moveFullCols)
+                  .eq("property_id", propertyId)
+                  .eq("store", store)
+                  .eq("movement_kind", "out_vhp")
+                  .in("period_month", sheetMonthList)
+                  .order("id", { ascending: true })
+                  .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+              ),
+            );
+            for (const r of restArchive) {
+              if (r.error) fail("Catatan OUT Kasir arsip stok", r.error.message);
+              archiveRows.push(...((r.data ?? []) as unknown as WebMoveNoteRow[]));
+            }
+          }
+          if (archiveRows.length > 0) {
+            const seenIds = new Set(moveRows.map((m) => m.id));
+            for (const row of archiveRows) {
+              if (!seenIds.has(row.id)) {
+                seenIds.add(row.id);
+                moveRows.push(row);
+              }
+            }
+          }
+        }
+      }
+
       // Perkaya catatan `out_vhp` dengan nama menu terjual dari `vhp_pos_daily_consumption` (baca-saja)
       // agar baris lama sebelum sinkron berikutnya serta bulan baca-saja langsung menampilkan `dari menu ...`.
       type PosConsNoteRow = {
         posted_movement_id?: string | null;
         source_hash?: string | null;
+        sale_date?: string | null;
+        item_code?: string | null;
         outlet_name: string;
         menu_breakdown: unknown;
       };
       const posByMovementId = new Map<string, PosConsNoteRow>();
       const posBySourceHash = new Map<string, PosConsNoteRow>();
+      const posByDateItemOutlet = new Map<string, PosConsNoteRow | null>();
+      const buildDateItemOutletKey = (
+        dateRaw: string | null | undefined,
+        codeRaw: string | null | undefined,
+        outletRaw: string | null | undefined,
+      ): string | null => {
+        const d = dateRaw?.trim().slice(0, 10) ?? "";
+        const c = normalizeVhpArticleCode(codeRaw ?? "");
+        const o = (outletRaw ?? "").trim().replace(/^POS\s+/i, "").replace(/\s+/g, " ").toLowerCase();
+        if (!d || !c || !o) return null;
+        return `${d}|${c}|${o}`;
+      };
       const vhpOutMonths = [
         ...new Set(
           moveRows
@@ -754,9 +827,10 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
       ];
       if (vhpOutMonths.length > 0 || moveRows.some((mv) => mv.movement_kind === "out_vhp")) {
         const targetMonths = vhpOutMonths.length > 0 ? vhpOutMonths : webMonthList;
+        const consCols = "posted_movement_id, source_hash, sale_date, item_code, outlet_name, menu_breakdown";
         const firstCons = await supabase
           .from("vhp_pos_daily_consumption")
-          .select("posted_movement_id, source_hash, outlet_name, menu_breakdown", { count: "exact" })
+          .select(consCols, { count: "exact" })
           .eq("property_id", propertyId)
           .eq("target_store", store)
           .in("period_month", targetMonths)
@@ -775,7 +849,7 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
               Array.from({ length: Math.ceil(totalCons / PAGE) - 1 }, (_, i) =>
                 supabase
                   .from("vhp_pos_daily_consumption")
-                  .select("posted_movement_id, source_hash, outlet_name, menu_breakdown")
+                  .select(consCols)
                   .eq("property_id", propertyId)
                   .eq("target_store", store)
                   .in("period_month", targetMonths)
@@ -791,6 +865,10 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
           for (const c of consRows) {
             if (c.posted_movement_id) posByMovementId.set(c.posted_movement_id, c);
             if (c.source_hash) posBySourceHash.set(c.source_hash, c);
+            const fallbackKey = buildDateItemOutletKey(c.sale_date, c.item_code, c.outlet_name);
+            if (fallbackKey) {
+              posByDateItemOutlet.set(fallbackKey, posByDateItemOutlet.has(fallbackKey) ? null : c);
+            }
           }
         }
       }
@@ -841,9 +919,12 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         let resolvedNote = mv.note ?? null;
         let fullPosNote: string | undefined;
         if (mv.movement_kind === "out_vhp") {
+          const fallbackKey = buildDateItemOutletKey(mv.movement_date, mv.item_code, mv.location);
+          const fallbackMatch = fallbackKey ? (posByDateItemOutlet.get(fallbackKey) ?? undefined) : undefined;
           const cons =
             posByMovementId.get(mv.id) ??
-            (mv.vhp_source_hash ? posBySourceHash.get(mv.vhp_source_hash) : undefined);
+            (mv.vhp_source_hash ? posBySourceHash.get(mv.vhp_source_hash) : undefined) ??
+            fallbackMatch;
           if (cons && extractPosOutMenuNames(cons.menu_breakdown).length > 0) {
             resolvedNote = formatVhpPosOutNote({
               outletName: cons.outlet_name,

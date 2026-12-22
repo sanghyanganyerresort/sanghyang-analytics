@@ -3426,19 +3426,90 @@ test("OUT otomatis resep POS DB: menyimpan nama menu terjual 'dari menu ...' ke 
       "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml Cold)",
     );
 
-    // 4. Verifikasi paritas akses _can_access_data_sheet_store (digunakan RLS sheet_hk_movements & vhp_pos_daily_consumption)
-    const rlsChecks = await db.$queryRaw<{ username: string; allowed_bar: boolean }[]>`
-      SELECT u.username, public._can_access_data_sheet_store(u.username, 'bar') AS allowed_bar
-      FROM unnest(ARRAY['farras', 'awi', 'gm', 'supomo', 'gita', 'fadil', 'direksi']) AS u(username)
-    `;
-    const byUser = new Map(rlsChecks.map((r) => [r.username, r.allowed_bar]));
-    assert.equal(byUser.get("farras"), true);
-    assert.equal(byUser.get("awi"), true);
-    assert.equal(byUser.get("gm"), true);
-    assert.equal(byUser.get("supomo"), true);
-    assert.equal(byUser.get("gita"), false);
-    assert.equal(byUser.get("fadil"), false);
-    assert.equal(byUser.get("direksi"), false);
+    // 4. Verifikasi paritas RLS nyata (SET LOCAL ROLE authenticated + anon) pada sheet_hk_movements
+    // dan vhp_pos_daily_consumption lintas seluruh tingkat akses, termasuk akun baru tak terdaftar.
+    const futureUserEmail = `staf_baru_${Date.now()}@sanghyang-analytics.local`;
+    const rlsScenarios: Array<{ label: string; email: string; expectedCount: number }> = [
+      { label: "developer (farras)", email: "farras@sanghyang-analytics.local", expectedCount: 2 },
+      { label: "all_in (awi)", email: "awi@sanghyang-analytics.local", expectedCount: 2 },
+      { label: "read_only (gm)", email: "gm@sanghyang-analytics.local", expectedCount: 2 },
+      { label: "department bar (supomo)", email: "supomo@sanghyang-analytics.local", expectedCount: 2 },
+      { label: "akun baru masa depan (unlisted -> default semua gudang)", email: futureUserEmail, expectedCount: 2 },
+      { label: "department kitchen (gita -> bukan bar)", email: "gita@sanghyang-analytics.local", expectedCount: 0 },
+      { label: "marketing (fadil -> tanpa data-sheets)", email: "fadil@sanghyang-analytics.local", expectedCount: 0 },
+      { label: "dashboardOnly (direksi -> tanpa data-sheets)", email: "direksi@sanghyang-analytics.local", expectedCount: 0 },
+    ];
+
+    const ROLLBACK_SENTINEL = "__TEST_RLS_ROLLBACK_ONLY__";
+    try {
+      await db.$transaction(async (tx) => {
+        for (const sc of rlsScenarios) {
+          // Gunakan baris user sementara terisolasi ke propertyId uji (tidak pernah di-commit).
+          const existing = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id::text AS id FROM auth.users WHERE lower(email) = lower(${sc.email}) LIMIT 1
+          `;
+          let uid: string;
+          if (existing[0]?.id) {
+            uid = existing[0].id;
+          } else {
+            const ins = await tx.$queryRaw<{ id: string }[]>`
+              INSERT INTO auth.users (id, email)
+              VALUES (gen_random_uuid(), ${sc.email})
+              RETURNING id::text AS id
+            `;
+            uid = ins[0].id;
+          }
+          await tx.$executeRaw`
+            INSERT INTO public.profiles (id, property_id, role)
+            VALUES (${uid}::uuid, ${propertyId}::uuid, 'staff')
+            ON CONFLICT (id) DO UPDATE SET property_id = EXCLUDED.property_id
+          `;
+
+          await tx.$executeRaw`SET LOCAL ROLE authenticated`;
+          await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${uid}, true)`;
+          const movCnt = await tx.$queryRaw<{ c: number }[]>`
+            SELECT count(*)::int AS c
+            FROM public.sheet_hk_movements
+            WHERE property_id = ${propertyId}::uuid
+              AND store = 'bar'
+              AND movement_kind = 'out_vhp'
+          `;
+          const consCnt = await tx.$queryRaw<{ c: number }[]>`
+            SELECT count(*)::int AS c
+            FROM public.vhp_pos_daily_consumption
+            WHERE property_id = ${propertyId}::uuid
+              AND target_store = 'bar'
+          `;
+          await tx.$executeRaw`RESET ROLE`;
+
+          assert.equal(
+            movCnt[0]?.c,
+            sc.expectedCount,
+            `RLS sheet_hk_movements gagal untuk ${sc.label}`,
+          );
+          assert.equal(
+            consCnt[0]?.c,
+            sc.expectedCount,
+            `RLS vhp_pos_daily_consumption gagal untuk ${sc.label} (harus paritas dengan sheet_hk_movements)`,
+          );
+        }
+        throw new Error(ROLLBACK_SENTINEL);
+      });
+    } catch (err) {
+      if (!(err instanceof Error) || err.message !== ROLLBACK_SENTINEL) {
+        throw err;
+      }
+    }
+
+    // Peran anon wajib ditolak membaca vhp_pos_daily_consumption (REVOKE ALL).
+    await assert.rejects(
+      async () =>
+        db.$transaction(async (tx) => {
+          await tx.$executeRaw`SET LOCAL ROLE anon`;
+          await tx.$queryRaw`SELECT count(*)::int AS c FROM public.vhp_pos_daily_consumption`;
+        }),
+      /permission denied|42501/i,
+    );
   } finally {
     await db.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(

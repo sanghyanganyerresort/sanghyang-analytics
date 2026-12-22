@@ -66,7 +66,7 @@ import { ExcelColumnFilterButton } from "./excel-column-filter";
 import { formatDateID } from "@/lib/format-date";
 import { validateChangeNote, type SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
-  buildItemAutoNotesForDate,
+  buildItemAutoNoteEntriesForDate,
   cleanTransferNote,
   computeItemPreviewStock,
   computeStockPeriodWindow,
@@ -760,6 +760,7 @@ export function HkDailyInput({
       const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
       const isVhpTransfer = linkedTr?.source === "vhp_sync";
       const noteText = linkedTr ? cleanTransferNote(linkedTr.doc_no, linkedTr.note) : (meta?.note ?? null);
+      const fullNoteText = linkedTr ? null : (meta?.pos_full_note ?? null);
       const actorRaw = isVhpTransfer
         ? null
         : (linkedTr?.created_by_username ?? meta?.actor_username ?? null);
@@ -771,6 +772,7 @@ export function HkDailyInput({
         qty_out: m.qty_out,
         location: m.location,
         note: noteText || null,
+        full_note: fullNoteText || null,
         counterparty_store:
           m.counterparty_store && isWebStockStore(m.counterparty_store) ? m.counterparty_store : null,
         created_at: linkedTr?.created_at ?? meta?.created_at ?? null,
@@ -806,21 +808,8 @@ export function HkDailyInput({
         });
       }
     }
-    return buildItemAutoNotesForDate(list, movementDate);
+    return buildItemAutoNoteEntriesForDate(list, movementDate);
   }, [movements, transfers, store, movementDate, webMeta.movementNotes]);
-
-  const autoNoteTitlesByCode = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const m of movements) {
-      if (m.movement_date !== movementDate || m.movement_kind !== "out_vhp" || m.reconciled_by_movement_id || !m.id) {
-        continue;
-      }
-      const fullNote = webMeta.movementNotes[m.id]?.pos_full_note?.trim();
-      if (!fullNote) continue;
-      map[m.item_code] = map[m.item_code] ? `${map[m.item_code]}\n${fullNote}` : fullNote;
-    }
-    return map;
-  }, [movements, movementDate, webMeta.movementNotes]);
 
   const dayInTransferByCode = useMemo(() => {
     const map = new Map<string, number>();
@@ -2880,7 +2869,7 @@ export function HkDailyInput({
                                 <span className="block text-xs font-bold text-rose-700">Minus</span>
                               ) : null}
                             </td>
-                            <td className="px-2 py-1.5 align-middle">
+                            <td className="max-w-[360px] px-2 py-1.5 align-middle">
                               {(autoNotesByCode[item.item_code]?.length ?? 0) > 0 && (
                                 <ul
                                   data-auto-notes={item.item_code}
@@ -2889,10 +2878,10 @@ export function HkDailyInput({
                                   {autoNotesByCode[item.item_code]!.map((entry, nIdx) => (
                                     <li
                                       key={`${item.item_code}-an-${nIdx}`}
-                                      title={entry.startsWith("OUT Kasir ") ? autoNoteTitlesByCode[item.item_code] : undefined}
-                                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium"
+                                      title={entry.title}
+                                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium [overflow-wrap:anywhere]"
                                     >
-                                      {entry}
+                                      {entry.text}
                                     </li>
                                   ))}
                                 </ul>
@@ -3100,13 +3089,17 @@ export function HkDailyInput({
                           </div>
 
                           {(autoNotesByCode[item.item_code]?.length ?? 0) > 0 && (
-                            <ul className="mt-2.5 space-y-1 text-xs text-slate-700">
+                            <ul
+                              data-auto-notes-mobile={item.item_code}
+                              className="mt-2.5 space-y-1 text-xs text-slate-700"
+                            >
                               {autoNotesByCode[item.item_code]!.map((entry, nIdx) => (
                                 <li
                                   key={`${item.item_code}-mob-an-${nIdx}`}
-                                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium"
+                                  title={entry.title}
+                                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium [overflow-wrap:anywhere]"
                                 >
-                                  {entry}
+                                  {entry.text}
                                 </li>
                               ))}
                             </ul>
@@ -3820,7 +3813,7 @@ export function HkDailyInput({
                                     <p className="font-bold text-slate-900">{m.location || "Kasir VHP"}</p>
                                     <p className="text-xs text-slate-600">{formatDateID(m.movement_date)}</p>
                                     {noteText && (
-                                      <p className="mt-0.5 text-xs text-slate-700">{noteText}</p>
+                                      <p className="mt-0.5 text-xs text-slate-700 [overflow-wrap:anywhere]">{noteText}</p>
                                     )}
                                   </div>
                                   <span className="shrink-0 font-bold tabular-nums text-rose-800">
@@ -4428,7 +4421,7 @@ export function HkDailyInput({
                   {filteredHistory.map((m, idx) => {
                     const item = itemByCode.get(m.item_code);
                     const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
-                    const note = meta?.note ?? null;
+                    const note = meta?.pos_full_note?.trim() || meta?.note?.trim() || null;
                     const linkedTr = m.transfer_id ? transfers.find((t) => t.id === m.transfer_id) : undefined;
                     const rowKey = m.id ?? `${m.movement_date}-${m.item_code}-${idx}`;
                     const isTransferMov = m.movement_kind === "transfer_in" || m.movement_kind === "transfer_out";
@@ -4495,7 +4488,7 @@ export function HkDailyInput({
                               {actorName ? (
                                 <span className="ml-2 font-medium text-slate-600">· oleh {actorName}</span>
                               ) : null}
-                              {note ? <span className="ml-2 text-slate-500">· {note}</span> : null}
+                              {note ? <span className="ml-2 text-slate-500 [overflow-wrap:anywhere]">· {note}</span> : null}
                             </p>
                           </div>
                           {canDirectlyEdit ? (

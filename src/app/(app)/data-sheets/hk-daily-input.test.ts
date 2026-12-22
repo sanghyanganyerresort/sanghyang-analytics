@@ -2817,4 +2817,120 @@ describe("HkDailyInput", () => {
       expect(textOf(kasirRow)).toContain("Menu Tambahan Lengkap");
     }
   });
+
+  it("memisahkan tooltip pos_full_note per baris outlet (tidak bocor ke outlet lain pada barang sama), memberi wrapping aman desktop/ponsel, dan menampilkan daftar menu penuh di Modal Riwayat Transaksi", () => {
+    const bistroShort = "OUT otomatis resep POS (d'Bistro, dari menu Menu A, Menu B, +10 menu lain)";
+    const bistroFull =
+      "OUT otomatis resep POS (d'Bistro, dari menu Menu A, Menu B, Menu Rahasia Di Ujung Daftar)";
+    const roomServiceNote = "OUT otomatis resep POS (Room Service, dari menu Teh Manis, Kopi Hitam)";
+
+    const renderMultiOutlet = () => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "kitchen",
+        storeShort: "Main Kitchen",
+        tab: "kitchen",
+        items: [
+          {
+            period_month: "2026-12-01",
+            row_no: 1,
+            item_code: "1107003",
+            item_name: "Gula Pasir",
+            unit: "Kg",
+            stock_awal: 10,
+            total_in: 0,
+            total_out: 0.35,
+            stock_akhir: 9.65,
+            average_price: 18000,
+            stock_value: 173700,
+          },
+        ],
+        movements: [
+          {
+            id: "vhp-kit-bistro",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-06",
+            item_code: "1107003",
+            day: 6,
+            qty_in: null,
+            qty_out: 0.3,
+            location: "POS d'Bistro",
+            movement_kind: "out_vhp",
+          },
+          {
+            id: "vhp-kit-rs",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-06",
+            item_code: "1107003",
+            day: 6,
+            qty_in: null,
+            qty_out: 0.05,
+            location: "POS Room Service",
+            movement_kind: "out_vhp",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {
+            "vhp-kit-bistro": {
+              note: bistroShort,
+              created_at: "2026-12-06T14:00:00Z",
+              pos_full_note: bistroFull,
+            },
+            "vhp-kit-rs": {
+              note: roomServiceNote,
+              created_at: "2026-12-06T14:05:00Z",
+            },
+          },
+        },
+        todayIso: "2026-12-06",
+        canEdit: false,
+        readOnly: false,
+      });
+    };
+
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    const tree = renderMultiOutlet();
+
+    // 1. Desktop auto-notes: <li> d'Bistro mendapat tooltip bistroFull, sedangkan <li> Room Service TIDAK boleh kebagian tooltip d'Bistro
+    const deskUl = findElement(tree, (el) => el.props["data-auto-notes"] === "1107003");
+    expect(deskUl).not.toBeNull();
+    const deskLis = findElements(deskUl, (el) => el.type === "li");
+    expect(deskLis).toHaveLength(2);
+    const bistroDeskLi = deskLis.find((li) => textOf(li).includes("POS d'Bistro"));
+    const rsDeskLi = deskLis.find((li) => textOf(li).includes("POS Room Service"));
+    expect(bistroDeskLi).toBeDefined();
+    expect(rsDeskLi).toBeDefined();
+    expect(bistroDeskLi!.props.title).toBe(bistroFull);
+    expect(rsDeskLi!.props.title).toBeUndefined();
+    expect(String(bistroDeskLi!.props.className ?? "")).toContain("[overflow-wrap:anywhere]");
+
+    // 2. Mobile auto-notes: paritas tooltip per baris + wrapping aman agar tidak meluap di layar sempit
+    const mobUl = findElement(tree, (el) => el.props["data-auto-notes-mobile"] === "1107003");
+    expect(mobUl).not.toBeNull();
+    const mobLis = findElements(mobUl, (el) => el.type === "li");
+    expect(mobLis).toHaveLength(2);
+    const bistroMobLi = mobLis.find((li) => textOf(li).includes("POS d'Bistro"));
+    const rsMobLi = mobLis.find((li) => textOf(li).includes("POS Room Service"));
+    expect(bistroMobLi!.props.title).toBe(bistroFull);
+    expect(rsMobLi!.props.title).toBeUndefined();
+    expect(String(bistroMobLi!.props.className ?? "")).toContain("[overflow-wrap:anywhere]");
+
+    // 3. Modal Riwayat Transaksi: menampilkan daftar menu penuh (pos_full_note) agar hasil pencarian menu panjang terlihat utuh
+    const openHistBtn = findElement(
+      tree,
+      (el) => el.type === "button" && textOf(el).trim().startsWith("Riwayat ("),
+    );
+    expect(openHistBtn).not.toBeNull();
+    (openHistBtn!.props.onClick as () => void)();
+    const histTree = renderMultiOutlet();
+    expect(textOf(histTree)).toContain("Menu Rahasia Di Ujung Daftar");
+    expect(textOf(histTree)).toContain("Teh Manis, Kopi Hitam");
+  });
 });

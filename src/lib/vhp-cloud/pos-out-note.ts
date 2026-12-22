@@ -68,19 +68,16 @@ export function extractPosOutMenuNames(rawBreakdown: unknown): string[] {
 
   if (parsed.length === 0) return [];
 
-  const hasPositiveQty = parsed.some((p) => p.qtyConsumed !== null && p.qtyConsumed > 0);
-  const effective = hasPositiveQty
-    ? parsed.filter((p) => p.qtyConsumed !== null && p.qtyConsumed > 0)
-    : parsed;
-
   const merged = new Map<
     string,
-    { name: string; qtyConsumed: number; cogs: number; qtySold: number }
+    { name: string; hasKnownQty: boolean; qtyConsumed: number; cogs: number; qtySold: number }
   >();
-  for (const p of effective) {
+  for (const p of parsed) {
+    const hasQty = p.qtyConsumed !== null;
     const q = p.qtyConsumed ?? 0;
     const prev = merged.get(p.key);
     if (prev) {
+      if (hasQty) prev.hasKnownQty = true;
       prev.qtyConsumed += q;
       prev.cogs += p.cogs;
       prev.qtySold += p.qtySold;
@@ -90,6 +87,7 @@ export function extractPosOutMenuNames(rawBreakdown: unknown): string[] {
     } else {
       merged.set(p.key, {
         name: p.name,
+        hasKnownQty: hasQty,
         qtyConsumed: q,
         cogs: p.cogs,
         qtySold: p.qtySold,
@@ -97,7 +95,13 @@ export function extractPosOutMenuNames(rawBreakdown: unknown): string[] {
     }
   }
 
-  return [...merged.values()]
+  const aggregated = [...merged.values()];
+  const hasPositiveNetQty = aggregated.some((m) => m.hasKnownQty && m.qtyConsumed > 1e-12);
+  const effective = hasPositiveNetQty
+    ? aggregated.filter((m) => m.hasKnownQty && m.qtyConsumed > 1e-12)
+    : aggregated;
+
+  return effective
     .sort(
       (a, b) =>
         b.qtyConsumed - a.qtyConsumed ||
@@ -137,17 +141,30 @@ export function formatVhpPosOutNote(params: {
     const tail = `, ${count} menu)`;
     const full = `${head}${rawOutlet}${tail}`;
     if (full.length <= limit) return full;
-    const availOutlet = Math.max(1, limit - head.length - tail.length - 1);
-    return `${head}${rawOutlet.slice(0, availOutlet).trimEnd()}…${tail}`;
+    const availOutlet = limit - head.length - tail.length - 1;
+    if (availOutlet >= 1) {
+      const clipped = rawOutlet.slice(0, availOutlet).trimEnd() || rawOutlet.slice(0, availOutlet);
+      return `${head}${clipped}…${tail}`;
+    }
+    return `${head}${tail}`.slice(0, limit);
   }
 
   const head = "OUT otomatis resep POS (";
   const mid = ", dari menu ";
-  const minMenuReserve = 24;
+  const minFirstReserve = 3;
+  const menuReserve = Number.isFinite(limit)
+    ? Math.min(24, Math.max(minFirstReserve, limit - head.length - mid.length - 4))
+    : 24;
   let outlet = rawOutlet;
-  if (Number.isFinite(limit) && head.length + outlet.length + mid.length + minMenuReserve > limit) {
-    const availOutlet = Math.max(3, limit - head.length - mid.length - minMenuReserve - 1);
-    outlet = `${rawOutlet.slice(0, availOutlet).trimEnd()}…`;
+  if (Number.isFinite(limit) && head.length + outlet.length + mid.length + menuReserve > limit) {
+    const maxOutletChars = Math.max(1, limit - head.length - mid.length - menuReserve);
+    if (maxOutletChars >= 2) {
+      const clipped =
+        rawOutlet.slice(0, maxOutletChars - 1).trimEnd() || rawOutlet.slice(0, maxOutletChars - 1);
+      outlet = `${clipped}…`;
+    } else {
+      outlet = rawOutlet.slice(0, 1);
+    }
   }
 
   const prefix = `${head}${outlet}${mid}`;
@@ -174,7 +191,9 @@ export function formatVhpPosOutNote(params: {
   }
 
   const remaining = menuNames.length - 1;
-  const suffix = remaining > 0 ? `…, +${remaining} menu lain)` : "…)";
+  const fullSuffix = remaining > 0 ? `…, +${remaining} menu lain)` : "…)";
+  const suffix =
+    !Number.isFinite(limit) || prefix.length + 1 + fullSuffix.length <= limit ? fullSuffix : "…)";
   const availFirst = Math.max(1, limit - prefix.length - suffix.length);
   const clippedFirst = menuNames[0].slice(0, availFirst).trimEnd() || menuNames[0].slice(0, availFirst);
   return `${prefix}${clippedFirst}${suffix}`;
