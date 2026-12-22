@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { todayISO } from "@/lib/format-date";
 import { isVhpAutoSyncPeriodOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import { aggregateObsoleteAlertMenus, flattenAggregatedMenuBreakdowns } from "./inventory-audit";
+import { formatVhpPosOutNote } from "./pos-out-note";
 import {
   posArticleKey,
   resolveCostBasisFromParam1024,
@@ -38,6 +39,7 @@ interface BulkOutPostRow {
   contentSnapshot: number;
   qtyConsumed: number;
   unitCostSnapshot: number;
+  menuBreakdown?: unknown;
   menuCount: number;
   sourceHash: string;
 }
@@ -242,7 +244,11 @@ async function bulkPostConsumptionGroupTx(
     const batch = rows.slice(i, i + INSERT_CHUNK);
     const movVals = batch.map((row) => {
       const dayNum = Number(row.saleDate.slice(8, 10));
-      const noteText = `OUT otomatis resep POS (${row.outletName}, ${row.menuCount} menu)`.slice(0, 300);
+      const noteText = formatVhpPosOutNote({
+        outletName: row.outletName,
+        menuBreakdown: row.menuBreakdown,
+        fallbackMenuCount: row.menuCount,
+      });
       return Prisma.sql`(
         ${params.propertyId}::uuid,
         ${params.store},
@@ -1127,6 +1133,7 @@ export async function persistPosAuditAndConsumptionTx(
           contentSnapshot: r.contentSnapshot,
           qtyConsumed: r.qtyConsumed,
           unitCostSnapshot: r.unitCostSnapshot,
+          menuBreakdown: r.menuBreakdown,
           menuCount: r.menuBreakdown.length,
           sourceHash: r.sourceHash,
         })),
@@ -1321,6 +1328,7 @@ export async function reconcilePosOutWithObsoleteAlertsTx(
         contentSnapshot: Number(r.content_snapshot) > 0 ? Number(r.content_snapshot) : 1,
         qtyConsumed: Number(r.qty_consumed) || 0,
         unitCostSnapshot: Number(r.unit_cost_snapshot) || 0,
+        menuBreakdown: r.menu_breakdown,
         menuCount: Array.isArray(r.menu_breakdown) ? r.menu_breakdown.length : 0,
         sourceHash: String(r.source_hash),
       });

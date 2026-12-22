@@ -965,4 +965,35 @@ describe("schema & cache tags: validasi inventory_master, pos_recipes, SHA-256 s
     expect(bfAudit.auditRows[0].qtySold).toBe(10);
     expect(bfAudit.consumptionRows).toHaveLength(0);
   });
+
+  it("computePosAuditAndConsumptionHash berubah saat nama menu di VHP berubah agar catatan sheet_hk_movements otomatis tersinkron", () => {
+    const catalogsA = buildSampleCatalogs();
+    const renamedArticles = new Map(catalogsA.posArticlesByKey);
+    const pizza = renamedArticles.get(posArticleKey(4, 1430))!;
+    renamedArticles.set(posArticleKey(4, 1430), {
+      ...pizza,
+      itemName: "BBQ Chicken Pizza Special",
+    });
+    const catalogsB = buildSampleCatalogs({ posArticlesByKey: renamedArticles });
+
+    const seed = [
+      {
+        saleDate: "2026-12-08",
+        deptNo: 4,
+        outletName: "Sunset Grill",
+        artNo: 1430,
+        itemName: "BBQ Chicken Pizza",
+        qtySold: 2,
+        qtyCancelled: 0,
+        salesAmount: 160_000,
+        isComplimentaryOrZero: false,
+      },
+    ];
+    const builtA = recomputePosAuditAndConsumptionFromStoredAudit(seed, catalogsA);
+    const builtB = recomputePosAuditAndConsumptionFromStoredAudit(seed, catalogsB);
+
+    expect(computePosAuditAndConsumptionHash(builtA, true)).not.toBe(
+      computePosAuditAndConsumptionHash(builtB, true),
+    );
+  });
 });

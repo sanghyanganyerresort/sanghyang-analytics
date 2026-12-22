@@ -1453,4 +1453,64 @@ describe("Aturan 13 Des 2026: kolom IN khusus Main, Barang Setengah Jadi khusus 
     expect(onlyEarly.rows).toHaveLength(1);
     expect(onlyEarly.rows[0].actorLabel).toBe("Fadli");
   });
+
+  it("buildItemAutoNotesForDate dan buildStoreMutationTimeline menampilkan nama menu terjual pada catatan OUT Kasir VHP dan mendukung pencarian nama menu", () => {
+    const posNote = "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)";
+    const autoNotes = buildItemAutoNotesForDate(
+      [
+        {
+          item_code: "2200001",
+          movement_date: "2026-12-19",
+          movement_kind: "out_vhp",
+          qty_out: 10,
+          location: "POS d'Bar Karaoke & DBC",
+          note: posNote,
+          created_at: "2026-12-19T14:00:00.000Z",
+          actor_name: "system:vhp-pos-out",
+        },
+        {
+          item_code: "2201112",
+          movement_date: "2026-12-19",
+          movement_kind: "out_vhp",
+          qty_out: 0.02,
+          location: "POS d'Bar Karaoke & DBC",
+          note: "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Bacardi Cola)",
+          created_at: "2026-12-19T14:00:00.000Z",
+          actor_name: null,
+        },
+      ],
+      "2026-12-19",
+    );
+    expect(autoNotes["2200001"]).toEqual([
+      "OUT Kasir -10 ke POS d'Bar Karaoke & DBC · OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)",
+    ]);
+    expect(autoNotes["2201112"]).toEqual([
+      "OUT Kasir -0,02 ke POS d'Bar Karaoke & DBC · OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Bacardi Cola)",
+    ]);
+
+    const timeline = buildStoreMutationTimeline({
+      store: "bar",
+      items: [{ item_code: "2200001", item_name: "Air Mineral 330 Ml", unit: "Btl" }],
+      movements: [
+        {
+          id: "mv-bar-water",
+          movement_date: "2026-12-19",
+          item_code: "2200001",
+          qty_in: null,
+          qty_out: 10,
+          location: "POS d'Bar Karaoke & DBC",
+          movement_kind: "out_vhp",
+        },
+      ],
+      transfers: [],
+      movementNotes: {
+        "mv-bar-water": { note: posNote, created_at: "2026-12-19T14:00:00.000Z" },
+      },
+      dateFrom: "2026-12-19",
+      dateTo: "2026-12-19",
+      search: "mineral water 330ml",
+    });
+    expect(timeline.rows).toHaveLength(1);
+    expect(timeline.rows[0].note).toBe(posNote);
+  });
 });

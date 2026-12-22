@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
 import { isManualBreakfastOrBanquetMenu } from "@/lib/sheets/manual-menu-filter";
 import type { PosJournalStream } from "./schema";
+import { formatVhpPosOutNote } from "./pos-out-note";
 import { normalizeVhpArticleCode } from "./transform";
 
 export { isManualBreakfastOrBanquetMenu };
@@ -925,6 +926,7 @@ export function computePosAuditAndConsumptionHash(
         a.saleDate,
         a.deptNo,
         a.artNo,
+        a.itemName,
         a.qtySold.toFixed(4),
         a.qtyCancelled.toFixed(4),
         a.salesAmount.toFixed(2),
@@ -946,11 +948,16 @@ export function computePosAuditAndConsumptionHash(
         c.qtyConsumed.toFixed(6),
         c.unitCostSnapshot.toFixed(4),
         c.totalCogs.toFixed(2),
+        formatVhpPosOutNote({
+          outletName: c.outletName,
+          menuBreakdown: c.menuBreakdown,
+          fallbackMenuCount: c.menuBreakdown.length,
+        }),
       ].join("|"),
     )
     .join("\n");
   return crypto
     .createHash("sha256")
-    .update(`pos_audit_v1|${autoPostOut ? 1 : 0}\n${auditPart}\n--\n${consPart}`)
+    .update(`pos_audit_v2|${autoPostOut ? 1 : 0}\n${auditPart}\n--\n${consPart}`)
     .digest("hex");
 }

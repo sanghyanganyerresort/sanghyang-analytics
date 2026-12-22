@@ -1,0 +1,329 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+vi.mock("react", () => ({
+  cache: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+}));
+
+const cacheCapture = vi.hoisted(() => ({
+  client: null as unknown,
+  lastKeyParts: [] as string[],
+}));
+
+vi.mock("@/lib/cache/cached", () => ({
+  withPropertySupabaseCache: async <T,>(opts: {
+    keyParts: readonly string[];
+    query: (supabase: unknown) => Promise<T>;
+  }) => {
+    cacheCapture.lastKeyParts = [...opts.keyParts];
+    return opts.query(cacheCapture.client);
+  },
+}));
+
+import { getStoreWebMeta } from "./queries";
+
+function createWebMetaSupabaseMock(opts: {
+  months?: Array<{ period_month: string; input_mode: string; updated_at?: string | null }>;
+  items?: Array<{ period_month: string; item_code: string; version?: number; opening_locked?: boolean; price_locked?: boolean }>;
+  movements?: Array<{
+    id: string;
+    period_month?: string;
+    note?: string | null;
+    created_at?: string | null;
+    created_by?: string | null;
+    movement_kind?: string | null;
+    vhp_source_hash?: string | null;
+  }>;
+  posConsumptions?: Array<{
+    posted_movement_id?: string | null;
+    source_hash?: string | null;
+    outlet_name: string;
+    menu_breakdown: unknown;
+  }>;
+  posConsumptionError?: { code?: string; message: string } | null;
+  movementsMissing0112?: boolean;
+}) {
+  const queriedTables: string[] = [];
+  const consumptionRanges: Array<{ from: number; to: number }> = [];
+
+  const client = {
+    from: (table: string) => {
+      queriedTables.push(table);
+      let selectedCols = "";
+      let limitVal: number | null = null;
+      const execute = async (from?: number, to?: number) => {
+        if (table === "sheet_hk_months") {
+          return { data: opts.months ?? [], count: (opts.months ?? []).length, error: null };
+        }
+        if (table === "sheet_hk_items") {
+          const rows = opts.items ?? [];
+          const slice = from !== undefined && to !== undefined ? rows.slice(from, to + 1) : rows;
+          return { data: slice, count: rows.length, error: null };
+        }
+        if (table === "sheet_hk_movements") {
+          if (opts.movementsMissing0112 && selectedCols.includes("movement_kind")) {
+            return {
+              data: null,
+              count: null,
+              error: { code: "42703", message: 'column sheet_hk_movements.movement_kind does not exist' },
+            };
+          }
+          const rows = opts.movements ?? [];
+          const slice = from !== undefined && to !== undefined ? rows.slice(from, to + 1) : rows;
+          return { data: slice, count: rows.length, error: null };
+        }
+        if (table === "vhp_pos_daily_consumption") {
+          if (from !== undefined && to !== undefined) {
+            consumptionRanges.push({ from, to });
+          }
+          if (opts.posConsumptionError) {
+            return { data: null, count: null, error: opts.posConsumptionError };
+          }
+          const rows = opts.posConsumptions ?? [];
+          const slice = from !== undefined && to !== undefined ? rows.slice(from, to + 1) : rows;
+          return { data: slice, count: rows.length, error: null };
+        }
+        if (table === "sheet_audit_logs") {
+          return { data: limitVal ? [] : [], count: 0, error: null };
+        }
+        return { data: [], count: 0, error: null };
+      };
+
+      const builder = {
+        select: (cols: string) => {
+          selectedCols = cols;
+          return builder;
+        },
+        eq: () => builder,
+        in: () => builder,
+        not: () => builder,
+        order: () => builder,
+        limit: (n: number) => {
+          limitVal = n;
+          return execute();
+        },
+        range: (from: number, to: number) => execute(from, to),
+        then: (
+          resolve: (value: unknown) => unknown,
+          reject?: (reason: unknown) => unknown,
+        ) => execute().then(resolve, reject),
+      };
+      return builder;
+    },
+  };
+
+  return { client, queriedTables, consumptionRanges };
+}
+
+describe("getStoreWebMeta (pengayaan catatan OUT Kasir VHP dengan nama menu terjual)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    cacheCapture.lastKeyParts = [];
+  });
+
+  it("memperkaya catatan lama '1 menu' pada out_vhp menjadi 'dari menu {nama_menu}' (via posted_movement_id & fallback source_hash) tanpa menyentuh catatan manual atau Breakfast FIT & Banquet", async () => {
+    const manyMenus = Array.from({ length: 22 }, (_, i) => ({
+      artNo: 1000 + i,
+      itemName: `Menu Sunset Spesial #${String(i + 1).padStart(2, "0")}`,
+      recipeNo: 9000 + i,
+      qtySold: 22 - i,
+      qtyConsumed: (22 - i) * 0.05,
+      cogs: (22 - i) * 1000,
+    }));
+
+    const mock = createWebMetaSupabaseMock({
+      months: [{ period_month: "2026-12-01", input_mode: "web", updated_at: "2026-12-22T03:00:00Z" }],
+      movements: [
+        {
+          id: "mov-vhp-1",
+          period_month: "2026-12-01",
+          note: "OUT otomatis resep POS (d'Bar Karaoke & DBC, 1 menu)",
+          created_at: "2026-12-19T14:00:00Z",
+          movement_kind: "out_vhp",
+          vhp_source_hash: "hash-water",
+        },
+        {
+          id: "mov-vhp-hash-only",
+          period_month: "2026-12-01",
+          note: "OUT otomatis resep POS (d'Bar Karaoke & DBC, 1 menu)",
+          created_at: "2026-12-19T14:05:00Z",
+          movement_kind: "out_vhp",
+          vhp_source_hash: "hash-bacardi",
+        },
+        {
+          id: "mov-vhp-many",
+          period_month: "2026-12-01",
+          note: "OUT otomatis resep POS (Sunset Grill, 22 menu)",
+          created_at: "2026-12-19T14:10:00Z",
+          movement_kind: "out_vhp",
+          vhp_source_hash: "hash-gula",
+        },
+        {
+          id: "mov-vhp-empty-breakdown",
+          period_month: "2026-12-01",
+          note: "OUT otomatis resep POS (d'Bar Karaoke & DBC, 1 menu)",
+          created_at: "2026-12-19T14:12:00Z",
+          movement_kind: "out_vhp",
+          vhp_source_hash: "hash-empty",
+        },
+        {
+          id: "mov-manual-staff",
+          period_month: "2026-12-01",
+          note: "Dipakai untuk acara VIP",
+          created_at: "2026-12-19T15:00:00Z",
+          movement_kind: "out_usage",
+        },
+        {
+          id: "mov-breakfast",
+          period_month: "2026-12-01",
+          note: "Breakfast FIT 40 pax",
+          created_at: "2026-12-19T08:00:00Z",
+          movement_kind: "out_manual_menu",
+        },
+      ],
+      posConsumptions: [
+        {
+          posted_movement_id: "mov-vhp-1",
+          source_hash: "hash-water",
+          outlet_name: "d'Bar Karaoke & DBC",
+          menu_breakdown: [
+            { artNo: 5108, itemName: "Mineral Water 330ml", recipeNo: 803007, qtySold: 10, qtyConsumed: 10, cogs: 13226 },
+          ],
+        },
+        {
+          posted_movement_id: null,
+          source_hash: "hash-bacardi",
+          outlet_name: "d'Bar Karaoke & DBC",
+          menu_breakdown: [
+            { artNo: 6102, itemName: "Bacardi Cola", recipeNo: 804010, qtySold: 1, qtyConsumed: 0.02, cogs: 7500 },
+          ],
+        },
+        {
+          posted_movement_id: "mov-vhp-many",
+          source_hash: "hash-gula",
+          outlet_name: "Sunset Grill",
+          menu_breakdown: manyMenus,
+        },
+        {
+          posted_movement_id: "mov-vhp-empty-breakdown",
+          source_hash: "hash-empty",
+          outlet_name: "d'Bar Karaoke & DBC",
+          menu_breakdown: [],
+        },
+      ],
+    });
+
+    cacheCapture.client = mock.client;
+    const meta = await getStoreWebMeta("11111111-1111-4111-8111-111111111111", "bar");
+
+    expect(cacheCapture.lastKeyParts).toEqual(["sheets-store-web-meta-v2", "bar"]);
+    expect(meta.movementNotes["mov-vhp-1"]?.note).toBe(
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)",
+    );
+    expect(meta.movementNotes["mov-vhp-1"]?.pos_full_note).toBeUndefined();
+
+    expect(meta.movementNotes["mov-vhp-hash-only"]?.note).toBe(
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Bacardi Cola)",
+    );
+
+    // Daftar panjang >300 karakter terpotong rapi di note, dan daftar lengkap tersedia di pos_full_note.
+    expect(meta.movementNotes["mov-vhp-many"]?.note?.length).toBeLessThanOrEqual(300);
+    expect(meta.movementNotes["mov-vhp-many"]?.note).toMatch(/, \+\d+ menu lain\)$/);
+    expect(meta.movementNotes["mov-vhp-many"]?.pos_full_note).toContain("Menu Sunset Spesial #22");
+
+    // Breakdown kosong tidak merusak note lama.
+    expect(meta.movementNotes["mov-vhp-empty-breakdown"]?.note).toBe(
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, 1 menu)",
+    );
+
+    // Catatan manual staf dan Breakfast FIT & Banquet tidak pernah disentuh.
+    expect(meta.movementNotes["mov-manual-staff"]?.note).toBe("Dipakai untuk acara VIP");
+    expect(meta.movementNotes["mov-breakfast"]?.note).toBe("Breakfast FIT 40 pax");
+  });
+
+  it("tidak memanggil vhp_pos_daily_consumption bila gudang tidak memiliki mutasi out_vhp", async () => {
+    const mock = createWebMetaSupabaseMock({
+      months: [{ period_month: "2026-12-01", input_mode: "web" }],
+      movements: [
+        {
+          id: "mov-hk-1",
+          period_month: "2026-12-01",
+          note: "Kamar 101",
+          created_at: "2026-12-19T08:00:00Z",
+          movement_kind: "out_usage",
+        },
+      ],
+    });
+    cacheCapture.client = mock.client;
+
+    const meta = await getStoreWebMeta("11111111-1111-4111-8111-111111111111", "hk");
+    expect(mock.queriedTables).not.toContain("vhp_pos_daily_consumption");
+    expect(meta.movementNotes["mov-hk-1"]?.note).toBe("Kamar 101");
+  });
+
+  it("melakukan paginasi penuh >1000 baris vhp_pos_daily_consumption, fail-open hanya bila tabel belum ada (42P01), dan gagal cepat untuk galat DB lain", async () => {
+    const pagedCons = Array.from({ length: 1050 }, (_, idx) => ({
+      posted_movement_id: `mov-p-${idx}`,
+      source_hash: `hash-p-${idx}`,
+      outlet_name: "d'Bistro",
+      menu_breakdown: [{ itemName: `Menu #${idx + 1}`, qtySold: 1, qtyConsumed: 1, cogs: 100 }],
+    }));
+    const mockPaged = createWebMetaSupabaseMock({
+      months: [{ period_month: "2026-12-01", input_mode: "web" }],
+      movements: [
+        {
+          id: "mov-p-1049",
+          period_month: "2026-12-01",
+          note: "OUT otomatis resep POS (d'Bistro, 1 menu)",
+          movement_kind: "out_vhp",
+          vhp_source_hash: "hash-p-1049",
+        },
+      ],
+      posConsumptions: pagedCons,
+    });
+    cacheCapture.client = mockPaged.client;
+    const metaPaged = await getStoreWebMeta("11111111-1111-4111-8111-111111111111", "bistro");
+    expect(mockPaged.consumptionRanges).toEqual([
+      { from: 0, to: 999 },
+      { from: 1000, to: 1999 },
+    ]);
+    expect(metaPaged.movementNotes["mov-p-1049"]?.note).toBe(
+      "OUT otomatis resep POS (d'Bistro, dari menu Menu #1050)",
+    );
+
+    const mockMissing = createWebMetaSupabaseMock({
+      months: [{ period_month: "2026-12-01", input_mode: "web" }],
+      movements: [
+        {
+          id: "mov-1",
+          period_month: "2026-12-01",
+          note: "OUT otomatis resep POS (d'Bistro, 1 menu)",
+          movement_kind: "out_vhp",
+        },
+      ],
+      posConsumptionError: { code: "42P01", message: 'relation "public.vhp_pos_daily_consumption" does not exist' },
+    });
+    cacheCapture.client = mockMissing.client;
+    const metaMissing = await getStoreWebMeta("11111111-1111-4111-8111-111111111111", "bistro");
+    expect(metaMissing.movementNotes["mov-1"]?.note).toBe(
+      "OUT otomatis resep POS (d'Bistro, 1 menu)",
+    );
+
+    const mockFatal = createWebMetaSupabaseMock({
+      months: [{ period_month: "2026-12-01", input_mode: "web" }],
+      movements: [
+        {
+          id: "mov-1",
+          period_month: "2026-12-01",
+          note: "OUT otomatis resep POS (d'Bistro, 1 menu)",
+          movement_kind: "out_vhp",
+        },
+      ],
+      posConsumptionError: { code: "42501", message: "permission denied for table vhp_pos_daily_consumption" },
+    });
+    cacheCapture.client = mockFatal.client;
+    await expect(
+      getStoreWebMeta("11111111-1111-4111-8111-111111111111", "bistro"),
+    ).rejects.toThrow(/permission denied/i);
+  });
+});

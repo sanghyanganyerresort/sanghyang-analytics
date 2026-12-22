@@ -5338,4 +5338,121 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
     expect(r3.meetingId).not.toBeNull();
     expect(meetingInserts).toBe(2);
   });
+
+  it("persistPosAuditAndConsumptionTx dan reconcilePosOutWithObsoleteAlertsTx menulis nama menu terjual 'dari menu ...' ke sheet_hk_movements.note", async () => {
+    const { reconcilePosOutWithObsoleteAlertsTx } = await import("./pos-audit-persist");
+
+    // 1. persistPosAuditAndConsumptionTx
+    const persistValues: unknown[] = [];
+    const txPersist = {
+      $queryRaw: async (...args: unknown[]) => {
+        const { sql, values } = extractSql(args);
+        if (sql.includes("FROM public.sheet_hk_months") && sql.includes("SELECT input_mode")) {
+          return [{ input_mode: "web" }];
+        }
+        if (sql.includes("FROM public.sheet_hk_items") && sql.includes("SELECT item_code")) {
+          return [{ item_code: "2200001" }];
+        }
+        if (sql.includes("INSERT INTO public.sheet_hk_movements")) {
+          persistValues.push(...values);
+          return [{ id: "33333333-3333-4333-8333-333333333333", vhp_source_hash: "hash-bar-water" }];
+        }
+        return [];
+      },
+      $executeRaw: async () => 0,
+    } as unknown as PrismaClient;
+
+    await persistPosAuditAndConsumptionTx(txPersist, {
+      propertyId: PROP_ID,
+      dateFrom: "2026-12-19",
+      dateTo: "2026-12-19",
+      built: {
+        auditRows: [],
+        consumptionRows: [
+          {
+            saleDate: "2026-12-19",
+            periodMonth: "2026-12-01",
+            deptNo: 3,
+            outletName: "d'Bar Karaoke & DBC",
+            targetStore: "bar",
+            itemCode: "2200001",
+            itemName: "Air Mineral 330 Ml",
+            unit: "Btl",
+            contentSnapshot: 1,
+            qtyConsumed: 10,
+            unitCostSnapshot: 1322.64,
+            totalCogs: 13226.4,
+            menuBreakdown: [
+              {
+                artNo: 5108,
+                itemName: "Mineral Water 330ml",
+                recipeNo: 803007,
+                qtySold: 10,
+                qtyConsumed: 10,
+                cogs: 13226.4,
+              },
+            ],
+            sourceHash: "hash-bar-water",
+          },
+        ],
+      },
+      autoPostOut: true,
+      todayIso: "2026-12-22",
+      actorLabel: "system:test",
+    });
+    expect(JSON.stringify(persistValues)).toContain(
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)",
+    );
+
+    // 2. reconcilePosOutWithObsoleteAlertsTx
+    const reconcileValues: unknown[] = [];
+    const txReconcile = {
+      $queryRaw: async (...args: unknown[]) => {
+        const { sql, values } = extractSql(args);
+        if (sql.includes("CASE WHEN c.posted_movement_id IS NOT NULL THEN 'revoke'")) {
+          return [
+            {
+              action: "post",
+              id: "44444444-4444-4444-8444-444444444444",
+              sale_date: "2026-12-19",
+              period_month: "2026-12-01",
+              dept_no: 3,
+              outlet_name: "d'Bar Karaoke & DBC",
+              target_store: "bar",
+              item_code: "2201112",
+              item_name: "Bacardi Light CK6 750ml",
+              unit: "Btl",
+              content_snapshot: "1",
+              qty_consumed: "0.02",
+              unit_cost_snapshot: "375000",
+              menu_breakdown: [
+                { artNo: 6102, itemName: "Bacardi Cola", recipeNo: 804010, qtySold: 1, qtyConsumed: 0.02, cogs: 7500 },
+              ],
+              posted_movement_id: null,
+              source_hash: "hash-bar-bacardi",
+            },
+          ];
+        }
+        if (sql.includes("FROM public.sheet_hk_items") && sql.includes("SELECT item_code")) {
+          return [{ item_code: "2201112" }];
+        }
+        if (sql.includes("INSERT INTO public.sheet_hk_movements")) {
+          reconcileValues.push(...values);
+          return [{ id: "55555555-5555-4555-8555-555555555555", vhp_source_hash: "hash-bar-bacardi" }];
+        }
+        return [];
+      },
+      $executeRaw: async () => 0,
+    } as unknown as PrismaClient;
+
+    await reconcilePosOutWithObsoleteAlertsTx(txReconcile, {
+      propertyId: PROP_ID,
+      periodMonth: "2026-12-01",
+      todayIso: "2026-12-22",
+      actorLabel: "system:test",
+    });
+    expect(JSON.stringify(reconcileValues)).toContain(
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Bacardi Cola)",
+    );
+  });
 });

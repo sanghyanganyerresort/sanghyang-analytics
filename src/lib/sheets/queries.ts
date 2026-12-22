@@ -25,6 +25,7 @@ import {
   type StoreTransferRow,
   type WebStockStore,
 } from "./hk-web-input";
+import { extractPosOutMenuNames, formatVhpPosOutNote } from "@/lib/vhp-cloud/pos-out-note";
 import { normalizeVhpArticleCode } from "@/lib/vhp-cloud/transform";
 import type { SheetSource, StockStore } from "./source";
 
@@ -140,7 +141,13 @@ export interface StoreWebMeta {
   lockedPrices?: Record<string, boolean>;
   movementNotes: Record<
     string,
-    { note: string | null; created_at: string | null; actor_username?: string | null }
+    {
+      note: string | null;
+      created_at: string | null;
+      actor_username?: string | null;
+      /** Daftar lengkap catatan OUT resep POS ketika daftar menu > 300 karakter terpotong `+N menu lain)`. */
+      pos_full_note?: string | null;
+    }
   >;
 }
 
@@ -528,11 +535,21 @@ function isMissingAuditTable(err: { code?: string | null; message?: string | nul
   );
 }
 
-/** Membaca status mode web per bulan, versi OCC barang, kunci opname, dan catatan transaksi (migrasi 0090 & 0092). */
+function isMissingPosConsumptionTable(err: { code?: string | null; message?: string | null } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === "42P01" ||
+    err.code === "PGRST205" ||
+    (/vhp_pos_daily_consumption/i.test(err.message ?? "") &&
+      /does not exist|could not find the table|schema cache/i.test(err.message ?? ""))
+  );
+}
+
+/** Membaca status mode web per bulan, versi OCC barang, kunci opname, dan catatan transaksi (migrasi 0090, 0092 & 0114). */
 export const getStoreWebMeta = cache(async (propertyId: string, store: StockStore = "hk"): Promise<StoreWebMeta> =>
   withPropertySupabaseCache({
     propertyId,
-    keyParts: ["sheets-store-web-meta", store],
+    keyParts: ["sheets-store-web-meta-v2", store],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
     query: async (supabase) => {
@@ -656,26 +673,127 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
       }
 
       // Ambil catatan transaksi + penginput hanya untuk bulan web (berpaginasi penuh) agar tidak terpotong 1000 baris.
-      const moveRows =
-        webMonthList.length > 0
-          ? await fetchPaged<{
-              id: string;
-              note?: string | null;
-              created_at?: string | null;
-              created_by?: string | null;
-            }>(
-              "Catatan pergerakan web stok",
-              (from, to) =>
+      type WebMoveNoteRow = {
+        id: string;
+        period_month?: string | null;
+        note?: string | null;
+        created_at?: string | null;
+        created_by?: string | null;
+        movement_kind?: string | null;
+        vhp_source_hash?: string | null;
+      };
+      let moveRows: WebMoveNoteRow[] = [];
+      if (webMonthList.length > 0) {
+        const moveFullCols = "id, period_month, note, created_at, created_by, movement_kind, vhp_source_hash";
+        const moveLegacyCols = "id, note, created_at, created_by";
+        const firstMoves = await supabase
+          .from("sheet_hk_movements")
+          .select(moveFullCols, { count: "exact" })
+          .eq("property_id", propertyId)
+          .eq("store", store)
+          .in("period_month", webMonthList)
+          .order("id", { ascending: true })
+          .range(0, PAGE - 1);
+
+        if (firstMoves.error) {
+          if (isMissing0112Schema(firstMoves.error)) {
+            moveRows = await fetchPaged<WebMoveNoteRow>("Catatan pergerakan web stok", (from, to) =>
+              supabase
+                .from("sheet_hk_movements")
+                .select(moveLegacyCols, { count: "exact" })
+                .eq("property_id", propertyId)
+                .eq("store", store)
+                .in("period_month", webMonthList)
+                .order("id", { ascending: true })
+                .range(from, to),
+            );
+          } else {
+            fail("Catatan pergerakan web stok", firstMoves.error.message);
+          }
+        } else {
+          moveRows = [...((firstMoves.data ?? []) as unknown as WebMoveNoteRow[])];
+          const totalMoves = firstMoves.count ?? moveRows.length;
+          if (moveRows.length >= PAGE && totalMoves > PAGE) {
+            const restMoves = await Promise.all(
+              Array.from({ length: Math.ceil(totalMoves / PAGE) - 1 }, (_, i) =>
                 supabase
                   .from("sheet_hk_movements")
-                  .select("id, note, created_at, created_by", { count: "exact" })
+                  .select(moveFullCols)
                   .eq("property_id", propertyId)
                   .eq("store", store)
                   .in("period_month", webMonthList)
                   .order("id", { ascending: true })
-                  .range(from, to),
-            )
-          : [];
+                  .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+              ),
+            );
+            for (const r of restMoves) {
+              if (r.error) fail("Catatan pergerakan web stok", r.error.message);
+              moveRows.push(...((r.data ?? []) as unknown as WebMoveNoteRow[]));
+            }
+          }
+        }
+      }
+
+      // Perkaya catatan `out_vhp` dengan nama menu terjual dari `vhp_pos_daily_consumption` (baca-saja)
+      // agar baris lama sebelum sinkron berikutnya serta bulan baca-saja langsung menampilkan `dari menu ...`.
+      type PosConsNoteRow = {
+        posted_movement_id?: string | null;
+        source_hash?: string | null;
+        outlet_name: string;
+        menu_breakdown: unknown;
+      };
+      const posByMovementId = new Map<string, PosConsNoteRow>();
+      const posBySourceHash = new Map<string, PosConsNoteRow>();
+      const vhpOutMonths = [
+        ...new Set(
+          moveRows
+            .filter((mv) => mv.movement_kind === "out_vhp")
+            .map((mv) => mv.period_month)
+            .filter((pm): pm is string => typeof pm === "string" && pm.length > 0),
+        ),
+      ];
+      if (vhpOutMonths.length > 0 || moveRows.some((mv) => mv.movement_kind === "out_vhp")) {
+        const targetMonths = vhpOutMonths.length > 0 ? vhpOutMonths : webMonthList;
+        const firstCons = await supabase
+          .from("vhp_pos_daily_consumption")
+          .select("posted_movement_id, source_hash, outlet_name, menu_breakdown", { count: "exact" })
+          .eq("property_id", propertyId)
+          .eq("target_store", store)
+          .in("period_month", targetMonths)
+          .order("id", { ascending: true })
+          .range(0, PAGE - 1);
+
+        if (firstCons.error) {
+          if (!isMissingPosConsumptionTable(firstCons.error)) {
+            fail("Konsumsi resep POS VHP", firstCons.error.message);
+          }
+        } else {
+          const consRows = [...((firstCons.data ?? []) as unknown as PosConsNoteRow[])];
+          const totalCons = firstCons.count ?? consRows.length;
+          if (consRows.length >= PAGE && totalCons > PAGE) {
+            const restCons = await Promise.all(
+              Array.from({ length: Math.ceil(totalCons / PAGE) - 1 }, (_, i) =>
+                supabase
+                  .from("vhp_pos_daily_consumption")
+                  .select("posted_movement_id, source_hash, outlet_name, menu_breakdown")
+                  .eq("property_id", propertyId)
+                  .eq("target_store", store)
+                  .in("period_month", targetMonths)
+                  .order("id", { ascending: true })
+                  .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+              ),
+            );
+            for (const r of restCons) {
+              if (r.error) fail("Konsumsi resep POS VHP", r.error.message);
+              consRows.push(...((r.data ?? []) as unknown as PosConsNoteRow[]));
+            }
+          }
+          for (const c of consRows) {
+            if (c.posted_movement_id) posByMovementId.set(c.posted_movement_id, c);
+            if (c.source_hash) posBySourceHash.set(c.source_hash, c);
+          }
+        }
+      }
 
       const actorUserIds = [
         ...new Set(
@@ -718,15 +836,34 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         if (it.price_locked) lockedPrices[key] = true;
       }
 
-      const movementNotes: Record<
-        string,
-        { note: string | null; created_at: string | null; actor_username?: string | null }
-      > = {};
+      const movementNotes: StoreWebMeta["movementNotes"] = {};
       for (const mv of moveRows) {
+        let resolvedNote = mv.note ?? null;
+        let fullPosNote: string | undefined;
+        if (mv.movement_kind === "out_vhp") {
+          const cons =
+            posByMovementId.get(mv.id) ??
+            (mv.vhp_source_hash ? posBySourceHash.get(mv.vhp_source_hash) : undefined);
+          if (cons && extractPosOutMenuNames(cons.menu_breakdown).length > 0) {
+            resolvedNote = formatVhpPosOutNote({
+              outletName: cons.outlet_name,
+              menuBreakdown: cons.menu_breakdown,
+            });
+            const untruncated = formatVhpPosOutNote({
+              outletName: cons.outlet_name,
+              menuBreakdown: cons.menu_breakdown,
+              maxLength: null,
+            });
+            if (untruncated !== resolvedNote) {
+              fullPosNote = untruncated;
+            }
+          }
+        }
         movementNotes[mv.id] = {
-          note: mv.note ?? null,
+          note: resolvedNote,
           created_at: mv.created_at ?? null,
           actor_username: mv.created_by ? (actorByUserId.get(mv.created_by) ?? null) : null,
+          ...(fullPosNote ? { pos_full_note: fullPosNote } : {}),
         };
       }
 

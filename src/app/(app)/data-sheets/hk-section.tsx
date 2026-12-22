@@ -831,7 +831,12 @@ function Usage({
                         <span className="text-slate-400">-</span>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 text-xs text-slate-600">{row.note || "-"}</td>
+                    <td
+                      title={row.fullNote}
+                      className="px-3 py-2.5 text-xs text-slate-600"
+                    >
+                      {row.note || "-"}
+                    </td>
                   </tr>
                 ))}
               </tbody>

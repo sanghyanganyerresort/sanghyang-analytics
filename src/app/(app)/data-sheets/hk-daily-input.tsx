@@ -605,7 +605,8 @@ export function HkDailyInput({
         const item = itemByCode.get(m.item_code);
         const name = item?.item_name.toLowerCase() ?? "";
         const loc = (m.location ?? "").toLowerCase();
-        const note = m.id ? (webMeta.movementNotes[m.id]?.note ?? "").toLowerCase() : "";
+        const noteMeta = m.id ? webMeta.movementNotes[m.id] : undefined;
+        const note = `${noteMeta?.note ?? ""} ${noteMeta?.pos_full_note ?? ""}`.toLowerCase();
         return name.includes(q) || m.item_code.toLowerCase().includes(q) || loc.includes(q) || note.includes(q);
       })
       .sort((a, b) => b.movement_date.localeCompare(a.movement_date) || (b.id ?? "").localeCompare(a.id ?? ""));
@@ -807,6 +808,19 @@ export function HkDailyInput({
     }
     return buildItemAutoNotesForDate(list, movementDate);
   }, [movements, transfers, store, movementDate, webMeta.movementNotes]);
+
+  const autoNoteTitlesByCode = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const m of movements) {
+      if (m.movement_date !== movementDate || m.movement_kind !== "out_vhp" || m.reconciled_by_movement_id || !m.id) {
+        continue;
+      }
+      const fullNote = webMeta.movementNotes[m.id]?.pos_full_note?.trim();
+      if (!fullNote) continue;
+      map[m.item_code] = map[m.item_code] ? `${map[m.item_code]}\n${fullNote}` : fullNote;
+    }
+    return map;
+  }, [movements, movementDate, webMeta.movementNotes]);
 
   const dayInTransferByCode = useMemo(() => {
     const map = new Map<string, number>();
@@ -2875,6 +2889,7 @@ export function HkDailyInput({
                                   {autoNotesByCode[item.item_code]!.map((entry, nIdx) => (
                                     <li
                                       key={`${item.item_code}-an-${nIdx}`}
+                                      title={entry.startsWith("OUT Kasir ") ? autoNoteTitlesByCode[item.item_code] : undefined}
                                       className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium"
                                     >
                                       {entry}
@@ -3792,21 +3807,28 @@ export function HkDailyInput({
                           </p>
                         ) : (
                           <div className="divide-y divide-slate-100 rounded-xl border border-emerald-200 bg-emerald-50/40">
-                            {kasirRows.map((m, i) => (
-                              <div
-                                key={m.id ?? `kasir-${i}`}
-                                data-out-kasir-row={code}
-                                className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
-                              >
-                                <div>
-                                  <p className="font-bold text-slate-900">{m.location || "Kasir VHP"}</p>
-                                  <p className="text-xs text-slate-600">{formatDateID(m.movement_date)}</p>
+                            {kasirRows.map((m, i) => {
+                              const meta = m.id ? webMeta.movementNotes[m.id] : undefined;
+                              const noteText = meta?.pos_full_note?.trim() || meta?.note?.trim() || "";
+                              return (
+                                <div
+                                  key={m.id ?? `kasir-${i}`}
+                                  data-out-kasir-row={code}
+                                  className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-sm"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900">{m.location || "Kasir VHP"}</p>
+                                    <p className="text-xs text-slate-600">{formatDateID(m.movement_date)}</p>
+                                    {noteText && (
+                                      <p className="mt-0.5 text-xs text-slate-700">{noteText}</p>
+                                    )}
+                                  </div>
+                                  <span className="shrink-0 font-bold tabular-nums text-rose-800">
+                                    {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
+                                  </span>
                                 </div>
-                                <span className="font-bold tabular-nums text-rose-800">
-                                  {`-${fmtQty(m.qty_out)} ${unit}`.trim()}
-                                </span>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>

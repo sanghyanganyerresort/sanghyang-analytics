@@ -2735,4 +2735,86 @@ describe("HkDailyInput", () => {
       .filter((t) => ["Input Harian", "Barang Masuk", "OUT Kasir & COGS", "Ringkasan", "Mutasi Stok", "Stok Terakhir"].includes(t));
     expect(staffDbcBtns).toEqual(["Input Harian", "Barang Masuk", "Ringkasan", "Mutasi Stok", "Stok Terakhir"]);
   });
+
+  it("menampilkan nama menu terjual 'dari menu ...' di kolom Catatan Input Harian dan popup OUT Dari kasir VHP untuk semua akun (editor maupun read-only)", () => {
+    const shortNote = "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)";
+    const fullNote = "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml, Menu Tambahan Lengkap)";
+    const renderBar = (readOnly: boolean) => {
+      stateRuntime.cursor = 0;
+      return HkDailyInput({
+        store: "bar",
+        storeShort: "d'Bar Store",
+        tab: "bar",
+        items: [
+          {
+            period_month: "2026-12-01",
+            row_no: 1,
+            item_code: "2200001",
+            item_name: "Air Mineral 330 Ml",
+            unit: "Btl",
+            stock_awal: 36,
+            total_in: 0,
+            total_out: 10,
+            stock_akhir: 62,
+            average_price: 1322,
+            stock_value: 81964,
+          },
+        ],
+        movements: [
+          {
+            id: "vhp-bar-1",
+            period_month: "2026-12-01",
+            movement_date: "2026-12-19",
+            item_code: "2200001",
+            day: 19,
+            qty_in: null,
+            qty_out: 10,
+            location: "POS d'Bar Karaoke & DBC",
+            movement_kind: "out_vhp",
+          },
+        ],
+        months: ["2026-12-01"],
+        activeMonth: "2026-12-01",
+        webMeta: {
+          schemaReady: true,
+          monthModes: { "2026-12-01": "web" },
+          monthUpdatedAt: {},
+          itemVersions: {},
+          movementNotes: {
+            "vhp-bar-1": {
+              note: shortNote,
+              created_at: "2026-12-19T14:00:00Z",
+              pos_full_note: fullNote,
+            },
+          },
+        },
+        todayIso: "2026-12-19",
+        canEdit: !readOnly,
+        readOnly,
+      });
+    };
+
+    for (const ro of [false, true]) {
+      stateRuntime.slots = [];
+      stateRuntime.cursor = 0;
+      const tree = renderBar(ro);
+      const autoNoteEl = findElement(tree, (el) => el.props["data-auto-notes"] === "2200001");
+      expect(autoNoteEl).not.toBeNull();
+      expect(textOf(autoNoteEl)).toContain(
+        "OUT Kasir -10 ke POS d'Bar Karaoke & DBC · OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)",
+      );
+
+      // Klik sel OUT -> popup Dari kasir VHP juga menampilkan rincian menu lengkap
+      clickOutCell(tree, "Air Mineral 330 Ml");
+      const popupTree = renderBar(ro);
+      const popup = findElement(
+        popupTree,
+        (el) => el.props.role === "dialog" && el.props["aria-label"] === "OUT Air Mineral 330 Ml",
+      );
+      expect(popup).not.toBeNull();
+      const kasirRow = findElement(popup, (el) => el.props["data-out-kasir-row"] === "2200001");
+      expect(kasirRow).not.toBeNull();
+      expect(textOf(kasirRow)).toContain("Menu Tambahan Lengkap");
+    }
+  });
 });

@@ -3231,3 +3231,220 @@ test("ingestVhpCloudPayload: report-archive multi-chunk (tgl 1-10 & 11-20) idemp
     await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }
 });
+
+test("OUT otomatis resep POS DB: menyimpan nama menu terjual 'dari menu ...' ke sheet_hk_movements.note, idempoten, ikut terbarukan saat nama menu VHP berubah, dan konsisten RLS lintas akun", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP (supabase/migrations) tidak terpasang di DB uji Prisma-only.");
+    return;
+  }
+
+  const code = `TEST-POS-NOTE-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_pos_out_menu_note__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+  const todayWib = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+  const periodMonth = `${todayWib.slice(0, 7)}-01`;
+  const saleDate = todayWib;
+
+  try {
+    await db.$executeRaw`
+      INSERT INTO public.sheet_hk_months (property_id, store, period_month, sheet_name, content_hash, item_count, total_value, warnings, input_mode, version)
+      VALUES (${propertyId}::uuid, 'bar', ${periodMonth}::date, 'dBar Uji Menu Note', 'web:test:bar-menu-note', 0, 0, '[]'::jsonb, 'web', 1)
+    `;
+
+    const buildPayload = (mineralMenuName: string, fetchedAt: string): VhpCloudIngestPayloadInput => ({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: saleDate,
+      period_end: saleDate,
+      business_date: saleDate,
+      fetched_at: fetchedAt,
+      streams: {
+        inventory_master: {
+          cost_basis_param_1024: 0,
+          stores: [{ store_no: "03", name: "Bar" }],
+          main_groups: [{ group_no: 2, name: "BEVERAGE" }],
+          subgroups: [{ subgroup_no: 1, name: "MINERAL" }],
+          items: [
+            {
+              item_code: "2200001",
+              name: "Air Mineral 330 Ml",
+              main_group_no: 2,
+              subgroup_no: 1,
+              unit: "Btl",
+              content: 1,
+              vk_preis: 1322.64,
+              ek_aktuell: 1322.64,
+              ek_letzter: 1322.64,
+            },
+            {
+              item_code: "2201020",
+              name: "Tequilla Jose Cuervo 750Ml",
+              main_group_no: 2,
+              subgroup_no: 1,
+              unit: "Btl",
+              content: 1,
+              vk_preis: 400000,
+              ek_aktuell: 400000,
+              ek_letzter: 400000,
+            },
+          ],
+        },
+        pos_recipes: {
+          cost_basis_param_1024: 0,
+          departments: [{ dept_no: 3, name: "d'Bar Karaoke & DBC" }],
+          pos_subgroups: [
+            { dept_no: 3, subgroup_no: 20, name: "SOFT DRINK" },
+            { dept_no: 3, subgroup_no: 21, name: "SPIRIT" },
+          ],
+          pos_articles: [
+            {
+              dept_no: 3,
+              art_no: 5108,
+              name: mineralMenuName,
+              subgroup_no: 20,
+              main_group_no: 2,
+              unit_price: 25000,
+              art_type: 0,
+              recipe_no: 803007,
+              stock_art_no: 0,
+              is_open_item: false,
+              is_active: true,
+            },
+            {
+              dept_no: 3,
+              art_no: 6007,
+              name: "TEQUILA JOSE CUERVO BOTTLE",
+              subgroup_no: 21,
+              main_group_no: 2,
+              unit_price: 1500000,
+              art_type: 0,
+              recipe_no: 804006,
+              stock_art_no: 0,
+              is_open_item: false,
+              is_active: true,
+            },
+            {
+              dept_no: 3,
+              art_no: 6775,
+              name: "PKG TEQUILA JOSE CUERVO BOTTLE",
+              subgroup_no: 21,
+              main_group_no: 2,
+              unit_price: 0,
+              art_type: 0,
+              recipe_no: 804006,
+              stock_art_no: 0,
+              is_open_item: false,
+              is_active: true,
+            },
+          ],
+          recipes: [
+            { recipe_no: 803007, name: "Mineral Water 330ml", category_no: 2, portion: 1, raw_portion: 1, batch_cost_vhp: 1322.64, unit_cost_vhp: 1322.64 },
+            { recipe_no: 804006, name: "Tequila Bottle", category_no: 2, portion: 1, raw_portion: 1, batch_cost_vhp: 400000, unit_cost_vhp: 400000 },
+          ],
+          recipe_lines: [
+            [803007, "2200001", 1, 0, 0],
+            [804006, "2201020", 1, 0, 0],
+          ],
+        },
+        pos_journal: {
+          date_from: saleDate,
+          date_to: saleDate,
+          items: [
+            { tx_date: saleDate, dept_no: 3, department: "d'Bar Karaoke & DBC", room_no: "", table_no: "1", bill_no: "B1", art_no: "5108", qty: 10, description: mineralMenuName, amount: 250000 },
+            { tx_date: saleDate, dept_no: 3, department: "d'Bar Karaoke & DBC", room_no: "", table_no: "2", bill_no: "B2", art_no: "6007", qty: 2, description: "TEQUILA JOSE CUERVO BOTTLE", amount: 3000000 },
+            { tx_date: saleDate, dept_no: 3, department: "d'Bar Karaoke & DBC", room_no: "", table_no: "3", bill_no: "B3", art_no: "6775", qty: 1, description: "PKG TEQUILA JOSE CUERVO BOTTLE", amount: 0 },
+          ],
+          cancellations: [],
+        },
+      },
+    });
+
+    // 1. Ingest pertama -> sheet_hk_movements.note harus berisi 'dari menu ...' untuk 1 menu & multi-menu
+    const r1 = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse(buildPayload("Mineral Water 330ml", `${saleDate}T14:00:00Z`)),
+      propertyId,
+      db,
+    );
+    assert.equal(r1.ok, true);
+    if (!r1.ok) return;
+    assert.equal(r1.posAuditMutated, true);
+
+    const movs1 = await db.$queryRaw<{ item_code: string; qty_out: string; location: string; note: string }[]>`
+      SELECT item_code, qty_out::text, location, note
+      FROM public.sheet_hk_movements
+      WHERE property_id = ${propertyId}::uuid
+        AND store = 'bar'
+        AND period_month = ${periodMonth}::date
+        AND movement_kind = 'out_vhp'
+      ORDER BY item_code ASC
+    `;
+    assert.equal(movs1.length, 2);
+    assert.equal(
+      movs1[0].note,
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml)",
+    );
+    assert.equal(
+      movs1[1].note,
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu TEQUILA JOSE CUERVO BOTTLE, PKG TEQUILA JOSE CUERVO BOTTLE)",
+    );
+
+    // 2. Pengulangan identik -> 100% idempoten
+    const r2 = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse(buildPayload("Mineral Water 330ml", `${saleDate}T15:17:00Z`)),
+      propertyId,
+      db,
+    );
+    assert.equal(r2.ok, true);
+    if (!r2.ok) return;
+    assert.equal(r2.posAuditMutated, false);
+
+    // 3. Nama menu berubah di VHP -> hash berubah & note otomatis terbarukan di DB
+    const r3 = await ingestVhpCloudPayload(
+      vhpCloudIngestPayloadSchema.parse(buildPayload("Mineral Water 330ml Cold", `${saleDate}T20:17:00Z`)),
+      propertyId,
+      db,
+    );
+    assert.equal(r3.ok, true);
+    if (!r3.ok) return;
+    assert.equal(r3.posAuditMutated, true);
+
+    const movs3 = await db.$queryRaw<{ note: string }[]>`
+      SELECT note
+      FROM public.sheet_hk_movements
+      WHERE property_id = ${propertyId}::uuid
+        AND store = 'bar'
+        AND item_code = '2200001'
+        AND movement_kind = 'out_vhp'
+    `;
+    assert.equal(
+      movs3[0]?.note,
+      "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Mineral Water 330ml Cold)",
+    );
+
+    // 4. Verifikasi paritas akses _can_access_data_sheet_store (digunakan RLS sheet_hk_movements & vhp_pos_daily_consumption)
+    const rlsChecks = await db.$queryRaw<{ username: string; allowed_bar: boolean }[]>`
+      SELECT u.username, public._can_access_data_sheet_store(u.username, 'bar') AS allowed_bar
+      FROM unnest(ARRAY['farras', 'awi', 'gm', 'supomo', 'gita', 'fadil', 'direksi']) AS u(username)
+    `;
+    const byUser = new Map(rlsChecks.map((r) => [r.username, r.allowed_bar]));
+    assert.equal(byUser.get("farras"), true);
+    assert.equal(byUser.get("awi"), true);
+    assert.equal(byUser.get("gm"), true);
+    assert.equal(byUser.get("supomo"), true);
+    assert.equal(byUser.get("gita"), false);
+    assert.equal(byUser.get("fadil"), false);
+    assert.equal(byUser.get("direksi"), false);
+  } finally {
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        "SELECT set_config('app.allow_sheet_audit_log_admin_delete', 'I_UNDERSTAND_DIRECT_SQL_ONLY', true)",
+      );
+      await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
+    });
+  }
+});

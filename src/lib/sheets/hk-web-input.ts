@@ -1591,6 +1591,7 @@ export interface StoreMutationEntry {
   actorLabel: string | null;
   isVhp: boolean;
   note: string;
+  fullNote?: string;
 }
 
 export interface StoreMutationTimelineResult {
@@ -1628,7 +1629,10 @@ export function buildStoreMutationTimeline(params: {
   }[];
   transfers: readonly StoreTransferRow[];
   movementNotes?: Readonly<
-    Record<string, { note: string | null; created_at: string | null; actor_username?: string | null }>
+    Record<
+      string,
+      { note: string | null; created_at: string | null; actor_username?: string | null; pos_full_note?: string | null }
+    >
   >;
   dateFrom?: string;
   dateTo?: string;
@@ -1763,7 +1767,8 @@ export function buildStoreMutationTimeline(params: {
         targetOrSource: m.location?.trim() || (isVhp ? "Kasir VHP" : "Pemakaian"),
         actorLabel,
         isVhp,
-        note: isVhp ? "" : (meta?.note?.trim() ?? ""),
+        note: meta?.note?.trim() ?? "",
+        ...(meta?.pos_full_note?.trim() ? { fullNote: meta.pos_full_note.trim() } : {}),
       });
     }
   }
@@ -1804,7 +1809,7 @@ export function buildStoreMutationTimeline(params: {
     if (dateFrom && entry.date < dateFrom) return false;
     if (dateTo && entry.date > dateTo) return false;
     if (tokens.length > 0) {
-      const hay = `${entry.itemCode} ${entry.itemName} ${entry.targetOrSource} ${entry.actorLabel ?? ""} ${entry.isVhp ? "vhp" : ""} ${entry.note} ${entry.kindLabel}`.toLowerCase();
+      const hay = `${entry.itemCode} ${entry.itemName} ${entry.targetOrSource} ${entry.actorLabel ?? ""} ${entry.isVhp ? "vhp" : ""} ${entry.note} ${entry.fullNote ?? ""} ${entry.kindLabel}`.toLowerCase();
       if (!tokens.every((t) => hay.includes(t))) return false;
     }
     return true;
