@@ -314,8 +314,10 @@ describe("meta-instagram pagination, funnel insights, demographics, media insigh
     expect(mediaIns.bioLinkClicks).toBe(0);
   });
 
-  it("loads all 3 Instagram audience demographics (followers, reached, engaged) for city and age,gender", async () => {
+  it("loads all 3 Instagram audience demographics (followers, reached, engaged) for city and age,gender with v20+ this_month timeframe", async () => {
+    const calledUrls: string[] = [];
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
+      calledUrls.push(url);
       if (url.includes("breakdown=city")) {
         return ok({
           data: [
@@ -355,6 +357,10 @@ describe("meta-instagram pagination, funnel insights, demographics, media insigh
     }) as unknown as typeof fetch;
 
     const demo = await loadInstagramDemographics({ id: "17841408455675968", username: "sunsetgrillsanghyang" }, ENV);
+    expect(demo.timeframe).toBe("this_month");
+    expect(calledUrls).toHaveLength(6);
+    expect(calledUrls.every((u) => u.includes("timeframe=this_month"))).toBe(true);
+    expect(calledUrls.some((u) => u.includes("timeframe=last_30_days"))).toBe(false);
     expect(demo.followers.cities[0]).toEqual({ label: "Jakarta, DKI Jakarta", count: 680 });
     expect(demo.reached.ageGender).toHaveLength(2);
     expect(demo.engaged.problem).toBeNull();

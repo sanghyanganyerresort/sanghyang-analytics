@@ -612,11 +612,15 @@ async function loadOneDemographicAudience(
   return { audience, cities, ageGender, problem };
 }
 
-/** Loads follower, reached, and engaged audience demographics (city + age/gender) for one connected IG account. */
+/**
+ * Loads follower, reached, and engaged audience demographics (city + age/gender) for one connected IG account.
+ * Meta Graph API v20+ rejects `last_30_days` on `reached_audience_demographics` and `engaged_audience_demographics`
+ * (HTTP 400 code 100); `this_month` is supported by all three demographic metrics.
+ */
 export async function loadInstagramDemographics(
   account: Pick<InstagramAccount, "id" | "username">,
   env: Record<string, string | undefined> = process.env,
-  timeframe = "last_30_days",
+  timeframe = "this_month",
 ): Promise<InstagramAccountDemographics> {
   const { token } = getMetaConfig(env);
   const emptyRaw = (audience: InstagramDemographicAudience, problem: string): InstagramAudienceDemographicRaw => ({

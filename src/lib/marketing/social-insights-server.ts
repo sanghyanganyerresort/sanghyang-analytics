@@ -473,7 +473,7 @@ async function computeSocialInsightsUncached(
   // Ambil funnel & demografi untuk akun IG tersambung yang cocok dengan outlet aktif
   const [accountInsights, accountDemos] = await Promise.all([
     Promise.all(targetIgAccounts.map((acc) => loadInstagramAccountInsights(acc, startDate, endDate, process.env))),
-    Promise.all(targetIgAccounts.map((acc) => loadInstagramDemographics(acc, process.env, "last_30_days"))),
+    Promise.all(targetIgAccounts.map((acc) => loadInstagramDemographics(acc, process.env, "this_month"))),
   ]);
 
   // Lupakan Facebook secara konsisten di server juga.
@@ -750,7 +750,7 @@ async function computeSocialDemographicsUncached(outlet: OutletChoice): Promise<
   const missingOutletAccounts = expectedHandles.filter((h) => !connectedLower.has(h));
 
   const accountDemos = await Promise.all(
-    targetIgAccounts.map((acc) => loadInstagramDemographics(acc, process.env, "last_30_days")),
+    targetIgAccounts.map((acc) => loadInstagramDemographics(acc, process.env, "this_month")),
   );
   const igDemos = aggregateInstagramDemographics(accountDemos);
 
