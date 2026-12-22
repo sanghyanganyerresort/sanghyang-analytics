@@ -9,7 +9,9 @@ import {
   buildBappSuggestedLines,
   buildMrSuggestedLines,
   checkMaterialPrices,
+  DEPARTMENTS,
   defaultBappManagerTitle,
+  defaultDepartmentForUsername,
   ENG_DB_UPDATE_MISSING_MESSAGE,
   isMissingDbFunction,
   departmentLabel,
@@ -341,6 +343,11 @@ describe("format Work Order baru dan keterangan Other (pemilik, 7 Des 2026)", ()
     expect(departmentLabel("OTHER", "   ")).toBe("Lainnya");
     expect(departmentLabel("OTHER", null)).toBe("Lainnya");
     expect(departmentLabel("ROOM", "Accounting")).toBe("Room");
+    expect(departmentLabel("AUDITOR")).toBe("Auditor");
+    expect(DEPARTMENTS.some((d) => d.id === "AUDITOR" && d.label === "Auditor")).toBe(true);
+    expect(defaultDepartmentForUsername("kukuh")).toBe("AUDITOR");
+    expect(defaultDepartmentForUsername("Kukuh")).toBe("AUDITOR");
+    expect(defaultBappManagerTitle(departmentLabel("AUDITOR"))).toBe("Auditor Manager");
   });
 
   it("defaultBappManagerTitle membuang awalan Lainnya/Other — agar jabatan BAPP rapi", () => {

@@ -397,6 +397,32 @@ describe("proxy auth guard", () => {
       expect(await res.json(), `owner BLOCK API ${blockedDireksiApi.url}`).toEqual(forbiddenError);
     }
 
+    // Akun Auditor (kukuh): akses operasional penuh termasuk Buat WO/MR, Pantauan Harian, ekspor PDF VHP, dan mutasi same-origin
+    claimsState.claims = { sub: "user-kukuh", email: "kukuh@sanghyang-analytics.local" };
+    for (const allowedKukuh of [
+      "http://localhost:3001/",
+      "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10",
+      "http://localhost:3001/pantauan-harian",
+      "http://localhost:3001/data-sheets",
+      "http://localhost:3001/engineering/baru",
+      "http://localhost:3001/engineering/saya",
+      "http://localhost:3001/engineering/mr",
+      "http://localhost:3001/engineering/mr/baru",
+      "http://localhost:3001/laporan-resort",
+      "http://localhost:3001/marketing",
+      "http://localhost:3001/marketing?bagian=strategy",
+      "http://localhost:3001/riwayat",
+      "http://localhost:3001/pengaturan",
+    ]) {
+      const res = await proxy(new NextRequest(allowedKukuh));
+      expect(res.status, `kukuh GET ${allowedKukuh}`).toBe(200);
+      expect(res.headers.get("location"), `kukuh GET ${allowedKukuh}`).toBeNull();
+    }
+    expect(
+      (await proxy(new NextRequest("http://localhost:3001/api/competitors", { method: "POST" }))).status,
+      "kukuh POST /api/competitors",
+    ).toBe(200);
+
     // Tidak ada regresi untuk akun penuh (farras)
     claimsState.claims = { sub: "user-farras", email: "farras@sanghyang-analytics.local" };
     expect((await proxy(new NextRequest("http://localhost:3001/pengaturan"))).status).toBe(200);

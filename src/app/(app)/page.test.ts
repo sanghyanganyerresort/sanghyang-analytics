@@ -504,7 +504,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    for (const username of ["owner", "direksi"]) {
+    for (const username of ["owner", "direksi", "kukuh"]) {
       authState.user = {
         id: `u-${username}`,
         role: "staff",
@@ -517,6 +517,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       });
       const [execDash] = findElements(execTree, (el) => el.type === ExecutivePnlDashboard);
       expect(execDash, username).toBeDefined();
+      expect(findElements(execTree, (el) => el.type === SkeuoDashboard), username).toHaveLength(0);
       const pdfBtns = findElements(execDash.props.headerActions as ReactNode, (el) => el.type === ExecutiveVhpPdfButton);
       const printBtns = findElements(execDash.props.headerActions as ReactNode, (el) => el.type === ReportButton);
       expect(pdfBtns, username).toHaveLength(1);
@@ -570,7 +571,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    for (const username of ["owner", "direksi"]) {
+    for (const username of ["owner", "direksi", "kukuh"]) {
       authState.user = {
         id: `u-${username}`,
         role: "staff",

@@ -148,7 +148,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     }
   });
 
-  it("membuka akses edit Data Sheets (ikon pensil) khusus untuk awi, trian, hera, demon, dan farras", () => {
+  it("membuka akses edit Data Sheets (ikon pensil) khusus untuk awi, trian, hera, kukuh, demon, dan farras", () => {
     for (const editor of [
       "awi",
       "awi@sanghyang-analytics.local",
@@ -156,6 +156,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       "trian@sanghyang-analytics.local",
       "hera",
       "hera@sanghyang-analytics.local",
+      "kukuh",
+      "kukuh@sanghyang-analytics.local",
       "demon",
       "demon@gmail.com",
       "farras",
@@ -740,17 +742,17 @@ describe("visibilitas WO sedivisi dan pemantauan penuh Pak Trian + GM (pemilik, 
     expect(canViewRequesterWorkOrder("gita", "")).toBe(false);
   });
 
-  it("canViewAllWorkOrders terbuka untuk Pak Trian, GM, dan developer admin, namun tertutup untuk awi, Engineering, departemen, fadil, dan Direksi", () => {
-    for (const viewer of ["trian", "Trian", "trian@sanghyang-analytics.local", "gm", "GM", "demon", "farras"]) {
+  it("canViewAllWorkOrders terbuka untuk Pak Trian, Kukuh (Auditor), GM, dan developer admin, namun tertutup untuk awi, Engineering, departemen, fadil, dan Direksi", () => {
+    for (const viewer of ["trian", "Trian", "trian@sanghyang-analytics.local", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "gm", "GM", "demon", "farras"]) {
       expect(canViewAllWorkOrders(viewer), viewer).toBe(true);
     }
-    for (const nonViewer of ["awi", "farhan", "devita", "gita", "dian", "rahadika", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
+    for (const nonViewer of ["awi", "hera", "farhan", "devita", "gita", "dian", "rahadika", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
       expect(canViewAllWorkOrders(nonViewer), String(nonViewer)).toBe(false);
     }
   });
 
-  it("canViewAllMaterialRequests terbuka untuk trian, awi, gm, hera, demon, dan farras, serta tertutup untuk departemen lain, fadil, dan Direksi", () => {
-    for (const viewer of ["trian", "awi", "gm", "GM", "hera", "Hera", "demon", "farras"]) {
+  it("canViewAllMaterialRequests terbuka untuk trian, awi, gm, hera, kukuh, demon, dan farras, serta tertutup untuk departemen lain, fadil, dan Direksi", () => {
+    for (const viewer of ["trian", "awi", "gm", "GM", "hera", "Hera", "kukuh", "Kukuh", "demon", "farras"]) {
       expect(canViewAllMaterialRequests(viewer), viewer).toBe(true);
     }
     for (const nonViewer of ["gita", "dian", "vino", "farhan", "devita", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
@@ -789,6 +791,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       awi: "all_in",
       trian: "all_in",
       hera: "all_in",
+      kukuh: "all_in",
       fadil: "marketing",
       farhan: "engineering",
       devita: "engineering",
@@ -931,7 +934,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     expect(canAccessSettings("farras")).toBe(true);
     expect(canAccessSettings("demon")).toBe(true);
     expect(canAccessSettings("staf_baru")).toBe(true);
-    for (const id of ["awi", "trian", "hera", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
+    for (const id of ["awi", "trian", "hera", "kukuh", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
       expect(canAccessSettings(id), id).toBe(false);
     }
   });
@@ -969,6 +972,65 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     // Domain eksternal tidak boleh mewarisi hak all_in atau lihat semua MR milik hera
     expect(canEditDataSheets("hera@gmail.com")).toBe(false);
     expect(canViewAllMaterialRequests("hera@gmail.com")).toBe(false);
+  });
+
+  it("memberi akun Kukuh (Auditor) akses operasional penuh seperti demon tanpa admin Pengaturan, Dashboard P&L eksekutif mirip Direksi, serta lihat semua WO dan MR", () => {
+    for (const id of ["kukuh", "  Kukuh ", "kukuh@sanghyang-analytics.local", "KUKUH@SANGHYANG-ANALYTICS.LOCAL"]) {
+      const caps = getUserCapabilities(id);
+      expect(caps, id).toEqual({
+        username: "kukuh",
+        isReadOnly: false,
+        isExecutivePnlDashboard: true,
+        dashboardOnly: false,
+        canMutate: true,
+        canAccessSettings: false,
+        canAccessRestrictedMarketing: true,
+        canViewForecast: false,
+        dataSheetsOnly: false,
+        canEditDataSheets: true,
+        allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
+        defaultHomePath: "/",
+        accessTier: "all_in",
+        canViewDashboard: true,
+        canViewDailyMonitor: true,
+        canAccessDailyInventory: true,
+        canRequestWo: true,
+      });
+      expect(isExecutivePnlUser(id), id).toBe(true);
+      expect(canExportMarkedVhpReport(id), id).toBe(true);
+      expect(canViewAllWorkOrders(id), id).toBe(true);
+      expect(canViewAllMaterialRequests(id), id).toBe(true);
+      expect(canPullDataSheets(id, {}), id).toBe(true);
+      for (const path of [
+        "/",
+        "/api/dashboard/export-vhp-pdf",
+        "/pantauan-harian",
+        "/data-sheets",
+        "/engineering",
+        "/engineering/baru",
+        "/engineering/saya",
+        "/engineering/mr",
+        "/engineering/mr/baru",
+        "/laporan-resort",
+        "/marketing",
+        "/riwayat",
+        "/pengaturan",
+      ]) {
+        expect(isPathAllowedForUser(id, path), `${id} ${path}`).toBe(true);
+      }
+    }
+    // Domain eksternal tidak boleh mewarisi hak Auditor kukuh
+    expect(canEditDataSheets("kukuh@gmail.com")).toBe(false);
+    expect(isExecutivePnlUser("kukuh@gmail.com")).toBe(false);
+    expect(canExportMarkedVhpReport("kukuh@gmail.com")).toBe(false);
+    expect(canViewAllWorkOrders("kukuh@gmail.com")).toBe(false);
+    expect(canViewAllMaterialRequests("kukuh@gmail.com")).toBe(false);
+    // Override env DATA_SHEETS_ONLY_USERNAMES tetap menang atas executivePnl agar tidak bertentangan
+    const simpleOverride = getUserCapabilities("kukuh", { DATA_SHEETS_ONLY_USERNAMES: "kukuh" });
+    expect(simpleOverride.dataSheetsOnly).toBe(true);
+    expect(simpleOverride.canViewDashboard).toBe(false);
+    expect(simpleOverride.isExecutivePnlDashboard).toBe(false);
+    expect(canExportMarkedVhpReport("kukuh", { DATA_SHEETS_ONLY_USERNAMES: "kukuh" })).toBe(false);
   });
 });
 

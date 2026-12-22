@@ -1338,5 +1338,35 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
     expect(gmHtml).not.toContain("Buat MR");
     expect(gmHtml).not.toContain("Sudah di-ACC GM dan direksi");
     expect(gmHtml).not.toContain("Barang sudah datang");
+
+    // Akun Auditor (kukuh): default departemen AUDITOR pada Buat WO & Buat MR, serta melihat Riwayat Semua WO & MR lengkap dengan tombol buat baru
+    runtime.redirects = [];
+    runtime.mrArgs = [];
+    runtime.user = { id: "u-kukuh", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "kukuh" };
+    runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: true };
+
+    const kukuhWoFormPage = await NewEngineeringDocPage({ searchParams: Promise.resolve({}) });
+    const [kukuhWoForm] = findElements(kukuhWoFormPage, (el) => el.type === WoForm);
+    expect(kukuhWoForm).toBeDefined();
+    expect(kukuhWoForm!.props).toMatchObject({
+      defaultDepartment: "AUDITOR",
+      defaultRequestedBy: "kukuh",
+      canView: true,
+    });
+
+    const kukuhMrFormPage = await NewMaterialRequestPage();
+    const [kukuhMrForm] = findElements(kukuhMrFormPage, (el) => el.type === DeptMrForm);
+    expect(kukuhMrForm).toBeDefined();
+    expect(kukuhMrForm!.props).toMatchObject({
+      defaultDepartment: "AUDITOR",
+      defaultRequestedBy: "kukuh",
+      canSearchVhpMaster: true,
+    });
+
+    const kukuhMrListTree = await MaterialRequestsPage({ searchParams: Promise.resolve({}) });
+    expect(runtime.mrArgs).toEqual([["prop-1", "kukuh", true]]);
+    const kukuhMrListHtml = renderHtml(kukuhMrListTree);
+    expect(kukuhMrListHtml).toContain("Riwayat Semua MR");
+    expect(kukuhMrListHtml).toContain("Buat MR");
   });
 });

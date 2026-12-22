@@ -1576,3 +1576,19 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   2. **Pencocokan DML vs Pembelian VHP (H+1 s.d. H+5)** (`src/lib/sheets/dml-vhp-compare.ts`, `src/lib/sheets/queries.ts`, `src/app/(app)/data-sheets/dml-section.tsx`): setiap lembar DML tanggal `T` (mis. `13/12/2026`) dicocokkan terhadap pembelian VHP (`weekly_purchase_lines` + receiving hari berjalan `sheet_hk_movements` jenis `in_vhp` tanpa hitung ganda) pada rentang `T+1` s.d. `T+5` (mis. `14/12/2026 – 18/12/2026`), menampilkan tanggal tarik Google Sheet, periode VHP, status per barang (`Sesuai`, `Sebagian`, `Melebihi`, `Belum Dibeli`), daftar pembelian VHP di luar DML dengan kotak pencarian sendiri, progres per outlet, dan ekspor CSV rekonsiliasi.
 - **Catatan konfigurasi opsional**:
   1. (Opsional, dianjurkan agar rapi) Perbarui variabel lingkungan `DML_MIN_LIST_DATE=2026-12-13` di Vercel & `.env.local` (kode juga sudah menegakkan batas minimal `2026-12-13`).
+
+---
+
+## Tambahan 22 Des 2026: Akun Auditor (`kukuh`) Akses Operasional Penuh Non-Admin, Dashboard P&L Eksekutif Mirip Direksi, dan Departemen `AUDITOR` (`0134_add_kukuh_auditor_access.sql`)
+
+> [!IMPORTANT]
+> **Status 22 Des 2026: Diterapkan atomik & terverifikasi pada PostgreSQL lokal (`127.0.0.1:55432`) dan Supabase produksi (`fckrcmjcnfzqmyhdstwm`)** (`version = '20261222000100'`, `name = '0134_add_kukuh_auditor_access'`, mengikuti `0133_add_hera_all_in_access`).
+> - **Provisi akun produksi**: akun `kukuh@sanghyang-analytics.local` dibuat melalui `scripts/ops/create-staff-accounts.mjs` (`Dibuat 1, dilewati 28, gagal 0`), profil `public.profiles` terisi otomatis oleh trigger `handle_new_auth_user` (`role = 'staff'`, `active = true`), arsip sandi terenkripsi AES-256-GCM tersimpan di `public.user_password_escrow`, dan login stateless `signInWithPassword` terverifikasi berhasil.
+
+- **Perubahan skema & RLS (`supabase/migrations/0134_add_kukuh_auditor_access.sql`)**:
+  1. Menambahkan `kukuh` pada `_can_edit_data_sheets(text)`, `_can_access_settings(text)` (ditolak sebagai non-developer/non-admin), dan `_can_read_all_mr()`.
+  2. Menyemai `eng_user_access` untuk `kukuh` (`can_create_wo = true`, `can_engineer = false`, `can_view = true`, `updated_by = 'migration:0134'`) agar dapat melihat seluruh WO/RAB lintas departemen tanpa hak eksekusi teknisi Engineering.
+  3. Memperluas `eng_jobs_department_check`, `eng_mr_department_check`, `eng_create_job`, dan `eng_create_dept_mr` dari 20 menjadi 21 departemen dengan tambahan kode `'AUDITOR'`.
+- **Perubahan aplikasi (`src/lib/auth/capabilities.ts`, `src/lib/engineering/model.ts`, `scripts/ops/create-staff-accounts.mjs`)**:
+  1. Menambahkan `kukuh` pada `STAFF_ACCESS` dengan `{ tier: "all_in", executivePnl: true }`: akses operasional penuh setara `demon` tanpa Pengaturan admin (halaman `/pengaturan` hanya menampilkan ubah password sendiri), panel Dashboard `/` menggunakan `ExecutivePnlDashboard` + `ExecutiveVhpPdfButton` (`/api/dashboard/export-vhp-pdf`) seperti Direksi tanpa Forecast (`farras` saja), Pantauan Harian aktif, Daily Inventory seluruh 20 gudang + DML dengan hak edit, Marketing penuh, serta lihat seluruh WO dan MR lintas departemen.
+  2. Menambahkan opsi `{ id: "AUDITOR", label: "Auditor" }` pada `DEPARTMENTS` dan memetakan `kukuh: "AUDITOR"` di `USERNAME_DEFAULT_DEPARTMENT` sebagai departemen bawaan formulir Buat WO dan Buat MR.

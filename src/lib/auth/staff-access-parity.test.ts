@@ -14,6 +14,7 @@ import {
   isDataSheetsOnlyUser,
   isReadOnlyUser,
 } from "./capabilities";
+import { DEPARTMENTS } from "@/lib/engineering/model";
 
 // Every function is checked against its newest definition across all migrations, so a later migration that adds an
 // account (0122 added ajo and ridwan) is what the database really runs and what STAFF_ACCESS must match.
@@ -161,12 +162,27 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     }
   });
 
-  it("menyamakan daftar akun pemantau seluruh MR antara ALL_MR_VIEWER_USERNAMES di TypeScript dan _can_read_all_mr di database (0132)", () => {
+  it("menyamakan daftar akun pemantau seluruh MR antara ALL_MR_VIEWER_USERNAMES di TypeScript dan _can_read_all_mr di database (0132+)", () => {
     const body = functionBody("_can_read_all_mr");
     const list = body.match(/v_me in \(([^)]*)\)/);
     expect(list).not.toBeNull();
     expect(sorted(quotedList(list![1]))).toEqual(sorted(ALL_MR_VIEWER_USERNAMES));
     expect(body).toContain("public._is_dashboard_only_user(v_me)");
     expect(body).toContain("v_me = 'fadil'");
+  });
+
+  it("memberi akun Auditor kukuh hak lihat semua WO di eng_user_access tanpa hak Engineering dan menyamakan daftar DEPARTMENTS dengan SQL (0134)", () => {
+    const sql0134 = readFileSync(join(MIGRATION_DIR, "0134_add_kukuh_auditor_access.sql"), "utf8");
+    expect(sql0134).toMatch(/select p\.id, 'kukuh', true, false, true, now\(\), 'migration:0134'/);
+    expect(sql0134).not.toMatch(/can_engineer\s*=\s*true/i);
+
+    const appDepts = sorted(DEPARTMENTS.map((d) => d.id));
+    expect(appDepts).toContain("AUDITOR");
+    for (const fn of ["eng_create_job", "eng_create_dept_mr"]) {
+      const body = functionBody(fn);
+      const arr = body.match(/v_valid_depts constant text\[\] := array\[([^\]]+)\]/);
+      expect(arr, fn).not.toBeNull();
+      expect(sorted(quotedList(arr![1])), fn).toEqual(appDepts);
+    }
   });
 });
