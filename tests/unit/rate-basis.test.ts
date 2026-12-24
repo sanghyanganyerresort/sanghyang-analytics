@@ -263,9 +263,71 @@ test("tabel tarif termurah: penawaran termurah yang tidak menyebut sarapan ditan
   assert.ok(unstated > 0, "data asli memuat penawaran termurah tanpa keterangan sarapan (OTA hanya menampilkan harga)");
   const sanghyangWeekday = comparison.weekday.sanghyang;
   if (sanghyangWeekday?.roomTypeName === "Sanghyang Deluxe" && sanghyangWeekday.breakfastLabel === "Tidak disebutkan") {
-    // Bukti per kamar Sanghyang Deluxe di jendela: dengan dan tanpa sarapan (berkas jendela dan pantauan DB).
-    assert.ok(sanghyangWeekday.breakfastOffers?.withBreakfast && sanghyangWeekday.breakfastOffers.withoutBreakfast, "harga dengan dan tanpa sarapan tampil");
+    // Bukti per kamar Sanghyang Deluxe di jendela: tampilkan semua varian sarapan yang memang dijual di jendela
+    // (saat puncak libur Natal/Tahun Baru hotel dapat hanya menjual paket termasuk sarapan, tanpa paket Room Only).
+    const ownEntry = matrices.resort.hotelEntries?.find((x) => x.role === "sanghyang");
+    const deluxe = ownEntry?.roomTypes.find((r) => r.name === "Sanghyang Deluxe");
+    const expectedOffers = deluxe?.otaLowest?.breakfastOffers.weekday;
+    assert.ok(
+      sanghyangWeekday.breakfastOffers?.withBreakfast || sanghyangWeekday.breakfastOffers?.withoutBreakfast,
+      "minimal satu referensi harga dengan/tanpa sarapan tampil untuk penawaran tanpa keterangan sarapan",
+    );
+    if (expectedOffers?.withBreakfast) {
+      assert.deepEqual(sanghyangWeekday.breakfastOffers?.withBreakfast, expectedOffers.withBreakfast);
+    }
+    if (expectedOffers?.withoutBreakfast) {
+      assert.deepEqual(sanghyangWeekday.breakfastOffers?.withoutBreakfast, expectedOffers.withoutBreakfast);
+    }
   }
+
+  // Regresi deterministik dari fixture 23 Nov: ketika kamar punya penawaran dengan DAN tanpa sarapan di hari yang sama,
+  // keduanya muncul utuh di breakfastOffers.
+  const novDeluxeSnaps = FIXTURE.rows
+    .filter((r) => r.placeId === "sanghyang" && (r.packageName === "Termasuk sarapan" || r.packageName === "Tanpa sarapan"))
+    .map((r) => toSnapshot(r, "sanghyang"));
+  const novSubRows = buildHotelRoomSubRows({
+    roomTypes: getHotelRoomTypes("sanghyang")!.roomTypes,
+    evidence: [
+      {
+        hotelId: "sanghyang",
+        stay: "weekday",
+        provider: "Expedia.com",
+        roomType: "Sanghyang Deluxe",
+        kind: "standard",
+        price: 540000,
+        breakfast: true,
+        checkIn: "2026-11-24",
+      },
+    ],
+    evidenceCheckIn: { weekday: "2026-11-24", weekend: "2026-11-28" },
+    snapshots: novDeluxeSnaps,
+    propertyRange: {
+      weekday: {
+        nights: 1,
+        min: { price: 361792, checkIn: "2026-11-24", source: "Agoda" },
+        max: { price: 361792, checkIn: "2026-11-24", source: "Agoda" },
+      },
+      weekend: {
+        nights: 0,
+        min: { price: null, checkIn: null, source: null },
+        max: { price: null, checkIn: null, source: null },
+      },
+    },
+    officialObservedLimit: null,
+    officialRates: [],
+    officialUnavailableReason: null,
+    crawlDate: "2026-11-23",
+    ratesObservedAt: "2026-11-23",
+    windowFirstCheckIn: "2026-11-24",
+    windowLastCheckIn: "2026-12-07",
+    entityBaseUrl: null,
+    websiteUrl: null,
+    mapsUrl: null,
+  });
+  const novDeluxe = novSubRows.find((r) => r.name === "Sanghyang Deluxe");
+  assert.equal(novDeluxe?.otaLowest?.weekdayBreakfast, null, "tarif termurah properti tidak menyebut sarapan");
+  assert.equal(novDeluxe?.otaLowest?.breakfastOffers.weekday.withBreakfast?.price, 540000);
+  assert.equal(novDeluxe?.otaLowest?.breakfastOffers.weekday.withoutBreakfast?.price, 412810);
 });
 
 test("C15: periode yang berakhir sebelum crawl memakai pantauan harian berdasar total per malam; paket lama di periode itu tidak dipakai", async () => {

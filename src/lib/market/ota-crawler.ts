@@ -228,20 +228,28 @@ function futureStayWindowDates(now: Date): Array<{ checkin: string; checkout: st
 }
 
 const HOST_LOOKALIKE = /^[a-z0-9.-]+\.[a-z]{2,}$/i;
+const OTA_DISCOVERY_PACING_MS = 1_500;
+const OTA_RATE_LIMIT_RE = /unusual traffic|not a robot|detected unusual traffic|captcha/i;
+
+const waitOtaMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function discoverDynamicOtasForHotels(
   browser: Browser,
   targets: readonly OtaHotelTarget[],
   now = new Date(),
+  options?: { pacingMs?: number },
 ): Promise<{
   observations: HotelOtaObservation[];
   otaProviders: DiscoveredOtaProvider[];
   reviewSourcesByHotel: Record<string, string[]>;
 }> {
   const stayDates = futureStayWindowDates(now);
+  const pacingMs = options?.pacingMs ?? OTA_DISCOVERY_PACING_MS;
   const observations: HotelOtaObservation[] = [];
   const mergedRecords: DiscoveredOtaProvider[] = [];
   const reviewSourcesByHotel: Record<string, string[]> = {};
+  let loadedPages = 0;
+  let rateLimited = false;
 
   const recordMap = new Map<string, DiscoveredOtaProvider>();
   const recordOta = (providerRaw: string, host: string | null, hotelId: string, channel: "prices" | "reviews") => {
@@ -259,6 +267,7 @@ export async function discoverDynamicOtasForHotels(
   };
 
   for (const target of targets) {
+    if (rateLimited) break;
     const officialHosts = new Set((target.officialHosts ?? []).map(normalizeHost));
     const seenProviders = new Map<string, string | null>();
     let reviewSources: string[] = [];
@@ -268,9 +277,18 @@ export async function discoverDynamicOtasForHotels(
     await page.setViewport({ width: 1280, height: 960 });
     try {
       for (let i = 0; i < stayDates.length; i++) {
+        if (loadedPages > 0 && pacingMs > 0) await waitOtaMs(pacingMs);
+        loadedPages += 1;
         const d = stayDates[i];
         const url = buildTravelPriceUrl(target.ratesUrl, d.checkin, d.checkout);
         await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+        const currentUrl = page.url();
+        const bodySnippet = await page.evaluate(() => (document.body?.innerText || "").slice(0, 600)).catch(() => "");
+        if (/\/sorry\//i.test(currentUrl) || OTA_RATE_LIMIT_RE.test(bodySnippet)) {
+          console.warn(`[ota-crawler] Google Travel membatasi akses (/sorry/) pada ${target.hotelId}; hentikan penemuan OTA agar tidak memperpanjang blokir.`);
+          rateLimited = true;
+          break;
+        }
         await page.waitForSelector('a[href*="/travel/lodging/clk"]', { timeout: 10_000 }).catch(() => {
           // ZERO-FALLBACK: tanggal tertentu dapat habis terjual di semua OTA; lanjutkan ke tanggal berikutnya.
           return undefined;

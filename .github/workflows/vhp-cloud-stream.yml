@@ -28,9 +28,9 @@ on:
         required: false
         default: ""
       streams:
-        description: "Daftar stream (bawaan: fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit; tersedia juga report-archive-daily)"
+        description: "Daftar stream (bawaan: 12 stream penuh termasuk finance & katalog domain VHP; tersedia juga report-archive-daily)"
         required: false
-        default: "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit"
+        default: "fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit"
       chunk_by_month:
         description: "Pecah rentang lintas bulan per bulan kalender"
         type: boolean
@@ -57,7 +57,7 @@ jobs:
   stream-vhp-cloud:
     name: Stream VHP Cloud Read-Only -> Vercel Ingest API
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     permissions:
       contents: read
 
@@ -170,14 +170,14 @@ jobs:
 
           if [ "${EVENT_NAME}" = "schedule" ]; then
             ARGS=(
-              "--streams" "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit"
+              "--streams" "fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit"
               "--chunk-by-month"
               "--reconcile-prev-month"
               "--retries" "3"
             )
           else
             ARGS=(
-              "--streams" "${INPUT_STREAMS:-fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit}"
+              "--streams" "${INPUT_STREAMS:-fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit}"
               "--retries" "3"
             )
 
@@ -202,4 +202,4 @@ jobs:
             fi
           fi
 
-          vhp-linux/.venv/bin/python scripts/ops/vhp-cloud-sync-worker.py "${ARGS[@]}"
+          vhp-linux/.venv/bin/python -u scripts/ops/vhp-cloud-sync-worker.py "${ARGS[@]}"

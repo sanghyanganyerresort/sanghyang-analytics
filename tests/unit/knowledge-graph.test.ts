@@ -4,6 +4,20 @@ import { db } from "../../src/lib/db";
 import { buildKnowledgeGraph } from "../../src/lib/knowledge-graph/build";
 import { assembleGraph, type GraphInput } from "../../src/lib/knowledge-graph/assemble";
 import { buildOutletKnowledgeContext } from "../../src/lib/knowledge-graph/context";
+import {
+  loadEngineeringSummaryForGraph,
+  loadGuestDemographicsForGraph,
+  loadTikTokStudioForGraph,
+  parseDomainCatalogFromFinanceSummary,
+  summarizeForwardResplan,
+  summarizeOutOfOrderRooms,
+} from "../../src/lib/knowledge-graph/vhp-deep-loader";
+import { ENGINEERING_JOBS_HREF } from "../../src/lib/engineering/model";
+import {
+  VHP_DEMOGRAPHICS_KEY_PREFIX,
+  VHP_DEMOGRAPHICS_KIND,
+  VHP_DEMOGRAPHICS_SECTION,
+} from "../../src/lib/marketing/resort-demographics";
 import { APP_MODULES, DATA_KINDS, NODE_KINDS, NODE_KIND_LABEL, type GraphLink, type GraphLinkFactor, type OutletPromoImpactSignal } from "../../src/lib/knowledge-graph/types";
 import { OWN_TEAM_SOURCE } from "../../src/lib/market/own-promos";
 import { synthesizeOutletAnalysis } from "../../src/lib/ai/market-analyst";
@@ -877,4 +891,441 @@ test("assembleGraph: iklan TikTok Ads, Google Ads/GA4, & Booking WA membentuk si
   assert.equal(waNode.href, "/marketing?bagian=iklan&lihat=google", "tautan WA Bookings wajib mengarah ke sub-tab iklan yang valid");
   assert.equal(gaNode.href, "/marketing?bagian=iklan&lihat=google");
   assert.doesNotMatch(`${ttNode.label} ${ttNode.detail.join(" ")} ${waNode.label} ${waNode.detail.join(" ")} ${gaNode.label} ${gaNode.detail.join(" ")}`, /\bRp\b|Rp\s?\d|—/i);
+});
+
+test("graf pengetahuan DB lokal: seluruh 9 modul terhubung, seluruh domain VHP Cloud masuk, Daily Inventory terbarukan, dan jembatan internal-eksternal aktif", async () => {
+  const graph = await buildKnowledgeGraph();
+  assert.equal(APP_MODULES.length, 9, "seluruh 9 modul aplikasi wajib terdaftar di APP_MODULES");
+  assert.ok((graph.internalExternalBridgeCount ?? 0) >= 20, `jembatan internal VHP <-> pasar eksternal wajib >= 20, dapat ${graph.internalExternalBridgeCount}`);
+
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const requiredId of [
+    "operasional:vhp-cloud-live",
+    "operasional:vhp-master-catalog",
+    "operasional:vhp-recipes-cogs",
+    "operasional:vhp-inventory-audit",
+    "operasional:vhp-gl-archive",
+    "operasional:vhp-ooo:resort",
+    "operasional:vhp-resplan",
+    "operasional:gudang:resort",
+  ]) {
+    assert.ok(byId.has(requiredId), `simpul VHP Cloud ${requiredId} wajib terbentuk dari DB lokal`);
+  }
+
+  const gudangNode = byId.get("operasional:gudang:resort")!;
+  assert.doesNotMatch(`${gudangNode.label} ${gudangNode.detail.join(" ")}`, /3\/5 tersambung|Google Sheets Gudang/i, "label usang 3/5 tersambung & Google Sheets Gudang wajib sudah terganti");
+
+  // Seluruh simpul operasional wajib bebas rupiah, bebas ID staf ($568), dan bebas nama mesin AI
+  for (const n of graph.nodes) {
+    if (n.kind === "operasional" || n.kind === "dampak-promo") {
+      const txt = `${n.label} ${n.detail.join(" ")} ${n.sources.map((s) => s.label).join(" ")}`;
+      assert.doesNotMatch(txt, /\bRp\b|\bRp\.?\s?\d/i, `simpul ${n.id} tidak boleh membocorkan Rp`);
+      assert.doesNotMatch(txt, /\$\d{2,}/, `simpul ${n.id} tidak boleh membocorkan ID staf internal`);
+    }
+  }
+});
+
+test("vhp-deep-loader & assembleGraph: katalog komersial VHP, resplan 12 bulan anti-anomali, OOO bebas ID staf, demografi, TikTok Studio, Engineering, & Forecast terhubung penuh ke pasar eksternal", () => {
+  // 1. Uji edge case resplan: tahun anomali 2042/2066 DAN hari lewat sebelum businessDate wajib dibuang
+  const resplan = summarizeForwardResplan(
+    [
+      { datum: "2026-12-10", zikatnr: 1, anzzim: 9 },
+      { datum: "2026-12-28", zikatnr: 1, anzzim: [5, 2] },
+      { datum: "2027-01-15", zikatnr: 2, anzzim: 10 },
+      { datum: "2042-05-01", zikatnr: 1, anzzim: 99 },
+      { datum: "2066-10-10", zikatnr: 1, anzzim: 50 },
+    ],
+    "2026-12-24",
+    new Map([
+      [1, { code: "SRD", description: "Standard Room Deluxe" }],
+      [2, { code: "BC", description: "Baduy Condo" }],
+    ]),
+  );
+  assert.ok(resplan);
+  assert.equal(resplan.totalFutureRoomNights, 17, "baris hari lampau & anomali 2042/2066 wajib disaring keluar");
+  assert.equal(resplan.next30DaysRoomNights, 17);
+
+  // 2. Uji edge case OOO: ID staf `$568` dan fragmen Rp wajib dihapus
+  const ooo = summarizeOutOfOrderRooms(
+    [
+      { gespgrund: "AC BOCOR Rp 250.000 & RENOVASI$568" },
+      { gespgrund: "NON SALEABLE ROOM$102" },
+    ],
+    "2026-12-24",
+  );
+  assert.ok(ooo);
+  assert.equal(ooo.totalRooms, 2);
+  assert.equal(ooo.nonSaleableCount, 1);
+  assert.equal(ooo.maintenanceCount, 1);
+  assert.doesNotMatch(JSON.stringify(ooo), /\$\d+|\bRp\b/i);
+
+  // 3. Uji parseDomainCatalogFromFinanceSummary: sanitasi Rp + normalisasi Rp -> IDR
+  const domainCatalog = parseDomainCatalogFromFinanceSummary(
+    {
+      domain_catalog: {
+        pii_masked: true,
+        hotel_departments: [{ dept_no: 1, name: "Front Office" }, { dept_no: 4, name: "Sunset Grill" }],
+        market_segments: [{ code: 1, group: 1, name: "FIT-TA" }, { code: 2, group: 2, name: "Corporate" }],
+        segment_groups: [{ code: 1, name: "Retail" }],
+        booking_sources: [{ code: 1, name: "Traveloka" }, { code: 2, name: "Direct Website" }],
+        rate_codes: [{ code: "BAR", description: "Best Available Rp 1.500.000", segment_hint: "Retail" }],
+        arrangements_total: 153,
+        arrangements_by_category: { "Paket Kamar & Reguler": 73, "OTA & Online": 20 },
+        arrangements_samples: [{ code: "PKG1", description: "Paket Family Rp 2.000.000", category: "Paket Kamar & Reguler" }],
+        fo_billing_articles_total: 42,
+        fo_billing_articles: [{ art_no: 10, name: "Extra Bed Rp 350.000", art_type: 0 }],
+        payment_methods: ["Cash", "QRIS", "Bank Transfer"],
+        fo_divisions: ["Front Office", "Banquet"],
+        gl_main_groups_total: 90,
+        gl_main_groups_samples: ["Room Revenue", "F&B Cost"],
+        night_audit_reports_total: 30,
+        night_audit_reports: [{ rf: 1, title: "Daily Flash Report" }],
+        currencies: [{ code: "Rp", name: "RUPIAH" }, { code: "USD", name: "US DOLLAR" }],
+      },
+    },
+    "2026-12-24T17:00:00Z",
+  );
+  assert.ok(domainCatalog);
+  assert.doesNotMatch(JSON.stringify(domainCatalog), /\bRp\b|\bRp\.?\s?\d/i, "domainCatalog wajib bebas Rp dan menormalisasi mata uang ke IDR");
+  assert.ok(domainCatalog.currencies.some((c) => c.startsWith("IDR")));
+
+  // 4. Rakit graf penuh dengan seluruh 5 domain baru dan verifikasi jembatan lintas internal <-> eksternal
+  const graph = assembleGraph({
+    now: new Date("2026-12-24T10:00:00Z"),
+    range: { from: "2026-11-25", to: "2026-12-24", label: "25 Nov 2026 – 24 Des 2026" },
+    ownOutlets: [{ outletKey: "resort", competitorName: "Sanghyang Indah Spa Resort", label: "Kamar & Resort" }],
+    competitors: [
+      {
+        id: "own-resort",
+        name: "Sanghyang Indah Spa Resort",
+        category: "resort",
+        outlets: ["resort"],
+        placeId: "sanghyang",
+        roadKm: 0,
+        starRating: 4,
+        rating: 4.4,
+        reviewCount: 3100,
+        ratingSource: "Google Maps",
+        ratingSourceUrl: "https://maps.google.com/?cid=0",
+        websiteUrl: "https://sanghyang.com",
+        mapsUrl: "https://maps.google.com/?cid=0",
+        compsetRole: null,
+        active: true,
+        retiredReason: null,
+        observedAt: new Date("2026-12-24T00:00:00Z"),
+        parentId: null,
+        parentMapsUrl: null,
+      },
+      {
+        id: "comp-aston",
+        name: "Aston Anyer Beach Hotel",
+        category: "resort",
+        outlets: ["resort"],
+        placeId: "aston-anyer",
+        roadKm: 3.1,
+        starRating: 4,
+        rating: 4.5,
+        reviewCount: 2400,
+        ratingSource: "Google Maps",
+        ratingSourceUrl: "https://maps.google.com/?cid=1",
+        websiteUrl: "https://aston.example.test",
+        mapsUrl: "https://maps.google.com/?cid=1",
+        compsetRole: "inti",
+        active: true,
+        retiredReason: null,
+        observedAt: new Date("2026-12-24T00:00:00Z"),
+        parentId: null,
+        parentMapsUrl: null,
+      },
+    ],
+    promos: [],
+    reviews: [],
+    articles: [],
+    marketSize: {
+      daysPerMonth: 30,
+      tpk: null,
+      marketCapMonthly: null,
+      sanghyang: { actual: null, estimatedShare: null },
+      rows: [],
+    } as unknown as GraphInput["marketSize"],
+    ratesCapturedAt: "2026-12-24",
+    rates: [
+      { competitorId: null, price: 1_250_000, currency: "IDR", guests: 2, checkIn: new Date("2026-12-26T00:00:00Z"), sourceUrl: "https://google.com/travel/hotels", observedAt: new Date("2026-12-24T00:00:00Z") },
+    ],
+    vhpDeepSummary: {
+      masterCatalog: { totalItems: 8810, activeItems: 8810, storesCount: 24, mappedStoresCount: 17, subgroupsCount: 67, mainGroups: [{ name: "FOOD", count: 1512 }], stores: [] },
+      posRecipes: { totalArticles: 7444, activeArticles: 2372, articlesWithRecipe: 1320, recipeCoveragePct: 55.6, totalRecipes: 2267, totalRecipeLines: 15784, zeroCostRecipes: 14, maxNestingDepth: 3, departments: [] },
+      posAudit: { dateFrom: "2026-12-01", dateTo: "2026-12-24", totalRows: 716, costedRows: 670, missingRecipeRows: 42, zeroCostRecipeRows: 4, openItemRows: 0, discountRows: 0, costedCoveragePct: 93.6, byOutlet: [], dailyConsumptionLines: 2158, consumptionStores: [] },
+      inventoryAudit: { latestAuditDate: "2026-12-24", periodMonth: "2026-12", totalAlerts: 368, byCategory: [{ category: "Resep Usang", count: 72 }], topStores: [{ store: "kitchen", count: 80 }], obsoleteRecipeIngredientsCount: 72, tempCodeCount: 10 },
+      dailyInventory: { activeMonth: "2026-12", totalStores: 19, totalItems: 2651, totalMovements: 9400, totalNegativeItems: 130, negativeStores: [{ store: "kitchen", count: 25 }], stores: [], transfersTotal: 383, vhpSyncTransfers: 383, manualTransfers: 0, topTransferRoutes: [], latestDmlDate: "2026-12-24", latestDmlSheetName: "DML 24 Des", latestDmlLineCount: 44 },
+      glAndArchive: { businessDate: "2026-12-24", accountingCloseDate: "2026-11-30", hotelName: "Sanghyang Indah Spa Resort", hotelCity: "Anyer", daysArchived: 38, latestArchiveDate: "2026-12-23", nightAuditReportTypesCount: 18, coaAccountsTotal: 911, coaByFsType: [], glDepartmentsCount: 12, glDepartmentNames: ["Room"], glVouchersTotal: 771, glVouchersByJtype: [], glMovementsTotal: 3832, suppliersCount: 866, topSupplierCities: [{ city: "Cilegon", count: 120 }], fixedAssetAdditionsCount: 21, openBillsCount: 14, financeGlMainGroupsCount: 90, financeArGroupLines: 12, financeArTransferredLines: 4, financeArReportDate: "2026-12-23" },
+      outOfOrder: ooo,
+      forwardReservationPlan: resplan,
+      domainCatalog,
+    },
+    guestDemographics: {
+      coveredFrom: "2026-12-01",
+      coveredTo: "2026-12-24",
+      daysWithData: 24,
+      totalGuests: 1420,
+      totalRoomStays: 640,
+      femalePct: 54.2,
+      malePct: 45.8,
+      domesticPct: 96.5,
+      internationalPct: 3.5,
+      topAges: [{ label: "25-34", pct: 38.4 }],
+      topCities: [{ label: "Jakarta", pct: 44.1 }, { label: "Tangerang", pct: 18.2 }],
+      topProvinces: [{ label: "DKI Jakarta", pct: 44.1 }],
+      topNationalities: [{ label: "Indonesia", pct: 96.5 }],
+      syncedAt: "2026-12-24T09:00:00Z",
+    },
+    tiktokStudio: {
+      accountsCount: 1,
+      accounts: [
+        { handle: "sanghyangresort", outletKey: "resort", followers: 410, videoViews: 98000, profileViews: 4200, topCities: ["Jakarta 38%"], femalePct: 61, malePct: 39, observedAt: "2026-12-24T00:00:00Z" },
+      ],
+    },
+    engineeringSummary: {
+      totalJobs: 18,
+      openJobs: 5,
+      overdueJobs: 2,
+      urgentJobs: 1,
+      completedJobs: 13,
+      topDepartments: [{ department: "Housekeeping", count: 8 }],
+      totalMaterialRequests: 9,
+      pendingMaterialRequests: 3,
+      latestJobDate: "2026-12-24",
+    },
+    forecastSummary: {
+      dataUntil: "2026-12-23",
+      forecastFrom: "2026-12-24",
+      forecastTo: "2027-01-22",
+      horizonDays: 30,
+      trainedAt: "2026-12-24T02:00:00Z",
+      winnerModel: "GBDT",
+      overallWapePct: 21.4,
+      totalDirectionPct: 8.6,
+      topFutureDrivers: ["Akhir pekan & libur tahun baru"],
+      outlets: [{ outletKey: "resort", outletName: "Kamar & Resort", winnerModel: "GBDT", wapePct: 19.2, directionPct: 11.4, topDrivers: ["Libur sekolah"] }],
+    },
+  });
+
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const id of [
+    "operasional:vhp-domain-catalog",
+    "operasional:demografi-tamu:resort",
+    "sosmed:tiktok-studio",
+    "operasional:engineering:resort",
+    "operasional:forecast:resort",
+    "operasional:vhp-resplan",
+    "operasional:vhp-ooo:resort",
+  ]) {
+    assert.ok(byId.has(id), `simpul ${id} wajib terbentuk`);
+  }
+  assert.ok((graph.internalExternalBridgeCount ?? 0) >= 4, "jembatan internal <-> eksternal wajib terbentuk");
+  assert.ok(
+    graph.links.some((l) => l.source === "sosmed:tiktok-studio" && l.target === "operasional:demografi-tamu:resort"),
+    "TikTok Studio wajib terhubung langsung ke Demografi Tamu VHP",
+  );
+  assert.ok(
+    graph.links.some((l) => l.source === "operasional:vhp-resplan" && l.target === "statistik:tarif:outlet:resort"),
+    "Rencana reservasi 12 bulan VHP wajib terhubung langsung ke tarif OTA Sanghyang",
+  );
+  for (const n of graph.nodes.filter((x) => x.kind === "operasional")) {
+    const txt = `${n.label} ${n.detail.join(" ")}`;
+    assert.doesNotMatch(txt, /\bRp\b|\bRp\.?\s?\d|\$\d+/i, `${n.id} tidak boleh mengandung Rp atau ID staf`);
+  }
+  const engNode = byId.get("operasional:engineering:resort");
+  assert.equal(engNode?.href, ENGINEERING_JOBS_HREF, "tautan simpul Engineering wajib memakai ENGINEERING_JOBS_HREF (/data-sheets?tab=eng&view=jobs)");
+});
+
+test("RBAC Forecast pada GET /api/knowledge-graph: khusus farras menerima simpul & payload Forecast, akun lain fail-closed tanpa kebocoran", async () => {
+  const farrasGet = createKnowledgeGraphGet(
+    async () => null,
+    async () => ({ username: "farras" }),
+  );
+  const farrasRes = await farrasGet(new Request("http://127.0.0.1:3001/api/knowledge-graph"));
+  assert.equal(farrasRes.status, 200);
+  const farrasBody = (await farrasRes.json()) as {
+    nodes: Array<{ id: string }>;
+    links: Array<{ source: string; target: string }>;
+    forecastSummary?: unknown;
+  };
+  assert.ok(farrasBody.forecastSummary, "farras wajib menerima forecastSummary");
+  assert.ok(
+    farrasBody.nodes.some((n) => n.id === "operasional:forecast:resort"),
+    "farras wajib melihat simpul operasional:forecast:resort",
+  );
+
+  for (const restrictedUser of ["demon", "awi", "trian", "hera", "fadil", "gm"]) {
+    const userGet = createKnowledgeGraphGet(
+      async () => null,
+      async () => ({ username: restrictedUser }),
+    );
+    const res = await userGet(new Request("http://127.0.0.1:3001/api/knowledge-graph"));
+    assert.equal(res.status, 200, restrictedUser);
+    const body = (await res.json()) as {
+      nodes: Array<{ id: string }>;
+      links: Array<{ source: string; target: string }>;
+      forecastSummary?: unknown;
+    };
+    assert.equal(body.forecastSummary ?? null, null, `${restrictedUser} dilarang menerima forecastSummary`);
+    assert.equal(
+      body.nodes.some((n) => n.id === "operasional:forecast:resort"),
+      false,
+      `${restrictedUser} dilarang melihat simpul operasional:forecast:resort`,
+    );
+    assert.equal(
+      body.links.some((l) => l.source === "operasional:forecast:resort" || l.target === "operasional:forecast:resort"),
+      false,
+      `${restrictedUser} tidak boleh punya relasi yatim ke simpul Forecast`,
+    );
+  }
+});
+
+test("integrasi DB lokal: loadEngineeringSummaryForGraph (enum Indonesia asli), loadGuestDemographicsForGraph, & loadTikTokStudioForGraph", async () => {
+  const propCode = `TEST-KG-DEEP-${Date.now()}`;
+  const createdProp = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_kg_deep_loaders__', ${propCode})
+    RETURNING id::text AS id
+  `;
+  const testPropertyId = createdProp[0].id;
+  const demoKey = `${VHP_DEMOGRAPHICS_KEY_PREFIX}2098-12`;
+  const ttKey = "tiktok_studio_export:__test_kg_handle__";
+
+  // Cari 1 competitorId valid untuk baris CompetitorFact sementara
+  const sampleComp = await db.competitor.findFirst({ select: { id: true } });
+  assert.ok(sampleComp?.id, "DB lokal wajib memiliki minimal 1 baris Competitor");
+
+  try {
+    // 1. Seed eng_jobs & eng_material_requests dengan enum bahasa Indonesia nyata DB
+    await db.$executeRaw`
+      INSERT INTO public.eng_jobs (
+        property_id, kind, number, job_date, department, department_other, location, title,
+        classification, status, due_date, created_by
+      ) VALUES
+        (${testPropertyId}::uuid, 'wo', 'WO/2098/12/001', '2098-12-01'::date, 'HK', NULL, 'Kamar 101', 'Perbaikan AC', 'urgent', 'dikerjakan', '2098-12-05'::date, 'devita'),
+        (${testPropertyId}::uuid, 'wo', 'WO/2098/12/002', '2098-12-02'::date, 'SG', NULL, 'Sunset Grill', 'Lampu teras', 'normal', 'selesai', '2098-12-04'::date, 'rahadika'),
+        (${testPropertyId}::uuid, 'wo', 'WO/2098/12/003', '2098-12-06'::date, 'OTHER', 'Kolam Renang', 'Area Kolam', 'Pompa bocor', 'normal', 'masuk', '2098-12-20'::date, 'farhan'),
+        (${testPropertyId}::uuid, 'rab', 'RAB/2098/12/004', '2098-12-07'::date, NULL, NULL, 'Lobby', 'Renovasi Atap', NULL, 'diterima', NULL, 'farhan')
+    `;
+    await db.$executeRaw`
+      INSERT INTO public.eng_material_requests (
+        property_id, number, mr_date, requested_by, status, department, created_by
+      ) VALUES
+        (${testPropertyId}::uuid, 'MR/2098/12/001', '2098-12-03'::date, 'Devita', 'menunggu_acc', 'HK', 'devita'),
+        (${testPropertyId}::uuid, 'MR/2098/12/002', '2098-12-04'::date, 'Farhan', 'acc', 'ENGINEERING', 'farhan'),
+        (${testPropertyId}::uuid, 'MR/2098/12/003', '2098-12-05'::date, 'Gita', 'barang_datang', 'KITCHEN', 'gita')
+    `;
+
+    const eng = await loadEngineeringSummaryForGraph(db, "2098-12-10", testPropertyId);
+    assert.ok(eng, "loadEngineeringSummaryForGraph wajib membaca baris nyata eng_jobs & eng_material_requests");
+    assert.equal(eng.totalJobs, 4);
+    assert.equal(eng.openJobs, 3, "hanya status <> 'selesai' yang dihitung terbuka");
+    assert.equal(eng.completedJobs, 1, "status = 'selesai' wajib dihitung selesai");
+    assert.equal(eng.overdueJobs, 1, "hanya WO terbuka (bukan selesai) dengan due_date < today yang lewat tenggat");
+    assert.equal(eng.urgentJobs, 1, "WO terbuka berklasifikasi urgent dihitung darurat");
+    assert.equal(eng.totalMaterialRequests, 3);
+    assert.equal(eng.pendingMaterialRequests, 2, "MR berstatus barang_datang tidak dihitung menunggu");
+    assert.equal(eng.latestJobDate, "2098-12-07");
+    assert.ok(eng.topDepartments.every((d) => typeof d.department === "string" && d.department.length > 0));
+    assert.ok(eng.topDepartments.some((d) => d.department === "Housekeeping (HK)"));
+    assert.ok(eng.topDepartments.some((d) => d.department === "Kolam Renang"));
+    assert.ok(eng.topDepartments.some((d) => d.department === "Umum"));
+
+    // 2. Seed CompetitorFact nyata untuk Demografi Tamu VHP & TikTok Studio
+    await db.competitorFact.create({
+      data: {
+        competitorId: sampleComp.id,
+        section: VHP_DEMOGRAPHICS_SECTION,
+        key: demoKey,
+        value: {
+          kind: VHP_DEMOGRAPHICS_KIND,
+          version: 1,
+          month: "2098-12",
+          piiMasked: true,
+          source: "vhp_cloud_readonly",
+          businessDate: "2098-12-10",
+          updatedAt: "2098-12-10T01:00:00Z",
+          days: {
+            "2098-12-08": {
+              date: "2098-12-08",
+              guests: 40,
+              room_stays: 18,
+              gender: { female: 22, male: 18, unknown: 0 },
+              ages: { "13-17": 0, "18-24": 6, "25-34": 18, "35-44": 10, "45-54": 4, "55-64": 2, "65+": 0 },
+              age_known: 40,
+              age_unknown: 0,
+              cities: { Jakarta: 24, Tangerang: 16 },
+              city_known: 40,
+              city_unknown: 0,
+              provinces: { "DKI Jakarta": 24, Banten: 16 },
+              province_known: 40,
+              province_unknown: 0,
+              nationalities: { Indonesia: 38, Singapura: 2 },
+              nationality_known: 40,
+              nationality_unknown: 0,
+            },
+          },
+        },
+        sourceUrl: "vhp-cloud://demographics/2098-12",
+        observedAt: new Date("2098-12-10T01:00:00Z"),
+      },
+    });
+    await db.competitorFact.create({
+      data: {
+        competitorId: sampleComp.id,
+        section: "segmen",
+        key: ttKey,
+        value: {
+          kind: "tiktok_studio_export",
+          version: 1,
+          handle: "sanghyangsparesort",
+          outletKey: "resort",
+          uploadedAt: "2098-12-10T02:00:00Z",
+          fileName: "Overview.csv",
+          periodLabel: "28 hari",
+          overview: {
+            videoViews: 125000,
+            profileViews: 3400,
+            likes: 4100,
+            comments: 120,
+            shares: 90,
+            linkClicks: 45,
+            newFollowers: 320,
+            unfollows: 40,
+            netFollowers: 280,
+            avgWatchTimeSeconds: 11.2,
+          },
+          demographics: {
+            hasData: true,
+            genders: { femalePct: 58, malePct: 42, otherPct: 0 },
+            ages: [{ label: "25-34", pct: 45 }],
+            cities: [{ label: "Jakarta", pct: 41 }, { label: "Tangerang", pct: 19 }],
+            countries: [{ label: "Indonesia", pct: 98 }],
+          },
+        },
+        sourceUrl: "tiktok-studio://sanghyangsparesort",
+        observedAt: new Date("2098-12-10T02:00:00Z"),
+      },
+    });
+
+    const demo = await loadGuestDemographicsForGraph(db, "2098-12-01", "2098-12-10");
+    assert.ok(demo, "loadGuestDemographicsForGraph wajib membaca dokumen CompetitorFact nyata");
+    assert.equal(demo.totalGuests, 40);
+    assert.equal(demo.totalRoomStays, 18);
+    assert.equal(demo.topCities[0]?.label, "Jakarta");
+
+    const tt = await loadTikTokStudioForGraph(db);
+    assert.ok(tt && tt.accounts.some((a) => a.handle === "sanghyangsparesort" && a.videoViews === 125000));
+  } finally {
+    await db.competitorFact.deleteMany({
+      where: {
+        section: VHP_DEMOGRAPHICS_SECTION,
+        key: { in: [demoKey, ttKey] },
+      },
+    });
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${testPropertyId}::uuid`;
+  }
 });

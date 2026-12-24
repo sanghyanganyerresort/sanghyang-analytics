@@ -676,6 +676,14 @@ export interface LodgingPriceSegment {
   high: number;
 }
 
+/**
+ * Lebar koridor segmen minimum saat Sanghyang menetapkan tarif datar puncak (mis. Natal/Tahun Baru) sehingga
+ * rentang hari biasa–akhir pekan menyempit mendekati satu titik (`band.min ≈ band.max`).
+ * Pada pekan biasa (mis. Nov 2026: 0,70x–1,73x) batas alami jauh lebih lebar sehingga tidak terpengaruh sama sekali.
+ */
+const MIN_LODGING_SEGMENT_LOW_RATIO = 0.75;
+const MIN_LODGING_SEGMENT_HIGH_RATIO = 1.35;
+
 /** Posisi tarif rata-rata kandidat terhadap rentang tarif termurah Sanghyang sendiri; null bila datanya belum ada. */
 export function lodgingPriceSegment(
   ratio: number | null | undefined,
@@ -685,8 +693,8 @@ export function lodgingPriceSegment(
   const own = ref?.ownAveragePriceIdr;
   if (typeof ratio !== "number" || !Number.isFinite(ratio) || ratio <= 0) return null;
   if (!band || !own || band.min <= 0 || band.max < band.min) return null;
-  const low = band.min / own;
-  const high = band.max / own;
+  const low = Math.min(band.min / own, MIN_LODGING_SEGMENT_LOW_RATIO);
+  const high = Math.max(band.max / own, MIN_LODGING_SEGMENT_HIGH_RATIO);
   return { position: ratio > high ? "di atas" : ratio < low ? "di bawah" : "dalam", ratio, low, high };
 }
 
@@ -712,7 +720,10 @@ function scoreLodgingPrice(c: HolisticCandidateInput, ref?: HolisticReferenceCon
     const excess = seg.position === "di atas" ? lnR - upWidth : -lnR - downWidth;
     score = segmentWidth > 0 ? 80 * (1 - excess / segmentWidth) : 0;
   }
-  const band = `${rupiah(ref.ownPriceBand.min)}–${rupiah(ref.ownPriceBand.max)}`;
+  const band =
+    ref.ownPriceBand.min === ref.ownPriceBand.max
+      ? rupiah(ref.ownPriceBand.min)
+      : `${rupiah(ref.ownPriceBand.min)}–${rupiah(ref.ownPriceBand.max)}`;
   return {
     score: clamp(score),
     reason: `Tarif rata-rata ${pct}% dari Sanghyang, ${seg.position} rentang tarif termurah Sanghyang hari biasa–akhir pekan (${band}).`,

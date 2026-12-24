@@ -5669,6 +5669,7 @@ export async function ingestVhpCloudPayload(
               business_date: streams.finance.business_date,
               ar_report_date: streams.finance.ar_report_date ?? null,
               ...streams.finance.summary,
+              ...(streams.finance.domain_catalog ? { domain_catalog: streams.finance.domain_catalog } : {}),
             },
           });
         }
@@ -5883,10 +5884,11 @@ export async function ingestVhpCloudPayload(
             changed: itemChanged,
             summary: item.summary,
             error: null,
-            // Stream pnl, report-archive, katalog & inventory-audit selalu memelihara summary aktif/per-chunk
+            // Stream pnl, finance, report-archive, katalog & inventory-audit selalu memelihara summary aktif/per-chunk
             // (preserveHeadPeriod di upsertSyncStateRow tetap menjaga period_start/period_end agar tidak mundur).
             forceHistoricalBackfill:
               item.stream === "pnl" ||
+              item.stream === "finance" ||
               item.stream === "report-archive" ||
               item.stream === "inventory-audit" ||
               (item.stream === "occupancy" && Boolean(streams.occupancy?.guest_demographics)) ||
@@ -5926,6 +5928,17 @@ export async function ingestVhpCloudPayload(
             !streams.finance &&
             !streams.pnl &&
             !streams.report_archive &&
+            !streams.inventory_transfers &&
+            !streams.inventory_audit,
+        );
+        const isFinanceOnlyPayload = Boolean(
+          streams.finance &&
+            !hasOperationalData &&
+            !streams.occupancy &&
+            !streams.pnl &&
+            !streams.report_archive &&
+            !streams.inventory_master &&
+            !streams.pos_recipes &&
             !streams.inventory_transfers &&
             !streams.inventory_audit,
         );
@@ -6046,7 +6059,7 @@ export async function ingestVhpCloudPayload(
           ? (prevState[0].summary.streams_applied as string[])
           : [];
         const allStreamsApplied =
-          isCatalogOnlyPayload || isNewMonthIntradayReceivingOnly
+          preserveAllHead
             ? [...new Set([...prevAllStreams, ...streamsApplied])]
             : streamsApplied;
         const preserveAllStatusAndWarnings =
@@ -6056,6 +6069,8 @@ export async function ingestVhpCloudPayload(
             ? prevState[0].status
             : effectiveStatus;
         const allUpsertWarnings = preserveAllStatusAndWarnings ? prevAllWarnings : warnings;
+        const preserveAllContentHash =
+          isCatalogOnlyPayload || isFinanceOnlyPayload || isNewMonthIntradayReceivingOnly;
         const allUpsert = await upsertSyncStateRow(tx, {
           propertyId,
           stream: "all",
@@ -6064,7 +6079,7 @@ export async function ingestVhpCloudPayload(
           periodStart: effectiveAllPeriodStart,
           periodEnd: effectiveAllPeriodEnd,
           contentHash:
-            (isCatalogOnlyPayload || isNewMonthIntradayReceivingOnly) && prevState[0]?.content_hash
+            preserveAllContentHash && prevState[0]?.content_hash
               ? prevState[0].content_hash
               : contentHash,
           changed: !isNoOp,
@@ -6081,7 +6096,7 @@ export async function ingestVhpCloudPayload(
           },
           error: null,
           expectedVersion: payload.expected_version,
-          forceHistoricalBackfill: isCatalogOnlyPayload || isNewMonthIntradayReceivingOnly ? false : undefined,
+          forceHistoricalBackfill: preserveAllContentHash ? false : undefined,
         });
         if (!allUpsert.ok) {
           throw new OccConflictError(

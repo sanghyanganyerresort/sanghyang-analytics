@@ -1621,3 +1621,24 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   3. **Commit & push ke `main` (memicu deploy Vercel `analytics.sanghyang.com`)**:
      - Menghapus `kukuh` dan opsi `executivePnl` dari `src/lib/auth/capabilities.ts`, menghapus `AUDITOR` dan `kukuh` dari `src/lib/engineering/model.ts`, menambahkan validasi fail-fast `VALID_DEPARTMENT_SET` serta normalisasi `department` pada `createEngJob` (`src/lib/actions/engineering.ts`), menghapus `kukuh` dari `scripts/ops/create-staff-accounts.mjs`, serta mempertahankan penuh fitur tombol lanjutan MR mandiri dari `f388f20` (`0135`).
      - Pasca deploy Vercel `READY`: login `kukuh@sanghyang-analytics.local` ditolak Supabase Auth; `/pengaturan` (`pengaturan-managed-users`) tidak memuat `kukuh`; dan formulir Buat WO (`/engineering/baru`), Buat RAB (`/engineering/baru?jenis=rab`), Buat MR (`/engineering/mr/baru`), serta dropdown saringan Riwayat WO/MR hanya menampilkan 20 departemen resmi tanpa `Auditor`.
+
+---
+
+## Tambahan 24 Des 2026 (Lanjutan): Perkerasan Helper Boolean RLS Anti-NULL (`0137_harden_boolean_rls_helpers_no_null.sql`)
+
+> [!IMPORTANT]
+> **Status 24 Des 2026: Diterapkan atomik & terverifikasi pada PostgreSQL lokal (`127.0.0.1:55432`) dan Supabase produksi (`fckrcmjcnfzqmyhdstwm`, ledger `version = '20261224180702'`, `name = '0137_harden_boolean_rls_helpers_no_null'`).**
+> - **Verifikasi pasca-migrasi produksi**: `_can_access_data_sheet_store('gita', NULL) = false`, `_can_access_data_sheet_store('farras', NULL) = false`, `_eng_valid_photo_path(..., NULL::public.eng_jobs) = false`, dan 10/10 fungsi (`_can_manage_dept_mr`, `eng_dept_mr_approved`, `eng_dept_mr_arrived`, `_can_read_requester_wo`, `_can_read_mr`, `_can_access_data_sheet_store`, `_eng_access`, `_eng_valid_photo_path`, `_can_access_operational_data`, `_is_finite_non_negative`) terkunci `proconfig = ["search_path=\"\""]`.
+
+- **Akar masalah yang ditutup**:
+  1. `public._can_manage_dept_mr()` (`0135`) mengembalikan `NULL` (bukan `false`) untuk sesi JWT yatim tanpa baris `public.profiles` atau ketika `profiles.role IS NULL`. Di PL/pgSQL, pemeriksaan `if not public._can_manage_dept_mr()` bernilai falsy saat `NULL` sehingga tidak memicu `FORBIDDEN_ENG`.
+  2. `public._can_read_requester_wo(text)` (`0128`) mengembalikan `NULL` ketika pemanggil berada di grup divisi dan pembuat WO berada di luar grup divisi (sehingga `public._can_read_mr(text)` ikut mengembalikan `NULL`).
+  3. `public._can_access_data_sheet_store(text, text)` (`0122`) mengembalikan `NULL` jika `p_store IS NULL`, `public._eng_access(text)` (`0121`) mengembalikan `NULL` untuk akun baca-saja (`gm`) jika `p_flag IS NULL`, dan `public._eng_valid_photo_path(text, public.eng_jobs)` mengembalikan `NULL` jika `p_job IS NULL` saat `p_path` cocok pola regex.
+  4. `public._can_access_operational_data(text)` dan `public._is_finite_non_negative(numeric)` belum mengunci `set search_path = ''`.
+- **Urutan rollout produksi (dijalankan pemilik)**:
+  1. Terapkan `supabase/migrations/0137_harden_boolean_rls_helpers_no_null.sql` secara atomik via `apply_migration` Supabase produksi (`fckrcmjcnfzqmyhdstwm`) dengan `name = '0137_harden_boolean_rls_helpers_no_null'` (mengikuti `0136_remove_kukuh_auditor_access`). Migrasi bersifat aditif/idempoten (`create or replace function`, tanpa DDL tabel dan tanpa downtime).
+  2. Verifikasi pasca-migrasi produksi:
+     - `SELECT public._can_access_data_sheet_store('gita', NULL), public._can_access_data_sheet_store('farras', NULL), public._eng_valid_photo_path('00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/before-00000000-0000-4000-8000-000000000003.jpg', NULL::public.eng_jobs);` wajib menghasilkan `false, false, false` (bukan `NULL`).
+     - Uji dalam transaksi `BEGIN ... ROLLBACK` sebagai sesi JWT yatim (`SET LOCAL ROLE authenticated`) dan sebagai `gm`: `public._can_manage_dept_mr()` dan `public._eng_access(NULL)` wajib mengembalikan `false` mutlak.
+     - Periksa `pg_proc.proconfig` untuk kesepuluh fungsi (`_can_manage_dept_mr`, `eng_dept_mr_approved`, `eng_dept_mr_arrived`, `_can_read_requester_wo`, `_can_read_mr`, `_can_access_data_sheet_store`, `_eng_access`, `_eng_valid_photo_path`, `_can_access_operational_data`, `_is_finite_non_negative`) memuat `search_path=""`.
+

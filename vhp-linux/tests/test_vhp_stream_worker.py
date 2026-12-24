@@ -3907,6 +3907,285 @@ def test_worker_reconcile_prev_month_survives_initial_get_502_and_smart_incremen
     )
 
 
+def test_cloud_sync_cycle_cache_deduplicates_gl_ooo_and_dept_rpcs(tmp_path: Path) -> None:
+    """cloud_sync_cycle_cache menghilangkan RPC duplikat lintas pnl -> report-archive, chunk 10 hari, dan dept_map."""
+    from vhp_linux import cloud_client
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db, init_schema
+
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    conn = connect_db(fake_settings.db_path)
+    init_schema(conn)
+    recorded_procs: list[str] = []
+
+    def fake_batch(_conn: Any, _settings: Any, calls_spec: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for cid, proc, vals in calls_spec:
+            recorded_procs.append(proc)
+            if proc == "read-todaybl.p":
+                out[cid] = {"to-day": "2026-12-24"}
+            elif proc == "read-htparambl.p":
+                out[cid] = {"t-htparam": [{"paramnr": vals.get("paramNo"), "fdate": "2026-11-30"}]}
+            elif proc == "dump-gl-acctbl.p":
+                out[cid] = {
+                    "t-gl-acct": [
+                        {"fibukonto": "4100-01", "bezeich": "Room Revenue", "fs-type": 7, "deptnr": 11, "actual": [0] * 12, "last-yr": [0] * 12}
+                    ]
+                }
+            elif proc == "read-gl-jouhdrbl.p":
+                out[cid] = {
+                    "t-gl-jouhdr": [
+                        {"jnr": 501, "datum": "2026-12-10", "jtype": 1, "activeflag": 0, "refno": "FO", "bezeich": "FO"}
+                    ]
+                }
+            elif proc == "read-gl-journal1bl.p":
+                out[cid] = {
+                    "t-gl-journal": [
+                        {"fibukonto": "4100-01", "activeflag": 0, "debit": 0.0, "credit": 100000.0, "bemerk": "Room"}
+                    ]
+                }
+            elif proc == "read-gl-departbl.p":
+                dno = int(vals.get("deptNo", 0))
+                out[cid] = {"t-gl-depart": [{"nr": dno, "bezeich": f"Dept {dno}"}] if dno in (0, 11) else []}
+            elif proc == "read-zimmerbl.p":
+                out[cid] = {"t-zimmer": [{"zinr": "101"}, {"zinr": "102"}]}
+            elif proc == "read-outorderbl.p":
+                out[cid] = {
+                    "t-outorder": [
+                        {"zinr": vals.get("rmNo"), "gespgrund": "Renovasi", "gespstart": "2026-12-05", "gespende": "2026-12-15", "betriebsnr": 0}
+                    ]
+                }
+            elif proc == "read-resplanbl.p":
+                out[cid] = {
+                    "t-resplan": [
+                        {"zikatnr": 1, "datum": "2026-12-05", "anzzim": [1, 0]},
+                        {"zikatnr": 1, "datum": "2026-12-15", "anzzim": [2, 0]},
+                    ]
+                }
+            elif proc == "read-hoteldptbl.p":
+                dno = int(vals.get("deptNo", 0))
+                out[cid] = {"t-hoteldpt": [{"num": 0, "depart": "Front Office"}] if dno == 0 else []}
+            else:
+                out[cid] = {}
+        return out
+
+    try:
+        with (
+            patch.object(cloud_client, "_require_cloud_live_prerequisites"),
+            patch.object(cloud_client, "_ensure_cloud_operator_verified"),
+            patch.object(cloud_client, "_call_cloud_readonly_batch", side_effect=fake_batch),
+        ):
+            with cloud_client.cloud_sync_cycle_cache():
+                # 1. pnl -> report-archive gl_master berbagi snapshot GL (0 ulang dump-gl-acctbl/read-gl-jouhdrbl/read-gl-journal1bl)
+                cloud_client.fetch_cloud_pnl_snapshot(conn, fake_settings, date_from="2026-12-01", date_to="2026-12-23")
+                pnl_gl_journal_calls = recorded_procs.count("read-gl-journal1bl.p")
+                assert pnl_gl_journal_calls == 1
+
+                ra_gl = cloud_client.fetch_cloud_report_archive(
+                    conn,
+                    fake_settings,
+                    date_from="2026-12-01",
+                    date_to="2026-12-23",
+                    include_daily=False,
+                    include_gl_bs=True,
+                    include_master=False,
+                )
+                assert len(ra_gl["gl_bs_movements"]) == 1
+                assert recorded_procs.count("dump-gl-acctbl.p") == 1
+                assert recorded_procs.count("read-gl-jouhdrbl.p") == 1
+                assert recorded_procs.count("read-gl-journal1bl.p") == 1
+
+                # 2. report-archive harian 2 potongan 10 hari berbagi zimmer + outorder + resplan
+                cloud_client.set_cycle_report_archive_range("2026-12-01", "2026-12-20")
+                ra1 = cloud_client.fetch_cloud_report_archive(
+                    conn,
+                    fake_settings,
+                    date_from="2026-12-01",
+                    date_to="2026-12-10",
+                    include_daily=True,
+                    include_gl_bs=False,
+                    include_master=False,
+                )
+                ra2 = cloud_client.fetch_cloud_report_archive(
+                    conn,
+                    fake_settings,
+                    date_from="2026-12-11",
+                    date_to="2026-12-20",
+                    include_daily=True,
+                    include_gl_bs=False,
+                    include_master=False,
+                )
+                assert recorded_procs.count("read-zimmerbl.p") == 1
+                assert recorded_procs.count("read-outorderbl.p") == 2
+                assert recorded_procs.count("read-resplanbl.p") == 1
+                day5 = next(d for d in ra1["daily_archives"] if d["report_date"] == "2026-12-05")
+                day15 = next(d for d in ra2["daily_archives"] if d["report_date"] == "2026-12-15")
+                assert len(day5["out_of_order"]) == 2
+                assert len(day15["out_of_order"]) == 2
+                assert len(day5["resplan_rows"]) == 1
+                assert len(day15["resplan_rows"]) == 1
+
+                # 3. dept_map di-cache dalam 1 siklus
+                d1 = cloud_client._fetch_cloud_dept_map(conn, fake_settings)
+                d2 = cloud_client._fetch_cloud_dept_map(conn, fake_settings)
+                assert d1 == {0: "Front Office"} and d2 == {0: "Front Office"}
+                assert recorded_procs.count("read-hoteldptbl.p") == 31
+
+            # 4. Setelah keluar dari context manager, cache tidak bocor ke siklus berikutnya
+            assert cloud_client._ACTIVE_CYCLE_CACHE.get() is None
+            cloud_client._fetch_cloud_dept_map(conn, fake_settings)
+            assert recorded_procs.count("read-hoteldptbl.p") == 62
+    finally:
+        conn.close()
+
+
+def test_cloud_sync_cycle_cache_deduplicates_operator_receiving_and_prev_transfers(tmp_path: Path) -> None:
+    """Cycle cache menjaga auth operator melampaui TTL 120s dan menghapus duplikasi RPC receiving & prev transfers."""
+    from vhp_linux import cloud_client
+    from vhp_linux.config import load_settings
+    from vhp_linux.db import connect_db, init_schema
+
+    fake_settings = load_settings(data_dir=tmp_path / "data")
+    conn = connect_db(fake_settings.db_path)
+    init_schema(conn)
+    recorded_procs: list[str] = []
+    auth_calls = 0
+
+    def fake_test_conn(_conn: Any, _settings: Any) -> dict[str, Any]:
+        nonlocal auth_calls
+        auth_calls += 1
+        return {
+            "connected": True,
+            "readonly_enforced": True,
+            "operator_verified": {"userinit": "OP", "username": "operator", "password_verified": True},
+        }
+
+    def fake_batch(_conn: Any, _settings: Any, calls_spec: list[tuple[str, str, dict[str, Any]]], **_kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for cid, proc, vals in calls_spec:
+            recorded_procs.append(proc)
+            if proc == "read-todaybl.p":
+                out[cid] = {"to-day": "2026-12-24"}
+            elif proc == "read-htparambl.p":
+                out[cid] = {"t-htparam": [{"paramnr": vals.get("paramNo"), "fdate": "2026-11-30", "finteger": 1}]}
+            elif proc == "dump-l-lagerbl.p":
+                out[cid] = {"t-l-lager": [{"lager-nr": 1, "bezeich": "Main Store"}]}
+            elif proc == "dump-l-untergrupbl.p":
+                out[cid] = {"t-l-untergrup": [{"zwkum": 1, "bezeich": "Food"}]}
+            elif proc == "read-l-artikelbl.p":
+                out[cid] = {"t-l-artikel": [{"artnr": 1001, "bezeich": "Beras", "zwkum": 1, "endkum": 1, "masseinheit": "KG", "ek-aktuell": 15000.0}]}
+            elif proc == "read-l-hauptgrpbl.p":
+                g = int(vals.get("grpNo", 0))
+                out[cid] = {"t-l-hauptgrp": [{"endkum": g, "bezeich": f"GRP {g}"}] if g == 1 else []}
+            elif proc == "read-l-lieferant1bl.p":
+                out[cid] = {"t-l-lieferant": [{"lief-nr": 10, "firma": "PT Pangan"}]}
+            elif proc == "dump-gl-acctbl.p":
+                out[cid] = {"t-gl-acct": [{"fibukonto": "1500-01", "bezeich": "Peralatan", "fs-type": 2, "deptnr": 0, "actual": [0] * 12}]}
+            elif proc == "read-gl-jouhdrbl.p":
+                out[cid] = {"t-gl-jouhdr": [{"jnr": 701, "datum": "2026-11-15", "jtype": 6, "activeflag": 0, "refno": "RCV", "bezeich": "RCV TO GL"}]}
+            elif proc == "read-gl-journal1bl.p":
+                out[cid] = {"t-gl-journal": [{"fibukonto": "1500-01", "activeflag": 0, "debit": 200000.0, "credit": 0.0, "bemerk": "Beras;&&9;10"}]}
+            elif proc == "read-gl-departbl.p":
+                out[cid] = {"t-gl-depart": []}
+            elif proc == "stock-inlistbl.p":
+                out[cid] = {"stockin-list": []}
+            elif proc == "dump-l-bestandbl.p":
+                out[cid] = {"t-l-bestand": []}
+            elif proc == "dump-l-opbl.p":
+                out[cid] = {"t-l-op": [{"op-art": 4, "loeschflag": 0, "anzahl": 2.0, "lager-nr": 1, "pos": 2, "artnr": 1001, "datum": "2026-11-18", "lscheinnr": "TR-1", "warenwert": 30000.0, "einzelpreis": 15000.0}]}
+            else:
+                out[cid] = {}
+        return out
+
+    try:
+        cloud_client.clear_cloud_auth_cache()
+        with (
+            patch.object(cloud_client, "_require_cloud_live_prerequisites"),
+            patch.object(cloud_client, "test_cloud_connection", side_effect=fake_test_conn),
+            patch.object(cloud_client, "_call_cloud_readonly_batch", side_effect=fake_batch),
+        ):
+            with cloud_client.cloud_sync_cycle_cache():
+                # 1. Operator diverifikasi sekali lalu tetap valid di siklus yang sama walau _AUTH_CACHE dibersihkan (simulasi >120s)
+                cloud_client.fetch_cloud_inventory_master(conn, fake_settings)
+                cloud_client.clear_cloud_auth_cache()
+                cloud_client.fetch_cloud_pnl_snapshot(conn, fake_settings, date_from="2026-12-01", date_to="2026-12-23")
+                assert auth_calls == 1
+
+                # 2. receiving bulan lalu reuse hgrp, l_artikel, jouhdr, jline, dan coa dari inventory-master + pnl
+                cloud_client.fetch_cloud_receiving_gl(conn, fake_settings, date_from="2026-11-01", date_to="2026-11-30")
+                assert recorded_procs.count("read-l-hauptgrpbl.p") == 14
+                assert recorded_procs.count("read-l-artikelbl.p") == 1
+                assert recorded_procs.count("read-gl-jouhdrbl.p") == 1
+                assert recorded_procs.count("read-gl-journal1bl.p") == 1
+                assert recorded_procs.count("read-gl-acctbl.p") == 0
+
+                # 3. inventory-audit mengisi l_op_rows, lalu prev inventory-transfers (< 2026-12-01) tidak mendump ulang l-op
+                cloud_client.fetch_cloud_inventory_audit(conn, fake_settings)
+                prev_tr = cloud_client.fetch_cloud_inventory_transfers(
+                    conn, fake_settings, date_from="2026-11-01", date_to="2026-11-30"
+                )
+                assert len(prev_tr["items"]) == 1
+                assert recorded_procs.count("dump-l-opbl.p") == 1
+                assert auth_calls == 1
+    finally:
+        cloud_client.clear_cloud_auth_cache()
+        conn.close()
+
+
+def test_sanitize_finance_domain_catalog_strips_rupiah_normalizes_idr_and_enforces_non_empty_fields() -> None:
+    """_sanitize_finance & _sanitize_domain_catalog menormalisasi Rp->IDR, menghapus nominal Rp, dan menjaga field non-kosong sesuai skema Zod."""
+    worker = _load_worker_module()
+    sanitized = worker._sanitize_finance(
+        {
+            "pii_masked": True,
+            "business_date": "2026-12-25",
+            "summary": {
+                "gl_main_groups_count": 90,
+                "gl_fstype_count": 11,
+                "gl_journal_headers_total": 310,
+            },
+            "domain_catalog": {
+                "pii_masked": True,
+                "hotel_departments": [{"dept_no": 1, "name": "Front Office"}],
+                "market_segments": [{"code": 1, "group": 1, "name": "FIT-TA"}],
+                "segment_groups": [{"code": 1, "name": "Retail"}],
+                "booking_sources": [{"code": 1, "name": "Traveloka"}],
+                "rate_codes": [
+                    {"code": "BAR", "description": "Best Available Rp 1.500.000", "segment_hint": "Retail"},
+                    {"code": "CORP1", "description": "", "segment_hint": None},
+                ],
+                "arrangements_total": 153,
+                "arrangements_by_category": {"Paket Kamar & Reguler": 73},
+                "arrangements_samples": [
+                    {"code": "PKG1", "description": "Paket BBQ Rp 250.000", "category": ""},
+                ],
+                "fo_billing_articles_total": 42,
+                "fo_billing_articles": [{"art_no": 10, "name": "Extra Bed Rp 350.000", "art_type": 0}],
+                "payment_methods": ["Cash", "QRIS"],
+                "fo_divisions": ["Front Office"],
+                "gl_main_groups_total": 90,
+                "gl_main_groups_samples": ["Room Revenue"],
+                "night_audit_reports_total": 30,
+                "night_audit_reports": [{"rf": 1, "title": "Daily Flash Report"}],
+                "currencies": [{"code": "Rp", "name": "RUPIAH"}, {"code": "USD", "name": ""}],
+            },
+        }
+    )
+    dc = sanitized["domain_catalog"]
+    assert dc["pii_masked"] is True
+    assert dc["currencies"] == [{"code": "IDR", "name": "RUPIAH"}, {"code": "USD", "name": "USD"}]
+    assert dc["rate_codes"][0]["description"] == "Best Available"
+    # rate_code tanpa description memakai fallback code agar lulus Zod .min(1)
+    assert dc["rate_codes"][1] == {"code": "CORP1", "description": "CORP1", "segment_hint": None}
+    assert dc["arrangements_samples"][0] == {"code": "PKG1", "description": "Paket BBQ", "category": "Umum"}
+    assert dc["fo_billing_articles"][0]["name"] == "Extra Bed"
+    serialized = json.dumps(sanitized, ensure_ascii=False)
+    assert "Rp " not in serialized
+    assert '"Rp"' not in serialized
+
+
+
+
 
 
 

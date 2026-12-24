@@ -360,6 +360,11 @@ def create_app() -> FastAPI:
     @application.middleware("http")
     async def local_boundary(request: Request, call_next):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+                return JSONResponse(
+                    {"detail": "Permintaan lintas situs ditolak oleh batas keamanan lokal"}, status_code=403
+                )
             origin = request.headers.get("origin")
             if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
                 return JSONResponse(

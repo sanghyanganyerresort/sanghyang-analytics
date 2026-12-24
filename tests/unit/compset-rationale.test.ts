@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { loadCompsetAudit } from "../../src/lib/market/compset-audit";
+import { buildHolisticDataContext, loadCompsetAudit } from "../../src/lib/market/compset-audit";
+import { lodgingPriceSegment } from "../../src/lib/market/competitor-holistic-matcher";
 import { compsetRationale, sanghyangAuditSummary } from "../../src/lib/market/compset-rationale";
 import { EXCLUDED_HOTELS } from "../../src/lib/market/hotel-compset";
 import { loadResortMarketSize } from "../../src/lib/market/market-size";
@@ -57,10 +58,58 @@ test("audit pembanding Kamar & Resort: segmen tarif, tipe kamar (unit 2+ kamar t
   assert.match(aston, /unit keluarga 2 kamar tidur/, "keunggulan unit keluarga Sanghyang disebut");
   assert.doesNotMatch(aston, /Escape the bustle|beachfront retreat/, "teks situs berbahasa Inggris tidak dikutip");
 
+  const holisticCtx = buildHolisticDataContext(new Map(), new Map());
+  const marbellaRates = holisticCtx.ratesByHotel.get("marbella");
+  const marbellaAdr =
+    marbellaRates?.weekday?.price != null && marbellaRates?.weekend?.price != null
+      ? Math.round((marbellaRates.weekday.price * 5 + marbellaRates.weekend.price * 2) / 7)
+      : (marbellaRates?.weekday?.price ?? marbellaRates?.weekend?.price ?? null);
+  const marbellaSeg = lodgingPriceSegment(
+    marbellaAdr != null && holisticCtx.ownWeightedAdr ? marbellaAdr / holisticCtx.ownWeightedAdr : null,
+    {
+      ownPriceBand: holisticCtx.ownPriceBand,
+      ownAveragePriceIdr: holisticCtx.ownWeightedAdr,
+    },
+  );
   const marbella = await reasonOf("resort", "Marbella Place Anyer by Jayakarta");
-  assert.match(marbella, /masih satu segmen harga/);
+  assert.match(
+    marbella,
+    marbellaSeg?.position === "di bawah"
+      ? /Tarif rata-rata hanya \d+% dari Sanghyang, di bawah tarif termurah hari biasa Sanghyang/
+      : marbellaSeg?.position === "di atas"
+        ? /Tarif rata-rata \d,\d kali Sanghyang, di atas tarif termurah akhir pekan Sanghyang/
+        : /satu segmen harga/,
+  );
   assert.match(marbella, /unit 2\+ kamar tidur seluas \d+–\d+ m² yang sebanding/);
   assert.match(marbella, /Skor holistik \d+\/100\./);
+
+  // Uji deterministik cabang satu segmen harga agar tidak bergantung pada lonjakan tarif hari libur/puncak.
+  const sameSegmentSample = compsetRationale(
+    {
+      name: "Contoh Resor Satu Segmen",
+      category: "hotel",
+      outlets: ["resort"],
+      starRating: 4,
+      roomCount: 60,
+      roadKm: 4,
+      driveMinutes: 8,
+      distanceSource: null,
+      rating: 4.3,
+      reviewCount: 250,
+      compsetRole: "core",
+      facts: [],
+      parent: null,
+    },
+    "resort",
+    {
+      own: { starRating: 4, seaside: true },
+      market: { stars: 4, roomCountSource: "situs resmi", priceVsSanghyang: 85 },
+      rates: null,
+      menu: null,
+      priceSegment: { position: "dalam", ratio: 0.85, bandMin: 750_000, bandMax: 1_250_000 },
+    },
+  );
+  assert.match(sameSegmentSample, /masih satu segmen harga/);
 
   // Novus Jiva menggantikan My Pisita sejak 1 Des 2026 sebagai acuan bintang 5; alasannya harus jujur terhadap data tarif.
   const ratesData = JSON.parse(readFileSync(path.join(process.cwd(), "src/lib/market/resort-room-rates.data.json"), "utf8")) as {

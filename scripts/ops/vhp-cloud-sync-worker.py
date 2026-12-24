@@ -16,12 +16,14 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -45,6 +47,7 @@ from vhp_linux.cloud_client import (  # noqa: E402
     CloudUpstreamError,
     _resolve_latest_nitehist_date,
     call_cloud_readonly_procedure,
+    cloud_sync_cycle_cache,
     fetch_cloud_finance_gl_ar,
     fetch_cloud_fo_journal,
     fetch_cloud_fo_turnover,
@@ -57,6 +60,7 @@ from vhp_linux.cloud_client import (  # noqa: E402
     fetch_cloud_pos_recipes,
     fetch_cloud_receiving_gl,
     fetch_cloud_report_archive,
+    set_cycle_report_archive_range,
 )
 from vhp_linux.config import load_settings  # noqa: E402
 from vhp_linux.db import bootstrap_from_windows_vhp, connect_db  # noqa: E402
@@ -621,8 +625,147 @@ def _sanitize_occupancy(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_RUPIAH_TEXT_RE = re.compile(
+    r"\b(?:Rp\.?|IDR)\s*[\d.,]+(?:\s*(?:miliar|milyar|juta|jt|ribu|rb|k|m)\b)?(?:\s*(?:nett|net|\+\+|\+))?|\bRp\.?\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_rupiah_text(raw: Any, limit: int = 100) -> str:
+    text = _RUPIAH_TEXT_RE.sub("", str(raw or "")).strip()
+    text = re.sub(r"\s{2,}", " ", text).strip(" -·,/")
+    return text[:limit]
+
+
+def _sanitize_domain_catalog(raw: Any) -> dict[str, Any] | None:
+    """Menyaring katalog domain menyeluruh VHP Cloud agar 100% bebas PII & bebas nominal rupiah."""
+    if not isinstance(raw, dict):
+        return None
+    hotel_departments = [
+        {"dept_no": int(d.get("dept_no") or 0), "name": _strip_rupiah_text(d.get("name"), 80)}
+        for d in (raw.get("hotel_departments") or [])
+        if isinstance(d, dict) and _strip_rupiah_text(d.get("name"), 80)
+    ][:40]
+    market_segments = [
+        {
+            "code": int(s.get("code") or 0),
+            "group": int(s.get("group") or 0),
+            "name": _strip_rupiah_text(s.get("name"), 80),
+        }
+        for s in (raw.get("market_segments") or [])
+        if isinstance(s, dict) and _strip_rupiah_text(s.get("name"), 80)
+    ][:60]
+    segment_groups = [
+        {"code": int(g.get("code") or 0), "name": _strip_rupiah_text(g.get("name"), 80)}
+        for g in (raw.get("segment_groups") or [])
+        if isinstance(g, dict) and _strip_rupiah_text(g.get("name"), 80)
+    ][:30]
+    booking_sources = [
+        {"code": int(b.get("code") or 0), "name": _strip_rupiah_text(b.get("name"), 80)}
+        for b in (raw.get("booking_sources") or [])
+        if isinstance(b, dict) and _strip_rupiah_text(b.get("name"), 80)
+    ][:40]
+    rate_codes = []
+    for r in (raw.get("rate_codes") or []):
+        if not isinstance(r, dict):
+            continue
+        code = _strip_rupiah_text(r.get("code"), 40)
+        desc = _strip_rupiah_text(r.get("description"), 100)
+        if not code and not desc:
+            continue
+        code = code or desc[:40]
+        desc = desc or code
+        rate_codes.append(
+            {
+                "code": code,
+                "description": desc,
+                "segment_hint": _strip_rupiah_text(r.get("segment_hint"), 80) or None,
+            }
+        )
+        if len(rate_codes) >= 60:
+            break
+    arr_by_cat = {
+        _strip_rupiah_text(k, 60): max(0, int(v or 0))
+        for k, v in (raw.get("arrangements_by_category") or {}).items()
+        if _strip_rupiah_text(k, 60)
+    }
+    arr_samples = []
+    for a in (raw.get("arrangements_samples") or []):
+        if not isinstance(a, dict):
+            continue
+        code = _strip_rupiah_text(a.get("code"), 40)
+        desc = _strip_rupiah_text(a.get("description"), 100) or code
+        cat = _strip_rupiah_text(a.get("category"), 60) or "Umum"
+        if not desc:
+            continue
+        arr_samples.append({"code": code, "description": desc, "category": cat})
+        if len(arr_samples) >= 40:
+            break
+    fo_articles = [
+        {
+            "art_no": int(a.get("art_no") or 0),
+            "name": _strip_rupiah_text(a.get("name"), 80),
+            "art_type": int(a.get("art_type") or 0),
+        }
+        for a in (raw.get("fo_billing_articles") or [])
+        if isinstance(a, dict) and _strip_rupiah_text(a.get("name"), 80)
+    ][:60]
+    payment_methods = [
+        _strip_rupiah_text(x, 60) for x in (raw.get("payment_methods") or []) if _strip_rupiah_text(x, 60)
+    ][:25]
+    fo_divisions = [
+        _strip_rupiah_text(x, 60) for x in (raw.get("fo_divisions") or []) if _strip_rupiah_text(x, 60)
+    ][:35]
+    gl_main_samples = [
+        _strip_rupiah_text(x, 80) for x in (raw.get("gl_main_groups_samples") or []) if _strip_rupiah_text(x, 80)
+    ][:30]
+    night_audit_reports = [
+        {"rf": int(n.get("rf") or 0), "title": _strip_rupiah_text(n.get("title"), 100)}
+        for n in (raw.get("night_audit_reports") or [])
+        if isinstance(n, dict) and _strip_rupiah_text(n.get("title"), 100)
+    ][:45]
+    currencies = []
+    for c in (raw.get("currencies") or []):
+        if not isinstance(c, dict):
+            continue
+        raw_code = str(c.get("code") or "").strip()
+        code = (
+            "IDR"
+            if raw_code.lower().rstrip(".") in ("rp", "idr")
+            else _strip_rupiah_text(raw_code, 16)
+        )
+        name = _strip_rupiah_text(c.get("name"), 60)
+        if not code and not name:
+            continue
+        code = code or name[:16]
+        name = name or code
+        currencies.append({"code": code, "name": name})
+        if len(currencies) >= 12:
+            break
+    return {
+        "pii_masked": True,
+        "hotel_departments": hotel_departments,
+        "market_segments": market_segments,
+        "segment_groups": segment_groups,
+        "booking_sources": booking_sources,
+        "rate_codes": rate_codes,
+        "arrangements_total": max(0, int(raw.get("arrangements_total") or len(arr_samples))),
+        "arrangements_by_category": arr_by_cat,
+        "arrangements_samples": arr_samples,
+        "fo_billing_articles_total": max(0, int(raw.get("fo_billing_articles_total") or len(fo_articles))),
+        "fo_billing_articles": fo_articles,
+        "payment_methods": payment_methods,
+        "fo_divisions": fo_divisions,
+        "gl_main_groups_total": max(0, int(raw.get("gl_main_groups_total") or len(gl_main_samples))),
+        "gl_main_groups_samples": gl_main_samples,
+        "night_audit_reports_total": max(0, int(raw.get("night_audit_reports_total") or len(night_audit_reports))),
+        "night_audit_reports": night_audit_reports,
+        "currencies": currencies,
+    }
+
+
 def _sanitize_finance(raw: dict[str, Any]) -> dict[str, Any]:
-    """Menyusun ringkasan GL/AR bebas PII (wajib pii_masked=True sesuai UU PDP)."""
+    """Menyusun ringkasan GL/AR & katalog domain VHP bebas PII (wajib pii_masked=True sesuai UU PDP)."""
     s = raw.get("summary") or {}
     out: dict[str, Any] = {
         "pii_masked": True,
@@ -639,6 +782,9 @@ def _sanitize_finance(raw: dict[str, Any]) -> dict[str, Any]:
     }
     if raw.get("ar_report_date"):
         out["ar_report_date"] = str(raw["ar_report_date"])
+    domain_catalog = _sanitize_domain_catalog(raw.get("domain_catalog"))
+    if domain_catalog is not None:
+        out["domain_catalog"] = domain_catalog
     return out
 
 
@@ -1810,7 +1956,13 @@ def _should_use_smart_pulse(
     return True
 
 
+def _log_progress(message: str) -> None:
+    """Mencetak jejak progres bebas PII dan bebas rupiah ke stderr agar log CI terlihat langsung."""
+    print(f"[vhp-worker] {message}", file=sys.stderr, flush=True)
+
+
 def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
+    cycle_started = time.monotonic()
     settings = load_settings()
     _ensure_metadata_catalog(settings)
     dotenv_vals = _read_dotenv_fallback(settings.env_file)
@@ -1828,9 +1980,15 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
         raise ValueError(f"Stream tidak dikenal: {invalid}. Pilih dari {VALID_STREAMS}.")
 
     conn = connect_db(settings.db_path)
+    stack = ExitStack()
     try:
+        stack.enter_context(cloud_sync_cycle_cache())
         bdate, resolved_from, resolved_to = _resolve_default_window(
             conn, settings, args.date_from, args.date_to, cloud_retries=args.retries
+        )
+        _log_progress(
+            f"siklus mulai: bdate={bdate} periode={resolved_from}..{resolved_to} "
+            f"streams={len(requested_streams)} ({time.monotonic() - cycle_started:.1f}s)"
         )
         chunks = split_month_chunks(resolved_from, resolved_to) if args.chunk_by_month else [(resolved_from, resolved_to)]
 
@@ -2002,6 +2160,7 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                 inventory_master_mutated = True
             if isinstance(c_body.get("version"), int):
                 next_expected_version = c_body["version"]
+            _log_progress(f"katalog {cat_stream} selesai ({time.monotonic() - cycle_started:.1f}s)")
 
         # 2. Kirim stream operasional (fo-turnover, pos-journal, fo-journal, receiving, occupancy, finance, pnl, inventory-transfers)
         prefetched_aud_raw: dict[str, Any] | None = None
@@ -2169,6 +2328,10 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     )
                 if isinstance(resp_body.get("version"), int):
                     next_expected_version = resp_body["version"]
+                _log_progress(
+                    f"operasional {c_start}..{c_end} ({len(chunk_streams)} stream) selesai "
+                    f"({time.monotonic() - cycle_started:.1f}s)"
+                )
 
             # 2a. Tangkap transaksi intraday Receiving & Transfer pada tanggal 1 bulan baru (ketika business_date sudah
             #     masuk bulan baru tetapi Night Audit terakhir masih di akhir bulan lalu, sehingga bdate[:7] > resolved_to[:7]).
@@ -2355,6 +2518,8 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         ra_start_all = max(VHP_LIVE_START_DATE, prev_month_start, next_after_prev)
 
                 ra_daily_chunks = split_date_chunks(ra_start_all, ra_end_all, max_days=10)
+                if len(ra_daily_chunks) > 1:
+                    set_cycle_report_archive_range(ra_start_all, ra_end_all)
                 daily_step_mode = (
                     "report_archive_daily_catchup"
                     if daily_only_mode
@@ -2431,6 +2596,9 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                         )
                     if isinstance(ra_body.get("version"), int):
                         next_expected_version = ra_body["version"]
+                    _log_progress(
+                        f"arsip {ra_mode} {ra_start}..{ra_end} selesai ({time.monotonic() - cycle_started:.1f}s)"
+                    )
 
         # Rekonsiliasi bulan sebelumnya (>= VHP_LIVE_START_DATE):
         # - Pada mode penuh (`--reconcile-prev-month`), tarik ulang seluruh stream operasional bulan lalu yang diminta
@@ -2535,8 +2703,10 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
                     )
                 if isinstance(p_body.get("version"), int):
                     next_expected_version = p_body["version"]
+        _log_progress(f"siklus selesai: {len(results)} potongan dalam {time.monotonic() - cycle_started:.1f}s")
         return results
     finally:
+        stack.close()
         conn.close()
 
 

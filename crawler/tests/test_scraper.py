@@ -26,6 +26,18 @@ def test_is_safe_url_ssrf_protection():
     assert not is_safe_url("http://[::ffff:10.0.0.1]/internal")
     assert not is_safe_url("http://[64:ff9b::127.0.0.1]/admin")
     assert not is_safe_url("http://[64:ff9b::169.254.169.254]/latest/meta-data")
+    assert not is_safe_url("http://[fe80::1%25eth0]/")
+    assert not is_safe_url("http://[2002:7f00:1::]/admin")
+    assert not is_safe_url("http://[2002:a9fe:a9fe::]/latest/meta-data")
+    assert not is_safe_url("http://[2002:0808:0808::1]/sixtofour-public")
+    assert not is_safe_url("http://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/teredo")
+    assert not is_safe_url("http://[2001:0000:0808:0808:0000:0000:f7f7:f7f7]/teredo-public")
+    assert not is_safe_url("http://[64:ff9b::8.8.8.8]/nat64-public")
+    import ipaddress
+
+    from src.scraper import _is_public_ip
+
+    assert not _is_public_ip(ipaddress.ip_address("2606:4700::1%eth0"))
     assert not is_safe_url("http://[fc00::1]/private")
     assert not is_safe_url("http://[fe80::1]/link-local")
     assert not is_safe_url("http://224.0.0.1/multicast")
@@ -83,9 +95,11 @@ def test_fallback_http_blocks_ssrf_redirect(monkeypatch):
             if False:
                 yield b""
 
+    captured_kwargs = {}
+
     class FakeClient:
-        def __init__(self, **_kwargs):
-            pass
+        def __init__(self, **kwargs):
+            captured_kwargs.update(kwargs)
 
         async def __aenter__(self):
             return self
@@ -99,6 +113,8 @@ def test_fallback_http_blocks_ssrf_redirect(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     with pytest.raises(SsrfBlockedError, match="SSRF blocked"):
         asyncio.run(_crawl_fallback_http("https://banten.antaranews.com/redirect"))
+    assert captured_kwargs.get("trust_env") is False
+    assert captured_kwargs.get("follow_redirects") is False
 
 
 def test_fallback_http_enforces_streaming_size_limit(monkeypatch):

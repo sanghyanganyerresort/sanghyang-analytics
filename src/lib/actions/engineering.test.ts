@@ -35,6 +35,9 @@ vi.mock("next/cache", () => ({
 vi.mock("@/lib/cache/cached", () => ({
   invalidateTags: vi.fn(),
 }));
+vi.mock("@/lib/knowledge-graph/ai-grounding", () => ({
+  clearKnowledgeGraphGroundingMemo: vi.fn(),
+}));
 vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => state.user,
 }));

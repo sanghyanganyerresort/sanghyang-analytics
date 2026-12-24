@@ -111,6 +111,7 @@ export const INVALIDATION_GROUPS = {
   forForecastMutation: (propertyId: string): readonly string[] => [
     CACHE_TAGS.revenueForecast(propertyId),
     CACHE_TAGS.vhpDashboard(propertyId),
+    CACHE_TAGS.knowledgeGraph,
   ],
 
   forSheetsMutation: (propertyId: string): readonly string[] => [

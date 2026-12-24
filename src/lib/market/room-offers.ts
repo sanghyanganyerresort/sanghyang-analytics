@@ -491,10 +491,64 @@ class ContactPropertyError extends Error {
   }
 }
 
-class GoogleRateLimitError extends Error {
+export class GoogleRateLimitError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "GoogleRateLimitError";
+  }
+}
+
+/** Jeda sopan antar muat halaman Google Travel agar runner CI tidak memicu halaman /sorry/ secara beruntun. */
+export const ROOM_RATE_PACING_MS = 1_800;
+/** Jeda sopan antar hotel sebelum berpindah ke properti berikutnya. */
+export const ROOM_RATE_HOTEL_PAUSE_MS = 2_500;
+/** Jeda pemulihan bertingkat (backoff eksponensial) saat Google Travel membalas /sorry/. */
+export const ROOM_RATE_LIMIT_BACKOFF_MS: readonly number[] = [20_000, 45_000];
+/** Batas total percobaan pemulihan /sorry/ dalam satu putaran crawl agar job tetap berbatas waktu tegas. */
+export const MAX_GLOBAL_RATE_LIMIT_RETRIES = 6;
+
+const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export interface RateLimitRetryBudget {
+  remainingGlobalRetries: number;
+}
+
+/**
+ * Menjalankan satu pembacaan Google Travel dengan pemulihan backoff eksponensial khusus `GoogleRateLimitError`.
+ * Galat non-rate-limit (mis. sold_out atau contact_property) tidak pernah diulang; bila tetap dibatasi setelah
+ * percobaan habis, galat dilempar jujur (Zero Fallback).
+ */
+export async function runWithRateLimitCooldown<T>(
+  label: string,
+  fn: () => Promise<T>,
+  options: {
+    backoffMs?: readonly number[];
+    budget: RateLimitRetryBudget;
+    sleep?: (ms: number) => Promise<void>;
+    onRateLimit?: (attempt: number, delayMs: number, error: GoogleRateLimitError) => Promise<void> | void;
+  },
+): Promise<T> {
+  const backoff = options.backoffMs ?? ROOM_RATE_LIMIT_BACKOFF_MS;
+  const sleepFn = options.sleep ?? waitMs;
+  let localAttempt = 0;
+
+  while (true) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!(error instanceof GoogleRateLimitError)) throw error;
+      if (localAttempt >= backoff.length || options.budget.remainingGlobalRetries <= 0) {
+        throw error;
+      }
+      const delayMs = backoff[localAttempt];
+      localAttempt += 1;
+      options.budget.remainingGlobalRetries -= 1;
+      console.warn(
+        `[room-rates] ${label}: Google Travel membatasi akses (/sorry/), jeda ${Math.round(delayMs / 1000)} dtk lalu coba ulang (${localAttempt}/${backoff.length}, sisa kuota pemulihan ${options.budget.remainingGlobalRetries})`,
+      );
+      await options.onRateLimit?.(localAttempt, delayMs, error);
+      if (delayMs > 0) await sleepFn(delayMs);
+    }
   }
 }
 
@@ -798,6 +852,19 @@ async function windowSample(
   }
 }
 
+export interface CrawlRoomRatesOptions {
+  /** Hasil probe awal yang sudah memuat penawaran/tipe kamar agar tidak dirayapi dua kali pada putaran utama. */
+  prefetched?: Partial<Record<string, Partial<Record<StayKey, HotelStayCrawl>>>>;
+  /** Jeda sopan antar muat halaman Google Travel (ms). Bawaan ROOM_RATE_PACING_MS. */
+  pacingMs?: number;
+  /** Jeda sopan antar hotel (ms). Bawaan ROOM_RATE_HOTEL_PAUSE_MS. */
+  hotelPauseMs?: number;
+  /** Daftar jeda backoff pemulihan saat /sorry/ (ms). Bawaan ROOM_RATE_LIMIT_BACKOFF_MS. */
+  rateLimitBackoffMs?: readonly number[];
+  /** Batas total percobaan pemulihan /sorry/ lintas satu putaran crawl. Bawaan MAX_GLOBAL_RATE_LIMIT_RETRIES. */
+  maxGlobalRateLimitRetries?: number;
+}
+
 /**
  * Beberapa sampel per hotel & tanggal utama: baris tipe kamar hanya muncul di blok "Featured options" yang berganti tiap
  * muat. `extraNights` = malam lain di jendela tanggal, WINDOW_SAMPLES sampel per hotel (penawaran penyedia + tipe kamar).
@@ -808,6 +875,7 @@ export async function crawlRoomRates(
   hotelIds = ROOM_RATE_HOTELS,
   stays: StayKey[] = STAYS,
   extraNights: { checkin: string; checkout: string }[] = [],
+  options?: CrawlRoomRatesOptions,
 ): Promise<HotelCrawl[]> {
   const puppeteer = (await import("puppeteer")).default;
   const noSandbox =
@@ -815,6 +883,12 @@ export async function crawlRoomRates(
     process.env.GITHUB_ACTIONS === "true" ||
     process.env.PUPPETEER_NO_SANDBOX === "1" ||
     process.platform === "linux";
+  const pacingMs = options?.pacingMs ?? ROOM_RATE_PACING_MS;
+  const hotelPauseMs = options?.hotelPauseMs ?? ROOM_RATE_HOTEL_PAUSE_MS;
+  const rateLimitBackoffMs = options?.rateLimitBackoffMs ?? ROOM_RATE_LIMIT_BACKOFF_MS;
+  const rateLimitBudget: RateLimitRetryBudget = {
+    remainingGlobalRetries: options?.maxGlobalRateLimitRetries ?? MAX_GLOBAL_RATE_LIMIT_RETRIES,
+  };
   const browser: Browser = await puppeteer.launch({
     headless: true,
     executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
@@ -825,8 +899,31 @@ export async function crawlRoomRates(
     ],
   });
   const out: HotelCrawl[] = [];
+  let loadedPages = 0;
+  let justCooledDown = false;
+  const paceBeforeLoad = async () => {
+    // Politeness delay antar muat halaman Google Travel (diizinkan Pasal I.4) agar tidak memicu /sorry/.
+    // Lewati bila baru saja melewati jeda backoff /sorry/ agar tidak tidur ganda.
+    if (loadedPages > 0 && pacingMs > 0 && !justCooledDown) await waitMs(pacingMs);
+    justCooledDown = false;
+    loadedPages += 1;
+  };
   try {
+    let isFirstHotel = true;
+    let prevHotelRateLimited = false;
     for (const hotelId of hotelIds) {
+      if (!isFirstHotel && loadedPages > 0) {
+        const pauseMs =
+          prevHotelRateLimited && rateLimitBudget.remainingGlobalRetries > 0
+            ? Math.max(hotelPauseMs, rateLimitBackoffMs[0] ?? 0)
+            : hotelPauseMs;
+        if (pauseMs > 0) {
+          await waitMs(pauseMs);
+          justCooledDown = true;
+        }
+      }
+      isFirstHotel = false;
+      prevHotelRateLimited = false;
       const nights: NightOffers[] = [];
       const result: HotelCrawl = { hotelId, weekday: null, weekend: null, nights };
       const errors: string[] = [];
@@ -834,11 +931,29 @@ export async function crawlRoomRates(
       let rateLimited = false;
       for (const stay of stays) {
         if (contactOnly || rateLimited) break;
+        const prefetchedStay = options?.prefetched?.[hotelId]?.[stay];
+        if (prefetchedStay && prefetchedStay.offers.length > 0) {
+          result[stay] = prefetchedStay;
+          continue;
+        }
         // Sanghyang dasar semua perbandingan: tambah sampel (maks EXTRA_SANGHYANG_SAMPLES) sampai tipe kamarnya tampil.
         const limit = hotelId === SANGHYANG ? samples + EXTRA_SANGHYANG_SAMPLES : samples;
         for (let n = 0; n < limit && (n < samples || !result[stay]?.rooms.length); n++) {
           try {
-            const s = await freshSample(browser, hotelId, dates[stay].checkin, dates[stay].checkout);
+            const s = await runWithRateLimitCooldown(
+              `${hotelId} ${stay} s${n + 1}`,
+              async () => {
+                await paceBeforeLoad();
+                return freshSample(browser, hotelId, dates[stay].checkin, dates[stay].checkout);
+              },
+              {
+                backoffMs: rateLimitBackoffMs,
+                budget: rateLimitBudget,
+                onRateLimit: () => {
+                  justCooledDown = true;
+                },
+              },
+            );
             const prev = result[stay];
             result[stay] = prev ? { url: prev.url, offers: [...prev.offers, ...s.offers], rooms: [...prev.rooms, ...s.rooms] } : s;
           } catch (error) {
@@ -860,14 +975,29 @@ export async function crawlRoomRates(
       if (!contactOnly && !rateLimited && extraNights.length > 0) {
         // Konteks jendela diisolasi per hotel agar cookie Total per malam dipakai ulang lintas 12 malam hotel yang sama
         // tanpa meracuni sesi/cookie hotel berikutnya bila satu hotel mengalami kendala.
-        const windowCtx = await browser.createBrowserContext();
+        let windowCtx = await browser.createBrowserContext();
         try {
           let consecutiveWindowFailures = 0;
           for (const night of extraNights) {
             if (contactOnly || rateLimited) break;
             for (let n = 0; n < WINDOW_SAMPLES; n++) {
               try {
-                const sample = await windowSample(windowCtx, hotelId, night.checkin, night.checkout);
+                const sample = await runWithRateLimitCooldown(
+                  `${hotelId} ${night.checkin} s${n + 1}`,
+                  async () => {
+                    await paceBeforeLoad();
+                    return windowSample(windowCtx, hotelId, night.checkin, night.checkout);
+                  },
+                  {
+                    backoffMs: rateLimitBackoffMs,
+                    budget: rateLimitBudget,
+                    onRateLimit: async () => {
+                      justCooledDown = true;
+                      await windowCtx.close().catch(() => undefined);
+                      windowCtx = await browser.createBrowserContext();
+                    },
+                  },
+                );
                 consecutiveWindowFailures = 0;
                 nights.push({ checkin: night.checkin, offers: sample.offers, rooms: sample.rooms });
               } catch (error) {
@@ -896,6 +1026,7 @@ export async function crawlRoomRates(
           await windowCtx.close().catch(() => undefined);
         }
       }
+      if (rateLimited) prevHotelRateLimited = true;
       if (errors.length) result.error = errors.join("; ");
       const extraRooms = nights.reduce((sum, x) => sum + (x.rooms?.length ?? 0), 0);
       const windowNote = extraNights.length ? `, jendela ${new Set(nights.map((x) => x.checkin)).size}/${extraNights.length} malam lain (${extraRooms} kamar)` : "";

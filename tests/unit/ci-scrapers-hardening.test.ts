@@ -704,6 +704,9 @@ test("workflow VHP Cloud: jadwal otomatis pasca-Night Audit di vhp-cloud-stream.
   }
   assert.match(vhpYaml, /group:\s*vhp-cloud-stream/, "vhp-cloud-stream.yml wajib memakai grup concurrency vhp-cloud-stream");
   assert.match(vhpYaml, /contents:\s*read/, "vhp-cloud-stream.yml wajib memakai izin minimal contents: read");
+  const timeoutMatch = vhpYaml.match(/timeout-minutes:\s*(\d+)/);
+  assert.ok(timeoutMatch && Number(timeoutMatch[1]) >= 60, "vhp-cloud-stream.yml wajib memasang timeout-minutes >= 60 untuk tarikan penuh + rekonsiliasi bulan lalu lintas WAN");
+  assert.match(vhpYaml, /vhp-linux\/\.venv\/bin\/python\s+-u\s+scripts\/ops\/vhp-cloud-sync-worker\.py/, "vhp-cloud-stream.yml wajib menjalankan worker dengan python -u agar log progres mengalir langsung");
   assert.match(vhpYaml, /scripts\/ops\/vhp-cloud-sync-worker\.py/, "vhp-cloud-stream.yml wajib memanggil worker resmi");
   assert.match(vhpYaml, /EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/, "vhp-cloud-stream.yml wajib meneruskan EVENT_NAME untuk membedakan schedule vs manual");
   assert.match(vhpYaml, /--reconcile-prev-month/, "vhp-cloud-stream.yml wajib memakai --reconcile-prev-month agar koreksi bulan lalu tertangkap");
@@ -810,4 +813,95 @@ test("createGithubActions: jeda 5 menit hanya membatasi klik ganda workflow_disp
   const readyManual = makeClient("workflow_dispatch", 6);
   await readyManual.gh.dispatch();
   assert.equal(readyManual.getDispatched(), 1);
+});
+
+test("room-offers: runWithRateLimitCooldown memulihkan /sorry/ dengan backoff terbatas dan menolak galat non-rate-limit tanpa retry", async () => {
+  const { GoogleRateLimitError, runWithRateLimitCooldown } = await import("../../src/lib/market/room-offers");
+
+  // 1. Berhasil pulih pada percobaan ke-2 setelah jeda backoff dan memanggil callback reset konteks.
+  const slept: number[] = [];
+  const resetCalls: number[] = [];
+  let attempts = 0;
+  const budget = { remainingGlobalRetries: 4 };
+  const okVal = await runWithRateLimitCooldown(
+    "nemuru weekday s1",
+    async () => {
+      attempts += 1;
+      if (attempts <= 2) throw new GoogleRateLimitError("Google Travel membatasi akses (/sorry/)");
+      return "ok-offers";
+    },
+    {
+      backoffMs: [100, 250],
+      budget,
+      sleep: async (ms) => {
+        slept.push(ms);
+      },
+      onRateLimit: (attempt) => {
+        resetCalls.push(attempt);
+      },
+    },
+  );
+  assert.equal(okVal, "ok-offers");
+  assert.equal(attempts, 3);
+  assert.deepEqual(slept, [100, 250]);
+  assert.deepEqual(resetCalls, [1, 2]);
+  assert.equal(budget.remainingGlobalRetries, 2);
+
+  // 2. Jika kuota pemulihan global habis, gagal cepat (Zero Fallback) tanpa tidur lagi.
+  const emptyBudget = { remainingGlobalRetries: 0 };
+  let emptySleeps = 0;
+  await assert.rejects(
+    () =>
+      runWithRateLimitCooldown(
+        "aston weekday s1",
+        async () => {
+          throw new GoogleRateLimitError("Google Travel membatasi akses (/sorry/)");
+        },
+        {
+          backoffMs: [100, 250],
+          budget: emptyBudget,
+          sleep: async () => {
+            emptySleeps += 1;
+          },
+        },
+      ),
+    GoogleRateLimitError,
+  );
+  assert.equal(emptySleeps, 0);
+
+  // 3. Galat non-rate-limit (mis. sold_out) langsung dilempar tanpa backoff.
+  let nonRlCalls = 0;
+  await assert.rejects(
+    () =>
+      runWithRateLimitCooldown(
+        "novus weekday s1",
+        async () => {
+          nonRlCalls += 1;
+          throw new Error("tidak tersedia untuk Novus");
+        },
+        {
+          backoffMs: [100, 250],
+          budget: { remainingGlobalRetries: 3 },
+          sleep: async () => {
+            throw new Error("tidak boleh tidur untuk galat bukan rate-limit");
+          },
+        },
+      ),
+    /tidak tersedia/,
+  );
+  assert.equal(nonRlCalls, 1);
+
+  // 4. scripts/ops/crawl-room-rates.ts wajib meneruskan prefetched probe Sanghyang dan menjaga otaProviders lama bila penemuan kosong.
+  const crawlScript = readFileSync(path.resolve(process.cwd(), "scripts/ops/crawl-room-rates.ts"), "utf8");
+  assert.match(crawlScript, /prefetched/, "crawl-room-rates.ts wajib meneruskan hasil probe weekday Sanghyang ke crawlRoomRates");
+  assert.match(
+    crawlScript,
+    /discovered\.otaProviders\.length\s*>\s*0/,
+    "crawl-room-rates.ts tidak boleh menimpa otaProviders lama dengan larik kosong saat Google Travel membatasi penemuan OTA",
+  );
+
+  // 5. ota-crawler.ts wajib menghentikan pemindaian lebih dini bila menemui /sorry/ agar tidak memperpanjang blokir IP.
+  const otaCrawlerSrc = readFileSync(path.resolve(process.cwd(), "src/lib/market/ota-crawler.ts"), "utf8");
+  assert.match(otaCrawlerSrc, /\\\/sorry\\\//, "ota-crawler.ts wajib mendeteksi redirect /sorry/");
+  assert.match(otaCrawlerSrc, /OTA_DISCOVERY_PACING_MS/, "ota-crawler.ts wajib menerapkan jeda sopan antar halaman");
 });

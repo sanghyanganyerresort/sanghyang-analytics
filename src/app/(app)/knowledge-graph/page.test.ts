@@ -74,19 +74,23 @@ describe("KnowledgeGraphPage akses lintas seluruh username", () => {
       expectedRestricted: boolean;
       expectedSettings: boolean;
       expectedDashboard: boolean;
+      expectedDataSheets: boolean;
+      expectedDailyMonitor: boolean;
+      expectedForecast: boolean;
     }> = [
-      { username: "farras", role: "admin", expectedRestricted: true, expectedSettings: true, expectedDashboard: true },
-      { username: "demon", role: "admin", expectedRestricted: true, expectedSettings: true, expectedDashboard: true },
-      // fadil, awi, dan trian tidak membuka Pengaturan admin walau role admin (pemilik, 11 Des 2026).
-      { username: "fadil", role: "admin", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
-      { username: "fadil", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
-      { username: "awi", role: "admin", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
-      { username: "staf_baru", role: "admin", expectedRestricted: false, expectedSettings: true, expectedDashboard: true },
-      { username: "gm", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
+      { username: "farras", role: "admin", expectedRestricted: true, expectedSettings: true, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: true, expectedForecast: true },
+      { username: "demon", role: "admin", expectedRestricted: true, expectedSettings: true, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: true, expectedForecast: false },
+      // fadil (marketing): tanpa Daily Inventory, tanpa Engineering, tanpa Pantauan Harian, tanpa Pengaturan admin, tanpa Forecast.
+      { username: "fadil", role: "admin", expectedRestricted: true, expectedSettings: false, expectedDashboard: true, expectedDataSheets: false, expectedDailyMonitor: false, expectedForecast: false },
+      { username: "fadil", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true, expectedDataSheets: false, expectedDailyMonitor: false, expectedForecast: false },
+      { username: "awi", role: "admin", expectedRestricted: true, expectedSettings: false, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: true, expectedForecast: false },
+      { username: "hera", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: true, expectedForecast: false },
+      { username: "staf_baru", role: "admin", expectedRestricted: false, expectedSettings: true, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: false, expectedForecast: false },
+      { username: "gm", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: true, expectedForecast: false },
       // owner dan direksi (khusus Dashboard) dialihkan ke / di atas; awi dan trian (all-in) membuka tab Marketing terbatas.
-      { username: "awi", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
-      { username: "trian", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true },
-      { username: "staf_baru", role: "staff", expectedRestricted: false, expectedSettings: false, expectedDashboard: true },
+      { username: "awi", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: true, expectedForecast: false },
+      { username: "trian", role: "staff", expectedRestricted: true, expectedSettings: false, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: true, expectedForecast: false },
+      { username: "staf_baru", role: "staff", expectedRestricted: false, expectedSettings: false, expectedDashboard: true, expectedDataSheets: true, expectedDailyMonitor: false, expectedForecast: false },
     ];
 
     for (const c of cases) {
@@ -101,11 +105,17 @@ describe("KnowledgeGraphPage akses lintas seluruh username", () => {
         canAccessRestrictedMarketing: boolean;
         canAccessSettings: boolean;
         canViewDashboard: boolean;
+        canAccessDataSheets: boolean;
+        canViewDailyMonitor: boolean;
+        canViewForecast: boolean;
       }>;
       expect(el.type, c.username).toBe(KnowledgeGraphView);
       expect(el.props.canAccessRestrictedMarketing, c.username).toBe(c.expectedRestricted);
       expect(el.props.canAccessSettings, c.username).toBe(c.expectedSettings);
       expect(el.props.canViewDashboard, c.username).toBe(c.expectedDashboard);
+      expect(el.props.canAccessDataSheets, c.username).toBe(c.expectedDataSheets);
+      expect(el.props.canViewDailyMonitor, c.username).toBe(c.expectedDailyMonitor);
+      expect(el.props.canViewForecast, c.username).toBe(c.expectedForecast);
     }
   });
 });

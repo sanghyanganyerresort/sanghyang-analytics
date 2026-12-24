@@ -8,6 +8,8 @@ import type { OutletKey } from "../market/outlet-filters";
  */
 export const APP_MODULES = [
   "operasional",
+  "data-sheets",
+  "pantauan-harian",
   "dashboard",
   "direksi",
   "market-intelligence",
@@ -22,22 +24,37 @@ export const APP_MODULE_META: Record<
   { label: string; shortLabel: string; href: string; description: string }
 > = {
   operasional: {
-    label: "Operasional VHP",
-    shortLabel: "Operasional",
+    label: "Operasional & VHP Cloud",
+    shortLabel: "VHP Cloud",
     href: "/",
-    description: "Sinyal kinerja & okupansi real-time VHP Cloud baca-saja (capaian target %, MoM %, okupansi OCC, kesehatan menu, pembelian, dan audit promo) tanpa nominal rupiah",
+    description:
+      "Aliran 12 stream VHP Cloud baca-saja, kinerja & okupansi, rasio P&L, proyeksi reservasi 12 bulan, katalog tarif/paket/kanal, dan prediksi multi-faktor tanpa nominal rupiah",
+  },
+  "data-sheets": {
+    label: "Daily Inventory & Resep",
+    shortLabel: "Inventory",
+    href: "/data-sheets",
+    description:
+      "Stok 19 gudang departemen, 24 gudang & master barang VHP, resep POS, konsumsi bahan, transfer antar-gudang, DML, serta audit COGS & stok",
+  },
+  "pantauan-harian": {
+    label: "Pantauan Harian & Eng",
+    shortLabel: "Pantauan",
+    href: "/pantauan-harian",
+    description:
+      "Pantauan harian lintas departemen, peringatan audit stok/resep VHP, kamar Out-of-Order (OOO), dan status WO/MR Engineering",
   },
   dashboard: {
     label: "Laporan Resort",
     shortLabel: "Laporan",
     href: "/laporan-resort",
-    description: "Ringkasan performa resort, ulasan tamu, berita kawasan, dan sinyal pasar",
+    description: "Ringkasan performa resort, arsip Night Audit VHP, ulasan tamu, berita kawasan, dan sinyal pasar",
   },
   direksi: {
     label: "Evaluasi Harga",
     shortLabel: "Harga",
     href: "/marketing?bagian=insight-pasar&lihat=harga",
-    description: "Evaluasi tarif kamar OTA + status sarapan, koridor P25/median, dan perbandingan harga menu",
+    description: "Evaluasi tarif kamar OTA + status sarapan, koridor P25/median, kode tarif VHP, dan perbandingan harga menu",
   },
   "market-intelligence": {
     label: "Insight Pasar",
@@ -52,16 +69,16 @@ export const APP_MODULE_META: Record<
     description: "Wawasan visual, galeri foto terverifikasi, gaya desain, dan fasilitas fisik kompetitor",
   },
   "marketing-sosmed": {
-    label: "Media Sosial",
+    label: "Media Sosial & Iklan",
     shortLabel: "Sosmed",
     href: "/marketing?bagian=media-sosial",
-    description: "Performa akun resmi Instagram & TikTok, interaksi, dan kualitas konten",
+    description: "Performa akun resmi Instagram & TikTok, iklan berbayar, reservasi WhatsApp, dan kesesuaian demografi audiens vs tamu VHP",
   },
   "omset-strategi": {
     label: "Target & Strategi",
     shortLabel: "Strategi",
     href: "/marketing?bagian=strategy",
-    description: "Target bulanan (/pengaturan), potret performa, dan strategi tanggapan promo",
+    description: "Target bulanan (/pengaturan), potret performa, demografi tamu VHP vs sosmed, dan strategi tanggapan promo",
   },
 };
 
@@ -350,6 +367,210 @@ export interface AdsAndBookingsSummary {
   } | null;
 }
 
+/** Ringkasan menyeluruh seluruh domain VHP Cloud & Daily Inventory (100% bebas nominal rupiah dan bebas PII). */
+export interface VhpDeepOperationalSummary {
+  masterCatalog: {
+    totalItems: number;
+    activeItems: number;
+    storesCount: number;
+    mappedStoresCount: number;
+    subgroupsCount: number;
+    mainGroups: { name: string; count: number }[];
+    stores: { storeNo: string; storeName: string; dailyStore: string | null }[];
+  } | null;
+  posRecipes: {
+    totalArticles: number;
+    activeArticles: number;
+    articlesWithRecipe: number;
+    recipeCoveragePct: number | null;
+    totalRecipes: number;
+    totalRecipeLines: number;
+    zeroCostRecipes: number;
+    maxNestingDepth: number;
+    departments: {
+      deptNo: number;
+      deptName: string;
+      totalArticles: number;
+      activeArticles: number;
+      withRecipe: number;
+    }[];
+  } | null;
+  posAudit: {
+    dateFrom: string | null;
+    dateTo: string | null;
+    totalRows: number;
+    costedRows: number;
+    missingRecipeRows: number;
+    zeroCostRecipeRows: number;
+    openItemRows: number;
+    discountRows: number;
+    costedCoveragePct: number | null;
+    byOutlet: {
+      outletName: string;
+      outletKey: OutletKey | null;
+      costedRows: number;
+      missingRecipeRows: number;
+      zeroCostRows: number;
+      totalQtySold: number;
+    }[];
+    dailyConsumptionLines: number;
+    consumptionStores: { store: string; lines: number }[];
+  } | null;
+  inventoryAudit: {
+    latestAuditDate: string | null;
+    periodMonth: string | null;
+    totalAlerts: number;
+    byCategory: { category: string; count: number }[];
+    topStores: { store: string; count: number }[];
+    obsoleteRecipeIngredientsCount: number;
+    tempCodeCount: number;
+  } | null;
+  dailyInventory: {
+    activeMonth: string | null;
+    totalStores: number;
+    totalItems: number;
+    totalMovements: number;
+    totalNegativeItems: number;
+    negativeStores: { store: string; count: number }[];
+    stores: { store: string; itemCount: number; negativeCount: number }[];
+    transfersTotal: number;
+    vhpSyncTransfers: number;
+    manualTransfers: number;
+    topTransferRoutes: { fromStore: string; toStore: string; count: number }[];
+    latestDmlDate: string | null;
+    latestDmlSheetName: string | null;
+    latestDmlLineCount: number;
+  } | null;
+  glAndArchive: {
+    businessDate: string | null;
+    accountingCloseDate: string | null;
+    hotelName: string | null;
+    hotelCity: string | null;
+    daysArchived: number;
+    latestArchiveDate: string | null;
+    nightAuditReportTypesCount: number;
+    coaAccountsTotal: number;
+    coaByFsType: { fsType: number; label: string; count: number }[];
+    glDepartmentsCount: number;
+    glDepartmentNames: string[];
+    glVouchersTotal: number;
+    glVouchersByJtype: { jtype: number; label: string; count: number }[];
+    glMovementsTotal: number;
+    suppliersCount: number;
+    topSupplierCities: { city: string; count: number }[];
+    fixedAssetAdditionsCount: number;
+    openBillsCount: number;
+    financeGlMainGroupsCount: number | null;
+    financeArGroupLines: number | null;
+    financeArTransferredLines: number | null;
+    financeArReportDate: string | null;
+  } | null;
+  outOfOrder: {
+    reportDate: string | null;
+    totalRooms: number;
+    nonSaleableCount: number;
+    maintenanceCount: number;
+    topReasons: { reason: string; count: number }[];
+  } | null;
+  forwardReservationPlan: {
+    totalMonths: number;
+    totalFutureRoomNights: number;
+    next30DaysRoomNights: number;
+    byMonth: { month: string; roomNights: number }[];
+    byCategory: { zikatnr: number; code: string; description: string; roomNights: number; sharePct: number }[];
+  } | null;
+  domainCatalog: {
+    syncedAt: string | null;
+    hotelDepartments: string[];
+    marketSegmentsCount: number;
+    marketSegments: string[];
+    segmentGroups: string[];
+    bookingSources: string[];
+    rateCodesCount: number;
+    rateCodesSample: { code: string; description: string; segmentHint: string | null }[];
+    arrangementsTotal: number;
+    arrangementsByCategory: { category: string; count: number }[];
+    arrangementsSample: { code: string; description: string; category: string }[];
+    foBillingArticlesTotal: number;
+    foBillingArticlesSample: string[];
+    paymentMethods: string[];
+    foDivisionsCount: number;
+    foDivisionsSample: string[];
+    glMainGroupsTotal: number;
+    glMainGroupsSample: string[];
+    nightAuditCatalogCount: number;
+    currencies: string[];
+  } | null;
+}
+
+/** Ringkasan demografi tamu menginap Kamar & Resort dari VHP Cloud baca-saja (100% bebas PII & rupiah). */
+export interface VhpGuestDemographicsGraphSummary {
+  coveredFrom: string | null;
+  coveredTo: string | null;
+  daysWithData: number;
+  totalGuests: number;
+  totalRoomStays: number;
+  femalePct: number | null;
+  malePct: number | null;
+  domesticPct: number | null;
+  internationalPct: number | null;
+  topAges: { label: string; pct: number }[];
+  topCities: { label: string; pct: number }[];
+  topProvinces: { label: string; pct: number }[];
+  topNationalities: { label: string; pct: number }[];
+  syncedAt: string | null;
+}
+
+/** Ringkasan demografi audiens ekspor TikTok Studio (100% bebas PII & rupiah). */
+export interface TikTokStudioGraphSummary {
+  accountsCount: number;
+  accounts: {
+    handle: string;
+    outletKey: string;
+    followers: number | null;
+    videoViews: number | null;
+    profileViews: number | null;
+    topCities: string[];
+    femalePct: number | null;
+    malePct: number | null;
+    observedAt: string | null;
+  }[];
+}
+
+/** Ringkasan status Work Order & Material Request Engineering (100% bebas rupiah). */
+export interface EngineeringGraphSummary {
+  totalJobs: number;
+  openJobs: number;
+  overdueJobs: number;
+  urgentJobs: number;
+  completedJobs: number;
+  topDepartments: { department: string; count: number }[];
+  totalMaterialRequests: number;
+  pendingMaterialRequests: number;
+  latestJobDate: string | null;
+}
+
+/** Ringkasan prediksi multi-faktor (akurasi WAPE %, arah %, dan pendorong masa depan; 100% bebas nominal rupiah). */
+export interface ForecastGraphSummary {
+  dataUntil: string;
+  forecastFrom: string;
+  forecastTo: string;
+  horizonDays: number;
+  trainedAt: string;
+  winnerModel: string;
+  overallWapePct: number;
+  totalDirectionPct: number | null;
+  topFutureDrivers: string[];
+  outlets: {
+    outletKey: OutletKey | null;
+    outletName: string;
+    winnerModel: string;
+    wapePct: number;
+    directionPct: number | null;
+    topDrivers: string[];
+  }[];
+}
+
 export interface KnowledgeGraph {
   generatedAt: string;
   range?: { from: string; to: string; label: string } | null;
@@ -357,14 +578,26 @@ export interface KnowledgeGraph {
   links: GraphLink[];
   /** Ringkasan keterhubungan simpul dan relasi lintas seluruh modul aplikasi. */
   moduleSummary?: KnowledgeGraphModuleSummary[];
+  /** Jumlah relasi langsung lintas data internal (operasional VHP) dan data eksternal pasar. */
+  internalExternalBridgeCount?: number;
   /** Sinyal operasional VHP terabstraksi per outlet (tanpa nominal rupiah). */
   internalSignals?: InternalOutletSignalsMap | null;
   /** Sinyal pengaruh promo & event media sosial/situs resmi terhadap penjualan VHP (tanpa nominal rupiah). */
   outletPromoSignals?: OutletPromoImpactSignal[] | null;
   /** Status aliran otomatis VHP Cloud real-time & ringkasan okupansi bebas PII. */
   vhpCloudSync?: VhpCloudLiveSummary | null;
+  /** Ringkasan menyeluruh seluruh domain VHP Cloud & Daily Inventory (bebas nominal rupiah & PII). */
+  vhpDeepSummary?: VhpDeepOperationalSummary | null;
   /** Status tutup buku & rasio margin/kontribusi P&L VHP (bebas nominal rupiah). */
   pnlSummary?: VhpPnlNonRupiahSummary | null;
   /** Ringkasan performa iklan & reservasi WhatsApp (bebas nominal rupiah). */
   adsAndBookings?: AdsAndBookingsSummary | null;
+  /** Ringkasan demografi tamu menginap Kamar & Resort dari VHP Cloud baca-saja (bebas PII & rupiah). */
+  guestDemographics?: VhpGuestDemographicsGraphSummary | null;
+  /** Ringkasan audiens ekspor TikTok Studio (bebas PII & rupiah). */
+  tiktokStudio?: TikTokStudioGraphSummary | null;
+  /** Ringkasan status WO & MR Engineering (bebas rupiah). */
+  engineeringSummary?: EngineeringGraphSummary | null;
+  /** Ringkasan prediksi multi-faktor tanpa nominal rupiah. */
+  forecastSummary?: ForecastGraphSummary | null;
 }

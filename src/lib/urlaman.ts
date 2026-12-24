@@ -33,14 +33,25 @@ const BLOK_V4 = [
   '169.254.0.0/16',   // link-local & metadata cloud
   '172.16.0.0/12',    // privat
   '192.0.0.0/24',     // IETF
+  '192.0.2.0/24',     // dokumentasi TEST-NET-1
+  '192.88.99.0/24',   // 6to4 relay anycast
   '192.168.0.0/16',   // privat
   '198.18.0.0/15',    // benchmark
+  '198.51.100.0/24',  // dokumentasi TEST-NET-2
+  '203.0.113.0/24',   // dokumentasi TEST-NET-3
   '224.0.0.0/4',      // multicast
   '240.0.0.0/4',      // dicadangkan
 ];
 
+function ipv4Ketat(v4: string): boolean {
+  const bagian = v4.split('.');
+  if (bagian.length !== 4) return false;
+  return bagian.every((oktet) => /^(?:0|[1-9]\d{0,2})$/.test(oktet) && Number(oktet) <= 255);
+}
+
 export function ipTerlarang(ip: string): boolean {
   const bersih = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!bersih || bersih.includes('%')) return true;
 
   if (bersih.includes(':')) {
     const v4Terpeta = bersih.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
@@ -48,10 +59,14 @@ export function ipTerlarang(ip: string): boolean {
     if (bersih === '::' || bersih === '::1') return true;          // loopback
     if (/^f[cd]/.test(bersih)) return true;                        // ULA fc00::/7
     if (/^fe[89ab]/.test(bersih)) return true;                     // link-local fe80::/10
+    if (/^2001:(?:0?db8:|0{1,4}:|:)/.test(bersih)) return true;     // dokumentasi & Teredo (termasuk bentuk terkompresi 2001::1)
+    if (/^2001:0{0,3}2:/.test(bersih)) return true;                // benchmarking 2001:2::/48
+    if (/^2001:0{0,2}[12][0-9a-f]:/.test(bersih)) return true;     // ORCHID / ORCHIDv2 2001:10::/28 & 2001:20::/28
+    if (/^2002:/.test(bersih)) return true;                        // 6to4 (dapat menyelundupkan IPv4 privat)
     return !/^[23]/.test(bersih);                                  // selain global unicast: tolak
   }
 
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(bersih)) return true;           // bukan IPv4 yang dikenali
+  if (!ipv4Ketat(bersih)) return true;                             // bukan IPv4 desimal ketat 0..255
   return BLOK_V4.some((b) => dalamBlok(keAngka(bersih), b));
 }
 
@@ -64,8 +79,10 @@ export function ipTerlarang(ip: string): boolean {
 export function urlAman(u: unknown): u is string {
   if (typeof u !== 'string') return false;
   try {
-    const { protocol } = new URL(u);
-    return protocol === 'http:' || protocol === 'https:';
+    const parsed = new URL(u);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return !parsed.hostname.includes('%');
   } catch {
     return false;
   }
@@ -129,15 +146,58 @@ export async function fetchAman(
   maksLompatan = 4,
 ): Promise<Response> {
   let kini = url;
+  const originAwal = (() => {
+    try {
+      return new URL(url).origin;
+    } catch {
+      return null;
+    }
+  })();
+  let reqInit: RequestInit = { ...init };
+  let kredensialDihapus = false;
 
   for (let i = 0; i <= maksLompatan; i++) {
     if (!(await alamatAman(kini))) throw new Error('alamat tidak diizinkan');
 
-    const res = await fetch(kini, { ...init, redirect: 'manual' });
+    if (i > 0 && originAwal) {
+      const nextOrigin = new URL(kini).origin;
+      if (nextOrigin !== originAwal) kredensialDihapus = true;
+      if (kredensialDihapus && reqInit.headers) {
+        const sanitized = new Headers(reqInit.headers);
+        sanitized.delete('authorization');
+        sanitized.delete('proxy-authorization');
+        sanitized.delete('cookie');
+        reqInit = { ...reqInit, headers: sanitized };
+      }
+    }
+
+    const res = await fetch(kini, { ...reqInit, redirect: 'manual' });
     if (res.status < 300 || res.status > 399) return res;
 
     const tujuan = res.headers.get('location');
     if (!tujuan) return res;
+    void res.body?.cancel();
+
+    // Ikuti standar Fetch untuk redirect: 303 (selain GET/HEAD) dan 301/302 pada POST beralih ke GET tanpa body.
+    const methodUpper = (reqInit.method ?? 'GET').toUpperCase();
+    const shouldDowngradeToGet =
+      (res.status === 303 && methodUpper !== 'GET' && methodUpper !== 'HEAD') ||
+      ((res.status === 301 || res.status === 302) && methodUpper === 'POST');
+    if (shouldDowngradeToGet) {
+      const nextHeaders = reqInit.headers ? new Headers(reqInit.headers) : undefined;
+      nextHeaders?.delete('content-type');
+      nextHeaders?.delete('content-length');
+      nextHeaders?.delete('content-encoding');
+      nextHeaders?.delete('content-language');
+      nextHeaders?.delete('content-location');
+      reqInit = {
+        ...reqInit,
+        method: 'GET',
+        body: undefined,
+        ...(nextHeaders ? { headers: nextHeaders } : {}),
+      };
+    }
+
     kini = new URL(tujuan, kini).href;
   }
 

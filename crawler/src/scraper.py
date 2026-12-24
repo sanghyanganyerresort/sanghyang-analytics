@@ -37,10 +37,16 @@ class SsrfBlockedError(ValueError):
 def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Returns True only for globally routable unicast public IP addresses."""
     if isinstance(ip, ipaddress.IPv6Address):
+        if ip.scope_id is not None:
+            return False
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
-        elif ip in ipaddress.ip_network("64:ff9b::/96"):
-            return _is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        elif (
+            ip.sixtofour is not None
+            or ip.teredo is not None
+            or ip in ipaddress.ip_network("64:ff9b::/96")
+        ):
+            return False
     if (
         ip.is_private
         or ip.is_loopback
@@ -69,7 +75,7 @@ def is_safe_url(url: str) -> bool:
         if parsed.username or parsed.password:
             return False
         hostname = parsed.hostname
-        if not hostname:
+        if not hostname or "%" in hostname:
             return False
 
         hostname_lower = hostname.lower()
@@ -302,7 +308,7 @@ async def _crawl_fallback_http(url: str) -> CrawlArticleResult:
 
     current_url = url
     html = ""
-    async with httpx.AsyncClient(headers=headers, timeout=15.0, follow_redirects=False) as client:
+    async with httpx.AsyncClient(headers=headers, timeout=15.0, follow_redirects=False, trust_env=False) as client:
         for _ in range(MAX_FALLBACK_REDIRECTS + 1):
             if not is_safe_url(current_url):
                 raise SsrfBlockedError("Redirect mengarah ke host terlarang (SSRF blocked)")

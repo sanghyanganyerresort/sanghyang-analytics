@@ -45,6 +45,10 @@ async function main() {
       probe = sh;
       break;
     }
+    if (sh.error && /\/sorry\/|captcha|pembatasan akses/i.test(sh.error)) {
+      console.log(`[room-rates] probe ${candidate.checkin} terkena pembatasan akses Google Travel; hentikan probe tanggal tambahan`);
+      break;
+    }
     console.log(`[room-rates] tipe kamar Sanghyang tidak tampil untuk ${candidate.checkin}, coba tanggal berikutnya`);
   }
   // Tanggal utama sudah dirayapi dengan beberapa sampel; malam lain di jendela cukup WINDOW_SAMPLES sampel.
@@ -53,8 +57,9 @@ async function main() {
     `[room-rates] hari biasa ${dates.weekday.checkin}, akhir pekan ${dates.weekend.checkin}, ${hotels.length} hotel x ${samples} sampel; ` +
       `jendela ${stayNights[0].checkin} sampai ${stayNights[stayNights.length - 1].checkin}: ${extraNights.length} malam lain x ${WINDOW_SAMPLES} sampel`,
   );
-  const crawls = await crawlRoomRates(dates, samples, hotels, undefined, extraNights);
-  // Hasil percobaan tanggal tadi dipakai bila muat ulang kali ini kebetulan tidak menampilkan tipe kamar Sanghyang.
+  const prefetched = probe?.weekday?.rooms.length ? { sanghyang: { weekday: probe.weekday } } : undefined;
+  const crawls = await crawlRoomRates(dates, samples, hotels, undefined, extraNights, { prefetched });
+  // Hasil percobaan tanggal tadi tetap dipakai sebagai pengaman bila muat ulang kali ini tanpa prefetched tidak menampilkan tipe kamar Sanghyang.
   const sanghyang = crawls.find((c) => c.hotelId === "sanghyang");
   if (sanghyang && probe?.weekday && !sanghyang.weekday?.rooms.length) sanghyang.weekday = probe.weekday;
   const data = buildRoomRateData(crawls, dates, new Date(), stayNights);
@@ -126,9 +131,17 @@ async function main() {
       }
       if (targets.length) {
         const discovered = await discoverDynamicOtasForHotels(browser, targets);
-        enriched.otaProviders = discovered.otaProviders;
-        enriched.reviewSourcesByHotel = discovered.reviewSourcesByHotel;
-        enriched.otaDiscoveredAt = new Date().toISOString();
+        if (discovered.otaProviders.length > 0) {
+          enriched.otaProviders = discovered.otaProviders;
+        }
+        if (Object.keys(discovered.reviewSourcesByHotel).length > 0) {
+          enriched.reviewSourcesByHotel = discovered.reviewSourcesByHotel;
+        }
+        if (discovered.otaProviders.length > 0 || Object.keys(discovered.reviewSourcesByHotel).length > 0) {
+          enriched.otaDiscoveredAt = new Date().toISOString();
+        } else {
+          console.warn("[room-rates] penemuan OTA dinamis kosong (kemungkinan dibatasi Google Travel); mempertahankan daftar OTA sebelumnya.");
+        }
       }
     } finally {
       await browser.close();

@@ -44,8 +44,10 @@ export function invalidateMarketingSosmedCaches(propertyId?: string): void {
  */
 export function invalidateForecastCaches(propertyId: string): void {
   invalidateTags(INVALIDATION_GROUPS.forForecastMutation(propertyId));
+  clearKnowledgeGraphGroundingMemo();
   try {
     revalidatePath("/");
+    revalidatePath("/knowledge-graph");
   } catch (error) {
     if (isOutsideNextCacheScopeError(error)) {
       // ZERO-FALLBACK: pemanggilan dari CLI atau unit test di luar server Next.js tidak memiliki static generation store.

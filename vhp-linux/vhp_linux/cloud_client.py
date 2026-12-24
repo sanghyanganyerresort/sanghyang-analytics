@@ -24,6 +24,9 @@ import sqlite3
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -141,6 +144,26 @@ _SENSITIVE_OUTPUT_FIELDS: frozenset[str] = frozenset(
 _AUTH_CACHE_TTL_S = 120.0
 _AUTH_CACHE_LOCK = threading.Lock()
 _AUTH_CACHE: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
+_ACTIVE_CYCLE_CACHE: ContextVar[dict[str, Any] | None] = ContextVar("_ACTIVE_CYCLE_CACHE", default=None)
+
+
+@contextmanager
+def cloud_sync_cycle_cache() -> Iterator[dict[str, Any]]:
+    """Cache baca-saja berlingkup satu siklus sinkronisasi (ContextVar) untuk menghindari panggilan RPC duplikat lintas stream."""
+    cache: dict[str, Any] = {}
+    token = _ACTIVE_CYCLE_CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        _ACTIVE_CYCLE_CACHE.reset(token)
+
+
+def set_cycle_report_archive_range(date_from: str, date_to: str) -> None:
+    """Memberi tahu fetch_cloud_report_archive rentang penuh agar zimmer/OOO/resplan ditarik 1x lintas potongan 10 hari."""
+    cache = _ACTIVE_CYCLE_CACHE.get()
+    if cache is not None:
+        cache["ra_daily_range"] = (date_from, date_to)
+        cache.pop("ra_daily_shared", None)
 
 
 def clear_cloud_auth_cache() -> None:
@@ -1056,12 +1079,22 @@ def test_cloud_connection(conn: sqlite3.Connection, settings: Settings) -> dict[
 def _ensure_cloud_operator_verified(conn: sqlite3.Connection, settings: Settings) -> dict[str, Any]:
     """Memastikan kredensial operator VHP Cloud sudah diverifikasi nyata terhadap bediener.usercode."""
     cache_key = _auth_cache_key(settings)
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    if cycle_cache is not None:
+        cycle_ops = cycle_cache.get("operator_verified")
+        if isinstance(cycle_ops, dict) and cache_key in cycle_ops:
+            return cycle_ops[cache_key]
     now_mono = time.monotonic()
     with _AUTH_CACHE_LOCK:
         cached = _AUTH_CACHE.get(cache_key)
         if cached is not None and cached[0] > now_mono:
+            if cycle_cache is not None:
+                cycle_cache.setdefault("operator_verified", {})[cache_key] = cached[1]
             return cached[1]
-    return test_cloud_connection(conn, settings)
+    verified = test_cloud_connection(conn, settings)
+    if cycle_cache is not None:
+        cycle_cache.setdefault("operator_verified", {})[cache_key] = verified
+    return verified
 
 
 def call_cloud_readonly_procedure(
@@ -1133,7 +1166,7 @@ def _call_cloud_readonly_batch(
     calls_spec: list[tuple[str, str, dict[str, Any]]],
     *,
     timeout_s: int | None = None,
-    chunk_size: int = 50,
+    chunk_size: int = 200,
 ) -> dict[str, dict[str, Any]]:
     """Menjalankan sekumpulan panggilan read-*bl.p secara terpotong aman dalam sesi OpenAppObject (ketat allowlist)."""
     if not calls_spec:
@@ -1163,7 +1196,7 @@ def _call_cloud_readonly_batch(
     for idx in range(0, len(payload_calls), step):
         chunk = payload_calls[idx : idx + step]
         # Timeout dinamis per potongan: aman bahkan saat latensi WAN ke AWS Singapore melonjak (>350 ms/RTT)
-        eff_timeout = timeout_s if timeout_s is not None else max(60, len(chunk) * 3 + 30)
+        eff_timeout = timeout_s if timeout_s is not None else max(90, len(chunk) * 3 + 45)
         res = run_java_bridge(
             settings,
             {
@@ -3977,8 +4010,15 @@ def _parse_stream_date_range(
     """Menyelesaikan tanggal bisnis Cloud dan daftar tanggal ISO tervalidasi untuk penarikan stream."""
     _require_cloud_live_prerequisites(settings)
     _ensure_cloud_operator_verified(conn, settings)
-    today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
-    bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    cached_today = cycle_cache.get("today") if cycle_cache is not None else None
+    if isinstance(cached_today, str) and cached_today:
+        bdate = cached_today
+    else:
+        today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
+        bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+        if cycle_cache is not None:
+            cycle_cache["today"] = bdate
     bdate_obj = date.fromisoformat(bdate)
     default_end = bdate_obj - timedelta(days=1)
 
@@ -4004,11 +4044,16 @@ def _parse_stream_date_range(
 
 
 def _fetch_cloud_dept_map(conn: sqlite3.Connection, settings: Settings) -> dict[int, str]:
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    if cycle_cache is not None and isinstance(cycle_cache.get("dept_map"), dict):
+        return dict(cycle_cache["dept_map"])
     cached = {
         int(r["dept_no"]): str(r["name"])
         for r in conn.execute("SELECT dept_no, name FROM hoteldpt WHERE source = 'VHP Cloud ReadOnly'").fetchall()
     }
     if cached:
+        if cycle_cache is not None:
+            cycle_cache["dept_map"] = dict(cached)
         return cached
     calls = [(f"dpt_{dno}", "read-hoteldptbl.p", {"deptNo": dno}) for dno in range(31)]
     res = _call_cloud_readonly_batch(conn, settings, calls)
@@ -4017,6 +4062,8 @@ def _fetch_cloud_dept_map(conn: sqlite3.Connection, settings: Settings) -> dict[
         for r in res.get(f"dpt_{dno}", {}).get("t-hoteldpt", []):
             if r.get("num") is not None and str(r.get("depart") or "").strip():
                 out[int(r["num"])] = str(r["depart"]).strip()
+    if cycle_cache is not None:
+        cycle_cache["dept_map"] = dict(out)
     return out
 
 
@@ -4064,21 +4111,38 @@ def fetch_cloud_fo_turnover(
     ytd_start = target_obj.replace(month=1, day=1).isoformat()
     mtd_start = target_obj.replace(day=1).isoformat()
 
-    w1 = _call_cloud_readonly_batch(
-        conn,
-        settings,
-        [
-            ("nh_85", "read-nitehistbl.p", {"case-type": 2, "int1": 85, "int2": 0, "date1": target_date, "char1": ""}),
-            ("nh_93", "read-nitehistbl.p", {"case-type": 2, "int1": 93, "int2": 0, "date1": target_date, "char1": ""}),
-            ("segments", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""}),
-        ],
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    cached_seg_rows = (
+        cycle_cache.get("segments_ct5_rows")
+        if (cycle_cache is not None and isinstance(cycle_cache.get("segments_ct5_rows"), list))
+        else None
     )
+    w1_calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("nh_85", "read-nitehistbl.p", {"case-type": 2, "int1": 85, "int2": 0, "date1": target_date, "char1": ""}),
+        ("nh_93", "read-nitehistbl.p", {"case-type": 2, "int1": 93, "int2": 0, "date1": target_date, "char1": ""}),
+    ]
+    if cached_seg_rows is None:
+        w1_calls.append(("segments", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""}))
+    w1 = _call_cloud_readonly_batch(conn, settings, w1_calls)
     rf85 = _parse_nitehist_rf85(w1.get("nh_85", {}).get("NiteHist", []))
     rf93 = _parse_nitehist_rf93(w1.get("nh_93", {}).get("NiteHist", []))
 
+    seg_rows = cached_seg_rows if cached_seg_rows is not None else w1.get("segments", {}).get("t-segment", [])
+    if cached_seg_rows is None and cycle_cache is not None:
+        cycle_cache["segments_ct5_rows"] = list(seg_rows)
+        seg_cache = cycle_cache.setdefault("fo_segments", {})
+        if "seg_map" not in seg_cache:
+            seg_map_init: dict[int, str] = {}
+            for srow in seg_rows:
+                code = int(srow.get("segmentcode") or 0)
+                label = str(srow.get("bezeich") or "").strip()
+                if code > 0 and label:
+                    seg_map_init[code] = label
+            seg_cache["seg_map"] = seg_map_init
+
     seg_names: dict[int, str] = {}
     seg_calls: list[tuple[str, str, dict[str, Any]]] = []
-    for s in w1.get("segments", {}).get("t-segment", []):
+    for s in seg_rows:
         if s.get("segmentcode") is None:
             continue
         sc = int(s["segmentcode"])
@@ -4148,19 +4212,29 @@ def _fetch_cloud_fo_artikel_map(
 ) -> dict[tuple[int, int], str]:
     """Memetakan (dept_no, artnrfront) -> nama F/O Artikel (bezeich) secara baca-saja via read-artikel1bl.p."""
     target_depts = sorted({0, *dept_nos})
-    calls: list[tuple[str, str, dict[str, Any]]] = []
-    for dno in target_depts:
-        calls.append((f"art_{dno}_t", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": True}))
-        calls.append((f"art_{dno}_f", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": False}))
-    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=25)
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    cached_depts: set[int] = set()
     art_map: dict[tuple[int, int], str] = {}
-    for cid in res:
-        for row in res[cid].get("t-artikel", []):
-            dno = int(row.get("departement") or 0)
-            artnr = int(row.get("artnr") or 0)
-            bezeich = str(row.get("bezeich") or "").strip()
-            if artnr > 0 and bezeich:
-                art_map.setdefault((dno, artnr), bezeich)
+    if cycle_cache is not None:
+        cached_depts = cycle_cache.setdefault("fo_artikel_depts", set())
+        art_map = dict(cycle_cache.setdefault("fo_artikel_map", {}))
+    missing_depts = [dno for dno in target_depts if dno not in cached_depts]
+    if missing_depts:
+        calls: list[tuple[str, str, dict[str, Any]]] = []
+        for dno in missing_depts:
+            calls.append((f"art_{dno}_t", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": True}))
+            calls.append((f"art_{dno}_f", "read-artikel1bl.p", {"case-type": 5, "dept": dno, "actFlag": False}))
+        res = _call_cloud_readonly_batch(conn, settings, calls)
+        for cid in res:
+            for row in res[cid].get("t-artikel", []):
+                dno = int(row.get("departement") or 0)
+                artnr = int(row.get("artnr") or 0)
+                bezeich = str(row.get("bezeich") or "").strip()
+                if artnr > 0 and bezeich:
+                    art_map.setdefault((dno, artnr), bezeich)
+        if cycle_cache is not None:
+            cached_depts.update(missing_depts)
+            cycle_cache["fo_artikel_map"].update(art_map)
     return art_map
 
 
@@ -4217,7 +4291,7 @@ def _enrich_pos_categories(
         )
         for idx, (dno, bno, dt) in enumerate(selected_bills)
     ]
-    hj_res = _call_cloud_readonly_batch(conn, settings, hj_calls, chunk_size=25)
+    hj_res = _call_cloud_readonly_batch(conn, settings, hj_calls)
     pos_to_category: dict[tuple[int, int], str] = {}
     for cid in hj_res:
         for hrow in hj_res[cid].get("t-h-journal", []):
@@ -4270,47 +4344,65 @@ def _enrich_fo_segments(
     if not bill_nos:
         return 0
 
-    seg_res = _call_cloud_readonly_batch(
-        conn,
-        settings,
-        [("segments", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""})],
-    )
-    seg_map: dict[int, str] = {}
-    for srow in seg_res.get("segments", {}).get("t-segment", []):
-        code = int(srow.get("segmentcode") or 0)
-        label = str(srow.get("bezeich") or "").strip()
-        if code > 0 and label:
-            seg_map[code] = label
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    seg_cache = cycle_cache.setdefault("fo_segments", {}) if cycle_cache is not None else None
+    if seg_cache is not None and isinstance(seg_cache.get("seg_map"), dict):
+        seg_map: dict[int, str] = dict(seg_cache["seg_map"])
+    else:
+        seg_res = _call_cloud_readonly_batch(
+            conn,
+            settings,
+            [("segments", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""})],
+        )
+        seg_map = {}
+        for srow in seg_res.get("segments", {}).get("t-segment", []):
+            code = int(srow.get("segmentcode") or 0)
+            label = str(srow.get("bezeich") or "").strip()
+            if code > 0 and label:
+                seg_map[code] = label
+        if seg_cache is not None:
+            seg_cache["seg_map"] = dict(seg_map)
 
-    bill_calls = [
-        (f"bill_{bno}", "read-billbl.p", {"case-type": 1, "billNo": bno, "resNo": 0, "reslinNo": 0, "actFlag": 0})
-        for bno in bill_nos
-    ]
-    bill_res = _call_cloud_readonly_batch(conn, settings, bill_calls, chunk_size=30)
+    cached_bill_meta: dict[int, tuple[int, int] | None] = (
+        seg_cache.setdefault("bill_meta", {}) if seg_cache is not None else {}
+    )
+    missing_bills = [bno for bno in bill_nos if bno not in cached_bill_meta]
     bill_meta: dict[int, tuple[int, int]] = {}
     rsv_nos: set[int] = set()
+    if missing_bills:
+        bill_calls = [
+            (f"bill_{bno}", "read-billbl.p", {"case-type": 1, "billNo": bno, "resNo": 0, "reslinNo": 0, "actFlag": 0})
+            for bno in missing_bills
+        ]
+        bill_res = _call_cloud_readonly_batch(conn, settings, bill_calls)
+        for bno in missing_bills:
+            brows = bill_res.get(f"bill_{bno}", {}).get("t-bill", [])
+            if brows:
+                entry = (int(brows[0].get("resnr") or 0), int(brows[0].get("segmentcode") or 0))
+                cached_bill_meta[bno] = entry
+            else:
+                cached_bill_meta[bno] = None
     for bno in bill_nos:
-        brows = bill_res.get(f"bill_{bno}", {}).get("t-bill", [])
-        if brows:
-            resnr = int(brows[0].get("resnr") or 0)
-            bcode = int(brows[0].get("segmentcode") or 0)
-            bill_meta[bno] = (resnr, bcode)
-            if resnr > 0:
-                rsv_nos.add(resnr)
+        entry = cached_bill_meta.get(bno)
+        if entry is not None:
+            bill_meta[bno] = entry
+            if entry[0] > 0:
+                rsv_nos.add(entry[0])
 
-    rsv_seg_code: dict[int, int] = {}
-    if rsv_nos:
+    cached_rsv_seg: dict[int, int] = (
+        seg_cache.setdefault("rsv_seg_code", {}) if seg_cache is not None else {}
+    )
+    missing_rsvs = sorted(rnr for rnr in rsv_nos if rnr not in cached_rsv_seg)
+    if missing_rsvs:
         rsv_calls = [
             (f"rsv_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr, "gastNo": 0, "voucherNo": ""})
-            for rnr in sorted(rsv_nos)
+            for rnr in missing_rsvs
         ]
-        rsv_res = _call_cloud_readonly_batch(conn, settings, rsv_calls, chunk_size=30)
-        for rnr in rsv_nos:
+        rsv_res = _call_cloud_readonly_batch(conn, settings, rsv_calls)
+        for rnr in missing_rsvs:
             rrows = rsv_res.get(f"rsv_{rnr}", {}).get("t-reservation", [])
-            if rrows:
-                rcode = int(rrows[0].get("segmentcode") or 0)
-                if rcode > 0:
-                    rsv_seg_code[rnr] = rcode
+            cached_rsv_seg[rnr] = int(rrows[0].get("segmentcode") or 0) if rrows else 0
+    rsv_seg_code = {rnr: cached_rsv_seg[rnr] for rnr in rsv_nos if cached_rsv_seg.get(rnr, 0) > 0}
 
     bill_to_segment: dict[str, str] = {}
     for bno, (resnr, bcode) in bill_meta.items():
@@ -4368,7 +4460,7 @@ def fetch_cloud_pos_journal(
     if include_article_turnover:
         calls.append(("rf65_last", "read-nitehistbl.p", {"case-type": 2, "int1": 65, "int2": 0, "date1": dates[-1], "char1": ""}))
 
-    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=25)
+    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=120)
     all_items: list[dict[str, Any]] = []
     all_cancellations: list[dict[str, Any]] = []
     unmatched_total = 0
@@ -4516,7 +4608,7 @@ def _reconcile_fo_journal_with_umsatz(
         (f"ums_{dt}_{art_no}", "read-umsatzbl.p", {"case-type": 1, "artNo": art_no, "deptNo": 0, "datum": dt})
         for dt, art_no in ordered_pairs
     ]
-    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=40)
+    res = _call_cloud_readonly_batch(conn, settings, calls)
 
     mismatches: list[tuple[str, int, float, int]] = []
     for dt, art_no in ordered_pairs:
@@ -4530,12 +4622,12 @@ def _reconcile_fo_journal_with_umsatz(
         if not u_rows:
             continue
         u_amt = round(sum(float(r.get("betrag") or 0.0) for r in u_rows), 2)
-        u_qty = int(round(sum(float(r.get("anzahl") or 0.0) for r in u_rows)))
+        u_qty = round(sum(float(r.get("anzahl") or 0.0) for r in u_rows))
         rf_amt, rf_qty = rf_totals.get((dt, art_no), [0.0, 0.0])
         amt_delta = round(u_amt - rf_amt, 2)
         if abs(amt_delta) < 1.0:
             continue
-        qty_delta = u_qty - int(round(rf_qty))
+        qty_delta = u_qty - round(rf_qty)
         mismatches.append((dt, art_no, amt_delta, qty_delta))
 
     if not mismatches:
@@ -4553,7 +4645,7 @@ def _reconcile_fo_journal_with_umsatz(
             (f"bl_{bno}", "read-bill-linebl.p", {"case-type": 2, "rechNo": bno, "artNo": 0})
             for bno in sorted(candidate_bills)
         ]
-        bl_res = _call_cloud_readonly_batch(conn, settings, bl_calls, chunk_size=30)
+        bl_res = _call_cloud_readonly_batch(conn, settings, bl_calls, chunk_size=120)
         for bno in candidate_bills:
             bill_lines_by_bno[bno] = bl_res.get(f"bl_{bno}", {}).get("t-bill-line", [])
 
@@ -4600,7 +4692,7 @@ def _reconcile_fo_journal_with_umsatz(
 
         if backdated_rows:
             bl_sum = round(sum(float(r["amount"]) for r in backdated_rows), 2)
-            bl_qty = int(round(sum(float(r["qty"]) for r in backdated_rows)))
+            bl_qty = round(sum(float(r["qty"]) for r in backdated_rows))
             if abs(remaining_amt - bl_sum) < abs(remaining_amt):
                 adjustments.extend(backdated_rows)
                 remaining_amt = round(remaining_amt - bl_sum, 2)
@@ -4661,7 +4753,7 @@ def fetch_cloud_fo_journal(
             (f"rf52_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": 52, "int2": 0, "date1": dt, "char1": ""})
             for dt in dates
         )
-    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=25)
+    res = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=120)
     all_items: list[dict[str, Any]] = []
     all_cancellations: list[dict[str, Any]] = []
     unmatched_total = 0
@@ -4761,13 +4853,49 @@ def fetch_cloud_receiving_gl(
         except ValueError as exc:
             raise ValidationError(f"Format date_to tidak valid: {date_to!r}") from exc
 
-    wave1_calls: list[tuple[str, str, dict[str, Any]]] = [
-        ("today", "read-todaybl.p", {}),
-        ("gl_jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}),
-        ("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}),
-        ("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}),
-        *[(f"hgrp_{g}", "read-l-hauptgrpbl.p", {"grpNo": g}) for g in range(1, 15)],
-    ]
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    gl_snap = (
+        cycle_cache.get("gl_snapshot")
+        if (cycle_cache is not None and isinstance(cycle_cache.get("gl_snapshot"), dict))
+        else None
+    )
+    cached_today = cycle_cache.get("today") if (cycle_cache is not None and isinstance(cycle_cache.get("today"), str)) else None
+    cached_jouhdr = (
+        gl_snap["jouhdr_rows"]
+        if (gl_snap is not None and isinstance(gl_snap.get("jouhdr_rows"), list))
+        else (
+            cycle_cache["gl_jouhdr_rows"]
+            if (cycle_cache is not None and isinstance(cycle_cache.get("gl_jouhdr_rows"), list))
+            else None
+        )
+    )
+    cached_suppliers = (
+        cycle_cache["l_suppliers_rows"]
+        if (cycle_cache is not None and isinstance(cycle_cache.get("l_suppliers_rows"), list))
+        else None
+    )
+    cached_l_artikel = (
+        cycle_cache["l_artikel_rows"]
+        if (cycle_cache is not None and isinstance(cycle_cache.get("l_artikel_rows"), list))
+        else None
+    )
+    cached_hgrp_map = (
+        cycle_cache["l_hauptgrp_map"]
+        if (cycle_cache is not None and isinstance(cycle_cache.get("l_hauptgrp_map"), dict))
+        else None
+    )
+
+    wave1_calls: list[tuple[str, str, dict[str, Any]]] = []
+    if not cached_today:
+        wave1_calls.append(("today", "read-todaybl.p", {}))
+    if cached_jouhdr is None:
+        wave1_calls.append(("gl_jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": ""}))
+    if cached_suppliers is None:
+        wave1_calls.append(("suppliers", "read-l-lieferant1bl.p", {"case-type": 1, "char1": "", "int1": 0}))
+    if cached_l_artikel is None:
+        wave1_calls.append(("l_artikel", "read-l-artikelbl.p", {"case-type": 3, "zwkum": 0, "artNo": 0, "s-artnr": 0, "s-bezeich": ""}))
+    if cached_hgrp_map is None:
+        wave1_calls.extend((f"hgrp_{g}", "read-l-hauptgrpbl.p", {"grpNo": g}) for g in range(1, 15))
     stock_in_wave1 = bool(clean_from and clean_to)
     if stock_in_wave1:
         wave1_calls.append(
@@ -4786,11 +4914,34 @@ def fetch_cloud_receiving_gl(
             )
         )
 
-    w1 = _call_cloud_readonly_batch(conn, settings, wave1_calls)
-    bdate = str(w1.get("today", {}).get("to-day") or "")
+    w1 = _call_cloud_readonly_batch(conn, settings, wave1_calls) if wave1_calls else {}
+    bdate = cached_today or str(w1.get("today", {}).get("to-day") or "")
+    jouhdr_rows = cached_jouhdr if cached_jouhdr is not None else w1.get("gl_jouhdr", {}).get("t-gl-jouhdr", [])
+    suppliers_rows = cached_suppliers if cached_suppliers is not None else w1.get("suppliers", {}).get("t-l-lieferant", [])
+    l_artikel_rows = cached_l_artikel if cached_l_artikel is not None else w1.get("l_artikel", {}).get("t-l-artikel", [])
+    if cached_hgrp_map is not None:
+        hgrp_map: dict[int, str] = dict(cached_hgrp_map)
+    else:
+        hgrp_map = {}
+        for g in range(1, 15):
+            for row in w1.get(f"hgrp_{g}", {}).get("t-l-hauptgrp", []):
+                if row.get("endkum") is not None:
+                    hgrp_map[int(row["endkum"])] = str(row.get("bezeich") or f"GROUP {row['endkum']}").strip()
+    if cycle_cache is not None:
+        if bdate:
+            cycle_cache["today"] = bdate
+        if cached_jouhdr is None:
+            cycle_cache["gl_jouhdr_rows"] = list(jouhdr_rows)
+        if cached_suppliers is None:
+            cycle_cache["l_suppliers_rows"] = list(suppliers_rows)
+        if cached_l_artikel is None:
+            cycle_cache["l_artikel_rows"] = list(l_artikel_rows)
+        if cached_hgrp_map is None:
+            cycle_cache["l_hauptgrp_map"] = dict(hgrp_map)
+
     j6 = [
         h
-        for h in w1.get("gl_jouhdr", {}).get("t-gl-jouhdr", [])
+        for h in jouhdr_rows
         if int(h.get("jtype") or 0) == 6 and int(h.get("jnr") or 0) > 0
     ]
     if clean_from:
@@ -4803,9 +4954,15 @@ def fetch_cloud_receiving_gl(
         f"{eff_live_to[:7]}-01" if eff_live_to and len(eff_live_to) >= 7 else None
     )
 
+    cached_jlines: dict[str, Any] = (
+        dict(gl_snap["jline_res"])
+        if (gl_snap is not None and isinstance(gl_snap.get("jline_res"), dict))
+        else {}
+    )
     calls: list[tuple[str, str, dict[str, Any]]] = [
         (f"j_{int(h['jnr'])}", "read-gl-journal1bl.p", {"case-type": 1, "int1": int(h["jnr"]), "date1": h["datum"], "date2": h["datum"]})
         for h in j6
+        if f"jl_{int(h['jnr'])}" not in cached_jlines
     ]
     stock_in_wave2 = (not stock_in_wave1) and bool(eff_live_from and eff_live_to)
     if stock_in_wave2:
@@ -4824,35 +4981,48 @@ def fetch_cloud_receiving_gl(
                 },
             )
         )
-    w2 = _call_cloud_readonly_batch(conn, settings, calls, chunk_size=40) if calls else {}
+    w2 = _call_cloud_readonly_batch(conn, settings, calls) if calls else {}
+    lines_by_jnr: dict[int, list[dict[str, Any]]] = {}
+    for h in j6:
+        jnr = int(h["jnr"])
+        if f"jl_{jnr}" in cached_jlines:
+            lines_by_jnr[jnr] = cached_jlines[f"jl_{jnr}"].get("t-gl-journal", [])
+        else:
+            lines_by_jnr[jnr] = w2.get(f"j_{jnr}", {}).get("t-gl-journal", [])
 
     fa_accts = sorted(
         {
             str(ln.get("fibukonto") or "").strip()
             for h in j6
-            for ln in w2.get(f"j_{int(h['jnr'])}", {}).get("t-gl-journal", [])
+            for ln in lines_by_jnr.get(int(h["jnr"]), [])
             if float(ln.get("debit") or 0) > 0 and ";&&9;" in str(ln.get("bemerk") or "") and str(ln.get("fibukonto") or "").strip()
         }
     )
+    gl_acct_by_code: dict[str, str] = {}
+    if gl_snap is not None and isinstance(gl_snap.get("coa_rows"), list):
+        for a in gl_snap["coa_rows"]:
+            code_a = str(a.get("fibukonto") or "").strip()
+            if code_a:
+                gl_acct_by_code[code_a] = str(a.get("bezeich") or "").strip()
+    missing_fa_accts = [ac for ac in fa_accts if ac not in gl_acct_by_code]
     w3_gl = (
         _call_cloud_readonly_batch(
             conn,
             settings,
-            [(f"glacct_{ac}", "read-gl-acctbl.p", {"case-type": 1, "frAcctNo": ac, "toAcctNo": ""}) for ac in fa_accts],
+            [(f"glacct_{ac}", "read-gl-acctbl.p", {"case-type": 1, "frAcctNo": ac, "toAcctNo": ""}) for ac in missing_fa_accts],
         )
-        if fa_accts
+        if missing_fa_accts
         else {}
     )
-
-    hgrp_map: dict[int, str] = {}
-    for g in range(1, 15):
-        for row in w1.get(f"hgrp_{g}", {}).get("t-l-hauptgrp", []):
-            if row.get("endkum") is not None:
-                hgrp_map[int(row["endkum"])] = str(row.get("bezeich") or f"GROUP {row['endkum']}").strip()
+    for ac in missing_fa_accts:
+        for a in w3_gl.get(f"glacct_{ac}", {}).get("t-gl-acct", []):
+            code_a = str(a.get("fibukonto") or "").strip()
+            if code_a:
+                gl_acct_by_code[code_a] = str(a.get("bezeich") or "").strip()
 
     inv_by_desc: dict[str, dict[str, Any]] = {}
     inv_by_artnr: dict[int, dict[str, Any]] = {}
-    for item in w1.get("l_artikel", {}).get("t-l-artikel", []):
+    for item in l_artikel_rows:
         artnr = int(item.get("artnr") or 0)
         if artnr <= 0:
             continue
@@ -4868,16 +5038,9 @@ def fetch_cloud_receiving_gl(
         inv_by_desc.setdefault(desc.lower(), art_meta)
     sup_by_liefnr = {
         int(s["lief-nr"]): str(s["firma"]).strip()
-        for s in w1.get("suppliers", {}).get("t-l-lieferant", [])
+        for s in suppliers_rows
         if s.get("lief-nr") is not None and str(s.get("firma") or "").strip()
     }
-    gl_acct_by_code: dict[str, str] = {}
-    for ac in fa_accts:
-        for a in w3_gl.get(f"glacct_{ac}", {}).get("t-gl-acct", []):
-            code_a = str(a.get("fibukonto") or "").strip()
-            if code_a:
-                gl_acct_by_code[code_a] = str(a.get("bezeich") or "").strip()
-    lines_by_jnr = {int(h["jnr"]): w2.get(f"j_{int(h['jnr'])}", {}).get("t-gl-journal", []) for h in j6}
     parsed_gl = _parse_rcv_to_gl_lines(j6, lines_by_jnr, inv_by_desc, sup_by_liefnr, gl_acct_by_code)
 
     live_queried = stock_in_wave1 or stock_in_wave2
@@ -5118,9 +5281,9 @@ def _build_live_room_day_from_cloud(
         )
         raw_anz = rl.get("zimmeranz")
         parsed_anz = 1 if raw_anz is None or raw_anz == "" else max(0, int(raw_anz))
-        if is_sharer and rm and rm in counted_primary_rooms:
-            room_qty = 0
-        elif is_checked_out_du and rnr > 0 and rm and (rnr, rm) in counted_res_rooms:
+        if (is_sharer and rm and rm in counted_primary_rooms) or (
+            is_checked_out_du and rnr > 0 and rm and (rnr, rm) in counted_res_rooms
+        ):
             room_qty = 0
         else:
             room_qty = parsed_anz
@@ -5243,6 +5406,12 @@ def fetch_cloud_occupancy_snapshot(
     rooms_raw = w1.get("zimmer", {}).get("t-zimmer", [])
     reslines_raw = w1.get("reslines", {}).get("t-res-line", [])
     segments_raw = w1.get("segments", {}).get("t-segment", [])
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    if cycle_cache is not None:
+        if bdate:
+            cycle_cache["today"] = bdate
+        if rooms_raw:
+            cycle_cache["zimmer_rows"] = list(rooms_raw)
 
     rooms_out: list[dict[str, Any]] = []
     hk_summary: dict[str, int] = {}
@@ -5335,9 +5504,7 @@ def fetch_cloud_occupancy_snapshot(
                 (f"rsv_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr, "gastNo": 0, "voucherNo": ""})
             )
 
-        w2_res: dict[str, Any] = {}
-        for i in range(0, len(w2_calls), 65):
-            w2_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w2_calls[i : i + 65])))
+        w2_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w2_calls)) if w2_calls else {}
 
         outorder_rows: list[dict[str, Any]] = []
         day_use_reslines: list[dict[str, Any]] = []
@@ -5366,9 +5533,7 @@ def fetch_cloud_occupancy_snapshot(
                 (f"rsv_{rnr}", "read-reservationbl.p", {"case-type": 1, "rsvNo": rnr, "gastNo": 0, "voucherNo": ""})
                 for rnr in sorted(extra_resnrs)
             ]
-            w3_res: dict[str, Any] = {}
-            for i in range(0, len(w3_calls), 65):
-                w3_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w3_calls[i : i + 65])))
+            w3_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, w3_calls))
             for rnr in extra_resnrs:
                 r_rows = w3_res.get(f"rsv_{rnr}", {}).get("t-reservation", [])
                 if r_rows:
@@ -5447,6 +5612,215 @@ def fetch_cloud_occupancy_snapshot(
     return out
 
 
+def _classify_arrangement_group(code: str, description: str) -> str:
+    text = f"{code} {description}".upper()
+    if any(tok in text for tok in ("AGODA", "TRVL", "TRAVELOKA", "TIKET", "BOOKING", "EXPE", "OTA", "MG", "MGH", "PEGI")):
+        return "OTA & Online"
+    if any(tok in text for tok in ("CORP", "GOV", "MEET", "MICE", "GATH", "OUTING", "GROUP", "GIT")):
+        return "Korporat & Grup"
+    if any(tok in text for tok in ("NEW YEAR", "NYE", "NATARU", "LEBARAN", "RAMAD", "XMAS", "NATAL", "PROMO", "DISC", "FLASH", "HOLIDAY")):
+        return "Musiman & Promo"
+    if any(tok in text for tok in ("BANANA", "BOAT", "SPA", "MASSAGE", "WATERSPORT", "SNORK", "KAYAK", "KARAOKE", "BBQ", "GRILL", "DINNER", "LUNCH", "BREAKFAST", "MEAL")):
+        return "Aktivitas, F&B & Spa"
+    return "Paket Kamar & Reguler"
+
+
+def fetch_cloud_domain_catalog(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    prefetched_gl_main: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Menarik katalog menyeluruh seluruh domain operasional VHP Cloud (100% baca-saja, bebas PII, bebas nominal rupiah).
+
+    Mencakup domain VHP Cloud yang melampaui integrasi transaksi harian: departemen hotel, segmen pasar,
+    grup segmen, kanal sumber pemesanan, kode tarif, paket/arrangement kamar & aktivitas, artikel billing FO,
+    metode pembayaran, divisi operasional FO, grup akun utama GL, katalog laporan Night Audit, dan mata uang.
+    """
+    if not settings.cloud_readonly:
+        raise ForbiddenError("VHP_CLOUD_READONLY wajib aktif untuk fetch_cloud_domain_catalog.")
+    _require_cloud_live_prerequisites(settings)
+    _ensure_cloud_operator_verified(conn, settings)
+
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    cached = cycle_cache.get("domain_catalog") if cycle_cache is not None else None
+    if isinstance(cached, dict):
+        return cached
+
+    calls: list[tuple[str, str, dict[str, Any]]] = [
+        ("segments", "read-segmentbl.p", {"case-type": 5, "segmentNo": 0, "segmName": ""}),
+        ("arrangements", "read-arrangementbl.p", {"case-type": 4, "argtNo": 0, "argtStr": ""}),
+        ("fo_articles", "read-artikel1bl.p", {"case-type": 5, "artNo": 0, "dept": 0, "aName": "", "artart": 0, "betriebsNo": 0, "actFlag": True}),
+        ("rate_codes", "read-queasybl.p", {"case-type": 3, "intkey": 2, "inpInt1": 0, "inpChar1": ""}),
+        ("payment_methods", "read-queasybl.p", {"case-type": 3, "intkey": 9, "inpInt1": 0, "inpChar1": ""}),
+        ("fo_divisions", "read-queasybl.p", {"case-type": 3, "intkey": 19, "inpInt1": 0, "inpChar1": ""}),
+        ("segment_groups", "read-queasybl.p", {"case-type": 3, "intkey": 26, "inpInt1": 0, "inpChar1": ""}),
+        ("night_audit", "read-nightauditbl.p", {"case-type": 1, "int1": 0, "int2": 0, "char1": "", "log1": True}),
+        ("currencies", "read-waehrungbl.p", {"case-type": 3, "currBez": "", "currencyNo": 0}),
+        *[(f"dpt_{i}", "read-hoteldptbl.p", {"deptNo": i}) for i in range(0, 26)],
+        *[(f"src_{i}", "read-sourccodbl.p", {"case-type": 1, "sourceNo": i}) for i in range(1, 26)],
+    ]
+    if prefetched_gl_main is None:
+        calls.append(("gl_main", "read-gl-mainbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": "", "char2": ""}))
+
+    res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, calls))
+
+    hotel_departments: list[dict[str, Any]] = []
+    seen_dpt: set[int] = set()
+    for i in range(0, 26):
+        for r in res.get(f"dpt_{i}", {}).get("t-hoteldpt", []):
+            num = int(r.get("num") if r.get("num") is not None else i)
+            name = str(r.get("depart") or "").strip()
+            if name and num not in seen_dpt:
+                seen_dpt.add(num)
+                hotel_departments.append({"dept_no": num, "name": name})
+    hotel_departments.sort(key=lambda d: d["dept_no"])
+
+    market_segments: list[dict[str, Any]] = []
+    for r in res.get("segments", {}).get("t-segment", []):
+        name = str(r.get("bezeich") or "").strip()
+        if not name:
+            continue
+        market_segments.append(
+            {
+                "code": int(r.get("segmentcode") or 0),
+                "group": int(r.get("segmentgrup") or 0),
+                "name": name,
+            }
+        )
+    market_segments.sort(key=lambda s: (s["code"], s["name"]))
+
+    segment_groups: list[dict[str, Any]] = []
+    for r in res.get("segment_groups", {}).get("t-queasy", []):
+        name = str(r.get("char3") or r.get("char2") or r.get("char1") or "").strip()
+        if name:
+            segment_groups.append({"code": int(r.get("number1") or 0), "name": name})
+    segment_groups.sort(key=lambda s: (s["code"], s["name"]))
+
+    booking_sources: list[dict[str, Any]] = []
+    seen_src: set[int] = set()
+    for i in range(1, 26):
+        for r in res.get(f"src_{i}", {}).get("t-sourccod", []):
+            sc = int(r.get("source-code") or i)
+            name = str(r.get("bezeich") or "").strip()
+            if name and sc not in seen_src:
+                seen_src.add(sc)
+                booking_sources.append({"code": sc, "name": name})
+    booking_sources.sort(key=lambda s: s["code"])
+
+    rate_codes: list[dict[str, Any]] = []
+    seen_rc: set[str] = set()
+    for r in res.get("rate_codes", {}).get("t-queasy", []):
+        code = str(r.get("char1") or "").strip()
+        desc = str(r.get("char2") or "").strip()
+        seg_hint = str(r.get("char3") or "").strip().strip(";")
+        if not code and not desc:
+            continue
+        key_rc = (code or desc).upper()
+        if key_rc in seen_rc:
+            continue
+        seen_rc.add(key_rc)
+        rate_codes.append({"code": code or desc, "description": desc or code, "segment_hint": seg_hint or None})
+    rate_codes.sort(key=lambda rc: rc["code"])
+
+    arr_categories: dict[str, int] = {}
+    arr_samples: list[dict[str, str]] = []
+    arr_valid = 0
+    seen_arr: set[str] = set()
+    for r in res.get("arrangements", {}).get("t-arrangement", []):
+        code = str(r.get("arrangement") or "").strip()
+        desc = str(r.get("argt-bez") or r.get("argt-rgbez") or "").strip()
+        if not code and not desc:
+            continue
+        arr_valid += 1
+        cat = _classify_arrangement_group(code, desc)
+        arr_categories[cat] = arr_categories.get(cat, 0) + 1
+        key_a = f"{code.upper()}|{desc.upper()}"
+        if key_a not in seen_arr and len(arr_samples) < 35:
+            seen_arr.add(key_a)
+            arr_samples.append({"code": code, "description": desc or code, "category": cat})
+
+    fo_articles: list[dict[str, Any]] = []
+    for r in res.get("fo_articles", {}).get("t-artikel", []):
+        name = str(r.get("bezeich") or "").strip()
+        if not name:
+            continue
+        fo_articles.append(
+            {
+                "art_no": int(r.get("artnr") or 0),
+                "name": name,
+                "art_type": int(r.get("artart") or 0),
+            }
+        )
+    fo_articles.sort(key=lambda a: a["art_no"])
+
+    payment_methods: list[str] = []
+    for r in res.get("payment_methods", {}).get("t-queasy", []):
+        label = str(r.get("char1") or r.get("char2") or r.get("char3") or "").strip()
+        if label and label not in payment_methods:
+            payment_methods.append(label)
+
+    fo_divisions: list[str] = []
+    for r in res.get("fo_divisions", {}).get("t-queasy", []):
+        label = str(r.get("char3") or r.get("char2") or r.get("char1") or "").strip()
+        if label and label not in fo_divisions:
+            fo_divisions.append(label)
+
+    gl_main_rows = prefetched_gl_main if prefetched_gl_main is not None else res.get("gl_main", {}).get("t-gl-main", [])
+    gl_main_samples: list[str] = []
+    for r in gl_main_rows:
+        name = str(r.get("bezeich") or "").strip()
+        if name and name not in gl_main_samples:
+            gl_main_samples.append(name)
+        if len(gl_main_samples) >= 24:
+            break
+
+    night_audit_reports: list[dict[str, Any]] = []
+    for r in res.get("night_audit", {}).get("t-nightaudit", []):
+        title = str(r.get("bezeichnung") or "").strip()
+        if not title:
+            continue
+        night_audit_reports.append(
+            {
+                "rf": int(r.get("reihenfolge") or r.get("reportnr") or 0),
+                "title": title,
+            }
+        )
+    night_audit_reports.sort(key=lambda n: (n["rf"], n["title"]))
+
+    currencies: list[dict[str, str]] = []
+    for r in res.get("currencies", {}).get("t-waehrung", []):
+        raw_code = str(r.get("wabkurz") or "").strip()
+        code = "IDR" if raw_code.lower().rstrip(".") in ("rp", "idr") else raw_code
+        name = str(r.get("bezeich") or "").strip()
+        if code or name:
+            currencies.append({"code": code or name, "name": name or code})
+
+    catalog: dict[str, Any] = {
+        "pii_masked": True,
+        "hotel_departments": hotel_departments,
+        "market_segments": market_segments,
+        "segment_groups": segment_groups,
+        "booking_sources": booking_sources,
+        "rate_codes": rate_codes,
+        "arrangements_total": arr_valid,
+        "arrangements_by_category": dict(sorted(arr_categories.items())),
+        "arrangements_samples": arr_samples,
+        "fo_billing_articles_total": len(fo_articles),
+        "fo_billing_articles": fo_articles[:50],
+        "payment_methods": payment_methods[:20],
+        "fo_divisions": fo_divisions[:30],
+        "gl_main_groups_total": len(gl_main_rows),
+        "gl_main_groups_samples": gl_main_samples,
+        "night_audit_reports_total": len(night_audit_reports),
+        "night_audit_reports": night_audit_reports[:40],
+        "currencies": currencies[:10],
+    }
+    if cycle_cache is not None:
+        cycle_cache["domain_catalog"] = catalog
+    return catalog
+
+
 def fetch_cloud_finance_gl_ar(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -5454,14 +5828,22 @@ def fetch_cloud_finance_gl_ar(
     include_coa: bool = True,
     include_journals: bool = True,
     include_ar: bool = True,
+    include_domain_catalog: bool = True,
     journal_limit: int = 200,
     mask_pii: bool = True,
 ) -> dict[str, Any]:
-    """Menarik struktur GL (90 grup main + 11 fstype + sampel akun), header jurnal GL aktif, dan rekap AR langsung dari Cloud."""
+    """Menarik struktur GL (90 grup main + 11 fstype + sampel akun), header jurnal GL aktif, rekap AR, serta katalog domain VHP Cloud baca-saja."""
     _require_cloud_live_prerequisites(settings)
     _ensure_cloud_operator_verified(conn, settings)
-    today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
-    bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    cached_today = cycle_cache.get("today") if cycle_cache is not None else None
+    if isinstance(cached_today, str) and cached_today:
+        bdate = cached_today
+    else:
+        today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
+        bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+        if cycle_cache is not None:
+            cycle_cache["today"] = bdate
     yesterday_iso = _resolve_latest_nitehist_date(conn, settings, bdate, rf=70) if include_ar else (date.fromisoformat(bdate) - timedelta(days=1)).isoformat()
 
     calls: list[tuple[str, str, dict[str, Any]]] = []
@@ -5504,7 +5886,16 @@ def fetch_cloud_finance_gl_ar(
         by_jtype[jt] = by_jtype.get(jt, 0) + 1
 
     lim = max(1, min(int(journal_limit), 2000))
-    return {
+    domain_catalog = (
+        fetch_cloud_domain_catalog(
+            conn,
+            settings,
+            prefetched_gl_main=gl_main_rows if include_coa else None,
+        )
+        if include_domain_catalog
+        else None
+    )
+    out_fin: dict[str, Any] = {
         "stream": "finance_gl_ar",
         "source": "VHP Cloud ReadOnly",
         "readonly_enforced": True,
@@ -5529,6 +5920,9 @@ def fetch_cloud_finance_gl_ar(
         "ar_transferred_debitors_rf62": ar_transfer_lines,
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+    if domain_catalog is not None:
+        out_fin["domain_catalog"] = domain_catalog
+    return out_fin
 
 
 def fetch_cloud_night_audit_report(
@@ -6002,9 +6396,22 @@ def fetch_cloud_pnl_snapshot(
         for h in target_hdrs
         if h.get("jnr") is not None
     ]
-    jline_res: dict[str, Any] = {}
-    for i in range(0, len(jline_calls), 80):
-        jline_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, jline_calls[i : i + 80])))
+    jline_res: dict[str, Any] = (
+        _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, jline_calls))
+        if jline_calls
+        else {}
+    )
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    if cycle_cache is not None:
+        cycle_cache["today"] = bdate
+        cycle_cache["gl_snapshot"] = {
+            "today": bdate,
+            "htp_597_date": htp_dates.get(597),
+            "coa_rows": coa_rows,
+            "jouhdr_rows": all_hdrs,
+            "jline_res": jline_res,
+            "gld_by_nr": dict(depts),
+        }
 
     # Agregasikan baris GL journal harian per (ym, dt, jtype, dept_no, fs, fibu, outlet_hint) tanpa menyimpan PII remark.
     gl_agg: dict[tuple[str, str, int, int, int, str, str | None], float] = {}
@@ -6315,6 +6722,12 @@ def fetch_cloud_inventory_master(
                     hgrp_by_no[eno] = ename
                     main_groups.append({"group_no": eno, "name": ename})
     main_groups.sort(key=lambda x: x["group_no"])
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    if cycle_cache is not None:
+        if bdate:
+            cycle_cache["today"] = bdate
+        cycle_cache["l_hauptgrp_map"] = dict(hgrp_by_no)
+        cycle_cache["l_artikel_rows"] = list(w1.get("l_artikel", {}).get("t-l-artikel", []))
 
     subgroups: list[dict[str, Any]] = []
     sub_by_no: dict[int, str] = {}
@@ -6400,7 +6813,7 @@ def fetch_cloud_pos_recipes(
         ("h_rezept", "dump-h-rezeptbl.p", {}),
         ("h_rezlin", "dump-h-rezlinbl.p", {}),
         ("prep_recipe", "prepare-recipe-listbl.p", {}),
-        *[(f"dpt_{d}", "read-hoteldptbl.p", {"deptNo": d}) for d in range(0, 31)],
+        *[(f"dpt_{d}", "read-hoteldptbl.p", {"deptNo": d}) for d in range(31)],
     ]
     w1 = _call_cloud_readonly_batch(conn, settings, calls, timeout_s=90)
     bdate = str(w1.get("today", {}).get("to-day") or "").strip()
@@ -6410,7 +6823,7 @@ def fetch_cloud_pos_recipes(
 
     departments: list[dict[str, Any]] = []
     dept_name_by_no: dict[int, str] = {}
-    for d in range(0, 31):
+    for d in range(31):
         for row in w1.get(f"dpt_{d}", {}).get("t-hoteldpt", []):
             num = int(row.get("num") or 0)
             nm = str(row.get("depart") or "").strip()
@@ -6418,6 +6831,12 @@ def fetch_cloud_pos_recipes(
                 dept_name_by_no[num] = nm
                 departments.append({"dept_no": num, "name": nm})
     departments.sort(key=lambda x: x["dept_no"])
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    if cycle_cache is not None:
+        if bdate:
+            cycle_cache["today"] = bdate
+        if dept_name_by_no:
+            cycle_cache["dept_map"] = dict(dept_name_by_no)
 
     pos_subgroups: list[dict[str, Any]] = []
     seen_wgrp: set[tuple[int, int]] = set()
@@ -6604,77 +7023,151 @@ def fetch_cloud_report_archive(
             cur_d += timedelta(days=1)
 
     # 1. Tarik tanggal bisnis, htparam 597 (tutup buku akuntansi), serta daftar kamar & resplan bila include_daily.
-    base_calls: list[tuple[str, str, dict[str, Any]]] = [
-        ("today", "read-todaybl.p", {}),
-        ("htp_597", "read-htparambl.p", {"case-type": 1, "paramNo": 597}),
-    ]
-    if include_daily:
-        base_calls.extend(
-            [
-                ("zimmer", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}),
-                ("resplan_range", "read-resplanbl.p", {"case-type": 1, "zikatnr": 0, "datum1": date_from, "datum2": date_to}),
-            ]
-        )
-    base_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, base_calls))
-    bdate = str(base_res.get("today", {}).get("to-day") or "").strip()
-    if not bdate:
-        raise CloudUpstreamError("Gagal membaca business_date dari read-todaybl.p.")
-
-    htp_597_rows = base_res.get("htp_597", {}).get("t-htparam", [])
-    acct_close_date: str | None = None
-    if htp_597_rows:
-        raw_close = str(htp_597_rows[0].get("fdate") or "").strip()
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_close):
-            acct_close_date = raw_close
-
-    fiscal_year = int(acct_close_date[:4]) if acct_close_date else int(bdate[:4])
-
-    # 2. Tarik Out-of-Order (OOO) untuk rentang tanggal dan kelompokkan per tanggal aktif di rentang.
-    room_nos = sorted(
-        {
-            str(r.get("zinr") or "").strip()
-            for r in base_res.get("zimmer", {}).get("t-zimmer", [])
-            if str(r.get("zinr") or "").strip()
-        }
+    #    Dalam 1 siklus sync (cloud_sync_cycle_cache), reuse snapshot harian (zimmer/OOO/resplan) lintas potongan 10 hari
+    #    dan reuse snapshot GL dari stream `pnl` agar tidak mengulang 600+ RPC read-gl-journal1bl.p.
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    gl_snap = cycle_cache.get("gl_snapshot") if (cycle_cache is not None and isinstance(cycle_cache.get("gl_snapshot"), dict)) else None
+    daily_shared = (
+        cycle_cache.get("ra_daily_shared")
+        if (cycle_cache is not None and isinstance(cycle_cache.get("ra_daily_shared"), dict))
+        else None
     )
-    ooo_by_date: dict[str, list[dict[str, Any]]] = {dt: [] for dt in all_dates}
-    if room_nos:
-        ooo_calls = [
-            (
-                f"ooo_{rm}",
-                "read-outorderbl.p",
-                {"case-type": 2, "rmNo": rm, "resNo": 0, "ci-date": date_from, "to-date": date_to},
+    planned_range = (
+        cycle_cache.get("ra_daily_range")
+        if (cycle_cache is not None and isinstance(cycle_cache.get("ra_daily_range"), tuple) and len(cycle_cache["ra_daily_range"]) == 2)
+        else None
+    )
+    can_reuse_daily_shared = (
+        include_daily
+        and daily_shared is not None
+        and daily_shared["range"][0] <= date_from
+        and date_to <= daily_shared["range"][1]
+    )
+    can_reuse_meta_only = (
+        not include_daily
+        and gl_snap is not None
+        and isinstance(gl_snap.get("today"), str)
+        and bool(gl_snap.get("today"))
+    )
+
+    if can_reuse_daily_shared:
+        assert daily_shared is not None
+        bdate = str(daily_shared["today"])
+        acct_close_date = daily_shared["acct_close_date"]
+        fiscal_year = int(acct_close_date[:4]) if acct_close_date else int(bdate[:4])
+        ooo_compact_all: list[dict[str, Any]] = daily_shared["ooo_compact"]
+        resplan_raw_rows: list[dict[str, Any]] = daily_shared["resplan_rows"]
+    else:
+        fetch_from = planned_range[0] if (include_daily and planned_range and planned_range[0] <= date_from and date_to <= planned_range[1]) else date_from
+        fetch_to = planned_range[1] if (include_daily and planned_range and planned_range[0] <= date_from and date_to <= planned_range[1]) else date_to
+        if can_reuse_meta_only:
+            assert gl_snap is not None
+            bdate = str(gl_snap["today"])
+            acct_close_date = gl_snap.get("htp_597_date")
+            base_res: dict[str, Any] = {}
+        else:
+            cached_zimmer = (
+                cycle_cache.get("zimmer_rows")
+                if (cycle_cache is not None and isinstance(cycle_cache.get("zimmer_rows"), list))
+                else None
             )
-            for rm in room_nos
-        ]
-        ooo_res: dict[str, Any] = {}
-        for i in range(0, len(ooo_calls), 70):
-            ooo_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, ooo_calls[i : i + 70])))
-        seen_ooo: set[tuple[str, str, str, str]] = set()
-        for rm in room_nos:
-            for row in ooo_res.get(f"ooo_{rm}", {}).get("t-outorder", []):
-                zinr = str(row.get("zinr") or rm).strip()
-                g_start = str(row.get("gespstart") or "").strip()[:10]
-                g_end = str(row.get("gespende") or "").strip()[:10]
-                reason = _clean_vhp_ooo_reason(row.get("gespgrund"))
-                sig = (zinr, g_start, g_end, reason)
-                if sig in seen_ooo:
-                    continue
-                seen_ooo.add(sig)
-                compact = {
-                    "zinr": zinr,
-                    "gespgrund": reason,
-                    "gespstart": g_start or None,
-                    "gespende": g_end or None,
-                    "betriebsnr": int(row.get("betriebsnr") or 0),
-                }
-                for dt in all_dates:
-                    if (not g_start or dt >= g_start) and (not g_end or dt <= g_end):
-                        ooo_by_date[dt].append(compact)
+            cached_today_meta = (
+                str(gl_snap["today"])
+                if (gl_snap is not None and isinstance(gl_snap.get("today"), str) and gl_snap.get("today"))
+                else None
+            )
+            base_calls: list[tuple[str, str, dict[str, Any]]] = []
+            if not cached_today_meta:
+                base_calls.append(("today", "read-todaybl.p", {}))
+                base_calls.append(("htp_597", "read-htparambl.p", {"case-type": 1, "paramNo": 597}))
+            if include_daily:
+                if cached_zimmer is None:
+                    base_calls.append(("zimmer", "read-zimmerbl.p", {"case-type": 7, "rmNo": "", "zikatNo": 0, "setupNo": 0}))
+                base_calls.append(("resplan_range", "read-resplanbl.p", {"case-type": 1, "zikatnr": 0, "datum1": fetch_from, "datum2": fetch_to}))
+            base_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, base_calls)) if base_calls else {}
+            if cached_today_meta:
+                assert gl_snap is not None
+                bdate = cached_today_meta
+                acct_close_date = gl_snap.get("htp_597_date")
+            else:
+                bdate = str(base_res.get("today", {}).get("to-day") or "").strip()
+                if not bdate:
+                    raise CloudUpstreamError("Gagal membaca business_date dari read-todaybl.p.")
+
+                htp_597_rows = base_res.get("htp_597", {}).get("t-htparam", [])
+                acct_close_date = None
+                if htp_597_rows:
+                    raw_close = str(htp_597_rows[0].get("fdate") or "").strip()
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_close):
+                        acct_close_date = raw_close
+
+        fiscal_year = int(acct_close_date[:4]) if acct_close_date else int(bdate[:4])
+
+        # 2. Tarik Out-of-Order (OOO) untuk rentang tanggal dan kelompokkan per tanggal aktif di rentang.
+        zimmer_src = (
+            cycle_cache.get("zimmer_rows")
+            if (include_daily and cycle_cache is not None and isinstance(cycle_cache.get("zimmer_rows"), list))
+            else base_res.get("zimmer", {}).get("t-zimmer", [])
+        )
+        room_nos = sorted(
+            {
+                str(r.get("zinr") or "").strip()
+                for r in zimmer_src
+                if str(r.get("zinr") or "").strip()
+            }
+        )
+        ooo_compact_all = []
+        if room_nos:
+            ooo_calls = [
+                (
+                    f"ooo_{rm}",
+                    "read-outorderbl.p",
+                    {"case-type": 2, "rmNo": rm, "resNo": 0, "ci-date": fetch_from, "to-date": fetch_to},
+                )
+                for rm in room_nos
+            ]
+            ooo_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, ooo_calls))
+            seen_ooo: set[tuple[str, str, str, str]] = set()
+            for rm in room_nos:
+                for row in ooo_res.get(f"ooo_{rm}", {}).get("t-outorder", []):
+                    zinr = str(row.get("zinr") or rm).strip()
+                    g_start = str(row.get("gespstart") or "").strip()[:10]
+                    g_end = str(row.get("gespende") or "").strip()[:10]
+                    reason = _clean_vhp_ooo_reason(row.get("gespgrund"))
+                    sig = (zinr, g_start, g_end, reason)
+                    if sig in seen_ooo:
+                        continue
+                    seen_ooo.add(sig)
+                    ooo_compact_all.append(
+                        {
+                            "zinr": zinr,
+                            "gespgrund": reason,
+                            "gespstart": g_start or None,
+                            "gespende": g_end or None,
+                            "betriebsnr": int(row.get("betriebsnr") or 0),
+                        }
+                    )
+        resplan_raw_rows = list(base_res.get("resplan_range", {}).get("t-resplan", []))
+        if include_daily and cycle_cache is not None and planned_range and fetch_from == planned_range[0] and fetch_to == planned_range[1]:
+            cycle_cache["ra_daily_shared"] = {
+                "range": (fetch_from, fetch_to),
+                "today": bdate,
+                "acct_close_date": acct_close_date,
+                "ooo_compact": ooo_compact_all,
+                "resplan_rows": resplan_raw_rows,
+            }
+
+    ooo_by_date: dict[str, list[dict[str, Any]]] = {dt: [] for dt in all_dates}
+    for compact in ooo_compact_all:
+        g_start = str(compact.get("gespstart") or "")
+        g_end = str(compact.get("gespende") or "")
+        for dt in all_dates:
+            if (not g_start or dt >= g_start) and (not g_end or dt <= g_end):
+                ooo_by_date[dt].append(compact)
 
     # Kelompokkan resplan rentang tanggal per datum.
     resplan_by_date: dict[str, list[dict[str, Any]]] = {dt: [] for dt in all_dates}
-    for row in base_res.get("resplan_range", {}).get("t-resplan", []):
+    for row in resplan_raw_rows:
         dt = str(row.get("datum") or "").strip()[:10]
         if dt in resplan_by_date:
             resplan_by_date[dt].append(
@@ -6685,15 +7178,17 @@ def fetch_cloud_report_archive(
                 }
             )
 
-    # 3. Tarik 18 laporan cetak NiteHist per tanggal (batch aman 60 panggilan per gelombang).
+    # 3. Tarik 18 laporan cetak NiteHist per tanggal (batch aman 120 panggilan per gelombang).
     nh_calls = [
         (f"nh_{rf}_{dt}", "read-nitehistbl.p", {"case-type": 2, "int1": rf, "int2": 0, "date1": dt, "char1": ""})
         for dt in all_dates
         for rf in _REPORT_ARCHIVE_NITEHIST_RFS
     ]
-    nh_res: dict[str, Any] = {}
-    for i in range(0, len(nh_calls), 60):
-        nh_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, nh_calls[i : i + 60])))
+    nh_res: dict[str, Any] = (
+        _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, nh_calls, chunk_size=120))
+        if nh_calls
+        else {}
+    )
 
     daily_archives: list[dict[str, Any]] = []
     for dt in all_dates:
@@ -6722,12 +7217,17 @@ def fetch_cloud_report_archive(
     fixed_asset_additions: list[dict[str, Any]] = []
 
     if include_gl_bs or include_master:
-        gld_calls = [(f"gld_{i}", "read-gl-departbl.p", {"deptNo": i}) for i in range(0, 100)]
-        gld_res: dict[str, Any] = {}
-        for i in range(0, len(gld_calls), 50):
-            gld_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, gld_calls[i : i + 50])))
+        cached_gld = gl_snap.get("gld_by_nr") if (gl_snap is not None and isinstance(gl_snap.get("gld_by_nr"), dict)) else {}
+        missing_gld_ids = [i for i in range(100) if i not in cached_gld]
+        gld_calls = [(f"gld_{i}", "read-gl-departbl.p", {"deptNo": i}) for i in missing_gld_ids]
+        gld_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, gld_calls)) if gld_calls else {}
         seen_gld: set[int] = set()
-        for i in range(0, 100):
+        for i in range(100):
+            if i in cached_gld:
+                if i not in seen_gld:
+                    seen_gld.add(i)
+                    gl_departments_full.append({"nr": i, "bezeich": str(cached_gld[i]).strip()})
+                continue
             for row in gld_res.get(f"gld_{i}", {}).get("t-gl-depart", []):
                 nr = int(row.get("nr") or 0)
                 if nr not in seen_gld:
@@ -6738,17 +7238,22 @@ def fetch_cloud_report_archive(
         gl_dept_map = {}
 
     if include_gl_bs:
-        gl_meta = _redact_sensitive_outputs(
-            _call_cloud_readonly_batch(
-                conn,
-                settings,
-                [
-                    ("coa_dump", "dump-gl-acctbl.p", {}),
-                    ("jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": "", "date1": None}),
-                ],
+        if gl_snap is not None and "coa_rows" in gl_snap and "jouhdr_rows" in gl_snap:
+            coa_rows = gl_snap["coa_rows"]
+            jouhdr_rows = gl_snap["jouhdr_rows"]
+        else:
+            gl_meta = _redact_sensitive_outputs(
+                _call_cloud_readonly_batch(
+                    conn,
+                    settings,
+                    [
+                        ("coa_dump", "dump-gl-acctbl.p", {}),
+                        ("jouhdr", "read-gl-jouhdrbl.p", {"case-type": 4, "int1": 0, "int2": 0, "char1": "", "date1": None}),
+                    ],
+                )
             )
-        )
-        coa_rows = gl_meta.get("coa_dump", {}).get("t-gl-acct", [])
+            coa_rows = gl_meta.get("coa_dump", {}).get("t-gl-acct", [])
+            jouhdr_rows = gl_meta.get("jouhdr", {}).get("t-gl-jouhdr", [])
         accts_by_code: dict[str, dict[str, Any]] = {}
         for row in coa_rows:
             fibu = str(row.get("fibukonto") or "").strip()
@@ -6760,7 +7265,7 @@ def fetch_cloud_report_archive(
         min_active_ym = f"{fiscal_year:04d}-01"
         max_active_ym = bdate[:7]
         active_hdrs: list[dict[str, Any]] = []
-        for h in gl_meta.get("jouhdr", {}).get("t-gl-jouhdr", []):
+        for h in jouhdr_rows:
             if not _is_active_gl_record(h):
                 continue
             dt = str(h.get("datum") or "").strip()
@@ -6772,6 +7277,12 @@ def fetch_cloud_report_archive(
             if h.get("jnr") is not None:
                 active_hdrs.append(h)
 
+        cached_jlines: dict[str, Any] = (
+            dict(gl_snap["jline_res"])
+            if (gl_snap is not None and isinstance(gl_snap.get("jline_res"), dict))
+            else {}
+        )
+        missing_jline_hdrs = [h for h in active_hdrs if f"jl_{int(h['jnr'])}" not in cached_jlines]
         jline_calls = [
             (
                 f"jl_{int(h['jnr'])}",
@@ -6790,11 +7301,11 @@ def fetch_cloud_report_archive(
                     "date2": str(h["datum"]),
                 },
             )
-            for h in active_hdrs
+            for h in missing_jline_hdrs
         ]
-        jline_res: dict[str, Any] = {}
-        for i in range(0, len(jline_calls), 80):
-            jline_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, jline_calls[i : i + 80])))
+        jline_res: dict[str, Any] = dict(cached_jlines)
+        if jline_calls:
+            jline_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, jline_calls)))
 
         mov_agg: dict[tuple[str, str, int, str], list[float]] = {}
         missing_accts: set[str] = set()
@@ -6857,9 +7368,7 @@ def fetch_cloud_report_archive(
                 (f"ac_{ac}", "read-gl-acctbl.p", {"case-type": 1, "frAcctNo": ac, "toAcctNo": ""})
                 for ac in sorted(missing_accts)
             ]
-            miss_res: dict[str, Any] = {}
-            for i in range(0, len(miss_calls), 80):
-                miss_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, miss_calls[i : i + 80])))
+            miss_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, miss_calls))
             for ac in sorted(missing_accts):
                 rows = miss_res.get(f"ac_{ac}", {}).get("t-gl-acct", [])
                 if rows:
@@ -6938,9 +7447,7 @@ def fetch_cloud_report_archive(
             *[(f"lag_{i}", "read-l-lagerbl.p", {"lagerNo": i}) for i in range(1, 21)],
             *[(f"htp_{p}", "read-htparambl.p", {"case-type": 1, "paramNo": p}) for p in _REPORT_ARCHIVE_HTPARAM_NOS],
         ]
-        m_res: dict[str, Any] = {}
-        for i in range(0, len(m_calls), 45):
-            m_res.update(_redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, m_calls[i : i + 45])))
+        m_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, m_calls))
 
         hotel_info = m_res.get("hotel", {}) or {}
         htparams_compact: dict[str, Any] = {}
@@ -7064,18 +7571,43 @@ def fetch_cloud_inventory_transfers(
     _require_cloud_live_prerequisites(settings)
     _ensure_cloud_operator_verified(conn, settings)
 
-    res = _call_cloud_readonly_batch(
-        conn,
-        settings,
-        [
-            ("today", "read-todaybl.p", {}),
-            ("l_op", "dump-l-opbl.p", {}),
-        ],
-        timeout_s=90,
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    cached_today = (
+        cycle_cache.get("today")
+        if (cycle_cache is not None and isinstance(cycle_cache.get("today"), str) and cycle_cache.get("today"))
+        else None
     )
-    bdate = str(res.get("today", {}).get("to-day") or "").strip()[:10]
-    if not bdate:
-        raise CloudUpstreamError("Gagal membaca business_date dari read-todaybl.p pada inventory-transfers.")
+    cached_l_op = (
+        cycle_cache.get("l_op_rows")
+        if (cycle_cache is not None and isinstance(cycle_cache.get("l_op_rows"), list))
+        else None
+    )
+    bdate = cached_today[:10] if cached_today else ""
+    can_reuse_l_op = bool(
+        cached_l_op is not None
+        and bdate
+        and date_to
+        and date_to.strip()
+        and date.fromisoformat(date_to.strip()).isoformat() < f"{bdate[:7]}-01"
+    )
+    if can_reuse_l_op:
+        assert cached_l_op is not None
+        l_op_rows: list[dict[str, Any]] = cached_l_op
+    else:
+        tr_calls: list[tuple[str, str, dict[str, Any]]] = []
+        if not bdate:
+            tr_calls.append(("today", "read-todaybl.p", {}))
+        tr_calls.append(("l_op", "dump-l-opbl.p", {}))
+        res = _call_cloud_readonly_batch(conn, settings, tr_calls, timeout_s=90)
+        if not bdate:
+            bdate = str(res.get("today", {}).get("to-day") or "").strip()[:10]
+            if not bdate:
+                raise CloudUpstreamError("Gagal membaca business_date dari read-todaybl.p pada inventory-transfers.")
+            if cycle_cache is not None:
+                cycle_cache["today"] = bdate
+        l_op_rows = res.get("l_op", {}).get("t-l-op", [])
+        if cycle_cache is not None:
+            cycle_cache["l_op_rows"] = list(l_op_rows)
 
     eff_to = date.fromisoformat(date_to.strip()).isoformat() if (date_to and date_to.strip()) else bdate
     if date_from and date_from.strip():
@@ -7087,7 +7619,7 @@ def fetch_cloud_inventory_transfers(
         raise ValueError(f"date_to ({eff_to}) lebih kecil daripada date_from ({eff_from}).")
 
     items: list[dict[str, Any]] = []
-    for row in res.get("l_op", {}).get("t-l-op", []):
+    for row in l_op_rows:
         if int(row.get("op-art") or 0) != 4:
             continue
         # Di VHP OpenEdge l-op: loeschflag 0 = aktif normal, 1 = aktif non-PO (I2612...), 2 = dibatalkan/dihapus.
@@ -7177,6 +7709,10 @@ def fetch_cloud_inventory_audit(
 
     bestand_rows = res.get("l_bestand", {}).get("t-l-bestand", [])
     op_rows = res.get("l_op", {}).get("t-l-op", [])
+    cycle_cache = _ACTIVE_CYCLE_CACHE.get()
+    if cycle_cache is not None:
+        cycle_cache["today"] = bdate
+        cycle_cache["l_op_rows"] = list(op_rows)
 
     def _parse_anf_period_month(raw_val: Any) -> str | None:
         anf = str(raw_val or "").strip()[:10]
@@ -8049,10 +8585,10 @@ def fetch_cloud_guest_demographics(
 
     guests_by_id: dict[int, dict[str, Any]] = {}
     sorted_gnrs = sorted(target_gastnrs)
-    for i in range(0, len(sorted_gnrs), 80):
-        batch = [(f"g_{gnr}", "read-guestbl.p", {"case-type": 1, "gastNo": gnr}) for gnr in sorted_gnrs[i : i + 80]]
-        g_res = _call_cloud_readonly_batch(conn, settings, batch)
-        for gnr in sorted_gnrs[i : i + 80]:
+    if sorted_gnrs:
+        guest_calls = [(f"g_{gnr}", "read-guestbl.p", {"case-type": 1, "gastNo": gnr}) for gnr in sorted_gnrs]
+        g_res = _call_cloud_readonly_batch(conn, settings, guest_calls)
+        for gnr in sorted_gnrs:
             rows = g_res.get(f"g_{gnr}", {}).get("t-guest", [])
             if rows:
                 guests_by_id[gnr] = rows[0]
@@ -8068,16 +8604,15 @@ def fetch_cloud_guest_demographics(
     )
     province_by_code: dict[str, str] = {}
     if unknown_prov_codes:
-        for i in range(0, len(unknown_prov_codes), 60):
-            p_batch = [
-                (f"p_{code}", "read-nationbl.p", {"natBez": code, "natName": "", "natNo": 0})
-                for code in unknown_prov_codes[i : i + 60]
-            ]
-            p_res = _call_cloud_readonly_batch(conn, settings, p_batch)
-            for code in unknown_prov_codes[i : i + 60]:
-                rows = p_res.get(f"p_{code}", {}).get("t-nation", [])
-                if rows and str(rows[0].get("bezeich") or "").strip():
-                    province_by_code[code] = str(rows[0]["bezeich"]).strip()
+        p_batch = [
+            (f"p_{code}", "read-nationbl.p", {"natBez": code, "natName": "", "natNo": 0})
+            for code in unknown_prov_codes
+        ]
+        p_res = _call_cloud_readonly_batch(conn, settings, p_batch)
+        for code in unknown_prov_codes:
+            rows = p_res.get(f"p_{code}", {}).get("t-nation", [])
+            if rows and str(rows[0].get("bezeich") or "").strip():
+                province_by_code[code] = str(rows[0]["bezeich"]).strip()
 
     return aggregate_guest_demographics_by_day(
         reslines=combined_reslines,

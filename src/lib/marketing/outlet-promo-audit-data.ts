@@ -62,21 +62,33 @@ export interface CachedMetaSnapshot {
 }
 
 const META_MEMO_MS = CACHE_TTL.marketingSosmed * 1000;
+/**
+ * Jeda singkat circuit-breaker (30 detik) khusus saat Meta Graph API baru saja gagal/timeout:
+ * tetap menolak secara jujur (Zero Fallback, tidak pernah menyimpan hasil kosong palsu ke cache 5 menit),
+ * sekaligus mencegah tiap permintaan beruntun pada `/api/market-intelligence/summary` menunggu timeout 15 detik ulang.
+ */
+const META_FAILURE_COOLDOWN_MS = 30_000;
 let metaMemo: { at: number; promise: Promise<CachedMetaSnapshot> } | null = null;
+let metaFailureCooldown: { until: number; message: string } | null = null;
 
 /** Mengosongkan memo snapshot Meta IG di memori proses saat "Perbarui Semua Data" atau mutasi sosmed. */
 export function clearOutletPromoMetaMemo(): void {
   metaMemo = null;
+  metaFailureCooldown = null;
 }
 
 /**
  * Postingan Instagram Meta di-cache terpusat pada CACHE_TAGS.marketingSosmed & CACHE_TAGS.outletPromoMetaIg
  * dengan memo proses TTL 5 menit di atas `withCache` (sehingga panggilan di luar `unstable_cache` seperti
- * skrip/benchmark/build graf tidak memukul HTTPS Graph API berulang). Kegagalan dilempar dan tidak pernah dimemo.
+ * skrip/benchmark/build graf tidak memukul HTTPS Graph API berulang). Kegagalan dilempar jujur dan memicu
+ * jeda circuit-breaker 30 detik agar tidak memblokir permintaan beruntun saat upstream Meta sedang gangguan.
  */
 export const loadCachedMetaSnapshot = cache(async (): Promise<CachedMetaSnapshot> => {
   const now = Date.now();
   if (metaMemo && now - metaMemo.at < META_MEMO_MS) return metaMemo.promise;
+  if (metaFailureCooldown && now < metaFailureCooldown.until) {
+    throw new Error(metaFailureCooldown.message);
+  }
   const promise = withCache(
     async () => {
       const result = await loadAllInstagramPosts(process.env, { fresh: true, limit: META_RECENT_POSTS_PER_ACCOUNT });
@@ -94,10 +106,19 @@ export const loadCachedMetaSnapshot = cache(async (): Promise<CachedMetaSnapshot
     { tags: [CACHE_TAGS.marketingSosmed, CACHE_TAGS.outletPromoMetaIg], revalidate: CACHE_TTL.marketingSosmed },
   );
   metaMemo = { at: now, promise };
-  // ZERO-FALLBACK: kegagalan Meta tidak boleh tersimpan di memo proses; panggilan berikutnya mencoba ulang.
-  promise.catch(() => {
-    if (metaMemo?.promise === promise) metaMemo = null;
-  });
+  // ZERO-FALLBACK: kegagalan Meta tidak boleh tersimpan sebagai sukses di memo proses; catat circuit-breaker singkat 30 dtk.
+  promise.then(
+    () => {
+      metaFailureCooldown = null;
+    },
+    (err: unknown) => {
+      if (metaMemo?.promise === promise) metaMemo = null;
+      metaFailureCooldown = {
+        until: Date.now() + META_FAILURE_COOLDOWN_MS,
+        message: reason(err),
+      };
+    },
+  );
   return promise;
 });
 

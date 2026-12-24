@@ -5455,4 +5455,89 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
       "OUT otomatis resep POS (d'Bar Karaoke & DBC, dari menu Bacardi Cola)",
     );
   });
+
+  it("financeStreamSchema menerima domain_catalog bebas PII dan menolak pii_masked=false maupun field PII ekstra", () => {
+    const valid = vhpCloudIngestPayloadSchema.safeParse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-24",
+      business_date: "2026-12-25",
+      fetched_at: "2026-12-25T00:00:00Z",
+      streams: {
+        finance: {
+          pii_masked: true,
+          business_date: "2026-12-25",
+          summary: {
+            gl_main_groups_count: 90,
+            gl_fstype_count: 11,
+            gl_journal_headers_total: 420,
+          },
+          domain_catalog: {
+            pii_masked: true,
+            hotel_departments: [{ dept_no: 1, name: "Front Office" }],
+            market_segments: [{ code: 1, group: 1, name: "FIT-TA" }],
+            segment_groups: [{ code: 1, name: "Retail" }],
+            booking_sources: [{ code: 1, name: "Traveloka" }],
+            rate_codes: [{ code: "BAR", description: "Best Available Rate", segment_hint: "Retail" }],
+            arrangements_total: 153,
+            arrangements_by_category: { "Paket Kamar & Reguler": 73 },
+            arrangements_samples: [{ code: "PKG1", description: "Paket Liburan", category: "Paket Kamar & Reguler" }],
+            fo_billing_articles_total: 42,
+            fo_billing_articles: [{ art_no: 10, name: "Extra Bed", art_type: 0 }],
+            payment_methods: ["Cash", "QRIS"],
+            fo_divisions: ["Front Office"],
+            gl_main_groups_total: 90,
+            gl_main_groups_samples: ["Room Revenue"],
+            night_audit_reports_total: 30,
+            night_audit_reports: [{ rf: 1, title: "Daily Flash Report" }],
+            currencies: [{ code: "IDR", name: "RUPIAH" }],
+          },
+        },
+      },
+    });
+    expect(valid.success).toBe(true);
+
+    const badPii = vhpCloudIngestPayloadSchema.safeParse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-24",
+      business_date: "2026-12-25",
+      fetched_at: "2026-12-25T00:00:00Z",
+      streams: {
+        finance: {
+          pii_masked: true,
+          business_date: "2026-12-25",
+          summary: { gl_main_groups_count: 90, gl_fstype_count: 11, gl_journal_headers_total: 420 },
+          domain_catalog: {
+            pii_masked: false,
+            guest_names: ["Budi"],
+          },
+        },
+      },
+    });
+    expect(badPii.success).toBe(false);
+
+    const extraField = vhpCloudIngestPayloadSchema.safeParse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      period_start: "2026-12-01",
+      period_end: "2026-12-24",
+      business_date: "2026-12-25",
+      fetched_at: "2026-12-25T00:00:00Z",
+      streams: {
+        finance: {
+          pii_masked: true,
+          business_date: "2026-12-25",
+          summary: { gl_main_groups_count: 90, gl_fstype_count: 11, gl_journal_headers_total: 420 },
+          domain_catalog: {
+            pii_masked: true,
+            unexpected_pii_field: "08123456789",
+          },
+        },
+      },
+    });
+    expect(extraField.success).toBe(false);
+  });
 });

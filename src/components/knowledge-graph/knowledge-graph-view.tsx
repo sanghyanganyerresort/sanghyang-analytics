@@ -99,14 +99,26 @@ export function KnowledgeGraphView({
   canAccessRestrictedMarketing = true,
   canAccessSettings = true,
   canViewDashboard = true,
+  canAccessDataSheets = true,
+  canViewDailyMonitor = true,
+  canViewForecast = false,
 }: {
   canAccessRestrictedMarketing?: boolean;
   canAccessSettings?: boolean;
   canViewDashboard?: boolean;
+  canAccessDataSheets?: boolean;
+  canViewDailyMonitor?: boolean;
+  canViewForecast?: boolean;
 } = {}) {
   const routeAccess = useMemo(
-    () => ({ canAccessRestrictedMarketing, canAccessSettings, canViewDashboard }),
-    [canAccessRestrictedMarketing, canAccessSettings, canViewDashboard],
+    () => ({
+      canAccessRestrictedMarketing,
+      canAccessSettings,
+      canViewDashboard,
+      canAccessDataSheets,
+      canViewDailyMonitor,
+    }),
+    [canAccessRestrictedMarketing, canAccessSettings, canViewDashboard, canAccessDataSheets, canViewDailyMonitor],
   );
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -217,7 +229,11 @@ export function KnowledgeGraphView({
     <div className="w-full space-y-4 [--color-era-ink:var(--color-navy-950)]">
       <PageHeader
         title="Knowledge Graph"
-        subtitle="Peta hubungan data Sanghyang: outlet, sinyal VHP Cloud, rasio P&L, kamar, kompetitor, harga, promo, media sosial, iklan, ulasan tamu, berita kawasan, dan strategi."
+        subtitle={
+          canViewForecast
+            ? "Peta terpadu seluruh data internal VHP Cloud (kamar, resep/HPP, gudang Daily Inventory, GL/arsip, demografi tamu, Engineering, prediksi) yang terhubung ke pasar eksternal Sanghyang."
+            : "Peta terpadu seluruh data internal VHP Cloud (kamar, resep/HPP, gudang Daily Inventory, GL/arsip, demografi tamu, Engineering) yang terhubung ke pasar eksternal Sanghyang."
+        }
         actions={
           <button
             type="button"
@@ -234,9 +250,15 @@ export function KnowledgeGraphView({
       {graph && (
         <p className="text-sm text-navy-600">
           Periode: {graph.range ? graph.range.label : "semua data berjalan"} · {visible.nodes.length} dari {graph.nodes.length} titik tampil ·{" "}
-          {visible.links.length} dari {graph.links.length} hubungan · data pasar diperbarui{" "}
-          {graph.dataUpdatedAt ? wib(graph.dataUpdatedAt) : "Belum ada data"}
-          {graph.vhpCloudSync?.lastSyncedAt ? ` · VHP Cloud sinkron ${wib(graph.vhpCloudSync.lastSyncedAt)}` : ""} · peta dimuat {wib(graph.generatedAt)}
+          {visible.links.length} dari {graph.links.length} hubungan
+          {typeof graph.internalExternalBridgeCount === "number" && graph.internalExternalBridgeCount > 0
+            ? ` (${graph.internalExternalBridgeCount} jembatan internal VHP ke pasar eksternal)`
+            : ""}{" "}
+          · data pasar diperbarui {graph.dataUpdatedAt ? wib(graph.dataUpdatedAt) : "Belum ada data"}
+          {graph.vhpCloudSync?.lastSyncedAt
+            ? ` · VHP Cloud sinkron ${wib(graph.vhpCloudSync.lastSyncedAt)}${graph.vhpCloudSync.streams?.length ? ` (${graph.vhpCloudSync.streams.filter((s) => s.stream !== "all").length} aliran)` : ""}`
+            : ""}{" "}
+          · peta dimuat {wib(graph.generatedAt)}
         </p>
       )}
 
@@ -248,7 +270,7 @@ export function KnowledgeGraphView({
         </p>
       )}
 
-      <section aria-label="Hubungan per bagian aplikasi" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+      <section aria-label="Hubungan per bagian aplikasi" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {moduleCards.map((m) => {
           const selected = activeModule === m.module;
           const page = appRoute(m.href);
@@ -300,7 +322,11 @@ export function KnowledgeGraphView({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && tableRows[0]) select(tableRows[0].id);
               }}
-              placeholder="Kompetitor, tipe kamar, promo, sosmed, iklan, VHP Cloud, P&L, berita, atau strategi"
+              placeholder={
+                canViewForecast
+                  ? "VHP Cloud, resep/HPP, gudang, GL, demografi, Engineering, prediksi, kompetitor, tarif, promo, sosmed, atau strategi"
+                  : "VHP Cloud, resep/HPP, gudang, GL, demografi, Engineering, kompetitor, tarif, promo, sosmed, atau strategi"
+              }
               className={FIELD}
             />
           </label>

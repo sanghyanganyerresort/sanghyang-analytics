@@ -230,7 +230,24 @@ test("C14: baris OTA termurah per tipe kamar punya nama OTA, tautan, tanggal che
   }
   assert.ok(otaRows >= 2, `minimal dua baris OTA termurah (ditemukan ${otaRows})`);
   const deluxe = matrices.resort.hotelEntries?.[0].roomTypes.find((r) => r.name === "Sanghyang Deluxe");
-  assert.equal(deluxe?.breakfastLabel, "Tersedia keduanya", "Sanghyang Deluxe punya bukti paket dengan dan tanpa sarapan");
+  assert.ok(deluxe, "Sanghyang Deluxe ada di sub-baris Sanghyang");
+  // Status sarapan mengikuti bukti aktual jendela aktif (saat puncak libur Natal/Tahun Baru hotel bisa hanya menjual paket termasuk sarapan).
+  const deluxeHasWith = Boolean(
+    deluxe.otaLowest?.withBreakfastWeekdayPrice || deluxe.otaLowest?.withBreakfastWeekendPrice || deluxe.officialRate?.breakfastIncluded === true,
+  );
+  const deluxeHasWithout = Boolean(
+    deluxe.otaLowest?.withoutBreakfastWeekdayPrice || deluxe.otaLowest?.withoutBreakfastWeekendPrice || deluxe.officialRate?.breakfastIncluded === false,
+  );
+  const expectedDeluxeBf =
+    deluxeHasWith && deluxeHasWithout
+      ? "Tersedia keduanya"
+      : deluxeHasWith
+        ? "Termasuk sarapan"
+        : deluxeHasWithout
+          ? "Tanpa sarapan"
+          : "Belum tercatat";
+  assert.notEqual(expectedDeluxeBf, "Belum tercatat", "Sanghyang Deluxe wajib memiliki minimal satu bukti paket sarapan di jendela");
+  assert.equal(deluxe.breakfastLabel, expectedDeluxeBf, "label sarapan Sanghyang Deluxe cocok 1:1 dengan bukti paket aktual di jendela");
 });
 
 test("C14 Direksi: evaluasi harga kamar memakai kompetitor aktif dari DB dan status sarapan dari matriks", async () => {
@@ -245,10 +262,51 @@ test("C14 Direksi: evaluasi harga kamar memakai kompetitor aktif dari DB dan sta
   assert.deepEqual(evaluation.competitorNames, matrixNames.slice(1), "kompetitor evaluasi = kompetitor aktif");
   const own = evaluation.breakfast.rows.find((r) => r.isSanghyang);
   assert.ok(own, "baris Sanghyang ada");
-  assert.equal(own.overallStatus, "Tersedia keduanya", "Sanghyang menjual paket dengan dan tanpa sarapan");
+  const ownHasWith = own.weekdayWithBreakfast !== null || own.weekendWithBreakfast !== null;
+  const ownHasWithout = own.weekdayWithoutBreakfast !== null || own.weekendWithoutBreakfast !== null;
+  const expectedOwnStatus =
+    ownHasWith && ownHasWithout
+      ? "Tersedia keduanya"
+      : ownHasWith
+        ? "Termasuk sarapan"
+        : ownHasWithout
+          ? "Tanpa sarapan"
+          : "Belum tercatat";
+  assert.notEqual(expectedOwnStatus, "Belum tercatat", "Sanghyang wajib memiliki minimal satu bukti paket sarapan");
+  assert.equal(own.overallStatus, expectedOwnStatus, "status sarapan Direksi cocok 1:1 dengan paket Sanghyang yang dijual di jendela");
   assert.ok(evaluation.summary.headline.length > 0, "kalimat utama terisi");
   assert.equal(evaluation.summary.competitorCount, matrixNames.length - 1);
   assert.doesNotMatch(JSON.stringify(evaluation), AI_ENGINE_RE);
+
+  // Regresi deterministik: saat Sanghyang menjual paket dengan dan tanpa sarapan di jendela yang sama,
+  // status Direksi wajib tetap 'Tersedia keduanya'.
+  const ownEntry = matrices.resort.hotelEntries?.find((h) => h.role === "sanghyang");
+  assert.ok(ownEntry, "entri matriks Sanghyang ada");
+  const bothMatrix = {
+    ...matrices.resort,
+    hotelEntries: (matrices.resort.hotelEntries ?? []).map((h) =>
+      h.role !== "sanghyang"
+        ? h
+        : {
+            ...h,
+            roomTypes: h.roomTypes.map((rt) =>
+              rt.name !== "Sanghyang Deluxe" || !rt.otaLowest
+                ? rt
+                : {
+                    ...rt,
+                    breakfastLabel: "Tersedia keduanya" as const,
+                    otaLowest: {
+                      ...rt.otaLowest,
+                      withBreakfastWeekdayPrice: rt.otaLowest.withBreakfastWeekdayPrice ?? 590000,
+                      withoutBreakfastWeekdayPrice: rt.otaLowest.withoutBreakfastWeekdayPrice ?? 480000,
+                    },
+                  },
+            ),
+          },
+    ),
+  };
+  const bothEval = buildExecutiveRoomEvaluation(bothMatrix);
+  assert.equal(bothEval.breakfast.rows.find((r) => r.isSanghyang)?.overallStatus, "Tersedia keduanya");
 });
 
 test("C12 F&B: kisaran menu di baris ringkasan = harga item termurah dan termahal yang ditampilkan", async () => {

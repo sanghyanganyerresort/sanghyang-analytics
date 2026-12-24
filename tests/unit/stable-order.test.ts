@@ -22,7 +22,14 @@ test("kartu promo sama walau urutan baris dari DB berbeda: kartu utama, poster, 
 });
 
 test("Knowledge Graph sama walau urutan baris dari DB berbeda: sumber simpul tema, urutan outlet, simpul tarif, dan urutan simpul", async () => {
-  const input = await loadGraphInput(presetRange("30d", new Date()));
+  // Jangkar ke reviewDate terbaru pada DB lokal agar jendela 30d selalu menguji ulasan nyata (> 10 baris)
+  // meski snapshot DB dev lokal belum di-scrape ulang dalam 30 hari terakhir.
+  const latestReview = await db.competitorReview.aggregate({
+    where: { archivedAt: null },
+    _max: { reviewDate: true },
+  });
+  const anchor = latestReview._max.reviewDate ?? new Date();
+  const input = await loadGraphInput(presetRange("30d", anchor));
   assert.ok(input.reviews.length > 10 && input.facts && input.facts.length > 10 && input.rates.length > 1, "ulasan, fakta, dan tarif asli dari DB lokal");
   const reversed = {
     ...input,

@@ -2,9 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { KnowledgeGraphView } from "@/components/knowledge-graph/knowledge-graph-view";
 import {
-  canAccessRestrictedMarketing,
-  canAccessSettings,
-  canViewDashboard,
+  getUserCapabilities,
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
 } from "@/lib/auth/capabilities";
@@ -14,7 +12,7 @@ import { marketingAccess } from "@/lib/marketing/web";
 export const metadata: Metadata = {
   title: "Knowledge Graph · Sanghyang Analytics",
   description:
-    "Peta 3D hubungan data Sanghyang: outlet, VHP Cloud, rasio P&L, kamar, kompetitor, harga, promo, media sosial, iklan, ulasan tamu, berita kawasan, dan strategi, dengan tabel berisi data yang sama.",
+    "Peta 3D hubungan seluruh data internal VHP Cloud (kamar, resep/HPP, gudang Daily Inventory, GL/arsip, demografi tamu, Engineering, prediksi) dengan pasar eksternal Sanghyang (kompetitor, tarif OTA, promo, media sosial, iklan, ulasan, berita, strategi).",
 };
 
 /**
@@ -27,11 +25,15 @@ export default async function KnowledgeGraphPage() {
   if (isDashboardOnlyUser(me?.username)) redirect("/");
   const refused = await marketingAccess();
   if (refused) return <p className="rounded-xl border border-cream-300 bg-white p-6 text-base text-navy-700">{await refused.text()}</p>;
+  const caps = getUserCapabilities(me?.username);
   return (
     <KnowledgeGraphView
-      canAccessRestrictedMarketing={canAccessRestrictedMarketing(me?.username)}
-      canAccessSettings={canAccessSettings(me?.username) && me?.role === "admin"}
-      canViewDashboard={canViewDashboard(me?.username)}
+      canAccessRestrictedMarketing={caps.canAccessRestrictedMarketing}
+      canAccessSettings={caps.canAccessSettings && me?.role === "admin"}
+      canViewDashboard={caps.canViewDashboard}
+      canAccessDataSheets={caps.canAccessDailyInventory}
+      canViewDailyMonitor={caps.canViewDailyMonitor}
+      canViewForecast={caps.canViewForecast}
     />
   );
 }

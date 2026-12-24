@@ -296,3 +296,29 @@ test("kewajaran rasio harga memakai median harga per porsi, tanpa paket beberapa
   const price = scoreCompetitorHolistic(infinity, "dbistro", refs.dbistro).dimensions.priceParity;
   assert.match(price.reason, /^Rasio harga 80% terhadap Sanghyang/);
 });
+
+test("regresi tarif datar puncak (Natal/Tahun Baru): band.min === band.max tidak meruntuhkan skor priceParity menjadi 0 maupun mendemosi kompetitor inti", () => {
+  const flatPeakRef: HolisticReferenceContext = {
+    ...refs.resort,
+    ownAveragePriceIdr: 1_242_679,
+    ownPriceBand: { min: 1_242_496, max: 1_242_496 },
+  };
+  // Marbella (80%), Hawaii (97%), dan Nemuru (116%) wajib tetap satu segmen ("dalam") & skor tinggi (bukan 0).
+  const marbella = scoreCompetitorHolistic({ ...row("Marbella Place Anyer by Jayakarta").input, priceRatioVsOwn: 0.7954 }, "resort", flatPeakRef);
+  const hawaii = scoreCompetitorHolistic({ ...row("Hawaii Resort Family Suites Anyer").input, priceRatioVsOwn: 0.9662 }, "resort", flatPeakRef);
+  const nemuru = scoreCompetitorHolistic({ ...row("Nemuru Grand Anyer Palazo").input, priceRatioVsOwn: 1.1646 }, "resort", flatPeakRef);
+  for (const [name, res] of [
+    ["Marbella", marbella],
+    ["Hawaii", hawaii],
+    ["Nemuru", nemuru],
+  ] as const) {
+    assert.match(res.dimensions.priceParity.reason, /dalam rentang tarif termurah Sanghyang/, `${name}: ${res.dimensions.priceParity.reason}`);
+    assert.ok(res.dimensions.priceParity.score >= 80, `${name} skor priceParity harus >= 80, dapat ${res.dimensions.priceParity.score}`);
+    assert.equal(res.decision, "inti", `${name} tidak boleh didemosi saat tarif datar puncak`);
+    assert.doesNotMatch(res.dimensions.priceParity.reason, /Rp 1\.242\.496–Rp 1\.242\.496/, "rentang datar tidak mencetak angka ganda identik");
+  }
+  // Mambruk (306%) dan Aston (250%) tetap "di atas" dan berstatus acuan (benchmark).
+  const mambruk = scoreCompetitorHolistic({ ...row("Mambruk Hotel & Convention").input, priceRatioVsOwn: 3.0607 }, "resort", flatPeakRef);
+  assert.match(mambruk.dimensions.priceParity.reason, /di atas rentang tarif termurah Sanghyang/);
+  assert.equal(mambruk.decision, "benchmark");
+});

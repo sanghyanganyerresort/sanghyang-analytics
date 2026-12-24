@@ -27,6 +27,9 @@ const KgView = KnowledgeGraphView as ComponentType<{
   canAccessRestrictedMarketing?: boolean;
   canAccessSettings?: boolean;
   canViewDashboard?: boolean;
+  canAccessDataSheets?: boolean;
+  canViewDailyMonitor?: boolean;
+  canViewForecast?: boolean;
 }>;
 
 function sampleGraph() {
@@ -211,17 +214,19 @@ function sampleGraph() {
 describe("KnowledgeGraphView & NodePanel rendering serta RBAC lintas akun", () => {
   it("KnowledgeGraphView merender kartu modul dan menyembunyikan tautan terbatas untuk awi/gm", () => {
     const farrasHtml = renderToStaticMarkup(
-      createElement(KgView, { canAccessRestrictedMarketing: true, canAccessSettings: true }),
+      createElement(KgView, { canAccessRestrictedMarketing: true, canAccessSettings: true, canViewForecast: true }),
     );
     expect(farrasHtml).toContain("Knowledge Graph");
+    expect(farrasHtml).toContain("prediksi");
     expect(farrasHtml).toContain('href="/marketing?bagian=strategy"');
     expect(farrasHtml).toContain('href="/marketing?bagian=insight-pasar&amp;lihat=kompetitor"');
     expect(farrasHtml).toContain('href="/marketing?bagian=media-sosial"');
     expect(farrasHtml).toContain('href="/marketing?bagian=insight-pasar&amp;lihat=harga"');
 
     const awiHtml = renderToStaticMarkup(
-      createElement(KgView, { canAccessRestrictedMarketing: false, canAccessSettings: false }),
+      createElement(KgView, { canAccessRestrictedMarketing: false, canAccessSettings: false, canViewForecast: false }),
     );
+    expect(awiHtml).not.toContain("prediksi");
     expect(awiHtml).not.toContain('href="/marketing?bagian=strategy"');
     expect(awiHtml).not.toContain('href="/marketing?bagian=insight-pasar&amp;lihat=kompetitor"');
     expect(awiHtml).not.toContain('href="/pengaturan"');
@@ -240,6 +245,24 @@ describe("KnowledgeGraphView & NodePanel rendering serta RBAC lintas akun", () =
     expect(gmHtml).not.toContain('href="/"');
     expect(gmHtml).toContain('href="/laporan-resort"');
     expect(gmHtml).toContain('href="/marketing?bagian=strategy"');
+    expect(gmHtml).toContain('href="/data-sheets"');
+    expect(gmHtml).toContain('href="/pantauan-harian"');
+
+    // fadil (marketing): melihat kartu modul, tetapi tautan /data-sheets dan /pantauan-harian disembunyikan sesuai RBAC
+    const fadilHtml = renderToStaticMarkup(
+      createElement(KgView, {
+        canAccessRestrictedMarketing: true,
+        canAccessSettings: false,
+        canViewDashboard: true,
+        canAccessDataSheets: false,
+        canViewDailyMonitor: false,
+      }),
+    );
+    expect(fadilHtml).not.toContain('href="/data-sheets"');
+    expect(fadilHtml).not.toContain('href="/pantauan-harian"');
+    expect(fadilHtml).toContain("Daily Inventory");
+    expect(fadilHtml).toContain("Pantauan Harian");
+    expect(fadilHtml).toContain('href="/marketing?bagian=strategy"');
   });
 
   it("NodePanel merender simpul VHP Cloud, P&L non-rupiah, tipe kamar, sosmed, iklan, & target dengan tautan sesuai RBAC tanpa Gemini/TPK BPS", () => {

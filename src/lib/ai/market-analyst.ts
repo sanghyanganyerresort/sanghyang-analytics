@@ -300,7 +300,15 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
     );
   }
   if (inventory) {
-    if (inventory.stores.length > 0) {
+    const deepInv = ctx.vhpDeepSummary?.dailyInventory ?? null;
+    if (deepInv && deepInv.totalStores > 0) {
+      const topLoc = inventory.topLocationsOverall[0];
+      internalTeramati.push(
+        cleanText(
+          `Data stok Daily Inventory mencatat ${deepInv.totalStores} gudang aktif (${deepInv.totalItems.toLocaleString("id-ID")} barang, ${deepInv.transfersTotal.toLocaleString("id-ID")} transfer stok)${topLoc ? ` dengan porsi pemakaian terbesar di ${topLoc.location} (${fmtPctId(topLoc.sharePct)})` : ""}.`,
+        ),
+      );
+    } else if (inventory.stores.length > 0) {
       const topLoc = inventory.topLocationsOverall[0];
       internalTeramati.push(
         cleanText(
@@ -336,6 +344,60 @@ export function buildDeterministicAnalysis(ctx: OutletKnowledgeContext, fingerpr
     internalTeramati.push(
       cleanText(
         `Pengaruh promo dan event media sosial terhadap penjualan VHP memetakan ${promoImpacts.length} kampanye${parts.length ? `: ${parts.join("; ")}` : ""}.`,
+      ),
+    );
+  }
+  const deep = ctx.vhpDeepSummary ?? null;
+  if (deep && (ctx.outletKey === "resort" || ctx.outletKey === "all")) {
+    const deepParts: string[] = [];
+    if (deep.forwardReservationPlan && deep.forwardReservationPlan.totalFutureRoomNights > 0) {
+      deepParts.push(
+        `proyeksi reservasi 12 bulan VHP ${deep.forwardReservationPlan.totalFutureRoomNights.toLocaleString("id-ID")} malam kamar (${deep.forwardReservationPlan.next30DaysRoomNights.toLocaleString("id-ID")} malam dalam 30 hari ke depan)`,
+      );
+    }
+    if (deep.outOfOrder && deep.outOfOrder.totalRooms > 0) {
+      deepParts.push(`${deep.outOfOrder.totalRooms} kamar Out-of-Order`);
+    }
+    if (deep.domainCatalog && deep.domainCatalog.arrangementsTotal > 0) {
+      deepParts.push(
+        `${deep.domainCatalog.arrangementsTotal} paket/arrangement dan ${deep.domainCatalog.rateCodesCount} kode tarif VHP Cloud`,
+      );
+    }
+    if (deepParts.length > 0) {
+      internalTeramati.push(cleanText(`Data mendalam VHP Cloud mencatat ${deepParts.join(", ")}.`));
+    }
+  }
+  if (deep?.posRecipes && deep.posRecipes.totalRecipes > 0 && ctx.outletKey !== "resort") {
+    const outletAudit = deep.posAudit?.byOutlet.find((o) => o.outletKey === ctx.outletKey);
+    const covText =
+      deep.posRecipes.recipeCoveragePct !== null ? `cakupan resep POS ${fmtPctId(deep.posRecipes.recipeCoveragePct)}` : null;
+    const outletText = outletAudit
+      ? `audit HPP outlet mencatat ${outletAudit.costedRows} baris ber-HPP dan ${outletAudit.missingRecipeRows} baris tanpa resep`
+      : null;
+    const parts = [covText, outletText].filter(Boolean);
+    if (parts.length > 0) {
+      internalTeramati.push(cleanText(`Kontrol resep & HPP VHP Cloud mencatat ${parts.join(", ")}.`));
+    }
+  }
+  if (ctx.guestDemographics && (ctx.outletKey === "resort" || ctx.outletKey === "all") && ctx.guestDemographics.totalGuests > 0) {
+    const gd = ctx.guestDemographics;
+    const topCities = gd.topCities
+      .slice(0, 3)
+      .map((c) => `${c.label} (${fmtPctId(c.pct)})`)
+      .join(", ");
+    internalTeramati.push(
+      cleanText(
+        `Demografi tamu menginap VHP mencatat ${gd.totalGuests.toLocaleString("id-ID")} tamu${gd.domesticPct !== null ? ` (domestik ${fmtPctId(gd.domesticPct)})` : ""}${topCities ? ` dengan asal terbanyak ${topCities}` : ""}.`,
+      ),
+    );
+  }
+  if (ctx.forecastSummary) {
+    const outletFc = ctx.forecastSummary.outlets.find((o) => o.outletKey === ctx.outletKey);
+    const wape = outletFc?.wapePct ?? ctx.forecastSummary.overallWapePct;
+    const dir = outletFc?.directionPct ?? ctx.forecastSummary.totalDirectionPct;
+    internalTeramati.push(
+      cleanText(
+        `Prediksi multi-faktor (${ctx.forecastSummary.forecastFrom} s.d. ${ctx.forecastSummary.forecastTo}) memakai model ${outletFc?.winnerModel ?? ctx.forecastSummary.winnerModel} dengan WAPE ${fmtPctId(wape)}${dir !== null ? ` dan proyeksi arah ${dir >= 0 ? "+" : ""}${fmtPctId(dir)}` : ""}.`,
       ),
     );
   }
@@ -804,6 +866,80 @@ export async function synthesizeOutletAnalysis(ctx: OutletKnowledgeContext, opts
     ? `\n\nLANGKAH PEMBARUAN SEBELUMNYA (sudah diterima staf): ${JSON.stringify(previousActions)}\nJangan memakai lagi langkah di atas, baik kata per kata maupun parafrase dekat. Setiap langkah baru tetap sesuai faktornya dan berpijak pada data di atas, dengan sudut yang berbeda.`
     : "";
 
+  const compactVhpDeep = ctx.vhpDeepSummary
+    ? {
+        masterCatalog: ctx.vhpDeepSummary.masterCatalog
+          ? {
+              totalItems: ctx.vhpDeepSummary.masterCatalog.totalItems,
+              activeItems: ctx.vhpDeepSummary.masterCatalog.activeItems,
+              storesCount: ctx.vhpDeepSummary.masterCatalog.storesCount,
+              mappedStoresCount: ctx.vhpDeepSummary.masterCatalog.mappedStoresCount,
+            }
+          : null,
+        posRecipes: ctx.vhpDeepSummary.posRecipes
+          ? {
+              totalRecipes: ctx.vhpDeepSummary.posRecipes.totalRecipes,
+              recipeCoveragePct: ctx.vhpDeepSummary.posRecipes.recipeCoveragePct,
+              zeroCostRecipes: ctx.vhpDeepSummary.posRecipes.zeroCostRecipes,
+            }
+          : null,
+        posAudit: ctx.vhpDeepSummary.posAudit
+          ? {
+              dateFrom: ctx.vhpDeepSummary.posAudit.dateFrom,
+              dateTo: ctx.vhpDeepSummary.posAudit.dateTo,
+              costedCoveragePct: ctx.vhpDeepSummary.posAudit.costedCoveragePct,
+              missingRecipeRows: ctx.vhpDeepSummary.posAudit.missingRecipeRows,
+              outletAudit: ctx.vhpDeepSummary.posAudit.byOutlet.find((o) => o.outletKey === ctx.outletKey) ?? null,
+            }
+          : null,
+        dailyInventory: ctx.vhpDeepSummary.dailyInventory
+          ? {
+              activeMonth: ctx.vhpDeepSummary.dailyInventory.activeMonth,
+              totalStores: ctx.vhpDeepSummary.dailyInventory.totalStores,
+              totalNegativeItems: ctx.vhpDeepSummary.dailyInventory.totalNegativeItems,
+              transfersTotal: ctx.vhpDeepSummary.dailyInventory.transfersTotal,
+            }
+          : null,
+        outOfOrder: ctx.vhpDeepSummary.outOfOrder,
+        forwardReservationPlan: ctx.vhpDeepSummary.forwardReservationPlan
+          ? {
+              totalFutureRoomNights: ctx.vhpDeepSummary.forwardReservationPlan.totalFutureRoomNights,
+              next30DaysRoomNights: ctx.vhpDeepSummary.forwardReservationPlan.next30DaysRoomNights,
+              byMonth: ctx.vhpDeepSummary.forwardReservationPlan.byMonth.slice(0, 6),
+              byCategory: ctx.vhpDeepSummary.forwardReservationPlan.byCategory.slice(0, 5),
+            }
+          : null,
+        domainCatalog: ctx.vhpDeepSummary.domainCatalog
+          ? {
+              arrangementsTotal: ctx.vhpDeepSummary.domainCatalog.arrangementsTotal,
+              arrangementsByCategory: ctx.vhpDeepSummary.domainCatalog.arrangementsByCategory,
+              rateCodesCount: ctx.vhpDeepSummary.domainCatalog.rateCodesCount,
+              marketSegments: ctx.vhpDeepSummary.domainCatalog.marketSegments.slice(0, 12),
+              bookingSources: ctx.vhpDeepSummary.domainCatalog.bookingSources,
+              foBillingArticlesTotal: ctx.vhpDeepSummary.domainCatalog.foBillingArticlesTotal,
+            }
+          : null,
+      }
+    : null;
+
+  const promptSanghyang =
+    ctx.sanghyang &&
+    ctx.vhpDeepSummary?.dailyInventory &&
+    ctx.vhpDeepSummary.dailyInventory.totalStores > 0 &&
+    ctx.sanghyang.internalSignals?.inventory
+      ? {
+          ...ctx.sanghyang,
+          internalSignals: {
+            ...ctx.sanghyang.internalSignals,
+            inventory: {
+              ...ctx.sanghyang.internalSignals.inventory,
+              connectedCount: ctx.vhpDeepSummary.dailyInventory.totalStores,
+              notConnectedNames: [],
+            },
+          },
+        }
+      : ctx.sanghyang;
+
   // 3. Jalankan sintesis (Live via opts.generate atau Gemini API). Mode ini dipakai langkah penyegaran: setiap kegagalan
   // dilempar sebagai OutletAnalysisError beserta alasannya (kuota atau galat lain), supaya langkah itu tidak melapor berhasil.
   const prompt = `Kamu adalah analis pasar hotel & F&B senior untuk Sanghyang Resort (Anyer, Banten).
@@ -814,12 +950,23 @@ ATURAN WAJIB:
 1. DILARANG KERAS menyebut nama model atau mesin AI (Gemini, Flash-Lite, Claude, OpenAI, ChatGPT, LLM, dll.).
 2. DILARANG membuat klaim fasilitas palsu seperti onsen 24 jam, belerang, sulfur, pantai pasir putih karang, dsb.
 3. DILARANG KERAS menyebut atau mengarang nominal rupiah omset, pendapatan, belanja, nilai stok, atau target bulanan internal Sanghyang. Sinyal operasional VHP & gudang hanya boleh dinyatakan dalam persentase (capaian target %, pertumbuhan MoM %, kontribusi %, okupansi OCC %, segmen %, porsi menu %, perubahan % dan porsi % promo/event terhadap penjualan VHP, laju porsi/hari, porsi belanja divisi %, realisasi budget %, porsi pemakaian/stok gudang %), arah, peringkat, dan nama menu atau barang.
-4. Wajib memanfaatkan bukti Pengaruh Promo & Event Media Sosial terhadap Penjualan VHP dari Knowledge Graph pada narasi dan rekomendasi (terutama faktor "sosmed" dan "promo"): tiru atau perluas pola promo/event media sosial yang terbukti menaikkan % penjualan atau berstatus baru terjual, evaluasi ulang atau hentikan promo dengan konversi 0 (belum-terjual) atau penurunan %, dan pantau promo/event berstatus menunggu setelah data kasir VHP masuk.
+4. Wajib memanfaatkan bukti Pengaruh Promo & Event Media Sosial terhadap Penjualan VHP serta jembatan data internal VHP dengan pasar eksternal (rencana reservasi 12 bulan, kamar OOO, audit resep/HPP, katalog paket/kanal VHP Cloud, demografi tamu, dan prediksi multi-faktor) pada narasi dan rekomendasi.
 5. Seluruh fakta harus berpijak pada data konteks berikut:
-- Profil Sanghyang (termasuk sinyal operasional VHP terabstraksi tanpa rupiah): ${JSON.stringify(ctx.sanghyang)}
+- Profil Sanghyang (termasuk sinyal operasional VHP terabstraksi tanpa rupiah): ${JSON.stringify(promptSanghyang)}
 - Pengaruh Promo & Event Media Sosial terhadap Penjualan VHP (bebas rupiah): ${JSON.stringify(ctx.sanghyang?.promoImpactSignals ?? [])}
 - Pembanding Inti: ${JSON.stringify(ctx.competitors.slice(0, 5))}
-- Aliran VHP Cloud & Rasio P&L (bebas rupiah): ${JSON.stringify({ vhpCloudSync: ctx.vhpCloudSync ?? null, pnlSummary: ctx.pnlSummary ?? null, newsSignals: (ctx.newsSignals ?? []).slice(0, 5) })}
+- Aliran VHP Cloud, Domain Mendalam VHP, Demografi, Prediksi & Rasio P&L (bebas rupiah & PII): ${JSON.stringify({
+    vhpCloudSync: ctx.vhpCloudSync ?? null,
+    vhpDeepSummary: compactVhpDeep,
+    pnlSummary: ctx.pnlSummary ?? null,
+    adsAndBookings: ctx.adsAndBookings ?? null,
+    guestDemographics: ctx.guestDemographics ?? null,
+    tiktokStudio: ctx.tiktokStudio ?? null,
+    engineeringSummary: ctx.engineeringSummary ?? null,
+    forecastSummary: ctx.forecastSummary ?? null,
+    internalExternalBridges: (ctx.weightedSynthesis.internalExternalBridges ?? []).slice(0, 8),
+    newsSignals: (ctx.newsSignals ?? []).slice(0, 5),
+  })}
 
 periodRecommendations wajib berisi tepat 5 butir, satu per faktor: sosmed, harga, fasilitas, promo, reputasi. Langkah (action) tiap butir sesuai faktornya.
 

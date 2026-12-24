@@ -22,8 +22,18 @@ test("ringkasan Knowledge Graph untuk semua panggilan AI memuat keenam unit bisn
   assert.match(text, /kinerja VHP \d{4}-\d{2}:/, "sinyal operasional VHP hasil konsolidasi ikut");
   assert.match(text, /Pengaruh Promo & Event Media Sosial terhadap Penjualan/, "bagian pengaruh promo & event sosmed wajib tampil di grounding AI");
   assert.match(text, /Kompetitor inti per unit bisnis:/);
-  assert.doesNotMatch(text, /\bRp\b|Rp\s?\d/i, "tanpa nominal rupiah atau string Rp (ADR-014)");
+  assert.doesNotMatch(text, /\bRp\b|\bRp\.?\s?\d/i, "tanpa nominal rupiah atau string Rp (ADR-014)");
   assert.doesNotMatch(text, /—/, "tanpa em dash");
+  assert.doesNotMatch(
+    text,
+    /stok gudang:\s*3\s+unit\s+tersambung|belum tersambung:\s*Inventory Minuman/i,
+    "grounding AI tidak boleh memancarkan teks gudang usang '3 unit tersambung' saat 19 gudang Daily Inventory aktif",
+  );
+  assert.doesNotMatch(
+    text,
+    /\(\s*median\s*\)|akhir\s+pekan\s*[;,]/i,
+    "grounding AI tidak boleh menyisakan fragmen teks rusak '(median )' atau 'akhir pekan ;' akibat pembersihan Rp",
+  );
 });
 
 test("formatKnowledgeGraphGrounding merangkum pengaruh promo & event sosmed (% perubahan, porsi %, status konversi/0 terjual/menunggu) tanpa Rp dan tanpa em dash", () => {
@@ -209,7 +219,7 @@ test("Knowledge Graph bebas label lama 'Untuk Direksi'/rute mati dan memuat stat
   assert.match(grounding, /Aliran Operasional VHP Cloud Real-Time:/);
   assert.match(grounding, /Night Audit terakhir 2026-12-04/);
   assert.match(grounding, /34\/69 kamar tidur/);
-  assert.doesNotMatch(grounding, /\bRp\b|Rp\s?\d/i);
+  assert.doesNotMatch(grounding, /\bRp\b|\bRp\.?\s?\d/i);
   assert.doesNotMatch(grounding, /—/);
   assert.doesNotMatch(grounding, /TPK BPS|BPS Banten/i);
 });
@@ -431,4 +441,115 @@ test("formatKnowledgeGraphGrounding membersihkan parenthetical AI '(dibaca Gemin
   assert.match(grounding, /kamar: Studio Room/);
   assert.match(grounding, /Ocean Suite/);
   assert.doesNotMatch(grounding, /dibaca\s*\)|gemini|Spesifikasi situs resmi & OTA/i);
+});
+
+test("formatKnowledgeGraphGrounding mencakup seluruh domain VHP mendalam, demografi tamu, TikTok Studio, Engineering, prediksi, & jembatan internal-eksternal tanpa Rp/em-dash/panah/PII", () => {
+  const graph = assembleGraph({
+    now: new Date("2026-12-24T10:00:00Z"),
+    range: { from: "2026-11-25", to: "2026-12-24", label: "25 Nov 2026 – 24 Des 2026" },
+    ownOutlets: [{ outletKey: "resort", competitorName: "Sanghyang Indah Spa Resort", label: "Kamar & Resort" }],
+    competitors: [],
+    promos: [],
+    reviews: [],
+    articles: [],
+    marketSize: {
+      daysPerMonth: 30,
+      tpk: null,
+      marketCapMonthly: null,
+      sanghyang: { actual: null, estimatedShare: null },
+      rows: [],
+    } as unknown as GraphInput["marketSize"],
+    ratesCapturedAt: "2026-12-24",
+    rates: [
+      { competitorId: null, price: 1_250_000, currency: "IDR", guests: 2, checkIn: new Date("2026-12-26T00:00:00Z"), sourceUrl: "https://google.com/travel/hotels", observedAt: new Date("2026-12-24T00:00:00Z") },
+    ],
+    vhpDeepSummary: {
+      masterCatalog: { totalItems: 8810, activeItems: 8810, storesCount: 24, mappedStoresCount: 17, subgroupsCount: 67, mainGroups: [{ name: "FOOD", count: 1512 }], stores: [] },
+      posRecipes: { totalArticles: 7444, activeArticles: 2372, articlesWithRecipe: 1320, recipeCoveragePct: 55.6, totalRecipes: 2267, totalRecipeLines: 15784, zeroCostRecipes: 14, maxNestingDepth: 3, departments: [] },
+      posAudit: { dateFrom: "2026-12-01", dateTo: "2026-12-24", totalRows: 716, costedRows: 670, missingRecipeRows: 42, zeroCostRecipeRows: 4, openItemRows: 0, discountRows: 0, costedCoveragePct: 93.6, byOutlet: [], dailyConsumptionLines: 2158, consumptionStores: [] },
+      inventoryAudit: { latestAuditDate: "2026-12-24", periodMonth: "2026-12", totalAlerts: 368, byCategory: [], topStores: [], obsoleteRecipeIngredientsCount: 72, tempCodeCount: 10 },
+      dailyInventory: { activeMonth: "2026-12", totalStores: 19, totalItems: 2651, totalMovements: 9400, totalNegativeItems: 130, negativeStores: [], stores: [], transfersTotal: 383, vhpSyncTransfers: 383, manualTransfers: 0, topTransferRoutes: [], latestDmlDate: "2026-12-24", latestDmlSheetName: "DML", latestDmlLineCount: 44 },
+      glAndArchive: { businessDate: "2026-12-24", accountingCloseDate: "2026-11-30", hotelName: "Sanghyang", hotelCity: "Anyer", daysArchived: 38, latestArchiveDate: "2026-12-23", nightAuditReportTypesCount: 18, coaAccountsTotal: 911, coaByFsType: [], glDepartmentsCount: 12, glDepartmentNames: ["Room"], glVouchersTotal: 771, glVouchersByJtype: [], glMovementsTotal: 3832, suppliersCount: 866, topSupplierCities: [], fixedAssetAdditionsCount: 21, openBillsCount: 14, financeGlMainGroupsCount: 90, financeArGroupLines: 12, financeArTransferredLines: 4, financeArReportDate: "2026-12-23" },
+      outOfOrder: { reportDate: "2026-12-24", totalRooms: 15, nonSaleableCount: 4, maintenanceCount: 11, topReasons: [{ reason: "Perawatan AC", count: 5 }] },
+      forwardReservationPlan: { totalMonths: 4, totalFutureRoomNights: 210, next30DaysRoomNights: 95, byMonth: [{ month: "2026-12", roomNights: 95 }], byCategory: [{ zikatnr: 1, code: "SRD", description: "Standard", roomNights: 110, sharePct: 52.4 }] },
+      domainCatalog: {
+        syncedAt: "2026-12-24T10:00:00Z",
+        hotelDepartments: ["Front Office", "Sunset Grill"],
+        marketSegmentsCount: 20,
+        marketSegments: ["FIT-TA", "Walk-In", "Corporate"],
+        segmentGroups: ["Retail", "Group"],
+        bookingSources: ["Traveloka", "Direct Website"],
+        rateCodesCount: 25,
+        rateCodesSample: [{ code: "BAR", description: "Best Available Rp 1.500.000", segmentHint: "Retail" }],
+        arrangementsTotal: 153,
+        arrangementsByCategory: [{ category: "Paket Kamar & Reguler", count: 73 }],
+        arrangementsSample: [{ code: "PKG", description: "Paket Promo Rp 900.000", category: "Paket Kamar & Reguler" }],
+        foBillingArticlesTotal: 42,
+        foBillingArticlesSample: ["Extra Bed"],
+        paymentMethods: ["Cash", "QRIS"],
+        foDivisionsCount: 20,
+        foDivisionsSample: ["Front Office"],
+        glMainGroupsTotal: 90,
+        glMainGroupsSample: ["Room Revenue"],
+        nightAuditCatalogCount: 30,
+        currencies: ["IDR (RUPIAH)", "USD (AMERICAN DOLLAR)"],
+      },
+    },
+    guestDemographics: {
+      coveredFrom: "2026-12-01",
+      coveredTo: "2026-12-24",
+      daysWithData: 24,
+      totalGuests: 1420,
+      totalRoomStays: 640,
+      femalePct: 54.2,
+      malePct: 45.8,
+      domesticPct: 96.5,
+      internationalPct: 3.5,
+      topAges: [{ label: "25-34", pct: 38.4 }],
+      topCities: [{ label: "Jakarta", pct: 44.1 }],
+      topProvinces: [{ label: "DKI Jakarta", pct: 44.1 }],
+      topNationalities: [{ label: "Indonesia", pct: 96.5 }],
+      syncedAt: "2026-12-24T09:00:00Z",
+    },
+    tiktokStudio: {
+      accountsCount: 1,
+      accounts: [{ handle: "sanghyangresort", outletKey: "resort", followers: 410, videoViews: 98000, profileViews: 4200, topCities: ["Jakarta 38%"], femalePct: 61, malePct: 39, observedAt: "2026-12-24T00:00:00Z" }],
+    },
+    engineeringSummary: {
+      totalJobs: 18,
+      openJobs: 5,
+      overdueJobs: 2,
+      urgentJobs: 1,
+      completedJobs: 13,
+      topDepartments: [{ department: "Housekeeping", count: 8 }],
+      totalMaterialRequests: 9,
+      pendingMaterialRequests: 3,
+      latestJobDate: "2026-12-24",
+    },
+    forecastSummary: {
+      dataUntil: "2026-12-23",
+      forecastFrom: "2026-12-24",
+      forecastTo: "2027-01-22",
+      horizonDays: 30,
+      trainedAt: "2026-12-24T02:00:00Z",
+      winnerModel: "GBDT",
+      overallWapePct: 21.4,
+      totalDirectionPct: 8.6,
+      topFutureDrivers: ["Libur tahun baru"],
+      outlets: [{ outletKey: "resort", outletName: "Kamar & Resort", winnerModel: "GBDT", wapePct: 19.2, directionPct: 11.4, topDrivers: ["Libur"] }],
+    },
+  });
+
+  const ctx = buildOutletKnowledgeContext(graph, "resort", "25 Nov 2026 – 24 Des 2026");
+  const grounding = formatKnowledgeGraphGrounding([ctx], "24 Desember 2026 17.00");
+  assert.match(grounding, /Cakupan Menyeluruh VHP Cloud & Daily Inventory/);
+  assert.match(grounding, /Katalog Komersial & Konfigurasi VHP Cloud: 153 paket\/arrangement/);
+  assert.match(grounding, /Rencana Reservasi 12 Bulan VHP: 210 malam kamar/);
+  assert.match(grounding, /Kamar Out-of-Order \(OOO\) VHP: 15 unit/);
+  assert.match(grounding, /Demografi Tamu VHP & Audiens Media Sosial/);
+  assert.match(grounding, /Engineering & Prediksi Multi-Faktor/);
+  assert.match(grounding, /Keterhubungan Data Internal VHP dengan Pasar Eksternal/);
+  assert.doesNotMatch(grounding, /\bRp\b|\bRp\.?\s?\d/i);
+  assert.doesNotMatch(grounding, /—|→/);
+  assert.doesNotMatch(grounding, /\b(gemini|flash-lite|claude|openai|chatgpt|llm|crawl4ai|playwright)\b/i);
 });

@@ -49,6 +49,7 @@ import {
   buildRoomRateData,
   crawlRoomRates,
   nextStayDates,
+  pricesUrl,
   ROOM_RATE_HOTELS,
   stayWindow,
   validateRoomRateData,
@@ -228,14 +229,33 @@ export async function syncRoomRatesWindow14ToDb(options?: {
 
   for (const ev of data.evidence) {
     const stayDates = ev.stay === "weekend" ? dates.weekend : dates.weekday;
-    const checkIn = new Date(`${stayDates.checkin}T00:00:00Z`);
-    const checkOut = new Date(`${stayDates.checkout}T00:00:00Z`);
+    const checkInIso = ev.checkIn ?? stayDates.checkin;
+    const checkOutIso =
+      checkInIso === stayDates.checkin
+        ? stayDates.checkout
+        : new Date(Date.parse(`${checkInIso}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+    const checkIn = new Date(`${checkInIso}T00:00:00Z`);
+    const checkOut = new Date(`${checkOutIso}T00:00:00Z`);
     const packageName = ev.breakfast ? WITH_BREAKFAST_PACKAGE : WITHOUT_BREAKFAST_PACKAGE;
-    // Sumber snapshot adalah halaman yang benar-benar dirayapi; bila tidak tercatat, null ("belum ada data"), bukan URL
-    // umum Google Travel.
-    const sourceUrl = crawls.find((c) => c.hotelId === ev.hotelId)?.[ev.stay]?.url || null;
+    const crawledHotel = crawls.find((c) => c.hotelId === ev.hotelId);
+    // Sumber snapshot adalah halaman yang benar-benar dirayapi:
+    // - untuk tanggal utama (weekday/weekend), simpan null bila crawler tidak mencatat URL (tanpa URL sintetis);
+    // - untuk malam tambahan dari jendela 14 malam, gunakan URL halaman malam tersebut bila malam itu memang dirayapi.
+    let sourceUrl: string | null = crawledHotel?.[ev.stay]?.url || null;
+    if (checkInIso !== stayDates.checkin) {
+      const hasRecordedNight = crawledHotel?.nights?.some((n) => n.checkin === checkInIso) ?? false;
+      if (hasRecordedNight) {
+        try {
+          sourceUrl = pricesUrl(ev.hotelId, checkInIso, checkOutIso);
+        } catch {
+          sourceUrl = null;
+        }
+      } else {
+        sourceUrl = null;
+      }
+    }
     const values = { price: ev.price, currency: "IDR", guests: 2, checkOut, sourceUrl, observedAt: now };
-    const conflict = `${ev.hotelId} ${ev.roomType} (${packageName}, ${stayDates.checkin}): konflik OCC, snapshot sudah diubah proses lain sejak dibaca`;
+    const conflict = `${ev.hotelId} ${ev.roomType} (${packageName}, ${checkInIso}): konflik OCC, snapshot sudah diubah proses lain sejak dibaca`;
 
     if (ev.hotelId === "sanghyang") {
       const existing = await dbClient.sanghyangPriceSnapshot.findFirst({

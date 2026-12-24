@@ -68,6 +68,14 @@ import type {
   VhpCloudLiveSummary,
   VhpPnlNonRupiahSummary,
 } from "./types";
+import {
+  loadEngineeringSummaryForGraph,
+  loadForecastSummaryForGraph,
+  loadGuestDemographicsForGraph,
+  loadTikTokStudioForGraph,
+  loadVhpDeepSummaryForGraph,
+  resolvePropertyId,
+} from "./vhp-deep-loader";
 
 const DAY_MS = 86_400_000;
 const NEWS_WINDOW_DAYS = 90;
@@ -464,13 +472,14 @@ function isMissingPgTable(error: unknown): boolean {
   return /(42P01|does not exist)/i.test(msg);
 }
 
-/** Membaca status kesegaran seluruh 8 aliran VHP Cloud, okupansi + status kamar HK, dan arsip laporan (0 rupiah, bebas PII). */
+/** Membaca status kesegaran seluruh 12 aliran VHP Cloud, okupansi + status kamar HK, dan arsip laporan (0 rupiah, bebas PII). */
 async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudLiveSummary | null> {
   const propertyId = (process.env.SHEETS_PROPERTY_ID ?? process.env.MARKETING_PROPERTY_ID ?? "").trim();
   try {
     const rows = propertyId
       ? await client.$queryRaw<
           {
+            property_id: string;
             stream: string;
             status: string;
             business_date: string | null;
@@ -479,13 +488,14 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
             summary: Record<string, unknown>;
           }[]
         >`
-          SELECT stream, status, business_date::text, period_end::text, last_synced_at, summary
+          SELECT property_id::text, stream, status, business_date::text, period_end::text, last_synced_at, summary
           FROM public.vhp_cloud_sync_state
           WHERE property_id = ${propertyId}::uuid
           ORDER BY stream ASC
         `
       : await client.$queryRaw<
           {
+            property_id: string;
             stream: string;
             status: string;
             business_date: string | null;
@@ -495,12 +505,13 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
           }[]
         >`
           SELECT DISTINCT ON (stream)
-                 stream, status, business_date::text, period_end::text, last_synced_at, summary
+                 property_id::text, stream, status, business_date::text, period_end::text, last_synced_at, summary
           FROM public.vhp_cloud_sync_state
           ORDER BY stream, last_synced_at DESC
         `;
     const allRow = rows.find((r) => r.stream === "all");
     if (!allRow) return null;
+    const effectivePropertyId = propertyId || (allRow.property_id ?? "");
     const foRow = rows.find((r) => r.stream === "fo-turnover");
     const occRow = rows.find((r) => r.stream === "occupancy");
     const allSummary = (allRow.summary && typeof allRow.summary === "object" ? allRow.summary : {}) as Record<string, unknown>;
@@ -533,7 +544,7 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
       .filter((c) => c.code.length > 0);
 
     let reportArchiveSummary: VhpCloudLiveSummary["reportArchiveSummary"] = null;
-    if (propertyId) {
+    if (effectivePropertyId) {
       const [archRows, masterRows] = await Promise.all([
         client
           .$queryRaw<
@@ -548,22 +559,22 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
             }[]
           >`
             SELECT
-              (SELECT count(*)::int FROM public.vhp_report_daily_archive WHERE property_id = ${propertyId}::uuid) AS days_archived,
-              (SELECT max(report_date)::text FROM public.vhp_report_daily_archive WHERE property_id = ${propertyId}::uuid) AS latest_archive_date,
-              (SELECT count(*)::int FROM public.vhp_report_gl_bs_accounts WHERE property_id = ${propertyId}::uuid) AS bs_accounts_count,
-              (SELECT count(*)::int FROM public.vhp_report_gl_vouchers WHERE property_id = ${propertyId}::uuid) AS gl_vouchers_count,
-              (SELECT count(*)::int FROM public.vhp_report_gl_bs_movements WHERE property_id = ${propertyId}::uuid) AS gl_movements_count,
+              (SELECT count(*)::int FROM public.vhp_report_daily_archive WHERE property_id = ${effectivePropertyId}::uuid) AS days_archived,
+              (SELECT max(report_date)::text FROM public.vhp_report_daily_archive WHERE property_id = ${effectivePropertyId}::uuid) AS latest_archive_date,
+              (SELECT count(*)::int FROM public.vhp_report_gl_bs_accounts WHERE property_id = ${effectivePropertyId}::uuid) AS bs_accounts_count,
+              (SELECT count(*)::int FROM public.vhp_report_gl_vouchers WHERE property_id = ${effectivePropertyId}::uuid) AS gl_vouchers_count,
+              (SELECT count(*)::int FROM public.vhp_report_gl_bs_movements WHERE property_id = ${effectivePropertyId}::uuid) AS gl_movements_count,
               coalesce((
                 SELECT CASE WHEN jsonb_typeof(out_of_order) = 'array' THEN jsonb_array_length(out_of_order)::int ELSE 0 END
                 FROM public.vhp_report_daily_archive
-                WHERE property_id = ${propertyId}::uuid
+                WHERE property_id = ${effectivePropertyId}::uuid
                 ORDER BY report_date DESC
                 LIMIT 1
               ), 0) AS ooo_count,
               coalesce((
                 SELECT CASE WHEN jsonb_typeof(resplan_rows) = 'array' THEN jsonb_array_length(resplan_rows)::int ELSE 0 END
                 FROM public.vhp_report_daily_archive
-                WHERE property_id = ${propertyId}::uuid
+                WHERE property_id = ${effectivePropertyId}::uuid
                 ORDER BY report_date DESC
                 LIMIT 1
               ), 0) AS resplan_count
@@ -589,7 +600,7 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
               coalesce(h_rezept_count, 0)::int AS recipes_count,
               coalesce(inventory_articles_count, 0)::int AS inventory_articles_count
             FROM public.vhp_report_master_snapshot
-            WHERE property_id = ${propertyId}::uuid
+            WHERE property_id = ${effectivePropertyId}::uuid
             LIMIT 1
           `
           .catch((err: unknown) => {
@@ -666,7 +677,7 @@ async function loadPnlSummaryForGraph(
   client: PrismaClient,
   asOfDate: Date | null,
 ): Promise<VhpPnlNonRupiahSummary | null> {
-  const propertyId = (process.env.SHEETS_PROPERTY_ID ?? process.env.MARKETING_PROPERTY_ID ?? "").trim();
+  const propertyId = await resolvePropertyId(client);
   if (!propertyId) return null;
   try {
     const asOfDay = asOfDate ? wibDay(asOfDate) : null;
@@ -1128,7 +1139,7 @@ async function loadAdsAndBookingsForGraph(
   toDay: string,
   includeExternalAds = false,
 ): Promise<AdsAndBookingsSummary | null> {
-  const propertyId = (process.env.SHEETS_PROPERTY_ID ?? process.env.MARKETING_PROPERTY_ID ?? "").trim();
+  const propertyId = await resolvePropertyId(client);
   if (!propertyId) return null;
 
   let tiktokAds: AdsAndBookingsSummary["tiktokAds"] = null;
@@ -1279,8 +1290,13 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     dynamicMenusMap,
     evaluation,
     vhpCloudSync,
+    vhpDeepSummary,
     pnlSummary,
     adsAndBookings,
+    guestDemographics,
+    tiktokStudio,
+    engineeringSummary,
+    forecastSummary,
   ] = await Promise.all([
     client.competitor.findMany({
       where: { OR: [{ active: true }, { active: false, retiredReason: { not: null } }] },
@@ -1414,8 +1430,13 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     dynamicMenusMapPromise,
     evaluationPromise,
     loadVhpCloudSyncForGraph(client),
+    loadVhpDeepSummaryForGraph(client),
     loadPnlSummaryForGraph(client, range?.to ?? null),
     loadAdsAndBookingsForGraph(client, promoFrom, promoTo, Boolean(options?.includeExternalAds)),
+    loadGuestDemographicsForGraph(client, range ? wibDay(range.from) : null, range ? wibDay(range.to) : null),
+    loadTikTokStudioForGraph(client),
+    loadEngineeringSummaryForGraph(client, wibDay(now)),
+    loadForecastSummaryForGraph(client),
   ]);
 
   const activePromos = promos
@@ -1769,8 +1790,13 @@ export async function loadGraphInput(rangeOrNow?: DayRange | Date, options?: Bui
     holisticScores,
     outletPromoSignals,
     vhpCloudSync,
+    vhpDeepSummary,
     pnlSummary,
     adsAndBookings,
+    guestDemographics,
+    tiktokStudio,
+    engineeringSummary,
+    forecastSummary,
     visualObservedAt: typeof visualInsightsData.readAt === "string" ? visualInsightsData.readAt : null,
     officialMenuObservedAt: typeof officialMenuData.source?.capturedAt === "string" ? officialMenuData.source.capturedAt : null,
   };
@@ -1788,6 +1814,7 @@ export async function buildKnowledgeGraph(rangeOrNow?: DayRange | Date, options?
   const range = isDayRange(rangeOrNow) ? rangeOrNow : null;
   const now = range ? range.to : rangeOrNow instanceof Date ? rangeOrNow : new Date();
   const key = `${range ? `range:${wibDay(range.from)}..${wibDay(range.to)}` : `asof:${wibDay(now)}`}:ads:${options?.includeExternalAds ? "1" : "0"}`;
+  const propertyId = (process.env.SHEETS_PROPERTY_ID ?? process.env.MARKETING_PROPERTY_ID ?? "").trim();
   return withCache(
     async () => assembleGraph(await loadGraphInput(rangeOrNow, options)),
     ["knowledge-graph", key],
@@ -1799,6 +1826,14 @@ export async function buildKnowledgeGraph(rangeOrNow?: DayRange | Date, options?
         CACHE_TAGS.marketingSosmed,
         CACHE_TAGS.outletPromoMetaIg,
         CACHE_TAGS.marketingGoals,
+        CACHE_TAGS.vhpResortDemographics,
+        ...(propertyId
+          ? [
+              CACHE_TAGS.vhpSyncState(propertyId),
+              CACHE_TAGS.sheets(propertyId),
+              CACHE_TAGS.revenueForecast(propertyId),
+            ]
+          : []),
       ],
       revalidate: CACHE_TTL.marketIntelligence,
     },

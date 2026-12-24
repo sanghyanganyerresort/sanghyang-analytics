@@ -6,6 +6,13 @@ import { HTML_HEADERS, importWaBookings, weeklyReportPage } from "@/lib/marketin
 
 export const dynamic = "force-dynamic";
 
+const ERROR_HEADERS = {
+  "content-type": "text/plain; charset=utf-8",
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "x-robots-tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
+};
+
 /** Google Ads report, print-ready: ?mode=minggu|bulan|bebas, since/until (A), since2/until2 (B), bulan=YYYY-MM. */
 export async function GET(request: Request) {
   const refused = await fullMarketingAccess();
@@ -22,7 +29,11 @@ export async function GET(request: Request) {
       { headers: HTML_HEADERS },
     );
   } catch (error) {
-    return new Response(`Laporan tidak bisa dibuat: ${(error as Error).message}`, { status: 400 });
+    console.error("[marketing/laporan] Galat memuat Laporan Google Ads:", error);
+    return new Response("Laporan Google Ads gagal dimuat. Coba ulangi beberapa saat lagi.", {
+      status: 500,
+      headers: ERROR_HEADERS,
+    });
   }
 }
 
@@ -30,14 +41,28 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const refused = await fullMarketingMutationAccess();
   if (refused) return refused;
-  if (!sameOrigin(request)) return new Response("Permintaan ditolak. Buka halaman Marketing lalu isi lagi.", { status: 403 });
+  if (!sameOrigin(request)) {
+    return new Response("Permintaan ditolak. Buka halaman Marketing lalu isi lagi.", {
+      status: 403,
+      headers: ERROR_HEADERS,
+    });
+  }
+  const redirect303 = (location: string) =>
+    new Response(null, {
+      status: 303,
+      headers: {
+        location,
+        "cache-control": "no-store",
+        "x-robots-tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
+      },
+    });
   let form: FormData;
   try {
     form = await request.formData();
   } catch {
-    return new Response(null, { status: 303, headers: { location: `/marketing/laporan?waError=${encodeURIComponent("Data unggahan tidak valid. Pilih ulang file BOOKING BY WA.xlsx.")}` } });
+    return redirect303(`/marketing/laporan?waError=${encodeURIComponent("Data unggahan tidak valid. Pilih ulang file BOOKING BY WA.xlsx.")}`);
   }
   const problem = await importWaBookings(form);
-  if (problem) return new Response(null, { status: 303, headers: { location: chatReturnUrl(form, { waError: problem }) } });
-  return new Response(null, { status: 303, headers: { location: chatReturnUrl(form) } });
+  if (problem) return redirect303(chatReturnUrl(form, { waError: problem }));
+  return redirect303(chatReturnUrl(form));
 }

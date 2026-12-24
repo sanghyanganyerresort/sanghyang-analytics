@@ -6,6 +6,8 @@ export type RouteAccess = {
   canAccessRestrictedMarketing?: boolean;
   canAccessSettings?: boolean;
   canViewDashboard?: boolean;
+  canAccessDataSheets?: boolean;
+  canViewDailyMonitor?: boolean;
 };
 
 const isOutlet = (value: string | null): value is OutletKey => value !== null && (OUTLET_KEYS as readonly string[]).includes(value);
@@ -78,6 +80,8 @@ export function appRoute(href: string): AppRoute {
       return { href, label: "Laporan Resort" };
     case "/data-sheets":
       return { href, label: "Data Sheets" };
+    case "/pantauan-harian":
+      return { href, label: "Pantauan Harian" };
     case "/engineering":
       return { href, label: "Engineering" };
     case "/pengaturan":
@@ -115,11 +119,26 @@ export function appRoute(href: string): AppRoute {
  * (mis. `/pengaturan` hanya untuk admin, serta tab Kompetitor/Berita/Iklan/Strategy hanya untuk pemilik izin Marketing penuh).
  */
 export function isAppRouteAllowed(href: string, access: RouteAccess = {}): boolean {
-  const { canAccessRestrictedMarketing = true, canAccessSettings = true, canViewDashboard = true } = access;
+  const {
+    canAccessRestrictedMarketing = true,
+    canAccessSettings = true,
+    canViewDashboard = true,
+    canAccessDataSheets = true,
+    canViewDailyMonitor = true,
+  } = access;
   const canonical = appRoute(href).href;
   const url = new URL(canonical, "http://app.invalid");
   if (url.pathname === "/") {
     return canViewDashboard;
+  }
+  if (url.pathname === "/data-sheets" || url.pathname.startsWith("/data-sheets/")) {
+    return canAccessDataSheets;
+  }
+  if (url.pathname === "/engineering" || url.pathname.startsWith("/engineering/")) {
+    return canAccessDataSheets;
+  }
+  if (url.pathname === "/pantauan-harian" || url.pathname.startsWith("/pantauan-harian/")) {
+    return canViewDailyMonitor;
   }
   if (url.pathname === "/pengaturan" || url.pathname.startsWith("/pengaturan/")) {
     return canAccessSettings;

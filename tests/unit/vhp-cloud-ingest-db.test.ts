@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { db } from "../../src/lib/db";
 import { buildHkVhpRoomDayFromLiveOccupancy } from "../../src/lib/sheets/hk-room-setup-compare";
 import { getVhpCloudSyncOverview, ingestVhpCloudPayload, toIsoTimestamp } from "../../src/lib/vhp-cloud/ingest";
+import { loadVhpDeepSummaryForGraph } from "../../src/lib/knowledge-graph/vhp-deep-loader";
+import { assembleGraph, type GraphInput } from "../../src/lib/knowledge-graph/assemble";
 import { liveRoomDaySchema, vhpCloudIngestPayloadSchema, type VhpCloudIngestPayloadInput } from "../../src/lib/vhp-cloud/schema";
 
 after(() => db.$disconnect());
@@ -3517,5 +3519,175 @@ test("OUT otomatis resep POS DB: menyimpan nama menu terjual 'dari menu ...' ke 
       );
       await tx.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
     });
+  }
+});
+
+test("ingestVhpCloudPayload stream finance + domain_catalog (standalone & historis): tersimpan ke DB, tidak merusak head/streams_applied 'all', idempoten, dan terbaca di Knowledge Graph tanpa Rp/PII", async (t) => {
+  if (!(await hasVhpOperationalTables())) {
+    t.skip("Tabel operasional VHP (supabase/migrations) tidak terpasang di DB uji Prisma-only.");
+    return;
+  }
+
+  const code = `TEST-VHP-FIN-KG-${Date.now()}`;
+  const created = await db.$queryRaw<{ id: string }[]>`
+    INSERT INTO public.properties (name, code)
+    VALUES ('__test_vhp_finance_kg__', ${code})
+    RETURNING id::text AS id
+  `;
+  const propertyId = created[0].id;
+
+  try {
+    // 1. Ingest operasional awal periode Desember 1-24
+    const basePayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-12-01",
+      period_end: "2026-12-24",
+      business_date: "2026-12-25",
+      fetched_at: "2026-12-25T01:00:00Z",
+      streams: {
+        fo_turnover: {
+          report_date: "2026-12-24",
+          grand_total_turnover: { day_net: 5_000_000, day_gross: 6_050_000, mtd_net: 120_000_000, mtd_gross: 145_200_000 },
+          departments_turnover: [
+            {
+              dept_no: 0,
+              name: "Front Office",
+              day_net: 5_000_000,
+              day_gross: 6_050_000,
+              mtd_net: 120_000_000,
+              mtd_gross: 145_200_000,
+              articles: [{ art_no: 100, description: "Lodging", day_net: 5_000_000, day_gross: 6_050_000, mtd_net: 120_000_000, mtd_gross: 145_200_000 }],
+            },
+          ],
+        },
+        occupancy: {
+          pii_masked: true,
+          business_date: "2026-12-25",
+          summary: {
+            total_rooms_registered: 80,
+            sleeping_rooms: 69,
+            room_categories: 11,
+            active_reservations: 45,
+            in_house: 24,
+            reserved_future: 21,
+          },
+        },
+      },
+    });
+    const baseRes = await ingestVhpCloudPayload(basePayload, propertyId);
+    assert.equal(baseRes.ok, true);
+    if (!baseRes.ok) return;
+
+    const beforeAllRows = await db.$queryRaw<
+      { period_start: string; period_end: string; content_hash: string; summary: Record<string, unknown> }[]
+    >`
+      SELECT period_start::text, period_end::text, content_hash, summary
+      FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    const beforeAll = beforeAllRows[0];
+    assert.equal(beforeAll.period_end.slice(0, 10), "2026-12-24");
+
+    // 2. POST standalone stream finance dengan period_end historis (2026-11-30 < head 2026-12-24) berisi domain_catalog
+    const financePayload = vhpCloudIngestPayloadSchema.parse({
+      source: "vhp_cloud_readonly",
+      readonly_enforced: true,
+      property_id: propertyId,
+      period_start: "2026-11-01",
+      period_end: "2026-11-30",
+      business_date: "2026-12-25",
+      fetched_at: "2026-12-25T02:00:00Z",
+      streams: {
+        finance: {
+          pii_masked: true,
+          business_date: "2026-12-25",
+          ar_report_date: "2026-12-24",
+          summary: {
+            gl_main_groups_count: 90,
+            gl_fstype_count: 11,
+            gl_journal_headers_total: 420,
+            ar_group_balance_lines: 18,
+            ar_transferred_journal_lines: 7,
+          },
+          domain_catalog: {
+            pii_masked: true,
+            hotel_departments: [{ dept_no: 0, name: "Front Office" }, { dept_no: 4, name: "Sunset Grill" }],
+            market_segments: [{ code: 1, group: 1, name: "FIT-TA" }, { code: 2, group: 2, name: "Corporate" }],
+            segment_groups: [{ code: 1, name: "Retail" }],
+            booking_sources: [{ code: 1, name: "Traveloka" }, { code: 2, name: "Direct Website" }],
+            rate_codes: [{ code: "CORP1", description: "Corporate Rate", segment_hint: "Corporate" }],
+            arrangements_total: 153,
+            arrangements_by_category: { "Paket Kamar & Reguler": 73, "OTA & Online": 20 },
+            arrangements_samples: [{ code: "PKG1", description: "Paket Liburan", category: "Paket Kamar & Reguler" }],
+            fo_billing_articles_total: 42,
+            fo_billing_articles: [{ art_no: 10, name: "Extra Bed", art_type: 0 }],
+            payment_methods: ["Cash", "QRIS"],
+            fo_divisions: ["Front Office"],
+            gl_main_groups_total: 90,
+            gl_main_groups_samples: ["Room Revenue"],
+            night_audit_reports_total: 30,
+            night_audit_reports: [{ rf: 1, title: "Daily Flash Report" }],
+            currencies: [{ code: "IDR", name: "RUPIAH" }, { code: "USD", name: "AMERICAN DOLLAR" }],
+          },
+        },
+      },
+    });
+    const finRes = await ingestVhpCloudPayload(financePayload, propertyId);
+    assert.equal(finRes.ok, true);
+    if (!finRes.ok) return;
+    assert.equal(finRes.idempotentHit, false, "ingest pertama finance + domain_catalog wajib menandai perubahan");
+
+    // 3. Verifikasi baris 'all' tidak mundur period_end, mempertahankan counts & streams_applied, serta content_hash operasional
+    const afterAllRows = await db.$queryRaw<
+      { period_start: string; period_end: string; content_hash: string; summary: Record<string, unknown> }[]
+    >`
+      SELECT period_start::text, period_end::text, content_hash, summary
+      FROM public.vhp_cloud_sync_state
+      WHERE property_id = ${propertyId}::uuid AND stream = 'all'
+    `;
+    const afterAll = afterAllRows[0];
+    assert.equal(afterAll.period_end.slice(0, 10), "2026-12-24", "standalone finance historis tidak boleh memundurkan all.period_end");
+    assert.equal(afterAll.content_hash, beforeAll.content_hash, "standalone finance tidak boleh menimpa content_hash operasional");
+    assert.deepEqual(afterAll.summary.counts, beforeAll.summary.counts, "standalone finance tidak boleh mereset all.summary.counts");
+    const applied = afterAll.summary.streams_applied as string[];
+    assert.ok(applied.includes("fo-turnover") && applied.includes("occupancy") && applied.includes("finance"), `streams_applied harus bergabung: ${JSON.stringify(applied)}`);
+
+    // 4. Kirim ulang payload finance identik -> idempoten (0 mutasi)
+    const finRepeat = await ingestVhpCloudPayload(financePayload, propertyId);
+    assert.equal(finRepeat.ok, true);
+    if (!finRepeat.ok) return;
+    assert.equal(finRepeat.idempotentHit, true, "kirim ulang finance identik wajib idempoten (idempotentHit=true)");
+
+    // 5. Baca ulang lewat loadVhpDeepSummaryForGraph -> assembleGraph -> simpul operasional:vhp-domain-catalog
+    const deep = await loadVhpDeepSummaryForGraph(db, propertyId);
+    assert.ok(deep?.domainCatalog, "loadVhpDeepSummaryForGraph wajib membaca domain_catalog dari baris finance di DB");
+    assert.equal(deep.domainCatalog.arrangementsTotal, 153);
+    assert.equal(deep.domainCatalog.rateCodesSample[0]?.code, "CORP1");
+
+    const graph = assembleGraph({
+      now: new Date("2026-12-25T02:05:00Z"),
+      ownOutlets: [{ outletKey: "resort", competitorName: "Sanghyang Indah Spa Resort", label: "Kamar & Resort" }],
+      competitors: [],
+      promos: [],
+      reviews: [],
+      articles: [],
+      marketSize: {
+        daysPerMonth: 30,
+        tpk: null,
+        marketCapMonthly: null,
+        sanghyang: { actual: null, estimatedShare: null },
+        rows: [],
+      } as unknown as GraphInput["marketSize"],
+      ratesCapturedAt: "2026-12-25",
+      rates: [],
+      vhpDeepSummary: deep,
+    });
+    const dcNode = graph.nodes.find((n) => n.id === "operasional:vhp-domain-catalog");
+    assert.ok(dcNode, "simpul operasional:vhp-domain-catalog wajib terbentuk dari hasil ingest DB nyata");
+    assert.doesNotMatch(`${dcNode.label} ${dcNode.detail.join(" ")}`, /\bRp\b|\bRp\.?\s?\d|—/i);
+  } finally {
+    await db.$executeRaw`DELETE FROM public.properties WHERE id = ${propertyId}::uuid`;
   }
 });

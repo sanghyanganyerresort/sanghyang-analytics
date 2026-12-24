@@ -155,4 +155,44 @@ describe("appRoute: links in the graph data point at pages of the old app", () =
       }).map((p) => p.href),
     ).toEqual(["/marketing?bagian=strategy", "/laporan-resort"]);
   });
+
+  it("maps /pantauan-harian and enforces RBAC for /data-sheets, /engineering, and /pantauan-harian (e.g. fadil vs awi/gm)", () => {
+    expect(appRoute("/pantauan-harian")).toEqual({ href: "/pantauan-harian", label: "Pantauan Harian" });
+    expect(isAppRouteAllowed("/data-sheets", { canAccessDataSheets: false })).toBe(false);
+    expect(isAppRouteAllowed("/engineering", { canAccessDataSheets: false })).toBe(false);
+    expect(isAppRouteAllowed("/pantauan-harian", { canViewDailyMonitor: false })).toBe(false);
+    expect(isAppRouteAllowed("/data-sheets", { canAccessDataSheets: true })).toBe(true);
+    expect(isAppRouteAllowed("/pantauan-harian", { canViewDailyMonitor: true })).toBe(true);
+
+    const opsNode = {
+      href: "/data-sheets",
+      modules: ["operasional", "data-sheets", "pantauan-harian", "dashboard"] as (
+        | "operasional"
+        | "data-sheets"
+        | "pantauan-harian"
+        | "dashboard"
+      )[],
+    };
+    // fadil (marketing): tanpa /data-sheets dan tanpa /pantauan-harian
+    expect(
+      nodeDestinations(opsNode, {
+        canAccessRestrictedMarketing: true,
+        canAccessSettings: false,
+        canViewDashboard: true,
+        canAccessDataSheets: false,
+        canViewDailyMonitor: false,
+      }).map((p) => p.href),
+    ).toEqual(["/", "/laporan-resort"]);
+
+    // awi / gm / farras: menerima /data-sheets dan /pantauan-harian
+    expect(
+      nodeDestinations(opsNode, {
+        canAccessRestrictedMarketing: true,
+        canAccessSettings: false,
+        canViewDashboard: true,
+        canAccessDataSheets: true,
+        canViewDailyMonitor: true,
+      }).map((p) => p.href),
+    ).toEqual(["/data-sheets", "/", "/pantauan-harian", "/laporan-resort"]);
+  });
 });

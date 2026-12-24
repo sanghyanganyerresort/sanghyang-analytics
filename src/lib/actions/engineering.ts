@@ -5,7 +5,8 @@ import { revalidatePath } from "next/cache";
 import { canAccessSettings, canManageDeptMaterialRequest, canRequestWorkOrder, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
-import { INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { CACHE_TAGS, INVALIDATION_GROUPS } from "@/lib/cache/tags";
+import { clearKnowledgeGraphGroundingMemo } from "@/lib/knowledge-graph/ai-grounding";
 import {
   BAPP_MAX_LINES,
   BAPP_SCOPE_MAX_LEN,
@@ -123,7 +124,10 @@ async function requireMutableUser(): Promise<
 
 function refresh(jobId?: string) {
   // The WO/RAB list is rendered inside Daily Inventory's Engineering tab.
+  invalidateTags([CACHE_TAGS.knowledgeGraph]);
+  clearKnowledgeGraphGroundingMemo();
   revalidatePath("/data-sheets");
+  revalidatePath("/knowledge-graph");
   // The requester follows status and Tgl Terima on Riwayat WO.
   revalidatePath(MY_WORK_ORDERS_HREF);
   revalidatePath(MY_MATERIAL_REQUESTS_HREF);
@@ -499,9 +503,12 @@ export async function createDeptMaterialRequest(payload: {
   }
   if (error) return fail(error.message);
   const res = data as { id: string; number: string };
+  invalidateTags([CACHE_TAGS.knowledgeGraph]);
+  clearKnowledgeGraphGroundingMemo();
   revalidatePath(MY_MATERIAL_REQUESTS_HREF);
   revalidatePath("/data-sheets");
   revalidatePath("/pantauan-harian");
+  revalidatePath("/knowledge-graph");
   return { ok: true, id: res.id, number: res.number, message: `MR ${res.number} berhasil dibuat.` };
 }
 
@@ -541,9 +548,12 @@ export async function approveDeptMr(mrId: string): Promise<EngActionResult> {
   }
   if (error) return fail(error.message);
   const res = data as { id?: string; number?: string } | null;
+  invalidateTags([CACHE_TAGS.knowledgeGraph]);
+  clearKnowledgeGraphGroundingMemo();
   revalidatePath(MY_MATERIAL_REQUESTS_HREF);
   revalidatePath("/pantauan-harian");
   revalidatePath("/data-sheets");
+  revalidatePath("/knowledge-graph");
   return {
     ok: true,
     id: res?.id ?? mrId,
@@ -565,9 +575,12 @@ export async function markDeptMrArrived(mrId: string): Promise<EngActionResult> 
   }
   if (error) return fail(error.message);
   const res = data as { id?: string; number?: string } | null;
+  invalidateTags([CACHE_TAGS.knowledgeGraph]);
+  clearKnowledgeGraphGroundingMemo();
   revalidatePath(MY_MATERIAL_REQUESTS_HREF);
   revalidatePath("/pantauan-harian");
   revalidatePath("/data-sheets");
+  revalidatePath("/knowledge-graph");
   return {
     ok: true,
     id: res?.id ?? mrId,

@@ -26,13 +26,21 @@ MAX_RESPONSE_BYTES = 6_000_000
 NAT64_WELL_KNOWN_NET = ipaddress.ip_network("64:ff9b::/96")
 
 
+def _host_matches(hostname: str | None, domains: tuple[str, ...]) -> bool:
+    host = (hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    return any(host == dom or host.endswith(f".{dom}") for dom in domains)
+
+
 def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address):
+        if ip.scope_id is not None:
+            return False
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
-        elif ip in NAT64_WELL_KNOWN_NET:
-            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-            return _is_public_ip(embedded)
+        elif ip.sixtofour is not None or ip.teredo is not None or ip in NAT64_WELL_KNOWN_NET:
+            return False
     if (
         ip.is_private
         or ip.is_loopback
@@ -68,7 +76,7 @@ def public_target(url: str) -> tuple[str, str, str]:
     except OSError as exc:
         addresses = set()
         try:
-            with httpx.Client(timeout=3) as dns_client:
+            with httpx.Client(timeout=3, trust_env=False) as dns_client:
                 res = dns_client.get(
                     f"https://1.1.1.1/dns-query?name={hostname}&type=A",
                     headers={"accept": "application/dns-json"},
@@ -222,7 +230,7 @@ async def collect_source(settings: Settings, source: Source, run_dir: Path) -> S
                 return captured
 
         # 1b. Akun media sosial resmi (Instagram / TikTok): ambil profil publik via pinned_fetch langsung
-        if any(dom in parsed_target.netloc.lower() for dom in ("instagram.com", "tiktok.com")):
+        if _host_matches(parsed_target.hostname, ("instagram.com", "tiktok.com")):
             async with httpx.AsyncClient(timeout=25, trust_env=False, verify=True) as client:
                 res = await pinned_fetch(
                     client,
@@ -255,7 +263,7 @@ async def collect_source(settings: Settings, source: Source, run_dir: Path) -> S
                     return captured
 
         # 2. Google Travel pre-flight: deteksi pengalihan unsupported sebelum timeout browser
-        if "google.com" in parsed_target.netloc.lower() and "/travel/" in parsed_target.path.lower():
+        if _host_matches(parsed_target.hostname, ("google.com",)) and "/travel/" in parsed_target.path.lower():
             async with httpx.AsyncClient(timeout=10, trust_env=False, verify=True) as client:
                 pre_check = await pinned_fetch(client, captured.url, {"User-Agent": settings.user_agent})
                 if pre_check.is_redirect and "unsupported" in (pre_check.headers.get("location") or ""):

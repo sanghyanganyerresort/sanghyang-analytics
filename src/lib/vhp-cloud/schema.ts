@@ -268,7 +268,78 @@ export const occupancyStreamSchema = z.object({
   guest_demographics: guestDemographicsStreamSchema.optional(),
 });
 
-/** Stream ekspansi keuangan GL/AR: mewajibkan pii_masked = true sesuai UU PDP. */
+/** Katalog domain operasional menyeluruh VHP Cloud (bebas PII & bebas nominal rupiah, UU PDP). */
+export const vhpDomainCatalogSchema = z
+  .object({
+    pii_masked: z.literal(true, {
+      error: "Katalog domain VHP wajib bebas PII (pii_masked=true) sesuai UU PDP.",
+    }),
+    hotel_departments: z
+      .array(z.object({ dept_no: z.number().int(), name: z.string().min(1).max(80) }).strict())
+      .max(60)
+      .default([]),
+    market_segments: z
+      .array(z.object({ code: z.number().int(), group: z.number().int(), name: z.string().min(1).max(80) }).strict())
+      .max(80)
+      .default([]),
+    segment_groups: z
+      .array(z.object({ code: z.number().int(), name: z.string().min(1).max(80) }).strict())
+      .max(40)
+      .default([]),
+    booking_sources: z
+      .array(z.object({ code: z.number().int(), name: z.string().min(1).max(80) }).strict())
+      .max(60)
+      .default([]),
+    rate_codes: z
+      .array(
+        z
+          .object({
+            code: z.string().min(1).max(40),
+            description: z.string().min(1).max(100),
+            segment_hint: z.string().max(80).nullable().optional().default(null),
+          })
+          .strict(),
+      )
+      .max(80)
+      .default([]),
+    arrangements_total: z.number().int().nonnegative().default(0),
+    arrangements_by_category: z.record(z.string().min(1).max(60), z.number().int().nonnegative()).default({}),
+    arrangements_samples: z
+      .array(
+        z
+          .object({
+            code: z.string().max(40),
+            description: z.string().min(1).max(100),
+            category: z.string().min(1).max(60),
+          })
+          .strict(),
+      )
+      .max(50)
+      .default([]),
+    fo_billing_articles_total: z.number().int().nonnegative().default(0),
+    fo_billing_articles: z
+      .array(z.object({ art_no: z.number().int(), name: z.string().min(1).max(80), art_type: z.number().int() }).strict())
+      .max(80)
+      .default([]),
+    payment_methods: z.array(z.string().min(1).max(60)).max(30).default([]),
+    fo_divisions: z.array(z.string().min(1).max(60)).max(40).default([]),
+    gl_main_groups_total: z.number().int().nonnegative().default(0),
+    gl_main_groups_samples: z.array(z.string().min(1).max(80)).max(40).default([]),
+    night_audit_reports_total: z.number().int().nonnegative().default(0),
+    night_audit_reports: z
+      .array(z.object({ rf: z.number().int(), title: z.string().min(1).max(100) }).strict())
+      .max(50)
+      .default([]),
+    currencies: z
+      .array(z.object({ code: z.string().min(1).max(16), name: z.string().min(1).max(60) }).strict())
+      .max(20)
+      .default([]),
+  })
+  .strict();
+
+export type VhpDomainCatalog = z.infer<typeof vhpDomainCatalogSchema>;
+
+/** Stream ekspansi keuangan GL/AR & katalog domain VHP: mewajibkan pii_masked = true sesuai UU PDP. */
 export const financeStreamSchema = z.object({
   pii_masked: z.literal(true, {
     error: "Stream finance wajib menyamarkan PII (pii_masked=true) sesuai UU PDP.",
@@ -284,6 +355,7 @@ export const financeStreamSchema = z.object({
     ar_group_balance_lines: z.number().int().nonnegative().optional(),
     ar_transferred_journal_lines: z.number().int().nonnegative().optional(),
   }),
+  domain_catalog: vhpDomainCatalogSchema.optional(),
 });
 
 const isoMonthSchema = z.string().regex(/^\d{4}-\d{2}$/, "Format bulan wajib YYYY-MM.");

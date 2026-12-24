@@ -13,10 +13,16 @@ import {
   APP_MODULE_META,
   type AdsAndBookingsSummary,
   type AppModuleKey,
+  type EngineeringGraphSummary,
+  type ForecastGraphSummary,
   type GraphLinkFactor,
   type KnowledgeGraph,
+  type NodeKind,
   type OutletPromoImpactSignal,
+  type TikTokStudioGraphSummary,
   type VhpCloudLiveSummary,
+  type VhpDeepOperationalSummary,
+  type VhpGuestDemographicsGraphSummary,
   type VhpPnlNonRupiahSummary,
 } from "./types";
 import { OWN_TEAM_SOURCE } from "../market/own-promos";
@@ -129,6 +135,13 @@ export interface WeightedSynthesisSummary {
     label: string;
     weight: number;
   }[];
+  /** Jembatan langsung paling kuat antara data operasional internal VHP dan data pasar eksternal. */
+  internalExternalBridges?: {
+    from: string;
+    to: string;
+    label: string;
+    weight: number;
+  }[];
   breakfastSummary: string[];
 }
 
@@ -141,8 +154,14 @@ export interface OutletKnowledgeContext {
   citations: CitationItem[];
   macro: MacroIndicators;
   vhpCloudSync?: VhpCloudLiveSummary | null;
+  vhpDeepSummary?: VhpDeepOperationalSummary | null;
   pnlSummary?: VhpPnlNonRupiahSummary | null;
   adsAndBookings?: AdsAndBookingsSummary | null;
+  guestDemographics?: VhpGuestDemographicsGraphSummary | null;
+  tiktokStudio?: TikTokStudioGraphSummary | null;
+  engineeringSummary?: EngineeringGraphSummary | null;
+  forecastSummary?: ForecastGraphSummary | null;
+  internalExternalBridgeCount?: number;
   newsSignals?: {
     title: string;
     kind: string | null;
@@ -163,6 +182,20 @@ export interface OutletKnowledgeContext {
 }
 
 const OWN_OUTLET_KEYS = ["resort", "sunset-grill", "dragon-beach-club", "dbistro", "dspa", "dbar"] as const;
+const EXTERNAL_BRIDGE_KINDS: ReadonlySet<NodeKind> = new Set([
+  "pesaing",
+  "acuan",
+  "promo",
+  "event",
+  "tema",
+  "berita",
+  "statistik",
+  "fasilitas",
+  "visual",
+  "menu",
+  "sosmed",
+  "kawasan",
+]);
 
 function extractProfileForOutlet(graph: KnowledgeGraph, key: string): SanghyangOutletProfile | null {
   const nodeId = `outlet:${key}`;
@@ -400,8 +433,38 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
 
   const strongestSignals = relevantLinks
     .filter((l) => typeof l.weight === "number")
-    .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0))
+    .sort(
+      (a, b) =>
+        (b.weight ?? 0) - (a.weight ?? 0) ||
+        a.source.localeCompare(b.source, "id") ||
+        a.target.localeCompare(b.target, "id") ||
+        a.label.localeCompare(b.label, "id"),
+    )
     .slice(0, 8)
+    .map((l) => ({
+      from: nodeById.get(l.source)?.label ?? l.source,
+      to: nodeById.get(l.target)?.label ?? l.target,
+      label: l.label,
+      weight: l.weight ?? 0,
+    }));
+
+  const internalExternalBridges = relevantLinks
+    .filter((l) => {
+      const sk = nodeById.get(l.source)?.kind;
+      const tk = nodeById.get(l.target)?.kind;
+      return (
+        (sk === "operasional" && tk !== undefined && EXTERNAL_BRIDGE_KINDS.has(tk)) ||
+        (tk === "operasional" && sk !== undefined && EXTERNAL_BRIDGE_KINDS.has(sk))
+      );
+    })
+    .sort(
+      (a, b) =>
+        (b.weight ?? 0) - (a.weight ?? 0) ||
+        a.source.localeCompare(b.source, "id") ||
+        a.target.localeCompare(b.target, "id") ||
+        a.label.localeCompare(b.label, "id"),
+    )
+    .slice(0, 10)
     .map((l) => ({
       from: nodeById.get(l.source)?.label ?? l.source,
       to: nodeById.get(l.target)?.label ?? l.target,
@@ -419,6 +482,7 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
     topWeightedCompetitors,
     moduleCoverage,
     strongestSignals,
+    ...(internalExternalBridges.length ? { internalExternalBridges } : {}),
     breakfastSummary,
   };
 
@@ -485,8 +549,75 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
           },
         }
       : {}),
+    ...(graph.vhpDeepSummary
+      ? {
+          vhpDeepSummary: {
+            masterItems: graph.vhpDeepSummary.masterCatalog?.totalItems ?? null,
+            storesCount: graph.vhpDeepSummary.masterCatalog?.storesCount ?? null,
+            totalRecipes: graph.vhpDeepSummary.posRecipes?.totalRecipes ?? null,
+            recipeCoveragePct: graph.vhpDeepSummary.posRecipes?.recipeCoveragePct ?? null,
+            costedCoveragePct: graph.vhpDeepSummary.posAudit?.costedCoveragePct ?? null,
+            inventoryAlerts: graph.vhpDeepSummary.inventoryAudit?.totalAlerts ?? null,
+            dailyInventoryStores: graph.vhpDeepSummary.dailyInventory?.totalStores ?? null,
+            dailyInventoryNegative: graph.vhpDeepSummary.dailyInventory?.totalNegativeItems ?? null,
+            oooRooms: graph.vhpDeepSummary.outOfOrder?.totalRooms ?? null,
+            futureRoomNights: graph.vhpDeepSummary.forwardReservationPlan?.totalFutureRoomNights ?? null,
+            next30RoomNights: graph.vhpDeepSummary.forwardReservationPlan?.next30DaysRoomNights ?? null,
+            arrangementsTotal: graph.vhpDeepSummary.domainCatalog?.arrangementsTotal ?? null,
+            rateCodesCount: graph.vhpDeepSummary.domainCatalog?.rateCodesCount ?? null,
+            marketSegmentsCount: graph.vhpDeepSummary.domainCatalog?.marketSegmentsCount ?? null,
+          },
+        }
+      : {}),
     ...(graph.pnlSummary ? { pnlSummary: graph.pnlSummary } : {}),
     ...(graph.adsAndBookings ? { adsAndBookings: graph.adsAndBookings } : {}),
+    ...(graph.guestDemographics
+      ? {
+          guestDemographics: {
+            coveredFrom: graph.guestDemographics.coveredFrom,
+            coveredTo: graph.guestDemographics.coveredTo,
+            totalGuests: graph.guestDemographics.totalGuests,
+            totalRoomStays: graph.guestDemographics.totalRoomStays,
+            domesticPct: graph.guestDemographics.domesticPct,
+            topCities: graph.guestDemographics.topCities.slice(0, 5),
+          },
+        }
+      : {}),
+    ...(graph.tiktokStudio
+      ? {
+          tiktokStudio: {
+            accountsCount: graph.tiktokStudio.accountsCount,
+            accounts: graph.tiktokStudio.accounts.map((a) => ({
+              handle: a.handle,
+              followers: a.followers,
+              videoViews: a.videoViews,
+            })),
+          },
+        }
+      : {}),
+    ...(graph.engineeringSummary
+      ? {
+          engineeringSummary: {
+            totalJobs: graph.engineeringSummary.totalJobs,
+            openJobs: graph.engineeringSummary.openJobs,
+            overdueJobs: graph.engineeringSummary.overdueJobs,
+            pendingMaterialRequests: graph.engineeringSummary.pendingMaterialRequests,
+          },
+        }
+      : {}),
+    ...(graph.forecastSummary
+      ? {
+          forecastSummary: {
+            dataUntil: graph.forecastSummary.dataUntil,
+            forecastFrom: graph.forecastSummary.forecastFrom,
+            forecastTo: graph.forecastSummary.forecastTo,
+            winnerModel: graph.forecastSummary.winnerModel,
+            overallWapePct: graph.forecastSummary.overallWapePct,
+            totalDirectionPct: graph.forecastSummary.totalDirectionPct,
+          },
+        }
+      : {}),
+    internalExternalBridgeCount: graph.internalExternalBridgeCount ?? 0,
     newsCount: newsSignals.length,
     moduleCoverage,
     citationsCount: citations.length,
@@ -506,8 +637,14 @@ export function buildOutletKnowledgeContext(graph: KnowledgeGraph, outletKey: st
     citations,
     macro,
     vhpCloudSync: graph.vhpCloudSync ?? null,
+    vhpDeepSummary: graph.vhpDeepSummary ?? null,
     pnlSummary: graph.pnlSummary ?? null,
     adsAndBookings: graph.adsAndBookings ?? null,
+    guestDemographics: graph.guestDemographics ?? null,
+    tiktokStudio: graph.tiktokStudio ?? null,
+    engineeringSummary: graph.engineeringSummary ?? null,
+    forecastSummary: graph.forecastSummary ?? null,
+    internalExternalBridgeCount: graph.internalExternalBridgeCount ?? 0,
     newsSignals,
     weightedSynthesis,
     digestHash,
