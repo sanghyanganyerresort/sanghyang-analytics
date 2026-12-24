@@ -184,9 +184,10 @@ describe("GmDailyMonitorView (/pantauan-harian)", () => {
     expect(html).toMatch(/Ke Pak Trian \(VHP\)<\/span><span[^>]*>4<\/span>/);
   });
 
-  it("memberikan akses seragam bagi semua akun pemantau Pantauan Harian (gm, demon, farras, trian, awi, hera, kukuh)", () => {
-    for (const user of ["gm", "demon", "farras", "trian", "awi", "hera", "kukuh"]) {
+  it("memberikan akses seragam bagi semua akun pemantau Pantauan Harian (gm, demon, farras, trian, awi, hera) dan menolak akun yang dihapus", () => {
+    for (const user of ["gm", "demon", "farras", "trian", "awi", "hera"]) {
       expect(canViewDailyMonitor(user), user).toBe(true);
     }
+    expect(canViewDailyMonitor("kukuh")).toBe(false);
   });
 });

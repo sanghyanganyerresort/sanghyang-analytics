@@ -94,11 +94,6 @@ export interface StaffAccess {
   /** Hanya Dashboard (`/`) dan ubah password sendiri di Pengaturan (Direksi, migrasi 0120). */
   dashboardOnly?: boolean;
   /**
-   * Tampilkan panel Dashboard P&L eksekutif (4 tab: Ringkasan, Revenue, Profit, Cost + ekspor PDF VHP)
-   * seperti Direksi tanpa membatasi modul operasional lainnya (mis. akun Auditor `kukuh`).
-   */
-  executivePnl?: boolean;
-  /**
    * Sembunyikan sementara bagian Dashboard (`/` berisi 4 tab: Ringkasan, Revenue, Profit, Cost) dan ekspor PDF VHP.
    * Permintaan pemilik 14 Des 2026 khusus akun `gm`; hapus flag ini untuk menampilkannya kembali.
    */
@@ -118,7 +113,6 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["awi", { tier: "all_in" }],
   ["trian", { tier: "all_in" }],
   ["hera", { tier: "all_in" }],
-  ["kukuh", { tier: "all_in", executivePnl: true }],
   ["fadil", { tier: "marketing" }],
   ["farhan", { tier: "engineering", stores: ["eng"] }],
   ["devita", { tier: "engineering", stores: ["hk", "laundry", "eng"] }],
@@ -231,7 +225,7 @@ export function canViewRequesterWorkOrder(
 
 /**
  * True untuk akun manajemen/pemantau yang melihat SELURUH WO lintas departemen di Riwayat WO
- * (Pak Trian, Kukuh/Auditor, GM, serta developer admin demon & farras).
+ * (keputusan pemilik 14 Des 2026: Pak Trian, GM, serta developer admin demon & farras).
  */
 export function canViewAllWorkOrders(
   identifier: string | null | undefined,
@@ -241,15 +235,15 @@ export function canViewAllWorkOrders(
   if (!caps.username || caps.dashboardOnly) return false;
   if (caps.accessTier === "developer") return true;
   if (caps.isReadOnly) return true;
-  return caps.username === "trian" || caps.username === "kukuh";
+  return caps.username === "trian";
 }
 
 /**
  * Daftar akun manajemen/pemantau yang berhak melihat SELURUH Material Request (MR) lintas departemen
- * (trian, awi, gm, hera, kukuh, serta developer admin demon & farras).
- * Harus selaras dengan `public._can_read_all_mr()` di migrasi terbaru (`0134_add_kukuh_auditor_access.sql`).
+ * (trian, awi, gm, hera, serta developer admin demon & farras).
+ * Harus selaras dengan `public._can_read_all_mr()` di migrasi terbaru (`0136_remove_kukuh_auditor_access.sql`).
  */
-export const ALL_MR_VIEWER_USERNAMES: readonly string[] = ["trian", "awi", "gm", "hera", "kukuh", "demon", "farras"] as const;
+export const ALL_MR_VIEWER_USERNAMES: readonly string[] = ["trian", "awi", "gm", "hera", "demon", "farras"] as const;
 const ALL_MR_VIEWER_SET: ReadonlySet<string> = new Set(ALL_MR_VIEWER_USERNAMES);
 
 /** True bila akun boleh melihat seluruh MR lintas departemen di Riwayat MR (selain tim Engineering dengan can_view DB). */
@@ -489,7 +483,6 @@ export function getUserCapabilities(
   // Sembunyikan sementara Dashboard hanya bila akun masih punya halaman tujuan `/data-sheets` (anti redirect-loop).
   const hideDashboard = !dashboardOnly && access?.hideDashboard === true && allowedDataSheetTabs.length > 0;
   const canViewDashboard = !dataSheetsOnly && !hideDashboard;
-  const isExecutivePnlDashboard = dashboardOnly || (canViewDashboard && access?.executivePnl === true);
   // Pantauan Harian GM terbuka untuk akun baca-saja non-Direksi (GM) serta admin/all-in agar bisa ikut mengecek.
   const canViewDailyMonitor =
     !dashboardOnly &&
@@ -505,7 +498,7 @@ export function getUserCapabilities(
   return {
     username,
     isReadOnly: readOnly,
-    isExecutivePnlDashboard,
+    isExecutivePnlDashboard: dashboardOnly,
     dashboardOnly,
     canMutate: !readOnly,
     canAccessSettings: settingsTier && !dataSheetsOnly && !readOnly,

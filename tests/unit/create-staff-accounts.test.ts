@@ -12,6 +12,7 @@ import { STAFF_ACCESS } from "../../src/lib/auth/capabilities";
 import { isReservedUsername, usernameToEmail } from "../../src/lib/auth/username";
 
 test("scripts/ops/create-staff-accounts.mjs membuat akun untuk setiap username di STAFF_ACCESS kecuali alias login direksi", () => {
+  assert.equal(STAFF_USERNAMES.includes("kukuh"), false, "kukuh tidak boleh ada lagi di STAFF_USERNAMES");
   assert.deepEqual(
     [...STAFF_USERNAMES].sort(),
     [...STAFF_ACCESS.keys()].filter((u) => u !== "direksi").sort(),

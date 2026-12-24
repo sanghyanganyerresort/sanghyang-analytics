@@ -172,18 +172,29 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     expect(body).toContain("v_me = 'fadil'");
   });
 
-  it("memberi akun Auditor kukuh hak lihat semua WO di eng_user_access tanpa hak Engineering dan menyamakan daftar DEPARTMENTS dengan SQL (0134)", () => {
-    const sql0134 = readFileSync(join(MIGRATION_DIR, "0134_add_kukuh_auditor_access.sql"), "utf8");
-    expect(sql0134).toMatch(/select p\.id, 'kukuh', true, false, true, now\(\), 'migration:0134'/);
-    expect(sql0134).not.toMatch(/can_engineer\s*=\s*true/i);
+  it("menghapus akun kukuh dan departemen AUDITOR secara selaras antara aplikasi dan SQL (0136)", () => {
+    const sql0136 = readFileSync(join(MIGRATION_DIR, "0136_remove_kukuh_auditor_access.sql"), "utf8");
+    expect(STAFF_ACCESS.has("kukuh")).toBe(false);
+    expect(ALL_MR_VIEWER_USERNAMES).not.toContain("kukuh");
+
+    expect(sql0136).toMatch(/delete from public\.eng_user_access\s+where lower\(trim\(username\)\) = 'kukuh';/i);
+    expect(sql0136).toMatch(/delete from public\.user_password_escrow\s+where lower\(trim\(username\)\) = 'kukuh';/i);
+    expect(sql0136).toMatch(/delete from auth\.users\s+where lower\(trim\(email\)\) = 'kukuh@sanghyang-analytics\.local';/i);
+    expect(sql0136).toMatch(/update public\.eng_jobs[\s\S]*where department = 'AUDITOR';/i);
+    expect(sql0136).toMatch(/update public\.eng_material_requests[\s\S]*where department = 'AUDITOR';/i);
 
     const appDepts = sorted(DEPARTMENTS.map((d) => d.id));
-    expect(appDepts).toContain("AUDITOR");
+    expect(appDepts).not.toContain("AUDITOR");
     for (const fn of ["eng_create_job", "eng_create_dept_mr"]) {
       const body = functionBody(fn);
       const arr = body.match(/v_valid_depts constant text\[\] := array\[([^\]]+)\]/);
       expect(arr, fn).not.toBeNull();
       expect(sorted(quotedList(arr![1])), fn).toEqual(appDepts);
+    }
+    for (const constraint of ["eng_jobs_department_check", "eng_mr_department_check"]) {
+      const m = sql0136.match(new RegExp(`add constraint ${constraint}[\\s\\S]*?department in \\(([^)]+)\\)`, "i"));
+      expect(m, constraint).not.toBeNull();
+      expect(sorted(quotedList(m![1])), constraint).toEqual(appDepts);
     }
   });
 

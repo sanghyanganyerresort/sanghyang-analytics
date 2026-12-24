@@ -213,7 +213,14 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
   if (!parsedDate.ok) return fail("INVALID_DATE");
   const jobDate = parsedDate.value ?? today;
   if (jobDate > today) return fail("FUTURE_DATE_NOT_ALLOWED");
-  const dept = typeof payload.department === "string" ? payload.department.trim().toUpperCase() : "";
+  const rawDept = payload.department;
+  if (rawDept !== undefined && rawDept !== null && typeof rawDept !== "string") {
+    return fail("DEPARTMENT_REQUIRED");
+  }
+  const dept = typeof rawDept === "string" ? rawDept.trim().toUpperCase() : "";
+  if (kind === "wo" ? !VALID_DEPARTMENT_SET.has(dept) : Boolean(dept) && !VALID_DEPARTMENT_SET.has(dept)) {
+    return fail("DEPARTMENT_REQUIRED");
+  }
   const deptOtherRaw = typeof payload.departmentOther === "string" ? payload.departmentOther.trim() : "";
   if (dept === "OTHER") {
     if (!deptOtherRaw) return fail("DEPARTMENT_OTHER_REQUIRED");
@@ -250,6 +257,7 @@ export async function createEngJob(kind: JobKind, payload: Record<string, unknow
   }
   const normalizedPayload = {
     ...requestPayload,
+    ...(dept || "department" in requestPayload ? { department: dept } : {}),
     departmentOther: normalizedDepartmentOther,
     jobDate,
     ...(normalizedDueDate !== undefined ? { dueDate: normalizedDueDate } : {}),

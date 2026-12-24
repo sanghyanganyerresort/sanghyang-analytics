@@ -504,7 +504,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    for (const username of ["owner", "direksi", "kukuh"]) {
+    for (const username of ["owner", "direksi"]) {
       authState.user = {
         id: `u-${username}`,
         role: "staff",
@@ -571,7 +571,7 @@ describe("DashboardPage and DashboardFilterBar date synchronization", () => {
       previous: null,
     };
 
-    for (const username of ["owner", "direksi", "kukuh"]) {
+    for (const username of ["owner", "direksi"]) {
       authState.user = {
         id: `u-${username}`,
         role: "staff",

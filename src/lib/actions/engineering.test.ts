@@ -119,6 +119,7 @@ vi.mock("@/lib/supabase/server", () => ({
 import {
   approveEngMr,
   consumeEngStock,
+  createDeptMaterialRequest,
   createEngBapp,
   createEngJob,
   createEngMr,
@@ -798,5 +799,74 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     const failed = await createEngBapp(makeForm());
     expect(failed.ok).toBe(false);
     expect(state.driveDeleted).toEqual([["1DriveBeforeFile12345", "1DriveAfterFile67890", "1DriveBappFolder12345"]]);
+  });
+
+  it("menolak departemen AUDITOR yang sudah dihapus pada WO, RAB, dan MR mandiri sebelum memanggil RPC", async () => {
+    const woAuditor = await createEngJob("wo", {
+      jobDate: "2026-12-24",
+      department: "AUDITOR",
+      location: "Ruang Uji",
+      title: "WO Auditor harus ditolak",
+      classification: "normal",
+    });
+    expect(woAuditor.ok).toBe(false);
+    if (!woAuditor.ok) expect(woAuditor.error).toMatch(/Pilih departemen/i);
+
+    const rabAuditor = await createEngJob("rab", {
+      jobDate: "2026-12-24",
+      department: "auditor",
+      location: "Ruang Uji",
+      title: "RAB Auditor harus ditolak",
+      lines: [{ section: "A", description: "Cat", volume: 1, unit: "kaleng", unitPrice: 100000 }],
+    });
+    expect(rabAuditor.ok).toBe(false);
+    if (!rabAuditor.ok) expect(rabAuditor.error).toMatch(/Pilih departemen/i);
+
+    const mrAuditor = await createDeptMaterialRequest({
+      department: "AUDITOR",
+      mrDate: "2026-12-24",
+      requestedBy: "devita",
+      location: "Ruang Uji",
+      purpose: "MR Auditor harus ditolak",
+      lines: [{ description: "Kertas A4", quantity: 1, unit: "Rim" }],
+    });
+    expect(mrAuditor.ok).toBe(false);
+    if (!mrAuditor.ok) expect(mrAuditor.error).toMatch(/Pilih departemen/i);
+
+    for (const nonStringDept of [["AUDITOR"], 123, { id: "AUDITOR" }, true] as unknown[]) {
+      const rabNonString = await createEngJob("rab", {
+        jobDate: "2026-12-24",
+        department: nonStringDept,
+        location: "Ruang Uji",
+        title: "RAB departemen non-string harus ditolak",
+        lines: [{ section: "A", description: "Cat", volume: 1, unit: "kaleng", unitPrice: 100000 }],
+      });
+      expect(rabNonString.ok, String(nonStringDept)).toBe(false);
+      if (!rabNonString.ok) expect(rabNonString.error).toMatch(/Pilih departemen/i);
+    }
+
+    expect(state.rpcCalls).toHaveLength(0);
+
+    // Departemen string sah dinormalisasi (trim + uppercase) sebelum diteruskan ke RPC eng_create_job
+    const woNormalized = await createEngJob("wo", {
+      jobDate: "2026-12-24",
+      department: "  spa  ",
+      location: "Area SPA",
+      title: "Perbaikan keran",
+      classification: "normal",
+    });
+    expect(woNormalized.ok).toBe(true);
+    expect(state.rpcCalls[0]?.args.p_payload).toMatchObject({ department: "SPA" });
+
+    // RAB dengan departemen kosong/whitespace tetap sah dan dinormalisasi ke string kosong
+    const rabBlankDept = await createEngJob("rab", {
+      jobDate: "2026-12-24",
+      department: "   ",
+      location: "Area Umum",
+      title: "RAB umum",
+      lines: [{ section: "A", description: "Cat", volume: 1, unit: "kaleng", unitPrice: 100000 }],
+    });
+    expect(rabBlankDept.ok).toBe(true);
+    expect(state.rpcCalls[1]?.args.p_payload).toMatchObject({ department: "" });
   });
 });

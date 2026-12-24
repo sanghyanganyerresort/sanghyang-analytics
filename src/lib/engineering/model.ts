@@ -57,7 +57,6 @@ export const DEPARTMENTS = [
   { id: "SPORT", label: "Sport & Rekreasi" },
   { id: "SOUVENIR", label: "Souvenir" },
   { id: "ENGINEERING", label: "Engineering" },
-  { id: "AUDITOR", label: "Auditor" },
   { id: "OTHER", label: "Lainnya" },
 ] as const;
 export type Department = (typeof DEPARTMENTS)[number]["id"];
@@ -83,7 +82,6 @@ const USERNAME_DEFAULT_DEPARTMENT: Readonly<Record<string, Department>> = {
   fela: "SALES",
   farhan: "ENGINEERING",
   devita: "HK",
-  kukuh: "AUDITOR",
 };
 
 /** Mengembalikan departemen bawaan berdasarkan akun login agar staf tidak perlu memilih ulang tiap kali buat WO/MR. */

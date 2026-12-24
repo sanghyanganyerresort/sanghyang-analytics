@@ -164,8 +164,8 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     expect(await railFor("fadil", "staff")).toEqual(["/", "/laporan-resort", "/marketing", "/pengaturan"]);
     expect(await railFor("gita", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
     expect(await railFor("farhan", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
-    // awi, trian, hera, dan kukuh melihat ikon Pantauan Harian di menu kiri tepat di bawah Dashboard, tanpa Pengaturan admin.
-    for (const username of ["awi", "trian", "hera", "kukuh"]) {
+    // awi, trian, dan hera melihat ikon Pantauan Harian di menu kiri tepat di bawah Dashboard, tanpa Pengaturan admin.
+    for (const username of ["awi", "trian", "hera"]) {
       expect(await railFor(username, "admin"), username).toEqual([
         "/",
         "/pantauan-harian",

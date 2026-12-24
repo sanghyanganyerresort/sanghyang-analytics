@@ -343,11 +343,14 @@ describe("format Work Order baru dan keterangan Other (pemilik, 7 Des 2026)", ()
     expect(departmentLabel("OTHER", "   ")).toBe("Lainnya");
     expect(departmentLabel("OTHER", null)).toBe("Lainnya");
     expect(departmentLabel("ROOM", "Accounting")).toBe("Room");
-    expect(departmentLabel("AUDITOR")).toBe("Auditor");
-    expect(DEPARTMENTS.some((d) => d.id === "AUDITOR" && d.label === "Auditor")).toBe(true);
-    expect(defaultDepartmentForUsername("kukuh")).toBe("AUDITOR");
-    expect(defaultDepartmentForUsername("Kukuh")).toBe("AUDITOR");
-    expect(defaultBappManagerTitle(departmentLabel("AUDITOR"))).toBe("Auditor Manager");
+    expect(DEPARTMENTS).toHaveLength(20);
+    expect(DEPARTMENTS.map((d) => String(d.id))).not.toContain("AUDITOR");
+    expect(DEPARTMENTS.some((d) => /auditor/i.test(d.label))).toBe(false);
+    expect(departmentLabel("AUDITOR")).toBe("-");
+    expect(departmentLabel("OTHER", "Auditor")).toBe("Lainnya — Auditor");
+    expect(defaultDepartmentForUsername("kukuh")).toBe("");
+    expect(defaultDepartmentForUsername("Kukuh")).toBe("");
+    expect(defaultBappManagerTitle(departmentLabel("OTHER", "Auditor"))).toBe("Auditor Manager");
   });
 
   it("defaultBappManagerTitle membuang awalan Lainnya/Other — agar jabatan BAPP rapi", () => {

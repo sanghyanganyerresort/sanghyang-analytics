@@ -1592,3 +1592,32 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
 - **Perubahan aplikasi (`src/lib/auth/capabilities.ts`, `src/lib/engineering/model.ts`, `scripts/ops/create-staff-accounts.mjs`)**:
   1. Menambahkan `kukuh` pada `STAFF_ACCESS` dengan `{ tier: "all_in", executivePnl: true }`: akses operasional penuh setara `demon` tanpa Pengaturan admin (halaman `/pengaturan` hanya menampilkan ubah password sendiri), panel Dashboard `/` menggunakan `ExecutivePnlDashboard` + `ExecutiveVhpPdfButton` (`/api/dashboard/export-vhp-pdf`) seperti Direksi tanpa Forecast (`farras` saja), Pantauan Harian aktif, Daily Inventory seluruh 20 gudang + DML dengan hak edit, Marketing penuh, serta lihat seluruh WO dan MR lintas departemen.
   2. Menambahkan opsi `{ id: "AUDITOR", label: "Auditor" }` pada `DEPARTMENTS` dan memetakan `kukuh: "AUDITOR"` di `USERNAME_DEFAULT_DEPARTMENT` sebagai departemen bawaan formulir Buat WO dan Buat MR.
+
+---
+
+## Tambahan 24 Des 2026: Penghapusan Akun `kukuh` dan Departemen `AUDITOR` Sesuai Permintaan Direksi (`0136_remove_kukuh_auditor_access.sql`)
+
+> [!IMPORTANT]
+> **Status 24 Des 2026: Diterapkan atomik & terverifikasi pada PostgreSQL lokal (`127.0.0.1:55432`, termasuk uji kering rollback normalisasi baris `AUDITOR`, FK `weekly_meetings`, `user_password_escrow`, idempotensi 2x, dan keutuhan fungsi `0135`) serta Supabase produksi (`fckrcmjcnfzqmyhdstwm`, ledger `version = '20261224000100'`, `name = '0136_remove_kukuh_auditor_access'`, mengikuti `0135_dept_mr_followup_actions`).**
+
+- **Audit baca-saja pra-migrasi Supabase produksi (`fckrcmjcnfzqmyhdstwm`, 24 Des 2026 via `SET TRANSACTION READ ONLY`)**:
+  - `auth.users`: 1 baris (`id = 86662f5a-e1c5-461a-8df7-ad4b337d548b`, `email = kukuh@sanghyang-analytics.local`, `last_sign_in_at = 2026-12-24T11:05:32.160Z`, `auth.sessions = 0` pada pra-cek eksekusi).
+  - `public.profiles`: 1 baris (`id = 86662f5a-e1c5-461a-8df7-ad4b337d548b`, FK `ON DELETE CASCADE` ke `auth.users`).
+  - `public.user_password_escrow`: 1 baris (`username = 'kukuh'`, FK `ON DELETE CASCADE` ke `auth.users`).
+  - `public.eng_user_access`: 1 baris (`username = 'kukuh'`).
+  - Seluruh tabel transaksi/operasional/audit `public` (`eng_jobs`, `eng_material_requests`, `eng_job_events`, `eng_spk`, `eng_bapp`, `sheet_audit_logs`, `sheet_hk_movements`, `sheet_dml_lines`, `sheet_stock_transfers`, `weekly_meetings`, `pos_manual_menu_out_lines`, `social_promo_events`, `wa_bookings`, dst.): **0 baris** milik `kukuh` maupun berdepartemen `AUDITOR`.
+  - **Penyelarasan nomor migrasi terhadap `origin/main` (`f388f20`)**: commit `f388f20` sudah memakai nomor `0135_dept_mr_followup_actions.sql` (`version = '20261222000200'`, menambah `_can_manage_dept_mr`, `eng_dept_mr_approved`, `eng_dept_mr_arrived`), sehingga migrasi penghapusan `kukuh`/`AUDITOR` dinomori **`0136_remove_kukuh_auditor_access.sql`** (`version = '20261224000100'`) agar berurutan bersih tanpa bentrok dengan `0135`.
+
+- **Eksekusi & verifikasi produksi (zero-downtime & fail-closed, diterapkan sebelum push/deploy)**:
+  1. **Migrasi atomik `supabase/migrations/0136_remove_kukuh_auditor_access.sql` diterapkan ke Supabase produksi (`fckrcmjcnfzqmyhdstwm`)** dalam satu transaksi (`27 statements`) bersama pencatatan ledger `version = '20261224000100'`, `name = '0136_remove_kukuh_auditor_access'`:
+     - Mengembalikan `public._can_edit_data_sheets(text)`, `public._can_access_settings(text)`, dan `public._can_read_all_mr()` tanpa `kukuh`.
+     - Menghapus baris `kukuh` dari `public.eng_user_access` dan `public.user_password_escrow`, menetralkan `public.weekly_meetings.created_by` bila merujuk ke `kukuh`, lalu menghapus akun `kukuh@sanghyang-analytics.local` dari `auth.users` (`ON DELETE CASCADE` ke `public.profiles`, `auth.identities`, `auth.sessions`).
+     - Menormalisasi baris historis `department = 'AUDITOR'` (bila ada) di `public.eng_jobs` (OCC `version = version + 1`, `updated_at = now()`) dan `public.eng_material_requests` menjadi `OTHER` (`department_other = 'Auditor'`), mengembalikan `eng_jobs_department_check`, `eng_mr_department_check`, `eng_create_job`, dan `eng_create_dept_mr` ke 20 departemen resmi (tanpa `'AUDITOR'`), lalu memicu `NOTIFY pgrst, 'reload schema';`.
+  2. **Bukti verifikasi pasca-migrasi produksi**:
+     - Sisa baris: `auth.users = 0`, `auth.sessions = 0`, `public.profiles = 0`, `public.user_password_escrow = 0`, `public.eng_user_access = 0`, `public.eng_jobs (AUDITOR) = 0`, `public.eng_material_requests (AUDITOR) = 0`.
+     - Katalog schema `public`: `0` fungsi `pg_proc`, `0` constraint `pg_constraint`, dan `0` policy `pg_policies` yang masih memuat `kukuh` atau `AUDITOR`.
+     - Paritas MD5 8/8 fungsi (`_can_access_settings`, `_can_edit_data_sheets`, `_can_manage_dept_mr`, `_can_read_all_mr`, `eng_create_dept_mr`, `eng_create_job`, `eng_dept_mr_approved`, `eng_dept_mr_arrived`) identik 100% antara PostgreSQL lokal dan Supabase produksi; ketiga fungsi `0135_dept_mr_followup_actions` tetap utuh dengan MD5 persis sama.
+     - Audit akun Auth (`scripts/ops/create-staff-accounts.mjs --dry-run`): `0 akun belum ada, 28 sudah ada` tanpa `kukuh`.
+  3. **Commit & push ke `main` (memicu deploy Vercel `analytics.sanghyang.com`)**:
+     - Menghapus `kukuh` dan opsi `executivePnl` dari `src/lib/auth/capabilities.ts`, menghapus `AUDITOR` dan `kukuh` dari `src/lib/engineering/model.ts`, menambahkan validasi fail-fast `VALID_DEPARTMENT_SET` serta normalisasi `department` pada `createEngJob` (`src/lib/actions/engineering.ts`), menghapus `kukuh` dari `scripts/ops/create-staff-accounts.mjs`, serta mempertahankan penuh fitur tombol lanjutan MR mandiri dari `f388f20` (`0135`).
+     - Pasca deploy Vercel `READY`: login `kukuh@sanghyang-analytics.local` ditolak Supabase Auth; `/pengaturan` (`pengaturan-managed-users`) tidak memuat `kukuh`; dan formulir Buat WO (`/engineering/baru`), Buat RAB (`/engineering/baru?jenis=rab`), Buat MR (`/engineering/mr/baru`), serta dropdown saringan Riwayat WO/MR hanya menampilkan 20 departemen resmi tanpa `Auditor`.
