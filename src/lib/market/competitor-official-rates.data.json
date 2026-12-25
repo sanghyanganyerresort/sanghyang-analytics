@@ -1,9 +1,9 @@
 {
   "$comment": "Tarif kamar booking engine resmi kompetitor pada tanggal lapisan OTA. Ditulis lib/market/competitor-official-rates-refresh.ts; jangan disunting tangan.",
-  "observedAt": "2026-12-24T17:59:13.371Z",
+  "observedAt": "2026-12-25T16:15:50.407Z",
   "checkInWeekday": "2026-12-29",
   "checkInWeekend": "2026-12-26",
-  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-25 00:57 WIB)",
+  "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-25 23:12 WIB)",
   "hotels": [
     {
       "hotelId": "nemuru_palazo",
@@ -62,7 +62,7 @@
             "ratePlan": "ROOM BREAKFAST",
             "ratePlanId": "17847",
             "mealPlanCode": null,
-            "roomsLeft": 2,
+            "roomsLeft": 1,
             "unavailableReason": null,
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
@@ -85,13 +85,13 @@
           "weekend": {
             "checkIn": "2026-12-26",
             "checkOut": "2026-12-27",
-            "price": 1400000,
-            "breakfastIncluded": true,
-            "ratePlan": "ROOM BREAKFAST",
-            "ratePlanId": "17847",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
             "mealPlanCode": null,
-            "roomsLeft": 1,
-            "unavailableReason": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar tidak tampil di engine untuk check-in 2026-12-26",
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
         },
@@ -113,13 +113,13 @@
           "weekend": {
             "checkIn": "2026-12-26",
             "checkOut": "2026-12-27",
-            "price": 1700000,
-            "breakfastIncluded": true,
-            "ratePlan": "ROOM BREAKFAST",
-            "ratePlanId": "17847",
+            "price": null,
+            "breakfastIncluded": null,
+            "ratePlan": null,
+            "ratePlanId": null,
             "mealPlanCode": null,
-            "roomsLeft": 2,
-            "unavailableReason": null,
+            "roomsLeft": null,
+            "unavailableReason": "Kamar tidak tampil di engine untuk check-in 2026-12-26",
             "sourceUrl": "https://be.dip.id/booking/cekrooms?keyid=d77bcce9f48e18cbeb0f00493ec91f22"
           }
         }
@@ -324,7 +324,7 @@
             "ratePlan": "YEAR END SPECIAL 2026",
             "ratePlanId": "UXC503",
             "mealPlanCode": null,
-            "roomsLeft": 5,
+            "roomsLeft": 4,
             "unavailableReason": null,
             "sourceUrl": "https://booking.jayakartahotelsresorts.com/en/offers?hotel=JYVA&checkin=2026-12-29&checkout=2026-12-30&adults=2"
           },
