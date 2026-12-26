@@ -76,6 +76,10 @@ export interface OwnPromoRow {
   origin: PromoOrigin;
   /** Status catatan sumber (mis. "expired" bila sudah hilang dari situs resmi). */
   status?: string;
+  /** Kategori jenis promosi dari CompetitorPromotion (selaras promo-type.ts). */
+  promotionType?: string | null;
+  /** Kategori mentah dari CompetitorPromotion (mis. "Acara & Live Music", "F&B & Kuliner"). */
+  rawCategory?: string | null;
   /** Tanggal WIB (YYYY-MM-DD): mulai, akhir tertulis, pertama tersimpan, dan terakhir terbaca di sumbernya. */
   start: string;
   end: string | null;

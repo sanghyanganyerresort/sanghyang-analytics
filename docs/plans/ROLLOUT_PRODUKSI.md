@@ -1656,3 +1656,95 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   - Menambahkan stream ke-12 `finance` ke `VHP_FULL_SYNC_STREAMS` dan `VHP_MANUAL_SYNC_STREAMS` agar pemicu manual `workflow_dispatch` dari tombol `"Tarik Data Sekarang"` tidak lagi melompati stream `finance` (dibuktikan dari log produksi Run `51932895664` yang sebelumnya hanya menarik 11 stream).
   - Menyesuaikan polling latar `SyncButton` dari `150 × 4 dtk` (10 menit, selalu timeout sebelum run produksi 18–24 menit selesai) menjadi `210 × 10 dtk` (35 menit, plus guard anti tumpang tindih `inFlight`) dan memperbarui estimasi pesan menjadi `±15–25 menit` agar revalidasi dan refresh halaman otomatis benar-benar berjalan saat tarikan selesai.
 
+---
+
+## Tambahan 27 Des 2026: Jadwal Marketing Berbentuk Gantt Chart Hierarkis & Sinkronisasi Promo Media Sosial (`0138_marketing_schedule_gantt.sql`)
+
+> [!IMPORTANT]
+> **Status 27 Des 2026: SUDAH DITERAPKAN & TERVERIFIKASI pada PostgreSQL lokal (`127.0.0.1:55432`) maupun Supabase produksi (`fckrcmjcnfzqmyhdstwm`, ledger `supabase_migrations.schema_migrations` versi `20261227000100`, `relrowsecurity=true`, `relforcerowsecurity=true`, `anon=false`, helper anti-NULL/anti-UUID terverifikasi) atas instruksi eksplisit pemilik.**
+
+- **Ruang lingkup skema (`supabase/migrations/0138_marketing_schedule_gantt.sql`)**:
+  1. Menambahkan 2 helper boolean RBAC anti-NULL terkunci `set search_path = ''` yang selaras 100% dengan `src/lib/auth/capabilities.ts` (`canViewMarketingSchedule`, `canEditMarketingSchedule`):
+     - `public._can_access_marketing_schedule(text)`: terbuka untuk seluruh akun aplikasi kecuali Direksi (`_is_dashboard_only_user`, yaitu `owner` dan `direksi`), fail-closed `false` untuk string kosong/`NULL`, alamat email eksternal mengandung `@`, serta UUID fallback.
+     - `public._can_edit_marketing_schedule(text)`: terbuka untuk seluruh akun berizin akses kecuali akun baca-saja (`_is_readonly_user`, yaitu `gm`, `owner`, `direksi`).
+  2. Membuat tabel `public.marketing_schedule_items` untuk Gantt Chart hierarkis (`parent_id` berjenjang sampai 4 tingkat, `depends_on_id`, kolom OCC `version >= 1`, `campaign_category text not null default ''` dengan constraint `CHECK` 16 kategori kanonis Promo & Event selaras `/marketing?bagian=insight-pasar&lihat=promo`, `is_archived boolean not null default false` untuk soft-archive item `social_sync` agar tidak hidup kembali saat sinkronisasi ulang, `source_type` `manual`/`social_sync`, `source_platform`, `source_ref`, `source_url` dengan constraint `CHECK` publik ketat menolak `localhost`, IP privat/loopback/metadata, `*.local`/`*.internal`, dan `user:pass@`, serta `user_edited`), lengkap dengan 3 indeks kueri, 1 partial unique index `uq_marketing_schedule_prop_source_ref (property_id, source_ref) where source_ref is not null` untuk idempotensi sinkronisasi promo media sosial tahun 2026+, serta klausa `ALTER TABLE` idempoten bagi basis data yang sempat menerapkan versi awal `0138`.
+  3. Memasang trigger validasi `trg_validate_marketing_schedule_item` (`public._validate_marketing_schedule_item()`, `set search_path = ''`) dengan `pg_advisory_xact_lock(hashtext('marketing_schedule_tree:' || new.property_id::text))` per properti untuk menserialisasi validasi graf pada transaksi konkuren `READ COMMITTED`, melewati validasi aktif saat `new.is_archived = true`, mewajibkan `parent_id` & `depends_on_id` berstatus `is_archived = false`, memfilter `ancestors`/`descendants`/`dep_chain` pada baris aktif (`is_archived = false`), menolak siklus rekursif hierarki `parent_id` maupun ketergantungan `depends_on_id` (`CYCLE did SET is_cycle USING path`, `errcode = '23514'`), membatasi kedalaman breakdown maksimal 4 tingkat, dan menolak referensi induk/pendahulu lintas properti, serta trigger `trg_block_readonly_write` (`public._block_readonly_user_write()`).
+  4. Mengaktifkan `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM public, anon`, dan 4 policy (`select`, `insert`, `update`, `delete`) untuk peran `authenticated` terlingkup `auth_property_id()`.
+
+- **Urutan rollout produksi (dijalankan pemilik)**:
+  1. **Pra-cek ledger migrasi produksi (`fckrcmjcnfzqmyhdstwm`)**: pastikan `0137_harden_boolean_rls_helpers_no_null` sudah tercatat dan `public.marketing_schedule_items` belum ada (`SELECT to_regclass('public.marketing_schedule_items');`).
+  2. **Terapkan migrasi `0138_marketing_schedule_gantt.sql`** secara atomik melalui `apply_migration` Supabase dengan `name = '0138_marketing_schedule_gantt'` (aditif penuh, tanpa perubahan tabel lama, tanpa downtime).
+  3. **Verifikasi pasca-migrasi produksi**:
+     ```sql
+     -- 1. Pastikan helper anti-NULL, anti-email-eksternal, anti-UUID-fallback, & RBAC tepat
+     SELECT
+       public._can_access_marketing_schedule(NULL) AS acc_null,
+       public._can_access_marketing_schedule('') AS acc_empty,
+       public._can_access_marketing_schedule('gm@gmail.com') AS acc_ext_email,
+       public._can_access_marketing_schedule('11111111-1111-4111-8111-111111111111') AS acc_uuid,
+       public._can_access_marketing_schedule('owner') AS acc_owner,
+       public._can_access_marketing_schedule('direksi') AS acc_direksi,
+       public._can_access_marketing_schedule('gm') AS acc_gm,
+       public._can_edit_marketing_schedule('gm') AS edit_gm,
+       public._can_edit_marketing_schedule('gita') AS edit_gita,
+       public._can_edit_marketing_schedule('fadil') AS edit_fadil;
+     -- Harapan: false, false, false, false, false, false, true, false, true, true
+
+     -- 2. Pastikan RLS + FORCE RLS aktif, hak anon dicabut, kolom is_archived & CHECK source_url terpasang, serta search_path terkunci
+     SELECT relrowsecurity AS rls_on, relforcerowsecurity AS force_rls
+     FROM pg_class WHERE oid = 'public.marketing_schedule_items'::regclass;
+
+     SELECT column_name, data_type, is_nullable, column_default
+     FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'marketing_schedule_items' AND column_name = 'is_archived';
+
+     SELECT conname, pg_get_constraintdef(oid) AS def
+     FROM pg_constraint
+     WHERE conrelid = 'public.marketing_schedule_items'::regclass
+       AND conname = 'marketing_schedule_items_source_url_check';
+
+     -- 3. Uji kering penolakan URL lokal (http://localhost) pada CHECK source_url (wajib gagal 23514 lalu ROLLBACK)
+     BEGIN;
+     INSERT INTO public.marketing_schedule_items (
+       property_id, outlet_key, item_kind, title, start_date, end_date, source_url
+     )
+     SELECT id, 'resort', 'promo', 'Uji Tolak Localhost', '2026-12-01'::date, '2026-12-02'::date, 'http://localhost:3001/admin'
+     FROM public.properties
+     ORDER BY created_at ASC
+     LIMIT 1;
+     -- Harapan: ERROR 23514 violates check constraint "marketing_schedule_items_source_url_check"
+     ROLLBACK;
+
+     SELECT
+       has_table_privilege('anon', 'public.marketing_schedule_items', 'SELECT') AS anon_sel,
+       has_table_privilege('authenticated', 'public.marketing_schedule_items', 'SELECT') AS auth_sel,
+       has_table_privilege('service_role', 'public.marketing_schedule_items', 'SELECT') AS svc_sel;
+
+     SELECT p.proname, p.proconfig
+     FROM pg_proc p
+     JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public'
+       AND p.proname IN (
+         '_can_access_marketing_schedule',
+         '_can_edit_marketing_schedule',
+         '_validate_marketing_schedule_item'
+       )
+     ORDER BY p.proname;
+     ```
+  4. **Deploy kode aplikasi ke `main` (Vercel)** setelah migrasi `0138` aktif di produksi. Verifikasi rute `/jadwal-marketing` dan API `/api/marketing-schedule` menggunakan akun departemen (bisa baca & tulis), `gm` (hanya baca, mutasi 403), dan `owner`/`direksi` (halaman dialihkan ke `/`, API 403).
+
+- **Rencana rollback (hanya atas keputusan pemilik)**:
+  Bila rollback diperlukan, hapus juga baris ledger pada `supabase_migrations.schema_migrations` agar penerapan ulang `0138_marketing_schedule_gantt` di kemudian hari tidak tertolak oleh catatan migrasi lama:
+  ```sql
+  BEGIN;
+  DROP TABLE IF EXISTS public.marketing_schedule_items;
+  DROP FUNCTION IF EXISTS public._validate_marketing_schedule_item();
+  DROP FUNCTION IF EXISTS public._can_edit_marketing_schedule(text);
+  DROP FUNCTION IF EXISTS public._can_access_marketing_schedule(text);
+  DELETE FROM supabase_migrations.schema_migrations
+  WHERE name = '0138_marketing_schedule_gantt';
+  NOTIFY pgrst, 'reload schema';
+  COMMIT;
+  ```
+
+

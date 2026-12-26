@@ -128,19 +128,23 @@ export function createDatabaseClient(customEnv?: DbEnv): PrismaClient {
       async $queryRaw({ args, query }) {
         const activeEnv = customEnv ?? process.env;
         if (!isWriteAllowed(activeEnv)) {
-          const sqlText = Array.isArray(args)
-            ? String(args[0])
-            : typeof args === "string"
-            ? args
-            : "";
-          const trimmed = sqlText.trim().toUpperCase();
+          let sqlText = "";
+          if (Array.isArray(args)) {
+            sqlText = args.map((part) => String(part ?? "")).join(" ");
+          } else if (typeof args === "string") {
+            sqlText = args;
+          } else if (args && typeof args === "object" && "strings" in args && Array.isArray((args as { strings?: unknown }).strings)) {
+            sqlText = ((args as { strings: unknown[] }).strings).map((part) => String(part ?? "")).join(" ");
+          }
+          // Buang komentar SQL agar CTE mutasi (WITH ... INSERT/UPDATE/DELETE) tidak pernah lolos guard produksi.
+          const sanitized = sqlText
+            .replace(/\/\*[\s\S]*?\*\//g, " ")
+            .replace(/--[^\n]*/g, " ")
+            .trim()
+            .toUpperCase();
           if (
-            trimmed.startsWith("INSERT") ||
-            trimmed.startsWith("UPDATE") ||
-            trimmed.startsWith("DELETE") ||
-            trimmed.startsWith("DROP") ||
-            trimmed.startsWith("ALTER") ||
-            trimmed.startsWith("TRUNCATE")
+            /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|MERGE)\b/.test(sanitized) ||
+            (/^WITH\b/.test(sanitized) && /\b(INSERT|UPDATE|DELETE|MERGE)\b/.test(sanitized))
           ) {
             throw new ProductionWriteBlockedError("$queryRaw (write keyword)");
           }

@@ -1,6 +1,7 @@
 // Items of the left rail and the switch that adds Knowledge Graph. Plain module (no "use client"), so the server layout
 // and Pengaturan can read the cookie name while the rail itself stays a client component.
 import {
+  CalendarDays,
   ClipboardCheck,
   ClipboardList,
   FileSpreadsheet,
@@ -12,7 +13,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { PANTAUAN_HARIAN_PATH } from "@/lib/auth/capabilities";
+import { MARKETING_SCHEDULE_PATH, PANTAUAN_HARIAN_PATH } from "@/lib/auth/capabilities";
 import {
   MY_MATERIAL_REQUESTS_HREF,
   NEW_MATERIAL_REQUEST_HREF,
@@ -28,6 +29,7 @@ export type NavItem = {
   adminOnly?: boolean;
   woRequest?: boolean;
   dailyMonitor?: boolean;
+  marketingSchedule?: boolean;
 };
 
 export const KNOWLEDGE_GRAPH_HREF = "/knowledge-graph";
@@ -36,6 +38,8 @@ const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Dashboard", shortLabel: "Dasbor", icon: LayoutDashboard },
   // Pantauan Harian: tampil di posisi teratas untuk GM (Dashboard tersembunyi) dan tepat di bawah Dashboard untuk demon, farras, trian, awi, hera (pemilik, 18 Des 2026).
   { href: PANTAUAN_HARIAN_PATH, label: "Pantauan Harian", shortLabel: "Pantauan", icon: ClipboardCheck, dailyMonitor: true },
+  // Jadwal Marketing berbentuk Gantt Chart: tampil di bawah Pantauan Harian bagi semua akun kecuali Direksi (pemilik, 27 Des 2026).
+  { href: MARKETING_SCHEDULE_PATH, label: "Jadwal Marketing", shortLabel: "Jadwal", icon: CalendarDays, marketingSchedule: true },
   // WO and RAB sit in this page's Engineering tab rather than a rail item of their own (owner, 7 Dec 2026).
   { href: "/data-sheets", label: "Daily Inventory", shortLabel: "Stok", icon: FileSpreadsheet },
   // Every account except read-only ones may request a WO from the left menu (owner, 10 Dec 2026).
@@ -69,6 +73,7 @@ export function visibleNavItems({
   canOpenDailyInventory = true,
   canViewDashboard = true,
   showDailyMonitorNav = false,
+  canViewMarketingSchedule = !dashboardOnly,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
@@ -78,17 +83,26 @@ export function visibleNavItems({
   canOpenDailyInventory?: boolean;
   canViewDashboard?: boolean;
   showDailyMonitorNav?: boolean;
+  canViewMarketingSchedule?: boolean;
 }): NavItem[] {
   if (dashboardOnly) {
     return NAV_ITEMS.filter((item) => item.href === "/" || item.href === "/pengaturan");
   }
   const keep = (item: NavItem): boolean => {
     if (item.dailyMonitor && !showDailyMonitorNav) return false;
+    if (item.marketingSchedule && !canViewMarketingSchedule) return false;
     if (item.href === "/" && !canViewDashboard) return false;
     if (item.woRequest && !canRequestWo) return false;
     if (item.href === "/data-sheets" && !canOpenDailyInventory) return false;
     if (item.adminOnly && !isAdmin) return false;
-    if (dataSheetsOnly) return item.href === "/data-sheets" || Boolean(item.woRequest) || item.href === "/pengaturan";
+    if (dataSheetsOnly) {
+      return (
+        Boolean(item.marketingSchedule) ||
+        item.href === "/data-sheets" ||
+        Boolean(item.woRequest) ||
+        item.href === "/pengaturan"
+      );
+    }
     return item.href !== KNOWLEDGE_GRAPH_HREF || showKnowledgeGraph;
   };
   return NAV_ITEMS.filter(keep);

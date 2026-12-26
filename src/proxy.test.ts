@@ -415,4 +415,135 @@ describe("proxy auth guard", () => {
       (await proxy(new NextRequest("http://localhost:3001/api/competitors", { method: "POST" }))).status,
     ).toBe(200);
   });
+
+  it("mengatur akses /jadwal-marketing dan /api/marketing-schedule lintas tier (staf, GM baca-saja, Direksi diblokir, CSRF cross-origin)", async () => {
+    const readOnlyError = {
+      ok: false,
+      error: "Akun ini hanya memiliki akses baca (read-only) dan tidak dapat melakukan perubahan.",
+    };
+    const forbiddenError = {
+      ok: false,
+      error: "Anda tidak memiliki izin untuk mengakses fitur ini.",
+    };
+    const sampleId = "11111111-1111-4111-8111-111111111111";
+
+    // 1. Tanpa sesi -> halaman redirect /login, API 401
+    claimsState.claims = null;
+    const anonPage = await proxy(new NextRequest("http://localhost:3001/jadwal-marketing"));
+    expect(anonPage.status).toBe(307);
+    expect(new URL(anonPage.headers.get("location")!).pathname).toBe("/login");
+    const anonApi = await proxy(new NextRequest("http://localhost:3001/api/marketing-schedule"));
+    expect(anonApi.status).toBe(401);
+    const anonAdopt = await proxy(
+      new NextRequest("http://localhost:3001/api/marketing-schedule/adopt-social", { method: "POST" }),
+    );
+    expect(anonAdopt.status).toBe(401);
+
+    // 2. farras (developer), devita (engineering), gita (department), fadil (marketing): GET & mutasi same-origin 200
+    for (const username of ["farras", "devita", "gita", "fadil"]) {
+      claimsState.claims = { sub: `user-${username}`, email: `${username}@sanghyang-analytics.local` };
+      expect((await proxy(new NextRequest("http://localhost:3001/jadwal-marketing"))).status, `${username} page`).toBe(
+        200,
+      );
+      expect(
+        (await proxy(new NextRequest("http://localhost:3001/api/marketing-schedule"))).status,
+        `${username} GET api`,
+      ).toBe(200);
+
+      for (const req of [
+        new NextRequest("http://localhost:3001/api/marketing-schedule", {
+          method: "POST",
+          headers: { host: "localhost:3001", origin: "http://localhost:3001", "sec-fetch-site": "same-origin" },
+        }),
+        new NextRequest(`http://localhost:3001/api/marketing-schedule/${sampleId}`, {
+          method: "PATCH",
+          headers: { host: "localhost:3001", origin: "http://localhost:3001", "sec-fetch-site": "same-origin" },
+        }),
+        new NextRequest(`http://localhost:3001/api/marketing-schedule/${sampleId}?version=1`, {
+          method: "DELETE",
+          headers: { host: "localhost:3001", origin: "http://localhost:3001", "sec-fetch-site": "same-origin" },
+        }),
+        new NextRequest("http://localhost:3001/api/marketing-schedule/sync-social", {
+          method: "POST",
+          headers: { host: "localhost:3001", origin: "http://localhost:3001", "sec-fetch-site": "same-origin" },
+        }),
+        new NextRequest("http://localhost:3001/api/marketing-schedule/adopt-social", {
+          method: "POST",
+          headers: { host: "localhost:3001", origin: "http://localhost:3001", "sec-fetch-site": "same-origin" },
+        }),
+      ]) {
+        const res = await proxy(req);
+        expect(res.status, `${username} ${req.method} ${req.nextUrl.pathname}`).toBe(200);
+      }
+    }
+
+    // 3. GM: GET halaman & GET API 200; seluruh mutasi POST/PATCH/DELETE 403 read-only
+    claimsState.claims = { sub: "user-gm", email: "gm@sanghyang-analytics.local" };
+    expect((await proxy(new NextRequest("http://localhost:3001/jadwal-marketing"))).status).toBe(200);
+    expect((await proxy(new NextRequest("http://localhost:3001/api/marketing-schedule"))).status).toBe(200);
+    for (const req of [
+      new NextRequest("http://localhost:3001/api/marketing-schedule", { method: "POST" }),
+      new NextRequest(`http://localhost:3001/api/marketing-schedule/${sampleId}`, { method: "PATCH" }),
+      new NextRequest(`http://localhost:3001/api/marketing-schedule/${sampleId}?version=1`, { method: "DELETE" }),
+      new NextRequest("http://localhost:3001/api/marketing-schedule/sync-social", { method: "POST" }),
+      new NextRequest("http://localhost:3001/api/marketing-schedule/adopt-social", { method: "POST" }),
+    ]) {
+      const res = await proxy(req);
+      expect(res.status, `gm ${req.method} ${req.nextUrl.pathname}`).toBe(403);
+      expect(await res.json()).toEqual(readOnlyError);
+    }
+
+    // 4. Direksi (owner & direksi): halaman redirect 307 ke /, seluruh API GET/POST/PATCH/DELETE 403 forbidden
+    for (const username of ["owner", "direksi"]) {
+      claimsState.claims = { sub: `user-${username}`, email: `${username}@sanghyang-analytics.local` };
+      const pageRes = await proxy(new NextRequest("http://localhost:3001/jadwal-marketing"));
+      expect(pageRes.status, `${username} page`).toBe(307);
+      expect(new URL(pageRes.headers.get("location")!).pathname, `${username} redirect`).toBe("/");
+
+      for (const req of [
+        new NextRequest("http://localhost:3001/api/marketing-schedule", { method: "GET" }),
+        new NextRequest("http://localhost:3001/api/marketing-schedule", { method: "POST" }),
+        new NextRequest(`http://localhost:3001/api/marketing-schedule/${sampleId}`, { method: "PATCH" }),
+        new NextRequest(`http://localhost:3001/api/marketing-schedule/${sampleId}?version=1`, { method: "DELETE" }),
+        new NextRequest("http://localhost:3001/api/marketing-schedule/sync-social", { method: "POST" }),
+        new NextRequest("http://localhost:3001/api/marketing-schedule/adopt-social", { method: "POST" }),
+      ]) {
+        const res = await proxy(req);
+        expect(res.status, `${username} ${req.method} ${req.nextUrl.pathname}`).toBe(403);
+        expect(await res.json()).toEqual(forbiddenError);
+      }
+    }
+
+    // 5. Proteksi CSRF cross-origin 403 pada mutasi /api/marketing-schedule*
+    claimsState.claims = { sub: "user-gita", email: "gita@sanghyang-analytics.local" };
+    for (const req of [
+      new NextRequest("http://localhost:3001/api/marketing-schedule", {
+        method: "POST",
+        headers: { origin: "https://evil.example" },
+      }),
+      new NextRequest(`http://localhost:3001/api/marketing-schedule/${sampleId}`, {
+        method: "PATCH",
+        headers: { "sec-fetch-site": "cross-site" },
+      }),
+      new NextRequest("http://localhost:3001/api/marketing-schedule/sync-social", {
+        method: "POST",
+        headers: { origin: "null" },
+      }),
+    ]) {
+      const res = await proxy(req);
+      expect(res.status, `csrf ${req.method} ${req.nextUrl.pathname}`).toBe(403);
+      expect(await res.json()).toEqual({ ok: false, error: "Origin permintaan ditolak." });
+    }
+
+    // Proteksi CSRF cross-origin 403 khusus /api/marketing-schedule/adopt-social untuk akun penuh (farras)
+    claimsState.claims = { sub: "user-farras", email: "farras@sanghyang-analytics.local" };
+    const adoptCrossOrigin = await proxy(
+      new NextRequest("http://localhost:3001/api/marketing-schedule/adopt-social", {
+        method: "POST",
+        headers: { origin: "https://evil.example" },
+      }),
+    );
+    expect(adoptCrossOrigin.status).toBe(403);
+    expect(await adoptCrossOrigin.json()).toEqual({ ok: false, error: "Origin permintaan ditolak." });
+  });
 });

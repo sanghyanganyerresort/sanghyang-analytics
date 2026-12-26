@@ -222,6 +222,65 @@ test("Pengaman Produksi - host non-lokal tanpa penanda tetap ditolak", () => {
   assert.equal(getDatabaseTarget({ DATABASE_URL: remoteUrl }), "produksi", "Host non-lokal dilaporkan sebagai produksi");
 });
 
+test("Pengaman Produksi - Prisma 6 tagged-template $queryRaw memblokir mutasi dan CTE write ke host remote tanpa ALLOW_PRODUCTION_WRITE=1", async () => {
+  const remoteClient = createDatabaseClient({
+    DATABASE_URL: "postgresql://postgres.ref:dummy@aws-0-ap-south-1.pooler.supabase.com:6543/postgres",
+  });
+
+  const assertBlocked = (err: unknown): boolean => {
+    assert(err instanceof ProductionWriteBlockedError);
+    assert.equal(err.code, "PRODUCTION_WRITE_BLOCKED");
+    assert.equal(err.operation, "$queryRaw (write keyword)");
+    return true;
+  };
+
+  try {
+    await assert.rejects(
+      async () => {
+        await remoteClient.$queryRaw`INSERT INTO public.marketing_schedule_items (title) VALUES (${"uji"}) RETURNING id`;
+      },
+      assertBlocked,
+      "$queryRaw tagged-template INSERT harus melempar ProductionWriteBlockedError",
+    );
+
+    await assert.rejects(
+      async () => {
+        await remoteClient.$queryRaw`UPDATE public.marketing_schedule_items SET title = ${"uji"} WHERE id = ${"1"}::uuid RETURNING id`;
+      },
+      assertBlocked,
+      "$queryRaw tagged-template UPDATE harus melempar ProductionWriteBlockedError",
+    );
+
+    await assert.rejects(
+      async () => {
+        await remoteClient.$queryRaw`DELETE FROM public.marketing_schedule_items WHERE id = ${"1"}::uuid RETURNING id`;
+      },
+      assertBlocked,
+      "$queryRaw tagged-template DELETE harus melempar ProductionWriteBlockedError",
+    );
+
+    await assert.rejects(
+      async () => {
+        await remoteClient.$queryRaw`
+          /* CTE mutasi */
+          WITH RECURSIVE subtree(id) AS (
+            SELECT id FROM public.marketing_schedule_items WHERE id = ${"1"}::uuid
+          )
+          UPDATE public.marketing_schedule_items
+          SET is_archived = true
+          FROM subtree
+          WHERE marketing_schedule_items.id = subtree.id
+          RETURNING marketing_schedule_items.id
+        `;
+      },
+      assertBlocked,
+      "$queryRaw tagged-template WITH RECURSIVE ... UPDATE harus melempar ProductionWriteBlockedError",
+    );
+  } finally {
+    await remoteClient.$disconnect();
+  }
+});
+
 test("Pengaman Produksi - host loopback selalu boleh ditulis", () => {
   for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
     const url = `postgresql://user:secret@${host}:55432/sanghyang_news`;

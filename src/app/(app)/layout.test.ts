@@ -40,6 +40,10 @@ async function railProps() {
     dataSheetsOnly?: boolean;
     dashboardOnly?: boolean;
     canRequestWo?: boolean;
+    canOpenDailyInventory?: boolean;
+    canViewDashboard?: boolean;
+    showDailyMonitorNav?: boolean;
+    canViewMarketingSchedule?: boolean;
   }>(tree, IconRail);
   expect(rail).not.toBeNull();
   return rail!.props;
@@ -62,7 +66,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     expect((await railProps()).showKnowledgeGraph).toBe(false);
   });
 
-  it("menampilkan Daily Inventory, Buat WO, dan Pengaturan untuk akun terbatas devita meskipun cookie KG aktif", async () => {
+  it("menampilkan Jadwal Marketing, Daily Inventory, Buat WO, Buat MR, dan Pengaturan untuk akun terbatas devita meskipun cookie KG aktif", async () => {
     jar.values.set("sa-nav-knowledge-graph", "1");
     auth.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
     const props = await railProps();
@@ -75,9 +79,11 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       canOpenDailyInventory: true,
       canViewDashboard: false,
       showDailyMonitorNav: false,
+      canViewMarketingSchedule: true,
     });
-    // Akun terbatas tetap boleh meminta WO/MR dan membuka Pengaturan (ubah sandi sendiri).
+    // Akun terbatas tetap melihat Jadwal Marketing di posisi teratas, Daily Inventory, WO/MR, dan Pengaturan.
     expect(visibleNavItems(props).map((i) => i.href)).toEqual([
+      "/jadwal-marketing",
       "/data-sheets",
       "/engineering/baru",
       "/engineering/mr/baru",
@@ -85,7 +91,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     ]);
   });
 
-  it("menampilkan kembali Dashboard untuk GM (sama seperti awi) sambil mempertahankan Pantauan Harian, Daily Inventory, Laporan Resort, Marketing, dan Pengaturan (tanpa Buat WO); hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
+  it("menampilkan Dashboard, Pantauan Harian, dan Jadwal Marketing untuk GM; hanya Dashboard dan Pengaturan untuk Direksi (owner/direksi)", async () => {
     // 1. GM
     jar.values.set("sa-nav-knowledge-graph", "0");
     auth.user = { id: "u-gm", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "gm" };
@@ -98,6 +104,8 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       canRequestWo?: boolean;
       canOpenDailyInventory?: boolean;
       canViewDashboard?: boolean;
+      showDailyMonitorNav?: boolean;
+      canViewMarketingSchedule?: boolean;
     }>(gmTree, IconRail);
     const gmTopBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(gmTree, TopBar);
     expect(gmRail).not.toBeNull();
@@ -111,11 +119,13 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       canOpenDailyInventory: true,
       canViewDashboard: true,
       showDailyMonitorNav: true,
+      canViewMarketingSchedule: true,
     });
     expect(gmTopBar!.props.readOnly).toBe(true);
     expect(visibleNavItems(gmRail!.props).map((i) => i.label)).toEqual([
       "Dashboard",
       "Pantauan Harian",
+      "Jadwal Marketing",
       "Daily Inventory",
       "Laporan Resort",
       "Marketing",
@@ -133,6 +143,10 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         dataSheetsOnly?: boolean;
         dashboardOnly?: boolean;
         canRequestWo?: boolean;
+        canOpenDailyInventory?: boolean;
+        canViewDashboard?: boolean;
+        showDailyMonitorNav?: boolean;
+        canViewMarketingSchedule?: boolean;
       }>(tree, IconRail);
       const topBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(tree, TopBar);
       expect(rail, username).not.toBeNull();
@@ -146,6 +160,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         canOpenDailyInventory: false,
         canViewDashboard: true,
         showDailyMonitorNav: false,
+        canViewMarketingSchedule: false,
       });
       expect(topBar!.props.readOnly, username).toBe(true);
       const items = visibleNavItems(rail!.props);
@@ -154,21 +169,40 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
     }
   });
 
-  it("menyusun menu sesuai peta akses staf (pemilik, 11 Des 2026)", async () => {
+  it("menyusun menu sesuai peta akses staf termasuk Jadwal Marketing", async () => {
     const railFor = async (username: string, role: string) => {
       auth.user = { id: `u-${username}`, role, propertyId: "prop-1", propertyName: "Sanghyang", username };
       const tree = await AppLayout({ children: null });
       const rail = findElementByType<Parameters<typeof visibleNavItems>[0]>(tree, IconRail);
       return visibleNavItems(rail!.props).map((i) => i.href);
     };
-    expect(await railFor("fadil", "staff")).toEqual(["/", "/laporan-resort", "/marketing", "/pengaturan"]);
-    expect(await railFor("gita", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
-    expect(await railFor("farhan", "staff")).toEqual(["/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
-    // awi, trian, dan hera melihat ikon Pantauan Harian di menu kiri tepat di bawah Dashboard, tanpa Pengaturan admin.
+    expect(await railFor("fadil", "staff")).toEqual([
+      "/",
+      "/jadwal-marketing",
+      "/laporan-resort",
+      "/marketing",
+      "/pengaturan",
+    ]);
+    expect(await railFor("gita", "staff")).toEqual([
+      "/jadwal-marketing",
+      "/data-sheets",
+      "/engineering/baru",
+      "/engineering/mr/baru",
+      "/pengaturan",
+    ]);
+    expect(await railFor("farhan", "staff")).toEqual([
+      "/jadwal-marketing",
+      "/data-sheets",
+      "/engineering/baru",
+      "/engineering/mr/baru",
+      "/pengaturan",
+    ]);
+    // awi, trian, dan hera melihat ikon Pantauan Harian dan Jadwal Marketing di bawah Dashboard.
     for (const username of ["awi", "trian", "hera"]) {
       expect(await railFor(username, "admin"), username).toEqual([
         "/",
         "/pantauan-harian",
+        "/jadwal-marketing",
         "/data-sheets",
         "/engineering/baru",
         "/engineering/mr/baru",
@@ -181,6 +215,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       expect(await railFor(username, "admin"), username).toEqual([
         "/",
         "/pantauan-harian",
+        "/jadwal-marketing",
         "/data-sheets",
         "/engineering/baru",
         "/engineering/mr/baru",
@@ -189,6 +224,8 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         "/pengaturan",
       ]);
     }
-    expect(await railFor("staf_baru", "staff")).toContain("/pengaturan");
+    const newStaffNav = await railFor("staf_baru", "staff");
+    expect(newStaffNav).toContain("/jadwal-marketing");
+    expect(newStaffNav).toContain("/pengaturan");
   });
 });

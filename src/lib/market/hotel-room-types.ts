@@ -393,7 +393,7 @@ export const ROOM_TYPES_FACT_KEY = "tipe_kamar_terstruktur" as const;
 const VALID_ROOM_CATEGORIES = new Set<RoomTypeCategory>(["standard", "suite", "villa", "condo", "cottage"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AI_ENGINE_MENTION =
-  /\(\s*(?:dibaca|hasil|saran|laporan|menurut|sumber(?:\s+foto\s+menu)?\s+dibaca|sumber)?\s*(?:oleh\s+)?(?:gemini\s+[\d.]+(?:\s+flash[- ]lite)?|gemini|flash[- ]lite|claude|openai|chatgpt|gpt-?[\d\w]*|llm)[^)]*\)|\b(?:oleh|dari|menurut|saran|hasil|laporan)\s+(?:gemini\s+[\d.]+(?:\s+flash[- ]lite)?|gemini|flash[- ]lite|claude|openai|chatgpt|gpt-?[\d\w]*|llm)\b|\b(?:gemini\s+[\d.]+(?:\s+flash[- ]lite)?|gemini|flash[- ]lite|claude\s+[\d.]+|claude|openai|chatgpt|gpt-?[\d\w]*|llm)\b/gi;
+  /\(\s*(?:dibaca|hasil|saran|laporan|menurut|sumber(?:\s+foto\s+menu)?\s+dibaca|sumber)?\s*(?:oleh\s+)?(?:(?:models\/)?gemini(?:[-_\s]+[\w.]+)*|flash[-_ ]?lite|claude(?:[-_\s]+[\w.]+)*|openai|chatgpt|gpt-?[\d\w]*|llm)[^)]*\)|\b(?:oleh|dari|menurut|saran|hasil|laporan)\s+(?:(?:models\/)?gemini(?:[-_\s]+[\w.]+)*|flash[-_ ]?lite|claude(?:[-_\s]+[\w.]+)*|openai|chatgpt|gpt-?[\d\w]*|llm)\b|\bGEMINI_API_KEY\b|(?:models\/)?\bgemini(?:[-_\s]+[\w.]+)*|\b(?:flash[-_ ]?lite|claude(?:[-_\s]+[\w.]+)*|openai|chatgpt|gpt-?[\d\w]*|llm)\b/gi;
 
 /** Membersihkan penyebutan nama mesin/model AI serta alat perayap (seperti Crawl4AI) dari teks publik. */
 export function sanitizeAiModelText(text: string): string {

@@ -9,7 +9,9 @@ import {
   WO_DIVISION_GROUPS,
   canAccessSettings,
   canEditDataSheets,
+  canEditMarketingSchedule,
   canRequestWorkOrder,
+  canViewMarketingSchedule,
   getUserCapabilities,
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
@@ -210,5 +212,73 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     expect(functionBody("eng_dept_mr_approved")).toContain("v_mr.job_id is not null or v_mr.status <> 'menunggu_acc'");
     expect(functionBody("eng_dept_mr_arrived")).toContain("public._can_manage_dept_mr()");
     expect(functionBody("eng_dept_mr_arrived")).toContain("v_mr.job_id is not null or v_mr.status <> 'acc'");
+  });
+
+  it("menyamakan hak akses dan edit Jadwal Marketing antara TypeScript dan SQL (_can_access_marketing_schedule, _can_edit_marketing_schedule, RLS 0138)", () => {
+    const sql0138 = readFileSync(join(MIGRATION_DIR, "0138_marketing_schedule_gantt.sql"), "utf8");
+    const accessBody = functionBody("_can_access_marketing_schedule");
+    const editBody = functionBody("_can_edit_marketing_schedule");
+
+    // Kedua fungsi wajib anti-NULL, mengunci search_path = '', menolak email eksternal (@) serta UUID fallback,
+    // dan bergantung pada _is_dashboard_only_user / _is_readonly_user
+    expect(accessBody).toContain("set search_path = ''");
+    expect(accessBody).toContain("lower(trim(coalesce(p_username, ''))) <> ''");
+    expect(accessBody).toContain("position('@' in lower(trim(coalesce(p_username, '')))) = 0");
+    expect(accessBody).toContain(
+      "lower(trim(coalesce(p_username, ''))) !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
+    );
+    expect(accessBody).toContain("not coalesce(public._is_dashboard_only_user(p_username), false)");
+
+    expect(editBody).toContain("set search_path = ''");
+    expect(editBody).toContain("coalesce(public._can_access_marketing_schedule(p_username), false)");
+    expect(editBody).toContain("not coalesce(public._is_readonly_user(p_username), false)");
+
+    // Paritas evaluasi fungsi SQL terhadap canViewMarketingSchedule & canEditMarketingSchedule untuk semua akun
+    const dashboardOnlyUsers = new Set(
+      quotedList(functionBody("_is_dashboard_only_user").match(/\)\) in \(([^)]*)\)/)![1]),
+    );
+    const readOnlyUsers = new Set(quotedList(functionBody("_is_readonly_user").match(/\)\) in \(([^)]*)\)/)![1]));
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    const sqlCanAccess = (username: string) => {
+      const norm = username.trim().toLowerCase();
+      return norm !== "" && !norm.includes("@") && !uuidRe.test(norm) && !dashboardOnlyUsers.has(norm);
+    };
+    const sqlCanEdit = (username: string) => {
+      const norm = username.trim().toLowerCase();
+      return sqlCanAccess(norm) && !readOnlyUsers.has(norm);
+    };
+
+    expect(sqlCanAccess("11111111-1111-4111-8111-111111111111")).toBe(false);
+    expect(sqlCanEdit("11111111-1111-4111-8111-111111111111")).toBe(false);
+
+    for (const username of [
+      ...STAFF_ACCESS.keys(),
+      "staf_baru",
+      "",
+      "11111111-1111-4111-8111-111111111111",
+      "gm@gmail.com",
+      "owner@evil.com",
+      "direksi@gmail.com",
+    ]) {
+      expect(sqlCanAccess(username), `view parity: ${username || "<empty>"}`).toBe(
+        canViewMarketingSchedule(username, NO_ENV),
+      );
+      expect(sqlCanEdit(username), `edit parity: ${username || "<empty>"}`).toBe(
+        canEditMarketingSchedule(username, NO_ENV),
+      );
+    }
+
+    // Verifikasi RLS ENABLE + FORCE, trigger trg_block_readonly_write, revoke public/anon, dan 4 policy ketat di 0138
+    expect(sql0138).toMatch(/alter table public\.marketing_schedule_items enable row level security;/i);
+    expect(sql0138).toMatch(/alter table public\.marketing_schedule_items force row level security;/i);
+    expect(sql0138).toMatch(
+      /create trigger trg_block_readonly_write[\s\S]*?on public\.marketing_schedule_items[\s\S]*?execute function public\._block_readonly_user_write\(\);/i,
+    );
+    expect(sql0138).toMatch(/revoke all on table public\.marketing_schedule_items from public, anon;/i);
+    expect(sql0138).toMatch(/create policy marketing_schedule_items_select[\s\S]*?_can_access_marketing_schedule/i);
+    expect(sql0138).toMatch(/create policy marketing_schedule_items_insert[\s\S]*?_can_edit_marketing_schedule/i);
+    expect(sql0138).toMatch(/create policy marketing_schedule_items_update[\s\S]*?_can_edit_marketing_schedule/i);
+    expect(sql0138).toMatch(/create policy marketing_schedule_items_delete[\s\S]*?_can_edit_marketing_schedule/i);
   });
 });

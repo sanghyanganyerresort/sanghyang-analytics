@@ -39,6 +39,34 @@ export const HEARTBEAT_FINGERPRINT = "nightly-sync-heartbeat";
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+const AI_API_KEY_ENV_RE = /\b(?:GEMINI|OPENAI|ANTHROPIC|CLAUDE)_API_KEY\b/gi;
+const AI_MODEL_NAME_RE =
+  /(?:models\/)?\b(?:gemini(?:[-_\s]+(?:[\d.]+|pro|flash|lite|ultra|nano|neon|helium|carbon|hydrogen|preview|exp|latest))*|flash[-_ ]?lite|claude(?:[-_\s]+[\w.]+)*|openai|chatgpt|gpt-?[\d\w.-]*|llm)\b/gi;
+
+const NON_AI_FAILURE_GUARD_RE =
+  /hasil model gagal disimpan|bukan json|jawaban (?:model|klasifikasi|gemini|layanan ekstraksi) (?:kosong|tidak valid|bukan json)|konflik (?:occ|versi)|occ conflict|robots\.txt|captcha|tantangan anti-bot|saat membuka https?:|gambar poster|prisma|postgres|econn|etimedout|(?:disk|storage|cloudfront|cdn|s3|bucket|bandwidth|database|supabase|memory|ram)\s+quota/i;
+
+const AI_QUOTA_OR_BLOCK_RE =
+  /AiServiceUnavailableError|paket gratis tidak tersedia|aktifkan penagihan|ganti kunci api|jatah harian ai sudah habis|kunci api tidak berlaku|menolak proyek api|menolak permintaan secara permanen|model layanan analisis otomatis tidak ditemukan|layanan analisis otomatis ditolak|layanan ekstraksi otomatis tidak tersedia|free tier is not available|set up billing|upgrade to the paid tier|free_tier_[a-z_]+[\s\S]*limit:\s*0\b|GenerateRequestsPerDay|RESOURCE_EXHAUSTED|API_KEY_INVALID|(?:api|ai|model|gemini|token|request|daily|free[-_ ]?tier)\s+quota\s+exceeded|quota\s+exceeded\s+for\s+(?:quota\s+)?metric|kuota harian|per\s*day on free tier|model tidak dapat dipanggil:[\s\S]*(?:\b401\b|\b403\b|\b429\b|kuota|quota|permission_denied|unauthenticated)/i;
+
+export function sanitizeAiMention(text: string): string {
+  return text
+    .replace(AI_API_KEY_ENV_RE, "kunci API layanan ekstraksi otomatis")
+    .replace(AI_MODEL_NAME_RE, "layanan ekstraksi otomatis")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * True hanya untuk pesan kegagalan yang jelas berasal dari batas kuota, paket gratis tidak tersedia (403 billing),
+ * kunci/izin API layanan AI, atau circuit breaker AI; menolak galat situs web 403/CAPTCHA, CDN, DB, storage/disk quota, OCC, dan JSON rusak.
+ */
+export function isAiQuotaOrBlockMessage(message: string | null | undefined): boolean {
+  if (!message) return false;
+  if (NON_AI_FAILURE_GUARD_RE.test(message)) return false;
+  return AI_QUOTA_OR_BLOCK_RE.test(message);
+}
+
 /** Daftar kendala yang tetap terbaca: empat butir pertama (sama dengan log lama), sisanya disebut jumlahnya. */
 function shortList(items: readonly string[], max = 4): string {
   const shown = items.slice(0, max).join("; ");
@@ -52,11 +80,11 @@ export function verdictFromCounts(succeeded: number, failed: number): StepVerdic
 
 export const skippedOutcome = (detail: string, issue = `dilewati: ${detail}`): StepOutcome => ({ status: "dilewati", detail, issue });
 
-/** Galat yang menghentikan langkah: kalimatnya untuk tim, pesan aslinya untuk log. */
+/** Galat yang menghentikan langkah: kalimatnya untuk tim, pesan aslinya untuk log (bebas nama mesin AI). */
 export const crashedOutcome = (detail: string, error: unknown): StepOutcome => ({
   status: "gagal",
-  detail,
-  issue: `${detail.replace(/\.$/, "")} (${messageOf(error)})`,
+  detail: sanitizeAiMention(detail),
+  issue: `${sanitizeAiMention(detail.replace(/\.$/, ""))} (${sanitizeAiMention(messageOf(error))})`,
 });
 
 /** Kegagalan di ujung langkah (misalnya potret bulanan) menurunkan status tanpa menghapus hasil sebelumnya. */
@@ -95,7 +123,8 @@ export function newsOutcome(status: "running" | "success" | "partial" | "failed"
   if (!reading) return fetched;
   const degraded: StepOutcome["status"] = fetched.status === "berhasil" ? "sebagian" : fetched.status;
   if ("error" in reading) {
-    return { status: degraded, detail: `${fetched.detail} Isi berita belum bisa dibaca: ${reading.error}`, issue: fetched.issue ?? `pembacaan isi berita gagal: ${reading.error}` };
+    const cleanErr = sanitizeAiMention(reading.error);
+    return { status: degraded, detail: `${fetched.detail} Isi berita belum bisa dibaca: ${cleanErr}`, issue: fetched.issue ?? `pembacaan isi berita gagal: ${cleanErr}` };
   }
   const c = reading.counts;
   const tally = reading.candidates
@@ -105,7 +134,7 @@ export function newsOutcome(status: "running" | "success" | "partial" | "failed"
   return {
     status: degraded,
     detail: `${fetched.detail} ${tally} ${reading.failures.length} berita belum selesai dinilai dan dicoba lagi pada pembaruan berikutnya.`,
-    issue: fetched.issue ?? `pembacaan isi berita: ${reading.failures.slice(0, 2).join("; ")}`,
+    issue: fetched.issue ?? `pembacaan isi berita: ${reading.failures.slice(0, 2).map(sanitizeAiMention).join("; ")}`,
   };
 }
 
@@ -190,24 +219,57 @@ export function websiteOutcome(r: {
   events?: number;
   /** Baris yang jenisnya (promo atau event) belum terbaca. */
   kindFailures?: number;
+  /** Baris jenis promo yang gagal karena galat non-AI (mis. konflik OCC/DB). */
+  nonAiKindFailures?: number;
   siteFailures: readonly string[];
   ownFailure: string | null;
+  /** Alasan blokir permanen/kuota layanan AI saat membaca situs kompetitor. */
+  aiBlockedReason?: string | null;
+  /** Jumlah kegagalan situs kompetitor akibat galat non-AI (robots.txt, jaringan, browser, DB). */
+  nonAiSiteFailures?: number;
+  /** True bila penawaran situs Sanghyang sendiri berhasil diperiksa/diperbarui pada langkah ini. */
+  ownOffersChecked?: boolean;
 }): StepOutcome {
   const read = Math.max(0, r.sites - r.siteFailures.length);
-  const base = verdictFromCounts(read, r.siteFailures.length);
-  const degraded = Boolean(r.ownFailure) || Boolean(r.kindFailures);
-  const status: StepVerdict = !degraded ? base : base === "berhasil" ? "sebagian" : base === "dilewati" && r.ownFailure ? "gagal" : base;
-  if (status === "dilewati") return skippedOutcome("Belum ada kompetitor aktif dengan situs resmi yang terdaftar; penawaran situs Sanghyang tetap diperbarui.");
-  const failures = r.ownFailure ? [...r.siteFailures, `Sanghyang: ${r.ownFailure}`] : r.siteFailures;
+  const nonAiSiteFailures = r.nonAiSiteFailures ?? 0;
+  const nonAiKindFailures = r.nonAiKindFailures ?? 0;
   const extra = [
     r.updated ? `${r.updated} diperbarui dari situs` : null,
     r.events ? `${r.events} event baru ditandai` : null,
     r.kindFailures ? `${r.kindFailures} jenis promo/event belum terbaca` : null,
   ].filter(Boolean);
+
+  if (
+    r.sites > 0 &&
+    read === 0 &&
+    r.aiBlockedReason &&
+    nonAiSiteFailures === 0 &&
+    nonAiKindFailures === 0 &&
+    r.ownFailure === null
+  ) {
+    const cleanReason = sanitizeAiMention(r.aiBlockedReason);
+    if (r.ownOffersChecked || r.saved > 0) {
+      return {
+        status: "sebagian",
+        detail: `Pembacaan ${r.sites} situs kompetitor ditunda karena batas kuota atau paket layanan ekstraksi otomatis${r.saved ? `, ${r.saved} promo baru` : ""}${extra.length ? `, ${extra.join(", ")}` : ""}.`,
+        issue: `situs kompetitor ditunda karena layanan ekstraksi otomatis tidak tersedia (${cleanReason})`,
+      };
+    }
+    return skippedOutcome(
+      `Pembacaan ${r.sites} situs kompetitor ditunda karena batas kuota atau paket layanan ekstraksi otomatis.`,
+      `situs kompetitor dilewati karena layanan ekstraksi otomatis tidak tersedia (${cleanReason})`,
+    );
+  }
+
+  const base = verdictFromCounts(read, r.siteFailures.length);
+  const degraded = Boolean(r.ownFailure) || Boolean(r.kindFailures);
+  const status: StepVerdict = !degraded ? base : base === "berhasil" ? "sebagian" : base === "dilewati" && r.ownFailure ? "gagal" : base;
+  if (status === "dilewati") return skippedOutcome("Belum ada kompetitor aktif dengan situs resmi yang terdaftar; penawaran situs Sanghyang tetap diperbarui.");
+  const failures = r.ownFailure ? [...r.siteFailures, `Sanghyang: ${r.ownFailure}`] : r.siteFailures;
   return {
     status,
     detail: `${read} dari ${r.sites} situs kompetitor terbaca, ${r.saved} promo baru${extra.length ? `, ${extra.join(", ")}` : ""}${r.ownFailure ? "; penawaran situs Sanghyang belum terbaca" : ""}.`,
-    issue: failures.length ? `situs gagal untuk ${shortList(failures)}` : null,
+    issue: failures.length ? `situs gagal untuk ${sanitizeAiMention(shortList(failures))}` : null,
   };
 }
 
@@ -224,8 +286,25 @@ export function ratingsOutcome(r: { updated: readonly string[]; failures: readon
 }
 
 /** attempted = ulasan yang menunggu ditandai; yang tidak dijawab dicoba lagi pada pembaruan berikutnya. */
-export function taggingOutcome(r: { attempted: number; checked: number; tagged: number; failures: readonly string[] }): StepOutcome {
+export function taggingOutcome(r: {
+  attempted: number;
+  checked: number;
+  tagged: number;
+  failures: readonly string[];
+  /** Alasan blokir permanen/kuota layanan AI bila aktif sebelum mulai atau terjadi saat pemanggilan AI. */
+  aiBlockedReason?: string | null;
+  /** Jumlah kegagalan non-AI (jawaban rusak, konflik OCC, atau galat DB). */
+  nonAiFailures?: number;
+}): StepOutcome {
   if (r.attempted === 0) return skippedOutcome("Tidak ada ulasan resort baru yang perlu ditandai.");
+  const nonAiFailures = r.nonAiFailures ?? 0;
+  if (r.checked === 0 && r.aiBlockedReason && nonAiFailures === 0) {
+    const cleanReason = sanitizeAiMention(r.aiBlockedReason);
+    return skippedOutcome(
+      `Penandaan outlet untuk ${r.attempted} ulasan resort ditunda karena batas kuota atau paket layanan ekstraksi otomatis; ulasan baru tetap tersimpan.`,
+      `penandaan ulasan dilewati karena layanan ekstraksi otomatis tidak tersedia (${cleanReason})`,
+    );
+  }
   const status = verdictFromCounts(r.checked, r.attempted - r.checked);
   return {
     status,
@@ -233,7 +312,7 @@ export function taggingOutcome(r: { attempted: number; checked: number; tagged: 
       ? `${r.attempted} ulasan resort belum bisa ditandai; dicoba lagi pada pembaruan berikutnya.`
       : `${r.checked} dari ${r.attempted} ulasan dibaca, ${r.tagged} menyebut outlet tertentu.`,
     issue: r.failures.length || r.checked < r.attempted
-      ? `penandaan ulasan belum lengkap: ${r.attempted - r.checked} dari ${r.attempted} belum terbaca${r.failures.length ? ` (${shortList(r.failures, 3)})` : ""}`
+      ? `penandaan ulasan belum lengkap: ${r.attempted - r.checked} dari ${r.attempted} belum terbaca${r.failures.length ? ` (${sanitizeAiMention(shortList(r.failures, 3))})` : ""}`
       : null,
   };
 }

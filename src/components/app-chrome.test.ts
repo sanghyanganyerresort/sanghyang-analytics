@@ -47,6 +47,7 @@ describe("IconRail Knowledge Graph item", () => {
     const links = railLinks({ isAdmin: true, showKnowledgeGraph: true });
     expect(links.map((l) => l.label)).toEqual([
       "Dashboard",
+      "Jadwal Marketing",
       "Daily Inventory",
       "Laporan Resort",
       "Marketing",
@@ -82,7 +83,7 @@ describe("IconRail Knowledge Graph item", () => {
     expect(links.map((l) => l.label)).toEqual(["Dashboard", "Pengaturan"]);
   });
 
-  it("shows Pantauan Harian right below Dashboard when both Dashboard and daily monitor nav are active (demon, farras, trian, awi, hera)", () => {
+  it("shows Pantauan Harian right below Dashboard and Jadwal Marketing right below Pantauan Harian (demon, farras, trian, awi, hera)", () => {
     route.pathname = "/pantauan-harian";
     const links = railLinks({
       isAdmin: true,
@@ -95,6 +96,7 @@ describe("IconRail Knowledge Graph item", () => {
     expect(links.map((l) => l.href)).toEqual([
       "/",
       "/pantauan-harian",
+      "/jadwal-marketing",
       "/data-sheets",
       "/engineering/baru",
       "/engineering/mr/baru",
@@ -105,7 +107,7 @@ describe("IconRail Knowledge Graph item", () => {
     expect(links.filter((l) => l.current).map((l) => l.label)).toEqual(["Pantauan Harian"]);
   });
 
-  it("shows Pantauan Harian and hides Dashboard in IconRail when GM daily monitor is active", () => {
+  it("shows Pantauan Harian and Jadwal Marketing in IconRail when Dashboard is hidden", () => {
     const links = railLinks({
       isAdmin: false,
       showKnowledgeGraph: false,
@@ -114,8 +116,15 @@ describe("IconRail Knowledge Graph item", () => {
       canViewDashboard: false,
       showDailyMonitorNav: true,
     });
-    expect(links.map((l) => l.href)).toEqual(["/pantauan-harian", "/data-sheets", "/laporan-resort", "/marketing", "/pengaturan"]);
-    expect(links.map((l) => l.label)).toEqual(["Pantauan Harian", "Daily Inventory", "Laporan Resort", "Marketing", "Pengaturan"]);
+    expect(links.map((l) => l.href)).toEqual(["/pantauan-harian", "/jadwal-marketing", "/data-sheets", "/laporan-resort", "/marketing", "/pengaturan"]);
+    expect(links.map((l) => l.label)).toEqual(["Pantauan Harian", "Jadwal Marketing", "Daily Inventory", "Laporan Resort", "Marketing", "Pengaturan"]);
+  });
+
+  it("marks Jadwal Marketing as active on /jadwal-marketing", () => {
+    route.pathname = "/jadwal-marketing";
+    const links = railLinks({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true });
+    expect(links.map((l) => l.href)).toEqual(["/jadwal-marketing", "/data-sheets", "/engineering/baru", "/engineering/mr/baru", "/pengaturan"]);
+    expect(links.filter((l) => l.current).map((l) => l.label)).toEqual(["Jadwal Marketing"]);
   });
 });
 

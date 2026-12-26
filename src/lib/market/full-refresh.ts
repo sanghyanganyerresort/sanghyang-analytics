@@ -39,6 +39,7 @@ import { refreshOfficialRoomRates } from "./official-room-rates-refresh";
 import { WITH_BREAKFAST_PACKAGE, WITHOUT_BREAKFAST_PACKAGE } from "./rate-basis";
 import { presetRange } from "./date-range";
 import { refreshOutletAnalysesFromGraph, type RefreshedOutletAnalysis } from "../knowledge-graph/refresh-analyses";
+import { getAiCircuitBreakerReason } from "../gemini";
 import { latestOutletActions } from "../ai/market-analyst";
 import { invalidateTags } from "../cache/cached";
 import { invalidateMarketRefreshCaches } from "../cache/invalidation";
@@ -60,6 +61,7 @@ import {
   countVerdicts,
   crashedOutcome,
   describeCounts,
+  isAiQuotaOrBlockMessage,
   newsOutcome,
   promoStatusOutcome,
   ratesOutcome,
@@ -98,11 +100,19 @@ export interface FullRefreshOptions {
 
 const NARRATIVE_CACHE_PREFIX = "kg-narrative:";
 
+const GRAPH_NON_AI_FAILURE_RE = /hasil model gagal disimpan|bukan json|jawaban model kosong/i;
+
 /**
  * Hasil langkah analisis_graf: outlet yang analisisnya tidak berasal dari model (kunci kosong, kuota, atau jawaban
  * tidak terbaca) disebut apa adanya, supaya kesimpulan deterministik tidak terbaca sebagai hasil model.
+ * Jika seluruh outlet jatuh ke susunan deterministik semata-mata karena blokir kuota/paket layanan AI (tanpa galat
+ * simpan DB atau JSON rusak), langkah ini ditandai "sebagian" (bila Audit Promo Outlet tersinkron) atau "dilewati"
+ * agar job malam tidak gagal palsu sementara kendalanya tetap tercatat jujur di issue.
  */
-export function graphAnalysesOutcome(results: RefreshedOutletAnalysis[]): StepOutcome {
+export function graphAnalysesOutcome(
+  results: RefreshedOutletAnalysis[],
+  options?: { aiBlockedReason?: string | null },
+): StepOutcome {
   const fromModel = results.filter((r) => r.origin !== "deterministic");
   // Alasan gagal per outlet ikut ke keluaran langkah dan heartbeat, bukan hanya ke log server.
   const fallbackOutlets = results
@@ -121,7 +131,40 @@ export function graphAnalysesOutcome(results: RefreshedOutletAnalysis[]): StepOu
       issue: null,
     };
   }
-  const issue = `analisis graf tanpa model untuk: ${fallbackOutlets.join(", ") || "semua outlet"}`;
+  const normalizedBlock = options?.aiBlockedReason?.trim() || null;
+  const allBlockedByAi =
+    results.length > 0 &&
+    fromModel.length === 0 &&
+    results.every(
+      (r) =>
+        isAiQuotaOrBlockMessage(r.failure) ||
+        (normalizedBlock !== null &&
+          typeof r.failure === "string" &&
+          r.failure.includes(normalizedBlock) &&
+          !GRAPH_NON_AI_FAILURE_RE.test(r.failure)),
+    );
+  if (allBlockedByAi) {
+    const cleanIssue = sanitizeAiModelText(
+      `analisis graf ditunda karena layanan analisis otomatis tidak tersedia: ${fallbackOutlets.join(", ")}`,
+    );
+    if (totalPromoImpacts > 0) {
+      return {
+        status: "sebagian",
+        detail: sanitizeAiModelText(
+          `Kesimpulan otomatis dari Knowledge Graph tetap tersedia untuk ${results.length} outlet; penyusunan narasi layanan analisis otomatis ditunda karena batas kuota atau paket layanan.${auditNote}`,
+        ),
+        issue: cleanIssue,
+      };
+    }
+    return {
+      status: "dilewati",
+      detail: sanitizeAiModelText(
+        "Penyusunan narasi layanan analisis otomatis ditunda karena batas kuota atau paket layanan; halaman tetap memakai susunan otomatis dari Knowledge Graph.",
+      ),
+      issue: cleanIssue,
+    };
+  }
+  const issue = sanitizeAiModelText(`analisis graf tanpa model untuk: ${fallbackOutlets.join(", ") || "semua outlet"}`);
   return fromModel.length > 0
     ? {
         status: "sebagian",
@@ -474,6 +517,82 @@ export async function runSocialPostClassificationStep(params: {
 }
 
 /**
+ * Menggabungkan hasil klasifikasi postingan sosmed tersimpan ke status langkah `sosmed`: bila langkah dasar berstatus
+ * "dilewati" (mis. di CI tanpa akses resmi Instagram) dan seluruh kegagalan klasifikasi berasal dari blokir kuota/paket
+ * layanan AI, status tetap "dilewati" (tidak berubah menjadi "gagal" palsu); galat non-AI tetap gagal jujur.
+ */
+export function applySocialReadOutcome(
+  base: StepOutcome,
+  read: { checked: number; promos: number; notPromos: number; failures: readonly string[] } | null,
+): StepOutcome {
+  let out: StepOutcome = base;
+  const readFailures = read?.failures ?? [];
+  if (read && read.checked > 0) {
+    const readSummary = `Klasifikasi promo sosmed: ${read.checked} diperiksa (${read.promos} promo/event, ${read.notPromos} non-promo).`;
+    out =
+      base.status === "dilewati" && readFailures.length === 0
+        ? { status: "berhasil", detail: `${base.detail} ${readSummary}`, issue: null }
+        : { ...base, detail: `${base.detail} ${readSummary}` };
+  }
+  if (readFailures.length > 0) {
+    const aiOnlyBlock =
+      out.status === "dilewati" &&
+      (read?.checked ?? 0) === 0 &&
+      readFailures.every((f) => isAiQuotaOrBlockMessage(f));
+    if (aiOnlyBlock) {
+      const issue = sanitizeAiModelText(
+        `klasifikasi isi postingan ditunda karena layanan ekstraksi otomatis tidak tersedia (${readFailures[0].slice(0, 140)})`,
+      );
+      return {
+        status: "dilewati",
+        detail: `${out.detail} Klasifikasi isi postingan ditunda karena batas kuota atau paket layanan ekstraksi otomatis.`,
+        issue: out.issue ? `${out.issue}; ${issue}` : issue,
+      };
+    }
+    out = withExtraFailure(
+      out,
+      `Isi ${readFailures.length} postingan belum terbaca.`,
+      `isi ${readFailures.length} postingan belum terbaca`,
+    );
+  }
+  return out;
+}
+
+/**
+ * Menggabungkan kegagalan klasifikasi kategori promosi pada langkah `situs`: bila langkah dasar berstatus "dilewati"
+ * semata-mata karena blokir AI dan seluruh `typeFailures` (tanpa crash `typesError`) juga blokir AI, status tetap
+ * "dilewati"; galat crash atau non-AI tetap menurunkan/menggagalkan langkah secara jujur.
+ */
+export function applyWebsiteTypeFailures(
+  outcome: StepOutcome,
+  typeFailures: readonly string[],
+  typesError: string | null,
+): StepOutcome {
+  if (typeFailures.length === 0) return outcome;
+  const aiOnlyBlock =
+    (outcome.status === "dilewati" || outcome.status === "sebagian") &&
+    typesError === null &&
+    typeFailures.every((f) => isAiQuotaOrBlockMessage(f));
+  if (aiOnlyBlock) {
+    const cleanedReason = sanitizeAiModelText(typeFailures[0].replace(/^kategori promosi:\s*/i, "").slice(0, 120));
+    const issue = `kategori promosi ditunda karena layanan ekstraksi otomatis tidak tersedia (${cleanedReason})`;
+    return {
+      status: outcome.status,
+      detail: `${outcome.detail} Klasifikasi kategori promosi ditunda karena batas kuota atau paket layanan ekstraksi otomatis.`,
+      issue: outcome.issue ? `${outcome.issue}; ${issue}` : issue,
+    };
+  }
+  const cleanFailures = typeFailures
+    .slice(0, 3)
+    .map((f) => sanitizeAiModelText(f.replace(/^kategori promosi:\s*/i, "").slice(0, 120)));
+  return withExtraFailure(
+    outcome,
+    `${typeFailures.length} kategori promosi belum terbaca.`,
+    `kategori promosi: ${cleanFailures.join("; ")}`,
+  );
+}
+
+/**
  * Langkah `klasifikasi_kompetitor`. Daftar kompetitor dan kurasinya mengikuti tata kelola basis data kerja lokal
  * (ADR-014), jadi penerapan otomatis keputusan kurasi hanya dijalankan dari mesin kerja lokal; di CI dan produksi
  * langkah ini hanya menghitung dan melaporkan rekomendasi tanpa menimpa kurasi secara sepihak.
@@ -669,11 +788,9 @@ export async function runFullRefresh(
     for (const blocked of social.blocked) {
       await socialTracker.recordError({ stage: "fetch", message: `Perlu akses resmi Instagram: login wall untuk ${blocked}` });
     }
-    let readFailures: string[] = [];
     const read = await runSocialPostClassificationStep({ hasExtractionKey, writableDb });
     if (read) {
       console.log(`[nightly] postingan dibaca otomatis: ${read.checked} (promo ${read.promos}, bukan promo ${read.notPromos})`);
-      readFailures = read.failures;
       for (const failure of read.failures) {
         await socialTracker.recordError({ stage: "extract", message: `Gagal membaca isi postingan: ${failure}` });
       }
@@ -695,21 +812,7 @@ export async function runFullRefresh(
       }
     }
     const base = socialStepOutcome(social);
-    let withRead: StepOutcome = base;
-    if (read && read.checked > 0) {
-      const readSummary = `Klasifikasi promo sosmed: ${read.checked} diperiksa (${read.promos} promo/event, ${read.notPromos} non-promo).`;
-      withRead =
-        base.status === "dilewati" && readFailures.length === 0
-          ? { status: "berhasil", detail: `${base.detail} ${readSummary}`, issue: null }
-          : { ...base, detail: `${base.detail} ${readSummary}` };
-    }
-    if (readFailures.length > 0) {
-      withRead = withExtraFailure(
-        withRead,
-        `Isi ${readFailures.length} postingan belum terbaca.`,
-        `isi ${readFailures.length} postingan belum terbaca`,
-      );
-    }
+    const withRead = applySocialReadOutcome(base, read);
     const outcome: StepOutcome = metaAuditNote ? { ...withRead, detail: `${withRead.detail} ${metaAuditNote}` } : withRead;
     await closeTracker(socialTracker, outcome, social.skippedReason);
     finish("sosmed", outcome);
@@ -777,7 +880,20 @@ export async function runFullRefresh(
     for (const failure of types?.failures ?? []) await websiteTracker.recordError({ stage: "extract", message: failure });
     if (typesError) await websiteTracker.recordError({ stage: "extract", message: `Kategori promosi: ${typesError}` });
     if (ownFailure) await websiteTracker.recordError({ stage: "fetch", message: `Sanghyang: ${ownFailure}` });
-    let outcome = websiteOutcome({ sites: site.sites, saved, updated: site.updated, events: kinds.events, kindFailures: kinds.failures.length, siteFailures: site.failures, ownFailure });
+    const nonAiKindFailures = kinds.failures.filter((f) => !isAiQuotaOrBlockMessage(f)).length;
+    let outcome = websiteOutcome({
+      sites: site.sites,
+      saved,
+      updated: site.updated,
+      events: kinds.events,
+      kindFailures: kinds.failures.length,
+      nonAiKindFailures,
+      siteFailures: site.failures,
+      ownFailure,
+      aiBlockedReason: site.aiBlockedReason,
+      nonAiSiteFailures: site.nonAiFailures,
+      ownOffersChecked: Boolean(ownSiteSummary),
+    });
     if (ownSiteSummary) {
       outcome = {
         ...outcome,
@@ -788,13 +904,7 @@ export async function runFullRefresh(
       outcome = { ...outcome, detail: `${outcome.detail} ${types.checked} kategori promosi ditandai${describePromotionTypes(types)}.` };
     }
     const typeFailures = [...(types?.failures ?? []), ...(typesError ? [typesError] : [])];
-    if (typeFailures.length) {
-      outcome = withExtraFailure(
-        outcome,
-        `${typeFailures.length} kategori promosi belum terbaca.`,
-        `kategori promosi: ${typeFailures.slice(0, 3).map((f) => f.slice(0, 120)).join("; ")}`,
-      );
-    }
+    outcome = applyWebsiteTypeFailures(outcome, typeFailures, typesError);
     await closeTracker(websiteTracker, outcome);
     finish("situs", outcome);
   } catch (error) {
@@ -951,6 +1061,7 @@ export async function runFullRefresh(
             bypassGraphCache: true,
             previousActionsByOutlet,
           }),
+          { aiBlockedReason: getAiCircuitBreakerReason() },
         ),
       );
     }

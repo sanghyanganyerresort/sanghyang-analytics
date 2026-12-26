@@ -11,6 +11,11 @@ const READ_ONLY_BLOCKED_PREFIXES = ["/engineering/baru", "/engineering/mr/baru"]
 /** Rute Pantauan Harian GM (operasional non-rupiah lintas departemen). */
 export const PANTAUAN_HARIAN_PATH = "/pantauan-harian";
 
+/** Rute Jadwal Marketing berbentuk Gantt Chart (terbuka bagi seluruh akun kecuali Direksi; baca-saja untuk GM). */
+export const MARKETING_SCHEDULE_PATH = "/jadwal-marketing";
+/** Prefix endpoint API Jadwal Marketing. */
+export const MARKETING_SCHEDULE_API_PREFIX = "/api/marketing-schedule";
+
 /** Rute berawalan yang diizinkan bagi akun khusus Dashboard (Direksi): `/pengaturan`, `/login`, `/api/health`. */
 const DASHBOARD_ONLY_ALLOWED_PREFIXES = ["/pengaturan", "/login", "/api/health"] as const;
 /** Rute persis yang diizinkan bagi akun khusus Dashboard (Direksi): beranda `/` dan ekspor PDF VHP. */
@@ -288,6 +293,9 @@ const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
   "/data-sheets",
   // Hanya endpoint status tombol "Tarik Data Sekarang" (prinsip hak minimum); rutenya sendiri memeriksa canPullDataSheets.
   "/api/data-sheets/vhp-sync",
+  // Jadwal Marketing Gantt Chart terbuka bagi semua departemen non-Direksi untuk mengisi rencana promo/event outlet sendiri.
+  MARKETING_SCHEDULE_PATH,
+  MARKETING_SCHEDULE_API_PREFIX,
   "/engineering",
   "/cetak/engineering",
   // Foto BAPP privat dari Google Drive; rutenya sendiri memeriksa RLS & getEngAccess().canView.
@@ -383,6 +391,10 @@ export interface UserCapabilities {
   canAccessDailyInventory: boolean;
   /** Boleh membuat permintaan WO/MR dan membuka Riwayat WO/MR (database tetap memeriksa `_eng_access('create_wo')`). */
   canRequestWo: boolean;
+  /** Boleh membuka Jadwal Marketing Gantt Chart (`/jadwal-marketing`): semua akun kecuali Direksi (`dashboardOnly`). */
+  canViewMarketingSchedule: boolean;
+  /** Boleh mengisi, mengubah, dan memecah (breakdown) Jadwal Marketing: semua akun berizin kecuali GM/Direksi (`isReadOnly`). */
+  canEditMarketingSchedule: boolean;
 }
 
 function resolveCapabilityEnv(
@@ -445,6 +457,8 @@ export function getUserCapabilities(
       canViewDailyMonitor: false,
       canAccessDailyInventory: false,
       canRequestWo: false,
+      canViewMarketingSchedule: false,
+      canEditMarketingSchedule: false,
     };
   }
   const activeEnv = resolveCapabilityEnv(env);
@@ -495,6 +509,11 @@ export function getUserCapabilities(
       ? "/pantauan-harian"
       : "/data-sheets";
 
+  const validAppUsername =
+    username !== "" &&
+    !username.includes("@") &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(username);
+
   return {
     username,
     isReadOnly: readOnly,
@@ -513,6 +532,8 @@ export function getUserCapabilities(
     canViewDailyMonitor,
     canAccessDailyInventory: allowedDataSheetTabs.length > 0,
     canRequestWo: !readOnly && accessTier !== "marketing",
+    canViewMarketingSchedule: validAppUsername && !dashboardOnly,
+    canEditMarketingSchedule: validAppUsername && !dashboardOnly && !readOnly,
   };
 }
 
@@ -666,6 +687,20 @@ export function canRequestWorkOrder(
   return getUserCapabilities(identifier, env).canRequestWo;
 }
 
+export function canViewMarketingSchedule(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).canViewMarketingSchedule;
+}
+
+export function canEditMarketingSchedule(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).canEditMarketingSchedule;
+}
+
 /**
  * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
  * - Akun khusus Dashboard (`owner`/`direksi`): hanya `/`, `/pengaturan` (+ sub-path), `/login`, `/api/health` (+ sub-path), dan `/api/dashboard/export-vhp-pdf`.
@@ -690,6 +725,8 @@ export function isPathAllowedForUser(
   if (caps.dashboardOnly) {
     return DASHBOARD_ONLY_ALLOWED_EXACT_PATHS.has(pathname) || matchesPrefix(pathname, DASHBOARD_ONLY_ALLOWED_PREFIXES);
   }
+  const isMarketingSchedulePath = matchesPrefix(pathname, [MARKETING_SCHEDULE_PATH, MARKETING_SCHEDULE_API_PREFIX]);
+  if (isMarketingSchedulePath && !caps.canViewMarketingSchedule) return false;
   const isDashboardPath = pathname === "/" || matchesPrefix(pathname, DASHBOARD_API_PREFIXES);
   const isDailyMonitorPath = matchesPrefix(pathname, [PANTAUAN_HARIAN_PATH]);
   if (caps.isReadOnly) {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ALL_DATA_SHEET_TABS,
+  MARKETING_SCHEDULE_API_PREFIX,
+  MARKETING_SCHEDULE_PATH,
   RESTRICTED_MARKETING_TAB_KEYS,
   allowedDataSheetTabsForUser,
   canAccessDataSheetStore,
@@ -9,6 +11,7 @@ import {
   canAccessRestrictedMarketing,
   canAccessSettings,
   canEditDataSheets,
+  canEditMarketingSchedule,
   canExportMarkedVhpReport,
   canManageDeptMaterialRequest,
   canRequestWorkOrder,
@@ -19,6 +22,7 @@ import {
   canViewDailyMonitor,
   canViewDashboard,
   canViewForecast,
+  canViewMarketingSchedule,
   canViewRequesterWorkOrder,
   defaultHomePathForUser,
   formatDisplayUsername,
@@ -79,6 +83,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: true,
+        canViewMarketingSchedule: true,
+        canEditMarketingSchedule: true,
       });
       expect(isReadOnlyUser(allowed), allowed).toBe(false);
       expect(canMutateAppData(allowed), allowed).toBe(true);
@@ -111,6 +117,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: true,
+        canViewMarketingSchedule: true,
+        canEditMarketingSchedule: true,
       });
       expect(isReadOnlyUser(id), id).toBe(false);
       expect(canMutateAppData(id), id).toBe(true);
@@ -139,6 +147,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canViewDailyMonitor: false,
         canAccessDailyInventory: false,
         canRequestWo: false,
+        canViewMarketingSchedule: true,
+        canEditMarketingSchedule: true,
       });
       expect(isReadOnlyUser(id), id).toBe(false);
       expect(canMutateAppData(id), id).toBe(true);
@@ -207,6 +217,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canViewDailyMonitor: false,
         canAccessDailyInventory: true,
         canRequestWo: true,
+        canViewMarketingSchedule: true,
+        canEditMarketingSchedule: true,
       });
       expect(isReadOnlyUser(id), id).toBe(false);
       expect(canMutateAppData(id), id).toBe(true);
@@ -283,6 +295,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: false,
+        canViewMarketingSchedule: true,
+        canEditMarketingSchedule: false,
       });
       expect(isReadOnlyUser(raw), raw).toBe(true);
       expect(isDashboardOnlyUser(raw), raw).toBe(false);
@@ -366,6 +380,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canViewDailyMonitor: false,
         canAccessDailyInventory: false,
         canRequestWo: false,
+        canViewMarketingSchedule: false,
+        canEditMarketingSchedule: false,
       });
       expect(isReadOnlyUser(raw), raw).toBe(true);
       expect(isDashboardOnlyUser(raw), raw).toBe(true);
@@ -915,6 +931,8 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       canViewDailyMonitor: false,
       canAccessDailyInventory: true,
       canRequestWo: true,
+      canViewMarketingSchedule: true,
+      canEditMarketingSchedule: true,
     });
     for (const path of ["/", "/data-sheets", "/marketing", "/engineering/baru", "/pengaturan", "/pengaturan"]) {
       expect(isPathAllowedForUser("staf_baru", path), path).toBe(true);
@@ -960,6 +978,8 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
         canViewDailyMonitor: true,
         canAccessDailyInventory: true,
         canRequestWo: true,
+        canViewMarketingSchedule: true,
+        canEditMarketingSchedule: true,
       });
       expect(canViewAllMaterialRequests(id), id).toBe(true);
       expect(canViewAllWorkOrders(id), id).toBe(false);
@@ -1028,5 +1048,108 @@ describe("canManageDeptMaterialRequest (tombol lanjutan Sudah di-ACC & Barang da
     for (const username of ["gm", "owner", "direksi", "kukuh", "fadil", "farhan", "devita", "meli", "gita", "yudi", "fo", "staf_baru", "", null]) {
       expect(canManageDeptMaterialRequest(username), String(username)).toBe(false);
     }
+  });
+});
+
+describe("akses Jadwal Marketing Gantt Chart (canViewMarketingSchedule & canEditMarketingSchedule)", () => {
+  const EDITABLE_ACCOUNTS = [
+    // developer
+    "farras",
+    "farras@sanghyang-analytics.local",
+    "demon",
+    "demon@gmail.com",
+    // all_in
+    "awi",
+    "trian",
+    "hera",
+    // marketing
+    "fadil",
+    // engineering
+    "farhan",
+    "devita",
+    // department (seluruh 18 akun departemen)
+    "gita",
+    "dian",
+    "rahadika",
+    "ajo",
+    "ridwan",
+    "supomo",
+    "vino",
+    "fadli",
+    "lantita",
+    "dewa",
+    "yudi",
+    "meli",
+    "romi",
+    "andri",
+    "fo",
+    "liani",
+    "friska",
+    "fela",
+    // staf tak tercantum
+    "staf_baru",
+  ] as const;
+
+  it("membuka baca dan tulis penuh untuk developer, all_in, marketing, engineering, seluruh departemen, dan staf baru", () => {
+    for (const id of EDITABLE_ACCOUNTS) {
+      expect(canViewMarketingSchedule(id), id).toBe(true);
+      expect(canEditMarketingSchedule(id), id).toBe(true);
+      expect(isPathAllowedForUser(id, MARKETING_SCHEDULE_PATH), `${id} page`).toBe(true);
+      expect(isPathAllowedForUser(id, MARKETING_SCHEDULE_API_PREFIX), `${id} api`).toBe(true);
+      expect(isPathAllowedForUser(id, `${MARKETING_SCHEDULE_API_PREFIX}/sync-social`), `${id} sync`).toBe(true);
+      expect(
+        isPathAllowedForUser(id, `${MARKETING_SCHEDULE_API_PREFIX}/11111111-1111-4111-8111-111111111111`),
+        `${id} item`,
+      ).toBe(true);
+    }
+    // Pastikan batas prefix tidak meloloskan rute mirip
+    expect(isPathAllowedForUser("devita", `${MARKETING_SCHEDULE_PATH}x`)).toBe(false);
+    expect(isPathAllowedForUser("gita", `${MARKETING_SCHEDULE_API_PREFIX}x`)).toBe(false);
+  });
+
+  it("memberi GM akses baca-saja tanpa hak ubah dan menolak POST/mutasi", () => {
+    for (const id of ["gm", "GM", "gm@sanghyang-analytics.local"]) {
+      expect(canViewMarketingSchedule(id), id).toBe(true);
+      expect(canEditMarketingSchedule(id), id).toBe(false);
+      expect(isPathAllowedForUser(id, MARKETING_SCHEDULE_PATH), `${id} page`).toBe(true);
+      expect(isPathAllowedForUser(id, MARKETING_SCHEDULE_API_PREFIX), `${id} api`).toBe(true);
+    }
+    expect(isReadOnlyAllowedPostPath(MARKETING_SCHEDULE_API_PREFIX)).toBe(false);
+    expect(isReadOnlyAllowedPostPath(`${MARKETING_SCHEDULE_API_PREFIX}/sync-social`)).toBe(false);
+  });
+
+  it("menutup total Jadwal Marketing (halaman dan API) bagi Direksi (owner/direksi) serta sesi kosong (fail-closed)", () => {
+    for (const id of ["owner", "owner@sanghyang-analytics.local", "direksi", "direksi@sanghyang-analytics.local"]) {
+      expect(canViewMarketingSchedule(id), id).toBe(false);
+      expect(canEditMarketingSchedule(id), id).toBe(false);
+      expect(isPathAllowedForUser(id, MARKETING_SCHEDULE_PATH), `${id} page`).toBe(false);
+      expect(isPathAllowedForUser(id, MARKETING_SCHEDULE_API_PREFIX), `${id} api`).toBe(false);
+      expect(isPathAllowedForUser(id, `${MARKETING_SCHEDULE_API_PREFIX}/sync-social`), `${id} sync`).toBe(false);
+    }
+
+    for (const empty of ["", "   ", null, undefined]) {
+      expect(canViewMarketingSchedule(empty), String(empty)).toBe(false);
+      expect(canEditMarketingSchedule(empty), String(empty)).toBe(false);
+      expect(isPathAllowedForUser(empty, MARKETING_SCHEDULE_PATH), `${String(empty)} page`).toBe(false);
+      expect(isPathAllowedForUser(empty, MARKETING_SCHEDULE_API_PREFIX), `${String(empty)} api`).toBe(false);
+      expect(
+        isPathAllowedForUser(empty, `${MARKETING_SCHEDULE_API_PREFIX}/adopt-social`),
+        `${String(empty)} adopt`,
+      ).toBe(false);
+    }
+
+    // Email eksternal non-aplikasi wajib ditolak (fail-closed)
+    for (const external of ["gm@gmail.com", "owner@evil.com", "direksi@gmail.com"]) {
+      expect(canViewMarketingSchedule(external), external).toBe(false);
+      expect(canEditMarketingSchedule(external), external).toBe(false);
+      expect(isPathAllowedForUser(external, MARKETING_SCHEDULE_PATH), `${external} page`).toBe(false);
+      expect(isPathAllowedForUser(external, MARKETING_SCHEDULE_API_PREFIX), `${external} api`).toBe(false);
+    }
+
+    // Hormati override env DASHBOARD_ONLY_USERNAMES & READ_ONLY_USERNAMES
+    expect(canViewMarketingSchedule("komisaris", { DASHBOARD_ONLY_USERNAMES: "owner,direksi,komisaris" })).toBe(false);
+    expect(canEditMarketingSchedule("komisaris", { DASHBOARD_ONLY_USERNAMES: "owner,direksi,komisaris" })).toBe(false);
+    expect(canViewMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,owner,farras" })).toBe(true);
+    expect(canEditMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,owner,farras" })).toBe(false);
   });
 });

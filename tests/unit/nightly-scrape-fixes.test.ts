@@ -564,8 +564,8 @@ test("regresi adversarial: failureReason CreateInteractionClientError 403, serta
   assert.match(translated, /ditolak|kunci API|izin/i, "CreateInteractionClientError 403 wajib diterjemahkan ke Bahasa Indonesia");
   assert.doesNotMatch(translated, /caller does not have permission/i);
 
-  // 2. refreshDynamicRoomTypes: saat properti ke-1 gagal AI 403 permanen, properti 2..3 tidak lagi di-fetch/scrape
-  //    tetapi tetap dicatat jujur sebagai kegagalan (Zero Fallback)
+  // 2. refreshDynamicRoomTypes: saat properti ke-1 gagal AI 403 permanen, loop langsung berhenti (properti 2..3 tidak di-fetch),
+  //    aiBlockedReason tercatat jujur, nonAiFailures=0, dan outcome berstatus "dilewati" (bukan gagal palsu) sambil tetap mencatat issue.
   let roomFetchCalls = 0;
   let roomAiCalls = 0;
   const fakeRoomDb = {
@@ -604,9 +604,13 @@ test("regresi adversarial: failureReason CreateInteractionClientError 403, serta
   });
   assert.equal(roomFetchCalls, 1, "properti ke-2 dan ke-3 tidak boleh di-fetch setelah galat AI 403 permanen");
   assert.equal(roomAiCalls, 1, "AI hanya boleh dipanggil sekali sebelum fail-fast");
-  assert.equal(roomRes.attempted, 3);
-  assert.equal(roomRes.failures.length, 3, "semua 3 properti wajib tercatat gagal secara jujur");
-  assert.equal(roomTypesRefreshOutcome(roomRes).status, "gagal");
+  assert.equal(roomRes.attempted, 1, "loop berhenti lebih awal saat AI circuit breaker/403 permanen terjadi");
+  assert.equal(roomRes.failures.length, 1);
+  assert.ok(roomRes.aiBlockedReason, "aiBlockedReason wajib terisi pada galat AI 403 permanen");
+  assert.equal(roomRes.nonAiFailures, 0);
+  const roomOutcome = roomTypesRefreshOutcome(roomRes);
+  assert.equal(roomOutcome.status, "dilewati", "blokir kuota/paket AI tanpa galat non-AI berstatus dilewati, bukan gagal palsu");
+  assert.ok(roomOutcome.issue, "kendala layanan ekstraksi otomatis tetap wajib dicatat jujur di issue");
   for (const f of roomRes.failures) {
     assert.doesNotMatch(f, /caller does not have permission/i);
   }

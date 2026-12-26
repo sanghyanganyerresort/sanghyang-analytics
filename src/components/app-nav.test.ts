@@ -20,6 +20,7 @@ describe("visibleNavItems", () => {
   it("puts Knowledge Graph directly under Pengaturan for an admin who switched it on", () => {
     expect(hrefs({ isAdmin: true, showKnowledgeGraph: true })).toEqual([
       "/",
+      "/jadwal-marketing",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
@@ -32,6 +33,7 @@ describe("visibleNavItems", () => {
   it("hides Knowledge Graph when the switch is off, leaving the rail as before", () => {
     expect(hrefs({ isAdmin: true, showKnowledgeGraph: false })).toEqual([
       "/",
+      "/jadwal-marketing",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
@@ -42,6 +44,7 @@ describe("visibleNavItems", () => {
   it("shows Pengaturan for staff too (for own password change), with Knowledge Graph closing the list when the browser has it on", () => {
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: true })).toEqual([
       "/",
+      "/jadwal-marketing",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
@@ -50,6 +53,7 @@ describe("visibleNavItems", () => {
     ]);
     expect(hrefs({ isAdmin: false, showKnowledgeGraph: false })).toEqual([
       "/",
+      "/jadwal-marketing",
       "/data-sheets",
       "/laporan-resort",
       "/marketing",
@@ -73,8 +77,9 @@ describe("Engineering lives inside Daily Inventory (owner, 7 Dec 2026)", () => {
     }
   });
 
-  it("gives Devita (Daily Inventory only) Daily Inventory and Pengaturan (for own password change)", () => {
+  it("gives Devita (Daily Inventory only) Jadwal Marketing, Daily Inventory, and Pengaturan (for own password change)", () => {
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true }).map((i) => i.href)).toEqual([
+      "/jadwal-marketing",
       "/data-sheets",
       "/pengaturan",
     ]);
@@ -104,14 +109,21 @@ describe("Buat WO dan Buat MR in the rail for every account except read-only one
   it("shows Buat WO and Buat MR right under Daily Inventory for staff and admins who may request a WO/MR", () => {
     for (const isAdmin of [true, false]) {
       const items = visibleNavItems({ isAdmin, showKnowledgeGraph: false, canRequestWo: true });
-      expect(items.map((i) => i.href).slice(0, 4)).toEqual(["/", "/data-sheets", "/engineering/baru", "/engineering/mr/baru"]);
+      expect(items.map((i) => i.href).slice(0, 5)).toEqual([
+        "/",
+        "/jadwal-marketing",
+        "/data-sheets",
+        "/engineering/baru",
+        "/engineering/mr/baru",
+      ]);
       expect(items.find((i) => i.href === "/engineering/baru")?.label).toBe("Buat WO");
       expect(items.find((i) => i.href === "/engineering/mr/baru")?.label).toBe("Buat MR");
     }
   });
 
-  it("gives Daily-Inventory-only accounts such as Devita Daily Inventory, Buat WO, Buat MR, and Pengaturan", () => {
+  it("gives Daily-Inventory-only accounts such as Devita Jadwal Marketing, Daily Inventory, Buat WO, Buat MR, and Pengaturan", () => {
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true }).map((i) => i.href)).toEqual([
+      "/jadwal-marketing",
       "/data-sheets",
       "/engineering/baru",
       "/engineering/mr/baru",
@@ -125,6 +137,7 @@ describe("Buat WO dan Buat MR in the rail for every account except read-only one
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: true, canRequestWo: false }).map((i) => i.href)).not.toContain("/engineering/baru");
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: true, canRequestWo: false }).map((i) => i.href)).not.toContain("/engineering/mr/baru");
     expect(visibleNavItems({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true }).map((i) => i.href)).toEqual([
+      "/jadwal-marketing",
       "/data-sheets",
       "/pengaturan",
     ]);
@@ -144,6 +157,7 @@ describe("Buat WO dan Buat MR in the rail for every account except read-only one
     expect(isNavItemActive("/engineering/11111111-1111-4111-8111-111111111111", "/data-sheets", true)).toBe(true);
     expect(isNavItemActive("/engineering/11111111-1111-4111-8111-111111111111", "/engineering/baru", true)).toBe(false);
     expect(isNavItemActive("/pantauan-harian", "/pantauan-harian", false)).toBe(true);
+    expect(isNavItemActive("/jadwal-marketing", "/jadwal-marketing", false)).toBe(true);
     expect(isNavItemActive("/data-sheets", "/data-sheets", true)).toBe(true);
     expect(isNavItemActive("/marketing", "/", true)).toBe(false);
   });
@@ -156,6 +170,7 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
     expect(nav({ isAdmin: false, showKnowledgeGraph: false })).toContain("Pengaturan:/pengaturan");
     expect(nav({ isAdmin: true, showKnowledgeGraph: false })).toContain("Pengaturan:/pengaturan");
     expect(nav({ isAdmin: false, showKnowledgeGraph: false, dataSheetsOnly: true, canRequestWo: true })).toEqual([
+      "Jadwal Marketing:/jadwal-marketing",
       "Daily Inventory:/data-sheets",
       "Buat WO:/engineering/baru",
       "Buat MR:/engineering/mr/baru",
@@ -163,16 +178,17 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
     ]);
   });
 
-  it("drops Daily Inventory and Buat WO for a Marketing-only account", () => {
+  it("drops Daily Inventory and Buat WO for a Marketing-only account while keeping Jadwal Marketing", () => {
     expect(nav({ isAdmin: false, showKnowledgeGraph: false, canOpenDailyInventory: false, canRequestWo: false })).toEqual([
       "Dashboard:/",
+      "Jadwal Marketing:/jadwal-marketing",
       "Laporan Resort:/laporan-resort",
       "Marketing:/marketing",
       "Pengaturan:/pengaturan",
     ]);
   });
 
-  it("shows Pantauan Harian right under Dashboard when both canViewDashboard and showDailyMonitorNav are true (demon, farras, trian, awi, hera)", () => {
+  it("shows Pantauan Harian right under Dashboard and Jadwal Marketing right under Pantauan Harian (demon, farras, trian, awi, hera)", () => {
     expect(
       nav({
         isAdmin: true,
@@ -185,6 +201,7 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
     ).toEqual([
       "Dashboard:/",
       "Pantauan Harian:/pantauan-harian",
+      "Jadwal Marketing:/jadwal-marketing",
       "Daily Inventory:/data-sheets",
       "Buat WO:/engineering/baru",
       "Buat MR:/engineering/mr/baru",
@@ -194,7 +211,7 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
     ]);
   });
 
-  it("shows Pantauan Harian at top when showDailyMonitorNav is true and hides Dashboard when canViewDashboard is false (GM)", () => {
+  it("shows Pantauan Harian at top with Jadwal Marketing right below it when Dashboard is hidden", () => {
     expect(
       nav({
         isAdmin: false,
@@ -206,6 +223,7 @@ describe("Pengaturan and Daily Inventory per account (owner, 11 Dec 2026)", () =
       }),
     ).toEqual([
       "Pantauan Harian:/pantauan-harian",
+      "Jadwal Marketing:/jadwal-marketing",
       "Daily Inventory:/data-sheets",
       "Laporan Resort:/laporan-resort",
       "Marketing:/marketing",

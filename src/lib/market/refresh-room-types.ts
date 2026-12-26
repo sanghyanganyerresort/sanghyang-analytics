@@ -75,6 +75,12 @@ export interface RefreshRoomTypesResult {
   failures: string[];
   staleAfterDays: number;
   skippedReason?: string;
+  /** Alasan blokir permanen/kuota layanan AI bila aktif sebelum mulai atau terjadi saat ekstraksi. */
+  aiBlockedReason?: string | null;
+  /** Jumlah kegagalan properti akibat blokir permanen/kuota layanan AI. */
+  aiFailures?: number;
+  /** Jumlah kegagalan properti akibat galat non-AI (robots.txt, jaringan, parser, batas panggilan, atau DB/OCC). */
+  nonAiFailures?: number;
 }
 
 interface LodgingCompetitorRow {
@@ -135,6 +141,7 @@ export interface RefreshRoomTypesOptions {
   fetchPage?: (url: string) => Promise<{ url: string; html: string }>;
   checkRobots?: (url: string) => Promise<boolean>;
   generate?: (prompt: string) => Promise<string>;
+  getCircuitBreakerReason?: () => string | null;
 }
 
 const ANCHOR_RE = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
@@ -604,6 +611,14 @@ export function roomTypesRefreshOutcome(result: RefreshRoomTypesResult): StepOut
     const cleanReason = sanitizeAiModelText(result.skippedReason);
     return skippedOutcome(cleanReason, `tipe kamar dilewati: ${cleanReason}`);
   }
+  const nonAiFailures = result.nonAiFailures ?? 0;
+  if (result.aiBlockedReason && result.updated === 0 && result.freshSkipped === 0 && nonAiFailures === 0) {
+    const cleanReason = sanitizeAiModelText(result.aiBlockedReason);
+    return skippedOutcome(
+      "Pembaruan spesifikasi tipe kamar ditunda karena batas kuota atau paket layanan ekstraksi otomatis; data tipe kamar sebelumnya tetap dipertahankan.",
+      `tipe kamar dilewati karena layanan ekstraksi otomatis tidak tersedia: ${cleanReason}`,
+    );
+  }
   if (result.attempted === 0 && result.freshSkipped > 0) {
     return skippedOutcome(
       `Semua ${result.freshSkipped} properti masih segar dalam jendela ${result.staleAfterDays} hari terakhir.`,
@@ -627,7 +642,7 @@ export function roomTypesRefreshOutcome(result: RefreshRoomTypesResult): StepOut
   return {
     status,
     detail: sanitizeAiModelText(detail),
-    issue: result.failures.length ? `tipe kamar gagal untuk ${result.failures.slice(0, 4).join("; ")}` : null,
+    issue: result.failures.length ? `tipe kamar gagal untuk ${sanitizeAiModelText(result.failures.slice(0, 4).join("; "))}` : null,
   };
 }
 
@@ -651,6 +666,9 @@ export async function refreshDynamicRoomTypes(
     freshSkipped: 0,
     failures: [],
     staleAfterDays,
+    aiBlockedReason: null,
+    aiFailures: 0,
+    nonAiFailures: 0,
   };
 
   if (!options.client && !isWriteAllowed()) {
@@ -658,7 +676,13 @@ export async function refreshDynamicRoomTypes(
     return result;
   }
 
-  if (!options.generate && !process.env.GEMINI_API_KEY?.trim()) {
+  const preBlocked = options.getCircuitBreakerReason
+    ? options.getCircuitBreakerReason()
+    : !options.generate
+      ? getAiCircuitBreakerReason()
+      : null;
+
+  if (!preBlocked && !options.generate && !process.env.GEMINI_API_KEY?.trim()) {
     result.skippedReason = "Kunci layanan ekstraksi otomatis belum tersedia, jadi pembaruan tipe kamar dilewati.";
     return result;
   }
@@ -687,6 +711,17 @@ export async function refreshDynamicRoomTypes(
     sourceId = source.id;
     const run = await log.startRun(source.id, "room_rates");
     runId = run.id;
+  }
+
+  if (preBlocked) {
+    result.aiBlockedReason = preBlocked;
+    result.nonAiFailures = 0;
+    if (log && runId && sourceId) {
+      const outcome = roomTypesRefreshOutcome(result);
+      await log.recordScrapeError({ runId, sourceId, stage: "extract", message: skipErrorMessage(outcome.detail) });
+      await log.finishRun(runId, { status: runStatusFor(outcome.status), itemsFound: 0, itemsSaved: 0, errorsCount: 0 });
+    }
+    return result;
   }
 
   try {
@@ -720,7 +755,7 @@ export async function refreshDynamicRoomTypes(
     const staleCutoffMs = now.getTime() - staleAfterDays * DAY_MS;
     const snapshotCutoff = new Date(now.getTime() - 30 * DAY_MS);
     let aiCalls = 0;
-    let aiBlockedReason: string | null = !options.generate ? getAiCircuitBreakerReason() : null;
+    let aiBlockedReason: string | null = null;
 
     for (const prop of properties) {
       if (!isProfileSource(prop.websiteUrl)) continue;
@@ -735,21 +770,13 @@ export async function refreshDynamicRoomTypes(
         result.freshSkipped++;
         continue;
       }
-      if (aiBlockedReason) {
-        result.attempted++;
-        const msg = `${prop.name}: ${aiBlockedReason.slice(0, 160)}`;
-        console.warn(`[tipe_kamar] gagal: ${msg}`);
-        result.failures.push(msg);
-        if (log && runId && sourceId) {
-          await log.recordScrapeError({ runId, sourceId, stage: "extract", url: prop.websiteUrl, message: msg });
-        }
-        continue;
-      }
+      if (aiBlockedReason) break;
       if (aiCalls >= maxGeminiCalls) {
         result.attempted++;
         const msg = `${prop.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sebelum halaman sempat dibaca`;
         console.warn(`[tipe_kamar] gagal: ${msg}`);
         result.failures.push(msg);
+        result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
         if (log && runId && sourceId) {
           await log.recordScrapeError({ runId, sourceId, stage: "extract", url: prop.websiteUrl, message: msg });
         }
@@ -763,6 +790,7 @@ export async function refreshDynamicRoomTypes(
           const msg = `${prop.name}: situs melarang perayap di robots.txt`;
           console.warn(`[tipe_kamar] gagal: ${msg}`);
           result.failures.push(msg);
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
           if (log && runId && sourceId) {
             await log.recordScrapeError({ runId, sourceId, stage: "fetch", url: prop.websiteUrl, message: msg });
           }
@@ -842,6 +870,7 @@ export async function refreshDynamicRoomTypes(
             : `${prop.name}: tidak ada spesifikasi tipe kamar terverifikasi dari situs resmi`;
           console.warn(`[tipe_kamar] gagal: ${msg}`);
           result.failures.push(msg);
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
           if (log && runId && sourceId) {
             await log.recordScrapeError({ runId, sourceId, stage: "extract", url: primarySourceUrl, message: msg });
           }
@@ -851,6 +880,7 @@ export async function refreshDynamicRoomTypes(
           const msg = `${prop.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sehingga halaman resmi belum selesai dibaca`;
           console.warn(`[tipe_kamar] sebagian: ${msg}`);
           result.failures.push(msg);
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
           if (log && runId && sourceId) {
             await log.recordScrapeError({ runId, sourceId, stage: "extract", url: primarySourceUrl, message: msg });
           }
@@ -882,9 +912,15 @@ export async function refreshDynamicRoomTypes(
         const rawErr = error instanceof Error ? error.message : String(error);
         const permanent = error instanceof AiServiceUnavailableError;
         const displayErr = permanent ? error.message : rawErr;
-        if (permanent) aiBlockedReason = displayErr.slice(0, 160);
+        if (permanent) {
+          aiBlockedReason = displayErr.slice(0, 160);
+          result.aiBlockedReason = aiBlockedReason;
+          result.aiFailures = (result.aiFailures ?? 0) + 1;
+        } else {
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
+        }
         const msg = `${prop.name}: ${displayErr.slice(0, 160)}`;
-        console.warn(`[tipe_kamar] gagal: ${msg}`);
+        console.warn(`[tipe_kamar] ${permanent ? "dilewati" : "gagal"}: ${msg}`);
         result.failures.push(msg);
         if (log && runId && sourceId) {
           await log.recordScrapeError({
@@ -895,6 +931,7 @@ export async function refreshDynamicRoomTypes(
             message: msg,
           });
         }
+        if (permanent) break;
       }
     }
 

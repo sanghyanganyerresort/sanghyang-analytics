@@ -28,6 +28,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           canOpenDailyInventory={caps.canAccessDailyInventory}
           canViewDashboard={caps.canViewDashboard}
           showDailyMonitorNav={showDailyMonitorNav}
+          canViewMarketingSchedule={caps.canViewMarketingSchedule}
         />
         <main className="min-w-0 flex-1 pb-24 lg:pb-4">
           <TopBar

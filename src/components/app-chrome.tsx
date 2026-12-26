@@ -66,6 +66,7 @@ export function IconRail({
   canOpenDailyInventory = true,
   canViewDashboard = true,
   showDailyMonitorNav = false,
+  canViewMarketingSchedule,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
@@ -75,6 +76,7 @@ export function IconRail({
   canOpenDailyInventory?: boolean;
   canViewDashboard?: boolean;
   showDailyMonitorNav?: boolean;
+  canViewMarketingSchedule?: boolean;
 }) {
   const pathname = usePathname();
   const items = visibleNavItems({
@@ -86,6 +88,7 @@ export function IconRail({
     canOpenDailyInventory,
     canViewDashboard,
     showDailyMonitorNav,
+    canViewMarketingSchedule,
   });
   return (
     <nav

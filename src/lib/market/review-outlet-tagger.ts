@@ -88,6 +88,28 @@ export function getTaggerWindowCutoff(months = DEFAULT_TAGGER_WINDOW_MONTHS, now
   return d;
 }
 
+export interface TagResortReviewsResult {
+  attempted: number;
+  checked: number;
+  tagged: number;
+  failures: string[];
+  /** Alasan blokir permanen/kuota layanan AI bila aktif sebelum mulai atau terjadi saat pemanggilan AI. */
+  aiBlockedReason?: string | null;
+  /** Jumlah kegagalan non-AI (jawaban tidak valid, konflik OCC, atau galat basis data). */
+  nonAiFailures?: number;
+}
+
+export interface TagResortReviewsDeps {
+  dbClient?: {
+    competitorReview: {
+      findMany(args: Record<string, unknown>): Promise<Array<{ id: string; text: string; themes: string[]; version: number }>>;
+      updateMany(args: Record<string, unknown>): Promise<{ count: number }>;
+    };
+  };
+  generate?: (params: { contents: string; config: { responseMimeType: string } }) => Promise<{ text?: string }>;
+  getCircuitBreakerReason?: () => string | null;
+}
+
 /**
  * Baca ulasan resort yang belum ditandai dalam jendela waktu aktif (default 24 bulan);
  * kembalikan hitungan. Ulasan lawas di luar jendela waktu dilewati agar kuota hemat dan analisis relevan.
@@ -95,12 +117,14 @@ export function getTaggerWindowCutoff(months = DEFAULT_TAGGER_WINDOW_MONTHS, now
  */
 export async function tagResortReviews(
   limit = 200,
-  monthsWindow = DEFAULT_TAGGER_WINDOW_MONTHS
-): Promise<{ attempted: number; checked: number; tagged: number; failures: string[] }> {
-  const { db } = await import("../db");
-  const { generateWithRetry, isPermanentAiError, pesanGalatAi } = await import("../gemini");
+  monthsWindow = DEFAULT_TAGGER_WINDOW_MONTHS,
+  deps: TagResortReviewsDeps = {},
+): Promise<TagResortReviewsResult> {
+  const dbClient = deps.dbClient ?? ((await import("../db")).db as unknown as NonNullable<TagResortReviewsDeps["dbClient"]>);
+  const { AiServiceUnavailableError, generateWithRetry, getAiCircuitBreakerReason, toPermanentAiError } = await import("../gemini");
+  const askModel = deps.generate ?? generateWithRetry;
   const sinceDate = getTaggerWindowCutoff(monthsWindow);
-  const rows = await db.competitorReview.findMany({
+  const rows = await dbClient.competitorReview.findMany({
     where: {
       archivedAt: null,
       competitor: { name: RESORT_NAME },
@@ -112,25 +136,53 @@ export async function tagResortReviews(
     orderBy: { reviewDate: "desc" },
     take: limit,
   });
-  const result = { attempted: rows.length, checked: 0, tagged: 0, failures: [] as string[] };
+  const result: TagResortReviewsResult = {
+    attempted: rows.length,
+    checked: 0,
+    tagged: 0,
+    failures: [],
+    aiBlockedReason: null,
+    nonAiFailures: 0,
+  };
+  if (rows.length === 0) return result;
+
+  const blockedBeforeStart = deps.getCircuitBreakerReason
+    ? deps.getCircuitBreakerReason()
+    : !deps.generate
+      ? getAiCircuitBreakerReason()
+      : null;
+  if (blockedBeforeStart) {
+    result.aiBlockedReason = blockedBeforeStart;
+    result.failures.push(blockedBeforeStart.slice(0, 200));
+    return result;
+  }
+
   for (let i = 0; i < rows.length; i += BATCH) {
     const batch = rows.slice(i, i + BATCH);
     try {
-      const res = await generateWithRetry({
-        contents: buildTagPrompt(batch),
-        config: { responseMimeType: "application/json" },
-      });
+      let res: { text?: string };
+      try {
+        res = await askModel({
+          contents: buildTagPrompt(batch),
+          config: { responseMimeType: "application/json" },
+        });
+      } catch (aiErr) {
+        const perm = toPermanentAiError(aiErr);
+        if (perm) throw perm;
+        throw aiErr;
+      }
       const tags = parseTags(res.text ?? "", batch.map((r) => r.id));
-      if (!tags) throw new Error("jawaban Gemini tidak valid");
+      if (!tags) throw new Error("jawaban layanan ekstraksi tidak valid");
       for (const row of batch) {
         const mentions = tags.get(row.id);
         if (!mentions) continue; // tidak dijawab: dicoba lagi run berikutnya
-        const r = await db.competitorReview.updateMany({
+        const r = await dbClient.competitorReview.updateMany({
           where: { id: row.id, version: row.version },
           data: { themes: mergeThemes(row.themes, mentions), version: { increment: 1 } },
         });
         if (r.count !== 1) {
           result.failures.push(`ulasan ${row.id}: OCC conflict`);
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
           continue;
         }
         result.checked++;
@@ -138,9 +190,14 @@ export async function tagResortReviews(
       }
     } catch (error) {
       const rawMsg = (error as Error).message;
-      const permanent = isPermanentAiError(error);
-      result.failures.push((permanent ? (pesanGalatAi(error) ?? rawMsg) : rawMsg).slice(0, 200));
-      if (permanent) break;
+      const permanent = error instanceof AiServiceUnavailableError;
+      const displayMsg = (permanent ? error.message : rawMsg).slice(0, 200);
+      result.failures.push(displayMsg);
+      if (permanent) {
+        result.aiBlockedReason = displayMsg;
+        break;
+      }
+      result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
     }
   }
   return result;

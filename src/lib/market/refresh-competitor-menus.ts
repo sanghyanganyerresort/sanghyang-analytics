@@ -152,6 +152,12 @@ export interface RefreshCompetitorMenusResult {
   failures: string[];
   staleAfterDays: number;
   skippedReason?: string;
+  /** Alasan blokir permanen/kuota layanan AI bila aktif sebelum mulai atau terjadi saat ekstraksi. */
+  aiBlockedReason?: string | null;
+  /** Jumlah outlet yang gagal semata-mata karena blokir permanen/kuota layanan AI. */
+  aiFailures?: number;
+  /** Jumlah outlet yang gagal karena galat non-AI (robots.txt, jaringan, batas panggilan, atau DB/OCC). */
+  nonAiFailures?: number;
   venueSummaries?: VenueMenuRefreshSummary[];
 }
 
@@ -212,6 +218,7 @@ export interface RefreshCompetitorMenusOptions {
   checkRobots?: (url: string) => Promise<boolean>;
   generate?: (prompt: string) => Promise<string>;
   generateFromImages?: (prompt: string, images: InlineImageData[]) => Promise<string>;
+  getCircuitBreakerReason?: () => string | null;
 }
 
 function isTransientNetworkError(err: unknown): boolean {
@@ -1136,6 +1143,20 @@ export function competitorMenusRefreshOutcome(result: RefreshCompetitorMenusResu
   }
   const succeeded = Math.max(0, result.attempted - result.failures.length);
   const healthyCount = succeeded + result.freshSkipped;
+  const nonAiFailures = result.nonAiFailures ?? 0;
+  const aiFailures = result.aiFailures ?? 0;
+  if (
+    result.aiBlockedReason &&
+    healthyCount === 0 &&
+    nonAiFailures === 0 &&
+    (aiFailures > 0 || result.failures.length > 0)
+  ) {
+    const cleanReason = sanitizeAiModelText(result.aiBlockedReason);
+    return skippedOutcome(
+      "Pembaruan daftar menu kompetitor yang membutuhkan ekstraksi otomatis ditunda karena batas kuota atau paket layanan ekstraksi otomatis; data menu sebelumnya tetap dipertahankan.",
+      `menu kompetitor dilewati karena layanan ekstraksi otomatis tidak tersedia: ${cleanReason}`,
+    );
+  }
   const status = verdictFromCounts(healthyCount, result.failures.length);
   const noPricePart =
     typeof result.noOnlinePrice === "number" && result.noOnlinePrice > 0
@@ -1151,7 +1172,7 @@ export function competitorMenusRefreshOutcome(result: RefreshCompetitorMenusResu
   return {
     status,
     detail: sanitizeAiModelText(detail),
-    issue: result.failures.length ? `menu kompetitor gagal untuk ${result.failures.slice(0, 4).join("; ")}` : null,
+    issue: result.failures.length ? `menu kompetitor gagal untuk ${sanitizeAiModelText(result.failures.slice(0, 4).join("; "))}` : null,
   };
 }
 
@@ -1176,6 +1197,9 @@ export async function refreshDynamicCompetitorMenus(
     noOnlinePrice: 0,
     failures: [],
     staleAfterDays,
+    aiBlockedReason: null,
+    aiFailures: 0,
+    nonAiFailures: 0,
     venueSummaries: [],
   };
 
@@ -1271,7 +1295,12 @@ export async function refreshDynamicCompetitorMenus(
     };
 
     let aiCalls = 0;
-    let aiBlockedReason: string | null = !options.generate && !options.generateFromImages ? getAiCircuitBreakerReason() : null;
+    let aiBlockedReason: string | null = options.getCircuitBreakerReason
+      ? options.getCircuitBreakerReason()
+      : !options.generate && !options.generateFromImages
+        ? getAiCircuitBreakerReason()
+        : null;
+    if (aiBlockedReason) result.aiBlockedReason = aiBlockedReason;
 
     for (const venue of venues) {
       const candidateBases = [venue.websiteUrl, venue.parent?.websiteUrl].filter(isProfileSource);
@@ -1441,6 +1470,7 @@ export async function refreshDynamicCompetitorMenus(
         if (!anyBaseAccessible) {
           const msg = `${venue.name}: situs melarang perayap di robots.txt`;
           result.failures.push(msg);
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
           result.venueSummaries?.push({
             competitorId: venue.id,
             name: venue.name,
@@ -1555,6 +1585,7 @@ export async function refreshDynamicCompetitorMenus(
             const limitMsg = `${venue.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sebelum seluruh halaman selesai dibaca`;
             console.warn(`[menu_pesaing] sebagian: ${limitMsg}`);
             result.failures.push(limitMsg);
+            result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
             if (log && runId && sourceId) {
               await log.recordScrapeError({ runId, sourceId, stage: "extract", url: primarySourceUrl, message: limitMsg });
             }
@@ -1592,6 +1623,7 @@ export async function refreshDynamicCompetitorMenus(
           const msg = `${venue.name}: batas panggilan ekstraksi (${maxGeminiCalls}) tercapai sebelum daftar harga selesai dibaca`;
           console.warn(`[menu_pesaing] gagal: ${msg}`);
           result.failures.push(msg);
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
           result.venueSummaries?.push({
             competitorId: venue.id,
             name: venue.name,
@@ -1619,9 +1651,15 @@ export async function refreshDynamicCompetitorMenus(
       } catch (error) {
         const permanent = error instanceof AiServiceUnavailableError;
         const summary = summarizeMenuError(error, 160);
-        if (permanent) aiBlockedReason = summary;
+        if (permanent) {
+          aiBlockedReason = summary;
+          result.aiBlockedReason = aiBlockedReason;
+          result.aiFailures = (result.aiFailures ?? 0) + 1;
+        } else {
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
+        }
         const msg = `${venue.name}: ${summary}`;
-        console.warn(`[menu_pesaing] gagal: ${msg}`);
+        console.warn(`[menu_pesaing] ${permanent ? "dilewati" : "gagal"}: ${msg}`);
         result.failures.push(msg);
         result.venueSummaries?.push({
           competitorId: venue.id,

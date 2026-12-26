@@ -291,11 +291,13 @@ function storedSocialAccount(description: string | null, sourceUrl: string | nul
  *    tersimpan (akun non-Meta, riwayat lebih lama, dan kolaborasi mitra yang tidak dikembalikan endpoint media akun Meta).
  * Postingan IG lama yang dihapus/diganti pada akun Meta yang sama otomatis digugurkan.
  */
-async function loadOwnPromoRows(
+export async function loadOwnPromoRows(
   startDate: string,
   endDate: string,
   client: PrismaClient = db,
-): Promise<{ promos: OwnPromoRow[]; metaNote: string | null }> {
+  opts?: { includeLiveMeta?: boolean },
+): Promise<{ promos: OwnPromoRow[]; metaNote: string | null; metaConnectedAccounts: string[] }> {
+  const includeLiveMeta = opts?.includeLiveMeta !== false;
   const outletByName = new Map<string, OutletKey>();
   for (const o of OWN_OUTLETS) if (isOutletKey(o.outletKey)) outletByName.set(o.competitorName, o.outletKey);
   const lower = new Date(`${addDays(startDate, -LOOKBACK_DAYS)}T00:00:00+07:00`);
@@ -303,13 +305,16 @@ async function loadOwnPromoRows(
   const upper = new Date(`${addDays(endDate, 14)}T23:59:59+07:00`);
 
   let metaNote: string | null = null;
+  const emptyMeta: CachedMetaSnapshot = { posts: [], connected: [], unreadable: [], problem: null };
   const [metaSnapshot, rows] = await Promise.all([
-    loadCachedMetaSnapshot().catch((err): CachedMetaSnapshot => {
-      // ZERO-FALLBACK: kegagalan Meta tidak menghentikan pembacaan DB dan tidak ikut di-cache, namun dicatat jelas.
-      console.warn("[audit-promo-outlet] Instagram Meta tidak terbaca:", reason(err));
-      metaNote = `Postingan terbaru Meta belum terbaca (${reason(err)}), penanda memakai data tersimpan.`;
-      return { posts: [], connected: [], unreadable: [], problem: reason(err) };
-    }),
+    includeLiveMeta
+      ? loadCachedMetaSnapshot().catch((err): CachedMetaSnapshot => {
+          // ZERO-FALLBACK: kegagalan Meta tidak menghentikan pembacaan DB dan tidak ikut di-cache, namun dicatat jelas.
+          console.warn("[audit-promo-outlet] Instagram Meta tidak terbaca:", reason(err));
+          metaNote = `Postingan terbaru Meta belum terbaca (${reason(err)}), penanda memakai data tersimpan.`;
+          return { posts: [], connected: [], unreadable: [], problem: reason(err) };
+        })
+      : Promise.resolve(emptyMeta),
     client.competitorPromotion.findMany({
       where: {
         competitor: { name: { in: [...outletByName.keys()] } },
@@ -328,6 +333,7 @@ async function loadOwnPromoRows(
         id: true,
         title: true,
         category: true,
+        promotionType: true,
         description: true,
         kind: true,
         status: true,
@@ -495,6 +501,8 @@ async function loadOwnPromoRows(
         url: r.sourceUrl,
         origin: "postingan",
         status: r.status,
+        promotionType: r.promotionType ?? null,
+        rawCategory: r.category ?? null,
         start: eventSpan.from,
         end: eventSpan.to,
         firstSeen: wibDay(r.createdAt),
@@ -520,6 +528,8 @@ async function loadOwnPromoRows(
             url: r.sourceUrl,
             origin: "postingan",
             status: r.status,
+            promotionType: r.promotionType ?? null,
+            rawCategory: r.category ?? null,
             start: offer.start,
             end: offer.end ?? (r.endsAt ? wibDay(r.endsAt) : null),
             firstSeen: wibDay(r.createdAt),
@@ -543,6 +553,8 @@ async function loadOwnPromoRows(
       url: r.sourceUrl,
       origin,
       status: r.status,
+      promotionType: r.promotionType ?? null,
+      rawCategory: r.category ?? null,
       start: parsedFromText ? parsedFromText.from : postedDay,
       end: r.endsAt ? wibDay(r.endsAt) : (parsedFromText?.to ?? null),
       firstSeen: wibDay(r.createdAt),
@@ -550,7 +562,7 @@ async function loadOwnPromoRows(
     });
   }
 
-  return { promos: out, metaNote };
+  return { promos: out, metaNote, metaConnectedAccounts: metaSnapshot.connected };
 }
 
 /** Outlet mentah di `weekly_sales_lines` yang membentuk kasir VHP target (Room Service & Banquet masuk d'Bistro). */

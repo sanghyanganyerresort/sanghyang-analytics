@@ -102,21 +102,114 @@ export async function getActiveCompetitorWebsites(
   return filterActiveWebsiteTargets(raw);
 }
 
-export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: number; updated: number; failures: string[] }> {
-  const { db } = await import("../db");
-  const { Prisma, PromotionStatus } = await import("@prisma/client");
+export interface WebsitePromosResult {
+  sites: number;
+  saved: number;
+  updated: number;
+  failures: string[];
+  /** Alasan blokir permanen/kuota layanan AI bila aktif sebelum mulai atau terjadi saat ekstraksi. */
+  aiBlockedReason?: string | null;
+  /** Jumlah kegagalan situs akibat galat non-AI (robots.txt, jaringan, browser, atau DB/OCC). */
+  nonAiFailures?: number;
+}
+
+type WebsitePromosPage = {
+  setUserAgent(ua: string): Promise<void>;
+  close(): Promise<void>;
+};
+
+type WebsitePromosBrowser = {
+  newPage(): Promise<WebsitePromosPage>;
+  close(): Promise<void>;
+};
+
+type WebsitePromosDbClient = {
+  competitorPromotion: {
+    findMany(args: Record<string, unknown>): Promise<
+      Array<{
+        id: string;
+        title: string;
+        version: number;
+        status: string;
+        details: string[];
+        terms: string[];
+        startsAt: Date;
+        endsAt: Date | null;
+        price: unknown;
+      }>
+    >;
+    create(args: Record<string, unknown>): Promise<{
+      id: string;
+      title: string;
+      version: number;
+      status: string;
+      details: string[];
+      terms: string[];
+      startsAt: Date;
+      endsAt: Date | null;
+      price: unknown;
+    }>;
+    updateMany(args: Record<string, unknown>): Promise<{ count: number }>;
+  };
+};
+
+export interface ScrapeWebsitePromosDeps {
+  getSites?: () => Promise<CompetitorWebsiteTarget[]>;
+  getCircuitBreakerReason?: () => string | null;
+  launchBrowser?: () => Promise<WebsitePromosBrowser>;
+  isCrawlAllowed?: (url: string) => Promise<boolean>;
+  readOfficialPage?: (
+    page: WebsitePromosPage,
+    url: string,
+    options: { maxChars: number; keepLines: boolean },
+  ) => Promise<{ url: string; text: string; links: Array<{ href: string; text: string }> }>;
+  generate?: (params: { contents: string; config: { responseMimeType: string } }) => Promise<{ text?: string }>;
+  dbClient?: WebsitePromosDbClient;
+}
+
+export async function scrapeWebsitePromos(deps: ScrapeWebsitePromosDeps = {}): Promise<WebsitePromosResult> {
   const { AiServiceUnavailableError, generateWithRetry, getAiCircuitBreakerReason, toPermanentAiError } = await import("../gemini");
-  const sites = await getActiveCompetitorWebsites(db);
-  const result = { sites: sites.length, saved: 0, updated: 0, failures: [] as string[] };
+  const dbClient = deps.dbClient ?? ((await import("../db")).db as unknown as WebsitePromosDbClient);
+  const sites = deps.getSites ? await deps.getSites() : await getActiveCompetitorWebsites();
+  const result: WebsitePromosResult = {
+    sites: sites.length,
+    saved: 0,
+    updated: 0,
+    failures: [],
+    aiBlockedReason: null,
+    nonAiFailures: 0,
+  };
   if (sites.length === 0) return result;
-  const blockedBeforeStart = getAiCircuitBreakerReason();
+  const blockedBeforeStart = deps.getCircuitBreakerReason
+    ? deps.getCircuitBreakerReason()
+    : !deps.generate
+      ? getAiCircuitBreakerReason()
+      : null;
   if (blockedBeforeStart) {
+    result.aiBlockedReason = blockedBeforeStart;
     for (const c of sites) result.failures.push(`${c.name}: ${blockedBeforeStart}`);
     return result;
   }
-  const { isCrawlAllowed, PROFILE_CRAWLER_UA, readOfficialPage } = await import("./official-pages");
-  const puppeteer = (await import("puppeteer")).default;
-  const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=id-ID"] });
+  const { Prisma, PromotionStatus } = await import("@prisma/client");
+  const officialPages = deps.isCrawlAllowed && deps.readOfficialPage ? null : await import("./official-pages");
+  const checkCrawl = deps.isCrawlAllowed ?? officialPages!.isCrawlAllowed;
+  const readPage =
+    deps.readOfficialPage ??
+    ((page, url, opts) =>
+      officialPages!.readOfficialPage(
+        page as Parameters<NonNullable<typeof officialPages>["readOfficialPage"]>[0],
+        url,
+        opts,
+      ));
+  const crawlerUa = officialPages?.PROFILE_CRAWLER_UA ?? "SanghyangAnalyticsBot/1.0";
+  const askModel = deps.generate ?? generateWithRetry;
+  const browser = deps.launchBrowser
+    ? await deps.launchBrowser()
+    : (((await import("puppeteer")).default.launch({
+        headless: true,
+        args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=id-ID"],
+      })) as unknown as Promise<WebsitePromosBrowser>);
+  const resolvedBrowser = await browser;
   try {
     let aiBlockedReason: string | null = null;
     for (const c of sites) {
@@ -125,33 +218,34 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
         continue;
       }
       // Satu tab per situs: renderer yang mati di satu situs berat tidak ikut menggagalkan situs berikutnya.
-      const page = await browser.newPage();
+      const page = await resolvedBrowser.newPage();
       // Identitas perayap jujur dan robots.txt dipatuhi, sama dengan pengumpul profil (official-pages.ts).
-      await page.setUserAgent(PROFILE_CRAWLER_UA);
+      await page.setUserAgent(crawlerUa);
       try {
-        if (!(await isCrawlAllowed(c.websiteUrl!))) {
+        if (!(await checkCrawl(c.websiteUrl!))) {
           result.failures.push(`${c.name}: situs melarang perayap di robots.txt`);
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
           continue;
         }
         // Halaman dianggap siap saat teksnya tampil; "networkidle2" di situs hotel berat sering tidak pernah selesai.
         const pageOptions = { maxChars: MAX_TEXT, keepLines: true };
-        const home = await readOfficialPage(page, c.websiteUrl!, pageOptions);
+        const home = await readPage(page, c.websiteUrl!, pageOptions);
         const offerPages = [...new Set(home.links.filter((l) => OFFER_LINK.test(`${l.href} ${l.text}`)).map((l) => l.href))].slice(0, MAX_OFFER_PAGES);
         const today = new Date();
         const pagesToRead = offerPages.length ? offerPages : [home.url];
         // Muat daftar penawaran situs tersimpan sekali per kompetitor (menghindari N+1 findMany per promo).
-        const known = await db.competitorPromotion.findMany({
+        const known = await dbClient.competitorPromotion.findMany({
           where: { competitorId: c.id, source: WEBSITE_SOURCE },
           select: { id: true, title: true, version: true, status: true, details: true, terms: true, startsAt: true, endsAt: true, price: true },
           orderBy: { capturedAt: "desc" },
         });
         for (const url of pagesToRead) {
-          if (!(await isCrawlAllowed(url))) continue;
-          const text = url === home.url ? home.text : (await readOfficialPage(page, url, pageOptions)).text;
+          if (!(await checkCrawl(url))) continue;
+          const text = url === home.url ? home.text : (await readPage(page, url, pageOptions)).text;
           // Suhu 0: jenis promo/event dan isi paket harus sama pada setiap penyegaran, bukan berganti antar bacaan.
-          let res: Awaited<ReturnType<typeof generateWithRetry>>;
+          let res: { text?: string };
           try {
-            res = await generateWithRetry({ contents: buildWebsitePrompt(c.name, text, today), config: { responseMimeType: "application/json" } });
+            res = await askModel({ contents: buildWebsitePrompt(c.name, text, today), config: { responseMimeType: "application/json" } });
           } catch (aiErr) {
             const perm = toPermanentAiError(aiErr);
             if (perm) throw perm;
@@ -174,7 +268,7 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
             };
             const same = known.find((k) => sameOffer(k.title, p.title));
             if (!same) {
-              const created = await db.competitorPromotion.create({
+              const created = await dbClient.competitorPromotion.create({
                 data: { ...data, competitorId: c.id, title: p.title, source: WEBSITE_SOURCE, status: PromotionStatus.new },
                 select: { id: true, title: true, version: true, status: true, details: true, terms: true, startsAt: true, endsAt: true, price: true },
               });
@@ -192,7 +286,7 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
               (same.endsAt?.getTime() ?? null) !== (data.endsAt?.getTime() ?? null) ||
               (same.price === null ? null : Number(same.price)) !== p.price;
             const nextStatus = changed ? PromotionStatus.changed : same.status;
-            const moved = await db.competitorPromotion.updateMany({
+            const moved = await dbClient.competitorPromotion.updateMany({
               where: { id: same.id, version: same.version },
               data: { ...data, status: nextStatus, version: { increment: 1 } },
             });
@@ -212,14 +306,19 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
         const permanent = error instanceof AiServiceUnavailableError;
         const displayMsg = permanent ? error.message : rawMsg;
         result.failures.push(`${c.name}: ${displayMsg.slice(0, 140)}`);
-        if (permanent) aiBlockedReason = displayMsg.slice(0, 140);
+        if (permanent) {
+          aiBlockedReason = displayMsg.slice(0, 140);
+          result.aiBlockedReason = aiBlockedReason;
+        } else {
+          result.nonAiFailures = (result.nonAiFailures ?? 0) + 1;
+        }
       } finally {
         // ZERO-FALLBACK: tab yang renderernya sudah mati tidak bisa ditutup lagi; galat situsnya sudah tercatat di atas.
         await page.close().catch(() => undefined);
       }
     }
   } finally {
-    await browser.close();
+    await resolvedBrowser.close();
   }
   return result;
 }

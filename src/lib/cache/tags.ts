@@ -43,6 +43,7 @@ export const CACHE_TAGS = {
   outletPromoMetaIg: "mi-outlet-promo-meta-ig",
   fnbCompare: "mi:fnb-compare",
   marketingGoals: "mi:goals",
+  marketingSchedule: (propertyId: string) => `marketing:schedule:${propertyId}`,
   vhpResortDemographics: "vhp:resort-demographics",
 } as const;
 
@@ -243,6 +244,10 @@ export const INVALIDATION_GROUPS = {
   forGoalsMutation: (): readonly string[] => [
     CACHE_TAGS.marketingGoals,
     CACHE_TAGS.knowledgeGraph,
+  ],
+
+  forMarketingScheduleMutation: (propertyId: string): readonly string[] => [
+    CACHE_TAGS.marketingSchedule(propertyId),
   ],
 
   forMarketItemOrInsightMutation: (): readonly string[] => [
