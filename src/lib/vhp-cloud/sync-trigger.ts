@@ -10,12 +10,12 @@ import { getVhpCloudSyncOverview, type VhpCloudSyncOverview } from "./ingest";
 const execFileAsync = promisify(execFile);
 
 export const VHP_STREAM_WORKFLOW_FILE = "vhp-cloud-stream.yml";
-/** Daftar penuh 11 stream VHP Cloud untuk tarikan tombol "Tarik Data Sekarang" di produksi (GitHub Actions, 20 mnt). */
+/** Daftar penuh 12 stream VHP Cloud untuk tarikan tombol "Tarik Data Sekarang" di produksi (GitHub Actions, timeout 60 mnt). */
 export const VHP_FULL_SYNC_STREAMS =
-  "fo-turnover,pos-journal,fo-journal,receiving,occupancy,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit";
-/** Daftar stream tarikan tombol "Tarik Data Sekarang" pada worker lokal (memakai report-archive-daily agar selesai < 180 dtk). */
+  "fo-turnover,pos-journal,fo-journal,receiving,occupancy,finance,pnl,report-archive,inventory-master,pos-recipes,inventory-transfers,inventory-audit";
+/** Daftar 12 stream tarikan tombol "Tarik Data Sekarang" pada worker lokal (memakai report-archive-daily agar selesai < 180 dtk). */
 export const VHP_MANUAL_SYNC_STREAMS =
-  "fo-turnover,pos-journal,fo-journal,receiving,inventory-transfers,inventory-master,pos-recipes,occupancy,pnl,report-archive-daily,inventory-audit";
+  "fo-turnover,pos-journal,fo-journal,receiving,inventory-transfers,inventory-master,pos-recipes,occupancy,finance,pnl,report-archive-daily,inventory-audit";
 /** Jeda singkat anti klik ganda khusus antar tarikan manual (`workflow_dispatch`); tidak pernah menahan tarikan pasca-cron terjadwal. */
 export const MIN_SECONDS_BETWEEN_VHP_DISPATCH = 30;
 /** Batas waktu worker lokal (di bawah lease data_pull_begin 240 dtk) agar tarikan penuh akhir bulan tidak putus dini. */
@@ -458,7 +458,7 @@ export async function triggerVhpCloudSyncForDataSheets(
         status: "changed",
         message: runningRun
           ? "Penarikan VHP Cloud lain sedang berjalan; permintaan ini masuk antrean dan otomatis jalan sesudahnya."
-          : "Penarikan penuh VHP Cloud dimulai di latar (±2–5 menit); halaman akan diperbarui otomatis setelah selesai.",
+          : "Penarikan penuh VHP Cloud dimulai di latar (±15–25 menit); halaman akan diperbarui otomatis setelah selesai.",
       },
       vhpSync: {
         state: "queued",

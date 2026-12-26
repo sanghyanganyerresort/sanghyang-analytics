@@ -65,6 +65,7 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
 
     expect(out.result.source).toBe("vhp_cloud");
     expect(out.result.status).toBe("changed");
+    expect(out.result.message).toContain("±15–25 menit");
     expect(out.vhpSync.state).toBe("queued");
     expect(out.vhpSync.beforeRunId).toBe(100);
     expect(calls.some((c) => c.url.includes(`/workflows/${VHP_STREAM_WORKFLOW_FILE}/dispatches`) && c.method === "POST")).toBe(true);
@@ -354,17 +355,21 @@ describe("triggerVhpCloudSyncForDataSheets (Tombol Tarik Data Sekarang)", () => 
     expect(formatLocalWorkerSyncSummary("")).toBe("Data VHP Cloud berhasil ditarik ke aplikasi lokal.");
   });
 
-  it("menyertakan stream penuh operasional, occupancy, pnl, dan report-archive-daily pada VHP_MANUAL_SYNC_STREAMS serta memberi batas waktu worker lokal yang cukup (>= 180 detik, di bawah lease 240 detik)", () => {
+  it("menyertakan seluruh 12 stream penuh (termasuk finance) pada VHP_FULL_SYNC_STREAMS dan VHP_MANUAL_SYNC_STREAMS serta memberi batas waktu worker lokal yang cukup (>= 180 detik, di bawah lease 240 detik)", () => {
     const streams = VHP_MANUAL_SYNC_STREAMS.split(",");
+    expect(streams).toHaveLength(12);
     expect(streams).toContain("fo-turnover");
     expect(streams).toContain("fo-journal");
+    expect(streams).toContain("finance");
     expect(streams).toContain("pnl");
     expect(streams).toContain("occupancy");
     expect(streams).toContain("report-archive-daily");
     expect(streams).not.toContain("report-archive");
     const fullStreams = VHP_FULL_SYNC_STREAMS.split(",");
+    expect(fullStreams).toHaveLength(12);
     expect(fullStreams).toContain("fo-turnover");
     expect(fullStreams).toContain("fo-journal");
+    expect(fullStreams).toContain("finance");
     expect(fullStreams).toContain("pnl");
     expect(fullStreams).toContain("report-archive");
     expect(LOCAL_WORKER_TIMEOUT_MS).toBeGreaterThanOrEqual(210_000);

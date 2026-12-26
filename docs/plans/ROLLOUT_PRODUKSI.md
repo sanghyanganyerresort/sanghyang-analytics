@@ -1642,3 +1642,17 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
      - Uji dalam transaksi `BEGIN ... ROLLBACK` sebagai sesi JWT yatim (`SET LOCAL ROLE authenticated`) dan sebagai `gm`: `public._can_manage_dept_mr()` dan `public._eng_access(NULL)` wajib mengembalikan `false` mutlak.
      - Periksa `pg_proc.proconfig` untuk kesepuluh fungsi (`_can_manage_dept_mr`, `eng_dept_mr_approved`, `eng_dept_mr_arrived`, `_can_read_requester_wo`, `_can_read_mr`, `_can_access_data_sheet_store`, `_eng_access`, `_eng_valid_photo_path`, `_can_access_operational_data`, `_is_finite_non_negative`) memuat `search_path=""`.
 
+---
+
+## Tambahan 26 Des 2026: Jadwal Sinkron VHP Cloud 1x/Malam (`20:17 WIB`) dan Paritas Penuh 12 Stream Tombol `"Tarik Data Sekarang"`
+
+> [!IMPORTANT]
+> **Status 26 Des 2026: Tanpa migrasi basis data; diterapkan melalui commit & push ke `origin/main` atas instruksi eksplisit pemilik.**
+
+- **Pengurangan jadwal otomatis VHP Cloud (`.github/workflows/vhp-cloud-stream.yml`, commit `146f4e4`)**:
+  - Mengubah `on.schedule` dari 4 slot harian (`01:17`, `09:17`, `15:17`, `20:17 WIB`) menjadi tepat **1 slot penuh setiap malam pada `20:17 WIB` (`cron: "17 13 * * *"`)** untuk seluruh 12 stream baca-saja (`--chunk-by-month --reconcile-prev-month`).
+  - Dasar empiris 20 run terjadwal produksi (18–26 Des 2026): seluruh run `01:54–02:01 WIB` tertinggal `H-2` karena Night Audit VHP belum selesai, sedangkan slot `20:17 WIB` 100% menangkap Night Audit `H-1` lengkap beserta transaksi hari berjalan dan rampung sebelum `nightly-market-scrape.yml` (`22:23 WIB`).
+- **Paritas penuh 12 stream & keandalan polling tombol manual `"Tarik Data Sekarang"` (`src/lib/vhp-cloud/sync-trigger.ts`, `src/app/(app)/data-sheets/sync-button.tsx`)**:
+  - Menambahkan stream ke-12 `finance` ke `VHP_FULL_SYNC_STREAMS` dan `VHP_MANUAL_SYNC_STREAMS` agar pemicu manual `workflow_dispatch` dari tombol `"Tarik Data Sekarang"` tidak lagi melompati stream `finance` (dibuktikan dari log produksi Run `51932895664` yang sebelumnya hanya menarik 11 stream).
+  - Menyesuaikan polling latar `SyncButton` dari `150 × 4 dtk` (10 menit, selalu timeout sebelum run produksi 18–24 menit selesai) menjadi `210 × 10 dtk` (35 menit, plus guard anti tumpang tindih `inFlight`) dan memperbarui estimasi pesan menjadi `±15–25 menit` agar revalidasi dan refresh halaman otomatis benar-benar berjalan saat tarikan selesai.
+

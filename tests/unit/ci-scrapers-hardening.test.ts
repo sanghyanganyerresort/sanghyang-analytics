@@ -776,12 +776,59 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp
   assert.match(vhpYaml, /force_full:[\s\S]*?default:\s*true/, "vhp-cloud-stream.yml wajib menyetel default force_full: true");
   assert.match(vhpYaml, /--chunk-by-month/, "vhp-cloud-stream.yml wajib memakai --chunk-by-month");
 
-  // 2b. nightly-market-scrape.yml & weekly-forecast-train.yml wajib menyegarkan tipe kamar & menu setiap malam
-  //     serta membilas cache Vercel lewat /api/cron/revalidate-cache sesudah menulis data baru ke Supabase.
+  // 2a. Tombol manual "Tarik Data Sekarang" (sync-trigger.ts) wajib mengirim tepat 12 stream yang sama persis
+  //     dengan default & jadwal vhp-cloud-stream.yml (termasuk stream `finance` yang dipakai Knowledge Graph AI).
+  const syncTriggerSrc = readFileSync(
+    path.resolve(process.cwd(), "src/lib/vhp-cloud/sync-trigger.ts"),
+    "utf8",
+  );
+  const fullStreamsMatch = syncTriggerSrc.match(/export const VHP_FULL_SYNC_STREAMS\s*=\s*"([^"]+)"/);
+  const workflowDefaultStreamsMatch = vhpYaml.match(/streams:\s*\n\s*description:[^\n]*\n\s*required:\s*false\s*\n\s*default:\s*"([^"]+)"/);
+  const workflowScheduleStreamsMatch = vhpYaml.match(/if \[ "\$\{EVENT_NAME\}" = "schedule" \]; then[\s\S]*?"--streams"\s+"([^"]+)"/);
+  assert.ok(fullStreamsMatch, "sync-trigger.ts wajib mengekspor VHP_FULL_SYNC_STREAMS");
+  assert.ok(workflowDefaultStreamsMatch, "vhp-cloud-stream.yml wajib memiliki default streams workflow_dispatch");
+  assert.ok(workflowScheduleStreamsMatch, "vhp-cloud-stream.yml wajib memiliki --streams eksplisit pada event schedule");
+  assert.equal(
+    fullStreamsMatch[1],
+    workflowDefaultStreamsMatch[1],
+    "VHP_FULL_SYNC_STREAMS di sync-trigger.ts wajib identik 1:1 dengan default 12 stream di vhp-cloud-stream.yml (termasuk finance)",
+  );
+  assert.equal(
+    workflowScheduleStreamsMatch[1],
+    workflowDefaultStreamsMatch[1],
+    "Daftar stream schedule dan default workflow_dispatch di vhp-cloud-stream.yml wajib identik (12 stream)",
+  );
+  assert.equal(
+    fullStreamsMatch[1].split(",").length,
+    12,
+    "Tarikan penuh VHP Cloud wajib mencakup seluruh 12 stream baca-saja",
+  );
+  assert.ok(
+    fullStreamsMatch[1].split(",").includes("finance"),
+    "VHP_FULL_SYNC_STREAMS wajib menyertakan stream finance agar tombol manual tidak melompati katalog & keuangan VHP",
+  );
+
+  // 2b. Pastikan tidak ada workflow GitHub Actions lain yang berjalan berulang beberapa kali sehari.
   const forecastYaml = readFileSync(
     path.resolve(process.cwd(), ".github/workflows/weekly-forecast-train.yml"),
     "utf8",
   );
+  const securityYaml = readFileSync(
+    path.resolve(process.cwd(), ".github/workflows/security.yml"),
+    "utf8",
+  );
+  const qualityYaml = readFileSync(
+    path.resolve(process.cwd(), ".github/workflows/quality-ci.yml"),
+    "utf8",
+  );
+  const extractCrons = (yamlText: string) =>
+    Array.from(yamlText.matchAll(/^\s*-\s*cron:\s*["']([^"']+)["']/gm), (m) => m[1]);
+  assert.deepEqual(extractCrons(forecastYaml), ["30 18 * * 0"], "weekly-forecast-train.yml wajib tetap 1x/minggu (Senin 01:30 WIB)");
+  assert.deepEqual(extractCrons(securityYaml), ["41 2 * * 1"], "security.yml wajib tetap 1x/minggu (Senin 09:41 WIB)");
+  assert.deepEqual(extractCrons(qualityYaml), [], "quality-ci.yml wajib manual saja (0 jadwal cron)");
+
+  // 2c. nightly-market-scrape.yml & weekly-forecast-train.yml wajib menyegarkan tipe kamar & menu setiap malam
+  //     serta membilas cache Vercel lewat /api/cron/revalidate-cache sesudah menulis data baru ke Supabase.
   assert.match(nightlyYaml, /DYNAMIC_REFRESH_FORCE:\s*"1"/, "nightly-market-scrape.yml wajib menyetel DYNAMIC_REFRESH_FORCE=1");
   assert.match(nightlyYaml, /DYNAMIC_REFRESH_MAX_CALLS:\s*"40"/, "nightly-market-scrape.yml wajib menyetel DYNAMIC_REFRESH_MAX_CALLS=40");
   assert.match(

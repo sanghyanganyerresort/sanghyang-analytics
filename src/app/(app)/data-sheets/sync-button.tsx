@@ -14,9 +14,11 @@ const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
   not_configured: "belum diatur",
 };
 
-const POLL_INTERVAL_MS = 4000;
-/** 150 * 4 dtk = 10 menit: cukup menampung tarikan penuh 11 stream + rekonsiliasi bulan lalu di GitHub Actions hingga akhir bulan. */
-export const MAX_POLL_TICKS = 150;
+const QUEUE_POLL_INTERVAL_MS = 4000;
+/** Jeda polling status workflow VHP Cloud di latar (10 dtk agar ramah kuota GitHub Actions API & Vercel). */
+export const VHP_POLL_INTERVAL_MS = 10_000;
+/** 210 * 10 dtk = 35 menit: cukup menampung tarikan penuh 12 stream + rekonsiliasi bulan lalu di GitHub Actions (18–24 mnt) beserta antrean. */
+export const MAX_POLL_TICKS = 210;
 /** Kunci tarikan dianggap macet sesudah 240 detik (0122), jadi menunggu sedikit lebih lama dari itu sudah cukup. */
 const MAX_QUEUE_TICKS = 75;
 const MAX_QUEUE_RETRIES = 3;
@@ -201,63 +203,71 @@ export function SyncButton() {
   useEffect(() => {
     if (!vhpPolling) return;
     let cancelled = false;
+    let inFlight = false;
     let ticks = 0;
 
     const timer = setInterval(async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       ticks += 1;
       try {
         const resp = await fetch("/api/data-sheets/vhp-sync", { cache: "no-store" });
-        if (!resp.ok || cancelled) return;
-        const data = (await resp.json()) as {
-          ok?: boolean;
-          lastSyncedAt?: string | null;
-          workflowRun?: { id?: number; status?: string; conclusion?: string | null } | null;
-        };
-        if (cancelled || !data.ok) return;
-
-        const evalRes = evaluateVhpSyncPollStatus({
-          baselineSyncAt: pollContext.baselineSyncAt,
-          beforeRunId: pollContext.beforeRunId,
-          activeRunId: pollContext.activeRunId,
-          lastSyncedAt: data.lastSyncedAt,
-          workflowRun: data.workflowRun,
-        });
-        if (evalRes.done) {
-          if (evalRes.ok) {
-            await fetch("/api/data-sheets/vhp-sync?revalidate=1", { cache: "no-store" }).catch(() => undefined);
-          }
+        if (cancelled) return;
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            ok?: boolean;
+            lastSyncedAt?: string | null;
+            workflowRun?: { id?: number; status?: string; conclusion?: string | null } | null;
+          };
           if (cancelled) return;
-          setVhpPolling(false);
-          clearInterval(timer);
-          const doneMessage = evalRes.ok
-            ? "Sinkronisasi VHP Cloud selesai; data terbaru dimuat ke halaman."
-            : `Sinkronisasi VHP Cloud berakhir dengan status ${evalRes.conclusion ?? "gagal"}.`;
-          if (resultsOpenRef.current) {
-            setResults((prev) =>
-              prev
-                ? prev.map((r) =>
-                    r.source === "vhp_cloud"
-                      ? {
-                          ...r,
-                          status: evalRes.ok ? "changed" : "error",
-                          message: doneMessage,
-                        }
-                      : r,
-                  )
-                : prev,
-            );
-          } else if (evalRes.ok) {
-            setNotice(doneMessage);
-          } else {
-            setError(doneMessage);
+          if (data.ok) {
+            const evalRes = evaluateVhpSyncPollStatus({
+              baselineSyncAt: pollContext.baselineSyncAt,
+              beforeRunId: pollContext.beforeRunId,
+              activeRunId: pollContext.activeRunId,
+              lastSyncedAt: data.lastSyncedAt,
+              workflowRun: data.workflowRun,
+            });
+            if (evalRes.done) {
+              if (evalRes.ok) {
+                await fetch("/api/data-sheets/vhp-sync?revalidate=1", { cache: "no-store" }).catch(() => undefined);
+              }
+              if (cancelled) return;
+              setVhpPolling(false);
+              clearInterval(timer);
+              const doneMessage = evalRes.ok
+                ? "Sinkronisasi VHP Cloud selesai; data terbaru dimuat ke halaman."
+                : `Sinkronisasi VHP Cloud berakhir dengan status ${evalRes.conclusion ?? "gagal"}.`;
+              if (resultsOpenRef.current) {
+                setResults((prev) =>
+                  prev
+                    ? prev.map((r) =>
+                        r.source === "vhp_cloud"
+                          ? {
+                              ...r,
+                              status: evalRes.ok ? "changed" : "error",
+                              message: doneMessage,
+                            }
+                          : r,
+                      )
+                    : prev,
+                );
+              } else if (evalRes.ok) {
+                setNotice(doneMessage);
+              } else {
+                setError(doneMessage);
+              }
+              if (evalRes.ok) {
+                router.refresh();
+              }
+              return;
+            }
           }
-          if (evalRes.ok) {
-            router.refresh();
-          }
-          return;
         }
       } catch {
         // Biarkan poll berikutnya mencoba ulang sampai batas MAX_POLL_TICKS.
+      } finally {
+        inFlight = false;
       }
       if (ticks >= MAX_POLL_TICKS && !cancelled) {
         setVhpPolling(false);
@@ -281,7 +291,7 @@ export function SyncButton() {
           setNotice(timeoutMessage);
         }
       }
-    }, POLL_INTERVAL_MS);
+    }, VHP_POLL_INTERVAL_MS);
 
     return () => {
       cancelled = true;
@@ -301,7 +311,7 @@ export function SyncButton() {
   async function waitInQueue(runningBy: string | null, retryDepth = 0) {
     setQueuedBehind(runningBy);
     for (let tick = 0; tick < MAX_QUEUE_TICKS; tick += 1) {
-      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+      await new Promise((resolve) => setTimeout(resolve, QUEUE_POLL_INTERVAL_MS));
       if (!mountedRef.current) return;
       let res: Awaited<ReturnType<typeof dataPullQueueStatus>>;
       try {
