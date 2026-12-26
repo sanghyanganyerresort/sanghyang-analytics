@@ -723,7 +723,7 @@ test("morning-briefing & knowledge-graph: menyaring kompetitor nonaktif dan pena
   assert.match(kgBuildSrc, /\bisUndatedWebsiteOffer\b/, "knowledge-graph/build.ts wajib menyaring isUndatedWebsiteOffer");
 });
 
-test("workflow VHP Cloud: jadwal otomatis pasca-Night Audit di vhp-cloud-stream.yml dengan actions/cache & tanpa cron */15 atau pra-tengah malam", () => {
+test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp-cloud-stream.yml dengan actions/cache & tanpa cron 4x/hari atau */15", () => {
   const nightlyYaml = readFileSync(
     path.resolve(process.cwd(), ".github/workflows/nightly-market-scrape.yml"),
     "utf8",
@@ -733,22 +733,36 @@ test("workflow VHP Cloud: jadwal otomatis pasca-Night Audit di vhp-cloud-stream.
     "utf8",
   );
 
-  // 1. nightly-market-scrape.yml (cron 22:23 WIB sebelum Night Audit) tidak boleh lagi memuat job vhp-cloud-sync.
+  // 1. nightly-market-scrape.yml (cron 22:23 WIB) tidak boleh lagi memuat job vhp-cloud-sync dan hanya berjalan 1x/malam.
   assert.doesNotMatch(
     nightlyYaml,
     /^\s+vhp-cloud-sync\s*:/m,
-    "nightly-market-scrape.yml tidak boleh memuat job vhp-cloud-sync karena cron 22:23 WIB berjalan sebelum Night Audit selesai",
+    "nightly-market-scrape.yml tidak boleh memuat job vhp-cloud-sync karena cron 22:23 WIB berjalan terpisah dari alur VHP",
+  );
+  const nightlyCrons = Array.from(nightlyYaml.matchAll(/^\s*-\s*cron:\s*["']([^"']+)["']/gm), (m) => m[1]);
+  assert.deepEqual(
+    nightlyCrons,
+    ["23 15 * * *"],
+    "nightly-market-scrape.yml wajib memiliki tepat 1 jadwal cron malam (22:23 WIB)",
   );
 
-  // 2. vhp-cloud-stream.yml wajib memiliki jadwal penuh 4 slot pasca-Night Audit (01:17, 09:17, 15:17, 20:17 WIB) & workflow_dispatch penuh.
-  assert.match(vhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml wajib memiliki schedule cron pasca-Night Audit");
-  assert.match(vhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch");
+  // 2. vhp-cloud-stream.yml wajib memiliki tepat 1 jadwal penuh setiap malam (20:17 WIB / 13:17 UTC) & workflow_dispatch penuh.
+  //    Dipilih 20:17 WIB karena terbukti dari log produksi seluruh run 01:54-07:21 WIB masih H-2 (Night Audit baru rampung pagi),
+  //    sedangkan 20:17 WIB 100% H-1 lengkap + transaksi/check-in hari berjalan dan selesai sebelum nightly-market-scrape.yml (22:23 WIB).
+  assert.match(vhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml wajib memiliki schedule cron harian");
+  assert.match(vhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch untuk tombol manual");
   assert.doesNotMatch(vhpYaml, /\*\/15/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
-  assert.doesNotMatch(vhpYaml, /"23 15 \* \* \*"/, "vhp-cloud-stream.yml tidak boleh berjalan pada 22:23 WIB sebelum Night Audit");
-  for (const cronExpr of ["17 18 * * *", "17 2 * * *", "17 8 * * *", "17 13 * * *"]) {
+  assert.doesNotMatch(vhpYaml, /"23 15 \* \* \*"/, "vhp-cloud-stream.yml tidak boleh bentrok dengan jadwal 22:23 WIB nightly-market-scrape.yml");
+  const vhpCrons = Array.from(vhpYaml.matchAll(/^\s*-\s*cron:\s*["']([^"']+)["']/gm), (m) => m[1]);
+  assert.deepEqual(
+    vhpCrons,
+    ["17 13 * * *"],
+    "vhp-cloud-stream.yml wajib menjadwalkan tepat 1 cron malam penuh (20:17 WIB = \"17 13 * * *\") tanpa slot 01:17/09:17/15:17 WIB",
+  );
+  for (const removedCron of ["17 18 * * *", "17 2 * * *", "17 8 * * *"]) {
     assert.ok(
-      vhpYaml.includes(`"${cronExpr}"`),
-      `vhp-cloud-stream.yml wajib menjadwalkan cron penuh "${cronExpr}"`,
+      !vhpCrons.includes(removedCron),
+      `vhp-cloud-stream.yml tidak boleh lagi menjadwalkan slot "${removedCron}"`,
     );
   }
   assert.match(vhpYaml, /group:\s*vhp-cloud-stream/, "vhp-cloud-stream.yml wajib memakai grup concurrency vhp-cloud-stream");
