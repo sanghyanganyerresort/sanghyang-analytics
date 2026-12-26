@@ -357,7 +357,7 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
   const now = options.now ?? new Date();
   const { db } = await import("../db");
   const { readPublisherArticle } = await import("./news-reader");
-  const { generateWithRetry } = await import("../gemini");
+  const { generateWithRetry, getAiCircuitBreakerReason, isPermanentAiError, pesanGalatAi } = await import("../gemini");
   const { straightLineKm, GoogleVerificationError } = await import("./competitor-discovery");
   const [site, outlets, candidates] = await Promise.all([loadSite(), loadOutlets(), loadCandidateNews(options.limit ?? 40, now)]);
   const run: NewsReadRun = {
@@ -366,6 +366,11 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
     counts: { relevan: 0, tidak_relevan: 0, di_luar_radius: 0, lokasi_tidak_jelas: 0, tidak_terbaca: 0 },
     failures: [],
   };
+  const preBlocked = candidates.length > 0 ? getAiCircuitBreakerReason() : null;
+  if (preBlocked) {
+    run.failures.push(`pembacaan berita: ${preBlocked}`);
+    return run;
+  }
 
   const save = async (c: Candidate, data: Prisma.MarketItemUpdateManyMutationInput, status: NewsReadStatus) => {
     const res = await db.marketItem.updateMany({ where: { id: c.id, version: c.version }, data: { ...data, readStatus: status, readAt: now, version: { increment: 1 } } });
@@ -374,6 +379,7 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
   };
 
   let mapsBlocked: string | null = null;
+  let aiBlocked: string | null = null;
   /** Nilai paling banyak BATCH_SIZE artikel terbaca dalam satu permintaan Gemini, lalu simpan hasilnya satu per satu. */
   const assess = async (batch: (Candidate & { url: string; text: string })[]) => {
     const inputs = batch.map((c) => ({ id: c.id, title: c.title, publisher: c.publisher, publishedDay: wibDay(c.publishedAt), text: c.text }));
@@ -383,7 +389,11 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
       const res = await generateWithRetry({ contents: buildNewsPrompt(site, outlets, inputs), config: { responseMimeType: "application/json" } });
       readings = parseNewsReadings(res.text ?? "", inputs);
     } catch (error) {
-      run.failures.push(`pembacaan berita: ${(error as Error).message.slice(0, 160)}`);
+      const rawMsg = (error as Error).message;
+      const permanent = isPermanentAiError(error);
+      const displayMsg = permanent ? (pesanGalatAi(error) ?? rawMsg) : rawMsg;
+      if (permanent) aiBlocked = displayMsg.slice(0, 160);
+      run.failures.push(`pembacaan berita: ${displayMsg.slice(0, 160)}`);
       return;
     }
     for (const c of batch) {
@@ -435,6 +445,7 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
   // berhenti di tengah dan teks artikel tidak menumpuk di memori.
   let pending: (Candidate & { url: string; text: string })[] = [];
   for (const c of candidates) {
+    if (aiBlocked) break;
     if (!c.publisherUrl) {
       await save(c, { readNote: "Situs penerbit belum tercatat untuk berita ini.", outlets: [] }, "tidak_terbaca");
       continue;
@@ -456,6 +467,6 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
       pending = [];
     }
   }
-  if (pending.length) await assess(pending);
+  if (pending.length && !aiBlocked) await assess(pending);
   return run;
 }

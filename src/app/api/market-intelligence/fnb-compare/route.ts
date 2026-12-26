@@ -16,10 +16,18 @@ export function createFnbCompareGet(checkAccess?: MarketingApiAccessGuard) {
     if (!isFnbOutlet(outlet)) {
       return NextResponse.json(
         { error: `Outlet tidak dikenal: ${outlet ?? "(kosong)"}. Pakai salah satu: ${FNB_OUTLET_KEYS.join(", ")}.` },
-        { status: 422 },
+        { status: 422, headers: { "Cache-Control": "no-store" } },
       );
     }
-    return NextResponse.json(await loadFnbCompareData(outlet), { headers: { "Cache-Control": "no-store" } });
+    try {
+      return NextResponse.json(await loadFnbCompareData(outlet), { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      console.error("[api/market-intelligence/fnb-compare] Galat GET:", error);
+      return NextResponse.json(
+        { error: "Gagal memuat data perbandingan menu outlet." },
+        { status: 500, headers: { "Cache-Control": "no-store" } },
+      );
+    }
   };
 }
 

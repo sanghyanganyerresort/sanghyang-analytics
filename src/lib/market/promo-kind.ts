@@ -105,7 +105,7 @@ export const PENDING_KIND_WHERE = {
 
 export async function classifyPromotionKinds(limit = MAX_PER_RUN): Promise<{ checked: number; promos: number; events: number; failures: string[] }> {
   const { db } = await import("../db");
-  const { generateWithRetry } = await import("../gemini");
+  const { generateWithRetry, isPermanentAiError, pesanGalatAi } = await import("../gemini");
   const rows = await db.competitorPromotion.findMany({
     where: PENDING_KIND_WHERE,
     select: { id: true, title: true, category: true, description: true, startsAt: true, endsAt: true, version: true, competitor: { select: { name: true } } },
@@ -140,7 +140,10 @@ export async function classifyPromotionKinds(limit = MAX_PER_RUN): Promise<{ che
         else result.promos++;
       }
     } catch (error) {
-      result.failures.push(`jenis promo: ${(error as Error).message.slice(0, 120)}`);
+      const rawMsg = (error as Error).message;
+      const permanent = isPermanentAiError(error);
+      result.failures.push(`jenis promo: ${(permanent ? (pesanGalatAi(error) ?? rawMsg) : rawMsg).slice(0, 140)}`);
+      if (permanent) break;
     }
   }
   return result;

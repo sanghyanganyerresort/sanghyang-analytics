@@ -105,14 +105,25 @@ export async function getActiveCompetitorWebsites(
 export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: number; updated: number; failures: string[] }> {
   const { db } = await import("../db");
   const { Prisma, PromotionStatus } = await import("@prisma/client");
-  const { generateWithRetry } = await import("../gemini");
+  const { AiServiceUnavailableError, generateWithRetry, getAiCircuitBreakerReason, toPermanentAiError } = await import("../gemini");
   const sites = await getActiveCompetitorWebsites(db);
   const result = { sites: sites.length, saved: 0, updated: 0, failures: [] as string[] };
+  if (sites.length === 0) return result;
+  const blockedBeforeStart = getAiCircuitBreakerReason();
+  if (blockedBeforeStart) {
+    for (const c of sites) result.failures.push(`${c.name}: ${blockedBeforeStart}`);
+    return result;
+  }
   const { isCrawlAllowed, PROFILE_CRAWLER_UA, readOfficialPage } = await import("./official-pages");
   const puppeteer = (await import("puppeteer")).default;
   const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--lang=id-ID"] });
   try {
+    let aiBlockedReason: string | null = null;
     for (const c of sites) {
+      if (aiBlockedReason) {
+        result.failures.push(`${c.name}: ${aiBlockedReason}`);
+        continue;
+      }
       // Satu tab per situs: renderer yang mati di satu situs berat tidak ikut menggagalkan situs berikutnya.
       const page = await browser.newPage();
       // Identitas perayap jujur dan robots.txt dipatuhi, sama dengan pengumpul profil (official-pages.ts).
@@ -138,7 +149,14 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
           if (!(await isCrawlAllowed(url))) continue;
           const text = url === home.url ? home.text : (await readOfficialPage(page, url, pageOptions)).text;
           // Suhu 0: jenis promo/event dan isi paket harus sama pada setiap penyegaran, bukan berganti antar bacaan.
-          const res = await generateWithRetry({ contents: buildWebsitePrompt(c.name, text, today), config: { responseMimeType: "application/json" } });
+          let res: Awaited<ReturnType<typeof generateWithRetry>>;
+          try {
+            res = await generateWithRetry({ contents: buildWebsitePrompt(c.name, text, today), config: { responseMimeType: "application/json" } });
+          } catch (aiErr) {
+            const perm = toPermanentAiError(aiErr);
+            if (perm) throw perm;
+            throw aiErr;
+          }
           for (const p of parseWebsitePromos(res.text ?? "", today, text)) {
             const days = promoDayRange(p.startsAt, p.endsAt);
             const data = {
@@ -190,7 +208,11 @@ export async function scrapeWebsitePromos(): Promise<{ sites: number; saved: num
           }
         }
       } catch (error) {
-        result.failures.push(`${c.name}: ${(error as Error).message.slice(0, 120)}`);
+        const rawMsg = (error as Error).message;
+        const permanent = error instanceof AiServiceUnavailableError;
+        const displayMsg = permanent ? error.message : rawMsg;
+        result.failures.push(`${c.name}: ${displayMsg.slice(0, 140)}`);
+        if (permanent) aiBlockedReason = displayMsg.slice(0, 140);
       } finally {
         // ZERO-FALLBACK: tab yang renderernya sudah mati tidak bisa ditutup lagi; galat situsnya sudah tercatat di atas.
         await page.close().catch(() => undefined);

@@ -383,6 +383,55 @@ test("refresh-competitor-menus: HTTP 403 memakai fallback Crawl4AI/browser (patu
     /robots|403/i,
   );
   assert.equal(browserFallbackInvoked, false, "robots.txt melarang maka fallback tidak boleh dijalankan");
+
+  // 4. Jika Crawl4AI mengalami gangguan jaringan/timeout, tetap lanjut ke browser fallback tanpa menggugurkan properti
+  let browserAfterCrawlErr = false;
+  const resAfterCrawlErr = await fetchPageWith403Fallback("https://plain403.hotel.test/menu", {
+    checkRobots: async () => true,
+    crawl4aiUrl: "http://127.0.0.1:8000",
+    fetchImpl: (async (input) => {
+      if (String(input).startsWith("http://127.0.0.1:8000")) {
+        throw new Error("connect ECONNREFUSED 127.0.0.1:8000");
+      }
+      return new Response("<html><body>Forbidden</body></html>", { status: 403 });
+    }) as typeof fetch,
+    fetchWithBrowser: async (targetUrl) => {
+      browserAfterCrawlErr = true;
+      return { url: targetUrl, html: "<html><body><h1>Menu Resto</h1><p>Ikan Bakar Rp 120.000</p></body></html>" };
+    },
+  });
+  assert.equal(browserAfterCrawlErr, true, "harus lanjut ke browser fallback saat Crawl4AI error jaringan");
+  assert.match(resAfterCrawlErr.html, /Ikan Bakar Rp 120\.000/);
+
+  // 5. Jika Crawl4AI mengembalikan HTTP 200 dengan full_text & markdown kosong tetapi title=url (teks-kosong dari scraper.py),
+  //    wajib ditolak dan lanjut ke browser fallback (tidak mengembalikan <main></main> kosong)
+  let browserAfterEmptyCrawl = false;
+  const resAfterEmptyCrawl = await fetchPageWith403Fallback("https://empty-crawl.hotel.test/menu", {
+    checkRobots: async () => true,
+    crawl4aiUrl: "http://127.0.0.1:8000",
+    fetchImpl: (async (input) => {
+      if (String(input).startsWith("http://127.0.0.1:8000")) {
+        return new Response(
+          JSON.stringify({
+            url: "https://empty-crawl.hotel.test/menu",
+            title: "https://empty-crawl.hotel.test/menu",
+            full_text: "",
+            markdown: "",
+            error: null,
+            warnings: ["teks-kosong"],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("<html><body>Forbidden</body></html>", { status: 403 });
+    }) as typeof fetch,
+    fetchWithBrowser: async (targetUrl) => {
+      browserAfterEmptyCrawl = true;
+      return { url: targetUrl, html: "<html><body><h1>Menu Browser</h1><p>Sop Buntut Rp 135.000</p></body></html>" };
+    },
+  });
+  assert.equal(browserAfterEmptyCrawl, true, "Crawl4AI teks-kosong dengan title=url wajib jatuh ke browser fallback");
+  assert.match(resAfterEmptyCrawl.html, /Sop Buntut Rp 135\.000/);
 });
 
 test("article-repository: backfill publisherUrl saat artikel duplikat ditemukan tetapi publisherUrl masih null", async () => {

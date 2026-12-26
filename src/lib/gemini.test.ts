@@ -1,5 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
-import { aiConfig, buildInteraction, generateWithRetry, jedaDari, pesanKuota, readInteraction } from "./gemini";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  aiConfig,
+  AiServiceUnavailableError,
+  buildInteraction,
+  generateWithRetry,
+  getAiCircuitBreakerReason,
+  isPermanentAiError,
+  jedaDari,
+  pesanGalatAi,
+  pesanKuota,
+  readInteraction,
+  resetAiCircuitBreaker,
+} from "./gemini";
+
+afterEach(() => {
+  resetAiCircuitBreaker();
+});
 
 const ENV = { GEMINI_API_KEY: "kunci-uji", PRIMARY_MODEL: "gemini-4-hydrogen", PRIMARY_THINKING_LEVEL: "xhigh" };
 /** Ringkasan Knowledge Graph pengganti untuk tes; yang asli dibangun dari basis data (knowledge-graph/ai-grounding.ts). */
@@ -223,5 +239,187 @@ describe("generateWithRetry: Knowledge Graph di setiap panggilan AI (keputusan p
     const grounding = () => Promise.reject(new Error("basis data tidak tersambung"));
     await expect(generateWithRetry({ contents: "halo" }, { create, env: ENV, grounding })).rejects.toThrow(/basis data tidak tersambung/);
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe("generateWithRetry: fail-fast HTTP 403/401, URL #project-unavailable, dan circuit breaker permanen", () => {
+  const REAL_403_MSG =
+    "403 The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing. For more information, see https://aistudio.google.com/docs/troubleshooting#project-unavailable.";
+
+  it("HTTP 403 permission_denied yang memuat URL #project-unavailable TIDAK dicoba ulang (0 sleep, 1 panggilan)", async () => {
+    const sdkErr = Object.assign(new Error(REAL_403_MSG), {
+      status: 403,
+      statusCode: 403,
+      error: { message: REAL_403_MSG, code: "permission_denied" },
+    });
+    const create = vi.fn().mockRejectedValue(sdkErr);
+    const sleep = vi.fn();
+
+    await expect(generateWithRetry({ contents: "halo" }, { create, sleep, env: ENV, grounding: GROUNDING })).rejects.toThrow(/403/);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(isPermanentAiError(sdkErr)).toBe(true);
+  });
+
+  it("HTTP 401/404 dan API_KEY_INVALID tidak dicoba ulang", async () => {
+    for (const [status, msg] of [
+      [401, "401 API_KEY_INVALID: API key not valid"],
+      [404, "404 model not found"],
+    ] as const) {
+      const err = Object.assign(new Error(msg), { statusCode: status });
+      const create = vi.fn().mockRejectedValue(err);
+      const sleep = vi.fn();
+      await expect(generateWithRetry({ contents: "halo" }, { create, sleep, env: ENV, grounding: GROUNDING })).rejects.toThrow();
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
+    }
+  });
+
+  it("jedaDari tidak menganggap URL #project-unavailable sebagai 503 (tetap dasar 2000ms)", () => {
+    expect(jedaDari(REAL_403_MSG, 0, () => 0)).toBe(2_000);
+    expect(jedaDari("503 UNAVAILABLE high demand", 0, () => 0)).toBe(5_000);
+  });
+
+  it("circuit breaker per-(apiKey, model): memutus panggilan beruntun tanpa memukul create/grounding, pulih saat kunci diganti atau TTL habis", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    const sdkErr = Object.assign(new Error(REAL_403_MSG), { status: 403 });
+    const create = vi.fn().mockRejectedValue(sdkErr);
+    const grounding = vi.fn(GROUNDING);
+
+    // Panggilan pertama: memukul create -> gagal 403 -> breaker terbuka
+    await expect(
+      generateWithRetry({ contents: "uji 1" }, { create, grounding, env: ENV, useCircuitBreaker: true, now }),
+    ).rejects.toThrow(/403/);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(grounding).toHaveBeenCalledTimes(1);
+    expect(getAiCircuitBreakerReason(ENV, now)).toBeTruthy();
+
+    // Panggilan kedua dengan kunci & model sama: fail-fast <1ms, TIDAK memanggil create maupun grounding!
+    await expect(
+      generateWithRetry({ contents: "uji 2" }, { create, grounding, env: ENV, useCircuitBreaker: true, now }),
+    ).rejects.toBeInstanceOf(AiServiceUnavailableError);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(grounding).toHaveBeenCalledTimes(1);
+
+    // Kunci API baru tidak terpengaruh breaker kunci lama
+    const newEnv = { ...ENV, GEMINI_API_KEY: "kunci-baru-berbayar" };
+    const createOk = vi.fn().mockResolvedValue({ status: "completed", output_text: "berhasil" });
+    const resNewKey = await generateWithRetry({ contents: "uji kunci baru" }, { create: createOk, grounding, env: newEnv, useCircuitBreaker: true, now });
+    expect(resNewKey.text).toBe("berhasil");
+    expect(createOk).toHaveBeenCalledTimes(1);
+
+    // Setelah TTL breaker (5 menit) lewat, kunci lama otomatis diuji ulang tanpa restart proses
+    clock += 5 * 60 * 1000 + 1;
+    expect(getAiCircuitBreakerReason(ENV, now)).toBeNull();
+    const resRecovered = await generateWithRetry({ contents: "uji pulih" }, { create: createOk, grounding, env: ENV, useCircuitBreaker: true, now });
+    expect(resRecovered.text).toBe("berhasil");
+  });
+
+  it("HTTP 400 Invalid argument tidak memicu circuit breaker proses untuk permintaan valid berikutnya", async () => {
+    const err400 = Object.assign(new Error("400 Invalid argument"), { status: 400 });
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(err400)
+      .mockResolvedValueOnce({ status: "completed", output_text: "ok" });
+    await expect(
+      generateWithRetry({ contents: "prompt rusak" }, { create, grounding: GROUNDING, env: ENV, useCircuitBreaker: true }),
+    ).rejects.toThrow(/Invalid/);
+    expect(getAiCircuitBreakerReason(ENV)).toBeNull();
+    expect(isPermanentAiError(err400)).toBe(false);
+
+    const res = await generateWithRetry({ contents: "prompt valid" }, { create, grounding: GROUNDING, env: ENV, useCircuitBreaker: true });
+    expect(res.text).toBe("ok");
+  });
+
+  it("pesanGalatAi menerjemahkan 403 free-tier/billing dan 401 tanpa nama mesin AI maupun URL billing Google", () => {
+    const billingMsg = pesanGalatAi(REAL_403_MSG);
+    expect(billingMsg).toBeTruthy();
+    expect(billingMsg).not.toMatch(/gemini|flash-lite|aistudio\.google\.com/i);
+
+    const authMsg = pesanGalatAi("401 UNAUTHENTICATED: API_KEY_INVALID");
+    expect(authMsg).toBeTruthy();
+    expect(authMsg).not.toMatch(/gemini|aistudio/i);
+
+    const bare403 = pesanGalatAi("403 Forbidden");
+    expect(bare403).toBeTruthy();
+    expect(isPermanentAiError(new Error("403 Forbidden"))).toBe(true);
+
+    const zeroLimit = pesanGalatAi("429 Quota exceeded for metric generate_content_free_tier_requests, limit: 0");
+    expect(zeroLimit).toMatch(/paket gratis tidak tersedia|penagihan/i);
+    expect(isPermanentAiError(new Error("429 generate_content_free_tier_requests, limit: 0"))).toBe(true);
+
+    // Pesan kuota tetap diteruskan seperti pesanKuota
+    expect(pesanGalatAi("429 GenerateRequestsPerDay")).toBe("Jatah harian AI sudah habis. Coba lagi besok siang.");
+    expect(pesanGalatAi("random network error")).toBeUndefined();
+  });
+
+  it("pesanGalatAi & generateWithRetry menangani CreateInteractionClientError (tanpa prefix 403 di message), AiServiceUnavailableError, free_tier_input_token_count limit:0, 404 model, dan RequestTimeoutError", async () => {
+    // 1. Bentuk asli CreateInteractionClientError dari @google/genai: message hanya err.error.message tanpa "403"
+    const realSdk403 = Object.assign(new Error("The caller does not have permission"), {
+      name: "CreateInteractionClientError",
+      statusCode: 403,
+      error: { code: "permission_denied", message: "The caller does not have permission" },
+    });
+    const translated403 = pesanGalatAi(realSdk403);
+    expect(translated403).toBeTruthy();
+    expect(translated403).toMatch(/ditolak|kunci API|izin/i);
+    expect(translated403).not.toMatch(/caller does not have permission/i);
+
+    // 2. AiServiceUnavailableError dari circuit breaker tetap menghasilkan pesan aman (tidak undefined di summarizeOne)
+    const breakerErr = new AiServiceUnavailableError(
+      "Layanan analisis otomatis menolak proyek API saat ini (paket gratis tidak tersedia; aktifkan penagihan atau ganti kunci API).",
+      { status: 403 },
+    );
+    expect(pesanGalatAi(breakerErr)).toBe(breakerErr.message);
+
+    // 3. Metrik free_tier non-requests (mis. free_tier_input_token_count, limit: 0) dianggap non-retryable & permanen
+    const tokenZeroErr = Object.assign(
+      new Error("429 Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 0"),
+      { statusCode: 429 },
+    );
+    expect(isPermanentAiError(tokenZeroErr)).toBe(true);
+    const tokenZeroMsg = pesanGalatAi(tokenZeroErr);
+    expect(tokenZeroMsg).toMatch(/paket gratis tidak tersedia|penagihan/i);
+    const createZero = vi.fn().mockRejectedValue(tokenZeroErr);
+    const sleepZero = vi.fn();
+    await expect(
+      generateWithRetry({ contents: "halo" }, { create: createZero, sleep: sleepZero, env: ENV, grounding: GROUNDING }),
+    ).rejects.toThrow(/free_tier_input_token_count/);
+    expect(createZero).toHaveBeenCalledTimes(1);
+    expect(sleepZero).not.toHaveBeenCalled();
+
+    // 4. HTTP 404 model tidak ditemukan memicu circuit breaker per-(apiKey, model) tanpa membocorkan nama model
+    const err404 = Object.assign(new Error("models/gemini-3.5-flash-lite is not found for API version v1beta"), {
+      statusCode: 404,
+      error: { code: "not_found", message: "models/gemini-3.5-flash-lite is not found" },
+    });
+    expect(isPermanentAiError(err404)).toBe(true);
+    const msg404 = pesanGalatAi(err404);
+    expect(msg404).toBeTruthy();
+    expect(msg404).not.toMatch(/gemini|flash-lite/i);
+    const create404 = vi.fn().mockRejectedValue(err404);
+    await expect(
+      generateWithRetry({ contents: "uji 404" }, { create: create404, grounding: GROUNDING, env: ENV, useCircuitBreaker: true }),
+    ).rejects.toThrow(/not found/);
+    expect(getAiCircuitBreakerReason(ENV)).toBeTruthy();
+    // Model berbeda tidak terblokir breaker model 404
+    expect(getAiCircuitBreakerReason({ ...ENV, PRIMARY_MODEL: "model-lain-valid" })).toBeNull();
+
+    // 5. RequestTimeoutError dari @google/genai (Speakeasy HTTPClient) diperlakukan sebagai timeout internal (retry 1x)
+    resetAiCircuitBreaker();
+    const reqTimeout = Object.assign(new Error("Request timed out"), { name: "RequestTimeoutError" });
+    const createTimeout = vi
+      .fn()
+      .mockRejectedValueOnce(reqTimeout)
+      .mockResolvedValueOnce({ status: "completed", output_text: "pulih-timeout" });
+    const sleepTimeout = vi.fn().mockResolvedValue(undefined);
+    const resTimeout = await generateWithRetry(
+      { contents: "uji timeout" },
+      { create: createTimeout, sleep: sleepTimeout, env: ENV, grounding: GROUNDING },
+    );
+    expect(resTimeout.text).toBe("pulih-timeout");
+    expect(createTimeout).toHaveBeenCalledTimes(2);
+    expect(sleepTimeout).toHaveBeenCalledTimes(1);
   });
 });

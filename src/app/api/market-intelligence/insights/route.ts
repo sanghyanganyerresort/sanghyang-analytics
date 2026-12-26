@@ -55,22 +55,33 @@ async function loadInsightsSourceData(now = new Date()) {
 const valid = (value: unknown, values: readonly string[]) =>
   value === undefined || (typeof value === "string" && values.includes(value));
 
-export function createInsightsGet(checkAccess: MarketingApiAccessGuard = fullMarketingAccess) {
+export function createInsightsGet(
+  checkAccess: MarketingApiAccessGuard = fullMarketingAccess,
+  repository: Pick<typeof insightRepository, "list"> = insightRepository,
+) {
   return async function GET(request: Request) {
     const refused = await requireMarketingApiAccess(checkAccess);
     if (refused) return refused;
 
     const params = new URL(request.url).searchParams;
     if (!valid(params.get("type") ?? undefined, INSIGHT_TYPES) || !valid(params.get("status") ?? undefined, INSIGHT_STATUSES)) {
-      return NextResponse.json({ error: "invalid filters" }, { status: 400 });
+      return NextResponse.json({ error: "invalid filters" }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
-    return NextResponse.json(
-      await insightRepository.list({
-        type: (params.get("type") as never) || undefined,
-        status: (params.get("status") as never) || undefined,
-      }),
-      { headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard } },
-    );
+    try {
+      return NextResponse.json(
+        await repository.list({
+          type: (params.get("type") as never) || undefined,
+          status: (params.get("status") as never) || undefined,
+        }),
+        { headers: { "Cache-Control": PRIVATE_CACHE_CONTROL.standard } },
+      );
+    } catch (error) {
+      console.error("[api/market-intelligence/insights] Galat GET:", error);
+      return NextResponse.json(
+        { error: "Gagal memuat wawasan pasar." },
+        { status: 500, headers: { "Cache-Control": "no-store" } },
+      );
+    }
   };
 }
 
@@ -99,58 +110,66 @@ export async function createInsightsPost(
     : await requireFullMarketingMutationApiAccess();
   if (refused) return refused;
 
-  const { items, prices, promotions, reviews } = await deps.findData();
-  const rows = [
-    ...items.map((x) => ({
-      date: x.createdAt.toISOString(),
-      category: x.kind,
-      source: "Market news",
-      headline: x.description ?? "Market item",
-      sentiment: "positive" as const,
-    })),
-    ...prices.map((x) => ({
-      date: x.observedAt.toISOString(),
-      category: "competitor",
-      source: x.source,
-      headline: `${x.roomName ?? x.packageName ?? "Rate"} ${x.price}`,
-      sentiment: "neutral" as const,
-    })),
-    ...promotions.map((x) => ({
-      date: x.capturedAt.toISOString(),
-      category: "promotion",
-      source: x.source,
-      headline: x.title,
-      sentiment: "neutral" as const,
-    })),
-    ...reviews.map((x) => ({
-      date: x.capturedAt.toISOString(),
-      category: "review",
-      source: x.source,
-      headline: x.text,
-      sentiment: x.sentiment as "positive" | "neutral" | "negative",
-    })),
-  ];
-  const generated = await deps.generate({
-    rows,
-    counts: {
-      marketItems: items.length,
-      competitors: new Set(prices.map((x) => x.competitorId)).size,
-      promotions: promotions.length,
-      reviews: reviews.length,
-    },
-  });
-  const active = await deps.repository.list({ status: "active" });
-  const existing = new Set(
-    active.map((x) => {
-      const row = x as { fingerprint?: unknown; type: GeneratedInsight["type"]; title: string; summary: string };
-      return typeof row.fingerprint === "string" && row.fingerprint ? row.fingerprint : insightFingerprint(row);
-    }),
-  );
-  const saved = await Promise.all(
-    generated.filter((item) => !existing.has(insightFingerprint(item))).map((item) => deps.repository.create(item)),
-  );
-  if (saved.length > 0) invalidateTags(INVALIDATION_GROUPS.forMarketItemOrInsightMutation());
-  return NextResponse.json(saved, { status: 201 });
+  try {
+    const { items, prices, promotions, reviews } = await deps.findData();
+    const rows = [
+      ...items.map((x) => ({
+        date: x.createdAt.toISOString(),
+        category: x.kind,
+        source: "Market news",
+        headline: x.description ?? "Market item",
+        sentiment: "positive" as const,
+      })),
+      ...prices.map((x) => ({
+        date: x.observedAt.toISOString(),
+        category: "competitor",
+        source: x.source,
+        headline: `${x.roomName ?? x.packageName ?? "Rate"} ${x.price}`,
+        sentiment: "neutral" as const,
+      })),
+      ...promotions.map((x) => ({
+        date: x.capturedAt.toISOString(),
+        category: "promotion",
+        source: x.source,
+        headline: x.title,
+        sentiment: "neutral" as const,
+      })),
+      ...reviews.map((x) => ({
+        date: x.capturedAt.toISOString(),
+        category: "review",
+        source: x.source,
+        headline: x.text,
+        sentiment: x.sentiment as "positive" | "neutral" | "negative",
+      })),
+    ];
+    const generated = await deps.generate({
+      rows,
+      counts: {
+        marketItems: items.length,
+        competitors: new Set(prices.map((x) => x.competitorId)).size,
+        promotions: promotions.length,
+        reviews: reviews.length,
+      },
+    });
+    const active = await deps.repository.list({ status: "active" });
+    const existing = new Set(
+      active.map((x) => {
+        const row = x as { fingerprint?: unknown; type: GeneratedInsight["type"]; title: string; summary: string };
+        return typeof row.fingerprint === "string" && row.fingerprint ? row.fingerprint : insightFingerprint(row);
+      }),
+    );
+    const saved = await Promise.all(
+      generated.filter((item) => !existing.has(insightFingerprint(item))).map((item) => deps.repository.create(item)),
+    );
+    if (saved.length > 0) invalidateTags(INVALIDATION_GROUPS.forMarketItemOrInsightMutation());
+    return NextResponse.json(saved, { status: 201, headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    console.error("[api/market-intelligence/insights] Galat POST:", error);
+    return NextResponse.json(
+      { error: "Gagal menyusun wawasan pasar." },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
+    );
+  }
 }
 
 export async function POST(request: Request) {

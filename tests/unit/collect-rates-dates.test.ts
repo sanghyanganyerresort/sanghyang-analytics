@@ -6,6 +6,7 @@ import {
   getAlternateStayDates,
   getDynamicTargetDates,
   resolveHotelRateWithFallback,
+  selectDynamicDatePairs,
   type HotelPriceReadResult,
 } from "../../src/lib/market/collect-rates";
 
@@ -171,4 +172,22 @@ test("resolveHotelRateWithFallback: saat tanggal target penuh mencoba tanggal se
   assert.equal(resContact.status, "contact_property");
   assert.equal(resContact.rate, null);
   assert.deepEqual(contactTried, ["2026-11-26"], "properti kontak langsung tidak perlu mencoba tanggal lain");
+});
+
+test("selectDynamicDatePairs: dateMode 'both' pada hari Jumat WIB tidak menduplikasi malam Sabtu yang sama dua kali", () => {
+  // Jumat 25 Des 2026 23:00 WIB (= 16:00 UTC): tomorrow = 2026-12-26 (Sabtu), weekend = 2026-12-26 (Sabtu)
+  const fridayNight = new Date("2026-12-25T16:00:00Z");
+  const fridayPairs = selectDynamicDatePairs({ dateMode: "both" }, fridayNight);
+  assert.deepEqual(
+    fridayPairs.map((p) => p.checkIn.toISOString().slice(0, 10)),
+    ["2026-12-26"],
+    "hari Jumat tidak boleh merayapi Sabtu yang sama dua kali berturut-turut",
+  );
+
+  // Selasa 17 Nov 2026 WIB: tomorrow = 2026-11-18 (Rabu), weekend = 2026-11-21 (Sabtu) -> tetap 2 malam berbeda
+  const tuesdayPairs = selectDynamicDatePairs({ dateMode: "both" }, LOCAL_BUTTON_RUN);
+  assert.deepEqual(
+    tuesdayPairs.map((p) => p.checkIn.toISOString().slice(0, 10)),
+    ["2026-11-18", "2026-11-21"],
+  );
 });

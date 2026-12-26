@@ -835,7 +835,7 @@ export async function runFullRefresh(
   // 8. Menandai outlet yang disebut di ulasan resort
   begin("penandaan");
   try {
-    console.log("[nightly] [8/11] Menandai outlet di ulasan resort...");
+    console.log("[nightly] [8/12] Menandai outlet di ulasan resort...");
     const tags = await tagResortReviews();
     console.log(`[nightly] ulasan resort dibaca: ${tags.checked} dari ${tags.attempted}, ${tags.tagged} menyebut outlet.`);
     finish("penandaan", taggingOutcome(tags));
@@ -853,7 +853,7 @@ export async function runFullRefresh(
   // 9. Spesifikasi tipe kamar & luas (m²) multi-sumber ke CompetitorFact DB
   begin("tipe_kamar");
   try {
-    console.log("[nightly] [9/11] Memperbarui spesifikasi tipe kamar & luas dari situs resmi + OTA...");
+    console.log("[nightly] [9/12] Memperbarui spesifikasi tipe kamar & luas dari situs resmi + OTA...");
     if (options.skipDynamicSteps) {
       finish("tipe_kamar", skippedOutcome("Langkah spesifikasi tipe kamar dinonaktifkan pada pemanggilan ini."));
     } else if (!writableDb) {
@@ -876,7 +876,7 @@ export async function runFullRefresh(
   // 10. Daftar menu & harga kompetitor F&B, Bar, dan Spa lintas 5 outlet non-kamar ke CompetitorFact DB
   begin("menu_pesaing");
   try {
-    console.log("[nightly] [10/11] Memperbarui daftar menu & harga kompetitor F&B, Bar, dan Spa...");
+    console.log("[nightly] [10/12] Memperbarui daftar menu & harga kompetitor F&B, Bar, dan Spa...");
     if (options.skipDynamicSteps) {
       finish("menu_pesaing", skippedOutcome("Langkah menu kompetitor dinonaktifkan pada pemanggilan ini."));
     } else if (!writableDb) {
@@ -899,7 +899,7 @@ export async function runFullRefresh(
   // 11. Klasifikasi kompetitor holistik 6 dimensi lintas 6 outlet; diterapkan hanya dari mesin kerja lokal
   begin("klasifikasi_kompetitor");
   try {
-    console.log("[nightly] [11/11] Menilai ulang klasifikasi kompetitor holistik 6 outlet...");
+    console.log("[nightly] [11/12] Menilai ulang klasifikasi kompetitor holistik 6 outlet...");
     finish(
       "klasifikasi_kompetitor",
       await holisticClassificationStep({ origin, writableDb, skip: options.skipHolisticClassification }),
@@ -930,11 +930,12 @@ export async function runFullRefresh(
   }
   invalidateMarketRefreshCaches();
 
-  // 13. Kesimpulan per outlet dari Knowledge Graph lewat model di .env untuk periode bawaan Insight Pasar (30 hari).
+  // 12. Kesimpulan per outlet dari Knowledge Graph lewat model di .env untuk periode bawaan Insight Pasar (30 hari).
   // Berjalan sesudah cache narasi lama dibersihkan, supaya hasil model yang baru tidak ikut terhapus; Insight Pasar dan
   // PDF membacanya dari MarketInsight lewat sidik jari yang sama.
   begin("analisis_graf");
   try {
+    console.log("[nightly] [12/12] Menyusun kesimpulan per outlet dari Knowledge Graph...");
     if (!writableDb) {
       finish("analisis_graf", skippedOutcome("Basis data bersifat baca-saja, jadi kesimpulan dari Knowledge Graph tidak disimpan."));
     } else if (!hasExtractionKey) {

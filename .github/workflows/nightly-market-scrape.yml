@@ -115,7 +115,7 @@ jobs:
       # Bilas Next.js Data Cache di Vercel tepat sesudah data baru masuk Supabase (baik sukses penuh maupun sebagian)
       # agar halaman Marketing, Knowledge Graph, dan cache 6 jam dampak iklan langsung menampilkan hasil terbaru.
       - name: Revalidate Vercel market cache
-        if: steps.scrape_run.outcome == 'success' || steps.scrape_run.outcome == 'failure'
+        if: ${{ !cancelled() && (steps.scrape_run.outcome == 'success' || steps.scrape_run.outcome == 'failure') }}
         continue-on-error: true
         shell: bash
         env:

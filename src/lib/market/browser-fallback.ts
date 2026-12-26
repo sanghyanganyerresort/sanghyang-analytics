@@ -1,6 +1,6 @@
 import { extractFromHtml } from "@extractus/article-extractor";
 import { alamatAman } from "../urlaman";
-import { generateWithRetry } from "../gemini";
+import { generateWithRetry, getAiCircuitBreakerReason, pesanGalatAi } from "../gemini";
 import type { ScrapeFailure, ScrapedArticle } from "./scraper";
 
 type BrowserPage = {
@@ -25,8 +25,35 @@ type Browser = {
 export type BrowserLauncher = () => Promise<Browser>;
 export type BrowserFallbackResult = { article: ScrapedArticle } | { error: ScrapeFailure };
 export type BrowserFallback = (url: string) => Promise<BrowserFallbackResult>;
-type Crawl4AIResponse = { markdown?: string; fit_markdown?: string; url?: string; metadata?: { title?: string } };
+type Crawl4AIResponse = {
+  title?: string | null;
+  full_text?: string | null;
+  markdown?: string | null;
+  fit_markdown?: string | null;
+  url?: string;
+  metadata?: { title?: string | null };
+  error?: string | null;
+};
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+const CRAWL4AI_TIMEOUT_MS = 20_000;
+
+/**
+ * Menormalkan alamat layanan Crawl4AI: bila hanya origin/root (`http://127.0.0.1:8000` atau `/`),
+ * arahkan ke endpoint resmi `POST /crawl` pada `crawler/src/server.py`; path kustom dipertahankan.
+ */
+export function normalizeCrawl4AiEndpoint(endpoint: string): string {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.pathname || parsed.pathname === "/") {
+      return `${parsed.origin}/crawl`;
+    }
+    return trimmed;
+  } catch {
+    return trimmed.endsWith("/crawl") ? trimmed : `${trimmed}/crawl`;
+  }
+}
 
 const cleanText = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
@@ -44,7 +71,7 @@ async function launchBrowser(): Promise<Browser> {
  * Membersihkan noise portal berita (iklan, disclaimer, navigasi) dan mengekstrak teks utama.
  */
 async function extractWithGemini(rawText: string, fallbackTitle: string): Promise<{ title: string; content: string } | null> {
-  if (!process.env.GEMINI_API_KEY) return null;
+  if (!process.env.GEMINI_API_KEY || getAiCircuitBreakerReason()) return null;
   try {
     const prompt = `Kamu adalah parser artikel berita. Ekstrak judul dan teks artikel utama dari konten mentah berikut, buang iklan, menu navigasi, dan komentar.
 Keluarkan HANYA JSON valid: {"title": "string", "content": "string"}.
@@ -69,28 +96,33 @@ ${rawText.slice(0, 10_000)}
       }
     }
   } catch (error) {
-    console.warn("[browser-fallback] extractWithGemini notice:", (error as Error).message);
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    console.warn("[browser-fallback] extractWithGemini notice:", pesanGalatAi(error) ?? rawMsg);
   }
   return null;
 }
 
 const crawl4aiArticle = (payload: Crawl4AIResponse, url: string): ScrapedArticle | undefined => {
-  const content = payload.fit_markdown || payload.markdown || "";
-  const title = payload.metadata?.title || content.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  const content = (payload.full_text || payload.fit_markdown || payload.markdown || "").trim();
+  const title = (payload.title || payload.metadata?.title || content.match(/^#\s+(.+)$/m)?.[1] || "").trim();
   return title && content ? { title, canonicalUrl: payload.url || url, content } : undefined;
 };
 
 export function createCrawl4AIFallback({ endpoint = process.env.CRAWL4AI_URL, token = process.env.CRAWL4AI_API_TOKEN, fetcher = fetch }: { endpoint?: string; token?: string; fetcher?: Fetcher } = {}): BrowserFallback | undefined {
-  if (!endpoint) return undefined;
+  if (!endpoint?.trim()) return undefined;
+  const targetEndpoint = normalizeCrawl4AiEndpoint(endpoint);
   return async (url) => {
     try {
-      const response = await fetcher(endpoint, {
+      const response = await fetcher(targetEndpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, bypass_cache: true }),
+        signal: AbortSignal.timeout(CRAWL4AI_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error(`Crawl4AI returned ${response.status}`);
-      const article = crawl4aiArticle(await response.json() as Crawl4AIResponse, url);
+      const payload = (await response.json()) as Crawl4AIResponse;
+      if (payload.error) throw new Error(payload.error);
+      const article = crawl4aiArticle(payload, url);
       if (!article) throw new Error("Crawl4AI tidak mengembalikan judul atau isi halaman.");
       return { article };
     } catch (error) {

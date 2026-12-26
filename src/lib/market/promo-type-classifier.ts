@@ -199,7 +199,7 @@ export async function pendingTypeCandidates(
 
 export async function classifyPromotionTypes(limit = MAX_PER_RUN): Promise<TypeClassificationResult> {
   const { db } = await import("../db");
-  const { generateWithRetry } = await import("../gemini");
+  const { generateWithRetry, isPermanentAiError, pesanGalatAi } = await import("../gemini");
   const { rows } = await pendingTypeCandidates(limit);
   const result: TypeClassificationResult = { checked: 0, byType: {}, failures: [] };
   const asNumber = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -228,9 +228,10 @@ export async function classifyPromotionTypes(limit = MAX_PER_RUN): Promise<TypeC
       answers = parseTypeAnswer(res.text ?? "", batch.map((r) => r.id));
     } catch (error) {
       const message = (error as Error).message;
-      result.failures.push(`kategori promosi: ${message.slice(0, 120)}`);
-      // Kuota harian habis: batch berikutnya pasti ditolak juga.
-      if (/PerDay/i.test(message)) break;
+      const permanent = /PerDay/i.test(message) || isPermanentAiError(error);
+      result.failures.push(`kategori promosi: ${(permanent ? (pesanGalatAi(error) ?? message) : message).slice(0, 140)}`);
+      // Kuota harian habis atau 403/401 permanen: batch berikutnya pasti ditolak juga.
+      if (permanent) break;
       continue;
     }
     for (const row of batch) {

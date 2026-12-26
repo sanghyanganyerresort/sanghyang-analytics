@@ -195,4 +195,43 @@ describe("GET /api/export-meeting", () => {
     const gmRes = await GET(new NextRequest("http://localhost:3001/api/export-meeting"));
     expect(gmRes.status).toBe(200);
   });
+
+  it("mengembalikan 500 tersanitasi dengan Cache-Control: no-store bila pembacaan/ekspor gagal", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      authState.user = {
+        id: "u-farras",
+        role: "admin",
+        propertyId: "prop-1",
+        propertyName: "Sanghyang",
+        username: "farras",
+      };
+      authState.meetingData = {
+        meeting: {
+          title: "Minggu 1",
+          meeting_date: "2026-11-23",
+          period_start: "2026-11-16",
+          period_end: "2026-11-22",
+          // Paksa galat saat toFixed() dipanggil pada field rusak untuk membuktikan jalur catch 500 tersanitasi
+          total_revenue: 1000,
+          total_purchase: 500,
+          total_inventory: 200,
+          purchase_to_revenue_pct: null,
+          inventory_to_revenue_ratio: 0.2,
+        },
+        outlets: [],
+        suppliers: [],
+        purchaseItems: [],
+        inventoryItems: [],
+      };
+      const res = await GET(new NextRequest("http://localhost:3001/api/export-meeting"));
+      expect(res.status).toBe(500);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      const body = (await res.json()) as { error?: string };
+      expect(body.error).toBe("Gagal mengekspor data rapat mingguan.");
+      expect(JSON.stringify(body)).not.toMatch(/toFixed|TypeError/i);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

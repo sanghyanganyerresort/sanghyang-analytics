@@ -98,7 +98,7 @@ export async function tagResortReviews(
   monthsWindow = DEFAULT_TAGGER_WINDOW_MONTHS
 ): Promise<{ attempted: number; checked: number; tagged: number; failures: string[] }> {
   const { db } = await import("../db");
-  const { generateWithRetry } = await import("../gemini");
+  const { generateWithRetry, isPermanentAiError, pesanGalatAi } = await import("../gemini");
   const sinceDate = getTaggerWindowCutoff(monthsWindow);
   const rows = await db.competitorReview.findMany({
     where: {
@@ -137,7 +137,10 @@ export async function tagResortReviews(
         if (mentions.length) result.tagged++;
       }
     } catch (error) {
-      result.failures.push((error as Error).message.slice(0, 200));
+      const rawMsg = (error as Error).message;
+      const permanent = isPermanentAiError(error);
+      result.failures.push((permanent ? (pesanGalatAi(error) ?? rawMsg) : rawMsg).slice(0, 200));
+      if (permanent) break;
     }
   }
   return result;

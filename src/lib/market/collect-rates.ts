@@ -278,29 +278,47 @@ async function readGoogleHotelNightWithRetry(
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
+/**
+ * Menyusun daftar tanggal check-in/check-out sesuai `options`, sekaligus menghapus duplikasi tanggal
+ * (mis. hari Jumat WIB ketika `tomorrow` dan `weekend` sama-sama jatuh pada Sabtu besok).
+ */
+export function selectDynamicDatePairs(
+  options?: Pick<CollectRatesOptions, "checkIn" | "checkOut" | "dateMode" | "windowNights">,
+  baseDate: Date = new Date(),
+): { checkIn: Date; checkOut: Date }[] {
+  const dynamicDates = getDynamicTargetDates(baseDate);
+  const rawPairs: { checkIn: Date; checkOut: Date }[] = [];
+  if (options?.checkIn && options?.checkOut) {
+    rawPairs.push({ checkIn: options.checkIn, checkOut: options.checkOut });
+  } else if (options?.dateMode === "window14") {
+    rawPairs.push(...getDynamicStayWindowPairs(baseDate, options.windowNights ?? 14));
+  } else if (options?.dateMode === "weekend") {
+    rawPairs.push(dynamicDates.weekend);
+  } else if (options?.dateMode === "both") {
+    rawPairs.push(dynamicDates.tomorrow);
+    rawPairs.push(dynamicDates.weekend);
+  } else {
+    // Default: besok malam (last-minute market rate)
+    rawPairs.push(dynamicDates.tomorrow);
+  }
+  const seen = new Set<string>();
+  return rawPairs.filter((pair) => {
+    const key = pair.checkIn.toISOString().slice(0, 10);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export async function collectGoogleHotelMarketRates(
   options?: CollectRatesOptions
 ): Promise<CollectRatesOutcome> {
   const targets = options?.targets ?? (await getHotelRateTargets());
   const baseDate = new Date();
-  const dynamicDates = getDynamicTargetDates(baseDate);
 
-  // Tentukan pasangan tanggal yang akan dikumpulkan
-  const datePairs: { checkIn: Date; checkOut: Date }[] = [];
+  // Tentukan pasangan tanggal unik yang akan dikumpulkan (hari Jumat tidak merayapi Sabtu dua kali)
+  const datePairs = selectDynamicDatePairs(options, baseDate);
   const allowDateFallback = !(options?.checkIn && options?.checkOut) && options?.dateMode !== "window14";
-  if (options?.checkIn && options?.checkOut) {
-    datePairs.push({ checkIn: options.checkIn, checkOut: options.checkOut });
-  } else if (options?.dateMode === "window14") {
-    datePairs.push(...getDynamicStayWindowPairs(baseDate, options.windowNights ?? 14));
-  } else if (options?.dateMode === "weekend") {
-    datePairs.push(dynamicDates.weekend);
-  } else if (options?.dateMode === "both") {
-    datePairs.push(dynamicDates.tomorrow);
-    datePairs.push(dynamicDates.weekend);
-  } else {
-    // Default: besok malam (last-minute market rate)
-    datePairs.push(dynamicDates.tomorrow);
-  }
 
   const results: CollectedRateResult[] = [];
   const failures: string[] = [];

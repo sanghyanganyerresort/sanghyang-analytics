@@ -10,7 +10,7 @@
  * 4. Caching SHA-256 di tabel MarketInsight untuk hemat kuota dan efisiensi.
  */
 import { db } from "../db";
-import { generateWithRetry, pesanKuota } from "../gemini";
+import { generateWithRetry, pesanGalatAi } from "../gemini";
 import { humanizeDashes, humanizeDeep } from "../humanize-text";
 import type { Prisma } from "@prisma/client";
 import type { OutletKnowledgeContext } from "../knowledge-graph/context";
@@ -123,7 +123,7 @@ export class OutletAnalysisError extends Error {
 export function failureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const lastLine = message.split("\n").map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
-  return pesanKuota(message) ?? (stripAiModelMentions(lastLine) || "galat tanpa pesan");
+  return pesanGalatAi(error) ?? (stripAiModelMentions(lastLine) || "galat tanpa pesan");
 }
 
 interface RawPeriodRecommendation {

@@ -13,7 +13,12 @@
  */
 import type { Prisma } from "@prisma/client";
 import { isWriteAllowed } from "../db";
-import { generateWithRetry } from "../gemini";
+import {
+  AiServiceUnavailableError,
+  generateWithRetry,
+  getAiCircuitBreakerReason,
+  toPermanentAiError,
+} from "../gemini";
 import { normalizeForQuote, textFromHtml } from "./competitor-facts";
 import {
   bogusRoomTypeReason,
@@ -715,6 +720,7 @@ export async function refreshDynamicRoomTypes(
     const staleCutoffMs = now.getTime() - staleAfterDays * DAY_MS;
     const snapshotCutoff = new Date(now.getTime() - 30 * DAY_MS);
     let aiCalls = 0;
+    let aiBlockedReason: string | null = !options.generate ? getAiCircuitBreakerReason() : null;
 
     for (const prop of properties) {
       if (!isProfileSource(prop.websiteUrl)) continue;
@@ -727,6 +733,16 @@ export async function refreshDynamicRoomTypes(
         !storedRoomFactNeedsCleanup(existing.value)
       ) {
         result.freshSkipped++;
+        continue;
+      }
+      if (aiBlockedReason) {
+        result.attempted++;
+        const msg = `${prop.name}: ${aiBlockedReason.slice(0, 160)}`;
+        console.warn(`[tipe_kamar] gagal: ${msg}`);
+        result.failures.push(msg);
+        if (log && runId && sourceId) {
+          await log.recordScrapeError({ runId, sourceId, stage: "extract", url: prop.websiteUrl, message: msg });
+        }
         continue;
       }
       if (aiCalls >= maxGeminiCalls) {
@@ -790,7 +806,14 @@ export async function refreshDynamicRoomTypes(
           if (pageText.length < MIN_PAGE_TEXT_CHARS) continue;
 
           aiCalls++;
-          const rawAi = await generate(buildRoomTypesPrompt(prop.name, page.url, pageText));
+          let rawAi: string;
+          try {
+            rawAi = await generate(buildRoomTypesPrompt(prop.name, page.url, pageText));
+          } catch (aiErr) {
+            const perm = toPermanentAiError(aiErr);
+            if (perm) throw perm;
+            throw aiErr;
+          }
           const verified = parseVerifiedRoomTypes(rawAi, pageText, page.url, hostLabel, observedDate);
           if (verified.roomTypes.length > 0 && officialSpecs.length === 0) {
             primarySourceUrl = page.url;
@@ -856,11 +879,21 @@ export async function refreshDynamicRoomTypes(
         result.updated++;
         result.roomTypesSaved += mergedRooms.length;
       } catch (error) {
-        const msg = `${prop.name}: ${error instanceof Error ? error.message.slice(0, 160) : String(error)}`;
+        const rawErr = error instanceof Error ? error.message : String(error);
+        const permanent = error instanceof AiServiceUnavailableError;
+        const displayErr = permanent ? error.message : rawErr;
+        if (permanent) aiBlockedReason = displayErr.slice(0, 160);
+        const msg = `${prop.name}: ${displayErr.slice(0, 160)}`;
         console.warn(`[tipe_kamar] gagal: ${msg}`);
         result.failures.push(msg);
         if (log && runId && sourceId) {
-          await log.recordScrapeError({ runId, sourceId, stage: "fetch", url: prop.websiteUrl ?? undefined, message: msg });
+          await log.recordScrapeError({
+            runId,
+            sourceId,
+            stage: permanent ? "extract" : "fetch",
+            url: prop.websiteUrl ?? undefined,
+            message: msg,
+          });
         }
       }
     }

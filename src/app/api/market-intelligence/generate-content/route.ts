@@ -19,16 +19,22 @@ export function createGenerateContentPost(deps?: {
       const parsed = parseGenerateContentPayload(body);
 
       if (!parsed.ok) {
-        return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+        return NextResponse.json(
+          { error: parsed.error },
+          { status: parsed.status, headers: { "Cache-Control": "no-store" } },
+        );
       }
 
       const bundle = await (deps?.generate ?? generateSocialContentDrafts)(parsed.input);
 
-      return NextResponse.json({ success: true, data: bundle });
+      return NextResponse.json({ success: true, data: bundle }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
       console.error("[generate-content] Error:", error);
       // Klien menambahkan awalan "Draf konten belum bisa dibuat:", jadi route cukup mengirim alasannya.
-      return NextResponse.json({ error: failureReason(error) }, { status: 502 });
+      return NextResponse.json(
+        { error: failureReason(error) },
+        { status: 502, headers: { "Cache-Control": "no-store" } },
+      );
     }
   };
 }

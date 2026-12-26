@@ -7,6 +7,7 @@
  */
 import type { Page } from "puppeteer";
 import { fetchAman } from "../urlaman";
+import { AiServiceUnavailableError, getAiCircuitBreakerReason, pesanGalatAi, toPermanentAiError } from "../gemini";
 import { stripLoneSurrogates, truncateText } from "../text/safe-truncate";
 import { SOCIAL_POST_CATEGORY } from "./outlet-filters";
 import { DEEP_DISCOUNT_PERCENT } from "./plain-language";
@@ -317,6 +318,15 @@ export async function classifyRawPosts(
   });
   const result = { checked: 0, promos: 0, notPromos: 0, failures: [] as string[] };
   if (!rows.length) return result;
+  if (!deps.askGemini) {
+    const preBlocked = getAiCircuitBreakerReason();
+    if (preBlocked) {
+      const entry = `${rows[0].competitor.name}: ${preBlocked}`;
+      console.warn(`[promo-extractor] gagal: ${entry.slice(0, 180)}`);
+      result.failures.push(entry);
+      return result;
+    }
+  }
 
   for (const row of rows) {
     try {
@@ -338,8 +348,20 @@ export async function classifyRawPosts(
       if (!stored.caption && !image) {
         throw new Error("gambar poster tidak dapat diunduh dan caption kosong");
       }
+      let rawAnswer: string;
+      try {
+        rawAnswer = await ask(buildPrompt(row.competitor.name, stored.caption, row.startsAt), image);
+      } catch (aiErr) {
+        const perm = toPermanentAiError(aiErr);
+        if (perm) throw perm;
+        const rawAiMsg = aiErr instanceof Error ? aiErr.message : String(aiErr);
+        if (DAILY_QUOTA_RE.test(rawAiMsg)) {
+          throw new AiServiceUnavailableError(pesanGalatAi(aiErr) ?? rawAiMsg, { cause: aiErr });
+        }
+        throw aiErr;
+      }
       const parsed = parseExtraction(
-        await ask(buildPrompt(row.competitor.name, stored.caption, row.startsAt), image),
+        rawAnswer,
         row.startsAt,
         stored.caption,
       );
@@ -370,11 +392,13 @@ export async function classifyRawPosts(
       if (parsed.isPromo) result.promos++;
       else result.notPromos++;
     } catch (error) {
-      const msg = (error as Error).message;
-      const entry = `${row.competitor.name}: ${msg}`;
+      const rawMsg = (error as Error).message;
+      const permanent = error instanceof AiServiceUnavailableError;
+      const displayMsg = permanent ? error.message : rawMsg;
+      const entry = `${row.competitor.name}: ${displayMsg}`;
       console.warn(`[promo-extractor] gagal: ${entry.slice(0, 180)}`);
       result.failures.push(entry);
-      if (DAILY_QUOTA_RE.test(msg)) {
+      if (permanent) {
         break;
       }
     }

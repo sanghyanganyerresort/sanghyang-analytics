@@ -11,18 +11,20 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { parseAnalystJson } from "../../src/lib/ai/market-analyst";
+import { failureReason, parseAnalystJson } from "../../src/lib/ai/market-analyst";
 import { isCrawlAllowed } from "../../src/lib/market/official-pages";
 import { classifyRawPosts } from "../../src/lib/market/promo-extractor";
 import {
   competitorMenusRefreshOutcome,
   refreshDynamicCompetitorMenus,
+  type RefreshCompetitorMenusDbClient,
 } from "../../src/lib/market/refresh-competitor-menus";
 import {
   discoverRoomLinks,
   parseVerifiedRoomTypes,
   refreshDynamicRoomTypes,
   roomTypesRefreshOutcome,
+  type RefreshRoomTypesDbClient,
 } from "../../src/lib/market/refresh-room-types";
 import { classifyRoomOfferPageState } from "../../src/lib/market/room-offers";
 
@@ -488,4 +490,365 @@ test("room-offers & workflow: Sanghyang tetap mendapat sampel pemulihan penuh, w
     /timeout-minutes:\s*90\b/,
     "job Tarif per tipe kamar wajib memiliki timeout-minutes: 90 sama seperti job scrape",
   );
+});
+
+test("regresi CI 26 Des 2026: 403 billing fail-fast di promo-extractor & failureReason, revalidasi cache tetap jalan saat scrape gagal, dan nomor langkah [8/12]..[12/12]", async () => {
+  const real403 = Object.assign(
+    new Error(
+      "403 The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing. For more information, see https://aistudio.google.com/docs/troubleshooting#project-unavailable.",
+    ),
+    { status: 403, statusCode: 403 },
+  );
+
+  // 1. failureReason menerjemahkan 403 billing tanpa membocorkan URL Google AI Studio maupun nama mesin AI
+  const reason = failureReason(real403);
+  assert.doesNotMatch(reason, /aistudio\.google\.com|gemini|flash-lite|403 The API/i);
+  assert.match(reason, /penagihan|kunci API|ditolak/i);
+
+  // 2. classifyRawPosts berhenti segera pada 403 permanen (1 panggilan AI, bukan 25 panggilan sia-sia)
+  let aiCalls = 0;
+  const fakeDb = {
+    competitorPromotion: {
+      findMany: async () =>
+        Array.from({ length: 5 }, (_, idx) => ({
+          id: `post-${idx + 1}`,
+          sourceUrl: `https://www.instagram.com/p/POST${idx + 1}/`,
+          title: `Promo ${idx + 1}`,
+          description: `Promo spesial makan malam Rp 150.000 di Anyer #${idx + 1}`,
+          imageUrl: null,
+          startsAt: new Date("2026-12-25T10:00:00Z"),
+          version: 1,
+          competitor: { name: "Hotel Uji" },
+        })),
+      updateMany: async () => ({ count: 1 }),
+    },
+  };
+  const extracted = await classifyRawPosts(5, {
+    dbClient: fakeDb,
+    askGemini: async () => {
+      aiCalls += 1;
+      throw real403;
+    },
+  });
+  assert.equal(aiCalls, 1, "403 permanen wajib menghentikan loop pada postingan pertama");
+  assert.equal(extracted.failures.length, 1);
+  assert.doesNotMatch(extracted.failures[0], /aistudio\.google\.com\/billing/i);
+
+  // 3. Workflow nightly-market-scrape.yml: Revalidate Vercel market cache wajib memakai !cancelled() agar tidak di-skip saat scrape_run gagal
+  const workflowSrc = readFileSync(path.resolve(process.cwd(), ".github/workflows/nightly-market-scrape.yml"), "utf8");
+  const revalIdx = workflowSrc.indexOf("Revalidate Vercel market cache");
+  assert.ok(revalIdx > 0);
+  const revalBlock = workflowSrc.slice(revalIdx, revalIdx + 300);
+  assert.match(
+    revalBlock,
+    /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*\(steps\.scrape_run\.outcome == 'success' \|\| steps\.scrape_run\.outcome == 'failure'\)\s*\}\}/,
+    "Revalidate Vercel market cache wajib memakai !cancelled() agar GitHub Actions tidak otomatis membungkusnya dengan success()",
+  );
+
+  // 4. full-refresh.ts: penomoran langkah konsisten [1/12]..[12/12] tanpa [8/11]..[11/11]
+  const fullRefreshSrc = readFileSync(path.resolve(process.cwd(), "src/lib/market/full-refresh.ts"), "utf8");
+  assert.doesNotMatch(fullRefreshSrc, /\[(?:8|9|10|11)\/11\]/, "penomoran langkah lama /11 tidak boleh tersisa");
+  for (let n = 1; n <= 12; n++) {
+    assert.ok(fullRefreshSrc.includes(`[${n}/12]`), `langkah [${n}/12] wajib tercatat di full-refresh.ts`);
+  }
+});
+
+test("regresi adversarial: failureReason CreateInteractionClientError 403, serta fail-fast permanen di refreshDynamicRoomTypes dan refreshDynamicCompetitorMenus (iSeller tetap jalan)", async () => {
+  // 1. failureReason menerima CreateInteractionClientError (statusCode: 403, message tanpa angka 403)
+  const sdk403 = Object.assign(new Error("The caller does not have permission"), {
+    name: "CreateInteractionClientError",
+    statusCode: 403,
+    error: { code: "permission_denied", message: "The caller does not have permission" },
+  });
+  const translated = failureReason(sdk403);
+  assert.match(translated, /ditolak|kunci API|izin/i, "CreateInteractionClientError 403 wajib diterjemahkan ke Bahasa Indonesia");
+  assert.doesNotMatch(translated, /caller does not have permission/i);
+
+  // 2. refreshDynamicRoomTypes: saat properti ke-1 gagal AI 403 permanen, properti 2..3 tidak lagi di-fetch/scrape
+  //    tetapi tetap dicatat jujur sebagai kegagalan (Zero Fallback)
+  let roomFetchCalls = 0;
+  let roomAiCalls = 0;
+  const fakeRoomDb = {
+    competitor: {
+      findMany: async () => [
+        { id: "h1", name: "Hotel Satu", placeId: "p1", category: "hotel", websiteUrl: "https://hotel1.example.test/" },
+        { id: "h2", name: "Hotel Dua", placeId: "p2", category: "hotel", websiteUrl: "https://hotel2.example.test/" },
+        { id: "h3", name: "Hotel Tiga", placeId: "p3", category: "resort", websiteUrl: "https://hotel3.example.test/" },
+      ],
+    },
+    competitorFact: {
+      findMany: async () => [],
+      findUnique: async () => null,
+      updateMany: async () => ({ count: 1 }),
+      create: async () => ({}),
+    },
+    competitorPriceSnapshot: { findMany: async () => [] },
+  } as unknown as RefreshRoomTypesDbClient;
+
+  const roomRes = await refreshDynamicRoomTypes({
+    client: fakeRoomDb,
+    force: true,
+    recordRun: false,
+    checkRobots: async () => true,
+    fetchPage: async (url) => {
+      roomFetchCalls += 1;
+      return {
+        url,
+        html: `<html><body><h1>Rooms & Suites</h1><p>Deluxe Ocean View Room 36 m2 with private balcony, king size bed, air conditioning, bathtub, high-speed internet, coffee and tea maker, beach access, and daily buffet breakfast included for two guests every morning at Anyer beach resort.</p></body></html>`,
+      };
+    },
+    generate: async () => {
+      roomAiCalls += 1;
+      throw sdk403;
+    },
+  });
+  assert.equal(roomFetchCalls, 1, "properti ke-2 dan ke-3 tidak boleh di-fetch setelah galat AI 403 permanen");
+  assert.equal(roomAiCalls, 1, "AI hanya boleh dipanggil sekali sebelum fail-fast");
+  assert.equal(roomRes.attempted, 3);
+  assert.equal(roomRes.failures.length, 3, "semua 3 properti wajib tercatat gagal secara jujur");
+  assert.equal(roomTypesRefreshOutcome(roomRes).status, "gagal");
+  for (const f of roomRes.failures) {
+    assert.doesNotMatch(f, /caller does not have permission/i);
+  }
+
+  // 3. refreshDynamicCompetitorMenus: saat AI 403 permanen pada outlet AI #1,
+  //    outlet non-AI (iSeller) tetap tersimpan, sedangkan outlet AI #2 tidak lagi merayapi sub-halaman atau mengunduh brosur
+  const fetchedMenuUrls: string[] = [];
+  let brochureDownloads = 0;
+  let menuAiCalls = 0;
+  const savedFacts: unknown[] = [];
+  const fakeMenuDb = {
+    competitor: {
+      findMany: async () => [
+        { id: "v1", name: "Resto AI Satu", placeId: "pv1", category: "resto", websiteUrl: "https://resto1.example.test/", parent: null },
+        { id: "v2", name: "Resto iSeller", placeId: "pv2", category: "resto", websiteUrl: "https://toko.iseller.example.test/", parent: null },
+        { id: "v3", name: "Resto AI Dua", placeId: "pv3", category: "resto", websiteUrl: "https://resto2.example.test/", parent: null },
+      ],
+    },
+    competitorFact: {
+      findMany: async () => [],
+      findUnique: async () => null,
+      updateMany: async () => ({ count: 1 }),
+      create: async (args: { data: unknown }) => {
+        savedFacts.push(args.data);
+        return {};
+      },
+    },
+  } as unknown as RefreshCompetitorMenusDbClient;
+
+  const menuRes = await refreshDynamicCompetitorMenus({
+    client: fakeMenuDb,
+    force: true,
+    recordRun: false,
+    checkRobots: async () => true,
+    fetchPage: async (url) => {
+      fetchedMenuUrls.push(url);
+      if (url.includes("resto1.example.test")) {
+        return {
+          url,
+          html: `<html><body><h1>Dining Menu</h1><p>Ikan Bakar Anyer Spesial Rp 165.000 per porsi disajikan dengan sambal kecap, nasi hangat, dan lalapan segar setiap hari di tepi pantai.</p></body></html>`,
+        };
+      }
+      if (url.includes("toko.iseller.example.test")) {
+        return {
+          url,
+          html: `<html><body><script>var cfg={"endpoint":"/services/Liquid/Collections","outlet_id":"11111111-1111-1111-1111-111111111111"};</script></body></html>`,
+        };
+      }
+      return {
+        url,
+        html: `<html><body><a href="/menu-lengkap">Menu Lengkap</a><img src="https://resto2.example.test/menu-price-list-2026.jpg" alt="Daftar Harga Menu" /><p>Paket Dinner Seafood Rp 210.000 per orang tersedia tiap malam di restoran tepi pantai.</p></body></html>`,
+      };
+    },
+    fetchPostJson: async (url) => {
+      if (url.endsWith("/services/Liquid/Collections")) {
+        return { IsSuccess: true, Data: [{ id: "col-seafood", title: "Seafood", all_product_count: 1 }] };
+      }
+      return {
+        IsSuccess: true,
+        Data: [{ title: "Udang Bakar Madu", price: 145000, available: true }],
+      };
+    },
+    fetchImage: async () => {
+      brochureDownloads += 1;
+      return { data: "AAAA", mimeType: "image/jpeg" };
+    },
+    generate: async () => {
+      menuAiCalls += 1;
+      throw sdk403;
+    },
+    generateFromImages: async () => {
+      menuAiCalls += 1;
+      throw sdk403;
+    },
+  });
+
+  assert.equal(menuAiCalls, 1, "AI hanya boleh dipanggil sekali sebelum fail-fast pada outlet berikutnya");
+  assert.equal(brochureDownloads, 0, "gambar brosur tidak boleh diunduh ketika AI terblokir permanen");
+  assert.ok(
+    !fetchedMenuUrls.some((u) => u.includes("/menu-lengkap")),
+    "sub-halaman menu tidak boleh dirayapi ketika AI terblokir permanen",
+  );
+  assert.equal(menuRes.updated, 1, "outlet non-AI iSeller tetap wajib tersimpan saat AI 403 permanen");
+  assert.equal(menuRes.itemsSaved, 1, "item menu iSeller wajib tersimpan");
+  assert.equal(savedFacts.length, 1);
+  assert.equal(menuRes.failures.length, 2, "kedua outlet bergantung AI wajib tercatat gagal");
+  for (const f of menuRes.failures) {
+    assert.doesNotMatch(f, /caller does not have permission/i);
+  }
+});
+
+test("regresi adversarial: HTTP 403 situs kompetitor (kasus Aston Anyer) dan CDN gambar 403 TIDAK boleh dianggap galat AI permanen maupun menghentikan properti/outlet/postingan berikutnya", async () => {
+  const website403 = new Error("HTTP 403 dengan halaman tantangan anti-bot/CAPTCHA saat membuka https://anyer.astonhotelsinternational.com/rooms");
+
+  // 1. refreshDynamicRoomTypes: properti #1 HTTP 403 situs -> tetap lanjut ke properti #2 dan tidak mengubah pesan jadi galat kunci API
+  let room2Called = false;
+  const fakeRoomDb = {
+    competitor: {
+      findMany: async () => [
+        { id: "h-aston", name: "Aston Anyer", placeId: "p-aston", category: "hotel", websiteUrl: "https://anyer.astonhotelsinternational.com/" },
+        { id: "h-ok", name: "Hotel Sehat", placeId: "p-ok", category: "hotel", websiteUrl: "https://hotel-sehat.example.test/" },
+      ],
+    },
+    competitorFact: {
+      findMany: async () => [],
+      findUnique: async () => null,
+      updateMany: async () => ({ count: 1 }),
+      create: async () => ({}),
+    },
+    competitorPriceSnapshot: { findMany: async () => [] },
+  } as unknown as RefreshRoomTypesDbClient;
+
+  const roomRes = await refreshDynamicRoomTypes({
+    client: fakeRoomDb,
+    force: true,
+    recordRun: false,
+    checkRobots: async () => true,
+    fetchPage: async (url) => {
+      if (url.includes("astonhotelsinternational")) throw website403;
+      room2Called = true;
+      return {
+        url,
+        html: `<html><body><h1>Rooms & Suites</h1><p>Deluxe Garden Room 32 m2 with private balcony, king bed, air conditioning, bathtub, coffee maker, tropical garden view, and daily breakfast for two guests every morning at Anyer resort.</p></body></html>`,
+      };
+    },
+    generate: async () =>
+      JSON.stringify({
+        roomTypes: [
+          {
+            name: "Deluxe Garden Room",
+            category: "room",
+            bedrooms: 1,
+            areaSqm: 32,
+            areaLabel: "32 m²",
+            smartTv: null,
+            bathtub: true,
+            highlights: ["Private balcony"],
+            weekdayPrice: null,
+            weekendPrice: null,
+            quote: "Deluxe Garden Room 32 m2 with private balcony",
+          },
+        ],
+      }),
+  });
+  assert.equal(room2Called, true, "HTTP 403 situs properti #1 tidak boleh menghentikan properti #2");
+  assert.equal(roomRes.updated, 1);
+  assert.equal(roomRes.failures.length, 1);
+  assert.match(roomRes.failures[0], /HTTP 403.*CAPTCHA/i, "galat 403 situs wajib tetap dilaporkan apa adanya, bukan sebagai kunci API");
+  assert.doesNotMatch(roomRes.failures[0], /kunci API|analisis otomatis/i);
+
+  // 2. refreshDynamicCompetitorMenus: outlet #1 HTTP 403 situs -> tetap lanjut ke outlet #2 dan menjaga pesan 403 asli
+  let venue2Called = false;
+  const fakeMenuDb = {
+    competitor: {
+      findMany: async () => [
+        { id: "v-aston", name: "Sunset Cafe Aston", placeId: "pv-aston", category: "resto", websiteUrl: "https://anyer.astonhotelsinternational.com/dining", parent: null },
+        { id: "v-ok", name: "Resto Sehat", placeId: "pv-ok", category: "resto", websiteUrl: "https://resto-sehat.example.test/menu", parent: null },
+      ],
+    },
+    competitorFact: {
+      findMany: async () => [],
+      findUnique: async () => null,
+      updateMany: async () => ({ count: 1 }),
+      create: async () => ({}),
+    },
+  } as unknown as RefreshCompetitorMenusDbClient;
+
+  const menuRes = await refreshDynamicCompetitorMenus({
+    client: fakeMenuDb,
+    force: true,
+    recordRun: false,
+    checkRobots: async () => true,
+    fetchPage: async (url) => {
+      if (url.includes("astonhotelsinternational")) throw website403;
+      venue2Called = true;
+      return {
+        url,
+        html: `<html><body><h1>Menu Utama</h1><p>Gurame Bakar Madu Rp 155.000 per porsi disajikan hangat dengan sambal mangga, nasi putih, dan lalapan segar setiap hari di tepi pantai Anyer.</p></body></html>`,
+      };
+    },
+    generate: async () =>
+      JSON.stringify({
+        items: [
+          {
+            name: "Gurame Bakar Madu",
+            price: 155000,
+            priceMax: null,
+            category: "Main Course",
+            unit: null,
+            quote: "Gurame Bakar Madu Rp 155.000 per porsi",
+          },
+        ],
+      }),
+  });
+  assert.equal(venue2Called, true, "HTTP 403 situs outlet #1 tidak boleh menghentikan outlet #2");
+  assert.equal(menuRes.updated, 1);
+  assert.equal(menuRes.failures.length, 1);
+  assert.match(menuRes.failures[0], /HTTP 403.*CAPTCHA/i, "galat 403 situs menu wajib dipertahankan apa adanya");
+  assert.doesNotMatch(menuRes.failures[0], /kunci API|analisis otomatis/i);
+
+  // 3. classifyRawPosts: galat HTTP 403 saat mengunduh gambar CDN (tanpa caption) pada postingan #1 TIDAK boleh menghentikan postingan #2
+  let post2Asked = false;
+  const fakePostDb = {
+    competitorPromotion: {
+      findMany: async () => [
+        {
+          id: "post-cdn-403",
+          sourceUrl: "https://www.instagram.com/p/CDN403/",
+          title: "Postingan Instagram",
+          description: null,
+          imageUrl: "https://scontent.cdninstagram.com/expired-403.jpg",
+          startsAt: new Date("2026-12-25T10:00:00Z"),
+          version: 1,
+          competitor: { name: "Hotel Satu" },
+        },
+        {
+          id: "post-ok",
+          sourceUrl: "https://www.instagram.com/p/POSTOK/",
+          title: "Promo Dinner",
+          description: "Promo makan malam romantis Rp 250.000 per pasangan setiap Sabtu",
+          imageUrl: null,
+          startsAt: new Date("2026-12-25T10:00:00Z"),
+          version: 1,
+          competitor: { name: "Hotel Dua" },
+        },
+      ],
+      updateMany: async () => ({ count: 1 }),
+    },
+  };
+  const postRes = await classifyRawPosts(5, {
+    dbClient: fakePostDb,
+    fetchImage: async () => {
+      throw new Error("HTTP 403 Forbidden from Instagram CDN");
+    },
+    askGemini: async () => {
+      post2Asked = true;
+      return JSON.stringify({ isPromo: false });
+    },
+  });
+  assert.equal(post2Asked, true, "HTTP 403 CDN gambar pada postingan #1 tidak boleh menghentikan postingan #2");
+  assert.equal(postRes.checked, 1);
+  assert.equal(postRes.failures.length, 1);
+  assert.match(postRes.failures[0], /gambar poster|HTTP 403/i);
+  assert.doesNotMatch(postRes.failures[0], /kunci API|analisis otomatis/i);
 });

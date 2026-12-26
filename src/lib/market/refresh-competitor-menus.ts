@@ -17,7 +17,12 @@ import dns from "node:dns";
 import type { Prisma } from "@prisma/client";
 import { localLaunchOptions } from "../browser-launch";
 import { isWriteAllowed } from "../db";
-import { generateWithRetry } from "../gemini";
+import {
+  AiServiceUnavailableError,
+  generateWithRetry,
+  getAiCircuitBreakerReason,
+  toPermanentAiError,
+} from "../gemini";
 import { normalizeForQuote, textFromHtml } from "./competitor-facts";
 import { sanitizeAiModelText } from "./hotel-room-types";
 import { isCrawlAllowed, isProfileSource, PROFILE_CRAWLER_UA } from "./official-pages";
@@ -740,6 +745,9 @@ function escapeHtmlBasic(text: string): string {
  * tetap terlihat di `ScrapeError` dan tidak terpotong di header stack invocation Prisma.
  */
 export function summarizeMenuError(error: unknown, maxLen = 160): string {
+  if (error instanceof AiServiceUnavailableError) {
+    return error.message.slice(0, maxLen);
+  }
   const raw = error instanceof Error ? error.message : String(error);
   const lines = raw
     .split(/\r?\n/)
@@ -842,37 +850,43 @@ export async function fetchPageWith403Fallback(
 
   if (crawl4aiUrl) {
     const endpoint = normalizeCrawl4AiEndpoint(crawl4aiUrl);
-    const crawlRes = await fetchFn(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(crawl4aiToken ? { Authorization: `Bearer ${crawl4aiToken}` } : {}),
-      },
-      body: JSON.stringify({ url, bypass_cache: true }),
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    if (crawlRes.ok) {
-      const payload = (await crawlRes.json()) as {
-        url?: string;
-        title?: string | null;
-        full_text?: string | null;
-        markdown?: string | null;
-        fit_markdown?: string | null;
-        html?: string | null;
-        error?: string | null;
-      };
-      if (!payload.error) {
-        const rawHtml = typeof payload.html === "string" && payload.html.trim() ? payload.html : null;
-        const textBody = payload.full_text?.trim() || payload.fit_markdown?.trim() || payload.markdown?.trim() || "";
-        const title = payload.title?.trim() || "";
-        const combined = rawHtml ?? `${title}\n${textBody}`;
-        if (combined.trim().length > 0 && !isAntiBotChallengePage(null, combined)) {
-          const html =
-            rawHtml ??
-            `<html><head><title>${escapeHtmlBasic(title)}</title></head><body><main>${escapeHtmlBasic(textBody)}</main></body></html>`;
-          return { url: payload.url || url, html };
+    try {
+      const crawlRes = await fetchFn(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(crawl4aiToken ? { Authorization: `Bearer ${crawl4aiToken}` } : {}),
+        },
+        body: JSON.stringify({ url, bypass_cache: true }),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (crawlRes.ok) {
+        const payload = (await crawlRes.json()) as {
+          url?: string;
+          title?: string | null;
+          full_text?: string | null;
+          markdown?: string | null;
+          fit_markdown?: string | null;
+          html?: string | null;
+          error?: string | null;
+        };
+        if (!payload.error) {
+          const rawHtml = typeof payload.html === "string" && payload.html.trim() ? payload.html : null;
+          const textBody = payload.full_text?.trim() || payload.fit_markdown?.trim() || payload.markdown?.trim() || "";
+          const title = payload.title?.trim() || "";
+          const combined = rawHtml ?? `${title}\n${textBody}`;
+          // Hanya terima respons Crawl4AI bila ada HTML asli atau teks isi tidak kosong (cegah title=url kosong menahan browser fallback).
+          if ((rawHtml !== null || textBody.length > 0) && !isAntiBotChallengePage(null, combined)) {
+            const html =
+              rawHtml ??
+              `<html><head><title>${escapeHtmlBasic(title)}</title></head><body><main>${escapeHtmlBasic(textBody)}</main></body></html>`;
+            return { url: payload.url || url, html };
+          }
         }
       }
+    } catch (crawlErr) {
+      // ZERO-FALLBACK: kegagalan koneksi/timeout layanan Crawl4AI dicatat di stderr lalu dilanjutkan ke browser fallback resmi.
+      console.warn(`[menu_pesaing] Crawl4AI tidak merespons untuk ${url}, lanjut browser fallback: ${crawlErr instanceof Error ? crawlErr.message : String(crawlErr)}`);
     }
   }
 
@@ -1257,6 +1271,7 @@ export async function refreshDynamicCompetitorMenus(
     };
 
     let aiCalls = 0;
+    let aiBlockedReason: string | null = !options.generate && !options.generateFromImages ? getAiCircuitBreakerReason() : null;
 
     for (const venue of venues) {
       const candidateBases = [venue.websiteUrl, venue.parent?.websiteUrl].filter(isProfileSource);
@@ -1288,6 +1303,7 @@ export async function refreshDynamicCompetitorMenus(
         let sourceKind = "situs resmi";
         let anyBaseAccessible = false;
         let hitAiCallLimit = false;
+        let needsAiButBlocked = false;
 
         const appendItems = (incoming: VerifiedDynamicMenuItem[], sourceUrl: string, kind: string) => {
           if (incoming.length > 0 && verifiedItems.length === 0) {
@@ -1336,6 +1352,26 @@ export async function refreshDynamicCompetitorMenus(
 
           // 2. Kumpulkan halaman menu/dining/spa/offers beserta sub-halaman listing hingga batas sopan.
           const discovered = discoverMenuLinks(basePage.url, basePage.html, venue.name, venue.category, 4);
+          if (aiBlockedReason) {
+            const baseText = extractReadablePageText(basePage.html);
+            const isOwnBaseHost =
+              venue.websiteUrl !== null &&
+              URL.canParse(venue.websiteUrl) &&
+              new URL(basePage.url).hostname.replace(/^www\./, "") ===
+                new URL(venue.websiteUrl).hostname.replace(/^www\./, "");
+            const ownBrochures = isOwnBaseHost
+              ? discoverMenuBrochureImages(basePage.url, basePage.html, MAX_BROCHURE_IMAGES)
+              : [];
+            if (
+              (hasPriceSignal(baseText) && baseText.length >= MIN_PRICED_TEXT_CHARS) ||
+              discovered.length > 0 ||
+              ownBrochures.length > 0
+            ) {
+              // Tunda pelemparan sampai semua uniqueBases diperiksa terhadap iSeller (non-AI), tanpa merayapi sub-halaman.
+              needsAiButBlocked = true;
+            }
+            continue;
+          }
           const queue = [...new Set([...discovered, basePage.url])];
 
           for (let idx = 0; idx < queue.length && visitedUrls.size < MAX_PAGES_PER_VENUE; idx++) {
@@ -1387,9 +1423,16 @@ export async function refreshDynamicCompetitorMenus(
             }
 
             aiCalls++;
-            const rawAi = await generate(
-              buildMenuExtractionPrompt(venue.name, venue.parent?.name ?? null, venue.category, page.url, pageText),
-            );
+            let rawAi: string;
+            try {
+              rawAi = await generate(
+                buildMenuExtractionPrompt(venue.name, venue.parent?.name ?? null, venue.category, page.url, pageText),
+              );
+            } catch (aiErr) {
+              const perm = toPermanentAiError(aiErr);
+              if (perm) throw perm;
+              throw aiErr;
+            }
             const parsed = parseVerifiedMenuItems(rawAi, pageText);
             appendItems(parsed.items, page.url, "situs resmi");
           }
@@ -1413,8 +1456,15 @@ export async function refreshDynamicCompetitorMenus(
           continue;
         }
 
+        if (verifiedItems.length === 0 && needsAiButBlocked && aiBlockedReason) {
+          throw new AiServiceUnavailableError(aiBlockedReason);
+        }
+
         // 3. Bila teks HTML tidak memuat harga, periksa brosur gambar resmi yang tersemat di situs outlet (1 panggilan multimodal).
         if (verifiedItems.length === 0 && brochureCandidates.length > 0) {
+          if (aiBlockedReason) {
+            throw new AiServiceUnavailableError(aiBlockedReason);
+          }
           if (aiCalls >= maxGeminiCalls) {
             hitAiCallLimit = true;
           } else {
@@ -1442,10 +1492,17 @@ export async function refreshDynamicCompetitorMenus(
             }
             if (downloaded.length > 0) {
               aiCalls++;
-              const rawImgAi = await generateFromImages(
-                buildBrochureImagePrompt(venue.name, venue.category, downloaded.length),
-                downloaded,
-              );
+              let rawImgAi: string;
+              try {
+                rawImgAi = await generateFromImages(
+                  buildBrochureImagePrompt(venue.name, venue.category, downloaded.length),
+                  downloaded,
+                );
+              } catch (aiErr) {
+                const perm = toPermanentAiError(aiErr);
+                if (perm) throw perm;
+                throw aiErr;
+              }
               const parsedImg = parseVerifiedImageMenuItems(rawImgAi);
               appendItems(parsedImg.items, orderedPages[0].pageUrl, "brosur situs resmi");
             }
@@ -1560,7 +1617,9 @@ export async function refreshDynamicCompetitorMenus(
           });
         }
       } catch (error) {
+        const permanent = error instanceof AiServiceUnavailableError;
         const summary = summarizeMenuError(error, 160);
+        if (permanent) aiBlockedReason = summary;
         const msg = `${venue.name}: ${summary}`;
         console.warn(`[menu_pesaing] gagal: ${msg}`);
         result.failures.push(msg);
@@ -1574,7 +1633,13 @@ export async function refreshDynamicCompetitorMenus(
           note: summarizeMenuError(error, 120),
         });
         if (log && runId && sourceId) {
-          await log.recordScrapeError({ runId, sourceId, stage: "fetch", url: uniqueBases[0], message: msg });
+          await log.recordScrapeError({
+            runId,
+            sourceId,
+            stage: permanent ? "extract" : "fetch",
+            url: uniqueBases[0],
+            message: msg,
+          });
         }
       }
     }

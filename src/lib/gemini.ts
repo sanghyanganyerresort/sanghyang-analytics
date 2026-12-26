@@ -5,6 +5,7 @@
  * (kalimat pembuka artikel tersalin 19 kata), dan target 120-180 kata yang
  * dipatok keras MEMAKSA Gemini mengarang saat artikel sumbernya pendek.
  */
+import { createHash } from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 
 /**
@@ -266,7 +267,8 @@ function interactions(apiKey: string): GoogleGenAI['interactions'] {
 export function jedaDari(pesan: string, percobaan: number, acak: () => number = Math.random): number {
   const m = pesan.match(/retry(?:Delay"?\s*:\s*"|\s+in\s+)(\d+(?:\.\d+)?)s/i);
   // 503 "high demand" biasanya reda dalam belasan detik; 2 dan 4 detik terbukti tidak cukup (galat 13 Nov 2026).
-  const dasar = /503|UNAVAILABLE|high demand|overloaded/i.test(pesan) ? 5000 : 2000;
+  // Hindari cocok palsu pada fragmen URL seperti "#project-unavailable" di galat 403.
+  const dasar = /\b503\b|(?<![#/\w-])UNAVAILABLE(?![\w-])|high demand|overloaded/i.test(pesan) ? 5000 : 2000;
   const saran = m ? Math.ceil(Number(m[1]) * 1000) + 500 : dasar * 2 ** percobaan;
   // Jitter supaya beberapa proses yang gagal bersamaan tidak mencoba ulang pada detik yang sama.
   return Math.min(saran + Math.round(acak() * 1000), 65_000);
@@ -278,12 +280,133 @@ const STATUS_GAGAL = new Set(['failed', 'cancelled', 'budget_exceeded']);
  * Free Tier" (26 Nov 2026). Keduanya baru pulih tengah malam Pacific, jadi menunggu di dalam permintaan sia-sia.
  */
 const KUOTA_HARIAN = /per\s*day|perday|daily/i;
+const BILLING_BLOCK_RE =
+  /free tier is not available|set up billing|upgrade to the paid tier|free_tier_[a-z_]+[\s\S]*limit:\s*0\b/i;
+const AUTH_BLOCK_RE =
+  /PERMISSION_DENIED|UNAUTHENTICATED|API_KEY_INVALID|API key not valid|API key expired|\bHTTP\s+(?:401|403)\b|^\s*(?:401|403)\b|\b(?:401\s+Unauthorized|403\s+Forbidden)\b|\b403\b[\s\S]*permission_denied/i;
+const MODEL_NOT_FOUND_RE =
+  /\bmodels\/[^\s]+\s+(?:is\s+)?not\s+found\b|\bmodel\b[\s\S]*\bnot\s+found\b|\bnot_found\b[\s\S]*\bmodel\b/i;
+const NON_RETRYABLE_4XX_RE =
+  /\bHTTP\s+(?:400|401|403|404|422)\b|^\s*(?:400|401|403|404|422)\b|\b(?:401\s+Unauthorized|403\s+Forbidden)\b|PERMISSION_DENIED|UNAUTHENTICATED|INVALID_ARGUMENT|API_KEY_INVALID|API key not valid|API key expired|free tier is not available|set up billing|upgrade to the paid tier|free_tier_[a-z_]+[\s\S]*limit:\s*0\b/i;
+const TRANSIENT_AI_RE =
+  /\bHTTP\s+(?:429|503)\b|\b(?:429|503)\b|(?<![#/\w-])UNAVAILABLE(?![\w-])|RESOURCE_EXHAUSTED|high demand|overloaded/i;
+
+/**
+ * Galat bertipe ketika layanan AI terblokir permanen (403 billing/permission, 401 kunci tidak sah, atau kuota harian
+ * habis) dan circuit breaker proses langsung menolak panggilan berikutnya tanpa memukul upstream berulang kali.
+ */
+export class AiServiceUnavailableError extends Error {
+  readonly status: number | null;
+  readonly permanent = true;
+
+  constructor(message: string, options?: { status?: number | null; cause?: unknown }) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'AiServiceUnavailableError';
+    this.status = options?.status ?? null;
+  }
+}
+
+function readNumericStatus(obj: Record<string, unknown>): number | null {
+  if (typeof obj.status === 'number' && Number.isFinite(obj.status)) return obj.status;
+  if (typeof obj.statusCode === 'number' && Number.isFinite(obj.statusCode)) return obj.statusCode;
+  if (isRecord(obj.error) && typeof obj.error.code === 'number' && Number.isFinite(obj.error.code)) {
+    return obj.error.code;
+  }
+  return null;
+}
+
+export function extractHttpStatus(e: unknown): number | null {
+  if (!isRecord(e)) return null;
+  const direct = readNumericStatus(e);
+  if (direct !== null) return direct;
+  if (isRecord(e.cause)) {
+    const nested = readNumericStatus(e.cause);
+    if (nested !== null) return nested;
+  }
+  return null;
+}
 
 function detailGalat(e: unknown): string {
   const r = isRecord(e) ? e : {};
-  const status = typeof r.status === 'number' ? ` HTTP ${r.status}` : '';
+  const httpStatus = extractHttpStatus(e);
+  const status = httpStatus !== null ? ` HTTP ${httpStatus}` : '';
+  const baseMsg = e instanceof Error ? e.message : String(e);
   const isi = r.error === undefined ? '' : ` ${JSON.stringify(r.error)}`;
-  return `${e instanceof Error ? e.message : String(e)}${status}${isi}`;
+  const body =
+    typeof r.body === 'string' && r.body.trim() && !baseMsg.includes(r.body.slice(0, 60))
+      ? ` ${r.body.slice(0, 500)}`
+      : '';
+  return `${baseMsg}${status}${isi}${body}`;
+}
+
+export function isNonRetryableAiError(e: unknown, pesan = detailGalat(e)): boolean {
+  if (e instanceof AiServiceUnavailableError) return true;
+  const status = extractHttpStatus(e);
+  if (status !== null && status >= 400 && status < 500 && status !== 429) return true;
+  return NON_RETRYABLE_4XX_RE.test(pesan);
+}
+
+/**
+ * True untuk galat permanen tingkat akun/proyek (403 free tier/billing/permission, 401 kunci tidak sah, atau kuota
+ * harian habis) yang pasti gagal pada panggilan berikutnya dengan kunci dan model yang sama. HTTP 400 (masukan satu
+ * prompt rusak) sengaja tidak dianggap permanen tingkat proses.
+ */
+export function isPermanentAiError(e: unknown, pesan = detailGalat(e)): boolean {
+  if (e instanceof AiServiceUnavailableError) return true;
+  const status = extractHttpStatus(e);
+  if (status === 401 || status === 403 || status === 404) return true;
+  if (BILLING_BLOCK_RE.test(pesan) || AUTH_BLOCK_RE.test(pesan) || MODEL_NOT_FOUND_RE.test(pesan)) return true;
+  if (KUOTA_HARIAN.test(pesan) && /429|RESOURCE_EXHAUSTED|quota|rate limit|jatah harian/i.test(pesan)) return true;
+  return false;
+}
+
+/**
+ * Membungkus galat permanen yang berasal langsung dari pemanggilan layanan AI (403/401/404 model/billing/kuota harian)
+ * menjadi `AiServiceUnavailableError` berbahasa Indonesia. Hanya dipanggil pada blok catch khusus pemanggilan AI
+ * agar HTTP 403/404 dari situs web atau CDN pihak ketiga tidak pernah disalahartikan sebagai blokir AI.
+ */
+export function toPermanentAiError(error: unknown): AiServiceUnavailableError | null {
+  if (error instanceof AiServiceUnavailableError) return error;
+  if (!isPermanentAiError(error)) return null;
+  const cleanMsg =
+    pesanGalatAi(error) ??
+    'Layanan analisis otomatis menolak permintaan secara permanen. Periksa penagihan atau kunci API.';
+  return new AiServiceUnavailableError(cleanMsg, {
+    status: extractHttpStatus(error),
+    cause: error,
+  });
+}
+
+const PERMANENT_BLOCK_TTL_MS = 5 * 60 * 1000;
+const aiCircuitBreakers = new Map<string, { until: number; status: number | null; reason: string }>();
+
+function breakerKey(config: AiConfig): string {
+  return createHash('sha256').update(`${config.apiKey}\0${config.model}`).digest('hex');
+}
+
+export function resetAiCircuitBreaker(): void {
+  aiCircuitBreakers.clear();
+}
+
+/** Alasan blokir permanen aktif untuk konfigurasi AI saat ini (null bila sehat atau TTL 5 menit sudah lewat). */
+export function getAiCircuitBreakerReason(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  now: () => number = Date.now,
+): string | null {
+  let config: AiConfig;
+  try {
+    config = aiConfig(env);
+  } catch {
+    return null;
+  }
+  const key = breakerKey(config);
+  const entry = aiCircuitBreakers.get(key);
+  if (!entry) return null;
+  if (now() >= entry.until) {
+    aiCircuitBreakers.delete(key);
+    return null;
+  }
+  return entry.reason;
 }
 
 type GenerateDeps = {
@@ -293,6 +416,10 @@ type GenerateDeps = {
   tries?: number;
   /** Ringkasan Knowledge Graph untuk instruksi sistem; bawaannya dibangun dari graf 30 hari terakhir. */
   grounding?: () => Promise<string>;
+  /** Aktifkan circuit breaker proses (bawaan aktif untuk panggilan live tanpa stub `create`). */
+  useCircuitBreaker?: boolean;
+  /** Jam deterministik untuk uji TTL circuit breaker. */
+  now?: () => number;
 };
 
 // Impor dinamis: modul graf membaca basis data dan mengimpor modul pasar yang juga memanggil AI lewat berkas ini.
@@ -301,12 +428,26 @@ const knowledgeGraphGrounding = async () => (await import('./knowledge-graph/ai-
 const DEFAULT_ATTEMPT_TIMEOUT_MS = 90_000;
 
 /**
- * Satu panggilan AI dengan model PRIMARY_MODEL dan penalaran xhigh. Kena batas per menit (429) atau server sibuk
- * (503): tunggu sesuai retryDelay lalu coba lagi dengan model yang sama. Kuota harian habis atau galat permintaan
- * langsung dilempar; tidak ada model lain yang dicoba.
+ * Satu panggilan AI dengan model PRIMARY_MODEL dan penalaran sesuai env. Kena batas per menit (429) atau server sibuk
+ * (503): tunggu sesuai retryDelay lalu coba lagi dengan model yang sama. Kuota harian habis, 403/401 permanen, atau
+ * galat permintaan langsung dilempar tanpa retry; tidak ada model lain yang dicoba.
  */
 export async function generateWithRetry(params: GenerateParams, deps: GenerateDeps = {}): Promise<GenerateResult> {
   const config = aiConfig(deps.env);
+  const useBreaker = deps.useCircuitBreaker ?? !deps.create;
+  const now = deps.now ?? Date.now;
+  const bKey = useBreaker ? breakerKey(config) : '';
+
+  if (useBreaker) {
+    const blocked = aiCircuitBreakers.get(bKey);
+    if (blocked) {
+      if (now() < blocked.until) {
+        throw new AiServiceUnavailableError(blocked.reason, { status: blocked.status });
+      }
+      aiCircuitBreakers.delete(bKey);
+    }
+  }
+
   // Semua panggilan AI membawa ringkasan Knowledge Graph (keputusan pemilik 27 Nov 2026). Graf yang gagal dibangun membuat
   // panggilan ini gagal juga, bukan berjalan tanpa graf.
   const grounding = params.knowledgeGraph === 'included' ? null : await (deps.grounding ?? knowledgeGraphGrounding)();
@@ -333,14 +474,28 @@ export async function generateWithRetry(params: GenerateParams, deps: GenerateDe
       const callerAborted = Boolean(options.fetch_options?.signal?.aborted);
       const isInternalTimeout =
         !callerAborted &&
-        ((e instanceof Error && e.name === 'TimeoutError') || /aborted due to timeout|ETIMEDOUT/i.test(pesan));
+        ((e instanceof Error && (e.name === 'TimeoutError' || e.name === 'RequestTimeoutError')) ||
+          /aborted due to timeout|ETIMEDOUT/i.test(pesan));
       if (isInternalTimeout && timeoutRetries < 1 && i + 1 < tries) {
         timeoutRetries++;
         await sleep(jedaDari('503', i));
         continue;
       }
-      const bisaDitunggu = /HTTP (429|503)\b|503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|high demand/i.test(pesan);
-      if (i + 1 >= tries || KUOTA_HARIAN.test(pesan) || !bisaDitunggu) throw e;
+      const status = extractHttpStatus(e);
+      const nonRetryable = isNonRetryableAiError(e, pesan);
+      const bisaDitunggu = !nonRetryable && (status === 429 || status === 503 || TRANSIENT_AI_RE.test(pesan));
+      if (i + 1 >= tries || KUOTA_HARIAN.test(pesan) || !bisaDitunggu) {
+        if (useBreaker && isPermanentAiError(e, pesan)) {
+          aiCircuitBreakers.set(bKey, {
+            until: now() + PERMANENT_BLOCK_TTL_MS,
+            status,
+            reason:
+              pesanGalatAi(pesan) ??
+              'Layanan analisis otomatis menolak permintaan secara permanen. Periksa penagihan atau kunci API.',
+          });
+        }
+        throw e;
+      }
       await sleep(jedaDari(pesan, i));
     }
   }
@@ -363,13 +518,42 @@ export function pesanKuota(galat: string): string | undefined {
     : 'Layanan ringkasan sedang sibuk, tunggu sebentar lalu coba lagi.';
 }
 
+/**
+ * Terjemahan galat layanan AI yang aman ditampilkan ke staf, heartbeat, dan log operasional:
+ * menerjemahkan batas kuota, penolakan proyek/penagihan (403 free tier), serta kunci API tidak sah (401/403)
+ * tanpa pernah membocorkan nama mesin AI maupun tautan penagihan internal penyedia.
+ */
+export function pesanGalatAi(galat: unknown): string | undefined {
+  if (galat instanceof AiServiceUnavailableError) return galat.message;
+  const status = typeof galat === 'string' ? null : extractHttpStatus(galat);
+  const teks = typeof galat === 'string' ? galat : detailGalat(galat);
+  if (BILLING_BLOCK_RE.test(teks)) {
+    return 'Layanan analisis otomatis menolak proyek API saat ini (paket gratis tidak tersedia; aktifkan penagihan atau ganti kunci API).';
+  }
+  const kuota = pesanKuota(teks);
+  if (kuota) return kuota;
+  if (status === 401 || status === 403 || AUTH_BLOCK_RE.test(teks)) {
+    return 'Akses layanan analisis otomatis ditolak (kunci API tidak berlaku atau tidak memiliki izin).';
+  }
+  if (status === 404 || MODEL_NOT_FOUND_RE.test(teks)) {
+    return 'Model layanan analisis otomatis tidak ditemukan. Periksa konfigurasi model.';
+  }
+  return undefined;
+}
+
 /** Tidak pernah melempar — kalau gagal, user tulis ringkasannya sendiri. */
 export async function summarizeOne(a: ArtikelUntukRingkas): Promise<SummaryResult> {
   const kata = jumlahKata(a.fullText.slice(0, MAX_TEXT));
   const target = targetKata(kata);
   const warnings = kata < MIN_KATA_SUMBER ? ['artikel-pendek'] : [];
-  const gagal = (error: string): SummaryResult =>
-    ({ summary: null, error, pesanUser: pesanKuota(error), targetKata: target, warnings, dibuangSanitizer: [] });
+  const gagal = (error: string, rawError?: unknown): SummaryResult => ({
+    summary: null,
+    error,
+    pesanUser: pesanGalatAi(rawError ?? error),
+    targetKata: target,
+    warnings,
+    dibuangSanitizer: [],
+  });
 
   try {
     const res = await generateWithRetry({ contents: buatPrompt(a, target) });
@@ -380,7 +564,7 @@ export async function summarizeOne(a: ArtikelUntukRingkas): Promise<SummaryResul
     return { summary: bersih || null, targetKata: target, warnings, dibuangSanitizer: dibuang };
   } catch (e) {
     const pesan = (e as Error).message ?? String(e);
-    return gagal(pesan);
+    return gagal(pesan, e);
   }
 }
 
