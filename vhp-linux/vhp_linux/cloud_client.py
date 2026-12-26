@@ -27,7 +27,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +51,14 @@ from .rea.bl_contracts import (
 )
 from .rea.legacy_importers import mask_guest_name
 from .services import DomainError, ForbiddenError, NotFoundError, ValidationError
+
+_WIB = timezone(timedelta(hours=7))
+
+
+def _wib_today_iso() -> str:
+    """Tanggal kalender hotel (Asia/Jakarta, UTC+7) agar jadwal 01:17 WIB (18:17 UTC) tidak mundur sehari."""
+    return datetime.now(_WIB).date().isoformat()
+
 
 # Pemetaan kanonis zimmer.zistatus (terverifikasi 1:1 dari stat-list vhpHKui.pl)
 ZISTATUS_MAP: dict[int, tuple[str, str]] = {
@@ -2437,7 +2445,7 @@ def sync_cloud_readonly_to_local(
     bdate = str(w1.get("today", {}).get("to-day") or "")
     if not bdate:
         cfg_row = conn.execute("SELECT business_date FROM hotel_config WHERE id = 1").fetchone()
-        bdate = str(cfg_row["business_date"]) if cfg_row else datetime.now(UTC).date().isoformat()
+        bdate = str(cfg_row["business_date"]) if cfg_row else _wib_today_iso()
     bdate_obj = date.fromisoformat(bdate)
     yesterday_iso = (bdate_obj - timedelta(days=1)).isoformat()
     ytd_start_iso = bdate_obj.replace(month=1, day=1).isoformat()
@@ -4016,7 +4024,7 @@ def _parse_stream_date_range(
         bdate = cached_today
     else:
         today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
-        bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+        bdate = str(today_res.get("today", {}).get("to-day") or _wib_today_iso())
         if cycle_cache is not None:
             cycle_cache["today"] = bdate
     bdate_obj = date.fromisoformat(bdate)
@@ -5841,7 +5849,7 @@ def fetch_cloud_finance_gl_ar(
         bdate = cached_today
     else:
         today_res = _call_cloud_readonly_batch(conn, settings, [("today", "read-todaybl.p", {})])
-        bdate = str(today_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+        bdate = str(today_res.get("today", {}).get("to-day") or _wib_today_iso())
         if cycle_cache is not None:
             cycle_cache["today"] = bdate
     yesterday_iso = _resolve_latest_nitehist_date(conn, settings, bdate, rf=70) if include_ar else (date.fromisoformat(bdate) - timedelta(days=1)).isoformat()
@@ -6228,7 +6236,7 @@ def fetch_cloud_pnl_snapshot(
     ]
     meta_res = _redact_sensitive_outputs(_call_cloud_readonly_batch(conn, settings, meta_calls))
 
-    bdate = str(meta_res.get("today", {}).get("to-day") or datetime.now(UTC).date().isoformat())
+    bdate = str(meta_res.get("today", {}).get("to-day") or _wib_today_iso())
     fiscal_year = int(bdate[:4])
     eff_to = (date_to or "").strip() or bdate
     eff_from = (date_from or "").strip() or f"{eff_to[:7]}-01"

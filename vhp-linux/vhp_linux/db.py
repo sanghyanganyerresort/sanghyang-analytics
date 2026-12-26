@@ -15,7 +15,7 @@ import json
 import shutil
 import sqlite3
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1502,7 +1502,7 @@ def bootstrap_from_windows_vhp(settings: Settings, force: bool = False) -> dict[
             # 4. Konfigurasi awal properti (nilai aktual akan ditimpa 1:1 saat sinkron VHP Cloud ReadOnly)
             prev_cfg = conn.execute("SELECT id FROM hotel_config WHERE id = 1").fetchone()
             if prev_cfg is None:
-                default_bdate = datetime.now(UTC).date().isoformat()
+                default_bdate = datetime.now(timezone(timedelta(hours=7))).date().isoformat()
                 conn.execute(
                     """INSERT INTO hotel_config
                        (id, hotel_name, address, phone, currency, total_rooms,

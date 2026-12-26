@@ -1,18 +1,17 @@
 name: VHP Cloud Daily Sync & Backfill (Read-Only)
 
-# Sinkronisasi harian otomatis VHP Cloud baca-saja sekali setiap malam (WIB = UTC+7) + pemicu manual
+# Sinkronisasi harian otomatis VHP Cloud baca-saja sekali setiap dini hari (01:17 WIB / UTC+7) + pemicu manual
 # (`workflow_dispatch`) untuk tombol "Tarik Data Sekarang", backfill rentang tanggal khusus, uji kering,
 # atau tarik penuh kapan pun dibutuhkan.
-# Memakai 1 slot penuh setiap malam (`20:17 WIB` / `13:17 UTC`) yang menarik seluruh 12 stream VHP
-# (tanpa skip incremental/smart-pulse) pasca-Night Audit H-1 sekaligus menangkap puncak check-in,
-# transaksi, resep, master barang, P&L, arsip laporan, dan koreksi bulan sebelumnya sebelum
-# `nightly-market-scrape.yml` (22:23 WIB), lengkap dengan `actions/cache` JAR, pemecahan POST per stream,
-# dan kompresi gzip.
+# Memakai 1 slot penuh setiap hari (`01:17 WIB` / `18:17 UTC`) yang menarik seluruh 12 stream VHP
+# (tanpa skip incremental/smart-pulse) pasca-Night Audit sekaligus menangkap transaksi, resep,
+# master barang, P&L, arsip laporan, dan koreksi bulan sebelumnya, lengkap dengan `actions/cache` JAR,
+# pemecahan POST per stream, dan kompresi gzip.
 on:
   schedule:
-    # 20:17 WIB (13:17 UTC) — tarikan penuh sekali setiap malam pasca-Night Audit H-1, puncak check-in,
-    # receiving, transfer, master/resep, P&L/arsip, serta rekonsiliasi bulan lalu.
-    - cron: "17 13 * * *"
+    # 01:17 WIB (18:17 UTC) — tarikan penuh sekali setiap dini hari pasca-Night Audit VHP
+    # untuk seluruh 12 stream serta rekonsiliasi bulan lalu.
+    - cron: "17 18 * * *"
   workflow_dispatch:
     inputs:
       date_from:
@@ -129,6 +128,7 @@ jobs:
           VHP_HEADLESS_MODE: "true"
           VHP_DATA_MODE: "cloud_readonly_pure"
           VHP_CLOUD_READONLY: "true"
+          VHP_CLOUD_RECIPE_WRITE_ENABLED: "false"
           VHP_CLOUD_SYNC_ENABLED: "true"
           VHP_CLOUD_HOST: ${{ secrets.VHP_CLOUD_HOST }}
           VHP_CLOUD_PORT: ${{ secrets.VHP_CLOUD_PORT }}

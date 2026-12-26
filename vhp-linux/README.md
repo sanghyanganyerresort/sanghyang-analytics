@@ -62,8 +62,8 @@ NO_PROXY=127.0.0.1,localhost PYTHONPATH=vhp-linux pytest -v vhp-linux/tests
 
 Pipeline produksi mendukung dua mode headless (tanpa antarmuka web `127.0.0.1:8090` dan nol ketergantungan laptop):
 
-1. **Mode Cloud harian sekali setiap malam tanpa laptop (GitHub Actions `vhp-cloud-stream.yml`)**:
-   - Workflow `.github/workflows/vhp-cloud-stream.yml` berjalan otomatis 1 slot penuh setiap malam (`20:17 WIB` / `cron: "17 13 * * *"`, gratis untuk repo publik) untuk menarik seluruh 12 stream VHP baca-saja (`fo-turnover`, `pos-journal`, `fo-journal`, `receiving`, `occupancy`, `finance`, `pnl`, `report-archive`, `inventory-master`, `pos-recipes`, `inventory-transfers`, `inventory-audit`) dengan `--chunk-by-month`, `--reconcile-prev-month`, dan cache biner OpenEdge (`actions/cache`). Untuk kebutuhan siang hari, tombol manual **"Tarik Data Sekarang"** di `/data-sheets` memicu `workflow_dispatch` penuh 12 stream kapan saja.
+1. **Mode Cloud harian sekali setiap dini hari tanpa laptop (GitHub Actions `vhp-cloud-stream.yml`)**:
+   - Workflow `.github/workflows/vhp-cloud-stream.yml` berjalan otomatis 1 slot penuh setiap hari (`01:17 WIB` / `cron: "17 18 * * *"`, gratis untuk repo publik) untuk menarik seluruh 12 stream VHP baca-saja (`fo-turnover`, `pos-journal`, `fo-journal`, `receiving`, `occupancy`, `finance`, `pnl`, `report-archive`, `inventory-master`, `pos-recipes`, `inventory-transfers`, `inventory-audit`) dengan `--chunk-by-month`, `--reconcile-prev-month`, dan cache biner OpenEdge (`actions/cache`). Untuk kebutuhan siang atau malam hari, tombol manual **"Tarik Data Sekarang"** di `/data-sheets` memicu `workflow_dispatch` penuh 12 stream kapan saja.
    - Workflow yang sama mendukung pemicu manual (`workflow_dispatch`) untuk backfill rentang tanggal tertentu, tarik paksa (`force_full`), atau uji kering (`dry_run`).
    - Biner proprietary `o4glrt.jar` dan `messages.jar` diunggah satu kali oleh pemilik ke Private Supabase Storage (`source-files/vhp-runtime/`) menggunakan:
      ```bash

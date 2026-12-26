@@ -723,7 +723,7 @@ test("morning-briefing & knowledge-graph: menyaring kompetitor nonaktif dan pena
   assert.match(kgBuildSrc, /\bisUndatedWebsiteOffer\b/, "knowledge-graph/build.ts wajib menyaring isUndatedWebsiteOffer");
 });
 
-test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp-cloud-stream.yml dengan actions/cache & tanpa cron 4x/hari atau */15", () => {
+test("workflow VHP Cloud: jadwal otomatis sekali setiap hari (01:17 WIB) di vhp-cloud-stream.yml dengan actions/cache & tanpa cron 4x/hari atau */15", () => {
   const nightlyYaml = readFileSync(
     path.resolve(process.cwd(), ".github/workflows/nightly-market-scrape.yml"),
     "utf8",
@@ -733,40 +733,70 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp
     "utf8",
   );
 
+  const extractCrons = (yamlText: string, fileLabel: string) => {
+    const rawMatches = Array.from(yamlText.matchAll(/^\s*-\s*cron:\s*([^\r\n#]+)/gm), (m) => m[1].trim());
+    return rawMatches.map((raw) => {
+      assert.match(
+        raw,
+        /^["'][^"']+["']$/,
+        `${fileLabel}: setiap entri cron wajib diberi tanda kutip agar YAML tidak salah tafsir (${raw})`,
+      );
+      return raw.slice(1, -1);
+    });
+  };
+  const cronUtcToWibHHMM = (cronExpr: string) => {
+    const parts = cronExpr.trim().split(/\s+/);
+    assert.equal(parts.length, 5, `Ekspresi cron tidak valid: ${cronExpr}`);
+    const minute = Number(parts[0]);
+    const hourUtc = Number(parts[1]);
+    assert.ok(Number.isInteger(minute) && minute >= 0 && minute <= 59, `Menit cron tidak valid: ${cronExpr}`);
+    assert.ok(Number.isInteger(hourUtc) && hourUtc >= 0 && hourUtc <= 23, `Jam UTC cron tidak valid: ${cronExpr}`);
+    const hourWib = (hourUtc + 7) % 24;
+    return `${String(hourWib).padStart(2, "0")}:${String(minute).padStart(2, "0")} WIB`;
+  };
+
   // 1. nightly-market-scrape.yml (cron 22:23 WIB) tidak boleh lagi memuat job vhp-cloud-sync dan hanya berjalan 1x/malam.
   assert.doesNotMatch(
     nightlyYaml,
     /^\s+vhp-cloud-sync\s*:/m,
     "nightly-market-scrape.yml tidak boleh memuat job vhp-cloud-sync karena cron 22:23 WIB berjalan terpisah dari alur VHP",
   );
-  const nightlyCrons = Array.from(nightlyYaml.matchAll(/^\s*-\s*cron:\s*["']([^"']+)["']/gm), (m) => m[1]);
+  const nightlyCrons = extractCrons(nightlyYaml, "nightly-market-scrape.yml");
   assert.deepEqual(
     nightlyCrons,
     ["23 15 * * *"],
     "nightly-market-scrape.yml wajib memiliki tepat 1 jadwal cron malam (22:23 WIB)",
   );
+  assert.equal(cronUtcToWibHHMM(nightlyCrons[0]), "22:23 WIB");
 
-  // 2. vhp-cloud-stream.yml wajib memiliki tepat 1 jadwal penuh setiap malam (20:17 WIB / 13:17 UTC) & workflow_dispatch penuh.
-  //    Dipilih 20:17 WIB karena terbukti dari log produksi seluruh run 01:54-07:21 WIB masih H-2 (Night Audit baru rampung pagi),
-  //    sedangkan 20:17 WIB 100% H-1 lengkap + transaksi/check-in hari berjalan dan selesai sebelum nightly-market-scrape.yml (22:23 WIB).
+  // 2. vhp-cloud-stream.yml wajib memiliki tepat 1 jadwal penuh setiap hari (01:17 WIB / 18:17 UTC) & workflow_dispatch penuh.
+  //    Sesuai keputusan pemilik, slot tunggal harian dipertahankan pada 01:17 WIB (cron "17 18 * * *") tanpa slot 09:17/15:17/20:17 WIB,
+  //    sementara tombol manual "Tarik Data Sekarang" (workflow_dispatch) tetap tersedia kapan saja untuk 12 stream penuh.
   assert.match(vhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml wajib memiliki schedule cron harian");
   assert.match(vhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch untuk tombol manual");
   assert.doesNotMatch(vhpYaml, /\*\/15/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
   assert.doesNotMatch(vhpYaml, /"23 15 \* \* \*"/, "vhp-cloud-stream.yml tidak boleh bentrok dengan jadwal 22:23 WIB nightly-market-scrape.yml");
-  const vhpCrons = Array.from(vhpYaml.matchAll(/^\s*-\s*cron:\s*["']([^"']+)["']/gm), (m) => m[1]);
+  assert.doesNotMatch(vhpYaml, /"30 18 \* \* 0"/, "vhp-cloud-stream.yml tidak boleh bentrok dengan jadwal Senin 01:30 WIB weekly-forecast-train.yml");
+  const vhpCrons = extractCrons(vhpYaml, "vhp-cloud-stream.yml");
   assert.deepEqual(
     vhpCrons,
-    ["17 13 * * *"],
-    "vhp-cloud-stream.yml wajib menjadwalkan tepat 1 cron malam penuh (20:17 WIB = \"17 13 * * *\") tanpa slot 01:17/09:17/15:17 WIB",
+    ["17 18 * * *"],
+    "vhp-cloud-stream.yml wajib menjadwalkan tepat 1 cron harian penuh (01:17 WIB = \"17 18 * * *\") tanpa slot 09:17/15:17/20:17 WIB",
   );
-  for (const removedCron of ["17 18 * * *", "17 2 * * *", "17 8 * * *"]) {
+  assert.equal(cronUtcToWibHHMM(vhpCrons[0]), "01:17 WIB", "Cron 17 18 * * * UTC wajib tepat 01:17 WIB");
+  for (const removedCron of ["17 2 * * *", "17 8 * * *", "17 13 * * *"]) {
     assert.ok(
       !vhpCrons.includes(removedCron),
       `vhp-cloud-stream.yml tidak boleh lagi menjadwalkan slot "${removedCron}"`,
     );
   }
   assert.match(vhpYaml, /group:\s*vhp-cloud-stream/, "vhp-cloud-stream.yml wajib memakai grup concurrency vhp-cloud-stream");
+  assert.match(vhpYaml, /cancel-in-progress:\s*false/, "vhp-cloud-stream.yml wajib mengantrekan run tanpa membatalkan run yang sedang berjalan");
   assert.match(vhpYaml, /contents:\s*read/, "vhp-cloud-stream.yml wajib memakai izin minimal contents: read");
+  assert.match(vhpYaml, /VHP_HEADLESS_MODE:\s*"true"/, "vhp-cloud-stream.yml wajib mengunci VHP_HEADLESS_MODE=true");
+  assert.match(vhpYaml, /VHP_DATA_MODE:\s*"cloud_readonly_pure"/, "vhp-cloud-stream.yml wajib mengunci VHP_DATA_MODE=cloud_readonly_pure");
+  assert.match(vhpYaml, /VHP_CLOUD_READONLY:\s*"true"/, "vhp-cloud-stream.yml wajib mengunci VHP_CLOUD_READONLY=true");
+  assert.match(vhpYaml, /VHP_CLOUD_RECIPE_WRITE_ENABLED:\s*"false"/, "vhp-cloud-stream.yml wajib mengunci VHP_CLOUD_RECIPE_WRITE_ENABLED=false di level workflow (ADR-015)");
   const timeoutMatch = vhpYaml.match(/timeout-minutes:\s*(\d+)/);
   assert.ok(timeoutMatch && Number(timeoutMatch[1]) >= 60, "vhp-cloud-stream.yml wajib memasang timeout-minutes >= 60 untuk tarikan penuh + rekonsiliasi bulan lalu lintas WAN");
   assert.match(vhpYaml, /vhp-linux\/\.venv\/bin\/python\s+-u\s+scripts\/ops\/vhp-cloud-sync-worker\.py/, "vhp-cloud-stream.yml wajib menjalankan worker dengan python -u agar log progres mengalir langsung");
@@ -777,7 +807,7 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp
   assert.match(vhpYaml, /--chunk-by-month/, "vhp-cloud-stream.yml wajib memakai --chunk-by-month");
 
   // 2a. Tombol manual "Tarik Data Sekarang" (sync-trigger.ts) wajib mengirim tepat 12 stream yang sama persis
-  //     dengan default & jadwal vhp-cloud-stream.yml (termasuk stream `finance` yang dipakai Knowledge Graph AI).
+  //     dengan default, schedule, & fallback workflow_dispatch di vhp-cloud-stream.yml (termasuk stream `finance` yang dipakai Knowledge Graph AI).
   const syncTriggerSrc = readFileSync(
     path.resolve(process.cwd(), "src/lib/vhp-cloud/sync-trigger.ts"),
     "utf8",
@@ -785,9 +815,11 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp
   const fullStreamsMatch = syncTriggerSrc.match(/export const VHP_FULL_SYNC_STREAMS\s*=\s*"([^"]+)"/);
   const workflowDefaultStreamsMatch = vhpYaml.match(/streams:\s*\n\s*description:[^\n]*\n\s*required:\s*false\s*\n\s*default:\s*"([^"]+)"/);
   const workflowScheduleStreamsMatch = vhpYaml.match(/if \[ "\$\{EVENT_NAME\}" = "schedule" \]; then[\s\S]*?"--streams"\s+"([^"]+)"/);
+  const workflowDispatchFallbackStreamsMatch = vhpYaml.match(/"--streams"\s+"\$\{INPUT_STREAMS:-([^}]+)\}"/);
   assert.ok(fullStreamsMatch, "sync-trigger.ts wajib mengekspor VHP_FULL_SYNC_STREAMS");
   assert.ok(workflowDefaultStreamsMatch, "vhp-cloud-stream.yml wajib memiliki default streams workflow_dispatch");
   assert.ok(workflowScheduleStreamsMatch, "vhp-cloud-stream.yml wajib memiliki --streams eksplisit pada event schedule");
+  assert.ok(workflowDispatchFallbackStreamsMatch, "vhp-cloud-stream.yml wajib memiliki fallback ${INPUT_STREAMS:-...} pada cabang workflow_dispatch");
   assert.equal(
     fullStreamsMatch[1],
     workflowDefaultStreamsMatch[1],
@@ -799,6 +831,11 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp
     "Daftar stream schedule dan default workflow_dispatch di vhp-cloud-stream.yml wajib identik (12 stream)",
   );
   assert.equal(
+    workflowDispatchFallbackStreamsMatch[1],
+    workflowDefaultStreamsMatch[1],
+    "Fallback ${INPUT_STREAMS:-...} pada cabang workflow_dispatch wajib identik 1:1 dengan default 12 stream",
+  );
+  assert.equal(
     fullStreamsMatch[1].split(",").length,
     12,
     "Tarikan penuh VHP Cloud wajib mencakup seluruh 12 stream baca-saja",
@@ -808,7 +845,7 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp
     "VHP_FULL_SYNC_STREAMS wajib menyertakan stream finance agar tombol manual tidak melompati katalog & keuangan VHP",
   );
 
-  // 2b. Pastikan tidak ada workflow GitHub Actions lain yang berjalan berulang beberapa kali sehari.
+  // 2b. Pastikan tidak ada workflow GitHub Actions lain atau Vercel Cron yang bentrok maupun berjalan berulang sehari.
   const forecastYaml = readFileSync(
     path.resolve(process.cwd(), ".github/workflows/weekly-forecast-train.yml"),
     "utf8",
@@ -821,11 +858,20 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap malam (20:17 WIB) di vhp
     path.resolve(process.cwd(), ".github/workflows/quality-ci.yml"),
     "utf8",
   );
-  const extractCrons = (yamlText: string) =>
-    Array.from(yamlText.matchAll(/^\s*-\s*cron:\s*["']([^"']+)["']/gm), (m) => m[1]);
-  assert.deepEqual(extractCrons(forecastYaml), ["30 18 * * 0"], "weekly-forecast-train.yml wajib tetap 1x/minggu (Senin 01:30 WIB)");
-  assert.deepEqual(extractCrons(securityYaml), ["41 2 * * 1"], "security.yml wajib tetap 1x/minggu (Senin 09:41 WIB)");
-  assert.deepEqual(extractCrons(qualityYaml), [], "quality-ci.yml wajib manual saja (0 jadwal cron)");
+  const vercelJson = JSON.parse(
+    readFileSync(path.resolve(process.cwd(), "vercel.json"), "utf8"),
+  ) as { crons?: Array<{ path: string; schedule: string }> };
+  assert.deepEqual(extractCrons(forecastYaml, "weekly-forecast-train.yml"), ["30 18 * * 0"], "weekly-forecast-train.yml wajib tetap 1x/minggu (Senin 01:30 WIB)");
+  assert.equal(cronUtcToWibHHMM("30 18 * * 0"), "01:30 WIB");
+  assert.deepEqual(extractCrons(securityYaml, "security.yml"), ["41 2 * * 1"], "security.yml wajib tetap 1x/minggu (Senin 09:41 WIB)");
+  assert.equal(cronUtcToWibHHMM("41 2 * * 1"), "09:41 WIB");
+  assert.deepEqual(extractCrons(qualityYaml, "quality-ci.yml"), [], "quality-ci.yml wajib manual saja (0 jadwal cron)");
+  assert.deepEqual(
+    vercelJson.crons,
+    [{ path: "/api/cron/sync-sheets", schedule: "0 18 * * 0" }],
+    "vercel.json wajib menjadwalkan /api/cron/sync-sheets 1x/minggu (Senin 01:00 WIB) tanpa bentrok dengan 01:17 WIB",
+  );
+  assert.equal(cronUtcToWibHHMM(vercelJson.crons[0].schedule), "01:00 WIB");
 
   // 2c. nightly-market-scrape.yml & weekly-forecast-train.yml wajib menyegarkan tipe kamar & menu setiap malam
   //     serta membilas cache Vercel lewat /api/cron/revalidate-cache sesudah menulis data baru ke Supabase.

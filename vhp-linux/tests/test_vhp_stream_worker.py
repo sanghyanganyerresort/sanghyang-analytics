@@ -4184,6 +4184,73 @@ def test_sanitize_finance_domain_catalog_strips_rupiah_normalizes_idr_and_enforc
     assert '"Rp"' not in serialized
 
 
+def test_wib_business_date_fallback_at_01_17_wib_year_rollover(tmp_path: Path) -> None:
+    """Pada jadwal 01:17 WIB tgl 1 Jan 2027 (2026-12-31 18:17 UTC), fallback tanggal bisnis wajib mengikuti WIB (2027-01-01), bukan UTC (2026-12-31)."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from vhp_linux import cloud_client, db
+    from vhp_linux.config import load_settings
+
+    # 2026-12-31 18:17 UTC == 2027-01-01 01:17 WIB (selisih hari, bulan, dan tahun!)
+    frozen_utc = datetime(2026, 12, 31, 18, 17, 0, tzinfo=UTC)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return frozen_utc.astimezone(tz) if tz is not None else frozen_utc.replace(tzinfo=None)
+
+    settings = load_settings(data_dir=tmp_path / "data_wib_0117")
+    with patch.object(db, "datetime", _FrozenDatetime):
+        db.bootstrap_from_windows_vhp(settings, force=False)
+
+    conn = db.connect_db(settings.db_path)
+    try:
+        cfg_row = conn.execute("SELECT business_date FROM hotel_config WHERE id = 1").fetchone()
+        assert cfg_row is not None
+        assert cfg_row["business_date"] == "2027-01-01"
+
+        with (
+            patch.object(cloud_client, "datetime", _FrozenDatetime),
+            patch.object(cloud_client, "_require_cloud_live_prerequisites"),
+            patch.object(cloud_client, "_ensure_cloud_operator_verified"),
+            patch.object(
+                cloud_client,
+                "_call_cloud_readonly_batch",
+                return_value={"today": {"to-day": ""}, "coa": {"t-gl-acct": []}, "jouhdr": {"t-gl-jouhdr": []}},
+            ),
+        ):
+            assert cloud_client._wib_today_iso() == "2027-01-01"
+            bdate_range, _dates = cloud_client._parse_stream_date_range(
+                conn, settings, date_from="2027-01-01", date_to="2027-01-01"
+            )
+            assert bdate_range == "2027-01-01"
+
+            fin = cloud_client.fetch_cloud_finance_gl_ar(
+                conn,
+                settings,
+                include_coa=False,
+                include_journals=False,
+                include_ar=False,
+                include_domain_catalog=False,
+                mask_pii=True,
+            )
+            assert fin["business_date"] == "2027-01-01"
+
+            pnl = cloud_client.fetch_cloud_pnl_snapshot(
+                conn, settings, date_from=None, date_to=None
+            )
+            assert pnl["business_date"] == "2027-01-01"
+            assert pnl["date_from"] == "2027-01-01"
+            assert pnl["date_to"] == "2027-01-01"
+            months = [m["period_month"] for m in pnl["month_statuses"]]
+            assert months == ["2027-01"]
+            assert pnl["month_statuses"][0]["data_through"] == "2027-01-01"
+    finally:
+        conn.close()
+
+
+
 
 
 
