@@ -716,6 +716,7 @@ export async function syncSocialPromosToSchedule(
             outlet_key,
             item_kind,
             campaign_category,
+            vhp_targets,
             title,
             description,
             start_date,
@@ -739,6 +740,7 @@ export async function syncSocialPromosToSchedule(
             v.outlet_key,
             v.item_kind,
             v.campaign_category,
+            '[]'::jsonb,
             v.title,
             v.description,
             v.start_date::date,
@@ -809,6 +811,7 @@ export async function syncSocialPromosToSchedule(
         const updSourcePlatforms = toUpdate.map((u) => u.cand.sourcePlatform);
         const updSourceUrls = toUpdate.map((u) => u.cand.sourceUrl ?? "");
 
+        // Jangan menimpa kolom vhp_targets yang mungkin sudah ditautkan manual oleh tim.
         const patched = await tx.$queryRaw<{ id: string }[]>`
           update public.marketing_schedule_items as m
           set

@@ -195,6 +195,62 @@ export const SCHEDULE_CHANNEL_SUGGESTIONS = [
 export type ScheduleSourceType = "manual" | "social_sync";
 export type ScheduleSourcePlatform = "instagram" | "tiktok" | "facebook" | "website" | "social_promo_events";
 
+export const VHP_TARGET_KINDS = [
+  "room_category",
+  "room_package",
+  "rate_code",
+  "pos_menu",
+  "fo_service",
+] as const;
+
+export type VhpTargetKind = (typeof VHP_TARGET_KINDS)[number];
+
+export const VHP_TARGET_KIND_LABELS: Readonly<Record<VhpTargetKind, string>> = {
+  room_category: "Jenis Kamar VHP",
+  room_package: "Paket Kamar VHP",
+  rate_code: "Rate Code VHP",
+  pos_menu: "Menu / Layanan POS VHP",
+  fo_service: "Layanan Tambahan FO",
+};
+
+export interface ScheduleVhpTarget {
+  /** Kunci kanonis deterministik item VHP Cloud (baca-saja), mis. "room_cat:6:SRD" atau "pos:4:135". */
+  refKey: string;
+  targetKind: VhpTargetKind;
+  outletKey: ScheduleOutletKey;
+  code: string;
+  name: string;
+  deptNo: number | null;
+  deptName: string;
+  subgroupName: string;
+  /** Harga katalog menu POS dari VHP (read-only), atau null bila tidak berlaku (mis. jenis kamar / rate code). */
+  unitPrice: number | null;
+}
+
+export interface VhpCatalogItem extends ScheduleVhpTarget {
+  /** Kapasitas kamar VHP khusus untuk `room_category` (non-OOO saleable & total kamar master). */
+  roomCapacity: {
+    saleable: number | null;
+    maxRooms: number;
+    ooo: number | null;
+  } | null;
+  /** True bila artikel POS sudah terhubung dengan resep VHP aktif. */
+  hasRecipe: boolean;
+  /** Jumlah porsi/unit terjual 30 hari terakhir pada audit POS VHP (non-rupiah). */
+  recentSoldQty: number;
+}
+
+export interface VhpCampaignCatalog {
+  source: "vhp_cloud_readonly";
+  syncedAt: string | null;
+  businessDate: string | null;
+  roomCategoryCount: number;
+  posMenuCount: number;
+  packageAndRateCount: number;
+  items: VhpCatalogItem[];
+  countsByOutlet: Record<ScheduleOutletKey, number>;
+}
+
 export interface MarketingScheduleItem {
   id: string;
   propertyId: string;
@@ -204,6 +260,8 @@ export interface MarketingScheduleItem {
   itemKind: ScheduleItemKind;
   /** Kategori kanonis Promo/Event (kosong "" bila belum ditetapkan manual di DB). */
   campaignCategory?: CampaignCategoryKey | "";
+  /** Daftar target menu POS / jenis kamar / paket VHP Cloud (baca-saja) yang dikampanyekan. */
+  vhpTargets?: ScheduleVhpTarget[];
   title: string;
   description: string;
   /** YYYY-MM-DD (WIB) */
@@ -388,13 +446,61 @@ function isCategoryCompatibleWithKind(
   return CAMPAIGN_CATEGORY_INFO[campaignCategory].kind === resolveCampaignGroupKind(itemKind);
 }
 
-/** Payload opsional untuk mengadopsi item sosmed virtual menjadi baris DB induk sekaligus membuat sub-tugasnya. */
+const VHP_REF_KEY_RE = /^[a-z0-9_]+:[^\x00-\x1f\x7f<>]{1,100}$/i;
+
+export const scheduleVhpTargetSchema = z.object({
+  refKey: z
+    .string()
+    .trim()
+    .min(3, "Kunci referensi VHP tidak valid.")
+    .max(120, "Kunci referensi VHP maksimal 120 karakter.")
+    .regex(VHP_REF_KEY_RE, "Format kunci referensi VHP tidak valid."),
+  targetKind: z.enum(VHP_TARGET_KINDS, {
+    error: "Jenis target VHP tidak valid.",
+  }),
+  outletKey: z.enum(SCHEDULE_OUTLET_KEYS),
+  code: z.string().trim().min(1, "Kode VHP wajib diisi.").max(40, "Kode VHP maksimal 40 karakter."),
+  name: z.string().trim().min(1, "Nama item VHP wajib diisi.").max(160, "Nama item VHP maksimal 160 karakter."),
+  deptNo: z
+    .union([
+      z.number().int().min(0).max(999),
+      z.null(),
+    ])
+    .optional()
+    .default(null),
+  deptName: z.string().trim().max(80, "Nama departemen VHP maksimal 80 karakter.").optional().default(""),
+  subgroupName: z.string().trim().max(80, "Nama subgrup VHP maksimal 80 karakter.").optional().default(""),
+  unitPrice: z
+    .union([
+      z.number().finite().min(0, "Harga katalog VHP tidak boleh negatif.").max(1_000_000_000),
+      z.null(),
+    ])
+    .optional()
+    .default(null),
+});
+
+export const scheduleVhpTargetsSchema = z
+  .array(scheduleVhpTargetSchema)
+  .max(30, "Target menu atau jenis kamar VHP maksimal 30 item per jadwal.")
+  .transform((items) => {
+    const seen = new Set<string>();
+    const out: ScheduleVhpTarget[] = [];
+    for (const item of items) {
+      if (seen.has(item.refKey)) continue;
+      seen.add(item.refKey);
+      out.push(item);
+    }
+    return out;
+  });
+
+/** Payload opsional untuk mengadopsi item sosmed virtual menjadi baris DB induk/pendahulu dalam satu transaksi. */
 export const adoptSocialParentSchema = z
   .object({
     sourceRef: z.string().trim().min(1).max(240),
     outletKey: z.enum(SCHEDULE_OUTLET_KEYS),
     itemKind: z.enum(["promo", "event", "program"]).default("promo"),
     campaignCategory: optionalCampaignCategorySchema,
+    vhpTargets: scheduleVhpTargetsSchema.optional().default([]),
     title: z.string().trim().min(1).max(200),
     description: z.string().max(4000).default(""),
     startDate: isoDateSchema,
@@ -420,6 +526,7 @@ export const createScheduleItemSchema = z
     outletKey: z.enum(SCHEDULE_OUTLET_KEYS),
     itemKind: z.enum(SCHEDULE_ITEM_KINDS).default("promo"),
     campaignCategory: optionalCampaignCategorySchema,
+    vhpTargets: scheduleVhpTargetsSchema.optional().default([]),
     title: z.string().trim().min(1, "Judul promo/event/tugas wajib diisi.").max(200, "Judul maksimal 200 karakter."),
     description: z.string().max(4000, "Catatan maksimal 4000 karakter.").optional().default(""),
     startDate: isoDateSchema,
@@ -431,6 +538,7 @@ export const createScheduleItemSchema = z
     sourceUrl: optionalUrlSchema,
     sortOrder: strictIntSchema(-10_000, 100_000, "Urutan harus bilangan bulat valid.").optional().default(0),
     adoptParent: adoptSocialParentSchema.optional(),
+    adoptDependsOn: adoptSocialParentSchema.optional(),
   })
   .refine((v) => v.endDate >= v.startDate, {
     message: "Tanggal selesai harus sama dengan atau setelah tanggal mulai.",
@@ -440,6 +548,17 @@ export const createScheduleItemSchema = z
     message: "Gunakan salah satu: parentId yang sudah tersimpan atau adoptParent.",
     path: ["parentId"],
   })
+  .refine((v) => !(v.dependsOnId && v.adoptDependsOn), {
+    message: "Gunakan salah satu: dependsOnId yang sudah tersimpan atau adoptDependsOn.",
+    path: ["dependsOnId"],
+  })
+  .refine(
+    (v) => !(v.adoptParent && v.adoptDependsOn && v.adoptParent.sourceRef === v.adoptDependsOn.sourceRef),
+    {
+      message: "Induk dan tugas pendahulu tidak boleh merujuk promo sosmed yang sama.",
+      path: ["adoptDependsOn"],
+    },
+  )
   .refine((v) => isCategoryCompatibleWithKind(v.itemKind, v.campaignCategory), {
     message: "Kategori kampanye harus sesuai dengan jenis kampanye (Promo atau Event).",
     path: ["campaignCategory"],
@@ -453,6 +572,7 @@ export const updateScheduleItemSchema = z
     outletKey: z.enum(SCHEDULE_OUTLET_KEYS).optional(),
     itemKind: z.enum(SCHEDULE_ITEM_KINDS).optional(),
     campaignCategory: optionalCampaignCategorySchema,
+    vhpTargets: scheduleVhpTargetsSchema.optional(),
     title: z.string().trim().min(1, "Judul tidak boleh kosong.").max(200, "Judul maksimal 200 karakter.").optional(),
     description: z.string().max(4000, "Catatan maksimal 4000 karakter.").optional(),
     startDate: isoDateSchema.optional(),
@@ -463,6 +583,8 @@ export const updateScheduleItemSchema = z
     channel: z.string().trim().max(160, "Kanal promosi maksimal 160 karakter.").optional(),
     sourceUrl: patchOptionalUrlSchema,
     sortOrder: strictIntSchema(-10_000, 100_000, "Urutan harus bilangan bulat valid.").optional(),
+    adoptParent: adoptSocialParentSchema.optional(),
+    adoptDependsOn: adoptSocialParentSchema.optional(),
   })
   .refine(
     (v) => {
@@ -472,6 +594,21 @@ export const updateScheduleItemSchema = z
     {
       message: "Tanggal selesai harus sama dengan atau setelah tanggal mulai.",
       path: ["endDate"],
+    },
+  )
+  .refine((v) => !(v.parentId && v.adoptParent), {
+    message: "Gunakan salah satu: parentId yang sudah tersimpan atau adoptParent.",
+    path: ["parentId"],
+  })
+  .refine((v) => !(v.dependsOnId && v.adoptDependsOn), {
+    message: "Gunakan salah satu: dependsOnId yang sudah tersimpan atau adoptDependsOn.",
+    path: ["dependsOnId"],
+  })
+  .refine(
+    (v) => !(v.adoptParent && v.adoptDependsOn && v.adoptParent.sourceRef === v.adoptDependsOn.sourceRef),
+    {
+      message: "Induk dan tugas pendahulu tidak boleh merujuk promo sosmed yang sama.",
+      path: ["adoptDependsOn"],
     },
   )
   .refine((v) => isCategoryCompatibleWithKind(v.itemKind, v.campaignCategory), {

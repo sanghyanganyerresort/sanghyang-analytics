@@ -233,7 +233,11 @@ function matchesItemFilter(
   const q = filter.search.trim().toLowerCase();
   if (q) {
     const catLabel = campaignCategoryLabel(resolvedCat);
-    const hay = `${item.title} ${item.description} ${item.picName} ${item.channel} ${item.outletKey} ${catLabel}`.toLowerCase();
+    const vhpText =
+      item.vhpTargets && item.vhpTargets.length > 0
+        ? item.vhpTargets.map((t) => `${t.code} ${t.name} ${t.subgroupName} ${t.deptName}`).join(" ")
+        : "";
+    const hay = `${item.title} ${item.description} ${item.picName} ${item.channel} ${item.outletKey} ${catLabel} ${vhpText}`.toLowerCase();
     if (!hay.includes(q)) return false;
   }
   return true;

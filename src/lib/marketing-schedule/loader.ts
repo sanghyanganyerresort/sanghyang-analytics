@@ -85,6 +85,7 @@ export async function loadMarketingSchedulePayload(
       outletKey: cand.outletKey,
       itemKind: cand.itemKind,
       campaignCategory: cand.campaignCategory,
+      vhpTargets: [],
       title: cand.title,
       description: cand.description,
       startDate: cand.startDate,

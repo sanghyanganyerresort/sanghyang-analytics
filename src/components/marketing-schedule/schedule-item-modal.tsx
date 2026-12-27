@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CalendarDays,
   Check,
+  Database,
   ExternalLink,
   EyeOff,
   GitBranch,
@@ -42,9 +43,16 @@ import {
   type ScheduleItemKind,
   type ScheduleOutletKey,
   type ScheduleStatus,
+  type ScheduleVhpTarget,
   type UpdateScheduleItemInput,
+  type VhpCampaignCatalog,
 } from "@/lib/marketing-schedule/types";
+import {
+  suggestVhpTargetsForScheduleItem,
+  toScheduleVhpTarget,
+} from "@/lib/marketing-schedule/vhp-catalog-core";
 import { cn } from "@/lib/utils";
+import { VhpTargetBadges, VhpTargetPicker } from "./vhp-target-picker";
 
 export interface SchedulePrefill {
   title?: string;
@@ -55,6 +63,7 @@ export interface SchedulePrefill {
   itemKind?: ScheduleItemKind;
   campaignCategory?: CampaignCategoryKey | "";
   channel?: string;
+  vhpTargets?: ScheduleVhpTarget[];
 }
 
 export type ScheduleModalState =
@@ -77,6 +86,10 @@ export interface ScheduleItemModalProps {
   currentDisplayName: string;
   todayIso: string;
   reloading?: boolean;
+  vhpCatalog?: VhpCampaignCatalog | null;
+  vhpCatalogLoading?: boolean;
+  vhpCatalogError?: string | null;
+  onReloadVhpCatalog?: () => Promise<void> | void;
   onClose: () => void;
   onSaved: (message: string) => Promise<void> | void;
   onAdoptedForEdit: (
@@ -226,7 +239,10 @@ function computeSubtreeHeight(rootId: string, allItems: readonly MarketingSchedu
   return walk(rootId, 0);
 }
 
-function buildAdoptParentPayload(parent: MarketingScheduleItem): AdoptSocialParentInput {
+function buildAdoptParentPayload(
+  parent: MarketingScheduleItem,
+  vhpTargetsOverride?: ScheduleVhpTarget[],
+): AdoptSocialParentInput {
   const adoptKind: AdoptSocialParentInput["itemKind"] =
     parent.itemKind === "program" || parent.itemKind === "event" ? parent.itemKind : "promo";
   const resolvedCategory = classifyCampaignCategory({
@@ -243,6 +259,7 @@ function buildAdoptParentPayload(parent: MarketingScheduleItem): AdoptSocialPare
     outletKey: parent.outletKey,
     itemKind: adoptKind,
     campaignCategory: resolvedCategory,
+    vhpTargets: vhpTargetsOverride ?? (parent.vhpTargets ? [...parent.vhpTargets] : []),
     title: parent.title.slice(0, 200),
     description: parent.description.slice(0, 4000),
     startDate: parent.startDate,
@@ -314,6 +331,10 @@ function ScheduleItemModalInner({
   currentDisplayName,
   todayIso,
   reloading = false,
+  vhpCatalog = null,
+  vhpCatalogLoading = false,
+  vhpCatalogError = null,
+  onReloadVhpCatalog,
   onClose,
   onSaved,
   onAdoptedForEdit,
@@ -419,9 +440,18 @@ function ScheduleItemModalInner({
   const [progressPct, setProgressPct] = useState<number>(() =>
     detailItem ? detailItem.progressPct : 0,
   );
+  const [vhpTargets, setVhpTargets] = useState<ScheduleVhpTarget[]>(() => {
+    if (detailItem?.vhpTargets && detailItem.vhpTargets.length > 0) {
+      return [...detailItem.vhpTargets];
+    }
+    if (initialPrefill?.vhpTargets && initialPrefill.vhpTargets.length > 0) {
+      return [...initialPrefill.vhpTargets];
+    }
+    return [];
+  });
   const [parentId, setParentId] = useState<string>(() => {
     if (detailItem) return detailItem.parentId ?? "";
-    if (initialParent && !initialParent.isVirtualSocial) return initialParent.id;
+    if (initialParent) return initialParent.id;
     return "";
   });
   const [adoptingVirtualParent, setAdoptingVirtualParent] = useState<MarketingScheduleItem | null>(
@@ -472,11 +502,6 @@ function ScheduleItemModalInner({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [busy, onClose]);
 
-  const persistedItems = useMemo(
-    () => allItems.filter((it) => !it.isVirtualSocial),
-    [allItems],
-  );
-
   const forbiddenParentIds = useMemo(() => {
     if (!detailItem) return new Set<string>();
     return collectDescendantIds(detailItem.id, allItems);
@@ -499,7 +524,7 @@ function ScheduleItemModalInner({
 
   const parentCandidates = useMemo(
     () =>
-      persistedItems
+      allItems
         .filter((it) => {
           if (forbiddenParentIds.has(it.id)) return false;
           // Batas kedalaman hierarki basis data maksimal 4 tingkat (induk + item ini + tinggi sub-pohon <= 4).
@@ -507,7 +532,7 @@ function ScheduleItemModalInner({
           return candidateLevel + 1 + currentSubtreeHeight <= MAX_HIERARCHY_LEVELS;
         })
         .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title, "id")),
-    [persistedItems, forbiddenParentIds, itemById, currentSubtreeHeight],
+    [allItems, forbiddenParentIds, itemById, currentSubtreeHeight],
   );
 
   const forbiddenPredecessorIds = useMemo(() => {
@@ -515,13 +540,42 @@ function ScheduleItemModalInner({
     return collectDependentIds(detailItem.id, allItems);
   }, [detailItem, allItems]);
 
+  const activeParentSelectionId = adoptingVirtualParent?.id ?? parentId;
+
   const predecessorCandidates = useMemo(
     () =>
-      persistedItems
-        .filter((it) => !forbiddenPredecessorIds.has(it.id))
+      allItems
+        .filter((it) => !forbiddenPredecessorIds.has(it.id) && it.id !== activeParentSelectionId)
         .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title, "id")),
-    [persistedItems, forbiddenPredecessorIds],
+    [allItems, forbiddenPredecessorIds, activeParentSelectionId],
   );
+
+  const selectedParentItem = useMemo(
+    () => (parentId ? (itemById.get(parentId) ?? null) : null),
+    [parentId, itemById],
+  );
+  const effectiveVirtualParent =
+    adoptingVirtualParent ?? (selectedParentItem?.isVirtualSocial ? selectedParentItem : null);
+
+  const selectedDependsOnItem = useMemo(
+    () => (dependsOnId ? (itemById.get(dependsOnId) ?? null) : null),
+    [dependsOnId, itemById],
+  );
+  const effectiveVirtualDependsOn = selectedDependsOnItem?.isVirtualSocial
+    ? selectedDependsOnItem
+    : null;
+
+  const showVirtualAdoptionNote =
+    (Boolean(selectedParentItem?.isVirtualSocial) && !adoptingVirtualParent) ||
+    Boolean(effectiveVirtualDependsOn);
+
+  const detailVhpTargets = useMemo(() => detailItem?.vhpTargets ?? [], [detailItem]);
+  const suggestedDetailVhpTargets = useMemo(() => {
+    if (!detailItem || detailVhpTargets.length > 0 || !vhpCatalog?.items.length) return [];
+    return suggestVhpTargetsForScheduleItem(detailItem, vhpCatalog.items, 4).map(
+      toScheduleVhpTarget,
+    );
+  }, [detailItem, detailVhpTargets.length, vhpCatalog]);
 
   const selectedChannels = useMemo(() => new Set(splitChannels(channel).map((c) => c.toLowerCase())), [channel]);
 
@@ -601,13 +655,31 @@ function ScheduleItemModalInner({
     }
   }
 
+  function handleParentChange(nextParentId: string) {
+    setParentId(nextParentId);
+    if (itemKind === "task" || itemKind === "milestone") {
+      const nextParent = nextParentId ? (itemById.get(nextParentId) ?? null) : null;
+      const nextRoot = resolveRootCampaignItem(nextParent);
+      const nextGroupKind = nextRoot
+        ? resolveCampaignGroupKind(nextRoot.itemKind)
+        : resolveCampaignGroupKind(itemKind);
+      const allowed = campaignCategoriesForKind(nextGroupKind);
+      if (!allowed.includes(campaignCategory)) {
+        setCampaignCategory(allowed[0]);
+      }
+    }
+  }
+
   async function handleAdoptVirtualDirect() {
     if (!detailItem || !detailItem.isVirtualSocial || !canEdit || busy) return;
     setAdoptingDirect(true);
     setErrorMsg(null);
     setConflictError(null);
     try {
-      const payload = buildAdoptParentPayload(detailItem);
+      const payload = buildAdoptParentPayload(
+        detailItem,
+        suggestedDetailVhpTargets.length > 0 ? suggestedDetailVhpTargets : undefined,
+      );
       const res = await fetch("/api/marketing-schedule/adopt-social", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -652,6 +724,20 @@ function ScheduleItemModalInner({
       setErrorMsg("Tanggal selesai harus sama dengan atau setelah tanggal mulai.");
       return;
     }
+    const effectiveParentRef = adoptingVirtualParent ? adoptingVirtualParent.id : parentId;
+    if (effectiveParentRef && dependsOnId && effectiveParentRef === dependsOnId) {
+      setErrorMsg("Induk / Program Utama dan Ketergantungan (Setelah Item) tidak boleh memilih item yang sama.");
+      return;
+    }
+    if (
+      effectiveVirtualParent &&
+      effectiveVirtualDependsOn &&
+      buildAdoptParentPayload(effectiveVirtualParent).sourceRef ===
+        buildAdoptParentPayload(effectiveVirtualDependsOn).sourceRef
+    ) {
+      setErrorMsg("Induk / Program Utama dan Ketergantungan tidak boleh merujuk promo sosmed yang sama.");
+      return;
+    }
     const trimmedUrl = sourceUrl.trim();
     if (trimmedUrl && !isSafePublicHttpUrl(trimmedUrl)) {
       setErrorMsg(
@@ -665,11 +751,12 @@ function ScheduleItemModalInner({
       if (isDetail && detailItem && !detailItem.isVirtualSocial) {
         const patchBody: UpdateScheduleItemInput = {
           version: detailItem.version,
-          parentId: parentId || null,
-          dependsOnId: dependsOnId || null,
+          parentId: effectiveVirtualParent ? null : parentId || null,
+          dependsOnId: effectiveVirtualDependsOn ? null : dependsOnId || null,
           outletKey,
           itemKind,
           campaignCategory,
+          vhpTargets,
           title: trimmedTitle,
           description: description.trim(),
           startDate,
@@ -679,6 +766,10 @@ function ScheduleItemModalInner({
           picName: picName.trim(),
           channel: channel.trim(),
           sourceUrl: trimmedUrl || null,
+          ...(effectiveVirtualParent ? { adoptParent: buildAdoptParentPayload(effectiveVirtualParent) } : {}),
+          ...(effectiveVirtualDependsOn
+            ? { adoptDependsOn: buildAdoptParentPayload(effectiveVirtualDependsOn) }
+            : {}),
         };
         const res = await fetch(`/api/marketing-schedule/${encodeURIComponent(detailItem.id)}`, {
           method: "PATCH",
@@ -703,11 +794,12 @@ function ScheduleItemModalInner({
         await onSaved(`Perubahan "${trimmedTitle}" berhasil disimpan.`);
       } else {
         const createBody: CreateScheduleItemInput = {
-          parentId: adoptingVirtualParent ? null : parentId || null,
-          dependsOnId: dependsOnId || null,
+          parentId: effectiveVirtualParent ? null : parentId || null,
+          dependsOnId: effectiveVirtualDependsOn ? null : dependsOnId || null,
           outletKey,
           itemKind,
           campaignCategory,
+          vhpTargets,
           title: trimmedTitle,
           description: description.trim(),
           startDate,
@@ -718,7 +810,10 @@ function ScheduleItemModalInner({
           channel: channel.trim(),
           sourceUrl: trimmedUrl || null,
           sortOrder: 0,
-          ...(adoptingVirtualParent ? { adoptParent: buildAdoptParentPayload(adoptingVirtualParent) } : {}),
+          ...(effectiveVirtualParent ? { adoptParent: buildAdoptParentPayload(effectiveVirtualParent) } : {}),
+          ...(effectiveVirtualDependsOn
+            ? { adoptDependsOn: buildAdoptParentPayload(effectiveVirtualDependsOn) }
+            : {}),
         };
         const res = await fetch("/api/marketing-schedule", {
           method: "POST",
@@ -734,8 +829,8 @@ function ScheduleItemModalInner({
           return;
         }
         await onSaved(
-          adoptingVirtualParent
-            ? `Sub-tugas "${trimmedTitle}" ditambahkan di bawah "${adoptingVirtualParent.title}".`
+          effectiveVirtualParent
+            ? `Sub-tugas "${trimmedTitle}" ditambahkan di bawah "${effectiveVirtualParent.title}".`
             : `Jadwal "${trimmedTitle}" berhasil ditambahkan.`,
         );
       }
@@ -970,6 +1065,39 @@ function ScheduleItemModalInner({
                 )}
               </dl>
 
+              {detailVhpTargets.length > 0 ? (
+                <div className="space-y-2 rounded-2xl border border-cream-300 bg-cream-50/75 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-navy-700">
+                      <Database className="h-3.5 w-3.5 text-emerald-700" aria-hidden />
+                      <span>Target Menu / Jenis Kamar VHP</span>
+                    </span>
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                      VHP Cloud · Baca-Saja
+                    </span>
+                  </div>
+                  <VhpTargetBadges targets={detailVhpTargets} variant="detailed" />
+                </div>
+              ) : suggestedDetailVhpTargets.length > 0 ? (
+                <div className="space-y-2 rounded-2xl border border-teal-200 bg-teal-50/55 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-teal-900">
+                      <Database className="h-3.5 w-3.5 text-teal-700" aria-hidden />
+                      <span>Deteksi Menu / Kamar VHP Terkait (Baca-Saja)</span>
+                    </span>
+                    <span className="rounded-full border border-teal-200 bg-white px-2 py-0.5 text-[11px] font-bold text-teal-900">
+                      Pencocokan Otomatis
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-teal-900">
+                    {isVirtualSocial && canEdit
+                      ? "Pencocokan otomatis dari katalog VHP Cloud (belum dikunci manual). Klik Simpan ke Jadwal untuk Diedit agar saran ini dibawa ke formulir atau disesuaikan ulang."
+                      : "Pencocokan otomatis dari katalog VHP Cloud (belum dikunci manual pada jadwal)."}
+                  </p>
+                  <VhpTargetBadges targets={suggestedDetailVhpTargets} variant="detailed" />
+                </div>
+              ) : null}
+
               {splitChannels(detailItem.channel).length > 0 && (
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wide text-navy-500">Kanal Promosi</p>
@@ -1122,7 +1250,10 @@ function ScheduleItemModalInner({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setAdoptingVirtualParent(null)}
+                    onClick={() => {
+                      setAdoptingVirtualParent(null);
+                      setParentId("");
+                    }}
                     className="shrink-0 rounded-full px-2 py-1 font-semibold text-teal-800 hover:bg-teal-100"
                   >
                     Lepas Induk
@@ -1211,6 +1342,19 @@ function ScheduleItemModalInner({
                   </p>
                 </div>
               </div>
+
+              {/* Pemilih Target Menu POS / Jenis Kamar / Paket VHP Cloud (Baca-Saja) */}
+              <VhpTargetPicker
+                outletKey={outletKey}
+                value={vhpTargets}
+                onChange={setVhpTargets}
+                catalog={vhpCatalog}
+                loading={vhpCatalogLoading}
+                error={vhpCatalogError}
+                onReload={onReloadVhpCatalog}
+                disabled={busy}
+                onSuggestTitle={!title.trim() ? (suggested) => setTitle(suggested) : undefined}
+              />
 
               {/* Tanggal Mulai & Selesai memakai DateInputID */}
               <div className="rounded-2xl border border-cream-300 bg-white p-3.5">
@@ -1319,47 +1463,58 @@ function ScheduleItemModalInner({
               </div>
 
               {/* Induk (WBS) & Ketergantungan (Predecessor) */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                {!adoptingVirtualParent && (
-                  <div>
-                    <label htmlFor="sched-parent" className="block text-xs font-bold uppercase tracking-wide text-navy-700">
-                      Induk / Program Utama
+              <div className="space-y-2">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {!adoptingVirtualParent && (
+                    <div>
+                      <label htmlFor="sched-parent" className="block text-xs font-bold uppercase tracking-wide text-navy-700">
+                        Induk / Program Utama
+                      </label>
+                      <select
+                        id="sched-parent"
+                        value={parentId}
+                        onChange={(e) => handleParentChange(e.target.value)}
+                        className="mt-1.5 h-11 w-full rounded-xl border border-cream-300 bg-white px-3 text-sm text-navy-900 focus:border-navy-800 focus:outline-none"
+                      >
+                        <option value="">Tanpa induk (item tingkat atas)</option>
+                        {parentCandidates.map((cand) => (
+                          <option key={cand.id} value={cand.id}>
+                            {`${cand.isVirtualSocial ? "[Sosmed] " : ""}[${SCHEDULE_OUTLET_MAP[cand.outletKey].shortLabel}] ${cand.title} (${formatDateID(cand.startDate)})`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className={adoptingVirtualParent ? "sm:col-span-2" : undefined}>
+                    <label htmlFor="sched-depends" className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wide text-navy-700">
+                      <Link2 className="h-3.5 w-3.5" aria-hidden />
+                      <span>Ketergantungan (Setelah Item)</span>
                     </label>
                     <select
-                      id="sched-parent"
-                      value={parentId}
-                      onChange={(e) => setParentId(e.target.value)}
+                      id="sched-depends"
+                      value={dependsOnId}
+                      onChange={(e) => setDependsOnId(e.target.value)}
                       className="mt-1.5 h-11 w-full rounded-xl border border-cream-300 bg-white px-3 text-sm text-navy-900 focus:border-navy-800 focus:outline-none"
                     >
-                      <option value="">Tanpa induk (item tingkat atas)</option>
-                      {parentCandidates.map((cand) => (
+                      <option value="">Tanpa ketergantungan</option>
+                      {predecessorCandidates.map((cand) => (
                         <option key={cand.id} value={cand.id}>
-                          {`[${SCHEDULE_OUTLET_MAP[cand.outletKey].shortLabel}] ${cand.title} (${formatDateID(cand.startDate)})`}
+                          {`${cand.isVirtualSocial ? "[Sosmed] " : ""}[${SCHEDULE_OUTLET_MAP[cand.outletKey].shortLabel}] ${cand.title} (${formatDateID(cand.endDate)})`}
                         </option>
                       ))}
                     </select>
                   </div>
-                )}
-
-                <div className={adoptingVirtualParent ? "sm:col-span-2" : undefined}>
-                  <label htmlFor="sched-depends" className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wide text-navy-700">
-                    <Link2 className="h-3.5 w-3.5" aria-hidden />
-                    <span>Ketergantungan (Setelah Item)</span>
-                  </label>
-                  <select
-                    id="sched-depends"
-                    value={dependsOnId}
-                    onChange={(e) => setDependsOnId(e.target.value)}
-                    className="mt-1.5 h-11 w-full rounded-xl border border-cream-300 bg-white px-3 text-sm text-navy-900 focus:border-navy-800 focus:outline-none"
-                  >
-                    <option value="">Tanpa ketergantungan</option>
-                    {predecessorCandidates.map((cand) => (
-                      <option key={cand.id} value={cand.id}>
-                        {`[${SCHEDULE_OUTLET_MAP[cand.outletKey].shortLabel}] ${cand.title} (${formatDateID(cand.endDate)})`}
-                      </option>
-                    ))}
-                  </select>
                 </div>
+
+                {showVirtualAdoptionNote && (
+                  <p
+                    role="status"
+                    className="rounded-xl border border-teal-200 bg-teal-50/75 px-3 py-2 text-xs leading-relaxed text-teal-900"
+                  >
+                    Promo bertanda [Sosmed] akan otomatis disimpan ke jadwal lokal saat formulir disimpan agar breakdown dan panah ketergantungan aktif.
+                  </p>
+                )}
               </div>
 
               {/* PIC & Tautan Sumber */}

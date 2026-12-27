@@ -17,10 +17,13 @@ import {
   updateScheduleItem,
 } from "@/lib/marketing-schedule/repository";
 import { collectTrackedSocialPromos, syncSocialPromosToSchedule } from "@/lib/marketing-schedule/social-sync";
+import type { ScheduleVhpTarget } from "@/lib/marketing-schedule/types";
+import { queryVhpCampaignCatalog } from "@/lib/marketing-schedule/vhp-catalog";
 
 const db = new PrismaClient();
 const ROLLBACK_SENTINEL = "TEST_ROLLBACK_SENTINEL";
 const MIGRATION_0138 = join(process.cwd(), "supabase/migrations/0138_marketing_schedule_gantt.sql");
+const MIGRATION_0139 = join(process.cwd(), "supabase/migrations/0139_marketing_schedule_vhp_targets.sql");
 
 type TxClient = Omit<PrismaClient, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;
 
@@ -131,6 +134,33 @@ async function hasMarketingScheduleSchema(): Promise<boolean> {
   }
 }
 
+async function ensureMigration0139Applied(): Promise<void> {
+  const rows = await db.$queryRaw<{ ok: boolean }[]>`
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'marketing_schedule_items'
+          AND column_name = 'vhp_targets'
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'marketing_schedule_items_vhp_targets_check'
+          AND conrelid = 'public.marketing_schedule_items'::regclass
+      )
+    ) AS ok
+  `;
+  if (rows[0]?.ok) return;
+  const stmts = splitSqlStatements(readFileSync(MIGRATION_0139, "utf8"));
+  await db.$transaction(async (tx) => {
+    for (const stmt of stmts) {
+      await tx.$executeRawUnsafe(stmt);
+    }
+  });
+}
+
 async function ensureUserInTx(
   tx: TxClient,
   username: string,
@@ -190,6 +220,7 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
   }
 
   try {
+    await ensureMigration0139Applied();
     const [prop] = await db.$queryRaw<{ id: string }[]>`
       SELECT id::text AS id FROM public.properties ORDER BY created_at ASC LIMIT 1
     `;
@@ -354,7 +385,9 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
 
         const gmUpdErr = await expectSqlError(tx, "sp_gm_upd", () =>
           tx.$executeRaw`
-            UPDATE public.marketing_schedule_items SET title = 'GM Update' WHERE id = ${seedRow.id}::uuid
+            UPDATE public.marketing_schedule_items
+            SET title = 'GM Update', vhp_targets = '[]'::jsonb
+            WHERE id = ${seedRow.id}::uuid
           `,
         );
         assert.match(gmUpdErr, /baca-saja|row-level security/i, `gm UPDATE wajib ditolak RLS/trigger (aktual: ${gmUpdErr})`);
@@ -602,6 +635,44 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
           `,
         );
         assert.match(badCatErr, /marketing_schedule_items_campaign_category_check|23514/i);
+
+        // 4i. CHECK vhp_targets (0139): tolak non-array dan array > 30 elemen (PG 23514)
+        const nonArrayTargetsErr = await expectSqlError(tx, "sp_bad_vhp_targets_obj", () =>
+          tx.$executeRaw`
+            INSERT INTO public.marketing_schedule_items (
+              property_id, outlet_key, item_kind, title, start_date, end_date, vhp_targets
+            ) VALUES (
+              ${propertyId}::uuid, 'resort', 'promo', 'Uji Non-Array VHP Targets',
+              '2026-10-01'::date, '2026-10-05'::date, '{"refKey":"room_cat:6:SRD"}'::jsonb
+            )
+          `,
+        );
+        assert.match(nonArrayTargetsErr, /marketing_schedule_items_vhp_targets_check|23514/i);
+
+        const over30TargetsJson = JSON.stringify(
+          Array.from({ length: 31 }, (_, i) => ({
+            refKey: `pos:4:${i + 1}`,
+            targetKind: "pos_menu",
+            outletKey: "sunset-grill",
+            code: `#${i + 1}`,
+            name: `Menu ${i + 1}`,
+            deptNo: 4,
+            deptName: "Sunset Grill",
+            subgroupName: "SEAFOOD",
+            unitPrice: 50000,
+          })),
+        );
+        const over30TargetsErr = await expectSqlError(tx, "sp_bad_vhp_targets_len", () =>
+          tx.$executeRaw`
+            INSERT INTO public.marketing_schedule_items (
+              property_id, outlet_key, item_kind, title, start_date, end_date, vhp_targets
+            ) VALUES (
+              ${propertyId}::uuid, 'sunset-grill', 'promo', 'Uji 31 VHP Targets',
+              '2026-10-01'::date, '2026-10-05'::date, ${over30TargetsJson}::jsonb
+            )
+          `,
+        );
+        assert.match(over30TargetsErr, /marketing_schedule_items_vhp_targets_check|23514/i);
 
         throw new Error(ROLLBACK_SENTINEL);
       });
@@ -1324,12 +1395,293 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
           );
 
           // Pastikan rethrowMappedPgError memetakan deadlock (40P01) & serialization failure (40001) ke ScheduleConflictError (409)
+          // serta constraint vhp_targets (23514) ke ScheduleValidationError (400).
           for (const pgCode of ["40P01", "40001"]) {
             assert.throws(
               () => rethrowMappedPgError({ code: "P2010", meta: { code: pgCode, message: "conflict" } }),
               (err: unknown) => err instanceof ScheduleConflictError && err.status === 409,
             );
           }
+          assert.throws(
+            () =>
+              rethrowMappedPgError({
+                code: "P2010",
+                meta: { code: "23514", message: 'violates check constraint "marketing_schedule_items_vhp_targets_check"' },
+              }),
+            (err: unknown) => err instanceof ScheduleValidationError && err.status === 400 && /30 item/i.test(err.message),
+          );
+
+          // 5g. Simpan & perbarui vhpTargets (partial PATCH mempertahankan data lama + OCC 409)
+          const targetRoom: ScheduleVhpTarget = {
+            refKey: "room_cat:6:SRD",
+            targetKind: "room_category",
+            outletKey: "resort",
+            code: "SRD",
+            name: "SANGHYANG DELUXE",
+            deptNo: 0,
+            deptName: "Front Office",
+            subgroupName: "Jenis Kamar VHP",
+            unitPrice: null,
+          };
+          const targetMenu: ScheduleVhpTarget = {
+            refKey: "pos:4:135",
+            targetKind: "pos_menu",
+            outletKey: "sunset-grill",
+            code: "#135",
+            name: "Grilled Snapper",
+            deptNo: 4,
+            deptName: "Sunset Grill",
+            subgroupName: "SEAFOOD",
+            unitPrice: 145000,
+          };
+
+          const { item: vhpItem } = await createScheduleItem(
+            propertyId,
+            {
+              parentId: null,
+              dependsOnId: null,
+              outletKey: "resort",
+              itemKind: "promo",
+              campaignCategory: "paket_bundling",
+              vhpTargets: [targetRoom],
+              title: "Promo Stay & Dine VHP",
+              description: "Tertaut ke Sanghyang Deluxe",
+              startDate: "2026-12-01",
+              endDate: "2026-12-15",
+              status: "planned",
+              progressPct: 0,
+              picName: "Fadil",
+              channel: "Instagram",
+              sourceUrl: null,
+              sortOrder: 0,
+            },
+            "fadil",
+            tx,
+          );
+          assert.deepEqual(vhpItem.vhpTargets, [targetRoom]);
+
+          // Partial PATCH tanpa vhpTargets wajib mempertahankan [targetRoom]
+          const vhpItemV2 = await updateScheduleItem(
+            propertyId,
+            vhpItem.id,
+            { version: 1, title: "Promo Stay & Dine VHP (Revisi)" },
+            "fadil",
+            tx,
+          );
+          assert.strictEqual(vhpItemV2.version, 2);
+          assert.deepEqual(
+            vhpItemV2.vhpTargets,
+            [targetRoom],
+            "partial PATCH tanpa vhpTargets wajib mempertahankan daftar vhpTargets lama",
+          );
+
+          // OCC mismatch saat memperbarui vhpTargets dengan versi basi -> 409
+          await assert.rejects(
+            () =>
+              updateScheduleItem(
+                propertyId,
+                vhpItem.id,
+                { version: 1, vhpTargets: [targetRoom, targetMenu] },
+                "fadil",
+                tx,
+              ),
+            (err: unknown) => err instanceof ScheduleConflictError && err.status === 409,
+          );
+
+          // PATCH eksplisit memperbarui vhpTargets lalu membacanya ulang via listScheduleItems
+          const vhpItemV3 = await updateScheduleItem(
+            propertyId,
+            vhpItem.id,
+            { version: 2, vhpTargets: [targetRoom, targetMenu] },
+            "fadil",
+            tx,
+          );
+          assert.strictEqual(vhpItemV3.version, 3);
+          assert.deepEqual(vhpItemV3.vhpTargets, [targetRoom, targetMenu]);
+
+          const listedVhp = (await listScheduleItems(propertyId, tx)).find((r) => r.id === vhpItem.id);
+          assert.deepEqual(listedVhp?.vhpTargets, [targetRoom, targetMenu]);
+
+          // 5h. createScheduleItem dengan adoptDependsOn & updateScheduleItem dengan adoptParent + adoptDependsOn
+          const createWithAdoptDep = await createScheduleItem(
+            propertyId,
+            {
+              parentId: null,
+              dependsOnId: null,
+              outletKey: "sunset-grill",
+              itemKind: "task",
+              title: "Siapkan Evaluasi Promo Sosmed",
+              description: "",
+              startDate: "2026-12-16",
+              endDate: "2026-12-20",
+              status: "planned",
+              progressPct: 0,
+              picName: "Fadil",
+              channel: "Instagram",
+              sourceUrl: null,
+              sortOrder: 0,
+              adoptDependsOn: {
+                sourceRef: "ig:TESTADOPTDEP01:sunset-grill:2026-12-01",
+                outletKey: "sunset-grill",
+                itemKind: "promo",
+                vhpTargets: [targetMenu],
+                title: "Promo Sosmed Pendahulu Virtual",
+                description: "Auto-adopsi sebagai pendahulu",
+                startDate: "2026-12-01",
+                endDate: "2026-12-15",
+                status: "active",
+                channel: "Instagram",
+                sourcePlatform: "instagram",
+                sourceUrl: "https://www.instagram.com/p/TESTADOPTDEP01/",
+              },
+            },
+            "fadil",
+            tx,
+          );
+          assert.ok(createWithAdoptDep.adoptedDependsOn, "adoptedDependsOn wajib dikembalikan");
+          assert.strictEqual(createWithAdoptDep.item.dependsOnId, createWithAdoptDep.adoptedDependsOn.id);
+          assert.deepEqual(createWithAdoptDep.adoptedDependsOn.vhpTargets, [targetMenu]);
+
+          // Tolak bila parentId dan adoptDependsOn merujuk UUID yang sama
+          await assert.rejects(
+            () =>
+              createScheduleItem(
+                propertyId,
+                {
+                  parentId: createWithAdoptDep.adoptedDependsOn!.id,
+                  dependsOnId: null,
+                  outletKey: "sunset-grill",
+                  itemKind: "task",
+                  title: "Induk dan Pendahulu Sama",
+                  description: "",
+                  startDate: "2026-12-16",
+                  endDate: "2026-12-18",
+                  status: "planned",
+                  progressPct: 0,
+                  picName: "",
+                  channel: "",
+                  sourceUrl: null,
+                  sortOrder: 0,
+                  adoptDependsOn: {
+                    sourceRef: "ig:TESTADOPTDEP01:sunset-grill:2026-12-01",
+                    outletKey: "sunset-grill",
+                    itemKind: "promo",
+                    title: "Promo Sosmed Pendahulu Virtual",
+                    description: "",
+                    startDate: "2026-12-01",
+                    endDate: "2026-12-15",
+                    status: "active",
+                    channel: "Instagram",
+                    sourcePlatform: "instagram",
+                    sourceUrl: "https://www.instagram.com/p/TESTADOPTDEP01/",
+                  },
+                },
+                "fadil",
+                tx,
+              ),
+            (err: unknown) => err instanceof ScheduleValidationError && /item yang sama/i.test(err.message),
+          );
+
+          // updateScheduleItem dengan adoptParent & adoptDependsOn atomik
+          const patchedWithAdopts = await updateScheduleItem(
+            propertyId,
+            createWithAdoptDep.item.id,
+            {
+              version: createWithAdoptDep.item.version,
+              adoptParent: {
+                sourceRef: "ig:TESTADOPTPARENT02:sunset-grill:2026-12-01",
+                outletKey: "sunset-grill",
+                itemKind: "promo",
+                title: "Promo Sosmed Induk Virtual",
+                description: "",
+                startDate: "2026-12-01",
+                endDate: "2026-12-25",
+                status: "active",
+                channel: "Instagram",
+                sourcePlatform: "instagram",
+                sourceUrl: "https://www.instagram.com/p/TESTADOPTPARENT02/",
+              },
+              adoptDependsOn: {
+                sourceRef: "ig:TESTADOPTDEP02:sunset-grill:2026-12-01",
+                outletKey: "sunset-grill",
+                itemKind: "promo",
+                title: "Promo Sosmed Pendahulu Baru",
+                description: "",
+                startDate: "2026-12-01",
+                endDate: "2026-12-10",
+                status: "active",
+                channel: "Instagram",
+                sourcePlatform: "instagram",
+                sourceUrl: "https://www.instagram.com/p/TESTADOPTDEP02/",
+              },
+            },
+            "fadil",
+            tx,
+          );
+          assert.ok(patchedWithAdopts.parentId, "parentId hasil adoptParent wajib terisi");
+          assert.ok(patchedWithAdopts.dependsOnId, "dependsOnId hasil adoptDependsOn wajib terisi");
+          assert.notStrictEqual(patchedWithAdopts.parentId, patchedWithAdopts.dependsOnId);
+          assert.notStrictEqual(patchedWithAdopts.dependsOnId, createWithAdoptDep.adoptedDependsOn.id);
+
+          // Tolak self-reference via adoptParent / adoptDependsOn terhadap baris sosmed dirinya sendiri (400)
+          await assert.rejects(
+            () =>
+              updateScheduleItem(
+                propertyId,
+                createWithAdoptDep.adoptedDependsOn!.id,
+                {
+                  version: createWithAdoptDep.adoptedDependsOn!.version,
+                  adoptParent: {
+                    sourceRef: "ig:TESTADOPTDEP01:sunset-grill:2026-12-01",
+                    outletKey: "sunset-grill",
+                    itemKind: "promo",
+                    title: "Promo Sosmed Pendahulu Virtual",
+                    description: "",
+                    startDate: "2026-12-01",
+                    endDate: "2026-12-15",
+                    status: "active",
+                    channel: "Instagram",
+                    sourcePlatform: "instagram",
+                    sourceUrl: "https://www.instagram.com/p/TESTADOPTDEP01/",
+                  },
+                },
+                "fadil",
+                tx,
+              ),
+            (err: unknown) => err instanceof ScheduleValidationError && /induk bagi dirinya sendiri/i.test(err.message),
+          );
+          await assert.rejects(
+            () =>
+              updateScheduleItem(
+                propertyId,
+                createWithAdoptDep.adoptedDependsOn!.id,
+                {
+                  version: createWithAdoptDep.adoptedDependsOn!.version,
+                  adoptDependsOn: {
+                    sourceRef: "ig:TESTADOPTDEP01:sunset-grill:2026-12-01",
+                    outletKey: "sunset-grill",
+                    itemKind: "promo",
+                    title: "Promo Sosmed Pendahulu Virtual",
+                    description: "",
+                    startDate: "2026-12-01",
+                    endDate: "2026-12-15",
+                    status: "active",
+                    channel: "Instagram",
+                    sourcePlatform: "instagram",
+                    sourceUrl: "https://www.instagram.com/p/TESTADOPTDEP01/",
+                  },
+                },
+                "fadil",
+                tx,
+              ),
+            (err: unknown) => err instanceof ScheduleValidationError && /bergantung pada dirinya sendiri/i.test(err.message),
+          );
+
+          // 5i. queryVhpCampaignCatalog baca-saja terhadap tabel VHP lokal
+          const localCatalog = await queryVhpCampaignCatalog(propertyId, tx);
+          assert.strictEqual(localCatalog.source, "vhp_cloud_readonly");
+          assert.ok(localCatalog.roomCategoryCount > 0, "katalog lokal wajib memuat jenis kamar VHP");
+          assert.ok(localCatalog.posMenuCount > 0, "katalog lokal wajib memuat menu POS VHP aktif");
 
           // Pastikan collectTrackedSocialPromos langsung juga bebas duplikat
           const collectedDirect = await collectTrackedSocialPromos(propertyId, { client: tx, includeLiveMeta: false });
@@ -1344,12 +1696,14 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
       if (!(err instanceof Error) || err.message !== ROLLBACK_SENTINEL) throw err;
     }
 
-    // 6. Idempotensi: jalankan ulang berkas migrasi 0138 dalam transaksi rollback
-    const stmts = splitSqlStatements(readFileSync(MIGRATION_0138, "utf8"));
-    assert.ok(stmts.length >= 10);
+    // 6. Idempotensi: jalankan ulang berkas migrasi 0138 & 0139 dalam transaksi rollback
+    const stmts0138 = splitSqlStatements(readFileSync(MIGRATION_0138, "utf8"));
+    const stmts0139 = splitSqlStatements(readFileSync(MIGRATION_0139, "utf8"));
+    assert.ok(stmts0138.length >= 10);
+    assert.ok(stmts0139.length >= 4);
     try {
       await db.$transaction(async (tx) => {
-        for (const stmt of stmts) {
+        for (const stmt of [...stmts0138, ...stmts0139]) {
           await tx.$executeRawUnsafe(stmt);
         }
         throw new Error(ROLLBACK_SENTINEL);

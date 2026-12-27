@@ -14,11 +14,17 @@ import {
   ScheduleValidationError,
   type ScheduleItemPatchInput,
 } from "@/lib/marketing-schedule/repository";
-import type { MarketingScheduleItem, MarketingSchedulePayload } from "@/lib/marketing-schedule/types";
+import type {
+  MarketingScheduleItem,
+  MarketingSchedulePayload,
+  ScheduleVhpTarget,
+  VhpCampaignCatalog,
+} from "@/lib/marketing-schedule/types";
 import { createMarketingScheduleHandlers } from "./route";
 import { createMarketingScheduleItemHandlers } from "./[id]/route";
 import { createMarketingScheduleAdoptHandlers } from "./adopt-social/route";
 import { createMarketingScheduleSyncHandlers } from "./sync-social/route";
+import { createMarketingScheduleVhpCatalogHandlers } from "./vhp-catalog/route";
 
 const PROP_ID = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
 const ITEM_ID = "11111111-1111-4111-8111-111111111111";
@@ -310,6 +316,125 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       expect(r409.status).toBe(409);
       assertPrivateHeaders(r409);
     });
+
+    it("mendukung vhpTargets & adoptDependsOn pada POST serta menolak > 30 target, harga negatif, dan adoptParent/adoptDependsOn identik (400)", async () => {
+      activeUser = { id: "u-fadil", role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: "fadil" };
+      const sampleTarget: ScheduleVhpTarget = {
+        refKey: "pos:4:135",
+        targetKind: "pos_menu",
+        outletKey: "sunset-grill",
+        code: "#135",
+        name: "Grilled Snapper",
+        deptNo: 4,
+        deptName: "Sunset Grill",
+        subgroupName: "SEAFOOD",
+        unitPrice: 145000,
+      };
+      const adoptedDep = sampleItem({
+        id: "33333333-3333-4333-8333-333333333333",
+        title: "Promo Teaser IG",
+        sourceType: "social_sync",
+        sourcePlatform: "instagram",
+        sourceRef: "ig:DEP001:sunset-grill:2026-07-01",
+      });
+      const createdChild = sampleItem({
+        id: ITEM_ID,
+        dependsOnId: adoptedDep.id,
+        vhpTargets: [sampleTarget],
+      });
+      const createItem = vi.fn(async () => ({ item: createdChild, adoptedDependsOn: adoptedDep }));
+      const invalidate = vi.fn();
+      const handlers = createMarketingScheduleHandlers({
+        getUser: async () => activeUser,
+        createItem,
+        invalidate,
+      });
+
+      const basePayload = {
+        outletKey: "sunset-grill",
+        itemKind: "promo",
+        title: "Promo Seafood & Teaser",
+        startDate: "2026-07-05",
+        endDate: "2026-07-15",
+        status: "planned",
+        progressPct: 0,
+      };
+
+      // Tolak > 30 target VHP (400)
+      const overLimitTargets = Array.from({ length: 31 }, (_, idx) => ({
+        ...sampleTarget,
+        refKey: `pos:4:${idx + 1}`,
+        code: `#${idx + 1}`,
+      }));
+      const rOverLimit = await handlers.POST(
+        new Request("http://127.0.0.1:3001/api/marketing-schedule", {
+          method: "POST",
+          body: JSON.stringify({ ...basePayload, vhpTargets: overLimitTargets }),
+        }),
+      );
+      expect(rOverLimit.status).toBe(400);
+      assertPrivateHeaders(rOverLimit);
+
+      // Tolak harga katalog negatif (400)
+      const rNegPrice = await handlers.POST(
+        new Request("http://127.0.0.1:3001/api/marketing-schedule", {
+          method: "POST",
+          body: JSON.stringify({ ...basePayload, vhpTargets: [{ ...sampleTarget, unitPrice: -1000 }] }),
+        }),
+      );
+      expect(rNegPrice.status).toBe(400);
+
+      // Tolak adoptParent.sourceRef === adoptDependsOn.sourceRef (400)
+      const sameAdopt = {
+        sourceRef: "ig:SAME001:sunset-grill:2026-07-01",
+        outletKey: "sunset-grill",
+        itemKind: "promo",
+        title: "Promo Sama",
+        description: "",
+        startDate: "2026-07-01",
+        endDate: "2026-07-04",
+        status: "active",
+        channel: "Instagram",
+        sourcePlatform: "instagram",
+        sourceUrl: "https://www.instagram.com/p/SAME001/",
+      };
+      const rSameAdopt = await handlers.POST(
+        new Request("http://127.0.0.1:3001/api/marketing-schedule", {
+          method: "POST",
+          body: JSON.stringify({ ...basePayload, adoptParent: sameAdopt, adoptDependsOn: sameAdopt }),
+        }),
+      );
+      expect(rSameAdopt.status).toBe(400);
+      expect(createItem).not.toHaveBeenCalled();
+
+      // Sukses POST dengan vhpTargets (dideduplikasi) + adoptDependsOn -> 201 { ok: true, item, adoptedDependsOn }
+      const rOk = await handlers.POST(
+        new Request("http://127.0.0.1:3001/api/marketing-schedule", {
+          method: "POST",
+          body: JSON.stringify({
+            ...basePayload,
+            vhpTargets: [sampleTarget, sampleTarget],
+            adoptDependsOn: {
+              ...sameAdopt,
+              sourceRef: "ig:DEP001:sunset-grill:2026-07-01",
+              title: "Promo Teaser IG",
+            },
+          }),
+        }),
+      );
+      expect(rOk.status).toBe(201);
+      assertPrivateHeaders(rOk);
+      expect(await rOk.json()).toEqual({ ok: true, item: createdChild, adoptedDependsOn: adoptedDep });
+      expect(createItem).toHaveBeenCalledWith(
+        PROP_ID,
+        expect.objectContaining({
+          vhpTargets: [sampleTarget],
+          adoptDependsOn: expect.objectContaining({ sourceRef: "ig:DEP001:sunset-grill:2026-07-01" }),
+        }),
+        "fadil",
+      );
+      expect(invalidate).toHaveBeenCalledWith(PROP_ID);
+    });
   });
 
   describe("PATCH & DELETE /api/marketing-schedule/[id]", () => {
@@ -371,19 +496,88 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       expect(receivedPatches[0].dependsOnId).toBeUndefined();
       expect(receivedPatches[0].sourceUrl).toBeUndefined();
       expect(receivedPatches[0].campaignCategory).toBeUndefined();
+      expect(receivedPatches[0].vhpTargets).toBeUndefined();
+      expect(receivedPatches[0].adoptParent).toBeUndefined();
+      expect(receivedPatches[0].adoptDependsOn).toBeUndefined();
       expect(invalidate).toHaveBeenCalledWith(PROP_ID);
 
-      // PATCH dengan parentId: null & campaignCategory valid -> diteruskan persis
+      // PATCH dengan parentId: null, campaignCategory, vhpTargets, dan adoptDependsOn diteruskan persis
+      const vhpTarget: ScheduleVhpTarget = {
+        refKey: "room_cat:6:SRD",
+        targetKind: "room_category",
+        outletKey: "resort",
+        code: "SRD",
+        name: "SANGHYANG DELUXE",
+        deptNo: 0,
+        deptName: "Front Office",
+        subgroupName: "Jenis Kamar VHP",
+        unitPrice: null,
+      };
+      const adoptDepBody = {
+        sourceRef: "ig:PATCHDEP01:resort:2026-07-01",
+        outletKey: "resort",
+        itemKind: "promo",
+        title: "Promo Induk Dep",
+        description: "",
+        startDate: "2026-07-01",
+        endDate: "2026-07-05",
+        status: "active",
+        channel: "Instagram",
+        sourcePlatform: "instagram",
+        sourceUrl: "https://www.instagram.com/p/PATCHDEP01/",
+      };
       const rClearParent = await handlers.PATCH(
         new Request(`http://127.0.0.1:3001/api/marketing-schedule/${ITEM_ID}`, {
           method: "PATCH",
-          body: JSON.stringify({ version: 2, parentId: null, campaignCategory: "paket_bundling" }),
+          body: JSON.stringify({
+            version: 2,
+            parentId: null,
+            campaignCategory: "paket_bundling",
+            vhpTargets: [vhpTarget],
+            adoptDependsOn: adoptDepBody,
+          }),
         }),
         { params: Promise.resolve({ id: ITEM_ID }) },
       );
       expect(rClearParent.status).toBe(200);
       expect(receivedPatches[1].parentId).toBeNull();
       expect(receivedPatches[1].campaignCategory).toBe("paket_bundling");
+      expect(receivedPatches[1].vhpTargets).toEqual([vhpTarget]);
+      expect(receivedPatches[1].adoptDependsOn).toEqual(
+        expect.objectContaining({ sourceRef: "ig:PATCHDEP01:resort:2026-07-01" }),
+      );
+      expect(receivedPatches[1].adoptParent).toBeUndefined();
+
+      // PATCH dengan adoptParent & adoptDependsOn merujuk sourceRef sama -> 400
+      const rBadPatchAdopt = await handlers.PATCH(
+        new Request(`http://127.0.0.1:3001/api/marketing-schedule/${ITEM_ID}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            version: 3,
+            adoptParent: adoptDepBody,
+            adoptDependsOn: adoptDepBody,
+          }),
+        }),
+        { params: Promise.resolve({ id: ITEM_ID }) },
+      );
+      expect(rBadPatchAdopt.status).toBe(400);
+
+      // PATCH dengan adoptParent saja diteruskan persis sementara vhpTargets tetap undefined
+      const rAdoptParentPatch = await handlers.PATCH(
+        new Request(`http://127.0.0.1:3001/api/marketing-schedule/${ITEM_ID}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            version: 3,
+            adoptParent: { ...adoptDepBody, sourceRef: "ig:PATCHPAR01:resort:2026-07-01" },
+          }),
+        }),
+        { params: Promise.resolve({ id: ITEM_ID }) },
+      );
+      expect(rAdoptParentPatch.status).toBe(200);
+      expect(receivedPatches[2].adoptParent).toEqual(
+        expect.objectContaining({ sourceRef: "ig:PATCHPAR01:resort:2026-07-01" }),
+      );
+      expect(receivedPatches[2].vhpTargets).toBeUndefined();
 
       // OCC mismatch -> 409
       updateItem.mockRejectedValueOnce(new ScheduleConflictError());
@@ -588,7 +782,7 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       expect(rOk.status).toBe(200);
       assertPrivateHeaders(rOk);
       expect(await rOk.json()).toEqual({ ok: true, item: adopted });
-      expect(adoptItem).toHaveBeenCalledWith(PROP_ID, validAdoptBody, "fadil");
+      expect(adoptItem).toHaveBeenCalledWith(PROP_ID, { ...validAdoptBody, vhpTargets: [] }, "fadil");
       expect(invalidate).toHaveBeenCalledWith(PROP_ID);
 
       // Konflik -> 409
@@ -685,6 +879,107 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
         }),
       );
       expect(invalidate).toHaveBeenCalledWith(PROP_ID);
+    });
+  });
+
+  describe("GET /api/marketing-schedule/vhp-catalog", () => {
+    const sampleCatalog: VhpCampaignCatalog = {
+      source: "vhp_cloud_readonly",
+      syncedAt: "2026-12-26T14:08:52.809Z",
+      businessDate: "2026-12-26",
+      roomCategoryCount: 1,
+      posMenuCount: 1,
+      packageAndRateCount: 0,
+      items: [
+        {
+          refKey: "room_cat:6:SRD",
+          targetKind: "room_category",
+          outletKey: "resort",
+          code: "SRD",
+          name: "SANGHYANG DELUXE",
+          deptNo: 0,
+          deptName: "Front Office",
+          subgroupName: "Jenis Kamar VHP",
+          unitPrice: null,
+          roomCapacity: { saleable: 22, maxRooms: 22, ooo: 0 },
+          hasRecipe: false,
+          recentSoldQty: 0,
+        },
+        {
+          refKey: "pos:4:135",
+          targetKind: "pos_menu",
+          outletKey: "sunset-grill",
+          code: "#135",
+          name: "Grilled Snapper",
+          deptNo: 4,
+          deptName: "Sunset Grill",
+          subgroupName: "SEAFOOD",
+          unitPrice: 145000,
+          roomCapacity: null,
+          hasRecipe: true,
+          recentSoldQty: 42,
+        },
+      ],
+      countsByOutlet: {
+        "all-outlets": 2,
+        resort: 1,
+        "sunset-grill": 1,
+        dbistro: 0,
+        dbar: 0,
+        "dragon-beach-club": 0,
+        dspa: 0,
+        banquet: 0,
+        "sport-recreation": 0,
+      },
+    };
+
+    it("menolak anon (401), owner & direksi (403), mengizinkan gm/rahadika/farras (200) dengan header privat, dan mengembalikan 500 saat galat DB", async () => {
+      const loadCatalog = vi.fn(async () => sampleCatalog);
+      const handlers = createMarketingScheduleVhpCatalogHandlers({
+        getUser: async () => activeUser,
+        loadCatalog,
+      });
+
+      // Anon -> 401
+      const r401 = await handlers.GET(new Request("http://127.0.0.1:3001/api/marketing-schedule/vhp-catalog"));
+      expect(r401.status).toBe(401);
+      assertPrivateHeaders(r401);
+
+      // Owner & Direksi -> 403
+      for (const u of ["owner", "direksi"]) {
+        activeUser = { id: `u-${u}`, role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: u };
+        const r403 = await handlers.GET(new Request("http://127.0.0.1:3001/api/marketing-schedule/vhp-catalog"));
+        expect(r403.status, u).toBe(403);
+        assertPrivateHeaders(r403);
+        expect(await r403.json()).toEqual({ ok: false, error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE });
+      }
+      expect(loadCatalog).not.toHaveBeenCalled();
+
+      // GM, rahadika, farras -> 200 dengan header no-store & noindex
+      for (const u of ["gm", "rahadika", "farras"]) {
+        activeUser = { id: `u-${u}`, role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: u };
+        const r200 = await handlers.GET(new Request("http://127.0.0.1:3001/api/marketing-schedule/vhp-catalog"));
+        expect(r200.status, u).toBe(200);
+        assertPrivateHeaders(r200);
+        expect(await r200.json()).toEqual({ ok: true, data: sampleCatalog });
+      }
+      expect(loadCatalog).toHaveBeenCalledTimes(3);
+      expect(loadCatalog).toHaveBeenLastCalledWith(PROP_ID);
+
+      // Galat DB tak terduga -> 500
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        loadCatalog.mockRejectedValueOnce(new Error("pg connection lost"));
+        const r500 = await handlers.GET(new Request("http://127.0.0.1:3001/api/marketing-schedule/vhp-catalog"));
+        expect(r500.status).toBe(500);
+        assertPrivateHeaders(r500);
+        expect(await r500.json()).toEqual({
+          ok: false,
+          error: "Gagal memuat katalog menu dan jenis kamar VHP Cloud.",
+        });
+      } finally {
+        errorSpy.mockRestore();
+      }
     });
   });
 });

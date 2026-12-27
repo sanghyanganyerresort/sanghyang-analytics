@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   CalendarDays,
   CalendarRange,
   Columns2,
   Crosshair,
+  Database,
   Eye,
   GitBranch,
   LayoutList,
@@ -67,6 +69,7 @@ import {
   type ScheduleOutletKey,
   type ScheduleSourceType,
   type ScheduleStatus,
+  type VhpCampaignCatalog,
 } from "@/lib/marketing-schedule/types";
 import { cn } from "@/lib/utils";
 import { HolidayStrip } from "./holiday-strip";
@@ -75,6 +78,7 @@ import {
   type ScheduleModalState,
   type SchedulePrefill,
 } from "./schedule-item-modal";
+import { VhpTargetBadges } from "./vhp-target-picker";
 
 const START_YEAR = 2026;
 const END_YEAR = 2036;
@@ -176,8 +180,55 @@ function clampHorizonYear(iso: string): number {
   return Math.min(END_YEAR, Math.max(START_YEAR, yr));
 }
 
-export function MarketingGanttBoard({ initialData }: { initialData: MarketingSchedulePayload }) {
+type VhpCatalogFetchResult =
+  | { status: "ok"; catalog: VhpCampaignCatalog }
+  | { status: "error"; error: string }
+  | { status: "aborted" };
+
+async function requestVhpCatalog(signal: AbortSignal): Promise<VhpCatalogFetchResult> {
+  try {
+    const res = await fetch("/api/marketing-schedule/vhp-catalog", {
+      cache: "no-store",
+      signal,
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      data?: VhpCampaignCatalog;
+      catalog?: VhpCampaignCatalog;
+      error?: string;
+    };
+    if (signal.aborted) return { status: "aborted" };
+    const resolved = body.data ?? body.catalog ?? null;
+    if (!res.ok || !body.ok || !resolved || !Array.isArray(resolved.items)) {
+      return {
+        status: "error",
+        error: body.error ?? "Gagal memuat katalog menu dan jenis kamar dari VHP Cloud.",
+      };
+    }
+    return { status: "ok", catalog: resolved };
+  } catch (err) {
+    if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      return { status: "aborted" };
+    }
+    return {
+      status: "error",
+      error: "Koneksi terputus saat memuat katalog VHP Cloud (Baca-Saja).",
+    };
+  }
+}
+
+export function MarketingGanttBoard({
+  initialData,
+  initialVhpCatalog = null,
+}: {
+  initialData: MarketingSchedulePayload;
+  initialVhpCatalog?: VhpCampaignCatalog | null;
+}) {
   const [data, setData] = useState<MarketingSchedulePayload>(initialData);
+  const [vhpCatalog, setVhpCatalog] = useState<VhpCampaignCatalog | null>(initialVhpCatalog);
+  const [vhpCatalogLoading, setVhpCatalogLoading] = useState(!initialVhpCatalog);
+  const [vhpCatalogError, setVhpCatalogError] = useState<string | null>(null);
+  const vhpAbortRef = useRef<AbortController | null>(null);
   const [columnExpansion, setColumnExpansion] = useState<ColumnExpansionState>(() =>
     createDefaultColumnExpansion(initialData.todayIso, START_YEAR, END_YEAR),
   );
@@ -428,6 +479,45 @@ export function MarketingGanttBoard({ initialData }: { initialData: MarketingSch
       }
     }
   }
+
+  useEffect(() => {
+    if (initialVhpCatalog) return;
+    const controller = new AbortController();
+    vhpAbortRef.current = controller;
+    let active = true;
+    void requestVhpCatalog(controller.signal).then((result) => {
+      if (!active || result.status === "aborted") return;
+      if (result.status === "ok") {
+        setVhpCatalog(result.catalog);
+        setVhpCatalogError(null);
+      } else {
+        setVhpCatalogError(result.error);
+      }
+      setVhpCatalogLoading(false);
+    });
+    return () => {
+      active = false;
+      controller.abort();
+      if (vhpAbortRef.current === controller) vhpAbortRef.current = null;
+    };
+  }, [initialVhpCatalog]);
+
+  const reloadVhpCatalog = useCallback(async () => {
+    vhpAbortRef.current?.abort();
+    const controller = new AbortController();
+    vhpAbortRef.current = controller;
+    setVhpCatalogLoading(true);
+    setVhpCatalogError(null);
+    const result = await requestVhpCatalog(controller.signal);
+    if (result.status === "aborted") return;
+    if (result.status === "ok") {
+      setVhpCatalog(result.catalog);
+      setVhpCatalogError(null);
+    } else {
+      setVhpCatalogError(result.error);
+    }
+    setVhpCatalogLoading(false);
+  }, []);
 
   const refreshFromServer = useCallback(
     async (successMessage?: string): Promise<MarketingSchedulePayload | null> => {
@@ -870,6 +960,59 @@ export function MarketingGanttBoard({ initialData }: { initialData: MarketingSch
         />
       </section>
 
+      {/* Bar Status Koneksi Katalog VHP Cloud (Baca-Saja) */}
+      <div
+        role={vhpCatalogError ? "alert" : "status"}
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-4 py-2.5 text-xs",
+          vhpCatalogError
+            ? "border-ember-400/50 bg-ember-50/90 text-ember-700"
+            : vhpCatalog
+              ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
+              : "border-cream-300 bg-white/85 text-navy-700",
+        )}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {vhpCatalogError ? (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-ember-600" aria-hidden />
+          ) : vhpCatalog ? (
+            <Database className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden />
+          ) : (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-navy-600" aria-hidden />
+          )}
+
+          {vhpCatalogError ? (
+            <span className="font-medium">{`VHP Cloud (Baca-Saja): ${vhpCatalogError}`}</span>
+          ) : vhpCatalog ? (
+            <span className="font-semibold tabular-nums">
+              {`VHP Cloud (Baca-Saja): ${vhpCatalog.roomCategoryCount.toLocaleString("id-ID")} tipe kamar · ${vhpCatalog.posMenuCount.toLocaleString("id-ID")} menu aktif`}
+              {vhpCatalog.packageAndRateCount > 0
+                ? ` · ${vhpCatalog.packageAndRateCount.toLocaleString("id-ID")} paket & rate`
+                : ""}
+              {vhpCatalog.businessDate
+                ? ` · Data per ${formatDateID(vhpCatalog.businessDate)}`
+                : vhpCatalog.syncedAt
+                  ? ` · Sinkron ${formatDateID(vhpCatalog.syncedAt)}`
+                  : ""}
+            </span>
+          ) : (
+            <span className="font-medium">
+              VHP Cloud (Baca-Saja): Memuat daftar tipe kamar dan menu aktif...
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={vhpCatalogLoading}
+          onClick={() => void reloadVhpCatalog()}
+          className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full border border-cream-300 bg-white px-3 text-[11px] font-semibold text-navy-800 hover:bg-cream-100 disabled:opacity-50"
+        >
+          <RefreshCw className={cn("h-3 w-3", vhpCatalogLoading && "animate-spin")} aria-hidden />
+          <span>Muat Ulang VHP</span>
+        </button>
+      </div>
+
       {/* Strip Kalender Libur & Momen Marketing Indonesia (Horizon 2026 s.d. 2036) */}
       <HolidayStrip
         events={calendarEvents}
@@ -1009,9 +1152,9 @@ export function MarketingGanttBoard({ initialData }: { initialData: MarketingSch
                     setCollapsedIds((prev) => (prev.size > 0 ? new Set() : prev));
                   }
                 }}
-                aria-label="Cari promo, kategori, PIC, atau kanal"
-                placeholder="Cari judul, kategori, PIC..."
-                className="h-9 w-48 rounded-full border border-cream-300 bg-white pl-8 pr-3 text-xs font-medium text-navy-900 focus:border-navy-800 focus:outline-none sm:w-52"
+                aria-label="Cari judul, kategori, menu atau kamar VHP, PIC, atau kanal"
+                placeholder="Cari judul, kategori, menu/kamar VHP, PIC..."
+                className="h-9 w-56 rounded-full border border-cream-300 bg-white pl-8 pr-3 text-xs font-medium text-navy-900 focus:border-navy-800 focus:outline-none sm:w-64"
               />
             </div>
 
@@ -1514,6 +1657,14 @@ export function MarketingGanttBoard({ initialData }: { initialData: MarketingSch
                         {`${rangeText(row.effectiveStart, row.effectiveEnd)} · ${row.durationDays} hr`}
                         {row.item.picName ? ` · PIC: ${row.item.picName}` : ""}
                       </p>
+                      {row.item.vhpTargets && row.item.vhpTargets.length > 0 && (
+                        <VhpTargetBadges
+                          targets={row.item.vhpTargets}
+                          variant="compact"
+                          maxVisible={3}
+                          className="mt-1.5"
+                        />
+                      )}
                       <div className="mt-2 flex items-center gap-2">
                         <div className="skeuo-track h-2 flex-1 overflow-hidden">
                           <div
@@ -2198,6 +2349,14 @@ export function MarketingGanttBoard({ initialData }: { initialData: MarketingSch
                                 {row.item.title}
                               </button>
 
+                              {row.item.vhpTargets && row.item.vhpTargets.length > 0 && (
+                                <VhpTargetBadges
+                                  targets={row.item.vhpTargets}
+                                  variant="compact"
+                                  maxVisible={1}
+                                />
+                              )}
+
                               {row.item.sourceType === "social_sync" && (
                                 <span
                                   title="Terpantau dari media sosial / situs resmi"
@@ -2711,6 +2870,10 @@ export function MarketingGanttBoard({ initialData }: { initialData: MarketingSch
         currentDisplayName={data.currentDisplayName}
         todayIso={data.todayIso}
         reloading={reloading}
+        vhpCatalog={vhpCatalog}
+        vhpCatalogLoading={vhpCatalogLoading}
+        vhpCatalogError={vhpCatalogError}
+        onReloadVhpCatalog={reloadVhpCatalog}
         onClose={() => setModalState({ mode: "closed" })}
         onSaved={async (message) => {
           setModalState({ mode: "closed" });

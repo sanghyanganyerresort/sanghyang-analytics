@@ -1747,4 +1747,39 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   COMMIT;
   ```
 
+### Migrasi `0139_marketing_schedule_vhp_targets.sql`: Target Menu POS & Jenis Kamar VHP Cloud (Baca-Saja) di `/jadwal-marketing`
+
+- **Tujuan:** Menambahkan kolom `vhp_targets` (`jsonb not null default '[]'::jsonb`, CHECK array maksimal 30 item) pada `public.marketing_schedule_items` agar setiap promo, event, dan program di `/jadwal-marketing` dapat ditautkan langsung ke daftar menu POS (`vhp_pos_articles`), jenis kamar (`zimkateg` + kapasitas non-OOO `available_by_type`), paket kamar, rate code, dan layanan FO resmi dari VHP Cloud secara **100% baca-saja** tanpa mengubah data VHP.
+- **Sifat migrasi:** Aman tanpa waktu henti (`set local lock_timeout = '5s'`, nilai bawaan non-volatil `'[]'::jsonb`, CHECK dipasang `NOT VALID` lalu `VALIDATE CONSTRAINT` terpisah; seluruh kebijakan RLS `ENABLE` + `FORCE` dan trigger `_block_readonly_user_write` pada `marketing_schedule_items` tetap aktif).
+- **Prasyarat & urutan rollout wajib:**
+  1. Terapkan `supabase/migrations/0139_marketing_schedule_vhp_targets.sql` ke Supabase produksi (`fckrcmjcnfzqmyhdstwm`) **SEBELUM** melakukan push kode ke `origin/main` agar kueri runtime tidak menemui galat kolom `vhp_targets` belum tersedia.
+  2. Catat baris ledger ke `supabase_migrations.schema_migrations` (`version = '20261227000200'`, `name = '0139_marketing_schedule_vhp_targets'`).
+  3. Verifikasi baca-saja pasca-migrasi:
+     ```sql
+     SELECT column_name, data_type, is_nullable, column_default
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'marketing_schedule_items'
+       AND column_name = 'vhp_targets';
+
+     SELECT conname, convalidated, pg_get_constraintdef(oid) AS def
+     FROM pg_constraint
+     WHERE conrelid = 'public.marketing_schedule_items'::regclass
+       AND conname = 'marketing_schedule_items_vhp_targets_check';
+     ```
+  4. Lakukan push kode ke `origin/main` (auto-deploy Vercel) dan verifikasi endpoint `/api/marketing-schedule/vhp-catalog` (401 anon, 403 `owner`/`direksi`, 200 akun operasional & `gm`).
+- **Rencana rollback (hanya atas keputusan pemilik):**
+  ```sql
+  BEGIN;
+  ALTER TABLE public.marketing_schedule_items
+    DROP CONSTRAINT IF EXISTS marketing_schedule_items_vhp_targets_check;
+  ALTER TABLE public.marketing_schedule_items
+    DROP COLUMN IF EXISTS vhp_targets;
+  DELETE FROM supabase_migrations.schema_migrations
+  WHERE name = '0139_marketing_schedule_vhp_targets';
+  NOTIFY pgrst, 'reload schema';
+  COMMIT;
+  ```
+
+
 

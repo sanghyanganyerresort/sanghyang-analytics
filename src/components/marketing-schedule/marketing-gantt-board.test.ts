@@ -2,7 +2,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { getIndonesiaCalendarEvents } from "@/lib/marketing-schedule/indonesia-calendar";
-import type { MarketingScheduleItem, MarketingSchedulePayload } from "@/lib/marketing-schedule/types";
+import type {
+  MarketingScheduleItem,
+  MarketingSchedulePayload,
+  ScheduleVhpTarget,
+  VhpCampaignCatalog,
+} from "@/lib/marketing-schedule/types";
+import { buildVhpCampaignCatalog } from "@/lib/marketing-schedule/vhp-catalog-core";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: () => {} }),
@@ -42,6 +48,74 @@ function makeItem(overrides: Partial<MarketingScheduleItem> = {}): MarketingSche
     updatedAt: "2026-12-01T00:00:00.000Z",
     ...overrides,
   };
+}
+
+function makeVhpCatalog(): VhpCampaignCatalog {
+  return buildVhpCampaignCatalog({
+    syncedAt: "2026-12-27T01:17:00.000Z",
+    businessDate: "2026-12-27",
+    roomCategories: [
+      { zikatnr: 6, code: "SRD", description: "Sanghyang Resort Deluxe", maxRooms: 24 },
+      { zikatnr: 2, code: "BS", description: "Baduy Suite", maxRooms: 8 },
+    ],
+    liveRoomCounts: {
+      availableByType: { sanghyang_deluxe: 20, baduy_suite: 8 },
+      saleableByType: { sanghyang_deluxe: 22, baduy_suite: 8 },
+      oooByType: { sanghyang_deluxe: 2, baduy_suite: 0 },
+    },
+    arrangements: [
+      { code: "RO", description: "Room Only", category: "Paket Kamar VHP" },
+      { code: "BB", description: "Bed & Breakfast", category: "Paket Kamar VHP" },
+    ],
+    rateCodes: [
+      { code: "BAR", description: "Best Available Rate", segmentHint: "Direct" },
+    ],
+    posArticles: [
+      {
+        deptNo: 4,
+        deptName: "Sunset Grill",
+        artNo: 135,
+        itemName: "Grilled Snapper Platter",
+        subgroupNo: 12,
+        subgroupName: "Seafood Signature",
+        unitPrice: 185000,
+        artType: 0,
+        recipeNo: 41,
+        isOpenItem: false,
+        isActive: true,
+      },
+      {
+        deptNo: 4,
+        deptName: "Sunset Grill",
+        artNo: 136,
+        itemName: "Sunset Tropical Mocktail",
+        subgroupNo: 21,
+        subgroupName: "Beverage",
+        unitPrice: 65000,
+        artType: 0,
+        recipeNo: 0,
+        isOpenItem: false,
+        isActive: true,
+      },
+      {
+        deptNo: 1,
+        deptName: "d'Bistro",
+        artNo: 201,
+        itemName: "Nasi Goreng Sanghyang",
+        subgroupNo: 10,
+        subgroupName: "Indonesian Main",
+        unitPrice: 70000,
+        artType: 0,
+        recipeNo: 12,
+        isOpenItem: false,
+        isActive: true,
+      },
+    ],
+    recentSoldQtyByKey: new Map([
+      ["4:135", 14],
+      ["1:201", 9],
+    ]),
+  });
 }
 
 function makePayload(canEdit: boolean, todayIso = "2026-12-27"): MarketingSchedulePayload {
@@ -365,5 +439,351 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     expect(html).toContain("Sembunyikan dari Jadwal");
     expect(html).not.toContain(">Hapus<");
     expect(html).toContain("https://www.instagram.com/sanghyangresort/p/ABC123/");
+  });
+
+  it("merender VhpTargetPicker di ScheduleItemModal (create & edit) sesuai outlet dan menampilkan item virtual [Sosmed] di dropdown Induk & Ketergantungan", () => {
+    const vhpCatalog = makeVhpCatalog();
+    const virtualOnlyItems: MarketingScheduleItem[] = [
+      makeItem({
+        id: "virtual:ig:NATARU01:resort:2026-12-20",
+        outletKey: "resort",
+        itemKind: "promo",
+        campaignCategory: "paket_bundling",
+        title: "Promo Menginap Akhir Tahun IG",
+        startDate: "2026-12-20",
+        endDate: "2026-12-31",
+        sourceType: "social_sync",
+        sourcePlatform: "instagram",
+        sourceRef: "ig:NATARU01:resort:2026-12-20",
+        isVirtualSocial: true,
+      }),
+      makeItem({
+        id: "virtual:ig:GRILL02:sunset-grill:2026-12-24",
+        outletKey: "sunset-grill",
+        itemKind: "event",
+        campaignCategory: "acara_live_music",
+        title: "Sunset Acoustic Live Music",
+        startDate: "2026-12-24",
+        endDate: "2026-12-26",
+        sourceType: "social_sync",
+        sourcePlatform: "instagram",
+        sourceRef: "ig:GRILL02:sunset-grill:2026-12-24",
+        isVirtualSocial: true,
+      }),
+    ];
+
+    // 1. Mode Create outlet Kamar & Resort: tampilkan kamar SRD & BS + opsi [Sosmed] pada kedua dropdown
+    const resortCreateHtml = renderToStaticMarkup(
+      createElement(ScheduleItemModal, {
+        modalState: {
+          mode: "create",
+          prefill: {
+            outletKey: "resort",
+            itemKind: "promo",
+          },
+        },
+        allItems: virtualOnlyItems,
+        canEdit: true,
+        defaultOutletKey: "resort",
+        currentDisplayName: "fadil",
+        todayIso: "2026-12-27",
+        vhpCatalog,
+        vhpCatalogLoading: false,
+        vhpCatalogError: null,
+        onReloadVhpCatalog: () => {},
+        onClose: () => {},
+        onSaved: () => {},
+        onAdoptedForEdit: () => {},
+        onStartAddChild: () => {},
+        onReloadRequested: async () => true,
+      }),
+    );
+
+    expect(resortCreateHtml).toContain("Target Menu / Jenis Kamar VHP");
+    expect(resortCreateHtml).toContain("VHP Cloud · Baca-Saja");
+    expect(resortCreateHtml).toContain("Data VHP per 27/12/2026 · tidak mengubah data VHP");
+    expect(resortCreateHtml).toContain("Terpilih 0/30");
+    expect(resortCreateHtml).toContain("SRD");
+    expect(resortCreateHtml).toContain("Sanghyang Resort Deluxe");
+    expect(resortCreateHtml).toContain("20 kamar aktif");
+    expect(resortCreateHtml).toContain("2 OOO");
+    expect(resortCreateHtml).toContain("BS");
+    expect(resortCreateHtml).toContain("Baduy Suite");
+    expect(resortCreateHtml).toContain("8 kamar aktif");
+    expect(resortCreateHtml).toContain("Jenis Kamar");
+    expect(resortCreateHtml).toContain("Paket &amp; Rate");
+    expect(resortCreateHtml).toContain("Layanan &amp; RS");
+    expect(resortCreateHtml).toContain("Semua Outlet VHP");
+    // Menu Sunset Grill tidak bocor saat ruang lingkup bawaan "Outlet Ini (Kamar & Resort)"
+    expect(resortCreateHtml).not.toContain("Grilled Snapper Platter");
+
+    // Regresi bug dropdown kosong: item virtual sosmed muncul dengan prefiks [Sosmed] di KEDUA dropdown
+    const sosmedParentLabel = "[Sosmed] [Kamar &amp; Resort] Promo Menginap Akhir Tahun IG (20/12/2026)";
+    const sosmedDepLabel = "[Sosmed] [Kamar &amp; Resort] Promo Menginap Akhir Tahun IG (31/12/2026)";
+    expect(resortCreateHtml).toContain(sosmedParentLabel);
+    expect(resortCreateHtml).toContain(sosmedDepLabel);
+    expect(resortCreateHtml).toContain("[Sosmed] [Sunset Grill] Sunset Acoustic Live Music (24/12/2026)");
+    expect(resortCreateHtml).toContain("[Sosmed] [Sunset Grill] Sunset Acoustic Live Music (26/12/2026)");
+    expect(resortCreateHtml).not.toContain("—");
+    expect(resortCreateHtml).not.toMatch(/\b(gemini|openai|chatgpt|claude)\b/i);
+
+    // 2. Mode Edit outlet Sunset Grill dengan target VHP terpilih: tampilkan menu Sunset Grill, harga, badge Aktif terjual
+    const selectedSnapper: ScheduleVhpTarget = {
+      refKey: "pos:4:135",
+      targetKind: "pos_menu",
+      outletKey: "sunset-grill",
+      code: "#135",
+      name: "Grilled Snapper Platter",
+      deptNo: 4,
+      deptName: "Sunset Grill",
+      subgroupName: "Seafood Signature",
+      unitPrice: 185000,
+    };
+    const sgEditItem = makeItem({
+      id: "66666666-6666-4666-8666-666666666666",
+      outletKey: "sunset-grill",
+      itemKind: "promo",
+      campaignCategory: "harga_spesial",
+      title: "Promo Seafood Sunset Grill",
+      vhpTargets: [selectedSnapper],
+    });
+    const sgEditHtml = renderToStaticMarkup(
+      createElement(ScheduleItemModal, {
+        modalState: { mode: "detail", item: sgEditItem },
+        allItems: [sgEditItem, ...virtualOnlyItems],
+        canEdit: true,
+        defaultOutletKey: "sunset-grill",
+        currentDisplayName: "fadil",
+        todayIso: "2026-12-27",
+        vhpCatalog,
+        vhpCatalogLoading: false,
+        vhpCatalogError: null,
+        onReloadVhpCatalog: () => {},
+        onClose: () => {},
+        onSaved: () => {},
+        onAdoptedForEdit: () => {},
+        onStartAddChild: () => {},
+        onReloadRequested: async () => true,
+      }),
+    );
+
+    expect(sgEditHtml).toContain("Terpilih 1/30");
+    expect(sgEditHtml).toContain("#135");
+    expect(sgEditHtml).toContain("Grilled Snapper Platter");
+    expect(sgEditHtml).toContain("Sunset Tropical Mocktail");
+    expect(sgEditHtml).toContain("Rp 185.000");
+    expect(sgEditHtml).toContain("Aktif terjual");
+    expect(sgEditHtml).not.toContain("Nasi Goreng Sanghyang");
+    // Judul sudah terisi, jadi tombol "Isi judul dari pilihan VHP" tidak ditampilkan
+    expect(sgEditHtml).not.toContain("Isi judul dari pilihan VHP");
+
+    // 3. Mode Create outlet d'Bistro dengan judul kosong & pilihan VHP: tampilkan menu d'Bistro & tombol isi judul
+    const bistroPrefillTarget: ScheduleVhpTarget = {
+      refKey: "pos:1:201",
+      targetKind: "pos_menu",
+      outletKey: "dbistro",
+      code: "#201",
+      name: "Nasi Goreng Sanghyang",
+      deptNo: 1,
+      deptName: "d'Bistro",
+      subgroupName: "Indonesian Main",
+      unitPrice: 70000,
+    };
+    const bistroCreateHtml = renderToStaticMarkup(
+      createElement(ScheduleItemModal, {
+        modalState: {
+          mode: "create",
+          prefill: {
+            outletKey: "dbistro",
+            itemKind: "promo",
+            vhpTargets: [bistroPrefillTarget],
+          },
+        },
+        allItems: virtualOnlyItems,
+        canEdit: true,
+        defaultOutletKey: "dbistro",
+        currentDisplayName: "fadil",
+        todayIso: "2026-12-27",
+        vhpCatalog,
+        vhpCatalogLoading: false,
+        vhpCatalogError: null,
+        onReloadVhpCatalog: () => {},
+        onClose: () => {},
+        onSaved: () => {},
+        onAdoptedForEdit: () => {},
+        onStartAddChild: () => {},
+        onReloadRequested: async () => true,
+      }),
+    );
+
+    expect(bistroCreateHtml).toContain("Nasi Goreng Sanghyang");
+    expect(bistroCreateHtml).toContain("#201");
+    expect(bistroCreateHtml).toContain("Rp 70.000");
+    expect(bistroCreateHtml).toContain("Isi judul dari pilihan VHP");
+
+    // 4. Keadaan gagal muat katalog VHP (Zero Mock Data): tampilkan peringatan jujur & tombol muat ulang
+    const errorStateHtml = renderToStaticMarkup(
+      createElement(ScheduleItemModal, {
+        modalState: { mode: "create", prefill: { outletKey: "resort" } },
+        allItems: [],
+        canEdit: true,
+        defaultOutletKey: "resort",
+        currentDisplayName: "fadil",
+        todayIso: "2026-12-27",
+        vhpCatalog: null,
+        vhpCatalogLoading: false,
+        vhpCatalogError: "Gagal menghubungi katalog VHP Cloud.",
+        onReloadVhpCatalog: () => {},
+        onClose: () => {},
+        onSaved: () => {},
+        onAdoptedForEdit: () => {},
+        onStartAddChild: () => {},
+        onReloadRequested: async () => true,
+      }),
+    );
+
+    expect(errorStateHtml).toContain("Gagal menghubungi katalog VHP Cloud.");
+    expect(errorStateHtml).toContain("Muat Ulang Katalog VHP");
+    expect(errorStateHtml).not.toContain("Sanghyang Resort Deluxe");
+  });
+
+  it("merender target VHP tersimpan dan deteksi otomatis baca-saja pada ScheduleItemModal mode GM tanpa tombol mutasi", () => {
+    const vhpCatalog = makeVhpCatalog();
+
+    // A. Target VHP sudah tersimpan di item
+    const itemWithTargets = makeItem({
+      id: "77777777-7777-4777-8777-777777777777",
+      outletKey: "sunset-grill",
+      title: "Paket Makan Malam Seafood",
+      vhpTargets: [
+        {
+          refKey: "pos:4:135",
+          targetKind: "pos_menu",
+          outletKey: "sunset-grill",
+          code: "#135",
+          name: "Grilled Snapper Platter",
+          deptNo: 4,
+          deptName: "Sunset Grill",
+          subgroupName: "Seafood Signature",
+          unitPrice: 185000,
+        },
+      ],
+    });
+    const gmSavedHtml = renderToStaticMarkup(
+      createElement(ScheduleItemModal, {
+        modalState: { mode: "detail", item: itemWithTargets },
+        allItems: [itemWithTargets],
+        canEdit: false,
+        defaultOutletKey: "resort",
+        currentDisplayName: "GM",
+        todayIso: "2026-12-27",
+        vhpCatalog,
+        vhpCatalogLoading: false,
+        vhpCatalogError: null,
+        onClose: () => {},
+        onSaved: () => {},
+        onAdoptedForEdit: () => {},
+        onStartAddChild: () => {},
+        onReloadRequested: async () => true,
+      }),
+    );
+
+    expect(gmSavedHtml).toContain("Target Menu / Jenis Kamar VHP");
+    expect(gmSavedHtml).toContain("VHP Cloud · Baca-Saja");
+    expect(gmSavedHtml).toContain("#135");
+    expect(gmSavedHtml).toContain("Grilled Snapper Platter");
+    expect(gmSavedHtml).toContain("Seafood Signature");
+    expect(gmSavedHtml).toContain("Rp 185.000");
+    expect(gmSavedHtml).toContain("Mode Hanya Lihat");
+    expect(gmSavedHtml).not.toContain("Simpan Perubahan");
+    expect(gmSavedHtml).not.toContain("Simpan ke Jadwal untuk Diedit");
+    expect(gmSavedHtml).not.toContain("—");
+
+    // B. Target VHP kosong -> tampilkan Deteksi Menu / Kamar VHP Terkait (Baca-Saja) otomatis
+    const itemAutoDetect = makeItem({
+      id: "88888888-8888-4888-8888-888888888888",
+      outletKey: "resort",
+      title: "Promo Menginap Sanghyang Resort Deluxe Akhir Tahun",
+      description: "Nikmati tipe kamar Sanghyang Resort Deluxe dengan pemandangan laut",
+      vhpTargets: [],
+    });
+    const gmDetectHtml = renderToStaticMarkup(
+      createElement(ScheduleItemModal, {
+        modalState: { mode: "detail", item: itemAutoDetect },
+        allItems: [itemAutoDetect],
+        canEdit: false,
+        defaultOutletKey: "resort",
+        currentDisplayName: "GM",
+        todayIso: "2026-12-27",
+        vhpCatalog,
+        vhpCatalogLoading: false,
+        vhpCatalogError: null,
+        onClose: () => {},
+        onSaved: () => {},
+        onAdoptedForEdit: () => {},
+        onStartAddChild: () => {},
+        onReloadRequested: async () => true,
+      }),
+    );
+
+    expect(gmDetectHtml).toContain("Deteksi Menu / Kamar VHP Terkait (Baca-Saja)");
+    expect(gmDetectHtml).toContain("Pencocokan Otomatis");
+    expect(gmDetectHtml).toContain("SRD");
+    expect(gmDetectHtml).toContain("Sanghyang Resort Deluxe");
+    expect(gmDetectHtml).not.toContain("Simpan Perubahan");
+    expect(gmDetectHtml).not.toContain("Simpan Jadwal");
+    expect(gmDetectHtml).not.toContain("—");
+    expect(gmDetectHtml).not.toMatch(/\b(gemini|openai|chatgpt|claude)\b/i);
+  });
+
+  it("merender badge target VHP pada baris WBS dan status VHP Cloud (Baca-Saja) di MarketingGanttBoard tanpa nama mesin AI atau em dash", () => {
+    const vhpCatalog = makeVhpCatalog();
+    const basePayload = makePayload(true);
+    const enrichedItems = basePayload.items.map((it, idx) =>
+      idx === 0
+        ? {
+            ...it,
+            vhpTargets: [
+              {
+                refKey: "room_cat:6:SRD",
+                targetKind: "room_category" as const,
+                outletKey: "resort" as const,
+                code: "SRD",
+                name: "Sanghyang Resort Deluxe",
+                deptNo: 0,
+                deptName: "Front Office",
+                subgroupName: "Jenis Kamar VHP",
+                unitPrice: null,
+              },
+              {
+                refKey: "pos:4:135",
+                targetKind: "pos_menu" as const,
+                outletKey: "sunset-grill" as const,
+                code: "#135",
+                name: "Grilled Snapper Platter",
+                deptNo: 4,
+                deptName: "Sunset Grill",
+                subgroupName: "Seafood Signature",
+                unitPrice: 185000,
+              },
+            ],
+          }
+        : it,
+    );
+
+    const html = renderToStaticMarkup(
+      createElement(MarketingGanttBoard, {
+        initialData: { ...basePayload, items: enrichedItems },
+        initialVhpCatalog: vhpCatalog,
+      }),
+    );
+
+    expect(html).toContain("VHP Cloud (Baca-Saja): 2 tipe kamar · 3 menu aktif");
+    expect(html).toContain("Cari judul, kategori, menu/kamar VHP, PIC...");
+    expect(html).toContain("VHP: SRD +1");
+    expect(html).toContain("Sanghyang Resort Deluxe");
+    expect(html).toContain("Grilled Snapper Platter");
+    expect(html).not.toMatch(/\b(gemini|openai|chatgpt|claude)\b/i);
+    expect(html).not.toContain("—");
   });
 });

@@ -153,8 +153,8 @@ export function createMarketingScheduleItemHandlers(deps: MarketingScheduleItemR
         return jsonResponse({ ok: false, error: firstMsg }, 400);
       }
 
-      // Jaga bidang nullable opsional yang tidak dikirim klien tetap `undefined` agar PATCH parsial tidak menghapus
-      // parentId, dependsOnId, atau sourceUrl yang sudah tersimpan di DB (transformasi Zod optional->null).
+      // Jaga bidang opsional/nullable yang tidak dikirim klien tetap `undefined` agar PATCH parsial tidak menghapus
+      // parentId, dependsOnId, sourceUrl, campaignCategory, atau vhpTargets yang sudah tersimpan di DB.
       const patchInput: ScheduleItemPatchInput = {
         ...parsed.data,
         parentId:
@@ -172,6 +172,18 @@ export function createMarketingScheduleItemHandlers(deps: MarketingScheduleItemR
         campaignCategory:
           Object.prototype.hasOwnProperty.call(rawRecord, "campaignCategory") && rawRecord.campaignCategory !== undefined
             ? parsed.data.campaignCategory
+            : undefined,
+        vhpTargets:
+          Object.prototype.hasOwnProperty.call(rawRecord, "vhpTargets") && rawRecord.vhpTargets !== undefined
+            ? parsed.data.vhpTargets
+            : undefined,
+        adoptParent:
+          Object.prototype.hasOwnProperty.call(rawRecord, "adoptParent") && rawRecord.adoptParent !== undefined
+            ? parsed.data.adoptParent
+            : undefined,
+        adoptDependsOn:
+          Object.prototype.hasOwnProperty.call(rawRecord, "adoptDependsOn") && rawRecord.adoptDependsOn !== undefined
+            ? parsed.data.adoptDependsOn
             : undefined,
       };
 

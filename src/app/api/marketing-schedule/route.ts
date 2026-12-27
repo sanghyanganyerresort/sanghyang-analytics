@@ -42,7 +42,11 @@ export interface MarketingScheduleRouteDeps {
     propertyId: string,
     input: CreateScheduleItemInput,
     actorUsername: string,
-  ) => Promise<{ item: MarketingScheduleItem; adoptedParent?: MarketingScheduleItem }>;
+  ) => Promise<{
+    item: MarketingScheduleItem;
+    adoptedParent?: MarketingScheduleItem;
+    adoptedDependsOn?: MarketingScheduleItem;
+  }>;
   invalidate?: (propertyId: string) => void;
 }
 
@@ -139,12 +143,15 @@ export function createMarketingScheduleHandlers(deps: MarketingScheduleRouteDeps
       try {
         const result = await createItem(me.propertyId, parsed.data, me.username);
         invalidate(me.propertyId);
-        return jsonResponse(
-          result.adoptedParent
-            ? { ok: true, item: result.item, adoptedParent: result.adoptedParent }
-            : { ok: true, item: result.item },
-          201,
-        );
+        const body: {
+          ok: true;
+          item: MarketingScheduleItem;
+          adoptedParent?: MarketingScheduleItem;
+          adoptedDependsOn?: MarketingScheduleItem;
+        } = { ok: true, item: result.item };
+        if (result.adoptedParent) body.adoptedParent = result.adoptedParent;
+        if (result.adoptedDependsOn) body.adoptedDependsOn = result.adoptedDependsOn;
+        return jsonResponse(body, 201);
       } catch (error) {
         if (error instanceof ScheduleValidationError) {
           return jsonResponse({ ok: false, error: error.message }, 400);

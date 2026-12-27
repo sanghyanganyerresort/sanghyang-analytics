@@ -18,8 +18,10 @@ import type {
   ScheduleSourcePlatform,
   ScheduleSourceType,
   ScheduleStatus,
+  ScheduleVhpTarget,
   UpdateScheduleItemInput,
 } from "./types";
+import { parseStoredVhpTargets } from "./vhp-catalog-core";
 
 export type ScheduleDbClient = PrismaClient | Prisma.TransactionClient;
 
@@ -53,14 +55,33 @@ export class ScheduleValidationError extends Error {
   }
 }
 
+export type AdoptSocialScheduleInput = Omit<AdoptSocialParentInput, "vhpTargets"> & {
+  vhpTargets?: ScheduleVhpTarget[];
+};
+
+export type CreateScheduleItemRepoInput = Omit<
+  CreateScheduleItemInput,
+  "vhpTargets" | "adoptParent" | "adoptDependsOn"
+> & {
+  vhpTargets?: ScheduleVhpTarget[];
+  adoptParent?: AdoptSocialScheduleInput;
+  adoptDependsOn?: AdoptSocialScheduleInput;
+};
+
 /**
  * Varian input PATCH agar bidang nullable yang tidak dikirim klien tetap bernilai `undefined`
  * (mempertahankan nilai lama di DB) sementara nilai eksplisit `null` menghapus relasi/URL.
  */
-export type ScheduleItemPatchInput = Omit<UpdateScheduleItemInput, "parentId" | "dependsOnId" | "sourceUrl"> & {
+export type ScheduleItemPatchInput = Omit<
+  UpdateScheduleItemInput,
+  "parentId" | "dependsOnId" | "sourceUrl" | "adoptParent" | "adoptDependsOn"
+> & {
   parentId?: string | null;
   dependsOnId?: string | null;
   sourceUrl?: string | null;
+  vhpTargets?: ScheduleVhpTarget[];
+  adoptParent?: AdoptSocialScheduleInput;
+  adoptDependsOn?: AdoptSocialScheduleInput;
 };
 
 interface RawScheduleRow {
@@ -71,6 +92,7 @@ interface RawScheduleRow {
   outlet_key: string;
   item_kind: string;
   campaign_category: string;
+  vhp_targets: unknown;
   title: string;
   description: string;
   start_date: string;
@@ -121,6 +143,7 @@ function mapRowToItem(row: RawScheduleRow): MarketingScheduleItem {
     outletKey: row.outlet_key as ScheduleOutletKey,
     itemKind: row.item_kind as ScheduleItemKind,
     campaignCategory: isCampaignCategory(row.campaign_category) ? (row.campaign_category as CampaignCategoryKey) : "",
+    vhpTargets: parseStoredVhpTargets(row.vhp_targets),
     title: row.title,
     description: row.description,
     startDate: row.start_date,
@@ -219,6 +242,9 @@ export function rethrowMappedPgError(error: unknown): never {
     if (/campaign_category/i.test(message)) {
       throw new ScheduleValidationError("Kategori kampanye harus menggunakan kode kategori kanonis yang valid.");
     }
+    if (/vhp_targets/i.test(message)) {
+      throw new ScheduleValidationError("Target menu atau jenis kamar VHP maksimal 30 item dengan format valid.");
+    }
     throw new ScheduleValidationError("Data jadwal tidak memenuhi aturan validasi basis data.");
   }
 
@@ -268,13 +294,14 @@ async function assertActiveScheduleRef(
 async function adoptSocialRowInTx(
   tx: Prisma.TransactionClient,
   propertyId: string,
-  input: AdoptSocialParentInput,
+  input: AdoptSocialScheduleInput,
   actor: string,
 ): Promise<{ item: MarketingScheduleItem; insertedNew: boolean; restoredArchived: boolean }> {
   if (input.endDate < input.startDate) {
     throw new ScheduleValidationError("Tanggal selesai induk harus sama dengan atau setelah tanggal mulai.");
   }
   const progress = adoptedParentDefaultProgress(input.status);
+  const vhpTargetsJson = JSON.stringify(input.vhpTargets ?? []);
 
   const insertedRows = await tx.$queryRaw<RawScheduleRow[]>`
     insert into public.marketing_schedule_items (
@@ -282,6 +309,7 @@ async function adoptSocialRowInTx(
       outlet_key,
       item_kind,
       campaign_category,
+      vhp_targets,
       title,
       description,
       start_date,
@@ -305,6 +333,7 @@ async function adoptSocialRowInTx(
       ${input.outletKey},
       ${input.itemKind},
       ${input.campaignCategory ?? ""},
+      ${vhpTargetsJson}::jsonb,
       ${input.title},
       ${input.description},
       ${input.startDate}::date,
@@ -333,6 +362,7 @@ async function adoptSocialRowInTx(
       outlet_key,
       item_kind,
       campaign_category,
+      vhp_targets,
       title,
       description,
       to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -371,6 +401,7 @@ async function adoptSocialRowInTx(
       outlet_key,
       item_kind,
       campaign_category,
+      vhp_targets,
       title,
       description,
       to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -423,6 +454,7 @@ async function adoptSocialRowInTx(
         outlet_key,
         item_kind,
         campaign_category,
+        vhp_targets,
         title,
         description,
         to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -465,6 +497,7 @@ export async function listScheduleItems(
       outlet_key,
       item_kind,
       campaign_category,
+      vhp_targets,
       title,
       description,
       to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -527,6 +560,7 @@ export async function listScheduleItemsAndSourceRefs(
       outlet_key,
       item_kind,
       campaign_category,
+      case when is_archived then '[]'::jsonb else vhp_targets end as vhp_targets,
       title,
       case when is_archived then '' else description end as description,
       to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -568,7 +602,7 @@ export async function listScheduleItemsAndSourceRefs(
 
 export async function adoptSocialScheduleItem(
   propertyId: string,
-  input: AdoptSocialParentInput,
+  input: AdoptSocialScheduleInput,
   actorUsername: string,
   client: ScheduleDbClient = db,
 ): Promise<MarketingScheduleItem> {
@@ -585,18 +619,28 @@ export async function adoptSocialScheduleItem(
 
 export async function createScheduleItem(
   propertyId: string,
-  input: CreateScheduleItemInput,
+  input: CreateScheduleItemRepoInput,
   actorUsername: string,
   client: ScheduleDbClient = db,
-): Promise<{ item: MarketingScheduleItem; adoptedParent?: MarketingScheduleItem }> {
+): Promise<{
+  item: MarketingScheduleItem;
+  adoptedParent?: MarketingScheduleItem;
+  adoptedDependsOn?: MarketingScheduleItem;
+}> {
   const actor = actorUsername.trim().slice(0, 120);
   if (input.endDate < input.startDate) {
     throw new ScheduleValidationError("Tanggal selesai harus sama dengan atau setelah tanggal mulai.");
   }
+  if (input.parentId && input.adoptParent) {
+    throw new ScheduleValidationError("Gunakan salah satu: parentId yang sudah tersimpan atau adoptParent.");
+  }
+  if (input.dependsOnId && input.adoptDependsOn) {
+    throw new ScheduleValidationError("Gunakan salah satu: dependsOnId yang sudah tersimpan atau adoptDependsOn.");
+  }
 
   try {
     return await runInTx(client, async (tx) => {
-      if (input.parentId || input.dependsOnId || input.adoptParent) {
+      if (input.parentId || input.dependsOnId || input.adoptParent || input.adoptDependsOn) {
         await acquireScheduleTreeLock(tx, propertyId);
       }
 
@@ -612,6 +656,19 @@ export async function createScheduleItem(
         shouldBumpParent = !adopted.insertedNew && !adopted.restoredArchived;
       }
 
+      let effectiveDependsOnId: string | null = input.dependsOnId ?? null;
+      let adoptedDependsOn: MarketingScheduleItem | undefined;
+
+      if (input.adoptDependsOn) {
+        const adoptedDep = await adoptSocialRowInTx(tx, propertyId, input.adoptDependsOn, actor);
+        adoptedDependsOn = adoptedDep.item;
+        effectiveDependsOnId = adoptedDep.item.id;
+      }
+
+      if (effectiveParentId && effectiveDependsOnId && effectiveParentId === effectiveDependsOnId) {
+        throw new ScheduleValidationError("Induk dan tugas pendahulu tidak boleh merujuk item yang sama.");
+      }
+
       if (effectiveParentId && !input.adoptParent) {
         await assertActiveScheduleRef(
           tx,
@@ -620,11 +677,11 @@ export async function createScheduleItem(
           "Induk jadwal yang dipilih tidak ditemukan.",
         );
       }
-      if (input.dependsOnId) {
+      if (effectiveDependsOnId && !input.adoptDependsOn) {
         await assertActiveScheduleRef(
           tx,
           propertyId,
-          input.dependsOnId,
+          effectiveDependsOnId,
           "Tugas pendahulu yang dipilih tidak ditemukan.",
         );
       }
@@ -646,6 +703,7 @@ export async function createScheduleItem(
             outlet_key,
             item_kind,
             campaign_category,
+            vhp_targets,
             title,
             description,
             to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -674,6 +732,8 @@ export async function createScheduleItem(
         }
       }
 
+      const vhpTargetsJson = JSON.stringify(input.vhpTargets ?? []);
+
       const insertedRows = await tx.$queryRaw<RawScheduleRow[]>`
         insert into public.marketing_schedule_items (
           property_id,
@@ -682,6 +742,7 @@ export async function createScheduleItem(
           outlet_key,
           item_kind,
           campaign_category,
+          vhp_targets,
           title,
           description,
           start_date,
@@ -703,10 +764,11 @@ export async function createScheduleItem(
         values (
           ${propertyId}::uuid,
           ${effectiveParentId}::uuid,
-          ${input.dependsOnId ?? null}::uuid,
+          ${effectiveDependsOnId}::uuid,
           ${input.outletKey},
           ${input.itemKind},
           ${input.campaignCategory ?? ""},
+          ${vhpTargetsJson}::jsonb,
           ${input.title},
           ${input.description ?? ""},
           ${input.startDate}::date,
@@ -733,6 +795,7 @@ export async function createScheduleItem(
           outlet_key,
           item_kind,
           campaign_category,
+          vhp_targets,
           title,
           description,
           to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -755,7 +818,14 @@ export async function createScheduleItem(
       `;
 
       const item = mapRowToItem(insertedRows[0]);
-      return adoptedParent ? { item, adoptedParent } : { item };
+      const result: {
+        item: MarketingScheduleItem;
+        adoptedParent?: MarketingScheduleItem;
+        adoptedDependsOn?: MarketingScheduleItem;
+      } = { item };
+      if (adoptedParent) result.adoptedParent = adoptedParent;
+      if (adoptedDependsOn) result.adoptedDependsOn = adoptedDependsOn;
+      return result;
     });
   } catch (error) {
     rethrowMappedPgError(error);
@@ -770,6 +840,12 @@ export async function updateScheduleItem(
   client: ScheduleDbClient = db,
 ): Promise<MarketingScheduleItem> {
   const actor = actorUsername.trim().slice(0, 120);
+  if (input.parentId && input.adoptParent) {
+    throw new ScheduleValidationError("Gunakan salah satu: parentId yang sudah tersimpan atau adoptParent.");
+  }
+  if (input.dependsOnId && input.adoptDependsOn) {
+    throw new ScheduleValidationError("Gunakan salah satu: dependsOnId yang sudah tersimpan atau adoptDependsOn.");
+  }
 
   try {
     return await runInTx(client, async (tx) => {
@@ -784,6 +860,7 @@ export async function updateScheduleItem(
           outlet_key,
           item_kind,
           campaign_category,
+          vhp_targets,
           title,
           description,
           to_char(start_date, 'YYYY-MM-DD') as start_date,
@@ -818,8 +895,20 @@ export async function updateScheduleItem(
         throw new ScheduleConflictError();
       }
 
-      const nextParentId = input.parentId === undefined ? existing.parent_id : input.parentId;
-      const nextDependsOnId = input.dependsOnId === undefined ? existing.depends_on_id : input.dependsOnId;
+      let nextParentId = input.parentId === undefined ? existing.parent_id : input.parentId;
+      let adoptedParentWasNewOrRestored = false;
+      if (input.adoptParent) {
+        const adoptedParent = await adoptSocialRowInTx(tx, propertyId, input.adoptParent, actor);
+        nextParentId = adoptedParent.item.id;
+        adoptedParentWasNewOrRestored = adoptedParent.insertedNew || adoptedParent.restoredArchived;
+      }
+
+      let nextDependsOnId = input.dependsOnId === undefined ? existing.depends_on_id : input.dependsOnId;
+      if (input.adoptDependsOn) {
+        const adoptedDep = await adoptSocialRowInTx(tx, propertyId, input.adoptDependsOn, actor);
+        nextDependsOnId = adoptedDep.item.id;
+      }
+
       const nextOutletKey = input.outletKey ?? existing.outlet_key;
       const nextItemKind = (input.itemKind ?? existing.item_kind) as ScheduleItemKind;
       const nextTitle = input.title ?? existing.title;
@@ -862,11 +951,14 @@ export async function updateScheduleItem(
       if (nextDependsOnId === id) {
         throw new ScheduleValidationError("Item jadwal tidak boleh bergantung pada dirinya sendiri.");
       }
+      if (nextParentId && nextDependsOnId && nextParentId === nextDependsOnId) {
+        throw new ScheduleValidationError("Induk dan tugas pendahulu tidak boleh merujuk item yang sama.");
+      }
 
-      if (nextParentId) {
+      if (nextParentId && !input.adoptParent) {
         await assertActiveScheduleRef(tx, propertyId, nextParentId, "Induk jadwal yang dipilih tidak ditemukan.");
       }
-      if (nextDependsOnId) {
+      if (nextDependsOnId && !input.adoptDependsOn) {
         await assertActiveScheduleRef(
           tx,
           propertyId,
@@ -880,6 +972,7 @@ export async function updateScheduleItem(
       if (nextParentId !== existing.parent_id) {
         const parentsToBump = [...new Set([existing.parent_id, nextParentId].filter((p): p is string => Boolean(p)))].sort();
         for (const parentUuid of parentsToBump) {
+          if (parentUuid === nextParentId && adoptedParentWasNewOrRestored) continue;
           const bumped = await tx.$queryRaw<{ id: string }[]>`
             update public.marketing_schedule_items
             set
@@ -896,6 +989,9 @@ export async function updateScheduleItem(
         }
       }
 
+      const hasVhpTargetsUpdate = input.vhpTargets !== undefined;
+      const vhpTargetsPayload = hasVhpTargetsUpdate ? JSON.stringify(input.vhpTargets) : "[]";
+
       const updatedRows = await tx.$queryRaw<RawScheduleRow[]>`
         update public.marketing_schedule_items
         set
@@ -904,6 +1000,7 @@ export async function updateScheduleItem(
           outlet_key = ${nextOutletKey},
           item_kind = ${nextItemKind},
           campaign_category = ${nextCampaignCategory},
+          vhp_targets = case when ${hasVhpTargetsUpdate} then ${vhpTargetsPayload}::jsonb else vhp_targets end,
           title = ${nextTitle},
           description = ${nextDescription},
           start_date = ${nextStartDate}::date,
@@ -930,6 +1027,7 @@ export async function updateScheduleItem(
           outlet_key,
           item_kind,
           campaign_category,
+          vhp_targets,
           title,
           description,
           to_char(start_date, 'YYYY-MM-DD') as start_date,
