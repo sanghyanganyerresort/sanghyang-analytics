@@ -441,7 +441,7 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     expect(html).toContain("https://www.instagram.com/sanghyangresort/p/ABC123/");
   });
 
-  it("merender VhpTargetPicker di ScheduleItemModal (create & edit) sesuai outlet dan menampilkan item virtual [Sosmed] di dropdown Induk & Ketergantungan", () => {
+  it("merender VhpTargetPicker di ScheduleItemModal (create & edit) sesuai outlet tanpa dropdown Induk maupun Ketergantungan", () => {
     const vhpCatalog = makeVhpCatalog();
     const virtualOnlyItems: MarketingScheduleItem[] = [
       makeItem({
@@ -517,13 +517,11 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     // Menu Sunset Grill tidak bocor saat ruang lingkup bawaan "Outlet Ini (Kamar & Resort)"
     expect(resortCreateHtml).not.toContain("Grilled Snapper Platter");
 
-    // Regresi bug dropdown kosong: item virtual sosmed muncul dengan prefiks [Sosmed] di KEDUA dropdown
-    const sosmedParentLabel = "[Sosmed] [Kamar &amp; Resort] Promo Menginap Akhir Tahun IG (20/12/2026)";
-    const sosmedDepLabel = "[Sosmed] [Kamar &amp; Resort] Promo Menginap Akhir Tahun IG (31/12/2026)";
-    expect(resortCreateHtml).toContain(sosmedParentLabel);
-    expect(resortCreateHtml).toContain(sosmedDepLabel);
-    expect(resortCreateHtml).toContain("[Sosmed] [Sunset Grill] Sunset Acoustic Live Music (24/12/2026)");
-    expect(resortCreateHtml).toContain("[Sosmed] [Sunset Grill] Sunset Acoustic Live Music (26/12/2026)");
+    // Dropdown Induk / Program Utama dan Ketergantungan (Setelah Item) telah dihapus sesuai arahan pemilik
+    expect(resortCreateHtml).not.toContain("Induk / Program Utama");
+    expect(resortCreateHtml).not.toContain("Ketergantungan (Setelah Item)");
+    expect(resortCreateHtml).not.toContain('id="sched-parent"');
+    expect(resortCreateHtml).not.toContain('id="sched-depends"');
     expect(resortCreateHtml).not.toContain("—");
     expect(resortCreateHtml).not.toMatch(/\b(gemini|openai|chatgpt|claude)\b/i);
 
@@ -576,6 +574,8 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     expect(sgEditHtml).not.toContain("Nasi Goreng Sanghyang");
     // Judul sudah terisi, jadi tombol "Isi judul dari pilihan VHP" tidak ditampilkan
     expect(sgEditHtml).not.toContain("Isi judul dari pilihan VHP");
+    expect(sgEditHtml).not.toContain("Induk / Program Utama");
+    expect(sgEditHtml).not.toContain("Ketergantungan (Setelah Item)");
 
     // 3. Mode Create outlet d'Bistro dengan judul kosong & pilihan VHP: tampilkan menu d'Bistro & tombol isi judul
     const bistroPrefillTarget: ScheduleVhpTarget = {

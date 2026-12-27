@@ -9,7 +9,6 @@ import {
   ExternalLink,
   EyeOff,
   GitBranch,
-  Link2,
   Loader2,
   Plus,
   Radio,
@@ -19,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { DateInputID } from "@/components/ui/date-input-id";
-import { formatDateID, formatDateTimeWIB, rangeText } from "@/lib/format-date";
+import { formatDateTimeWIB, rangeText } from "@/lib/format-date";
 import { inclusiveDurationDays } from "@/lib/marketing-schedule/gantt-tree";
 import {
   CAMPAIGN_CATEGORY_INFO,
@@ -177,29 +176,6 @@ function collectDescendantIds(rootId: string, allItems: readonly MarketingSchedu
   return visited;
 }
 
-/** Mengumpulkan seluruh ID item yang secara langsung atau transitif bergantung pada `rootId` untuk mencegah siklus predecessor. */
-function collectDependentIds(rootId: string, allItems: readonly MarketingScheduleItem[]): Set<string> {
-  const byPredecessor = new Map<string, string[]>();
-  for (const it of allItems) {
-    if (!it.dependsOnId) continue;
-    const list = byPredecessor.get(it.dependsOnId) ?? [];
-    list.push(it.id);
-    byPredecessor.set(it.dependsOnId, list);
-  }
-  const visited = new Set<string>([rootId]);
-  const stack = [rootId];
-  while (stack.length > 0) {
-    const cur = stack.pop()!;
-    for (const depId of byPredecessor.get(cur) ?? []) {
-      if (!visited.has(depId)) {
-        visited.add(depId);
-        stack.push(depId);
-      }
-    }
-  }
-  return visited;
-}
-
 const MAX_HIERARCHY_LEVELS = 4;
 
 /** Menghitung kedalaman 0-indexed sebuah item (0 = tingkat 1 / akar) dengan proteksi siklus. */
@@ -213,30 +189,6 @@ function computeNodeDepth(id: string, byId: ReadonlyMap<string, MarketingSchedul
     cur = byId.get(cur)?.parentId ?? null;
   }
   return depth;
-}
-
-/** Menghitung tinggi sub-pohon keturunan di bawah item (0 bila tidak punya anak). */
-function computeSubtreeHeight(rootId: string, allItems: readonly MarketingScheduleItem[]): number {
-  const byParent = new Map<string, string[]>();
-  for (const it of allItems) {
-    if (!it.parentId) continue;
-    const list = byParent.get(it.parentId) ?? [];
-    list.push(it.id);
-    byParent.set(it.parentId, list);
-  }
-  const seen = new Set<string>([rootId]);
-  const walk = (id: string, guard: number): number => {
-    if (guard >= 12) return 0;
-    let best = 0;
-    for (const childId of byParent.get(id) ?? []) {
-      if (seen.has(childId)) continue;
-      seen.add(childId);
-      const h = 1 + walk(childId, guard + 1);
-      if (h > best) best = h;
-    }
-    return best;
-  };
-  return walk(rootId, 0);
 }
 
 function buildAdoptParentPayload(
@@ -451,14 +403,11 @@ function ScheduleItemModalInner({
   });
   const [parentId, setParentId] = useState<string>(() => {
     if (detailItem) return detailItem.parentId ?? "";
-    if (initialParent) return initialParent.id;
+    if (initialParent && !initialParent.isVirtualSocial) return initialParent.id;
     return "";
   });
   const [adoptingVirtualParent, setAdoptingVirtualParent] = useState<MarketingScheduleItem | null>(
     () => (initialParent?.isVirtualSocial ? initialParent : null),
-  );
-  const [dependsOnId, setDependsOnId] = useState<string>(() =>
-    detailItem ? (detailItem.dependsOnId ?? "") : "",
   );
   const [picName, setPicName] = useState<string>(() =>
     detailItem ? detailItem.picName : currentDisplayName,
@@ -516,58 +465,6 @@ function ScheduleItemModalInner({
     () => (detailItem ? computeNodeDepth(detailItem.id, itemById) : 0),
     [detailItem, itemById],
   );
-
-  const currentSubtreeHeight = useMemo(
-    () => (detailItem ? computeSubtreeHeight(detailItem.id, allItems) : 0),
-    [detailItem, allItems],
-  );
-
-  const parentCandidates = useMemo(
-    () =>
-      allItems
-        .filter((it) => {
-          if (forbiddenParentIds.has(it.id)) return false;
-          // Batas kedalaman hierarki basis data maksimal 4 tingkat (induk + item ini + tinggi sub-pohon <= 4).
-          const candidateLevel = computeNodeDepth(it.id, itemById) + 1;
-          return candidateLevel + 1 + currentSubtreeHeight <= MAX_HIERARCHY_LEVELS;
-        })
-        .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title, "id")),
-    [allItems, forbiddenParentIds, itemById, currentSubtreeHeight],
-  );
-
-  const forbiddenPredecessorIds = useMemo(() => {
-    if (!detailItem) return new Set<string>();
-    return collectDependentIds(detailItem.id, allItems);
-  }, [detailItem, allItems]);
-
-  const activeParentSelectionId = adoptingVirtualParent?.id ?? parentId;
-
-  const predecessorCandidates = useMemo(
-    () =>
-      allItems
-        .filter((it) => !forbiddenPredecessorIds.has(it.id) && it.id !== activeParentSelectionId)
-        .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title, "id")),
-    [allItems, forbiddenPredecessorIds, activeParentSelectionId],
-  );
-
-  const selectedParentItem = useMemo(
-    () => (parentId ? (itemById.get(parentId) ?? null) : null),
-    [parentId, itemById],
-  );
-  const effectiveVirtualParent =
-    adoptingVirtualParent ?? (selectedParentItem?.isVirtualSocial ? selectedParentItem : null);
-
-  const selectedDependsOnItem = useMemo(
-    () => (dependsOnId ? (itemById.get(dependsOnId) ?? null) : null),
-    [dependsOnId, itemById],
-  );
-  const effectiveVirtualDependsOn = selectedDependsOnItem?.isVirtualSocial
-    ? selectedDependsOnItem
-    : null;
-
-  const showVirtualAdoptionNote =
-    (Boolean(selectedParentItem?.isVirtualSocial) && !adoptingVirtualParent) ||
-    Boolean(effectiveVirtualDependsOn);
 
   const detailVhpTargets = useMemo(() => detailItem?.vhpTargets ?? [], [detailItem]);
   const suggestedDetailVhpTargets = useMemo(() => {
@@ -655,21 +552,6 @@ function ScheduleItemModalInner({
     }
   }
 
-  function handleParentChange(nextParentId: string) {
-    setParentId(nextParentId);
-    if (itemKind === "task" || itemKind === "milestone") {
-      const nextParent = nextParentId ? (itemById.get(nextParentId) ?? null) : null;
-      const nextRoot = resolveRootCampaignItem(nextParent);
-      const nextGroupKind = nextRoot
-        ? resolveCampaignGroupKind(nextRoot.itemKind)
-        : resolveCampaignGroupKind(itemKind);
-      const allowed = campaignCategoriesForKind(nextGroupKind);
-      if (!allowed.includes(campaignCategory)) {
-        setCampaignCategory(allowed[0]);
-      }
-    }
-  }
-
   async function handleAdoptVirtualDirect() {
     if (!detailItem || !detailItem.isVirtualSocial || !canEdit || busy) return;
     setAdoptingDirect(true);
@@ -724,20 +606,6 @@ function ScheduleItemModalInner({
       setErrorMsg("Tanggal selesai harus sama dengan atau setelah tanggal mulai.");
       return;
     }
-    const effectiveParentRef = adoptingVirtualParent ? adoptingVirtualParent.id : parentId;
-    if (effectiveParentRef && dependsOnId && effectiveParentRef === dependsOnId) {
-      setErrorMsg("Induk / Program Utama dan Ketergantungan (Setelah Item) tidak boleh memilih item yang sama.");
-      return;
-    }
-    if (
-      effectiveVirtualParent &&
-      effectiveVirtualDependsOn &&
-      buildAdoptParentPayload(effectiveVirtualParent).sourceRef ===
-        buildAdoptParentPayload(effectiveVirtualDependsOn).sourceRef
-    ) {
-      setErrorMsg("Induk / Program Utama dan Ketergantungan tidak boleh merujuk promo sosmed yang sama.");
-      return;
-    }
     const trimmedUrl = sourceUrl.trim();
     if (trimmedUrl && !isSafePublicHttpUrl(trimmedUrl)) {
       setErrorMsg(
@@ -751,8 +619,8 @@ function ScheduleItemModalInner({
       if (isDetail && detailItem && !detailItem.isVirtualSocial) {
         const patchBody: UpdateScheduleItemInput = {
           version: detailItem.version,
-          parentId: effectiveVirtualParent ? null : parentId || null,
-          dependsOnId: effectiveVirtualDependsOn ? null : dependsOnId || null,
+          parentId: undefined,
+          dependsOnId: undefined,
           outletKey,
           itemKind,
           campaignCategory,
@@ -766,10 +634,6 @@ function ScheduleItemModalInner({
           picName: picName.trim(),
           channel: channel.trim(),
           sourceUrl: trimmedUrl || null,
-          ...(effectiveVirtualParent ? { adoptParent: buildAdoptParentPayload(effectiveVirtualParent) } : {}),
-          ...(effectiveVirtualDependsOn
-            ? { adoptDependsOn: buildAdoptParentPayload(effectiveVirtualDependsOn) }
-            : {}),
         };
         const res = await fetch(`/api/marketing-schedule/${encodeURIComponent(detailItem.id)}`, {
           method: "PATCH",
@@ -794,8 +658,8 @@ function ScheduleItemModalInner({
         await onSaved(`Perubahan "${trimmedTitle}" berhasil disimpan.`);
       } else {
         const createBody: CreateScheduleItemInput = {
-          parentId: effectiveVirtualParent ? null : parentId || null,
-          dependsOnId: effectiveVirtualDependsOn ? null : dependsOnId || null,
+          parentId: adoptingVirtualParent ? null : parentId || null,
+          dependsOnId: null,
           outletKey,
           itemKind,
           campaignCategory,
@@ -810,10 +674,7 @@ function ScheduleItemModalInner({
           channel: channel.trim(),
           sourceUrl: trimmedUrl || null,
           sortOrder: 0,
-          ...(effectiveVirtualParent ? { adoptParent: buildAdoptParentPayload(effectiveVirtualParent) } : {}),
-          ...(effectiveVirtualDependsOn
-            ? { adoptDependsOn: buildAdoptParentPayload(effectiveVirtualDependsOn) }
-            : {}),
+          ...(adoptingVirtualParent ? { adoptParent: buildAdoptParentPayload(adoptingVirtualParent) } : {}),
         };
         const res = await fetch("/api/marketing-schedule", {
           method: "POST",
@@ -829,8 +690,8 @@ function ScheduleItemModalInner({
           return;
         }
         await onSaved(
-          effectiveVirtualParent
-            ? `Sub-tugas "${trimmedTitle}" ditambahkan di bawah "${effectiveVirtualParent.title}".`
+          adoptingVirtualParent
+            ? `Sub-tugas "${trimmedTitle}" ditambahkan di bawah "${adoptingVirtualParent.title}".`
             : `Jadwal "${trimmedTitle}" berhasil ditambahkan.`,
         );
       }
@@ -1048,18 +909,10 @@ function ScheduleItemModalInner({
                   </dd>
                 </div>
                 {detailItem.parentId && itemById.get(detailItem.parentId) && (
-                  <div>
+                  <div className="sm:col-span-2">
                     <dt className="text-xs font-bold uppercase tracking-wide text-navy-500">Program / Induk</dt>
                     <dd className="mt-0.5 text-sm font-semibold text-navy-900">
                       {itemById.get(detailItem.parentId)?.title}
-                    </dd>
-                  </div>
-                )}
-                {detailItem.dependsOnId && itemById.get(detailItem.dependsOnId) && (
-                  <div>
-                    <dt className="text-xs font-bold uppercase tracking-wide text-navy-500">Bergantung pada</dt>
-                    <dd className="mt-0.5 text-sm font-semibold text-navy-900">
-                      {itemById.get(detailItem.dependsOnId)?.title}
                     </dd>
                   </div>
                 )}
@@ -1460,61 +1313,6 @@ function ScheduleItemModalInner({
                     </p>
                   )}
                 </div>
-              </div>
-
-              {/* Induk (WBS) & Ketergantungan (Predecessor) */}
-              <div className="space-y-2">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {!adoptingVirtualParent && (
-                    <div>
-                      <label htmlFor="sched-parent" className="block text-xs font-bold uppercase tracking-wide text-navy-700">
-                        Induk / Program Utama
-                      </label>
-                      <select
-                        id="sched-parent"
-                        value={parentId}
-                        onChange={(e) => handleParentChange(e.target.value)}
-                        className="mt-1.5 h-11 w-full rounded-xl border border-cream-300 bg-white px-3 text-sm text-navy-900 focus:border-navy-800 focus:outline-none"
-                      >
-                        <option value="">Tanpa induk (item tingkat atas)</option>
-                        {parentCandidates.map((cand) => (
-                          <option key={cand.id} value={cand.id}>
-                            {`${cand.isVirtualSocial ? "[Sosmed] " : ""}[${SCHEDULE_OUTLET_MAP[cand.outletKey].shortLabel}] ${cand.title} (${formatDateID(cand.startDate)})`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  <div className={adoptingVirtualParent ? "sm:col-span-2" : undefined}>
-                    <label htmlFor="sched-depends" className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wide text-navy-700">
-                      <Link2 className="h-3.5 w-3.5" aria-hidden />
-                      <span>Ketergantungan (Setelah Item)</span>
-                    </label>
-                    <select
-                      id="sched-depends"
-                      value={dependsOnId}
-                      onChange={(e) => setDependsOnId(e.target.value)}
-                      className="mt-1.5 h-11 w-full rounded-xl border border-cream-300 bg-white px-3 text-sm text-navy-900 focus:border-navy-800 focus:outline-none"
-                    >
-                      <option value="">Tanpa ketergantungan</option>
-                      {predecessorCandidates.map((cand) => (
-                        <option key={cand.id} value={cand.id}>
-                          {`${cand.isVirtualSocial ? "[Sosmed] " : ""}[${SCHEDULE_OUTLET_MAP[cand.outletKey].shortLabel}] ${cand.title} (${formatDateID(cand.endDate)})`}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {showVirtualAdoptionNote && (
-                  <p
-                    role="status"
-                    className="rounded-xl border border-teal-200 bg-teal-50/75 px-3 py-2 text-xs leading-relaxed text-teal-900"
-                  >
-                    Promo bertanda [Sosmed] akan otomatis disimpan ke jadwal lokal saat formulir disimpan agar breakdown dan panah ketergantungan aktif.
-                  </p>
-                )}
               </div>
 
               {/* PIC & Tautan Sumber */}
