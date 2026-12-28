@@ -4,6 +4,8 @@
  * `/api/marketing-sosmed/browser-sync` dan `chrome.runtime.sendMessage`.
  */
 
+import { announceUnifiedRefreshEnded } from "@/lib/sync/client-poll";
+
 export type SocialExtensionPhase =
   | "profile"
   | "reels"
@@ -398,8 +400,10 @@ async function flushPendingBatches(extensionId: string) {
     if (anySaved && latestState?.status === "completed" && latestState.pendingCount === 0 && !completedNotified) {
       completedNotified = true;
       activeRunId = null;
+      announceUnifiedRefreshEnded();
       for (const cb of syncedCallbacks) cb();
     } else if (anySaved && !pollTimer) {
+      announceUnifiedRefreshEnded();
       for (const cb of syncedCallbacks) cb();
     }
   } catch (err) {
@@ -452,6 +456,7 @@ function managePolling() {
     if (latestState.status === "completed" && latestState.pendingCount === 0 && !completedNotified) {
       completedNotified = true;
       activeRunId = null;
+      announceUnifiedRefreshEnded();
       for (const cb of syncedCallbacks) cb();
     }
   }, 1500);

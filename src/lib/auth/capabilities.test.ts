@@ -17,6 +17,7 @@ import {
   canRequestWorkOrder,
   canPullDataSheets,
   canMutateAppData,
+  canTriggerUnifiedSync,
   canViewAllMaterialRequests,
   canViewAllWorkOrders,
   canViewDailyMonitor,
@@ -29,6 +30,7 @@ import {
   getUserCapabilities,
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
+  isStrictDataSheetsOnlyUser,
   isExecutivePnlUser,
   isPathAllowedForUser,
   isReadOnlyAllowedPostPath,
@@ -75,6 +77,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canAccessRestrictedMarketing: true,
         canViewForecast: true,
         dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
         canEditDataSheets: true,
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
         defaultHomePath: "/",
@@ -109,6 +112,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canAccessRestrictedMarketing: true,
         canViewForecast: false,
         dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
         canEditDataSheets: true,
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
         defaultHomePath: "/",
@@ -139,6 +143,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canAccessRestrictedMarketing: true,
         canViewForecast: false,
         dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
         canEditDataSheets: false,
         allowedDataSheetTabs: [],
         defaultHomePath: "/",
@@ -159,7 +164,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     }
   });
 
-  it("membuka akses edit Data Sheets (ikon pensil) khusus untuk awi, trian, hera, demon, dan farras", () => {
+  it("membuka akses edit Data Sheets (ikon pensil) khusus untuk awi, trian, hera, amy, demon, dan farras", () => {
     for (const editor of [
       "awi",
       "awi@sanghyang-analytics.local",
@@ -167,6 +172,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       "trian@sanghyang-analytics.local",
       "hera",
       "hera@sanghyang-analytics.local",
+      "amy",
+      "amy@sanghyang-analytics.local",
       "demon",
       "demon@gmail.com",
       "farras",
@@ -209,6 +216,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canAccessRestrictedMarketing: false,
         canViewForecast: false,
         dataSheetsOnly: true,
+        strictDataSheetsOnly: false,
         canEditDataSheets: false,
         allowedDataSheetTabs: ["hk", "laundry", "eng"],
         defaultHomePath: "/data-sheets",
@@ -287,6 +295,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canAccessRestrictedMarketing: true,
         canViewForecast: false,
         dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
         canEditDataSheets: false,
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
         defaultHomePath: "/",
@@ -372,6 +381,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
         canAccessRestrictedMarketing: false,
         canViewForecast: false,
         dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
         canEditDataSheets: false,
         allowedDataSheetTabs: [],
         defaultHomePath: "/",
@@ -763,16 +773,16 @@ describe("visibilitas WO sedivisi dan pemantauan penuh Pak Trian + GM (pemilik, 
     for (const viewer of ["trian", "Trian", "trian@sanghyang-analytics.local", "gm", "GM", "demon", "farras"]) {
       expect(canViewAllWorkOrders(viewer), viewer).toBe(true);
     }
-    for (const nonViewer of ["awi", "hera", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "farhan", "devita", "gita", "dian", "rahadika", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
+    for (const nonViewer of ["awi", "hera", "amy", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "farhan", "devita", "gita", "dian", "rahadika", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
       expect(canViewAllWorkOrders(nonViewer), String(nonViewer)).toBe(false);
     }
   });
 
-  it("canViewAllMaterialRequests terbuka untuk trian, awi, gm, hera, demon, dan farras, serta tertutup untuk kukuh, departemen lain, fadil, dan Direksi", () => {
+  it("canViewAllMaterialRequests terbuka untuk trian, awi, gm, hera, demon, dan farras, serta tertutup untuk amy, kukuh, departemen lain, fadil, dan Direksi", () => {
     for (const viewer of ["trian", "awi", "gm", "GM", "hera", "Hera", "demon", "farras"]) {
       expect(canViewAllMaterialRequests(viewer), viewer).toBe(true);
     }
-    for (const nonViewer of ["kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "gita", "dian", "vino", "farhan", "devita", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
+    for (const nonViewer of ["amy", "Amy", "amy@sanghyang-analytics.local", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "gita", "dian", "vino", "farhan", "devita", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
       expect(canViewAllMaterialRequests(nonViewer), String(nonViewer)).toBe(false);
     }
   });
@@ -808,6 +818,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       awi: "all_in",
       trian: "all_in",
       hera: "all_in",
+      amy: "all_in",
       fadil: "marketing",
       farhan: "engineering",
       devita: "engineering",
@@ -923,6 +934,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       canAccessRestrictedMarketing: false,
       canViewForecast: false,
       dataSheetsOnly: false,
+      strictDataSheetsOnly: false,
       canEditDataSheets: false,
       allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
       defaultHomePath: "/",
@@ -939,11 +951,11 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     }
   });
 
-  it("membuka /pengaturan (ubah password sendiri) bagi setiap akun yang masuk, termasuk GM, Direksi, Engineering, dan departemen", () => {
-    for (const id of ["farras", "demon", "awi", "trian", "fadil", "farhan", "devita", "gita", "fela", "gm", "owner", "direksi", "staf_baru"]) {
+  it("membuka /pengaturan (ubah password sendiri) bagi setiap akun yang masuk, termasuk GM, Direksi, amy, Engineering, dan departemen", () => {
+    for (const id of ["farras", "demon", "awi", "trian", "hera", "amy", "fadil", "farhan", "devita", "gita", "fela", "gm", "owner", "direksi", "staf_baru"]) {
       expect(isPathAllowedForUser(id, "/pengaturan"), id).toBe(true);
     }
-    for (const id of ["owner", "direksi", "gita", "farhan"]) {
+    for (const id of ["owner", "direksi", "amy", "gita", "farhan"]) {
       expect(isPathAllowedForUser(id, "/pengaturanx"), id).toBe(false);
     }
   });
@@ -952,7 +964,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     expect(canAccessSettings("farras")).toBe(true);
     expect(canAccessSettings("demon")).toBe(true);
     expect(canAccessSettings("staf_baru")).toBe(true);
-    for (const id of ["awi", "trian", "hera", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
+    for (const id of ["awi", "trian", "hera", "amy", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
       expect(canAccessSettings(id), id).toBe(false);
     }
   });
@@ -970,6 +982,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
         canAccessRestrictedMarketing: true,
         canViewForecast: false,
         dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
         canEditDataSheets: true,
         allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
         defaultHomePath: "/",
@@ -994,6 +1007,119 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     expect(canViewAllMaterialRequests("hera@gmail.com")).toBe(false);
   });
 
+  it("memberi akun amy hak all_in penuh di /data-sheets (identik dengan awi) dan ubah sandi di /pengaturan, namun menutup total rute lain", () => {
+    for (const id of ["amy", "  Amy ", "amy@sanghyang-analytics.local", "AMY@SANGHYANG-ANALYTICS.LOCAL"]) {
+      const caps = getUserCapabilities(id);
+      expect(caps, id).toEqual({
+        username: "amy",
+        isReadOnly: false,
+        isExecutivePnlDashboard: false,
+        dashboardOnly: false,
+        canMutate: true,
+        canAccessSettings: false,
+        canAccessRestrictedMarketing: false,
+        canViewForecast: false,
+        dataSheetsOnly: false,
+        strictDataSheetsOnly: true,
+        canEditDataSheets: true,
+        allowedDataSheetTabs: ALL_DATA_SHEET_TABS,
+        defaultHomePath: "/data-sheets",
+        accessTier: "all_in",
+        canViewDashboard: false,
+        canViewDailyMonitor: false,
+        canAccessDailyInventory: true,
+        canRequestWo: false,
+        canViewMarketingSchedule: false,
+        canEditMarketingSchedule: false,
+      });
+      expect(isStrictDataSheetsOnlyUser(id), id).toBe(true);
+      expect(isDataSheetsOnlyUser(id), id).toBe(false);
+      expect(isDashboardOnlyUser(id), id).toBe(false);
+      expect(isReadOnlyUser(id), id).toBe(false);
+      expect(canEditDataSheets(id), id).toBe(true);
+      expect(canAccessDml(id), id).toBe(true);
+      expect(canPullDataSheets(id, {}), id).toBe(true);
+      expect(canTriggerUnifiedSync(id, {}), id).toBe(false);
+      expect(defaultHomePathForUser(id), id).toBe("/data-sheets");
+      expect(canAccessSettings(id), id).toBe(false);
+      expect(canViewDashboard(id), id).toBe(false);
+      expect(canViewDailyMonitor(id), id).toBe(false);
+      expect(canAccessRestrictedMarketing(id), id).toBe(false);
+      expect(canViewForecast(id), id).toBe(false);
+      expect(canExportMarkedVhpReport(id), id).toBe(false);
+      expect(canRequestWorkOrder(id), id).toBe(false);
+      expect(canViewAllWorkOrders(id), id).toBe(false);
+      expect(canViewAllMaterialRequests(id), id).toBe(false);
+      expect(canManageDeptMaterialRequest(id), id).toBe(false);
+      expect(canViewRequesterWorkOrder(id, "amy"), id).toBe(false);
+      expect(canViewMarketingSchedule(id), id).toBe(false);
+      expect(canEditMarketingSchedule(id), id).toBe(false);
+
+      // Rute yang diizinkan untuk amy: hanya /data-sheets (+ endpoint sync VHP-nya), /pengaturan, /login, dan /api/health
+      for (const allowedPath of [
+        "/data-sheets",
+        "/data-sheets/hk",
+        "/api/data-sheets/vhp-sync",
+        "/pengaturan",
+        "/pengaturan/sub",
+        "/login",
+        "/api/health",
+        "/api/health/ready",
+      ]) {
+        expect(isPathAllowedForUser(id, allowedPath), `${id} ALLOW ${allowedPath}`).toBe(true);
+      }
+
+      // Seluruh rute lainnya WAJIB ditolak ketat (termasuk /api/sync/all agar tidak menyentuh jadwal marketing/pasar)
+      for (const blockedPath of [
+        "/",
+        "/pantauan-harian",
+        "/jadwal-marketing",
+        "/api/sync/all",
+        "/api/marketing-schedule",
+        "/api/marketing-schedule/sync-social",
+        "/api/marketing-schedule/vhp-catalog",
+        "/engineering",
+        "/engineering/baru",
+        "/engineering/saya",
+        "/engineering/mr",
+        "/engineering/mr/baru",
+        "/engineering/11111111-1111-4111-8111-111111111111",
+        "/cetak/engineering/mr/abc",
+        "/api/engineering/photo/11111111-1111-4111-8111-111111111111/before",
+        "/laporan-resort",
+        "/laporan-resort/lihat",
+        "/marketing",
+        "/marketing/laporan",
+        "/marketing/sanghyang",
+        "/knowledge-graph",
+        "/riwayat",
+        "/api/market-intelligence/summary",
+        "/api/market-intelligence/export-pdf",
+        "/api/export-meeting",
+        "/api/dashboard/export-vhp-pdf",
+        "/api/ingest/vhp-cloud",
+        "/api/knowledge-graph",
+        "/data-sheetsx",
+        "/pengaturanx",
+      ]) {
+        expect(isPathAllowedForUser(id, blockedPath), `${id} BLOCK ${blockedPath}`).toBe(false);
+      }
+    }
+
+    // Domain eksternal tidak boleh mewarisi hak all_in atau strictDataSheetsOnly milik amy
+    expect(isStrictDataSheetsOnlyUser("amy@gmail.com")).toBe(false);
+    expect(canEditDataSheets("amy@gmail.com")).toBe(false);
+    expect(canTriggerUnifiedSync("amy@gmail.com", {})).toBe(false);
+
+    // Override env STRICT_DATA_SHEETS_ONLY_USERNAMES tetap dihormati
+    const strictEnv = { STRICT_DATA_SHEETS_ONLY_USERNAMES: "amy,staf_khusus" };
+    expect(isStrictDataSheetsOnlyUser("staf_khusus", strictEnv)).toBe(true);
+    expect(isPathAllowedForUser("staf_khusus", "/data-sheets", strictEnv)).toBe(true);
+    expect(isPathAllowedForUser("staf_khusus", "/pengaturan", strictEnv)).toBe(true);
+    expect(isPathAllowedForUser("staf_khusus", "/", strictEnv)).toBe(false);
+    expect(isPathAllowedForUser("staf_khusus", "/jadwal-marketing", strictEnv)).toBe(false);
+  });
+
   it("tidak lagi mencantumkan akun kukuh pada STAFF_ACCESS maupun hak khusus Auditor (permintaan direksi)", () => {
     expect(STAFF_ACCESS.has("kukuh")).toBe(false);
     for (const id of ["kukuh", "  Kukuh ", "kukuh@sanghyang-analytics.local", "KUKUH@SANGHYANG-ANALYTICS.LOCAL"]) {
@@ -1015,8 +1141,8 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
 });
 
 describe("canPullDataSheets (tombol Tarik Data Sekarang untuk semua akun Daily Inventory)", () => {
-  it("terbuka bagi developer, all in, Engineering, departemen, dan akun tak tercantum", () => {
-    for (const username of ["demon", "farras", "awi", "trian", "farhan", "devita", "gita", "ajo", "ridwan", "fela", "staf_baru"]) {
+  it("terbuka bagi developer, all in (termasuk amy), Engineering, departemen, dan akun tak tercantum", () => {
+    for (const username of ["demon", "farras", "awi", "trian", "hera", "amy", "farhan", "devita", "gita", "ajo", "ridwan", "fela", "staf_baru"]) {
       expect(canPullDataSheets(username, {}), username).toBe(true);
     }
   });
@@ -1044,8 +1170,8 @@ describe("canManageDeptMaterialRequest (tombol lanjutan Sudah di-ACC & Barang da
     }
   });
 
-  it("tertutup bagi akun baca-saja, Direksi, akun dihapus (kukuh), Marketing, Engineering, staf departemen, dan sesi kosong", () => {
-    for (const username of ["gm", "owner", "direksi", "kukuh", "fadil", "farhan", "devita", "meli", "gita", "yudi", "fo", "staf_baru", "", null]) {
+  it("tertutup bagi akun baca-saja, Direksi, amy (khusus Daily Inventory), akun dihapus (kukuh), Marketing, Engineering, staf departemen, dan sesi kosong", () => {
+    for (const username of ["gm", "owner", "direksi", "amy", "kukuh", "fadil", "farhan", "devita", "meli", "gita", "yudi", "fo", "staf_baru", "", null]) {
       expect(canManageDeptMaterialRequest(username), String(username)).toBe(false);
     }
   });
@@ -1118,8 +1244,15 @@ describe("akses Jadwal Marketing Gantt Chart (canViewMarketingSchedule & canEdit
     expect(isReadOnlyAllowedPostPath(`${MARKETING_SCHEDULE_API_PREFIX}/sync-social`)).toBe(false);
   });
 
-  it("menutup total Jadwal Marketing (halaman dan API) bagi Direksi (owner/direksi) serta sesi kosong (fail-closed)", () => {
-    for (const id of ["owner", "owner@sanghyang-analytics.local", "direksi", "direksi@sanghyang-analytics.local"]) {
+  it("menutup total Jadwal Marketing (halaman dan API) bagi Direksi (owner/direksi), amy (khusus Daily Inventory), serta sesi kosong (fail-closed)", () => {
+    for (const id of [
+      "owner",
+      "owner@sanghyang-analytics.local",
+      "direksi",
+      "direksi@sanghyang-analytics.local",
+      "amy",
+      "amy@sanghyang-analytics.local",
+    ]) {
       expect(canViewMarketingSchedule(id), id).toBe(false);
       expect(canEditMarketingSchedule(id), id).toBe(false);
       expect(isPathAllowedForUser(id, MARKETING_SCHEDULE_PATH), `${id} page`).toBe(false);

@@ -40,6 +40,37 @@ export function invalidateMarketingSosmedCaches(propertyId?: string): void {
 }
 
 /**
+ * Menginvalidasi seluruh tag cache dan rute Server Component setelah penarikan data terpadu
+ * (VHP Cloud 12 stream, Google Sheet DML, Jadwal Marketing, Market Intelligence, & Knowledge Graph).
+ */
+export function invalidateUnifiedSyncCaches(propertyId?: string): void {
+  invalidateTags(INVALIDATION_GROUPS.forUnifiedSyncMutation(propertyId));
+  clearKnowledgeGraphGroundingMemo();
+  clearOutletPromoMetaMemo();
+  const paths = [
+    "/",
+    "/data-sheets",
+    "/jadwal-marketing",
+    "/marketing",
+    "/knowledge-graph",
+    "/laporan-resort",
+    "/pantauan-harian",
+    "/riwayat",
+    "/pengaturan",
+  ] as const;
+  for (const p of paths) {
+    try {
+      revalidatePath(p);
+    } catch (error) {
+      if (isOutsideNextCacheScopeError(error)) {
+        return;
+      }
+      throw error;
+    }
+  }
+}
+
+/**
  * Menginvalidasi tag cache prediksi revenue dan rute Dasbor `/` setelah pelatihan model baru selesai.
  */
 export function invalidateForecastCaches(propertyId: string): void {

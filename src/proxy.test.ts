@@ -546,4 +546,58 @@ describe("proxy auth guard", () => {
     expect(adoptCrossOrigin.status).toBe(403);
     expect(await adoptCrossOrigin.json()).toEqual({ ok: false, error: "Origin permintaan ditolak." });
   });
+
+  it("membatasi akun amy (all_in khusus /data-sheets dan /pengaturan) di proxy: hanya izinkan /data-sheets, /pengaturan, dan endpoint sync-nya", async () => {
+    claimsState.claims = { sub: "u-amy", email: "amy@sanghyang-analytics.local" };
+
+    for (const allowed of [
+      "/data-sheets",
+      "/data-sheets?tab=dml",
+      "/pengaturan",
+      "/api/data-sheets/vhp-sync",
+    ]) {
+      const res = await proxy(new NextRequest(`http://localhost:3001${allowed}`));
+      expect(res.status, `ALLOW ${allowed}`).toBe(200);
+    }
+
+    for (const blockedPage of [
+      "/",
+      "/pantauan-harian",
+      "/jadwal-marketing",
+      "/engineering",
+      "/engineering/baru",
+      "/engineering/saya",
+      "/engineering/mr",
+      "/engineering/mr/baru",
+      "/laporan-resort",
+      "/marketing",
+      "/knowledge-graph",
+      "/riwayat",
+    ]) {
+      const res = await proxy(new NextRequest(`http://localhost:3001${blockedPage}`));
+      expect(res.status, `REDIRECT ${blockedPage}`).toBe(307);
+      expect(res.headers.get("location"), `REDIRECT ${blockedPage}`).toBe("http://localhost:3001/data-sheets");
+    }
+
+    for (const blockedApi of [
+      "/api/sync/all",
+      "/api/marketing-schedule",
+      "/api/market-intelligence/summary",
+      "/api/export-meeting",
+      "/api/dashboard/export-vhp-pdf",
+      "/api/engineering/photo/11111111-1111-4111-8111-111111111111/before",
+    ]) {
+      const res = await proxy(new NextRequest(`http://localhost:3001${blockedApi}`));
+      expect(res.status, `API 403 ${blockedApi}`).toBe(403);
+    }
+
+    // Mutasi POST ke /api/sync/all juga wajib ditolak 403 untuk amy agar tidak memutasi Jadwal Marketing / scrape pasar
+    const syncPost = await proxy(
+      new NextRequest("http://localhost:3001/api/sync/all", {
+        method: "POST",
+        headers: { origin: "http://localhost:3001" },
+      }),
+    );
+    expect(syncPost.status).toBe(403);
+  });
 });

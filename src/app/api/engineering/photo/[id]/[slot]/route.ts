@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isDashboardOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isStrictDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { downloadBappPhotoFromGoogleDrive, parseGdrivePhotoPath } from "@/lib/engineering/gdrive";
@@ -31,7 +31,7 @@ export async function GET(
   if (!me?.propertyId) {
     return NextResponse.json({ ok: false, error: "Sesi login telah berakhir. Silakan login ulang." }, { status: 401 });
   }
-  if (isDashboardOnlyUser(me.username)) {
+  if (isDashboardOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username)) {
     return NextResponse.json({ ok: false, error: "Anda tidak memiliki izin untuk mengakses foto ini." }, { status: 403 });
   }
   const access = await getEngAccess(me);

@@ -491,13 +491,31 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     const devitaButtons = findElements(devitaTabTree, (el) => el.type === "button").map((b) => b.props.children);
     expect(devitaButtons).toEqual(["Housekeeping (HK)", "Engineering"]);
 
-    for (const editor of ["awi", "trian", "demon", "farras"]) {
-      authRuntime.user = { id: `u-${editor}`, role: editor === "trian" || editor === "awi" ? "staff" : "admin", propertyId: "prop-1", username: editor };
+    for (const editor of ["awi", "trian", "hera", "amy", "demon", "farras"]) {
+      authRuntime.user = {
+        id: `u-${editor}`,
+        role: editor === "demon" || editor === "farras" ? "admin" : "staff",
+        propertyId: "prop-1",
+        username: editor,
+      };
       const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
       const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
       expect(tabs.props.canEdit, editor).toBe(true);
+      expect(tabs.props.allowHk, editor).toBe(true);
       expect(tabs.props.allowDml, editor).toBe(true);
-      expect(findElements(tree, (el) => el.type === SyncButton), editor).toHaveLength(1);
+      expect(tabs.props.allowMasterCatalog, editor).toBe(true);
+      expect(tabs.props.allowCheckCogs, editor).toBe(true);
+      expect(tabs.props.allowOutCogs, editor).toBe(true);
+      expect(tabs.props.allowManualMenuCogs, editor).toBe(true);
+      const syncButtons = findElements(tree, (el) => el.type === SyncButton);
+      expect(syncButtons, editor).toHaveLength(1);
+      expect(syncButtons[0].props.enableCompanionSync, editor).toBe(editor !== "amy");
+      if (editor === "amy") {
+        expect(tabs.props.canRequestWo, editor).toBe(false);
+        expect(tabs.props.canViewWoHistory, editor).toBe(false);
+        expect(tabs.props.canViewDailyMonitor, editor).toBe(false);
+        expect((tabs.props.stores as unknown[]).length, editor).toBe(18);
+      }
     }
 
     for (const nonEditor of ["staf_baru"]) {

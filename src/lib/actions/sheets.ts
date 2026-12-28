@@ -184,6 +184,10 @@ export async function syncSheetsNow(): Promise<SyncSheetsNowResult> {
   clearKnowledgeGraphGroundingMemo();
   revalidatePath("/data-sheets");
   revalidatePath("/");
+  revalidatePath("/jadwal-marketing");
+  revalidatePath("/pantauan-harian");
+  revalidatePath("/laporan-resort");
+  revalidatePath("/riwayat");
   revalidatePath("/pengaturan");
   revalidatePath("/marketing");
   revalidatePath("/knowledge-graph");

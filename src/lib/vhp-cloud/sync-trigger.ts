@@ -159,7 +159,15 @@ async function defaultRunLocalWorker(args: string[], env: Env): Promise<{ ok: bo
   const combinedPyPath = existingPyPath ? `${vhpLinuxDir}:${existingPyPath}` : vhpLinuxDir;
   const { stdout } = await execFileAsync(pyBin, [script, ...args], {
     cwd: process.cwd(),
-    env: { ...process.env, ...env, PYTHONPATH: combinedPyPath },
+    env: {
+      ...process.env,
+      ...env,
+      // Pertahanan berlapis: worker tarikan dari aplikasi web wajib 100% baca-saja terhadap VHP Cloud.
+      VHP_DATA_MODE: "cloud_readonly_pure",
+      VHP_CLOUD_READONLY: "true",
+      VHP_CLOUD_RECIPE_WRITE_ENABLED: "false",
+      PYTHONPATH: combinedPyPath,
+    },
     timeout: LOCAL_WORKER_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
   });

@@ -1801,3 +1801,37 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   - Data `2026-12-27` sudah masuk penuh ke produksi lewat run `#165` (`28 Des 2026 12:38–13:01 WIB`).
   - Bila staf menjalankan Night Audit di atas pukul `04:37 WIB` (melewati jendela tunggu 90 menit dari `03:07 WIB`), tombol manual **"Tarik Data Sekarang"** di `https://analytics.sanghyang.com/data-sheets` tetap dapat dipakai kapan saja untuk menarik seluruh 12 stream penuh.
 
+---
+
+## Tambahan 28 Des 2026: Akun `amy` (Role Setara `awi` Khusus `/data-sheets` & `/pengaturan`, Migrasi `0140`)
+
+> [!IMPORTANT]
+> **Status 28 Des 2026: Migrasi `0140_add_amy_data_sheets_all_in_access` (`20261228000100`) dan akun `amy@sanghyang-analytics.local` (`role = staff` + arsip sandi `user_password_escrow`) sudah diterapkan dan diverifikasi pada Supabase produksi (`fckrcmjcnfzqmyhdstwm`) atas instruksi pemilik.**
+
+- **Tujuan:** Menambahkan akun baru `amy` (`amy@sanghyang-analytics.local`, role profil `staff`, kata sandi awal `123456`) yang memiliki hak `all_in` penuh di `/data-sheets` (identik dengan `awi`: seluruh 20 gudang + DML, edit/hapus, opname, Master Barang, OUT Kasir & COGS, CHECK COGS, dan tombol `Tarik Data Sekarang`) serta `/pengaturan` (ubah sandi sendiri), tetapi dibatasi ketat agar tidak melihat maupun mengakses Dashboard (`/`), P&L, Pantauan Harian, Jadwal Marketing, Engineering/WO/MR, Laporan Resort, Marketing, Knowledge Graph, Riwayat, maupun Pengaturan admin.
+- **Sifat migrasi `0140_add_amy_data_sheets_all_in_access.sql`:** Aman tanpa waktu henti (`set local lock_timeout = '5s'`, seluruh helper boolean anti-NULL dan mengunci `set search_path = ''`, 0 temuan `fullstack_gate_bridge.py audit-sql --strict`, idempoten).
+- **Urutan rollout produksi (hanya atas persetujuan pemilik):**
+  1. Terapkan `supabase/migrations/0140_add_amy_data_sheets_all_in_access.sql` ke Supabase produksi (`fckrcmjcnfzqmyhdstwm`) melalui `apply_migration` dengan nama `0140_add_amy_data_sheets_all_in_access` **sebelum** atau bersamaan dengan deploy `origin/main`.
+  2. Buat akun `amy@sanghyang-analytics.local` dengan kata sandi awal `123456` di Supabase Auth produksi melalui tombol **Tambah user** di `/pengaturan` (akun `farras`/`demon`, otomatis menulis `user_password_escrow`) atau melalui `node scripts/ops/create-staff-accounts.mjs` (lakukan `--dry-run` lebih dulu untuk memastikan hanya `amy` yang dibuat; trigger `handle_new_auth_user` otomatis membuat `public.profiles` dengan `role = 'staff'` dan properti Sanghyang).
+  3. Verifikasi baca-saja pasca-migrasi di produksi:
+     ```sql
+     SELECT
+       public._is_strict_data_sheets_only_user('amy') AS strict_amy,
+       public._is_data_sheets_only_user('amy') AS simple_amy,
+       public._can_edit_data_sheets('amy') AS edit_ds_amy,
+       public._can_access_settings('amy') AS settings_amy,
+       public._can_mutate_operational_data('amy') AS mut_op_amy,
+       public._can_access_marketing_schedule('amy') AS mkt_sched_amy,
+       public._can_access_data_sheet_store('amy', 'dml') AS dml_amy;
+     -- Harapan: true, false, true, false, false, false, true
+     ```
+  4. Push perubahan kode ke `origin/main` (auto-deploy Vercel), lalu uji login sebagai `amy` / `123456`:
+     - Masuk otomatis ke `/data-sheets`, menu kiri hanya menampilkan **Daily Inventory** dan **Pengaturan**.
+     - Seluruh tab gudang, DML, Master Barang, OUT Kasir & COGS, CHECK COGS, ikon edit, dan tombol `Tarik Data Sekarang` aktif seperti `awi`, tanpa tombol Buat WO/MR maupun Pantauan GM.
+     - Membuka `/pengaturan` hanya menampilkan formulir ubah kata sandi sendiri.
+     - Membuka `/`, `/jadwal-marketing`, `/marketing`, `/pantauan-harian`, `/engineering/baru`, `/laporan-resort`, `/riwayat`, atau `/knowledge-graph` langsung dialihkan kembali ke `/data-sheets`.
+- **Rencana rollback (hanya atas keputusan pemilik):**
+  1. Nonaktifkan/hapus akun `amy@sanghyang-analytics.local` dari Supabase Auth + `public.user_password_escrow` bila diminta.
+  2. Kembalikan helper SQL & RPC ke definisi `0094`/`0098`/`0121`/`0136`/`0137`/`0138` (`_can_edit_data_sheets`, `_can_access_settings`, `_can_mutate_operational_data`, `_eng_access`, `eng_set_user_access`, `_can_read_requester_wo`, `_can_read_all_mr`, `_can_manage_dept_mr`, `_can_access_marketing_schedule`, `replace_wa_bookings`, `upsert_tiktok_ads_report`, policy `eng_user_access_read`, serta policy `_read` pada tabel Marketing, Konfigurasi/Target, P&L, dan `weekly_*`), lalu `DROP FUNCTION IF EXISTS public._is_strict_data_sheets_only_user(text);` dan hapus entri `0140_add_amy_data_sheets_all_in_access` dari `supabase_migrations.schema_migrations` diikuti `NOTIFY pgrst, 'reload schema';`.
+
+

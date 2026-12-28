@@ -15,7 +15,21 @@ vi.mock("react", async () => {
       if (!(idx in stateRuntime.slots)) {
         stateRuntime.slots[idx] = typeof initial === "function" ? (initial as () => T)() : initial;
       }
-      return [stateRuntime.slots[idx] as T, vi.fn()] as const;
+      const setter = (next: T | ((prev: T) => T)) => {
+        const cur = stateRuntime.slots[idx] as T;
+        stateRuntime.slots[idx] = typeof next === "function" ? (next as (prev: T) => T)(cur) : next;
+      };
+      return [stateRuntime.slots[idx] as T, setter] as const;
+    },
+    useRef: <T,>(initial: T) => {
+      const idx = stateRuntime.cursor++;
+      if (!(idx in stateRuntime.slots)) {
+        stateRuntime.slots[idx] = { current: initial };
+      }
+      return stateRuntime.slots[idx] as { current: T };
+    },
+    useEffect: (fn: () => void | (() => void)) => {
+      tiktokMocks.effects.push(fn);
     },
     useTransition: () => [false, (fn: () => void) => fn()] as const,
   };
@@ -25,9 +39,15 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
+const tiktokMocks = vi.hoisted(() => ({
+  uploadTikTokAdsReport: vi.fn(async (): Promise<{ ok?: string; error?: string }> => ({ ok: "ok" })),
+  syncTikTokAdsFromApi: vi.fn(async (): Promise<{ ok?: string; error?: string }> => ({ ok: "ok" })),
+  effects: [] as Array<() => void | (() => void)>,
+}));
+
 vi.mock("@/lib/actions/tiktok-ads", () => ({
-  uploadTikTokAdsReport: vi.fn(async () => ({ ok: "ok" })),
-  syncTikTokAdsFromApi: vi.fn(async () => ({ ok: "ok" })),
+  uploadTikTokAdsReport: tiktokMocks.uploadTikTokAdsReport,
+  syncTikTokAdsFromApi: tiktokMocks.syncTikTokAdsFromApi,
 }));
 
 import { SkeuoCard } from "@/components/skeuo/ui";
@@ -67,6 +87,9 @@ describe("TikTokAdsView", () => {
   beforeEach(() => {
     stateRuntime.slots = [];
     stateRuntime.cursor = 0;
+    tiktokMocks.effects = [];
+    tiktokMocks.syncTikTokAdsFromApi.mockReset();
+    tiktokMocks.syncTikTokAdsFromApi.mockResolvedValue({ ok: "ok" });
   });
 
   it("menampilkan status saldo, daftar kampanye, rincian harian, tanpa nested SkeuoCard, dan melipat form unggah saat ada data", () => {
@@ -184,5 +207,59 @@ describe("TikTokAdsView", () => {
     expect(rendered).not.toContain("November");
     expect(rendered).not.toContain("Developer App");
     expect(rendered).not.toContain("—");
+  });
+
+  it("melaporkan galat TikTok secara jujur (tidak memalsukan sukses) ketika API TikTok gagal namun /api/sync/all berhasil, dan membersihkan polling saat unmount", async () => {
+    tiktokMocks.syncTikTokAdsFromApi.mockResolvedValueOnce({ error: "Token TikTok kedaluwarsa" });
+    const origWindow = globalThis.window;
+    const origFetch = globalThis.fetch;
+    Object.defineProperty(globalThis, "window", { value: {}, configurable: true, writable: true });
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          hasErrors: false,
+          summaryText: "VHP Cloud (12 stream) sedang ditarik di latar.",
+          vhpSync: { state: "queued", beforeRunId: 500, beforeLastSyncedAt: "2026-12-28T01:00:00Z" },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    ) as unknown as typeof fetch;
+
+    try {
+      const renderOnce = () => {
+        stateRuntime.cursor = 0;
+        tiktokMocks.effects = [];
+        return TikTokAdsView({
+          data: {
+            schemaReady: true,
+            apiConfigured: true,
+            account: null,
+            summary: summarizeTikTokPeriod([], [], "2026-12-01", "2026-12-31"),
+            latestObservedAt: null,
+            latestDataDay: null,
+          },
+        });
+      };
+
+      const tree1 = renderOnce();
+      const cleanups = tiktokMocks.effects.map((eff) => eff()).filter((c): c is () => void => typeof c === "function");
+      const syncBtn = collectElements(tree1, (el) => el.type === "button" && textOf(el).includes("Tarik langsung dari TikTok"))[0];
+      expect(syncBtn).toBeDefined();
+      (syncBtn.props.onClick as () => void)();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const tree2 = renderOnce();
+      const alertText = textOf(tree2);
+      expect(alertText).toContain("Token TikTok kedaluwarsa");
+      expect(collectElements(tree2, (el) => el.type === "p" && el.props.role === "alert")).toHaveLength(1);
+      expect(collectElements(tree2, (el) => el.type === "p" && el.props.role === "status")).toHaveLength(0);
+
+      // Cleanup unmount wajib berjalan bersih tanpa galat dan menghentikan timer polling latar
+      for (const cleanup of cleanups) cleanup();
+    } finally {
+      Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true, writable: true });
+      globalThis.fetch = origFetch;
+    }
   });
 });

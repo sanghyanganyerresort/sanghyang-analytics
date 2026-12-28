@@ -36,7 +36,7 @@ export const REFRESH_STEPS = [
   { key: "penandaan", label: "Penandaan outlet di ulasan resort" },
 ] as const;
 
-/** Langkah dinamis tambahan untuk pembaruan spesifikasi kamar, daftar menu kompetitor, & klasifikasi holistik. */
+/** Langkah dinamis tambahan di dalam runFullRefresh (spesifikasi kamar, daftar menu kompetitor, klasifikasi holistik, & analisis graf). */
 export const DYNAMIC_REFRESH_STEPS = [
   { key: "tipe_kamar", label: "Spesifikasi tipe kamar & luas (situs resmi & OTA)" },
   { key: "menu_pesaing", label: "Daftar menu & harga kompetitor (F&B, Bar, Spa)" },
@@ -44,9 +44,23 @@ export const DYNAMIC_REFRESH_STEPS = [
   { key: "analisis_graf", label: "Analisis kesimpulan dari Knowledge Graph (6 outlet)" },
 ] as const;
 
+/**
+ * Langkah sinkronisasi operasional terpadu (VHP Cloud, DML, Jadwal Marketing, TikTok Ads) yang dilaporkan
+ * secara dinamis lewat SSE lokal oleh `/api/admin/scraping` (`local-all`), terpisah dari `ALL_REFRESH_STEPS`
+ * agar `runFullRefresh` & heartbeat malam tidak menyimpan 4 langkah `menunggu` palsu.
+ */
+export const OPERATIONAL_REFRESH_STEPS = [
+  { key: "vhp_cloud", label: "Data operasional & katalog VHP Cloud (12 stream baca-saja)" },
+  { key: "google_sheets", label: "Google Sheet DML pembelian outlet" },
+  { key: "jadwal_marketing", label: "Sinkronisasi promo media sosial ke Jadwal Marketing" },
+  { key: "tiktok_ads", label: "Laporan iklan TikTok Ads API" },
+] as const;
+
 export const ALL_REFRESH_STEPS = [...REFRESH_STEPS, ...DYNAMIC_REFRESH_STEPS] as const;
 
-export type RefreshStepKey = (typeof ALL_REFRESH_STEPS)[number]["key"];
+export type RefreshStepKey =
+  | (typeof ALL_REFRESH_STEPS)[number]["key"]
+  | (typeof OPERATIONAL_REFRESH_STEPS)[number]["key"];
 
 interface Store {
   state: RefreshState | null;
@@ -92,7 +106,9 @@ export function updateStep(key: RefreshStepKey, status: RefreshStepStatus, detai
   if (!s.state) return;
   let step = s.state.steps.find((x) => x.key === key);
   if (!step) {
-    const dynamicMeta = DYNAMIC_REFRESH_STEPS.find((x) => x.key === key);
+    const dynamicMeta =
+      DYNAMIC_REFRESH_STEPS.find((x) => x.key === key) ??
+      OPERATIONAL_REFRESH_STEPS.find((x) => x.key === key);
     if (!dynamicMeta) return;
     step = { ...dynamicMeta, status: "menunggu", detail: null, startedAt: null, finishedAt: null };
     s.state.steps.push(step);
@@ -149,3 +165,20 @@ export const storeReporter: RefreshReporter = {
 };
 
 export const silentReporter: RefreshReporter = { step: () => undefined };
+
+/**
+ * Menyaring langkah progres SSE/status sesuai hak akses RBAC akun pembaca agar langkah internal
+ * seperti `google_sheets` (DML) atau `tiktok_ads` tidak bocor ke akun tanpa izin.
+ */
+export function filterRefreshStateForUser(
+  state: RefreshState | null,
+  access: { canAccessDml: boolean; canAccessRestrictedMarketing: boolean },
+): RefreshState | null {
+  if (!state) return null;
+  const steps = state.steps.filter((step) => {
+    if (step.key === "google_sheets" && !access.canAccessDml) return false;
+    if (step.key === "tiktok_ads" && !access.canAccessRestrictedMarketing) return false;
+    return true;
+  });
+  return { ...state, steps };
+}

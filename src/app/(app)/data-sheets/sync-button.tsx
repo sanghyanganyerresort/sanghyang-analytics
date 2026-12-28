@@ -5,7 +5,24 @@ import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import { dataPullQueueStatus, syncSheetsNow, type DataPullVhpSyncSnapshot } from "@/lib/actions/sheets";
 import type { SourceSyncResult } from "@/lib/sheets/sync";
+import {
+  announceUnifiedRefreshEnded,
+  evaluateVhpSyncPollStatus,
+  MAX_POLL_TICKS,
+  subscribeUnifiedRefreshEnded,
+  VHP_POLL_INTERVAL_MS,
+  type VhpSyncPollEvaluation,
+} from "@/lib/sync/client-poll";
 import { cn } from "@/lib/utils";
+
+export { evaluateVhpSyncPollStatus, MAX_POLL_TICKS, VHP_POLL_INTERVAL_MS, type VhpSyncPollEvaluation };
+
+type SyncPopoverRow = {
+  source: string;
+  label: string;
+  status: SourceSyncResult["status"];
+  message: string;
+};
 
 const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
   changed: "diperbarui",
@@ -15,13 +32,16 @@ const STATUS_TEXT: Record<SourceSyncResult["status"], string> = {
 };
 
 const QUEUE_POLL_INTERVAL_MS = 4000;
-/** Jeda polling status workflow VHP Cloud di latar (10 dtk agar ramah kuota GitHub Actions API & Vercel). */
-export const VHP_POLL_INTERVAL_MS = 10_000;
-/** 210 * 10 dtk = 35 menit: cukup menampung tarikan penuh 12 stream + rekonsiliasi bulan lalu di GitHub Actions (18–24 mnt) beserta antrean. */
-export const MAX_POLL_TICKS = 210;
 /** Kunci tarikan dianggap macet sesudah 240 detik (0122), jadi menunggu sedikit lebih lama dari itu sudah cukup. */
 const MAX_QUEUE_TICKS = 75;
 const MAX_QUEUE_RETRIES = 3;
+
+function mapUnifiedStatusToPopoverStatus(status: string): SourceSyncResult["status"] {
+  if (status === "error") return "error";
+  if (status === "not_configured") return "not_configured";
+  if (status === "completed" || status === "queued" || status === "in_progress") return "changed";
+  return "unchanged";
+}
 
 /**
  * Langkah berikut bagi akun yang mengantre: tunggu selama tarikan lain berjalan; bila kunci sudah lepas dan antrean
@@ -102,64 +122,13 @@ export function resolveServedVhpFollowUp(
   return { action: "refresh_now" };
 }
 
-export interface VhpSyncPollEvaluation {
-  done: boolean;
-  ok: boolean;
-  conclusion: string | null;
-}
-
-/**
- * Menentukan apakah polling sinkronisasi VHP Cloud sudah benar-benar selesai:
- * - Menolak run lama yang sudah completed sebelum dispatch baru (`id === beforeRunId`).
- * - Tetap menunggu selama run target masih `queued` / `in_progress` walau POST pertama sudah memajukan `lastSyncedAt`.
- * - Jika GitHub Actions API tidak mengembalikan status run (`workflowRun === null`), jatuh balik ke perubahan `lastSyncedAt` DB.
- */
-export function evaluateVhpSyncPollStatus(params: {
-  baselineSyncAt: string | null;
-  beforeRunId: number | null;
-  activeRunId: number | null;
-  lastSyncedAt: string | null | undefined;
-  workflowRun: { id?: number; status?: string; conclusion?: string | null } | null | undefined;
-}): VhpSyncPollEvaluation {
-  const { baselineSyncAt, beforeRunId, activeRunId, lastSyncedAt, workflowRun } = params;
-  const advancedSync = Boolean(lastSyncedAt && lastSyncedAt !== baselineSyncAt);
-
-  if (workflowRun && typeof workflowRun.id === "number") {
-    if (activeRunId !== null) {
-      if (workflowRun.id < activeRunId) {
-        return { done: false, ok: false, conclusion: null };
-      }
-      if (workflowRun.status === "completed") {
-        const conclusion = workflowRun.conclusion ?? null;
-        return { done: true, ok: conclusion === "success", conclusion };
-      }
-      return { done: false, ok: false, conclusion: null };
-    }
-
-    if (beforeRunId !== null && workflowRun.id === beforeRunId) {
-      // Masih run lama sebelum dispatch baru muncul di GitHub Actions API -> tunggu run baru.
-      return { done: false, ok: false, conclusion: null };
-    }
-
-    if (workflowRun.status === "completed") {
-      const conclusion = workflowRun.conclusion ?? null;
-      return { done: true, ok: conclusion === "success", conclusion };
-    }
-    return { done: false, ok: false, conclusion: null };
-  }
-
-  if (advancedSync) {
-    return { done: true, ok: true, conclusion: null };
-  }
-  return { done: false, ok: false, conclusion: null };
-}
-
-export function SyncButton() {
+export function SyncButton({ enableCompanionSync = true }: { enableCompanionSync?: boolean } = {}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [results, setResults] = useState<SourceSyncResult[] | null>(null);
+  const [results, setResults] = useState<SyncPopoverRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [vhpPolling, setVhpPolling] = useState(false);
+  const [companionPending, setCompanionPending] = useState(false);
   const [queuedBehind, setQueuedBehind] = useState<string | null | false>(false);
   const waiting = queuedBehind !== false;
   const [notice, setNotice] = useState<string | null>(null);
@@ -170,26 +139,44 @@ export function SyncButton() {
   }>({ baselineSyncAt: null, beforeRunId: null, activeRunId: null });
   const wrapRef = useRef<HTMLDivElement>(null);
   const resultsOpenRef = useRef(false);
+  const busyRef = useRef(false);
+  const selfAnnouncedRef = useRef(false);
   useEffect(() => {
     resultsOpenRef.current = Boolean(results);
   }, [results]);
+  useEffect(() => {
+    busyRef.current = pending || vhpPolling || waiting || companionPending;
+  }, [pending, vhpPolling, waiting, companionPending]);
+  useEffect(() => {
+    return subscribeUnifiedRefreshEnded(() => {
+      if (selfAnnouncedRef.current) {
+        selfAnnouncedRef.current = false;
+        return;
+      }
+      if (busyRef.current) return;
+      router.refresh();
+    });
+  }, [router]);
   const hasPopover = Boolean(error || results || waiting || notice);
+
+  function closePopover() {
+    resultsOpenRef.current = false;
+    setResults(null);
+    setError(null);
+    setNotice(null);
+  }
 
   useEffect(() => {
     if (!hasPopover) return;
     // Menutup popover hanya menyembunyikan kartu status; polling VHP Cloud di latar tetap berjalan hingga selesai.
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        setResults(null);
-        setError(null);
-        setNotice(null);
+        closePopover();
       }
     }
     function onClickOutside(e: MouseEvent) {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setResults(null);
-        setError(null);
-        setNotice(null);
+        closePopover();
       }
     }
     document.addEventListener("keydown", onKey);
@@ -258,6 +245,8 @@ export function SyncButton() {
                 setError(doneMessage);
               }
               if (evalRes.ok) {
+                selfAnnouncedRef.current = true;
+                announceUnifiedRefreshEnded();
                 router.refresh();
               }
               return;
@@ -306,6 +295,75 @@ export function SyncButton() {
       mountedRef.current = false;
     };
   }, []);
+
+  /** Menarik sumber pendamping (Jadwal Marketing, Data Pasar, TikTok Ads) dan melapor jujur meski popover sudah ditutup. */
+  function triggerCompanionSync(bgActive: boolean) {
+    if (!enableCompanionSync || typeof window === "undefined") return;
+    setCompanionPending(true);
+    void fetch("/api/sync/all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "companion" }),
+      cache: "no-store",
+    })
+      .then(async (compRes) => {
+        const body = (await compRes.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+          sources?: Array<{ source: string; label: string; status: string; message: string }>;
+        } | null;
+        if (body?.sources?.length) {
+          return body.sources.map((s): SyncPopoverRow => ({
+            source: s.source,
+            label: s.label,
+            status: mapUnifiedStatusToPopoverStatus(s.status),
+            message: s.message,
+          }));
+        }
+        if (!compRes.ok || body?.ok === false) {
+          return [
+            {
+              source: "unified_companion",
+              label: "Jadwal Marketing & Data Pasar",
+              status: "error",
+              message: body?.error ?? `Gagal menyinkronkan sumber pendamping (HTTP ${compRes.status}).`,
+            },
+          ] satisfies SyncPopoverRow[];
+        }
+        return [] as SyncPopoverRow[];
+      })
+      .catch((err: unknown): SyncPopoverRow[] => [
+        {
+          source: "unified_companion",
+          label: "Jadwal Marketing & Data Pasar",
+          status: "error",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Koneksi terputus saat menyinkronkan Jadwal Marketing & Data Pasar.",
+        },
+      ])
+      .then((extraRows) => {
+        if (!mountedRef.current) return;
+        setCompanionPending(false);
+        if (extraRows.length === 0) return;
+        const failedRows = extraRows.filter((r) => r.status === "error");
+        if (resultsOpenRef.current) {
+          setResults((prev) => {
+            if (!prev) return prev;
+            const seen = new Set(prev.map((r) => r.source));
+            return [...prev, ...extraRows.filter((r) => !seen.has(r.source))];
+          });
+        } else if (failedRows.length > 0) {
+          // ZERO-FALLBACK: jika popover sudah ditutup sebelum sumber pendamping selesai dan terjadi galat, tampilkan jujur.
+          setError(failedRows.map((r) => `${r.label}: ${r.message}`).join(" · "));
+        }
+        if (!bgActive) {
+          selfAnnouncedRef.current = true;
+          announceUnifiedRefreshEnded();
+        }
+      });
+  }
 
   /** Menunggu tarikan akun lain selesai, lalu memuat ulang atau menekan ulang sendiri (lihat nextQueueStep). */
   async function waitInQueue(runningBy: string | null, retryDepth = 0) {
@@ -360,11 +418,15 @@ export function SyncButton() {
             activeRunId: followUp.activeRunId,
           });
           setVhpPolling(true);
+          triggerCompanionSync(true);
         } else {
           await fetch("/api/data-sheets/vhp-sync?revalidate=1", { cache: "no-store" }).catch(() => undefined);
           if (!mountedRef.current) return;
           setNotice("Tarikan dari akun lain sudah ikut menarik data untuk Anda. Halaman dimuat ulang dengan data terbaru.");
+          selfAnnouncedRef.current = true;
+          announceUnifiedRefreshEnded();
           router.refresh();
+          triggerCompanionSync(false);
         }
       } else if (retryDepth >= MAX_QUEUE_RETRIES) {
         setError("Tarikan antrean gagal beberapa kali. Muat ulang halaman, lalu tekan Tarik Data Sekarang lagi.");
@@ -378,6 +440,7 @@ export function SyncButton() {
   }
 
   function onClick() {
+    if (pending || vhpPolling || waiting || companionPending) return;
     runPull(0);
   }
 
@@ -389,10 +452,12 @@ export function SyncButton() {
       try {
         const res = await syncSheetsNow();
         if (res.ok && res.queued) {
+          resultsOpenRef.current = false;
           setResults(null);
           void waitInQueue(res.runningBy, retryDepth);
         } else if (res.ok) {
           setError(null);
+          resultsOpenRef.current = true;
           setResults(res.results);
           const bgActive = res.vhpSync?.state === "queued" || res.vhpSync?.state === "in_progress";
           if (bgActive) {
@@ -403,8 +468,13 @@ export function SyncButton() {
             });
             setVhpPolling(true);
           } else {
+            selfAnnouncedRef.current = true;
+            announceUnifiedRefreshEnded();
             router.refresh();
           }
+          // Sinkronkan juga sumber pendamping (Jadwal Marketing promo sosmed, Data Pasar 6 outlet & Knowledge Graph,
+          // dan TikTok Ads API bila terpasang) agar seluruh aplikasi ikut segar dari tombol /data-sheets.
+          triggerCompanionSync(bgActive);
         } else {
           setResults(null);
           setError(res.error);
@@ -416,15 +486,17 @@ export function SyncButton() {
     });
   }
 
+  const busy = pending || vhpPolling || waiting || companionPending;
+
   return (
     <div ref={wrapRef} className="relative">
       <button
         type="button"
         onClick={onClick}
-        disabled={pending || vhpPolling || waiting}
+        disabled={busy}
         className="inline-flex min-h-11 items-center gap-2 rounded-full bg-navy-700 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
       >
-        <RefreshCw className={cn("h-4 w-4", (pending || vhpPolling || waiting) && "animate-spin")} aria-hidden />
+        <RefreshCw className={cn("h-4 w-4", busy && "animate-spin")} aria-hidden />
         <span className="hidden sm:inline">
           {pending
             ? "Menarik data… (±20 detik)"
@@ -432,10 +504,12 @@ export function SyncButton() {
               ? "Menunggu antrean…"
               : vhpPolling
                 ? "Menarik VHP Cloud…"
-                : "Tarik Data Sekarang"}
+                : companionPending
+                  ? "Menyinkronkan sumber lain…"
+                  : "Tarik Data Sekarang"}
         </span>
         <span className="sr-only sm:hidden">
-          {pending || vhpPolling ? "Menarik data" : waiting ? "Menunggu antrean" : "Tarik Data Sekarang"}
+          {pending || vhpPolling || companionPending ? "Menarik data" : waiting ? "Menunggu antrean" : "Tarik Data Sekarang"}
         </span>
       </button>
       {/* Results open under the button so the top bar keeps its height. */}
@@ -458,11 +532,7 @@ export function SyncButton() {
             {!waiting && (
               <button
                 type="button"
-                onClick={() => {
-                  setResults(null);
-                  setError(null);
-                  setNotice(null);
-                }}
+                onClick={closePopover}
                 className="mt-2 rounded-lg px-3 py-1.5 text-sm font-semibold text-navy-800 hover:bg-slate-100"
               >
                 Tutup

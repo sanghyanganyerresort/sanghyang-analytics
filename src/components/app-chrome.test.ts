@@ -24,6 +24,7 @@ function railLinks(props: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  strictDataSheetsOnly?: boolean;
   dashboardOnly?: boolean;
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
@@ -81,6 +82,20 @@ describe("IconRail Knowledge Graph item", () => {
     });
     expect(links.map((l) => l.href)).toEqual(["/", "/pengaturan"]);
     expect(links.map((l) => l.label)).toEqual(["Dashboard", "Pengaturan"]);
+  });
+
+  it("shows ONLY Daily Inventory and Pengaturan in IconRail when strictDataSheetsOnly=true (amy)", () => {
+    route.pathname = "/data-sheets";
+    const links = railLinks({
+      isAdmin: true,
+      showKnowledgeGraph: true,
+      strictDataSheetsOnly: true,
+      canRequestWo: true,
+      showDailyMonitorNav: true,
+    });
+    expect(links.map((l) => l.href)).toEqual(["/data-sheets", "/pengaturan"]);
+    expect(links.map((l) => l.label)).toEqual(["Daily Inventory", "Pengaturan"]);
+    expect(links.filter((l) => l.current).map((l) => l.label)).toEqual(["Daily Inventory"]);
   });
 
   it("shows Pantauan Harian right below Dashboard and Jadwal Marketing right below Pantauan Harian (demon, farras, trian, awi, hera)", () => {

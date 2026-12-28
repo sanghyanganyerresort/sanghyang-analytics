@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, RefreshCw, Upload } from "lucide-react";
 import { StatusPill } from "@/components/skeuo/ui";
@@ -9,6 +9,11 @@ import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeID, rangeText } from "@/lib/format-date";
 import type { Ga4SourceQuality } from "@/lib/marketing/ga4";
 import type { TikTokAdsDashboardData, TikTokCampaignPeriodStat } from "@/lib/marketing/tiktok-ads";
+import {
+  announceUnifiedRefreshEnded,
+  startVhpBackgroundPolling,
+  subscribeUnifiedRefreshEnded,
+} from "@/lib/sync/client-poll";
 import { cn } from "@/lib/utils";
 
 const fmtInt = (n: number) => Math.round(n).toLocaleString("id-ID");
@@ -89,8 +94,31 @@ export function TikTokAdsView({
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const [vhpPolling, setVhpPolling] = useState(false);
   const [feedback, setFeedback] = useState<{ ok?: string; error?: string } | null>(null);
   const [selectedFile, setSelectedFile] = useState<string>("");
+  const stopVhpPollRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
+  const selfAnnouncedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopVhpPollRef.current?.();
+      stopVhpPollRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    return subscribeUnifiedRefreshEnded(() => {
+      if (selfAnnouncedRef.current) {
+        selfAnnouncedRef.current = false;
+        return;
+      }
+      router.refresh();
+    });
+  }, [router]);
 
   const { account, summary } = data;
   const totals = summary.totals;
@@ -117,12 +145,118 @@ export function TikTokAdsView({
   }
 
   function handleApiSync() {
-    if (readOnly) return;
+    if (readOnly || pending || vhpPolling) return;
+    stopVhpPollRef.current?.();
+    stopVhpPollRef.current = null;
     setFeedback(null);
     startTransition(async () => {
       const res = await syncTikTokAdsFromApi();
-      if (res) setFeedback(res);
-      if (res?.ok) router.refresh();
+      const tiktokError = res?.error ?? null;
+      let combined = res;
+      let vhpBg: {
+        beforeLastSyncedAt?: string | null;
+        beforeRunId?: number | null;
+        runId?: number;
+      } | null = null;
+      // Sekalian tarik seluruh sumber lain (VHP Cloud, DML, Jadwal Marketing, & data pasar) agar tetap sinkron.
+      if (typeof window !== "undefined") {
+        try {
+          const allRes = await fetch("/api/sync/all", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scope: "all", skipTiktok: true }),
+            cache: "no-store",
+          });
+          const allJson = (await allRes.json().catch(() => null)) as {
+            ok?: boolean;
+            hasErrors?: boolean;
+            error?: string;
+            summaryText?: string;
+            sources?: Array<{ source: string; status: string; message: string }>;
+            vhpSync?: {
+              state?: string;
+              runId?: number;
+              beforeRunId?: number | null;
+              beforeLastSyncedAt?: string | null;
+            };
+          } | null;
+          if (allRes.ok && allJson?.ok) {
+            const summary = allJson.summaryText;
+            const otherHasErrors = Boolean(
+              allJson.hasErrors || allJson.sources?.some((s) => s.status === "error"),
+            );
+            if (summary) {
+              if (tiktokError) {
+                combined = { error: `${tiktokError} · ${summary}` };
+              } else if (otherHasErrors) {
+                combined = { error: res?.ok ? `${res.ok} · ${summary}` : summary };
+              } else {
+                combined = res?.ok ? { ok: `${res.ok} ${summary}` } : { ok: summary };
+              }
+            }
+            if (allJson.vhpSync?.state === "queued" || allJson.vhpSync?.state === "in_progress") {
+              vhpBg = allJson.vhpSync;
+            } else {
+              selfAnnouncedRef.current = true;
+              announceUnifiedRefreshEnded({ failed: Boolean(tiktokError) || otherHasErrors });
+            }
+          } else {
+            const syncErr = allJson?.error ?? allJson?.summaryText ?? `HTTP ${allRes.status}`;
+            combined = res?.ok
+              ? { error: `${res.ok} · Sinkronisasi sumber lain gagal: ${syncErr}` }
+              : { error: tiktokError ? `${tiktokError} · Sinkronisasi sumber lain: ${syncErr}` : syncErr };
+          }
+        } catch (err) {
+          const netErr = err instanceof Error ? err.message : "koneksi terputus";
+          combined = res?.ok
+            ? { error: `${res.ok} · Sinkronisasi sumber lain gagal: ${netErr}` }
+            : { error: tiktokError ? `${tiktokError} · Sinkronisasi sumber lain: ${netErr}` : netErr };
+        }
+      }
+      if (!mountedRef.current) return;
+      if (combined) setFeedback(combined);
+      if (vhpBg) {
+        setVhpPolling(true);
+        stopVhpPollRef.current = startVhpBackgroundPolling({
+          endpoint: "/api/sync/all",
+          context: {
+            baselineSyncAt: vhpBg.beforeLastSyncedAt ?? null,
+            beforeRunId: vhpBg.beforeRunId ?? null,
+            activeRunId: typeof vhpBg.runId === "number" ? vhpBg.runId : null,
+          },
+          onDone: (pollRes) => {
+            if (!mountedRef.current) return;
+            stopVhpPollRef.current = null;
+            setVhpPolling(false);
+            if (pollRes.timedOut) {
+              setFeedback(
+                tiktokError
+                  ? { error: `${tiktokError} · Penarikan VHP Cloud masih berjalan di latar; muat ulang beberapa saat lagi.` }
+                  : { ok: "Penarikan VHP Cloud masih berjalan di latar; muat ulang halaman beberapa saat lagi." },
+              );
+              return;
+            }
+            if (pollRes.ok) {
+              setFeedback(
+                tiktokError
+                  ? { error: `VHP Cloud (12 stream) selesai, tetapi TikTok Ads gagal: ${tiktokError}` }
+                  : { ok: "Sinkronisasi TikTok Ads & VHP Cloud (12 stream) selesai; data terbaru dimuat." },
+              );
+              selfAnnouncedRef.current = true;
+              announceUnifiedRefreshEnded({ failed: Boolean(tiktokError) });
+              router.refresh();
+            } else {
+              setFeedback({
+                error: tiktokError
+                  ? `TikTok Ads gagal (${tiktokError}) · Sinkronisasi VHP Cloud berakhir dengan status ${pollRes.conclusion ?? "gagal"}.`
+                  : `Sinkronisasi VHP Cloud berakhir dengan status ${pollRes.conclusion ?? "gagal"}.`,
+              });
+            }
+          },
+        });
+      } else if (res?.ok || combined?.ok) {
+        router.refresh();
+      }
     });
   }
 
@@ -210,11 +344,11 @@ export function TikTokAdsView({
               <button
                 type="button"
                 onClick={handleApiSync}
-                disabled={pending}
+                disabled={pending || vhpPolling}
                 className="skeuo-pill-dark inline-flex min-h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold hover:brightness-110 disabled:opacity-60"
               >
-                <RefreshCw className={cn("h-4 w-4", pending && "animate-spin")} aria-hidden />
-                Tarik langsung dari TikTok
+                <RefreshCw className={cn("h-4 w-4", (pending || vhpPolling) && "animate-spin")} aria-hidden />
+                {vhpPolling ? "Menarik VHP Cloud…" : "Tarik langsung dari TikTok"}
               </button>
             ) : (
               <span className="inline-flex items-center rounded-full border border-cream-300 bg-white px-3 py-1 text-xs font-medium text-navy-700">

@@ -103,6 +103,28 @@ describe("Engineering lives inside Daily Inventory (owner, 7 Dec 2026)", () => {
       }).map((i) => i.label),
     ).toEqual(["Dashboard", "Pengaturan"]);
   });
+
+  it("gives amy (strictDataSheetsOnly) ONLY Daily Inventory and Pengaturan even when KG cookie, admin, canRequestWo, or schedule flags are on", () => {
+    expect(
+      visibleNavItems({
+        isAdmin: true,
+        showKnowledgeGraph: true,
+        strictDataSheetsOnly: true,
+        canRequestWo: true,
+        showDailyMonitorNav: true,
+        canViewDashboard: true,
+        canViewMarketingSchedule: true,
+      }).map((i) => i.href),
+    ).toEqual(["/data-sheets", "/pengaturan"]);
+    expect(
+      visibleNavItems({
+        isAdmin: false,
+        showKnowledgeGraph: false,
+        strictDataSheetsOnly: true,
+        canRequestWo: false,
+      }).map((i) => i.label),
+    ).toEqual(["Daily Inventory", "Pengaturan"]);
+  });
 });
 
 describe("Buat WO dan Buat MR in the rail for every account except read-only ones (owner, 10 & 16 Dec 2026)", () => {

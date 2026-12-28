@@ -5,6 +5,7 @@ import {
   canViewRequesterWorkOrder,
   formatDisplayUsername,
   isDashboardOnlyUser,
+  isStrictDataSheetsOnlyUser,
 } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { formatDateID } from "@/lib/format-date";
@@ -69,7 +70,7 @@ export default async function PrintEngineeringDoc({
   const { mr: mrId, spk: spkId } = await searchParams;
   if (!DOCS.includes(doc as Doc)) notFound();
   const me = await currentUser();
-  if (!me?.propertyId || isDashboardOnlyUser(me.username)) notFound();
+  if (!me?.propertyId || isDashboardOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username)) notFound();
   const access = await getEngAccess(me);
   if (!access.schemaReady) notFound();
 

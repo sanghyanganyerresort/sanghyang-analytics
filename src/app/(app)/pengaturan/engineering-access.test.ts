@@ -15,25 +15,29 @@ const render = () =>
         { username: "awi", role: "staff" },
         { username: "gm", role: "admin" },
         { username: "owner", role: "admin" },
+        { username: "amy", role: "admin" },
       ],
       rows: [
         { username: "awi", can_create_wo: true, can_engineer: false, can_view: false },
         { username: "owner", can_create_wo: true, can_engineer: true, can_view: true },
+        { username: "amy", can_create_wo: true, can_engineer: true, can_view: true },
       ],
     } as Parameters<typeof EngineeringAccessSettings>[0]),
   );
 
 describe("EngineeringAccessSettings: centang can_create_wo kini berarti Lihat semua WO (pemilik, 10 Des 2026)", () => {
-  it("memberi label Lihat semua WO dengan penjelasan bahwa semua akun kecuali GM dan Direksi sudah bisa membuat WO", () => {
+  it("memberi label Lihat semua WO dengan penjelasan bahwa semua akun kecuali GM, Direksi, Marketing, dan khusus Daily Inventory sudah bisa membuat WO", () => {
     const html = render();
     expect(html).toContain("Lihat semua WO");
-    expect(html).toContain("Semua akun kecuali GM, Direksi, dan akun khusus Marketing sudah bisa membuat WO");
+    expect(html).toContain(
+      "Semua akun kecuali GM, Direksi, akun khusus Marketing, dan akun khusus Daily Inventory sudah bisa membuat WO",
+    );
     expect(html).toContain(`aria-label="Lihat semua WO untuk ${formatDisplayUsername("awi")}"`);
     expect(html).not.toMatch(/>Buat WO</);
     expect(html).not.toContain("Petugas input WO");
   });
 
-  it("tetap mengunci GM sebagai Read-only (Lihat progres tercentang) dan Direksi sebagai Khusus Dashboard (semua kotak tidak tercentang)", () => {
+  it("tetap mengunci GM sebagai Read-only (Lihat progres tercentang), Direksi sebagai Khusus Dashboard, dan amy sebagai Khusus Daily Inventory (semua kotak tidak tercentang)", () => {
     const html = render();
     const gmWriteLabel = `Lihat semua WO untuk ${formatDisplayUsername("gm")}`;
     const gmWriteBox = html.match(new RegExp(`<input[^>]*aria-label="${gmWriteLabel}"[^>]*>`))?.[0] ?? "";
@@ -54,6 +58,16 @@ describe("EngineeringAccessSettings: centang can_create_wo kini berarti Lihat se
       expect(direksiBox, direksiLabel).not.toBe("");
       expect(direksiBox, direksiLabel).toContain("disabled");
       expect(direksiBox, direksiLabel).not.toContain("checked");
+    }
+
+    // amy: label "Khusus Daily Inventory" dan seluruh 3 kotak tidak tercentang serta terkunci (meski role admin)
+    expect(html).toContain("Khusus Daily Inventory");
+    for (const col of ["Lihat semua WO", "Engineering", "Lihat progres"]) {
+      const amyLabel = `${col} untuk ${formatDisplayUsername("amy")}`;
+      const amyBox = html.match(new RegExp(`<input[^>]*aria-label="${amyLabel}"[^>]*>`))?.[0] ?? "";
+      expect(amyBox, amyLabel).not.toBe("");
+      expect(amyBox, amyLabel).toContain("disabled");
+      expect(amyBox, amyLabel).not.toContain("checked");
     }
   });
 });

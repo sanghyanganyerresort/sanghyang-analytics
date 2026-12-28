@@ -16,6 +16,7 @@ import {
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
   isReadOnlyUser,
+  isStrictDataSheetsOnlyUser,
 } from "./capabilities";
 import { DEPARTMENTS } from "@/lib/engineering/model";
 
@@ -80,12 +81,18 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     expect(sorted(getUserCapabilities("staf_baru", NO_ENV).allowedDataSheetTabs)).toEqual(sorted(defaultStores));
   });
 
-  it("menandai akun tampilan sederhana yang sama di _is_data_sheets_only_user", () => {
+  it("menandai akun tampilan sederhana dan strictDataSheetsOnly yang sama di SQL", () => {
     const body = functionBody("_is_data_sheets_only_user");
     const list = body.match(/\)\) in \(([^)]*)\)/);
     expect(list).not.toBeNull();
     const appSimple = [...STAFF_ACCESS.keys()].filter((u) => isDataSheetsOnlyUser(u, NO_ENV));
     expect(sorted(quotedList(list![1]))).toEqual(sorted(appSimple));
+
+    const strictBody = functionBody("_is_strict_data_sheets_only_user");
+    const strictList = strictBody.match(/\)\) in \(([^)]*)\)/);
+    expect(strictList).not.toBeNull();
+    const appStrict = [...STAFF_ACCESS.keys()].filter((u) => isStrictDataSheetsOnlyUser(u, NO_ENV));
+    expect(sorted(quotedList(strictList![1]))).toEqual(sorted(appStrict));
   });
 
   it("memberi hak ubah data tersimpan yang sama di _can_edit_data_sheets", () => {
@@ -105,6 +112,7 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     expect(sorted(quotedList(list![1]))).toEqual(sorted(appDenied));
     expect(body).toContain("if public._is_readonly_user(v_username) then");
     expect(body).toMatch(/if public\._is_dashboard_only_user\(v_username\) then\s+return false;/);
+    expect(body).toMatch(/if public\._is_strict_data_sheets_only_user\(v_username\) then\s+return false;/);
   });
 
   it("membuka Pengaturan admin di _can_access_settings untuk akun yang sama dengan TypeScript", () => {
@@ -228,6 +236,7 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
       "lower(trim(coalesce(p_username, ''))) !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
     );
     expect(accessBody).toContain("not coalesce(public._is_dashboard_only_user(p_username), false)");
+    expect(accessBody).toContain("not coalesce(public._is_strict_data_sheets_only_user(p_username), false)");
 
     expect(editBody).toContain("set search_path = ''");
     expect(editBody).toContain("coalesce(public._can_access_marketing_schedule(p_username), false)");
@@ -237,12 +246,21 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     const dashboardOnlyUsers = new Set(
       quotedList(functionBody("_is_dashboard_only_user").match(/\)\) in \(([^)]*)\)/)![1]),
     );
+    const strictDataSheetsOnlyUsers = new Set(
+      quotedList(functionBody("_is_strict_data_sheets_only_user").match(/\)\) in \(([^)]*)\)/)![1]),
+    );
     const readOnlyUsers = new Set(quotedList(functionBody("_is_readonly_user").match(/\)\) in \(([^)]*)\)/)![1]));
     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
     const sqlCanAccess = (username: string) => {
       const norm = username.trim().toLowerCase();
-      return norm !== "" && !norm.includes("@") && !uuidRe.test(norm) && !dashboardOnlyUsers.has(norm);
+      return (
+        norm !== "" &&
+        !norm.includes("@") &&
+        !uuidRe.test(norm) &&
+        !dashboardOnlyUsers.has(norm) &&
+        !strictDataSheetsOnlyUsers.has(norm)
+      );
     };
     const sqlCanEdit = (username: string) => {
       const norm = username.trim().toLowerCase();

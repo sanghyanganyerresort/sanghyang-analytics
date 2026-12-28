@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { MarketingFilterBar } from "@/components/marketing/marketing-filter-bar";
+import { GoogleAdsReportFrame } from "@/components/marketing/google-ads-report-frame";
 import { InsightPasarView, type InsightSubTab } from "@/components/marketing/insight-pasar-view";
 import { MediaSosialView } from "@/components/marketing/media-sosial-view";
 import { SnUnderlineTabs } from "@/components/marketing/sn-underline-tabs";
+import { SnUpdateAllButton } from "@/components/marketing/sn-update-all";
 import { StrategyView } from "@/components/marketing/strategy-view";
 import { TikTokAdsView } from "@/components/marketing/tiktok-ads-view";
 import {
@@ -11,6 +13,7 @@ import {
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
   isReadOnlyUser,
+  isStrictDataSheetsOnlyUser,
 } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { rangeText, todayISO } from "@/lib/format-date";
@@ -115,10 +118,6 @@ async function AdsBalanceLine() {
   );
 }
 
-const Frame = ({ src, title }: { src: string; title: string }) => (
-  <iframe src={src} title={title} className="h-[calc(100vh-14rem)] min-h-[600px] w-full rounded-xl border border-cream-300 bg-white" />
-);
-
 function googleReportSrc(lihat: string | undefined, isCustomRange: boolean, startDate: string, endDate: string): string {
   if (isCustomRange) {
     if (startDate === endDate) return `/marketing/laporan?mode=hari&hari=${encodeURIComponent(startDate)}`;
@@ -134,7 +133,7 @@ export default async function MarketingPage({
   searchParams: Promise<{ bagian?: string; lihat?: string; outlet?: string; tab?: string; startDate?: string; endDate?: string; refresh?: string }>;
 }) {
   const meCheck = await currentUser();
-  if (isDataSheetsOnlyUser(meCheck?.username)) redirect("/data-sheets");
+  if (isDataSheetsOnlyUser(meCheck?.username) || isStrictDataSheetsOnlyUser(meCheck?.username)) redirect("/data-sheets");
   if (isDashboardOnlyUser(meCheck?.username)) redirect("/");
   const refused = await marketingAccess();
   if (refused) return <p className="rounded-xl border border-cream-300 bg-white p-6 text-base text-navy-700">{await refused.text()}</p>;
@@ -244,9 +243,12 @@ export default async function MarketingPage({
                 <span aria-hidden>/</span>
                 <span className="font-semibold text-navy-900">{adsView === "google" ? "Google Ads" : "TikTok Ads"}</span>
               </nav>
-              <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
-                Periode: <strong className="font-semibold text-navy-900">{periodLabel}</strong>
-              </span>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
+                  Periode: <strong className="font-semibold text-navy-900">{periodLabel}</strong>
+                </span>
+                {!readOnly && <SnUpdateAllButton />}
+              </div>
             </div>
             <div className="border-t border-cream-200 pt-3">
               <h2 className="text-xl font-semibold tracking-tight text-navy-900 sm:text-2xl">
@@ -290,7 +292,7 @@ export default async function MarketingPage({
           {adsView === "google" ? (
             <div className="space-y-4">
               <AdsBalanceLine />
-              <Frame src={reportSrc} title="Perbandingan iklan Google" />
+              <GoogleAdsReportFrame src={reportSrc} title="Perbandingan iklan Google" />
             </div>
           ) : (
             tiktokAdsData && <TikTokAdsView data={tiktokAdsData} website={tiktokWebsite} readOnly={readOnly} />
@@ -319,6 +321,7 @@ export default async function MarketingPage({
           initialTab={mediaSosialTab}
           allowRestrictedTabs={allowRestrictedTabs}
           readOnly={readOnly}
+          actionsSlot={!readOnly ? <SnUpdateAllButton /> : undefined}
         />
       )}
 
@@ -332,6 +335,7 @@ export default async function MarketingPage({
             outletPromo={outletPromo}
             resortDemographics={resortDemographics}
             readOnly={readOnly}
+            actionsSlot={!readOnly ? <SnUpdateAllButton /> : undefined}
             tabsSlot={
               <SnUnderlineTabs items={unifiedTabs} activeKey="strategy" ariaLabel="Navigasi Marketing" />
             }

@@ -1,5 +1,5 @@
 import type { ScrapeRun, ScrapeRunStatus, Source } from "@/lib/db-types";
-import { invalidateMarketRefreshCaches } from "@/lib/cache/invalidation";
+import { invalidateMarketRefreshCaches, invalidateUnifiedSyncCaches } from "@/lib/cache/invalidation";
 import { NewsRunInProgressError, runNewsNow } from "@/lib/market/run-news";
 import { ensureSourceForJob, listRecentRuns } from "@/lib/market/scrape-log";
 import { getEnabledSources } from "@/lib/market/source-registry";
@@ -11,16 +11,25 @@ import {
   consumePendingRefreshRevalidation,
   currentRefresh,
   endRefresh,
+  filterRefreshStateForUser,
   isRefreshRunning,
   storeReporter,
+  type RefreshReporter,
 } from "@/lib/market/refresh-progress";
 import type { StepRecord } from "@/lib/market/refresh-outcome";
 import { HOTEL_PACKAGE_NAME, RATE_BATCH_WINDOW_MS } from "@/lib/market/collect-rates";
 import { ProductionWriteBlockedError } from "@/lib/db";
-import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import { canAccessDml, canAccessRestrictedMarketing, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { currentUser } from "@/lib/auth/role";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
+import {
+  runOperationalSyncSources,
+  trackLocalChromiumTask,
+  waitForLocalVhpWorkerIdle,
+  type OperationalSyncResult,
+  type UnifiedSyncSourceOutcome,
+} from "@/lib/sync/unified-sync";
 
 type RunNewsNow = () => Promise<{ runId: string; status: ScrapeRunStatus }>;
 type LocalRefresh = { startedAt: string; finishedAt: string | null; failed: boolean | null; issues: string[]; steps: StepRecord[] };
@@ -78,6 +87,78 @@ function safeDomain(domain: string): string {
   }
 }
 
+export type OperationalSyncRunner = (params: {
+  propertyId: string;
+  actorUsername: string;
+  reporter?: RefreshReporter;
+}) => Promise<OperationalSyncResult>;
+
+export function createDefaultOperationalSyncRunner(): OperationalSyncRunner {
+  return ({ propertyId, actorUsername, reporter }) =>
+    runOperationalSyncSources(
+      {
+        propertyId,
+        actorUsername,
+        includeVhpAndDml: true,
+        includeSchedule: true,
+        includeTiktok: true,
+      },
+      reporter ? { reporter } : {},
+    );
+}
+
+function filterOperationalSourcesForUser(
+  sources: readonly UnifiedSyncSourceOutcome[],
+  username: string | null | undefined,
+): UnifiedSyncSourceOutcome[] {
+  const showDml = canAccessDml(username);
+  const showRestricted = canAccessRestrictedMarketing(username);
+  return sources.filter((src) => {
+    if (src.source === "dml" && !showDml) return false;
+    if (src.source === "tiktok_ads" && (!showRestricted || src.status === "not_configured")) return false;
+    return true;
+  });
+}
+
+function filterLocalRefreshForUser(
+  state: LocalRefresh | null,
+  username: string | null | undefined,
+): LocalRefresh | null {
+  if (!state) return null;
+  const showDml = canAccessDml(username);
+  const showRestricted = canAccessRestrictedMarketing(username);
+  return {
+    ...state,
+    steps: state.steps.filter((step) => {
+      if (step.key === "google_sheets" && !showDml) return false;
+      if (step.key === "tiktok_ads" && !showRestricted) return false;
+      return true;
+    }),
+  };
+}
+
+function visibleRefreshForUser(username: string | null | undefined) {
+  return filterRefreshStateForUser(currentRefresh(), {
+    canAccessDml: canAccessDml(username),
+    canAccessRestrictedMarketing: canAccessRestrictedMarketing(username),
+  });
+}
+
+function mapSourceToStepStatus(status: UnifiedSyncSourceOutcome["status"]): StepRecord["status"] {
+  if (status === "error") return "gagal";
+  if (status === "not_configured") return "dilewati";
+  if (status === "queued" || status === "in_progress") return "sebagian";
+  return "berhasil";
+}
+
+function sourceKeyToStepKey(source: UnifiedSyncSourceOutcome["source"]): StepRecord["key"] | null {
+  if (source === "vhp_cloud") return "vhp_cloud";
+  if (source === "dml") return "google_sheets";
+  if (source === "marketing_schedule") return "jadwal_marketing";
+  if (source === "tiktok_ads") return "tiktok_ads";
+  return null;
+}
+
 export function createAdminScrapingHandlers({
   runNewsNow: start = runNewsNow,
   collectHotelRates = async () => {
@@ -97,6 +178,7 @@ export function createAdminScrapingHandlers({
       forceDynamicRefresh: true,
       include14NightRoomRates: true,
     }),
+  triggerOperationalSync,
   syncCompetitorSocialPromoEvents,
   scrapeWebsitePromos,
   checkAccess,
@@ -110,6 +192,7 @@ export function createAdminScrapingHandlers({
   ensureNewsSource?: () => Promise<void>;
   githubActions?: GithubActions;
   runFullRefresh?: () => Promise<FullRefreshResult>;
+  triggerOperationalSync?: OperationalSyncRunner;
   syncCompetitorSocialPromoEvents?: () => Promise<unknown>;
   scrapeWebsitePromos?: () => Promise<unknown>;
   checkAccess?: MarketingApiAccessGuard;
@@ -135,8 +218,8 @@ export function createAdminScrapingHandlers({
       if (isLite) {
         return Response.json({
           manualRunAvailable: manualRunAvailable(),
-          localRefresh,
-          refresh: currentRefresh(),
+          localRefresh: filterLocalRefreshForUser(localRefresh, me?.username),
+          refresh: visibleRefreshForUser(me?.username),
         });
       }
 
@@ -207,8 +290,8 @@ export function createAdminScrapingHandlers({
         hotelRates,
         manualRunAvailable: manualRunAvailable(),
         remote,
-        localRefresh,
-        refresh: currentRefresh(),
+        localRefresh: filterLocalRefreshForUser(localRefresh, me?.username),
+        refresh: visibleRefreshForUser(me?.username),
       });
     },
 
@@ -225,22 +308,121 @@ export function createAdminScrapingHandlers({
         ? (body as { job: string }).job
         : undefined;
 
-      // Pembaruan lengkap: memicu workflow scrape malam di GitHub Actions. Berlaku di Vercel maupun lokal.
+      const me = (checkAccess || checkMutationAccess) && !getUser ? null : await (getUser ?? currentUser)().catch(() => null);
+      const propertyId =
+        me?.propertyId ?? process.env.SHEETS_PROPERTY_ID?.trim() ?? process.env.MARKETING_PROPERTY_ID?.trim() ?? null;
+      const actorUsername = me?.username?.trim().toLowerCase() || "marketing_refresh";
+
+      // Pembaruan lengkap: memicu workflow scrape malam di GitHub Actions SEKALIGUS menarik VHP Cloud 12 stream,
+      // Google Sheet DML, Jadwal Marketing (promo sosmed), dan TikTok Ads API (bila terkonfigurasi).
       if (job === "remote") {
+        const opPromise =
+          triggerOperationalSync && propertyId
+            ? triggerOperationalSync({ propertyId, actorUsername })
+            : Promise.resolve<OperationalSyncResult | null>(null);
+
+        let marketError: unknown = null;
         try {
           await githubActions.dispatch();
-          return Response.json({ status: "queued" }, { status: 202 });
         } catch (error) {
-          if (error instanceof WorkflowDispatchRefused) return Response.json({ error: error.message }, { status: error.httpStatus });
-          throw error;
+          marketError = error;
         }
+
+        const opResult = await opPromise.catch((err: unknown): OperationalSyncResult => ({
+          sources: [
+            {
+              source: "vhp_cloud",
+              label: "VHP Cloud (12 Stream Baca-Saja)",
+              status: "error",
+              message: err instanceof Error ? err.message : "Gagal memicu sinkronisasi operasional VHP Cloud.",
+            },
+          ],
+          vhpSync: { state: "error" },
+          vhpQueuedBehind: null,
+          sheetResults: [],
+          scheduleSync: null,
+          tiktokSync: { state: "not_configured", message: "TikTok Ads API dilewati." },
+        }));
+
+        if (propertyId && opResult) {
+          invalidateUnifiedSyncCaches(propertyId);
+        }
+
+        const visibleOperational = opResult ? filterOperationalSourcesForUser(opResult.sources, me?.username) : [];
+
+        if (marketError) {
+          if (marketError instanceof WorkflowDispatchRefused) {
+            // Bila pembaruan pasar sedang berjalan (409) atau baru selesai <5 mnt (429) sementara sumber operasional
+            // (VHP Cloud, DML, Jadwal Marketing) tetap dijalankan, balas 202 dengan status jujur per sumber.
+            if (opResult && (marketError.httpStatus === 409 || marketError.httpStatus === 429)) {
+              return Response.json(
+                {
+                  status: "queued",
+                  vhpSync: opResult.vhpSync,
+                  vhpQueuedBehind: opResult.vhpQueuedBehind,
+                  operationalSources: visibleOperational,
+                  marketSync: {
+                    state: marketError.httpStatus === 409 ? "in_progress" : "completed",
+                    mode: "remote",
+                    message: marketError.message,
+                  },
+                },
+                { status: 202 },
+              );
+            }
+            if (!opResult) {
+              return Response.json({ error: marketError.message }, { status: marketError.httpStatus });
+            }
+            const opHasProgress = opResult.sources.some(
+              (s) => s.status === "completed" || s.status === "queued" || s.status === "in_progress" || s.status === "unchanged",
+            );
+            if (opHasProgress) {
+              return Response.json(
+                {
+                  status: "queued",
+                  vhpSync: opResult.vhpSync,
+                  vhpQueuedBehind: opResult.vhpQueuedBehind,
+                  operationalSources: visibleOperational,
+                  marketSync: {
+                    state: marketError.httpStatus === 503 ? "not_configured" : "error",
+                    mode: "remote",
+                    message: marketError.message,
+                  },
+                },
+                { status: 202 },
+              );
+            }
+            return Response.json({ error: marketError.message }, { status: marketError.httpStatus });
+          }
+          throw marketError;
+        }
+
+        return Response.json(
+          {
+            status: "queued",
+            ...(opResult
+              ? {
+                  vhpSync: opResult.vhpSync,
+                  vhpQueuedBehind: opResult.vhpQueuedBehind,
+                  operationalSources: visibleOperational,
+                }
+              : {}),
+            marketSync: {
+              state: "queued",
+              mode: "remote",
+              message: "Pembaruan penuh data pasar (6 outlet & Knowledge Graph) dimulai di latar.",
+            },
+          },
+          { status: 202 },
+        );
       }
 
       if (!manualRunAvailable()) {
         return Response.json({ error: "Di server web, pengambilan data hanya berjalan lewat GitHub Actions." }, { status: 501 });
       }
 
-      // Pembaruan lengkap dari komputer lokal: Instagram menolak IP pusat data (GitHub Actions) tetapi terbuka dari internet rumah.
+      // Pembaruan lengkap dari komputer lokal: menjalankan sinkronisasi VHP Cloud 12 stream + DML + Jadwal Marketing
+      // lebih dulu (1 proses berat sekaligus, ramah RAM 14 GiB) lalu 12 langkah Market Intelligence & Knowledge Graph.
       if (job === "local-all") {
         if ((localRefresh && localRefresh.finishedAt === null) || isRefreshRunning()) {
           return Response.json({ error: "Pembaruan dari komputer ini masih berjalan." }, { status: 409 });
@@ -257,21 +439,80 @@ export function createAdminScrapingHandlers({
         const state: LocalRefresh = { startedAt: new Date().toISOString(), finishedAt: null, failed: null, issues: [], steps: [] };
         localRefresh = state;
         beginRefresh("lokal");
-        const task = runFullRefresh().then(
-          (result) => Object.assign(state, result),
-          (error: unknown) => Object.assign(state, { failed: true, issues: [(error as Error).message] }),
-        ).finally(() => {
-          state.finishedAt = new Date().toISOString();
-          // Invalidasi cache berjalan sebelum endRefresh agar klien SSE tidak membaca data basi saat selesai.
-          invalidateMarketRefreshCaches();
-          endRefresh(state.failed === true);
-        });
+        const task = trackLocalChromiumTask(
+          (async () => {
+            let opFailed = false;
+            const opIssues: string[] = [];
+            const opSteps: StepRecord[] = [];
+            if (triggerOperationalSync && propertyId) {
+              try {
+                const opRes = await triggerOperationalSync({
+                  propertyId,
+                  actorUsername,
+                  reporter: storeReporter,
+                });
+                for (const src of opRes.sources) {
+                  const stepKey = sourceKeyToStepKey(src.source);
+                  if (stepKey) {
+                    opSteps.push({
+                      key: stepKey,
+                      label: src.label,
+                      status: mapSourceToStepStatus(src.status),
+                      detail: src.message,
+                    });
+                  }
+                  if (src.status === "error") {
+                    opFailed = true;
+                    opIssues.push(`${src.label}: ${src.message}`);
+                  }
+                }
+              } catch (opErr) {
+                opFailed = true;
+                const msg = opErr instanceof Error ? opErr.message : String(opErr);
+                opIssues.push(`Sinkronisasi VHP/DML/Jadwal gagal: ${msg}`);
+                opSteps.push({
+                  key: "vhp_cloud",
+                  label: "Data operasional & katalog VHP Cloud (12 stream baca-saja)",
+                  status: "gagal",
+                  detail: msg,
+                });
+                storeReporter.step("vhp_cloud", "gagal", msg);
+              }
+            }
+            // Pastikan tidak ada worker VHP lokal dari permintaan tab lain yang masih berjalan sebelum Chromium dibuka.
+            await waitForLocalVhpWorkerIdle();
+            const result = await runFullRefresh();
+            Object.assign(state, {
+              ...result,
+              steps: [...opSteps, ...result.steps],
+              failed: Boolean(result.failed) || opFailed,
+              issues: [...opIssues, ...result.issues],
+            });
+          })()
+            .catch((error: unknown) => {
+              Object.assign(state, { failed: true, issues: [(error as Error).message] });
+            })
+            .finally(() => {
+              state.finishedAt = new Date().toISOString();
+              // Invalidasi cache berjalan sebelum endRefresh agar klien SSE tidak membaca data basi saat selesai.
+              invalidateMarketRefreshCaches(propertyId ?? undefined);
+              if (propertyId) invalidateUnifiedSyncCaches(propertyId);
+              endRefresh(state.failed === true);
+            }),
+        );
         try {
           after(() => task);
         } catch {
           // Di luar request Next (uji), task tetap berjalan sendiri.
         }
-        return Response.json({ status: "running", localRefresh: state, refresh: currentRefresh() }, { status: 202 });
+        return Response.json(
+          {
+            status: "running",
+            localRefresh: filterLocalRefreshForUser(state, me?.username),
+            refresh: visibleRefreshForUser(me?.username),
+          },
+          { status: 202 },
+        );
       }
 
       await ensureNewsSource();
@@ -380,7 +621,12 @@ export function createAdminScrapingHandlers({
   };
 }
 
-const handlers = createAdminScrapingHandlers();
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+
+const handlers = createAdminScrapingHandlers({
+  triggerOperationalSync: createDefaultOperationalSyncRunner(),
+});
 
 export const GET = handlers.GET;
 export const POST = handlers.POST;

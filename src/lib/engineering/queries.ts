@@ -1,6 +1,12 @@
 import "server-only";
 
-import { canRequestWorkOrder, isDashboardOnlyUser, isReadOnlyUser, woPeerUsernames } from "@/lib/auth/capabilities";
+import {
+  canRequestWorkOrder,
+  isDashboardOnlyUser,
+  isReadOnlyUser,
+  isStrictDataSheetsOnlyUser,
+  woPeerUsernames,
+} from "@/lib/auth/capabilities";
 import { parseGdrivePhotoPath } from "@/lib/engineering/gdrive";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -266,7 +272,7 @@ async function withJobColumns<R extends { error: { code?: string | null; message
  */
 export async function getEngAccess(user: { username: string; role: string; propertyId: string | null }): Promise<EngAccess> {
   const normalizedUsername = user.username.trim().toLowerCase();
-  if (isDashboardOnlyUser(normalizedUsername)) {
+  if (isDashboardOnlyUser(normalizedUsername) || isStrictDataSheetsOnlyUser(normalizedUsername)) {
     return { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
   }
   const readOnly = isReadOnlyUser(normalizedUsername);

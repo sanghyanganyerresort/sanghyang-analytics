@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { SetupNeeded } from "@/components/setup-needed";
-import { formatDisplayUsername, isDashboardOnlyUser } from "@/lib/auth/capabilities";
+import { formatDisplayUsername, isDashboardOnlyUser, isStrictDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { todayISO } from "@/lib/format-date";
@@ -18,6 +18,7 @@ export default async function NewEngineeringDocPage({ searchParams }: { searchPa
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
   if (isDashboardOnlyUser(me.username)) redirect("/");
+  if (isStrictDataSheetsOnlyUser(me.username)) redirect("/data-sheets");
   const { jenis } = await searchParams;
   const kind = jenis === "rab" ? "rab" : "wo";
   const access = await getEngAccess(me);

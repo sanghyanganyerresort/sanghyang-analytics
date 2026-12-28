@@ -418,7 +418,7 @@ export function reportPicker(
   const modeSelect = `<label>Bandingkan <select name="mode" onchange="location.search='?mode='+this.value">${modes.map((m) => `<option value="${m.value}"${m.value === p.mode ? " selected" : ""}>${m.label}</option>`).join("")}</select></label>`;
   const refreshButton = opts?.readOnly
     ? ""
-    : `<button type="submit" name="refresh" value="1" title="Data disimpan 10 menit; tekan untuk ambil yang terbaru dari Google">Ambil ulang data</button>`;
+    : `<button type="submit" name="refresh" value="1" formmethod="post" formaction="/marketing/laporan" title="Tarik ulang data terbaru dari Google Ads, VHP Cloud, DML, Jadwal Marketing, dan Data Pasar">Ambil ulang data</button>`;
   return `<form method="get" class="range">${modeSelect} ${fields}<button type="submit">Tampilkan</button>${refreshButton}</form>`;
 }
 
@@ -441,6 +441,40 @@ export function bookingForm(p: ReportPeriods, info: WaImportInfo | null, errorMe
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_MONTH = /^\d{4}-\d{2}$/;
+
+/** Tujuan redirect pasca POST "Ambil ulang data" pada form pemilih periode laporan Google Ads (anti open-redirect). */
+export function reportRefreshReturnUrl(form: FormData): string {
+  const get = (k: string) => String(form.get(k) ?? "").trim();
+  const mode = get("mode");
+  const base = "/marketing/laporan";
+  const params = new URLSearchParams();
+  if (mode === "hari") {
+    params.set("mode", "hari");
+    if (ISO.test(get("hari"))) params.set("hari", get("hari"));
+    if (ISO.test(get("hari2"))) params.set("hari2", get("hari2"));
+  } else if (mode === "minggu") {
+    params.set("mode", "minggu");
+    if (ISO.test(get("pekan"))) params.set("pekan", get("pekan"));
+    if (ISO.test(get("pekan2"))) params.set("pekan2", get("pekan2"));
+  } else if (mode === "bulan") {
+    params.set("mode", "bulan");
+    if (ISO_MONTH.test(get("bulan"))) params.set("bulan", get("bulan"));
+    if (ISO_MONTH.test(get("bulan2"))) params.set("bulan2", get("bulan2"));
+  } else if (mode === "bebas") {
+    params.set("mode", "bebas");
+    if (ISO.test(get("since")) && ISO.test(get("until"))) {
+      params.set("since", get("since"));
+      params.set("until", get("until"));
+      if (ISO.test(get("since2")) && ISO.test(get("until2"))) {
+        params.set("since2", get("since2"));
+        params.set("until2", get("until2"));
+      }
+    }
+  }
+  params.set("refresh", "1");
+  return `${base}?${params.toString()}`;
+}
 
 /** Where the browser goes after saving: the same report. Anything that is not a known mode or a date is dropped. */
 export function chatReturnUrl(form: FormData, extra?: { waError?: string | null }): string {

@@ -1,5 +1,6 @@
+import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
-import { withCache } from "@/lib/cache/cached";
+import { isOutsideNextCacheScopeError, withCache } from "@/lib/cache/cached";
 import { invalidateMarketingSosmedCaches } from "@/lib/cache/invalidation";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { ProductionWriteBlockedError } from "@/lib/db";
@@ -150,6 +151,11 @@ export function createBrowserSyncHandlers(
             deps.invalidateCaches();
           } else {
             invalidateMarketingSosmedCaches();
+            try {
+              revalidatePath("/jadwal-marketing");
+            } catch (error) {
+              if (!isOutsideNextCacheScopeError(error)) throw error;
+            }
           }
         }
         return NextResponse.json({

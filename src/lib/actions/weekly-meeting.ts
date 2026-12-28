@@ -3,7 +3,12 @@
 import { cache } from "react";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { isDashboardOnlyUser, isDataSheetsOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import {
+  isDashboardOnlyUser,
+  isDataSheetsOnlyUser,
+  isReadOnlyUser,
+  isStrictDataSheetsOnlyUser,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withPropertySupabaseCache } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL, INVALIDATION_GROUPS } from "@/lib/cache/tags";
@@ -122,7 +127,7 @@ const listWeeklyMeetingsForProperty = cache(async (propertyId: string): Promise<
 
 export async function listWeeklyMeetings(): Promise<SavedWeeklyMeeting[]> {
   const me = await currentUser();
-  if (!me?.propertyId || isDataSheetsOnlyUser(me.username)) return [];
+  if (!me?.propertyId || isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username)) return [];
   return listWeeklyMeetingsForProperty(me.propertyId);
 }
 
@@ -217,7 +222,14 @@ const getWeeklyMeetingDataForProperty = cache(
 
 export async function getWeeklyMeetingData(meetingId?: string): Promise<FullWeeklyMeetingData | null> {
   const me = await currentUser();
-  if (!me?.propertyId || isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) return null;
+  if (
+    !me?.propertyId ||
+    isDataSheetsOnlyUser(me.username) ||
+    isStrictDataSheetsOnlyUser(me.username) ||
+    isDashboardOnlyUser(me.username)
+  ) {
+    return null;
+  }
   return getWeeklyMeetingDataForProperty(me.propertyId, meetingId ?? "__latest__");
 }
 
@@ -228,7 +240,9 @@ export async function deleteWeeklyMeeting(meetingId: string, expectedVersion: nu
   const me = await currentUser();
   if (!me?.propertyId) return { ok: false, error: "Sesi tidak valid." };
   if (isReadOnlyUser(me.username)) return { ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE };
-  if (isDataSheetsOnlyUser(me.username)) return { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." };
+  if (isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username)) {
+    return { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." };
+  }
   const supabase = await createClient();
 
   const { data, error } = await supabase
@@ -326,7 +340,7 @@ export async function getPresentationData(params: {
 
   const empty = { allMeetings, data: null, matchedCount: 0, mode, selectedMeetingId, startDate, endDate, month };
   const me = await currentUser();
-  if (!latest || !me?.propertyId || isDataSheetsOnlyUser(me.username)) return empty;
+  if (!latest || !me?.propertyId || isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username)) return empty;
 
   const overlapping = allMeetings.filter((m) => m.period_start <= endDate && m.period_end >= startDate);
   const data = await getRangeMeetingData(me.propertyId, allMeetings, startDate, endDate, overlapping[0] ?? selected ?? latest, params.compare === true);

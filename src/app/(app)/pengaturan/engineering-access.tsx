@@ -2,7 +2,12 @@
 
 import { useState, useTransition } from "react";
 import { setEngUserAccess, type EngActionResult } from "@/lib/actions/engineering";
-import { formatDisplayUsername, isDashboardOnlyUser, isReadOnlyUser } from "@/lib/auth/capabilities";
+import {
+  formatDisplayUsername,
+  isDashboardOnlyUser,
+  isReadOnlyUser,
+  isStrictDataSheetsOnlyUser,
+} from "@/lib/auth/capabilities";
 import type { EngAccessRow } from "@/lib/engineering/queries";
 
 type Flags = { canCreateWo: boolean; canEngineer: boolean; canView: boolean };
@@ -10,7 +15,7 @@ type Flags = { canCreateWo: boolean; canEngineer: boolean; canView: boolean };
 const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
   // Sejak 10 Des 2026 semua akun kecuali GM dan Direksi bisa membuat WO, jadi centang can_create_wo hanya membuka
   // daftar semua WO (hak lihat), bukan hak membuat WO.
-  { key: "canCreateWo", label: "Lihat semua WO", hint: "Semua akun kecuali GM, Direksi, dan akun khusus Marketing sudah bisa membuat WO" },
+  { key: "canCreateWo", label: "Lihat semua WO", hint: "Semua akun kecuali GM, Direksi, akun khusus Marketing, dan akun khusus Daily Inventory sudah bisa membuat WO" },
   { key: "canEngineer", label: "Engineering", hint: "Terima WO, pakai stok, MR, RAB, SPK, BAPP" },
   { key: "canView", label: "Lihat progres", hint: "Misalnya GM" },
 ];
@@ -18,8 +23,10 @@ const COLUMNS: { key: keyof Flags; label: string; hint: string }[] = [
 function AccessRow({ username, initial, isAdmin }: { username: string; initial: Flags; isAdmin: boolean }) {
   const displayName = formatDisplayUsername(username);
   const isDashboardOnly = isDashboardOnlyUser(username);
+  const isStrictDataSheetsOnly = isStrictDataSheetsOnlyUser(username);
+  const noEngineeringAccess = isDashboardOnly || isStrictDataSheetsOnly;
   const isReadOnly = isReadOnlyUser(username);
-  const effectiveAdmin = isAdmin && !isReadOnly;
+  const effectiveAdmin = isAdmin && !isReadOnly && !noEngineeringAccess;
   const effective = (f: Flags): Flags => ({ ...f, canView: effectiveAdmin || f.canView || f.canCreateWo || f.canEngineer });
   // Simpan pilihan eksplisit canView terpisah dari implied agar batal mencentang Lihat semua WO/Engineering tidak meninggalkan Lihat progres menyala.
   const [flags, setFlags] = useState<Flags>(() => ({
@@ -40,6 +47,8 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
         {displayName}
         {isDashboardOnly ? (
           <span className="ml-2 text-sm font-normal text-slate-500">Khusus Dashboard</span>
+        ) : isStrictDataSheetsOnly ? (
+          <span className="ml-2 text-sm font-normal text-slate-500">Khusus Daily Inventory</span>
         ) : isReadOnly ? (
           <span className="ml-2 text-sm font-normal text-slate-500">Read-only (Lihat progres)</span>
         ) : effectiveAdmin ? (
@@ -49,18 +58,20 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
       {COLUMNS.map((c) => {
         const implied = !isReadOnly && c.key === "canView" && viewImplied;
         const lockedWrite = isReadOnly && (c.key === "canCreateWo" || c.key === "canEngineer");
-        const lockedReadOnlyView = isReadOnly && !isDashboardOnly && c.key === "canView";
+        const lockedReadOnlyView = isReadOnly && !noEngineeringAccess && c.key === "canView";
         // Admins always see progress, but Engineering steps follow these boxes like any account (owner, 7 Dec 2026).
         const adminView = effectiveAdmin && c.key === "canView";
-        const checked = isDashboardOnly
+        const checked = noEngineeringAccess
           ? false
           : isReadOnly
             ? c.key === "canView"
             : adminView || currentEffective[c.key];
-        const disabled = isDashboardOnly || isReadOnly || adminView || pending || implied;
+        const disabled = noEngineeringAccess || isReadOnly || adminView || pending || implied;
         const title = isDashboardOnly
           ? "Akun khusus Dashboard tidak memiliki akses Engineering"
-          : lockedWrite
+          : isStrictDataSheetsOnly
+            ? "Akun khusus Daily Inventory tidak memiliki akses Engineering"
+            : lockedWrite
             ? "Akun read-only tidak dapat diberi hak tulis"
             : lockedReadOnlyView
               ? "Otomatis aktif untuk akun read-only"
@@ -85,7 +96,7 @@ function AccessRow({ username, initial, isAdmin }: { username: string; initial: 
         );
       })}
       <td className="px-3 py-2.5">
-        {!isReadOnly && (
+        {!isReadOnly && !noEngineeringAccess && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -123,7 +134,7 @@ export function EngineeringAccessSettings({
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 className="text-xl font-semibold text-slate-900">Hak akses Engineering</h2>
-      <p className="mt-1 text-base text-slate-600">Semua akun kecuali GM, Direksi, dan akun khusus Marketing sudah bisa membuat WO dan melihat WO buatannya sendiri. Di sini Anda mengatur siapa yang boleh melihat semua WO, mengerjakan langkah Engineering, atau hanya melihat progres.</p>
+      <p className="mt-1 text-base text-slate-600">Semua akun kecuali GM, Direksi, akun khusus Marketing, dan akun khusus Daily Inventory sudah bisa membuat WO dan melihat WO buatannya sendiri. Di sini Anda mengatur siapa yang boleh melihat semua WO, mengerjakan langkah Engineering, atau hanya melihat progres.</p>
       <div className="mt-4 overflow-x-auto">
         <table className="w-full min-w-[640px] text-left text-base">
           <thead>

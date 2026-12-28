@@ -23,6 +23,11 @@ import { PageHeader } from "@/components/skeuo/ui";
 import { addIsoDays } from "@/lib/forecast/calendar-features";
 import { formatDateID, rangeText } from "@/lib/format-date";
 import {
+  announceUnifiedRefreshEnded,
+  startVhpBackgroundPolling,
+  subscribeUnifiedRefreshEnded,
+} from "@/lib/sync/client-poll";
+import {
   buildGroupedGanttRows,
   buildHierarchicalTimeline,
   collapseAllYears,
@@ -271,6 +276,11 @@ export function MarketingGanttBoard({
 
   const [modalState, setModalState] = useState<ScheduleModalState>({ mode: "closed" });
   const [pullingData, setPullingData] = useState(false);
+  const [vhpBgPolling, setVhpBgPolling] = useState(false);
+  const vhpBgPollingRef = useRef(false);
+  useEffect(() => {
+    vhpBgPollingRef.current = vhpBgPolling;
+  }, [vhpBgPolling]);
   const [reloading, setReloading] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
 
@@ -279,6 +289,17 @@ export function MarketingGanttBoard({
   const fetchSeqRef = useRef(0);
   const pullInFlightRef = useRef(0);
   const reloadInFlightRef = useRef(0);
+  const stopVhpPollRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopVhpPollRef.current?.();
+      stopVhpPollRef.current = null;
+    };
+  }, []);
 
   const scale: HierarchicalTimelineScale = useMemo(
     () => buildHierarchicalTimeline(START_YEAR, END_YEAR, columnExpansion),
@@ -561,46 +582,123 @@ export function MarketingGanttBoard({
   );
 
   const handlePullDataNow = useCallback(async () => {
-    if (pullInFlightRef.current > 0) return;
+    if (pullInFlightRef.current > 0 || vhpBgPollingRef.current) return;
     const seq = ++fetchSeqRef.current;
     pullInFlightRef.current += 1;
+    stopVhpPollRef.current?.();
+    stopVhpPollRef.current = null;
+    setVhpBgPolling(false);
     setPullingData(true);
     setFeedback(null);
     try {
-      const vhpPromise = reloadVhpCatalog();
       if (data.canEdit) {
-        const res = await fetch("/api/marketing-schedule/sync-social", { method: "POST" });
-        const body = (await res.json().catch(() => ({}))) as {
+        // Tarik seluruh sumber data terpadu (VHP Cloud 12 stream baca-saja, Google Sheet DML,
+        // promo sosmed Jadwal Marketing, & pembaruan data pasar/Knowledge Graph).
+        const syncRes = await fetch("/api/sync/all", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scope: "all" }),
+          cache: "no-store",
+        });
+        const syncBody = (await syncRes.json().catch(() => ({}))) as {
           ok?: boolean;
-          created?: number;
-          updated?: number;
-          skipped?: number;
-          metaNote?: string | null;
-          data?: MarketingSchedulePayload;
+          hasErrors?: boolean;
           error?: string;
+          summaryText?: string;
+          sources?: Array<{ source: string; status: string; message: string }>;
+          vhpSync?: {
+            state?: string;
+            runId?: number;
+            beforeRunId?: number | null;
+            beforeLastSyncedAt?: string | null;
+          };
+          scheduleSync?: {
+            created?: number;
+            updated?: number;
+            skipped?: number;
+            metaNote?: string | null;
+          } | null;
         };
-        await vhpPromise;
         if (seq !== fetchSeqRef.current) return;
-        if (!res.ok || !body.ok || !body.data) {
+        if (!syncRes.ok || !syncBody.ok) {
           setFeedback({
             tone: "error",
-            text: body.error ?? "Gagal menarik data terbaru Jadwal Marketing.",
+            text: syncBody.error ?? syncBody.summaryText ?? "Gagal menarik data terbaru dari seluruh sumber.",
           });
           return;
         }
-        setData(body.data);
-        const created = body.created ?? 0;
-        const updated = body.updated ?? 0;
-        const skipped = body.skipped ?? 0;
-        const summary =
-          created > 0 || updated > 0
-            ? `Data terbaru berhasil ditarik: ${created} baru, ${updated} diperbarui, ${skipped} sudah sesuai.`
-            : `Data Jadwal Marketing sudah terbaru (${skipped} promo sosmed sesuai).`;
-        setFeedback({
-          tone: "ok",
-          text: body.metaNote ? `${summary} (${body.metaNote})` : summary,
-        });
+
+        const [scheduleRes] = await Promise.all([
+          fetch("/api/marketing-schedule?liveMeta=0", { cache: "no-store" }),
+          reloadVhpCatalog(),
+        ]);
+        const scheduleBody = (await scheduleRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          data?: MarketingSchedulePayload;
+          error?: string;
+        };
+        if (seq !== fetchSeqRef.current) return;
+        if (scheduleRes.ok && scheduleBody.ok && scheduleBody.data) {
+          setData(scheduleBody.data);
+        }
+
+        const vhpState = syncBody.vhpSync?.state;
+        const vhpBgActive = vhpState === "queued" || vhpState === "in_progress";
+        const hasPartialErrors = Boolean(
+          syncBody.hasErrors || syncBody.sources?.some((s) => s.status === "error"),
+        );
+        const metaNote = syncBody.scheduleSync?.metaNote ?? scheduleBody.data?.socialMeta.metaNote ?? null;
+        const baseText =
+          syncBody.summaryText ??
+          "Seluruh data terbaru (VHP Cloud, Jadwal Marketing, dan pasar) berhasil disinkronkan.";
+
+        if (vhpBgActive) {
+          setVhpBgPolling(true);
+          setFeedback({
+            tone: hasPartialErrors ? "error" : "info",
+            text: `${baseText} Katalog VHP dan jadwal akan dimuat ulang otomatis setelah penarikan VHP Cloud selesai.${metaNote ? ` (${metaNote})` : ""}`,
+          });
+          stopVhpPollRef.current = startVhpBackgroundPolling({
+            endpoint: "/api/sync/all",
+            context: {
+              baselineSyncAt: syncBody.vhpSync?.beforeLastSyncedAt ?? null,
+              beforeRunId: syncBody.vhpSync?.beforeRunId ?? null,
+              activeRunId: typeof syncBody.vhpSync?.runId === "number" ? syncBody.vhpSync.runId : null,
+            },
+            onDone: (pollRes) => {
+              if (!mountedRef.current) return;
+              stopVhpPollRef.current = null;
+              setVhpBgPolling(false);
+              if (pollRes.timedOut) {
+                setFeedback({
+                  tone: "info",
+                  text: "Penarikan VHP Cloud masih berjalan di latar; tekan Tarik Data Sekarang beberapa saat lagi untuk memuat hasil akhirnya.",
+                });
+                return;
+              }
+              if (pollRes.ok) {
+                announceUnifiedRefreshEnded();
+                void Promise.all([
+                  reloadVhpCatalog(),
+                  refreshFromServer("Sinkronisasi VHP Cloud (12 stream) dan seluruh sumber data selesai; data terbaru dimuat."),
+                ]);
+              } else {
+                setFeedback({
+                  tone: "error",
+                  text: `Sinkronisasi VHP Cloud berakhir dengan status ${pollRes.conclusion ?? "gagal"}.`,
+                });
+              }
+            },
+          });
+        } else {
+          announceUnifiedRefreshEnded({ failed: hasPartialErrors });
+          setFeedback({
+            tone: hasPartialErrors ? "error" : "ok",
+            text: metaNote ? `${baseText} (${metaNote})` : baseText,
+          });
+        }
       } else {
+        const vhpPromise = reloadVhpCatalog();
         const res = await fetch("/api/marketing-schedule", { cache: "no-store" });
         const body = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
@@ -617,20 +715,38 @@ export function MarketingGanttBoard({
           return;
         }
         setData(body.data);
-        setFeedback({ tone: "ok", text: "Data Jadwal Marketing terbaru berhasil ditarik." });
+        setFeedback({ tone: "ok", text: "Data Jadwal Marketing terbaru berhasil dimuat ulang." });
       }
     } catch {
       if (seq === fetchSeqRef.current) {
         setFeedback({
           tone: "error",
-          text: "Koneksi terputus saat menarik data terbaru Jadwal Marketing.",
+          text: "Koneksi terputus saat menarik data terbaru.",
         });
       }
     } finally {
       pullInFlightRef.current = Math.max(0, pullInFlightRef.current - 1);
       setPullingData(pullInFlightRef.current > 0);
     }
-  }, [data.canEdit, reloadVhpCatalog]);
+  }, [data.canEdit, refreshFromServer, reloadVhpCatalog]);
+
+  // Untuk akun yang dapat mengubah data, tombol "Muat Ulang VHP" ikut menarik data penuh dari VHP Cloud & seluruh sumber.
+  // Untuk akun baca-saja (GM), tetap murni membaca ulang katalog VHP dari basis data tanpa mutasi.
+  const handleRefreshVhpNow = useCallback(async () => {
+    if (data.canEdit) {
+      await handlePullDataNow();
+      return;
+    }
+    await reloadVhpCatalog();
+  }, [data.canEdit, handlePullDataNow, reloadVhpCatalog]);
+
+  // Menyegarkan jadwal dan katalog VHP otomatis saat tab lain menyelesaikan Tarik Data Sekarang / Perbarui Semua Data.
+  useEffect(() => {
+    return subscribeUnifiedRefreshEnded(() => {
+      if (pullInFlightRef.current > 0) return;
+      void Promise.all([reloadVhpCatalog(), refreshFromServer()]);
+    });
+  }, [reloadVhpCatalog, refreshFromServer]);
 
   function toggleCollapse(id: string) {
     setCollapsedIds((prev) => {
@@ -951,12 +1067,18 @@ export function MarketingGanttBoard({
             )}
             <button
               type="button"
-              disabled={pullingData || reloading}
+              disabled={pullingData || vhpBgPolling || reloading}
               onClick={() => void handlePullDataNow()}
               className="btn-secondary inline-flex items-center gap-2 text-sm"
             >
-              <RotateCw className={cn("h-4 w-4", (pullingData || reloading) && "animate-spin")} aria-hidden />
-              <span>{pullingData ? "Menarik Data..." : "Tarik Data Sekarang"}</span>
+              <RotateCw className={cn("h-4 w-4", (pullingData || vhpBgPolling || reloading) && "animate-spin")} aria-hidden />
+              <span>
+                {pullingData
+                  ? "Menarik Data..."
+                  : vhpBgPolling
+                    ? "Menarik VHP Cloud..."
+                    : "Tarik Data Sekarang"}
+              </span>
             </button>
           </>
         }
@@ -1038,12 +1160,12 @@ export function MarketingGanttBoard({
 
         <button
           type="button"
-          disabled={vhpCatalogLoading}
-          onClick={() => void reloadVhpCatalog()}
+          disabled={vhpCatalogLoading || pullingData || vhpBgPolling}
+          onClick={() => void handleRefreshVhpNow()}
           className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full border border-cream-300 bg-white px-3 text-[11px] font-semibold text-navy-800 hover:bg-cream-100 disabled:opacity-50"
         >
-          <RefreshCw className={cn("h-3 w-3", vhpCatalogLoading && "animate-spin")} aria-hidden />
-          <span>Muat Ulang VHP</span>
+          <RefreshCw className={cn("h-3 w-3", (vhpCatalogLoading || pullingData || vhpBgPolling) && "animate-spin")} aria-hidden />
+          <span>{vhpBgPolling ? "Menarik VHP..." : "Muat Ulang VHP"}</span>
         </button>
       </div>
 
@@ -1589,12 +1711,12 @@ export function MarketingGanttBoard({
               {!hasActiveFilter && completionSummary.completedRootCount === 0 && (
                 <button
                   type="button"
-                  disabled={pullingData || reloading}
+                  disabled={pullingData || vhpBgPolling || reloading}
                   onClick={() => void handlePullDataNow()}
                   className="btn-secondary inline-flex items-center gap-2 text-sm"
                 >
-                  <RotateCw className={cn("h-4 w-4", (pullingData || reloading) && "animate-spin")} aria-hidden />
-                  <span>Tarik Data Sekarang</span>
+                  <RotateCw className={cn("h-4 w-4", (pullingData || vhpBgPolling || reloading) && "animate-spin")} aria-hidden />
+                  <span>{vhpBgPolling ? "Menarik VHP Cloud..." : "Tarik Data Sekarang"}</span>
                 </button>
               )}
             </div>
@@ -2975,11 +3097,11 @@ export function MarketingGanttBoard({
         defaultOutletKey={data.defaultOutletKey}
         currentDisplayName={data.currentDisplayName}
         todayIso={data.todayIso}
-        reloading={reloading || pullingData}
+        reloading={reloading || pullingData || vhpBgPolling}
         vhpCatalog={vhpCatalog}
-        vhpCatalogLoading={vhpCatalogLoading}
+        vhpCatalogLoading={vhpCatalogLoading || pullingData || vhpBgPolling}
         vhpCatalogError={vhpCatalogError}
-        onReloadVhpCatalog={reloadVhpCatalog}
+        onReloadVhpCatalog={handleRefreshVhpNow}
         onClose={() => setModalState({ mode: "closed" })}
         onSaved={async (message, meta) => {
           setModalState({ mode: "closed" });

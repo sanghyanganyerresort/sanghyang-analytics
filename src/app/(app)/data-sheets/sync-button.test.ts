@@ -29,7 +29,13 @@ vi.mock("react", async () => {
       };
       return [stateRuntime.slots[idx] as T, setter] as const;
     },
-    useRef: <T,>(initial: T) => ({ current: initial }),
+    useRef: <T,>(initial: T) => {
+      const idx = stateRuntime.cursor++;
+      if (!(idx in stateRuntime.slots)) {
+        stateRuntime.slots[idx] = { current: initial };
+      }
+      return stateRuntime.slots[idx] as { current: T };
+    },
     useEffect: vi.fn(),
     useTransition: () => [false, (fn: () => void | Promise<void>) => { void fn(); }] as const,
   };
@@ -394,5 +400,109 @@ describe("nextQueueStep (antrean Tarik Data Sekarang)", () => {
     expect(MAX_POLL_TICKS).toBeGreaterThanOrEqual(180);
     expect(VHP_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(8_000);
     expect(VHP_POLL_INTERVAL_MS * MAX_POLL_TICKS).toBeGreaterThanOrEqual(30 * 60_000);
+  });
+
+  it("melaporkan galat sumber pendamping secara jujur meski popover sudah ditutup sebelum /api/sync/all selesai (Zero Fallback)", async () => {
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    syncSheetsNowMock.mockReset();
+    routerRefreshMock.mockReset();
+
+    let resolveCompanion!: (res: Response) => void;
+    const companionPromise = new Promise<Response>((resolve) => {
+      resolveCompanion = resolve;
+    });
+    const origWindow = globalThis.window;
+    const origFetch = globalThis.fetch;
+    Object.defineProperty(globalThis, "window", { value: {}, configurable: true, writable: true });
+    globalThis.fetch = vi.fn(async () => companionPromise) as unknown as typeof fetch;
+
+    try {
+      syncSheetsNowMock.mockResolvedValueOnce({
+        ok: true,
+        queued: false,
+        results: [{ source: "vhp_cloud", label: "Stok & Transaksi VHP Cloud", status: "changed", message: "ok" }],
+        vhpSync: { state: "completed", beforeLastSyncedAt: "2026-12-28T03:00:00Z" },
+      });
+
+      const renderOnce = () => {
+        stateRuntime.cursor = 0;
+        return SyncButton();
+      };
+
+      const tree1 = renderOnce();
+      (findElement(tree1, (el) => el.type === "button")!.props.onClick as () => void)();
+      await Promise.resolve();
+
+      // Tombol tetap disabled selama companion sync berjalan
+      const treeBusy = renderOnce();
+      expect(findElement(treeBusy, (el) => el.type === "button")?.props.disabled).toBe(true);
+
+      // Tutup popover sebelum companion selesai
+      const closeBtn = findElement(treeBusy, (el) => el.type === "button" && textOf(el).trim() === "Tutup");
+      expect(closeBtn).not.toBeNull();
+      (closeBtn!.props.onClick as () => void)();
+      renderOnce();
+
+      // Companion gagal -> galat wajib tampil, tidak boleh ditelan
+      resolveCompanion(
+        new Response(
+          JSON.stringify({
+            ok: false,
+            error: "Pembaruan pasar gagal (HTTP 502).",
+          }),
+          { status: 502, headers: { "content-type": "application/json" } },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      const treeAfterFail = renderOnce();
+      expect(textOf(treeAfterFail)).toContain("Pembaruan pasar gagal (HTTP 502).");
+      expect(findElement(treeAfterFail, (el) => el.type === "button")?.props.disabled).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true, writable: true });
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("melewati pemanggilan /api/sync/all saat enableCompanionSync=false (akun khusus /data-sheets seperti amy)", async () => {
+    stateRuntime.slots = [];
+    stateRuntime.cursor = 0;
+    syncSheetsNowMock.mockReset();
+    routerRefreshMock.mockReset();
+
+    const origWindow = globalThis.window;
+    const origFetch = globalThis.fetch;
+    const fetchSpy = vi.fn();
+    Object.defineProperty(globalThis, "window", { value: {}, configurable: true, writable: true });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    try {
+      syncSheetsNowMock.mockResolvedValueOnce({
+        ok: true,
+        queued: false,
+        results: [{ source: "vhp_cloud", label: "Stok & Transaksi VHP Cloud", status: "changed", message: "ok" }],
+        vhpSync: { state: "completed", beforeLastSyncedAt: "2026-12-28T03:00:00Z" },
+      });
+
+      const renderOnce = () => {
+        stateRuntime.cursor = 0;
+        return SyncButton({ enableCompanionSync: false });
+      };
+
+      const tree1 = renderOnce();
+      (findElement(tree1, (el) => el.type === "button")!.props.onClick as () => void)();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(syncSheetsNowMock).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(routerRefreshMock).toHaveBeenCalledTimes(1);
+      const treeDone = renderOnce();
+      expect(findElement(treeDone, (el) => el.type === "button")?.props.disabled).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true, writable: true });
+      globalThis.fetch = origFetch;
+    }
   });
 });

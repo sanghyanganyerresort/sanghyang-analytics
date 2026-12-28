@@ -68,16 +68,18 @@ export function visibleNavItems({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  strictDataSheetsOnly = false,
   dashboardOnly = false,
   canRequestWo = false,
   canOpenDailyInventory = true,
   canViewDashboard = true,
   showDailyMonitorNav = false,
-  canViewMarketingSchedule = !dashboardOnly,
+  canViewMarketingSchedule = !dashboardOnly && !strictDataSheetsOnly,
 }: {
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  strictDataSheetsOnly?: boolean;
   dashboardOnly?: boolean;
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
@@ -87,6 +89,9 @@ export function visibleNavItems({
 }): NavItem[] {
   if (dashboardOnly) {
     return NAV_ITEMS.filter((item) => item.href === "/" || item.href === "/pengaturan");
+  }
+  if (strictDataSheetsOnly) {
+    return NAV_ITEMS.filter((item) => item.href === "/data-sheets" || item.href === "/pengaturan");
   }
   const keep = (item: NavItem): boolean => {
     if (item.dailyMonitor && !showDailyMonitorNav) return false;

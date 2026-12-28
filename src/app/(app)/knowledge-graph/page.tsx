@@ -2,9 +2,11 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { KnowledgeGraphView } from "@/components/knowledge-graph/knowledge-graph-view";
 import {
+  canTriggerUnifiedSync,
   getUserCapabilities,
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
+  isStrictDataSheetsOnlyUser,
 } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { marketingAccess } from "@/lib/marketing/web";
@@ -21,7 +23,7 @@ export const metadata: Metadata = {
  */
 export default async function KnowledgeGraphPage() {
   const me = await currentUser();
-  if (isDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
+  if (isDataSheetsOnlyUser(me?.username) || isStrictDataSheetsOnlyUser(me?.username)) redirect("/data-sheets");
   if (isDashboardOnlyUser(me?.username)) redirect("/");
   const refused = await marketingAccess();
   if (refused) return <p className="rounded-xl border border-cream-300 bg-white p-6 text-base text-navy-700">{await refused.text()}</p>;
@@ -34,6 +36,7 @@ export default async function KnowledgeGraphPage() {
       canAccessDataSheets={caps.canAccessDailyInventory}
       canViewDailyMonitor={caps.canViewDailyMonitor}
       canViewForecast={caps.canViewForecast}
+      canSyncData={canTriggerUnifiedSync(me?.username)}
     />
   );
 }

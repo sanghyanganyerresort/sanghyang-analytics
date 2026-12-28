@@ -7,7 +7,11 @@
 import { currentRefresh, subscribeRefresh, type RefreshState } from "./refresh-progress";
 import { PROGRESS_PING_MS } from "./refresh-follow";
 
-export function progressStreamResponse(signal: AbortSignal, pingMs = PROGRESS_PING_MS): Response {
+export function progressStreamResponse(
+  signal: AbortSignal,
+  pingMs = PROGRESS_PING_MS,
+  transform?: (state: RefreshState | null) => RefreshState | null,
+): Response {
   const encoder = new TextEncoder();
   let stop: () => void = () => undefined;
 
@@ -23,7 +27,8 @@ export function progressStreamResponse(signal: AbortSignal, pingMs = PROGRESS_PI
         controller.close();
       };
       const send = (state: RefreshState | null) => {
-        write(`data: ${JSON.stringify(state)}\n\n`);
+        const visible = transform ? transform(state) : state;
+        write(`data: ${JSON.stringify(visible)}\n\n`);
         if (!state || state.finishedAt) close();
       };
       const ping = setInterval(() => write(`: ping ${new Date().toISOString()}\n\n`), pingMs);

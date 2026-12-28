@@ -1,29 +1,37 @@
 import { NextResponse } from "next/server";
-import { createAdminScrapingHandlers } from "@/app/api/admin/scraping/route";
-import { isReadOnlyUser } from "@/lib/auth/capabilities";
+import {
+  createAdminScrapingHandlers,
+  createDefaultOperationalSyncRunner,
+  type OperationalSyncRunner,
+} from "@/app/api/admin/scraping/route";
+import { canAccessDml, canAccessRestrictedMarketing, isReadOnlyUser } from "@/lib/auth/capabilities";
 import { requireMarketingMutationApiAccess } from "@/lib/auth/rbac";
 import { currentUser } from "@/lib/auth/role";
-import { invalidateMarketRefreshCaches } from "@/lib/cache/invalidation";
-import { consumePendingRefreshRevalidation, currentRefresh } from "@/lib/market/refresh-progress";
+import { invalidateMarketRefreshCaches, invalidateUnifiedSyncCaches } from "@/lib/cache/invalidation";
+import { consumePendingRefreshRevalidation, currentRefresh, filterRefreshStateForUser } from "@/lib/market/refresh-progress";
 import { lastRefreshAt } from "@/lib/market/refresh-heartbeat";
 import { OUTLET_KEYS } from "@/lib/market/outlet-filters";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 export function createRefreshHandlers({
   checkAccess,
   checkMutationAccess,
   getUser,
+  triggerOperationalSync,
 }: {
   checkAccess?: MarketingApiAccessGuard;
   checkMutationAccess?: MarketingApiAccessGuard;
   getUser?: typeof currentUser;
+  triggerOperationalSync?: OperationalSyncRunner;
 } = {}) {
   const scrapingHandlers = createAdminScrapingHandlers({
     checkAccess,
     checkMutationAccess,
     getUser,
+    triggerOperationalSync,
   });
 
   return {
@@ -38,7 +46,8 @@ export function createRefreshHandlers({
       const forceRevalidate = !readOnly && url?.searchParams.get("revalidate") === "1";
       const revalidated = !readOnly && (consumePendingRefreshRevalidation() || forceRevalidate);
       if (revalidated) {
-        invalidateMarketRefreshCaches();
+        invalidateMarketRefreshCaches(me?.propertyId ?? undefined);
+        invalidateUnifiedSyncCaches(me?.propertyId ?? undefined);
       }
 
       const manualRunAvailable = !process.env.VERCEL;
@@ -47,7 +56,10 @@ export function createRefreshHandlers({
         scope: "all-outlets",
         outlets: [...OUTLET_KEYS],
         manualRunAvailable,
-        refresh: currentRefresh(),
+        refresh: filterRefreshStateForUser(currentRefresh(), {
+          canAccessDml: canAccessDml(me?.username),
+          canAccessRestrictedMarketing: canAccessRestrictedMarketing(me?.username),
+        }),
         lastSyncAt,
         revalidated,
       });
@@ -86,6 +98,8 @@ export function createRefreshHandlers({
   };
 }
 
-const handlers = createRefreshHandlers();
+const handlers = createRefreshHandlers({
+  triggerOperationalSync: createDefaultOperationalSyncRunner(),
+});
 export const GET = handlers.GET;
 export const POST = handlers.POST;

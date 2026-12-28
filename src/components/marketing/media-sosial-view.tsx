@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, ExternalLink, HelpCircle, ImageOff, Lightbulb, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import { SkeuoCard, StatusPill } from "@/components/skeuo/ui";
@@ -34,7 +34,8 @@ import {
 } from "@/lib/marketing/market-intelligence-types";
 import { buildUnifiedMarketingTabs } from "@/lib/marketing/marketing-nav";
 import type { OutletPromoAuditData } from "@/lib/marketing/outlet-promo-audit";
-import { REFRESH_CHANNEL, isRefreshEnded } from "@/lib/marketing/refresh-follow";
+import { REFRESH_CHANNEL } from "@/lib/marketing/refresh-follow";
+import { subscribeUnifiedRefreshEnded } from "@/lib/sync/client-poll";
 import {
   analyzeAccountPreferences,
   type PostInsightEnrichment,
@@ -514,6 +515,7 @@ export function MediaSosialView({
   socialCompareInitialData,
   allowRestrictedTabs = true,
   readOnly = false,
+  actionsSlot,
 }: {
   startDate: string;
   endDate: string;
@@ -531,6 +533,8 @@ export function MediaSosialView({
   allowRestrictedTabs?: boolean;
   /** True untuk akun baca-saja (gm/owner): menyembunyikan panel ekstensi dan tombol sinkronisasi/unggah. */
   readOnly?: boolean;
+  /** Slot tombol aksi di header (mis. Perbarui Semua Data untuk akun non-read-only). */
+  actionsSlot?: ReactNode;
 }) {
   const normalizedInitial = normalizeMediaTab(initialTab);
   const [prevInitialTab, setPrevInitialTab] = useState<MediaSosialSubTab>(normalizedInitial);
@@ -573,14 +577,10 @@ export function MediaSosialView({
   const [liveExtSync, setLiveExtSync] = useState<UseSocialExtensionSyncResult>(NOOP_EXT_SYNC);
   const extSync = readOnly ? NOOP_EXT_SYNC : liveExtSync;
 
-  // Menyegarkan Media Sosial otomatis saat "Perbarui Semua Data" selesai.
+  // Menyegarkan Media Sosial otomatis saat "Perbarui Semua Data" atau "Tarik Data Sekarang" selesai (lintas tab via REFRESH_CHANNEL & satu tab).
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const channel = new BroadcastChannel(REFRESH_CHANNEL);
-    channel.onmessage = (message: MessageEvent<unknown>) => {
-      if (isRefreshEnded(message.data)) reloadPosts();
-    };
-    return () => channel.close();
+    void REFRESH_CHANNEL;
+    return subscribeUnifiedRefreshEnded(() => reloadPosts());
   }, [reloadPosts]);
 
   // 1. Muat daftar seluruh postingan (Instagram paginasi penuh Meta + DB ekstensi IG & TikTok, tanpa Facebook).
@@ -870,9 +870,12 @@ export function MediaSosialView({
               <span aria-hidden>/</span>
               <span className="font-semibold text-navy-900">{outletLabel}</span>
             </nav>
-            <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
-              Periode: <strong className="font-semibold text-navy-900">{range}</strong>
-            </span>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <span className="rounded-full border border-cream-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-navy-700">
+                Periode: <strong className="font-semibold text-navy-900">{range}</strong>
+              </span>
+              {actionsSlot}
+            </div>
           </div>
 
           <SnOutletSelector

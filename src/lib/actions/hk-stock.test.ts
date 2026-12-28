@@ -389,7 +389,7 @@ describe("hk-stock server actions", () => {
         changeNote: "Coba ubah",
       });
       expect(editItem.ok, `editItem ${nonEditor}`).toBe(false);
-      if (!editItem.ok) expect(editItem.error).toMatch(/Trian, Hera, Demon, dan Farras/i);
+      if (!editItem.ok) expect(editItem.error).toMatch(/Trian, Hera, Amy, Demon, dan Farras/i);
 
       const delItem = await deleteHkWebItem({
         store: "hk",
@@ -490,7 +490,7 @@ describe("hk-stock server actions", () => {
         });
         const res = await pullStoreSheetAndRefreshOpening("hk");
         expect(res.ok, blocked).toBe(false);
-        if (!res.ok) expect(res.error).toMatch(/Trian, Hera, Demon, dan Farras/i);
+        if (!res.ok) expect(res.error).toMatch(/Trian, Hera, Amy, Demon, dan Farras/i);
       }
       expect(mocks.syncSingleStoreSheet).not.toHaveBeenCalled();
 

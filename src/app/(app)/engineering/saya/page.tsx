@@ -6,6 +6,7 @@ import {
   canViewAllWorkOrders,
   isDashboardOnlyUser,
   isReadOnlyUser,
+  isStrictDataSheetsOnlyUser,
   woPeerUsernames,
 } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
@@ -29,6 +30,7 @@ export default async function MyWorkOrdersPage({ searchParams }: { searchParams:
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
   if (isDashboardOnlyUser(me.username)) redirect("/");
+  if (isStrictDataSheetsOnlyUser(me.username)) redirect("/data-sheets");
   const readOnly = isReadOnlyUser(me.username);
   const access = await getEngAccess(me);
   if (!access.schemaReady) {

@@ -2,7 +2,7 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import { revalidatePath } from "next/cache";
 import { NextResponse, type NextRequest } from "next/server";
-import { isDashboardOnlyUser, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isDataSheetsOnlyUser, isStrictDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { timingSafeSecretMatch } from "@/lib/auth/cron-secret";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags } from "@/lib/cache/cached";
@@ -122,7 +122,12 @@ export async function GET(request: NextRequest) {
     if (!me?.propertyId) {
       return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401, headers: NO_STORE_HEADERS });
     }
-    if (!me.username?.trim() || isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
+    if (
+      !me.username?.trim() ||
+      isDataSheetsOnlyUser(me.username) ||
+      isStrictDataSheetsOnlyUser(me.username) ||
+      isDashboardOnlyUser(me.username)
+    ) {
       return NextResponse.json(
         { ok: false, error: "Anda tidak memiliki izin untuk mengakses fitur ini." },
         { status: 403, headers: NO_STORE_HEADERS },
@@ -248,6 +253,8 @@ export async function POST(request: NextRequest) {
       clearKnowledgeGraphGroundingMemo();
       revalidatePath("/");
       revalidatePath("/data-sheets");
+      revalidatePath("/jadwal-marketing");
+      revalidatePath("/pantauan-harian");
       revalidatePath("/riwayat");
       revalidatePath("/pengaturan");
       revalidatePath("/marketing");
@@ -270,6 +277,8 @@ export async function POST(request: NextRequest) {
         revalidatePath("/marketing");
       }
       revalidatePath("/data-sheets");
+      revalidatePath("/jadwal-marketing");
+      revalidatePath("/pantauan-harian");
       revalidatePath("/knowledge-graph");
     } else {
       invalidateTags(INVALIDATION_GROUPS.forVhpSyncStateOnly(result.propertyId));

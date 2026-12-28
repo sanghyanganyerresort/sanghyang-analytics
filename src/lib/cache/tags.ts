@@ -89,6 +89,7 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.marketSummary,
     CACHE_TAGS.knowledgeGraph,
     CACHE_TAGS.vhpResortDemographics,
+    CACHE_TAGS.marketingSchedule(propertyId),
   ],
 
   /** Invalidasi saat Receiving/Master/Resep/OUT POS/okupansi VHP memperbarui Daily Inventory / Audit POS / Dasbor tanpa mutasi weekly_meetings. */
@@ -100,6 +101,7 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.vhpOccupancy(propertyId),
     CACHE_TAGS.vhpResortReport(propertyId),
     CACHE_TAGS.vhpResortDemographics,
+    CACHE_TAGS.marketingSchedule(propertyId),
     CACHE_TAGS.knowledgeGraph,
   ],
 
@@ -121,6 +123,8 @@ export const INVALIDATION_GROUPS = {
     CACHE_TAGS.vhpSyncState(propertyId),
     CACHE_TAGS.vhpOccupancy(propertyId),
     CACHE_TAGS.vhpResortReport(propertyId),
+    CACHE_TAGS.vhpResortDemographics,
+    CACHE_TAGS.marketingSchedule(propertyId),
     CACHE_TAGS.internalSignals,
     CACHE_TAGS.marketSummary,
     CACHE_TAGS.knowledgeGraph,
@@ -192,7 +196,13 @@ export const INVALIDATION_GROUPS = {
       CACHE_TAGS.internalSignals,
       CACHE_TAGS.marketSummary,
       CACHE_TAGS.knowledgeGraph,
-      ...(pid ? [CACHE_TAGS.socialPromos(pid), CACHE_TAGS.revenueForecast(pid)] : []),
+      ...(pid
+        ? [
+            CACHE_TAGS.socialPromos(pid),
+            CACHE_TAGS.revenueForecast(pid),
+            CACHE_TAGS.marketingSchedule(pid),
+          ]
+        : []),
     ];
   },
 
@@ -230,15 +240,28 @@ export const INVALIDATION_GROUPS = {
             CACHE_TAGS.vhpDashboard(pid),
             CACHE_TAGS.vhpSyncState(pid),
             CACHE_TAGS.vhpOccupancy(pid),
+            CACHE_TAGS.vhpResortReport(pid),
+            CACHE_TAGS.sheets(pid),
             CACHE_TAGS.revenueForecast(pid),
             CACHE_TAGS.socialPromos(pid),
             CACHE_TAGS.marketingAds(pid),
             CACHE_TAGS.whatsappChats(pid),
             CACHE_TAGS.waBookings(pid),
             CACHE_TAGS.tiktokAds(pid),
+            CACHE_TAGS.marketingSchedule(pid),
           ]
         : []),
     ];
+  },
+
+  /** Invalidasi menyeluruh lintas seluruh modul operasional VHP, Sheets, Jadwal Marketing, Pasar, & Knowledge Graph. */
+  forUnifiedSyncMutation: (propertyId?: string): readonly string[] => {
+    const pid =
+      propertyId?.trim() ||
+      process.env.SHEETS_PROPERTY_ID?.trim() ||
+      process.env.MARKETING_PROPERTY_ID?.trim() ||
+      "";
+    return INVALIDATION_GROUPS.forMarketRefreshMutation(pid || undefined);
   },
 
   forGoalsMutation: (): readonly string[] => [

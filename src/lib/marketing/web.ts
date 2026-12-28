@@ -8,6 +8,7 @@ import {
   isDashboardOnlyUser,
   isDataSheetsOnlyUser,
   isReadOnlyUser,
+  isStrictDataSheetsOnlyUser,
 } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { invalidateTags, withCache, withPropertySupabaseCache } from "@/lib/cache/cached";
@@ -47,7 +48,7 @@ const pages = pageSources({ googleAds: ads, env: process.env });
 export async function marketingAccess(): Promise<Response | null> {
   const me = await currentUser();
   if (!me) return new Response("Silakan login.", { status: 401 });
-  if (isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
+  if (isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
     return new Response("Anda tidak memiliki izin untuk mengakses fitur ini.", { status: 403 });
   }
   const owner = process.env.MARKETING_PROPERTY_ID?.trim();
@@ -180,7 +181,7 @@ const MAX_BOOKING_FILE = 2 * 1024 * 1024;
 export async function importWaBookings(form: FormData): Promise<string | null> {
   const me = await currentUser();
   if (!me?.propertyId) return "Silakan login.";
-  if (isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
+  if (isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
     return "Anda tidak memiliki izin untuk mengakses fitur ini.";
   }
   if (isReadOnlyUser(me.username)) return READ_ONLY_FORBIDDEN_MESSAGE;

@@ -48,6 +48,7 @@ import {
   buildMarketingQueryHref,
   buildUnifiedMarketingTabs,
 } from "@/lib/marketing/marketing-nav";
+import { subscribeUnifiedRefreshEnded } from "@/lib/sync/client-poll";
 import { cn } from "@/lib/utils";
 import { SnEntityHeader, type SnEntityHeaderMetric, type SnEntityHeaderVerdict } from "./sn-entity-header";
 import { SnExtensionPanel, useSocialExtensionSync, type UseSocialExtensionSyncResult } from "./sn-extension-panel";
@@ -261,6 +262,11 @@ export function InsightPasarView({
   }, [router]);
   const [liveExtSync, setLiveExtSync] = useState<UseSocialExtensionSyncResult>(NOOP_EXT_SYNC);
   const extSync = readOnly ? NOOP_EXT_SYNC : liveExtSync;
+
+  useEffect(() => {
+    if (!readOnly) return;
+    return subscribeUnifiedRefreshEnded(() => reloadData());
+  }, [readOnly, reloadData]);
 
   const queryKey = isCustomRange
     ? `period=30d&from=${encodeURIComponent(startDate)}&to=${encodeURIComponent(endDate)}&t=${reloadTick}`

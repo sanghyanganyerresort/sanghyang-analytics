@@ -1,6 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isAuthorizedCronRequest } from "@/lib/auth/cron-secret";
-import { invalidateForecastCaches, invalidateMarketRefreshCaches } from "@/lib/cache/invalidation";
+import {
+  invalidateForecastCaches,
+  invalidateMarketRefreshCaches,
+  invalidateUnifiedSyncCaches,
+} from "@/lib/cache/invalidation";
 
 const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
 const VALID_SCOPES = new Set(["market", "forecast", "all"] as const);
@@ -67,6 +71,7 @@ export function createCronRevalidateCacheHandler(deps: CronRevalidateCacheDeps =
         deps.invalidateMarket(propertyId);
       } else {
         invalidateMarketRefreshCaches(propertyId);
+        invalidateUnifiedSyncCaches(propertyId);
       }
       invalidated.push("market");
     }

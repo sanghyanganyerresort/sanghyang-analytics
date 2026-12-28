@@ -2,7 +2,13 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Printer } from "lucide-react";
 import { SetupNeeded } from "@/components/setup-needed";
-import { canViewAllWorkOrders, canViewRequesterWorkOrder, formatDisplayUsername, isDashboardOnlyUser } from "@/lib/auth/capabilities";
+import {
+  canViewAllWorkOrders,
+  canViewRequesterWorkOrder,
+  formatDisplayUsername,
+  isDashboardOnlyUser,
+  isStrictDataSheetsOnlyUser,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { formatRp } from "@/lib/format-currency";
@@ -53,6 +59,7 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
   if (isDashboardOnlyUser(me.username)) redirect("/");
+  if (isStrictDataSheetsOnlyUser(me.username)) redirect("/data-sheets");
   const access = await getEngAccess(me);
   if (!access.schemaReady) notFound();
   const { id } = await params;

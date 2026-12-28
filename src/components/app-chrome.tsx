@@ -61,6 +61,7 @@ export function IconRail({
   isAdmin,
   showKnowledgeGraph,
   dataSheetsOnly = false,
+  strictDataSheetsOnly = false,
   dashboardOnly = false,
   canRequestWo = false,
   canOpenDailyInventory = true,
@@ -71,6 +72,7 @@ export function IconRail({
   isAdmin: boolean;
   showKnowledgeGraph: boolean;
   dataSheetsOnly?: boolean;
+  strictDataSheetsOnly?: boolean;
   dashboardOnly?: boolean;
   canRequestWo?: boolean;
   canOpenDailyInventory?: boolean;
@@ -83,6 +85,7 @@ export function IconRail({
     isAdmin,
     showKnowledgeGraph,
     dataSheetsOnly,
+    strictDataSheetsOnly,
     dashboardOnly,
     canRequestWo,
     canOpenDailyInventory,

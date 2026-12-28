@@ -16,6 +16,7 @@ import {
   type SnSummary,
 } from "@/lib/marketing/market-intelligence-types";
 import { REVENUE_OUTLET, type OutletPromoAuditData } from "@/lib/marketing/outlet-promo-audit";
+import { subscribeUnifiedRefreshEnded } from "@/lib/sync/client-poll";
 import type { VhpResortDemographicsSummary } from "@/lib/marketing/resort-demographics";
 import { cn } from "@/lib/utils";
 import { SnKnowledgeRecommendations } from "./sn-knowledge-recommendations";
@@ -45,6 +46,8 @@ export interface StrategyViewProps {
   readOnly?: boolean;
   /** Slot bilah tab Marketing (SnUnderlineTabs) agar posisinya seragam di bawah pemilih outlet & judul. */
   tabsSlot?: ReactNode;
+  /** Slot tombol aksi di pojok kanan atas header (mis. Perbarui Semua Data untuk akun non-read-only). */
+  actionsSlot?: ReactNode;
 }
 
 const FORMAT_OPTIONS: readonly { key: ContentDraftFormat; label: string }[] = [
@@ -128,6 +131,7 @@ export interface StrategyViewContentProps {
   onCopyText: (text: string, id: string) => void;
   readOnly?: boolean;
   tabsSlot?: ReactNode;
+  actionsSlot?: ReactNode;
 }
 
 /**
@@ -171,6 +175,7 @@ export function StrategyViewContent({
   onCopyText,
   readOnly = false,
   tabsSlot,
+  actionsSlot,
 }: StrategyViewContentProps) {
   const seeds = extractVhpContentSeeds(summary?.internalSignals, selectedOutlet);
   const activeSeed = seeds.find((s) => s.id === selectedSeedId) ?? null;
@@ -186,13 +191,16 @@ export function StrategyViewContent({
     <div className="space-y-6">
       {/* Header seragam dengan Insight Pasar & Media Sosial: outlet selector di atas, lalu judul dan SnUnderlineTabs */}
       <header className="min-w-0 space-y-3">
-        <nav aria-label="Jejak lokasi Strategy" className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-navy-500">
-          <span>Marketing</span>
-          <span aria-hidden>/</span>
-          <span>Strategy</span>
-          <span aria-hidden>/</span>
-          <span className="font-semibold text-navy-900">{outletLabel}</span>
-        </nav>
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <nav aria-label="Jejak lokasi Strategy" className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-navy-500">
+            <span>Marketing</span>
+            <span aria-hidden>/</span>
+            <span>Strategy</span>
+            <span aria-hidden>/</span>
+            <span className="font-semibold text-navy-900">{outletLabel}</span>
+          </nav>
+          {actionsSlot}
+        </div>
 
         <SnOutletSelector
           variant="compact"
@@ -612,6 +620,7 @@ export function StrategyView({
   resortDemographics,
   readOnly = false,
   tabsSlot,
+  actionsSlot,
 }: StrategyViewProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -627,6 +636,7 @@ export function StrategyView({
   const [summary, setSummary] = useState<SnSummary | null>(null);
   const [loadedQuery, setLoadedQuery] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const [selectedSeed, setSelectedSeed] = useState<VhpContentSeed | null>(null);
   const [promoTitle, setPromoTitle] = useState("");
@@ -654,7 +664,15 @@ export function StrategyView({
   const queryKey = isCustomRange
     ? `period=30d&from=${encodeURIComponent(startDate)}&to=${encodeURIComponent(endDate)}`
     : "period=30d";
-  const loading = loadedQuery !== queryKey;
+  const effectiveQueryKey = `${queryKey}|${reloadTick}`;
+  const loading = loadedQuery !== effectiveQueryKey;
+
+  useEffect(() => {
+    return subscribeUnifiedRefreshEnded(() => {
+      setReloadTick((t) => t + 1);
+      router.refresh?.();
+    });
+  }, [router]);
 
   useEffect(() => {
     let live = true;
@@ -681,12 +699,12 @@ export function StrategyView({
         );
       })
       .finally(() => {
-        if (live) setLoadedQuery(queryKey);
+        if (live) setLoadedQuery(effectiveQueryKey);
       });
     return () => {
       live = false;
     };
-  }, [queryKey]);
+  }, [queryKey, effectiveQueryKey]);
 
   const outletLabel = OUTLET_TABS.find((t) => t.key === selectedOutlet)?.label ?? "Semua Outlet";
 
@@ -839,6 +857,7 @@ export function StrategyView({
       onCopyText={(text, id) => void handleCopy(text, id)}
       readOnly={readOnly}
       tabsSlot={tabsSlot}
+      actionsSlot={actionsSlot}
     />
   );
 }

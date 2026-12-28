@@ -42,6 +42,13 @@ export async function GET(request?: NextRequest) {
       clearKnowledgeGraphGroundingMemo();
       revalidatePath("/data-sheets");
       revalidatePath("/");
+      revalidatePath("/jadwal-marketing");
+      revalidatePath("/marketing");
+      revalidatePath("/knowledge-graph");
+      revalidatePath("/pantauan-harian");
+      revalidatePath("/laporan-resort");
+      revalidatePath("/riwayat");
+      revalidatePath("/pengaturan");
     }
     return NextResponse.json(
       {

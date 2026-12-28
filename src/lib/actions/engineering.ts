@@ -539,7 +539,9 @@ export async function markEngMrArrived(mrId: string, jobId: string): Promise<Eng
 export async function approveDeptMr(mrId: string): Promise<EngActionResult> {
   const { me, denied } = await requireMutableUser();
   if (denied) return denied;
-  if (!canManageDeptMaterialRequest(me.username) && me.role !== "admin") return fail("FORBIDDEN_ENG");
+  if (!canManageDeptMaterialRequest(me.username) && !(me.role === "admin" && canAccessSettings(me.username))) {
+    return fail("FORBIDDEN_ENG");
+  }
   if (!UUID_RE.test(mrId)) return fail("MR_NOT_FOUND");
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("eng_dept_mr_approved", { p_mr: mrId });
@@ -566,7 +568,9 @@ export async function approveDeptMr(mrId: string): Promise<EngActionResult> {
 export async function markDeptMrArrived(mrId: string): Promise<EngActionResult> {
   const { me, denied } = await requireMutableUser();
   if (denied) return denied;
-  if (!canManageDeptMaterialRequest(me.username) && me.role !== "admin") return fail("FORBIDDEN_ENG");
+  if (!canManageDeptMaterialRequest(me.username) && !(me.role === "admin" && canAccessSettings(me.username))) {
+    return fail("FORBIDDEN_ENG");
+  }
   if (!UUID_RE.test(mrId)) return fail("MR_NOT_FOUND");
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("eng_dept_mr_arrived", { p_mr: mrId });

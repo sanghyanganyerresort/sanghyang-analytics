@@ -162,6 +162,8 @@ describe("PengaturanPage user filtering", () => {
       ["awi", "admin"],
       ["trian", "admin"],
       ["hera", "admin"],
+      ["amy", "admin"],
+      ["amy", "staff"],
       ["fadil", "staff"],
       ["farhan", "staff"],
       ["gita", "staff"],

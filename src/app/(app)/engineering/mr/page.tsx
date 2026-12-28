@@ -8,6 +8,7 @@ import {
   canViewAllMaterialRequests,
   getUserCapabilities,
   isDashboardOnlyUser,
+  isStrictDataSheetsOnlyUser,
   woPeerUsernames,
 } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
@@ -34,6 +35,7 @@ export default async function MaterialRequestsPage({
   const me = await currentUser();
   if (!me?.propertyId) return <SetupNeeded />;
   if (isDashboardOnlyUser(me.username)) redirect("/");
+  if (isStrictDataSheetsOnlyUser(me.username)) redirect("/data-sheets");
 
   const caps = getUserCapabilities(me.username);
   const access = await getEngAccess(me);

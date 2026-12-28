@@ -38,6 +38,7 @@ async function railProps() {
     isAdmin: boolean;
     showKnowledgeGraph: boolean;
     dataSheetsOnly?: boolean;
+    strictDataSheetsOnly?: boolean;
     dashboardOnly?: boolean;
     canRequestWo?: boolean;
     canOpenDailyInventory?: boolean;
@@ -74,6 +75,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       isAdmin: false,
       showKnowledgeGraph: false,
       dataSheetsOnly: true,
+      strictDataSheetsOnly: false,
       dashboardOnly: false,
       canRequestWo: true,
       canOpenDailyInventory: true,
@@ -114,6 +116,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       isAdmin: false,
       showKnowledgeGraph: false,
       dataSheetsOnly: false,
+      strictDataSheetsOnly: false,
       dashboardOnly: false,
       canRequestWo: false,
       canOpenDailyInventory: true,
@@ -155,6 +158,7 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
         isAdmin: false,
         showKnowledgeGraph: false,
         dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
         dashboardOnly: true,
         canRequestWo: false,
         canOpenDailyInventory: false,
@@ -167,6 +171,42 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       expect(items.map((i) => i.label), username).toEqual(["Dashboard", "Pengaturan"]);
       expect(items.map((i) => i.href), username).toEqual(["/", "/pengaturan"]);
     }
+
+    // 3. amy (all_in khusus /data-sheets dan /pengaturan saja) — bahkan bila cookie KG aktif dan role di DB admin
+    jar.values.set("sa-nav-knowledge-graph", "1");
+    auth.user = { id: "u-amy", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "amy" };
+    const amyTree = await AppLayout({ children: null });
+    const amyRail = findElementByType<{
+      isAdmin: boolean;
+      showKnowledgeGraph: boolean;
+      dataSheetsOnly?: boolean;
+      strictDataSheetsOnly?: boolean;
+      dashboardOnly?: boolean;
+      canRequestWo?: boolean;
+      canOpenDailyInventory?: boolean;
+      canViewDashboard?: boolean;
+      showDailyMonitorNav?: boolean;
+      canViewMarketingSchedule?: boolean;
+    }>(amyTree, IconRail);
+    const amyTopBar = findElementByType<{ username: string; role: string; propertyName: string | null; readOnly?: boolean }>(amyTree, TopBar);
+    expect(amyRail).not.toBeNull();
+    expect(amyTopBar).not.toBeNull();
+    expect(amyRail!.props).toEqual({
+      isAdmin: false,
+      showKnowledgeGraph: false,
+      dataSheetsOnly: false,
+      strictDataSheetsOnly: true,
+      dashboardOnly: false,
+      canRequestWo: false,
+      canOpenDailyInventory: true,
+      canViewDashboard: false,
+      showDailyMonitorNav: false,
+      canViewMarketingSchedule: false,
+    });
+    expect(amyTopBar!.props.readOnly).toBe(false);
+    const amyItems = visibleNavItems(amyRail!.props);
+    expect(amyItems.map((i) => i.label)).toEqual(["Daily Inventory", "Pengaturan"]);
+    expect(amyItems.map((i) => i.href)).toEqual(["/data-sheets", "/pengaturan"]);
   });
 
   it("menyusun menu sesuai peta akses staf termasuk Jadwal Marketing", async () => {

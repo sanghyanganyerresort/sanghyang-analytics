@@ -19,7 +19,11 @@ import {
   type NodeKind,
 } from "@/lib/knowledge-graph/types";
 import { MarketingApiError, OUTLET_TABS, marketingApiErrorFromResponse, type OutletChoice } from "@/lib/marketing/market-intelligence-types";
-import { REFRESH_CHANNEL, isRefreshEnded } from "@/lib/marketing/refresh-follow";
+import {
+  announceUnifiedRefreshEnded,
+  startVhpBackgroundPolling,
+  subscribeUnifiedRefreshEnded,
+} from "@/lib/sync/client-poll";
 import { cn } from "@/lib/utils";
 import { appRoute, isAppRouteAllowed } from "./app-routes";
 import { COLOR_GROUPS, KIND_TOKEN } from "./kind-colors";
@@ -102,6 +106,7 @@ export function KnowledgeGraphView({
   canAccessDataSheets = true,
   canViewDailyMonitor = true,
   canViewForecast = false,
+  canSyncData = false,
 }: {
   canAccessRestrictedMarketing?: boolean;
   canAccessSettings?: boolean;
@@ -109,6 +114,7 @@ export function KnowledgeGraphView({
   canAccessDataSheets?: boolean;
   canViewDailyMonitor?: boolean;
   canViewForecast?: boolean;
+  canSyncData?: boolean;
 } = {}) {
   const routeAccess = useMemo(
     () => ({
@@ -123,7 +129,21 @@ export function KnowledgeGraphView({
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [vhpPolling, setVhpPolling] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
   const inFlight = useRef<AbortController | null>(null);
+  const stopVhpPollRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopVhpPollRef.current?.();
+      stopVhpPollRef.current = null;
+    };
+  }, []);
   const [kinds, setKinds] = useState<Set<NodeKind>>(() => new Set(NODE_KINDS));
   const [activeModule, setActiveModule] = useState<AppModuleKey | "all">("all");
   const [outlet, setOutlet] = useState<OutletChoice>("all");
@@ -158,6 +178,100 @@ export function KnowledgeGraphView({
     requestGraph(period);
   }, [requestGraph, period]);
 
+  const handlePullAllData = useCallback(async () => {
+    if (!canSyncData || syncingAll || vhpPolling) return;
+    stopVhpPollRef.current?.();
+    stopVhpPollRef.current = null;
+    setSyncingAll(true);
+    setSyncNotice(null);
+    try {
+      const res = await fetch("/api/sync/all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope: "all" }),
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        hasErrors?: boolean;
+        error?: string;
+        summaryText?: string;
+        sources?: Array<{ source: string; status: string; message: string }>;
+        vhpSync?: {
+          state?: string;
+          runId?: number;
+          beforeRunId?: number | null;
+          beforeLastSyncedAt?: string | null;
+        };
+      };
+      if (!mountedRef.current) return;
+      if (!res.ok || !json.ok) {
+        setSyncNotice({
+          tone: "error",
+          text: json.error ?? json.summaryText ?? "Gagal menarik data terbaru dari seluruh sumber.",
+        });
+        return;
+      }
+      const vhpState = json.vhpSync?.state;
+      const vhpBgActive = vhpState === "queued" || vhpState === "in_progress";
+      const hasPartialErrors = Boolean(
+        json.hasErrors || json.sources?.some((s) => s.status === "error"),
+      );
+      const summary =
+        json.summaryText ?? "Seluruh sumber data (VHP Cloud, DML, Jadwal Marketing, & pasar) disinkronkan.";
+      reload();
+      if (vhpBgActive) {
+        setVhpPolling(true);
+        setSyncNotice({
+          tone: hasPartialErrors ? "error" : "info",
+          text: `${summary} Peta Knowledge Graph akan dimuat ulang otomatis setelah penarikan VHP Cloud selesai.`,
+        });
+        stopVhpPollRef.current = startVhpBackgroundPolling({
+          endpoint: "/api/sync/all",
+          context: {
+            baselineSyncAt: json.vhpSync?.beforeLastSyncedAt ?? null,
+            beforeRunId: json.vhpSync?.beforeRunId ?? null,
+            activeRunId: typeof json.vhpSync?.runId === "number" ? json.vhpSync.runId : null,
+          },
+          onDone: (pollRes) => {
+            if (!mountedRef.current) return;
+            stopVhpPollRef.current = null;
+            setVhpPolling(false);
+            if (pollRes.timedOut) {
+              setSyncNotice({
+                tone: "info",
+                text: "Penarikan VHP Cloud masih berjalan di latar; tekan Muat ulang beberapa saat lagi.",
+              });
+              return;
+            }
+            if (pollRes.ok) {
+              setSyncNotice({
+                tone: "ok",
+                text: "Sinkronisasi VHP Cloud (12 stream) dan seluruh sumber selesai; peta Knowledge Graph dimuat ulang.",
+              });
+              announceUnifiedRefreshEnded();
+              reload();
+            } else {
+              setSyncNotice({
+                tone: "error",
+                text: `Sinkronisasi VHP Cloud berakhir dengan status ${pollRes.conclusion ?? "gagal"}.`,
+              });
+            }
+          },
+        });
+      } else {
+        setSyncNotice({ tone: hasPartialErrors ? "error" : "ok", text: summary });
+        announceUnifiedRefreshEnded({ failed: hasPartialErrors });
+      }
+    } catch {
+      if (mountedRef.current) {
+        setSyncNotice({ tone: "error", text: "Server tidak dapat dihubungi saat menarik data terbaru." });
+      }
+    } finally {
+      if (mountedRef.current) setSyncingAll(false);
+    }
+  }, [canSyncData, reload, syncingAll, vhpPolling]);
+
   useEffect(() => {
     const controller = requestGraph(period);
     return () => controller.abort();
@@ -169,14 +283,10 @@ export function KnowledgeGraphView({
       if (document.visibilityState === "visible" && !inFlight.current) reload();
     };
     document.addEventListener("visibilitychange", onVisible);
-    if (typeof BroadcastChannel === "undefined") return () => document.removeEventListener("visibilitychange", onVisible);
-    const channel = new BroadcastChannel(REFRESH_CHANNEL);
-    channel.onmessage = (message: MessageEvent<unknown>) => {
-      if (isRefreshEnded(message.data)) reload();
-    };
+    const unsubscribe = subscribeUnifiedRefreshEnded(() => reload());
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
-      channel.close();
+      unsubscribe();
     };
   }, [reload]);
 
@@ -235,17 +345,50 @@ export function KnowledgeGraphView({
             : "Peta terpadu seluruh data internal VHP Cloud (kamar, resep/HPP, gudang Daily Inventory, GL/arsip, demografi tamu, Engineering) yang terhubung ke pasar eksternal Sanghyang."
         }
         actions={
-          <button
-            type="button"
-            onClick={reload}
-            disabled={loading}
-            className="skeuo-pill-light inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-base font-semibold disabled:opacity-70"
-          >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <RefreshCw className="h-4 w-4" aria-hidden />}
-            {loading ? "Memuat…" : "Muat ulang"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canSyncData && (
+              <button
+                type="button"
+                onClick={() => void handlePullAllData()}
+                disabled={syncingAll || vhpPolling}
+                className="skeuo-pill-dark inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-base font-semibold disabled:opacity-70"
+              >
+                {syncingAll || vhpPolling ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                ) : (
+                  <RefreshCw className="h-4 w-4" aria-hidden />
+                )}
+                {syncingAll ? "Menarik data…" : vhpPolling ? "Menarik VHP Cloud…" : "Tarik Data Sekarang"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={reload}
+              disabled={loading}
+              className="skeuo-pill-light inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-base font-semibold disabled:opacity-70"
+            >
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <RefreshCw className="h-4 w-4" aria-hidden />}
+              {loading ? "Memuat…" : "Muat ulang"}
+            </button>
+          </div>
         }
       />
+
+      {syncNotice && (
+        <p
+          role={syncNotice.tone === "error" ? "alert" : "status"}
+          className={cn(
+            "rounded-xl px-4 py-3 text-sm font-medium",
+            syncNotice.tone === "error"
+              ? "bg-red-50 text-red-800"
+              : syncNotice.tone === "ok"
+                ? "bg-emerald-50 text-emerald-900"
+                : "bg-cream-100 text-navy-800",
+          )}
+        >
+          {syncNotice.text}
+        </p>
+      )}
 
       {graph && (
         <p className="text-sm text-navy-600">

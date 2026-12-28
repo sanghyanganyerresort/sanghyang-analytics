@@ -15,6 +15,8 @@ export const PANTAUAN_HARIAN_PATH = "/pantauan-harian";
 export const MARKETING_SCHEDULE_PATH = "/jadwal-marketing";
 /** Prefix endpoint API Jadwal Marketing. */
 export const MARKETING_SCHEDULE_API_PREFIX = "/api/marketing-schedule";
+/** Prefix endpoint API sinkronisasi data terpadu lintas sumber (VHP Cloud, DML, Jadwal Marketing, Pasar). */
+export const UNIFIED_SYNC_API_PREFIX = "/api/sync/all";
 
 /** Rute berawalan yang diizinkan bagi akun khusus Dashboard (Direksi): `/pengaturan`, `/login`, `/api/health`. */
 const DASHBOARD_ONLY_ALLOWED_PREFIXES = ["/pengaturan", "/login", "/api/health"] as const;
@@ -99,6 +101,11 @@ export interface StaffAccess {
   /** Hanya Dashboard (`/`) dan ubah password sendiri di Pengaturan (Direksi, migrasi 0120). */
   dashboardOnly?: boolean;
   /**
+   * Hanya Daily Inventory (`/data-sheets` penuh setara `all_in`) dan ubah password sendiri di `/pengaturan`,
+   * tanpa Dashboard, Pantauan Harian, Jadwal Marketing, WO/MR, Engineering, Laporan Resort, Marketing, maupun Knowledge Graph.
+   */
+  strictDataSheetsOnly?: boolean;
+  /**
    * Sembunyikan sementara bagian Dashboard (`/` berisi 4 tab: Ringkasan, Revenue, Profit, Cost) dan ekspor PDF VHP.
    * Permintaan pemilik 14 Des 2026 khusus akun `gm`; hapus flag ini untuk menampilkannya kembali.
    */
@@ -107,10 +114,9 @@ export interface StaffAccess {
 
 /**
  * Satu-satunya sumber hak akses per username. Fungsi `_can_access_data_sheet_store`, `_is_data_sheets_only_user`,
- * `_can_edit_data_sheets`, `_can_access_settings`, dan `_eng_access('create_wo')` di
- * `supabase/migrations/0121_staff_store_access.sql` (serta `_is_dashboard_only_user` di 0120) harus sama persis;
- * `staff-access-parity.test.ts` membandingkan keduanya. Username yang tidak tercantum tetap mendapat
- * perilaku bawaan sebelum peta ini ada (staf biasa, semua gudang, Pengaturan hanya bila role admin).
+ * `_is_strict_data_sheets_only_user`, `_can_edit_data_sheets`, `_can_access_settings`, dan `_eng_access('create_wo')` di
+ * migrasi terbaru (`0120`..`0140`) harus sama persis; `staff-access-parity.test.ts` membandingkan keduanya.
+ * Username yang tidak tercantum tetap mendapat perilaku bawaan sebelum peta ini ada (staf biasa, semua gudang, Pengaturan hanya bila role admin).
  */
 export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, StaffAccess>([
   ["farras", { tier: "developer", forecast: true }],
@@ -118,6 +124,7 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["awi", { tier: "all_in" }],
   ["trian", { tier: "all_in" }],
   ["hera", { tier: "all_in" }],
+  ["amy", { tier: "all_in", strictDataSheetsOnly: true }],
   ["fadil", { tier: "marketing" }],
   ["farhan", { tier: "engineering", stores: ["eng"] }],
   ["devita", { tier: "engineering", stores: ["hk", "laundry", "eng"] }],
@@ -155,7 +162,7 @@ const DEFAULT_FULL_ACCESS_USERNAMES = usernamesWhere((a) => a.forecast === true)
 
 /** Tab Marketing tingkat lanjut (Kompetitor, Berita, Iklan, Strategy). Override env `MARKETING_FULL_ACCESS_USERNAMES`. */
 const DEFAULT_MARKETING_FULL_ACCESS_USERNAMES = usernamesWhere(
-  (a) => a.tier === "developer" || a.tier === "all_in" || a.tier === "marketing",
+  (a) => !a.strictDataSheetsOnly && (a.tier === "developer" || a.tier === "all_in" || a.tier === "marketing"),
 );
 
 /**
@@ -166,6 +173,15 @@ const DEFAULT_DATA_SHEETS_EDIT_USERNAMES = usernamesWhere((a) => a.tier === "dev
 
 /** Tampilan sederhana: hanya Daily Inventory, Buat WO, dan ubah password sendiri. Override env `DATA_SHEETS_ONLY_USERNAMES`. */
 const DEFAULT_DATA_SHEETS_ONLY_USERNAMES = usernamesWhere((a) => SIMPLE_VIEW_TIERS.has(a.tier));
+
+/**
+ * Khusus Daily Inventory (`/data-sheets` penuh setara `all_in`) dan `/pengaturan` (ubah sandi sendiri),
+ * tanpa Dashboard, Pantauan Harian, Jadwal Marketing, Engineering/WO/MR, Laporan Resort, Marketing, maupun Knowledge Graph.
+ * Override env `STRICT_DATA_SHEETS_ONLY_USERNAMES`.
+ */
+export const DEFAULT_STRICT_DATA_SHEETS_ONLY_USERNAMES: readonly string[] = usernamesWhere(
+  (a) => a.strictDataSheetsOnly === true,
+);
 
 /**
  * Baca-saja menyeluruh: semua tab operasional dan Marketing kecuali Pengaturan admin, tanpa mutasi apa pun
@@ -237,7 +253,7 @@ export function canViewAllWorkOrders(
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
-  if (!caps.username || caps.dashboardOnly) return false;
+  if (!caps.username || caps.dashboardOnly || caps.strictDataSheetsOnly) return false;
   if (caps.accessTier === "developer") return true;
   if (caps.isReadOnly) return true;
   return caps.username === "trian";
@@ -246,7 +262,7 @@ export function canViewAllWorkOrders(
 /**
  * Daftar akun manajemen/pemantau yang berhak melihat SELURUH Material Request (MR) lintas departemen
  * (trian, awi, gm, hera, serta developer admin demon & farras).
- * Harus selaras dengan `public._can_read_all_mr()` di migrasi terbaru (`0136_remove_kukuh_auditor_access.sql`).
+ * Harus selaras dengan `public._can_read_all_mr()` di migrasi terbaru (`0140_add_amy_data_sheets_all_in_access.sql`).
  */
 export const ALL_MR_VIEWER_USERNAMES: readonly string[] = ["trian", "awi", "gm", "hera", "demon", "farras"] as const;
 const ALL_MR_VIEWER_SET: ReadonlySet<string> = new Set(ALL_MR_VIEWER_USERNAMES);
@@ -257,7 +273,7 @@ export function canViewAllMaterialRequests(
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
-  if (!caps.username || caps.dashboardOnly) return false;
+  if (!caps.username || caps.dashboardOnly || caps.strictDataSheetsOnly) return false;
   if (caps.accessTier === "developer") return true;
   if (caps.isReadOnly) return true;
   return ALL_MR_VIEWER_SET.has(caps.username);
@@ -266,7 +282,7 @@ export function canViewAllMaterialRequests(
 /**
  * Daftar akun pengelola pembelian & manajemen yang berhak melanjutkan status MR mandiri departemen
  * (`Menunggu ACC -> Sudah di-ACC -> Barang datang`, keputusan pemilik 22 Des 2026: trian, awi, hera, demon, farras).
- * Harus selaras dengan `public._can_manage_dept_mr()` di `supabase/migrations/0135_dept_mr_followup_actions.sql`.
+ * Harus selaras dengan `public._can_manage_dept_mr()` di `supabase/migrations/0140_add_amy_data_sheets_all_in_access.sql`.
  */
 export const ALL_MR_APPROVER_USERNAMES: readonly string[] = ["trian", "awi", "hera", "demon", "farras"] as const;
 const ALL_MR_APPROVER_SET: ReadonlySet<string> = new Set(ALL_MR_APPROVER_USERNAMES);
@@ -277,7 +293,7 @@ export function canManageDeptMaterialRequest(
   env?: Record<string, string | undefined>,
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
-  if (!caps.username || caps.dashboardOnly || caps.isReadOnly || caps.dataSheetsOnly) return false;
+  if (!caps.username || caps.dashboardOnly || caps.strictDataSheetsOnly || caps.isReadOnly || caps.dataSheetsOnly) return false;
   return ALL_MR_APPROVER_SET.has(caps.username);
 }
 
@@ -296,10 +312,26 @@ const DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
   // Jadwal Marketing Gantt Chart terbuka bagi semua departemen non-Direksi untuk mengisi rencana promo/event outlet sendiri.
   MARKETING_SCHEDULE_PATH,
   MARKETING_SCHEDULE_API_PREFIX,
+  // Endpoint sinkronisasi data terpadu (status & pemicu) bagi seluruh akun non-read-only; rutenya sendiri memeriksa canTriggerUnifiedSync.
+  UNIFIED_SYNC_API_PREFIX,
   "/engineering",
   "/cetak/engineering",
   // Foto BAPP privat dari Google Drive; rutenya sendiri memeriksa RLS & getEngAccess().canView.
   "/api/engineering/photo",
+  "/pengaturan",
+  "/login",
+  "/api/health",
+] as const;
+
+/**
+ * Rute yang diizinkan bagi akun khusus Daily Inventory + Pengaturan saja (`strictDataSheetsOnly`, mis. `amy`):
+ * penuh di `/data-sheets` (termasuk tombol Tarik Data Sekarang via `/api/data-sheets/vhp-sync`) dan ubah sandi
+ * sendiri di `/pengaturan`, tanpa `/api/sync/all`, Engineering/WO/MR, Jadwal Marketing, Dashboard, Pantauan Harian,
+ * Marketing, maupun Knowledge Graph.
+ */
+const STRICT_DATA_SHEETS_ONLY_ALLOWED_PREFIXES = [
+  "/data-sheets",
+  "/api/data-sheets/vhp-sync",
   "/pengaturan",
   "/login",
   "/api/health",
@@ -373,8 +405,10 @@ export interface UserCapabilities {
   canAccessRestrictedMarketing: boolean;
   /** Akses ke fitur Prediksi/Forecast di Dasbor Sanghyang Analytics (/). */
   canViewForecast: boolean;
-  /** True bila akun hanya diizinkan mengakses `/data-sheets` (tanpa Dashboard/Marketing/Pengaturan). */
+  /** True bila akun hanya diizinkan mengakses `/data-sheets` (tampilan sederhana departemen/Engineering). */
   dataSheetsOnly: boolean;
+  /** True bila akun dibatasi ketat ke `/data-sheets` (penuh setara `all_in`) dan `/pengaturan` (ubah sandi sendiri) saja. */
+  strictDataSheetsOnly: boolean;
   /** Akses edit/hapus data tersimpan di `/data-sheets` (ikon pensil, opname, ubah/hapus riwayat & DML). */
   canEditDataSheets: boolean;
   /** Daftar tab `/data-sheets` yang diizinkan untuk akun ini. */
@@ -449,6 +483,7 @@ export function getUserCapabilities(
       canAccessRestrictedMarketing: false,
       canViewForecast: false,
       dataSheetsOnly: false,
+      strictDataSheetsOnly: false,
       canEditDataSheets: false,
       allowedDataSheetTabs: [],
       defaultHomePath: "/",
@@ -481,6 +516,13 @@ export function getUserCapabilities(
       activeEnv?.DATA_SHEETS_ONLY_USERNAMES,
       DEFAULT_DATA_SHEETS_ONLY_USERNAMES,
     ).has(username);
+  const strictDataSheetsOnly =
+    !dashboardOnly &&
+    !readOnly &&
+    readUsernameSet(
+      activeEnv?.STRICT_DATA_SHEETS_ONLY_USERNAMES,
+      DEFAULT_STRICT_DATA_SHEETS_ONLY_USERNAMES,
+    ).has(username);
   const canEdit =
     !readOnly &&
     readUsernameSet(
@@ -496,11 +538,12 @@ export function getUserCapabilities(
   const settingsTier = accessTier === null || accessTier === "developer";
   // Sembunyikan sementara Dashboard hanya bila akun masih punya halaman tujuan `/data-sheets` (anti redirect-loop).
   const hideDashboard = !dashboardOnly && access?.hideDashboard === true && allowedDataSheetTabs.length > 0;
-  const canViewDashboard = !dataSheetsOnly && !hideDashboard;
+  const canViewDashboard = !dataSheetsOnly && !strictDataSheetsOnly && !hideDashboard;
   // Pantauan Harian GM terbuka untuk akun baca-saja non-Direksi (GM) serta admin/all-in agar bisa ikut mengecek.
   const canViewDailyMonitor =
     !dashboardOnly &&
     !dataSheetsOnly &&
+    !strictDataSheetsOnly &&
     allowedDataSheetTabs.length > 0 &&
     (readOnly || accessTier === "developer" || accessTier === "all_in");
   const defaultHomePath: "/" | "/data-sheets" | "/pantauan-harian" = canViewDashboard
@@ -520,10 +563,12 @@ export function getUserCapabilities(
     isExecutivePnlDashboard: dashboardOnly,
     dashboardOnly,
     canMutate: !readOnly,
-    canAccessSettings: settingsTier && !dataSheetsOnly && !readOnly,
-    canAccessRestrictedMarketing: !dataSheetsOnly && !dashboardOnly && (fullAccess || marketingFullAccess || readOnly),
-    canViewForecast: !dataSheetsOnly && !dashboardOnly && !hideDashboard && fullAccess,
+    canAccessSettings: settingsTier && !dataSheetsOnly && !strictDataSheetsOnly && !readOnly,
+    canAccessRestrictedMarketing:
+      !dataSheetsOnly && !strictDataSheetsOnly && !dashboardOnly && (fullAccess || marketingFullAccess || readOnly),
+    canViewForecast: !dataSheetsOnly && !strictDataSheetsOnly && !dashboardOnly && !hideDashboard && fullAccess,
     dataSheetsOnly,
+    strictDataSheetsOnly,
     canEditDataSheets: canEdit,
     allowedDataSheetTabs,
     defaultHomePath,
@@ -531,9 +576,9 @@ export function getUserCapabilities(
     canViewDashboard,
     canViewDailyMonitor,
     canAccessDailyInventory: allowedDataSheetTabs.length > 0,
-    canRequestWo: !readOnly && accessTier !== "marketing",
-    canViewMarketingSchedule: validAppUsername && !dashboardOnly,
-    canEditMarketingSchedule: validAppUsername && !dashboardOnly && !readOnly,
+    canRequestWo: !readOnly && !strictDataSheetsOnly && accessTier !== "marketing",
+    canViewMarketingSchedule: validAppUsername && !dashboardOnly && !strictDataSheetsOnly,
+    canEditMarketingSchedule: validAppUsername && !dashboardOnly && !strictDataSheetsOnly && !readOnly,
   };
 }
 
@@ -617,6 +662,13 @@ export function isDataSheetsOnlyUser(
   return getUserCapabilities(identifier, env).dataSheetsOnly;
 }
 
+export function isStrictDataSheetsOnlyUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return getUserCapabilities(identifier, env).strictDataSheetsOnly;
+}
+
 export function canEditDataSheets(
   identifier: string | null | undefined,
   env?: Record<string, string | undefined>,
@@ -634,6 +686,30 @@ export function canPullDataSheets(
 ): boolean {
   const caps = getUserCapabilities(identifier, env);
   return caps.canMutate && caps.canAccessDailyInventory;
+}
+
+/**
+ * Hak memicu dan memantau sinkronisasi data terpadu lintas seluruh sumber (VHP Cloud 12 stream baca-saja,
+ * Google Sheet DML, promo sosmed Jadwal Marketing, dan pembaruan data pasar/Knowledge Graph) dari halaman mana pun.
+ * Terbuka bagi seluruh akun aplikasi yang boleh mengubah data (`developer`, `all_in`, `marketing`, `engineering`,
+ * `department`, dan staf non-read-only); tertutup ketat bagi akun baca-saja (`gm`), Direksi (`owner`, `direksi`),
+ * email eksternal, UUID fallback, dan sesi kosong.
+ */
+export function canTriggerUnifiedSync(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const caps = getUserCapabilities(identifier, env);
+  if (!caps.username || caps.dashboardOnly || caps.strictDataSheetsOnly || caps.isReadOnly || !caps.canMutate) {
+    return false;
+  }
+  if (
+    caps.username.includes("@") ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(caps.username)
+  ) {
+    return false;
+  }
+  return caps.canAccessDailyInventory || caps.canEditMarketingSchedule || caps.canAccessRestrictedMarketing;
 }
 
 export function allowedDataSheetTabsForUser(
@@ -724,6 +800,9 @@ export function isPathAllowedForUser(
   }
   if (caps.dashboardOnly) {
     return DASHBOARD_ONLY_ALLOWED_EXACT_PATHS.has(pathname) || matchesPrefix(pathname, DASHBOARD_ONLY_ALLOWED_PREFIXES);
+  }
+  if (caps.strictDataSheetsOnly) {
+    return matchesPrefix(pathname, STRICT_DATA_SHEETS_ONLY_ALLOWED_PREFIXES);
   }
   const isMarketingSchedulePath = matchesPrefix(pathname, [MARKETING_SCHEDULE_PATH, MARKETING_SCHEDULE_API_PREFIX]);
   if (isMarketingSchedulePath && !caps.canViewMarketingSchedule) return false;

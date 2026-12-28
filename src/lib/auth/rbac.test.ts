@@ -82,13 +82,19 @@ vi.mock("@/lib/auth/role", () => ({
   currentUser: async () => runtime.currentUser,
 }));
 vi.mock("@/lib/marketing/web", async () => {
-  const { isDashboardOnlyUser, isDataSheetsOnlyUser } = await import("@/lib/auth/capabilities");
+  const { isDashboardOnlyUser, isDataSheetsOnlyUser, isStrictDataSheetsOnlyUser } = await import(
+    "@/lib/auth/capabilities"
+  );
   return {
     HTML_HEADERS: { "content-type": "text/html; charset=utf-8" },
     marketingAccess: async () => {
       if (runtime.marketingRefused) return runtime.marketingRefused;
       if (!runtime.currentUser) return new Response("Silakan login.", { status: 401 });
-      if (isDataSheetsOnlyUser(runtime.currentUser.username) || isDashboardOnlyUser(runtime.currentUser.username)) {
+      if (
+        isDataSheetsOnlyUser(runtime.currentUser.username) ||
+        isStrictDataSheetsOnlyUser(runtime.currentUser.username) ||
+        isDashboardOnlyUser(runtime.currentUser.username)
+      ) {
         return new Response("Anda tidak memiliki izin untuk mengakses fitur ini.", { status: 403 });
       }
       return null;
@@ -513,15 +519,15 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
     });
 
     // Direksi (owner / direksi): dashboard-only, akses baca & mutasi Marketing terbatas ditolak 403
-    for (const dashboardOnlyUser of ["owner", "direksi"]) {
-      setUser(dashboardOnlyUser, "admin");
-      expect((await fullMarketingAccess())?.status, `read fullMarketing ${dashboardOnlyUser}`).toBe(403);
-      expect((await requireFullMarketingApiAccess())?.status, `read api fullMarketing ${dashboardOnlyUser}`).toBe(403);
-      expect((await forecastAccess())?.status, `forecast ${dashboardOnlyUser}`).toBe(403);
-      expect((await marketingMutationAccess())?.status, `marketingMutationAccess ${dashboardOnlyUser}`).toBe(403);
-      expect((await fullMarketingMutationAccess())?.status, `fullMarketingMutationAccess ${dashboardOnlyUser}`).toBe(403);
-      expect((await requireMarketingMutationApiAccess())?.status, `apiMut ${dashboardOnlyUser}`).toBe(403);
-      expect((await requireFullMarketingMutationApiAccess())?.status, `fullApiMut ${dashboardOnlyUser}`).toBe(403);
+    for (const restrictedUser of ["owner", "direksi", "amy"]) {
+      setUser(restrictedUser, "admin");
+      expect((await fullMarketingAccess())?.status, `read fullMarketing ${restrictedUser}`).toBe(403);
+      expect((await requireFullMarketingApiAccess())?.status, `read api fullMarketing ${restrictedUser}`).toBe(403);
+      expect((await forecastAccess())?.status, `forecast ${restrictedUser}`).toBe(403);
+      expect((await marketingMutationAccess())?.status, `marketingMutationAccess ${restrictedUser}`).toBe(403);
+      expect((await fullMarketingMutationAccess())?.status, `fullMarketingMutationAccess ${restrictedUser}`).toBe(403);
+      expect((await requireMarketingMutationApiAccess())?.status, `apiMut ${restrictedUser}`).toBe(403);
+      expect((await requireFullMarketingMutationApiAccess())?.status, `fullApiMut ${restrictedUser}`).toBe(403);
     }
 
     // staf biasa (staf_a/staf_b) boleh mutasi Marketing standar, tetapi tetap ditolak di mutasi Marketing terbatas

@@ -17,12 +17,10 @@ import {
 } from "lucide-react";
 import {
   JOB_LABEL,
-  REFRESH_CHANNEL,
   countVerdicts,
   describeCounts,
   followRefresh,
   friendlyScrapeIssue,
-  isRefreshEnded,
   refreshHeadline,
   resolveDisplayRefreshSteps,
   type FollowEvent,
@@ -35,6 +33,13 @@ import {
   formatMarketingClientError,
   marketingApiErrorFromResponse,
 } from "@/lib/marketing/market-intelligence-types";
+import {
+  announceUnifiedRefreshEnded,
+  extractVhpPollFields,
+  startVhpBackgroundPolling,
+  subscribeUnifiedRefreshEnded,
+  type UnifiedSyncStatusResponse,
+} from "@/lib/sync/client-poll";
 import { SnExtensionPanel, useSocialExtensionSync, type UseSocialExtensionSyncResult } from "./sn-extension-panel";
 
 const PROGRESS_URL = "/api/admin/scraping/progress";
@@ -83,13 +88,6 @@ const endedFrom = (state: RefreshState, lost: boolean): RefreshEnded => ({
   lost,
 });
 
-function announce(ended: RefreshEnded) {
-  if (typeof BroadcastChannel === "undefined") return;
-  const channel = new BroadcastChannel(REFRESH_CHANNEL);
-  channel.postMessage(ended);
-  channel.close();
-}
-
 function useRefreshEnded(onEnded: (ended: RefreshEnded) => void) {
   const handled = useRef(new Set<string>());
   const onEndedRef = useRef(onEnded);
@@ -97,29 +95,36 @@ function useRefreshEnded(onEnded: (ended: RefreshEnded) => void) {
     onEndedRef.current = onEnded;
   }, [onEnded]);
 
-  const deliver = useCallback((ended: RefreshEnded) => {
-    if (handled.current.has(ended.startedAt)) return;
-    handled.current.add(ended.startedAt);
-    onEndedRef.current(ended);
+  const markHandled = useCallback((startedAt: string) => {
+    if (handled.current.has(startedAt)) return false;
+    handled.current.add(startedAt);
+    return true;
   }, []);
 
+  const deliver = useCallback(
+    (ended: RefreshEnded) => {
+      if (!markHandled(ended.startedAt)) return;
+      onEndedRef.current(ended);
+    },
+    [markHandled],
+  );
+
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const channel = new BroadcastChannel(REFRESH_CHANNEL);
-    channel.onmessage = (message: MessageEvent<unknown>) => {
-      if (isRefreshEnded(message.data)) deliver(message.data);
-    };
-    return () => channel.close();
+    return subscribeUnifiedRefreshEnded((ended) => deliver(ended));
   }, [deliver]);
 
-  return deliver;
+  return { deliver, markHandled };
 }
 
-function useRefreshProgress(url: string, onEnded: (ended: RefreshEnded) => void) {
+function useRefreshProgress(
+  url: string,
+  onEnded: (ended: RefreshEnded, fromLocalStream: boolean) => void,
+) {
   const [progress, setProgress] = useState<RefreshState | null>(null);
   const [link, setLink] = useState<ProgressLink>({ kind: "diam" });
   const stopRef = useRef<(() => void) | null>(null);
-  const deliver = useRefreshEnded(onEnded);
+  const onExternalEnded = useCallback((ended: RefreshEnded) => onEnded(ended, false), [onEnded]);
+  const { markHandled } = useRefreshEnded(onExternalEnded);
 
   const follow = useCallback(
     (startedAt?: string) => {
@@ -128,8 +133,8 @@ function useRefreshProgress(url: string, onEnded: (ended: RefreshEnded) => void)
         setProgress(state);
         setLink({ kind: "diam" });
         const ended = endedFrom(state, false);
-        deliver(ended);
-        announce(ended);
+        if (!markHandled(ended.startedAt)) return;
+        onEnded(ended, true);
       };
       stopRef.current = followRefresh(url, (event: FollowEvent) => {
         switch (event.type) {
@@ -153,8 +158,7 @@ function useRefreshProgress(url: string, onEnded: (ended: RefreshEnded) => void)
               note: "Status pembaruan ini tidak lagi tersimpan (kemungkinan server aplikasi dimulai ulang). Hasil per sumber ada di Rincian pembaruan terakhir.",
             });
             const ended = endedFrom(event.last, true);
-            deliver(ended);
-            announce(ended);
+            if (markHandled(ended.startedAt)) onEnded(ended, true);
             return;
           }
           case "menyambung":
@@ -175,7 +179,7 @@ function useRefreshProgress(url: string, onEnded: (ended: RefreshEnded) => void)
         }
       });
     },
-    [url, deliver],
+    [url, onEnded, markHandled],
   );
 
   useEffect(() => {
@@ -186,7 +190,7 @@ function useRefreshProgress(url: string, onEnded: (ended: RefreshEnded) => void)
     };
   }, [follow]);
 
-  return { progress, link, follow };
+  return { progress, link, follow, markHandled };
 }
 
 export function RefreshProgressPanel({
@@ -269,30 +273,112 @@ export function RefreshProgressPanel({
 }
 
 /**
- * Tombol "Perbarui Semua Data" lengkap dengan dialog konfirmasi 6 outlet,
- * pembaruan lokal SSE (13 langkah), dan pemicu otomatis sinkronisasi Ekstensi Chrome bila terpasang.
+ * Tombol "Perbarui Semua Data" lengkap dengan dialog konfirmasi seluruh sumber,
+ * pembaruan terpadu (VHP Cloud 12 stream baca-saja, Google Sheet DML, Jadwal Marketing,
+ * seluruh 6 outlet Market Intelligence & Knowledge Graph), serta pemicu otomatis Ekstensi Chrome bila terpasang.
  */
-export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
+export function SnUpdateAllButton({ onFinished }: { onFinished?: () => void }) {
   const router = useRouter();
   const [info, setInfo] = useState<PanelInfo | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
+  const [vhpPolling, setVhpPolling] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const stopVhpPollRef = useRef<(() => void) | null>(null);
+  const sendingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopVhpPollRef.current?.();
+      stopVhpPollRef.current = null;
+    };
+  }, []);
+
   const handleFinished = useCallback(() => {
-    onFinished();
+    onFinished?.();
     router.refresh?.();
   }, [onFinished, router]);
-  const handleServerRefreshFinished = useCallback(() => {
-    // Pastikan Next.js membilas revalidateTag & revalidatePath lewat Route Handler aktif sebelum Server Component dimuat ulang.
-    void fetch("/api/market-intelligence/refresh?revalidate=1", { cache: "no-store" })
-      .catch(() => undefined)
-      .finally(() => {
-        handleFinished();
-      });
-  }, [handleFinished]);
-  const { progress, link, follow } = useRefreshProgress(PROGRESS_URL, handleServerRefreshFinished);
+
+  const markHandledRef = useRef<(startedAt: string) => boolean>(() => true);
+  const broadcastWithoutSelfEcho = useCallback((opts?: { startedAt?: string; failed?: boolean; lost?: boolean }) => {
+    const startedAt = opts?.startedAt ?? new Date().toISOString();
+    markHandledRef.current(startedAt);
+    announceUnifiedRefreshEnded({ ...opts, startedAt });
+  }, []);
+
+  const startRemoteVhpPollIfActive = useCallback(
+    async () => {
+      if (stopVhpPollRef.current) return;
+      try {
+        const res = await fetch("/api/sync/all", { cache: "no-store" });
+        if (!res.ok || !mountedRef.current) return;
+        const json = (await res.json().catch(() => null)) as UnifiedSyncStatusResponse | null;
+        const fields = extractVhpPollFields(json);
+        const wf = fields.workflowRun;
+        if (wf && typeof wf.id === "number" && wf.status && wf.status !== "completed") {
+          setVhpPolling(true);
+          stopVhpPollRef.current = startVhpBackgroundPolling({
+            endpoint: "/api/sync/all",
+            context: {
+              baselineSyncAt: fields.lastSyncedAt,
+              beforeRunId: null,
+              activeRunId: wf.id,
+            },
+            onDone: (pollRes) => {
+              if (!mountedRef.current) return;
+              stopVhpPollRef.current = null;
+              setVhpPolling(false);
+              if (pollRes.timedOut) {
+                setMessage("Penarikan VHP Cloud masih berjalan di latar; muat ulang halaman beberapa saat lagi.");
+                return;
+              }
+              if (pollRes.ok) {
+                setMessage("Sinkronisasi VHP Cloud (12 stream) selesai; data terbaru dimuat ke halaman.");
+                broadcastWithoutSelfEcho();
+                handleFinished();
+              } else {
+                setError(`Sinkronisasi VHP Cloud berakhir dengan status ${pollRes.conclusion ?? "gagal"}.`);
+              }
+            },
+          });
+        }
+      } catch {
+        // Abaikan jika pengecekan status VHP latar gagal sementara.
+      }
+    },
+    [broadcastWithoutSelfEcho, handleFinished],
+  );
+
+  const handleServerRefreshFinished = useCallback(
+    (ended: RefreshEnded, fromLocalStream: boolean) => {
+      // Pastikan Next.js membilas revalidateTag & revalidatePath lewat Route Handler aktif SEBELUM menyiarkan
+      // BroadcastChannel/CustomEvent dan memuat ulang halaman agar tab lain tidak membaca cache basi.
+      void fetch("/api/market-intelligence/refresh?revalidate=1", { cache: "no-store" })
+        .catch(() => undefined)
+        .finally(() => {
+          if (!mountedRef.current) return;
+          if (fromLocalStream) {
+            broadcastWithoutSelfEcho({
+              startedAt: ended.startedAt,
+              failed: Boolean(ended.failed),
+              lost: ended.lost,
+            });
+            void startRemoteVhpPollIfActive();
+          }
+          handleFinished();
+        });
+    },
+    [broadcastWithoutSelfEcho, handleFinished, startRemoteVhpPollIfActive],
+  );
+  const { progress, link, follow, markHandled } = useRefreshProgress(PROGRESS_URL, handleServerRefreshFinished);
+  useEffect(() => {
+    markHandledRef.current = markHandled;
+  }, [markHandled]);
   const extSync = useSocialExtensionSync(handleFinished);
   const showProgressPanel =
     (panelOpen && Boolean(progress || extSync.state)) || extSync.state?.status === "needs_human_action";
@@ -321,13 +407,17 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
 
   const lost = link.kind === "terputus";
   const extRunning = extSync.state?.status === "running" || extSync.state?.status === "needs_human_action";
-  const running = (Boolean(progress && !progress.finishedAt) && !lost) || extRunning;
+  const running = (Boolean(progress && !progress.finishedAt) && !lost) || extRunning || vhpPolling;
 
   const start = async () => {
-    if (!info) return;
+    if (!info || sendingRef.current) return;
+    sendingRef.current = true;
     setSending(true);
     setError(null);
     setMessage(null);
+    stopVhpPollRef.current?.();
+    stopVhpPollRef.current = null;
+    setVhpPolling(false);
     try {
       // Di mode lokal selalu menjalankan local-all ke DB PostgreSQL lokal (tidak pernah memicu remote production).
       const job = info.manualRunAvailable ? "local-all" : "remote";
@@ -336,14 +426,90 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ job }),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string; refresh?: RefreshState };
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        refresh?: RefreshState;
+        vhpSync?: {
+          state?: string;
+          runId?: number;
+          beforeRunId?: number | null;
+          beforeLastSyncedAt?: string | null;
+        };
+        operationalSources?: Array<{ source: string; label: string; status: string; message: string }>;
+        marketSync?: { state?: string; message?: string };
+      };
       if (!res.ok) throw marketingApiErrorFromResponse(res.status, json.error);
       setConfirming(false);
       if (job === "local-all") {
         setPanelOpen(true);
         follow(json.refresh?.startedAt);
       } else {
-        setMessage("Permintaan dikirim ke antrean pembaruan. Data baru masuk setelah proses selesai.");
+        const vhpState = json.vhpSync?.state;
+        const vhpBgActive = vhpState === "queued" || vhpState === "in_progress";
+        const notes: string[] = [];
+        if (json.marketSync?.message) {
+          notes.push(json.marketSync.message.replace(/\.$/, ""));
+        } else {
+          notes.push("Pembaruan data pasar (6 outlet & Knowledge Graph) dikirim ke antrean");
+        }
+        if (vhpBgActive) {
+          notes.push("penarikan 12 stream VHP Cloud (baca-saja) berjalan di latar");
+        } else if (vhpState === "error") {
+          const vhpErr = json.operationalSources?.find((s) => s.source === "vhp_cloud")?.message;
+          notes.push(`VHP Cloud gagal (${vhpErr ?? "periksa konfigurasi server"})`);
+        }
+        const schedSrc = json.operationalSources?.find((s) => s.source === "marketing_schedule");
+        if (schedSrc) {
+          notes.push(`Jadwal Marketing: ${schedSrc.message.replace(/\.$/, "")}`);
+        }
+        const otherErrors = (json.operationalSources ?? []).filter(
+          (s) => s.status === "error" && s.source !== "vhp_cloud" && s.source !== "marketing_schedule",
+        );
+        for (const errSrc of otherErrors) {
+          notes.push(`${errSrc.label} gagal (${errSrc.message.replace(/\.$/, "")})`);
+        }
+        const summaryLine = `${notes.join(" · ")}.`;
+        const hasPartialError =
+          vhpState === "error" ||
+          otherErrors.length > 0 ||
+          json.marketSync?.state === "error" ||
+          (json.operationalSources ?? []).some((s) => s.status === "error");
+        if (hasPartialError) {
+          setError(summaryLine);
+        } else {
+          setMessage(summaryLine);
+        }
+
+        if (vhpBgActive) {
+          setVhpPolling(true);
+          stopVhpPollRef.current = startVhpBackgroundPolling({
+            endpoint: "/api/sync/all",
+            context: {
+              baselineSyncAt: json.vhpSync?.beforeLastSyncedAt ?? null,
+              beforeRunId: json.vhpSync?.beforeRunId ?? null,
+              activeRunId: typeof json.vhpSync?.runId === "number" ? json.vhpSync.runId : null,
+            },
+            onDone: (pollRes) => {
+              if (!mountedRef.current) return;
+              stopVhpPollRef.current = null;
+              setVhpPolling(false);
+              if (pollRes.timedOut) {
+                setMessage("Penarikan VHP Cloud masih berjalan di latar; muat ulang halaman beberapa saat lagi.");
+                return;
+              }
+              if (pollRes.ok) {
+                setMessage("Sinkronisasi VHP Cloud (12 stream) selesai; data terbaru dimuat ke halaman.");
+                broadcastWithoutSelfEcho();
+                handleFinished();
+              } else {
+                setError(`Sinkronisasi VHP Cloud berakhir dengan status ${pollRes.conclusion ?? "gagal"}.`);
+              }
+            },
+          });
+        } else {
+          broadcastWithoutSelfEcho({ failed: hasPartialError });
+          handleFinished();
+        }
       }
       if (extSync.extensionInstalled) {
         setPanelOpen(true);
@@ -352,6 +518,7 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
     } catch (err) {
       setError(formatMarketingClientError(err, (detail) => `Pembaruan belum bisa dimulai: ${detail}`));
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -361,7 +528,7 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
       <button
         type="button"
         onClick={() => (running ? setPanelOpen(true) : setConfirming((v) => !v))}
-        disabled={!info || sending}
+        disabled={!info || sending || (vhpPolling && !progress && !extSync.state)}
         aria-expanded={confirming || panelOpen}
         className="skeuo-pill-dark inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold disabled:opacity-50"
       >
@@ -375,11 +542,11 @@ export function SnUpdateAllButton({ onFinished }: { onFinished: () => void }) {
           aria-label="Konfirmasi pembaruan data"
           className="skeuo-card absolute right-0 z-30 mt-2 w-[23rem] max-w-[calc(100vw-2rem)] overflow-x-hidden p-4 text-sm"
         >
-          <p className="font-semibold text-navy-900">Perbarui semua data (6 outlet) sekarang?</p>
+          <p className="font-semibold text-navy-900">Perbarui semua data sekarang?</p>
           <p className="mt-1.5 text-xs leading-relaxed text-navy-600">
             {info?.manualRunAvailable
-              ? "Aplikasi akan memperbarui seluruh 6 outlet (Kamar & Resort, Sunset Grill, Dragon Beach Club, D'Bistro, D'Bar & Karaoke, D'Spa & Hot Spring) ke basis data: berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, Audit Promo Outlet, klasifikasi kompetitor holistik, rating outlet, serta ringkasan dan rekomendasi."
-              : "Server akan menjalankan pembaruan menyeluruh lintas 6 outlet yang sama dengan jadwal malam."}
+              ? "Aplikasi akan memperbarui seluruh sumber data sekaligus: VHP Cloud (12 stream baca-saja), Google Sheet DML, promo sosmed Jadwal Marketing, serta seluruh 6 outlet Market Intelligence (berita, tarif OTA 14 malam & sarapan, spesifikasi kamar, menu kompetitor, ulasan, promo/event, Audit Promo Outlet, klasifikasi kompetitor holistik, rating outlet, dan Knowledge Graph)."
+              : "Server akan menjalankan pembaruan menyeluruh lintas seluruh sumber: VHP Cloud (12 stream baca-saja), Google Sheet DML, Jadwal Marketing, serta seluruh 6 outlet Market Intelligence & Knowledge Graph."}
           </p>
 
           <div className="mt-3 flex justify-end gap-2">

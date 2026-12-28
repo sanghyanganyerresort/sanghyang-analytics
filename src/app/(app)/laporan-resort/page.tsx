@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { PageHeader } from "@/components/skeuo/ui";
-import { isDashboardOnlyUser, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isDataSheetsOnlyUser, isStrictDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 
 export const metadata = { title: "Laporan Resort — Sanghyang Analytics" };
@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export default async function LaporanResortPage() {
   const me = await currentUser();
   if (!me) redirect("/login");
-  if (isDataSheetsOnlyUser(me.username)) redirect("/data-sheets");
+  if (isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username)) redirect("/data-sheets");
   if (isDashboardOnlyUser(me.username)) redirect("/");
   return (
     <div className="w-full space-y-4">

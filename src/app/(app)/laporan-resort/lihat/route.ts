@@ -1,4 +1,4 @@
-import { isDashboardOnlyUser, isDataSheetsOnlyUser } from "@/lib/auth/capabilities";
+import { isDashboardOnlyUser, isDataSheetsOnlyUser, isStrictDataSheetsOnlyUser } from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { reportPeriods } from "@/lib/marketing/ads-report";
 import { resortReportPage } from "@/lib/resort/resort-data";
@@ -26,7 +26,7 @@ const ERROR_HEADERS = {
 export async function GET(request: Request) {
   const me = await currentUser();
   if (!me) return new Response("Silakan login.", { status: 401, headers: ERROR_HEADERS });
-  if (isDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
+  if (isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username) || isDashboardOnlyUser(me.username)) {
     return new Response("Anda tidak memiliki izin untuk mengakses fitur ini.", { status: 403, headers: ERROR_HEADERS });
   }
   const q = new URL(request.url).searchParams;
