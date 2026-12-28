@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from contextlib import ExitStack
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, TypeVar
@@ -85,6 +85,7 @@ MASTER_CATALOG_STREAMS = ("inventory-master", "pos-recipes")
 VERCEL_SAFE_WIRE_LIMIT_BYTES = 4_000_000
 # Batas ukuran JSON mentah (sebelum gzip) agar selaras dengan batas dekompresi 20 MB di endpoint server.
 MAX_RAW_PAYLOAD_BYTES = 18_000_000
+_WIB = timezone(timedelta(hours=7))
 _STOP_REQUESTED = False
 _T = TypeVar("_T")
 
@@ -121,14 +122,16 @@ def _call_with_cloud_retry(label: str, fn: Callable[[], _T], *, retries: int = 3
         try:
             return fn()
         except CloudUpstreamError as exc:
-            if not _is_transient_cloud_error(exc) or attempt == attempts:
+            if not _is_transient_cloud_error(exc) or attempt == attempts or _STOP_REQUESTED:
                 raise
             backoff = min(15, 2 ** attempt)
             print(
                 f"[vhp-worker] stream {label} gagal sementara ({attempt}/{attempts}): {exc}; ulang dalam {backoff} dtk...",
                 file=sys.stderr,
             )
-            time.sleep(backoff)
+            _interruptible_sleep(backoff, sleep_fn=time.sleep, monotonic_fn=time.monotonic)
+            if _STOP_REQUESTED:
+                raise
     raise RuntimeError(f"Stream {label} gagal setelah {attempts} percobaan.")
 
 
@@ -1585,6 +1588,264 @@ def _resolve_default_window(
     return bdate, resolved_from, resolved_to
 
 
+def _expected_night_audit_dates_wib(now_dt: datetime | None = None) -> tuple[str, str]:
+    """Mengembalikan `(hari_ini_wib, target_night_audit_h_min_1_wib)` dalam zona waktu hotel (Asia/Jakarta, UTC+7)."""
+    ref = now_dt if now_dt is not None else datetime.now(UTC)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=UTC)
+    today_wib = ref.astimezone(_WIB).date()
+    return today_wib.isoformat(), (today_wib - timedelta(days=1)).isoformat()
+
+
+def _is_nitehist_report_present(
+    conn: Any,
+    settings: Any,
+    report_date: str,
+    *,
+    rf: int = 93,
+    cloud_retries: int = 3,
+) -> bool:
+    """Memastikan laporan NiteHist penutup (bawaan rf=93 Recapitulation Finance) sudah tertulis pada `report_date`."""
+    res = _call_with_cloud_retry(
+        f"nitehist-ready(rf={rf},{report_date})",
+        lambda: call_cloud_readonly_procedure(
+            conn,
+            settings,
+            procedure="read-nitehistbl.p",
+            input_values={"case-type": 2, "int1": int(rf), "int2": 0, "date1": report_date, "char1": ""},
+        ),
+        retries=cloud_retries,
+    )
+    rows = res.get("outputs", {}).get("NiteHist")
+    return isinstance(rows, list) and len(rows) > 0
+
+
+def _read_hotel_ci_date(
+    conn: Any,
+    settings: Any,
+    *,
+    cloud_retries: int = 3,
+) -> str | None:
+    """Membaca Check-in Date hotel VHP (`htparam paramnr=87`, `fdate`) secara baca-saja untuk verifikasi perpindahan hari bisnis Night Audit."""
+    res = _call_with_cloud_retry(
+        "htparam-ci-date(87)",
+        lambda: call_cloud_readonly_procedure(
+            conn,
+            settings,
+            procedure="read-htparambl.p",
+            input_values={"case-type": 1, "paramNo": 87},
+        ),
+        retries=cloud_retries,
+    )
+    outputs = res.get("outputs") if isinstance(res, dict) else None
+    rows = outputs.get("t-htparam") if isinstance(outputs, dict) else None
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    return _normalize_iso_date_str(rows[0].get("fdate"))
+
+
+def _interruptible_sleep(
+    seconds: float,
+    *,
+    sleep_fn: Callable[[float], None] | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
+    chunk_s: float = 2.0,
+) -> None:
+    """Tidur berbatas waktu dalam potongan kecil agar SIGTERM/SIGINT langsung menghentikan polling Night Audit."""
+    if seconds <= 0:
+        return
+    eff_sleep = sleep_fn if sleep_fn is not None else time.sleep
+    eff_monotonic = monotonic_fn if monotonic_fn is not None else time.monotonic
+    start = eff_monotonic()
+    end = start + seconds
+    slept = 0.0
+    while not _STOP_REQUESTED:
+        rem = min(end - eff_monotonic(), seconds - slept)
+        if rem <= 0:
+            break
+        step = min(chunk_s, rem)
+        eff_sleep(step)
+        slept += step
+
+
+def _resolve_window_with_night_audit_wait(
+    conn: Any,
+    settings: Any,
+    date_from: str | None,
+    date_to: str | None,
+    *,
+    wait_minutes: int = 0,
+    poll_interval_s: int = 180,
+    cloud_retries: int = 3,
+    verify_readiness: bool = False,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
+    monotonic_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[str, str, str, dict[str, Any] | None]:
+    """Menentukan jendela tanggal VHP dan (bila wait_minutes > 0 atau verify_readiness=True tanpa date_to eksplisit)
+    memverifikasi/menunggu kondisi nyata Night Audit H-1 WIB selesai (bdate >= hari_ini_wib, NiteHist rf=85 & rf=93
+    terisi, dan htparam paramnr=87 hotel_ci_date >= hari_ini_wib serta > resolved_to) hingga batas waktu tertentu.
+    """
+    eff_wait_min = max(0, int(wait_minutes or 0))
+    has_explicit_to = bool(date_to and date_to.strip())
+    if (eff_wait_min <= 0 and not verify_readiness) or has_explicit_to:
+        bdate, resolved_from, resolved_to = _resolve_default_window(
+            conn, settings, date_from, date_to, cloud_retries=cloud_retries
+        )
+        return bdate, resolved_from, resolved_to, None
+
+    today_wib, expected_audit = _expected_night_audit_dates_wib(now_fn())
+    if date_from and date_from.strip() and date.fromisoformat(date_from.strip()).isoformat() > expected_audit:
+        bdate, resolved_from, resolved_to = _resolve_default_window(
+            conn, settings, date_from, date_to, cloud_retries=cloud_retries
+        )
+        return bdate, resolved_from, resolved_to, None
+
+    eff_interval = max(10, int(poll_interval_s or 180))
+    started_m = monotonic_fn()
+    deadline = started_m + eff_wait_min * 60.0
+    attempts = 0
+    last_window: tuple[str, str, str] | None = None
+    last_hotel_ci_date: str | None = None
+
+    def _interrupted_payload() -> tuple[str, str, str, dict[str, Any]]:
+        waited_s = round(max(0.0, monotonic_fn() - started_m), 1)
+        lb, lf, lt = last_window or ("", "", "")
+        return (
+            lb,
+            lf,
+            lt,
+            {
+                "status": "interrupted",
+                "expected_audit_date": expected_audit,
+                "resolved_audit_date": lt,
+                "business_date": lb,
+                "hotel_ci_date": last_hotel_ci_date,
+                "attempts": attempts,
+                "waited_s": waited_s,
+            },
+        )
+
+    while True:
+        if _STOP_REQUESTED:
+            return _interrupted_payload()
+        attempts += 1
+        try:
+            bdate, resolved_from, resolved_to = _resolve_default_window(
+                conn, settings, date_from, date_to, cloud_retries=cloud_retries
+            )
+            last_window = (bdate, resolved_from, resolved_to)
+            if _STOP_REQUESTED:
+                return _interrupted_payload()
+            date_ready = bdate >= today_wib and resolved_to >= expected_audit
+            rf93_ready = (
+                _is_nitehist_report_present(conn, settings, resolved_to, rf=93, cloud_retries=cloud_retries)
+                if date_ready
+                else False
+            )
+            if _STOP_REQUESTED:
+                return _interrupted_payload()
+            hotel_ci_date = _read_hotel_ci_date(conn, settings, cloud_retries=cloud_retries)
+            last_hotel_ci_date = hotel_ci_date
+            ci_date_ready = (
+                hotel_ci_date is not None
+                and hotel_ci_date >= today_wib
+                and hotel_ci_date > resolved_to
+            )
+            if _STOP_REQUESTED:
+                return _interrupted_payload()
+        except CloudUpstreamError as exc:
+            if not _is_transient_cloud_error(exc):
+                raise
+            remaining = deadline - monotonic_fn()
+            if _STOP_REQUESTED:
+                return _interrupted_payload()
+            if remaining <= 0:
+                raise
+            wait_step = min(float(eff_interval), remaining)
+            _log_progress(
+                f"Gangguan sementara VHP Cloud saat cek kesiapan Night Audit ({expected_audit}, percobaan {attempts}): {exc}; "
+                f"coba ulang dalam {round(wait_step)} dtk (sisa batas {round(remaining)} dtk)..."
+            )
+            _interruptible_sleep(wait_step, sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
+            if _STOP_REQUESTED:
+                return _interrupted_payload()
+            continue
+
+        if date_ready and rf93_ready and ci_date_ready:
+            waited_s = round(max(0.0, monotonic_fn() - started_m), 1)
+            status = "ready_immediately" if attempts == 1 else "ready_after_wait"
+            if attempts == 1:
+                _log_progress(
+                    f"Night Audit H-1 ({expected_audit}) sudah siap di VHP Cloud: "
+                    f"bdate={bdate} hotel_ci_date={hotel_ci_date} periode={resolved_from}..{resolved_to}"
+                )
+            else:
+                _log_progress(
+                    f"Night Audit H-1 ({expected_audit}) lengkap di VHP Cloud setelah {attempts} cek ({waited_s:.0f}s): "
+                    f"bdate={bdate} hotel_ci_date={hotel_ci_date} periode={resolved_from}..{resolved_to}"
+                )
+            return (
+                bdate,
+                resolved_from,
+                resolved_to,
+                {
+                    "status": status,
+                    "expected_audit_date": expected_audit,
+                    "resolved_audit_date": resolved_to,
+                    "business_date": bdate,
+                    "hotel_ci_date": hotel_ci_date,
+                    "rf93_ready": rf93_ready,
+                    "ci_date_ready": ci_date_ready,
+                    "attempts": attempts,
+                    "waited_s": waited_s,
+                },
+            )
+
+        remaining = deadline - monotonic_fn()
+        if remaining <= 0 or _STOP_REQUESTED:
+            waited_s = round(max(0.0, monotonic_fn() - started_m), 1)
+            if _STOP_REQUESTED:
+                status = "interrupted"
+            elif eff_wait_min <= 0:
+                status = "not_ready_no_wait"
+            else:
+                status = "timeout_fallback_to_available"
+            _log_progress(
+                f"PERINGATAN: Night Audit H-1 ({expected_audit}) belum lengkap di VHP Cloud setelah {attempts} cek "
+                f"({waited_s:.0f}s, status={status}, bdate={bdate}, hotel_ci_date={hotel_ci_date}, "
+                f"audit_terakhir={resolved_to}, rf93_siap={rf93_ready}, ci_date_siap={ci_date_ready}); "
+                "melanjutkan dengan data yang tersedia."
+            )
+            return (
+                bdate,
+                resolved_from,
+                resolved_to,
+                {
+                    "status": status,
+                    "expected_audit_date": expected_audit,
+                    "resolved_audit_date": resolved_to,
+                    "business_date": bdate,
+                    "hotel_ci_date": hotel_ci_date,
+                    "rf93_ready": rf93_ready,
+                    "ci_date_ready": ci_date_ready,
+                    "attempts": attempts,
+                    "waited_s": waited_s,
+                },
+            )
+
+        wait_step = min(float(eff_interval), remaining)
+        _log_progress(
+            f"Night Audit H-1 ({expected_audit}) belum lengkap di VHP Cloud "
+            f"(bdate={bdate}, hotel_ci_date={hotel_ci_date}, audit_terakhir={resolved_to}, "
+            f"rf93_siap={rf93_ready}, ci_date_siap={ci_date_ready}); "
+            f"cek ulang dalam {round(wait_step)} dtk (sisa batas {round(remaining)} dtk)..."
+        )
+        _interruptible_sleep(wait_step, sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
+        if _STOP_REQUESTED:
+            return _interrupted_payload()
+
+
 def _read_dotenv_fallback(env_file: Path | None) -> dict[str, str]:
     """Membaca pasangan kunci=nilai dari berkas .env aktif bila variabel tidak diset lewat os.environ."""
     if env_file is None or not env_file.is_file():
@@ -1922,7 +2183,7 @@ def _should_reconcile_prev_month(
             if (acct_close is not None and prev_end <= acct_close) or (prev_end[:7] in closed_months):
                 return False
         # Debounce 1 jam saat RCV To GL bulan lalu belum terkonfirmasi penuh agar jitter cron
-        # GitHub Actions (jadwal dini hari 01:17 WIB) maupun tarikan manual tidak pernah melewatkan cek GL.
+        # GitHub Actions (jadwal pasca-Night Audit 09:07 WIB) maupun tarikan manual tidak pernah melewatkan cek GL.
         effective_interval_hours = min(interval_hours, 1) if prev_gl_unposted else interval_hours
         if latest_synced is not None and (ref_now - latest_synced) < timedelta(hours=effective_interval_hours):
             return False
@@ -1982,10 +2243,49 @@ def run_sync_cycle(args: argparse.Namespace) -> list[dict[str, Any]]:
     conn = connect_db(settings.db_path)
     stack = ExitStack()
     try:
-        stack.enter_context(cloud_sync_cycle_cache())
-        bdate, resolved_from, resolved_to = _resolve_default_window(
-            conn, settings, args.date_from, args.date_to, cloud_retries=args.retries
+        # Jalankan polling kesiapan Night Audit SEBELUM memasuki cloud_sync_cycle_cache()
+        # agar tidak ada cache pra-Night-Audit (mis. today/GL lama) yang terbawa ke tarikan 12 stream.
+        wait_only = bool(getattr(args, "wait_night_audit_only", False))
+        bdate, resolved_from, resolved_to, wait_meta = _resolve_window_with_night_audit_wait(
+            conn,
+            settings,
+            args.date_from,
+            args.date_to,
+            wait_minutes=max(0, int(getattr(args, "wait_night_audit_minutes", 0) or 0)),
+            poll_interval_s=max(10, int(getattr(args, "wait_night_audit_interval", 180) or 180)),
+            cloud_retries=args.retries,
+            verify_readiness=wait_only,
         )
+        if _STOP_REQUESTED or (isinstance(wait_meta, dict) and wait_meta.get("status") == "interrupted"):
+            _log_progress(
+                f"siklus dihentikan oleh sinyal berhenti saat menunggu Night Audit ({time.monotonic() - cycle_started:.1f}s)."
+            )
+            return []
+        if wait_only:
+            hotel_ci_str = (wait_meta or {}).get("hotel_ci_date") or "-"
+            _log_progress(
+                f"cek kesiapan Night Audit selesai: bdate={bdate} hotel_ci_date={hotel_ci_str} "
+                f"periode={resolved_from}..{resolved_to} "
+                f"status={(wait_meta or {}).get('status', 'checked_no_wait')} ({time.monotonic() - cycle_started:.1f}s)"
+            )
+            return [
+                {
+                    "mode": "wait_night_audit_only",
+                    "business_date": bdate,
+                    "period_start": resolved_from,
+                    "period_end": resolved_to,
+                    "night_audit_wait": wait_meta
+                    or {
+                        "status": "checked_no_wait",
+                        "resolved_audit_date": resolved_to,
+                        "business_date": bdate,
+                        "hotel_ci_date": None,
+                        "attempts": 1,
+                        "waited_s": 0.0,
+                    },
+                }
+            ]
+        stack.enter_context(cloud_sync_cycle_cache())
         _log_progress(
             f"siklus mulai: bdate={bdate} periode={resolved_from}..{resolved_to} "
             f"streams={len(requested_streams)} ({time.monotonic() - cycle_started:.1f}s)"
@@ -2741,6 +3041,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--retries", type=int, default=3, help="Jumlah percobaan ulang HTTP untuk galat 5xx/jaringan (bawaan: 3).")
     p.add_argument("--no-proxy", action="store_true", help="Lewati variabel HTTP_PROXY untuk host target.")
     p.add_argument("--no-gzip", action="store_true", help="Kirim payload JSON biasa tanpa kompresi gzip.")
+    p.add_argument(
+        "--wait-night-audit-minutes",
+        type=int,
+        default=0,
+        help="Bila > 0 (khusus jadwal otomatis tanpa --date-to), tunggu kondisi nyata Night Audit H-1 WIB selesai hingga maksimal N menit sebelum menarik data (bawaan: 0 = langsung tarik).",
+    )
+    p.add_argument(
+        "--wait-night-audit-interval",
+        type=int,
+        default=180,
+        help="Jeda antar pemeriksaan baca-saja kesiapan Night Audit dalam detik saat --wait-night-audit-minutes > 0 (bawaan: 180 dtk).",
+    )
+    p.add_argument(
+        "--wait-night-audit-only",
+        action="store_true",
+        help="Hanya memeriksa/menunggu kesiapan Night Audit H-1 WIB (100% baca-saja) tanpa menarik stream atau mengirim POST ingest.",
+    )
     p.add_argument("--watch-seconds", type=int, default=0, help="Bila > 0, ulangi siklus otomatis setiap N detik (mode daemon systemd).")
     return p
 
@@ -2753,6 +3070,20 @@ def main(argv: list[str] | None = None) -> int:
     while True:
         started = time.monotonic()
         results = run_sync_cycle(args)
+        if _STOP_REQUESTED and not results:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "interrupted": True,
+                        "chunks": [],
+                        "elapsed_s": round(time.monotonic() - started, 2),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 143
         print(json.dumps({"ok": True, "chunks": results, "elapsed_s": round(time.monotonic() - started, 2)}, ensure_ascii=False, indent=2))
         if args.watch_seconds <= 0 or _STOP_REQUESTED:
             return 0

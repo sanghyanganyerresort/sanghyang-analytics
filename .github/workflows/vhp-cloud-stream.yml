@@ -1,17 +1,21 @@
 name: VHP Cloud Daily Sync & Backfill (Read-Only)
 
-# Sinkronisasi harian otomatis VHP Cloud baca-saja sekali setiap dini hari (01:17 WIB / UTC+7) + pemicu manual
-# (`workflow_dispatch`) untuk tombol "Tarik Data Sekarang", backfill rentang tanggal khusus, uji kering,
-# atau tarik penuh kapan pun dibutuhkan.
-# Memakai 1 slot penuh setiap hari (`01:17 WIB` / `18:17 UTC`) yang menarik seluruh 12 stream VHP
-# (tanpa skip incremental/smart-pulse) pasca-Night Audit sekaligus menangkap transaksi, resep,
-# master barang, P&L, arsip laporan, dan koreksi bulan sebelumnya, lengkap dengan `actions/cache` JAR,
-# pemecahan POST per stream, dan kompresi gzip.
+# Sinkronisasi harian otomatis VHP Cloud baca-saja sekali setiap pagi pasca-Night Audit (09:07 WIB / UTC+7)
+# + pemicu manual (`workflow_dispatch`) untuk tombol "Tarik Data Sekarang", backfill rentang tanggal khusus,
+# uji kering, atau tarik penuh kapan pun dibutuhkan.
+# Dasar empiris 88 hari NiteHist VHP Cloud (1 Okt–27 Des 2026) & riwayat jitter GitHub Actions (+31..+45 mnt):
+# - Night Audit Sanghyang dijalankan manual oleh staf pagi hari (0/88 selesai < 01:17 WIB; hanya 1/88 < 04:17 WIB;
+#   median 08:13 WIB; P90 09:19 WIB; P95 09:40 WIB; maksimum 10:31 WIB; khusus 27 Des 2026 selesai 28/12/26 08:23 WIB).
+# - Dengan cron `07 2 * * *` (09:07 WIB) + jitter GitHub Actions +35..45 mnt, job mulai ~09:42–09:52 WIB sehingga
+#   97,7% hari langsung menarik tanpa jeda dan rampung ~10:05–10:15 WIB (terpisah 34 mnt dari security.yml Senin 09:41 WIB).
+# - Polling kesiapan Night Audit 90 menit (mencakup hingga 10:37 WIB meski jitter +0 mnt -> 88/88 hari = 100%)
+#   dijalankan pada job terpisah `wait-night-audit` dengan concurrency sendiri dan tanpa secret ingest Vercel
+#   agar tombol manual "Tarik Data Sekarang" (`workflow_dispatch`) tidak pernah terblokir saat job terjadwal menunggu.
 on:
   schedule:
-    # 01:17 WIB (18:17 UTC) — tarikan penuh sekali setiap dini hari pasca-Night Audit VHP
-    # untuk seluruh 12 stream serta rekonsiliasi bulan lalu.
-    - cron: "17 18 * * *"
+    # 09:07 WIB (02:07 UTC) — tarikan penuh sekali setiap pagi pasca-Night Audit VHP
+    # untuk seluruh 12 stream serta rekonsiliasi bulan lalu (dengan job wait terpisah maks 90 mnt).
+    - cron: "07 2 * * *"
   workflow_dispatch:
     inputs:
       date_from:
@@ -44,17 +48,126 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: vhp-cloud-stream
-  cancel-in-progress: false
-
 jobs:
+  wait-night-audit:
+    name: Wait VHP Night Audit Ready (Read-Only)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    permissions:
+      contents: read
+    concurrency:
+      group: vhp-cloud-night-audit-wait
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify OpenJDK toolchain (java & javac)
+        run: |
+          java -version
+          javac -version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.23"
+          enable-cache: true
+
+      - name: Install vhp-linux Python dependencies
+        run: |
+          uv venv vhp-linux/.venv --python 3.12
+          uv pip install --python vhp-linux/.venv/bin/python -e vhp-linux
+
+      - name: Cache OpenEdge runtime JARs
+        id: openedge-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vhp-linux/runtime/openedge/o4glrt.jar
+            vhp-linux/runtime/openedge/messages.jar
+          key: vhp-openedge-jars-v1-${{ runner.os }}
+
+      # Unduh biner runtime proprietary Progress OpenEdge dari Private Supabase Storage hanya saat cache miss (TIDAK pernah di Git).
+      - name: Download OpenEdge runtime JARs from Private Supabase Storage
+        if: steps.openedge-cache.outputs.cache-hit != 'true'
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_STORAGE_BUCKET: ${{ secrets.SUPABASE_STORAGE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUPABASE_URL="${NEXT_PUBLIC_SUPABASE_URL%/}"
+          BUCKET="${SUPABASE_STORAGE_BUCKET:-source-files}"
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_SECRET_KEY}" ]; then
+            echo "::error::Secret NEXT_PUBLIC_SUPABASE_URL atau SUPABASE_SECRET_KEY belum dikonfigurasi di GitHub Actions Secrets (lihat docs/plans/ROLLOUT_PRODUKSI.md)." >&2
+            exit 1
+          fi
+          mkdir -p vhp-linux/runtime/openedge
+          for jar in o4glrt.jar messages.jar; do
+            curl --fail --silent --show-error \
+              --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2 \
+              -H "Authorization: Bearer ${SUPABASE_SECRET_KEY}" \
+              -H "apikey: ${SUPABASE_SECRET_KEY}" \
+              "${SUPABASE_URL}/storage/v1/object/${BUCKET}/vhp-runtime/${jar}" \
+              -o "vhp-linux/runtime/openedge/${jar}"
+          done
+
+      - name: Verify OpenEdge runtime JARs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for jar in o4glrt.jar messages.jar; do
+            test -s "vhp-linux/runtime/openedge/${jar}"
+            jar tf "vhp-linux/runtime/openedge/${jar}" >/dev/null
+          done
+
+      - name: Wait until VHP Night Audit H-1 (rf=85, rf=93 & htparam 87) is ready
+        env:
+          VHP_HEADLESS_MODE: "true"
+          VHP_DATA_MODE: "cloud_readonly_pure"
+          VHP_CLOUD_READONLY: "true"
+          VHP_CLOUD_RECIPE_WRITE_ENABLED: "false"
+          VHP_CLOUD_SYNC_ENABLED: "true"
+          VHP_CLOUD_HOST: ${{ secrets.VHP_CLOUD_HOST }}
+          VHP_CLOUD_PORT: ${{ secrets.VHP_CLOUD_PORT }}
+          VHP_CLOUD_USERNAME: ${{ secrets.VHP_CLOUD_USERNAME }}
+          VHP_CLOUD_PASSWORD: ${{ secrets.VHP_CLOUD_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${VHP_CLOUD_USERNAME}" ] || [ -z "${VHP_CLOUD_PASSWORD}" ]; then
+            echo "::error::Secret VHP_CLOUD_USERNAME atau VHP_CLOUD_PASSWORD belum dikonfigurasi di GitHub Actions Secrets." >&2
+            exit 1
+          fi
+          if [ -z "${VHP_CLOUD_HOST}" ] || [ -z "${VHP_CLOUD_PORT}" ]; then
+            echo "::error::Secret VHP_CLOUD_HOST atau VHP_CLOUD_PORT belum dikonfigurasi di GitHub Actions Secrets." >&2
+            exit 1
+          fi
+          export VHP_CLOUD_HOST
+          export VHP_CLOUD_PORT
+
+          vhp-linux/.venv/bin/python -u scripts/ops/vhp-cloud-sync-worker.py \
+            --wait-night-audit-only \
+            --wait-night-audit-minutes 90 \
+            --wait-night-audit-interval 180 \
+            --retries 3
+
   stream-vhp-cloud:
     name: Stream VHP Cloud Read-Only -> Vercel Ingest API
+    needs: [wait-night-audit]
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.wait-night-audit.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
+    concurrency:
+      group: vhp-cloud-stream
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository

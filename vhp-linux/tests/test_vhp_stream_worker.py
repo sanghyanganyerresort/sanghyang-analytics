@@ -4250,14 +4250,942 @@ def test_wib_business_date_fallback_at_01_17_wib_year_rollover(tmp_path: Path) -
         conn.close()
 
 
+def test_expected_night_audit_dates_wib_handles_morning_month_and_year_boundaries() -> None:
+    """Target Night Audit H-1 selalu dihitung berdasarkan kalender WIB (UTC+7), termasuk pergantian bulan & tahun."""
+    from datetime import UTC, datetime
+
+    worker = _load_worker_module()
+
+    # 2026-12-28 02:37 UTC == 2026-12-28 09:37 WIB -> hari ini 2026-12-28, target audit H-1 2026-12-27
+    assert worker._expected_night_audit_dates_wib(datetime(2026, 12, 28, 2, 37, tzinfo=UTC)) == (
+        "2026-12-28",
+        "2026-12-27",
+    )
+    # 2026-12-31 18:17 UTC == 2027-01-01 01:17 WIB -> wajib ikut WIB (2027-01-01 / 2026-12-31), bukan UTC
+    assert worker._expected_night_audit_dates_wib(datetime(2026, 12, 31, 18, 17, tzinfo=UTC)) == (
+        "2027-01-01",
+        "2026-12-31",
+    )
+    # Pergantian bulan: 2026-12-01 09:37 WIB -> target audit 2026-11-30
+    assert worker._expected_night_audit_dates_wib(datetime(2026, 12, 1, 2, 37, tzinfo=UTC)) == (
+        "2026-12-01",
+        "2026-11-30",
+    )
 
 
+def test_wait_for_night_audit_ready_immediately_and_bypass_on_manual_or_explicit_date() -> None:
+    """Saat Night Audit H-1 sudah lengkap (bdate>=hari_ini, rf=85 & rf=93 terisi), tidak ada tidur sama sekali; mode manual/tanggal eksplisit melewati wait."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 37, tzinfo=UTC)  # 09:37 WIB
+    sleeps: list[float] = []
+
+    # 1. Night Audit 2026-12-27 sudah selesai pukul 08:23 WIB -> langsung siap (0 sleep, 1 probe)
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-27")) as m_win,
+        patch.object(worker, "_is_nitehist_report_present", return_value=True) as m_rf93,
+        patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-28") as m_ci,
+    ):
+        bdate, d_from, d_to, meta = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=60,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            sleep_fn=sleeps.append,
+        )
+    assert (bdate, d_from, d_to) == ("2026-12-28", "2026-12-01", "2026-12-27")
+    assert meta is not None and meta["status"] == "ready_immediately"
+    assert meta["hotel_ci_date"] == "2026-12-28"
+    assert meta["attempts"] == 1
+    assert sleeps == []
+    assert m_win.call_count == 1
+    m_rf93.assert_called_once_with(None, None, "2026-12-27", rf=93, cloud_retries=3)
+    m_ci.assert_called_once_with(None, None, cloud_retries=3)
+
+    # 2. wait_minutes=0 (bawaan tombol manual / lokal) -> langsung _resolve_default_window tanpa cek rf=93/htparam 87
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-27", "2026-12-01", "2026-12-26")) as m_win0,
+        patch.object(worker, "_is_nitehist_report_present") as m_rf93_0,
+        patch.object(worker, "_read_hotel_ci_date") as m_ci_0,
+    ):
+        bdate0, d_from0, d_to0, meta0 = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=0,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            sleep_fn=sleeps.append,
+        )
+    assert (bdate0, d_from0, d_to0) == ("2026-12-27", "2026-12-01", "2026-12-26")
+    assert meta0 is None
+    assert m_win0.call_count == 1
+    assert m_rf93_0.call_count == 0
+    assert m_ci_0.call_count == 0
+
+    # 3. date_to eksplisit (backfill historis) -> lewati polling meski wait_minutes > 0
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-11-01", "2026-11-30")) as m_win_exp,
+        patch.object(worker, "_is_nitehist_report_present") as m_rf93_exp,
+        patch.object(worker, "_read_hotel_ci_date") as m_ci_exp,
+    ):
+        bdate_e, d_from_e, d_to_e, meta_e = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            "2026-11-01",
+            "2026-11-30",
+            wait_minutes=60,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            sleep_fn=sleeps.append,
+        )
+    assert (bdate_e, d_from_e, d_to_e) == ("2026-12-28", "2026-11-01", "2026-11-30")
+    assert meta_e is None
+    assert m_win_exp.call_count == 1
+    assert m_rf93_exp.call_count == 0
+    assert m_ci_exp.call_count == 0
 
 
+def test_wait_for_night_audit_polls_through_late_and_mid_audit_until_rf93_ready() -> None:
+    """Jika Night Audit H-1 belum selesai atau masih setengah jalan (rf=85 ada tapi rf=93 belum tertulis), worker menunggu sampai lengkap."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 37, tzinfo=UTC)  # 09:37 WIB
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def fake_sleep(sec: float) -> None:
+        sleeps.append(sec)
+        clock[0] += sec
+
+    window_seq = iter(
+        [
+            # Percobaan 1 (09:37): Night Audit belum jalan -> masih H-2 (2026-12-26)
+            ("2026-12-28", "2026-12-01", "2026-12-26"),
+            # Percobaan 2 (09:40): Night Audit sedang berjalan -> bdate & rf=85 maju, tapi rf=93 belum tertulis!
+            ("2026-12-28", "2026-12-01", "2026-12-27"),
+            # Percobaan 3 (09:43): Night Audit selesai penuh -> rf=93 & htparam 87 sudah siap!
+            ("2026-12-28", "2026-12-01", "2026-12-27"),
+        ]
+    )
+    rf93_seq = iter([False, True])
+    ci_seq = iter(["2026-12-27", "2026-12-27", "2026-12-28"])
+
+    with (
+        patch.object(worker, "_resolve_default_window", side_effect=lambda *a, **kw: next(window_seq)),
+        patch.object(worker, "_is_nitehist_report_present", side_effect=lambda *a, **kw: next(rf93_seq)),
+        patch.object(worker, "_read_hotel_ci_date", side_effect=lambda *a, **kw: next(ci_seq)),
+    ):
+        bdate, d_from, d_to, meta = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=60,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock[0],
+            sleep_fn=fake_sleep,
+        )
+
+    assert (bdate, d_from, d_to) == ("2026-12-28", "2026-12-01", "2026-12-27")
+    assert meta is not None
+    assert meta["status"] == "ready_after_wait"
+    assert meta["attempts"] == 3
+    assert meta["expected_audit_date"] == "2026-12-27"
+    assert meta["resolved_audit_date"] == "2026-12-27"
+    assert meta["hotel_ci_date"] == "2026-12-28"
+    assert sum(sleeps) == 360.0
 
 
+def test_wait_for_night_audit_deadline_final_check_and_graceful_timeout(capsys: pytest.CaptureFixture[str]) -> None:
+    """Uji batas waktu wait: wajib cek terakhir tepat di deadline (termasuk interval > total wait) dan fallback jujur dengan peringatan bila tetap belum siap."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 37, tzinfo=UTC)
+
+    # 1. Interval 180 dtk > wait_minutes=1 (60 dtk): tidur tepat 60 dtk lalu cek akhir di deadline menangkap Night Audit tepat waktu!
+    clock1 = [0.0]
+    sleeps1: list[float] = []
+
+    def fake_sleep1(sec: float) -> None:
+        sleeps1.append(sec)
+        clock1[0] += sec
+
+    seq1 = iter(
+        [
+            ("2026-12-28", "2026-12-01", "2026-12-26"),
+            ("2026-12-28", "2026-12-01", "2026-12-27"),
+        ]
+    )
+    ci_seq1 = iter(["2026-12-27", "2026-12-28"])
+    with (
+        patch.object(worker, "_resolve_default_window", side_effect=lambda *a, **kw: next(seq1)),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True),
+        patch.object(worker, "_read_hotel_ci_date", side_effect=lambda *a, **kw: next(ci_seq1)),
+    ):
+        bdate1, _f1, d_to1, meta1 = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=1,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock1[0],
+            sleep_fn=fake_sleep1,
+        )
+    assert (bdate1, d_to1) == ("2026-12-28", "2026-12-27")
+    assert sum(sleeps1) == 60.0
+    assert meta1 is not None and meta1["status"] == "ready_after_wait" and meta1["attempts"] == 2
+    assert meta1["hotel_ci_date"] == "2026-12-28"
+
+    # 2. Deadline terlampaui & Night Audit tetap belum jalan -> lanjutkan data tersedia + cetak peringatan eksplisit ke stderr
+    clock2 = [0.0]
+    sleeps2: list[float] = []
+
+    def fake_sleep2(sec: float) -> None:
+        sleeps2.append(sec)
+        clock2[0] += sec
+
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-26")),
+        patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-27"),
+    ):
+        bdate2, _f2, d_to2, meta2 = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=3,
+            poll_interval_s=60,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock2[0],
+            sleep_fn=fake_sleep2,
+        )
+    assert (bdate2, d_to2) == ("2026-12-28", "2026-12-26")
+    assert sum(sleeps2) == 180.0
+    assert meta2 is not None
+    assert meta2["status"] == "timeout_fallback_to_available"
+    assert meta2["hotel_ci_date"] == "2026-12-27"
+    assert meta2["attempts"] == 4
+    err_out = capsys.readouterr().err
+    assert "PERINGATAN" in err_out and "2026-12-27" in err_out and "hotel_ci_date=2026-12-27" in err_out
 
 
+def test_wait_for_night_audit_respects_sigterm_and_runs_before_cycle_cache(tmp_path: Path) -> None:
+    """SIGTERM menghentikan polling segera, parser CLI menerima argumen baru, dan run_sync_cycle memulai cycle cache setelah wait selesai."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from vhp_linux import cloud_client
+    from vhp_linux.config import load_settings
+
+    worker = _load_worker_module()
+
+    # 1. Default & parsing CLI
+    default_args = worker.build_arg_parser().parse_args([])
+    assert default_args.wait_night_audit_minutes == 0
+    assert default_args.wait_night_audit_interval == 180
+    sched_args = worker.build_arg_parser().parse_args(
+        ["--wait-night-audit-minutes", "60", "--wait-night-audit-interval", "180"]
+    )
+    assert sched_args.wait_night_audit_minutes == 60
+    assert sched_args.wait_night_audit_interval == 180
+
+    # 2. SIGTERM selama wait menghentikan polling tanpa tidur tambahan
+    now_utc = datetime(2026, 12, 28, 2, 37, tzinfo=UTC)
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def stop_on_first_sleep(sec: float) -> None:
+        sleeps.append(sec)
+        clock[0] += sec
+        worker._STOP_REQUESTED = True
+
+    try:
+        worker._STOP_REQUESTED = False
+        with (
+            patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-26")),
+            patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-27"),
+        ):
+            _b, _f, _t, meta = worker._resolve_window_with_night_audit_wait(
+                None,
+                None,
+                None,
+                None,
+                wait_minutes=60,
+                poll_interval_s=180,
+                now_fn=lambda: now_utc,
+                monotonic_fn=lambda: clock[0],
+                sleep_fn=stop_on_first_sleep,
+            )
+        assert meta is not None and meta["status"] == "interrupted"
+        assert meta["hotel_ci_date"] == "2026-12-27"
+        assert len(sleeps) == 1
+        assert sleeps[0] <= 2.0
+    finally:
+        worker._STOP_REQUESTED = False
+
+    # 3. Integrasi run_sync_cycle: _resolve_window_with_night_audit_wait berjalan SEBELUM cloud_sync_cycle_cache aktif
+    settings = load_settings(data_dir=tmp_path / "data_wait_cache")
+    cache_state_during_wait: list[Any] = []
+    cache_state_during_fetch: list[Any] = []
+
+    def fake_wait(*args: Any, **kwargs: Any) -> tuple[str, str, str, dict[str, Any]]:
+        cache_state_during_wait.append(cloud_client._ACTIVE_CYCLE_CACHE.get())
+        return ("2026-12-28", "2026-12-01", "2026-12-27", {"status": "ready_after_wait", "attempts": 2, "waited_s": 180.0})
+
+    def fake_fetch(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        cache_state_during_fetch.append(cloud_client._ACTIVE_CYCLE_CACHE.get())
+        return {
+            "source": "vhp_cloud_readonly",
+            "readonly_enforced": True,
+            "period_start": kwargs["period_start"],
+            "period_end": kwargs["period_end"],
+            "business_date": kwargs["business_date"],
+            "fetched_at": "2026-12-28T02:40:00+00:00",
+            "dry_run": True,
+            "streams": {"fo_turnover": {"report_date": "2026-12-27", "departments_turnover": [{"dept_no": 1}]}},
+        }
+
+    args = worker.build_arg_parser().parse_args(
+        ["--streams", "fo-turnover", "--dry-run", "--wait-night-audit-minutes", "60"]
+    )
+    with (
+        patch.object(worker, "load_settings", return_value=settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_resolve_window_with_night_audit_wait", side_effect=fake_wait),
+        patch.object(worker, "fetch_chunk_payload", side_effect=fake_fetch),
+    ):
+        results = worker.run_sync_cycle(args)
+
+    assert len(results) == 1
+    assert results[0]["period_end"] == "2026-12-27"
+    assert results[0]["business_date"] == "2026-12-28"
+    assert cache_state_during_wait == [None], "cycle cache tidak boleh aktif sebelum wait Night Audit selesai"
+    assert len(cache_state_during_fetch) == 1 and isinstance(cache_state_during_fetch[0], dict)
+
+
+def test_run_sync_cycle_and_main_abort_cleanly_on_sigterm_during_night_audit_wait(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SIGTERM saat menunggu Night Audit wajib menghentikan run_sync_cycle tanpa fetch/POST dan main() keluar dengan kode 143."""
+    import json as _json
+    from unittest.mock import patch
+
+    from vhp_linux import cloud_client
+    from vhp_linux.config import load_settings
+
+    worker = _load_worker_module()
+    settings = load_settings(data_dir=tmp_path / "data_sigterm_abort")
+
+    def fake_interrupted_wait(*args: Any, **kwargs: Any) -> tuple[str, str, str, dict[str, Any]]:
+        worker._STOP_REQUESTED = True
+        return (
+            "2026-12-27",
+            "2026-12-01",
+            "2026-12-26",
+            {
+                "status": "interrupted",
+                "expected_audit_date": "2026-12-27",
+                "resolved_audit_date": "2026-12-26",
+                "business_date": "2026-12-27",
+                "attempts": 2,
+                "waited_s": 182.0,
+            },
+        )
+
+    fetch_called: list[bool] = []
+    http_called: list[bool] = []
+    cache_entered: list[bool] = []
+
+    original_cycle_cache = worker.cloud_sync_cycle_cache
+
+    def spy_cycle_cache() -> Any:
+        cache_entered.append(True)
+        return original_cycle_cache()
+
+    try:
+        worker._STOP_REQUESTED = False
+        with (
+            patch.object(worker, "load_settings", return_value=settings),
+            patch.object(worker, "_ensure_metadata_catalog"),
+            patch.object(worker, "_resolve_window_with_night_audit_wait", side_effect=fake_interrupted_wait),
+            patch.object(worker, "cloud_sync_cycle_cache", side_effect=spy_cycle_cache),
+            patch.object(worker, "fetch_chunk_payload", side_effect=lambda *a, **kw: fetch_called.append(True)),
+            patch.object(worker, "_http_json_request", side_effect=lambda *a, **kw: http_called.append(True)),
+        ):
+            exit_code = worker.main(["--streams", "fo-turnover", "--wait-night-audit-minutes", "90"])
+
+        assert exit_code == 143
+        assert fetch_called == [], "tidak boleh menarik stream setelah SIGTERM saat menunggu Night Audit"
+        assert http_called == [], "tidak boleh mengirim POST ingest setelah SIGTERM saat menunggu Night Audit"
+        assert cache_entered == [], "tidak boleh memasuki cycle cache setelah SIGTERM saat menunggu Night Audit"
+        assert cloud_client._ACTIVE_CYCLE_CACHE.get() is None
+        out = _json.loads(capsys.readouterr().out)
+        assert out["ok"] is False
+        assert out["interrupted"] is True
+        assert out["chunks"] == []
+    finally:
+        worker._STOP_REQUESTED = False
+
+
+def test_wait_for_night_audit_retries_transient_cloud_errors_and_fails_fast_on_non_transient_or_deadline() -> None:
+    """Gangguan transportasi sementara VHP Cloud dicoba ulang dalam batas wait; galat permanen atau deadline tetap gagal cepat."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from vhp_linux.cloud_client import CloudUpstreamError
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 7, tzinfo=UTC)  # 09:07 WIB
+
+    # 1. Gangguan sementara NoAvailableSessions pulih pada percobaan ke-3 -> sukses tanpa gagal
+    clock1 = [0.0]
+    sleeps1: list[float] = []
+
+    def fake_sleep1(sec: float) -> None:
+        sleeps1.append(sec)
+        clock1[0] += sec
+
+    win_calls1 = [0]
+
+    def transient_then_ready(*args: Any, **kwargs: Any) -> tuple[str, str, str]:
+        win_calls1[0] += 1
+        if win_calls1[0] <= 2:
+            raise CloudUpstreamError("NoAvailableSessions: AppServer sedang sibuk Night Audit")
+        return ("2026-12-28", "2026-12-01", "2026-12-27")
+
+    with (
+        patch.object(worker, "_resolve_default_window", side_effect=transient_then_ready),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True),
+        patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-28"),
+    ):
+        bdate, d_from, d_to, meta = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=30,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock1[0],
+            sleep_fn=fake_sleep1,
+        )
+    assert (bdate, d_from, d_to) == ("2026-12-28", "2026-12-01", "2026-12-27")
+    assert meta is not None and meta["status"] == "ready_after_wait" and meta["attempts"] == 3
+    assert meta["hotel_ci_date"] == "2026-12-28"
+    assert sum(sleeps1) == 360.0
+
+    # 2. Galat non-transient (kredensial/prosedur) wajib gagal cepat pada percobaan pertama tanpa tidur
+    sleeps2: list[float] = []
+    with (
+        patch.object(
+            worker,
+            "_resolve_default_window",
+            side_effect=CloudUpstreamError("Autentikasi operator VHP ditolak"),
+        ),
+        pytest.raises(CloudUpstreamError, match="Autentikasi operator"),
+    ):
+        worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=30,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            sleep_fn=sleeps2.append,
+        )
+    assert sleeps2 == []
+
+    # 3. Gangguan sementara terus berlanjut sampai melampaui deadline -> wajib lempar CloudUpstreamError (Zero Fallback)
+    clock3 = [0.0]
+    sleeps3: list[float] = []
+
+    def fake_sleep3(sec: float) -> None:
+        sleeps3.append(sec)
+        clock3[0] += sec
+
+    with (
+        patch.object(
+            worker,
+            "_resolve_default_window",
+            side_effect=CloudUpstreamError("Connection reset by peer (7209)"),
+        ),
+        pytest.raises(CloudUpstreamError, match="7209"),
+    ):
+        worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=3,
+            poll_interval_s=60,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock3[0],
+            sleep_fn=fake_sleep3,
+        )
+    assert sum(sleeps3) == 180.0
+
+    # 4. SIGTERM saat tidur pasca gangguan sementara (belum pernah dapat window valid) -> keluar interrupted bersih tanpa UnboundLocalError
+    clock4 = [0.0]
+    sleeps4: list[float] = []
+
+    def stop_during_transient_sleep(sec: float) -> None:
+        sleeps4.append(sec)
+        clock4[0] += sec
+        worker._STOP_REQUESTED = True
+
+    try:
+        worker._STOP_REQUESTED = False
+        with patch.object(
+            worker,
+            "_resolve_default_window",
+            side_effect=CloudUpstreamError("timed out contacting AppServer"),
+        ):
+            b4, f4, t4, meta4 = worker._resolve_window_with_night_audit_wait(
+                None,
+                None,
+                None,
+                None,
+                wait_minutes=30,
+                poll_interval_s=180,
+                now_fn=lambda: now_utc,
+                monotonic_fn=lambda: clock4[0],
+                sleep_fn=stop_during_transient_sleep,
+            )
+        assert (b4, f4, t4) == ("", "", "")
+        assert meta4 is not None and meta4["status"] == "interrupted"
+        assert meta4["hotel_ci_date"] is None
+        assert len(sleeps4) == 1 and sleeps4[0] <= 2.0
+    finally:
+        worker._STOP_REQUESTED = False
+
+
+def test_wait_for_night_audit_checks_rf93_on_resolved_to_and_supports_wait_only_mode(tmp_path: Path) -> None:
+    """rf=93 diperiksa pada tanggal resolved_to (bukan hanya expected_audit) dan mode --wait-night-audit-only tidak mengirim POST/tarik stream."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from vhp_linux.config import load_settings
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 7, tzinfo=UTC)  # 09:07 WIB -> expected_audit=2026-12-27
+
+    # 1. Jika resolved_to maju melampaui expected_audit (2026-12-28), rf=93 wajib dicek untuk 2026-12-28
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-29", "2026-12-01", "2026-12-28")),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True) as m_rf93,
+        patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-29") as m_ci,
+    ):
+        bdate, _f, d_to, meta = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=30,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+        )
+    assert (bdate, d_to) == ("2026-12-29", "2026-12-28")
+    assert meta is not None and meta["status"] == "ready_immediately"
+    assert meta["hotel_ci_date"] == "2026-12-29"
+    m_rf93.assert_called_once_with(None, None, "2026-12-28", rf=93, cloud_retries=3)
+    m_ci.assert_called_once_with(None, None, cloud_retries=3)
+
+    # 2. Mode --wait-night-audit-only menyelesaikan wait dan mengembalikan ringkasan tanpa fetch stream atau HTTP POST
+    settings = load_settings(data_dir=tmp_path / "data_wait_only")
+    args = worker.build_arg_parser().parse_args(
+        ["--wait-night-audit-only", "--wait-night-audit-minutes", "90", "--wait-night-audit-interval", "180"]
+    )
+    assert args.wait_night_audit_only is True
+
+    fetch_called: list[bool] = []
+    http_called: list[bool] = []
+    with (
+        patch.object(worker, "load_settings", return_value=settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(
+            worker,
+            "_resolve_window_with_night_audit_wait",
+            return_value=(
+                "2026-12-28",
+                "2026-12-01",
+                "2026-12-27",
+                {
+                    "status": "ready_immediately",
+                    "expected_audit_date": "2026-12-27",
+                    "resolved_audit_date": "2026-12-27",
+                    "business_date": "2026-12-28",
+                    "hotel_ci_date": "2026-12-28",
+                    "attempts": 1,
+                    "waited_s": 0.0,
+                },
+            ),
+        ),
+        patch.object(worker, "fetch_chunk_payload", side_effect=lambda *a, **kw: fetch_called.append(True)),
+        patch.object(worker, "_http_json_request", side_effect=lambda *a, **kw: http_called.append(True)),
+    ):
+        results = worker.run_sync_cycle(args)
+
+    assert fetch_called == []
+    assert http_called == []
+    assert len(results) == 1
+    assert results[0]["mode"] == "wait_night_audit_only"
+    assert results[0]["period_end"] == "2026-12-27"
+    assert results[0]["night_audit_wait"]["status"] == "ready_immediately"
+    assert results[0]["night_audit_wait"]["hotel_ci_date"] == "2026-12-28"
+
+
+def test_read_hotel_ci_date_parses_htparam_87_and_handles_missing_or_invalid() -> None:
+    """_read_hotel_ci_date membaca htparam paramnr=87 secara baca-saja (case-type=1) dan memvalidasi format ISO."""
+    worker = _load_worker_module()
+
+    with patch.object(
+        worker,
+        "call_cloud_readonly_procedure",
+        return_value={"outputs": {"t-htparam": [{"paramnr": 87, "fdate": "2026-12-28"}]}},
+    ) as m_call:
+        assert worker._read_hotel_ci_date(None, None, cloud_retries=2) == "2026-12-28"
+    m_call.assert_called_once_with(
+        None,
+        None,
+        procedure="read-htparambl.p",
+        input_values={"case-type": 1, "paramNo": 87},
+    )
+
+    for bad_resp in (
+        {"outputs": {"t-htparam": []}},
+        {"outputs": {"t-htparam": [{"paramnr": 87, "fdate": ""}]}},
+        {"outputs": {"t-htparam": [{"paramnr": 87, "fdate": "2026-02-30"}]}},
+        {"outputs": {}},
+    ):
+        with patch.object(worker, "call_cloud_readonly_procedure", return_value=bad_resp):
+            assert worker._read_hotel_ci_date(None, None) is None
+
+
+def test_wait_for_night_audit_waits_when_rf85_rf93_ready_but_htparam_87_still_h_minus_1(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Kasus produksi nyata: read-todaybl sudah today_wib, rf=85 & rf=93 sudah ada, tetapi htparam 87 masih H-1 -> wajib tunggu sampai >= today_wib."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from vhp_linux.cloud_client import CloudUpstreamError
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 7, tzinfo=UTC)  # 09:07 WIB -> today_wib=2026-12-28, expected_audit=2026-12-27
+
+    # 1. bdate == today_wib, rf=85 & rf=93 sudah ada, tetapi htparam 87 masih H-1 -> tunggu sampai bergeser ke 2026-12-28
+    clock1 = [0.0]
+    sleeps1: list[float] = []
+
+    def fake_sleep1(sec: float) -> None:
+        sleeps1.append(sec)
+        clock1[0] += sec
+
+    ci_seq = iter(["2026-12-27", None, "2026-12-28"])
+
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-27")),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True),
+        patch.object(worker, "_read_hotel_ci_date", side_effect=lambda *a, **kw: next(ci_seq)),
+    ):
+        bdate, d_from, d_to, meta = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=30,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock1[0],
+            sleep_fn=fake_sleep1,
+        )
+
+    assert (bdate, d_from, d_to) == ("2026-12-28", "2026-12-01", "2026-12-27")
+    assert meta is not None
+    assert meta["status"] == "ready_after_wait"
+    assert meta["attempts"] == 3
+    assert meta["hotel_ci_date"] == "2026-12-28"
+    assert sum(sleeps1) == 360.0
+    err_log = capsys.readouterr().err
+    assert "hotel_ci_date=2026-12-27" in err_log
+    assert "ci_date_siap=False" in err_log
+    assert "hotel_ci_date=2026-12-28" in err_log
+
+    # 2. Gangguan sementara pada read-htparambl.p dicoba ulang dalam batas wait lalu pulih
+    clock2 = [0.0]
+    sleeps2: list[float] = []
+
+    def fake_sleep2(sec: float) -> None:
+        sleeps2.append(sec)
+        clock2[0] += sec
+
+    ci_calls2 = [0]
+
+    def flaky_ci_date(*_a: Any, **_kw: Any) -> str:
+        ci_calls2[0] += 1
+        if ci_calls2[0] == 1:
+            raise CloudUpstreamError("NoAvailableSessions while reading htparam 87")
+        return "2026-12-28"
+
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-27")),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True),
+        patch.object(worker, "_read_hotel_ci_date", side_effect=flaky_ci_date),
+    ):
+        _b2, _f2, _t2, meta2 = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=10,
+            poll_interval_s=60,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock2[0],
+            sleep_fn=fake_sleep2,
+        )
+    assert meta2 is not None
+    assert meta2["status"] == "ready_after_wait"
+    assert meta2["attempts"] == 2
+    assert meta2["hotel_ci_date"] == "2026-12-28"
+    assert sum(sleeps2) == 60.0
+
+    # 3. Bila htparam 87 tetap tertahan di H-1 sampai melampaui deadline -> fallback jujur dengan hotel_ci_date & peringatan
+    clock3 = [0.0]
+    sleeps3: list[float] = []
+
+    def fake_sleep3(sec: float) -> None:
+        sleeps3.append(sec)
+        clock3[0] += sec
+
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-27")),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True),
+        patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-27"),
+    ):
+        _b3, _f3, _t3, meta3 = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=2,
+            poll_interval_s=60,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock3[0],
+            sleep_fn=fake_sleep3,
+        )
+    assert meta3 is not None
+    assert meta3["status"] == "timeout_fallback_to_available"
+    assert meta3["hotel_ci_date"] == "2026-12-27"
+    assert sum(sleeps3) == 120.0
+    warn_log = capsys.readouterr().err
+    assert "PERINGATAN" in warn_log and "hotel_ci_date=2026-12-27" in warn_log and "ci_date_siap=False" in warn_log
+
+
+def test_wait_for_night_audit_requires_hotel_ci_date_strictly_after_resolved_to() -> None:
+    """Jika resolved_to maju ke today_wib (VHP lebih maju 1 hari), hotel_ci_date == resolved_to masih mid-audit -> wajib tunggu sampai > resolved_to."""
+    from datetime import UTC, datetime
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 7, tzinfo=UTC)  # today_wib=2026-12-28, expected_audit=2026-12-27
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def fake_sleep(sec: float) -> None:
+        sleeps.append(sec)
+        clock[0] += sec
+
+    # Attempt 1: bdate=2026-12-29, resolved_to=2026-12-28, rf=93 sudah ada, tapi htparam 87 masih 2026-12-28 (belum > resolved_to!)
+    # Attempt 2: htparam 87 bergeser ke 2026-12-29 (> resolved_to) -> baru siap!
+    ci_seq = iter(["2026-12-28", "2026-12-29"])
+    with (
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-29", "2026-12-01", "2026-12-28")),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True),
+        patch.object(worker, "_read_hotel_ci_date", side_effect=lambda *a, **kw: next(ci_seq)),
+    ):
+        bdate, d_from, d_to, meta = worker._resolve_window_with_night_audit_wait(
+            None,
+            None,
+            None,
+            None,
+            wait_minutes=30,
+            poll_interval_s=180,
+            now_fn=lambda: now_utc,
+            monotonic_fn=lambda: clock[0],
+            sleep_fn=fake_sleep,
+        )
+
+    assert (bdate, d_from, d_to) == ("2026-12-29", "2026-12-01", "2026-12-28")
+    assert meta is not None
+    assert meta["status"] == "ready_after_wait"
+    assert meta["attempts"] == 2
+    assert meta["hotel_ci_date"] == "2026-12-29"
+    assert meta["rf93_ready"] is True
+    assert meta["ci_date_ready"] is True
+    assert sum(sleeps) == 180.0
+
+
+def test_wait_night_audit_only_verifies_rf93_and_htparam_87_even_with_zero_wait_minutes(
+    tmp_path: Path,
+) -> None:
+    """--wait-night-audit-only tanpa --wait-night-audit-minutes (bawaan 0) tetap melakukan 1 cek penuh rf=85, rf=93, dan htparam 87 tanpa tidur."""
+    from vhp_linux.config import load_settings
+
+    worker = _load_worker_module()
+    settings = load_settings(data_dir=tmp_path / "data_wait_only_zero")
+    args = worker.build_arg_parser().parse_args(["--wait-night-audit-only"])
+    assert args.wait_night_audit_minutes == 0
+
+    # 1. Saat Night Audit H-1 sudah lengkap -> status ready_immediately dengan hotel_ci_date nyata
+    sleeps_ready: list[float] = []
+    with (
+        patch.object(worker, "load_settings", return_value=settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_expected_night_audit_dates_wib", return_value=("2026-12-28", "2026-12-27")),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-27")),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True) as m_rf93_ok,
+        patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-28") as m_ci_ok,
+        patch.object(worker.time, "sleep", side_effect=sleeps_ready.append),
+        patch.object(worker, "fetch_chunk_payload", side_effect=AssertionError("tidak boleh tarik stream")),
+        patch.object(worker, "_http_json_request", side_effect=AssertionError("tidak boleh POST ingest")),
+    ):
+        res_ok = worker.run_sync_cycle(args)
+
+    assert sleeps_ready == []
+    m_rf93_ok.assert_called_once()
+    m_ci_ok.assert_called_once()
+    assert len(res_ok) == 1
+    meta_ok = res_ok[0]["night_audit_wait"]
+    assert meta_ok["status"] == "ready_immediately"
+    assert meta_ok["expected_audit_date"] == "2026-12-27"
+    assert meta_ok["hotel_ci_date"] == "2026-12-28"
+    assert meta_ok["rf93_ready"] is True
+    assert meta_ok["ci_date_ready"] is True
+    assert meta_ok["attempts"] == 1
+    assert meta_ok["waited_s"] == 0.0
+
+    # 2. Saat htparam 87 masih H-1 -> status not_ready_no_wait (tanpa tidur) dengan ci_date_ready=False
+    sleeps_not_ready: list[float] = []
+    with (
+        patch.object(worker, "load_settings", return_value=settings),
+        patch.object(worker, "_ensure_metadata_catalog"),
+        patch.object(worker, "_expected_night_audit_dates_wib", return_value=("2026-12-28", "2026-12-27")),
+        patch.object(worker, "_resolve_default_window", return_value=("2026-12-28", "2026-12-01", "2026-12-27")),
+        patch.object(worker, "_is_nitehist_report_present", return_value=True),
+        patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-27"),
+        patch.object(worker.time, "sleep", side_effect=sleeps_not_ready.append),
+        patch.object(worker, "fetch_chunk_payload", side_effect=AssertionError("tidak boleh tarik stream")),
+        patch.object(worker, "_http_json_request", side_effect=AssertionError("tidak boleh POST ingest")),
+    ):
+        res_nr = worker.run_sync_cycle(args)
+
+    assert sleeps_not_ready == []
+    assert len(res_nr) == 1
+    meta_nr = res_nr[0]["night_audit_wait"]
+    assert meta_nr["status"] == "not_ready_no_wait"
+    assert meta_nr["expected_audit_date"] == "2026-12-27"
+    assert meta_nr["hotel_ci_date"] == "2026-12-27"
+    assert meta_nr["rf93_ready"] is True
+    assert meta_nr["ci_date_ready"] is False
+    assert meta_nr["attempts"] == 1
+    assert meta_nr["waited_s"] == 0.0
+
+
+def test_sigterm_mid_probe_and_cloud_retry_aborts_without_extra_rpcs() -> None:
+    """SIGTERM di tengah probe atau backoff _call_with_cloud_retry segera berhenti tanpa memanggil RPC lanjutan."""
+    from datetime import UTC, datetime
+
+    from vhp_linux.cloud_client import CloudUpstreamError
+
+    worker = _load_worker_module()
+    now_utc = datetime(2026, 12, 28, 2, 7, tzinfo=UTC)
+
+    # 1. SIGTERM datang saat _resolve_default_window -> rf=93 dan htparam 87 tidak boleh dipanggil, status wajib interrupted
+    def window_sets_stop(*_a: Any, **_kw: Any) -> tuple[str, str, str]:
+        worker._STOP_REQUESTED = True
+        return ("2026-12-28", "2026-12-01", "2026-12-27")
+
+    try:
+        worker._STOP_REQUESTED = False
+        with (
+            patch.object(worker, "_resolve_default_window", side_effect=window_sets_stop),
+            patch.object(worker, "_is_nitehist_report_present", return_value=True) as m_rf93,
+            patch.object(worker, "_read_hotel_ci_date", return_value="2026-12-28") as m_ci,
+        ):
+            _b, _f, _t, meta = worker._resolve_window_with_night_audit_wait(
+                None,
+                None,
+                None,
+                None,
+                wait_minutes=30,
+                poll_interval_s=180,
+                now_fn=lambda: now_utc,
+            )
+        assert meta is not None and meta["status"] == "interrupted"
+        assert m_rf93.call_count == 0
+        assert m_ci.call_count == 0
+    finally:
+        worker._STOP_REQUESTED = False
+
+    # 2. SIGTERM datang pada percobaan 1 _call_with_cloud_retry -> tidak boleh tidur atau mengulang percobaan 2
+    retry_calls = [0]
+    retry_sleeps: list[float] = []
+
+    def fail_and_stop() -> dict[str, Any]:
+        retry_calls[0] += 1
+        worker._STOP_REQUESTED = True
+        raise CloudUpstreamError("NoAvailableSessions while waiting")
+
+    try:
+        worker._STOP_REQUESTED = False
+        with (
+            patch.object(worker.time, "sleep", side_effect=retry_sleeps.append),
+            pytest.raises(CloudUpstreamError, match="NoAvailableSessions"),
+        ):
+            worker._call_with_cloud_retry("htparam-ci-date(87)", fail_and_stop, retries=3)
+        assert retry_calls[0] == 1
+        assert retry_sleeps == []
+    finally:
+        worker._STOP_REQUESTED = False
+
+    # 3. SIGTERM datang saat tidur backoff _call_with_cloud_retry -> keluar segera tanpa memanggil percobaan 2
+    backoff_calls = [0]
+    backoff_sleeps: list[float] = []
+
+    def fail_transient_once() -> dict[str, Any]:
+        backoff_calls[0] += 1
+        raise CloudUpstreamError("timed out contacting AppServer")
+
+    def sleep_sets_stop(sec: float) -> None:
+        backoff_sleeps.append(sec)
+        worker._STOP_REQUESTED = True
+
+    try:
+        worker._STOP_REQUESTED = False
+        with (
+            patch.object(worker.time, "sleep", side_effect=sleep_sets_stop),
+            pytest.raises(CloudUpstreamError, match="timed out"),
+        ):
+            worker._call_with_cloud_retry("htparam-ci-date(87)", fail_transient_once, retries=3)
+        assert backoff_calls[0] == 1
+        assert len(backoff_sleeps) == 1 and backoff_sleeps[0] <= 2.0
+    finally:
+        worker._STOP_REQUESTED = False
 
 
 
